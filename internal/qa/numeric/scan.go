@@ -31,6 +31,7 @@ type side struct {
 	times   []candidate
 	qties   []candidate
 	numbers []number
+	words   []string // the values of its numbers in words; nil until looked up
 }
 
 func scan(s string, loc locale) *side {

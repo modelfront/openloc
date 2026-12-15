@@ -128,3 +128,73 @@ describe('WorkflowStepsWithDeadlines', () => {
     expect(screen.queryByTestId('workflow-deadline-langs-toggle-0')).toBeNull()
   })
 })
+
+// A project's saved steps, read-only: "Show steps for" picks one target
+// language's workflow.
+describe('WorkflowStepsWithDeadlines — one language\'s steps', () => {
+  const legal: WorkflowStep = {
+    step_definition_id: 4, name: 'Legal review', step_type: 'human', deadline: '2027-02-05T17:00:00Z',
+    language_scope: 'only', scope_languages: ['de'],
+  }
+
+  function setupReadOnly(steps: WorkflowStep[], targetLanguages: string[], editable = false) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['members'], [])
+    qc.setQueryData(['ai-routers'], [])
+    qc.setQueryData(['languages'], [])
+    render(
+      <MemoryRouter>
+      <QueryClientProvider client={qc}>
+        <WorkflowStepsWithDeadlines steps={steps} targetLanguages={targetLanguages} onChange={editable ? vi.fn() : undefined} />
+      </QueryClientProvider>
+      </MemoryRouter>,
+    )
+  }
+  const dateOf = (index: number) => screen.getByTestId(`workflow-deadline-${index}`).getAttribute('data-value')
+
+  it('shows a language only the steps its jobs get, with that language\'s own dates', () => {
+    setupReadOnly([translation, legal, review], ['de', 'fr'])
+    // All steps first: every step numbered, the step's own date.
+    expect(screen.getByTestId('workflow-language-view-all')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('workflow-language-view-all')).toHaveTextContent('All steps')
+    expect(screen.getByTestId('workflow-step-dot-2')).toHaveTextContent('3')
+    expect(dateOf(0)).toBe('2027-02-01T17:00:00.000Z')
+    // German's own date sits behind the step's date chip.
+    expect(screen.getByTestId('workflow-deadline-own-count-0')).toHaveTextContent('1')
+
+    fireEvent.click(screen.getByTestId('workflow-language-view-fr'))
+    // One language's view has one date per step: nothing to open.
+    expect(screen.queryByTestId('workflow-deadline-own-count-0')).toBeNull()
+    expect(screen.queryByText('Legal review')).toBeNull()
+    expect(screen.queryByTestId('workflow-deadline-1')).toBeNull()
+    expect(screen.getByTestId('workflow-step-dot-2')).toHaveTextContent('2')
+    expect(dateOf(0)).toBe('2027-02-01T17:00:00.000Z')
+    expect(screen.queryByTestId('workflow-deadline-own-0')).toBeNull()
+
+    // German has every step, and its own date for Translation.
+    fireEvent.click(screen.getByTestId('workflow-language-view-de'))
+    expect(screen.getByText('Legal review')).toBeInTheDocument()
+    expect(screen.getByTestId('workflow-step-dot-2')).toHaveTextContent('3')
+    expect(dateOf(0)).toBe('2027-01-20T09:00:00.000Z')
+    expect(screen.getByTestId('workflow-deadline-own-0')).toHaveTextContent('de')
+    // The date is on the row itself, so there is nothing to open.
+    expect(screen.queryByTestId('workflow-deadline-own-count-0')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('workflow-language-view-all'))
+    expect(screen.getByTestId('workflow-step-dot-2')).toHaveTextContent('3')
+    expect(screen.getByTestId('workflow-deadline-own-count-0')).toBeInTheDocument()
+  })
+
+  it('has no language choice when every step runs for every language', () => {
+    setupReadOnly([translation, review], ['de', 'fr'])
+    expect(screen.queryByTestId('workflow-language-view')).toBeNull()
+  })
+
+  it('has no language choice for a single target language, or while the steps are edited', () => {
+    setupReadOnly([translation, legal], ['de'])
+    expect(screen.queryByTestId('workflow-language-view')).toBeNull()
+    cleanup()
+    setupReadOnly([translation, legal], ['de', 'fr'], true)
+    expect(screen.queryByTestId('workflow-language-view')).toBeNull()
+  })
+})

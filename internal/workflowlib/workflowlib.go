@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/assignlimit"
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/stepdef"
@@ -61,18 +63,26 @@ func Validate(ctx context.Context, q db.Querier, tenantID int64, in *Input) erro
 		return invalid("a workflow can have at most %d steps", workflow.MaxWorkflowSteps)
 	}
 	for i, s := range in.Steps {
-		if _, err := q.GetStepDefinition(ctx, db.GetStepDefinitionParams{ID: s.StepDefinitionID, TenantID: tenantID}); err != nil {
+		def, err := q.GetStepDefinition(ctx, db.GetStepDefinitionParams{ID: s.StepDefinitionID, TenantID: tenantID})
+		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return invalid("step %d: step definition %d not found", i+1, s.StepDefinitionID)
 			}
 			return fmt.Errorf("verify step definition: %w", err)
 		}
 		if s.DefaultAssignee != nil {
-			if _, err := q.GetMembership(ctx, db.GetMembershipParams{UserID: *s.DefaultAssignee, TenantID: tenantID}); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return invalid("step %d: assignee is not a member of this organization", i+1)
-				}
+			ok, err := auth.MayHoldTask(ctx, q, tenantID, nil, *s.DefaultAssignee)
+			if err != nil {
 				return fmt.Errorf("verify step assignee: %w", err)
+			}
+			if !ok {
+				return invalid("step %d: assignee is not a member of this organization", i+1)
+			}
+			if err := assignlimit.CheckStep(ctx, q, tenantID, assignlimit.Target{UserID: *s.DefaultAssignee}, &def.ID, def.Name); err != nil {
+				if msg, ok := httputil.AsClientError(err); ok {
+					return invalid("step %d: %s", i+1, msg)
+				}
+				return err
 			}
 		}
 	}

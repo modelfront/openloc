@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // registerUser seeds an owner + tenant and returns userID, tenantID (there
@@ -47,7 +48,7 @@ func TestIntegrationPropagate(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "propagate")
@@ -136,7 +137,7 @@ func TestIntegrationPropagatePreservesXLIFFTags(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "propagate-tags")
@@ -197,7 +198,7 @@ func TestIntegrationPropagateNoMatches(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "prop-nomatch")
@@ -242,7 +243,7 @@ func TestIntegrationPropagateSkipsLockedRows(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "prop-locked")
@@ -322,12 +323,13 @@ func TestIntegrationPropagateSkipsLockedRows(t *testing.T) {
 	}
 }
 
-// TestIntegrationFindReplaceCaseSensitive tests case-sensitive find & replace across job translations.
+// TestIntegrationFindReplaceCaseSensitive: a case-sensitive find & replace
+// leaves a row that differs only in case untouched.
 func TestIntegrationFindReplaceCaseSensitive(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "fr-case")
 	projectID := createProject(t, q, router, "FR Case Project", userID, tenantID)
@@ -342,7 +344,7 @@ func TestIntegrationFindReplaceCaseSensitive(t *testing.T) {
 
 	activeText1 := "Hello World"
 	activeText2 := "Hello Friend"
-	activeText3 := "Goodbye"
+	activeText3 := "hello there"
 
 	origin := db.NullTranslationOrigin{TranslationOrigin: db.TranslationOriginMt, Valid: true}
 	_, err := q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
@@ -389,7 +391,7 @@ func TestIntegrationFindReplaceCaseSensitive(t *testing.T) {
 		t.Errorf("expected segments=2, got %d", resp.Data.Segments)
 	}
 
-	// Verify "Goodbye" was not touched (no "Hello" in it)
+	// The lowercase row is not a case-sensitive match.
 	translations, err := q.ListTranslationsByFile(testutil.Ctx(), db.ListTranslationsByFileParams{
 		FileID: file.ID, TargetLanguage: "es",
 	})
@@ -398,10 +400,8 @@ func TestIntegrationFindReplaceCaseSensitive(t *testing.T) {
 	}
 	for _, tr := range translations {
 		if tr.SegmentID == seg3.ID {
-			// seg3 ('Goodbye') has no 'Hello' match, so
-			// find-replace leaves its active_text unchanged at the seeded value.
-			if tr.ActiveText == nil || *tr.ActiveText != "Goodbye" {
-				t.Errorf("expected seg3 active_text unchanged ('Goodbye'), got %v", tr.ActiveText)
+			if tr.ActiveText == nil || *tr.ActiveText != "hello there" {
+				t.Errorf("expected seg3 active_text unchanged ('hello there'), got %v", tr.ActiveText)
 			}
 		}
 	}
@@ -414,7 +414,7 @@ func TestIntegrationFindReplaceCaseInsensitive(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "fr-nocase")
 	projectID := createProject(t, q, router, "FR NoCase Project", userID, tenantID)
@@ -490,12 +490,13 @@ func TestIntegrationFindReplaceCaseInsensitive(t *testing.T) {
 	_ = job
 }
 
-// TestIntegrationFindReplaceFindMode tests that mode="find" returns match counts WITHOUT updating the DB.
+// TestIntegrationFindReplaceFindMode tests that mode="find" returns match counts
+// and the matching translations' IDs WITHOUT updating the DB.
 func TestIntegrationFindReplaceFindMode(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "fr-find")
 	projectID := createProject(t, q, router, "FR Find Project", userID, tenantID)
@@ -512,18 +513,20 @@ func TestIntegrationFindReplaceFindMode(t *testing.T) {
 	activeText3 := "Goodbye"
 
 	origin := db.NullTranslationOrigin{TranslationOrigin: db.TranslationOriginMt, Valid: true}
-	q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
-		SegmentID: seg1.ID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
-		ActiveText: &activeText1, Origin: origin,
-	})
-	q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
-		SegmentID: seg2.ID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
-		ActiveText: &activeText2, Origin: origin,
-	})
-	q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
-		SegmentID: seg3.ID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
-		ActiveText: &activeText3, Origin: origin,
-	})
+	create := func(segID int64, text *string) db.Translation {
+		t.Helper()
+		tr, err := q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
+			SegmentID: segID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
+			ActiveText: text, Origin: origin,
+		})
+		if err != nil {
+			t.Fatalf("create translation: %v", err)
+		}
+		return tr
+	}
+	tr1 := create(seg1.ID, &activeText1)
+	tr2 := create(seg2.ID, &activeText2)
+	create(seg3.ID, &activeText3)
 
 	// Find mode: should return matches=2, segments=2 WITHOUT updating anything
 	rec := testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/find-replace", job.ID), map[string]any{
@@ -535,8 +538,9 @@ func TestIntegrationFindReplaceFindMode(t *testing.T) {
 
 	var resp struct {
 		Data struct {
-			Matches  int `json:"matches"`
-			Segments int `json:"segments"`
+			Matches        int     `json:"matches"`
+			Segments       int     `json:"segments"`
+			TranslationIDs []int64 `json:"translation_ids"`
 		} `json:"data"`
 	}
 	testutil.DecodeJSON(t, rec, &resp)
@@ -545,6 +549,14 @@ func TestIntegrationFindReplaceFindMode(t *testing.T) {
 	}
 	if resp.Data.Segments != 2 {
 		t.Errorf("expected segments=2, got %d", resp.Data.Segments)
+	}
+	// The IDs are the translations that contain "Hello" (tr1 and tr2).
+	if len(resp.Data.TranslationIDs) != 2 {
+		t.Fatalf("expected 2 translation_ids, got %d", len(resp.Data.TranslationIDs))
+	}
+	ids := map[int64]bool{resp.Data.TranslationIDs[0]: true, resp.Data.TranslationIDs[1]: true}
+	if !ids[tr1.ID] || !ids[tr2.ID] {
+		t.Errorf("expected translation IDs %d and %d, got %v", tr1.ID, tr2.ID, resp.Data.TranslationIDs)
 	}
 
 	// Also test find with 0 matches — should return matches=0, not error
@@ -586,76 +598,12 @@ func TestIntegrationFindReplaceFindMode(t *testing.T) {
 	_ = job
 }
 
-// TestIntegrationFindReturnsTranslationIDs verifies "find" mode returns the IDs of matching translations.
-func TestIntegrationFindReturnsTranslationIDs(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
-	userID, tenantID := registerUser(t, q, "fr-ids")
-	projectID := createProject(t, q, router, "FR IDs Project", userID, tenantID)
-
-	file := testutil.SeedFile(t, q, projectID, "findids.txt", db.FileFormatTxt)
-	job := testutil.SeedJob(t, q, file.ID, "es")
-
-	seg1 := testutil.SeedSegment(t, q, file.ID, "Greeting", 1)
-	seg2 := testutil.SeedSegment(t, q, file.ID, "Farewell", 2)
-	seg3 := testutil.SeedSegment(t, q, file.ID, "Other", 3)
-
-	origin := db.NullTranslationOrigin{TranslationOrigin: db.TranslationOriginMt, Valid: true}
-	at1 := "Hello World"
-	at2 := "Hello Friend"
-	at3 := "Goodbye"
-	tr1, _ := q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
-		SegmentID: seg1.ID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
-		ActiveText: &at1, Origin: origin,
-	})
-	tr2, _ := q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
-		SegmentID: seg2.ID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
-		ActiveText: &at2, Origin: origin,
-	})
-	q.CreateTranslationWithOrigin(testutil.Ctx(), db.CreateTranslationWithOriginParams{
-		SegmentID: seg3.ID, TargetLanguage: "es", Status: db.TranslationStatusNeedsReview,
-		ActiveText: &at3, Origin: origin,
-	})
-
-	rec := testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/find-replace", job.ID), map[string]any{
-		"find":           "Hello",
-		"mode":           "find",
-		"case_sensitive": true,
-	}, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var resp struct {
-		Data struct {
-			Matches        int     `json:"matches"`
-			Segments       int     `json:"segments"`
-			TranslationIDs []int64 `json:"translation_ids"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &resp)
-
-	if resp.Data.Matches != 2 {
-		t.Errorf("expected matches=2, got %d", resp.Data.Matches)
-	}
-	if len(resp.Data.TranslationIDs) != 2 {
-		t.Fatalf("expected 2 translation_ids, got %d", len(resp.Data.TranslationIDs))
-	}
-	// IDs should be the translations that contain "Hello" (tr1 and tr2)
-	ids := map[int64]bool{resp.Data.TranslationIDs[0]: true, resp.Data.TranslationIDs[1]: true}
-	if !ids[tr1.ID] || !ids[tr2.ID] {
-		t.Errorf("expected translation IDs %d and %d, got %v", tr1.ID, tr2.ID, resp.Data.TranslationIDs)
-	}
-
-	_ = job
-}
-
 // TestIntegrationReplaceOne verifies "replace_one" mode replaces only the specified translation.
 func TestIntegrationReplaceOne(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "fr-one")
 	projectID := createProject(t, q, router, "FR One Project", userID, tenantID)
 
@@ -730,7 +678,7 @@ func TestIntegrationConcordanceSearch(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "concordance")
 
@@ -850,7 +798,7 @@ func TestIntegrationLockedSegmentRejectsSave(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "locktest")
@@ -909,7 +857,7 @@ func TestIntegrationTranslationSave_StaleUpdatedAtReturns409(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "staleput")
 	projectID := createProject(t, q, router, "Stale Update Project", userID, tenantID)
@@ -984,7 +932,7 @@ func TestIntegrationTranslationSave_FreshUpdatedAtSucceeds(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "freshput")
 	projectID := createProject(t, q, router, "Fresh Update Project", userID, tenantID)
@@ -1043,7 +991,7 @@ func TestIntegrationTranslationSave_NoExpectedUpdatedAtStillWorks(t *testing.T) 
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "noexpected")
 	projectID := createProject(t, q, router, "No Expected Project", userID, tenantID)
@@ -1073,7 +1021,7 @@ func TestIntegrationSaveDraftDowngradesStatus(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "draft_status_downgrade")
@@ -1138,7 +1086,7 @@ func TestIntegrationSaveDraftDowngradesStatus(t *testing.T) {
 			if startStatus == db.TranslationStatusApproved || startStatus == db.TranslationStatusAutoApproved {
 				wantUnapprovals = 1
 			}
-			rows, err := q.ListTranslationHistory(ctx, tr.ID)
+			rows, err := q.ListTranslationHistory(ctx, db.ListTranslationHistoryParams{TranslationID: tr.ID})
 			if err != nil {
 				t.Fatalf("list history: %v", err)
 			}
@@ -1180,7 +1128,7 @@ func TestIntegrationConflict409BodyShape(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "conflict-banner")
 	projectID := createProject(t, q, router, "Conflict Banner Project", userID, tenantID)
@@ -1278,7 +1226,7 @@ func TestIntegrationConflict409BodyShape_SaveDraftPath(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "conflict-draft")
 	projectID := createProject(t, q, router, "Conflict Draft Project", userID, tenantID)
@@ -1507,7 +1455,7 @@ func TestIntegration_QABlock_ConfirmRejectedOnError(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID, fileID, trID := setupQABlockProject(t, router, q, "qablockerr", "error", true)
 
 	// Save a translation that DROPS the {name} placeholder — tag_checks fires.
@@ -1570,7 +1518,7 @@ func TestIntegration_QABlock_ConfirmAllowedOnWarning(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID, fileID, trID := setupQABlockProject(t, router, q, "qablockwarn", "warning", true)
 
 	rec := testutil.DoRequest(t, router, "PUT",
@@ -1597,7 +1545,7 @@ func TestIntegration_QABlock_NoProfileGracefullyAllows(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "qablocknoprof")
 	projectID := createProject(t, q, router, "No-Profile Project", userID, tenantID)
 
@@ -1622,7 +1570,7 @@ func TestIntegration_QABlock_DraftSaveBypassesQA(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID, fileID, trID := setupQABlockProject(t, router, q, "qablockdraft", "error", true)
 
 	rec := testutil.DoRequest(t, router, "PUT",
@@ -1656,7 +1604,7 @@ func TestIntegration_QABlock_StaleResultsAreIgnored(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID, fileID, trID := setupQABlockProject(t, router, q, "qablockstale", "error", true)
 
 	// Plant a stale QA result on this translation — direct DB write so
@@ -1688,7 +1636,7 @@ func TestIntegration_QABlock_ProfileWithNoRulesAllows(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	// addRule=false → profile exists, but has no rules.
 	userID, tenantID, fileID, trID := setupQABlockProject(t, router, q, "qablocknorules", "error", false)
 
@@ -1713,7 +1661,7 @@ func TestIntegration_QABlock_CrossTenantReturns404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A has the translation + QA profile. We don't use userA/tenantA
 	// after setup — the attacker is tenant B, below.
@@ -1756,7 +1704,7 @@ func TestIntegration_QABlock_UseMineRetryRunsQA(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID, fileID, trID := setupQABlockProject(t, router, q, "qausemine", "error", true)
 
 	// Mimic the FE's "use mine" call: PUT without expected_updated_at,
@@ -1807,7 +1755,7 @@ func TestIntegrationUpdateHuman_ResponseEchoesUpdatedTMIDs(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "tmwriteback")
@@ -1879,7 +1827,7 @@ func TestIntegrationUpdateHuman_ResponseHasEmptyArrayWhenNoWriteTMs(t *testing.T
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := registerUser(t, q, "noTMwrite")
 	projectID := createProject(t, q, router, "No TM Project", userID, tenantID)
@@ -1937,7 +1885,7 @@ func TestIntegrationUnlockAdminAllowed(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "unlockadmin")
 	projectID := createProject(t, q, router, "Unlock Admin", userID, tenantID)
 
@@ -1972,7 +1920,7 @@ func TestIntegrationLockUnlockCrossTenant404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A owns the translation.
 	userA, tenantA := registerUser(t, q, "tenant-a")
@@ -2034,7 +1982,7 @@ func TestIntegration_HandlePropagate_CrossTenantReturns404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A — owns the file and a confirmed translation. Two segments
 	// share the same source text so propagation has a real target.
@@ -2084,7 +2032,7 @@ func TestIntegrationPropagate_DropsSiblingQAFindings(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "propagate-qa")

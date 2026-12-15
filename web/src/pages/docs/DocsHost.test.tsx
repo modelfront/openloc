@@ -18,6 +18,9 @@ const config = (over: Partial<AppConfig> = {}): AppConfig => ({
   developer_host: false,
   playground: false,
   issues: false,
+  tracker_url: '',
+  issues_team: false,
+  llm_log: false,
   ...over,
 })
 
@@ -44,7 +47,7 @@ describe('siteHref', () => {
     const href = siteHref('developer', config())
     expect(href('/api-docs/getting-started/authentication')).toBe('/getting-started/authentication')
     expect(href('/docs/guides/mcp')).toBe('https://docs.example.com/guides/mcp')
-    expect(href('/ai-settings')).toBe('https://app.example.com/ai-settings')
+    expect(href('/mcp-settings')).toBe('https://app.example.com/mcp-settings')
   })
   it('sends the other site to the app when it has no host of its own', () => {
     const href = siteHref('docs', config({ developer_url: '' }))

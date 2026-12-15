@@ -1,5 +1,7 @@
 package mcp
 
+import "openloc/internal/assignlimit"
+
 type ProjectList struct {
 	Projects []ProjectSummary `json:"projects"`
 	Count    int              `json:"count"`
@@ -9,7 +11,7 @@ type ProjectList struct {
 }
 
 type ListProjectsIn struct {
-	Status string `json:"status,omitempty" jsonschema:"filter by project status; one of draft, in_progress, completed, on_hold. Omit for all statuses."`
+	Status string `json:"status,omitempty" jsonschema:"filter by project status; one of draft, in_progress, completed, on_hold, or archived for the archived projects whatever their status. Omit for every project that is not archived."`
 	// Each project already carries customer_name, so filtering client-side works
 	// for small orgs; this exists so large orgs don't have to page through
 	// everything to find one customer's work.
@@ -75,9 +77,12 @@ type CreateCustomerResult struct {
 }
 
 type ProjectSummary struct {
-	ID              int64    `json:"id"`
-	Name            string   `json:"name"`
-	Status          string   `json:"status"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	// Archived marks a read-only project: openloc_unarchive_project comes
+	// before any change to it.
+	Archived        bool     `json:"archived"`
 	SourceLanguage  string   `json:"source_language"`
 	TargetLanguages []string `json:"target_languages"`
 	// Deadline is the project's own due date, empty when none is set. It rides
@@ -169,10 +174,15 @@ type Member struct {
 	// "en-es-ar" would be ambiguous where "en→es-ar" is not. Empty slice when
 	// the user has no pairs recorded — never omitted.
 	LanguagePairs []string `json:"language_pairs"`
+	// Limits is the steps and domains the member may take; empty lists mean any.
+	Limits assignlimit.View `json:"limits"`
 	// ActiveJobs counts jobs whose CURRENT workflow step is assigned to this
 	// user and in progress — "working right now", not "ever assigned"
-	// (vendor availability questions need this on the list).
+	// (vendor availability questions need this on the list). A job a vendor
+	// org holds is not counted.
 	ActiveJobs int64 `json:"active_jobs"`
+	// Disabled: the org turned this member's access off; they get no work.
+	Disabled bool `json:"disabled"`
 }
 
 type MemberList struct {
@@ -180,4 +190,18 @@ type MemberList struct {
 	Count      int      `json:"count"`
 	NextCursor string   `json:"next_cursor,omitempty"`
 	HasMore    bool     `json:"has_more"`
+}
+
+type ListVendorOrgsIn struct{}
+
+type VendorOrg struct {
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	LanguagePairs []string `json:"language_pairs" jsonschema:"pairs the vendor's people cover, as source→target"`
+	// Limits is the steps and domains the vendor may take; empty lists mean any.
+	Limits assignlimit.View `json:"limits"`
+}
+
+type VendorOrgList struct {
+	VendorOrgs []VendorOrg `json:"vendor_orgs"`
 }

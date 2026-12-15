@@ -1,12 +1,29 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Code } from 'lucide-react'
 import { NavRail, navItemsForRole } from './NavRail'
+import { expectTooltip } from '@/test/tooltip'
 
 // The role switcher fetches the dev role list, which is not what these tests
 // are about.
 vi.mock('../RoleSwitcher', () => ({ RoleSwitcher: () => <div>Role switcher</div> }))
+
+const readyCount = vi.fn()
+const returnedCount = vi.fn()
+vi.mock('../../api', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../api')>()),
+  getVendorReadyCount: () => readyCount(),
+  getVendorReturnedCount: () => returnedCount(),
+  getVendorAnswerCount: () => Promise.resolve(0),
+}))
+
+function withQueries({ children }: { children: React.ReactNode }) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
+}
 
 const EDITOR_PATH = '/projects/7/jobs/42/edit'
 
@@ -15,12 +32,17 @@ function renderRail(path: string, role = 'admin', isPlatformAdmin = false) {
     <MemoryRouter initialEntries={[path]}>
       <NavRail role={role} isPlatformAdmin={isPlatformAdmin} />
     </MemoryRouter>,
+    { wrapper: withQueries },
   )
 }
 
 describe('navItemsForRole', () => {
-  it('gives a linguist only the Tasks tab', () => {
-    expect(navItemsForRole('linguist', false).map(i => i.label)).toEqual(['Tasks'])
+  it('gives a customer Portal, Projects and API, no Tasks', () => {
+    expect(navItemsForRole('customer', false).map(i => i.label)).toEqual(['Portal', 'Projects', 'API'])
+  })
+
+  it('gives a linguist Tasks and API only', () => {
+    expect(navItemsForRole('linguist', false).map(i => i.label)).toEqual(['Tasks', 'API'])
   })
 
   it.each(['owner', 'admin', 'project_manager'])('gives %s File configurations right after QA profiles', role => {
@@ -39,28 +61,99 @@ describe('navItemsForRole', () => {
     expect(navItemsForRole('admin', true).map(i => i.label)).toContain('Organizations')
   })
 
-  it.each(['admin', 'project_manager'])('gives a vendor org %s Projects and Tasks only', role => {
-    expect(navItemsForRole(role, false, true).map(i => i.label)).toEqual(['Projects', 'Tasks'])
+  // The API page holds every role's own access keys.
+  it.each(['owner', 'admin', 'project_manager', 'linguist', 'customer'])('ends a %s rail with API', role => {
+    expect(navItemsForRole(role, false).at(-1)).toMatchObject({ label: 'API', to: '/api', guide: 'nav.api' })
   })
 
-  it('gives a vendor org linguist Tasks only', () => {
-    expect(navItemsForRole('linguist', false, true).map(i => i.label)).toEqual(['Tasks'])
+  // API wears the same icon as the Developers link and the API chip.
+  it('shows API with the code icon', () => {
+    expect(navItemsForRole('owner', false).at(-1)?.icon).toBe(Code)
+  })
+
+  it('keeps API just before the operator console', () => {
+    expect(navItemsForRole('admin', true).map(i => i.label).slice(-2)).toEqual(['API', 'Organizations'])
+  })
+
+  // Integrations holds the vendor org's assistant keys.
+  it.each(['admin', 'project_manager'])('gives a vendor org %s Projects, Tasks, Integrations and Dashboards only', role => {
+    expect(navItemsForRole(role, false, true).map(i => i.label)).toEqual(['Projects', 'Tasks', 'Integrations', 'Dashboards', 'API'])
+  })
+
+  it('gives a vendor org linguist Tasks and API only', () => {
+    expect(navItemsForRole('linguist', false, true).map(i => i.label)).toEqual(['Tasks', 'API'])
   })
 
   it('keeps the operator console out of a vendor org', () => {
-    expect(navItemsForRole('admin', true, true).map(i => i.label)).toEqual(['Projects', 'Tasks'])
+    expect(navItemsForRole('admin', true, true).map(i => i.label)).toEqual(['Projects', 'Tasks', 'Integrations', 'Dashboards', 'API'])
+  })
+})
+
+describe('navItemsForRole and the portal', () => {
+  it.each(['owner', 'admin', 'project_manager'])('puts Portal right after Tasks for %s', role => {
+    expect(navItemsForRole(role, false).map(i => i.label).slice(0, 3)).toEqual(['Projects', 'Tasks', 'Portal'])
+  })
+
+  it('puts Portal first for a customer', () => {
+    expect(navItemsForRole('customer', false)[0]).toMatchObject({ label: 'Portal', to: '/portal' })
+  })
+
+  it('gives a linguist no Portal', () => {
+    expect(navItemsForRole('linguist', false).map(i => i.to)).not.toContain('/portal')
+  })
+
+  it('has no Portal in a vendor org', () => {
+    expect(navItemsForRole('admin', false, true).map(i => i.label)).toEqual(['Projects', 'Tasks', 'Integrations', 'Dashboards', 'API'])
   })
 })
 
 describe('NavRail in a vendor org', () => {
-  it('links to Projects and Tasks only', () => {
-    render(
-      <MemoryRouter initialEntries={['/projects']}>
-        <NavRail role="admin" isPlatformAdmin={false} vendorOrg />
-      </MemoryRouter>,
-    )
+  beforeEach(() => {
+    localStorage.clear()
+    readyCount.mockReset().mockResolvedValue(0)
+    returnedCount.mockReset().mockResolvedValue(0)
+  })
+
+  const renderVendorRail = (role: string) => render(
+    <MemoryRouter initialEntries={['/projects']}>
+      <NavRail role={role} isPlatformAdmin={false} vendorOrg />
+    </MemoryRouter>,
+    { wrapper: withQueries },
+  )
+
+  it('links to Projects, Tasks, Integrations, Dashboards and API only', () => {
+    renderVendorRail('admin')
     const nav = screen.getByRole('navigation')
-    expect([...nav.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(['/projects', '/tasks'])
+    expect([...nav.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(['/projects', '/tasks', '/integrations', '/dashboards', '/api'])
+  })
+
+  it('links a linguist to Tasks and API only', () => {
+    renderVendorRail('linguist')
+    const nav = screen.getByRole('navigation')
+    expect([...nav.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(['/tasks', '/api'])
+  })
+
+  it('counts the tasks ready to deliver on Tasks for a manager', async () => {
+    readyCount.mockResolvedValue(3)
+    renderVendorRail('project_manager')
+    expect(await screen.findByTestId('nav-rail-count')).toHaveTextContent('3')
+    expect(screen.getByRole('link', { name: /Tasks/ })).toContainElement(screen.getByTestId('nav-rail-count'))
+  })
+
+  it('counts the tasks the client sent back too, and says what waits', async () => {
+    readyCount.mockResolvedValue(1)
+    returnedCount.mockResolvedValue(2)
+    renderVendorRail('admin')
+    const count = await screen.findByTestId('nav-rail-count')
+    await waitFor(() => expect(count).toHaveTextContent('3'))
+    await expectTooltip(count, '3 to pass on or deliver')
+  })
+
+  it('shows a linguist no count and never asks for one', () => {
+    readyCount.mockResolvedValue(3)
+    renderVendorRail('linguist')
+    expect(screen.queryByTestId('nav-rail-count')).toBeNull()
+    expect(readyCount).not.toHaveBeenCalled()
   })
 })
 

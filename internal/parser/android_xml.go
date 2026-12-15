@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -38,6 +39,8 @@ func (AndroidXML) Parse(content []byte) ([]Segment, error) {
 			Text:     plain,
 			RichText: rich,
 			Position: len(segments),
+			StringID: s.key,
+			Notes:    s.notes,
 		})
 	})
 	if err != nil {
@@ -108,6 +111,9 @@ type androidString struct {
 	key          string
 	translatable bool
 	start, end   int
+	// notes are the <!-- --> comments right above the element, and for an
+	// array or plurals item those above its group first.
+	notes []string
 }
 
 // walkAndroidStrings calls visit for every <string> and array/plural <item>,
@@ -125,6 +131,12 @@ func walkAndroidStrings(content []byte, visit func(androidString)) error {
 		groupTransl bool // the open array or plurals is translatable
 		inArray     bool
 		inPlurals   bool
+		// Comments since the last element; a blank line or text drops them.
+		pending    []string
+		groupNotes []string
+		// No tag since the last line break: a comment here starts its own
+		// line. A comment after a tag on the same line is about that tag.
+		lineStart = true
 	)
 	for {
 		before := int(dec.InputOffset())
@@ -152,10 +164,28 @@ func walkAndroidStrings(content []byte, visit func(androidString)) error {
 					cur.end = before
 					visit(*cur)
 				}
-				cur = nil
+				cur, lineStart = nil, false
 			}
 			continue
 		}
+
+		switch t := tok.(type) {
+		case xml.Comment:
+			if note := strings.TrimSpace(string(t)); note != "" && lineStart {
+				pending = append(pending, note)
+			}
+			continue
+		case xml.CharData:
+			if !isBlankBetweenLines(t) {
+				pending = nil
+			}
+			if bytes.ContainsRune(t, '\n') {
+				lineStart = true
+			}
+			continue
+		}
+		notes := pending
+		pending, lineStart = nil, false
 
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -171,13 +201,16 @@ func walkAndroidStrings(content []byte, visit func(androidString)) error {
 			case "string-array":
 				arrayName, arrayIndex, inArray = attrVal(t.Attr, "name"), 0, true
 				groupTransl = attrVal(t.Attr, "translatable") != "false"
+				groupNotes = notes
 				continue
 			case "plurals":
 				pluralName, inPlurals = attrVal(t.Attr, "name"), true
 				groupTransl = attrVal(t.Attr, "translatable") != "false"
+				groupNotes = notes
 				continue
 			case "item":
 				translatable = groupTransl
+				notes = append(slices.Clip(groupNotes), notes...)
 				switch {
 				case inArray:
 					key = fmt.Sprintf("%s[%d]", arrayName, arrayIndex)
@@ -190,18 +223,25 @@ func walkAndroidStrings(content []byte, visit func(androidString)) error {
 			default:
 				continue
 			}
-			cur = &androidString{key: key, translatable: translatable, start: after}
+			cur = &androidString{key: key, translatable: translatable, start: after, notes: notes}
 			selfClosing = bytes.HasSuffix(content[:after], []byte("/>"))
 			depth = 0
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "string-array":
-				inArray = false
+				inArray, groupNotes = false, nil
 			case "plurals":
-				inPlurals = false
+				inPlurals, groupNotes = false, nil
 			}
 		}
 	}
+}
+
+// isBlankBetweenLines reports whether text between two tags is only
+// whitespace with no blank line in it: a comment there still belongs to the
+// element after it.
+func isBlankBetweenLines(text []byte) bool {
+	return len(bytes.TrimSpace(text)) == 0 && bytes.Count(text, []byte("\n")) < 2
 }
 
 // attrVal returns the value of the named attribute, or empty string.

@@ -106,9 +106,10 @@ func TransferTags(sourceRichText, sourcePlainText, mtPlainText string) string {
 			// side (e.g. CJK) or an all-whitespace run. Legacy path; can drift.
 			mtStart = sourceOffset * mtLen / sourceLen
 			mtEnd = (sourceOffset + runLen) * mtLen / sourceLen
-			if mtStart < pos {
-				mtStart = pos
-			}
+			// The runs can hold more text than sourcePlainText (markup
+			// parseRuns does not know counts as text), so the offsets can
+			// point past the end of the MT text.
+			mtStart = clampInt(mtStart, pos, mtLen)
 			if mtEnd > mtLen {
 				mtEnd = mtLen
 			}
@@ -143,19 +144,23 @@ func TransferTags(sourceRichText, sourcePlainText, mtPlainText string) string {
 // to a later element's closing tag and take the text between.
 var (
 	inlineNativeCodeRE = regexp.MustCompile(`<bpt(?:\s[^<>]*[^/<>])?>[\s\S]*?</bpt>|<ept(?:\s[^<>]*[^/<>])?>[\s\S]*?</ept>|<it(?:\s[^<>]*[^/<>])?>[\s\S]*?</it>`)
-	inlineMarkupRE     = regexp.MustCompile(`</?(?:g|x|bpt|ept|ph|it|mrk|hi|sub|b|i|u|em|strong|sup|span|a|br)(?:\s[^<>]*)?/?>`)
+	inlineMarkupRE     = regexp.MustCompile(`</?(?:g|x|bx|ex|bpt|ept|ph|it|mrk|hi|sub|b|i|u|em|strong|sup|span|a|br)(?:\s[^<>]*)?/?>`)
+	lineBreakMarkupRE  = regexp.MustCompile(`<x\s[^<>]*\bctype="lb"[^<>]*/>|<br(?:\s[^<>]*)?/?>`)
 )
 
 // stripInlineTags removes the inline markup from rich text, leaving only the
 // visible text: the native code inside bpt/ept/it goes with the element, as
-// the XLIFF parser's plain text leaves it out. Used to derive the plain
-// `active_text` from an engine's tag-preserving (Tier 2) output, where the
-// engine returns rich text with the tags repositioned.
+// the XLIFF parser's plain text leaves it out, and a line break (a
+// `ctype="lb"` chip or a bare `<br>`) is "\n", as every parser writes it in the
+// source's plain text. Used to derive the plain `active_text` from rich text
+// an engine or an AI step returns.
 func stripInlineTags(s string) string {
 	if !strings.Contains(s, "<") {
 		return s
 	}
-	return inlineMarkupRE.ReplaceAllString(inlineNativeCodeRE.ReplaceAllString(s, ""), "")
+	s = inlineNativeCodeRE.ReplaceAllString(s, "")
+	s = lineBreakMarkupRE.ReplaceAllString(s, "\n")
+	return inlineMarkupRE.ReplaceAllString(s, "")
 }
 
 // indexRunes is the rune-level analogue of strings.Index — strings.Index
@@ -313,7 +318,10 @@ var (
 	// The slash is required so a paired opener like `<ph id="4">` falls
 	// through to the paired matcher instead of being taken as a complete
 	// self-closing tag and leaking into the MT target literally.
-	selfCloseRe = regexp.MustCompile(`<(x|ph|it)\s[^>]*\/>`)
+	// The empty elements x, bx and ex may also come as an open and a close
+	// tag with nothing between (`<x id="1"></x>`); that is the same
+	// placeholder.
+	selfCloseRe = regexp.MustCompile(`<(x|bx|ex|ph|it)\s[^>]*\/>|<(?:x|bx|ex)\s[^>]*></(?:x|bx|ex)>`)
 
 	// Paired ph/it: `<ph id="N">…</ph>`, `<it id="N">…</it>`. These wrap a
 	// "placeholder display text" payload that is part of the visible plain

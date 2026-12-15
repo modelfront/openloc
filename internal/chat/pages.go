@@ -58,7 +58,15 @@ var slugRe = regexp.MustCompile(`^[a-z0-9-]+(/[a-z0-9-]+)*$`)
 // "" when the path is unknown/garbage (the prompt simply omits the line — an
 // unrecognized page must not become model-visible junk).
 func DescribePath(path string) string {
-	p, m := matchPath(path)
+	return describePathIn(appPageLists, path)
+}
+
+// appPageLists are the page lists of an ordinary org's app, in match order.
+var appPageLists = [][]pageDef{pages, describedPages, platformPages}
+
+// describePathIn is DescribePath over the given page lists.
+func describePathIn(lists [][]pageDef, path string) string {
+	p, m := matchPathIn(lists, path)
 	if p == nil {
 		return ""
 	}
@@ -76,6 +84,11 @@ func DescribePath(path string) string {
 }
 
 func matchPath(path string) (*pageDef, []string) {
+	return matchPathIn(appPageLists, path)
+}
+
+// matchPathIn is matchPath over the given page lists.
+func matchPathIn(lists [][]pageDef, path string) (*pageDef, []string) {
 	raw := strings.TrimSpace(path)
 	if raw == "" || len(raw) > 300 || !strings.HasPrefix(raw, "/") {
 		return nil, nil
@@ -84,7 +97,7 @@ func matchPath(path string) (*pageDef, []string) {
 	if path == "" {
 		path = "/" // raw was exactly "/" — the projects list
 	}
-	for _, list := range [][]pageDef{pages, describedPages, platformPages} {
+	for _, list := range lists {
 		for i := range list {
 			if m := list[i].pattern.FindStringSubmatch(path); m != nil {
 				return &list[i], m
@@ -95,9 +108,14 @@ func matchPath(path string) (*pageDef, []string) {
 }
 
 func pageByName(name string) *pageDef {
-	for i := range pages {
-		if pages[i].name == name {
-			return &pages[i]
+	return pageByNameIn(pages, name)
+}
+
+// pageByNameIn is pageByName over the given pages.
+func pageByNameIn(list []pageDef, name string) *pageDef {
+	for i := range list {
+		if list[i].name == name {
+			return &list[i]
 		}
 	}
 	return nil
@@ -107,7 +125,12 @@ func pageByName(name string) *pageDef {
 // Unknown pages and missing/non-positive ids are caller errors the model can
 // read and fix.
 func BuildPath(page string, ids map[string]int64, slug string) (string, error) {
-	p := pageByName(page)
+	return buildPathIn(pages, page, ids, slug)
+}
+
+// buildPathIn is BuildPath over the given pages.
+func buildPathIn(list []pageDef, page string, ids map[string]int64, slug string) (string, error) {
+	p := pageByNameIn(list, page)
 	if p == nil {
 		return "", fmt.Errorf("unknown page %q", page)
 	}
@@ -125,14 +148,23 @@ func BuildPath(page string, ids map[string]int64, slug string) (string, error) {
 			return "", fmt.Errorf("%s %q is not a valid slug (lowercase words joined by - and /)", p.slugParam, slug)
 		}
 		path += "/" + slug
+		// A page may take a narrower slug than the shared shape allows.
+		if !p.pattern.MatchString(path) {
+			return "", fmt.Errorf("%s %q is not a valid slug for page %q", p.slugParam, slug, page)
+		}
 	}
 	return path, nil
 }
 
 // PageNames lists the navigable pages for the tool's input schema enum.
 func PageNames() []string {
-	out := make([]string, len(pages))
-	for i, p := range pages {
+	return pageNamesIn(pages)
+}
+
+// pageNamesIn is PageNames over the given pages.
+func pageNamesIn(list []pageDef) []string {
+	out := make([]string, len(list))
+	for i, p := range list {
 		out[i] = p.name
 	}
 	return out
@@ -141,8 +173,13 @@ func PageNames() []string {
 // targetParams returns every id and slug field any page takes, sorted, so the
 // tool schemas are generated from the registry instead of kept by hand.
 func targetParams() (ids []string, slugs []string) {
+	return targetParamsIn(pages)
+}
+
+// targetParamsIn is targetParams over the given pages.
+func targetParamsIn(list []pageDef) (ids []string, slugs []string) {
 	seenID, seenSlug := map[string]bool{}, map[string]bool{}
-	for _, p := range pages {
+	for _, p := range list {
 		for _, id := range p.idParams {
 			if !seenID[id] {
 				seenID[id] = true
@@ -162,8 +199,13 @@ func targetParams() (ids []string, slugs []string) {
 // targetSchemaProperties is the JSON Schema "properties" fragment for a page
 // target: page (enum) plus every id and slug field.
 func targetSchemaProperties(pageDesc string) string {
-	names, _ := json.Marshal(PageNames())
-	ids, slugs := targetParams()
+	return targetSchemaPropertiesIn(pages, pageDesc)
+}
+
+// targetSchemaPropertiesIn is targetSchemaProperties over the given pages.
+func targetSchemaPropertiesIn(list []pageDef, pageDesc string) string {
+	names, _ := json.Marshal(pageNamesIn(list))
+	ids, slugs := targetParamsIn(list)
 	parts := []string{fmt.Sprintf(`"page": {"type": "string", "enum": %s, "description": %q}`, names, pageDesc)}
 	for _, id := range ids {
 		parts = append(parts, fmt.Sprintf(`%q: {"type": "integer", "description": "required by pages whose route has this id"}`, id))

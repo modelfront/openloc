@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationConcurrentTMEntryPatch_NoPoolDeadlock pins that 3
@@ -77,7 +78,7 @@ func TestIntegrationConcurrentTMEntryPatch_NoPoolDeadlock(t *testing.T) {
 		}
 	}()
 
-	router := testutil.NewTestRouter(smallPool)
+	router := apptest.NewTestRouter(smallPool)
 
 	baseline := entry.UpdatedAt.Time.Format(time.RFC3339Nano)
 	url := fmt.Sprintf("/api/tms/%d/entries/%d", coll.ID, entry.ID)

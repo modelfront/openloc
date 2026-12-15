@@ -182,9 +182,9 @@ describe('patchPropagatedSiblings', () => {
     const qc = new QueryClient()
     const jobId = 42
     const row = (id: number): IndexRow => ({
-      segmentId: id, translationId: id, position: id, subPosition: 0, joinsNext: false, wordCount: 1, status: 'needs_review',
+      segmentId: id, translationId: id, position: id, subPosition: 0, joinsNext: false, joinsNextParagraph: false, wordCount: 1, status: 'needs_review',
       hasText: false, stepEdited: false, predicted: false, origin: '', tmMatch: null, locked: false,
-      inFlight: '', confirmedVia: '', qeNoteHead: '', repetition: 2, fileIdx: 0,
+      inFlight: '', confirmedVia: '', qeNoteHead: '', hasNotes: false, repetition: 2, fileIdx: 0, sourceRank: 0, sourceLength: 0, targetRank: 0,
     })
     const rows = [row(1), row(2), row(3)]
     qc.setQueryData<EditorIndexData>(queryKeys.job.editorIndex(jobId), {
@@ -262,9 +262,9 @@ describe('leverage bar after a save', () => {
   }
   const jobId = 42
   const row = (id: number): IndexRow => ({
-    segmentId: id, translationId: id, position: id, subPosition: 0, joinsNext: false, wordCount: 2, status: 'needs_review',
+    segmentId: id, translationId: id, position: id, subPosition: 0, joinsNext: false, joinsNextParagraph: false, wordCount: 2, status: 'needs_review',
     hasText: true, stepEdited: false, predicted: false, origin: 'tm', tmMatch: 100, locked: false,
-    inFlight: '', confirmedVia: '', qeNoteHead: '', repetition: 2, fileIdx: 0,
+    inFlight: '', confirmedVia: '', qeNoteHead: '', hasNotes: false, repetition: 2, fileIdx: 0, sourceRank: 0, sourceLength: 0, targetRank: 0,
   })
   function seed(indexed: number[]): QueryClient {
     const qc = new QueryClient()
@@ -275,7 +275,7 @@ describe('leverage bar after a save', () => {
     qc.setQueryData<JobLeverage>(queryKeys.job.leverage(jobId), {
       job_id: jobId, target_language: 'es',
       tm_101: zero, tm_100: { ...zero, segments: 2, words: 4, characters: 22, segments_needs_review: 2, words_needs_review: 4, characters_needs_review: 22 },
-      tm_85_99: zero, tm_65_84: zero, new: zero, repetitions: zero,
+      fuzzy: [{ ...zero, min: 85, max: 99 }, { ...zero, min: 65, max: 84 }], new: zero, repetitions: zero,
     })
     return qc
   }
@@ -364,6 +364,33 @@ describe('applyAcquiredRow', () => {
     expect(pageTranslations(qc, '3:7,8').find(r => r.id === 1)?.active_text).toBe('theirs')
   })
 
+  // A sorted grid's copy that nothing refetched must not make an older row
+  // look new: the row is compared with the newest copy, whichever is cached first.
+  const row = (t: Translation) => [{ segment: { id: t.segment_id }, translation: t }]
+  const pageText = (qc: QueryClient, editorId: EditorId) =>
+    qc.getQueryData<{ translation: Translation }[]>(queryKeys.job.editorPage(editorId, 0, '1'))?.[0].translation.active_text
+
+  it.each([['sorted', 'document'], ['document', 'sorted']])('never rolls back a fresh page beside a stale sorted copy (%s page first)', (...order) => {
+    const qc = new QueryClient()
+    const copies = {
+      sorted: () => qc.setQueryData(queryKeys.job.editorSortedPage(7, '1'), row(makeTr(1, { active_text: 'stale', updated_at: '2026-10-15T10:00:00Z' }))),
+      document: () => qc.setQueryData(queryKeys.job.editorPage(7, 0, '1'), row(makeTr(1, { active_text: 'my save', updated_at: '2026-10-15T10:00:05Z' }))),
+    }
+    for (const page of order) copies[page as keyof typeof copies]()
+    applyAcquiredRow(qc, 7, makeTr(1, { active_text: 'before my save', updated_at: '2026-10-15T10:00:04Z' }))
+    expect(pageText(qc, 7)).toBe('my save')
+  })
+
+  // The job's editor and a multi-file editor holding it each have a copy:
+  // a row older than either one is not applied.
+  it('never rolls back an editor whose copy is newer than another editor\'s', () => {
+    const qc = new QueryClient()
+    qc.setQueryData(queryKeys.job.editorPage(7, 0, '1'), row(makeTr(1, { active_text: 'my save', updated_at: '2026-10-15T10:00:05Z' })))
+    qc.setQueryData(queryKeys.job.editorPage('3:7,8', 0, '1'), row(makeTr(1, { active_text: 'older', updated_at: '2026-10-15T10:00:00Z' })))
+    applyAcquiredRow(qc, 7, makeTr(1, { active_text: 'before my save', updated_at: '2026-10-15T10:00:04Z' }))
+    expect(pageText(qc, 7)).toBe('my save')
+  })
+
   it('leaves a row the cache does not have alone', () => {
     const qc = seed([makeTr(1)])
     applyAcquiredRow(qc, 7, makeTr(2, { updated_at: '2026-10-15T10:00:05Z' }))
@@ -386,7 +413,7 @@ describe('optimisticAdjustLeverage', () => {
     const qc = new QueryClient()
     qc.setQueryData<JobLeverage>(queryKeys.job.leverage(7), {
       job_id: 7, target_language: 'es',
-      tm_101: zero, tm_100: zero, tm_85_99: zero, tm_65_84: zero, new: zero, repetitions: zero,
+      tm_101: zero, tm_100: zero, fuzzy: [{ ...zero, min: 85, max: 99 }, { ...zero, min: 65, max: 84 }], new: zero, repetitions: zero,
       ...bands,
     })
     return qc
@@ -412,7 +439,33 @@ describe('optimisticAdjustLeverage', () => {
     optimisticAdjustLeverage(qc, 7, leverageFacts(prior), leverageFacts(saved), 2, 11)
 
     expect(read(qc).new).toEqual(zero)
-    expect(read(qc).tm_85_99).toEqual(band({ segments: 1, words: 2, characters: 11, segments_needs_review: 1, words_needs_review: 2, characters_needs_review: 11 }))
+    expect(read(qc).fuzzy[0]).toEqual({ min: 85, max: 99, ...band({ segments: 1, words: 2, characters: 11, segments_needs_review: 1, words_needs_review: 2, characters_needs_review: 11 }) })
+  })
+
+  it('counts a fuzzy match in the job\'s own fuzzy band, the one whose range holds it', () => {
+    const qc = seed({
+      fuzzy: [{ ...zero, min: 90, max: 99 }, { ...zero, min: 70, max: 89 }],
+      new: band({ segments: 1, words: 2, characters: 11, segments_needs_review: 1, words_needs_review: 2, characters_needs_review: 11 }),
+    })
+    const prior = makeTr(1, { status: 'needs_review', origin: mtOrigin })
+    const saved = makeTr(1, { status: 'needs_review', origin: tmOrigin, tm_match_percent: 87 })
+
+    optimisticAdjustLeverage(qc, 7, leverageFacts(prior), leverageFacts(saved), 2, 11)
+
+    expect(read(qc).new).toEqual(zero)
+    expect(read(qc).fuzzy[0]).toEqual({ min: 90, max: 99, ...zero })
+    expect(read(qc).fuzzy[1]).toEqual({ min: 70, max: 89, ...band({ segments: 1, words: 2, characters: 11, segments_needs_review: 1, words_needs_review: 2, characters_needs_review: 11 }) })
+  })
+
+  it('counts a match below the lowest fuzzy band as New', () => {
+    const qc = seed({ fuzzy: [{ min: 90, max: 99, ...band({ segments: 1, words: 2, characters: 11, segments_needs_review: 1, words_needs_review: 2, characters_needs_review: 11 }) }] })
+    const prior = makeTr(1, { status: 'needs_review', origin: tmOrigin, tm_match_percent: 95 })
+    const saved = makeTr(1, { status: 'needs_review', origin: tmOrigin, tm_match_percent: 80 })
+
+    optimisticAdjustLeverage(qc, 7, leverageFacts(prior), leverageFacts(saved), 2, 11)
+
+    expect(read(qc).fuzzy[0]).toEqual({ min: 90, max: 99, ...zero })
+    expect(read(qc).new).toEqual(band({ segments: 1, words: 2, characters: 11, segments_needs_review: 1, words_needs_review: 2, characters_needs_review: 11 }))
   })
 
   it('moves only the status subset when the band stays the same', () => {

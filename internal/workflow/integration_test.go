@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationSetAndListWorkflowSteps tests setting and listing workflow steps on a template.
@@ -16,7 +17,7 @@ func TestIntegrationSetAndListWorkflowSteps(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Register user
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "wf-steps")
@@ -90,225 +91,111 @@ func TestIntegrationSetAndListWorkflowSteps(t *testing.T) {
 	}
 }
 
-// TestIntegrationListJobSteps tests creating job step assignments via DB and listing them via API.
-func TestIntegrationListJobSteps(t *testing.T) {
+// TestIntegrationAdvanceAndRejectStep lists a job's steps, advances from
+// translate to review, rejects back to translate without a reason, then
+// advances again and rejects with a reason that the step list returns.
+func TestIntegrationAdvanceAndRejectStep(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
-	ctx := context.Background()
+	router := apptest.NewTestRouter(pool)
 
-	// Register user
-	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "job-steps")
-
-	// Create template + workflow steps via API
-	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
-		"workflow_id": testutil.LibraryWorkflow(t, q, tenantID),
-		"name":        "Job Steps Template",
-	}, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var tmplResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &tmplResp)
-	templateID := tmplResp.Data.ID
-
-	rec = testutil.DoRequest(t, router, "PUT", fmt.Sprintf("/api/templates/%d/workflow-steps", templateID), map[string]any{
-		"steps": []map[string]any{
-			testutil.LibraryStep(t, q, tenantID, "translate", map[string]any{"role_required": "member"}),
-			testutil.LibraryStep(t, q, tenantID, "review", map[string]any{"role_required": "member"}),
-		},
-	}, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var stepsResp struct {
-		Data []struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &stepsResp)
-	translateStepID := stepsResp.Data[0].ID
-	reviewStepID := stepsResp.Data[1].ID
-
-	// Create project + file + job directly in DB
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Job Steps Project",
-		"source_language":  "en",
-		"target_languages": []string{"fr"},
-		"workflow_id":      testutil.LibraryWorkflow(t, q, tenantID),
-	}, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var projResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &projResp)
-	projectID := projResp.Data.ID
-
-	file := testutil.SeedFile(t, q, projectID, "steps.txt", db.FileFormatTxt)
-	job := testutil.SeedJob(t, q, file.ID, "fr")
-
-	// Create step assignments
-	assign1, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: translateStepID, AssignedTo: &userID, Status: "in_progress",
-	})
-	if err != nil {
-		t.Fatalf("create translate assignment: %v", err)
-	}
-	_, err = q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: reviewStepID, AssignedTo: &userID, Status: "pending",
-	})
-	if err != nil {
-		t.Fatalf("create review assignment: %v", err)
-	}
-	if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &assign1.ID}); err != nil {
-		t.Fatalf("set current step: %v", err)
-	}
-
-	// List job steps via API
-	rec = testutil.DoRequest(t, router, "GET", fmt.Sprintf("/api/jobs/%d/workflow/steps", job.ID), nil, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var jobStepsResp struct {
-		Data []struct {
-			ID       int64  `json:"id"`
-			StepName string `json:"step_name"`
-			Status   string `json:"status"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &jobStepsResp)
-	if len(jobStepsResp.Data) != 2 {
-		t.Fatalf("expected 2 step assignments, got %d", len(jobStepsResp.Data))
-	}
-	if jobStepsResp.Data[0].Status != "in_progress" {
-		t.Errorf("expected translate step in_progress, got %s", jobStepsResp.Data[0].Status)
-	}
-	if jobStepsResp.Data[1].Status != "pending" {
-		t.Errorf("expected review step pending, got %s", jobStepsResp.Data[1].Status)
-	}
-}
-
-// TestIntegrationAdvanceStep tests advancing from translate to review step.
-func TestIntegrationAdvanceStep(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
-	ctx := context.Background()
-
-	// Register translator
-	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "advance-translator")
-
-	// Create reviewer in same tenant
-	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "advance-reviewer@test.com", "pw", "member")
+	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "reject-translator")
+	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "reject-reviewer@test.com", "pw", "linguist")
 	reviewerID := reviewer.ID
 
-	// Create template + workflow steps
-	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
-		"workflow_id": testutil.LibraryWorkflow(t, q, tenantID),
-		"name":        "Advance Template",
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
+	project := testutil.SeedProject(t, q, tenantID, "Reject Project", "en", []string{"fr"})
+	file := testutil.SeedFile(t, q, project.ID, "reject.txt", db.FileFormatTxt)
+	job := testutil.SeedJob(t, q, file.ID, "fr")
+	testutil.SeedWorkflow(t, q, project.SettingsProfileID, job.ID,
+		testutil.WorkflowStepSpec{Name: "translate", StepType: "human", Assignee: &translatorID, Status: "in_progress"},
+		testutil.WorkflowStepSpec{Name: "review", StepType: "human", Assignee: &reviewerID, Status: "pending"})
 
-	var tmplResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
+	type jobStep struct {
+		StepName        string `json:"step_name"`
+		Status          string `json:"status"`
+		RejectionReason string `json:"rejection_reason"`
 	}
-	testutil.DecodeJSON(t, rec, &tmplResp)
-	templateID := tmplResp.Data.ID
-
-	rec = testutil.DoRequest(t, router, "PUT", fmt.Sprintf("/api/templates/%d/workflow-steps", templateID), map[string]any{
-		"steps": []map[string]any{
-			testutil.LibraryStep(t, q, tenantID, "translate", map[string]any{"role_required": "member"}),
-			testutil.LibraryStep(t, q, tenantID, "review", map[string]any{"role_required": "member"}),
-		},
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var stepsResp struct {
-		Data []struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
+	listSteps := func() []jobStep {
+		t.Helper()
+		rec := testutil.DoRequest(t, router, "GET", fmt.Sprintf("/api/jobs/%d/workflow/steps", job.ID), nil, translatorID, tenantID)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		var resp struct {
+			Data []jobStep `json:"data"`
+		}
+		testutil.DecodeJSON(t, rec, &resp)
+		if len(resp.Data) != 2 {
+			t.Fatalf("expected 2 step assignments, got %d", len(resp.Data))
+		}
+		return resp.Data
 	}
-	testutil.DecodeJSON(t, rec, &stepsResp)
-	translateStepID := stepsResp.Data[0].ID
-	reviewStepID := stepsResp.Data[1].ID
-
-	// Create project + file + job
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Advance Project",
-		"source_language":  "en",
-		"target_languages": []string{"de"},
-		"workflow_id":      testutil.LibraryWorkflow(t, q, tenantID),
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var projResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
+	advance := func() {
+		t.Helper()
+		rec := testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", job.ID), nil, translatorID, tenantID)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		var resp struct {
+			Data struct {
+				Status     string `json:"status"`
+				NextStepID int64  `json:"next_step_id"`
+			} `json:"data"`
+		}
+		testutil.DecodeJSON(t, rec, &resp)
+		if resp.Data.Status != "advanced" {
+			t.Fatalf("expected status 'advanced', got %s", resp.Data.Status)
+		}
 	}
-	testutil.DecodeJSON(t, rec, &projResp)
-
-	file := testutil.SeedFile(t, q, projResp.Data.ID, "advance.txt", db.FileFormatTxt)
-	job := testutil.SeedJob(t, q, file.ID, "de")
-
-	// Create step assignments
-	translateAssign, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: translateStepID, AssignedTo: &translatorID, Status: "in_progress",
-	})
-	if err != nil {
-		t.Fatalf("create translate assignment: %v", err)
-	}
-	_, err = q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: reviewStepID, AssignedTo: &reviewerID, Status: "pending",
-	})
-	if err != nil {
-		t.Fatalf("create review assignment: %v", err)
-	}
-	if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &translateAssign.ID}); err != nil {
-		t.Fatalf("set current step: %v", err)
+	reject := func(body any) {
+		t.Helper()
+		rec := testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/reject", job.ID), body, reviewerID, tenantID)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		var resp struct {
+			Data struct {
+				Status         string `json:"status"`
+				ReopenedStepID int64  `json:"reopened_step_id"`
+			} `json:"data"`
+		}
+		testutil.DecodeJSON(t, rec, &resp)
+		if resp.Data.Status != "rejected" {
+			t.Fatalf("expected status 'rejected', got %s", resp.Data.Status)
+		}
 	}
 
-	// Advance as translator
-	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", job.ID), nil, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var advanceResp struct {
-		Data struct {
-			Status     string `json:"status"`
-			NextStepID int64  `json:"next_step_id"`
-		} `json:"data"`
+	steps := listSteps()
+	if steps[0].Status != "in_progress" {
+		t.Errorf("expected translate step in_progress, got %s", steps[0].Status)
 	}
-	testutil.DecodeJSON(t, rec, &advanceResp)
-	if advanceResp.Data.Status != "advanced" {
-		t.Fatalf("expected status 'advanced', got %s", advanceResp.Data.Status)
+	if steps[1].Status != "pending" {
+		t.Errorf("expected review step pending, got %s", steps[1].Status)
 	}
 
-	// Verify via list: translate=completed, review=in_progress
-	rec = testutil.DoRequest(t, router, "GET", fmt.Sprintf("/api/jobs/%d/workflow/steps", job.ID), nil, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
+	advance()
+	steps = listSteps()
+	if steps[0].Status != "completed" {
+		t.Errorf("expected translate step completed, got %s", steps[0].Status)
+	}
+	if steps[1].Status != "in_progress" {
+		t.Errorf("expected review step in_progress, got %s", steps[1].Status)
+	}
 
-	var jobStepsResp struct {
-		Data []struct {
-			Status string `json:"status"`
-		} `json:"data"`
+	// A rejection without a reason reopens translate.
+	reject(nil)
+	steps = listSteps()
+	if steps[0].Status != "in_progress" {
+		t.Errorf("expected translate reopened (in_progress), got %s", steps[0].Status)
 	}
-	testutil.DecodeJSON(t, rec, &jobStepsResp)
-	if len(jobStepsResp.Data) != 2 {
-		t.Fatalf("expected 2 steps, got %d", len(jobStepsResp.Data))
+	if steps[1].Status != "rejected" {
+		t.Errorf("expected review rejected, got %s", steps[1].Status)
 	}
-	if jobStepsResp.Data[0].Status != "completed" {
-		t.Errorf("expected translate step completed, got %s", jobStepsResp.Data[0].Status)
+
+	// A rejection with a reason stores it on the review step.
+	advance()
+	reject(map[string]string{"reason": "translations are too literal"})
+	steps = listSteps()
+	if steps[1].RejectionReason != "translations are too literal" {
+		t.Errorf("expected rejection_reason 'translations are too literal', got %q", steps[1].RejectionReason)
 	}
-	if jobStepsResp.Data[1].Status != "in_progress" {
-		t.Errorf("expected review step in_progress, got %s", jobStepsResp.Data[1].Status)
+	if steps[1].Status != "rejected" {
+		t.Errorf("expected review step rejected, got %s", steps[1].Status)
 	}
 }
 
@@ -317,208 +204,29 @@ func TestIntegrationHardLockForbidden(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
-	ctx := context.Background()
+	router := apptest.NewTestRouter(pool)
 
 	// Register translator (owner)
 	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "lock-translator")
 
 	// Create second user (reviewer) who is NOT assigned to the active step
-	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "lock-reviewer@test.com", "pw", "member")
+	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "lock-reviewer@test.com", "pw", "linguist")
 	reviewerID := reviewer.ID
 
-	// Create template + steps
-	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
-		"workflow_id": testutil.LibraryWorkflow(t, q, tenantID),
-		"name":        "Lock Template",
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var tmplResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &tmplResp)
-
-	rec = testutil.DoRequest(t, router, "PUT", fmt.Sprintf("/api/templates/%d/workflow-steps", tmplResp.Data.ID), map[string]any{
-		"steps": []map[string]any{
-			testutil.LibraryStep(t, q, tenantID, "translate", map[string]any{"role_required": "member"}),
-			testutil.LibraryStep(t, q, tenantID, "review", map[string]any{"role_required": "member"}),
-		},
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var stepsResp struct {
-		Data []struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &stepsResp)
-
-	// Create project + file + job
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Lock Project",
-		"source_language":  "en",
-		"target_languages": []string{"es"},
-		"workflow_id":      testutil.LibraryWorkflow(t, q, tenantID),
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var projResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &projResp)
-
-	file := testutil.SeedFile(t, q, projResp.Data.ID, "lock.txt", db.FileFormatTxt)
+	project := testutil.SeedProject(t, q, tenantID, "Lock Project", "en", []string{"es"})
+	file := testutil.SeedFile(t, q, project.ID, "lock.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, file.ID, "es")
 
 	// Assign translate step to translator, review to reviewer
-	translateAssign, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: stepsResp.Data[0].ID, AssignedTo: &translatorID, Status: "in_progress",
-	})
-	if err != nil {
-		t.Fatalf("create translate assignment: %v", err)
-	}
-	_, err = q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: stepsResp.Data[1].ID, AssignedTo: &reviewerID, Status: "pending",
-	})
-	if err != nil {
-		t.Fatalf("create review assignment: %v", err)
-	}
-	if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &translateAssign.ID}); err != nil {
-		t.Fatalf("set current step: %v", err)
-	}
+	testutil.SeedWorkflow(t, q, project.SettingsProfileID, job.ID,
+		testutil.WorkflowStepSpec{Name: "translate", StepType: "human", Assignee: &translatorID, Status: "in_progress"},
+		testutil.WorkflowStepSpec{Name: "review", StepType: "human", Assignee: &reviewerID, Status: "pending"})
 
 	// The reviewer (a linguist, not the assignee) tries to advance the
 	// translate step → 403. A manager could — see
 	// TestIntegrationAssigneeOrManagerCanAdvance.
-	rec = testutil.DoRequestWithRole(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", job.ID), nil, reviewerID, tenantID, "linguist")
+	rec := testutil.DoRequestWithRole(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", job.ID), nil, reviewerID, tenantID, "linguist")
 	testutil.AssertStatus(t, rec, http.StatusForbidden)
-}
-
-// TestIntegrationRejectStep tests rejecting a step and reopening the previous one.
-func TestIntegrationRejectStep(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
-	ctx := context.Background()
-
-	// Register translator
-	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "reject-translator")
-
-	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "reject-reviewer@test.com", "pw", "member")
-	reviewerID := reviewer.ID
-
-	// Create template + steps
-	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
-		"workflow_id": testutil.LibraryWorkflow(t, q, tenantID),
-		"name":        "Reject Template",
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var tmplResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &tmplResp)
-	templateID := tmplResp.Data.ID
-
-	rec = testutil.DoRequest(t, router, "PUT", fmt.Sprintf("/api/templates/%d/workflow-steps", templateID), map[string]any{
-		"steps": []map[string]any{
-			testutil.LibraryStep(t, q, tenantID, "translate", map[string]any{"role_required": "member"}),
-			testutil.LibraryStep(t, q, tenantID, "review", map[string]any{"role_required": "member"}),
-		},
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var stepsResp struct {
-		Data []struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &stepsResp)
-	translateStepID := stepsResp.Data[0].ID
-	reviewStepID := stepsResp.Data[1].ID
-
-	// Create project + file + job
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Reject Project",
-		"source_language":  "en",
-		"target_languages": []string{"fr"},
-		"workflow_id":      testutil.LibraryWorkflow(t, q, tenantID),
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var projResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &projResp)
-
-	file := testutil.SeedFile(t, q, projResp.Data.ID, "reject.txt", db.FileFormatTxt)
-	job := testutil.SeedJob(t, q, file.ID, "fr")
-
-	// Create assignments: translate assigned to translator, review to reviewer
-	translateAssign, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: translateStepID, AssignedTo: &translatorID, Status: "in_progress",
-	})
-	if err != nil {
-		t.Fatalf("create translate assignment: %v", err)
-	}
-	_, err = q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: reviewStepID, AssignedTo: &reviewerID, Status: "pending",
-	})
-	if err != nil {
-		t.Fatalf("create review assignment: %v", err)
-	}
-	if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &translateAssign.ID}); err != nil {
-		t.Fatalf("set current step: %v", err)
-	}
-
-	// Step 1: Advance translate → review
-	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", job.ID), nil, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	// Step 2: Reviewer rejects → goes back to translate
-	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/reject", job.ID), nil, reviewerID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var rejectResp struct {
-		Data struct {
-			Status         string `json:"status"`
-			ReopenedStepID int64  `json:"reopened_step_id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &rejectResp)
-	if rejectResp.Data.Status != "rejected" {
-		t.Fatalf("expected status 'rejected', got %s", rejectResp.Data.Status)
-	}
-
-	// Verify: translate=in_progress (reopened), review=rejected
-	rec = testutil.DoRequest(t, router, "GET", fmt.Sprintf("/api/jobs/%d/workflow/steps", job.ID), nil, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var jobStepsResp struct {
-		Data []struct {
-			Status string `json:"status"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &jobStepsResp)
-	if len(jobStepsResp.Data) != 2 {
-		t.Fatalf("expected 2 steps, got %d", len(jobStepsResp.Data))
-	}
-	if jobStepsResp.Data[0].Status != "in_progress" {
-		t.Errorf("expected translate reopened (in_progress), got %s", jobStepsResp.Data[0].Status)
-	}
-	if jobStepsResp.Data[1].Status != "rejected" {
-		t.Errorf("expected review rejected, got %s", jobStepsResp.Data[1].Status)
-	}
 }
 
 // TestIntegrationAssignStep tests assigning a step to a different user.
@@ -526,73 +234,27 @@ func TestIntegrationAssignStep(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Register user
 	ownerID, tenantID := testutil.RegisterUser(t, db.New(pool), "assign-owner")
 
 	// Create another user to reassign to
-	newUser := testutil.SeedUserWithRole(t, q, tenantID, "assign-new@test.com", "pw", "member")
+	newUser := testutil.SeedUserWithRole(t, q, tenantID, "assign-new@test.com", "pw", "linguist")
+	testutil.SeedLanguagePair(t, q, tenantID, newUser.ID, "en", "es")
 	newUserID := newUser.ID
 
-	// Create template + steps
-	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
-		"workflow_id": testutil.LibraryWorkflow(t, q, tenantID),
-		"name":        "Assign Template",
-	}, ownerID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var tmplResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &tmplResp)
-
-	rec = testutil.DoRequest(t, router, "PUT", fmt.Sprintf("/api/templates/%d/workflow-steps", tmplResp.Data.ID), map[string]any{
-		"steps": []map[string]any{
-			testutil.LibraryStep(t, q, tenantID, "translate", map[string]any{"role_required": "member"}),
-		},
-	}, ownerID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var stepsResp struct {
-		Data []struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &stepsResp)
-
-	// Create project + file + job
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Assign Project",
-		"source_language":  "en",
-		"target_languages": []string{"es"},
-		"workflow_id":      testutil.LibraryWorkflow(t, q, tenantID),
-	}, ownerID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var projResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &projResp)
-
-	file := testutil.SeedFile(t, q, projResp.Data.ID, "assign.txt", db.FileFormatTxt)
+	project := testutil.SeedProject(t, q, tenantID, "Assign Project", "en", []string{"es"})
+	file := testutil.SeedFile(t, q, project.ID, "assign.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, file.ID, "es")
 
 	// Create step assignment assigned to owner
-	assign, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: stepsResp.Data[0].ID, AssignedTo: &ownerID, Status: "pending",
-	})
-	if err != nil {
-		t.Fatalf("create assignment: %v", err)
-	}
+	assignID := testutil.SeedWorkflow(t, q, project.SettingsProfileID, job.ID,
+		testutil.WorkflowStepSpec{Name: "translate", StepType: "human", Assignee: &ownerID, Status: "pending"})[0]
 
 	// Reassign to new user
-	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/steps/%d/assign", job.ID, assign.ID), map[string]any{
+	rec := testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/steps/%d/assign", job.ID, assignID), map[string]any{
 		"user_id": newUserID,
 	}, ownerID, tenantID)
 	testutil.AssertStatus(t, rec, http.StatusOK)
@@ -620,145 +282,20 @@ func TestIntegrationAssignStep(t *testing.T) {
 	}
 }
 
-// TestIntegrationRejectWithReason tests that a rejection reason is stored and returned.
-func TestIntegrationRejectWithReason(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
-	ctx := context.Background()
-
-	// Register translator
-	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "reason-translator")
-
-	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "reason-reviewer@test.com", "pw", "member")
-	reviewerID := reviewer.ID
-
-	// Create template + steps
-	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
-		"workflow_id": testutil.LibraryWorkflow(t, q, tenantID),
-		"name":        "Reason Template",
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var tmplResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &tmplResp)
-	templateID := tmplResp.Data.ID
-
-	rec = testutil.DoRequest(t, router, "PUT", fmt.Sprintf("/api/templates/%d/workflow-steps", templateID), map[string]any{
-		"steps": []map[string]any{
-			testutil.LibraryStep(t, q, tenantID, "translate", map[string]any{"role_required": "member"}),
-			testutil.LibraryStep(t, q, tenantID, "review", map[string]any{"role_required": "member"}),
-		},
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var stepsResp struct {
-		Data []struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &stepsResp)
-	translateStepID := stepsResp.Data[0].ID
-	reviewStepID := stepsResp.Data[1].ID
-
-	// Create project + file + job
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Reason Project",
-		"source_language":  "en",
-		"target_languages": []string{"fr"},
-		"workflow_id":      testutil.LibraryWorkflow(t, q, tenantID),
-	}, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	var projResp struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &projResp)
-
-	file := testutil.SeedFile(t, q, projResp.Data.ID, "reason.txt", db.FileFormatTxt)
-	job := testutil.SeedJob(t, q, file.ID, "fr")
-
-	// Create assignments
-	translateAssign, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: translateStepID, AssignedTo: &translatorID, Status: "in_progress",
-	})
-	if err != nil {
-		t.Fatalf("create translate assignment: %v", err)
-	}
-	_, err = q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-		JobID: job.ID, WorkflowStepID: reviewStepID, AssignedTo: &reviewerID, Status: "pending",
-	})
-	if err != nil {
-		t.Fatalf("create review assignment: %v", err)
-	}
-	if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &translateAssign.ID}); err != nil {
-		t.Fatalf("set current step: %v", err)
-	}
-
-	// Advance translate → review
-	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", job.ID), nil, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	// Reject with reason
-	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/reject", job.ID), map[string]string{
-		"reason": "translations are too literal",
-	}, reviewerID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var rejectResp struct {
-		Data struct {
-			Status string `json:"status"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &rejectResp)
-	if rejectResp.Data.Status != "rejected" {
-		t.Fatalf("expected status 'rejected', got %s", rejectResp.Data.Status)
-	}
-
-	// Verify rejection_reason via list job steps
-	rec = testutil.DoRequest(t, router, "GET", fmt.Sprintf("/api/jobs/%d/workflow/steps", job.ID), nil, translatorID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var jobStepsResp struct {
-		Data []struct {
-			StepName        string `json:"step_name"`
-			Status          string `json:"status"`
-			RejectionReason string `json:"rejection_reason"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &jobStepsResp)
-	if len(jobStepsResp.Data) != 2 {
-		t.Fatalf("expected 2 steps, got %d", len(jobStepsResp.Data))
-	}
-	// Review step (index 1) should have the rejection reason
-	if jobStepsResp.Data[1].RejectionReason != "translations are too literal" {
-		t.Errorf("expected rejection_reason 'translations are too literal', got %q", jobStepsResp.Data[1].RejectionReason)
-	}
-	if jobStepsResp.Data[1].Status != "rejected" {
-		t.Errorf("expected review step rejected, got %s", jobStepsResp.Data[1].Status)
-	}
-}
-
 // TestIntegrationDefaultAssigneeOnAdvance tests that advancing to the next step uses the default_assignee from the template.
 func TestIntegrationDefaultAssigneeOnAdvance(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Register translator
 	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "defassign-translator")
 
 	// Create reviewer who will be the default assignee
-	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "defassign-reviewer@test.com", "pw", "member")
+	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "defassign-reviewer@test.com", "pw", "linguist")
+	testutil.SeedLanguagePair(t, q, tenantID, reviewer.ID, "en", "de")
 	reviewerID := reviewer.ID
 
 	// Create template + workflow steps with default_assignee on review step
@@ -856,7 +393,7 @@ func TestIntegrationDefaultAssigneeOnAdvance(t *testing.T) {
 func TestIntegrationAssigneeOrManagerCanAdvance(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "Lock")
@@ -940,7 +477,7 @@ func TestIntegration_WorkflowHandlers_CrossTenantReturns404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A — owns the workflow + job + step assignments. Two members so
 	// the assign-step path has a valid in-tenant assignee target.
@@ -1117,7 +654,7 @@ func TestIntegration_WorkflowHandlers_CrossTenantReturns404(t *testing.T) {
 func TestIntegrationRejectSkipsAISteps(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "RejectAI")

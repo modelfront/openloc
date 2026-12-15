@@ -27,6 +27,8 @@ type locale struct {
 	// monthWords are month names that are also everyday words: with no year
 	// they count as dates only when they match the other side.
 	monthWords []string
+	// words are the numbers the language writes in words; nil when unknown.
+	words *langcode.NumberWords
 }
 
 // monthWords lists, by language, the month names that are also everyday
@@ -49,7 +51,7 @@ func localeFor(code string) locale {
 func buildLocale(code string) locale {
 	cl, ok := langcode.LocaleFor(code)
 	if !ok {
-		return locale{dateOrders: allOrders, hour12: true}
+		return locale{dateOrders: allOrders, hour12: true, words: langcode.NumberWordsFor(code)}
 	}
 	l := locale{
 		known:       true,
@@ -61,6 +63,7 @@ func buildLocale(code string) locale {
 		pm:          cl.PM,
 		months:      cl.Months,
 		monthWords:  monthWords[langcode.BaseLang(langcode.Normalize(code))],
+		words:       langcode.NumberWordsFor(code),
 	}
 	l.decimal = langcode.DecimalSeparator(code)
 	switch normRune(cl.Group) {

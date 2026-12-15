@@ -18,13 +18,15 @@ SELECT * FROM invites WHERE email = $1 AND tenant_id = $2 AND accepted_at IS NUL
 
 -- name: ListInvitesByTenant :many
 -- Leaves the token out: only the invite email carries it. roles is the set the
--- caller may handle (invite.handledRoles); pending_only leaves out the
+-- caller may handle (invite.handledRoles), narrowed to one People list
+-- (Group); kind keeps one kind of invite; pending_only leaves out the
 -- accepted invites, which ListAcceptedInvitesPage pages.
 SELECT i.id, i.tenant_id, i.email, i.role, i.kind, i.vendor_org_name, i.invited_by,
        i.accepted_at, i.expires_at, i.created_at, u.name AS invited_by_name
 FROM invites i
 JOIN users u ON u.id = i.invited_by
 WHERE i.tenant_id = @tenant_id AND i.role = ANY(@roles::text[])
+  AND (sqlc.narg('kind')::text IS NULL OR i.kind = sqlc.narg('kind')::text)
   AND (NOT @pending_only::bool OR i.accepted_at IS NULL)
 ORDER BY i.created_at DESC;
 
@@ -36,6 +38,7 @@ SELECT i.id, i.tenant_id, i.email, i.role, i.kind, i.vendor_org_name, i.invited_
        i.accepted_at, i.expires_at, i.created_at, count(*) OVER () AS total
 FROM invites i
 WHERE i.tenant_id = @tenant_id AND i.accepted_at IS NOT NULL AND i.role = ANY(@roles::text[])
+  AND (sqlc.narg('kind')::text IS NULL OR i.kind = sqlc.narg('kind')::text)
   AND (sqlc.narg('q')::text IS NULL
        OR strpos(lower(i.email), lower(sqlc.narg('q')::text)) > 0
        OR strpos(lower(coalesce(i.vendor_org_name, '')), lower(sqlc.narg('q')::text)) > 0)

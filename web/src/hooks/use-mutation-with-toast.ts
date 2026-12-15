@@ -14,7 +14,9 @@ interface MutationWithToastOptions<TData, TVariables> {
    * of notice itself.
    */
   successMessage: string | ((data: TData, vars: TVariables) => string | null)
-  errorMessage?: string
+  /** Put before the error's own text: fixed, or a function of the variables
+   *  when it names what failed ("Could not add x@example.com"). */
+  errorMessage?: string | ((vars: TVariables) => string)
   /** Set false when the caller renders the rejection itself (e.g. inline in a
    *  dialog via `mutateAsync`) so the user does not see it twice. A function
    *  decides per error: false for the errors `onError` already announces. */
@@ -62,7 +64,8 @@ export function useMutationWithToast<TData = unknown, TVariables = void>({
       // client for every mutation (main.tsx).
       const show = typeof errorToast === 'function' ? errorToast(err) : errorToast
       if (!show || isDemoReadOnly(err)) return
-      toast.error(errorMessage ? `${errorMessage}: ${err.message}` : err.message)
+      const prefix = typeof errorMessage === 'function' ? errorMessage(vars) : errorMessage
+      toast.error(prefix ? `${prefix}: ${err.message}` : err.message)
     },
   })
 }

@@ -75,6 +75,24 @@ export function awaitPropagation(
   return pending ? pending.catch(() => new Map<number, string>()) : Promise.resolve(new Map());
 }
 
+/** Whether a propagation is in flight in `editorId`. */
+export function hasEditorPropagations(editorId: EditorId): boolean {
+  const prefix = keyFor(editorId, '');
+  for (const k of inFlight.keys()) if (k.startsWith(prefix)) return true;
+  return false;
+}
+
+/**
+ * Resolves once every propagation in flight in `editorId` when it is called
+ * has settled (cache patched); at once when there is none. A failed one never
+ * blocks it.
+ */
+export async function awaitEditorPropagations(editorId: EditorId): Promise<void> {
+  const prefix = keyFor(editorId, '');
+  const pending = [...inFlight].filter(([k]) => k.startsWith(prefix)).map(([, p]) => p.catch(() => undefined));
+  await Promise.all(pending);
+}
+
 /**
  * Wait for any in-flight propagation to `sourceText` to settle, then adopt the
  * post-propagation `updated_at` into `baselineRef` so the save can't 409

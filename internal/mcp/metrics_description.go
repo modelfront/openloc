@@ -15,9 +15,16 @@ import (
 	"openloc/internal/metrics"
 )
 
-// queryMetricsDescription builds the tool description from the live registry.
-func queryMetricsDescription() string {
-	defs := metrics.Definitions()
+// queryMetricsDescription builds the tool description from the live registry,
+// for the scope a tier reads: a vendor org's own work in its client's
+// projects names only the measures and dimensions that scope serves, and no
+// labels.
+func queryMetricsDescription(vendor bool) string {
+	var sc metrics.Scope
+	if vendor {
+		sc.VendorID = 1
+	}
+	defs := sc.Definitions()
 	names := make([]string, 0, len(defs))
 	for name := range defs {
 		names = append(names, name)
@@ -31,9 +38,16 @@ func queryMetricsDescription() string {
 		"'how much / how many over time' question.\n\nMeasures:\n")
 	for _, name := range names {
 		fmt.Fprintf(&b, "- %s: %s Group or split by: %s.\n",
-			name, defs[name], strings.Join(metrics.DimensionsFor(name), ", "))
+			name, defs[name], strings.Join(sc.DimensionsFor(name), ", "))
 	}
-	b.WriteString("\nEvery measure also accepts the time grains day, week and month as dimensions.\n\n")
+	if vendor {
+		b.WriteString("\nEvery measure also accepts the time grains day, week and month as dimensions. " +
+			"In a vendor organization the numbers are your own people's work in the client's projects.\n\n")
+	} else {
+		b.WriteString("\nEvery measure also accepts the time grains day, week and month as dimensions, " +
+			"and any project label as a dimension or filter: `label:<id>`, with the label id from " +
+			"openloc_list_labels (the built-in Domain label, or the organization's own).\n\n")
+	}
 
 	// Behaviour the model cannot infer from the vocabulary. Without this it
 	// reports a capped or re-bucketed answer as if it were the whole picture —

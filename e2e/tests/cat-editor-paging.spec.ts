@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { authHeaders, createIsolatedCATJob, fillEditorExactly, login, segmentEditor, waitForSegmentGridToSettle } from "./helpers";
+import { authHeaders, createIsolatedCATJob, fillEditorExactly, login, openFindStrip, segmentEditor, segmentRow, waitForSegmentGridToSettle, deleteProjectForGood } from "./helpers";
 
 /**
  * The CAT editor loads a small index of every segment, then the text of the
@@ -32,7 +32,7 @@ async function segmentIds(page: Page, jobId: number, token: string | null): Prom
   return (await res.json()).data.segment_ids;
 }
 
-const row = (page: Page, idx: number) => page.locator(`[data-segment-idx="${idx}"]`);
+const row = segmentRow;
 
 test.describe("CAT editor paging, search and deep links", () => {
   let projectIds: number[] = [];
@@ -44,7 +44,7 @@ test.describe("CAT editor paging, search and deep links", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 
@@ -66,8 +66,9 @@ test.describe("CAT editor paging, search and deep links", () => {
     });
     await job.navigateToEditor(/find shortcut first line/);
 
+    // The Find and replace strip is closed; the shortcut opens it on the Find field.
     const search = page.getByTestId("segment-search");
-    await expect(search).not.toBeFocused();
+    await expect(search).toBeHidden();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(search).toBeFocused();
   });
@@ -83,7 +84,7 @@ test.describe("CAT editor paging, search and deep links", () => {
     // The match is far below the first pages, so only the server can find it.
     expect(requested.flat()).not.toContain(ids[target - 1]);
 
-    const search = page.getByTestId("segment-search");
+    const search = await openFindStrip(page);
     await search.fill(`line ${target} of`);
     await expect(search).toHaveValue(`line ${target} of`);
     const answered = page.waitForResponse(r => r.url().includes(`/api/jobs/${job.jobId}/editor/search?`) && r.ok());
@@ -114,6 +115,39 @@ test.describe("CAT editor paging, search and deep links", () => {
     await page.goto(`/projects/${job.projectId}/jobs/${job.jobId}/edit?seg=${ids[far]}`);
     await expect(row(page, far).getByTestId("segment-editor")).toBeVisible({ timeout: 10_000 });
     await expect(row(page, far)).toContainText(lineText(far + 1));
+  });
+
+  test("rows whose text arrives while a link scrolls to its segment never overlap", async ({ page }) => {
+    test.setTimeout(30_000);
+    // Tall rows above the linked one: their text arrives (and they grow from
+    // the loading placeholder) while the editor scrolls down to the segment.
+    // One sentence each (commas, no full stops), so a line is one segment.
+    const tall = (n: number) => `Tall row ${n}, ` + "a long clause that wraps over several lines of the source column, ".repeat(5).trim();
+    const lines = Array.from({ length: 30 }, (_, i) => (i < 14 ? tall(i + 1) : `Short row ${i + 1}`));
+    const job = await createIsolatedCATJob(page, {
+      fileName: `deep-link-overlap-${Date.now()}.txt`,
+      content: lines.join("\n") + "\n",
+      qaProfile: null,
+      onCreated: id => projectIds.push(id),
+    });
+    const ids = await segmentIds(page, job.jobId, job.token);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route(ROWS, async route => {
+      await new Promise(r => setTimeout(r, 250));
+      await route.continue();
+    });
+    await page.goto(`/projects/${job.projectId}/jobs/${job.jobId}/edit?seg=${ids[16]}`);
+    await expect(row(page, 16).getByTestId("segment-editor")).toBeVisible({ timeout: 10_000 });
+    await expect(row(page, 3)).toContainText("Tall row 4,");
+
+    // Largest overlap between a row and the one under it, in px.
+    const worstOverlap = () => page.locator("[data-segment-idx]").evaluateAll(els => {
+      const boxes = els.map(e => e.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      let worst = 0;
+      for (let i = 0; i + 1 < boxes.length; i++) worst = Math.max(worst, boxes[i].bottom - boxes[i + 1].top);
+      return worst;
+    });
+    await expect.poll(worstOverlap, { message: "a row overlaps the next one", timeout: 3000 }).toBeLessThanOrEqual(0.5);
   });
 
   test("scrolling far loads the rows in pages, and a late row can be edited and confirmed", async ({ page }) => {
@@ -184,7 +218,7 @@ test.describe("CAT editor paging, search and deep links", () => {
 
     // With a search that keeps only segment 5, segment 280 is hidden.
     await page.keyboard.press("Escape");
-    const search = page.getByTestId("segment-search");
+    const search = await openFindStrip(page);
     await search.fill("line 5 of");
     const answered = page.waitForResponse(r => r.url().includes(`/api/jobs/${job.jobId}/editor/search?`) && r.ok());
     await search.press("Enter");

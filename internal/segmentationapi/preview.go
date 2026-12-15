@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"openloc/internal/httputil"
+	"openloc/internal/parser"
 	"openloc/internal/segmentation"
 )
 
@@ -41,6 +42,7 @@ func (s *Service) Preview(ctx context.Context, tenantID int64, in PreviewInput) 
 	if err != nil {
 		return Preview{}, tooCostly(err)
 	}
+	keepListMarkers(in.Text, decisions)
 	ranges := segmentation.Ranges(in.Text, decisions)
 	out := Preview{Segments: []string{}, Pieces: []PreviewPiece{}}
 	for _, r := range ranges {
@@ -58,6 +60,21 @@ func (s *Service) Preview(ctx context.Context, tenantID int64, in PreviewInput) 
 	}
 	out.Pieces = append(out.Pieces, PreviewPiece{Text: in.Text[prev:]})
 	return out, nil
+}
+
+// keepListMarkers turns a break right after a list marker that opens a line
+// into no break, as the parsers split a new file (each line of the sample
+// stands for a block).
+func keepListMarkers(text string, decisions []segmentation.Decision) {
+	for i, d := range decisions {
+		if !d.Break {
+			continue
+		}
+		lineStart := strings.LastIndexByte(text[:d.Pos], '\n') + 1
+		if parser.IsLeadingListMarker(text[lineStart:d.Pos]) {
+			decisions[i] = segmentation.Decision{Pos: d.Pos, Break: false, Source: segmentation.SourceListMarker}
+		}
+	}
 }
 
 // tooCostly turns the engine's work-budget error into a client error.

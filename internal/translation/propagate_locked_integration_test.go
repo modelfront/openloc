@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Confirming copies the translation to every identical-source segment except
@@ -16,7 +17,7 @@ import (
 func TestIntegrationPropagate_SkipsLockedSiblings(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "propagate-locked")

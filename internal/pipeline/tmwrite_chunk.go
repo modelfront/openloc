@@ -2,7 +2,10 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	db "openloc/internal/database/sqlcgen"
 )
@@ -18,6 +21,40 @@ type tmEntryWrite struct {
 	source, target         string
 	sourceRich, targetRich string
 	prevHash, nextHash     string
+}
+
+// tmEntryOwner is the project an entry is written for and whether it is
+// pending (leveraged only inside that project) or confirmed (leveraged by
+// every project).
+type tmEntryOwner struct {
+	projectID int64
+	status    db.TmEntryStatus
+}
+
+// confirmStatus is the status a person's confirm writes: pending while the
+// job can still complete, which promotes it; confirmed once the job has
+// completed, as a job without a workflow stays editable after completion and
+// no completion follows to promote the edit.
+func (s *Service) confirmStatus(ctx context.Context, fileID int64, targetLang string) (db.TmEntryStatus, error) {
+	job, err := s.queries.GetJobByFileAndLang(ctx, db.GetJobByFileAndLangParams{FileID: fileID, TargetLanguage: targetLang})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.TmEntryStatusPending, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get job: %w", err)
+	}
+	if job.Status == "completed" {
+		return db.TmEntryStatusConfirmed, nil
+	}
+	return db.TmEntryStatusPending, nil
+}
+
+// tmWriteMeta is everything about a TM write besides the entry itself.
+type tmWriteMeta struct {
+	tmEntryOwner
+	updatedBy string
+	changedBy *int64
+	reason    string
 }
 
 // tmChunkFailure is one segment a TM refused.
@@ -36,7 +73,7 @@ type tmChunkFailure struct {
 // segments one by one. When the chunk fails, its segments are written one
 // transaction each, so a segment the TM refuses holds back only itself and its
 // error is reported for it. Returns the segments saved.
-func (s *Service) upsertTMChunk(ctx context.Context, tmID int64, sourceLang, targetLang, updatedBy string, changedBy *int64, reason string, chunk []tmEntryWrite) (int, []tmChunkFailure) {
+func (s *Service) upsertTMChunk(ctx context.Context, tmID int64, sourceLang, targetLang string, m tmWriteMeta, chunk []tmEntryWrite) (int, []tmChunkFailure) {
 	sources := make([]string, len(chunk))
 	for i, w := range chunk {
 		sources[i] = w.source
@@ -50,7 +87,8 @@ func (s *Service) upsertTMChunk(ctx context.Context, tmID int64, sourceLang, tar
 		for _, round := range roundsBySource(chunk) {
 			p := db.UpsertTMPipelineEntriesParams{
 				TmID: tmID, SourceLanguage: sourceLang, TargetLanguage: targetLang,
-				UpdatedBy: updatedBy, ChangedByUserID: changedBy, ChangeReason: reason,
+				UpdatedBy: m.updatedBy, ChangedByUserID: m.changedBy, ChangeReason: m.reason,
+				Status: m.status, ProjectID: &m.projectID,
 				SourceTexts:      make([]string, len(round)),
 				TargetTexts:      make([]string, len(round)),
 				SourceRichTexts:  make([]string, len(round)),
@@ -76,7 +114,7 @@ func (s *Service) upsertTMChunk(ctx context.Context, tmID int64, sourceLang, tar
 	saved := 0
 	var refused []tmChunkFailure
 	for _, w := range chunk {
-		if err := s.upsertTMWithHistory(ctx, tmID, sourceLang, targetLang, w.source, w.target, w.sourceRich, w.targetRich, updatedBy, changedBy, reason, w.prevHash, w.nextHash); err != nil {
+		if err := s.upsertTMWithHistory(ctx, tmID, sourceLang, targetLang, w, m); err != nil {
 			refused = append(refused, tmChunkFailure{translationID: w.translationID, err: err})
 			continue
 		}

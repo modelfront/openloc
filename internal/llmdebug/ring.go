@@ -2,6 +2,7 @@ package llmdebug
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -36,6 +37,7 @@ func (r *Ring) Record(ctx context.Context, e Entry) {
 		e.Time = time.Now()
 	}
 	e.Seq = r.nextSeq
+	e.ID = strconv.FormatUint(e.Seq, 10)
 	r.nextSeq++
 	r.buf = append(r.buf, e)
 	if len(r.buf) > r.capacity {
@@ -73,4 +75,30 @@ func (r *Ring) Snapshot(context.Context) ([]Entry, bool) {
 		out[len(r.buf)-1-i] = e
 	}
 	return out, true
+}
+
+// TenantSnapshot returns one org's buffered entries, newest first. Implements
+// Log.
+func (r *Ring) TenantSnapshot(ctx context.Context, tenantID int64) ([]Entry, bool) {
+	all, _ := r.Snapshot(ctx)
+	out := make([]Entry, 0, len(all))
+	for _, e := range all {
+		if e.TenantID == tenantID {
+			out = append(out, e)
+		}
+	}
+	return out, true
+}
+
+// Call returns the buffered entry with this id, or ErrCallNotFound once it
+// has been evicted. Implements Log.
+func (r *Ring) Call(_ context.Context, id string) (Entry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.buf {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return Entry{}, ErrCallNotFound
 }

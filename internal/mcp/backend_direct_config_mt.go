@@ -11,8 +11,6 @@ import (
 	"openloc/internal/aiprompt"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
-	"openloc/internal/logging"
-	"openloc/internal/mt"
 	"openloc/internal/mtengine"
 	"openloc/internal/settings"
 )
@@ -58,10 +56,16 @@ func configPlural(n int64, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-func configMTEngineOut(e db.MtEngine) MTEngine {
+// mtTypes reads the tenant's installed MT engine types.
+func (b *directBackend) mtTypes(ctx context.Context) (mtengine.Types, error) {
+	tenantID, _ := scope(ctx)
+	return mtengine.LoadTypes(ctx, b.q, tenantID)
+}
+
+func configMTEngineOut(e db.MtEngine, types mtengine.Types) MTEngine {
 	out := MTEngine{
 		MTEngineID: e.ID, Name: e.Name, EngineType: e.EngineType,
-		TypeName: mtengine.DisplayType(e.EngineType), Enabled: e.Enabled,
+		TypeName: types.Name(e.EngineType), Enabled: e.Enabled,
 		Settings: mtengine.DecodeSettings(e.Settings), Unusable: string(mtengine.Health(e)),
 		ProvisionedBy: mtengine.ProvisionedBy(e),
 	}
@@ -77,15 +81,23 @@ func (b *directBackend) ListMTEngines(ctx context.Context, _ ListMTEnginesIn) (M
 	if err != nil {
 		return MTEngineList{}, fmt.Errorf("list MT engines: %w", err)
 	}
+	types, err := b.mtTypes(ctx)
+	if err != nil {
+		return MTEngineList{}, err
+	}
 	out := MTEngineList{Engines: make([]MTEngine, 0, len(rows))}
 	for _, e := range rows {
-		out.Engines = append(out.Engines, configMTEngineOut(e))
+		out.Engines = append(out.Engines, configMTEngineOut(e, types))
 	}
 	return out, nil
 }
 
-func (b *directBackend) GetMTEngineCatalog(_ context.Context, _ GetMTEngineCatalogIn) (MTEngineCatalog, error) {
-	entries := mtengine.Catalog()
+func (b *directBackend) GetMTEngineCatalog(ctx context.Context, _ GetMTEngineCatalogIn) (MTEngineCatalog, error) {
+	types, err := b.mtTypes(ctx)
+	if err != nil {
+		return MTEngineCatalog{}, err
+	}
+	entries := types.Buildable()
 	out := MTEngineCatalog{Types: make([]MTEngineType, 0, len(entries))}
 	for _, c := range entries {
 		out.Types = append(out.Types, MTEngineType{
@@ -104,24 +116,21 @@ func (b *directBackend) ListMTLanguages(ctx context.Context, in ListMTLanguagesI
 	if err != nil {
 		return MTLanguageList{}, configErr(err)
 	}
-	// Without a usable key the engine still has a static catalog to show.
-	apiKey, apiURL, credErr := mtengine.Credential(e, b.dec)
-	if credErr != nil {
-		logging.Warn(ctx, credErr, "MT engine credential unavailable for a catalog read",
-			"mt-languages-credential-failed", logging.Engine(e.EngineType))
-	}
-	cat := mt.SupportedLanguages(ctx, mt.CatalogEngine(e.EngineType, apiKey, apiURL, nil))
-	return MTLanguageList{MTEngineID: e.ID, Catalog: cat}, nil
+	return MTLanguageList{MTEngineID: e.ID, Catalog: b.mtLangs.Catalog(ctx, tenantID, e)}, nil
 }
 
 // CreateMTEngine builds only the types this deployment supplies. A DeepL or
 // Google engine spends a provider key, and choosing or entering a key stays in
-// AI settings.
+// Integrations.
 func (b *directBackend) CreateMTEngine(ctx context.Context, in CreateMTEngineIn) (MTEngine, error) {
 	tenantID, _ := scope(ctx)
-	if mtengine.NeedsToken(in.EngineType) {
-		return MTEngine{}, invalidf("%s needs a provider key, so it is created in AI settings, not here — pick a type whose needs_key is false from openloc_get_mt_engine_catalog",
-			mtengine.DisplayType(in.EngineType))
+	types, err := b.mtTypes(ctx)
+	if err != nil {
+		return MTEngine{}, err
+	}
+	if t, ok := types.Find(in.EngineType); ok && t.NeedsToken {
+		return MTEngine{}, invalidf("%s needs a provider key, so it is created after adding the key on Integrations, not here — pick a type whose needs_key is false from openloc_get_mt_engine_catalog",
+			t.Name)
 	}
 	e, err := mtengine.Create(ctx, b.q, tenantID, mtengine.CreateInput{
 		Name: in.Name, EngineType: in.EngineType, Enabled: in.Enabled, Settings: in.Settings,
@@ -129,7 +138,7 @@ func (b *directBackend) CreateMTEngine(ctx context.Context, in CreateMTEngineIn)
 	if err != nil {
 		return MTEngine{}, configErr(err)
 	}
-	return configMTEngineOut(e), nil
+	return configMTEngineOut(e, types), nil
 }
 
 func (in UpdateMTEngineIn) service() mtengine.UpdateInput {
@@ -165,7 +174,11 @@ func (b *directBackend) UpdateMTEngine(ctx context.Context, in UpdateMTEngineIn)
 	if err != nil {
 		return MTEngine{}, configErr(err)
 	}
-	return configMTEngineOut(e), nil
+	types, err := b.mtTypes(ctx)
+	if err != nil {
+		return MTEngine{}, err
+	}
+	return configMTEngineOut(e, types), nil
 }
 
 func (b *directBackend) PreviewDeleteMTEngine(ctx context.Context, in DeleteMTEngineIn) (Preview, error) {

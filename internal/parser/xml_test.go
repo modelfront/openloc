@@ -698,7 +698,7 @@ func TestXMLCrossReferenceWordCount(t *testing.T) {
 	if len(segments) != 1 {
 		t.Fatalf("got %d segments, want 1", len(segments))
 	}
-	withRefsCount := wordcount.CountWords(segments[0].Text)
+	withRefsCount := wordcount.CountWords(segments[0].Text, wordcount.Options{})
 
 	// The same sentence with the reference text authored inline. The delta is
 	// the words that are not billed.
@@ -706,7 +706,7 @@ func TestXMLCrossReferenceWordCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse inline: %v", err)
 	}
-	inlineCount := wordcount.CountWords(inline[0].Text)
+	inlineCount := wordcount.CountWords(inline[0].Text, wordcount.Options{})
 
 	if withRefsCount >= inlineCount {
 		t.Errorf("cross-references are still billed: %d words with refs vs %d inline (%q)",

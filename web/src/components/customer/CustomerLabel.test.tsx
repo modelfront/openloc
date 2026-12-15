@@ -11,6 +11,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CustomerLabel } from './CustomerLabel'
+import { expectTooltip } from '@/test/tooltip'
 import type { Customer } from '../../api'
 
 afterEach(() => cleanup())
@@ -57,7 +58,7 @@ describe('CustomerLabel', () => {
     expect(el.className).not.toMatch(/rose/)
   })
 
-  it('renders italic rose "(deleted)" when id is set but customers list excludes it', () => {
+  it('renders italic rose "(deleted)" when id is set but customers list excludes it', async () => {
     // The backend's listCustomers query already filters out soft-deleted
     // rows, so a project's customer_id pointing at a row not in the list
     // means the customer was tombstoned after the project linked.
@@ -67,7 +68,7 @@ describe('CustomerLabel', () => {
     expect(el.className).toMatch(/italic/)
     expect(el.className).toMatch(/rose/)
     // Tooltip steers the admin toward the fix path.
-    expect(el).toHaveAttribute('title', expect.stringMatching(/deleted/i))
+    await expectTooltip(el, /deleted.*re-pick or clear/i)
   })
 
   it('renders a quiet placeholder ("…") while customers query is still loading', () => {

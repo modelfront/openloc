@@ -17,8 +17,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu'
+import { Hint } from './ui/tooltip'
 
-const ROLES = ['owner', 'admin', 'project_manager', 'linguist']
+const ROLES = ['owner', 'admin', 'project_manager', 'linguist', 'customer']
 
 export function RoleSwitcher() {
   const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
@@ -34,14 +35,15 @@ export function RoleSwitcher() {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        title="Dev: switch role"
-        data-testid="role-switcher"
-        className="flex items-center gap-1 rounded-md border border-dashed border-amber-400/70 px-2 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400 transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/40"
-      >
-        <Wrench className="w-3 h-3" />
-        {current ?? '…'}
-      </DropdownMenuTrigger>
+      <Hint label="Dev: switch role">
+        <DropdownMenuTrigger
+          data-testid="role-switcher"
+          className="flex items-center gap-1 rounded-md border border-dashed border-amber-400/70 px-2 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400 transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/40"
+        >
+          <Wrench className="w-3 h-3" />
+          {current ?? '…'}
+        </DropdownMenuTrigger>
+      </Hint>
       <DropdownMenuContent>
         <div className="px-2 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400">Switch role (dev)</div>
         <DropdownMenuSeparator />

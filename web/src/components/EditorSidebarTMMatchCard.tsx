@@ -7,7 +7,9 @@ import { SegmentText, historyKindColor } from './SegmentRow.shared'
 import { LanguageCode } from '@/components/ui/language-code'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { chipSurfaceClass, chipSurfaceHoverClass, chipTextClass } from '@/components/ui/chip'
+import { TMPendingChip, TMPlaceablesChip, TMReversedChip, TM_ENTRY_PRESETS } from '@/components/ui/chip-presets'
 import { cn } from '@/lib/utils'
+import { Hint } from '@/components/ui/tooltip'
 
 interface Props {
   match: TMMatch
@@ -32,6 +34,9 @@ export function EditorSidebarTMMatchCard({ match: m, index: i, stale, sourceText
   const breakdown = tmScoreBreakdown(m)
   const stamps = tmEntryStamps(m)
   const description = [
+    ...(m.pending ? [TM_ENTRY_PRESETS.pending.title] : []),
+    ...(m.reversed ? [TM_ENTRY_PRESETS.reversed.title] : []),
+    ...(m.placeables_replaced ? [TM_ENTRY_PRESETS.placeables.title] : []),
     ...(breakdown ? [`${breakdown.textPercent}% text match`, ...breakdown.lines.map(tmPenaltyLineText)] : []),
     `Created ${stamps.created}`,
   ].join('; ')
@@ -53,13 +58,16 @@ export function EditorSidebarTMMatchCard({ match: m, index: i, stale, sourceText
       onMouseLeave={() => onMatchHover?.(null)}
       onFocus={() => { setFocused(true); if (!stale) onMatchHover?.(m.source_text) }}
       onBlur={() => { setFocused(false); onMatchHover?.(null) }}
-      title={stale ? 'Loading matches for this segment…' : `${modKey}+${i + 1} to insert`}
+      tooltip={stale ? 'Loading matches for this segment…' : `${modKey}+${i + 1} to insert`}
     >
       <span className="flex items-center gap-1.5 mb-0.5 min-w-0">
         <span className="inline-flex shrink-0 items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-gray-600 text-[9px] font-bold text-gray-600 dark:text-gray-300">{i + 1}</span>
         {breakdown && !stale
           ? <MatchScore pct={pct} breakdown={breakdown} open={focused} />
           : <span className="text-[10px] font-bold" data-testid="tm-match-percent">{pct}%</span>}
+        {m.pending && <TMPendingChip className="shrink-0" />}
+        {m.reversed && <TMReversedChip className="shrink-0" />}
+        {!!m.placeables_replaced && <TMPlaceablesChip className="shrink-0" />}
         <span className="text-[9px] text-gray-400 ml-auto shrink-0 truncate max-w-[80px]">{m.tm_name}</span>
       </span>
       <span id={descriptionId} hidden>{description}</span>
@@ -74,21 +82,23 @@ export function EditorSidebarTMMatchCard({ match: m, index: i, stale, sourceText
  * the colour of the grid's Match chip for its percent (exact green, fuzzy
  * yellow), dimmed and inert while it describes another segment.
  */
-export function MatchCardButton({ percent, stale, className, ...props }: ComponentProps<'button'> & { percent: number; stale: boolean }) {
+export function MatchCardButton({ percent, stale, className, tooltip, ...props }: Omit<ComponentProps<'button'>, 'title'> & { percent: number; stale: boolean; tooltip?: string }) {
   const color = historyKindColor('tm', percent)
   return (
-    // eslint-disable-next-line no-restricted-syntax -- whole-card target, not an action button
-    <button
-      type="button"
-      {...props}
-      className={cn(
-        'block w-full text-left rounded border px-2 py-1.5',
-        chipSurfaceClass(color),
-        chipTextClass(color),
-        stale ? 'cursor-default' : ['cursor-pointer hover:ring-1 hover:ring-ring', chipSurfaceHoverClass(color)],
-        className,
-      )}
-    />
+    <Hint label={tooltip}>
+      {/* eslint-disable-next-line no-restricted-syntax -- whole-card target, not an action button */}
+      <button
+        type="button"
+        {...props}
+        className={cn(
+          'block w-full text-left rounded border px-2 py-1.5',
+          chipSurfaceClass(color),
+          chipTextClass(color),
+          stale ? 'cursor-default' : ['cursor-pointer hover:ring-1 hover:ring-ring', chipSurfaceHoverClass(color)],
+          className,
+        )}
+      />
+    </Hint>
   )
 }
 

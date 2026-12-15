@@ -35,3 +35,9 @@ export function useMediaQuery(query: string): boolean {
 
   return matches
 }
+
+/** Narrower than the md breakpoint (768px): a phone. */
+export const PHONE_MEDIA_QUERY = '(max-width: 767px)'
+
+/** Whether the window is phone-sized; see PHONE_MEDIA_QUERY. */
+export const useIsPhone = () => useMediaQuery(PHONE_MEDIA_QUERY)

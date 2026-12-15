@@ -41,7 +41,16 @@ export interface AIPromptInput {
   segment_context: string[]
   /** Replace-all: whatever is sent becomes the prompt's whole set. */
   language_additions: LanguageAddition[]
+  /** Read-only context sent beside each batch. */
+  document_context: DocumentContextMode
+  /** For `neighbors`: segments before and after the batch, 1–10. */
+  neighbor_count: number
+  /** TM matches per segment when `tm_match` is on, 1–5. */
+  tm_match_limit: number
 }
+
+/** Mirrors segmentprompt.DocumentModes in Go. */
+export type DocumentContextMode = 'none' | 'neighbors' | 'file'
 
 export const listAIPrompts = () =>
   request<{ data: AIPromptWithAdditions[] }>('/ai/prompts').then(r => r.data)
@@ -89,6 +98,10 @@ export interface AIPromptPreviewInput {
    * reply shape enforced by the provider.
    */
   model?: string
+  /** The draft's document context; omitted means none. */
+  document_context?: DocumentContextMode
+  /** An engine row's stored settings: they decide the batch limits returned. */
+  settings?: Record<string, unknown>
 }
 
 export interface AIPromptPreview {
@@ -104,6 +117,12 @@ export interface AIPromptPreview {
    *  a schema is assumed, because the shape follows from the mode. */
   schema_enforced: boolean
   output_schema?: Record<string, unknown>
+  /** A sample of the read-only context message sent before each batch; empty
+   *  when the prompt sends none. */
+  document_preview: string
+  /** The most segments and characters one request carries. */
+  batch_segments: number
+  batch_chars: number
 }
 
 export const previewAIPrompt = (input: AIPromptPreviewInput) =>

@@ -18,7 +18,7 @@ func TestIntegrationProjectCreateMTRouterTriState(t *testing.T) {
 	f, cleanup := newDraftFixture(t, "MTRouterTriState")
 	defer cleanup()
 	ctx := context.Background()
-	engine := testutil.SeedMTEngine(t, f.q, f.tenant.ID, "Engine", "libretranslate")
+	engine := testutil.SeedMTEngine(t, f.q, f.tenant.ID, "Engine", "mock")
 	tmpl := testutil.SeedTemplate(t, f.q, f.tenant.ID, "Template with router")
 	routerID := testutil.SeedMTRouterForProfile(t, f.q, f.tenant.ID, tmpl.SettingsProfileID, &engine.ID, nil)
 

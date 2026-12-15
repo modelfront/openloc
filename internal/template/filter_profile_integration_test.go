@@ -12,12 +12,13 @@ import (
 
 	"openloc/internal/filterprofile"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationTemplateFilterProfiles(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterTemplate")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-template.test", "pass")
 	plain := testutil.BuiltinFilterProfile(t, q, "builtin:json_i18n-plain@1")
@@ -119,7 +120,7 @@ func TestIntegrationTemplateFilterProfiles(t *testing.T) {
 func TestIntegrationTemplateFilterProfiles_OtherTenantRefused(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterTemplateRefused")
 	other := testutil.SeedTenant(t, q, "FilterTemplateRefusedOther")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-template-refused.test", "pass")

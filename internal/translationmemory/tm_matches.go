@@ -10,7 +10,10 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/label"
 	"openloc/internal/logging"
+	"openloc/internal/placeable"
+	"openloc/internal/ptr"
 	settingspkg "openloc/internal/settings"
 )
 
@@ -41,20 +44,27 @@ type JobTMMatch struct {
 	// Penalties explains how Percent falls short of the text similarity;
 	// absent when nothing docked the match.
 	Penalties []Penalty `json:"penalties,omitempty"`
+	// Pending marks an entry confirmed in this project but not final yet:
+	// only this project is offered it until its job completes.
+	Pending bool `json:"pending"`
+	// Reversed marks an entry of a TM used in the reverse language pair,
+	// shown in the project's direction.
+	Reversed bool `json:"reversed"`
+	// PlaceablesReplaced is how many of the entry's placeables TargetText and
+	// TargetRichText took from the segment (placeable.Adapt); absent when the
+	// target is the entry's own.
+	PlaceablesReplaced int `json:"placeables_replaced,omitempty"`
 	// TMEntryID is the matched entry; the panel's insert token carries it.
 	TMEntryID int64 `json:"-"`
 }
-
-// errAllTMsFailed: every TM lookup errored — reported instead of a deceptive
-// empty list, so "the DB is broken" is not read as "no matches".
-var errAllTMsFailed = errors.New("every TM lookup failed")
 
 // JobTMMatches returns the best fuzzy TM matches for sourceText across the TMs
 // assigned to the job's project for its language pair, scored through the
 // same HitScore / HitPercent as pre-translation. translationID names the
 // segment looked up for (0: none), which lets an exact match score 101% in
 // context. The job, file and project are resolved tenant-scoped;
-// pgx.ErrNoRows when any is outside the tenant.
+// pgx.ErrNoRows when any is outside the tenant. A search that cannot run is a
+// tmsearch.UnavailableError, never an empty list.
 func (h *Handler) JobTMMatches(ctx context.Context, tenantID, jobID int64, sourceText string, translationID int64) ([]JobTMMatch, error) {
 	job, err := h.queries.GetJobTenant(ctx, db.GetJobTenantParams{ID: jobID, TenantID: tenantID})
 	if err != nil {
@@ -74,7 +84,10 @@ func (h *Handler) JobTMMatches(ctx context.Context, tenantID, jobID int64, sourc
 		SourceLanguage:    project.SourceLanguage,
 		TargetLanguage:    job.TargetLanguage,
 	})
-	if err != nil || len(tmAssignments) == 0 {
+	if err != nil {
+		return nil, err
+	}
+	if len(tmAssignments) == 0 {
 		return []JobTMMatch{}, nil
 	}
 
@@ -110,25 +123,32 @@ func (h *Handler) JobTMMatches(ctx context.Context, tenantID, jobID int64, sourc
 		withEmail = auth.IsManagerRole(c.Role)
 	}
 
+	lookups := make([]CandidateLookup, len(tmIDs))
+	for i, tmID := range tmIDs {
+		lookups[i] = CandidateLookup{TMID: tmID, SourceLang: project.SourceLanguage, TargetLang: job.TargetLanguage, Query: sourceText, ProjectID: project.ID,
+			Reversed: tmAssignments[i].Reversed}
+	}
+	if h.catchUp != nil {
+		// Without it the lookup still answers, only without the last
+		// seconds' changes, as the index follows them anyway.
+		if err := h.catchUp.CatchUp(ctx, tmIDs); err != nil && !errors.Is(err, context.Canceled) {
+			logging.Warn(ctx, err, "TM matches: could not index the latest TM changes first", "tm-index-catch-up-failed",
+				logging.JobID(jobID))
+		}
+	}
+	found, err := FindCandidates(ctx, h.queries, h.finder, tenantID, lookups, FuzzyCandidateLimit)
+	if err != nil {
+		logging.Error(ctx, err, "TM matches: fuzzy TM search failed", "tm-search-unavailable", logging.JobID(jobID))
+		return nil, err
+	}
+
+	terms := h.swapTerms(ctx, tenantID, jobID, project, job.TargetLanguage, sourceText, found)
+
 	type dedupKey struct{ src, tgt string }
 	matches := []JobTMMatch{}
 	seen := make(map[dedupKey]bool)
-	failed := 0
-	for _, tmID := range tmIDs {
-		candidates, err := h.fuzzyLookup(ctx, db.FuzzyLookupTMParams{
-			TmID:           tmID,
-			SourceLanguage: project.SourceLanguage,
-			TargetLanguage: job.TargetLanguage,
-			Query:          sourceText,
-			Threshold:      FindRecallThreshold,
-			EntryLimit:     matchesPerTMCandidateLimit,
-		})
-		if err != nil {
-			logging.Warn(ctx, err, "TM fuzzy lookup failed", "tm-fuzzy-lookup-failed", logging.TMID(tmID))
-			failed++
-			continue
-		}
-		for _, hit := range candidates {
+	for i, tmID := range tmIDs {
+		for _, hit := range found[i] {
 			key := dedupKey{hit.SourceText, hit.TargetText}
 			if seen[key] {
 				continue
@@ -138,27 +158,31 @@ func (h *Handler) JobTMMatches(ctx context.Context, tenantID, jobID int64, sourc
 				continue
 			}
 			seen[key] = true
+			// The target pre-translation would write: a hit that differs only
+			// in placeables and terms takes the segment's.
+			adapted := placeable.Adapt(ctx, hit.SourceText, sourceText, project.SourceLanguage,
+				hit.TargetText, ptr.Deref(hit.TargetRichText), terms)
 			matches = append(matches, JobTMMatch{
-				Score:          score,
-				SourceText:     hit.SourceText,
-				TargetText:     hit.TargetText,
-				SourceRichText: hit.SourceRichText,
-				TargetRichText: hit.TargetRichText,
-				TMName:         tmNames[tmID],
-				TMID:           tmID,
-				TMEntryID:      hit.ID,
-				Percent:        HitPercent(sourceText, hit, score, segment),
-				Exact:          IsExactHit(sourceText, hit, score),
-				Penalties:      penalties.Breakdown(info),
-				CreatedAt:      hit.CreatedAt.Time,
-				UpdatedAt:      hit.UpdatedAt.Time,
-				CreatedBy:      entryUserLabel(hit.CreatedBy, withEmail),
-				UpdatedBy:      entryUserLabel(hit.UpdatedBy, withEmail),
+				Score:              score,
+				SourceText:         hit.SourceText,
+				TargetText:         adapted.Text,
+				SourceRichText:     hit.SourceRichText,
+				TargetRichText:     ptr.NilIfZero(adapted.RichText),
+				PlaceablesReplaced: adapted.Replaced,
+				TMName:             tmNames[tmID],
+				TMID:               tmID,
+				TMEntryID:          hit.ID,
+				Percent:            HitPercent(sourceText, hit, score, segment),
+				Exact:              IsExactHit(sourceText, hit, score),
+				Penalties:          penalties.Breakdown(info),
+				CreatedAt:          hit.CreatedAt.Time,
+				UpdatedAt:          hit.UpdatedAt.Time,
+				CreatedBy:          entryUserLabel(hit.CreatedBy, withEmail),
+				UpdatedBy:          entryUserLabel(hit.UpdatedBy, withEmail),
+				Pending:            hit.Status == db.TmEntryStatusPending,
+				Reversed:           hit.Reversed,
 			})
 		}
-	}
-	if failed == len(tmIDs) && failed > 0 {
-		return nil, errAllTMsFailed
 	}
 	// Candidates were appended TM by TM in priority order, so a stable sort on
 	// percent then score keeps ties in TM order (and a 101% above a 100%).
@@ -181,6 +205,39 @@ func (h *Handler) JobTMMatches(ctx context.Context, tenantID, jobID int64, sourc
 		matches = matches[:maxMatchesInResponse]
 	}
 	return matches, nil
+}
+
+// swapTerms is the terms placeable.Adapt may swap in the hits for sourceText,
+// or nil when no hit's source differs from it. On a failed lookup the hits
+// keep their own terms: the matches still answer.
+func (h *Handler) swapTerms(ctx context.Context, tenantID, jobID int64, project db.Project, targetLang, sourceText string, found [][]Candidate) *placeable.Terms {
+	texts := []string{sourceText}
+	for _, hits := range found {
+		for _, hit := range hits {
+			if hit.SourceText != sourceText {
+				texts = append(texts, hit.SourceText)
+			}
+		}
+	}
+	if len(texts) == 1 {
+		return nil
+	}
+	domain, err := label.ProjectDomain(ctx, h.queries, tenantID, project.ID)
+	if err == nil {
+		var terms *placeable.Terms
+		terms, err = SwapTerms(ctx, h.queries, TermScope{
+			SettingsProfileID: project.SettingsProfileID,
+			SourceLang:        project.SourceLanguage,
+			TargetLang:        targetLang,
+			ProjectDomain:     domain,
+		}, texts)
+		if err == nil {
+			return terms
+		}
+	}
+	logging.Warn(ctx, err, "TM matches: could not load the terms; matches keep their own terms", "tm-match-terms-failed",
+		logging.JobID(jobID))
+	return nil
 }
 
 // segmentContext is the neighbour context of the segment the panel looks up
@@ -218,16 +275,11 @@ func (h *Handler) segmentContext(ctx context.Context, tenantID int64, job db.Job
 	return &nc
 }
 
-// entryUserLabel is a TM entry's stored user label as a caller sees it: empty
-// when no person is behind it, and without the email for a caller who may not
-// see colleagues' emails.
+// entryUserLabel is a TM entry's stored user label as a caller sees it:
+// without the email for a caller who may not see colleagues' emails.
 func entryUserLabel(label string, withEmail bool) string {
-	switch {
-	case label == auth.NoUserLabel:
-		return ""
-	case withEmail:
+	if withEmail {
 		return label
-	default:
-		return auth.LabelName(label)
 	}
+	return auth.LabelName(label)
 }

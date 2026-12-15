@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"openloc/internal/jsonutil"
 )
@@ -15,24 +17,8 @@ import (
 //
 // Both paths (AI-as-MT and QE+APE) share the envelope, the chunking and the
 // id-matching + split-and-retry recovery below; only the per-segment output
-// fields differ, and those live in client.go / predict.go.
-
-const (
-	// llmBatchSize is how many segments travel in one provider request,
-	// cutting round trips and prompt-token spend by the same factor.
-	//
-	// The ceiling is the reply, not the request: APE returns a full postedit
-	// per segment, and a batch whose JSON outgrows max_tokens is truncated
-	// mid-array and costs a split-and-retry per lost segment. 10 keeps a
-	// batch's output comfortably inside one response even for APE.
-	llmBatchSize = 10
-
-	// llmBatchCharBudget caps the rendered input characters per request, so a
-	// handful of very long segments split into smaller batches instead of
-	// blowing the context window. A single segment over the budget travels
-	// alone rather than being dropped.
-	llmBatchCharBudget = 12000
-)
+// fields differ, and those live in client.go / predict.go. The batch caps are
+// per engine row (batchlimits.go).
 
 // batchItem is what the two paths hand to the shared batching machinery: a
 // stable id to match the response on, and the rendered user-message body.
@@ -45,10 +31,10 @@ type batchItem struct {
 }
 
 // chunkBatches splits items into request-sized batches, capping both the count
-// (llmBatchSize) and the total content length (llmBatchCharBudget). Document
-// order is preserved — the prompts tell the model the segments are consecutive,
-// so reordering here would make that a lie.
-func chunkBatches[T any](items []T, contentOf func(T) string) [][]T {
+// and the total content length. Document order is preserved — the prompts tell
+// the model the segments are consecutive, so reordering here would make that a
+// lie.
+func chunkBatches[T any](items []T, contentOf func(T) string, limits batchLimits) [][]T {
 	var batches [][]T
 	var cur []T
 	curChars := 0
@@ -56,7 +42,7 @@ func chunkBatches[T any](items []T, contentOf func(T) string) [][]T {
 		n := len(contentOf(it))
 		// Start a new batch when this item would break either cap. An item
 		// over the budget on its own still gets its own batch (never dropped).
-		if len(cur) > 0 && (len(cur) >= llmBatchSize || curChars+n > llmBatchCharBudget) {
+		if len(cur) > 0 && (len(cur) >= limits.segments || curChars+n > limits.chars) {
 			batches = append(batches, cur)
 			cur, curChars = nil, 0
 		}
@@ -141,8 +127,15 @@ type promptFormats struct {
 // and a model reads "source" or "tm_matches" without being told what they are.
 // Only what the keys CANNOT say stays in words — that each reply must pair with
 // an input by id.
-func batchFormats(fields string, schemaEnforced bool) promptFormats {
-	output := "\n\nReturn exactly one result per input segment, echoing each \"id\" verbatim."
+//
+// withDocument adds the line that explains the document-context message, which
+// a keyed object cannot do either: that those segments are read-only.
+func batchFormats(fields string, schemaEnforced, withDocument bool) promptFormats {
+	output := ""
+	if withDocument {
+		output = documentInstruction
+	}
+	output += "\n\nReturn exactly one result per input segment, echoing each \"id\" verbatim."
 	if !schemaEnforced {
 		output += fmt.Sprintf("\n\nReturn ONLY a JSON object:\n{\"results\": [{\"id\": string, %s}]}\nNo markdown, no code fences, no explanations — only the JSON object.", fields)
 	}
@@ -158,6 +151,10 @@ func batchFormats(fields string, schemaEnforced bool) promptFormats {
 // "the model answered in our format and left this segment out" (don't guess)
 // from "the model ignored the format entirely" (a one-segment batch can still
 // be salvaged — see runBatches).
+//
+// A reply that names one id twice has lost its place: what it wrote under the
+// other ids may belong to a neighbour. It counts as an answer for none of the
+// batch, so every segment is asked for again.
 func parseBatchResults(raw string) (results map[string]json.RawMessage, envelope bool) {
 	arr := extractResultsArray(raw)
 	if arr == nil {
@@ -182,20 +179,31 @@ func parseBatchResults(raw string) (results map[string]json.RawMessage, envelope
 		if id == "" {
 			continue
 		}
+		if _, seen := out[id]; seen {
+			return map[string]json.RawMessage{}, true
+		}
 		out[id] = item
 	}
 	return out, true
 }
 
-// extractResultsArray returns the raw per-segment objects from either
-// {"results":[…]} (the contract) or a bare […] top-level array.
+// extractResultsArray returns the raw per-segment objects from
+// {"results":{"1":{…},…}} (the schema contract), {"results":[…]} (the prose
+// contract) or a bare […] top-level array.
 func extractResultsArray(raw string) []json.RawMessage {
 	if obj := extractJSONObject(raw); obj != "" {
 		var wrapper struct {
-			Results []json.RawMessage `json:"results"`
+			Results json.RawMessage `json:"results"`
 		}
-		if json.Unmarshal([]byte(obj), &wrapper) == nil && wrapper.Results != nil {
-			return wrapper.Results
+		if json.Unmarshal([]byte(obj), &wrapper) == nil && len(wrapper.Results) > 0 {
+			var list []json.RawMessage
+			if json.Unmarshal(wrapper.Results, &list) == nil && list != nil {
+				return list
+			}
+			var keyed map[string]json.RawMessage
+			if json.Unmarshal(wrapper.Results, &keyed) == nil && keyed != nil {
+				return unkeyResults(keyed)
+			}
 		}
 	}
 	if arr := extractJSONArray(raw); arr != "" {
@@ -205,6 +213,21 @@ func extractResultsArray(raw string) []json.RawMessage {
 		}
 	}
 	return nil
+}
+
+// unkeyResults returns position-keyed results as a list, in key order. The
+// keys only count the segments; each result is matched by its own id.
+func unkeyResults(keyed map[string]json.RawMessage) []json.RawMessage {
+	keys := make([]string, 0, len(keyed))
+	for k := range keyed {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]json.RawMessage, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, keyed[k])
+	}
+	return out
 }
 
 // extractJSONArray slices the first '[' to the last ']' of raw, stripping
@@ -220,26 +243,31 @@ func extractJSONArray(raw string) string {
 	return s[start : end+1]
 }
 
-// batchMaxTokens scales Claude's required max_tokens with the batch size. An
-// APE batch returns a full postedit per segment, so a fixed cap would silently
-// truncate the JSON and lose the tail of the batch.
-//
-// thinking doubles the allowance because Anthropic's max_tokens caps thinking
-// and answer tokens TOGETHER, and on the current models thinking is on unless
-// switched off. A cap sized for output alone gets spent on
-// reasoning and truncates the results array mid-batch — which then costs a
-// split-and-retry per lost segment. Raising a ceiling is free unless it's used.
-func batchMaxTokens(batchLen int, thinking bool) int {
-	perSegment, min, max := 1024, 4096, 32000
-	if thinking {
-		perSegment, min, max = 2048, 8192, 64000
+// batchMaxTokens is the output cap for a batch's answer: an APE batch returns
+// a full postedit per segment, so a fixed cap would cut the JSON and lose the
+// tail of the batch. A vendor that needs a cap and spends part of it on
+// thinking raises it in its integration.
+func batchMaxTokens(batchLen int) int {
+	return min(max(1024*batchLen, 4096), 32000)
+}
+
+// placeholderMinSource is the shortest source, in characters, whose rendering
+// is checked against placeholderText; a shorter one ("Yes", "OK") may well have
+// a one- or two-letter translation.
+const placeholderMinSource = 20
+
+// placeholderShare is the smallest share of the source's length a translation
+// or post-edit may have. English into Chinese runs about a quarter to a third
+// of the source's characters, so a tenth is no real translation: it is a
+// placeholder like "x" or "Step 1.3 ...", written by a model that lost its
+// place in the batch.
+const placeholderShare = 10
+
+// placeholderText reports whether text is too short to render source.
+func placeholderText(source, text string) bool {
+	n := utf8.RuneCountInString(strings.TrimSpace(source))
+	if n < placeholderMinSource {
+		return false
 	}
-	n := perSegment * batchLen
-	if n < min {
-		return min
-	}
-	if n > max {
-		return max
-	}
-	return n
+	return utf8.RuneCountInString(strings.TrimSpace(text))*placeholderShare < n
 }

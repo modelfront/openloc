@@ -10,7 +10,6 @@ export interface ProjectCreateForm {
   customerId: number | null
   /** UTC ISO 8601; null = no deadline. */
   deadline: string | null
-  domain: string
   templateId: string
   workflowId: string
 }
@@ -33,9 +32,6 @@ export function buildProjectCreatePayload(form: ProjectCreateForm, s: SettingsVa
     customer_id: form.customerId,
     // The server treats null, omit and "" identically (no deadline).
     deadline: form.deadline,
-    // Trimmed here so whitespace never lands as a value; the server
-    // trims again.
-    domain: form.domain.trim(),
     template_id: form.templateId ? Number(form.templateId) : undefined,
     ...buildProjectSetupPayload(form.workflowId, s),
   }
@@ -53,10 +49,14 @@ export function buildProjectSetupPayload(workflowId: string, s: SettingsValues) 
       fuzzy_threshold: s.fuzzyThreshold,
       sublanguage_penalty_pct: s.sublanguagePenaltyPct,
       near_exact_penalty_pct: s.nearExactPenaltyPct,
+      reverse_penalty_pct: s.reversePenaltyPct,
       tm_lookup_order: s.tmLookupOrder,
       mt_on_upload: s.mtOnUpload,
       tm_on_upload: s.tmOnUpload,
       auto_complete: s.autoComplete,
+      tm_save_auto_approved: s.tmSaveAutoApproved,
+      // null follows the organization's bands.
+      analysis_bands: s.analysisBands,
       filter_profile_ids: filterProfileIdsPayload(s.filterProfileIds),
       linguist_terms: s.linguistTerms,
       qa_profile_id: s.qaProfileId,

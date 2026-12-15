@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The /api/files/{fileID} middleware authorises the file in the route, so
@@ -16,7 +17,7 @@ import (
 func TestIntegrationTranslation_RouteFileMustOwnTranslation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	_, tenantID := testutil.RegisterUser(t, q, "xfile-tr")
 	project := testutil.SeedProject(t, q, tenantID, "Cross File", "en", []string{"de"})

@@ -6,32 +6,57 @@ import type { SegmentBulkResult } from './segment-bulk'
 import { count } from './plural'
 
 export interface UnapprovedCounts {
-  /** Unapproved segments with text — Draft and Pretranslated alike. */
+  /** Unapproved, unlocked segments with text — Draft and Pretranslated alike. */
   drafts: number
   /** Segments with no text; "Approve all" cannot approve them. */
   untranslated: number
+  /** Locked segments with text that are not approved, as a bilingual file can
+   *  import them; "Approve all" leaves locked segments alone. */
+  locked: number
 }
 
 /** Counts the translations that are neither Approved nor Auto-approved. */
-export function unapprovedCounts(translations: readonly Pick<StatusFacts, 'status' | 'hasText'>[]): UnapprovedCounts {
+export function unapprovedCounts(
+  translations: readonly (Pick<StatusFacts, 'status' | 'hasText'> & { locked?: boolean })[],
+): UnapprovedCounts {
   let drafts = 0
   let untranslated = 0
+  let locked = 0
   for (const t of translations) {
     if (t.status === 'approved' || t.status === 'auto_approved') continue
-    if (t.hasText) drafts++
-    else untranslated++
+    if (!t.hasText) untranslated++
+    else if (t.locked) locked++
+    else drafts++
   }
-  return { drafts, untranslated }
+  return { drafts, untranslated, locked }
 }
 
-/** "There are 3 drafts and 2 untranslated segments." A part that is zero is
- *  left out. Called only when at least one count is above zero. */
-export function unapprovedSentence({ drafts, untranslated }: UnapprovedCounts): string {
-  const parts: string[] = []
-  if (drafts > 0) parts.push(count(drafts, 'draft'))
-  if (untranslated > 0) parts.push(`${untranslated} untranslated ${untranslated === 1 ? 'segment' : 'segments'}`)
-  const verb = (drafts > 0 ? drafts : untranslated) === 1 ? 'is' : 'are'
-  return `There ${verb} ${parts.join(' and ')}.`
+/** All unapproved segments, whatever kind. */
+export function unapprovedTotal(c: UnapprovedCounts): number {
+  return c.drafts + c.untranslated + c.locked
+}
+
+/** Adds up per-file counts. */
+export function sumUnapproved(counts: readonly UnapprovedCounts[]): UnapprovedCounts {
+  return counts.reduce(
+    (sum, c) => ({ drafts: sum.drafts + c.drafts, untranslated: sum.untranslated + c.untranslated, locked: sum.locked + c.locked }),
+    { drafts: 0, untranslated: 0, locked: 0 },
+  )
+}
+
+/** "There are 3 drafts, 1 locked unconfirmed segment and 2 untranslated
+ *  segments." A part that is zero is left out. Called only when at least one
+ *  count is above zero. */
+export function unapprovedSentence({ drafts, untranslated, locked }: UnapprovedCounts): string {
+  const segments = (n: number, kind: string) => `${n} ${kind} ${n === 1 ? 'segment' : 'segments'}`
+  const parts: [number, string][] = []
+  if (drafts > 0) parts.push([drafts, count(drafts, 'draft')])
+  if (locked > 0) parts.push([locked, segments(locked, 'locked unconfirmed')])
+  if (untranslated > 0) parts.push([untranslated, segments(untranslated, 'untranslated')])
+  const verb = parts[0][0] === 1 ? 'is' : 'are'
+  const texts = parts.map(p => p[1])
+  const list = texts.length > 1 ? `${texts.slice(0, -1).join(', ')} and ${texts[texts.length - 1]}` : texts[0]
+  return `There ${verb} ${list}.`
 }
 
 /** The segments "Approve all" left unapproved, which stop the step from completing. */

@@ -49,7 +49,7 @@ describe('writeSpellFixes', () => {
   it('warns when someone else has a corrected segment open', async () => {
     mockBatchDraft.mockResolvedValue(result({ applied: [{ id: 1 } as Translation], held: [2] }))
 
-    await expect(writeSpellFixes(args())).resolves.toBe(1)
+    await expect(writeSpellFixes(args())).resolves.toMatchObject({ applied: 1 })
 
     expect(mockBatchDraft).toHaveBeenCalledWith(11, [
       expect.objectContaining({ translation_id: 1, human_text: 'Hello world' }),
@@ -58,10 +58,38 @@ describe('writeSpellFixes', () => {
     expect(toast.warning).toHaveBeenCalledWith('1 segment was skipped because someone else is editing it.')
   })
 
+  // What Undo saves back: the text and tags read before the write, against
+  // the updated_at the write gave the row. A segment the write left out
+  // (here: held) has nothing to undo.
+  it('hands back each corrected segment as it was before, per file', async () => {
+    const before: Record<number, { active_text: string; active_rich_text?: string; updated_at: string }> = {
+      1: { active_text: 'Hallo world', updated_at: '2026-10-01T10:00:00Z' },
+      2: { active_text: 'Hallo there', updated_at: '2026-10-01T10:00:00Z' },
+      3: { active_text: 'Hallo you', active_rich_text: '<g id="1">Hallo</g> you', updated_at: '2026-10-01T10:00:00Z' },
+    }
+    mockBatchDraft.mockImplementation(async (fileId: number) => (fileId === 11
+      ? result({ applied: [{ id: 1, updated_at: '2026-10-02T08:00:01Z' } as Translation], held: [2] })
+      : result({ applied: [{ id: 3, updated_at: '2026-10-02T08:00:03Z' } as Translation] })))
+
+    const written = await writeSpellFixes(args({
+      fileOf: id => (id < 3 ? { jobId: 1, fileId: 11 } : { jobId: 3, fileId: 33 }),
+      errors: [typo(1), typo(2), typo(3)],
+      lookup: id => before[id],
+    }))
+
+    expect(written).toEqual({
+      applied: 2,
+      changed: [
+        { jobId: 1, fileId: 11, segments: [{ translation_id: 1, text: 'Hallo world', rich_text: null, updated_at: '2026-10-02T08:00:01Z' }] },
+        { jobId: 3, fileId: 33, segments: [{ translation_id: 3, text: 'Hallo you', rich_text: '<g id="1">Hallo</g> you', updated_at: '2026-10-02T08:00:03Z' }] },
+      ],
+    })
+  })
+
   it('says nothing about held segments when none was skipped', async () => {
     mockBatchDraft.mockResolvedValue(result({ applied: [{ id: 1 } as Translation, { id: 2 } as Translation] }))
 
-    await expect(writeSpellFixes(args())).resolves.toBe(2)
+    await expect(writeSpellFixes(args())).resolves.toMatchObject({ applied: 2 })
     expect(toast.warning).not.toHaveBeenCalled()
   })
 
@@ -81,7 +109,7 @@ describe('writeSpellFixes', () => {
     mockBatchDraft.mockImplementation(async (_fileId: number, fixes: { translation_id: number }[]) =>
       result({ applied: fixes.map(f => ({ id: f.translation_id }) as Translation) }))
 
-    await expect(writeSpellFixes(args({ fileOf: twoFiles, errors: [typo(1), typo(3), typo(2)] }))).resolves.toBe(3)
+    await expect(writeSpellFixes(args({ fileOf: twoFiles, errors: [typo(1), typo(3), typo(2)] }))).resolves.toMatchObject({ applied: 3 })
     expect(mockBatchDraft.mock.calls.map(c => [c[0], c[1].map((f: { translation_id: number }) => f.translation_id)]))
       .toEqual([[11, [1, 2]], [33, [3]]])
   })
@@ -94,7 +122,7 @@ describe('writeSpellFixes', () => {
     })
     const a = args({ fileOf: twoFiles, errors: [typo(1), typo(3)] })
 
-    await expect(writeSpellFixes(a)).resolves.toBe(1)
+    await expect(writeSpellFixes(a)).resolves.toMatchObject({ applied: 1 })
     expect(a.onTaskLocked).toHaveBeenCalledWith(locked, 1)
     expect(a.onTaskReopened).toHaveBeenCalledWith(3)
   })
@@ -105,7 +133,7 @@ describe('writeSpellFixes', () => {
       return result({ applied: [{ id: 3 } as Translation] })
     })
 
-    await expect(writeSpellFixes(args({ fileOf: twoFiles, errors: [typo(1), typo(3)] }))).resolves.toBe(1)
+    await expect(writeSpellFixes(args({ fileOf: twoFiles, errors: [typo(1), typo(3)] }))).resolves.toMatchObject({ applied: 1 })
     expect(mockBatchDraft).toHaveBeenCalledTimes(2)
     expect(toast.warning).toHaveBeenCalledWith('1 file could not be saved, try again')
   })

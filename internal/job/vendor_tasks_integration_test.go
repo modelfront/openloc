@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type taskListResp struct {
@@ -23,7 +24,7 @@ type taskListResp struct {
 func TestTasksEndpointAndVendorAccess(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "VendorCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
@@ -78,11 +79,12 @@ func TestTasksEndpointAndVendorAccess(t *testing.T) {
 func TestAssignJob(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "AssignCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 	vendor := testutil.SeedUserWithRole(t, q, tenant.ID, "vendor@test.com", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, vendor.ID, "en", "de")
 	linguist2 := testutil.SeedUserWithRole(t, q, tenant.ID, "ling2@test.com", "pass", "linguist")
 
 	project := testutil.SeedProject(t, q, tenant.ID, "Proj", "en", []string{"de"})

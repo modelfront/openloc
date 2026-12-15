@@ -30,13 +30,17 @@ export interface ChartTable {
   grain: TimeGrain | null
 }
 
-/** The chart's rows as the chart draws them: the axis first, one column per series. */
-export function chartTable(spec: ChartSpec): ChartTable {
+/**
+ * The chart's rows as the chart draws them: the axis first, one column per
+ * series. `name` names the axis dimension; pass one that knows the
+ * organization's labels.
+ */
+export function chartTable(spec: ChartSpec, name: (key: string) => string = metricLabel): ChartTable {
   const { data, series } = pivotChart(spec)
   const grain = grainOf(spec.x_key)
   return {
     headers: [
-      grain ? AXIS_HEADER[grain] : metricLabel(spec.x_key),
+      grain ? AXIS_HEADER[grain] : name(spec.x_key),
       // A split's series are category values ("DeepL"), already in the reader's
       // words. Otherwise they are column names.
       ...series.map(s => (spec.series_key ? s : metricLabel(s))),

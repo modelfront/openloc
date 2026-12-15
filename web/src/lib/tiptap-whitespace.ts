@@ -1,36 +1,10 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import { WS_MARKERS } from './whitespace-markers'
+import { DATA_TOOLTIP } from '@/components/ui/data-tooltip-layer'
 
 const wsPluginKey = new PluginKey('whitespaceMarkers')
-
-// Map of characters to their CSS class. Must match the classes in index.css
-// and the WS_MARKERS map in CATEditor.tsx WhitespaceText component.
-const CHAR_CLASS: Record<string, string> = {
-  ' ':      'ws-dot',   // regular space
-  '\t':     'ws-tab',   // tab
-  '\u00A0': 'ws-nbsp',  // non-breaking space
-  '\u200B': 'ws-zw',    // zero-width space
-  '\u200C': 'ws-zw',    // zero-width non-joiner
-  '\u200D': 'ws-zw',    // zero-width joiner
-  '\u2002': 'ws-dot',   // en space
-  '\u2003': 'ws-dot',   // em space
-  '\u2009': 'ws-dot',   // thin space
-  '\u200A': 'ws-dot',   // hair space
-  '\u3000': 'ws-dot',   // ideographic space
-  '\u00AD': 'ws-shy',   // soft hyphen (¬ traditional symbol)
-  '\uFEFF': 'ws-zw',    // BOM / zero-width no-break space
-  '\u205F': 'ws-dot',   // medium mathematical space
-  '\u2007': 'ws-dot',   // figure space
-  '\u2004': 'ws-dot',   // three-per-em space
-  '\u2005': 'ws-dot',   // four-per-em space
-  '\u2006': 'ws-dot',   // six-per-em space
-  '\u2008': 'ws-dot',   // punctuation space
-  '\u2028': 'ws-zw',    // line separator
-  '\u2029': 'ws-zw',    // paragraph separator
-  '\u180E': 'ws-zw',    // Mongolian vowel separator
-  '\u000C': 'ws-zw',    // form feed
-}
 
 /**
  * TipTap extension that shows whitespace and invisible characters
@@ -71,10 +45,10 @@ export const WhitespaceMarkers = Extension.create({
               // Inline whitespace chars (space, tab, NBSP, ZW, soft hyphen…)
               if (node.isText && node.text) {
                 for (let i = 0; i < node.text.length; i++) {
-                  const cls = CHAR_CLASS[node.text[i]]
-                  if (cls) {
+                  const m = WS_MARKERS[node.text[i]]
+                  if (m) {
                     decorations.push(
-                      Decoration.inline(pos + i, pos + i + 1, { class: cls })
+                      Decoration.inline(pos + i, pos + i + 1, { class: m.cls, [DATA_TOOLTIP]: m.name })
                     )
                   }
                 }

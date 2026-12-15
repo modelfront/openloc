@@ -49,6 +49,15 @@ describe('ConfirmDialog', () => {
     expect(onOpenChange.mock.calls.some(c => c[0] === false)).toBe(true)
   })
 
+  it('a second action runs its own handler, not onConfirm, and closes the dialog', async () => {
+    const onKeep = vi.fn()
+    const { onConfirm, onOpenChange } = setup({ secondaryAction: { label: 'Keep locked', onConfirm: onKeep } })
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Keep locked' }))
+    expect(onKeep).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(onOpenChange.mock.calls.some(c => c[0] === false)).toBe(true)
+  })
+
   // Pins that a backdrop click cancels and never fires onConfirm.
   // Base UI's AlertDialog does not dismiss on outside click by default, so
   // without the backdrop handler this click is a no-op.

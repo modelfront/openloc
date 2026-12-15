@@ -21,13 +21,32 @@ type Handler struct {
 	// suggestions signs the insert token on each panel TM match. Nil: matches
 	// carry no token, and inserting one records no TM event.
 	suggestions *suggestion.Signer
+	// finder finds the panel's fuzzy candidates. Nil: every fuzzy lookup is
+	// unavailable.
+	finder CandidateFinder
+	// catchUp indexes the job's TMs' latest changes before a lookup. Nil: the
+	// lookup searches the index as it is.
+	catchUp IndexCatchUp
+}
+
+// IndexCatchUp makes the few changes queued for TMs searchable before a
+// lookup.
+type IndexCatchUp interface {
+	CatchUp(ctx context.Context, tmIDs []int64) error
 }
 
 // SetSuggestionSigner signs panel TM matches, so inserting one records a TM event.
 func (h *Handler) SetSuggestionSigner(s *suggestion.Signer) { h.suggestions = s }
 
-func NewHandler(q db.Querier, dbtx db.DBTX, pool *pgxpool.Pool) *Handler {
-	return &Handler{Service: NewService(q, dbtx, pool), scorer: LevenshteinScorer{}}
+// SetCandidateFinder sets the TM search index the panel's fuzzy matches come
+// from.
+func (h *Handler) SetCandidateFinder(f CandidateFinder) { h.finder = f }
+
+// SetIndexCatchUp has each panel lookup index its TMs' latest changes first.
+func (h *Handler) SetIndexCatchUp(c IndexCatchUp) { h.catchUp = c }
+
+func NewHandler(q db.Querier, pool *pgxpool.Pool) *Handler {
+	return &Handler{Service: NewService(q, pool), scorer: LevenshteinScorer{}}
 }
 
 // --- TM Entries ---
@@ -54,9 +73,11 @@ func (h *Handler) HandleListEntries(w http.ResponseWriter, r *http.Request) {
 	f := EntryFilter{
 		SourceLanguage: qs.Get("source_language"),
 		TargetLanguage: qs.Get("target_language"),
+		UpdatedBy:      qs.Get("updated_by"),
 		Query:          qs.Get("q"),
 		Scope:          qs.Get("scope"),
 		Exact:          qs.Get("exact") == "true",
+		WholeWord:      qs.Get("whole_word") == "true",
 		CaseSensitive:  qs.Get("case_sensitive") == "true",
 		Regex:          qs.Get("regex") == "true",
 	}
@@ -69,6 +90,10 @@ func (h *Handler) HandleListEntries(w http.ResponseWriter, r *http.Request) {
 		if n, err := strconv.ParseInt(c, 10, 64); err == nil && n >= 0 {
 			f.Cursor = n
 		}
+	}
+	if f.Status, err = ParseEntryStatus(qs.Get("status")); err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
 	}
 
 	page, err := h.ListEntries(r.Context(), tmID, f)
@@ -85,7 +110,18 @@ func (h *Handler) HandleListEntries(w http.ResponseWriter, r *http.Request) {
 		httputil.Paginated(w, page.Matches, page.NextCursor, page.HasMore, page.Total)
 		return
 	}
-	httputil.Paginated(w, page.Entries, page.NextCursor, page.HasMore, page.Total)
+	rows := make([]entryRow, len(page.Entries))
+	for i, e := range page.Entries {
+		rows[i] = entryRow{TranslationMemory: e.TranslationMemory, ProjectName: e.ProjectName}
+	}
+	httputil.Paginated(w, rows, page.NextCursor, page.HasMore, page.Total)
+}
+
+// entryRow is a listed entry as the TM browser gets it: the entry's columns
+// with the name of the project that wrote it beside them.
+type entryRow struct {
+	db.TranslationMemory
+	ProjectName *string `json:"project_name"`
 }
 
 func (h *Handler) HandleListLanguagePairs(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +145,22 @@ func (h *Handler) HandleListLanguagePairs(w http.ResponseWriter, r *http.Request
 		return
 	}
 	httputil.Data(w, pairs)
+}
+
+// HandleListEditors lists the labels a TM's entries were last edited under,
+// for the "Edited by" filter. RequireTMOwnership has checked the TM's tenant.
+func (h *Handler) HandleListEditors(w http.ResponseWriter, r *http.Request) {
+	tmID, err := httputil.ParseID(r, "tmID")
+	if err != nil {
+		httputil.BadRequest(w, "invalid TM ID")
+		return
+	}
+	editors, err := h.queries.ListTMEditors(r.Context(), tmID)
+	if err != nil {
+		httputil.ServerError(w, "list", "TM editors")
+		return
+	}
+	httputil.Data(w, editors)
 }
 
 // HandleDeleteEntry handles DELETE /api/tms/{tmID}/entries/{entryID}.

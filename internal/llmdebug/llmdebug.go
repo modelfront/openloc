@@ -1,11 +1,11 @@
 // Package llmdebug is the capture layer for outbound AI provider calls
 // (OpenAI/Claude MT + QE+APE, extension HTTP calls). The transport
-// clients record every request/response pair into a Recorder: the in-memory
-// Ring in dev (bounded, lost on restart, DEV_AUTO_LOGIN only) and the Store in
-// production (NDJSON in object storage). GET /api/debug/llm/calls streams the
-// feed to the /debug/llm page via cursor polling — from the Ring in dev, and
-// from Reader behind RequirePlatformAdmin in production. A nil recorder means
-// capture is off.
+// clients record every request/response pair into a Recorder: the
+// Store (NDJSON in object storage, one folder per organization, the last calls
+// of each kept) when LLM_DEBUG_PERSIST is on,
+// else the in-memory Ring in dev (bounded, lost on restart, DEV_AUTO_LOGIN
+// only). Reader reads the Store's objects back. A nil recorder means capture
+// is off.
 //
 // Security invariant: API keys never enter the buffer. The LLM capture sites
 // pass bodies but never headers (where OpenAI/Anthropic keys live); the
@@ -25,8 +25,8 @@ const (
 	KindExtension = "extension"
 )
 
-// maxBodyCapture caps each captured body (request and response separately).
-// 32 KiB × 2 bodies × ringCapacity 200 ≈ 12.8 MiB worst case — bounded dev
+// maxBodyCapture caps each captured body and the document context, each on
+// its own. 32 KiB × 3 × ringCapacity 200 ≈ 19 MiB worst case — bounded dev
 // memory even when every entry is a maxed-out prompt.
 const maxBodyCapture = 32 << 10
 
@@ -34,7 +34,10 @@ const maxBodyCapture = 32 << 10
 // GET /api/debug/llm/calls; tygo exports this struct to
 // web/src/types/llmdebug.ts (keep tygo.yaml's include_types in sync).
 type Entry struct {
-	Seq        uint64    `json:"seq"`
+	Seq uint64 `json:"seq"`
+	// ID names this one call for a link to it; Reader and Ring assign it when
+	// they read the call back, it is never written.
+	ID         string    `json:"id"`
 	Time       time.Time `json:"time"`
 	Kind       string    `json:"kind"`
 	Provider   string    `json:"provider"`        // openai | claude | ext:<extension id>
@@ -50,7 +53,10 @@ type Entry struct {
 	// LLM convenience fields (empty for extensions): the assembled prompts,
 	// pre-marshaling — what the /debug/llm page renders as readable text.
 	System string `json:"system,omitempty"`
-	User   string `json:"user,omitempty"`
+	// Context is the read-only document context sent before the batch;
+	// empty when the request carried none. User is the batch itself.
+	Context string `json:"context,omitempty"`
+	User    string `json:"user,omitempty"`
 
 	// Host is the pod that WROTE this entry (persisted feed only; empty for the
 	// dev in-memory ring). With replicas=2 an upload's MT task and AI-step task
@@ -67,12 +73,14 @@ type Entry struct {
 	Segments int  `json:"segments,omitempty"`
 	Retry    bool `json:"retry,omitempty"`
 
-	// Pipeline context, copied from ctx (WithMeta) at record time.
-	JobID   int64  `json:"job_id,omitempty"`
-	FileID  int64  `json:"file_id,omitempty"`
-	Project string `json:"project,omitempty"`
-	Step    string `json:"step,omitempty"`
-	Engine  string `json:"engine,omitempty"`
+	// Pipeline context, copied from ctx (WithMeta) at record time. TenantID 0
+	// is a call made outside any organization.
+	TenantID int64  `json:"tenant_id,omitempty"`
+	JobID    int64  `json:"job_id,omitempty"`
+	FileID   int64  `json:"file_id,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Step     string `json:"step,omitempty"`
+	Engine   string `json:"engine,omitempty"`
 }
 
 // normalize fills an Entry's pipeline context from ctx and truncates both
@@ -86,6 +94,9 @@ type Entry struct {
 // Time and Seq differently.
 func normalize(ctx context.Context, e Entry) Entry {
 	m := MetaFromContext(ctx)
+	if e.TenantID == 0 {
+		e.TenantID = m.TenantID
+	}
 	if e.JobID == 0 {
 		e.JobID = m.JobID
 	}
@@ -103,6 +114,7 @@ func normalize(ctx context.Context, e Entry) Entry {
 	}
 	e.RequestBody = truncateBody(e.RequestBody)
 	e.ResponseBody = truncateBody(e.ResponseBody)
+	e.Context = truncateBody(e.Context)
 	return e
 }
 

@@ -25,10 +25,52 @@ const (
 	LinguistEmail = "linguist@" + EmailDomain
 	LinguistName  = "Ivy Inhouse"
 
+	// CustomerEmail uses the seed organization's translation portal and
+	// nothing else.
+	CustomerEmail = "requester@" + EmailDomain
+	CustomerName  = "Rita Customer"
+
+	// DomainCustomerEmail joined the seed organization's portal through its
+	// email domain, and follows the domain's portal rights.
+	DomainCustomerEmail = "dana@" + EmailDomain
+	DomainCustomerName  = "Dana Domain"
+
+	// ProjectManagerEmail is an in-house project manager in the seed
+	// organization.
+	ProjectManagerEmail = "pm@" + EmailDomain
+	ProjectManagerName  = "Paula Planner"
+
+	// ReviewerEmail is an in-house linguist the org lets take Review only,
+	// in en→de (step limits).
+	ReviewerEmail = "reviewer@" + EmailDomain
+	ReviewerName  = "Remy Reviewer"
+	// NewcomerEmail is an in-house linguist with no language pair yet: the
+	// Members tab's banner names them, and no task goes to them.
+	NewcomerEmail = "newcomer@" + EmailDomain
+	NewcomerName  = "Nico Newcomer"
+	// DisabledLinguistEmail is a linguist of the seed organization whose
+	// access an admin turned off.
+	DisabledLinguistEmail = "former@" + EmailDomain
+	DisabledLinguistName  = "Felix Former"
+
 	// VendorOrgName and VendorOrgSlug identify the seed vendor organization,
 	// a vendor org of the seed organization.
 	VendorOrgName = "Acme Vendors"
 	VendorOrgSlug = "acme-vendors"
+
+	// Two more vendor orgs of the seed organization, for the Vendors list:
+	// one in Testing with three admins, two disabled for disuse; one its
+	// client disabled.
+	VendorPartlyIdleOrgName = "Globex Linguistics"
+	VendorPartlyIdleOrgSlug = "globex-linguistics"
+	VendorTurnedOffOrgName  = "Initech Translations"
+	VendorTurnedOffOrgSlug  = "initech-translations"
+
+	// Two vendor orgs that show the other statuses: one on hold, one archived.
+	VendorOnHoldOrgName   = "Umbrella Language Services"
+	VendorOnHoldOrgSlug   = "umbrella-language-services"
+	VendorArchivedOrgName = "Hooli Localization"
+	VendorArchivedOrgSlug = "hooli-localization"
 
 	// VendorOrgEmailDomain is the vendor org's people's domain. It is not
 	// EmailDomain, whose open registration would also make them members of
@@ -52,7 +94,7 @@ const (
 	VendorDueLinguistName   = "Wanda Waiting"
 
 	// OperatorEmail is the dev and test platform admin (PLATFORM_ADMIN_EMAILS
-	// in the Makefile and the e2e runners), who reads reported issues. An
+	// in the Makefile and the e2e runners). An
 	// admin of the second seed org only: it is outside EmailDomain, whose open
 	// registration would make it a member of the seed organization at sign-in.
 	OperatorEmail = "ops@operators.example.com"

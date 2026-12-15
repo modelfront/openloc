@@ -3,6 +3,7 @@ package analysis
 import (
 	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/xuri/excelize/v2"
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/httputil"
 )
 
 // Two German files and one French file. Each band gets distinct numbers so a
@@ -29,6 +32,16 @@ func exportFixture() []db.JobAnalysis {
 	}
 }
 
+// mustTable is exportRows that fails the test on an error.
+func mustTable(t *testing.T, rows []db.JobAnalysis) exportTable {
+	t.Helper()
+	table, err := exportRows(rows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return table
+}
+
 // col returns the header index of name, failing when it is missing.
 func col(t *testing.T, header []string, name string) int {
 	t.Helper()
@@ -42,7 +55,7 @@ func col(t *testing.T, header []string, name string) int {
 }
 
 func TestExportHeader_EveryBandWithAllMetricsAndNoTotal(t *testing.T) {
-	h := exportHeader()
+	h := mustTable(t, exportFixture()).header()
 	if len(h) != 2+6*6 {
 		t.Fatalf("columns: want 38, got %d", len(h))
 	}
@@ -77,7 +90,7 @@ func TestExportHeader_EveryBandWithAllMetricsAndNoTotal(t *testing.T) {
 }
 
 func TestExportRows_SortedWithEveryBand(t *testing.T) {
-	rows := exportRows(exportFixture())
+	rows := mustTable(t, exportFixture()).Rows
 	if len(rows) != 3 {
 		t.Fatalf("rows: want 3, got %d", len(rows))
 	}
@@ -89,8 +102,8 @@ func TestExportRows_SortedWithEveryBand(t *testing.T) {
 		}
 	}
 
-	h := exportHeader()
-	nums := rows[0].numbers() // de-DE/a.docx
+	h := mustTable(t, exportFixture()).header()
+	nums := rows[0].numbers(false) // de-DE/a.docx
 	val := func(name string) int64 { return nums[col(t, h, name)-2] }
 	if v := val("101% words"); v != 50 {
 		t.Errorf("101%% words: want 50, got %d", v)
@@ -109,9 +122,65 @@ func TestExportRows_SortedWithEveryBand(t *testing.T) {
 	}
 }
 
+// A row with stored fuzzy bands exports one column group per band, from the
+// lowest up, with the band's own numbers; the fixed 85–99% and 65–84%
+// columns of the row are not read.
+func TestExportRows_StoredFuzzyBands(t *testing.T) {
+	bands := []analysisbands.Band{
+		{Min: 95, Max: 99, Segments: 1, Words: 11, Characters: 111, WordsAutoApproved: 5},
+		{Min: 75, Max: 94, Segments: 2, Words: 22, Characters: 222},
+		{Min: 50, Max: 74, Segments: 3, Words: 33, Characters: 333, SegmentsAutoApproved: 3},
+	}
+	raw, err := json.Marshal(bands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := mustTable(t, []db.JobAnalysis{{JobNameSnapshot: "a.docx", TargetLanguage: "de-DE",
+		FuzzyBands: raw, Tm8599Words: 999, NewWords: 4}})
+	h := table.header()
+	if len(h) != 2+7*6 {
+		t.Fatalf("columns: want 44, got %d", len(h))
+	}
+	order := []string{"Repetitions words", "New words", "50–74% words", "75–94% words", "95–99% words", "100% words", "101% words"}
+	prev := -1
+	for _, name := range order {
+		i := col(t, h, name)
+		if i <= prev {
+			t.Errorf("%q is out of order", name)
+		}
+		prev = i
+	}
+	for _, c := range h {
+		if strings.HasPrefix(c, "85–99%") || strings.HasPrefix(c, "65–84%") {
+			t.Errorf("unexpected fixed-band column %q", c)
+		}
+	}
+	nums := table.Rows[0].numbers(false)
+	val := func(name string) int64 { return nums[col(t, h, name)-2] }
+	for name, want := range map[string]int64{
+		"95–99% words": 11, "95–99% words auto-approved": 5, "75–94% characters": 222,
+		"50–74% segments auto-approved": 3, "New words": 4,
+	} {
+		if v := val(name); v != want {
+			t.Errorf("%s: want %d, got %d", name, want, v)
+		}
+	}
+}
+
+// Rows of one analysis with different fuzzy bands cannot share a header.
+func TestExportRows_MixedBandsRefused(t *testing.T) {
+	raw, err := json.Marshal([]analysisbands.Band{{Min: 90, Max: 99}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exportRows([]db.JobAnalysis{{FuzzyBands: raw}, {}}, nil); err == nil {
+		t.Fatal("want an error for rows with different fuzzy bands")
+	}
+}
+
 func TestWriteCSV_BOMHeaderAndRowsNoTotals(t *testing.T) {
 	var buf bytes.Buffer
-	if err := writeCSV(&buf, exportRows(exportFixture())); err != nil {
+	if err := writeCSV(&buf, mustTable(t, exportFixture())); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.HasPrefix(buf.Bytes(), []byte("\xEF\xBB\xBF")) {
@@ -124,7 +193,7 @@ func TestWriteCSV_BOMHeaderAndRowsNoTotals(t *testing.T) {
 	if len(records) != 4 {
 		t.Fatalf("lines: want header + 3 rows (no totals), got %d", len(records))
 	}
-	if strings.Join(records[0], ",") != strings.Join(exportHeader(), ",") {
+	if strings.Join(records[0], ",") != strings.Join(mustTable(t, exportFixture()).header(), ",") {
 		t.Errorf("header mismatch: %v", records[0])
 	}
 	i := col(t, records[0], "101% words")
@@ -137,7 +206,7 @@ func TestWriteCSV_BOMHeaderAndRowsNoTotals(t *testing.T) {
 }
 
 func TestWriteCSV_FormulaLikeNamesAreText(t *testing.T) {
-	rows := exportRows([]db.JobAnalysis{{JobNameSnapshot: "=HYPERLINK(\"x\")", TargetLanguage: "de"}, {JobNameSnapshot: "@sum.txt", TargetLanguage: "de"}})
+	rows := mustTable(t, []db.JobAnalysis{{JobNameSnapshot: "=HYPERLINK(\"x\")", TargetLanguage: "de"}, {JobNameSnapshot: "@sum.txt", TargetLanguage: "de"}})
 	var buf bytes.Buffer
 	if err := writeCSV(&buf, rows); err != nil {
 		t.Fatal(err)
@@ -151,7 +220,7 @@ func TestWriteCSV_FormulaLikeNamesAreText(t *testing.T) {
 			t.Errorf("file %q is not escaped", r[0])
 		}
 	}
-	if csvText("plain-name.txt") != "plain-name.txt" {
+	if httputil.CSVText("plain-name.txt") != "plain-name.txt" {
 		t.Errorf("a normal name must stay unchanged")
 	}
 }
@@ -164,7 +233,7 @@ func TestWriteXLSX_LanguagesSeparatedByABlankRowAndAboutSheet(t *testing.T) {
 		CompletedAt:    pgtype.Timestamptz{Time: time.Date(2026, 10, 1, 9, 31, 0, 0, time.UTC), Valid: true},
 	}
 	var buf bytes.Buffer
-	if err := writeXLSX(&buf, a, exportRows(exportFixture()), time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)); err != nil {
+	if err := writeXLSX(&buf, a, mustTable(t, exportFixture()), time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	f, err := excelize.OpenReader(&buf)
@@ -257,7 +326,7 @@ func headerFits(text string, width float64, wrap bool, rowHeight float64) bool {
 
 func TestWriteXLSX_EveryHeaderFitsItsColumn(t *testing.T) {
 	var buf bytes.Buffer
-	if err := writeXLSX(&buf, db.Analysis{}, exportRows(exportFixture()), time.Now()); err != nil {
+	if err := writeXLSX(&buf, db.Analysis{}, mustTable(t, exportFixture()), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	f, err := excelize.OpenReader(&buf)
@@ -270,7 +339,7 @@ func TestWriteXLSX_EveryHeaderFitsItsColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, h := range exportHeader() {
+	for i, h := range mustTable(t, exportFixture()).header() {
 		col, err := excelize.ColumnNumberToName(i + 1)
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +365,7 @@ func TestWriteXLSX_EveryHeaderFitsItsColumn(t *testing.T) {
 
 func TestWriteXLSX_FormulaLikeNameStaysText(t *testing.T) {
 	var buf bytes.Buffer
-	rows := exportRows([]db.JobAnalysis{{JobNameSnapshot: "=1+1", TargetLanguage: "de"}})
+	rows := mustTable(t, []db.JobAnalysis{{JobNameSnapshot: "=1+1", TargetLanguage: "de"}})
 	if err := writeXLSX(&buf, db.Analysis{}, rows, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +390,7 @@ func TestExportFilename(t *testing.T) {
 	at := time.Date(2026, 10, 19, 23, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name string
-		f    exportFormat
+		f    ExportFormat
 		want string
 	}{
 		{"Analysis 2026-10-01", exportCSV, "Analysis 2026-10-01 2026-10-19.csv"},
@@ -345,5 +414,67 @@ func TestParseExportFormat(t *testing.T) {
 		if _, ok := parseExportFormat(s); ok {
 			t.Errorf("%q should be rejected", s)
 		}
+	}
+}
+
+// An analysis run with weights adds each band's weighted words; one run
+// before weights applied keeps the six columns per band.
+func TestExportRows_WeightedWordsWhenTheAnalysisHasWeights(t *testing.T) {
+	raw, err := json.Marshal([]analysisbands.Band{
+		{Min: 95, Max: 99, Words: 10, WeightPct: 20, WeightedWords: 2},
+		{Min: 75, Max: 94, Words: 10, WeightPct: 60, WeightedWords: 6, WeightedWordsAutoApproved: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []db.JobAnalysis{{JobNameSnapshot: "a.docx", TargetLanguage: "de",
+		NewWords: 10, NewWeightedWords: 8, NewWeightedWordsAutoApproved: 2, FuzzyBands: raw}}
+	table, err := exportRows(rows, &analysisbands.Setup{Repetitions: 10, TM100: 5, TM101: 0, New: 80, QE: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := table.header()
+	if len(h) != 2+6*8 {
+		t.Fatalf("columns: want 50, got %d", len(h))
+	}
+	n := append([]int64{0, 0}, table.Rows[0].numbers(true)...)
+	for name, want := range map[string]int64{
+		"New weighted words (80%)":            8,
+		"New weighted words auto-approved":    2,
+		"95–99% weighted words (20%)":         2,
+		"75–94% weighted words (60%)":         6,
+		"75–94% weighted words auto-approved": 1,
+		"101% weighted words (0%)":            0,
+		"Repetitions weighted words (10%)":    0,
+	} {
+		if got := n[col(t, h, name)]; got != want {
+			t.Errorf("%s: want %d, got %d", name, want, got)
+		}
+	}
+}
+
+// The About sheet names the weights the analysis applied; QE approved is not one.
+func TestWriteXLSX_AboutSheetNamesTheWeights(t *testing.T) {
+	setup, err := json.Marshal(analysisbands.Setup{Repetitions: 10, TM101: 0, TM100: 5,
+		Fuzzy: []analysisbands.FuzzyWeight{{Min: 90, WeightPct: 30}, {Min: 70, WeightPct: 60}}, New: 100, QE: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := writeXLSX(&buf, db.Analysis{AnalysisBands: setup}, mustTable(t, exportFixture()), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f, err := excelize.OpenReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := f.GetCellValue(sheetAbout, "B6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Repetitions 10%, New 100%, 70–89% 60%, 90–99% 30%, 100% 5%, 101% 0%"
+	if got != want {
+		t.Errorf("weights: want %q, got %q", want, got)
 	}
 }

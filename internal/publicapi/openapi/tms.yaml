@@ -188,11 +188,24 @@ paths:
         in: query
         schema:
           type: string
+      - name: updated_by
+        in: query
+        description: Only the entries last edited under this exact label, as `updated_by` shows it.
+        schema:
+          type: string
       - name: q
         in: query
         description: Text to search for in the source.
         schema:
           type: string
+      - name: status
+        in: query
+        description: Only `confirmed` or only `pending` entries. Omit for both.
+        schema:
+          type: string
+          enum:
+          - confirmed
+          - pending
       responses:
         '200':
           description: One page of entries.
@@ -223,9 +236,17 @@ paths:
     parameters: *id002
     post:
       operationId: importTMX
-      summary: Import a TMX file
-      description: Starts the import and answers at once. Follow its progress in the imports list. The
-        maximum size is 4 GB.
+      summary: Import a TMX, XLIFF, Excel or CSV file
+      description: Starts the import and answers at once. Follow its progress in the imports list. A
+        TMX file can be up to 4 GB; an XLIFF file (`.xlf`, `.xliff`, `.sdlxliff`, `.mxliff`, `.mqxliff`),
+        an Excel workbook (`.xlsx`) or a CSV file up to 50 MB. An XLIFF's units go in under the language
+        pair its `<file>` elements name (XLIFF 2, its root), keeping inline tags; units without a translation
+        are skipped. An `.xlsx` or `.csv` needs a `mapping`; each row gives one entry per filled target
+        column, as plain text, with the caller as author and the import time as date. A unit identical to an
+        entry of the TM, or to an earlier unit of the file (same languages, source and target, inline tags
+        included), is skipped. A unit whose languages, source and source tags a confirmed entry of the TM,
+        or an earlier unit of the file, holds with another target is a conflict, handled by `on_conflict`.
+        The import's `breakdown` counts the skipped units by reason and the conflicts by outcome.
       tags:
       - Translation memories
       x-roles: *id001
@@ -241,6 +262,46 @@ paths:
                 file:
                   type: string
                   format: binary
+                units:
+                  type: string
+                  enum:
+                  - confirmed
+                  - all
+                  description: XLIFF only. `confirmed` (the default) takes the units the file marks confirmed in its
+                    CAT tool's terms (translated, reviewed, final, signed-off or approved), except segments
+                    OpenLoc approved automatically or through the AI assistant; `all` takes every unit with a translation.
+                include_locked:
+                  type: boolean
+                  description: XLIFF only. `true` also takes the units the file marks `translate="no"`; they are
+                    left out by default.
+                on_conflict:
+                  # The default is in the description: a `default` keyword makes request
+                  # validation rewrite the body, which it cannot do for multipart.
+                  type: string
+                  enum:
+                  - newest
+                  - existing
+                  - both
+                  - review
+                  description: 'What a conflict does. `newest` (the default) keeps the newer translation: the
+                    unit''s `changedate`, or else its `creationdate`, against the time the entry last changed.
+                    A newer unit, one of the same second, or one without a date (every XLIFF, Excel and CSV unit;
+                    a date in the future counts as none) replaces the target of the newest entry with that source,
+                    and the old target goes to the entry''s history; an older unit is skipped. `existing` skips the
+                    unit. `both` adds it as another entry. `review` holds it, skipped, until a person decides in
+                    the app (the TM''s **Review conflicts**). An import never deletes an entry.'
+                mapping:
+                  type: string
+                  description: 'Excel and CSV only, and required for them. A JSON object that says what each
+                    column holds: `{"sheet": "Sheet1", "header_row": true, "columns": [{"column": "A", "field":
+                    "source", "language": "en"}, {"column": "B", "field": "target", "language": "de"}]}`.
+                    `sheet` is the workbook sheet to read (omit it for the first visible one; a CSV has none).
+                    `header_row` is `true` when the first row names the columns and is not imported. `columns`
+                    holds exactly one `source` and 1 to 100 `target` columns, each with a language code;
+                    columns left out are not read. The TM does not have to declare the pair, but a target column
+                    in the same language as the source column is refused. A row without a source text,
+                    and an empty target cell, are skipped and counted.'
+                  example: '{"header_row":true,"columns":[{"column":"A","field":"source","language":"en"},{"column":"B","field":"target","language":"de"}]}'
       responses:
         '202':
           description: The import, started.
@@ -299,10 +360,20 @@ paths:
     get:
       operationId: exportTMX
       summary: Download as TMX
-      description: Every entry as a TMX file. 404 when the memory is empty.
+      description: The memory's entries as a TMX file, confirmed entries by default. 404 when the chosen entries are none.
       tags:
       - Translation memories
       x-roles: *id001
+      parameters:
+      - name: status
+        in: query
+        description: '`confirmed` (the default), `pending`, or `all` for both.'
+        schema:
+          type: string
+          enum:
+          - all
+          - confirmed
+          - pending
       responses:
         '200':
           description: The TMX file.
@@ -347,6 +418,7 @@ components:
         entry_count:
           type: integer
           format: int64
+          description: Confirmed entries. Pending entries are listed but not counted.
         created_at:
           type: string
           format: date-time
@@ -363,6 +435,10 @@ components:
       - target_text
       - created_at
       - updated_at
+      - created_by
+      - updated_by
+      - status
+      - project_id
       properties:
         id:
           type: integer
@@ -375,15 +451,116 @@ components:
           type: string
         target_text:
           type: string
+        created_by:
+          type: string
+          description: Who created the entry. A person in the app shows as `Name <email>`; an imported entry keeps the creator from its file, or the user who imported it when the file names nobody. Empty when no person is recorded, as for an entry the editor wrote.
+        updated_by:
+          type: string
+          description: Who last changed the entry. A person in the app shows as `Name <email>`; an imported entry keeps the last editor from its file. Empty when no person is recorded.
+        status:
+          type: string
+          enum:
+          - confirmed
+          - pending
+          description: '`confirmed` entries are offered to every project. A `pending` entry was confirmed in a project that is not finished: only that project is offered it, until its job is completed.'
+        project_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: The project that wrote the entry last. Null for imported entries.
         score:
           type: number
           description: How close the source is to the search text, 0 to 1. Only on a search.
         created_at:
           type: string
           format: date-time
+          description: When the entry was created; for an imported entry, the date its file gives.
         updated_at:
           type: string
           format: date-time
+          description: When the entry was last changed; for an imported entry, the date its file gives.
+    TMImportBreakdown:
+      type: object
+      description: What became of the units of an import. The ten skip reasons (`kept_existing` to `failed`)
+        add up to `skipped`. `overwritten` and `kept_both` are the imported units that met a conflict.
+      required:
+      - overwritten
+      - kept_both
+      - kept_existing
+      - held_for_review
+      - duplicate_in_tm
+      - duplicate_in_file
+      - not_confirmed
+      - not_confirmed_statuses
+      - locked
+      - no_translation
+      - no_source
+      - unreadable
+      - failed
+      - failed_unit_ids
+      - other_language_pairs
+      properties:
+        overwritten:
+          type: integer
+          description: Not a skip. Imported units that replaced the target of the TM's newest entry with
+            their source (`on_conflict=newest`).
+        kept_both:
+          type: integer
+          description: Not a skip. Imported units added beside an entry with their source and another target
+            (`on_conflict=both`).
+        kept_existing:
+          type: integer
+          description: Conflicts skipped because the entry was kept (`on_conflict=existing`, or `newest` with
+            an older unit).
+        held_for_review:
+          type: integer
+          description: Conflicts held for a person to decide in the app (`on_conflict=review`).
+        duplicate_in_tm:
+          type: integer
+          description: Units identical to an entry the TM already held.
+        duplicate_in_file:
+          type: integer
+          description: Units identical to an earlier unit of the same file.
+        not_confirmed:
+          type: integer
+          description: XLIFF units the file does not mark confirmed, left out by `units=confirmed`.
+        not_confirmed_statuses:
+          type: object
+          description: '`not_confirmed` by the status the file gives the unit, in the CAT tool''s own words.'
+          additionalProperties:
+            type: integer
+          example:
+            Edited: 12
+        locked:
+          type: integer
+          description: XLIFF units marked `translate="no"`, left out unless `include_locked` is `true`.
+        no_translation:
+          type: integer
+          description: Units without a translation — an XLIFF unit with no target, a TMX unit whose target is
+            empty, or an empty target cell of an Excel or CSV row.
+        no_source:
+          type: integer
+          description: Target cells of an Excel or CSV row that has no source text.
+        unreadable:
+          type: integer
+          description: CSV lines that could not be read, one unit each.
+        failed:
+          type: integer
+          description: Units the TM could not store.
+        failed_unit_ids:
+          type: array
+          description: The first 20 failed units, each by its id in the file, or `#` and its position when it
+            has none.
+          items:
+            type: string
+        other_language_pairs:
+          type: object
+          description: Not a skip. The imported units in a language pair the TM does not declare, by pair
+            (`source|target`). No project looks such an entry up.
+          additionalProperties:
+            type: integer
+          example:
+            en|fr: 3
     TMImport:
       type: object
       required:
@@ -393,6 +570,8 @@ components:
       - total_units
       - imported
       - skipped
+      - on_conflict
+      - breakdown
       - error_message
       - created_at
       - updated_at
@@ -407,10 +586,22 @@ components:
           description: For example `processing`, `completed` or `failed`.
         total_units:
           type: integer
+          description: The units in the file. Once the import is completed, `imported` plus `skipped`.
         imported:
           type: integer
         skipped:
           type: integer
+          description: The units left out. `breakdown` splits them by reason.
+        on_conflict:
+          type: string
+          enum:
+          - newest
+          - existing
+          - both
+          - review
+          description: What the import did with a conflict. `both` for imports from before the choice.
+        breakdown:
+          $ref: '#/components/schemas/TMImportBreakdown'
         error_message:
           type: string
           nullable: true

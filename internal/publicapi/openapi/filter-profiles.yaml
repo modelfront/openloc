@@ -236,7 +236,7 @@ components:
   schemas:
     FilterFormat:
       type: string
-      enum: [html, xlsx, json_i18n, po, txt, xml]
+      enum: [html, xlsx, json_i18n, po, txt, markdown, mdx, xml, svg]
       description: '`po` covers `.po` and `.pot` files; `xml` is generic XML, not Android string resources.'
     FilterXLSXRules:
       type: object
@@ -275,6 +275,21 @@ components:
             `columns`, which keeps its text. Empty writes each translation back into its source
             cell. The export refuses a language that has no column.
           example: [{language: fr, column: C}, {language: de, column: D}]
+        context_column:
+          type: string
+          description: >-
+            Letter of a column whose cell is the context of its row's segments, shown to the
+            translator and never translated. Not one of `columns` or `target_columns`. Empty means
+            no context column.
+          example: D
+        limit_column:
+          type: string
+          description: >-
+            Letter of a column whose cell is the most characters the translation of its row may
+            have: a whole number above 0 is the limit, any other value means no limit for
+            that row. Never translated. Not one of `columns`, `target_columns` or
+            `context_column`. Empty means no limit column.
+          example: E
     FilterHTMLOptions:
       type: object
       description: >-
@@ -343,6 +358,35 @@ components:
           items: { type: string }
           description: Elements left out of translation and kept as they are on export.
           example: [code]
+        limit:
+          allOf: [{ $ref: '#/components/schemas/XMLLimit' }]
+          description: >-
+            Where the files store the most characters a translation may have. Left out: no
+            limit is read, and an upload asks when a file has an attribute or tag that looks
+            like one.
+    FilterSVGOptions:
+      type: object
+      description: SVG files. Left out on create, the defaults.
+      required:
+      - skip_elements
+      - no_translate
+      - title_and_desc
+      properties:
+        skip_elements:
+          type: array
+          items: { type: string }
+          description: >-
+            Elements left out of translation and kept as they are on export. `style`, `script`,
+            `metadata` and `foreignObject` always are.
+          example: [g]
+        no_translate:
+          type: array
+          items:
+            $ref: '#/components/schemas/FilterXMLAttrValue'
+          description: An element with one of these attribute values is not translated, with everything inside it. Each marker needs a value. Defaults to `translate="no"`.
+        title_and_desc:
+          type: boolean
+          description: Translate the drawing's `<title>` and `<desc>`. Defaults to true.
     FilterOptions:
       type: object
       description: Only the fields of the profile's format are set.
@@ -359,6 +403,29 @@ components:
           $ref: '#/components/schemas/FilterHTMLOptions'
         xml:
           $ref: '#/components/schemas/FilterXMLOptions'
+        svg:
+          $ref: '#/components/schemas/FilterSVGOptions'
+        tag_patterns:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/FilterTagPattern'
+          description: >-
+            JSON, PO, TXT, Excel, Markdown, MDX and SVG: text a pattern matches becomes a protected tag, and the
+            export writes it back as it was. The Markdown Default protects `{% … %}`, `{{ … }}` and HTML tags; the MDX Default protects HTML and JSX tags, `{ }` expressions and HTML entities.
+    FilterTagPattern:
+      type: object
+      required: [name, pattern]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          example: Template output
+        pattern:
+          type: string
+          maxLength: 200
+          description: A Go RE2 regular expression that matches no empty text.
+          example: '\{\{[\s\S]*?\}\}'
     FilterProfile:
       type: object
       required:

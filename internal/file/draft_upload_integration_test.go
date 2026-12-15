@@ -10,13 +10,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
+	"openloc/internal/parser"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type draftUploadFixture struct {
@@ -38,7 +42,7 @@ func newDraftUploadFixture(t *testing.T, name string) draftUploadFixture {
 	t.Cleanup(cleanup)
 	enq := &recordingEnqueuer{}
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithStorage(pool, enq, store)
+	router := apptest.NewTestRouterWithStorage(pool, enq, store)
 	tenant := testutil.SeedTenant(t, q, name)
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@"+name+".test", "pass", "project_manager")
 
@@ -89,6 +93,10 @@ func TestIntegrationDraftUploadStoresFileWithoutJobs(t *testing.T) {
 	}
 	if n := f.count(t, `SELECT count(*) FROM jobs WHERE file_id = $1`, fileID); n != 0 {
 		t.Errorf("jobs on a draft upload = %d, want 0", n)
+	}
+	// The stored size counts toward the organization's storage.
+	if n := f.count(t, `SELECT size_bytes FROM files WHERE id = $1`, fileID); n != len(`{"a": "Hello world", "b": "Second line"}`) {
+		t.Errorf("size_bytes = %d", n)
 	}
 	if n := f.count(t, `SELECT count(*) FROM translations tr JOIN segments s ON s.id = tr.segment_id WHERE s.file_id = $1`, fileID); n != 0 {
 		t.Errorf("translations on a draft upload = %d, want 0", n)
@@ -274,4 +282,31 @@ func TestIntegrationDraftPublishReparsesWhenStoredSegmentsDiffer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Publishing a draft while the server is busy reading other large files
+// answers 503 with a message to try again and leaves the draft as it was; the
+// same publish succeeds once there is room.
+func TestIntegrationDraftPublishBusyIs503(t *testing.T) {
+	f := newDraftUploadFixture(t, "DraftPublishBusy")
+	fileID := f.upload(t, "guide.xml", "<r><p>Hello world.</p></r>")
+	path := fmt.Sprintf("/api/projects/%d/publish", f.draftID)
+
+	release := parser.HoldParseBudgetForTesting(50 * time.Millisecond)
+	defer release()
+	rec := testutil.DoRequestWithRole(t, f.router, "POST", path, map[string]any{"analyze": false}, f.pm.ID, f.tenant.ID, "project_manager")
+	testutil.AssertStatus(t, rec, http.StatusServiceUnavailable)
+	if !strings.Contains(rec.Body.String(), "Try again in a moment") {
+		t.Errorf("body %s, want the busy message", rec.Body.String())
+	}
+	if n := f.count(t, `SELECT count(*) FROM projects WHERE id = $1 AND status = 'draft'`, f.draftID); n != 1 {
+		t.Errorf("project after the busy publish is not a draft")
+	}
+	if n := f.count(t, `SELECT count(*) FROM jobs WHERE file_id = $1`, fileID); n != 0 {
+		t.Errorf("jobs after the busy publish = %d, want 0", n)
+	}
+
+	release()
+	rec = testutil.DoRequestWithRole(t, f.router, "POST", path, map[string]any{"analyze": false}, f.pm.ID, f.tenant.ID, "project_manager")
+	testutil.AssertStatus(t, rec, http.StatusOK)
 }

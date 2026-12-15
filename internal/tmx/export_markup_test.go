@@ -112,3 +112,12 @@ func TestExportFallsBackToPlainTextForOtherMarkup(t *testing.T) {
 		}
 	}
 }
+
+// A tag-pattern chip is written as a placeholder code holding the code it
+// stands for.
+func TestExportWritesPatternChipCode(t *testing.T) {
+	out, ok := tmxSegMarkup(`Hi <x id="1" ctype="x-pattern" original_markup="{{ a &amp; b }}"/>!`)
+	if !ok || out != `Hi <ph x="1">{{ a &amp; b }}</ph>!` {
+		t.Errorf("seg = %q, %v", out, ok)
+	}
+}

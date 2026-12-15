@@ -1,0 +1,53 @@
+{
+  "digest": "0e759a1f2b9090f882674890e7451fdb91494de3e36a8072030cebe9cdf6fc76",
+  "old_levels": {
+    "community": {
+      "DeveloperKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+      "Tier": "sideloaded",
+      "Marketplace": true,
+      "Preinstalled": false,
+      "DeveloperName": ""
+    },
+    "official": {
+      "DeveloperKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+      "Tier": "verified",
+      "Marketplace": true,
+      "Preinstalled": false,
+      "DeveloperName": ""
+    }
+  },
+  "signature": {
+    "developer": {
+      "public_key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+      "signature": "sFE/7MtUkKZZgOTD6UwzQgmZ/IHWNoLhvz6IhOvta2QscOe4tf1Hg/My0rWVJuaw1g27BSbyUlA/Pmdl33kaBA=="
+    },
+    "marketplace": {
+      "key_id": "store1",
+      "statement": "eyJleHRfaWQiOiJhY21lLXFlIiwidmVyc2lvbiI6IjEuMC4wIiwidGllciI6InZlcmlmaWVkIiwiZGlnZXN0IjoiMGU3NTlhMWYyYjkwOTBmODgyNjc0ODkwZTc0NTFmZGI5MTQ5NGRlM2UzNmE4MDcyMDMwY2ViZTljZGY2ZmM3NiIsImRldmVsb3Blcl9rZXkiOiJpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInByZWluc3RhbGxlZCI6dHJ1ZSwiZGV2ZWxvcGVyX25hbWUiOiJBY21lIEluYy4ifQ==",
+      "signature": "X/sdo3mBgK0vF1p7m9Z84K5GkBMA8C7edYAIT4K2A6aZLyNDr0iyQX7Qpvrs0UFhTZ1hxC0IgFV5z0u01n78BQ=="
+    }
+  },
+  "sync_request": {
+    "X-Openloc-Store-Key-Id": [
+      "store1"
+    ],
+    "X-Openloc-Store-Signature": [
+      "4l3LWwXtj/sHfLHVun+wPV5U+LYs5YItNGK0OGMFFSUnvr7Ux1rkftfPXR9mcbWuyqBnP+66htUwbXsCEX+ACw=="
+    ],
+    "X-Openloc-Store-Time": [
+      "1700000000"
+    ]
+  },
+  "sync_skew_seconds": 300,
+  "tiers": [
+    "verified",
+    "sideloaded"
+  ],
+  "verified": {
+    "DeveloperKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+    "Tier": "verified",
+    "Marketplace": true,
+    "Preinstalled": true,
+    "DeveloperName": "Acme Inc."
+  }
+}

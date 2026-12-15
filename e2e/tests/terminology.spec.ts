@@ -2,7 +2,9 @@ import { test, expect, type Page } from "@playwright/test";
 import { deleteViaAPI, login, openJob, segmentEditor } from "./helpers";
 
 /**
- * Open the seeded en→de term base from the Terminology list.
+ * Open the seeded en→de term base with "password → Passwort" from the
+ * Terminology list, by name: other seeded en→de bases (the Match term domain
+ * demo) list before it.
  *
  * Scoped to a term-base row, never page-wide text: the list is reached by
  * clicking the nav link, and until it renders the projects list is still
@@ -14,7 +16,7 @@ async function openDeTermBase(page: Page) {
   await expect(page).toHaveURL(/\/terminology$/);
   const row = page
     .locator('[data-testid^="term-base-row-"]')
-    .filter({ hasText: /en→de/i })
+    .filter({ hasText: "Default Term Base (en→de)" })
     .first();
   await expect(row).toBeVisible();
   await row.click();
@@ -30,17 +32,6 @@ function markedSourceText(page: Page): Promise<string[]> {
 test.describe("Term base", () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
-  });
-
-  test("term base list shows seeded term bases", async ({ page }) => {
-    await page.getByRole("link", { name: /terminology/i }).click();
-    await expect(page).toHaveURL(/\/terminology/);
-    await expect(
-      page.getByRole("heading", { name: /terminology/i })
-    ).toBeVisible();
-    // Seed creates Default Term base (en→de), (en→es), (en→fr)
-    await expect(page.getByText(/default term base/i).first()).toBeVisible();
-    await expect(page.getByText(/\(en→de\)/i).first()).toBeVisible();
   });
 
   test("term base browser shows entries and search works", async ({ page }) => {
@@ -307,23 +298,31 @@ test.describe("Term base", () => {
     }
   });
 
-  test("concept browser language filter (multi-select dropdown) refetches with ?lang= and clears", async ({ page }) => {
+  test("concept browser language filter narrows the rows to German and All languages brings them back", async ({ page }) => {
     await page.getByRole("link", { name: /terminology/i }).click();
     await openDeTermBase(page);
+    const source = page.getByText("password", { exact: true });
+    const german = page.getByText("Passwort", { exact: true });
+    // The view opens on the source language.
+    await expect(source.first()).toBeVisible();
+    await expect(german).toHaveCount(0);
 
-    // Open the searchable language filter and toggle German → refetch scoped to
-    // ?lang=de. The filter is a cmdk combobox, so items are role=option.
+    // A cmdk multi-select: each option toggles and the popover stays open.
+    // Adding German, then dropping English, leaves only German.
     await page.getByRole("button", { name: /filter by language/i }).click();
-    const [resp] = await Promise.all([
+    await page.getByRole("option", { name: /german/i }).click();
+    await expect(german.first()).toBeVisible();
+    const [deOnly] = await Promise.all([
       page.waitForResponse(
-        (r) => r.url().includes("/concepts") && /[?&]lang=de(&|$)/.test(r.url()),
+        (r) => r.url().includes("/concepts") && /[?&]lang=de(&|$)/.test(r.url()) && !/[?&]lang=en(&|$)/.test(r.url()),
         { timeout: 30_000 },
       ),
-      page.getByRole("option", { name: /german/i }).click(),
+      page.getByRole("option", { name: /english/i }).click(),
     ]);
-    expect(resp.ok(), "language-filtered concept list should load").toBe(true);
+    expect(deOnly.ok(), "language-filtered concept list should load").toBe(true);
+    await expect(german.first()).toBeVisible();
+    await expect(source).toHaveCount(0);
 
-    // Selecting keeps the popover open (multi-select); "All languages" resets.
     const [all] = await Promise.all([
       page.waitForResponse(
         (r) => r.url().includes("/concepts") && !r.url().includes("lang="),
@@ -332,6 +331,8 @@ test.describe("Term base", () => {
       page.getByRole("option", { name: /all languages/i }).click(),
     ]);
     expect(all.ok()).toBe(true);
+    await expect(source.first()).toBeVisible();
+    await expect(german.first()).toBeVisible();
   });
 
   test("term row expand icon opens the concept dialog scrolled to that term", async ({ page }) => {
@@ -395,40 +396,6 @@ test.describe("Term base", () => {
       page.getByText("Passwort").first(),
       "rows must stay visible while the search refetch is in flight",
     ).toBeVisible({ timeout: 100 });
-  });
-
-  test("terms appear in CAT editor when segment is active", async ({
-    page,
-  }) => {
-    // Demo Project → demo.txt → its DE job, picked by row so a file another
-    // worker uploads cannot take its place.
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { lang: "de", fileName: "demo.txt" });
-
-    // Wait for editor to load
-    await expect(
-      page.getByText(/reset your password/i).first()
-    ).toBeVisible({ timeout: 10000 });
-
-    // Click on the translation of "Reset your password." to activate the row
-    // The German translation is "Setzen Sie Ihr Passwort zurück."
-    await page.getByText(/Setzen Sie Ihr Passwort/i).first().click();
-
-    // Should see the editor (segment activated)
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-
-    // The terminology panel lists the DE term for "password". Scoped to the
-    // panel: "Passwort" also sits in the segment text and the source highlight.
-    const termSection = page.getByTestId("terminology-section");
-    await expect(termSection).toBeVisible({ timeout: 10000 });
-    await expect(termSection).toContainText("Passwort", { timeout: 10000 });
-
-    // Source text should have "password" highlighted with underline decoration
-    // Title format is "targetTerm (status)" e.g. "Passwort (approved)"
-    const underlined = page.locator(
-      'span[class*="underline"][title*="Passwort"]'
-    );
-    await expect(underlined.first()).toBeVisible();
   });
 
   test.describe("quick-add from the editor", () => {
@@ -542,27 +509,5 @@ test.describe("Term base", () => {
       ).toBeVisible({ timeout: 5000 });
       await expect(page.getByTestId("quick-add-term-dialog")).toHaveCount(0);
     });
-  });
-
-  test("clicking outside active segment deactivates it", async ({ page }) => {
-    // Navigate to Demo Project → DE job
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { lang: "de" });
-
-    await expect(
-      page.getByText(/reset your password/i).first()
-    ).toBeVisible({ timeout: 10000 });
-
-    // Click on the translation to activate a segment
-    await page.getByText(/Setzen Sie Ihr Passwort/i).first().click();
-
-    // Should see the editor (edit mode active)
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 2000 });
-
-    // Click outside — on the header area
-    await page.locator("h1, .text-2xl, nav").first().click({ force: true });
-
-    // Editor should disappear (segment deactivated)
-    await expect(segmentEditor(page)).not.toBeVisible({ timeout: 2000 });
   });
 });

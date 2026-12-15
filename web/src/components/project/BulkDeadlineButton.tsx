@@ -10,7 +10,6 @@
 import { useRef, useState } from 'react'
 import { DateTimePicker } from '../ui/date-picker'
 import { Button } from '../ui/button'
-import { browserTimeZone } from '../../lib/time-zone'
 import { DEADLINE_PRESETS, type DatePreset } from '../../lib/date-presets'
 
 interface Props {
@@ -18,11 +17,13 @@ interface Props {
   onApply: (deadline: string | null) => void
   pending: boolean
   disabled: boolean
+  /** Why the button is off, shown on hover. */
+  disabledReason?: string
   /** Quick picks; a pick applies at once, like Done. Default DEADLINE_PRESETS, [] for none. */
   presets?: DatePreset[]
 }
 
-export function BulkDeadlineButton({ onApply, pending, disabled, presets = DEADLINE_PRESETS }: Props) {
+export function BulkDeadlineButton({ onApply, pending, disabled, disabledReason, presets = DEADLINE_PRESETS }: Props) {
   const [draft, setDraftState] = useState<Date | null>(null)
   // A ref too: a preset sets the draft and confirms it in the same event.
   const draftRef = useRef<Date | null>(null)
@@ -30,7 +31,8 @@ export function BulkDeadlineButton({ onApply, pending, disabled, presets = DEADL
     draftRef.current = d
     setDraftState(d)
   }
-  const [timeZone, setTimeZone] = useState(browserTimeZone)
+  // A zone picked for entry; undefined is the app's zone.
+  const [timeZone, setTimeZone] = useState<string | undefined>(undefined)
 
   return (
     <DateTimePicker
@@ -44,14 +46,14 @@ export function BulkDeadlineButton({ onApply, pending, disabled, presets = DEADL
       onOpenChange={open => {
         if (open) return
         setDraft(null)
-        setTimeZone(browserTimeZone())
+        setTimeZone(undefined)
       }}
       timeZone={timeZone}
       onTimeZoneChange={setTimeZone}
       defaultTime="17:00"
       presets={presets}
       clearable="always"
-      triggerAs={<Button variant="outline" size="xs" />}
+      triggerAs={<Button variant="outline" size="xs" disabledReason={disabledReason} />}
       trigger={pending ? 'Saving…' : 'Set deadline'}
       disabled={disabled}
       data-testid="bulk-deadline-btn"

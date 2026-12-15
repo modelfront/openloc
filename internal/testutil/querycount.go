@@ -63,6 +63,16 @@ func (l *QueryLog) Total() int {
 	return len(l.stmts)
 }
 
+// AssertBoundedGrowth fails the test when a large run sent more than
+// maxExtra statements over a small one: a scale test's statement count must
+// not grow with the data. what names the two runs, as in "300 units vs 10".
+func AssertBoundedGrowth(t testing.TB, small, large, maxExtra int, what string) {
+	t.Helper()
+	if extra := large - small; extra > maxExtra {
+		t.Errorf("%s: %d statements vs %d, %d more, want at most %d", what, large, small, extra, maxExtra)
+	}
+}
+
 // Count is the number of statements sent under the sqlc query name (its
 // "-- name:" line) since the last Reset.
 func (l *QueryLog) Count(name string) int {

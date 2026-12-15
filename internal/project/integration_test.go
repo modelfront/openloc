@@ -8,13 +8,14 @@ import (
 
 	"openloc/internal/projectdelete"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationProjectCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -81,7 +82,7 @@ func TestIntegrationProjectLanguageNormalization(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -120,7 +121,7 @@ func TestIntegrationProjectTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "Company A")
 	userA := testutil.SeedUser(t, q, tenantA.ID, "a@test.com", "pass")
@@ -156,7 +157,7 @@ func TestIntegrationProjectValidation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ValCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "val@test.com", "pass")
 
@@ -222,7 +223,7 @@ func TestIntegrationProjectDelete_RollsBackOnSettingsProfileFKViolation(t *testi
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RollbackCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "rollback@test.com", "pass", "admin")
 
@@ -259,8 +260,9 @@ func TestIntegrationProjectDelete_RollsBackOnSettingsProfileFKViolation(t *testi
 		t.Fatalf("expected 1 template row, got %d", tag.RowsAffected())
 	}
 
-	// Step 3: delete. Without a worker queue the purge runs in the request
-	// and fails on its last step.
+	// Step 3: delete the project as a draft. Without a worker queue the purge
+	// runs in the request and fails on its last step.
+	testutil.MakeDraft(t, pool, projectID)
 	rec = testutil.DoRequest(t, router, "DELETE",
 		fmt.Sprintf("/api/projects/%d", projectID), nil, user.ID, tenant.ID)
 	if rec.Code < 500 || rec.Code >= 600 {

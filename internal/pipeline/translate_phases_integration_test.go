@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -53,7 +54,7 @@ func TestIntegrationTranslateFile_TMOnly_LeavesNonMatchesUntranslated(t *testing
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseTM: true}); err != nil {
 		t.Fatalf("TranslateFile (TM-only): %v", err)
 	}
@@ -116,7 +117,7 @@ func TestIntegrationTranslateFile_TMApply_OverridesMTFilledSegments(t *testing.T
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	// 1) Apply MT first — segment becomes origin=mt, status=pre_translated.
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseMT: true}); err != nil {
@@ -195,7 +196,7 @@ func TestIntegrationTranslateFile_TMApply_PreservesHumanEdited(t *testing.T) {
 		t.Fatalf("UpdateTranslationHuman seed: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseTM: true}); err != nil {
 		t.Fatalf("TM phase: %v", err)
 	}
@@ -261,7 +262,7 @@ func TestIntegrationTranslateFile_TMApply_PreservesApprovedSegments(t *testing.T
 		t.Fatalf("UpdateTranslationHuman seed: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseTM: true}); err != nil {
 		t.Fatalf("Apply TM re-run: %v", err)
 	}
@@ -399,7 +400,7 @@ func TestIntegrationTranslateFile_MTOnly_SkipsTMEvenWhenItMatches(t *testing.T) 
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile (MT-only): %v", err)
 	}
@@ -428,7 +429,7 @@ func TestIntegrationTranslateFile_MTOnly_SkipsTMEvenWhenItMatches(t *testing.T) 
 // No construction-time fallback in production.
 //
 // Anti-tautology RED proof: make resolveMTEngine return a non-nil engine
-// when the profile has no router (e.g. inject mt.Mock{} as the factory
+// when the profile has no router (e.g. inject prefixEngine{} as the factory
 // default) — the Mock runs, writes "[FR] Hello world", and the
 // status==untranslated assertion fails.
 func TestIntegrationTranslateFile_MTPhase_NoAssignment_SkipsMT(t *testing.T) {
@@ -449,7 +450,7 @@ func TestIntegrationTranslateFile_MTPhase_NoAssignment_SkipsMT(t *testing.T) {
 	}
 	testutil.SetProfileMTRouter(t, q, project.SettingsProfileID, nil)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile (MT, no assignment): %v", err)
 	}
@@ -541,7 +542,7 @@ func TestIntegrationTranslateFile_TMApply_DropsQAFindingsOfOverriddenRows(t *tes
 	}); err != nil {
 		t.Fatalf("InsertTM: %v", err)
 	}
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("MT phase: %v", err)
@@ -569,7 +570,7 @@ func TestIntegrationTranslateFile_MTApply_DropsQAFindingsOfFilledRows(t *testing
 	ctx := context.Background()
 
 	tenantID, fileID, _ := seedTranslateContext(t, q, []string{"Hello world"})
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	// An empty segment can legitimately carry an `empty_target` finding from an
 	// earlier QA run. MT fills it, so the finding no longer describes the row.
@@ -619,7 +620,7 @@ func TestIntegrationTranslateFile_Pretranslate_KeepsQAFindingsOfUntouchedRows(t 
 	}
 	seedQAFinding(t, q, tr.ID, "terminology", "term 'world' not translated as 'monde'")
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("full pipeline: %v", err)
 	}

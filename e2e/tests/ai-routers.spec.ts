@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { login, pickComboboxValue, selectTargetLanguages } from "./helpers";
+import { pickComboboxValue, selectTargetLanguages } from "./helpers";
 
 // AI routers: the create form is driven through the UI —
 // name, the prefilled "All languages" → first engine row (the default), plus
@@ -10,29 +10,49 @@ import { login, pickComboboxValue, selectTargetLanguages } from "./helpers";
 test.describe("AI routers", () => {
   // Named per test run, not per file, so repeats (--repeat-each, retries)
   // never trip the unique-name constraint on a router a previous run left.
+  // The seed owner is signed in by the run's storageState: the page has the
+  // token and the `request` fixture the cookie, so no test loads a page only
+  // to read a token.
   let routerName = "";
-  let token: string | null = null;
   let routerId = 0;
-  const auth = () => ({ Authorization: `Bearer ${token}` });
 
-  test.beforeEach(async ({ page }) => {
-    await login(page);
-    token = await page.evaluate(() => localStorage.getItem("token"));
+  test.afterAll(async ({ request }) => {
+    if (routerId) await request.delete(`/api/ai/routers/${routerId}`);
   });
 
-  test.afterAll(async ({ browser }) => {
-    if (!routerId) return;
-    const page = await browser.newPage();
-    await login(page);
-    const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem("token"))}` };
-    await page.request.delete(`/api/ai/routers/${routerId}`, { headers });
-    await page.close();
+  // The engine field is narrow and an engine's provider/model chip is long:
+  // the chip shrinks to the field and ends in an ellipsis, so its right edge
+  // and border stay visible instead of being cut mid-word.
+  test("a long engine chip fits its field", async ({ page }) => {
+    await page.goto("/ai");
+    // The card opens the router only once the page knows the user may edit
+    // AI settings; until then it is plain text and a click does nothing.
+    await page.getByRole("button", { name: /^Default QE\+APE router/ }).click();
+    const form = page.getByTestId("ai-router-form");
+    const field = form.getByTestId("ai-router-rule-0-engine").locator('[data-slot="combobox-selected-chip"]');
+    await expect(field.locator('[data-slot="chip"]').first()).toBeVisible();
+    // The chip first shows the model alone and adds the provider name once the
+    // provider list loads: measure the full chip, not the first render.
+    await expect(field).toContainText("OpenAI");
+    const fit = await field.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const chips = [...el.querySelectorAll('[data-slot="chip"]')].map((c) => c.getBoundingClientRect().right);
+      // A text that ends in an ellipsis: the seeded engine's chip is longer than the field.
+      const cut = [...el.querySelectorAll('[data-slot="chip"] span')].some((s) => s.scrollWidth > s.clientWidth);
+      return { overflow: el.scrollWidth - el.clientWidth, chipRight: Math.max(...chips), fieldRight: box.right, cut };
+    });
+    expect(fit.overflow, "nothing in the engine field is cut off").toBeLessThanOrEqual(1);
+    expect(fit.chipRight).toBeLessThanOrEqual(fit.fieldRight + 1);
+    expect(fit.cut, "the model name is shortened with an ellipsis").toBe(true);
   });
 
-  test("create a router in the UI with a default engine and a language rule", async ({ page }) => {
-    test.setTimeout(20_000);
+  test("create a router in the UI with a default engine and a language rule", async ({ page, request }) => {
+    // Its job is three page loads (the AI page, a reload, the steps page),
+    // about 3 s each on a CI node: a budget that scales with the machine
+    // rather than a fixed one.
+    test.slow();
     routerName = `E2E UI router ${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-    const enginesRes = await page.request.get(`/api/ai/engines`, { headers: auth() });
+    const enginesRes = await request.get(`/api/ai/engines`);
     expect(enginesRes.ok()).toBe(true);
     const engine = ((await enginesRes.json()).data as Array<{ id: number; name: string; purpose: string }>)
       .find((e) => e.purpose === "qe_ape");

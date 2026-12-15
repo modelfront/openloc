@@ -12,17 +12,19 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationWorkflowEditsWithRunningJobs(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "InFlight")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@inflight.test", "pass", "project_manager")
 	reviewer := testutil.SeedUserWithRole(t, q, tenant.ID, "rev@inflight.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, reviewer.ID, "en", "de")
 	translation := testutil.SeedStepDefinition(t, q, tenant.ID, "Translation", "human", "", nil)
 	review := testutil.SeedStepDefinition(t, q, tenant.ID, "Review", "human", "", nil)
 	proofread := testutil.SeedStepDefinition(t, q, tenant.ID, "Proofread", "human", "", nil)
@@ -175,7 +177,7 @@ func TestIntegrationAppendedAIStepStartsAndEnqueues(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "AppendAI")
@@ -275,7 +277,7 @@ func contains(s, sub string) bool {
 func TestIntegrationWorkflowStepEngineOverride(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "Override")

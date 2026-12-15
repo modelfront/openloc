@@ -10,11 +10,11 @@ import { scopeEditorId } from '@/lib/editor-scope'
 import { qeChipLabel } from '@/lib/qe-chip'
 import { queryKeys } from '@/lib/query-keys'
 import { groupFindingsByTranslation, patchQAReport, type QaFinding } from '@/lib/qa-findings'
-import { isAdminRole, isManagerRole } from '@/lib/roles'
+import { downloadsAllowed, editorRole, isAdminRole, isManagerRole } from '@/lib/roles'
 import { hasOverlayScrollbars } from '@/lib/scrollbar'
 import { extrasColumnWidth } from '@/lib/segment-columns'
 import { countByDisplayStatus } from '@/lib/segment-filters'
-import { unapprovedCounts, type UnapprovedCounts } from '@/lib/step-completion'
+import { sumUnapproved, unapprovedCounts } from '@/lib/step-completion'
 import type { RowFile } from './SegmentGrid'
 
 const NO_SET: ReadonlySet<number> = new Set()
@@ -24,12 +24,14 @@ const NO_SET: ReadonlySet<number> = new Set()
  * job: every job of a scope shares the project and the target language), the
  * scope's index with one header per file, and the comment counts. Per file it
  * derives who may edit it and what Complete step would leave unapproved.
+ * Opened on a filtered view task, every request names it and the server
+ * lists that task's rows only, and only the files that hold one.
  */
-export function useScopeEditorData(projectId: number, jobIds: readonly number[]) {
-  const editorId = scopeEditorId(projectId, jobIds)
+export function useScopeEditorData(projectId: number, jobIds: readonly number[], viewTaskId: number | null = null) {
+  const editorId = scopeEditorId(projectId, jobIds, viewTaskId)
   const { data: me, isPending: mePending } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe, staleTime: Infinity })
-  const isManager = isManagerRole(me?.role)
-  const isAdmin = isAdminRole(me?.role)
+  const isManager = isManagerRole(editorRole(me))
+  const isAdmin = isAdminRole(editorRole(me))
   const { data: firstJob, isPending: jobPending } = useJobDetail(jobIds[0])
   const editorIndex = useEditorIndex(editorId, true)
   const files = useMemo(() => editorIndex.files ?? [], [editorIndex.files])
@@ -79,10 +81,7 @@ export function useScopeEditorData(projectId: number, jobIds: readonly number[])
     for (const r of translatedRows(rows)) byFile[r.fileIdx]?.push(r)
     return byFile.map(list => unapprovedCounts(list))
   }, [files, rows])
-  const unapproved = useMemo<UnapprovedCounts>(() => ({
-    drafts: unapprovedByFile.reduce((n, u) => n + u.drafts, 0),
-    untranslated: unapprovedByFile.reduce((n, u) => n + u.untranslated, 0),
-  }), [unapprovedByFile])
+  const unapproved = useMemo(() => sumUnapproved(unapprovedByFile), [unapprovedByFile])
   const statusCounts = useMemo(() => countByDisplayStatus(rows, NO_SET), [rows])
   // Track changes: each row compares with its own file's previous step, so
   // the toggle is offered once any file has one.
@@ -93,12 +92,14 @@ export function useScopeEditorData(projectId: number, jobIds: readonly number[])
     qeLabel: qeChipLabel(r.qeNoteHead),
     hasQA: (qaResultsByTranslation.get(r.translationId!)?.length ?? 0) > 0,
     commentCount: commentCountByTranslation.get(r.translationId!) ?? 0,
+    hasNotes: r.hasNotes,
   }))), [rows, qaResultsByTranslation, commentCountByTranslation])
   const [overlayScrollbar] = useState(hasOverlayScrollbars)
 
   return {
     editorId,
     currentUserId: me?.id ?? null,
+    canDownload: downloadsAllowed(me),
     isManager,
     isAdmin,
     project: firstJob && {
@@ -107,6 +108,9 @@ export function useScopeEditorData(projectId: number, jobIds: readonly number[])
       sourceLanguage: firstJob.source_language,
       targetLanguage: firstJob.target_language,
     },
+    // The filtered view the files are joined in, read from the first file's
+    // task in progress: a view's files open together from the Tasks list.
+    viewId: firstJob?.workflow_step?.status === 'in_progress' ? firstJob.workflow_step.task_view_id ?? null : null,
     loading: mePending || jobPending || editorIndex.isPending,
     editorIndex,
     files,

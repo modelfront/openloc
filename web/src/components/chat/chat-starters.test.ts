@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { chatStarter, LINGUIST_STARTER, SETUP_STARTER, WORK_STARTER } from './chat-starters'
+import { chatStarter, LINGUIST_STARTER, SETUP_STARTER, VENDOR_STARTER, WORK_STARTER } from './chat-starters'
 
 describe('chatStarter', () => {
   it('a manager with no projects gets the setup question', () => {
@@ -17,5 +17,13 @@ describe('chatStarter', () => {
 
   it('offers nothing while the project check is loading', () => {
     expect(chatStarter('admin', undefined)).toBeUndefined()
+  })
+
+  // A vendor org has no projects of its own: its managers get its queue, its
+  // linguists their tasks, with no project check to wait for.
+  it('in a vendor org, a manager gets the queue question and a linguist the task question', () => {
+    expect(chatStarter('admin', undefined, true)).toBe(VENDOR_STARTER)
+    expect(chatStarter('project_manager', undefined, true)).toBe(VENDOR_STARTER)
+    expect(chatStarter('linguist', undefined, true)).toBe(LINGUIST_STARTER)
   })
 })

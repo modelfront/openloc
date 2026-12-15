@@ -19,15 +19,15 @@ func TestConfirmTokenKeepsItsOrigin(t *testing.T) {
 	args := []byte(`{"title":"Grid is empty","verification":"verified"}`)
 	exp := time.Now().Add(time.Minute)
 
-	fromClient := s.signConfirm(external, toolReportIssue, args, exp)
-	if !s.verifyConfirm(external, toolReportIssue, args, fromClient) {
+	fromClient := s.signConfirm(external, toolReportIssue, args, "", exp)
+	if _, ok := s.verifyConfirm(external, toolReportIssue, args, fromClient); !ok {
 		t.Fatal("a client's token does not confirm on that client")
 	}
-	if s.verifyConfirm(inApp, toolReportIssue, args, fromClient) {
+	if _, ok := s.verifyConfirm(inApp, toolReportIssue, args, fromClient); ok {
 		t.Error("a client's token confirms through the built-in assistant")
 	}
-	fromChat := s.signConfirm(inApp, toolReportIssue, args, exp)
-	if !s.verifyConfirm(inApp, toolReportIssue, args, fromChat) {
+	fromChat := s.signConfirm(inApp, toolReportIssue, args, "", exp)
+	if _, ok := s.verifyConfirm(inApp, toolReportIssue, args, fromChat); !ok {
 		t.Error("the assistant's token does not confirm through the assistant")
 	}
 }

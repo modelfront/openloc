@@ -30,6 +30,7 @@ type Scoring struct {
 	FuzzyThreshold        *float32 `json:"fuzzy_threshold"`
 	SublanguagePenaltyPct *int32   `json:"sublanguage_penalty_pct"`
 	NearExactPenaltyPct   *int32   `json:"near_exact_penalty_pct"`
+	ReversePenaltyPct     *int32   `json:"reverse_penalty_pct"`
 	TMLookupOrder         *string  `json:"tm_lookup_order"`
 }
 
@@ -72,6 +73,7 @@ func applyScoring(ctx context.Context, q db.Querier, sp db.SettingsProfile, s Sc
 		QaProfileID:           sp.QaProfileID,
 		SublanguagePenaltyPct: settings.ClampPctPtr(s.SublanguagePenaltyPct),
 		NearExactPenaltyPct:   settings.ClampPctPtr(s.NearExactPenaltyPct),
+		ReversePenaltyPct:     settings.ClampPctPtr(s.ReversePenaltyPct),
 		TmLookupOrder:         s.TMLookupOrder,
 	})
 	if err != nil {
@@ -96,10 +98,11 @@ func createOwnedSettingsRow(ctx context.Context, q db.Querier, tenantID int64, s
 	if err != nil {
 		return db.SettingsProfile{}, fmt.Errorf("create settings profile: %w", err)
 	}
-	if s.SublanguagePenaltyPct != nil || s.NearExactPenaltyPct != nil || s.TMLookupOrder != nil {
+	if s.SublanguagePenaltyPct != nil || s.NearExactPenaltyPct != nil || s.ReversePenaltyPct != nil || s.TMLookupOrder != nil {
 		return applyScoring(ctx, q, sp, Scoring{
 			SublanguagePenaltyPct: s.SublanguagePenaltyPct,
 			NearExactPenaltyPct:   s.NearExactPenaltyPct,
+			ReversePenaltyPct:     s.ReversePenaltyPct,
 			TMLookupOrder:         s.TMLookupOrder,
 		})
 	}
@@ -146,6 +149,7 @@ func CreateFromSettingsProfile(ctx context.Context, q db.Querier, tenantID int64
 		FuzzyThreshold:        &scope.FuzzyThreshold,
 		SublanguagePenaltyPct: &scope.SublanguagePenaltyPct,
 		NearExactPenaltyPct:   &scope.NearExactPenaltyPct,
+		ReversePenaltyPct:     &scope.ReversePenaltyPct,
 		TMLookupOrder:         &scope.TmLookupOrder,
 	}, nil)
 	if err != nil {

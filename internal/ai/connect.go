@@ -11,15 +11,28 @@ import (
 	"strings"
 	"time"
 
+	"openloc/internal/auth"
 	"openloc/internal/extension"
 	"openloc/internal/logging"
 	"openloc/internal/netguard"
+	"openloc/pkg/extsdk"
 )
 
 // Provider identifiers surfaced in the AI tab.
 const (
 	ProviderOpenAI = "openai"
 	ProviderClaude = "claude"
+	// ProviderAzure is Azure OpenAI / Azure AI Foundry: the OpenAI wire
+	// protocol on the tenant's own resource, where a request names a
+	// deployment rather than a model (see deployments.go).
+	ProviderAzure = "azure"
+	// ProviderGemini is Google Gemini with a Google AI Studio key, through
+	// Google's own API.
+	ProviderGemini = "gemini"
+	// ProviderLangdock is the Langdock model gateway: Anthropic's protocol
+	// for Claude models, Google's for Gemini models, OpenAI's for the rest
+	// (langdock.go; the engine side is the langdock integration).
+	ProviderLangdock = "langdock"
 	// Machine-translation vendors. They hold a credential here like any other
 	// vendor, but they are NOT text-generation models: they cannot back an AI
 	// system, and they are reached through the MT engine path, not this one.
@@ -30,7 +43,7 @@ const (
 // KnownProviders is the fixed set the AI tab manages, in display order.
 // Installed extensions are listed after them.
 var KnownProviders = []string{
-	ProviderOpenAI, ProviderClaude,
+	ProviderOpenAI, ProviderClaude, ProviderAzure, ProviderGemini, ProviderLangdock,
 	ProviderDeepL, ProviderGoogle,
 }
 
@@ -45,16 +58,32 @@ func ValidProvider(p string) bool {
 }
 
 // CanMachineTranslate reports whether provider p can generate a translation
-// from scratch (AI-as-MT). An extension only reviews translations, so it
-// cannot back an AI engine of type 'mt'. Only text-generation providers
-// qualify.
+// from scratch (AI-as-MT): a pre-installed text-generation provider. An
+// organization's own ai_engine integration also qualifies; the EngineClient
+// and the Catalog check that with the organization (Engines.IsOwnLanguageModel).
 //
 // DeepL and Google translate, obviously, but not through THIS path: an AI
 // system drives an LLM with a prompt, and they have no such interface. They
 // reach the pipeline as MT engines instead, so they must stay false here or
 // they would appear in AI-engine model pickers with an empty model list.
 func CanMachineTranslate(p string) bool {
-	return p == ProviderOpenAI || p == ProviderClaude
+	return IsLLMProvider(p)
+}
+
+// IsLLMProvider reports whether p is a text-generation vendor the platform
+// drives with a prompt.
+func IsLLMProvider(p string) bool {
+	return p == ProviderOpenAI || p == ProviderClaude || p == ProviderAzure || p == ProviderGemini || p == ProviderLangdock
+}
+
+// providerOpen reports whether the caller's org may hold keys for p: a
+// vendor org keeps keys only for the assistant, so only the providers with
+// an Assistant integration; every other org, any provider.
+func providerOpen(ctx context.Context, p string) bool {
+	if _, vendor := auth.VendorOrgFromContext(ctx); vendor {
+		return HasAssistant(p)
+	}
+	return true
 }
 
 // IsMTEngineProvider reports whether p is a machine-translation vendor — one
@@ -66,15 +95,18 @@ func IsMTEngineProvider(p string) bool {
 }
 
 // CanPredict reports whether provider p can run LLM-backed QE+APE —
-// i.e. follow the {status, postedit, score} output contract. An extension
-// runs QE+APE through its own predict function, not this contract.
+// i.e. follow the {status, postedit, score} output contract: a pre-installed
+// text-generation provider. A reviewing integration runs QE+APE through its
+// own predict function instead; an organization's own ai_engine integration
+// follows this contract (EngineClient.languageModel).
 func CanPredict(p string) bool {
-	return p == ProviderOpenAI || p == ProviderClaude
+	return IsLLMProvider(p)
 }
 
-// ConnectionTester verifies a provider API key by making a lightweight
+// ConnectionTester verifies an MT vendor's API key by making a lightweight
 // authenticated request. Returns nil if the credentials work; a descriptive
 // error otherwise. Injected so tests can supply a fake (no external calls).
+// The AI vendors' keys are checked by their integrations (Catalog.CheckKey).
 type ConnectionTester interface {
 	Test(ctx context.Context, provider, apiKey, baseURL string) error
 }
@@ -89,26 +121,6 @@ func NewHTTPTester() ConnectionTester {
 
 func (t *httpTester) Test(ctx context.Context, provider, apiKey, baseURL string) error {
 	switch provider {
-	case ProviderOpenAI:
-		base := orDefault(baseURL, "https://api.openai.com")
-		if IsAzureEndpoint(base) {
-			return t.testAzure(ctx, apiKey, base)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
-		if err != nil {
-			return err
-		}
-		SetOpenAIAuth(req, apiKey, base)
-		return t.expectOK(req)
-	case ProviderClaude:
-		base := orDefault(baseURL, "https://api.anthropic.com")
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("x-api-key", apiKey)
-		req.Header.Set("anthropic-version", anthropicVersion)
-		return t.expectOK(req)
 	case ProviderDeepL:
 		// DeepL splits Free and Pro across two hostnames and the key itself says
 		// which: Free keys carry the ":fx" suffix. Guessing wrong returns 403,
@@ -137,26 +149,6 @@ func (t *httpTester) Test(ctx context.Context, provider, apiKey, baseURL string)
 	}
 }
 
-// azureProbe is the smallest chat request the fixed Azure deployment accepts.
-// A 2xx proves the key AND that the deployment exists; a length cut-off still
-// answers 200, so the tiny token cap only bounds cost.
-var azureProbe = []byte(fmt.Sprintf(
-	`{"model":%q,"messages":[{"role":"user","content":"ping"}],"max_completion_tokens":16}`,
-	azureModels[0].ID))
-
-// testAzure checks an Azure key with one chat call instead of /models, which
-// lists the whole region and is not what the resource serves (see azureModels).
-func (t *httpTester) testAzure(ctx context.Context, apiKey, base string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		base+"/v1/chat/completions", bytes.NewReader(azureProbe))
-	if err != nil {
-		return err
-	}
-	SetOpenAIAuth(req, apiKey, base)
-	req.Header.Set("Content-Type", "application/json")
-	return t.expectOK(req)
-}
-
 // deepLHost picks the API host a DeepL key belongs to. Free keys end in ":fx"
 // and only work against api-free; Pro keys only against api. This is a property
 // of the key, so it is derived rather than asked for.
@@ -174,19 +166,20 @@ func (t *httpTester) expectOK(req *http.Request) error {
 	return err
 }
 
-// anthropicVersion is the API version header every Anthropic request must
-// carry. It pins the wire format, so it changes only alongside a deliberate
-// migration — not with each new model.
-const anthropicVersion = "2023-06-01"
-
 // callFailure is a provider call that didn't return 2xx. It carries the status
 // so a caller can classify the failure without parsing the message — the
 // message itself quotes the provider's body and must not reach a client.
 type callFailure struct {
 	status    int // 0 for a transport failure
 	transport bool
-	msg       string
+	// keyInvalid marks a body that names the key invalid with another status:
+	// Gemini's 400 with reason API_KEY_INVALID.
+	keyInvalid bool
+	msg        string
 }
+
+// keyRejected reports whether the vendor refused the key.
+func (e *callFailure) keyRejected() bool { return authStatus(e.status) || e.keyInvalid }
 
 var _ logging.LogSafe = (*callFailure)(nil)
 
@@ -202,7 +195,7 @@ func (e *callFailure) Reason() string {
 	switch {
 	case e.transport:
 		return "Could not reach the provider."
-	case e.status == http.StatusUnauthorized || e.status == http.StatusForbidden:
+	case e.keyRejected():
 		return "The API key was rejected."
 	case e.status == http.StatusTooManyRequests:
 		return "The provider is rate limiting this key."
@@ -224,25 +217,47 @@ func doExpectOK(client *http.Client, req *http.Request) ([]byte, error) {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return io.ReadAll(io.LimitReader(resp.Body, maxProviderBody))
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if authStatus(resp.StatusCode) || bytes.Contains(b, []byte(googleKeyInvalid)) {
 		return nil, &callFailure{
-			status: resp.StatusCode,
-			msg:    fmt.Sprintf("invalid API key (status %d)", resp.StatusCode),
+			status:     resp.StatusCode,
+			keyInvalid: true,
+			msg:        fmt.Sprintf("invalid API key (status %d)", resp.StatusCode),
 		}
 	}
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	b = b[:min(len(b), 512)]
 	return nil, &callFailure{
 		status: resp.StatusCode,
 		msg:    fmt.Sprintf("provider returned status %d: %s", resp.StatusCode, string(b)),
 	}
 }
 
+// googleKeyInvalid is the reason Google APIs give, with a 400, for a key
+// they do not know.
+const googleKeyInvalid = `"API_KEY_INVALID"`
+
+// asCallFailure reads err as a failed vendor call: the tester's own, or one an
+// integration reported.
+func asCallFailure(err error) (*callFailure, bool) {
+	var f *callFailure
+	if errors.As(err, &f) {
+		return f, true
+	}
+	var ce *extension.CallError
+	if errors.As(err, &ce) {
+		return &callFailure{
+			status: ce.VendorStatus, transport: ce.VendorUnreachable,
+			keyInvalid: ce.Kind == extsdk.ErrorAuth, msg: ce.Msg,
+		}, true
+	}
+	return nil, false
+}
+
 // failureReason is the client-safe sentence for any error out of a provider
 // call, for surfaces that show the user why a model list is empty. Anything not
 // a *callFailure gets a generic line rather than its raw text.
 func failureReason(err error) string {
-	var f *callFailure
-	if errors.As(err, &f) {
+	if f, ok := asCallFailure(err); ok {
 		return f.Reason()
 	}
 	return "The model list could not be loaded."
@@ -252,12 +267,12 @@ func failureReason(err error) string {
 // vendor's name and one next step, never the provider's body.
 func keyCheckReason(provider string, err error) string {
 	name := DisplayName(provider)
-	var f *callFailure
-	if !errors.As(err, &f) {
+	f, ok := asCallFailure(err)
+	if !ok {
 		return fmt.Sprintf("Could not check this key with %s. Check the endpoint address and try again.", name)
 	}
 	switch {
-	case f.status == http.StatusUnauthorized || f.status == http.StatusForbidden:
+	case f.keyRejected():
 		return fmt.Sprintf("%s rejected this API key. Check that you copied the whole key.", name)
 	case f.transport:
 		return fmt.Sprintf("Could not reach %s. Check the endpoint address and try again.", name)
@@ -364,23 +379,6 @@ func ValidateBaseURL(raw string) string {
 	return ""
 }
 
-// SetOpenAIAuth applies key auth for an OpenAI-shaped endpoint. OpenAI proper
-// takes a bearer token; Azure's v1 surface is documented BOTH ways — its SDK
-// samples pass the resource key straight to the stock OpenAI client (which
-// sends a bearer), while its REST samples use an `api-key` header. We can't
-// tell from here which a given resource enforces, so Azure hosts get both and
-// the service uses whichever it recognises.
-//
-// Used by the connection tester AND the translation call, deliberately: a
-// token that tests "connected" under one auth shape and then translates under
-// another would pass setup and fail in production.
-func SetOpenAIAuth(req *http.Request, apiKey, base string) {
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	if IsAzureEndpoint(base) {
-		req.Header.Set("api-key", apiKey)
-	}
-}
-
 func orDefault(v, def string) string {
 	if v == "" {
 		return def
@@ -400,6 +398,12 @@ func DisplayName(provider string) string {
 		return "OpenAI"
 	case ProviderClaude:
 		return "Claude"
+	case ProviderAzure:
+		return "Microsoft Azure"
+	case ProviderGemini:
+		return "Google Gemini"
+	case ProviderLangdock:
+		return "Langdock"
 	case ProviderDeepL:
 		return "DeepL"
 	case ProviderGoogle:

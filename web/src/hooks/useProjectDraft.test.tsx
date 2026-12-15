@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../api', () => api)
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
+import { queryKeys } from '../lib/query-keys'
 import { useProjectDraft, DRAFT_SAVE_DELAY_MS } from './useProjectDraft'
 
 const payload = (name: string): ProjectCreatePayload => ({ name, source_language: 'en', target_languages: ['fr'] })
@@ -214,6 +215,17 @@ describe('useProjectDraft', () => {
       await settle()
       expect(api.createProject).toHaveBeenCalledTimes(2)
       expect(api.saveProjectDraft).not.toHaveBeenCalled()
+    })
+
+    it('marks the "Created by" options stale: the creator may have no other project', async () => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const own = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      const { result } = renderHook(() => useProjectDraft({ initialId: null, buildPayload: () => payload('x') }), { wrapper: own })
+      await act(async () => { await result.current.ensureDraft() })
+      qc.setQueryData(queryKeys.projects.creators, [])
+
+      await act(async () => { await result.current.discardDraft() })
+      expect(qc.getQueryState(queryKeys.projects.creators)?.isInvalidated).toBe(true)
     })
 
     it('with no draft yet, deletes nothing', async () => {

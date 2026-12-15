@@ -144,6 +144,27 @@ func (h *Handler) HandleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, profile)
 }
 
+// HandleUpdateProfileScope replaces a profile's scope (PUT
+// /api/qa-profiles/{id}/scope, body: a Scope).
+func (h *Handler) HandleUpdateProfileScope(w http.ResponseWriter, r *http.Request) {
+	id, err := httputil.ParseID(r, "profileID")
+	if err != nil {
+		httputil.BadRequest(w, "invalid profile ID")
+		return
+	}
+	var req Scope
+	if err := httputil.Decode(r, &req); err != nil {
+		httputil.BadRequest(w, "invalid scope")
+		return
+	}
+	profile, err := UpdateProfileScope(r.Context(), h.queries, auth.TenantIDFromContext(r.Context()), id, req)
+	if err != nil {
+		httputil.ServiceError(w, err, "update", "QA profile scope")
+		return
+	}
+	httputil.Data(w, profile)
+}
+
 // HandleDeleteProfile deletes a profile; 409 while any project or template
 // uses it (see DeleteProfile).
 func (h *Handler) HandleDeleteProfile(w http.ResponseWriter, r *http.Request) {
@@ -220,9 +241,14 @@ func (h *Handler) HandleRunQA(w http.ResponseWriter, r *http.Request) {
 	}
 	tenantID := auth.TenantIDFromContext(r.Context())
 	// No body = the whole job.
-	var req segmentbulk.Request
+	var req runRequest
 	if err := httputil.Decode(r, &req); err != nil && !errors.Is(err, io.EOF) {
 		httputil.BadRequest(w, "invalid request body")
+		return
+	}
+	override, err := req.override()
+	if err != nil {
+		writeJobRunError(w, r, err, jobID)
 		return
 	}
 
@@ -230,31 +256,60 @@ func (h *Handler) HandleRunQA(w http.ResponseWriter, r *http.Request) {
 	if req.TranslationIDs != nil {
 		result, err = h.service.RunAndPersistSelection(r.Context(), jobID, tenantID, req.TranslationIDs)
 	} else {
-		result, err = h.service.RunAndPersistJob(r.Context(), jobID, tenantID)
+		result, err = h.service.RunAndPersistJob(r.Context(), jobID, tenantID, override)
 	}
 	if err != nil {
-		if msg, ok := httputil.AsClientError(err); ok {
-			httputil.BadRequest(w, msg)
-			return
-		}
-		// An expected project state, not a malformed request.
-		if errors.Is(err, ErrNoQAProfile) {
-			httputil.Error(w, http.StatusConflict, ErrNoQAProfile.Error())
-			return
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			httputil.NotFound(w, "job")
-			return
-		}
-		logging.Error(r.Context(), err, "QA run failed", "qa.run_job", logging.JobID(jobID))
-		httputil.ServerError(w, "run", "QA check")
+		writeJobRunError(w, r, err, jobID)
 		return
 	}
 	if result.NoRules {
-		httputil.Data(w, map[string]any{"message": "no enabled QA rules", "issues": 0})
+		httputil.Data(w, map[string]any{"message": "no enabled QA rules", "issues": 0, "excluded": result.Excluded})
 		return
 	}
-	httputil.Data(w, map[string]any{"issues": result.Findings, "message": "QA completed"})
+	httputil.Data(w, map[string]any{"issues": result.Findings, "excluded": result.Excluded, "message": "QA completed"})
+}
+
+// runRequest is the body of a QA run: a selection (translation_ids), or a
+// one-off scope for a run on every row. No body is a run on every row in the
+// QA profile's scope.
+type runRequest struct {
+	segmentbulk.Request
+	Scope *Scope `json:"scope"`
+}
+
+// override checks the one-off scope. A selection already names its rows, so
+// it takes none.
+func (req runRequest) override() (*Scope, error) {
+	if req.Scope == nil {
+		return nil, nil
+	}
+	if req.TranslationIDs != nil {
+		return nil, httputil.NewClientError("scope applies to a run on every segment, not to selected segments")
+	}
+	sc, err := req.Scope.normalized()
+	if err != nil {
+		return nil, err
+	}
+	return &sc, nil
+}
+
+// writeJobRunError answers a failed job QA run.
+func writeJobRunError(w http.ResponseWriter, r *http.Request, err error, jobID int64) {
+	if msg, ok := httputil.AsClientError(err); ok {
+		httputil.BadRequest(w, msg)
+		return
+	}
+	// An expected project state, not a malformed request.
+	if errors.Is(err, ErrNoQAProfile) {
+		httputil.Error(w, http.StatusConflict, ErrNoQAProfile.Error())
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		httputil.NotFound(w, "job")
+		return
+	}
+	logging.Error(r.Context(), err, "QA run failed", "qa.run_job", logging.JobID(jobID))
+	httputil.ServerError(w, "run", "QA check")
 }
 
 // --- QA Report ---
@@ -298,7 +353,7 @@ func (h *Handler) HandleQAReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profileAssigned, err := h.service.JobHasQAProfile(r.Context(), job, tenantID)
+	profileAssigned, profileScope, err := h.service.JobQAProfile(r.Context(), job, tenantID)
 	if err != nil {
 		logging.Error(r.Context(), err, "QA profile lookup failed", "qa.report_profile", logging.JobID(jobID))
 		httputil.ServerError(w, "get", "QA profile")
@@ -309,6 +364,7 @@ func (h *Handler) HandleQAReport(w http.ResponseWriter, r *http.Request) {
 		Summary:         summaryFromBuckets(counts),
 		Results:         jobRowsToDTO(results),
 		ProfileAssigned: profileAssigned,
+		ProfileScope:    profileScope,
 	})
 }
 
@@ -410,11 +466,12 @@ func (h *Handler) setIgnored(w http.ResponseWriter, r *http.Request, ignored boo
 		return
 	}
 	rows, err := h.service.SetIgnored(r.Context(), SetIgnoredParams{
-		TranslationID: translationID,
-		TenantID:      auth.TenantIDFromContext(r.Context()),
-		UserID:        auth.UserIDFromContext(r.Context()),
-		CheckType:     checkType,
-		Ignored:       ignored,
+		TranslationID:  translationID,
+		TenantID:       auth.TenantIDFromContext(r.Context()),
+		UserID:         auth.UserIDFromContext(r.Context()),
+		CheckType:      checkType,
+		Ignored:        ignored,
+		VendorTenantID: auth.ActingVendorID(r.Context()),
 	})
 	if err != nil {
 		if errors.Is(err, ErrNoQAFinding) {

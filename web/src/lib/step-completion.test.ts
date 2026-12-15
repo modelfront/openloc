@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { unapprovedCounts, unapprovedSentence, blockedSegmentNumbers } from './step-completion'
 
-function tr(_id: number, status: string, text: string | null) {
-  return { status, hasText: !!text }
+function tr(_id: number, status: string, text: string | null, locked = false) {
+  return { status, hasText: !!text, locked }
 }
 
 describe('unapprovedCounts', () => {
@@ -17,28 +17,41 @@ describe('unapprovedCounts', () => {
       tr(5, 'approved', 'Ja'),
       tr(6, 'auto_approved', 'Nein'),
     ]
-    expect(unapprovedCounts(rows)).toEqual({ drafts: 2, untranslated: 2 })
+    expect(unapprovedCounts(rows)).toEqual({ drafts: 2, untranslated: 2, locked: 0 })
+  })
+
+  // A bilingual file can import a segment locked but unconfirmed. "Approve all"
+  // leaves locked segments alone, so it is not a draft.
+  it('counts a locked unconfirmed segment apart from the drafts', () => {
+    const rows = [tr(1, 'needs_review', 'Hallo', true), tr(2, 'needs_review', 'Welt'), tr(3, 'approved', 'Ja', true)]
+    expect(unapprovedCounts(rows)).toEqual({ drafts: 1, untranslated: 0, locked: 1 })
   })
 
   it('is zero when everything is approved or auto-approved', () => {
-    expect(unapprovedCounts([tr(1, 'approved', 'a'), tr(2, 'auto_approved', 'b')])).toEqual({ drafts: 0, untranslated: 0 })
+    expect(unapprovedCounts([tr(1, 'approved', 'a'), tr(2, 'auto_approved', 'b')])).toEqual({ drafts: 0, untranslated: 0, locked: 0 })
   })
 })
 
 describe('unapprovedSentence', () => {
   it('names both numbers', () => {
-    expect(unapprovedSentence({ drafts: 3, untranslated: 2 })).toBe('There are 3 drafts and 2 untranslated segments.')
+    expect(unapprovedSentence({ drafts: 3, untranslated: 2, locked: 0 })).toBe('There are 3 drafts and 2 untranslated segments.')
   })
 
   it('leaves out a part that is zero, and agrees with one', () => {
-    expect(unapprovedSentence({ drafts: 1, untranslated: 0 })).toBe('There is 1 draft.')
-    expect(unapprovedSentence({ drafts: 2, untranslated: 0 })).toBe('There are 2 drafts.')
-    expect(unapprovedSentence({ drafts: 0, untranslated: 1 })).toBe('There is 1 untranslated segment.')
-    expect(unapprovedSentence({ drafts: 0, untranslated: 3 })).toBe('There are 3 untranslated segments.')
+    expect(unapprovedSentence({ drafts: 1, untranslated: 0, locked: 0 })).toBe('There is 1 draft.')
+    expect(unapprovedSentence({ drafts: 2, untranslated: 0, locked: 0 })).toBe('There are 2 drafts.')
+    expect(unapprovedSentence({ drafts: 0, untranslated: 1, locked: 0 })).toBe('There is 1 untranslated segment.')
+    expect(unapprovedSentence({ drafts: 0, untranslated: 3, locked: 0 })).toBe('There are 3 untranslated segments.')
+  })
+
+  it('names locked unconfirmed segments', () => {
+    expect(unapprovedSentence({ drafts: 0, untranslated: 0, locked: 1 })).toBe('There is 1 locked unconfirmed segment.')
+    expect(unapprovedSentence({ drafts: 2, untranslated: 1, locked: 3 }))
+      .toBe('There are 2 drafts, 3 locked unconfirmed segments and 1 untranslated segment.')
   })
 
   it('agrees the verb with the first number', () => {
-    expect(unapprovedSentence({ drafts: 1, untranslated: 2 })).toBe('There is 1 draft and 2 untranslated segments.')
+    expect(unapprovedSentence({ drafts: 1, untranslated: 2, locked: 0 })).toBe('There is 1 draft and 2 untranslated segments.')
   })
 })
 

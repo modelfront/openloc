@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -13,25 +14,27 @@ import (
 func TestAssemblePrompt_MatchesRuntimeSystemPrompt(t *testing.T) {
 	const text = "You are a strict reviewer."
 
-	tests := []struct {
-		mode string
-		want string
-	}{
-		{ModeMT, systemPrompt(TranslateConfig{PromptText: text, SourceLang: "en", TargetLang: "de"})},
-		{ModeQE, predictSystemPrompt(PredictConfig{PromptText: text, SourceLang: "en", TargetLang: "de", Mode: ModeQE})},
-		{ModeAPE, predictSystemPrompt(PredictConfig{PromptText: text, SourceLang: "en", TargetLang: "de", Mode: ModeAPE})},
-		{ModeQEAPE, predictSystemPrompt(PredictConfig{PromptText: text, SourceLang: "en", TargetLang: "de", Mode: ModeQEAPE})},
-	}
-	for _, tt := range tests {
-		t.Run(tt.mode, func(t *testing.T) {
-			got := AssemblePrompt(tt.mode, text, "en", "de", "")
-			if got.SystemPrompt != tt.want {
-				t.Errorf("system prompt differs from the runtime's\n got: %q\nwant: %q", got.SystemPrompt, tt.want)
-			}
-			if got.Instruction+got.Appended != got.SystemPrompt {
-				t.Errorf("Instruction + Appended must equal SystemPrompt")
-			}
-		})
+	for _, schema := range []bool{true, false} {
+		tests := []struct {
+			mode string
+			want string
+		}{
+			{ModeMT, systemPrompt(TranslateConfig{PromptText: text, SourceLang: "en", TargetLang: "de", SchemaEnforced: schema})},
+			{ModeQE, predictSystemPrompt(PredictConfig{PromptText: text, SourceLang: "en", TargetLang: "de", Mode: ModeQE, SchemaEnforced: schema})},
+			{ModeAPE, predictSystemPrompt(PredictConfig{PromptText: text, SourceLang: "en", TargetLang: "de", Mode: ModeAPE, SchemaEnforced: schema})},
+			{ModeQEAPE, predictSystemPrompt(PredictConfig{PromptText: text, SourceLang: "en", TargetLang: "de", Mode: ModeQEAPE, SchemaEnforced: schema})},
+		}
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s schema=%v", tt.mode, schema), func(t *testing.T) {
+				got := AssemblePrompt(tt.mode, text, "en", "de", schema)
+				if got.SystemPrompt != tt.want {
+					t.Errorf("system prompt differs from the runtime's\n got: %q\nwant: %q", got.SystemPrompt, tt.want)
+				}
+				if got.Instruction+got.Appended != got.SystemPrompt {
+					t.Errorf("Instruction + Appended must equal SystemPrompt")
+				}
+			})
+		}
 	}
 }
 
@@ -39,9 +42,9 @@ func TestAssemblePrompt_MatchesRuntimeSystemPrompt(t *testing.T) {
 // contract — the halves are what the preview shows the author, so a mode
 // mix-up here is a mix-up on screen.
 func TestAssemblePrompt_ModeSelectsContract(t *testing.T) {
-	// noSchema takes no structured output, so the prose contract is what it
-	// gets — and the prose is the only half a mode mix-up could corrupt.
-	const noSchema = "gpt-4-turbo"
+	// Without a schema the prose contract is what the model gets — and the
+	// prose is the only half a mode mix-up could corrupt.
+	const noSchema = false
 	qe := AssemblePrompt(ModeQE, "x", "en", "de", noSchema).Appended
 	if strings.Contains(qe, `"postedit"`) {
 		t.Errorf("QE contract must not offer a postedit field:\n%s", qe)
@@ -60,7 +63,7 @@ func TestAssemblePrompt_ModeSelectsContract(t *testing.T) {
 // use rather than a prompt that starts with the language line.
 func TestAssemblePrompt_EmptyTextUsesBuiltInInstruction(t *testing.T) {
 	for _, mode := range []string{ModeMT, ModeQEAPE} {
-		got := AssemblePrompt(mode, "   ", "en", "de", "")
+		got := AssemblePrompt(mode, "   ", "en", "de", true)
 		if got.Instruction == "" {
 			t.Errorf("%s: expected a built-in instruction for empty prompt text", mode)
 		}
@@ -73,8 +76,8 @@ func TestAssemblePrompt_EmptyTextUsesBuiltInInstruction(t *testing.T) {
 // An unknown mode must not produce an MT prompt for a QE engine — defaulting
 // the other way would silently ask a reviewer engine to translate.
 func TestAssemblePrompt_UnknownModeFallsBackToQEAPE(t *testing.T) {
-	got := AssemblePrompt("nonsense", "x", "en", "de", "")
-	want := AssemblePrompt(ModeQEAPE, "x", "en", "de", "")
+	got := AssemblePrompt("nonsense", "x", "en", "de", true)
+	want := AssemblePrompt(ModeQEAPE, "x", "en", "de", true)
 	if got.SystemPrompt != want.SystemPrompt {
 		t.Errorf("unknown mode should assemble as QE+APE\n got: %q\nwant: %q", got.SystemPrompt, want.SystemPrompt)
 	}
@@ -86,8 +89,8 @@ func TestAssemblePrompt_UnknownModeFallsBackToQEAPE(t *testing.T) {
 // an assumption in a React component.
 func TestAssemblePrompt_AppendedIgnoresInstruction(t *testing.T) {
 	for _, mode := range []string{ModeMT, ModeQE, ModeAPE, ModeQEAPE} {
-		a := AssemblePrompt(mode, "one instruction", "en", "de", "").Appended
-		b := AssemblePrompt(mode, "a completely different instruction", "en", "de", "").Appended
+		a := AssemblePrompt(mode, "one instruction", "en", "de", true).Appended
+		b := AssemblePrompt(mode, "a completely different instruction", "en", "de", true).Appended
 		if a != b {
 			t.Errorf("%s: appended half must not depend on the instruction text\n a: %q\n b: %q", mode, a, b)
 		}
@@ -100,8 +103,8 @@ func TestAssemblePrompt_AppendedIgnoresInstruction(t *testing.T) {
 func TestAssemblePrompt_SchemaModelDropsTheRedundantHalf(t *testing.T) {
 	for _, mode := range []string{ModeMT, ModeQE, ModeAPE, ModeQEAPE} {
 		t.Run(mode, func(t *testing.T) {
-			long := AssemblePrompt(mode, "x", "en", "de", "gpt-4-turbo").Appended
-			short := AssemblePrompt(mode, "x", "en", "de", "gpt-4o").Appended
+			long := AssemblePrompt(mode, "x", "en", "de", false).Appended
+			short := AssemblePrompt(mode, "x", "en", "de", true).Appended
 
 			if !strings.Contains(long, `{"results"`) {
 				t.Errorf("a model with no schema must still be told the shape:\n%s", long)
@@ -132,29 +135,13 @@ func TestAssemblePrompt_SchemaModelDropsTheRedundantHalf(t *testing.T) {
 	}
 }
 
-// With no model in hand — the prompt editor, previewing a prompt no engine is
-// attached to — a schema is assumed. Printing the prose contract there would
-// put it beside the schema that replaced it, and every current model would be
-// shown a block it never receives. A model known to take no schema still gets
-// the long form; TestAssemblePrompt_ModeSelectsContract covers that.
-func TestAssemblePrompt_NoModelAssumesASchema(t *testing.T) {
-	got := AssemblePrompt(ModeQEAPE, "x", "en", "de", "").Appended
-	if strings.Contains(got, `{"results"`) {
-		t.Errorf("no model given, so the prose contract must be left to the schema:\n%s", got)
-	}
-	// The pairing rule is not in the schema and stays in words either way.
-	if !strings.Contains(got, "Return exactly one result") {
-		t.Errorf("the id-alignment instruction must survive:\n%s", got)
-	}
-}
-
 // A preview with no job in scope passes the markers in as the languages, and
 // they come back out through the instruction's own tokens — which is what lets
 // the editor show a prompt's shape before any job exists.
 func TestAssemblePrompt_SubstitutesLanguagesVerbatim(t *testing.T) {
 	got := AssemblePrompt(ModeQEAPE,
 		"Review this <source_lang> to <target_lang> translation.",
-		"<source_lang>", "<target_lang>", "")
+		"<source_lang>", "<target_lang>", true)
 	if !strings.Contains(got.Instruction, "<source_lang> to <target_lang>") {
 		t.Errorf("expected the language markers verbatim:\n%s", got.Instruction)
 	}
@@ -166,7 +153,7 @@ func TestAssemblePrompt_SubstitutesLanguagesVerbatim(t *testing.T) {
 // reads "<target_lang>" as the name of the language.
 func TestAssemblePrompt_SubstitutesLanguageTokens(t *testing.T) {
 	got := AssemblePrompt(ModeQEAPE,
-		"You are a <source_lang>→<target_lang> reviewer.", "en", "de", "")
+		"You are a <source_lang>→<target_lang> reviewer.", "en", "de", true)
 
 	if strings.Contains(got.SystemPrompt, "<source_lang>") || strings.Contains(got.SystemPrompt, "<target_lang>") {
 		t.Errorf("language tokens must be substituted, got:\n%s", got.SystemPrompt)
@@ -180,7 +167,7 @@ func TestAssemblePrompt_SubstitutesLanguageTokens(t *testing.T) {
 // wants — the one thing a regional pair exists to pin down.
 func TestAssemblePrompt_NamesRegionalVariants(t *testing.T) {
 	got := AssemblePrompt(ModeMT,
-		"Translate from <source_lang> to <target_lang>.", "en-gb", "de-at", "")
+		"Translate from <source_lang> to <target_lang>.", "en-gb", "de-at", true)
 
 	const want = "Translate from British English (en-GB) to Austrian German (de-AT)."
 	if !strings.Contains(got.Instruction, want) {
@@ -193,7 +180,7 @@ func TestAssemblePrompt_NamesRegionalVariants(t *testing.T) {
 // say, which is the author's call to make and to see.
 func TestAssemblePrompt_AppendsNoLanguageLine(t *testing.T) {
 	for _, mode := range []string{ModeMT, ModeQE, ModeAPE, ModeQEAPE} {
-		got := AssemblePrompt(mode, "You are a reviewer.", "en", "de", "").Appended
+		got := AssemblePrompt(mode, "You are a reviewer.", "en", "de", true).Appended
 		if strings.Contains(got, "from en to de") || strings.Contains(got, "en to de") {
 			t.Errorf("%s: the pair belongs to the instruction, not the suffix:\n%s", mode, got)
 		}
@@ -206,7 +193,7 @@ func TestAssemblePrompt_AppendsNoLanguageLine(t *testing.T) {
 // treat a missing entry as meaningful.
 func TestAssemblePrompt_ContractNamesNoOptionalContext(t *testing.T) {
 	for _, chosen := range [][]string{nil, {"tm_match", "terms"}} {
-		got := AssemblePromptWithContext(ModeQEAPE, "Review.", "en", "de", "", chosen).Appended
+		got := AssemblePromptWithContext(ModeQEAPE, "Review.", "en", "de", true, chosen, "").Appended
 		for _, key := range []string{"tm_match", "terms", "note", "comments"} {
 			if strings.Contains(got, key) {
 				t.Errorf("context=%v: the contract is shape only, so %q must not be named:\n%s", chosen, key, got)
@@ -217,9 +204,9 @@ func TestAssemblePrompt_ContractNamesNoOptionalContext(t *testing.T) {
 
 func TestAssemblePrompt_FormatsPartitionRuntimeContract(t *testing.T) {
 	for _, mode := range []string{ModeMT, ModeQE, ModeAPE, ModeQEAPE} {
-		for _, model := range []string{"", "gpt-4o"} {
-			t.Run(mode+model, func(t *testing.T) {
-				got := AssemblePromptWithContext(mode, "Review.", "en", "de-de", model, []string{"tm_match"})
+		for _, schema := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s schema=%v", mode, schema), func(t *testing.T) {
+				got := AssemblePromptWithContext(mode, "Review.", "en", "de-de", schema, []string{"tm_match"}, "")
 				// The appended half is the output format and nothing else: the
 				// input needs no description, since a segment arrives as JSON
 				// with named keys. Asserted against the whole system prompt
@@ -286,5 +273,15 @@ func TestPreviewContextMatchesSelectedFields(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A prompt saved with the earlier labels spelling still gets the labels: an
+// API or MCP client may keep writing it, and saved rows keep it until the
+// rename migration runs.
+func TestSubstituteVariables_LabelsAliasResolves(t *testing.T) {
+	got := substituteVariables("A: <labels>\nB: <project_labels>", "en", "de", PromptVars{Labels: "Tier: Gold"})
+	if want := "A: Tier: Gold\nB: Tier: Gold"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

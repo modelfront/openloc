@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest'
+import { useRef } from 'react'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './popover'
@@ -39,5 +40,62 @@ describe('PopoverContent size', () => {
     expect(dialog.className).not.toContain('text-sm')
     const title = screen.getByText('Title')
     expect(title.className).toContain('in-data-[size=compact]:font-semibold')
+  })
+})
+
+// Focus moves into an opening popover without scrolling: the popup can still
+// sit at its first, unplaced position, and a scrolling focus moves the page
+// under the pointer.
+describe('PopoverContent focus on open', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function spyFocus() {
+    const calls: { el: HTMLElement; options?: FocusOptions }[] = []
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      calls.push({ el: this, options })
+      focus.call(this, options)
+    })
+    return calls
+  }
+
+  it('focuses the first field, without scrolling', async () => {
+    render(
+      <Popover>
+        <PopoverTrigger render={<Button>Open</Button>} />
+        <PopoverContent>
+          <input aria-label="Search" />
+          <button>Apply</button>
+        </PopoverContent>
+      </Popover>,
+    )
+    const calls = spyFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }))
+    const search = await screen.findByRole('textbox', { name: 'Search' })
+    await vi.waitFor(() => expect(search).toHaveFocus())
+    const intoPopup = calls.filter(c => c.el === search)
+    expect(intoPopup.length).toBeGreaterThan(0)
+    for (const c of intoPopup) expect(c.options).toEqual({ preventScroll: true })
+  })
+
+  it('focuses the element the caller names, without scrolling', async () => {
+    function Named() {
+      const ref = useRef<HTMLButtonElement>(null)
+      return (
+        <Popover>
+          <PopoverTrigger render={<Button>Open</Button>} />
+          <PopoverContent initialFocus={ref}>
+            <input aria-label="Search" />
+            <button ref={ref}>Apply</button>
+          </PopoverContent>
+        </Popover>
+      )
+    }
+    render(<Named />)
+    const calls = spyFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }))
+    const apply = await screen.findByRole('button', { name: 'Apply' })
+    await vi.waitFor(() => expect(apply).toHaveFocus())
+    for (const c of calls.filter(c => c.el === apply)) expect(c.options).toEqual({ preventScroll: true })
   })
 })

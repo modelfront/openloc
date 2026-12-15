@@ -2,14 +2,12 @@ package terminology
 
 import (
 	"context"
-	"errors"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/label"
 	"openloc/internal/langcode"
 	"openloc/internal/logging"
 	"openloc/internal/settings"
@@ -36,8 +34,12 @@ type JobTermBases struct {
 	LinguistStatus string        `json:"linguist_status"`
 }
 
-// mayAdd reports whether the caller may add terms to the job's project.
+// mayAdd reports whether the caller may add terms to the job's project. A
+// customer never does: the route that adds them is closed to the role.
 func mayAdd(r *http.Request, jc db.GetJobTermContextRow) bool {
+	if auth.RoleFromContext(r.Context()) == auth.RoleCustomer {
+		return false
+	}
 	return auth.IsManager(r) || jc.LinguistTerms != settings.LinguistTermsOff
 }
 
@@ -156,6 +158,7 @@ func (h *Handler) HandleQuickAddJobTerm(w http.ResponseWriter, r *http.Request) 
 	res, err := h.QuickAddTerm(ctx, base, QuickAddInput{
 		SourceTerm:     req.SourceTerm,
 		TargetTerm:     req.TargetTerm,
+		SourceLanguage: jc.SourceLanguage,
 		TargetLanguage: jc.TargetLanguage,
 		Status:         status,
 		Definition:     req.Definition,
@@ -170,11 +173,5 @@ func (h *Handler) HandleQuickAddJobTerm(w http.ResponseWriter, r *http.Request) 
 
 // projectDomain is the project's Domain label value, or "" when it has none.
 func (h *Handler) projectDomain(ctx context.Context, projectID int64) (string, error) {
-	v, err := h.queries.GetProjectSystemLabelValue(ctx, db.GetProjectSystemLabelValueParams{
-		ProjectID: projectID, TenantID: auth.TenantIDFromContext(ctx), SystemKey: &domainSystemKey,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return v.Value, err
+	return label.ProjectDomain(ctx, h.queries, auth.TenantIDFromContext(ctx), projectID)
 }

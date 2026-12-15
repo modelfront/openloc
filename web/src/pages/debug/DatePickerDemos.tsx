@@ -4,7 +4,7 @@
 import { useState } from 'react'
 import { DateTimePicker, type DateTimePickerProps } from '@/components/ui/date-picker'
 import { businessDaysFromNow, daysFromNow, DEADLINE_PRESETS, hoursFromNow, type DatePreset } from '@/lib/date-presets'
-import { browserTimeZone } from '@/lib/time-zone'
+import { appTimeZone } from '@/lib/time-zone'
 
 function Value({ children }: { children: string }) {
   return <span className="font-mono text-xs text-muted-foreground">{children || '(empty)'}</span>
@@ -24,7 +24,7 @@ type DateTimeDemoProps = Pick<DateTimePickerProps, 'disablePast' | 'defaultTime'
 
 export function DateTimePickerDemo({ presets, withTimeZone, ...props }: DateTimeDemoProps) {
   const [value, setValue] = useState<Date | null>(null)
-  const [tz, setTz] = useState(browserTimeZone())
+  const [tz, setTz] = useState(appTimeZone)
   return (
     <div className="flex items-center gap-3">
       <DateTimePicker

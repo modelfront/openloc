@@ -45,7 +45,7 @@ func TestIntegrationTMFindReplace_NeverUsesGenericPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer one.Close()
-	svc := translationmemory.NewService(db.New(one), one, one)
+	svc := translationmemory.NewService(db.New(one), one)
 	fq := translationmemory.FindReplaceQuery{TMID: big.ID, Find: "zanahoria", Replace: "x", Scope: "target"}
 	for i := 0; i < 12; i++ {
 		p, err := svc.PreviewFindReplace(ctx, fq, 0, 50)

@@ -1,6 +1,6 @@
 import type { EditorIndex, Translation } from '../api'
 import type { RepetitionStats, ScopeFile } from '../types/editor'
-import { deriveStatus, type DisplayStatus, type StatusFacts } from './segment-status'
+import { deriveStatus, hasTarget, type DisplayStatus, type StatusFacts } from './segment-status'
 
 /** Repetition role of a segment: its source text occurs once, it is the first
  *  of several, or it repeats an earlier one. Mirrors editor.Repetition*. */
@@ -22,6 +22,8 @@ export interface IndexRow extends StatusFacts {
   subPosition: number
   /** A join with the next row may be offered (editor.Index.JoinsNext). */
   joinsNext: boolean
+  /** That join would join two paragraphs (editor.Index.JoinsNextParagraph). */
+  joinsNextParagraph: boolean
   wordCount: number
   origin: string
   tmMatch: number | null
@@ -30,9 +32,23 @@ export interface IndexRow extends StatusFacts {
   confirmedVia: string
   /** The QE note's first six characters: enough for qeChipLabel. */
   qeNoteHead: string
+  /** The segment carries notes from the source file. Notes never change in
+   *  the editor, so a save leaves this as it is. */
+  hasNotes: boolean
   repetition: RepetitionRole
   /** Which of the editor's files the row is in: an index into `files`. */
   fileIdx: number
+  /** Place of the source in the source language's alphabetical order;
+   *  equal sources share it. */
+  sourceRank: number
+  /** Source length in UTF-16 code units. */
+  sourceLength: number
+  /** Place of the translation in the target language's alphabetical order;
+   *  -1 when the row has no text. A save leaves it as loaded. */
+  targetRank: number
+  /** The filtered view task holding the row, when its file is joined in a
+   *  ready view (editor.Index.ViewTasks); absent otherwise. */
+  viewTaskId?: number
 }
 
 /** The cached index: its rows in document order, the repetition totals, and
@@ -59,6 +75,7 @@ export function toIndexData(idx: EditorIndex): EditorIndexData {
       position: idx.positions[i],
       subPosition: idx.sub_positions[i],
       joinsNext: idx.joins_next[i],
+      joinsNextParagraph: idx.joins_next_paragraph[i],
       wordCount: idx.word_counts[i],
       status: idx.statuses[i],
       hasText: idx.has_target[i],
@@ -70,15 +87,20 @@ export function toIndexData(idx: EditorIndex): EditorIndexData {
       inFlight: idx.in_flight[i],
       confirmedVia: idx.confirmed_via[i],
       qeNoteHead: idx.qe_note_heads[i],
+      hasNotes: idx.has_notes[i],
       repetition: idx.repetition[i] as RepetitionRole,
       fileIdx,
+      sourceRank: idx.source_ranks[i],
+      sourceLength: idx.source_lengths[i],
+      targetRank: idx.target_ranks[i],
+      ...(idx.view_tasks?.[i] ? { viewTaskId: idx.view_tasks[i] } : {}),
     }
   }
   return { rows, repetitionStats: idx.repetition_stats, lookup: indexLookup(rows), files }
 }
 
 /** The number the editor shows for a row: the import number, and the piece of
- *  a split after a dot ("3", "3.1"). Mirrors segmentedit.Number. */
+ *  a split after a dot ("3", "3.1"). Mirrors segnum.Label. */
 export function segmentNumber(row: Pick<IndexRow, 'position' | 'subPosition'>): string {
   const n = row.position + 1
   return row.subPosition === 0 ? String(n) : `${n}.${row.subPosition}`
@@ -106,7 +128,7 @@ export function indexFieldsOf(t: Translation & { in_flight_phase?: { translation
   return {
     translationId: t.id,
     status: t.status,
-    hasText: !!t.active_text,
+    hasText: hasTarget(t),
     stepEdited: !!t.step_edited,
     predicted: !!t.predict_outcome?.valid,
     origin: t.origin?.valid ? t.origin.translation_origin : '',
@@ -124,23 +146,47 @@ export function displayStatusOfRow(row: IndexRow, predictedBeforeStep?: Readonly
   return deriveStatus(row, { predictedBeforeStep: !!predictedBeforeStep?.has(row.translationId) })
 }
 
-/** Where each segment sits in the index, by segment id and by translation id. */
+/** Where each segment sits in the index, by segment id, by translation id,
+ *  and by import position (the first piece of a split position). */
 export interface IndexLookup {
   bySegment: Map<number, number>
   byTranslation: Map<number, number>
+  byPosition: Map<number, number>
 }
 
 export function indexLookup(rows: readonly IndexRow[]): IndexLookup {
   const bySegment = new Map<number, number>()
   const byTranslation = new Map<number, number>()
+  const byPosition = new Map<number, number>()
   rows.forEach((r, i) => {
     bySegment.set(r.segmentId, i)
     if (r.translationId != null) byTranslation.set(r.translationId, i)
+    if (!byPosition.has(r.position)) byPosition.set(r.position, i)
   })
-  return { bySegment, byTranslation }
+  return { bySegment, byTranslation, byPosition }
 }
 
 /** The rows that have a translation: what the progress bar and Complete step count. */
 export function translatedRows(rows: readonly IndexRow[]): IndexRow[] {
   return rows.filter(r => r.translationId != null)
+}
+
+/** A row Ctrl+Enter stops on: not approved, not auto-approved, not locked. */
+function awaitsConfirm(row: IndexRow): boolean {
+  if (row.locked) return false
+  return row.translationId == null || (row.status !== 'approved' && row.status !== 'auto_approved')
+}
+
+/**
+ * The position in `order` (row indexes as the grid shows them) of the first
+ * row after position `from` that awaits a confirm, wrapping to the top; null
+ * when no other row does.
+ */
+export function nextToConfirm(rows: readonly IndexRow[], order: readonly number[], from: number): number | null {
+  for (let step = 1; step < order.length; step++) {
+    const pos = (from + step) % order.length
+    const row = rows[order[pos]]
+    if (row && awaitsConfirm(row)) return pos
+  }
+  return null
 }

@@ -1,7 +1,7 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
-import { controlFrameClasses, controlTextClasses } from "./control-box"
+import { controlFrameClasses, controlFrameNoFocusClasses, controlTextClasses } from "./control-box"
 import { focusControlOnFrame } from "./focus-control-on-frame"
 
 export interface TextareaProps extends React.ComponentProps<"textarea"> {
@@ -13,6 +13,8 @@ export interface TextareaProps extends React.ComponentProps<"textarea"> {
   inputClassName?: string
   /** Files are dragged over the field and it accepts them: the box shows the focus ring. */
   dropTarget?: boolean
+  /** `none` keeps the box as it is while the field has focus: no ring, no border colour. */
+  focus?: "ring" | "none"
 }
 
 /**
@@ -31,6 +33,7 @@ function Textarea({
   action,
   variant = "default",
   dropTarget = false,
+  focus = "ring",
   ...props
 }: TextareaProps) {
   const seamless = variant === "seamless"
@@ -43,7 +46,7 @@ function Textarea({
         "flex w-full min-w-0 flex-col py-2",
         seamless
           ? "bg-transparent"
-          : [controlFrameClasses, controlTextClasses, "cursor-text"],
+          : [focus === "none" ? controlFrameNoFocusClasses : controlFrameClasses, controlTextClasses, "cursor-text"],
         "h-auto",
         dropTarget && "border-ring ring-3 ring-ring/50",
         className

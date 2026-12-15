@@ -14,6 +14,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationUpdateMeRefusesEmailChange: email-matched invites and domain
@@ -24,7 +25,7 @@ func TestIntegrationUpdateMeRefusesEmailChange(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	home := testutil.SeedTenant(t, q, "HomeCorp")
 	user := testutil.SeedUser(t, q, home.ID, "bob@test.com", "pass123")
 	other := testutil.SeedTenant(t, q, "OtherCorp")
@@ -68,7 +69,7 @@ func TestIntegrationUpdateMeTrimsAndRequiresName(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NameCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "bob@test.com", "pass123")
 
@@ -102,13 +103,13 @@ func TestIntegrationUpdateMeRefusedWhileImpersonating(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	home := testutil.SeedTenant(t, q, "OperatorHome")
 	operator := testutil.SeedUser(t, q, home.ID, "operator@test.com", "pass123")
 	customer := testutil.SeedTenant(t, q, "CustomerCorp")
 	testutil.SeedUser(t, q, customer.ID, "boss@customer.test", "pass123")
 
-	token, err := auth.GenerateImpersonationToken(operator.ID, customer.ID, auth.RoleOwner, testutil.TestJWTSecret, time.Hour)
+	token, err := auth.GenerateImpersonationToken(auth.Session{}, operator.ID, customer.ID, auth.RoleOwner, testutil.TestJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatalf("impersonation token: %v", err)
 	}

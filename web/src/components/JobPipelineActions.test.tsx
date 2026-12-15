@@ -82,6 +82,8 @@ const mockApplyMT = vi.fn()
 const mockStopJob = vi.fn()
 const mockAdvanceJobStep = vi.fn()
 const mockCompleteJob = vi.fn()
+const mockGetProjectSettings = vi.fn()
+const mockSaveJobToTM = vi.fn()
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
@@ -95,6 +97,8 @@ vi.mock('../api', async (importOriginal) => {
     completeJob: (...args: unknown[]) => mockCompleteJob(...args),
     clearJobTranslations: vi.fn().mockResolvedValue({ cleared: 0 }),
     getMe: () => mockGetMe(),
+    getProjectSettings: (...args: unknown[]) => mockGetProjectSettings(...args),
+    saveJobToTM: (...args: unknown[]) => mockSaveJobToTM(...args),
   }
 })
 
@@ -128,6 +132,7 @@ beforeEach(() => {
   mockApplyTM.mockResolvedValue({ message: 'ok' })
   mockApplyMT.mockResolvedValue({ message: 'ok' })
   mockStopJob.mockResolvedValue({ status: 'stopping', job_id: 7 })
+  mockGetProjectSettings.mockResolvedValue({ project: { mt_router_id: 4, mt_router_name: 'Default MT router' } })
 })
 
 // Apply TM / Apply MT live inside the Pre-translate menu now.
@@ -151,6 +156,13 @@ describe('JobPipelineActions gating', () => {
     expect(screen.queryByTestId('apply-mt-btn')).toBeTruthy()
   })
 
+  it('offers no Pre-translate to a customer, whose server refuses it', async () => {
+    mockGetMe.mockResolvedValue({ role: 'customer' })
+    const { qc } = renderWithJob(makeJob({ counts: makeJobCounts({ untranslated: 5, total: 10 }) }))
+    await waitForRole(qc)
+    expect(screen.queryByTestId('pretranslate-btn')).toBeNull()
+  })
+
   it('offers TM + MT when there are untranslated segments', async () => {
     renderWithJob(makeJob({ counts: makeJobCounts({ untranslated: 5, total: 10 }) }))
     await openPretranslate()
@@ -162,7 +174,7 @@ describe('JobPipelineActions gating', () => {
   it('shows Re-run AI step for a manager on a QE+APE step (is_ai_step=true)', async () => {
     const { findByTestId } = renderWithJob(
       makeJob({
-        workflow_step: { id: 1, step_name: 'QE', step_order: 1, status: 'in_progress', is_last_step: false, is_ai_step: true, deadline: null },
+        workflow_step: { id: 1, step_name: 'QE', step_order: 1, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: true, deadline: null },
       }),
     )
     expect(await findByTestId('run-ai-step-btn')).toBeTruthy()
@@ -171,7 +183,7 @@ describe('JobPipelineActions gating', () => {
   it('hides Re-run AI step on a plain (non-AI) step', async () => {
     const { qc } = renderWithJob(
       makeJob({
-        workflow_step: { id: 1, step_name: 'Review', step_order: 1, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null },
+        workflow_step: { id: 1, step_name: 'Review', step_order: 1, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: false, deadline: null },
       }),
     )
     await waitForRole(qc)
@@ -183,11 +195,47 @@ describe('JobPipelineActions gating', () => {
     const { qc } = renderWithJob(
       makeJob({
         counts: makeJobCounts({ untranslated: 5, total: 10 }),
-        workflow_step: { id: 1, step_name: 'QE', step_order: 0, status: 'in_progress', is_last_step: false, is_ai_step: true, deadline: null },
+        workflow_step: { id: 1, step_name: 'QE', step_order: 0, status: 'in_progress', is_last_step: false, is_first_step: true, is_ai_step: true, deadline: null },
       }),
     )
     await waitForRole(qc)
     expect(screen.queryByTestId('run-ai-step-btn')).toBeNull()
+  })
+
+  it('offers Save to TM to a manager in a later step and saves the job', async () => {
+    mockSaveJobToTM.mockResolvedValue({ written: 4, unchanged: 0, tm_writes: 4, no_write_tm_languages: [], skipped: { empty: 0, unconfirmed: 0, auto_approved: 2, no_write_tm: 0 } })
+    renderWithJob(
+      makeJob({
+        workflow_step: { id: 1, step_name: 'Review', step_order: 1, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: false, deadline: null },
+      }),
+      { inFirstStep: false, inClearWindow: false },
+    )
+    await userEvent.click(await screen.findByTestId('save-to-tm-btn'))
+    await userEvent.click(screen.getByTestId('save-to-tm-confirm'))
+    expect(mockSaveJobToTM).toHaveBeenCalledWith(7, { include_unconfirmed: false })
+    expect(await screen.findByTestId('save-to-tm-result')).toHaveTextContent('Saved 4 segments to translation memory.')
+    expect(screen.getByTestId('save-to-tm-skipped-auto_approved')).toHaveTextContent('2 segments: approved by an AI step')
+  })
+
+  it('offers a manager nothing that writes on a job of an archived project', async () => {
+    const step = { id: 1, step_name: 'Review', step_order: 1, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: false, deadline: null } as const
+    // The same job not archived shows Save to TM and Complete, so the
+    // archive is what hides them below.
+    const live = renderWithJob(makeJob({ workflow_step: step }), { inFirstStep: true, inClearWindow: true })
+    expect(await screen.findByTestId('save-to-tm-btn')).toBeTruthy()
+    expect(screen.getByTestId('complete-step-btn')).toBeTruthy()
+    live.unmount()
+
+    const { container, qc } = renderWithJob(makeJob({ workflow_step: step, project_archived: true }), { inFirstStep: true, inClearWindow: true })
+    await waitForRole(qc)
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('offers no Save to TM to a linguist', async () => {
+    mockGetMe.mockResolvedValue({ role: 'linguist' })
+    const { qc } = renderWithJob(makeJob())
+    await waitForRole(qc)
+    expect(screen.queryByTestId('save-to-tm-btn')).toBeNull()
   })
 
   it('hides all buttons past the first step and the clear window (editor overrides)', () => {
@@ -203,7 +251,7 @@ describe('JobPipelineActions gating', () => {
     const firstStep = renderWithJob(
       makeJob({
         counts: makeJobCounts({ untranslated: 5, total: 10 }),
-        workflow_step: { id: 1, step_name: 'translation', step_order: 0, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null },
+        workflow_step: { id: 1, step_name: 'translation', step_order: 0, status: 'in_progress', is_last_step: false, is_first_step: true, is_ai_step: false, deadline: null },
       }),
     )
     expect(firstStep.queryByTestId('pretranslate-btn')).toBeTruthy()
@@ -215,7 +263,7 @@ describe('JobPipelineActions gating', () => {
     const laterStep = renderWithJob(
       makeJob({
         counts: makeJobCounts({ untranslated: 5, total: 10 }),
-        workflow_step: { id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null },
+        workflow_step: { id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: false, deadline: null },
       }),
     )
     expect(laterStep.queryByTestId('pretranslate-btn')).toBeNull()
@@ -227,7 +275,7 @@ describe('JobPipelineActions gating', () => {
     const { getByTestId, findByRole } = renderWithJob(
       makeJob({
         counts: makeJobCounts({ approved: 9, total: 10 }),
-        workflow_step: { id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: true, is_ai_step: false, deadline: null },
+        workflow_step: { id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: true, is_first_step: false, is_ai_step: false, deadline: null },
       }),
     )
     getByTestId('complete-step-btn').click()
@@ -235,7 +283,7 @@ describe('JobPipelineActions gating', () => {
     expect(dialog.textContent).toContain('as completed and save 9 human-approved segments to Translation memory')
   })
 
-  it('disables all visible buttons while pipeline_status is in_progress', () => {
+  it('disables all visible buttons while pipeline_status is in_progress', async () => {
     renderWithJob(
       makeJob({
         counts: makeJobCounts({ untranslated: 5, pre_translated: 2, total: 10 }),
@@ -245,7 +293,13 @@ describe('JobPipelineActions gating', () => {
     // A pipeline run we didn't start disables the trigger outright, and an
     // unopenable menu means neither action can fire. (An apply of our own is
     // the one exception — see the in-flight test above.)
-    expect(screen.getByTestId('pretranslate-btn')).toBeDisabled()
+    const trigger = screen.getByTestId('pretranslate-btn')
+    expect(trigger).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(trigger)
+    expect(trigger).not.toHaveAttribute('aria-expanded', 'true')
+    // The menu opens a moment after a click; give it that moment.
+    await expect(screen.findByTestId('apply-tm-btn', {}, { timeout: 300 })).rejects.toThrow()
+    expect(screen.queryByTestId('apply-mt-btn')).toBeNull()
   })
 
   it('Stop is enabled while running, and every other visible button is disabled', async () => {
@@ -254,14 +308,14 @@ describe('JobPipelineActions gating', () => {
         counts: makeJobCounts({ untranslated: 5, pre_translated: 2, total: 10, clearable_non_confirmed: 2, clearable_all: 2 }),
         pipeline_status: 'in_progress',
         current_step: 'Translating 5 / 10',
-        workflow_step: { id: 1, step_name: 'translation', step_order: 0, status: 'in_progress', is_last_step: true, is_ai_step: false, deadline: null },
+        workflow_step: { id: 1, step_name: 'translation', step_order: 0, status: 'in_progress', is_last_step: true, is_first_step: true, is_ai_step: false, deadline: null },
       }),
     )
     const stopBtn = screen.getByTestId('stop-job-btn')
     expect(stopBtn).toBeEnabled()
     expect(stopBtn).toHaveTextContent('Stop')
     expect(screen.queryByTestId('stop-job-spinner')).toBeNull()
-    expect(screen.getByTestId('pretranslate-btn')).toBeDisabled()
+    expect(screen.getByTestId('pretranslate-btn')).toHaveAttribute('aria-disabled', 'true')
     expect(await screen.findByTestId('clear-translations-btn')).toBeDisabled()
 
     await userEvent.click(stopBtn)
@@ -288,7 +342,7 @@ describe('JobPipelineActions gating', () => {
       makeJob({
         pipeline_status: 'in_progress',
         current_step: 'Translating 5 / 10',
-        workflow_step: { id: 2, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: true, is_ai_step: false, deadline: null },
+        workflow_step: { id: 2, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: true, is_first_step: false, is_ai_step: false, deadline: null },
       }),
       { hideComplete: true },
     )
@@ -300,13 +354,15 @@ describe('JobPipelineActions gating', () => {
     expect(container.querySelectorAll('button')).toHaveLength(1)
   })
 
-  it('hides Stop while idle and once the run has stopped', () => {
+  it('hides Stop while idle and once the run has stopped', async () => {
     renderWithJob(makeJob({ counts: makeJobCounts({ untranslated: 5, total: 10 }) }))
     expect(screen.queryByTestId('stop-job-btn')).toBeNull()
     cleanup()
     renderWithJob(makeJob({ pipeline_status: 'stopped', current_step: 'Stopped — 5 / 10 segments translated; run Pre-translate again to resume' }))
     expect(screen.queryByTestId('stop-job-btn')).toBeNull()
-    expect(screen.getByTestId('pretranslate-btn')).toBeEnabled()
+    expect(screen.getByTestId('pretranslate-btn')).not.toHaveAttribute('aria-disabled')
+    await openPretranslate()
+    expect(screen.getByTestId('apply-tm-btn')).toBeInTheDocument()
   })
 
   it('shows no in-progress affordances while idle', async () => {
@@ -397,7 +453,7 @@ describe('JobPipelineActions gating', () => {
 
   it('offers Clear but not Pre-translate on the first human step after automated ones', async () => {
     const counts = makeJobCounts({ untranslated: 2, total: 5, clearable_non_confirmed: 3, clearable_all: 3 })
-    const step = { id: 1, step_name: 'Translation', step_order: 2, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null }
+    const step = { id: 1, step_name: 'Translation', step_order: 2, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: false, deadline: null }
     renderWithJob(makeJob({ counts, workflow_step: step, last_clear_step_order: 2 }))
     expect(await screen.findByTestId('clear-translations-btn')).toBeEnabled()
     expect(screen.queryByTestId('pretranslate-btn')).toBeNull()
@@ -405,7 +461,7 @@ describe('JobPipelineActions gating', () => {
 
   it('hides Clear past the first human or hybrid step', async () => {
     const counts = makeJobCounts({ untranslated: 2, total: 5, clearable_non_confirmed: 3, clearable_all: 3 })
-    const step = { id: 1, step_name: 'Review', step_order: 3, status: 'in_progress', is_last_step: true, is_ai_step: false, deadline: null }
+    const step = { id: 1, step_name: 'Review', step_order: 3, status: 'in_progress', is_last_step: true, is_first_step: false, is_ai_step: false, deadline: null }
     const { qc } = renderWithJob(makeJob({ counts, workflow_step: step, last_clear_step_order: 2 }))
     await waitForRole(qc)
     expect(screen.queryByTestId('clear-translations-btn')).toBeNull()
@@ -423,6 +479,17 @@ describe('JobPipelineActions gating', () => {
     )
     await waitForRole(qc)
     expect(screen.getByTestId('clear-translations-btn')).toBeEnabled()
+  })
+
+  it("offers a vendor's member Apply TM but neither Apply MT nor the job's Clear, which the server refuses them", async () => {
+    mockGetMe.mockResolvedValue({ role: 'admin', tenant_kind: 'vendor' })
+    const { qc } = renderWithJob(
+      makeJob({ counts: makeJobCounts({ untranslated: 2, pre_translated: 3, total: 5, clearable_non_confirmed: 3, clearable_all: 3 }) }),
+    )
+    await waitForRole(qc)
+    expect(screen.queryByTestId('clear-translations-btn')).toBeNull()
+    await openPretranslate()
+    expect(screen.queryByTestId('apply-mt-btn')).toBeNull()
   })
 
   it('without stopPropagationOnClick, click bubbles to parent (default for CAT editor toolbar)', () => {
@@ -449,7 +516,7 @@ describe('JobPipelineActions gating', () => {
 // whenever the current task cannot be edited, and on a failed job, where the
 // task controls own Re-run.
 describe('JobPipelineActions — task state', () => {
-  const aiStep = { id: 1, step_name: 'QE', step_order: 0, status: 'in_progress', is_last_step: false, is_ai_step: true, deadline: null }
+  const aiStep = { id: 1, step_name: 'QE', step_order: 0, status: 'in_progress', is_last_step: false, is_first_step: true, is_ai_step: true, deadline: null }
   const clearable = makeJobCounts({ total: 10, untranslated: 2, clearable_all: 8, clearable_non_confirmed: 8 })
 
   it('control: an idle first-step AI job offers Pre-translate, Re-run AI step and Clear to a manager', async () => {
@@ -501,7 +568,7 @@ describe('JobPipelineActions — completing the final step', () => {
         <JobPipelineActions
           job={makeJob({
             counts: makeJobCounts({ approved: 9, total: 10 }),
-            workflow_step: { id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: true, is_ai_step: false, deadline: null },
+            workflow_step: { id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: true, is_first_step: false, is_ai_step: false, deadline: null },
           })}
           projectId={42}
         />
@@ -516,5 +583,39 @@ describe('JobPipelineActions — completing the final step', () => {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.project.settings(42) }),
     )
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.projectEvents.byProject(42) })
+  })
+})
+
+// Apply MT runs the project's MT router. Without one the server refuses the
+// run, so the menu says so up front instead of offering an action that fails.
+describe('JobPipelineActions — Apply MT and the MT router', () => {
+  it('names the router Apply MT uses', async () => {
+    renderWithJob(makeJob())
+    await openPretranslate()
+    const row = await screen.findByTestId('apply-mt-btn')
+    await waitFor(() => expect(row).toHaveTextContent('with “Default MT router”'))
+    expect(row).not.toHaveAttribute('data-disabled')
+  })
+
+  it('disables Apply MT and says what to set when the project has no MT router', async () => {
+    mockGetProjectSettings.mockResolvedValue({ project: { mt_router_id: null, mt_router_name: null } })
+    renderWithJob(makeJob())
+    await openPretranslate()
+    const row = await screen.findByTestId('apply-mt-btn')
+    await waitFor(() => expect(row).toHaveTextContent('No MT router'))
+    expect(row).toHaveAttribute('data-disabled')
+    await userEvent.click(row)
+    expect(mockApplyMT).not.toHaveBeenCalled()
+  })
+
+  it('keeps Apply MT available when the settings cannot be read', async () => {
+    mockGetProjectSettings.mockImplementation(() => Promise.reject(new Error('forbidden')))
+    const { qc } = renderWithJob(makeJob())
+    // Checked once the read has failed, not while it is still loading.
+    await waitFor(() => expect(qc.getQueryState(queryKeys.project.settings(42))?.status).toBe('error'))
+    await openPretranslate()
+    const row = await screen.findByTestId('apply-mt-btn')
+    expect(row).not.toHaveAttribute('data-disabled')
+    expect(row).toHaveTextContent("the project's MT router")
   })
 })

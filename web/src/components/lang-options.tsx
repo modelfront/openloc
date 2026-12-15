@@ -10,6 +10,13 @@ export interface LangOption {
   name: string
 }
 
+/** The given codes with their names from the language list; a code the list
+ *  does not name (or a list still loading) reads as the code. */
+export function namedLanguages(codes: string[], languages: LangOption[] | undefined): LangOption[] {
+  const byCode = new Map((languages ?? []).map(l => [l.code, l.name]))
+  return codes.map(code => ({ code, name: byCode.get(code) ?? code }))
+}
+
 export function toLangOptions(languages: LangOption[]): ComboboxOption[] {
   return languages.map((l) => ({
     value: l.code,

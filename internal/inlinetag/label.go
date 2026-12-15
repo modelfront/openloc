@@ -9,13 +9,20 @@ import (
 // Chip labels, mirroring chipLabel(attrs, 'numeric') in
 // web/src/lib/xliff-tag-label.ts:
 //
-//	paired      <1> … </1>
-//	standalone  {1}
-//	placeholder %s, {count}     — a <ph>'s own content, shown verbatim
+//	paired       <1> … </1>
+//	standalone   {1}
+//	placeholder  %s, {count}        — a <ph>'s own content, shown verbatim
+//	pattern code {{ name }}, {% if %} — a tag-pattern chip's original_markup
 //
-// A placeholder shows its content rather than a number because that is the only
-// thing telling `%s` from `{count}`; a bare `{2}` hides what the reader needs in
-// order to place it.
+// A placeholder and a pattern chip show their content rather than a number
+// because that is the only thing telling `%s` from `{count}`, or one protected
+// code from the next; a bare `{2}` hides what the reader needs in order to
+// place it.
+//
+// The editor cuts a long pattern code to fit its column; the full code is the
+// label here. Two codes cut to the same prefix would be one label, and Decode
+// resolves same-label chips by occurrence order, so a reader who moved one
+// would get the other back.
 
 // pairedTypes are the elements whose chips read as markup rather than as
 // placeholders. Matches PAIRED_TAG_TYPES in xliff-tag-label.ts.
@@ -32,11 +39,12 @@ var phContentRe = regexp.MustCompile(`(?s)^<(?:ph|it)\b[^>]*>(.+)</(?:ph|it)>$`)
 func Label(t Tag) string {
 	paired := pairedTypes[t.Kind]
 
-	// A placeholder's content outranks its number — it identifies which
-	// variable this is. Shown verbatim: the content usually carries its own
-	// delimiters (`{key}`, `%s`), so wrapping it again would read as `{{key}}`.
+	// A chip's own content outranks its number — it identifies which variable
+	// or which protected code this is. Shown verbatim: the content carries its
+	// own delimiters (`{key}`, `%s`, `{{ name }}`), so wrapping it again would
+	// read as `{{key}}`.
 	if !paired {
-		if c := phContent(t.Raw); c != "" {
+		if c := chipContent(t); c != "" {
 			return c
 		}
 	}
@@ -56,6 +64,36 @@ func Label(t Tag) string {
 
 func phContent(raw string) string {
 	m := phContentRe.FindStringSubmatch(raw)
+	if m == nil {
+		return ""
+	}
+	return decodeEntities(m[1])
+}
+
+// patternCtype marks a chip a filter profile's tag pattern made
+// (internal/parser); original_markup holds the code it protects.
+const patternCtype = "x-pattern"
+
+// patternMarkupRe pulls `{{ name }}` out of
+// `<x id="1" ctype="x-pattern" original_markup="{{ name }}"/>`.
+var patternMarkupRe = regexp.MustCompile(`\soriginal_markup="([^"]*)"`)
+
+// chipContent is what a standalone chip shows instead of a number: a
+// placeholder's own content, or the code a tag pattern protected. "" when the
+// tag carries neither.
+func chipContent(t Tag) string {
+	if c := phContent(t.Raw); c != "" {
+		return c
+	}
+	return patternCode(t)
+}
+
+// patternCode is the code behind a tag-pattern chip, entity-decoded.
+func patternCode(t Tag) string {
+	if t.Kind != "x" || !strings.Contains(t.Raw, ` ctype="`+patternCtype+`"`) {
+		return ""
+	}
+	m := patternMarkupRe.FindStringSubmatch(t.Raw)
 	if m == nil {
 		return ""
 	}

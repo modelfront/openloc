@@ -22,6 +22,8 @@ type XML struct {
 	// Options say which elements are inline, skipped or cross-references;
 	// nil is DefaultXMLOptions.
 	Options *XMLOptions
+	// dialect, when set, replaces Options for a format of its own (SVG).
+	dialect *xmlDialect
 }
 
 // maxXMLContextLen caps the context string shown next to a segment. Enough to
@@ -39,15 +41,21 @@ type xmlSegmentSpec struct {
 	// block is the container's key when it splits into sentences, "" when
 	// it is one segment.
 	block string
+	// maxLength is the most characters the translation may have; 0 is no
+	// limit.
+	maxLength int
 }
 
 // parse builds the DOM with p's rules attached.
 func (p XML) parse(content []byte) (*xmlDoc, error) {
-	doc, err := parseXMLDoc(content)
+	doc, err := parseXMLDocWith(content, p.parseOptions())
 	if err != nil {
 		return nil, err
 	}
-	doc.rules = xmlRulesFor(p.Options)
+	doc.rules = p.rules()
+	if doc.rules.xyLines {
+		markSVGLines(doc)
+	}
 	return doc, nil
 }
 
@@ -64,11 +72,12 @@ func (p XML) Parse(content []byte) ([]Segment, error) {
 	segments := make([]Segment, 0, len(specs))
 	for i, spec := range specs {
 		segments = append(segments, Segment{
-			Key:      spec.key,
-			Text:     spec.content.plain,
-			RichText: spec.content.rich,
-			Position: i,
-			Context:  spec.context,
+			Key:       spec.key,
+			Text:      spec.content.plain,
+			RichText:  spec.content.rich,
+			Position:  i,
+			Context:   spec.context,
+			MaxLength: spec.maxLength,
 		})
 	}
 	return segments, nil
@@ -105,6 +114,7 @@ func (p XML) Reconstruct(original []byte, translations map[string]string) ([]byt
 	}
 
 	edits, joined := xmlRunEdits(doc, refs, specs, translations, refContent)
+	edits = append(edits, p.extraEdits(doc)...)
 	for i, spec := range specs {
 		if joined[i] {
 			continue
@@ -115,7 +125,7 @@ func (p XML) Reconstruct(original []byte, translations map[string]string) ([]byt
 		}
 		edits = append(edits, spliceEdit{
 			rng:  spec.rng,
-			text: xmlChipsToMarkup(translated, spec.content.inlines, doc.src, refContent),
+			text: xmlChipsToMarkup(translated, spec.content, doc.src, refContent),
 		})
 	}
 	return []byte(splice(doc.src, edits)), nil
@@ -136,7 +146,7 @@ func collectXMLSegments(doc *xmlDoc, seg *segmentation.Segmenter) ([]xmlSegmentS
 		if splitErr != nil || !doc.rules.isTranslatable(n) {
 			return
 		}
-		if isSegmentContainer(doc, n) {
+		if doc.rules.holdsSegments(n) && isSegmentContainer(doc, n) {
 			more, err := segmentsFor(doc, n, refs, seg)
 			if err != nil {
 				splitErr = err
@@ -161,7 +171,8 @@ func isSegmentContainer(doc *xmlDoc, n *xmlNode) bool {
 }
 
 // segmentsFor turns a container into one or more segments — more than one when
-// its text splits into sentences.
+// its text splits into sentences. A container with a character limit is one
+// segment: the limit is for the whole of its text.
 func segmentsFor(doc *xmlDoc, container *xmlNode, refs referenceIndex, seg *segmentation.Segmenter) ([]xmlSegmentSpec, error) {
 	node, rng := trimmedContentRange(doc.src, container)
 	if rng.Start >= rng.End {
@@ -180,19 +191,22 @@ func segmentsFor(doc *xmlDoc, container *xmlNode, refs referenceIndex, seg *segm
 		return nil, nil
 	}
 
+	limit := doc.rules.limitFor(doc, container, node)
+
 	// Single sentence: keep the key clean, no #N suffix.
-	if len(sentences) == 1 {
+	if len(sentences) == 1 || limit > 0 {
 		// The container's own trimmed range, not the text's. A leading or
 		// trailing placeholder contributes no plain text, so deriving the
 		// range from text offsets would leave it outside the segment and the
 		// chip would vanish.
 		srcRange := rng
 		return []xmlSegmentSpec{{
-			key:     key,
-			rng:     srcRange,
-			content: buildXMLContent(doc.src, srcRange, node, refs, doc.rules),
-			node:    node,
-			context: context,
+			key:       key,
+			rng:       srcRange,
+			content:   buildXMLContent(doc.src, srcRange, node, refs, doc.rules),
+			node:      node,
+			context:   context,
+			maxLength: limit,
 		}}, nil
 	}
 
@@ -423,7 +437,7 @@ func xmlTitles(doc *xmlDoc, n *xmlNode) ([2]*xmlNode, [2]string) {
 			if c.name != "title" {
 				continue
 			}
-			text, _ := xmlUnescape(doc.src[c.innerStart:c.innerEnd])
+			text := xmlPlainText(doc.src[c.innerStart:c.innerEnd])
 			text = strings.TrimSpace(collapseXMLSpace(text))
 			if text == "" {
 				continue

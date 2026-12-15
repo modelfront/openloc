@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
 import { countWordOccurrences, termMatchState, conceptMatchState } from './term-match'
+import { loadWordSegFromDisk } from '../test/wordseg'
+
+beforeAll(loadWordSegFromDisk)
 
 // These cases mirror internal/qa/checker_test.go so the client-side live
 // underline agrees with the server-side QA verdict.
@@ -80,5 +83,71 @@ describe('conceptMatchState (OR-within-concept)', () => {
 
   it('absent when no source synonym occurs as a whole word', () => {
     expect(conceptMatchState('Choose a category.', 'Wählen Sie eine Kategorie.', ['cat'], ['Katze'])).toBe('absent')
+  })
+})
+
+// Scripts written without spaces: the dictionary segmenter decides the word
+// boundaries next to their letters, today's character rule everywhere else.
+describe('text without spaces between words', () => {
+  const JA_SRC = 'Click here to open a new window'
+  const JA_TGT = 'ここをクリックして新しいウィンドウを開く'
+
+  it('finds a Japanese term between other words (en→ja)', () => {
+    expect(countWordOccurrences(JA_TGT, 'ウィンドウ')).toBe(1)
+    expect(termMatchState(JA_SRC, JA_TGT, 'window', 'ウィンドウ')).toBe('satisfied')
+  })
+
+  it('finds the term in a ja source (ja→en)', () => {
+    expect(termMatchState(JA_TGT, 'Click here to open a new window', 'ウィンドウ', 'window')).toBe('satisfied')
+    expect(termMatchState(JA_TGT, 'Click here to open a new pane', 'ウィンドウ', 'window')).toBe('missing')
+  })
+
+  it('does not find a kanji inside a longer word', () => {
+    expect(countWordOccurrences('窓口に行く', '窓')).toBe(0)
+    expect(termMatchState('Open the window', '窓口に行く', 'window', '窓')).toBe('missing')
+  })
+
+  it('does not find a katakana word inside a compound', () => {
+    expect(countWordOccurrences('ウィンドウサイズを変更', 'ウィンドウ')).toBe(0)
+  })
+
+  it('finds a term that spans two words, and each of its words', () => {
+    expect(countWordOccurrences('機械翻訳エンジン', '機械翻訳')).toBe(1)
+    expect(countWordOccurrences('機械翻訳エンジン', '翻訳')).toBe(1)
+  })
+
+  it('finds a Latin term glued to Japanese', () => {
+    expect(countWordOccurrences('Windowsを開く', 'Windows')).toBe(1)
+    expect(countWordOccurrences('JavaScriptを有効にする', 'Java')).toBe(0)
+  })
+
+  it('folds width: half-width katakana and full-width Latin', () => {
+    expect(countWordOccurrences('ｳｨﾝﾄﾞｳを閉じる', 'ウィンドウ')).toBe(1)
+    expect(countWordOccurrences('Ｗｉｎｄｏｗｓを再起動する', 'Windows')).toBe(1)
+  })
+
+  it('keeps voiced marks: ガラス is not カラス', () => {
+    expect(countWordOccurrences('ガラスを割る', 'カラス')).toBe(0)
+  })
+
+  it('works for Chinese', () => {
+    expect(termMatchState('Call the API to get user data.', '调用API获取用户数据。', 'user', '用户')).toBe('satisfied')
+    expect(countWordOccurrences('请点击这里打开新窗口。', '窗')).toBe(0)
+  })
+
+  it('works for Thai', () => {
+    expect(countWordOccurrences('เปิดคอมพิวเตอร์ของคุณ', 'คอมพิวเตอร์')).toBe(1)
+    expect(countWordOccurrences('ฉันนั่งรถไฟไปเชียงใหม่', 'รถ')).toBe(0)
+  })
+
+  it('lets Korean particles follow a term, but not letters precede it', () => {
+    expect(termMatchState('Open the window', '윈도우를 여세요', 'window', '윈도우')).toBe('satisfied')
+    expect(countWordOccurrences('Windows를 설치하세요', 'Windows')).toBe(1)
+    expect(countWordOccurrences('새윈도우를 여세요', '윈도우')).toBe(0)
+  })
+
+  it('sums concept synonyms in Japanese', () => {
+    expect(conceptMatchState(JA_SRC, JA_TGT, ['window'], ['窓', 'ウィンドウ'])).toBe('satisfied')
+    expect(conceptMatchState(JA_SRC, '窓口に行く', ['window'], ['窓', 'ウィンドウ'])).toBe('missing')
   })
 })

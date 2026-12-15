@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -295,5 +297,43 @@ func TestPPTXReconstruct_MixedLanguageRunsTakeTheLongest(t *testing.T) {
 	got := pptxParagraphXML(t, pptxPart(t, out, "ppt/slides/slide1.xml"), "Bonjour")
 	if !strings.Contains(got, `<a:rPr lang="fr-CA"/><a:t>Bonjour et bienvenue à la réunion</a:t>`) {
 		t.Errorf("translation must be marked fr-CA:\n%s", got)
+	}
+}
+
+// A translation that makes the deck larger still costs one copy of it: the
+// output buffer is sized for the changed parts up front, so it never has to
+// grow (and copy everything) while the pictures are written.
+func TestPPTXReconstruct_GrowingDeckIsWrittenInOneBuffer(t *testing.T) {
+	random := rand.NewChaCha8([32]byte{})
+	picture := make([]byte, 8<<20)
+	if _, err := random.Read(picture); err != nil {
+		t.Fatal(err)
+	}
+	content := pt.Build(pt.Deck{Slides: []pt.Slide{{
+		Shapes: pt.TextBox(2, pt.P(pt.R(`lang="en-US"`, "Short title"))) + pt.Picture(3, "Photo"),
+		Image:  picture,
+	}}})
+	segs, err := PPTX{}.Parse(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Random letters compress poorly, so the rebuilt slide is far larger.
+	letters := make([]byte, 256<<10)
+	for i := range letters {
+		letters[i] = 'a' + byte(random.Uint64()%26)
+	}
+	translations := map[string]string{pptxSegment(t, segs, "Short title").Key: string(letters)}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	out := pptxExport(t, content, translations)
+	runtime.ReadMemStats(&after)
+
+	if len(out) <= len(content) {
+		t.Fatalf("export is %d bytes, want it larger than the %d-byte upload", len(out), len(content))
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(len(out))*3/2 {
+		t.Errorf("rebuilding a %d-byte deck allocated %d bytes, want under 1.5 times the output", len(content), alloc)
 	}
 }

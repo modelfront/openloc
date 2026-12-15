@@ -30,7 +30,7 @@ func (s *Service) resolveExtensionPredictor(ctx context.Context, tenantID int64,
 	}
 	if errors.Is(err, extension.ErrKeyUnreadable) {
 		return nil, "", Permanent(httputil.NewClientError(fmt.Sprintf(
-			"The AI step could not complete: the API key of the engine %q cannot be read. Enter the key again in AI settings.", engineName)))
+			"The AI step could not complete: the API key of the engine %q cannot be read. Enter the key again under Integrations.", engineName)))
 	}
 	if errors.Is(err, extension.ErrCannotReview) {
 		return nil, "", Permanent(httputil.NewClientError(fmt.Sprintf(
@@ -41,7 +41,7 @@ func (s *Service) resolveExtensionPredictor(ctx context.Context, tenantID int64,
 			"The AI step could not complete: custom providers are not available on this server — ask your administrator to set AI_SECRETS_KEY."))
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("load extension for key %d: %w", tokenID, err)
+		return nil, "", fmt.Errorf("load integration for key %d: %w", tokenID, err)
 	}
 	return pred, "", nil
 }
@@ -49,7 +49,7 @@ func (s *Service) resolveExtensionPredictor(ctx context.Context, tenantID int64,
 // extensionPredictRunner wraps an extension's predict as an aiPredictRunner.
 // Inline tags travel as chip placeholders, same as the LLM path, and a
 // postedit is decoded back to markup.
-func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, file db.File, project db.Project, stepName string, jobID int64, sourceLang, targetLang string) aiPredictRunner {
+func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, key ai.KeyUse, file db.File, project db.Project, stepName string, jobID int64, sourceLang, targetLang string) aiPredictRunner {
 	name := pred.Name()
 	return func(ctx context.Context, batch []db.ListPreTranslatedByFileRow, batchIdx, totalBatches int) ([]aiPredictResult, error) {
 		enc := encodeBatchTags(batch)
@@ -68,13 +68,17 @@ func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, file db.
 			StepName: stepName, BatchIndex: batchIdx, BatchCount: totalBatches,
 		}
 		resp, err := pred.Predict(ctx, sourceLang, targetLang, meta, rows)
+		ai.NoteKeyResult(ctx, s.queries, key, err)
 		if err != nil {
-			logging.Warn(ctx, err, "extension batch failed", "ai-step-extension-batch-failed",
+			logging.Warn(ctx, err, "integration batch failed", "ai-step-extension-batch-failed",
 				logging.JobID(jobID), logging.WorkflowStep(stepName), logging.Label("extension", pred.Provider()),
 				logging.Label("batch_index", strconv.Itoa(batchIdx)))
 			if errors.Is(err, extension.ErrModuleDamaged) {
 				return nil, Permanent(httputil.NewClientError(fmt.Sprintf(
-					"The AI step could not complete: the stored file of %s is damaged. Add the custom provider again in AI settings → Providers.", name)))
+					"The AI step could not complete: the stored file of %s is damaged. Add the custom integration again on Integrations.", name)))
+			}
+			if stopped := refusedEngine(err, name); stopped != nil {
+				return nil, aiStepUnusable(stopped)
 			}
 			var ce *extension.CallError
 			if errors.As(err, &ce) {
@@ -95,7 +99,7 @@ func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, file db.
 				// A vendor 4xx is the user's key, plan or rate: theirs to fix.
 				// The extension's own message, with the token already removed.
 				if ce.VendorStatus >= 400 {
-					cerr := httputil.NewClientError(fmt.Sprintf("The AI step could not complete: %s: %s. Check the %s key in AI settings and try again.", name, ce.Msg, name))
+					cerr := httputil.NewClientError(fmt.Sprintf("The AI step could not complete: %s: %s. Check the %s key under Integrations and try again.", name, ce.Msg, name))
 					// The vendor refused the request itself; a retry sends the
 					// same request. 429 asks to come back later, so it is retried.
 					if ce.VendorStatus != http.StatusTooManyRequests {
@@ -123,11 +127,11 @@ func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, file db.
 			}
 			if r.Score != nil {
 				note := strconv.Itoa(*r.Score)
-				res.Note = &note
+				res.Note, res.TextNote = &note, &note
 			}
 			if r.Postedit != nil {
 				plain, rich, unknown := decodePostedit(*r.Postedit, tbl)
-				res.Postedit = &plain
+				res.Postedit, res.Suggested = &plain, &plain
 				res.UnknownTags = unknown
 				if !tbl.Empty() {
 					res.PosteditRichText = &rich

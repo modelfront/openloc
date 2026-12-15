@@ -34,7 +34,8 @@ type checkRequest struct {
 }
 
 // HandleCheck checks a single text — the live-underline path as the user types.
-// POST /api/spellcheck { text: "...", language: "de", job_id?: 12 } → { matches: [...] }
+// POST /api/spellcheck { text: "...", language: "de", job_id?: 12 }
+// → { matches: [...], language: { requested, used, status } }
 func (h *Handler) HandleCheck(w http.ResponseWriter, r *http.Request) {
 	var req checkRequest
 	if err := httputil.Decode(r, &req); err != nil {
@@ -69,7 +70,7 @@ func (h *Handler) HandleCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	matches, err := h.client.Check(r.Context(), req.Text, req.Language)
+	matches, lang, err := h.client.Check(r.Context(), req.Text, req.Language)
 	if err != nil {
 		// Log the detail, hand the client a generic failure — the underlying
 		// error can carry the request text back from LanguageTool.
@@ -78,7 +79,10 @@ func (h *Handler) HandleCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httputil.JSON(w, http.StatusOK, map[string]any{"matches": filterDictionary(req.Text, matches, dictionary)})
+	httputil.JSON(w, http.StatusOK, map[string]any{
+		"matches":  filterDictionary(req.Text, matches, dictionary),
+		"language": lang,
+	})
 }
 
 // loadDictionary returns the project's ignored words for one target language

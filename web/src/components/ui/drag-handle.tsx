@@ -9,14 +9,14 @@ type Props = Omit<ComponentProps<typeof Button>, 'variant' | 'size' | 'color' | 
  * The grip on a sortable row: a ghost icon button holding `ReorderIcon`, so it
  * shares Button's focus ring, hover box and disabled state. dnd-kit callers
  * pass `ref` (`setActivatorNodeRef`) and spread `attributes` + `listeners`;
- * the HTML5-drag callers pass their own mouse handlers. `aria-label` / `title`
+ * the HTML5-drag callers pass their own mouse handlers. `aria-label` / `tooltip`
  * default to "Drag to reorder" so a caller only overrides them to say what the
  * order means.
  */
 export function DragHandle({
   className,
   'aria-label': ariaLabel = 'Drag to reorder',
-  title = 'Drag to reorder',
+  tooltip = 'Drag to reorder',
   ...props
 }: Props) {
   return (
@@ -27,7 +27,7 @@ export function DragHandle({
       color="muted"
       hoverColor="muted"
       aria-label={ariaLabel}
-      title={title}
+      tooltip={tooltip}
       className={cn('cursor-grab active:cursor-grabbing touch-none', className)}
       {...props}
     >

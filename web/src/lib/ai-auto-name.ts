@@ -25,6 +25,18 @@ export function engineAutoName(providerName: string, modeLabel: string): string 
 }
 
 /**
+ * The provider part of an engine name: vendor, then model, saying the vendor
+ * once when the model's own name already starts with it ("Claude Haiku 5.5",
+ * not "Claude Claude Haiku 5.5").
+ */
+export function providerWithModel(vendor: string, model: string): string {
+  const v = vendor.trim()
+  const m = model.trim()
+  if (!v || m.toLowerCase().startsWith(v.toLowerCase())) return m || v
+  return m ? `${v} ${m}` : v
+}
+
+/**
  * `base`, or `base 2` / `base 3` / … if taken.
  *
  * Legibility, not correctness: migration 083 deliberately dropped

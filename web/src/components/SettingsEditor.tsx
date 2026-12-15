@@ -31,18 +31,24 @@ import { useFilterProfiles } from '../hooks/useFilterProfiles'
 import { FILTER_FORMAT_LABELS, isFilterFormat, type FilterFormat } from '../lib/filter-formats'
 import { OpenLinkButton } from '@/components/ui/open-link-button'
 import { mtRouterPath, qaProfilePath, termBasePath } from '@/lib/asset-links'
+import { useAttentionTarget } from '@/hooks/useAttention'
+import { MT_ROUTER_PICKER_KEY, focusMTRouterSelect } from '@/lib/mt-router-picker'
 import { conceptsLabel, tmEntriesLabel } from '@/lib/tm-display'
 import { describeSwitchSave, mergeSwitches, pickSwitches } from '@/lib/settings-switches'
+import { describeWeightedBands, type AnalysisBandsSetup } from '@/lib/analysis-bands'
+import { AnalysisBandsSettings } from '@/components/settings/AnalysisBandsSettings'
 
 // One partial settings update. Keys match the PUT body the API takes.
 export type ScalarUpdate = {
   fuzzy_threshold?: number
   sublanguage_penalty_pct?: number
   near_exact_penalty_pct?: number
+  reverse_penalty_pct?: number
   tm_lookup_order?: TMLookupOrder
   mt_on_upload?: boolean
   tm_on_upload?: boolean
   auto_complete?: boolean
+  tm_save_auto_approved?: boolean
   // Per format; null goes back to the format's Default, a format left out
   // keeps its pick.
   filter_profile_ids?: Partial<Record<FilterFormat, number | null>>
@@ -51,16 +57,25 @@ export type ScalarUpdate = {
   segmentation_profile_id?: number
   // null = no machine translation for this project.
   mt_router_id?: number | null
+  // The row's own analysis bands with their weights; null follows the
+  // organization's.
+  analysis_bands?: AnalysisBandsSetup | null
 }
 
 export interface SettingsValues {
   fuzzyThreshold: number
   sublanguagePenaltyPct: number
   nearExactPenaltyPct: number
+  reversePenaltyPct: number
   tmLookupOrder: TMLookupOrder
   mtOnUpload: boolean
   tmOnUpload: boolean
   autoComplete: boolean
+  // Whether Save to TM also writes segments an AI step or the assistant approved.
+  tmSaveAutoApproved: boolean
+  // The row's own analysis bands with their weights; null follows the
+  // organization's.
+  analysisBands: AnalysisBandsSetup | null
   // The filter profile per file format; a format left out uses its Default.
   filterProfileIds: Partial<Record<FilterFormat, number>>
   linguistTerms: LinguistTerms
@@ -124,6 +139,12 @@ interface SettingsEditorProps {
    *  New project page puts its Workflow card here). A function gets the live
    *  values the editor holds before they are saved. */
   afterProjectSettings?: ReactNode | ((live: { mtRouterName?: string; mtOnUpload: boolean }) => ReactNode)
+  /** Edit mode, shown with no control: nothing saves, nothing links to the
+   *  manager pages, and no profile list is read. The pickers name what the
+   *  props carry (the project settings' names); `filterProfileNames` names
+   *  the filter picks. A portal customer's view of their own request. */
+  readOnly?: boolean
+  filterProfileNames?: Partial<Record<FilterFormat, string>>
 }
 
 
@@ -150,15 +171,20 @@ export function SettingsEditor({
   onChange,
   projectFields,
   afterProjectSettings,
+  readOnly = false,
+  filterProfileNames,
 }: SettingsEditorProps) {
   const isCreate = mode === 'create'
   const [saving, setSaving] = useState(false)
+  const locked = saving || readOnly
   const queryClient = useQueryClient()
 
   // The MT router picker's way out of an empty list: routers are created on
   // the MT page, in a new tab.
   const { mtRouter } = useEngineCreateActions()
   const mtRouterActions = useMemo(() => [mtRouter()], [mtRouter])
+  // A link to the router picker (`mtRouterPickerHref`) lands here once the card renders.
+  const mtSectionRef = useAttentionTarget(MT_ROUTER_PICKER_KEY, focusMTRouterSelect)
   // Term bases carry their size as the picker chip and the row's second line.
   const termBaseResources = useMemo(
     () => termBases.map(t => ({ ...t, meta: t.entry_count != null ? conceptsLabel(t.entry_count) : undefined })),
@@ -167,7 +193,7 @@ export function SettingsEditor({
 
   const [localSwitches, setLocalSwitches] = useState(() => pickSwitches(values))
   const [localFilterProfileIds, setLocalFilterProfileIds] = useState(values.filterProfileIds)
-  const filterProfiles = useFilterProfiles()
+  const filterProfiles = useFilterProfiles({ enabled: !readOnly })
   const [localTmLookupOrder, setLocalTmLookupOrder] = useState(values.tmLookupOrder)
   const [localLinguistTerms, setLocalLinguistTerms] = useState(values.linguistTerms)
   // The wizard's own TM rows live in TMAssignmentSection and reach us only
@@ -175,8 +201,9 @@ export function SettingsEditor({
   const [localTMRowCount, setLocalTMRowCount] = useState(values.tmAssignments.length)
   const [localQaProfileId, setLocalQaProfileId] = useState(values.qaProfileId)
   const [localSegmentationProfileId, setLocalSegmentationProfileId] = useState(values.segmentationProfileId)
-  const segmentation = useSegmentationProfiles(sourceLanguage ?? segmentationLanguage)
+  const segmentation = useSegmentationProfiles(sourceLanguage ?? segmentationLanguage, { enabled: !readOnly })
   const [localMTRouterId, setLocalMTRouterId] = useState<number | null>(values.mtRouterId)
+  const [localAnalysisBands, setLocalAnalysisBands] = useState<AnalysisBandsSetup | null>(values.analysisBands)
   // Create mode keeps the TM profile choice as a draft too; edit mode reads it
   // from the server payload.
   const [localTMProfileId, setLocalTMProfileId] = useState<number | null>(values.tmProfileId ?? null)
@@ -206,8 +233,8 @@ export function SettingsEditor({
   const [ownPicked, setOwnPicked] = useState(false)
   const tmChosen = !isCreate || tmLinked || ownPicked || tmRows.length > 0
   const scoringValues = isCreate && tmLinked && linkedProfile
-    ? { fuzzyThreshold: linkedProfile.fuzzy_threshold, sublanguagePenaltyPct: linkedProfile.sublanguage_penalty_pct, nearExactPenaltyPct: linkedProfile.near_exact_penalty_pct }
-    : { fuzzyThreshold: values.fuzzyThreshold, sublanguagePenaltyPct: values.sublanguagePenaltyPct, nearExactPenaltyPct: values.nearExactPenaltyPct }
+    ? { fuzzyThreshold: linkedProfile.fuzzy_threshold, sublanguagePenaltyPct: linkedProfile.sublanguage_penalty_pct, nearExactPenaltyPct: linkedProfile.near_exact_penalty_pct, reversePenaltyPct: linkedProfile.reverse_penalty_pct }
+    : { fuzzyThreshold: values.fuzzyThreshold, sublanguagePenaltyPct: values.sublanguagePenaltyPct, nearExactPenaltyPct: values.nearExactPenaltyPct, reversePenaltyPct: values.reversePenaltyPct }
   const lookupOrder = isCreate && tmLinked && linkedProfile
     ? toTMLookupOrder(linkedProfile.tm_lookup_order)
     : isCreate ? localTmLookupOrder : values.tmLookupOrder
@@ -220,7 +247,7 @@ export function SettingsEditor({
   const tmProfileOthers = !tmLinked ? 0
     : isCreate ? (linkedProfile?.usage_count ?? Infinity)
     : values.tmProfileUsageCount != null ? Math.max(0, values.tmProfileUsageCount - 1) : Infinity
-  const tmProfileEditable = tmLinked && tmProfileOthers === 0
+  const tmProfileEditable = tmLinked && tmProfileOthers === 0 && !readOnly
   // A followed profile's settings are collapsed by default — the picker row
   // already says which profile applies — and expand on demand. Re-collapse
   // when the followed profile changes; saving the draft AS a profile opens it,
@@ -297,6 +324,7 @@ export function SettingsEditor({
       setLocalSegmentationProfileId(values.segmentationProfileId)
       setLocalMTRouterId(values.mtRouterId)
       setLocalTMProfileId(values.tmProfileId ?? null)
+      setLocalAnalysisBands(values.analysisBands)
     }
   }, [values, isCreate])
 
@@ -320,9 +348,9 @@ export function SettingsEditor({
       const [format, id] = Object.entries(data.filter_profile_ids)[0] ?? []
       if (format && isFilterFormat(format)) {
         const name = id == null ? 'Default' : (filterProfiles.profiles.find(p => p.id === id)?.name ?? String(id))
-        return `${FILTER_FORMAT_LABELS[format]} filter profile set to ${name}`
+        return `${FILTER_FORMAT_LABELS[format]} file configuration set to ${name}`
       }
-      return 'Filter profiles saved'
+      return 'File configurations saved'
     }
     if ('qa_profile_id' in data) {
       if (data.qa_profile_id === null) return 'QA profile cleared'
@@ -335,15 +363,22 @@ export function SettingsEditor({
       if (data.mt_router_id === null) return 'MT router cleared'
       return `MT router set to ${mtRouters.find(r => r.id === data.mt_router_id)?.name ?? data.mt_router_id}`
     }
+    if (data.analysis_bands !== undefined) {
+      return data.analysis_bands === null
+        ? 'Analysis bands follow the organization'
+        : `Analysis bands set to ${describeWeightedBands(data.analysis_bands)}`
+    }
     return 'Settings saved'
   }
 
   const handleScalarChange = async (data: ScalarUpdate) => {
+    if (readOnly) return false
     if (isCreate && onChange) {
       // Use local state (not stale values prop) to preserve current settings
       const newFuzzy = data.fuzzy_threshold ?? draftRef.current.fuzzyThreshold
       const newSublanguage = data.sublanguage_penalty_pct ?? draftRef.current.sublanguagePenaltyPct
       const newNearExact = data.near_exact_penalty_pct ?? draftRef.current.nearExactPenaltyPct
+      const newReverse = data.reverse_penalty_pct ?? draftRef.current.reversePenaltyPct
       const newLookupOrder = data.tm_lookup_order ?? draftRef.current.tmLookupOrder
       const newLinguistTerms = data.linguist_terms ?? localLinguistTerms
       const newSwitches = mergeSwitches(localSwitches, data)
@@ -351,6 +386,7 @@ export function SettingsEditor({
       const newQa = data.qa_profile_id !== undefined ? data.qa_profile_id : localQaProfileId
       const newSegmentation = data.segmentation_profile_id ?? localSegmentationProfileId
       const newMTRouter = data.mt_router_id !== undefined ? data.mt_router_id : localMTRouterId
+      const newAnalysisBands = data.analysis_bands !== undefined ? data.analysis_bands : localAnalysisBands
       setLocalSwitches(newSwitches)
       setLocalFilterProfileIds(newFilterProfileIds)
       setLocalTmLookupOrder(newLookupOrder)
@@ -358,12 +394,14 @@ export function SettingsEditor({
       setLocalQaProfileId(newQa)
       setLocalSegmentationProfileId(newSegmentation)
       setLocalMTRouterId(newMTRouter)
+      setLocalAnalysisBands(newAnalysisBands)
       // Use draftRef to preserve assignments added via other callbacks
       const next = {
         ...draftRef.current,
         fuzzyThreshold: newFuzzy,
         sublanguagePenaltyPct: newSublanguage,
         nearExactPenaltyPct: newNearExact,
+        reversePenaltyPct: newReverse,
         tmLookupOrder: newLookupOrder,
         linguistTerms: newLinguistTerms,
         ...newSwitches,
@@ -371,6 +409,7 @@ export function SettingsEditor({
         qaProfileId: newQa,
         segmentationProfileId: newSegmentation,
         mtRouterId: newMTRouter,
+        analysisBands: newAnalysisBands,
       }
       draftRef.current = next
       onChange(next)
@@ -405,19 +444,21 @@ export function SettingsEditor({
     !segmentation.isLoading && !segmentation.error && !segmentation.profiles.some(p => p.id === storedSegmentationId)
   const displaySegmentationProfileId = segmentationMissing ? null
     : keepsStoredProfile ? storedSegmentationId : segmentation.pick(storedSegmentationId)
-  const storedSegmentationLabel = values.segmentationProfileName && `${values.segmentationProfileName} (not for this language)`
+  // A read-only view lists no profiles: the stored one is named as it is.
+  const storedSegmentationLabel = readOnly ? values.segmentationProfileName
+    : values.segmentationProfileName && `${values.segmentationProfileName} (not for this language)`
   const displayMTRouterId = isCreate ? localMTRouterId : values.mtRouterId
   // Same gate as tmChosen, for the MT switch: on a new project there is
   // nothing to translate with until a router is picked.
   const mtChosen = !isCreate || displayMTRouterId != null
-  // Raw MT's whole job is machine translation on upload, so the switch stays
+  // Raw MT/AI's whole job is machine translation on upload, so the switch stays
   // on (the server holds the same rule).
   const mtLocked = isPretranslateOnly(values.workflowSteps)
 
   // Setup gaps, flagged beside the card they belong to. Not on the New project
   // form, where the TM and MT sources start unanswered. The locked MT switch
   // already asks for a router in red, so the MT title stays quiet then.
-  const showGaps = !isCreate && !!sourceLanguage && !!targetLanguages?.length
+  const showGaps = !isCreate && !readOnly && !!sourceLanguage && !!targetLanguages?.length
   const tmWarning = showGaps
     ? missingTMWarning({
         sourceLanguage: sourceLanguage!,
@@ -487,6 +528,7 @@ export function SettingsEditor({
         fuzzy_threshold: d.fuzzyThreshold,
         sublanguage_penalty_pct: d.sublanguagePenaltyPct,
         near_exact_penalty_pct: d.nearExactPenaltyPct,
+        reverse_penalty_pct: d.reversePenaltyPct,
         tm_lookup_order: d.tmLookupOrder,
         tms: d.tmAssignments.map(i => ({ tm_id: i.tmId, mode: i.mode, priority: i.priority, penalty_pct: i.penaltyPct ?? 0 })),
       })
@@ -544,27 +586,28 @@ export function SettingsEditor({
   <TMScoringFields
     values={scoringValues}
     isCreate={isCreate && !tmProfileEditable}
-    readOnly={tmLinked && !tmProfileEditable}
+    readOnly={readOnly || (tmLinked && !tmProfileEditable)}
     onCommit={tmProfileEditable ? saveProfileScoring : handleScalarChange}
   />
   <TMAssignmentSection
     variant="embedded"
-    readOnly={tmLinked && !tmProfileEditable}
+    readOnly={readOnly || (tmLinked && !tmProfileEditable)}
+    linkTMs={!readOnly}
     items={tmRows}
     tmCollections={tmCollections}
     projectSourceLanguage={sourceLanguage}
     projectTargetLanguages={targetLanguages}
     initialEditing={isCreate && !tmProfileEditable}
     onDraftChange={isCreate && !tmProfileEditable ? handleTMDraftChange : undefined}
-    onSave={tmProfileEditable ? saveProfileTMs : (!isCreate ? onSaveTMAssignments : undefined)}
-    onCreateNewResource={handleCreateNewTM}
+    onSave={readOnly ? undefined : tmProfileEditable ? saveProfileTMs : (!isCreate ? onSaveTMAssignments : undefined)}
+    onCreateNewResource={readOnly ? undefined : handleCreateNewTM}
     createNewLabel="Create new TM..."
     footer={
       <TMLookupOrderField
         value={lookupOrder}
         tmCount={lookupOrderTMCount}
-        disabled={saving}
-        readOnly={tmLinked && !tmProfileEditable}
+        disabled={locked}
+        readOnly={readOnly || (tmLinked && !tmProfileEditable)}
         onCommit={tmProfileEditable ? saveProfileScoring : handleScalarChange}
       />
     }
@@ -593,7 +636,7 @@ export function SettingsEditor({
           className="mb-4"
           checked={displaySwitches.autoComplete}
           onChange={checked => handleScalarChange({ auto_complete: checked })}
-          disabled={saving}
+          disabled={locked}
           data-testid="settings-auto-complete"
           label={<>
             <strong>Complete</strong> the project when every task is done
@@ -629,7 +672,7 @@ export function SettingsEditor({
         <CheckboxField
           checked={displaySwitches.tmOnUpload}
           onChange={checked => handleScalarChange({ tm_on_upload: checked })}
-          disabled={saving || !tmChosen}
+          disabled={locked || !tmChosen}
           data-testid="settings-tm-on-upload"
           label={<>
             Apply <strong>translation memory</strong> on start or upload
@@ -640,24 +683,37 @@ export function SettingsEditor({
           profiles={tmProfiles}
           value={tmChosen ? tmProfileId : undefined}
           entity={entity}
-          disabled={saving}
+          disabled={locked}
           isCreate={isCreate}
           onLink={handleLinkTMProfile}
-          onDetach={!isCreate && onDetachTMProfile ? handleDetachTMProfile : undefined}
+          onDetach={!isCreate && !readOnly && onDetachTMProfile ? handleDetachTMProfile : undefined}
           onClearDraft={isCreate ? handleClearDraftTMProfile : undefined}
           onChooseOwn={() => setOwnPicked(true)}
-          onSaveAsProfile={isCreate || onSaveTMProfile ? handleSaveTMProfile : undefined}
+          onSaveAsProfile={!readOnly && (isCreate || onSaveTMProfile) ? handleSaveTMProfile : undefined}
           editableInPlace={tmProfileEditable}
+          readOnly={readOnly}
           profileSettingsToggle={tmLinked ? profileSettingsToggle : undefined}
           profileSettingsBody={tmLinked && profileSettingsOpen ? tmSettingsBlock : undefined}
         />
         {!tmLinked && tmChosen && tmSettingsBlock}
+        {/* Only the manual Save to TM action reads this; job completion never
+            writes machine-approved segments. */}
+        <CheckboxField
+          checked={displaySwitches.tmSaveAutoApproved}
+          onChange={checked => handleScalarChange({ tm_save_auto_approved: checked })}
+          disabled={locked}
+          data-testid="settings-tm-save-auto-approved"
+          label={<>
+            <strong>Save to TM</strong> includes segments approved by AI
+            <HelpTip text="When enabled, the Save to TM action on a task or file also saves segments an AI step or the assistant approved. Completing a task never saves them. Machine-approved translations can lower the quality of later matches." />
+          </>}
+        />
       </div>
 
       {/* Machine translation: the on-upload switch, then which MT router this
           project follows. The router (MT page) decides the engine per target
           language; nothing per-language is configured here. */}
-      <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="mt-section">
+      <div ref={mtSectionRef} className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="mt-section">
         <h3 className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
           Machine translation
           {mtWarning && <SectionInfo tone="amber" label="Missing MT router" data-testid="mt-coverage-warning">{mtWarning}</SectionInfo>}
@@ -669,15 +725,15 @@ export function SettingsEditor({
           <CheckboxField
             checked={mtLocked || displaySwitches.mtOnUpload}
             onChange={checked => handleScalarChange({ mt_on_upload: checked })}
-            disabled={saving || !mtChosen || mtLocked}
+            disabled={locked || !mtChosen || mtLocked}
             data-testid="settings-mt-on-upload"
             label={<>
               Fill in <strong>machine translation</strong> on start or upload
               <HelpTip text="When enabled, machine translation runs automatically when a project starts or files are uploaded to fill untranslated segments. Choose an MT router to turn this off." />
             </>}
-            description={mtLocked && <span data-testid="settings-mt-locked">Always on with Raw MT.</span>}
+            description={mtLocked && <span data-testid="settings-mt-locked">Always on with Raw MT/AI.</span>}
           />
-          {mtLocked && displayMTRouterId == null && (
+          {mtLocked && displayMTRouterId == null && !readOnly && (
             <p className="text-xs text-red-500 dark:text-red-400" data-testid="settings-mt-router-required">
               Choose an MT router: the project cannot start without one.
             </p>
@@ -692,7 +748,7 @@ export function SettingsEditor({
             value={displayMTRouterId != null ? String(displayMTRouterId) : ''}
             onChange={v => handleScalarChange({ mt_router_id: v === '' ? null : Number(v) })}
             placeholder="No machine translation"
-            clearable
+            clearable={!readOnly}
             options={[
               // A router this profile follows but the list no longer carries
               // (retired) stays selectable so the field never reads as empty.
@@ -707,9 +763,9 @@ export function SettingsEditor({
                 chip: r.unusable ? <RouterEngineChip reason={r.unusable} /> : undefined,
               })),
             ]}
-            actions={mtRouterActions}
+            actions={readOnly ? undefined : mtRouterActions}
             className="w-[28rem] max-w-full"
-            disabled={saving}
+            disabled={locked}
             data-testid="mt-router-select"
           />
           {routerCoverageWarning && (
@@ -717,7 +773,7 @@ export function SettingsEditor({
               {routerCoverageWarning}
             </SectionInfo>
           )}
-          {selectedRouter && <OpenLinkButton to={mtRouterPath(selectedRouter.id)} label="Open MT router" data-testid="mt-router-open" />}
+          {selectedRouter && !readOnly && <OpenLinkButton to={mtRouterPath(selectedRouter.id)} label="Open MT router" data-testid="mt-router-open" />}
         </div>
       </div>
 
@@ -727,7 +783,7 @@ export function SettingsEditor({
         <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">Terminology</h3>
         <LinguistTermsField
           value={displayLinguistTerms}
-          disabled={saving}
+          disabled={locked}
           disabledReason={values.termAssignments.length === 0
             ? 'Add a term base to let linguists add terms.'
             : values.termAssignments.some(a => modeHasWrite(a.mode ?? 'read_write')) ? undefined : 'Tick Write on a term base to let linguists add terms.'}
@@ -739,7 +795,8 @@ export function SettingsEditor({
           helpText="Assign term bases to language pairs. Terms from assigned term bases are highlighted in the CAT editor and used for QA terminology checks."
           items={values.termAssignments}
           resources={termBaseResources}
-          resourcePath={termBasePath}
+          resourcePath={readOnly ? undefined : termBasePath}
+          readOnly={readOnly}
           resourceLabel="term base"
           hasMode
           hasPriority
@@ -750,7 +807,7 @@ export function SettingsEditor({
           initialEditing={isCreate}
           onDraftChange={isCreate ? handleTermDraftChange : undefined}
           onSave={!isCreate ? onSaveTermAssignments : undefined}
-          onCreateNewResource={handleCreateNewTermBase}
+          onCreateNewResource={readOnly ? undefined : handleCreateNewTermBase}
           createNewLabel="Create new term base..."
         />
       </div>
@@ -773,10 +830,10 @@ export function SettingsEditor({
               ...qaProfiles.map(p => ({ value: String(p.id), label: p.name })),
             ]}
             className="w-64"
-            disabled={saving}
+            disabled={locked}
             data-testid="qa-profile-select"
           />
-          {selectedQaProfile && <OpenLinkButton to={qaProfilePath(selectedQaProfile.id)} label="Open QA profile" data-testid="qa-profile-open" />}
+          {selectedQaProfile && !readOnly && <OpenLinkButton to={qaProfilePath(selectedQaProfile.id)} label="Open QA profile" data-testid="qa-profile-open" />}
         </div>
       </div>
 
@@ -785,17 +842,27 @@ export function SettingsEditor({
         value={displaySegmentationProfileId}
         storedLabel={storedSegmentationLabel || undefined}
         missing={segmentationMissing ? 'Pick a segmentation profile.' : undefined}
-        disabled={saving}
+        disabled={locked}
+        readOnly={readOnly}
         error={segmentation.error}
         onRetry={() => { void segmentation.refetch() }}
         onChange={id => handleScalarChange({ segmentation_profile_id: id })}
         filters={{
           byFormat: filterProfiles.byFormat,
           values: displayFilterProfileIds,
+          names: filterProfileNames,
           error: filterProfiles.error,
           onRetry: () => { void filterProfiles.refetch() },
           onChange: (format, id) => handleScalarChange({ filter_profile_ids: { [format]: id } }),
         }}
+      />
+
+      <AnalysisBandsSettings
+        value={isCreate ? localAnalysisBands : values.analysisBands}
+        onChange={bands => handleScalarChange({ analysis_bands: bands })}
+        disabled={locked}
+        readOnly={readOnly}
+        entity={entity}
       />
 
       {inlineCreateDialogs}

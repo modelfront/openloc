@@ -15,3 +15,31 @@ export function isSameOriginPath(next: string): boolean {
     return false
   }
 }
+
+// Pages never worth coming back to: the home page, the login page, and the
+// pages before an org is open, since a new sign-in with several orgs has none.
+const NO_RETURN = new Set(['/', '/login', '/select-org', '/awaiting-approval'])
+
+// The page to open after signing in: `next` on the sign-in pages. The org
+// picker hands on the page it was going to open.
+function returnTarget(): string | null {
+  const { pathname, search, hash } = window.location
+  if (pathname === '/select-org') return nextFrom(new URLSearchParams(search))
+  if (NO_RETURN.has(pathname)) return null
+  return pathname + search + hash
+}
+
+/** `path` with the current page added as `next`, when there is one to return to. */
+export function withReturnTo(path: string): string {
+  const next = returnTarget()
+  if (!next) return path
+  const url = new URL(path, window.location.origin)
+  url.searchParams.set('next', next)
+  return url.pathname + url.search
+}
+
+/** The `next` of a sign-in page's query, when it is a path on our origin. */
+export function nextFrom(params: URLSearchParams): string | null {
+  const next = params.get('next')
+  return next && isSameOriginPath(next) ? next : null
+}

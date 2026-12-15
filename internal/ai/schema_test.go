@@ -3,62 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+
+	"openloc/pkg/extsdk"
 )
-
-// Capability is read on the worker's request path and a wrong "yes" is a 400 on
-// every segment, so the cases that matter are the near-misses: ids that look
-// like a supported model and aren't.
-func TestSupportsStructuredOutput(t *testing.T) {
-	tests := []struct {
-		provider, model string
-		want            bool
-	}{
-		// OpenAI — the 4o line takes a schema, plain gpt-4 does not, and both
-		// read as generation 4.
-		{ProviderOpenAI, "gpt-4o", true},
-		{ProviderOpenAI, "gpt-4o-mini", true},
-		{ProviderOpenAI, "gpt-4o-2024-08-06", true},
-		{ProviderOpenAI, "gpt-4", false},
-		{ProviderOpenAI, "gpt-4-turbo", false},
-		{ProviderOpenAI, "gpt-4-32k", false},
-		{ProviderOpenAI, "gpt-4.1", true},
-		{ProviderOpenAI, "gpt-4.1-mini", true},
-		{ProviderOpenAI, "gpt-5", true},
-		{ProviderOpenAI, "gpt-3.5-turbo", false},
-		{ProviderOpenAI, "o3", true},
-		{ProviderOpenAI, "o4-mini", true},
-		// The o1 previews predate the feature.
-		{ProviderOpenAI, "o1-preview", false},
-		{ProviderOpenAI, "o1-mini", false},
-		// A fine-tune inherits its base model's answer.
-		{ProviderOpenAI, "ft:gpt-4o:acme::abc123", true},
-		{ProviderOpenAI, "ft:gpt-4:acme::abc123", false},
-		// Not a text model at all.
-		{ProviderOpenAI, "text-embedding-3-small", false},
-
-		// Anthropic — the current generation takes one; Sonnet 4.5 does not,
-		// and must not be swept in by a threshold set to catch Haiku 4.5.
-		{ProviderClaude, "claude-opus-5", true},
-		{ProviderClaude, "claude-sonnet-5", true},
-		{ProviderClaude, "claude-opus-4-8", true},
-		{ProviderClaude, "claude-fable-5-1", true},
-		{ProviderClaude, "claude-haiku-4-5", true},
-		{ProviderClaude, "claude-haiku-4-5-20251001", true},
-		{ProviderClaude, "claude-sonnet-4-5", false},
-		{ProviderClaude, "claude-3-5-sonnet-20241022", false},
-
-		// An extension runs its own QE+APE — no LLM request, no schema.
-		{testExtProvider, "anything", false},
-		{ProviderOpenAI, "", false},
-	}
-	for _, tt := range tests {
-		if got := SupportsStructuredOutput(tt.provider, tt.model); got != tt.want {
-			t.Errorf("SupportsStructuredOutput(%q, %q) = %v, want %v", tt.provider, tt.model, got, tt.want)
-		}
-	}
-}
 
 // OpenAI strict mode rejects a schema whose objects allow extra properties or
 // leave a property out of `required`. Anthropic rejects `additionalProperties`
@@ -67,7 +18,7 @@ func TestSupportsStructuredOutput(t *testing.T) {
 func TestResultsSchema_SatisfiesStrictMode(t *testing.T) {
 	for _, mode := range []string{ModeMT, ModeQE, ModeAPE, ModeQEAPE} {
 		t.Run(mode, func(t *testing.T) {
-			schema := ResultsSchema(mode)
+			schema := ResultsSchema(mode, 2)
 			// It must survive the round trip that the request body makes.
 			raw, err := json.Marshal(schema)
 			if err != nil {
@@ -78,6 +29,11 @@ func TestResultsSchema_SatisfiesStrictMode(t *testing.T) {
 				t.Fatalf("schema does not round-trip: %v", err)
 			}
 			assertStrictObjects(t, back, "$")
+			item, ok := back["$defs"].(map[string]any)["item"].(map[string]any)
+			if !ok {
+				t.Fatal("the result item must be defined under $defs")
+			}
+			assertStrictObjects(t, item, "$defs.item")
 		})
 	}
 }
@@ -136,16 +92,19 @@ func anyOfOf(node map[string]any) []map[string]any {
 // model is told two different things and the stricter one wins silently.
 func TestResultsSchema_FieldsMatchMode(t *testing.T) {
 	fields := func(mode string) map[string]any {
-		results := ResultsSchema(mode)["properties"].(map[string]any)["results"].(map[string]any)
-		return results["items"].(map[string]any)["properties"].(map[string]any)
+		return resultItemSchema(mode)["properties"].(map[string]any)
 	}
 	has := func(mode, key string) bool { _, ok := fields(mode)[key]; return ok }
 
 	// Every mode echoes the id — that is how a result is matched back to its
-	// segment.
+	// segment — and requires one result per segment of the batch.
 	for _, mode := range []string{ModeMT, ModeQE, ModeAPE, ModeQEAPE} {
 		if !has(mode, "id") {
 			t.Errorf("%s: missing id", mode)
+		}
+		results := ResultsSchema(mode, 2)["properties"].(map[string]any)["results"].(map[string]any)
+		if req, _ := results["required"].([]string); len(req) != 2 || req[0] != "1" || req[1] != "2" {
+			t.Errorf("%s: a batch of 2 must require results 1 and 2, got %v", mode, results["required"])
 		}
 	}
 	if !has(ModeMT, "target") || has(ModeMT, "approved") {
@@ -176,12 +135,13 @@ func TestResultsSchema_FieldsMatchMode(t *testing.T) {
 // has no legal way to say so and is forced to invent a comment.
 // A score's range is the platform's, not the prompt's: clampScore bounds every
 // score to 0-100 whatever a prompt asks for, so the schema has to say so or a
-// model can be told one scale and have its answer rewritten to another. It is
-// the ONLY field carrying a description — the rest is shape, and meaning lives
-// in the prompt text.
+// model can be told one scale and have its answer rewritten to another. Score
+// and comment (its language, comment_language_test.go) are the only fields
+// carrying a description — the rest is shape, and meaning lives in the prompt
+// text.
 func TestResultsSchema_ScoreCarriesItsRange(t *testing.T) {
 	for _, mode := range []string{ModeQE, ModeQEAPE} {
-		items := ResultsSchema(mode)["properties"].(map[string]any)["results"].(map[string]any)["items"].(map[string]any)
+		items := resultItemSchema(mode)
 		props := items["properties"].(map[string]any)
 		for key, prop := range props {
 			desc, _ := prop.(map[string]any)["description"].(string)
@@ -189,14 +149,14 @@ func TestResultsSchema_ScoreCarriesItsRange(t *testing.T) {
 			if isScore && !strings.Contains(desc, "0-100") {
 				t.Errorf("mode=%s: %s must state its 0-100 range, got %q", mode, key, desc)
 			}
-			if !isScore && desc != "" {
+			if !isScore && key != "comment" && desc != "" {
 				t.Errorf("mode=%s: %s carries a description (%q) — meaning belongs in the prompt text", mode, key, desc)
 			}
 		}
 	}
 	// postedit_score is nullable, so its description must survive the union
 	// wrapper rather than describing only the number branch.
-	qeape := ResultsSchema(ModeQEAPE)["properties"].(map[string]any)["results"].(map[string]any)["items"].(map[string]any)
+	qeape := resultItemSchema(ModeQEAPE)
 	ps := qeape["properties"].(map[string]any)["postedit_score"].(map[string]any)
 	if desc, _ := ps["description"].(string); !strings.Contains(desc, "0-100") {
 		t.Errorf("postedit_score lost its range when it was made nullable: %+v", ps)
@@ -204,7 +164,7 @@ func TestResultsSchema_ScoreCarriesItsRange(t *testing.T) {
 }
 
 func TestResultsSchema_NullableFieldsAdmitNull(t *testing.T) {
-	items := ResultsSchema(ModeQEAPE)["properties"].(map[string]any)["results"].(map[string]any)["items"].(map[string]any)
+	items := resultItemSchema(ModeQEAPE)
 	props := items["properties"].(map[string]any)
 	for _, key := range []string{"comment", "postedit", "postedit_approved", "postedit_score"} {
 		prop := props[key].(map[string]any)
@@ -225,181 +185,99 @@ func TestResultsSchema_NullableFieldsAdmitNull(t *testing.T) {
 	}
 }
 
-// The schema is added to the Anthropic body after the tenant's settings, and
-// both live under output_config. Assigning instead of merging would drop the
-// effort setting with nothing reporting it.
-func TestSetClaudeOutputFormat_KeepsEffort(t *testing.T) {
-	body := map[string]any{"model": "claude-opus-5"}
-	Settings{ParamKeyEffort: "max"}.applyClaude(body, "claude-opus-5", 4096)
-
-	setClaudeOutputFormat(body, ResultsSchema(ModeQE))
-
-	cfg, ok := body["output_config"].(map[string]any)
-	if !ok {
-		t.Fatalf("output_config missing or wrong type: %#v", body["output_config"])
+// schemaOf reads the reply schema a request carries.
+func schemaOf(t *testing.T, in extsdk.CompleteRequest) map[string]any {
+	t.Helper()
+	var schema map[string]any
+	if err := json.Unmarshal(in.Schema, &schema); err != nil {
+		t.Fatalf("request schema %q: %v", in.Schema, err)
 	}
-	if cfg["effort"] != "max" {
-		t.Errorf("effort = %v, want max — the schema must merge, not replace", cfg["effort"])
+	return schema
+}
+
+// The schema travels on every request, sized to the batch, and the model list
+// decides whether the prompt still spells the shape out. Exactly one of the
+// two describes the shape to a model that takes the schema; a model that
+// takes none is told in prose, and the integration drops the schema.
+func TestStructuredOutput_ReachesTheRequest(t *testing.T) {
+	want, err := json.Marshal(ResultsSchema(ModeMT, 2))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cfg["format"] == nil {
-		t.Error("format missing")
+	for _, structured := range []bool{true, false} {
+		fe := answering(t, targetsX)
+		if _, err := NewEngineClient(fe, schemaInfo(structured)).TranslateBatch(context.Background(), TranslateConfig{
+			Provider: ProviderOpenAI, Model: testOpenAIModel, APIKey: "sk",
+		}, texts("hello", "world")); err != nil {
+			t.Fatal(err)
+		}
+		in := fe.requests()[0].in
+		if string(in.Schema) != string(want) {
+			t.Errorf("structured=%v: schema = %s, want the MT schema for 2 segments", structured, in.Schema)
+		}
+		if spells := strings.Contains(in.System, `{"results"`); spells == structured {
+			t.Errorf("structured=%v: the prompt spells out the shape = %v; want it only for a model without a schema", structured, spells)
+		}
 	}
 }
 
-// …and the other way round: a request with no effort setting still gets a
-// well-formed output_config.
-func TestSetClaudeOutputFormat_CreatesConfigWhenAbsent(t *testing.T) {
-	body := map[string]any{"model": "claude-opus-5"}
-	setClaudeOutputFormat(body, ResultsSchema(ModeQE))
-
-	cfg, ok := body["output_config"].(map[string]any)
-	if !ok {
-		t.Fatalf("output_config missing or wrong type: %#v", body["output_config"])
+func TestStructuredOutput_QEAPESendsThePosteditSchema(t *testing.T) {
+	fe := answering(t, func(segs []reqSegment, _ extsdk.CompleteRequest) string {
+		return resultsReply(`{"id":"` + segs[0].ID + `","approved":true,"score":90,"postedit":null,"postedit_approved":null,"postedit_score":null,"comment":null}`)
+	})
+	if _, err := newTestClient(fe).PredictBatch(context.Background(), PredictConfig{
+		Provider: ProviderOpenAI, Model: testOpenAIModel, APIKey: "sk", Mode: ModeQEAPE,
+	}, []PredictInput{{ID: "1", Source: "a", Translation: "b"}}); err != nil {
+		t.Fatal(err)
 	}
-	format, ok := cfg["format"].(map[string]any)
-	if !ok || format["type"] != "json_schema" {
-		t.Errorf("format = %#v, want a json_schema block", cfg["format"])
+	schema := schemaOf(t, fe.requests()[0].in)
+	props := schema["$defs"].(map[string]any)["item"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := props["postedit"]; !ok {
+		t.Errorf("an APE request must allow a postedit: %#v", props)
 	}
-}
-
-// Unsupported models must get no schema at all — the prose contract carries
-// them, and sending the parameter anyway is a hard 400.
-func TestCallConfigOutputSchema_NilOnUnsupportedModel(t *testing.T) {
-	cc := callConfig{provider: ProviderOpenAI, mode: ModeQE}
-	if cc.outputSchema("gpt-4-turbo") != nil {
-		t.Error("gpt-4-turbo must not be sent a schema")
-	}
-	if cc.outputSchema("gpt-4o") == nil {
-		t.Error("gpt-4o must be sent a schema")
+	if _, ok := props["target"]; ok {
+		t.Error("an APE request must not ask for MT's target field")
 	}
 }
 
-// What the unit tests above establish about the schema only matters if it
-// reaches the request body, under the parameter name each vendor expects.
-func TestStructuredOutput_ReachesTheRequestBody(t *testing.T) {
-	t.Run("openai sends a strict response_format", func(t *testing.T) {
-		srv, got := captureBody(t, false)
-		defer srv.Close()
-		tr := NewHTTPTranslator()
-		if _, err := tr.TranslateBatch(context.Background(), TranslateConfig{
-			Provider: ProviderOpenAI, Model: testOpenAIModel, APIKey: "sk", BaseURL: srv.URL,
-		}, texts("hello")); err != nil {
-			t.Fatal(err)
-		}
-		rf, ok := (*got)["response_format"].(map[string]any)
-		if !ok {
-			t.Fatalf("response_format missing: %#v", (*got)["response_format"])
-		}
-		if rf["type"] != "json_schema" {
-			t.Errorf("type = %v, want json_schema", rf["type"])
-		}
-		js, ok := rf["json_schema"].(map[string]any)
-		if !ok {
-			t.Fatalf("json_schema block missing: %#v", rf["json_schema"])
-		}
-		// Without strict the schema is a hint, not a guarantee — which is the
-		// entire reason for sending it.
-		if js["strict"] != true {
-			t.Errorf("strict = %v, want true", js["strict"])
-		}
-		if js["name"] == nil || js["schema"] == nil {
-			t.Errorf("json_schema needs both a name and a schema: %#v", js)
-		}
-	})
+// modelAsk is one question the client put to its model list.
+type modelAsk struct {
+	tenantID                   int64
+	provider, model, baseModel string
+}
 
-	t.Run("claude sends output_config.format", func(t *testing.T) {
-		srv, got := captureBody(t, true)
-		defer srv.Close()
-		tr := NewHTTPTranslator()
-		if _, err := tr.TranslateBatch(context.Background(), TranslateConfig{
-			Provider: ProviderClaude, Model: testOpus5, APIKey: "sk-ant", BaseURL: srv.URL,
-		}, texts("hello")); err != nil {
-			t.Fatal(err)
-		}
-		cfg, ok := (*got)["output_config"].(map[string]any)
-		if !ok {
-			t.Fatalf("output_config missing: %#v", (*got)["output_config"])
-		}
-		format, ok := cfg["format"].(map[string]any)
-		if !ok || format["type"] != "json_schema" {
-			t.Errorf("format = %#v, want a json_schema block", cfg["format"])
-		}
-		// Anthropic takes no `strict` flag and no schema name — sending
-		// OpenAI's spelling here would be rejected.
-		if _, present := (*got)["response_format"]; present {
-			t.Error("response_format is OpenAI's parameter and must not be sent to Anthropic")
-		}
-	})
+type recordingModels struct {
+	mu   sync.Mutex
+	asks []modelAsk
+}
 
-	t.Run("a model that cannot take a schema is sent none", func(t *testing.T) {
-		srv, got := captureBody(t, false)
-		defer srv.Close()
-		tr := NewHTTPTranslator()
-		if _, err := tr.TranslateBatch(context.Background(), TranslateConfig{
-			Provider: ProviderOpenAI, Model: "gpt-4-turbo", APIKey: "sk", BaseURL: srv.URL,
-		}, texts("hello")); err != nil {
-			t.Fatal(err)
-		}
-		if _, present := (*got)["response_format"]; present {
-			t.Error("gpt-4-turbo rejects response_format — it must be left off")
-		}
-	})
+func (r *recordingModels) SchemaEnforced(_ context.Context, tenantID int64, provider, model, baseModel string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asks = append(r.asks, modelAsk{tenantID, provider, model, baseModel})
+	return true
+}
 
-	// The dangerous failure is a disagreement: the prompt omits the format
-	// instructions because it believes a schema is coming, and the body carries
-	// none — the model is then told nothing at all about the shape. Both read
-	// the same predicate through the same model resolution, and this asserts
-	// they land together on a request that actually goes out.
-	t.Run("the prompt drops the shape exactly when the body carries a schema", func(t *testing.T) {
-		for _, tc := range []struct {
-			model      string
-			wantSchema bool
-		}{
-			{testOpenAIModel, true}, // gpt-4o
-			{"gpt-4-turbo", false},
-			{"", true}, // blank falls back to gpt-4o-mini, which takes one
-		} {
-			srv, got := captureBody(t, false)
-			tr := NewHTTPTranslator()
-			if _, err := tr.TranslateBatch(context.Background(), TranslateConfig{
-				Provider: ProviderOpenAI, Model: tc.model, APIKey: "sk", BaseURL: srv.URL,
-			}, texts("hello")); err != nil {
-				srv.Close()
-				t.Fatalf("model %q: %v", tc.model, err)
-			}
-			_, hasSchema := (*got)["response_format"]
-			system, _ := (*got)["messages"].([]any)[0].(map[string]any)["content"].(string)
-			spellsOutShape := strings.Contains(system, `{"results"`)
-			srv.Close()
-
-			if hasSchema != tc.wantSchema {
-				t.Errorf("model %q: schema on the wire = %v, want %v", tc.model, hasSchema, tc.wantSchema)
-			}
-			// Exactly one of the two must be telling the model the shape.
-			if hasSchema == spellsOutShape {
-				t.Errorf("model %q: schema=%v and prose=%v — the model is told the shape twice or not at all",
-					tc.model, hasSchema, spellsOutShape)
-			}
-		}
-	})
-
-	t.Run("QE+APE sends the post-editing schema, not MT's", func(t *testing.T) {
-		srv, got := captureBody(t, false)
-		defer srv.Close()
-		tr := NewHTTPTranslator()
-		if _, err := tr.PredictBatch(context.Background(), PredictConfig{
-			Provider: ProviderOpenAI, Model: testOpenAIModel, APIKey: "sk", BaseURL: srv.URL,
-			Mode: ModeQEAPE,
-		}, []PredictInput{{ID: "1", Source: "a", Translation: "b"}}); err != nil {
-			t.Fatal(err)
-		}
-		schema := (*got)["response_format"].(map[string]any)["json_schema"].(map[string]any)["schema"].(map[string]any)
-		props := schema["properties"].(map[string]any)["results"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
-		if _, ok := props["postedit"]; !ok {
-			t.Errorf("an APE request must allow a postedit: %#v", props)
-		}
-		if _, ok := props["target"]; ok {
-			t.Error("an APE request must not ask for MT's target field")
-		}
-	})
+// Whether the run's model takes the schema is asked of the run's own
+// organization, vendor, model and base model, on both paths.
+func TestBatches_AskTheModelListAboutTheRunsModel(t *testing.T) {
+	models := &recordingModels{}
+	tr := NewEngineClient(answering(t, targetsX), models)
+	if _, err := tr.TranslateBatch(context.Background(), TranslateConfig{
+		TenantID: 7, Provider: ProviderAzure, Model: "prod-translator", BaseModel: "gpt-5", APIKey: "k",
+	}, texts("hi")); err != nil {
+		t.Fatal(err)
+	}
+	review := NewEngineClient(answering(t, func(segs []reqSegment, _ extsdk.CompleteRequest) string {
+		return resultsReply(`{"id":"` + segs[0].ID + `","approved":true,"score":90,"comment":null}`)
+	}), models)
+	if _, err := review.PredictBatch(context.Background(), PredictConfig{
+		TenantID: 8, Provider: ProviderClaude, Model: "claude-sonnet-5", APIKey: "k", Mode: ModeQE,
+	}, []PredictInput{{ID: "1", Source: "a", Translation: "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []modelAsk{{7, ProviderAzure, "prod-translator", "gpt-5"}, {8, ProviderClaude, "claude-sonnet-5", ""}}
+	if !reflect.DeepEqual(models.asks, want) {
+		t.Errorf("asked %+v, want %+v", models.asks, want)
+	}
 }

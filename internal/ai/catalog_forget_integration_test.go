@@ -13,53 +13,44 @@ import (
 
 	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/extension"
 	"openloc/internal/pglisten"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
-// listerByURL lists models only for keys on the good endpoint; every other
-// endpoint fails, as a rejected key does.
-type listerByURL struct{ good string }
-
-func (l listerByURL) List(ctx context.Context, provider, apiKey, baseURL string) ([]ai.RemoteModel, error) {
-	if baseURL != l.good {
-		return nil, fmt.Errorf("invalid API key (status 401)")
-	}
-	return testutil.FakeModelLister{}.List(ctx, provider, apiKey, baseURL)
-}
-
-// keyFixture is a tenant whose OpenAI model list comes from listerByURL: keys
-// on good.URL list models, every other endpoint is rejected.
+// keyFixture is a tenant whose OpenAI model list comes from modelEngines:
+// keys on goodEndpoint list models, keys on badEndpoint are refused.
 type keyFixture struct {
 	pool   *pgxpool.Pool
 	q      db.Querier
 	router chi.Router
-	good   *httptest.Server
 	tenant db.Tenant
 	owner  db.User
 }
 
-const badEndpoint = "http://bad.example.com"
+const (
+	goodEndpoint = "https://good.example.com"
+	badEndpoint  = "http://bad.example.com"
+)
 
 func newKeyFixture(t *testing.T) *keyFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(good.Close)
-	f := &keyFixture{pool: pool, q: q, good: good}
-	f.router = testutil.NewTestRouterWithCatalog(pool, nil, "", f.catalog())
+	f := &keyFixture{pool: pool, q: q}
+	f.router = apptest.NewTestRouterWithCatalog(pool, nil, "", f.catalog())
 	f.tenant = testutil.SeedTenant(t, q, "KeyTenant")
 	f.owner = testutil.SeedUserWithRole(t, q, f.tenant.ID, "owner@keys.test", "pass", "owner")
 	return f
 }
 
-// catalog is a fresh catalog over the fixture's lister, as another server
+// catalog is a fresh catalog over its own integrations, as another server
 // process holds.
 func (f *keyFixture) catalog() *ai.Catalog {
-	return testutil.TestAICatalogWith(f.pool, listerByURL{good: f.good.URL})
+	return testutil.TestAICatalogWith(f.pool, newModelEngines(func(k extension.EngineKey) bool {
+		return k.BaseURL == badEndpoint
+	}))
 }
 
 func (f *keyFixture) do(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
@@ -91,7 +82,7 @@ func (f *keyFixture) selectable(t *testing.T) int {
 // goodConnection creates an OpenAI connection on the good endpoint.
 func (f *keyFixture) goodConnection(t *testing.T) int64 {
 	t.Helper()
-	rec := f.do(t, "POST", "/api/ai/vendors/openai/connections", map[string]any{"base_url": f.good.URL})
+	rec := f.do(t, "POST", "/api/ai/vendors/openai/connections", map[string]any{"base_url": goodEndpoint})
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var conn struct {
 		Data struct {
@@ -106,13 +97,13 @@ func (f *keyFixture) goodConnection(t *testing.T) int64 {
 // key must end that at once: the chat picker is filled on the next read.
 func TestIntegrationNewKeyListsChatModelsAtOnce(t *testing.T) {
 	f := newKeyFixture(t)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
 	if n := f.selectable(t); n != 0 {
 		t.Fatalf("a rejected key lists %d models, want 0", n)
 	}
 
 	rec := f.do(t, "POST", "/api/ai/vendors/openai/tokens",
-		map[string]any{"name": "new", "api_key": "sk-new", "connection_id": f.goodConnection(t)})
+		map[string]any{"name": "new", "api_key": "sk-new", "connection_id": f.goodConnection(t), "purpose": "assistant"})
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 
 	if n := f.selectable(t); n == 0 {
@@ -123,7 +114,7 @@ func TestIntegrationNewKeyListsChatModelsAtOnce(t *testing.T) {
 // Moving a rejected key to a working connection lists models at once.
 func TestIntegrationMovedKeyListsChatModelsAtOnce(t *testing.T) {
 	f := newKeyFixture(t)
-	tok := testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
+	tok := testutil.SeedAIAssistantToken(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
 	if n := f.selectable(t); n != 0 {
 		t.Fatalf("a rejected key lists %d models, want 0", n)
 	}
@@ -140,13 +131,13 @@ func TestIntegrationMovedKeyListsChatModelsAtOnce(t *testing.T) {
 // Pointing a connection at a working endpoint lists models at once.
 func TestIntegrationNewEndpointListsChatModelsAtOnce(t *testing.T) {
 	f := newKeyFixture(t)
-	tok := testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
+	tok := testutil.SeedAIAssistantToken(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
 	if n := f.selectable(t); n != 0 {
 		t.Fatalf("a rejected key lists %d models, want 0", n)
 	}
 
 	rec := f.do(t, "PATCH", "/api/ai/vendors/openai/connections/"+strconv.FormatInt(tok.ConnectionID, 10),
-		map[string]any{"base_url": f.good.URL})
+		map[string]any{"base_url": goodEndpoint})
 	testutil.AssertStatus(t, rec, http.StatusOK)
 
 	if n := f.selectable(t); n == 0 {
@@ -158,8 +149,8 @@ func TestIntegrationNewEndpointListsChatModelsAtOnce(t *testing.T) {
 // than offering its models until the next refresh.
 func TestIntegrationRemovedKeyDropsItsModelsAtOnce(t *testing.T) {
 	f := newKeyFixture(t)
-	working := testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "working", "ENC(whatever)", f.good.URL)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "rejected", "ENC(whatever)", badEndpoint)
+	working := testutil.SeedAIAssistantToken(t, f.q, f.tenant.ID, "openai", "working", "ENC(whatever)", goodEndpoint)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenant.ID, "openai", "rejected", "ENC(whatever)", badEndpoint)
 	if n := f.selectable(t); n == 0 {
 		t.Fatal("the working key lists no models")
 	}
@@ -212,7 +203,7 @@ func (o listening) sync(t *testing.T) {
 func TestIntegrationNewKeyReachesEveryProcess(t *testing.T) {
 	f := newKeyFixture(t)
 	other := f.listening(t)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenant.ID, "openai", "old", "ENC(whatever)", badEndpoint)
 	other.sync(t)
 
 	ctx := context.Background()
@@ -221,7 +212,7 @@ func TestIntegrationNewKeyReachesEveryProcess(t *testing.T) {
 	}
 
 	rec := f.do(t, "POST", "/api/ai/vendors/openai/tokens",
-		map[string]any{"name": "new", "api_key": "sk-new", "connection_id": f.goodConnection(t)})
+		map[string]any{"name": "new", "api_key": "sk-new", "connection_id": f.goodConnection(t), "purpose": "assistant"})
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 
 	testutil.WaitFor(t, func() bool {
@@ -230,32 +221,37 @@ func TestIntegrationNewKeyReachesEveryProcess(t *testing.T) {
 }
 
 // Every write that changes which keys or endpoint a list is fetched with
-// reaches the other processes; a rename changes nothing they cache.
+// reaches the other processes; a rename changes nothing they cache. The
+// cases share one listening process, each on its own tenant: a notice
+// forgets only its own tenant's list.
 func TestIntegrationKeyChangesReachEveryProcess(t *testing.T) {
-	for _, tc := range []struct {
+	f := newKeyFixture(t)
+	other := f.listening(t)
+	for i, tc := range []struct {
 		name   string
 		sql    string
 		forget bool
 	}{
 		{"a new key value", `UPDATE ai_vendor_tokens SET api_key_encrypted = 'ENC(new)' WHERE id = $1`, true},
 		{"a key moved to another connection", `UPDATE ai_vendor_tokens t SET connection_id = c.id FROM ai_connections c WHERE c.vendor_id = t.vendor_id AND c.name = 'spare' AND t.id = $1`, true},
-		{"a key chosen for chat", `UPDATE ai_vendor_tokens SET use_for_chat = true WHERE id = $1`, true},
+		{"a key given another purpose", `UPDATE ai_vendor_tokens SET purpose = 'engine' WHERE id = $1`, true},
 		{"a key removed", `DELETE FROM ai_vendor_tokens WHERE id = $1`, true},
 		{"a new endpoint", `UPDATE ai_connections SET base_url = 'https://acme.openai.azure.com/openai' WHERE id = (SELECT connection_id FROM ai_vendor_tokens WHERE id = $1)`, true},
 		{"a key renamed", `UPDATE ai_vendor_tokens SET name = 'renamed' WHERE id = $1`, false},
 		{"a connection renamed", `UPDATE ai_connections SET name = 'renamed' WHERE id = (SELECT connection_id FROM ai_vendor_tokens WHERE id = $1)`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newKeyFixture(t)
-			tok := testutil.SeedAIVendorTokenBase(t, f.q, f.tenant.ID, "openai", "key", "ENC(old)", f.good.URL)
+			tenant := testutil.SeedTenant(t, f.q, fmt.Sprintf("KeyChangeTenant%d", i))
+			tok := testutil.SeedAIAssistantToken(t, f.q, tenant.ID, "openai", "key", "ENC(old)", goodEndpoint)
 			if _, err := f.q.CreateAIConnection(context.Background(), db.CreateAIConnectionParams{
-				VendorID: tok.VendorID, Name: "spare", BaseUrl: f.good.URL,
+				VendorID: tok.VendorID, Name: "spare", BaseUrl: goodEndpoint,
 			}); err != nil {
 				t.Fatal(err)
 			}
-			other := f.listening(t)
+			// The seeding's own notices land before the list is cached.
+			other.sync(t)
 			// A list no provider returns, so a refetch cannot bring it back.
-			other.Set(f.tenant.ID, ai.ProviderOpenAI, []ai.Model{{ID: "gpt-cached"}})
+			other.Set(tenant.ID, ai.ProviderOpenAI, []ai.Model{{ID: "gpt-cached"}})
 
 			if _, err := f.pool.Exec(context.Background(), tc.sql, tok.ID); err != nil {
 				t.Fatal(err)
@@ -263,7 +259,7 @@ func TestIntegrationKeyChangesReachEveryProcess(t *testing.T) {
 			other.sync(t)
 
 			cached := false
-			for _, m := range other.Models(context.Background(), f.tenant.ID, ai.ProviderOpenAI) {
+			for _, m := range other.Models(context.Background(), tenant.ID, ai.ProviderOpenAI) {
 				cached = cached || m.ID == "gpt-cached"
 			}
 			if cached == tc.forget {

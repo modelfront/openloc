@@ -10,7 +10,8 @@
 // rather than a trap. That is what makes the inline row the right placement.
 import { Combobox } from '@/components/ui/combobox'
 import type { DashboardFilterOptions, DashboardFilterValues } from '@/api'
-import { DIMENSION_LABELS, DATE_RANGES, UNITS, GRAINS, FILTER_DEFAULTS } from './DashboardFilterBar'
+import { dimensionChoices, dimensionMeta, DATE_RANGES, UNITS, GRAINS, FILTER_DEFAULTS } from './DashboardFilterBar'
+import { useDimensionLabel } from './label-names'
 
 // The three controls whose options are fixed rather than derived from the data:
 // which field they set, and what they fall back to when nothing is chosen.
@@ -39,6 +40,7 @@ export function ChartFilterBar({ controls, values, inherited, options, onChange,
   options?: DashboardFilterOptions
   onChange: (next: DashboardFilterValues) => void
 }) {
+  const name = useDimensionLabel()
   if (controls.length === 0) {
     // h-7 matches the compact Combobox height used below; mb-2 matches the row.
     return reserveSpace ? <div className="mb-2 h-7" aria-hidden="true" /> : null
@@ -65,18 +67,15 @@ export function ChartFilterBar({ controls, values, inherited, options, onChange,
             </span>
           )
         }
-        const meta = DIMENSION_LABELS[key]
+        const meta = dimensionMeta(key, name)
         if (!meta) return null
         return (
           <span key={key} className="flex items-center gap-1">
           <Combobox
-            data-testid={`chart-filter-${key.replace(/_/g, '-')}`}
+            data-testid={`chart-filter-${key.replace(/[_:]/g, '-')}`}
             aria-label={meta.label}
             className="h-7 w-40 text-xs"
-            options={[
-              { value: '', label: meta.allLabel },
-              ...(options?.[key] ?? []).map(v => ({ value: v, label: v })),
-            ]}
+            options={dimensionChoices(meta.allLabel, options?.[key], String(values[key as keyof DashboardFilterValues] ?? ''))}
             value={String(values[key as keyof DashboardFilterValues] ?? '')}
             onChange={v => onChange({ ...values, [key]: v || undefined })}
           />

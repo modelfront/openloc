@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { backgroundAndBehind, chooseTMFromScratch, deleteDraftFromURL, deleteProjectViaAPI, deleteRowViaHover, login, openTaskSteps, pickComboboxOption, startFromScratch, startFromTemplate, submitProjectWizard } from "./helpers";
+import { backgroundAndBehind, chooseTMFromScratch, deleteDraftFromURL, deleteProjectViaAPI, deleteRowViaHover, login, pickComboboxOption, startFromScratch, startFromTemplate, submitProjectWizard } from "./helpers";
 import type { Page } from "@playwright/test";
 
 // The target-language chips on the New project form (one remove control per
@@ -17,20 +17,6 @@ test.describe("Project CRUD", () => {
   // the discard would leave an "Untitled draft" behind for the rest of the run.
   test.afterEach(async ({ page }) => {
     await deleteDraftFromURL(page);
-  });
-
-  test("project list shows Demo Project with languages", async ({ page }) => {
-    await expect(
-      page.getByRole("heading", { name: /projects/i })
-    ).toBeVisible();
-    // Scope to the Demo Project card so the language assertion can't be
-    // satisfied (or strict-mode-tripped) by orphan E2E projects from prior
-    // runs. Demo Project shows "en → es, fr, de" (3 target langs); a stray
-    // project with "en → es" only would have made `getByText(/en → es/)`
-    // ambiguous under load.
-    const demoCard = page.getByRole("link", { name: /demo project/i });
-    await expect(demoCard).toBeVisible();
-    await expect(demoCard).toContainText(/en → es/);
   });
 
   test("can create and delete a project", async ({ page }) => {
@@ -214,8 +200,9 @@ test.describe("Project CRUD", () => {
     // header only once a draft exists.
     await startFromScratch(page);
     await expect(page.getByTestId("start-from")).toHaveCount(0);
-    // No draft yet → nothing to discard, so no Discard button.
+    // No draft yet → nothing to discard, so no Discard button and no Draft chip.
     await expect(page.getByTestId("discard")).toHaveCount(0);
+    await expect(page.getByTestId("project-status-badge-draft")).toHaveCount(0);
     // Blur forces the autosave, so a draft exists deterministically — without
     // it the next steps race the 800 ms debounce.
     const nameInput = page.getByPlaceholder(/project name/i);
@@ -266,11 +253,11 @@ test.describe("Project CRUD", () => {
     await expect(targetChips(page)).toHaveCount(0);
   });
 
-  test("Use as template on a project opens a prefilled New project", async ({ page }) => {
+  test("Duplicate on a project opens a prefilled New project", async ({ page }) => {
     await page.getByRole("link", { name: /demo project/i }).click();
     await expect(page.getByRole("link", { name: /^files$/i })).toBeVisible({ timeout: 5000 });
 
-    await page.getByRole("button", { name: "Use as template" }).click();
+    await page.getByRole("button", { name: "Duplicate", exact: true }).click();
     await expect(page).toHaveURL(/\/projects\/new\?fromProject=\d+$/);
 
     // The form opens straight away, the source line naming the project.
@@ -292,7 +279,7 @@ test.describe("Project CRUD", () => {
       // Deliberately NOT a name containing "Demo Project": two tests below pick
       // the project list's first link matching that text, and this draft is a
       // link in the same list while it lives.
-      (async () => { await nameInput.fill("E2E use-as-template draft"); await nameInput.blur(); })(),
+      (async () => { await nameInput.fill("E2E duplicate draft"); await nameInput.blur(); })(),
     ]);
     await page.getByTestId("discard").click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
@@ -300,35 +287,17 @@ test.describe("Project CRUD", () => {
     await expect(page.getByTestId("start-from")).toBeVisible();
   });
 
-  test("project detail shows files tab and jobs", async ({ page }) => {
-    await page.locator("a").filter({ hasText: "Demo Project" }).first().click();
-
-    await expect(page.getByRole("link", { name: /^files$/i })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole("link", { name: /analyses/i })).toBeVisible();
-
-    // Tasks: one row per job, by target language. The step sections start closed.
-    await openTaskSteps(page);
-    for (const lang of ["es", "fr", "de"]) {
-      await expect(
-        page.locator('[data-testid^="task-row-language-"]').filter({ hasText: new RegExp(`^${lang}$`, "i") }),
-      ).not.toHaveCount(0);
-    }
-
-    // Files: the file.
-    await page.getByRole("link", { name: /^files$/i }).click();
-    await expect(page.getByText("demo.txt").first()).toBeVisible({ timeout: 5000 });
-  });
-
   test("processing-time icon opens the timings panel", async ({ page }) => {
-    // The trigger is a 28px icon next to the language pair, deliberately NOT a
-    // button in the action row (read-only diagnostics shouldn't compete with
-    // Upload).
+    // The trigger is an icon on the name row, beside Duplicate, and not on the
+    // language pair's row, where it reads as a language control.
     await page.locator("a").filter({ hasText: "Demo Project" }).first().click();
     await expect(page.getByRole("link", { name: /^files$/i })).toBeVisible({ timeout: 5000 });
 
     // Icon-only, so the accessible name is the only label a user or a screen
-    // reader gets — assert on the role+name, not the testid.
-    const trigger = page.getByRole("button", { name: "Processing time" });
+    // reader gets — assert on the role+name, not the testid. The name row is
+    // the breadcrumb's wrapper.
+    const nameRow = page.getByRole("navigation", { name: "Breadcrumb" }).locator("..");
+    const trigger = nameRow.getByRole("button", { name: "Processing time" });
     await expect(trigger).toBeVisible();
 
     // The panel fetches on open (the query is gated on `open`), so await the

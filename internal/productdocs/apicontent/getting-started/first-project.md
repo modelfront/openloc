@@ -1,9 +1,9 @@
 ---
 title: "Your first project"
-summary: "Create a project, upload a file, wait for its jobs, and download the translation."
+summary: "Create a project, upload a file, wait for its jobs, download the translation, and archive the project."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-11-02
+updated_at: 2026-12-12
 sources:
   - internal/publicapi/**
 related: [getting-started/authentication, reference/pagination]
@@ -34,6 +34,8 @@ curl -X PUT {app_url}/api/v1/projects/42/labels \
   -d '{"value_ids": [17, 23]}'
 ```
 
+`customer_id`, `client` and `domain` in a project create or `PATCH /api/v1/projects/{id}` body are refused with `400` and `customer and domain are labels: set them with PUT /projects/{projectID}/labels`.
+
 ## 2. Upload a file
 
 Send the file as `multipart/form-data` in a field named `file`.
@@ -61,6 +63,17 @@ Left out, an Excel profile with column rules lays the workbook out. To read one 
 
 A layout the workbook cannot satisfy is a `400` whose message says what to fix, for example `The workbook has no sheet named "Products".`, `Sheet "Notes" is hidden. Show it in Excel to translate it.` or `The chosen sheets and columns hold no text to translate.` The same `400` answers an `xlsx_layout` sent with a file that is not an `.xlsx`, or with a layout that reads a language column of a workbook with language codes in row 1 (the whole first sheet, or a column headed with a code): that workbook is read by its codes.
 
+A generic `.xml` file can carry a character limit. Add an `xml_limit` field as JSON text naming the attribute or tag that holds the most characters a translation may have:
+
+```bash
+curl {app_url}/api/v1/projects/42/files \
+  -H "Authorization: Bearer $OPENLOC_KEY" \
+  -F 'xml_limit={"kind":"attribute","name":"maxlength"}' \
+  -F "file=@strings.xml"
+```
+
+`kind` is `attribute` or `tag`. An element with a limit stays one segment. `{"kind":"","name":""}` means no limit and wins over the file's filter profile; left out, the profile decides. Any other file answers `400` with `a character limit applies to generic .xml files only`. The file's `xml_limit` returns the answer as stored, and is `null` when none was given.
+
 ## 3. Wait for the jobs
 
 ```bash
@@ -77,4 +90,15 @@ curl -o catalog.de.docx {app_url}/api/v1/jobs/7/export \
   -H "Authorization: Bearer $OPENLOC_KEY"
 ```
 
-The export returns the file in its original format, with the translations filled in.
+The export returns the file in its original format, with the translations filled in. Four other formats are one query parameter away: `?format=xliff` returns a bilingual XLIFF 1.2 file, `?format=sdlxliff` returns a bilingual SDLXLIFF to translate in Trados Studio (a file uploaded as SDLXLIFF comes back as that file), and `?format=review_docx` returns a Word table (segment number, source, target, an empty comment column, match, status) for a reviewer without a translation tool. `?format=review_xlsx` returns the same review file as an Excel workbook, with a column of the segment's comments so far; a segment longer than 32,767 characters (an Excel cell) answers 400, so use `review_docx` for that file. Add `include_locked=false` to leave locked segments out of either review file.
+
+## 5. Archive the project
+
+```bash
+curl -X POST {app_url}/api/v1/projects/42/archive \
+  -H "Authorization: Bearer $OPENLOC_KEY"
+```
+
+It returns the project with `archived_at` set; its `status` stays as it was. `GET /api/v1/projects` leaves archived projects out, and `?status=archived` lists only them. A draft, or a project whose automation is still running, answers `409`.
+
+While a project is archived, every write to it, its files, jobs and segments (a `PATCH`, labels, an upload, a segment draft, save to TM) answers `409` with the code `project_archived` ([status codes](/api-docs/reference/errors#status-codes)). Reads, downloads and `DELETE` on the project still work. `POST /api/v1/projects/42/unarchive` makes it editable again; `archived_at` is `null` and the status is the one it had.

@@ -43,6 +43,9 @@ const (
 	SourceRule               DecisionSource = "rule"
 	SourceAbbreviation       DecisionSource = "abbreviation"
 	SourceNumberAbbreviation DecisionSource = "number_abbreviation"
+	// SourceListMarker: a list marker that opens a line ("1.", "a)") stays
+	// with the text it opens, as the parsers split new files.
+	SourceListMarker DecisionSource = "list_marker"
 )
 
 // SRXDraft is one <languagerule> read from an SRX file: an unsaved rule set,

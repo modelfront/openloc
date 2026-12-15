@@ -1,6 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
 import { termRanges, normalizeTerm, UNDERLINE_GREEN, UNDERLINE_RED, UNDERLINE_NEUTRAL } from './term-ranges'
 import type { TermLookupResult } from '../api/terminology'
+import { loadWordSegFromDisk } from '../test/wordseg'
+
+beforeAll(loadWordSegFromDisk)
 
 const term = (over: Partial<TermLookupResult> = {}): TermLookupResult => ({
   id: 1, concept_id: 1, source_term: 'password', target_term: 'Passwort', mt_translation: '',
@@ -134,7 +137,7 @@ describe('termRanges', () => {
   // that may only appear as SUB-words — notably single-letter terms ("A"→Ampere,
   // "s"→Sekunde) landing inside "Standard"/"system"/"ISO". A hit that isn't a
   // whole word is not a real occurrence and must not be underlined anywhere
-  // (mirrors countWordOccurrences / the Go checker's isWordBoundary).
+  // (the shared word rule: countWordOccurrences here, internal/wordseg in Go).
   describe('whole-word gate (sub-word hits are dropped, not underlined)', () => {
     it('drops single-letter matches that land inside larger words', () => {
       const a = term({ id: 1, source_term: 'a', target_term: 'Ampere' })
@@ -224,6 +227,51 @@ describe('termRanges', () => {
       // discouraged source phrasing.
       const ranges = termRanges('All rights are reserved', [forbiddenSource], 'Alle Rechte vorbehalten')
       expect(ranges[0].className).toBe(UNDERLINE_NEUTRAL)
+    })
+  })
+
+  // Scripts written without spaces: the segmenter decides the boundaries next
+  // to their letters.
+  describe('text without spaces between words', () => {
+    const win = term({ source_term: 'window', target_term: 'ウィンドウ' })
+
+    it('greens an en source term once the ja target has it between other words', () => {
+      const ranges = termRanges('Click here to open a new window', [win], 'ここをクリックして新しいウィンドウを開く')
+      expect(ranges.map(r => [r.className, r.termState])).toEqual([[UNDERLINE_GREEN, 'satisfied']])
+    })
+
+    it('reds it when the target has the word only inside a compound', () => {
+      const ranges = termRanges('Change the window size', [win], 'ウィンドウサイズを変更')
+      expect(ranges.map(r => [r.className, r.termState])).toEqual([[UNDERLINE_RED, 'missing']])
+    })
+
+    it('underlines a ja source term, at its offsets', () => {
+      const text = 'ここをクリックして新しいウィンドウを開く'
+      const ranges = termRanges(text, [term({ source_term: 'ウィンドウ', target_term: 'window' })], 'Open a new window')
+      expect(matched(text, ranges)).toEqual(['ウィンドウ'])
+      expect(ranges[0].termState).toBe('satisfied')
+    })
+
+    it('does not underline a kanji inside a longer word', () => {
+      expect(termRanges('窓口に行く', [term({ source_term: '窓', target_term: 'window' })], 'Go to the window')).toEqual([])
+    })
+
+    it('underlines a half-width katakana source over its original characters', () => {
+      const text = 'ｳｨﾝﾄﾞｳを閉じる'
+      const ranges = termRanges(text, [term({ source_term: 'ウィンドウ', target_term: 'window' })], 'Close the window')
+      expect(matched(text, ranges)).toEqual(['ｳｨﾝﾄﾞｳ'])
+    })
+
+    it('finds a Thai term, and not a Thai word inside a longer one', () => {
+      expect(matched('เปิดคอมพิวเตอร์ของคุณ', termRanges('เปิดคอมพิวเตอร์ของคุณ', [term({ source_term: 'คอมพิวเตอร์', target_term: 'computer' })], 'computer'))).toEqual(['คอมพิวเตอร์'])
+      expect(termRanges('ฉันนั่งรถไฟไปเชียงใหม่', [term({ source_term: 'รถ', target_term: 'car' })], 'car')).toEqual([])
+    })
+
+    it('names the state of every underline', () => {
+      const banned = term({ id: 2, concept_id: 2, status: 'forbidden', source_term: 'save', target_term: '保存' })
+      const pending = term({ id: 3, concept_id: 3, status: 'pending', source_term: 'file', target_term: 'ファイル' })
+      const ranges = termRanges('Open a new window, save the file', [win, banned, pending], '新しいウィンドウを開いてファイルを保存する')
+      expect(ranges.map(r => r.termState)).toEqual(['satisfied', 'forbidden-used', 'neutral'])
     })
   })
 })

@@ -68,13 +68,17 @@ func (b *directBackend) SetWorkflowStepDeadlines(ctx context.Context, in SetWork
 	// A deadline patch never changes what a step IS, so no step can be
 	// appended and there is no AI step for the caller to kick off — the one
 	// thing the REST handler does on top of this.
-	if _, err := project.ReplaceStepsWithAudit(ctx, b.pool, b.q, tenantID, proj, steps); err != nil {
+	res, err := project.ReplaceStepsWithAudit(ctx, b.pool, b.q, tenantID, proj, steps)
+	if err != nil {
 		// A rejected date or language is the model's to fix, so it has to reach
 		// it verbatim rather than as the generic "logged" internal error.
 		if msg, ok := httputil.AsClientError(err); ok {
 			return SetWorkflowStepDeadlinesResult{}, invalidf("%s", msg)
 		}
 		return SetWorkflowStepDeadlinesResult{}, err
+	}
+	if b.ops.Projects != nil {
+		b.ops.Projects.NotifyVendorDeadlinesMoved(ctx, tenantID, res.VendorDeadlinesMoved)
 	}
 
 	items, err := b.workflowStepSummaries(ctx, tenantID, proj.SettingsProfileID)
@@ -135,7 +139,10 @@ func patchStepDeadlines(existing []db.WorkflowStep, current settings.StepDeadlin
 	out := make([]settings.StepInput, 0, len(existing))
 	for i := range existing {
 		s := &existing[i]
-		in := settings.StepInput{DefaultAssignee: s.DefaultAssignee}
+		in := settings.StepInput{
+			DefaultAssignee: s.DefaultAssignee, DefaultVendorID: s.DefaultVendorTenantID,
+			LanguageScope: s.LanguageScope, ScopeLanguages: s.ScopeLanguages,
+		}
 		if s.StepDefinitionID != nil {
 			in.StepDefinitionID = s.StepDefinitionID
 		} else {
@@ -170,7 +177,8 @@ func (b *directBackend) workflowStepSummaries(ctx context.Context, tenantID, pro
 		item := ProjectWorkflowStepSummary{
 			WorkflowStepID: s.ID, Name: s.Name, StepOrder: s.StepOrder, StepType: s.StepType,
 			LanguageDeadlines: make([]StepLanguageDeadline, 0, len(s.LanguageDeadlines)),
-			Locked:            s.Locked, ReachedJobs: s.ReachedJobs,
+			LanguageScope:     s.LanguageScope, ScopeLanguages: s.ScopeLanguages,
+			Locked: s.Locked, ReachedJobs: s.ReachedJobs,
 		}
 		if s.Deadline.Valid {
 			item.Deadline = s.Deadline.Time.UTC().Format(time.RFC3339)

@@ -77,12 +77,22 @@ export async function fetchBlob(path: string): Promise<Blob> {
  * What the user picked in the Download menu:
  * - `source`   — the deliverable, rebuilt in the uploaded format (DOCX→DOCX)
  * - `xliff`    — bilingual XLIFF 1.2 for hand-off to other CAT tools
+ * - `sdlxliff` — bilingual SDLXLIFF for hand-off to Trados
+ * - `review_docx` — a Word table of source and target for a reviewer without a CAT tool
+ * - `review_xlsx` — the same review table as an Excel workbook
  * - `original` — the untouched upload
  */
-export type DownloadKind = 'source' | 'xliff' | 'original';
+export type DownloadKind = 'source' | 'xliff' | 'sdlxliff' | ReviewFormat | 'original';
+
+/** A review file's format, as the export's `format` parameter names it. */
+export type ReviewFormat = 'review_docx' | 'review_xlsx';
+
+/** Whether a format names a review file, Word or Excel. */
+export const isReviewFormat = (format: string): format is ReviewFormat =>
+  format === 'review_docx' || format === 'review_xlsx';
 
 export interface DownloadSelection {
-  /** Job ids for `source` / `xliff` (a deliverable is per file × target language). */
+  /** Job ids for every kind but `original` (a deliverable is per file × target language). */
   jobIds: number[];
   /** File ids for `original` (the upload has no target language). */
   fileIds: number[];
@@ -92,8 +102,8 @@ export interface DownloadSelection {
 export const downloadSourceFile = (fileId: number) =>
   downloadFrom(`/files/${fileId}/download`, 'source-file');
 
-/** One job's deliverable or bilingual XLIFF. Reachable by linguists (job route group). */
-export const downloadJobExport = (jobId: number, kind: 'source' | 'xliff') =>
+/** One job's deliverable, bilingual XLIFF/SDLXLIFF or review file. Reachable by linguists (job route group). */
+export const downloadJobExport = (jobId: number, kind: Exclude<DownloadKind, 'original'>) =>
   downloadFrom(`/jobs/${jobId}/export${kind === 'source' ? '' : `?format=${kind}`}`, 'export');
 
 /**

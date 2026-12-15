@@ -6,6 +6,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type taskCustomerResp struct {
@@ -24,7 +25,7 @@ type taskCustomerResp struct {
 func TestTasksCarryCustomerFromLabel(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "LabelCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")

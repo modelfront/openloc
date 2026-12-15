@@ -3,12 +3,11 @@ import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { listTMCollections, renameTMCollection, deleteTMCollection, getMe } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { formatDate } from '../utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { useCRUDList } from '../hooks/use-crud-list'
-import { useCreatedByParam } from '../hooks/use-created-by-param'
-import { useDebouncedUrlParam } from '../hooks/useDebouncedUrlParam'
-import { useUrlParamSetters } from '../hooks/useUrlParamSetters'
-import { filterByNameAndCreator } from '../lib/name-filter'
+import { useAssetFilters } from '../hooks/use-asset-filters'
+import { useNameMatch } from '../hooks/use-name-match'
+import { TM_FIELDS, activeAssetFilterCount, distinctCustomers, filterAssets, tmLanguages } from '../lib/asset-filters'
 import { distinctCreators } from '../lib/creators'
 import { CreateTMDialog } from '../components/CreateTMDialog'
 import { TMProfilesList } from '../components/tm/TMProfilesList'
@@ -20,7 +19,7 @@ import { PageContainer } from '@/components/layout/PageContainer'
 import { SubNav } from '@/components/layout/SubNav'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { LoadFailed } from '@/components/layout/LoadFailed'
-import { AssetFilterBar } from '@/components/list'
+import { AssetFilterBar, FilterOption, useAssetLanguageFilters, type MoreFilter } from '@/components/list'
 import { CreatorLabel } from '@/components/user/CreatorLabel'
 import { CreateButton } from '@/components/ui/create-button'
 import { DeleteButton } from '@/components/ui/delete-button'
@@ -39,9 +38,7 @@ const TM_TABS = [
 ]
 
 export default function TMList() {
-  const [createdBy, setCreatedBy] = useCreatedByParam()
-  const [search, setSearch] = useDebouncedUrlParam('q')
-  const { clearParams } = useUrlParamSetters()
+  const { filters, set, clear } = useAssetFilters()
   const { pathname } = useLocation()
   const tab: 'memories' | 'profiles' = pathname.startsWith(PROFILES_PATH) ? 'profiles' : 'memories'
   const [newProfileOpen, setNewProfileOpen] = useState(false)
@@ -63,14 +60,34 @@ export default function TMList() {
     entityName: 'TM',
   })
 
-  // Client-side name and creator filters — the list is fetched whole (a
-  // handful of rows per tenant), so there's no server-side filter to add.
-  const tms = useMemo(() => filterByNameAndCreator(allTms, search, createdBy), [allTms, search, createdBy])
-  const filtered = search !== '' || createdBy != null
+  // The list is fetched whole, so it is filtered here, in the browser.
+  const name = useNameMatch(allTms, filters.q, filters.regex)
+  const tms = useMemo(() => filterAssets(allTms, filters, TM_FIELDS, name.match), [allTms, filters, name.match])
+  const filtered = activeAssetFilterCount(filters, TM_FIELDS) > 0
 
-  // Creator options come from the rows themselves, not the org member list —
-  // see lib/creators.ts for why.
+  // Creator, customer and language options come from the rows themselves, not
+  // the org's lists — see lib/creators.ts for why.
   const creators = useMemo(() => distinctCreators(allTms), [allTms])
+  const customers = useMemo(() => distinctCustomers(allTms), [allTms])
+  const languageFilters = useAssetLanguageFilters(allTms, tmLanguages, filters, set)
+  // Offered while some TM has a customer, or while set, so a URL-set filter
+  // can always be cleared.
+  const customerFilters: MoreFilter[] = customers.length > 0 || filters.customerId != null ? [{
+    key: 'customer',
+    label: 'Customer',
+    value: filters.customerId == null ? null : customers.find(c => c.id === filters.customerId)?.name ?? `#${filters.customerId}`,
+    onRemove: () => set.customerId(null),
+    options: close => (
+      <>
+        <FilterOption selected={filters.customerId == null} onClick={() => { set.customerId(null); close() }}>All</FilterOption>
+        {customers.map(c => (
+          <FilterOption key={c.id} selected={filters.customerId === c.id} onClick={() => { set.customerId(c.id); close() }}>
+            {c.name}
+          </FilterOption>
+        ))}
+      </>
+    ),
+  }] : []
 
   if (isLoading) return <LoadingPlaceholder />
 
@@ -94,8 +111,10 @@ export default function TMList() {
 
         {tab === 'profiles' ? (
           <TMProfilesList
-            search={search}
-            onSearchChange={setSearch}
+            search={filters.q}
+            onSearchChange={set.q}
+            regex={filters.regex}
+            onRegexChange={set.regex}
             canDelete={isAdminRole(me?.role)}
             createOpen={newProfileOpen}
             onCreateClose={() => setNewProfileOpen(false)}
@@ -111,12 +130,14 @@ export default function TMList() {
 
         <AssetFilterBar
           total={allTms?.length ?? 0}
-          search={search}
-          onSearchChange={setSearch}
+          search={filters.q}
+          onSearchChange={set.q}
           placeholder="Search translation memories..."
           searchTestId="tm-list-search"
-          createdBy={{ value: createdBy, onChange: setCreatedBy, myUserId: me?.id ?? null, options: creators, testId: 'tm-filter-created-by' }}
-          onClear={() => clearParams(['q', 'created_by'])}
+          regex={{ value: filters.regex, onChange: set.regex, testId: 'tm-filter-regex', error: name.error }}
+          createdBy={{ value: filters.createdBy, onChange: set.createdBy, myUserId: me?.id ?? null, options: creators, testId: 'tm-filter-created-by' }}
+          more={{ filters: [...customerFilters, ...languageFilters], testIdPrefix: 'tm-filter' }}
+          onClear={clear}
           clearTestId="tm-filter-clear"
           testId="tm-filter-bar"
         />
@@ -166,7 +187,7 @@ export default function TMList() {
                 </div>
                 <div className="flex items-center gap-2 ml-3 shrink-0">
                   <span className="text-xs text-gray-400 dark:text-gray-500 inline-flex items-center gap-1">
-                    Created {formatDate(tm.created_at)} by
+                    Created {formatRecent(tm.created_at)} by
                     <CreatorLabel name={tm.created_by_name} className="text-xs" />
                   </span>
                   <Tooltip>

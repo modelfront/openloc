@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
+	"openloc/internal/auth"
 	"openloc/internal/publicapi"
 	"openloc/internal/testutil"
 )
@@ -213,8 +215,9 @@ func TestIntegrationV1_AssignJob(t *testing.T) {
 	}
 
 	// A user from another organization is not assignable.
-	other := newFixture(t, q, router, "Elsewhere")
-	rec = f.client.do(http.MethodPost, f.path("/jobs/{jobID}/assign"), map[string]any{"user_id": other.users["linguist"].ID}, f.keys["owner"])
+	elsewhere := testutil.SeedTenant(t, q, "Elsewhere")
+	other := testutil.SeedUserWithRole(t, q, elsewhere.ID, "linguist@elsewhere.example.com", "pass", auth.StoredRole("linguist"))
+	rec = f.client.do(http.MethodPost, f.path("/jobs/{jobID}/assign"), map[string]any{"user_id": other.ID}, f.keys["owner"])
 	wantStatus(t, rec, http.StatusBadRequest)
 	rec = f.client.do(http.MethodGet, f.path("/jobs/{jobID}"), nil, f.keys["owner"])
 	wantStatus(t, rec, http.StatusOK)
@@ -226,15 +229,17 @@ func TestIntegrationV1_AssignJob(t *testing.T) {
 func TestIntegrationV1_SpecIsServed(t *testing.T) {
 	q, router, cleanup := newRouter(t)
 	defer cleanup()
-	f := newFixture(t, q, router, "Spec")
+	tenant := testutil.SeedTenant(t, q, "Spec")
+	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "linguist@spec.example.com", "pass", auth.StoredRole("linguist"))
+	key := testutil.SeedAPIToken(t, q, tenant.ID, linguist.ID, "write", time.Hour)
 
-	rec := f.client.do(http.MethodGet, "/api/v1/openapi.json", nil, f.keys["linguist"])
+	rec := newV1Client(t, router).do(http.MethodGet, "/api/v1/openapi.json", nil, key)
 	wantStatus(t, rec, http.StatusOK)
 	etag := rec.Header().Get("ETag")
 	if etag == "" {
 		t.Fatal("no ETag")
 	}
-	req := httpRequest(http.MethodGet, "/api/v1/openapi.json", f.keys["linguist"])
+	req := httpRequest(http.MethodGet, "/api/v1/openapi.json", key)
 	req.Header.Set("If-None-Match", etag)
 	if got := serve(router, req); got.Code != http.StatusNotModified {
 		t.Fatalf("conditional GET = %d, want 304", got.Code)

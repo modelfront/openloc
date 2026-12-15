@@ -3,6 +3,7 @@ package numeric
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -225,8 +226,8 @@ func (p *plainPool) left() []number {
 // numbers compares the plain numbers: one missing from the target is a
 // finding at the rule's severity, one only the target has is a warning.
 func (c *run) numbers(severity string) {
-	c.srcNums = splitUnmatched(c.src, c.srcNums, c.tgtNums)
-	c.tgtNums = splitUnmatched(c.tgt, c.tgtNums, c.srcNums)
+	c.srcNums = splitUnmatched(c.src, c.srcNums, c.tgt.withWords(valueSet(c.tgtNums), c.srcNums))
+	c.tgtNums = splitUnmatched(c.tgt, c.tgtNums, c.src.withWords(valueSet(c.srcNums), c.tgtNums))
 	sortNumbers(c.srcNums)
 	sortNumbers(c.tgtNums)
 	first := map[string]int{} // value → the first source number with it
@@ -248,19 +249,18 @@ func (c *run) numbers(severity string) {
 	if severity == "" {
 		return
 	}
-	if missing := unmatched(c.srcNums, valueSet(c.tgtNums)); len(missing) > 0 {
+	if missing := unmatched(c.srcNums, c.tgt.withWords(valueSet(c.tgtNums), c.srcNums)); len(missing) > 0 {
 		c.add("number_consistency", severity, "Missing number(s) in target: "+strings.Join(missing, ", "))
 	}
-	if extra := unmatched(c.tgtNums, valueSet(c.srcNums)); len(extra) > 0 {
+	if extra := unmatched(c.tgtNums, c.src.withWords(valueSet(c.srcNums), c.tgtNums)); len(extra) > 0 {
 		c.add("number_added", "warning", "Number(s) in target but not source: "+strings.Join(extra, ", "))
 	}
 }
 
-// splitUnmatched replaces each number grouped with spaces that matches
-// nothing on the other side by its parts: "48 123 456 789" may be a phone
+// splitUnmatched replaces each number grouped with spaces that matches none
+// of the other side's values by its parts: "48 123 456 789" may be a phone
 // number the other language writes as four numbers.
-func splitUnmatched(sd *side, nums, other []number) []number {
-	values := valueSet(other)
+func splitUnmatched(sd *side, nums []number, values map[string]bool) []number {
 	out := make([]number, 0, len(nums))
 	for _, n := range nums {
 		if n.spaced && !n.in(values) {
@@ -270,6 +270,35 @@ func splitUnmatched(sd *side, nums, other []number) []number {
 		out = append(out, n)
 	}
 	return out
+}
+
+// withWords adds to values the numbers sd writes in words, once one of nums
+// has no value in it. A number in words only stands in for a number in
+// digits on the other side ("twelve" for "12") and is never a finding on
+// its own: many are everyday words too (German "ein" is "a" and "one").
+func (sd *side) withWords(values map[string]bool, nums []number) map[string]bool {
+	for _, n := range nums {
+		if n.in(values) {
+			continue
+		}
+		for _, v := range sd.wordValues() {
+			values[v] = true
+		}
+		break
+	}
+	return values
+}
+
+// wordValues returns the values of the numbers the side writes in words,
+// looked up once.
+func (sd *side) wordValues() []string {
+	if sd.words == nil {
+		sd.words = []string{}
+		for _, v := range sd.loc.words.Find(sd.t.norm) {
+			sd.words = append(sd.words, strconv.Itoa(v))
+		}
+	}
+	return sd.words
 }
 
 func valueSet(nums []number) map[string]bool {

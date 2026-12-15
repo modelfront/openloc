@@ -38,7 +38,7 @@ type disconnectingEngine struct {
 
 func (e disconnectingEngine) Name() string { return "disconnecting" }
 func (e disconnectingEngine) Translate(ctx context.Context, req mt.TranslateRequest) ([]mt.TranslateResult, error) {
-	res, err := mt.Mock{}.Translate(ctx, req)
+	res, err := prefixEngine{}.Translate(ctx, req)
 	e.cancel()
 	return res, err
 }
@@ -59,7 +59,7 @@ func TestSaveMTChunkSurvivesCancelAfterEngineReturn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	engine := disconnectingEngine{cancel: cancel}
-	svc := newService(q, &passthroughTxRunner{q: q}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(q, &passthroughTxRunner{q: q}, nil, fixedEngine(engine))
 
 	// The run itself is allowed to report the cancellation (the next chunk
 	// boundary sees a dead ctx); what must not happen is losing the chunk

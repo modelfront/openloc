@@ -9,6 +9,7 @@ import (
 
 	"openloc/internal/label"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // ReplaceProjectPicks checks the project's tenant itself, on the caller's
@@ -20,7 +21,7 @@ func TestIntegrationReplaceProjectPicks_RefusesAnotherTenantsProject(t *testing.
 	defer cleanup()
 	ctx := testutil.Ctx()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	victimOwner, victim := testutil.RegisterUser(t, q, "victim")
 	attackerOwner, attacker := testutil.RegisterUser(t, q, "attacker")
 	labelValue := func(userID, tenantID int64, name, value string) int64 {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
-import { joinRefusal, joinsWithNext, loadedVersion } from './segment-edit'
+import { crossesParagraph, joinRefusal, joinsWithNext, loadedVersion } from './segment-edit'
 import { queryKeys } from './query-keys'
 
 // 1, 1.1, 1.2, 2: pieces of one split, then the next paragraph
@@ -23,7 +23,24 @@ describe('joinRefusal', () => {
   it('says why it refuses', () => {
     expect(joinRefusal(rows, [0])).toBe('Select at least two rows to join.')
     expect(joinRefusal(rows, [0, 2])).toBe('Only rows that follow each other can be joined.')
-    expect(joinRefusal(rows, [2, 3])).toBe('Only sentences of one paragraph can be joined.')
+    expect(joinRefusal(rows, [2, 3])).toBe('In this file, only sentences of one paragraph can be joined.')
+  })
+})
+
+describe('crossesParagraph', () => {
+  // 1, 2 sentences of one paragraph; 3 the next paragraph
+  const paras = [
+    { joinsNextParagraph: false },
+    { joinsNextParagraph: true },
+    { joinsNextParagraph: false },
+  ]
+  it('is true when a picked row is joined to the next paragraph', () => {
+    expect(crossesParagraph(paras, [1, 2])).toBe(true)
+    expect(crossesParagraph(paras, [2, 0, 1])).toBe(true)
+  })
+  it('is false within one paragraph, and for the last picked row', () => {
+    expect(crossesParagraph(paras, [0, 1])).toBe(false)
+    expect(crossesParagraph(paras, [1])).toBe(false)
   })
 })
 
@@ -35,6 +52,21 @@ describe('loadedVersion', () => {
     expect(loadedVersion(qc, 7, 11)).toBe('v2')
     expect(loadedVersion(qc, 7, 12)).toBeUndefined()
     expect(loadedVersion(qc, 8, 11)).toBeUndefined()
+  })
+
+  // A sorted grid keeps its own copy of each row; once the grid is back in
+  // document order nothing refetches that copy. The newest version wins,
+  // whichever copy was cached first and whenever a save stamped the pages.
+  it.each([['sorted', 'document'], ['document', 'sorted']])('reads the newest copy when a row is cached twice (%s page first)', (...order) => {
+    const qc = new QueryClient()
+    const copies = {
+      sorted: () => qc.setQueryData(queryKeys.job.editorSortedPage(7, '2'),
+        [{ segment: { id: 2 }, translation: { id: 11, updated_at: '2026-10-15T10:00:05Z' } }], { updatedAt: 3000 }),
+      document: () => qc.setQueryData(queryKeys.job.editorPage(7, 0, '2'),
+        [{ segment: { id: 2 }, translation: { id: 11, updated_at: '2026-10-15T10:00:05.250Z' } }], { updatedAt: 1000 }),
+    }
+    for (const page of order) copies[page as keyof typeof copies]()
+    expect(loadedVersion(qc, 7, 11)).toBe('2026-10-15T10:00:05.250Z')
   })
 })
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
-import { authHeaders, createProjectViaAPI, login } from "./helpers";
+import { authHeaders, createProjectViaAPI, login, deleteProjectForGood } from "./helpers";
 
 test.describe("Project files", () => {
   // Projects the running test created, deleted in afterEach with headers read
@@ -15,15 +15,7 @@ test.describe("Project files", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds.splice(0)) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
-  });
-
-  test("project file list shows upload button", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await page.getByRole("link", { name: /^files$/i }).click();
-    await expect(
-      page.getByRole("button", { name: /upload/i })
-    ).toBeVisible();
+    for (const id of projectIds.splice(0)) await deleteProjectForGood(request, id, headers);
   });
 
   // A workbook without language codes in row 1: the upload dialog itself asks
@@ -58,6 +50,36 @@ test.describe("Project files", () => {
     expect(file.segment_count).toBe(4);
     expect(file.xlsx_layout.sheets).toEqual([{ name: "Products", header_row: true, columns: ["A", "B"] }]);
     await expect(page.getByTestId("xlsx-layout-dialog")).toHaveCount(0);
+  });
+
+  // A context column chosen at upload is not translated: its cell is the
+  // context of the text in its row.
+  test("an Excel file uploads with a context column chosen in the upload dialog", async ({ page }) => {
+    const projectId = await createProjectViaAPI(page, `xlsx context ${Date.now()}`, { target_languages: ["de"] });
+    projectIds.push(projectId);
+    await page.goto(`/projects/${projectId}/files`);
+    await page.getByRole("link", { name: /^files$/i }).click();
+    await page.locator('input[type="file"]').setInputFiles(catalog());
+
+    const dialog = page.locator('[data-slot="alert-dialog-content"]');
+    const sheet = "upload-xlsx-catalog-columns.xlsx-sheet-Products";
+    await dialog.getByTestId(`${sheet}-toggle`).click();
+    await dialog.getByTestId(`${sheet}-context-column`).click();
+    await page.getByTestId(`${sheet}-context-column-option-A`).click();
+    await expect(dialog.getByTestId(`${sheet}-toggle`)).toContainText("Column B · context in A");
+
+    const uploaded = page.waitForResponse(r => r.url().endsWith(`/api/projects/${projectId}/files`) && r.request().method() === "POST");
+    await dialog.getByTestId("upload-confirm").click();
+    const res = await uploaded;
+    expect(res.status()).toBe(201);
+    const file = (await res.json()).data;
+    expect(file.segment_count).toBe(2);
+    expect(file.xlsx_layout.sheets).toEqual([{ name: "Products", header_row: true, columns: ["B"], context_column: "A" }]);
+
+    const segments = await page.request.get(`/api/files/${file.id}/segments`, { headers: await authHeaders(page) });
+    expect(segments.ok()).toBe(true);
+    const rows = (await segments.json()).data as { source_text: string; context: string }[];
+    expect(rows.map(r => [r.source_text, r.context])).toEqual([["Blue chair", "P-1"], ["Red table", "P-2"]]);
   });
 
   // The New project wizard has no upload dialog, so it asks in its own; the

@@ -9,8 +9,8 @@ import (
 	"reflect"
 )
 
-// Recorder is the capture hook held (nil-ably) by ai.HTTPTranslator, the
-// extension runtime and pipeline.Service. *Ring and *Store implement it. A nil
+// Recorder is the capture hook held (nil-ably) by the extension runtime and
+// pipeline.Service. *Ring and *Store implement it. A nil
 // recorder means capture is off.
 type Recorder interface {
 	Record(ctx context.Context, e Entry)
@@ -20,11 +20,13 @@ type Recorder interface {
 // job/file/engine a provider call belongs to (the ai and extension packages
 // deliberately don't).
 type Meta struct {
-	JobID   int64
-	FileID  int64
-	Project string // project name
-	Step    string
-	Engine  string
+	// TenantID decides whose folder the call is stored in and who may read it.
+	TenantID int64
+	JobID    int64
+	FileID   int64
+	Project  string // project name
+	Step     string
+	Engine   string
 }
 
 type metaKey struct{}
@@ -34,6 +36,9 @@ type metaKey struct{}
 // closure add Engine without either knowing about the other.
 func WithMeta(ctx context.Context, m Meta) context.Context {
 	prev := MetaFromContext(ctx)
+	if m.TenantID == 0 {
+		m.TenantID = prev.TenantID
+	}
 	if m.JobID == 0 {
 		m.JobID = prev.JobID
 	}

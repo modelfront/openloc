@@ -2,7 +2,10 @@ package notification
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
@@ -60,6 +63,14 @@ func NewServiceWithBroker(q db.Querier, sender Sender, broker Broker, baseURL st
 // case is "user gets email but `emailed=false` flag", which is observable
 // only in admin tooling, not in user behaviour.
 func (s *Service) Send(ctx context.Context, e Event) error {
+	if off, err := s.recipientDisabled(ctx, e); err != nil || off {
+		return err
+	}
+	if e.Type == EventCompletion {
+		if mine, err := s.portalRequester(ctx, e.TenantID, e.ProjectID, e.RecipientID); err != nil || mine {
+			return err
+		}
+	}
 	subject := Subject(e)
 	preview := BodyPreview(e)
 
@@ -69,11 +80,11 @@ func (s *Service) Send(ctx context.Context, e Event) error {
 	if !e.Type.skipsOrgRules() {
 		if orgRules, err := s.queries.GetOrgNotificationRules(ctx, e.TenantID); err == nil {
 			switch e.Type {
-			case EventAssignment:
+			case EventAssignment, EventAssignmentUpcoming, EventTasksAssigned:
 				orgEnabled = orgRules.NotifyAssignment
 			case EventRejection:
 				orgEnabled = orgRules.NotifyRejection
-			case EventCompletion:
+			case EventCompletion, EventPortalRequestReady:
 				orgEnabled = orgRules.NotifyCompletion
 			case EventDeadline:
 				orgEnabled = orgRules.NotifyDeadline
@@ -91,16 +102,19 @@ func (s *Service) Send(ctx context.Context, e Event) error {
 	if shouldEmail {
 		if prefs, err := s.queries.GetNotificationPreferences(ctx, e.RecipientID); err == nil {
 			switch e.Type {
-			case EventAssignment:
+			case EventAssignment, EventAssignmentUpcoming, EventTasksAssigned, EventVendorTaskReceived:
 				shouldEmail = prefs.EmailAssignment
-			case EventRejection:
+			case EventRejection, EventVendorTaskDeclined:
 				shouldEmail = prefs.EmailRejection
-			case EventCompletion:
+			case EventCompletion, EventVendorTaskReady, EventPortalRequestReady:
 				shouldEmail = prefs.EmailCompletion
-			case EventDeadline:
+			case EventDeadline, EventVendorDeadlineMoved, EventVendorDueSoon,
+				EventVendorDeadlineProposed, EventVendorDeadlineAnswered:
 				shouldEmail = prefs.EmailDeadline
 			case EventIssueUpdated:
 				shouldEmail = prefs.EmailIssueUpdates
+			case EventCommentMention, EventCommentReply:
+				shouldEmail = prefs.EmailComments
 			}
 		}
 	}
@@ -119,6 +133,7 @@ func (s *Service) Send(ctx context.Context, e Event) error {
 		ReferenceType: refType,
 		ReferenceID:   refID,
 		Emailed:       false,
+		LinkPath:      linkPath(e),
 	})
 	if err != nil {
 		logging.Error(ctx, err, "notification record not created", "notification-create-failed", logging.UserID(e.RecipientID))
@@ -183,6 +198,30 @@ func reference(e Event) (refType string, refID int64) {
 		return "project", e.ProjectID
 	}
 	return "job", e.JobID
+}
+
+// linkPath is where the notification opens in the app, when it points inside
+// a page; nil leaves it to reference_type.
+func linkPath(e Event) *string {
+	if e.LinkPath == "" {
+		return nil
+	}
+	return &e.LinkPath
+}
+
+// recipientDisabled reports that the org turned the recipient's access off:
+// they hear nothing from it, since a notice names work they may no longer
+// open. A recipient with no membership there (an event that reaches them from
+// outside the org) still hears it.
+func (s *Service) recipientDisabled(ctx context.Context, e Event) (bool, error) {
+	m, err := s.queries.GetMembership(ctx, db.GetMembershipParams{UserID: e.RecipientID, TenantID: e.TenantID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("notification: get recipient membership: %w", err)
+	}
+	return m.DisabledAt.Valid, nil
 }
 
 // SendBells rings the bell of every recipient for one bell-only event: one

@@ -4,11 +4,11 @@
 -- "<export key>@<id>": unique in the file, and the same for the row's life, so
 -- a bilingual XLIFF exported before a later split still finds it.
 INSERT INTO segments (id, file_id, target_language, source_text, source_rich_text,
-                      segment_key, position, sub_position, context, word_count,
+                      segment_key, position, sub_position, context, string_id, notes, file_notes, max_length, word_count,
                       export_key, gap_before, chip_base)
 OVERRIDING SYSTEM VALUE
 SELECT n.id, @file_id, @target_language::text, @source_text, sqlc.narg(source_rich_text),
-       @export_key::text || '@' || n.id, @position, @sub_position, @context::text, @word_count,
+       @export_key::text || '@' || n.id, @position, @sub_position, @context::text, @string_id::text, COALESCE(sqlc.narg(notes)::text[], '{}'), COALESCE(sqlc.narg(file_notes)::text[], '{}'), sqlc.narg(max_length)::integer, @word_count,
        @export_key::text, sqlc.narg(gap_before), @chip_base
 FROM (SELECT nextval(pg_get_serial_sequence('segments', 'id')) AS id) n
 RETURNING *;
@@ -16,11 +16,13 @@ RETURNING *;
 -- name: ListJobEditRowsByTranslations :many
 -- Tenant-scoped: the job's rows whose translation is one of @translation_ids,
 -- in document order, with what a split or join reads. Rows of another job
--- are not returned.
+-- are not returned. outside_part: the row is in no open part of @part_actor
+-- on a split task (NULL: no limit).
 SELECT s.id AS segment_id, s.target_language AS segment_language, s.source_text, s.source_rich_text,
        s.segment_key, s.export_key, s.position, s.sub_position, s.gap_before, s.chip_base,
-       s.context, t.id AS translation_id, t.locked, t.active_text, t.active_rich_text,
-       t.in_flight_phase, t.updated_at
+       s.context, s.string_id, s.notes, s.file_notes, s.max_length, t.id AS translation_id, t.locked, t.active_text, t.active_rich_text,
+       t.in_flight_phase, t.updated_at,
+       translation_outside_part(t.id, sqlc.narg('part_actor')::bigint)::bool AS outside_part
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 JOIN files f ON f.id = s.file_id
@@ -35,8 +37,9 @@ ORDER BY s.position, s.sub_position;
 -- split), in document order, with what a split or join reads.
 SELECT s.id AS segment_id, s.target_language AS segment_language, s.source_text, s.source_rich_text,
        s.segment_key, s.export_key, s.position, s.sub_position, s.gap_before, s.chip_base,
-       s.context, t.id AS translation_id, t.locked, t.active_text, t.active_rich_text,
-       t.in_flight_phase, t.updated_at
+       s.context, s.string_id, s.notes, s.file_notes, s.max_length, t.id AS translation_id, t.locked, t.active_text, t.active_rich_text,
+       t.in_flight_phase, t.updated_at,
+       translation_outside_part(t.id, sqlc.narg('part_actor')::bigint)::bool AS outside_part
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 JOIN files f ON f.id = s.file_id
@@ -65,12 +68,15 @@ LIMIT 1;
 UPDATE translations
 SET segment_id = @segment_id,
     step_edited = step_edited OR active_text IS DISTINCT FROM sqlc.narg(active_text)::text,
+    origin_edited = origin_edited OR (origin IS NOT NULL AND active_text IS DISTINCT FROM sqlc.narg(active_text)::text),
     active_text = sqlc.narg(active_text)::text,
     active_rich_text = sqlc.narg(active_rich_text)::text,
     status = 'needs_review',
     predict_outcome = NULL,
     qe_note = NULL,
     tm_match_percent = NULL,
+    tm_placeables_replaced = NULL,
+    match_from_file = false,
     edited_by = @actor_id,
     updated_at = now()
 WHERE id = @id
@@ -118,12 +124,13 @@ WHERE translation_id = @from_translation_id;
 -- keeps. Each event keeps the number of the row it happened on, the
 -- translation it was written for and that row's source words and
 -- characters, so metrics of past periods do not change; values an earlier
--- split or join stored stay.
+-- split or join stored stay. A join's `undo` goes: it belongs to the row the
+-- join made, and never runs on another.
 UPDATE translation_history th
 SET translation_id = @to_translation_id,
-    details = jsonb_build_object('from_segment', @from_segment::text, 'translation_id', th.translation_id,
-                                 'word_count', s.word_count, 'char_count', length(s.source_text))
-              || COALESCE(th.details, '{}'::jsonb)
+    details = (jsonb_build_object('from_segment', @from_segment::text, 'translation_id', th.translation_id,
+                                  'word_count', s.word_count, 'char_count', length(s.source_text))
+               || COALESCE(th.details, '{}'::jsonb)) - 'undo'
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 WHERE t.id = @from_translation_id AND th.translation_id = t.id;

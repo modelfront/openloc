@@ -12,7 +12,8 @@
 //   - completed → a manager's edit reopens it; anyone else reads only;
 //   - the job's automation failed → nobody edits, whatever the task's status,
 //     until the automation is re-run or the task is completed;
-//   - nothing started → read only.
+//   - nothing started → read only;
+//   - the project is archived → read only, whatever the task's state.
 
 import type { FailedPhase, Job, JobStepAssignment } from '../api'
 import { finalStepTooltip } from './completion-copy'
@@ -26,6 +27,7 @@ export type TaskMode =
   | 'errored'
   | 'automation_running'
   | 'read_only'
+  | 'archived'
   | 'none'
 
 export interface CurrentTask {
@@ -47,6 +49,19 @@ export function currentStep<S extends StepLike>(steps: readonly S[]): S | null {
   return last
 }
 
+/** The first and the last of a job's own steps, by step_order; null without
+ *  steps. A job has no task for a step that does not run for its language, so
+ *  these are not the project's first and last steps. */
+export function stepBounds<S extends Pick<JobStepAssignment, 'step_order'>>(steps: readonly S[]): { first: S | null; last: S | null } {
+  let first: S | null = null
+  let last: S | null = null
+  for (const s of steps) {
+    if (first === null || s.step_order < first.step_order) first = s
+    if (last === null || s.step_order > last.step_order) last = s
+  }
+  return { first, last }
+}
+
 /** The title over a task's hand-off note: the editor banner, the Tasks tab. */
 export const HANDOFF_NOTE_TITLE = 'Comment from the previous step'
 
@@ -58,18 +73,21 @@ export function sentBack<S extends StepLike & Pick<JobStepAssignment, 'step_name
   return s ? { stepName: s.step_name, reason: s.rejection_reason } : null
 }
 
-type JobState = Pick<Job, 'pipeline_status' | 'current_step'>
+type JobState = Pick<Job, 'pipeline_status' | 'current_step' | 'project_archived'>
 
 /**
  * The current task and its mode. `steps` and `job` are undefined while they
- * load; a job with no workflow steps is freely editable.
+ * load; a job with no workflow steps is freely editable. `mayReopen` is a
+ * manager, or a customer on their own portal request: editing a segment of
+ * a completed task reopens it.
  */
 export function currentTask(
   steps: JobStepAssignment[] | undefined,
   job: JobState | undefined,
-  isManager: boolean,
+  mayReopen: boolean,
 ): CurrentTask {
   if (!steps || !job) return { step: null, mode: 'loading' }
+  if (job.project_archived) return { step: currentStep(steps), mode: 'archived' }
   if (steps.length === 0) return { step: null, mode: 'editable' }
   const step = currentStep(steps)
   if (!step) return { step: null, mode: 'none' }
@@ -77,7 +95,7 @@ export function currentTask(
   if (step.status === 'in_progress') {
     return { step, mode: automationRunning(step, job) ? 'automation_running' : 'editable' }
   }
-  return { step, mode: isManager ? 'reopenable' : 'read_only' }
+  return { step, mode: mayReopen ? 'reopenable' : 'read_only' }
 }
 
 /** True while the job's automation owns the text: the AI step's run, or the
@@ -97,10 +115,10 @@ export function canEditTask(mode: TaskMode): boolean {
  * open the editor and, like Apply TM/MT, only in the first workflow step.
  */
 export function canRerunTask(
-  job: Pick<Job, 'pipeline_status' | 'failed_phase'> & { workflow_step?: { step_order: number } | null },
+  job: Pick<Job, 'pipeline_status' | 'failed_phase' | 'project_archived'> & { workflow_step?: { is_first_step: boolean } | null },
   isManager: boolean,
 ): boolean {
-  if (job.pipeline_status !== 'failed') return false
+  if (job.pipeline_status !== 'failed' || job.project_archived) return false
   if (job.failed_phase === 'ai_step') return isManager
   return job.failed_phase === 'pretranslation' && jobInFirstStep(job)
 }
@@ -112,11 +130,11 @@ export function canRerunTask(
  * nobody working after the AI, so Complete step is the way on there.
  */
 export function canSkipAIStep(
-  job: Pick<Job, 'failed_phase'>,
+  job: Pick<Job, 'failed_phase' | 'project_archived'>,
   step: { status: string; step_type: string } | null,
   isManager: boolean,
 ): boolean {
-  return isManager && job.failed_phase === 'ai_step' && step?.status === 'in_progress' && step.step_type === 'hybrid'
+  return isManager && !job.project_archived && job.failed_phase === 'ai_step' && step?.status === 'in_progress' && step.step_type === 'hybrid'
 }
 
 // --- Copy ---
@@ -154,6 +172,8 @@ export function taskStepTooltip(task: CurrentTask, step: JobStepAssignment, job:
       return 'Completed — edit a segment to reopen it'
     case 'read_only':
       return 'Completed — read-only'
+    case 'archived':
+      return 'Archived — read-only until the project is unarchived'
     case 'errored':
       return `Error — ${job.failed_phase ? FAILED_PHASE_TEXT[job.failed_phase] : 'the automation failed'}`
     default:

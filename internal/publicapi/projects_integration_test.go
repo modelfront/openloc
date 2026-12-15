@@ -40,6 +40,32 @@ func TestIntegrationV1_CreateRefusesCustomerFields(t *testing.T) {
 	}
 }
 
+// Update refuses the same fields, and changes nothing else in that request.
+func TestIntegrationV1_UpdateRefusesCustomerFields(t *testing.T) {
+	q, router, cleanup := newRouter(t)
+	defer cleanup()
+	f := newFixture(t, q, router, "UpdateFields")
+	key := f.key(t, "owner")
+	path := fmt.Sprintf("/api/v1/projects/%d", f.project.ID)
+
+	// Go's JSON decoder matches field names in any case, so the refusal does too.
+	for _, field := range []string{"client", "customer_id", "domain", "Customer_ID", "DOMAIN"} {
+		body := map[string]any{"name": "Renamed with " + field}
+		if field == "customer_id" || field == "Customer_ID" {
+			body[field] = f.project.ID
+		} else {
+			body[field] = "Retail"
+		}
+		rec := f.client.do(http.MethodPatch, path, body, key)
+		wantStatus(t, rec, http.StatusBadRequest)
+	}
+	rec := f.client.do(http.MethodGet, path, nil, key)
+	wantStatus(t, rec, http.StatusOK)
+	if got := testutil.DecodeData[publicapi.Project](t, rec).Name; got != f.project.Name {
+		t.Fatalf("name = %q after refused updates, want %q", got, f.project.Name)
+	}
+}
+
 // The job list is cursor-paged, and every job on a page has its own counts.
 func TestIntegrationV1_ProjectJobsArePaged(t *testing.T) {
 	q, router, cleanup := newRouter(t)

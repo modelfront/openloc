@@ -154,6 +154,12 @@ export function DashboardsPage() {
           {!loadFailed && inTab.length === 0 && tab === 'mine' && (
             <EmptyState message="Nothing here yet. A dashboard you create starts out as yours; share it when it's ready." />
           )}
+          {!loadFailed && inTab.length === 0 && tab === 'organization' && (
+            <EmptyState
+              message={isAdmin ? 'No organization dashboards yet.' : 'No organization dashboards yet. An owner or admin adds them.'}
+              action={isAdmin && <ResetDefaultsButton look="button" />}
+            />
+          )}
           <DashboardCardGrid key={tab} items={inTab} onReorder={ids => reorderMut.mutate(ids)}>
             {(d, i) => {
               const pin = pins.dashboard(d.id)
@@ -184,7 +190,7 @@ export function DashboardsPage() {
                               variant="ghost"
                               size="icon-sm"
                               className={hoverActionClass('muted')}
-                              title={d.personal ? `Move or copy to ${ORG}` : `Move or copy to ${MINE}`}
+                              tooltip={d.personal ? `Move or copy to ${ORG}` : `Move or copy to ${MINE}`}
                               aria-label={`Move or copy ${d.name}`}
                               data-testid="dashboard-folder-menu"
                             />
@@ -217,7 +223,7 @@ export function DashboardsPage() {
                         variant="ghost"
                         size="icon-sm"
                         className={hoverActionClass('muted')}
-                        title="Rename dashboard"
+                        tooltip="Rename dashboard"
                         aria-label={`Rename ${d.name}`}
                         data-testid="dashboard-rename"
                         onClick={() => setRenaming(d.id)}
@@ -228,7 +234,7 @@ export function DashboardsPage() {
                     {canMove(d) && (
                       <DeleteButton
                         size="icon-sm"
-                        title="Delete dashboard"
+                        tooltip="Delete dashboard"
                         aria-label="Delete dashboard"
                         onClick={() => setDeleteTarget(d)}
                       />

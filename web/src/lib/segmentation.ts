@@ -53,6 +53,7 @@ export function decisionLabel(d: SegmentationPreviewDecision, rules: Segmentatio
   const verdict = d.break ? 'Break' : 'No break'
   if (d.source === 'abbreviation') return `${verdict}: "${d.word}" is in the abbreviation list.`
   if (d.source === 'number_abbreviation') return `${verdict}: "${d.word}" is in the number abbreviation list and a number follows.`
+  if (d.source === 'list_marker') return 'No break: a list marker that opens a line stays with the text it opens.'
   const n = d.rule ?? 0
   const rule = rules[n - 1]
   if (!rule) return `${verdict}: rule ${n}.`

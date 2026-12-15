@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationStepProductivity_AttributesPerStepAndDedups pins that
@@ -195,7 +196,7 @@ func TestIntegrationStepProductivity_Endpoint(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EndpointCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "ep@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "EP Project", "en", []string{"fr"})
@@ -271,7 +272,7 @@ func TestIntegrationProductivity_CrossTenantReturns404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "TA")
 	projectA := testutil.SeedProject(t, q, tenantA.ID, "PA", "en", []string{"es"})

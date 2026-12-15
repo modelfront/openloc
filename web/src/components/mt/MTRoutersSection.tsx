@@ -42,18 +42,19 @@ export function MTRoutersSection({ canWrite }: { canWrite: boolean }) {
         const sys = e.kind === 'ai' ? byId.get(e.id) : undefined
         return {
           value: resKey(e.kind, e.id),
-          label: e.name,
+          // The chip already names the vendor and model, so the "(AI)" suffix
+          // only pushes the name into truncation.
+          label: sys && !e.unusable ? sys.name : e.name,
           unusable: e.unusable,
           chip: e.unusable
             ? <EngineUnusableChip reason={e.unusable as UnusableReason} />
             : sys ? metaFor(sys) : undefined,
         }
       }),
-      emptyEngineText: 'No MT engines yet — connect one in AI settings or create an LLM engine on the Engines tab.',
+      emptyEngineText: 'No MT engines yet — add a provider key under Integrations or create an LLM engine on the Engines tab.',
       toShape: mtRouterToShape,
       fromShape: mtShapeToInput,
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mtEngines, aiEngines])
+  }, [mtEngines, aiEngines, metaFor])
   return <RoutersSection canWrite={canWrite} adapter={adapter} />
 }

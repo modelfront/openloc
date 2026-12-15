@@ -9,6 +9,8 @@
 // The filters still work. The link pins the sender's selection, and the reader
 // can move the controls from there — it is their copy of the view, and changing
 // it writes nothing.
+import { LabelNamesProvider } from '@/components/charts/label-names'
+import { dimensionLabel } from '@/lib/metric-labels'
 import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { getSharedChart, getSharedChartData, chartDataQuery } from '../api'
@@ -57,50 +59,53 @@ export function SharedChartPage() {
 
   const controls = chart.filters?.controls ?? []
   return (
-    <PageContainer width="wide">
-      {/* Shared, not owned: the subtitle says where it came from without
-          offering a way in. Dimension dropdowns are omitted along with their
-          options endpoint, which is dashboard-scoped and would 403 here. */}
-      <PageHeader title={chart.title} subtitle={`Shared from ${chart.dashboard}`} />
-      {/* The chart's actions sit where they do on the dashboard's own chart
-          page: at the end of the filter row. Share copies this link — the
-          reader holds no right to mint another. */}
-      <div className="flex items-end justify-between gap-3">
-        <DashboardFilterBar
-          controls={controls.filter(c => ['date_range', 'unit', 'granularity'].includes(c))}
-          values={filters}
-          onChange={setFilters}
-        />
-        <div className="mb-4 ml-auto flex shrink-0 items-center gap-1">
-          <ExportChartButton
-            size="icon"
-            title={chart.title}
-            spec={data?.rows.length ? chartSpecFor(chart.viz, data, filters.unit) : undefined}
-            definition={data?.definition}
-            filters={describeFilters(
-              { ...filters, last_days: filters.last_days ?? chart.definition.last_days },
-              chart.available_controls ?? [],
-              chart.definition.filters,
-            )}
+    <LabelNamesProvider names={chart.label_names ?? {}}>
+      <PageContainer width="wide">
+        {/* Shared, not owned: the subtitle says where it came from without
+            offering a way in. Dimension dropdowns are omitted along with their
+            options endpoint, which is dashboard-scoped and would 403 here. */}
+        <PageHeader title={chart.title} subtitle={`Shared from ${chart.dashboard}`} />
+        {/* The chart's actions sit where they do on the dashboard's own chart
+            page: at the end of the filter row. Share copies this link — the
+            reader holds no right to mint another. */}
+        <div className="flex items-end justify-between gap-3">
+          <DashboardFilterBar
+            controls={controls.filter(c => ['date_range', 'unit', 'granularity'].includes(c))}
+            values={filters}
+            onChange={setFilters}
           />
-          <CopyChartLink search={toSearchParams(filters).toString()} className={ACTION} />
+          <div className="mb-4 ml-auto flex shrink-0 items-center gap-1">
+            <ExportChartButton
+              size="icon"
+              title={chart.title}
+              spec={data?.rows.length ? chartSpecFor(chart.viz, data, filters.unit) : undefined}
+              definition={data?.definition}
+              filters={describeFilters(
+                { ...filters, last_days: filters.last_days ?? chart.definition.last_days },
+                chart.available_controls ?? [],
+                chart.definition.filters,
+                key => dimensionLabel(key, chart.label_names),
+              )}
+            />
+            <CopyChartLink search={toSearchParams(filters).toString()} className={ACTION} />
+          </div>
         </div>
-      </div>
-      <div className="rounded-lg border border-gray-200 p-4 dark:border-gray-800" data-testid="shared-chart">
-        <div className="mb-3 flex items-start gap-1.5">
-          {data?.definition && <p className="text-sm text-gray-500">{data.definition}</p>}
-          <ChartResultNote truncated={data?.truncated} grain={data?.grain} requestedGrain={filters.grain} />
+        <div className="rounded-lg border border-gray-200 p-4 dark:border-gray-800" data-testid="shared-chart">
+          <div className="mb-3 flex items-start gap-1.5">
+            {data?.definition && <p className="text-sm text-gray-500">{data.definition}</p>}
+            <ChartResultNote truncated={data?.truncated} grain={data?.grain} requestedGrain={filters.grain} />
+          </div>
+          <ChartArea
+            viz={chart.viz}
+            data={data}
+            isLoading={dataLoading}
+            error={error}
+            unit={filters.unit}
+            size="page"
+            testId="shared-chart-chart"
+          />
         </div>
-        <ChartArea
-          viz={chart.viz}
-          data={data}
-          isLoading={dataLoading}
-          error={error}
-          unit={filters.unit}
-          size="page"
-          testId="shared-chart-chart"
-        />
-      </div>
-    </PageContainer>
+      </PageContainer>
+    </LabelNamesProvider>
   )
 }

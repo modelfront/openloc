@@ -10,8 +10,8 @@ import { tmDiffRanges } from './tm-diff'
 import { trackChangeRanges } from './track-changes'
 import { searchRanges } from './text-search'
 import { placeableRanges, type Placeable } from './placeables'
-import { HIGHLIGHT_CLASS } from './text-highlight'
-import { escapeRegExp } from './regex'
+import { FIND_HIT_CLASS } from './text-highlight'
+import { highlightRegex, type HighlightTerm } from './regex'
 
 /**
  * Where a window of the text sits among the windows it is drawn in. Text
@@ -41,7 +41,9 @@ const WHOLE_TEXT: RangeWindow = { nextOffset: Infinity, first: true }
  * Ranges must be sorted by start and non-overlapping, with ghosts placed
  * between painted ranges — `termRanges`, `mergeRanges` and `withGhosts`
  * guarantee that. A range with className '' is a match not worth marking
- * (unused forbidden term) and renders as a plain leaf.
+ * (unused forbidden term, or a term state not known yet) and renders as a
+ * plain leaf. A term range carries its state as `data-term-state`, a stable
+ * hook for tests.
  */
 export function renderRanges(
   slice: string,
@@ -63,7 +65,7 @@ export function renderRanges(
       if (at > pos) out.push(<span key={`${keyPrefix}p${i}`}>{leaf(slice.slice(pos, at))}</span>)
       out.push(
         r.className
-          ? <span key={`${keyPrefix}g${i}`} className={r.className} title={r.title} data-ghost="">{leaf(r.ghost)}</span>
+          ? <span key={`${keyPrefix}g${i}`} className={r.className} data-tooltip={r.title} data-ghost="">{leaf(r.ghost)}</span>
           : <span key={`${keyPrefix}g${i}`} data-ghost="">{leaf(r.ghost)}</span>,
       )
       pos = at
@@ -75,8 +77,8 @@ export function renderRanges(
     if (s > pos) out.push(<span key={`${keyPrefix}p${i}`}>{leaf(slice.slice(pos, s))}</span>)
     out.push(
       r.className
-        ? <span key={`${keyPrefix}m${i}`} className={r.className} title={r.title} data-placeable={r.insertText}>{leaf(slice.slice(s, e))}</span>
-        : <span key={`${keyPrefix}m${i}`}>{leaf(slice.slice(s, e))}</span>,
+        ? <span key={`${keyPrefix}m${i}`} className={r.className} data-tooltip={r.title} data-placeable={r.insertText} data-term-state={r.termState}>{leaf(slice.slice(s, e))}</span>
+        : <span key={`${keyPrefix}m${i}`} data-term-state={r.termState}>{leaf(slice.slice(s, e))}</span>,
     )
     pos = e
   }
@@ -102,7 +104,7 @@ export interface Decorations {
   /** The Find term, marked as `highlightText` marks it. It rides along when
    *  another decoration sends the text down the range path; on its own it
    *  does not (see `hasDecorations`). */
-  highlightTerm?: string | null
+  highlightTerm?: HighlightTerm | null
 }
 
 /** Whether `decorationRanges` has anything to compute for these options. */
@@ -116,14 +118,15 @@ export function hasDecorations({ terms, diffAgainst, changesFrom, search, placea
  * can cover the same characters, so overlaps merge rather than one winning.
  */
 export function decorationRanges(flat: string, { terms, target, diffAgainst, changesFrom, search, placeables, highlightTerm }: Decorations): DecoratedRange[] {
-  const term = terms && terms.length > 0 ? termRanges(flat, terms, target) : []
+  const term = terms && terms.length > 0 ? termRanges(flat, terms, target, { withPending: true }) : []
   const diff = diffAgainst ? tmDiffRanges(flat, diffAgainst) : []
   const changes = changesFrom ? trackChangeRanges(flat, changesFrom) : []
   const added = changes.filter(r => r.ghost === undefined)
   const hits = search ? searchRanges(flat, search) : []
   const marked = placeables && placeables.length > 0 ? placeableRanges(flat, placeables) : []
-  const found = highlightTerm?.trim()
-    ? searchRanges(flat, new RegExp(escapeRegExp(highlightTerm), 'gi')).map(r => ({ ...r, className: HIGHLIGHT_CLASS }))
+  const findRegex = highlightRegex(highlightTerm)
+  const found = findRegex
+    ? searchRanges(flat, findRegex).map(r => ({ ...r, className: FIND_HIT_CLASS }))
     : []
   const painted = diff.length === 0 && added.length === 0 && hits.length === 0 && marked.length === 0 && found.length === 0
     ? term

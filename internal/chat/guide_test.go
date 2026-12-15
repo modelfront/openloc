@@ -88,6 +88,22 @@ func TestDocsSlugTarget(t *testing.T) {
 	}
 }
 
+func TestIntegrationsSlugTarget(t *testing.T) {
+	if got, err := BuildPath("integrations", nil, "deepl"); err != nil || got != "/integrations/deepl" {
+		t.Errorf("BuildPath(integrations, deepl) = %q, %v", got, err)
+	}
+	if got, err := BuildPath("integrations", nil, ""); err != nil || got != "/integrations" {
+		t.Errorf("BuildPath(integrations) = %q, %v", got, err)
+	}
+	// One integration is one path segment: a deeper slug has no page.
+	if got, err := BuildPath("integrations", nil, "deepl/keys"); err == nil {
+		t.Errorf("BuildPath(integrations, deepl/keys) = %q, want error", got)
+	}
+	if d := DescribePath("/integrations/deepl"); !strings.Contains(d, "page deepl") {
+		t.Errorf("DescribePath(/integrations/deepl) = %q", d)
+	}
+}
+
 func runGuideTool(t *testing.T, exec func(json.RawMessage, func(Event)) (string, bool), args string) (Event, string, bool) {
 	t.Helper()
 	var got Event

@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A workbook without language codes in row 1 is translated cell by cell:
@@ -21,7 +22,7 @@ func TestIntegrationUploadXLSXEveryTextCell(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouterWithStorage(pool, nil, file.NewMemoryStore())
+	router := apptest.NewTestRouterWithStorage(pool, nil, file.NewMemoryStore())
 
 	tenant := testutil.SeedTenant(t, q, "XLSXCellsCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "cells@test.com", "pass123")

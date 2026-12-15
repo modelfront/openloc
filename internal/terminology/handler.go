@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,7 +13,9 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
+	"openloc/internal/logging"
 	"openloc/internal/tbx"
+	"openloc/internal/termdomain"
 )
 
 type Handler struct {
@@ -475,10 +478,14 @@ func (h *Handler) HandleLookup(w http.ResponseWriter, r *http.Request) {
 	// have none → no preference).
 	var settingsProfileID int64
 	var projectDomain string
+	var matchDomain bool
 	if projectIDStr != "" {
 		projectID, parseErr := strconv.ParseInt(projectIDStr, 10, 64)
 		if parseErr != nil {
 			httputil.BadRequest(w, "invalid project_id")
+			return
+		}
+		if !auth.CustomerProjectAccess(w, r, h.queries, projectID) {
 			return
 		}
 		tenantID := auth.TenantIDFromContext(r.Context())
@@ -496,10 +503,20 @@ func (h *Handler) HandleLookup(w http.ResponseWriter, r *http.Request) {
 		if d, err := h.projectDomain(r.Context(), projectID); err == nil {
 			projectDomain = d
 		}
+		// The QA terminology check's Match term domain option decides which
+		// concepts the editor marks and inserts, so the two agree.
+		if matchDomain, err = termdomain.Enabled(r.Context(), h.queries, settingsProfileID); err != nil {
+			logging.Error(r.Context(), err, "term lookup: read the Match term domain option", "terminology.lookup_match_domain", logging.ProjectID(projectID))
+			httputil.ServerError(w, "lookup", "terms")
+			return
+		}
 	} else {
 		templateID, parseErr := strconv.ParseInt(templateIDStr, 10, 64)
 		if parseErr != nil {
 			httputil.BadRequest(w, "invalid template_id")
+			return
+		}
+		if !auth.CustomerProjectAccess(w, r, h.queries, 0) {
 			return
 		}
 		tenantID := auth.TenantIDFromContext(r.Context())
@@ -513,7 +530,7 @@ func (h *Handler) HandleLookup(w http.ResponseWriter, r *http.Request) {
 		settingsProfileID = tmpl.SettingsProfileID
 	}
 
-	tokens := tokenizeSourceText(sourceText, 4)
+	tokens := tokenizeSourceText(r.Context(), sourceText, MaxTermWords)
 	terms, err := h.queries.LookupSettingsTermsByTokens(r.Context(), db.LookupSettingsTermsByTokensParams{
 		SettingsProfileID: settingsProfileID,
 		SourceLanguage:    srcLang,
@@ -525,14 +542,52 @@ func (h *Handler) HandleLookup(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "lookup", "terms")
 		return
 	}
-	httputil.Data(w, terms)
+	httputil.Data(w, scopeLookupTerms(terms, matchDomain))
+}
+
+// LookupTerm is one editor term lookup row with the Match term domain verdict.
+type LookupTerm struct {
+	db.LookupSettingsTermsByTokensRow
+	// Preferred: its concept matches the project's domain and pushed another
+	// concept with the same source term out of scope.
+	Preferred bool `json:"preferred"`
+	// OffDomain: out of scope; the editor lists it but neither marks nor
+	// inserts it, as QA does not enforce it.
+	OffDomain bool `json:"off_domain"`
+}
+
+// scopeLookupTerms applies termdomain.Scope when matchDomain is on and moves
+// the out-of-scope rows after the others, keeping the lookup's order within
+// each group. Off, every row stays where the lookup put it, unmarked.
+func scopeLookupTerms(rows []db.LookupSettingsTermsByTokensRow, matchDomain bool) []LookupTerm {
+	out := make([]LookupTerm, len(rows))
+	for i, r := range rows {
+		out[i] = LookupTerm{LookupSettingsTermsByTokensRow: r}
+	}
+	if !matchDomain {
+		return out
+	}
+	in := make([]termdomain.Row, len(rows))
+	for i, r := range rows {
+		in[i] = termdomain.Row{ConceptID: r.ConceptID, SourceTerm: r.SourceTerm, Domain: r.Domain, DomainMatch: r.DomainMatch}
+	}
+	for i, m := range termdomain.Scope(in) {
+		out[i].Preferred, out[i].OffDomain = m.Preferred, m.Off
+	}
+	slices.SortStableFunc(out, func(a, b LookupTerm) int {
+		switch {
+		case a.OffDomain == b.OffDomain:
+			return 0
+		case a.OffDomain:
+			return 1
+		default:
+			return -1
+		}
+	})
+	return out
 }
 
 // --- Helpers ---
-
-// domainSystemKey addresses the built-in Domain label. A package-level var so
-// the query can take its address; the key itself is fixed by the migration.
-var domainSystemKey = "domain"
 
 func isValidStatus(s string) bool {
 	return s == "approved" || s == "forbidden" || s == "pending"

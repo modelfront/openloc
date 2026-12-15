@@ -110,8 +110,6 @@ func saveDraft(ctx context.Context, pool database.TxBeginner, tenantID, id int64
 			TargetLanguages: meta.TargetLanguages,
 			CustomerID:      meta.CustomerID,
 			Deadline:        meta.Deadline,
-			Client:          meta.Client,
-			Domain:          meta.Domain,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errDraftNotFound

@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Duplicate must deep-copy the whole template: profile scalars INCLUDING
@@ -19,7 +20,7 @@ func TestIntegrationTemplateDuplicate(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DupCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "dup@test.com", "pass")
 
@@ -143,7 +144,7 @@ func TestIntegrationTemplateCreateTimeOnly(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LockCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "lock@test.com", "pass")
 	tmpl := testutil.SeedTemplate(t, q, tenant.ID, "Lock Template")
@@ -190,19 +191,19 @@ func TestIntegrationTemplateDuplicateCarriesProfileScalars(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PenaltyDupCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "pen@test.com", "pass")
 
 	src := testutil.SeedTemplate(t, q, tenant.ID, "Penalty Template")
-	sublanguage, nearExact := int32(7), int32(3)
+	sublanguage, nearExact, reverse := int32(7), int32(3), int32(18)
 	// auto_complete is seeded to the NON-default (false) on purpose: at the
 	// column default both source and copy read true, so the copy would pass
 	// without carrying anything.
 	autoComplete := false
 	if _, err := q.UpdateSettingsProfile(ctx, db.UpdateSettingsProfileParams{
 		ID: src.SettingsProfileID, FuzzyThreshold: 0.75,
-		SublanguagePenaltyPct: &sublanguage, NearExactPenaltyPct: &nearExact,
+		SublanguagePenaltyPct: &sublanguage, NearExactPenaltyPct: &nearExact, ReversePenaltyPct: &reverse,
 		AutoComplete: &autoComplete,
 	}); err != nil {
 		t.Fatalf("configure source profile: %v", err)
@@ -222,6 +223,7 @@ func TestIntegrationTemplateDuplicateCarriesProfileScalars(t *testing.T) {
 			SettingsProfileID     int64 `json:"settings_profile_id"`
 			SublanguagePenaltyPct int32 `json:"sublanguage_penalty_pct"`
 			NearExactPenaltyPct   int32 `json:"near_exact_penalty_pct"`
+			ReversePenaltyPct     int32 `json:"reverse_penalty_pct"`
 			AutoComplete          bool  `json:"auto_complete"`
 		} `json:"data"`
 	}
@@ -232,6 +234,9 @@ func TestIntegrationTemplateDuplicateCarriesProfileScalars(t *testing.T) {
 	}
 	if dupResp.Data.NearExactPenaltyPct != 3 {
 		t.Errorf("near_exact_penalty_pct = %d, want 3", dupResp.Data.NearExactPenaltyPct)
+	}
+	if dupResp.Data.ReversePenaltyPct != 18 {
+		t.Errorf("reverse_penalty_pct = %d, want 18", dupResp.Data.ReversePenaltyPct)
 	}
 	if dupResp.Data.AutoComplete {
 		t.Errorf("auto_complete = true, want false (the source's value)")

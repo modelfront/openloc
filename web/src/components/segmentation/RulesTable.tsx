@@ -54,7 +54,7 @@ export function RulesTable({ rules, onChange, readOnly, errorIndex, error }: {
               <>
                 {readOnly ? <span /> : (
                   <DragHandle ref={handleRef} {...handleProps}
-                    title="Drag to reorder (top = tried first). Keyboard: Space, arrows, Space."
+                    tooltip="Drag to reorder (top = tried first). Keyboard: Space, arrows, Space."
                     data-testid={`segmentation-rule-drag-${i}`} />
                 )}
                 <span className="text-xs tabular-nums text-muted-foreground">{i + 1}</span>

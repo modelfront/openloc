@@ -4,16 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/extension"
 	"openloc/internal/httputil"
 	"openloc/internal/mt"
+	"openloc/pkg/extsdk"
 )
 
 func TestTranslateFile_AllMT_NoTMAssignments(t *testing.T) {
@@ -24,7 +24,7 @@ func TestTranslateFile_AllMT_NoTMAssignments(t *testing.T) {
 		{ID: 101, SegmentID: 2, TargetLanguage: "de", SourceText: "World"},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -71,7 +71,7 @@ func TestTranslateFile_TMHitSkipsMT(t *testing.T) {
 		TargetText:     "Hallo",
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -142,7 +142,7 @@ func TestTranslateFile_TMPriorityOrder(t *testing.T) {
 		SourceText: "Hello", TargetText: "Hallo (TM51)",
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -175,7 +175,7 @@ func TestTranslateFile_FuzzyTMMatch(t *testing.T) {
 
 	// No exact TM match for either segment.
 	// Fuzzy match: "Link to reset your password." matches "Reset your password." at 71%
-	mq.fuzzyTMEntries["50:en:de:Link to reset your password."] = []db.FuzzyLookupTMRow{
+	mq.fuzzyTMEntries["50:en:de:Link to reset your password."] = []db.GetTMEntriesByIDsRow{
 		{
 			ID:             1,
 			TmID:           50,
@@ -183,11 +183,10 @@ func TestTranslateFile_FuzzyTMMatch(t *testing.T) {
 			TargetLanguage: "de",
 			SourceText:     "Reset your password.",
 			TargetText:     "Setzen Sie Ihr Passwort zurück.",
-			Score:          0.71,
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -233,8 +232,8 @@ func TestTranslateFile_FuzzyTMMatch(t *testing.T) {
 	}
 }
 
-// Anti-tautology: reverting bestRescoredCandidate to "first wins" or
-// "highest hit.Score wins" flips this RED.
+// Anti-tautology: reverting the fuzzy rescore to "first wins" or
+// "highest trigram score wins" flips this RED.
 func TestTranslateFile_FuzzyPicksLevenshteinWinnerNotPgTrgmWinner(t *testing.T) {
 	projectID := int64(10)
 	mq := newMockQuerier()
@@ -247,23 +246,23 @@ func TestTranslateFile_FuzzyPicksLevenshteinWinnerNotPgTrgmWinner(t *testing.T) 
 		{TmID: 50, Mode: "read_write", Priority: 0},
 	}
 
-	// Mock Score field ranks A > B; Levenshtein flips it:
-	//   A: "Hello there world" vs "Hello world" → 1 - 6/17 ≈ 0.647
-	//   B: "Hello world!"      vs "Hello world" → 1 - 1/12 ≈ 0.917
-	mq.fuzzyTMEntries["50:en:de:Hello world"] = []db.FuzzyLookupTMRow{
+	// Both pass the 0.6 threshold; trigram similarity ranks A first and
+	// Levenshtein flips it:
+	//   A: "Hello world world" — the same trigrams (1.0), six edits
+	//      (1 - 6/17 ≈ 0.65)
+	//   B: "Hello worlds" — 10 of 13 trigrams (0.77), one edit (1 - 1/12 ≈ 0.917)
+	mq.fuzzyTMEntries["50:en:de:Hello world"] = []db.GetTMEntriesByIDsRow{
 		{
 			ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
-			SourceText: "Hello there world", TargetText: "WRONG-pg_trgm-winner",
-			Score: 0.95,
+			SourceText: "Hello world world", TargetText: "WRONG-trigram-winner",
 		},
 		{
 			ID: 2, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
-			SourceText: "Hello world!", TargetText: "RIGHT-lev-winner",
-			Score: 0.70,
+			SourceText: "Hello worlds", TargetText: "RIGHT-lev-winner",
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline); err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
 	}
@@ -296,15 +295,14 @@ func TestTranslateFile_ExactTMTakesPriorityOverFuzzy(t *testing.T) {
 	}
 
 	// Fuzzy match also exists (should NOT be used since exact wins)
-	mq.fuzzyTMEntries["50:en:de:Reset your password."] = []db.FuzzyLookupTMRow{
+	mq.fuzzyTMEntries["50:en:de:Reset your password."] = []db.GetTMEntriesByIDsRow{
 		{
 			ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
 			SourceText: "Reset your password.", TargetText: "Passwort zurücksetzen.",
-			Score: 1.0,
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -341,15 +339,14 @@ func TestTranslateFile_FuzzyBelowThreshold_GoesToMT(t *testing.T) {
 	}
 
 	// Fuzzy entries exist but score is below 0.75 default threshold
-	mq.fuzzyTMEntries["50:en:de:Completely unrelated text"] = []db.FuzzyLookupTMRow{
+	mq.fuzzyTMEntries["50:en:de:Completely unrelated text"] = []db.GetTMEntriesByIDsRow{
 		{
 			ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
 			SourceText: "Reset your password.", TargetText: "Passwort zurücksetzen.",
-			Score: 0.3, // below threshold
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -379,15 +376,14 @@ func TestTranslateFile_FuzzyDisabled_ThresholdOne(t *testing.T) {
 	}
 
 	// Fuzzy match exists with high score, but threshold=1.0 disables fuzzy
-	mq.fuzzyTMEntries["50:en:de:Link to reset your password."] = []db.FuzzyLookupTMRow{
+	mq.fuzzyTMEntries["50:en:de:Link to reset your password."] = []db.GetTMEntriesByIDsRow{
 		{
 			ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
 			SourceText: "Reset your password.", TargetText: "Passwort zurücksetzen.",
-			Score: 0.95,
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -423,15 +419,14 @@ func TestTranslateFile_CustomThreshold(t *testing.T) {
 	// Mock pg_trgm Score field is a fallback used only when the
 	// Scorer declines (over the 2KB cap). For this test the Scorer
 	// rescores the pair to ~0.65, which is below the 0.85 threshold.
-	mq.fuzzyTMEntries["50:en:de:Hello world"] = []db.FuzzyLookupTMRow{
+	mq.fuzzyTMEntries["50:en:de:Hello world"] = []db.GetTMEntriesByIDsRow{
 		{
 			ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
 			SourceText: "Hello world there", TargetText: "Hallo Welt da",
-			Score: 0.6,
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -456,14 +451,14 @@ func TestTranslateFile_ZeroThresholdIsHonored(t *testing.T) {
 	mq.settingsTMs[langKey(projectID, "en", "de")] = []db.LookupSettingsTMsRow{
 		{TmID: 50, Mode: "read_write", Priority: 0},
 	}
-	mq.fuzzyTMEntries["50:en:de:Hello world"] = []db.FuzzyLookupTMRow{
+	mq.fuzzyTMEntries["50:en:de:Hello world"] = []db.GetTMEntriesByIDsRow{
 		{
 			ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
-			SourceText: "Hello world there", TargetText: "Hallo Welt da", Score: 0.6,
+			SourceText: "Hello world there", TargetText: "Hallo Welt da",
 		},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline); err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
 	}
@@ -483,7 +478,7 @@ func TestTranslateFile_FiltersTargetLanguage(t *testing.T) {
 		{ID: 101, SegmentID: 2, TargetLanguage: "fr", SourceText: "Hello"},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 
 	// Only translate German
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
@@ -505,7 +500,7 @@ func TestTranslateFile_EmptyRows_NoOp(t *testing.T) {
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	// No untranslated rows
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -541,7 +536,7 @@ func TestTranslateFile_AbortsOnContextCancel(t *testing.T) {
 		}
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(ctx, int64(1), 1, "en", "de", cancelAfterFirstChunk, FullPipeline)
 
 	// Should fail with context cancelled error
@@ -583,7 +578,7 @@ func TestTranslateFile_MTSkipsEmptyResults(t *testing.T) {
 		{ID: 102, SegmentID: 3, TargetLanguage: "de", SourceText: "World"},
 	}
 
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return gappyEngine{}, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(gappyEngine{})).SetTMSearch(mq, nil)
 	outcome, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -621,9 +616,9 @@ func TestTranslateFile_ExactlyOneChunk(t *testing.T) {
 	}
 	mq.untranslated[1] = rows
 
-	engine := &callCountEngine{inner: mt.Mock{}}
+	engine := &callCountEngine{inner: prefixEngine{}}
 	var progressCalls int
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", func(phase string, done, total int) {
 		progressCalls++
 		if phase == "mt" && (done != mtChunkSize || total != mtChunkSize) {
@@ -652,9 +647,9 @@ func TestTranslateFile_SingleSegment(t *testing.T) {
 		{ID: 100, SegmentID: 1, TargetLanguage: "de", SourceText: "Hello"},
 	}
 
-	engine := &callCountEngine{inner: mt.Mock{}}
+	engine := &callCountEngine{inner: prefixEngine{}}
 	var progressCalls int
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", func(phase string, done, total int) {
 		progressCalls++
 		if phase == "mt" && (done != 1 || total != 1) {
@@ -689,8 +684,8 @@ func TestTranslateFile_ChunkSizePlusOne(t *testing.T) {
 	}
 	mq.untranslated[1] = rows
 
-	engine := &callCountEngine{inner: mt.Mock{}}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	engine := &callCountEngine{inner: prefixEngine{}}
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -736,8 +731,8 @@ func TestTranslateFile_ChunkedMT_CorrectBatchCount(t *testing.T) {
 	}
 	mq.untranslated[1] = rows
 
-	engine := &callCountEngine{inner: mt.Mock{}}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	engine := &callCountEngine{inner: prefixEngine{}}
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -791,8 +786,8 @@ func TestTranslateFile_ChunkedMT_PartialFailure(t *testing.T) {
 	}
 	mq.untranslated[1] = rows
 
-	engine := &failAfterNEngine{inner: mt.Mock{}, failAfterN: 1}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	engine := &failAfterNEngine{inner: prefixEngine{}, failAfterN: 1}
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	outcome, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 
 	// Should fail (second chunk errors)
@@ -833,9 +828,9 @@ func TestTranslateFile_ChunkedMT_ProviderFailureKeepsTheSavedCount(t *testing.T)
 	}
 	mq.untranslated[1] = rows
 
-	engine := &failAfterNEngine{inner: mt.Mock{}, failAfterN: 1,
+	engine := &failAfterNEngine{inner: prefixEngine{}, failAfterN: 1,
 		err: &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 503, Kind: ai.ProviderErrProvider}}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	outcome, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 
 	var outage *VendorOutageError
@@ -874,7 +869,7 @@ func TestTranslateFile_ChunkedMT_ProgressCallback(t *testing.T) {
 		}{phase, done, total})
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", onProgress, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile returned error: %v", err)
@@ -949,7 +944,7 @@ func TestTranslateFile_BatchTMReducesQueryCount(t *testing.T) {
 	}
 	mq.untranslated[1] = rows
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -1045,7 +1040,7 @@ func TestTranslateFile_Tier2_EngineHandlesTags(t *testing.T) {
 	}
 
 	engine := &fakeTaggedEngine{taggedOut: engineOut}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "es", nil, TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -1085,7 +1080,7 @@ func TestTranslateFile_Tier2_EngineHandlesTags(t *testing.T) {
 
 // TestTranslateFile_Tier1_FallbackWhenEngineNotTagAware — a plain (non
 // tag-aware) engine must NOT receive rich text; instead TransferTags (Tier 1)
-// projects the source tags onto the plain MT output. mt.Mock prefixes "[ES] "
+// projects the source tags onto the plain MT output. prefixEngine prefixes "[ES] "
 // so the wrapped word survives verbatim and lands correctly.
 func TestTranslateFile_Tier1_FallbackWhenEngineNotTagAware(t *testing.T) {
 	mq := newMockQuerier()
@@ -1095,8 +1090,8 @@ func TestTranslateFile_Tier1_FallbackWhenEngineNotTagAware(t *testing.T) {
 		{ID: 100, SegmentID: 1, TargetLanguage: "es", SourceText: "This text is in bold", SourceRichText: &richSrc},
 	}
 
-	// mt.Mock is NOT a TagPreservingEngine → Tier 1 path.
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return mt.Mock{}, nil })
+	// prefixEngine is NOT a TagPreservingEngine → Tier 1 path.
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(prefixEngine{}))
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "es", nil, TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -1105,7 +1100,7 @@ func TestTranslateFile_Tier1_FallbackWhenEngineNotTagAware(t *testing.T) {
 	if call == nil {
 		t.Fatal("no MT update for rich row (id=100)")
 	}
-	// mt.Mock output is "[ES] This text is in bold"; Tier 1 projects the <g>
+	// prefixEngine output is "[ES] This text is in bold"; Tier 1 projects the <g>
 	// onto it. Compare against TransferTags directly so the test tracks the
 	// algorithm rather than hard-coding.
 	wantRich := TransferTags(richSrc, "This text is in bold", "[ES] This text is in bold")
@@ -1138,20 +1133,20 @@ func (e *recordingEngine) Translate(_ context.Context, req mt.TranslateRequest) 
 	return results, nil
 }
 
-// TestTranslateFile_LibreTranslate_BothLocalesFallToBase covers the regression
-// where en-us → de-de hit LibreTranslate as en-us → de (only the target got
-// base-code resolution). Wraps a "libretranslate"-named fake so the catalog
-// used by mt.ResolveLocalePair is the libretranslate one (which lacks regional
-// variants). Asserts the request the engine receives is en → de.
-func TestTranslateFile_LibreTranslate_BothLocalesFallToBase(t *testing.T) {
+// TestTranslateFile_BaseCodeEngine_BothLocalesFallToBase covers the
+// regression where en-us → de-de reached a base-code engine as en-us → de
+// (only the target got base-code resolution). Wraps a "deepl"-named fake so
+// the catalog used by mt.ResolveLocalePair is DeepL's static one (which lacks
+// regional variants). Asserts the request the engine receives is en → de.
+func TestTranslateFile_BaseCodeEngine_BothLocalesFallToBase(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en-us", []string{"de-de"})
 	mq.untranslated[1] = []db.ListUntranslatedByFileRow{
 		{ID: 100, SegmentID: 1, TargetLanguage: "de-de", SourceText: "Hello"},
 	}
 
-	engine := &recordingEngine{name: "libretranslate"}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	engine := &recordingEngine{name: "deepl"}
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en-us", "de-de", nil, TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -1161,7 +1156,7 @@ func TestTranslateFile_LibreTranslate_BothLocalesFallToBase(t *testing.T) {
 	}
 	req := engine.requests[0]
 	if req.SourceLang != "en" || req.TargetLang != "de" {
-		t.Errorf("engine got %s→%s, want en→de (both sides resolved against libretranslate catalog)",
+		t.Errorf("engine got %s→%s, want en→de (both sides resolved against the base-code catalog)",
 			req.SourceLang, req.TargetLang)
 	}
 }
@@ -1180,20 +1175,15 @@ func findHistoryCall(calls []db.InsertTranslationHistoryParams, kind db.Translat
 
 // catalogStub is an engine that publishes its own language catalog: en↔de only,
 // and it records whether a translate call ever arrives. Each test needs its own
-// server because the catalog cache is keyed by endpoint.
+// endpoint because the catalog cache is keyed by it.
 func catalogStub(t *testing.T) (mt.Engine, *atomic.Int32) {
 	t.Helper()
-	var translateCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/languages") {
-			fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]},{"code":"de","name":"German","targets":["en"]}]`)
-			return
-		}
-		translateCalls.Add(1)
-		fmt.Fprint(w, `{"translatedText":["hallo"]}`)
-	}))
-	t.Cleanup(srv.Close)
-	return mt.LibreTranslate{APIURL: srv.URL}, &translateCalls
+	in := &stubIntegration{
+		endpoint:   "https://catalog.example/" + t.Name(),
+		langs:      extsdk.LanguagesResponse{Sources: []string{"en", "de"}, Targets: []string{"en", "de"}},
+		translated: []string{"hallo"},
+	}
+	return integrationEngine(t, "mock", in), &in.calls
 }
 
 // An engine's own catalog decides which pairs it can take. When it does not
@@ -1208,7 +1198,7 @@ func TestTranslateFile_UnsupportedPairFailsWithAClearMessage(t *testing.T) {
 	}
 
 	engine, translateCalls := catalogStub(t)
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "th", nil, TranslatePhases{UseMT: true})
 	if err == nil {
@@ -1244,7 +1234,7 @@ func TestTranslateFile_SupportedPairStillRuns(t *testing.T) {
 	}
 
 	engine, translateCalls := catalogStub(t)
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -1270,7 +1260,7 @@ func TestTranslateFile_LLMEngineTakesAnyPair(t *testing.T) {
 		got = req
 		return []mt.TranslateResult{{Text: "สวัสดี"}}, nil
 	}}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return llm, nil })
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(llm)).SetTMSearch(mq, nil)
 
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "th", nil, TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -1290,10 +1280,14 @@ func TestTranslateFile_UnreachableEngineDoesNotRefuse(t *testing.T) {
 		{ID: 100, SegmentID: 1, TargetLanguage: "th", SourceText: "Hello"},
 	}
 
-	// A DeepL pointed at a dead endpoint: the fetch fails, so the catalog is the
-	// static table — which has no Thai.
-	engine := mt.DeepL{APIKey: "k", BaseURL: "http://127.0.0.1:1"}
-	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, func(string, string, string, map[string]any) (mt.Engine, error) { return engine, nil })
+	// A DeepL whose vendor does not answer: the fetch fails, so the catalog is
+	// the static table — which has no Thai.
+	engine := integrationEngine(t, "deepl", &stubIntegration{
+		endpoint:     "https://dead.example/" + t.Name(),
+		langErr:      &extension.CallError{VendorUnreachable: true, Msg: "connection refused"},
+		translateErr: &extension.CallError{VendorUnreachable: true, Msg: "connection refused"},
+	})
+	svc := newService(mq, &passthroughTxRunner{q: mq}, nil, fixedEngine(engine)).SetTMSearch(mq, nil)
 
 	_, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "th", nil, TranslatePhases{UseMT: true})
 	if err == nil {

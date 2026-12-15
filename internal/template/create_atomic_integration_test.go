@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A template create is one transaction: an assignment list naming another
@@ -16,7 +17,7 @@ import (
 func TestIntegrationTemplateCreate_RefusedSetupLeavesNothing(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "AtomicCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
@@ -62,7 +63,7 @@ func TestIntegrationTemplateCreate_RefusedSetupLeavesNothing(t *testing.T) {
 func TestIntegrationTemplateUpdate_FailedWriteLeavesSettings(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "AtomicUpdateCorp")

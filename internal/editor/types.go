@@ -39,11 +39,31 @@ type Index struct {
 	ConfirmedVia []string `json:"confirmed_via"`
 	// QENoteHeads holds the first six characters of each QE note.
 	QENoteHeads []string `json:"qe_note_heads"`
-	// JoinsNext: the next row is a piece of the same split segment or, by
-	// its key, a sentence of the same block in a format whose sentences
-	// join, so the editor offers a join with it. The join itself checks.
-	JoinsNext       []bool          `json:"joins_next"`
-	Repetition      []int8          `json:"repetition"`
+	// HasNotes: the segment carries notes from the source file.
+	HasNotes []bool `json:"has_notes"`
+	// JoinsNext: the next row is a piece of the same split segment, by its
+	// key a sentence of the same block in a format whose sentences join, or
+	// the next row of a Word or PDF file, whose paragraphs may join; the
+	// editor offers a join with it. The join itself checks.
+	JoinsNext []bool `json:"joins_next"`
+	// JoinsNextParagraph: a join with the next row would join two
+	// paragraphs (Word, PDF), so the editor warns before it.
+	JoinsNextParagraph []bool `json:"joins_next_paragraph"`
+	Repetition         []int8 `json:"repetition"`
+	// SourceRanks orders the rows by source text under the source language's
+	// collation: equal sources share a rank. The editor sorts on it without
+	// loading the text.
+	SourceRanks []int32 `json:"source_ranks"`
+	// TargetRanks does the same for the translations under the target
+	// language's collation; a row without target text is -1.
+	TargetRanks []int32 `json:"target_ranks"`
+	// SourceLengths counts each source's characters in UTF-16 code units, as
+	// the leverage bar does.
+	SourceLengths []int32 `json:"source_lengths"`
+	// ViewTasks names, per row, the created task of a ready filtered view
+	// that holds it, 0 for none; absent when no row is in one. The editor
+	// keeps a linguist's writes inside their own task with it.
+	ViewTasks       []int64         `json:"view_tasks,omitempty"`
 	RepetitionStats RepetitionStats `json:"repetition_stats"`
 	Files           []ScopeFile     `json:"files"`
 }
@@ -64,6 +84,12 @@ type ScopeFile struct {
 	// StepID is the step in progress (a job step assignment), nil when none:
 	// what a bulk Complete step sends back so a repeat never advances twice.
 	StepID *int64 `json:"step_id"`
+	// StepHandedIn: the step waits for the caller's vendor to deliver it.
+	// Only a caller acting for the step's vendor ever sees it true.
+	StepHandedIn bool `json:"step_handed_in"`
+	// StepTaskViewID is the filtered view the step in progress is joined
+	// in, nil when none: the view's tasks complete it, never Complete step.
+	StepTaskViewID *int64 `json:"step_task_view_id"`
 	// EditBlock is why the caller may not edit the file's rows, nil when
 	// they may.
 	EditBlock *EditBlock `json:"edit_block"`
@@ -76,6 +102,22 @@ type ScopeFile struct {
 type EditBlock struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// Edits holds the last human edit of each row that has one, in document
+// order (ListEditorEdits says what counts), and the name of each editor.
+type Edits struct {
+	SegmentIDs []int64              `json:"segment_ids"`
+	UserIDs    []int64              `json:"user_ids"`
+	EditedAt   []pgtype.Timestamptz `json:"edited_at"`
+	Editors    []Editor             `json:"editors"`
+}
+
+// Editor is a person who made one of the edits, or the vendor org whose
+// member made them, keyed by the vendor org's id negated.
+type Editor struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 // RepetitionStats totals the later occurrences of repeated source texts.

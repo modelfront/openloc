@@ -5,7 +5,7 @@ import { queryKeys } from '../lib/query-keys'
 import { isPretranslateOnly } from '../lib/workflow-steps'
 import { unpickedRows, type WorkflowStep } from '../components/WorkflowStepsEditor'
 import type { SettingsValues } from '../components/SettingsEditor'
-import { DEFAULT_AUTO_COMPLETE, DEFAULT_LINGUIST_TERMS, DEFAULT_PENALTY_PCT, DEFAULT_TM_LOOKUP_ORDER } from '../lib/settings-values'
+import { DEFAULT_AUTO_COMPLETE, DEFAULT_LINGUIST_TERMS, DEFAULT_PENALTY_PCT, DEFAULT_REVERSE_PENALTY_PCT, DEFAULT_TM_LOOKUP_ORDER } from '../lib/settings-values'
 import { usePrefillFromSource } from './usePrefillFromSource'
 import { orgDefaultsMap, useFilterProfiles } from './useFilterProfiles'
 import { toast } from 'sonner'
@@ -15,10 +15,14 @@ export const DEFAULT_SETTINGS: SettingsValues = {
   fuzzyThreshold: 0.75,
   sublanguagePenaltyPct: DEFAULT_PENALTY_PCT,
   nearExactPenaltyPct: DEFAULT_PENALTY_PCT,
+  reversePenaltyPct: DEFAULT_REVERSE_PENALTY_PCT,
   tmLookupOrder: DEFAULT_TM_LOOKUP_ORDER,
   mtOnUpload: true,
   tmOnUpload: true,
   autoComplete: DEFAULT_AUTO_COMPLETE,
+  tmSaveAutoApproved: false,
+  // Follows the organization's analysis bands.
+  analysisBands: null,
   // None picked: every format uses its Default. The form replaces this with
   // the org defaults once they load (useProjectCreateSettings).
   filterProfileIds: {},
@@ -60,7 +64,7 @@ interface Options {
   tmCollections?: { id: number; name: string; source_language?: string | null; target_languages?: string[] | null }[]
   termBases?: { id: number; name: string }[]
   applyLanguages: (source: string | undefined, targets: string[]) => void
-  applyMetadata: (meta: { name: string; domain: string | null; customerId: number | null }) => void
+  applyMetadata: (meta: { name: string; customerId: number | null }) => void
   /** Metadata of a resumed draft (?draft=); see usePrefillFromSource. */
   applyDraft?: (project: Project) => void
 }

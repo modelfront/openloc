@@ -34,3 +34,33 @@ func TestDeleteKeys_PerKeyFailureOmitsKey(t *testing.T) {
 		t.Errorf("error = %v, want the failure count and the S3 error code", err)
 	}
 }
+
+// Ping asks the store about the bucket itself: it answers when the bucket
+// is there and reachable, and fails when it is missing.
+func TestPing_HeadsTheBucket(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		wantErr bool
+	}{
+		"reachable": {http.StatusOK, false},
+		"missing":   {http.StatusNotFound, true},
+		"denied":    {http.StatusForbidden, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var method, path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				method, path = r.Method, r.URL.Path
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			err := NewStorage(srv.URL, "key", "secret", "bucket").Ping(context.Background())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Ping = %v, want error %v", err, tc.wantErr)
+			}
+			if method != http.MethodHead || path != "/bucket" {
+				t.Errorf("Ping sent %s %s, want HEAD /bucket", method, path)
+			}
+		})
+	}
+}

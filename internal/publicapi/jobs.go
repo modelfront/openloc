@@ -5,6 +5,7 @@ import (
 
 	"openloc/internal/auth"
 	"openloc/internal/httputil"
+	"openloc/internal/workflow"
 )
 
 func (h Handlers) getJob(w http.ResponseWriter, r *http.Request) {
@@ -22,15 +23,41 @@ func (h Handlers) assignJob(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid job ID")
 		return
 	}
-	var req struct {
-		UserID int64 `json:"user_id"`
-	}
-	if err := httputil.Decode(r, &req); err != nil || req.UserID == 0 {
-		httputil.FieldError(w, http.StatusBadRequest, "user_id", "user_id is required")
+	var req workflow.AssignRequest
+	if err := httputil.Decode(r, &req); err != nil {
+		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	err = h.Jobs.AssignJob(r.Context(), auth.TenantIDFromContext(r.Context()), id, req.UserID)
+	to, err := workflow.DecodeTarget(req.UserID, req.VendorID)
+	if err != nil {
+		msg, _ := httputil.AsClientError(err)
+		httputil.FieldError(w, http.StatusBadRequest, "user_id", msg)
+		return
+	}
+	err = h.Jobs.AssignJobTo(r.Context(), auth.TenantIDFromContext(r.Context()), id, to)
 	if httputil.ServiceError(w, err, "assign", "job") {
+		return
+	}
+	h.writeJob(w, r, id)
+}
+
+// answerVendorDeadline approves or rejects the deadline the vendor proposed
+// for the job's current step, and writes the job.
+func (h Handlers) answerVendorDeadline(w http.ResponseWriter, r *http.Request) {
+	id, err := httputil.ParseID(r, "jobID")
+	if err != nil {
+		httputil.BadRequest(w, "invalid job ID")
+		return
+	}
+	var req struct {
+		Approve *bool `json:"approve"`
+	}
+	if err := httputil.Decode(r, &req); err != nil || req.Approve == nil {
+		httputil.FieldError(w, http.StatusBadRequest, "approve", "approve (true or false) is required")
+		return
+	}
+	err = h.Jobs.AnswerVendorDeadline(r.Context(), auth.TenantIDFromContext(r.Context()), id, *req.Approve)
+	if httputil.ServiceError(w, err, "answer", "deadline proposal") {
 		return
 	}
 	h.writeJob(w, r, id)

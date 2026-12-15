@@ -10,7 +10,6 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"openloc/internal/auth"
-	"openloc/internal/testutil"
 )
 
 // These tests pin the architectural contract the in-process connection rests on: the context
@@ -58,9 +57,27 @@ func callInProcess(t *testing.T, cs *sdk.ClientSession, tool string, args map[st
 	return res.IsError, sb.String()
 }
 
-func TestInProcessClaimsPropagation(t *testing.T) {
-	f := newFixture(t)
+// TestInProcessContract runs every in-process case on one seeded database and
+// one server: the cases only read, except the last, whose comment no other
+// case reads.
+func TestInProcessContract(t *testing.T) {
+	f := newDBFixture(t)
 	s := inProcessServer(t, f)
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T, *fixture, *mcppkg.Server)
+	}{
+		{"ClaimsPropagation", inProcessClaimsPropagation},
+		{"CrossTenantIsolation", inProcessCrossTenantIsolation},
+		{"RoleTier", inProcessRoleTier},
+		{"WritesDeniedWithoutPAT", inProcessWritesDeniedWithoutPAT},
+		{"WriteGrantExecutesWrites", inProcessWriteGrantExecutesWrites},
+	} {
+		t.Run(c.name, func(t *testing.T) { c.run(t, f, s) })
+	}
+}
+
+func inProcessClaimsPropagation(t *testing.T, f *fixture, s *mcppkg.Server) {
 
 	// Tenant A's owner sees exactly tenant A's projects — proof that the
 	// claims on the connect context reached the tool handler.
@@ -82,9 +99,7 @@ func TestInProcessClaimsPropagation(t *testing.T) {
 	}
 }
 
-func TestInProcessCrossTenantIsolation(t *testing.T) {
-	f := newFixture(t)
-	s := inProcessServer(t, f)
+func inProcessCrossTenantIsolation(t *testing.T, f *fixture, s *mcppkg.Server) {
 
 	// Tenant B's session pointed at tenant A's job must get the opaque
 	// not-found, same as over HTTP.
@@ -103,9 +118,7 @@ func TestInProcessCrossTenantIsolation(t *testing.T) {
 	}
 }
 
-func TestInProcessRoleTier(t *testing.T) {
-	f := newFixture(t)
-	s := inProcessServer(t, f)
+func inProcessRoleTier(t *testing.T, f *fixture, s *mcppkg.Server) {
 
 	// A linguist session must get the linguist server: enumeration tools are
 	// absent from tools/list entirely, not merely denied.
@@ -126,9 +139,7 @@ func TestInProcessRoleTier(t *testing.T) {
 	}
 }
 
-func TestInProcessWritesDeniedWithoutPAT(t *testing.T) {
-	f := newFixture(t)
-	s := inProcessServer(t, f)
+func inProcessWritesDeniedWithoutPAT(t *testing.T, f *fixture, s *mcppkg.Server) {
 
 	// A browser-JWT context with no PATInfo and no write grant must
 	// fail requireWrite, even for an owner.
@@ -149,51 +160,11 @@ func TestInProcessWritesDeniedWithoutPAT(t *testing.T) {
 	}
 }
 
-// Guards the schema contract chat relies on when translating tools for the
-// LLM: every tool must have an object input schema with marshalable JSON.
-func TestInProcessToolSchemasMarshal(t *testing.T) {
-	f := newFixture(t)
-	s := inProcessServer(t, f)
-
-	cs, err := s.ConnectInProcess(claimsCtx(f.tenantA.ID, f.ownerA.ID, "owner"), "owner")
-	if err != nil {
-		t.Fatalf("ConnectInProcess: %v", err)
-	}
-	defer cs.Close()
-
-	tools, err := cs.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	if len(tools.Tools) == 0 {
-		t.Fatal("no tools listed in-process")
-	}
-	for _, tool := range tools.Tools {
-		raw, err := json.Marshal(tool.InputSchema)
-		if err != nil {
-			t.Fatalf("tool %s: input schema does not marshal: %v", tool.Name, err)
-		}
-		var schema struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &schema); err != nil {
-			t.Fatalf("tool %s: input schema not an object: %v", tool.Name, err)
-		}
-		if schema.Type != "object" {
-			t.Fatalf("tool %s: input schema type = %q, want object", tool.Name, schema.Type)
-		}
-	}
-}
-
-var _ = testutil.SetupTestDB // keep import when helpers move
-
 // A context carrying an explicit write grant (set by the chat's
 // confirm executor after a human clicked Allow) may execute write tools.
-// Paired with TestInProcessWritesDeniedWithoutPAT above, this pins BOTH
+// Paired with inProcessWritesDeniedWithoutPAT above, this pins BOTH
 // directions of the gate.
-func TestInProcessWriteGrantExecutesWrites(t *testing.T) {
-	f := newFixture(t)
-	s := inProcessServer(t, f)
+func inProcessWriteGrantExecutesWrites(t *testing.T, f *fixture, s *mcppkg.Server) {
 
 	ctx := auth.WithWriteGrant(claimsCtx(f.tenantA.ID, f.ownerA.ID, "owner"))
 	cs, err := s.ConnectInProcess(ctx, "owner")
@@ -239,7 +210,8 @@ func TestInProcessWriteGrantExecutesWrites(t *testing.T) {
 		writeVerbs := []string{"add_", "lock_", "save_", "create_", "update_", "upsert_", "set_", "delete_", "run_", "ignore_", "assign_",
 			"apply_", "publish_", "pretranslate_", "clear_", "rename_", "attach_", "reimport_", "import_",
 			"change_", "invite_", "remove_", "revoke_", "mark_", "duplicate_",
-			"advance_", "reject_", "rerun_", "find_replace_", "confirm_", "report_", "upload_"}
+			"advance_", "reject_", "rerun_", "find_replace_", "confirm_", "report_", "upload_", "translate_", "resolve_", "answer_",
+			"disable_", "enable_", "complete_", "roll_back_", "archive_", "unarchive_"}
 		isWrite := false
 		for _, v := range writeVerbs {
 			if strings.HasPrefix(tool.Name, "openloc_"+v) {

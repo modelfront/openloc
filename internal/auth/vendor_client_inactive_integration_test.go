@@ -8,6 +8,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationVendorClientInactiveMe: while a vendor org's client is not
@@ -17,7 +18,7 @@ func TestIntegrationVendorClientInactiveMe(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	vendor := testutil.SeedVendorTenant(t, q, client.ID, "Acme Vendors")

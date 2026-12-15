@@ -3,6 +3,7 @@ package terminology
 import (
 	"context"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/langcode"
 )
@@ -48,11 +49,12 @@ func DedupeConceptTerms(terms []ConceptTermInput) []ConceptTermInput {
 // terms are dropped.
 func CreateConcept(ctx context.Context, q db.Querier, base db.TermBasis, c ConceptInput, userID *int64) (int64, error) {
 	concept, err := q.CreateTermConcept(ctx, db.CreateTermConceptParams{
-		TermBaseID: base.ID,
-		Definition: c.Definition,
-		Domain:     c.Domain,
-		CreatedBy:  userID,
-		UpdatedBy:  userID,
+		TermBaseID:     base.ID,
+		Definition:     c.Definition,
+		Domain:         c.Domain,
+		CreatedBy:      userID,
+		UpdatedBy:      userID,
+		VendorTenantID: auth.ActingVendorID(ctx),
 	})
 	if err != nil {
 		return 0, err
@@ -63,14 +65,15 @@ func CreateConcept(ctx context.Context, q db.Querier, base db.TermBasis, c Conce
 			status = "approved"
 		}
 		if _, err := q.CreateTerm(ctx, db.CreateTermParams{
-			ConceptID:    concept.ID,
-			Language:     langcode.Normalize(t.Language),
-			Text:         t.Text,
-			Status:       status,
-			PartOfSpeech: t.PartOfSpeech,
-			Notes:        t.Notes,
-			CreatedBy:    userID,
-			UpdatedBy:    userID,
+			ConceptID:      concept.ID,
+			Language:       langcode.Normalize(t.Language),
+			Text:           t.Text,
+			Status:         status,
+			PartOfSpeech:   t.PartOfSpeech,
+			Notes:          t.Notes,
+			CreatedBy:      userID,
+			UpdatedBy:      userID,
+			VendorTenantID: auth.ActingVendorID(ctx),
 		}); err != nil {
 			return 0, err
 		}

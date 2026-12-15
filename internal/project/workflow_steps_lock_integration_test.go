@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationWorkflowStepAppend_QueuesBehindStepChange pins that a
@@ -17,7 +18,7 @@ func TestIntegrationWorkflowStepAppend_QueuesBehindStepChange(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	j := testutil.SeedRecountJob(t, pool, q, "StepAppendLockCo", 3)
 
 	// A finished workflow whose rows were edited in the last task.

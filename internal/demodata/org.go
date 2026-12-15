@@ -71,11 +71,19 @@ func (b *builder) orgComments() error {
 		{bt.emailJobs["fr"], "Book now", "fr", b.frLinguist(b.linguistID), "\"Réserver\" fits the button; \"Réservez maintenant\" is too long for the mobile layout."},
 		{bt.emailJobs["de"], "Our most-loved beach hotels", "de", b.ownerID, "Can we say \"Lieblingshotels am Strand\"? It sounds warmer."},
 	} {
-		if err := b.comment(c.job, c.source, c.lang, c.author, c.text); err != nil {
+		if _, err := b.comment(c.job, c.source, c.lang, c.author, c.text); err != nil {
 			return err
 		}
 	}
-	return nil
+	// A settled question: answered, then resolved.
+	asked, err := b.comment(bt.emailJobs["de"], "Book now", "de", b.ownerID, "Is \"Jetzt buchen\" short enough for the button?")
+	if err != nil {
+		return err
+	}
+	if _, err := b.comment(bt.emailJobs["de"], "Book now", "de", b.linguistID, "Yes, it fits on mobile too.", replyTo(asked)); err != nil {
+		return err
+	}
+	return b.resolveThread(asked, b.ownerID)
 }
 
 // aiReview writes the result of the IFU project's AI review step: one segment
@@ -181,7 +189,7 @@ func (b *builder) templates() error {
 		src := "en"
 		tmpl, err := b.q.CreateTemplate(b.ctx, db.CreateTemplateParams{
 			Name: t.name, TenantID: b.tenantID, SettingsProfileID: sp.ID, ProjectName: &t.project,
-			SourceLanguage: &src, TargetLanguages: t.targets, CustomerID: &customer.id, Domain: &t.domain,
+			SourceLanguage: &src, TargetLanguages: t.targets, CustomerID: &customer.id,
 		})
 		if err != nil {
 			return fmt.Errorf("template %q: %w", t.name, err)

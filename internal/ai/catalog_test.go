@@ -4,86 +4,64 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"openloc/pkg/extsdk"
 )
 
-// stubLister serves a canned list per provider and counts calls. `reject` names
-// the keys it answers 401 to, so a test can make one credential bad and another
-// good.
-type stubLister struct {
-	mu     sync.Mutex
-	calls  int32
-	models map[string][]RemoteModel
-	err    error
-	reject map[string]bool
+func newTestCatalog(models map[string][]extsdk.Model, limit int) (*Catalog, *fakeEngines) {
+	fe := &fakeEngines{models: models}
+	return NewCatalog(fe, stubKeys{}, limit), fe
 }
 
-func (s *stubLister) List(_ context.Context, provider, apiKey, _ string) ([]RemoteModel, error) {
-	atomic.AddInt32(&s.calls, 1)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return nil, s.err
-	}
-	if s.reject[apiKey] {
-		return nil, &callFailure{status: 401, msg: "invalid API key (status 401)"}
-	}
-	return s.models[provider], nil
-}
-
-// stubKeys reports credentials for every tenant except those in `missing`.
-// `keys` overrides the default single credential when a test needs several.
-type stubKeys struct {
-	missing map[int64]bool
-	keys    []Credential
-}
-
-func (k stubKeys) KeysFor(_ context.Context, tenantID int64, _ string) ([]Credential, error) {
-	if k.missing[tenantID] {
-		return nil, ErrNoCredential
-	}
-	if len(k.keys) > 0 {
-		return k.keys, nil
-	}
-	return []Credential{{TokenID: 1, APIKey: "sk-test"}}, nil
-}
-
-func newTestCatalog(models map[string][]RemoteModel, limit int) (*Catalog, *stubLister) {
-	l := &stubLister{models: models}
-	return NewCatalog(l, stubKeys{}, limit), l
-}
-
-var claudeFive = []RemoteModel{
+var claudeFive = []extsdk.Model{
 	{ID: "claude-opus-5"}, {ID: "claude-sonnet-5"}, {ID: "claude-fable-5"},
 	{ID: "claude-haiku-4-5-20251001"}, {ID: "claude-opus-4-8"},
+}
+
+// asModels is an integration's list in the core's types.
+func asModels(ms []extsdk.Model) []Model {
+	out := make([]Model, len(ms))
+	for i, m := range ms {
+		out[i] = modelFrom(m)
+	}
+	return out
+}
+
+func ids(ms []Model) []string {
+	out := make([]string, len(ms))
+	for i, m := range ms {
+		out[i] = m.ID
+	}
+	return out
 }
 
 // A page rendering on a cold process must still show models: the miss fetches
 // rather than returning an empty dropdown that only fills after the next tick.
 func TestCatalogFetchesOnMiss(t *testing.T) {
-	c, lister := newTestCatalog(map[string][]RemoteModel{ProviderClaude: claudeFive}, DefaultModelLimit)
+	c, lister := newTestCatalog(map[string][]extsdk.Model{ProviderClaude: claudeFive}, DefaultModelLimit)
 	got := c.Models(context.Background(), 1, ProviderClaude)
 	if len(got) != len(claudeFive) {
 		t.Fatalf("got %d models, want %d", len(got), len(claudeFive))
 	}
-	if lister.calls != 1 {
-		t.Fatalf("lister called %d times, want 1", lister.calls)
+	if lister.listed() != 1 {
+		t.Fatalf("lister called %d times, want 1", lister.listed())
 	}
 	// Second read is served from cache.
 	c.Models(context.Background(), 1, ProviderClaude)
-	if lister.calls != 1 {
-		t.Errorf("a cached read refetched: %d calls", lister.calls)
+	if lister.listed() != 1 {
+		t.Errorf("a cached read refetched: %d calls", lister.listed())
 	}
 }
 
 // The AI settings page renders every vendor at once. Without coalescing, a cold
 // cache turns one page load into one provider call per concurrent reader.
 func TestCatalogCoalescesConcurrentMisses(t *testing.T) {
-	c, lister := newTestCatalog(map[string][]RemoteModel{ProviderClaude: claudeFive}, DefaultModelLimit)
+	c, lister := newTestCatalog(map[string][]extsdk.Model{ProviderClaude: claudeFive}, DefaultModelLimit)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -93,8 +71,8 @@ func TestCatalogCoalescesConcurrentMisses(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if lister.calls != 1 {
-		t.Errorf("8 concurrent misses made %d provider calls, want 1", lister.calls)
+	if lister.listed() != 1 {
+		t.Errorf("8 concurrent misses made %d provider calls, want 1", lister.listed())
 	}
 }
 
@@ -102,7 +80,7 @@ func TestCatalogCoalescesConcurrentMisses(t *testing.T) {
 // is still one an AI engine may have pinned, and re-saving that row must not
 // fail because the picker got shorter.
 func TestCatalogDisplayCapDoesNotNarrowValidation(t *testing.T) {
-	c, _ := newTestCatalog(map[string][]RemoteModel{ProviderClaude: claudeFive}, 2)
+	c, _ := newTestCatalog(map[string][]extsdk.Model{ProviderClaude: claudeFive}, 2)
 	shown := c.Models(context.Background(), 1, ProviderClaude)
 	if len(shown) != 2 {
 		t.Fatalf("display returned %d models, want the 2-model cap", len(shown))
@@ -117,12 +95,10 @@ func TestCatalogDisplayCapDoesNotNarrowValidation(t *testing.T) {
 // Models would be served from cache and never reach the failing provider, so it
 // can't tell "kept the old list" from "never tried".
 func TestCatalogKeepsLastGoodListOnFetchFailure(t *testing.T) {
-	c, lister := newTestCatalog(map[string][]RemoteModel{ProviderClaude: claudeFive}, DefaultModelLimit)
+	c, lister := newTestCatalog(map[string][]extsdk.Model{ProviderClaude: claudeFive}, DefaultModelLimit)
 	c.Models(context.Background(), 1, ProviderClaude)
 
-	lister.mu.Lock()
-	lister.err = errors.New("provider is down")
-	lister.mu.Unlock()
+	lister.setModelsErr(errors.New("provider is down"))
 
 	// Fetch short-circuits on a cached entry, so evict to make the provider call
 	// actually happen.
@@ -136,9 +112,7 @@ func TestCatalogKeepsLastGoodListOnFetchFailure(t *testing.T) {
 	// A failed fetch stores nothing, so a later successful one repopulates. Fetch
 	// directly rather than Models: the failure just armed the cooldown, which is
 	// exactly what stops Models from retrying for the next minute.
-	lister.mu.Lock()
-	lister.err = nil
-	lister.mu.Unlock()
+	lister.setModelsErr(nil)
 	if _, err := c.Fetch(context.Background(), 1, ProviderClaude); err != nil {
 		t.Fatalf("refetch after recovery failed: %v", err)
 	}
@@ -150,13 +124,11 @@ func TestCatalogKeepsLastGoodListOnFetchFailure(t *testing.T) {
 // The refresher is what holds a working list across a vendor blip: it only
 // stores on success, so a failed pass leaves the previous entry untouched.
 func TestRefreshFailureLeavesPreviousList(t *testing.T) {
-	lister := &stubLister{models: map[string][]RemoteModel{ProviderClaude: claudeFive}}
+	lister := &fakeEngines{models: map[string][]extsdk.Model{ProviderClaude: claudeFive}}
 	c := NewCatalog(lister, stubKeys{}, DefaultModelLimit)
 	c.Models(context.Background(), 1, ProviderClaude)
 
-	lister.mu.Lock()
-	lister.err = errors.New("provider is down")
-	lister.mu.Unlock()
+	lister.setModelsErr(errors.New("provider is down"))
 	NewRefresher(c, time.Hour, time.Hour).RefreshAll(context.Background())
 
 	if got := c.Models(context.Background(), 1, ProviderClaude); len(got) != len(claudeFive) {
@@ -169,7 +141,7 @@ func TestRefreshFailureLeavesPreviousList(t *testing.T) {
 // proportional to active organizations rather than to every org that ever
 // stored a key.
 func TestRefreshOnlyTouchesWarmEntries(t *testing.T) {
-	lister := &stubLister{models: map[string][]RemoteModel{
+	lister := &fakeEngines{models: map[string][]extsdk.Model{
 		ProviderClaude: claudeFive,
 		ProviderOpenAI: {{ID: "gpt-4o"}},
 	}}
@@ -177,11 +149,11 @@ func TestRefreshOnlyTouchesWarmEntries(t *testing.T) {
 
 	// Tenant 1 uses Claude. Tenant 2 has keys but has never opened anything.
 	c.Models(context.Background(), 1, ProviderClaude)
-	before := lister.calls
+	before := lister.listed()
 
 	NewRefresher(c, time.Hour, time.Hour).RefreshAll(context.Background())
 
-	if got := lister.calls - before; got != 1 {
+	if got := lister.listed() - before; got != 1 {
 		t.Errorf("refresh made %d provider calls, want 1 (only the warm pair)", got)
 	}
 	if c.Len() != 1 {
@@ -192,14 +164,16 @@ func TestRefreshOnlyTouchesWarmEntries(t *testing.T) {
 // An entry nobody reads is dropped, so an org that looked once in March stops
 // costing a call every 30 minutes forever. The next read fills it again.
 func TestRefreshEvictsIdleEntries(t *testing.T) {
-	lister := &stubLister{models: map[string][]RemoteModel{ProviderClaude: claudeFive}}
+	lister := &fakeEngines{models: map[string][]extsdk.Model{ProviderClaude: claudeFive}}
 	c := NewCatalog(lister, stubKeys{}, DefaultModelLimit)
 	c.Models(context.Background(), 1, ProviderClaude)
 	if c.Len() != 1 {
 		t.Fatalf("setup: cached %d pairs, want 1", c.Len())
 	}
 
-	// idleTTL of 0 makes every entry idle.
+	// An idle TTL of 1ns makes the entry idle once the wall clock has moved,
+	// which on a coarse clock takes up to a microsecond after the read.
+	time.Sleep(time.Millisecond)
 	NewRefresher(c, time.Hour, time.Nanosecond).RefreshAll(context.Background())
 
 	if c.Len() != 0 {
@@ -219,7 +193,7 @@ func TestRefreshEvictsIdleEntries(t *testing.T) {
 // idle, a 1h pass keeps and refreshes it, and a later 40m pass must still see it
 // as 50 minutes idle — not as freshly used.
 func TestRefreshDoesNotCountAsUse(t *testing.T) {
-	lister := &stubLister{models: map[string][]RemoteModel{ProviderClaude: claudeFive}}
+	lister := &fakeEngines{models: map[string][]extsdk.Model{ProviderClaude: claudeFive}}
 	c := NewCatalog(lister, stubKeys{}, DefaultModelLimit)
 	c.Models(context.Background(), 1, ProviderClaude)
 
@@ -244,15 +218,15 @@ func TestRefreshDoesNotCountAsUse(t *testing.T) {
 // A key the vendor rejects must not make every page load pay the fetch timeout.
 // The dev seed ships a placeholder key, so this is the default local experience.
 func TestCatalogCoolsDownAfterAFailedFetch(t *testing.T) {
-	lister := &stubLister{err: errors.New("invalid API key (status 401)")}
+	lister := &fakeEngines{modelsErr: errors.New("invalid API key (status 401)")}
 	c := NewCatalog(lister, stubKeys{}, DefaultModelLimit)
 	for i := 0; i < 5; i++ {
 		if got := c.Models(context.Background(), 1, ProviderClaude); len(got) != 0 {
 			t.Fatalf("a failing provider must yield no models, got %v", ids(got))
 		}
 	}
-	if lister.calls != 1 {
-		t.Errorf("5 page loads made %d provider calls after a failure, want 1", lister.calls)
+	if lister.listed() != 1 {
+		t.Errorf("5 page loads made %d provider calls after a failure, want 1", lister.listed())
 	}
 }
 
@@ -264,7 +238,7 @@ func TestCatalogValidIsPermissiveWithoutAList(t *testing.T) {
 		t.Error("an unfetched catalog must not reject a model it cannot check")
 	}
 	// A populated one is strict.
-	c.Set(1, ProviderClaude, classifyAll(ProviderClaude, claudeFive))
+	c.Set(1, ProviderClaude, asModels(claudeFive))
 	if c.Valid(context.Background(), 1, ProviderClaude, "claude-nonexistent") {
 		t.Error("a populated catalog must reject a model the tenant cannot reach")
 	}
@@ -282,7 +256,7 @@ func TestCatalogValidIsPermissiveWithoutAList(t *testing.T) {
 // other org pays for.
 func TestCatalogIsPerTenant(t *testing.T) {
 	c := NewCatalog(nil, nil, DefaultModelLimit)
-	c.Set(1, ProviderClaude, classifyAll(ProviderClaude, claudeFive))
+	c.Set(1, ProviderClaude, asModels(claudeFive))
 	if got := c.Models(context.Background(), 2, ProviderClaude); len(got) != 0 {
 		t.Errorf("tenant 2 sees tenant 1's models: %v", ids(got))
 	}
@@ -297,15 +271,15 @@ func TestCatalogIsPerTenant(t *testing.T) {
 // models, and no provider call either.
 func TestCatalogNoCredentialMeansNoModelsAndNoCall(t *testing.T) {
 	keys := stubKeys{missing: map[int64]bool{7: true}}
-	lister := &stubLister{models: map[string][]RemoteModel{ProviderClaude: claudeFive}}
+	lister := &fakeEngines{models: map[string][]extsdk.Model{ProviderClaude: claudeFive}}
 	c := NewCatalog(lister, keys, DefaultModelLimit)
 	for i := 0; i < 3; i++ {
 		if got := c.Models(context.Background(), 7, ProviderClaude); len(got) != 0 {
 			t.Fatalf("a tenant with no key must see no models, got %v", ids(got))
 		}
 	}
-	if lister.calls != 0 {
-		t.Errorf("no credential means no provider call, got %d", lister.calls)
+	if lister.listed() != 0 {
+		t.Errorf("no credential means no provider call, got %d", lister.listed())
 	}
 
 	// Connecting a key is exactly when a user expects models to appear. Caching
@@ -320,32 +294,39 @@ func TestCatalogNoCredentialMeansNoModelsAndNoCall(t *testing.T) {
 // Vendors without a model list must never trigger a fetch — the AI page renders
 // every vendor, and extensions, DeepL and Google have nothing to list.
 func TestCatalogSkipsVendorsWithoutAModelList(t *testing.T) {
-	c, lister := newTestCatalog(map[string][]RemoteModel{}, DefaultModelLimit)
+	c, lister := newTestCatalog(map[string][]extsdk.Model{}, DefaultModelLimit)
 	for _, p := range []string{testExtProvider, ProviderDeepL, ProviderGoogle} {
 		if got := c.Models(context.Background(), 1, p); len(got) != 0 {
 			t.Errorf("%s should expose no models, got %v", p, ids(got))
 		}
 	}
-	if lister.calls != 0 {
-		t.Errorf("made %d provider calls for vendors with no model list", lister.calls)
+	if lister.listed() != 0 {
+		t.Errorf("made %d provider calls for vendors with no model list", lister.listed())
 	}
 }
 
-// Each model carries the parameters its family accepts — that payload is what
-// the settings form renders.
-func TestCatalogModelsCarryParams(t *testing.T) {
-	c, _ := newTestCatalog(map[string][]RemoteModel{ProviderClaude: claudeFive}, DefaultModelLimit)
+// Each model carries the parameters its integration listed for it — that
+// payload is what the settings form renders — and a model the integration
+// gave no label is shown by its id.
+func TestCatalogModelsCarryTheirOwnParams(t *testing.T) {
+	c, _ := newTestCatalog(map[string][]extsdk.Model{ProviderClaude: {
+		{ID: "claude-opus-5", Label: "Opus 5", Params: []extsdk.ParamDef{{Key: "effort", Type: extsdk.ParamEnum}}},
+		{ID: "claude-haiku-4-5", Params: []extsdk.ParamDef{{Key: "temperature", Type: extsdk.ParamNumber}}},
+	}}, DefaultModelLimit)
+	got := map[string]string{}
 	for _, m := range c.Models(context.Background(), 1, ProviderClaude) {
-		if len(m.Params) == 0 {
-			t.Errorf("%s carries no params", m.ID)
-		}
+		got[m.ID] = m.Label + ":" + m.Params[0].Key
+	}
+	want := map[string]string{"claude-opus-5": "Opus 5:effort", "claude-haiku-4-5": "claude-haiku-4-5:temperature"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("models = %v, want %v", got, want)
 	}
 }
 
 func ExampleCatalog_Models() {
 	c := NewCatalog(nil, nil, DefaultModelLimit)
-	c.Set(42, ProviderClaude, classifyAll(ProviderClaude, []RemoteModel{
-		{ID: "claude-opus-5", DisplayName: "Claude Opus 5"},
+	c.Set(42, ProviderClaude, asModels([]extsdk.Model{
+		{ID: "claude-opus-5", Label: "Claude Opus 5"},
 	}))
 	for _, m := range c.Models(context.Background(), 42, ProviderClaude) {
 		fmt.Println(m.ID, "-", m.Label)
@@ -357,9 +338,9 @@ func ExampleCatalog_Models() {
 // a stale seed, a revoked token — the vendor must still list the models a
 // working key can reach, instead of going silently empty.
 func TestCatalogFallsBackToAWorkingKey(t *testing.T) {
-	lister := &stubLister{
-		models: map[string][]RemoteModel{ProviderClaude: claudeFive},
-		reject: map[string]bool{"sk-stale": true},
+	lister := &fakeEngines{
+		models:     map[string][]extsdk.Model{ProviderClaude: claudeFive},
+		rejectKeys: map[string]bool{"sk-stale": true},
 	}
 	keys := stubKeys{keys: []Credential{
 		{TokenID: 1, APIKey: "sk-stale"}, // preferred, and dead
@@ -371,8 +352,8 @@ func TestCatalogFallsBackToAWorkingKey(t *testing.T) {
 	if len(got) != len(claudeFive) {
 		t.Fatalf("a dead preferred key hid the working one: got %v", ids(got))
 	}
-	if lister.calls != 2 {
-		t.Errorf("expected the stale key then the good one (2 calls), got %d", lister.calls)
+	if lister.listed() != 2 {
+		t.Errorf("expected the stale key then the good one (2 calls), got %d", lister.listed())
 	}
 	// A recovered pair reports no failure.
 	if reason := c.FailureReason(1, ProviderClaude); reason != "" {
@@ -383,9 +364,9 @@ func TestCatalogFallsBackToAWorkingKey(t *testing.T) {
 // Only every key failing is a failure, and then the user gets a reason instead
 // of an unexplained empty dropdown.
 func TestCatalogReportsWhyTheListIsEmpty(t *testing.T) {
-	lister := &stubLister{
-		models: map[string][]RemoteModel{ProviderClaude: claudeFive},
-		reject: map[string]bool{"sk-stale": true, "sk-also-stale": true},
+	lister := &fakeEngines{
+		models:     map[string][]extsdk.Model{ProviderClaude: claudeFive},
+		rejectKeys: map[string]bool{"sk-stale": true, "sk-also-stale": true},
 	}
 	keys := stubKeys{keys: []Credential{
 		{TokenID: 1, APIKey: "sk-stale"},
@@ -416,70 +397,63 @@ func TestFailureReasonDoesNotLeakTheProviderBody(t *testing.T) {
 
 // A pair with no credential at all is not a failure — nothing to explain.
 func TestNoCredentialIsNotAFailureReason(t *testing.T) {
-	c := NewCatalog(&stubLister{}, stubKeys{missing: map[int64]bool{7: true}}, DefaultModelLimit)
+	c := NewCatalog(&fakeEngines{}, stubKeys{missing: map[int64]bool{7: true}}, DefaultModelLimit)
 	c.Models(context.Background(), 7, ProviderClaude)
 	if got := c.FailureReason(7, ProviderClaude); got != "" {
 		t.Errorf("FailureReason = %q, want empty for a vendor with no key", got)
 	}
 }
 
-// blockingLister answers each List call only when release is closed, after
-// signalling started, so a test can change the keys while a fetch runs.
-type blockingLister struct {
-	stubLister
-	started chan struct{}
-	release chan struct{}
-}
-
-func (b *blockingLister) List(ctx context.Context, provider, apiKey, baseURL string) ([]RemoteModel, error) {
-	b.started <- struct{}{}
-	<-b.release
-	return b.stubLister.List(ctx, provider, apiKey, baseURL)
+// blocking makes fe answer each models call only when release is closed,
+// after signalling started, so a test can change the keys while a fetch runs.
+func blocking(fe *fakeEngines) (started chan struct{}, release chan struct{}) {
+	started, release = make(chan struct{}, 2), make(chan struct{})
+	fe.beforeModels = func() {
+		started <- struct{}{}
+		<-release
+	}
+	return started, release
 }
 
 // A fetch made with the old keys must not store its list after Forget: the
 // next read fetches with the keys stored now.
 func TestCatalogForgetOutlivesAFetchInFlight(t *testing.T) {
-	l := &blockingLister{
-		stubLister: stubLister{models: map[string][]RemoteModel{ProviderClaude: claudeFive}},
-		started:    make(chan struct{}, 2), release: make(chan struct{}),
-	}
+	l := &fakeEngines{models: map[string][]extsdk.Model{ProviderClaude: claudeFive}}
+	started, release := blocking(l)
 	c := NewCatalog(l, stubKeys{}, DefaultModelLimit)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		c.Models(context.Background(), 1, ProviderClaude)
 	}()
-	<-l.started
+	<-started
 	c.Forget(1, ProviderClaude)
-	close(l.release)
+	close(release)
 	<-done
 
 	if c.Len() != 0 {
 		t.Fatal("a fetch started before Forget stored its list")
 	}
 	c.Models(context.Background(), 1, ProviderClaude)
-	if l.calls != 2 {
-		t.Errorf("the read after Forget made %d provider calls in total, want 2", l.calls)
+	if l.listed() != 2 {
+		t.Errorf("the read after Forget made %d provider calls in total, want 2", l.listed())
 	}
 }
 
 // A failure seen by a fetch made with the old keys must not start a cooldown
 // after Forget.
 func TestCatalogForgetOutlivesAFailingFetchInFlight(t *testing.T) {
-	l := &blockingLister{
-		stubLister: stubLister{err: errors.New("invalid API key (status 401)")},
-		started:    make(chan struct{}, 2), release: make(chan struct{}),
-	}
+	l := &fakeEngines{modelsErr: errors.New("invalid API key (status 401)")}
+	started, release := blocking(l)
 	c := NewCatalog(l, stubKeys{}, DefaultModelLimit)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		c.Models(context.Background(), 1, ProviderClaude)
 	}()
-	<-l.started
+	<-started
 	c.Forget(1, ProviderClaude)
-	close(l.release)
+	close(release)
 	<-done
 
 	if reason := c.FailureReason(1, ProviderClaude); reason != "" {

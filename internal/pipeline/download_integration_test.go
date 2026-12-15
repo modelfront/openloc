@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -372,6 +373,29 @@ func TestIntegration_ProjectDownload_Validation(t *testing.T) {
 				t.Errorf("expected %d, got %d: %s", c.want, w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+// The project ZIP of SDLXLIFFs holds one .sdlxliff per job.
+func TestIntegration_ProjectDownload_SDLXLIFF(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	fx := setupDownloadFixture(t, q, "sdlzip", "alpha.txt", "beta.txt")
+
+	w := postDownload(t, q, pool, stubStorage{byPath: fx.Contents}, fx, fx.TenantID, map[string]any{
+		"format": "sdlxliff", "job_ids": fx.jobIDs(),
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	names := zipNames(t, w.Body.Bytes())
+	if len(names) != 2 {
+		t.Fatalf("expected 2 zip entries, got %v", names)
+	}
+	for _, want := range []string{"alpha_es.sdlxliff", "beta_es.sdlxliff"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("missing entry %q in %v", want, names)
+		}
 	}
 }
 

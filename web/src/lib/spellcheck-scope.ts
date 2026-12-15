@@ -1,3 +1,5 @@
+import { findWholeWords } from './word-boundary'
+
 /**
  * Which segments a word-level spell fix should touch.
  *
@@ -51,9 +53,11 @@ export interface ScopeCandidate {
  * Whole-word occurrence test.
  *
  * A substring match would rewrite `adresse` inside `Postadresse`, which is a
- * different (correct) word. Word boundaries are computed with a Unicode-aware
- * check rather than `\b`, because `\b` treats `ä`/`ü` as boundaries and would
- * match the tail of `Lieferadresse`.
+ * different (correct) word. Word boundaries are the terminology matcher's
+ * (lib/word-boundary.ts) rather than `\b`, because `\b` treats `ä`/`ü` as
+ * boundaries and would match the tail of `Lieferadresse`; in text written
+ * without spaces the word segmenter decides. The word itself is matched
+ * exactly, case included, as the dictionary and the server compare it.
  */
 export function containsWord(text: string, word: string): boolean {
   return wordOccurrences(text, word) > 0
@@ -66,17 +70,11 @@ export function containsWord(text: string, word: string): boolean {
  * (`buildSpellFixes`) instead of doing its own string surgery on rich text.
  */
 export function wordOffsets(text: string, word: string): number[] {
-  const out: number[] = []
-  if (!text || !word) return out
-  let from = 0
-  for (;;) {
-    const idx = text.indexOf(word, from)
-    if (idx < 0) return out
-    const before = idx === 0 ? '' : text[idx - 1]
-    const after = text[idx + word.length] ?? ''
-    if (!isWordChar(before) && !isWordChar(after)) out.push(idx)
-    from = idx + word.length
-  }
+  if (!text || !word) return []
+  // Unknown while the word segmenter loads: touch nothing (the fix actions
+  // wait for it first, see useSpellFixes).
+  const ranges = findWholeWords(text, word) ?? []
+  return ranges.filter(r => text.slice(r.start, r.end) === word).map(r => r.start)
 }
 
 /** Actions the inline fix menu delegates upward to the page. */
@@ -103,24 +101,7 @@ export interface SpellFixActions {
 }
 
 export function wordOccurrences(text: string, word: string): number {
-  if (!text || !word) return 0
-  let count = 0
-  let from = 0
-  for (;;) {
-    const idx = text.indexOf(word, from)
-    if (idx < 0) return count
-    const before = idx === 0 ? '' : text[idx - 1]
-    const after = text[idx + word.length] ?? ''
-    if (!isWordChar(before) && !isWordChar(after)) count++
-    from = idx + word.length
-  }
-}
-
-function isWordChar(ch: string): boolean {
-  if (!ch) return false
-  // Letters, marks and digits count as word characters; punctuation and
-  // whitespace don't. Covers umlauts, accents and non-Latin scripts.
-  return /[\p{L}\p{M}\p{N}]/u.test(ch)
+  return wordOffsets(text, word).length
 }
 
 /**

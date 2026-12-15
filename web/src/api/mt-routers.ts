@@ -20,6 +20,12 @@ export interface MTRouterRule extends MTEngineRef {
   target_lang: string
 }
 
+/** One provider a router may use, with the name of the engine that brings it. */
+export interface RouterEngine {
+  provider: string
+  name: string
+}
+
 export interface MTRouter extends MtRouter {
   /**
    * Why this router cannot fully translate, or '' when every engine it routes
@@ -28,6 +34,8 @@ export interface MTRouter extends MtRouter {
    */
   unusable: UnusableReason
   rules: MTRouterRule[]
+  /** The providers of its switched-on engines, once each, for their logos. */
+  engines?: RouterEngine[]
 }
 
 export interface MTRouterInput {

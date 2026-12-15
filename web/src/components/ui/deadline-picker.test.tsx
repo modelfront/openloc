@@ -3,11 +3,15 @@ import { render, screen, cleanup, fireEvent, within } from '@testing-library/rea
 import { useState } from 'react'
 import { DeadlinePicker } from './deadline-picker'
 import { clearDeadline, clickDay, clickDone, clickPreset, openPicker, typeTime, zoneSelect, PICKER_FLOW_TIMEOUT } from '@/test/deadline-picker'
+import { AUTO_FORMAT, setDateTimeFormat } from '@/lib/datetime-format'
 
 // The zone picker becomes a native <select>; zoneSelect() finds it.
 vi.mock('@/components/ui/combobox', async () => (await import('@/test/combobox-mock')).comboboxSelectMock)
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  setDateTimeFormat(AUTO_FORMAT)
+})
 
 function Harness({ initial = null, onChange, variant }: {
   initial?: string | null
@@ -48,6 +52,30 @@ describe('DeadlinePicker', () => {
     clickDone()
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith('2027-03-15T01:30:00.000Z')
+  }, PICKER_FLOW_TIMEOUT)
+
+  // Kiritimati (GMT+14) is no test runner's own zone.
+  it("starts and reopens in the app's zone, not the browser's", () => {
+    setDateTimeFormat({ ...AUTO_FORMAT, time_zone: 'Pacific/Kiritimati' })
+    render(<Harness onChange={() => {}} />)
+    openPicker('picker')
+    expect(zoneSelect().value).toBe('Pacific/Kiritimati')
+    fireEvent.change(zoneSelect(), { target: { value: 'Asia/Tokyo' } })
+    clickDay('2027-03-15')
+    clickDone()
+
+    openPicker('picker')
+    expect(zoneSelect().value).toBe('Pacific/Kiritimati')
+  }, PICKER_FLOW_TIMEOUT)
+
+  it("the field shows the offset only while its zone differs from the app's", () => {
+    setDateTimeFormat({ date_format: 'dmy', time_format: '24h', time_zone: 'Asia/Tokyo' })
+    render(<Harness initial="2027-03-15T17:00:00Z" variant="field" onChange={() => {}} />)
+    expect(screen.getByTestId('picker')).toHaveTextContent(/^16\/03\/2027 02:00$/)
+    openPicker('picker')
+    fireEvent.change(zoneSelect(), { target: { value: 'America/New_York' } })
+    // A zone switch keeps the wall-clock time; the offset says which zone it is in.
+    expect(screen.getByTestId('picker')).toHaveTextContent(/^16\/03\/2027 02:00 GMT-4$/)
   }, PICKER_FLOW_TIMEOUT)
 
   it('reopens in the viewer\'s zone — the zone picked for entry is not kept', () => {

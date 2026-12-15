@@ -22,6 +22,7 @@ import (
 	"openloc/internal/segmentation"
 	"openloc/internal/segmentationapi"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 const snapshotText = "One. Two! Three."
@@ -51,7 +52,7 @@ func newSnapshotFixture(t *testing.T, name string) snapshotFixture {
 	tenant := testutil.SeedTenant(t, q, name)
 	return snapshotFixture{
 		pool: pool, q: q, store: store, tenant: tenant,
-		router:   testutil.NewTestRouterWithStorage(pool, &recordingEnqueuer{}, store),
+		router:   apptest.NewTestRouterWithStorage(pool, &recordingEnqueuer{}, store),
 		svc:      segmentationapi.NewService(q, pool),
 		owner:    testutil.SeedUser(t, q, tenant.ID, "owner@"+name+".test", "pass"),
 		workflow: testutil.LibraryWorkflow(t, q, tenant.ID),

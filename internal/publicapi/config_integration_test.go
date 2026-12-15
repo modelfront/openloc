@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"openloc/internal/publicapi"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationV1_TemplatesAndWorkflows(t *testing.T) {
@@ -19,7 +21,9 @@ func TestIntegrationV1_TemplatesAndWorkflows(t *testing.T) {
 
 	rec := c.do(http.MethodGet, "/api/v1/templates", nil, pm())
 	wantStatus(t, rec, http.StatusOK)
-	if got := testutil.DecodeData[[]publicapi.Template](t, rec); len(got) != 1 {
+	// The fixture's template and the portal's Raw MT template.
+	if got := testutil.DecodeData[[]publicapi.Template](t, rec); len(got) != 2 ||
+		!slices.ContainsFunc(got, func(tp publicapi.Template) bool { return tp.ID == f.ids["templateID"] }) {
 		t.Fatalf("templates = %+v", got)
 	}
 	tpl := fmt.Sprintf("/api/v1/templates/%d", f.ids["templateID"])
@@ -193,7 +197,8 @@ func TestIntegrationV1_MembersAndInvites(t *testing.T) {
 
 	rec := c.do(http.MethodGet, "/api/v1/members", nil, f.key(t, "project_manager"))
 	wantStatus(t, rec, http.StatusOK)
-	if got := testutil.DecodeData[[]publicapi.Member](t, rec); len(got) != 5 {
+	// One member per role and the fixture's spare linguist.
+	if got := testutil.DecodeData[[]publicapi.Member](t, rec); len(got) != len(roles)+1 {
 		t.Fatalf("members = %+v", got)
 	}
 
@@ -278,13 +283,13 @@ func TestIntegrationV1_AIConfiguration(t *testing.T) {
 	// An engine needs a real connection.
 	rec = c.do(http.MethodPost, "/api/v1/ai/engines", map[string]any{"name": "No key", "token_id": 999999}, admin())
 	wantStatus(t, rec, http.StatusBadRequest)
-	rec = c.do(http.MethodPost, "/api/v1/ai/engines", map[string]any{"name": "Native review", "token_id": f.ids["tokenID"], "model": testutil.MockExtensionID}, admin())
+	rec = c.do(http.MethodPost, "/api/v1/ai/engines", map[string]any{"name": "Native review", "token_id": f.ids["tokenID"], "model": apptest.MockExtensionID}, admin())
 	wantStatus(t, rec, http.StatusCreated)
 	e := testutil.DecodeData[publicapi.AIEngine](t, rec)
 	if e.Name != "Native review" || e.Purpose != "qe_ape" || len(e.Rows) != 1 || e.Rows[0].TokenID == nil || *e.Rows[0].TokenID != f.ids["tokenID"] {
 		t.Fatalf("engine = %+v", e)
 	}
-	rec = c.do(http.MethodPut, fmt.Sprintf("/api/v1/ai/engines/%d", e.ID), map[string]any{"name": "Native review 2", "enabled": false, "token_id": f.ids["tokenID"], "model": testutil.MockExtensionID}, admin())
+	rec = c.do(http.MethodPut, fmt.Sprintf("/api/v1/ai/engines/%d", e.ID), map[string]any{"name": "Native review 2", "enabled": false, "token_id": f.ids["tokenID"], "model": apptest.MockExtensionID}, admin())
 	wantStatus(t, rec, http.StatusOK)
 	if got := testutil.DecodeData[publicapi.AIEngine](t, rec); got.ID != e.ID || got.Name != "Native review 2" || got.Enabled || len(got.Rows) != 1 {
 		t.Fatalf("replaced engine = %+v", got)

@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // fakeAPIEnqueuer satisfies api.TaskEnqueuer. EnqueuePipeline is a no-op
@@ -51,7 +52,7 @@ func TestHandleCreateAnalysis_HappyPath(t *testing.T) {
 	}
 
 	enq := &fakeAPIEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 
 	body := map[string]any{
 		"name":    "test analysis",
@@ -112,7 +113,7 @@ func TestHandleCreateAnalysis_GateBlocksPrePipelineJobs(t *testing.T) {
 	}
 
 	enq := &fakeAPIEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 
 	body := map[string]any{"job_ids": []int64{jobReady.ID, jobNotReady.ID}}
 	rec := testutil.DoRequest(t, router, http.MethodPost,
@@ -145,7 +146,7 @@ func TestHandleCreateAnalysis_GateSkippedWhenNoPhasesEnabled(t *testing.T) {
 	}
 
 	enq := &fakeAPIEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 
 	body := map[string]any{"job_ids": []int64{job.ID}}
 	rec := testutil.DoRequest(t, router, http.MethodPost,
@@ -172,7 +173,7 @@ func TestHandleCreateAnalysis_RejectsCrossProjectJob(t *testing.T) {
 	}
 
 	enq := &fakeAPIEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 
 	body := map[string]any{"job_ids": []int64{jobB.ID}}
 	rec := testutil.DoRequest(t, router, http.MethodPost,
@@ -194,7 +195,7 @@ func TestHandleCreateAnalysis_TenantIsolation(t *testing.T) {
 	fileB := testutil.SeedFile(t, q, projectB.ID, "b.txt", db.FileFormatTxt)
 	jobB := testutil.SeedJob(t, q, fileB.ID, "de")
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	body := map[string]any{"job_ids": []int64{jobB.ID}}
 	rec := testutil.DoRequest(t, router, http.MethodPost,
@@ -224,7 +225,7 @@ func TestHandleListAndGet(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// List
 	listRec := testutil.DoRequest(t, router, http.MethodGet,
@@ -289,7 +290,7 @@ func TestHandleCreateAnalysis_EnqueueFailureHidesInternalError(t *testing.T) {
 	}
 
 	enq := &failingAPIEnqueuer{err: errors.New("dial tcp 10.0.0.7:6379: connect: connection refused")}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 	rec := testutil.DoRequest(t, router, http.MethodPost,
 		fmt.Sprintf("/api/projects/%d/analyses", project.ID),
 		map[string]any{"name": "enqueue fails", "job_ids": []int64{job.ID}}, user.ID, tenant.ID)

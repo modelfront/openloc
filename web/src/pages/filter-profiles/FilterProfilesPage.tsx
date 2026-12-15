@@ -1,8 +1,9 @@
-// FilterProfilesPage — the Filter profiles tab of File configurations: named
+// FilterProfilesPage — the File import settings tab of File configurations: named
 // import options for one file format (HTML, Excel, JSON, PO, plain text,
-// XML). Projects and templates pick one per format; the org default of a
-// format is what a new project or template without a template starts with.
-// The built-ins are read-only; owners, admins and project managers copy one to
+// Markdown, XML), in one table with a group row per format, closed at first.
+// Projects and templates pick one per format; the org default of a format is
+// what a new project or template without a template starts with.
+// The built-ins are read-only; owners, admins and project managers duplicate one to
 // make their own, edit it, delete their own and set the org defaults.
 // Linguists never see this page.
 
@@ -13,23 +14,26 @@ import { deleteFilterProfile, getMe, setFilterProfileDefault, type FilterProfile
 import { queryKeys } from '../../lib/query-keys'
 import { isManagerRole } from '../../lib/roles'
 import { sortFilterProfiles } from '../../lib/filter-options'
-import { FILTER_FORMATS, FILTER_FORMAT_EXTENSIONS, FILTER_FORMAT_LABELS, FILTER_FORMAT_NOTES, type FilterFormat } from '../../lib/filter-formats'
-import { SectionInfo } from '@/components/ui/section-info'
-import { TextLink } from '@/components/ui/text-link'
-import { profileLabel } from '@/lib/segmentation'
-import { useFilterProfiles } from '../../hooks/useFilterProfiles'
+import { isFilterFormat, SUPPORTED_FORMATS_DOC_PATH, type FilterFormat } from '../../lib/filter-formats'
+import { orgDefaultInEffect, useFilterProfiles } from '../../hooks/useFilterProfiles'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
+import { useNameMatch } from '../../hooks/use-name-match'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { EmptyState } from '@/components/layout/EmptyState'
-import { SlimCollapsibleSection } from '@/components/layout/SlimCollapsibleSection'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
+import { AssetFilterBar } from '@/components/list'
 import { CreateButton } from '@/components/ui/create-button'
-import { DataTable } from '@/components/ui/data-table'
+import { DataTable, type DataTableGroupBy } from '@/components/ui/data-table'
+import { listTableClass } from '@/components/list/list-row'
+import { TextLink } from '@/components/ui/text-link'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { FilterFormatGroupRow } from '@/components/filter-profiles/FilterFormatGroupRow'
 import { FILTER_PROFILE_COLUMNS, type FilterProfileTableMeta } from '@/components/filter-profiles/profile-columns'
 import { FileConfigurationsPageFrame } from '../file-configurations/FileConfigurationsPageFrame'
 import { FILTER_PROFILES_PATH } from './filter-profile-paths'
+
+const formatOf = (p: FilterProfile) => p.format
 
 export default function FilterProfilesPage() {
   const navigate = useNavigate()
@@ -37,11 +41,15 @@ export default function FilterProfilesPage() {
   const canWrite = isManagerRole(me?.role)
   const { profiles, isLoading, error, refetch } = useFilterProfiles()
   const [deleteTarget, setDeleteTarget] = useState<FilterProfile | null>(null)
+  const [search, setSearch] = useState('')
+  const [regex, setRegex] = useState(false)
+  // The formats whose group is open; every group starts closed.
+  const [openFormats, setOpenFormats] = useState<ReadonlySet<string>>(new Set())
 
   const deleteMut = useMutationWithToast({
     mutationFn: (p: FilterProfile) => deleteFilterProfile(p.id),
-    successMessage: 'Filter profile deleted',
-    errorMessage: 'Failed to delete the filter profile',
+    successMessage: 'File configuration deleted',
+    errorMessage: 'Failed to delete the file configuration',
     // Projects that used it go back to the format's Default.
     invalidateKeys: [queryKeys.filterProfiles.all, queryKeys.project.allSettings],
   })
@@ -56,83 +64,99 @@ export default function FilterProfilesPage() {
     invalidateKeys: [queryKeys.filterProfiles.all],
   })
 
+  // Format by format in their order, each with its built-ins, then the org's own.
+  const rows = useMemo(() => sortFilterProfiles(profiles.filter(p => isFilterFormat(p.format))), [profiles])
+  const formats = useMemo(() => [...new Set(rows.map(formatOf))], [rows])
+  // The org default in effect per format: the one set, else the format's Default built-in.
+  const defaults = useMemo(() => new Map(formats.flatMap(format => {
+    const inEffect = orgDefaultInEffect(rows.filter(p => p.format === format))
+    return inEffect ? [[format, inEffect] as const] : []
+  })), [formats, rows])
+  const defaultIds = useMemo(() => new Set([...defaults.values()].map(p => p.id)), [defaults])
+  // The list is fetched whole, so the name search filters it here, in the
+  // browser.
+  const labels = useMemo(() => rows.map(p => ({ name: p.name })), [rows])
+  const name = useNameMatch(labels, search, regex)
+  const searching = search.trim() !== ''
+  // Undefined while a regex search has no answer yet: not "no match".
+  const shown = useMemo(() => {
+    const match = name.match
+    return match && rows.filter(p => match(p.name))
+  }, [rows, name.match])
   const meta: FilterProfileTableMeta = {
     canWrite,
+    defaultIds,
     busy: deleteMut.isPending || defaultMut.isPending,
     onCopy: p => navigate(`${FILTER_PROFILES_PATH}/new?from=${p.id}`),
     onDelete: p => setDeleteTarget(p),
     onOrgDefault: (p, on) => defaultMut.mutate({ p, on }),
   }
-  // The formats in their order, each with its built-ins, then the org's own.
-  const sections = useMemo(() => {
-    const sorted = sortFilterProfiles(profiles)
-    return FILTER_FORMATS
-      .map(format => ({ format, rows: sorted.filter(p => p.format === format) }))
-      .filter(s => s.rows.length > 0)
-  }, [profiles])
-  // Every format starts closed; a click, or Expand all / Collapse all, opens it.
-  const [openOverride, setOpenOverride] = useState<Partial<Record<FilterFormat, boolean>>>({})
-  const isOpen = (format: FilterFormat) => openOverride[format] ?? false
-  const allOpen = sections.every(s => isOpen(s.format))
-  const setAll = (open: boolean) => setOpenOverride(Object.fromEntries(sections.map(s => [s.format, open])))
+  const allOpen = formats.every(f => openFormats.has(f))
+  const groupBy = useMemo<DataTableGroupBy<FilterProfile>>(() => {
+    const toggle = (format: string) => setOpenFormats(open => {
+      const next = new Set(open)
+      if (!next.delete(format)) next.add(format)
+      return next
+    })
+    // A search opens every format that has a match.
+    const isOpen = (format: string) => searching || openFormats.has(format)
+    return {
+      key: formatOf,
+      closed: format => !isOpen(format),
+      onToggle: toggle,
+      header: (format, groupRows) => (
+        <FilterFormatGroupRow format={format as FilterFormat} count={groupRows.length} orgDefault={defaults.get(format)}
+          open={isOpen(format)} onToggle={() => toggle(format)} />
+      ),
+    }
+  }, [openFormats, searching, defaults])
 
   return (
     <FileConfigurationsPageFrame
       actions={canWrite && (
         <CreateButton onClick={() => navigate(`${FILTER_PROFILES_PATH}/new`)} data-testid="filter-profile-new">
-          New filter profile
+          New file configuration
         </CreateButton>
       )}
     >
       <TooltipProvider delay={200}>
         {isLoading ? <LoadingPlaceholder /> : error ? (
-          <LoadFailed what="filter profiles" error={error} onRetry={() => refetch()} />
-        ) : sections.length === 0 ? (
-          <EmptyState message="No filter profiles yet." />
+          <LoadFailed what="file configurations" error={error} onRetry={() => refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState message="No file configurations yet." />
         ) : (
-          // One collapsible section per format; the closed heading still names
-          // the format's files and its org default.
-          <div className="text-sm" data-guide="filter_profiles.list">
-            <div className="mb-2 flex justify-end">
-              <TextLink onClick={() => setAll(!allOpen)} data-testid="filter-profiles-expand-all">
-                {allOpen ? 'Collapse all' : 'Expand all'}
+          <div className="text-sm">
+            <AssetFilterBar total={rows.length} search={search} onSearchChange={setSearch}
+              placeholder="Search file configurations..." searchTestId="filter-profile-list-search"
+              regex={{ value: regex, onChange: setRegex, testId: 'filter-profile-filter-regex', error: name.error }}
+              // A search already opens every format it shows.
+              end={!searching && (
+                <TextLink onClick={() => setOpenFormats(allOpen ? new Set() : new Set(formats))} data-testid="filter-profiles-expand-all">
+                  {allOpen ? 'Collapse all' : 'Expand all'}
+                </TextLink>
+              )} />
+            {shown ? (
+              <div className={listTableClass} data-guide="filter_profiles.list">
+                <DataTable columns={FILTER_PROFILE_COLUMNS} data={shown} groupBy={groupBy}
+                  emptyMessage="No file configurations match the search."
+                  meta={meta as unknown as Record<string, unknown>}
+                  onRowClick={p => navigate(`${FILTER_PROFILES_PATH}/${p.id}`)} rowClassName="cursor-pointer"
+                  rowTestId={p => `filter-profile-row-${p.id}`} />
+              </div>
+            ) : <LoadingPlaceholder />}
+            <p className="mt-2 text-xs">
+              <TextLink to={SUPPORTED_FORMATS_DOC_PATH} newTab data-testid="supported-file-types-link">
+                Complete list of supported file types
               </TextLink>
-            </div>
-            {/* Grouped sections draw their card edges from first/last child: their own parent. */}
-            <div>
-              {sections.map(({ format, rows }) => {
-                const orgDefault = rows.find(p => p.org_default)
-                return (
-                  <SlimCollapsibleSection key={format} title={FILTER_FORMAT_LABELS[format]} size="compact" variant="grouped"
-                    toggleLabel={rows.length === 1 ? '1 profile' : `${rows.length} profiles`}
-                    open={isOpen(format)}
-                    onOpenChange={open => setOpenOverride(o => ({ ...o, [format]: open }))}
-                    info={
-                      <>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {FILTER_FORMAT_EXTENSIONS[format]}{orgDefault && ` · Org default: ${profileLabel(orgDefault)}`}
-                        </span>
-                        {FILTER_FORMAT_NOTES[format] && (
-                          <SectionInfo label={`About ${FILTER_FORMAT_LABELS[format]} files`} size="sm">{FILTER_FORMAT_NOTES[format]}</SectionInfo>
-                        )}
-                      </>
-                    }
-                    data-testid={`filter-profile-section-${format}`}>
-                    <DataTable columns={FILTER_PROFILE_COLUMNS} data={rows} meta={meta as unknown as Record<string, unknown>} hideHeader
-                      onRowClick={p => navigate(`${FILTER_PROFILES_PATH}/${p.id}`)} rowClassName="cursor-pointer"
-                      rowTestId={p => `filter-profile-row-${p.id}`} />
-                  </SlimCollapsibleSection>
-                )
-              })}
-            </div>
+            </p>
           </div>
         )}
       </TooltipProvider>
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={open => !open && setDeleteTarget(null)}
-        title={`Delete filter profile "${deleteTarget?.name}"?`}
-        description="Projects that use it go back to the format's Default profile for their next uploads. Files already uploaded keep how they were read."
+        title={`Delete file configuration "${deleteTarget?.name}"?`}
+        description="Projects that use it go back to the format's Default configuration for their next uploads. Files already uploaded keep how they were read."
         onConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget)}
         testId="filter-profile-delete-confirm"
       />

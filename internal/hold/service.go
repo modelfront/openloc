@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
@@ -104,6 +105,7 @@ func (s *Service) Acquire(ctx context.Context, tenantID, userID, jobID, translat
 		row, err := s.q.AcquireHold(ctx, db.AcquireHoldParams{
 			TranslationID: translationID, TenantID: tenantID, JobID: jobID,
 			UserID: userID, TabID: tabID, TtlSeconds: int32(TTL / time.Second),
+			VendorTenantID: auth.ActingVendorID(ctx),
 		})
 		if err == nil {
 			held = &row
@@ -155,9 +157,13 @@ func (s *Service) Release(ctx context.Context, tenantID, userID, translationID i
 	})
 }
 
-// List returns the live holds in a job.
-func (s *Service) List(ctx context.Context, tenantID int64, jobIDs []int64) ([]Holder, error) {
-	rows, err := s.q.ListJobHolds(ctx, db.ListJobHoldsParams{JobIds: jobIDs, TenantID: tenantID})
+// List returns the live holds in the scope's jobs, on the rows its view tasks
+// hold when it names some.
+func (s *Service) List(ctx context.Context, tenantID int64, scope Scope) ([]Holder, error) {
+	rows, err := s.q.ListJobHolds(ctx, db.ListJobHoldsParams{
+		JobIds: scope.JobIDs, TenantID: tenantID, ShowEmails: auth.ShowsEmails(ctx), ViewerVendorID: auth.ActingVendorID(ctx),
+		ViewTaskIds: scope.ViewTasks,
+	})
 	if err != nil {
 		return nil, err
 	}

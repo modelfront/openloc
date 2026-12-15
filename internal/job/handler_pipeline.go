@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
 	"openloc/internal/projectevents"
+	"openloc/internal/reviewdoc"
 	"openloc/internal/segmentbulk"
 	"openloc/internal/suggestion"
 	"openloc/internal/taskedit"
@@ -69,6 +71,10 @@ func (h *Handler) runPhases(w http.ResponseWriter, r *http.Request, phases pipel
 	}
 	if res.Stopped {
 		httputil.JSON(w, http.StatusOK, map[string]any{"message": label + " stopped", "job_id": job.ID, "stopped": true})
+		return
+	}
+	if res.Waiting {
+		httputil.JSON(w, http.StatusOK, map[string]any{"message": label + " waits for the next day", "job_id": job.ID, "waiting": true})
 		return
 	}
 	resp := taskedit.WithReopened(map[string]any{"message": label + " complete", "job_id": job.ID, "held": res.Held}, res.TaskReopened)
@@ -212,6 +218,9 @@ func (h *Handler) HandleMTPreview(w http.ResponseWriter, r *http.Request) {
 	if tid, err := strconv.ParseInt(r.URL.Query().Get("translation_id"), 10, 64); err == nil {
 		translationID = tid
 	}
+	if !h.customerPreviewAllowed(w, r, translationID, sourceText) {
+		return
+	}
 	res, err := h.MTPreview(r.Context(), auth.TenantIDFromContext(r.Context()), job, sourceLang, sourceText, translationID)
 	if err != nil {
 		// A pair the catalog refuses or a vendor rejecting the key is the
@@ -243,6 +252,46 @@ func (h *Handler) HandleMTPreview(w http.ResponseWriter, r *http.Request) {
 		body["insert_token"] = token
 	}
 	httputil.JSON(w, http.StatusOK, body)
+}
+
+// customerPreviewAllowed holds a customer's MT preview to a segment of
+// their own request, with that segment's own source: the preview is not a
+// free text box onto the org's engines (the portal's metered translate call
+// is). Other roles pass. On refusal it writes the response and returns false.
+func (h *Handler) customerPreviewAllowed(w http.ResponseWriter, r *http.Request, translationID int64, sourceText string) bool {
+	ctx := r.Context()
+	if auth.RoleFromContext(ctx) != auth.RoleCustomer {
+		return true
+	}
+	if translationID == 0 {
+		httputil.BadRequest(w, "translation_id required")
+		return false
+	}
+	ok, err := auth.LinguistMayAccessTranslation(ctx, h.queries, translationID)
+	if err != nil {
+		httputil.ServiceError(w, fmt.Errorf("verify translation: %w", err), "verify", "translation")
+		return false
+	}
+	if !ok {
+		httputil.Error(w, http.StatusForbidden, "translation is not part of your assigned work")
+		return false
+	}
+	// Internal: the gate above checked the translation is theirs.
+	tr, err := h.queries.GetTranslation(ctx, translationID)
+	if err != nil {
+		httputil.ServiceError(w, fmt.Errorf("get translation: %w", err), "fetch", "translation")
+		return false
+	}
+	seg, err := h.queries.GetSegment(ctx, tr.SegmentID)
+	if err != nil {
+		httputil.ServiceError(w, fmt.Errorf("get segment: %w", err), "fetch", "segment")
+		return false
+	}
+	if strings.TrimSpace(seg.SourceText) != sourceText {
+		httputil.BadRequest(w, "source_text must be the segment's source")
+		return false
+	}
+	return true
 }
 
 // engineNameFromDetails extracts engine_name from a translation_history
@@ -280,6 +329,10 @@ func (h *Handler) HandleAIStep(w http.ResponseWriter, r *http.Request) {
 		httputil.JSON(w, http.StatusOK, map[string]any{"message": "ai-step stopped", "job_id": job.ID, "stopped": true})
 		return
 	}
+	if res.Waiting {
+		httputil.JSON(w, http.StatusOK, map[string]any{"message": "ai-step waits for the next day", "job_id": job.ID, "waiting": true})
+		return
+	}
 	writeAIStepResponse(w, job.ID, res.AIStepResult)
 }
 
@@ -293,7 +346,7 @@ func aiStepSkipMessage(reason pipeline.PhaseSkipReason) string {
 	case pipeline.PhaseSkipNoExtensions:
 		return "custom providers are not available on this server — ask your administrator to set AI_SECRETS_KEY"
 	case pipeline.PhaseSkipNoProvider:
-		return "this step's AI provider is not connected (or the engine row has no model) — check AI settings → Providers"
+		return "this step's AI provider is not connected (or the engine row has no model) — add its key under Integrations"
 	}
 	return ""
 }
@@ -306,6 +359,8 @@ func writeAIStepResponse(w http.ResponseWriter, jobID int64, res pipeline.AIStep
 		"auto_approved": res.AutoApproved,
 		"needs_review":  res.NeedsReview,
 		"commented":     res.Commented,
+		"scored":        res.Scored,
+		"summary":       res.Summary(),
 	}
 	if res.SkipReason == pipeline.PhaseSkipNoSegments {
 		resp["skip_reason"] = string(pipeline.PhaseSkipNoSegments)
@@ -316,10 +371,12 @@ func writeAIStepResponse(w http.ResponseWriter, jobID int64, res pipeline.AIStep
 // HandleExport serves the job-level export endpoint. Default behavior:
 // source-format mirror (DOCX→DOCX, etc.). `?format=xliff` emits a
 // bilingual XLIFF 1.2 document for hand-off to external translators in
-// other CAT tools. The bilingual format is
-// the same one served by GET /api/files/{fileID}/export — kept
-// symmetric so users get consistent behavior whether they navigate from
-// the file detail page or from the CAT editor.
+// other CAT tools; `?format=sdlxliff` the SDLXLIFF for Trados;
+// `?format=review_docx` and `?format=review_xlsx` the Word and Excel review
+// files for a reviewer without a CAT tool (`include_locked=false` leaves
+// locked segments out).
+// The bilingual formats match GET /api/files/{fileID}/export, so the file
+// page and the CAT editor download the same file.
 func (h *Handler) HandleExport(w http.ResponseWriter, r *http.Request) {
 	job, sourceLang, err := h.resolveJob(r)
 	if err != nil {
@@ -337,6 +394,9 @@ func (h *Handler) HandleExport(w http.ResponseWriter, r *http.Request) {
 				httputil.BadRequest(w, msg)
 				return
 			}
+			if httputil.WriteCodedError(w, err) {
+				return
+			}
 			logging.Error(r.Context(), err, "job export failed", "job-export-failed", logging.JobID(job.ID))
 			httputil.ServerError(w, "export", "file")
 			return
@@ -347,20 +407,60 @@ func (h *Handler) HandleExport(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		httputil.SetAttachmentFilename(w, pipeline.SourceExportFilename(filename, job.TargetLanguage))
 		w.Write(data)
-	case "xliff":
-		data, filename, err := h.pipeline.ExportBilingualXLIFF(r.Context(), tenantID, job.FileID, sourceLang, job.TargetLanguage)
+	case "xliff", "sdlxliff":
+		export, label, action := h.pipeline.ExportBilingualXLIFF, "bilingual XLIFF", "job-xliff-export-failed"
+		if format == "sdlxliff" {
+			export, label, action = h.pipeline.ExportBilingualSDLXLIFF, "SDLXLIFF", "job-sdlxliff-export-failed"
+		}
+		data, filename, err := export(r.Context(), tenantID, job.FileID, sourceLang, job.TargetLanguage)
 		if err != nil {
-			logging.Error(r.Context(), err, "bilingual XLIFF export failed", "job-xliff-export-failed", logging.JobID(job.ID))
-			httputil.ServerError(w, "export", "bilingual XLIFF")
+			logging.Error(r.Context(), err, label+" export failed", action, logging.JobID(job.ID))
+			httputil.ServerError(w, "export", label)
 			return
 		}
-		h.emitJobEvent(r.Context(), projectevents.TypeJobExported, job, map[string]any{"format": "xliff"})
+		h.emitJobEvent(r.Context(), projectevents.TypeJobExported, job, map[string]any{"format": format})
 		w.Header().Set("Content-Type", "application/x-xliff+xml")
 		httputil.SetAttachmentFilename(w, filename)
 		w.Write(data)
 	default:
-		httputil.BadRequest(w, fmt.Sprintf("unsupported format %q (expected: source, xliff)", format))
+		review, ok := reviewdoc.ParseFormat(format)
+		if !ok {
+			httputil.BadRequest(w, fmt.Sprintf("unsupported format %q (expected: %s)", format, pipeline.ExportFormatsList))
+			return
+		}
+		data, filename, err := h.pipeline.ExportReview(r.Context(), tenantID, job.FileID, sourceLang, job.TargetLanguage, review, pipeline.IncludeLocked(r))
+		if err != nil {
+			if msg, ok := pipeline.UserExportMessage(err); ok {
+				httputil.BadRequest(w, msg)
+				return
+			}
+			logging.Error(r.Context(), err, "review file export failed", "job-review-docx-export-failed", logging.JobID(job.ID),
+				logging.Label("format", format))
+			httputil.ServerError(w, "export", "review file")
+			return
+		}
+		h.emitJobEvent(r.Context(), projectevents.TypeJobExported, job, map[string]any{"format": format})
+		w.Header().Set("Content-Type", review.ContentType())
+		httputil.SetAttachmentFilename(w, filename)
+		w.Write(data)
 	}
+}
+
+// customerMayComplete holds a customer to completing their request once its
+// workflow is done (the task their edit reopened, then advanced): never while
+// the MT step is open. Other roles pass.
+func (h *Handler) customerMayComplete(ctx context.Context, jobID int64) error {
+	if auth.RoleFromContext(ctx) != auth.RoleCustomer {
+		return nil
+	}
+	_, err := h.queries.GetActiveStepForJob(ctx, jobID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("get active step: %w", err)
+	}
+	return httputil.NewForbiddenError("Complete the task in the editor first.")
 }
 
 // HandleComplete marks a job completed and writes its approved segments to TM.
@@ -368,6 +468,9 @@ func (h *Handler) HandleComplete(w http.ResponseWriter, r *http.Request) {
 	job, sourceLang, err := h.resolveJob(r)
 	if err != nil {
 		httputil.NotFound(w, "job")
+		return
+	}
+	if httputil.ServiceError(w, h.customerMayComplete(r.Context(), job.ID), "complete", "job") {
 		return
 	}
 	res, err := h.CompleteJob(r.Context(), auth.TenantIDFromContext(r.Context()), auth.UserIDFromContext(r.Context()), job, sourceLang)

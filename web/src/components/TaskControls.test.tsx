@@ -18,7 +18,7 @@ import { TaskActions, TaskDeadlineChip, TaskNotes, TaskStepChip, type TaskAction
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { chipSurfaceClass, chipVariants } from '@/components/ui/chip'
 import { buttonVariants } from '@/components/ui/button'
-import type { JobStepAssignment } from '../api'
+import type { JobStepAssignment, TaskPart } from '../api'
 import { taskStepTooltip, type CurrentTask, type TaskMode } from '../lib/current-task'
 import { makeJob } from '@/test/fixtures/job'
 
@@ -60,6 +60,23 @@ describe('TaskActions', () => {
     expect(button(/re-run/i)).toBeNull()
   })
 
+  it('a task joined in a view: Complete step is off and does nothing', async () => {
+    const props = renderActions({ mode: 'editable', step: step() }, { completeBlocked: 'In a view.' })
+    const complete = button(/^complete step →$/i)!
+    expect(complete).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(complete)
+    expect(props.onComplete).not.toHaveBeenCalled()
+  })
+
+  it("says Deliver when completing is delivering a vendor's handed-in task", async () => {
+    const props = renderActions({ mode: 'editable', step: step() }, { isFinalStep: true, deliver: true })
+    expect(button(/complete/i)).toBeNull()
+    // Delivery is blue, as a delivered task is.
+    expect(button(/^deliver ✓$/i)).toHaveClass('bg-blue-600')
+    await userEvent.click(button(/^deliver ✓$/i)!)
+    expect(props.onComplete).toHaveBeenCalledTimes(1)
+  })
+
   it('editable with nowhere to send the job back: no Reject; on the final step: Complete final step', () => {
     renderActions({ mode: 'editable', step: step({ step_order: 0 }) }, { isFinalStep: true, canReject: false })
     expect(button(/reject/i)).toBeNull()
@@ -93,6 +110,12 @@ describe('TaskActions', () => {
     expect(screen.getByText('Completed')).toBeInTheDocument()
     expect(screen.getByText('Read-only')).toBeInTheDocument()
     expect(screen.queryByText(/reopen/i)).toBeNull()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('archived: the Archived chip and nothing to click, even on a task in progress', () => {
+    renderActions({ mode: 'archived', step: step() }, { isFinalStep: true })
+    expect(screen.getByTestId('project-archived')).toHaveTextContent('Archived')
     expect(screen.queryAllByRole('button')).toHaveLength(0)
   })
 
@@ -131,6 +154,38 @@ describe('TaskActions', () => {
 
 describe('TaskNotes', () => {
   const steps = [step({ id: 1, step_order: 0, step_name: 'Translation', status: 'completed' }), step()]
+
+  it('waiting for a retry: names what is retried and gives the last attempt\'s error', () => {
+    const reason = 'The AI step could not complete: OpenAI is limiting requests. Wait a minute and try again.'
+    const task: CurrentTask = { mode: 'automation_running', step: step() }
+    render(<TaskNotes task={task} steps={steps} pipeline={{ label: 'Retrying AI step after an error', color: 'yellow', pulse: true, retryReason: reason }} />)
+    const note = screen.getByTestId('task-retry-note')
+    expect(note).toHaveTextContent('Retrying AI step after an error')
+    expect(note).toHaveTextContent(reason)
+    expect(note).toHaveClass(...chipSurfaceClass('yellow').split(' '))
+    expect(screen.queryByTestId('task-error')).toBeNull()
+    cleanup()
+    // A run with no failed attempt behind it has nothing to explain.
+    render(<TaskNotes task={task} steps={steps} pipeline={{ label: 'Translating 5 / 100', color: 'blue', pulse: true }} />)
+    expect(screen.queryByTestId('task-retry-note')).toBeNull()
+  })
+
+  it("sent back to a vendor's member: shows the comment on their own task, since they are given no reason", () => {
+    // What a vendor's linguist gets: the step that sent the job back with its
+    // reason blanked, and the comment passed on with their task.
+    const mine = step({ id: 1, step_order: 0, step_name: 'Translation', vendor_return_note: 'Please make the greeting warmer' })
+    const sent = [mine, step({ id: 3, step_order: 1, step_name: 'Review', status: 'rejected', rejection_reason: '' })]
+    render(<TaskNotes task={{ mode: 'editable', step: mine }} steps={sent} />)
+    const note = screen.getByTestId('task-sent-back')
+    expect(note).toHaveTextContent('Sent back from Review')
+    expect(note).toHaveTextContent('Please make the greeting warmer')
+    cleanup()
+    // With the reason in hand (a manager), the reason is the banner: one banner, not two.
+    const withReason = [mine, step({ id: 3, step_order: 1, step_name: 'Review', status: 'rejected', rejection_reason: 'The tone is too formal' })]
+    render(<TaskNotes task={{ mode: 'editable', step: mine }} steps={withReason} />)
+    expect(screen.getAllByTestId('task-sent-back')).toHaveLength(1)
+    expect(screen.getByTestId('task-sent-back')).toHaveTextContent('The tone is too formal')
+  })
 
   it('errored: shows the job\'s error, or a fallback without one', () => {
     render(<TaskNotes task={{ mode: 'errored', step: step() }} steps={steps} errorMessage="The MT engine did not respond." />)
@@ -175,34 +230,13 @@ describe('TaskNotes', () => {
     expect(screen.getByText(/Wrong terms/)).toBeInTheDocument()
   })
 
-  it('shows the hand-off note of the task in progress; the toggle hides and shows it', async () => {
-    render(<TaskNotes task={{ mode: 'editable', step: step({ handoff_note: 'Please check terminology' }) }} steps={steps} />)
-    const toggle = screen.getByRole('button', { name: /comment from the previous step/i })
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('task-handoff-note')).toHaveTextContent('Please check terminology')
-    await userEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('Please check terminology')).toBeNull()
-    await userEvent.click(toggle)
-    expect(screen.getByText('Please check terminology')).toBeInTheDocument()
-  })
-
-  it('no hand-off banner without a note, or once the task is no longer in progress', () => {
-    render(<TaskNotes task={{ mode: 'editable', step: step() }} steps={steps} />)
-    expect(screen.queryByTestId('task-handoff-note')).toBeNull()
-    cleanup()
-    render(<TaskNotes task={{ mode: 'read_only', step: step({ status: 'completed', handoff_note: 'Old note' }) }} steps={steps} />)
-    expect(screen.queryByTestId('task-handoff-note')).toBeNull()
-  })
-
   // Each banner is a surface carrying a state, so its background is the chip
   // palette's, not a local colour.
-  it.each<[string, 'red' | 'blue', () => void]>([
+  it.each<[string, 'red', () => void]>([
     ['task-error', 'red', () => render(<TaskNotes task={{ mode: 'errored', step: step() }} steps={steps} errorMessage="Failed." />)],
     ['task-sent-back', 'red', () => render(<TaskNotes task={{ mode: 'editable', step: step({ step_order: 0 }) }} steps={[
       step({ step_order: 0 }), step({ id: 3, step_order: 1, step_name: 'Review', status: 'rejected', rejection_reason: 'Wrong terms' }),
     ]} />)],
-    ['task-handoff-note', 'blue', () => render(<TaskNotes task={{ mode: 'editable', step: step({ handoff_note: 'Check terms' }) }} steps={steps} />)],
   ])('%s takes its surface from the %s chip palette', (testId, color, renderBanner) => {
     renderBanner()
     const banner = screen.getByTestId(testId)
@@ -211,13 +245,23 @@ describe('TaskNotes', () => {
 })
 
 describe('TaskDeadlineChip', () => {
-  const renderChip = (task: CurrentTask) => render(<TooltipProvider><TaskDeadlineChip task={task} /></TooltipProvider>)
+  const renderChip = (task: CurrentTask) => render(<TooltipProvider><TaskDeadlineChip task={task} myParts={{ limited: false, mine: [] }} /></TooltipProvider>)
 
   it('a human task in progress shows its deadline, with the date in a tooltip rather than a title', () => {
     renderChip({ mode: 'editable', step: step({ deadline: '2030-01-15T12:00:00Z' }) })
     const chip = screen.getByTestId('cat-step-deadline')
     expect(chip).toHaveTextContent(/^Due /)
     expect(chip).not.toHaveAttribute('title')
+  })
+
+  it('shows a linguist the due date of their part of a split task, not the task\'s', () => {
+    const part = (deadline: string | null) => ({ deadline, status: 'open' }) as TaskPart
+    const task: CurrentTask = { mode: 'editable', step: step({ deadline: null }) }
+    const { rerender } = render(<TooltipProvider><TaskDeadlineChip task={task} myParts={{ limited: true, mine: [part('2030-01-15T12:00:00Z')] }} /></TooltipProvider>)
+    expect(screen.getByTestId('cat-step-deadline')).toHaveTextContent(/^Due /)
+    // A manager (not limited to parts) reads the task's own deadline.
+    rerender(<TooltipProvider><TaskDeadlineChip task={task} myParts={{ limited: false, mine: [part('2030-01-15T12:00:00Z')] }} /></TooltipProvider>)
+    expect(screen.getByTestId('cat-step-deadline')).toHaveTextContent('No due date')
   })
 
   it('no deadline chip on an AI step, or once the task is no longer in progress', () => {
@@ -280,6 +324,12 @@ describe('taskStepTooltip', () => {
     const s = step({ assignee_name: 'Ana', deadline: '2026-10-03T12:00:00Z' })
     expect(taskStepTooltip({ mode: 'editable', step: s }, s, job, false)).toBe('In progress — assigned to Ana')
     expect(taskStepTooltip({ mode: 'editable', step: s }, s, job, true)).toMatch(/^In progress — assigned to Ana\. Final step/)
+  })
+
+  it("an archived project's task is read-only until someone unarchives it, whatever the step", () => {
+    const s = step({ assignee_name: 'Ana' })
+    expect(taskStepTooltip({ mode: 'archived', step: s }, s, job, true)).toBe('Archived — read-only until the project is unarchived')
+    expect(taskStepTooltip({ mode: 'archived', step: ai }, ai, job, false)).toBe('Archived — read-only until the project is unarchived')
   })
 
   it('names the failed automation, or falls back when the phase is unknown', () => {

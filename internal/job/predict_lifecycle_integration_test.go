@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The legacy POST /jobs/{id}/predict is replaced by the manager-gated
@@ -24,7 +25,7 @@ func TestIntegrationAIStep_NoEngineOnStep_Rejects(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIStepGuardCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@aistep.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "AIStep Guard", "en", []string{"de"})

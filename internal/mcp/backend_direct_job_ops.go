@@ -17,6 +17,7 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
 	"openloc/internal/ptr"
+	"openloc/internal/reviewdoc"
 	"openloc/internal/translation"
 	"openloc/internal/translationmemory"
 	"openloc/internal/workflow"
@@ -96,25 +97,51 @@ func (b *directBackend) ListJobSteps(ctx context.Context, in GetJobIn) (JobStepL
 			Status:           r.Status,
 			AssignedTo:       r.AssignedTo,
 			AssigneeName:     ptr.Deref(r.AssigneeName),
+			VendorOrgID:      r.VendorTenantID,
+			VendorOrgName:    r.VendorOrgName,
 			Deadline:         tsString(r.Deadline),
 			RejectionReason:  r.RejectionReason,
+			SentBackNote:     ptr.Deref(r.VendorReturnNote),
 			HandoffNote:      ptr.Deref(r.HandoffNote),
+			VendorAnswerView: VendorAnswerView{
+				VendorAnswer: ptr.Deref(r.VendorAnswer), VendorSentAt: tsString(r.VendorSentAt),
+				VendorProposedDeadline: tsString(r.VendorProposedDeadline),
+				DeclinedByVendorName:   r.DeclinedByVendorName, VendorDeclineReason: ptr.Deref(r.VendorDeclineReason),
+			},
 		})
 	}
 	return out, nil
 }
 
 func (b *directBackend) GetJobAnalysis(ctx context.Context, in GetJobIn) (JobAnalysis, error) {
-	s, j, _, err := b.resolvedJob(ctx, in.JobID)
+	_, j, _, err := b.resolvedJob(ctx, in.JobID)
 	if err != nil {
 		return JobAnalysis{}, err
 	}
 	tenantID, _ := scope(ctx)
-	a, err := s.Jobs.Analysis(ctx, tenantID, j)
+	jc, err := b.q.GetJobForAnalysis(ctx, j.ID)
 	if err != nil {
 		return JobAnalysis{}, serviceErr(err, "job analysis")
 	}
-	return JobAnalysis{JobID: j.ID, Analysis: a}, nil
+	a, rows, ok, err := b.latestSavedAnalysis(ctx, tenantID, jc.ProjectID, &j.ID)
+	out := JobAnalysis{JobID: j.ID}
+	if err != nil || !ok {
+		return out, err
+	}
+	// The job's row only: whoever may open the job reads it, not the rest of
+	// the analysis.
+	if out.Weights, err = analysisWeights(a); err != nil {
+		return JobAnalysis{}, err
+	}
+	views, err := breakdownViews(rows, out.Weights != nil)
+	if err != nil {
+		return JobAnalysis{}, err
+	}
+	out.AnalysisID, out.CompletedAt = a.ID, tsString(a.CompletedAt)
+	if len(views) > 0 {
+		out.Breakdown = &views[0]
+	}
+	return out, nil
 }
 
 // segmentSource resolves the source text a lookup tool works on: a segment
@@ -180,6 +207,7 @@ func (b *directBackend) GetTMMatches(ctx context.Context, in SegmentSourceIn) (T
 	for _, h := range hits {
 		out.Matches = append(out.Matches, TMMatch{
 			Score: h.Score, Percent: h.Percent, SourceText: h.SourceText, TargetText: h.TargetText, TMName: h.TMName, TMID: h.TMID,
+			Pending: h.Pending, Reversed: h.Reversed, PlaceablesReplaced: h.PlaceablesReplaced,
 		})
 	}
 	return out, nil
@@ -195,7 +223,7 @@ func (b *directBackend) applyPhases(ctx context.Context, jobID int64, phases pip
 	if err != nil {
 		return PhaseRunResult{}, serviceErr(err, label)
 	}
-	return PhaseRunResult{JobID: j.ID, Stopped: res.Stopped, SkipReason: res.SkipReason, Held: res.Held}, nil
+	return PhaseRunResult{JobID: j.ID, Stopped: res.Stopped, Waiting: res.Waiting, SkipReason: res.SkipReason, Held: res.Held}, nil
 }
 
 func (b *directBackend) ApplyTM(ctx context.Context, in GetJobIn) (PhaseRunResult, error) {
@@ -212,10 +240,44 @@ func (b *directBackend) AssignJob(ctx context.Context, in AssignJobIn) (AssignRe
 		return AssignResult{}, err
 	}
 	tenantID, _ := scope(ctx)
-	if err := s.Jobs.AssignJob(ctx, tenantID, j.ID, in.UserID); err != nil {
+	to, err := workflow.DecodeTarget(in.UserID, in.VendorOrgID)
+	if err != nil {
 		return AssignResult{}, serviceErr(err, "assign job")
 	}
-	return AssignResult{JobID: j.ID, UserID: in.UserID}, nil
+	if err := s.Jobs.AssignJobTo(ctx, tenantID, j.ID, to); err != nil {
+		return AssignResult{}, serviceErr(err, "assign job")
+	}
+	return AssignResult{JobID: j.ID, UserID: in.UserID, VendorOrgID: in.VendorOrgID}, nil
+}
+
+func (b *directBackend) SaveJobToTM(ctx context.Context, in SaveJobToTMIn) (pipeline.TMSaveSummary, error) {
+	s, j, _, err := b.resolvedJob(ctx, in.JobID)
+	if err != nil {
+		return pipeline.TMSaveSummary{}, err
+	}
+	tenantID, _ := scope(ctx)
+	sum, err := s.Jobs.SaveJobToTM(ctx, tenantID, j, pipeline.TMSaveOptions{IncludeUnconfirmed: in.IncludeUnconfirmed})
+	if err != nil {
+		return pipeline.TMSaveSummary{}, serviceErr(err, "save job to TM")
+	}
+	return sum, nil
+}
+
+func (b *directBackend) SaveFileToTM(ctx context.Context, in SaveFileToTMIn) (pipeline.TMSaveSummary, error) {
+	s, err := b.jobServices()
+	if err != nil {
+		return pipeline.TMSaveSummary{}, err
+	}
+	f, err := b.fileRow(ctx, in.FileID)
+	if err != nil {
+		return pipeline.TMSaveSummary{}, err
+	}
+	tenantID, _ := scope(ctx)
+	sum, err := s.Jobs.SaveFileToTM(ctx, tenantID, f.ID, in.TargetLanguages, pipeline.TMSaveOptions{IncludeUnconfirmed: in.IncludeUnconfirmed})
+	if err != nil {
+		return pipeline.TMSaveSummary{}, serviceErr(err, "save file to TM")
+	}
+	return sum, nil
 }
 
 func (b *directBackend) AssignStep(ctx context.Context, in AssignStepIn) (AssignResult, error) {
@@ -224,10 +286,14 @@ func (b *directBackend) AssignStep(ctx context.Context, in AssignStepIn) (Assign
 		return AssignResult{}, err
 	}
 	tenantID, _ := scope(ctx)
-	if err := s.Workflow.AssignStep(ctx, tenantID, j.ID, in.StepAssignmentID, in.UserID); err != nil {
+	to, err := workflow.DecodeTarget(in.UserID, in.VendorOrgID)
+	if err != nil {
 		return AssignResult{}, serviceErr(err, "assign step")
 	}
-	return AssignResult{JobID: j.ID, UserID: in.UserID}, nil
+	if err := s.Workflow.AssignStepTo(ctx, tenantID, j.ID, in.StepAssignmentID, to); err != nil {
+		return AssignResult{}, serviceErr(err, "assign step")
+	}
+	return AssignResult{JobID: j.ID, UserID: in.UserID, VendorOrgID: in.VendorOrgID}, nil
 }
 
 func (b *directBackend) SetStepDeadline(ctx context.Context, in SetStepDeadlineIn) (StepDeadlineResult, error) {
@@ -248,6 +314,18 @@ func (b *directBackend) SetStepDeadline(ctx context.Context, in SetStepDeadlineI
 		return StepDeadlineResult{}, serviceErr(err, "set step deadline")
 	}
 	return StepDeadlineResult{StepAssignmentID: in.StepAssignmentID, Deadline: tsString(deadline)}, nil
+}
+
+func (b *directBackend) AnswerVendorDeadline(ctx context.Context, in AnswerVendorDeadlineIn) (VendorDeadlineAnswer, error) {
+	s, j, _, err := b.resolvedJob(ctx, in.JobID)
+	if err != nil {
+		return VendorDeadlineAnswer{}, err
+	}
+	tenantID, _ := scope(ctx)
+	if err := s.Workflow.AnswerVendorDeadline(ctx, tenantID, j.ID, in.StepAssignmentID, in.Approve); err != nil {
+		return VendorDeadlineAnswer{}, serviceErr(err, "answer vendor deadline")
+	}
+	return VendorDeadlineAnswer{StepAssignmentID: in.StepAssignmentID, Approved: in.Approve}, nil
 }
 
 // AdvanceStep completes the current step like the editor's Complete button:
@@ -272,11 +350,17 @@ func (b *directBackend) AdvanceStep(ctx context.Context, in AdvanceStepIn) (Adva
 				"Ask the user whether to complete the step anyway, then call again with allow_unconfirmed=true.", unconfirmed)
 	}
 	tenantID, userID := scope(ctx)
-	res, err := s.Workflow.Advance(ctx, tenantID, j.ID, actor(ctx), in.Comment)
+	res, err := s.Workflow.AdvanceExpecting(ctx, tenantID, j.ID, 0, actor(ctx), workflow.Completion{
+		Comment: in.Comment, HandIn: in.HandIn, ShareComments: in.ShareComments,
+	})
 	if err != nil {
 		return AdvanceStepResult{}, serviceErr(err, "advance step")
 	}
 	out := AdvanceStepResult{JobID: j.ID, Status: "advanced", UnconfirmedSegments: unconfirmed}
+	if res.HandedIn {
+		out.Status = "handed_in"
+		return out, nil
+	}
 	if !res.WorkflowCompleted {
 		out.NextStepAssignmentID = res.NextAssignmentID
 		if res.NextStep != nil {
@@ -285,23 +369,31 @@ func (b *directBackend) AdvanceStep(ctx context.Context, in AdvanceStepIn) (Adva
 		return out, nil
 	}
 	out.Status = "workflow_completed"
-	// Re-read: the advance cleared current_step_id, which CompleteJob keys on.
-	fresh, _, err := s.Jobs.ResolveJob(ctx, tenantID, j.ID)
+	out.JobCompleted, out.Warning, err = completeAfterLastStep(ctx, s, tenantID, userID, j.ID, srcLang)
 	if err != nil {
-		return AdvanceStepResult{}, fmt.Errorf("re-read job: %w", err)
+		return AdvanceStepResult{}, err
+	}
+	return out, nil
+}
+
+// completeAfterLastStep marks a job completed once its last step is done,
+// as the editor chains it. A refusal or failure is a warning for the model,
+// not an error: the step itself is complete.
+func completeAfterLastStep(ctx context.Context, s *JobOpsServices, tenantID, userID, jobID int64, srcLang string) (bool, string, error) {
+	// Re-read: the advance cleared current_step_id, which CompleteJob keys on.
+	fresh, _, err := s.Jobs.ResolveJob(ctx, tenantID, jobID)
+	if err != nil {
+		return false, "", fmt.Errorf("re-read job: %w", err)
 	}
 	if _, err := s.Jobs.CompleteJob(ctx, tenantID, userID, fresh, srcLang); err != nil {
 		var inv errInvalid
 		if mapped := serviceErr(err, "complete job"); errors.As(mapped, &inv) {
-			out.Warning = "the last step is complete, but the job was not marked completed: " + inv.Error()
-		} else {
-			logging.Error(ctx, err, "completing the job after the last step failed", "mcp-advance-complete-job-failed", logging.JobID(j.ID))
-			out.Warning = "the last step is complete, but marking the job completed failed; the error has been logged — the user can complete it from the editor"
+			return false, "the last step is complete, but the job was not marked completed: " + inv.Error(), nil
 		}
-		return out, nil
+		logging.Error(ctx, err, "completing the job after the last step failed", "mcp-advance-complete-job-failed", logging.JobID(jobID))
+		return false, "the last step is complete, but marking the job completed failed; the error has been logged — the user can complete it from the editor", nil
 	}
-	out.JobCompleted = true
-	return out, nil
+	return true, "", nil
 }
 
 func (b *directBackend) RejectStep(ctx context.Context, in RejectStepIn) (RejectStepResult, error) {
@@ -329,7 +421,7 @@ func (b *directBackend) RerunAIStep(ctx context.Context, in GetJobIn) (AIStepRun
 	if err != nil {
 		return AIStepRunResult{}, serviceErr(err, "ai step")
 	}
-	out := AIStepRunResult{JobID: j.ID, Stopped: res.Stopped, Total: res.Total, AutoApproved: res.AutoApproved, NeedsReview: res.NeedsReview, Commented: res.Commented}
+	out := AIStepRunResult{JobID: j.ID, Stopped: res.Stopped, Waiting: res.Waiting, Total: res.Total, AutoApproved: res.AutoApproved, NeedsReview: res.NeedsReview, Commented: res.Commented, Scored: res.Scored, Skipped: res.Skipped}
 	if res.SkipReason == pipeline.PhaseSkipNoSegments {
 		out.SkipReason = string(res.SkipReason)
 	}
@@ -352,6 +444,17 @@ func (b *directBackend) ExportJob(ctx context.Context, in ExportJobIn) (ExportLi
 			DownloadPath: fmt.Sprintf("/api/jobs/%d/export?format=xliff", j.JobID),
 			Filename:     pipeline.BilingualXLIFFFilename(j.FileName, j.TargetLanguage),
 		}, nil
+	case "sdlxliff":
+		return ExportLink{
+			DownloadPath: fmt.Sprintf("/api/jobs/%d/export?format=sdlxliff", j.JobID),
+			Filename:     pipeline.SDLXLIFFFilename(j.FileName, j.TargetLanguage),
+		}, nil
 	}
-	return ExportLink{}, invalidf("format must be source or xliff, got %q", in.Format)
+	if review, ok := reviewdoc.ParseFormat(in.Format); ok {
+		return ExportLink{
+			DownloadPath: fmt.Sprintf("/api/jobs/%d/export?format=%s", j.JobID, review),
+			Filename:     pipeline.ReviewFilename(j.FileName, j.TargetLanguage, review),
+		}, nil
+	}
+	return ExportLink{}, invalidf("format must be one of %s, got %q", pipeline.ExportFormatsList, in.Format)
 }

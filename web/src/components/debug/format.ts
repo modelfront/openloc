@@ -27,6 +27,26 @@ function showLineBreaks(json: string): string {
   return json.replace(ESCAPED_LINE_BREAK, '$1\n')
 }
 
+/**
+ * The prompt-cache tokens a provider reported for a call: read from the cache,
+ * and written to it. Claude reports both; OpenAI reports reads only, under
+ * `prompt_tokens_details.cached_tokens`; Gemini reports reads only, under
+ * `usageMetadata.cachedContentTokenCount`. Zeros when the body has no usage.
+ */
+export function cacheUsage(responseBody: string): { read: number; write: number } {
+  try {
+    const body = JSON.parse(responseBody)
+    const u = body?.usage ?? {}
+    const g = body?.usageMetadata ?? {}
+    return {
+      read: Number(u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? g.cachedContentTokenCount ?? 0) || 0,
+      write: Number(u.cache_creation_input_tokens ?? 0) || 0,
+    }
+  } catch {
+    return { read: 0, write: 0 }
+  }
+}
+
 /** "618ms" under a second, "2.5s" from 1000ms up. */
 export function formatDuration(ms: number): string {
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`
@@ -42,7 +62,7 @@ const KIND_LABELS: Record<string, string> = {
   mt: 'MT',
   qe: 'QE',
   ape: 'APE',
-  [KindExtension]: 'Extension',
+  [KindExtension]: 'Integration',
 }
 
 /** Chip color per Entry.kind. */
@@ -64,7 +84,7 @@ export const KIND_FILTERS = [
   { value: 'mt', label: 'MT' },
   { value: 'qe', label: 'QE' },
   { value: 'ape', label: 'APE' },
-  { value: KindExtension, label: 'Extension' },
+  { value: KindExtension, label: 'Integration' },
 ] as const
 
 export type KindFilter = (typeof KIND_FILTERS)[number]['value']

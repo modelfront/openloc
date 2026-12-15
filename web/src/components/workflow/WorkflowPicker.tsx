@@ -30,7 +30,7 @@ interface Props {
   /** Why the field is disabled, shown beside it. */
   disabledReason?: string
   /** Locks the dropdown while the choice is not the user's to make: a created
-   *  Raw MT project, which the server keeps on the built-in workflow. */
+   *  Raw MT/AI project, which the server keeps on the built-in workflow. */
   locked?: boolean
   /** Frames the dropdown red: a submit found no workflow. */
   invalid?: boolean
@@ -133,7 +133,7 @@ export function WorkflowPicker({
           <span className="text-xs text-gray-500 dark:text-gray-400" data-testid="workflow-picker-disabled-reason">{disabledReason}</span>
         )}
         {attached && edited && (
-          <Chip color="grey" title="The steps were changed after this workflow was applied. Choose a workflow to replace them." data-testid="workflow-edited">
+          <Chip color="grey" tooltip="The steps were changed after this workflow was applied. Choose a workflow to replace them." data-testid="workflow-edited">
             Edited
           </Chip>
         )}

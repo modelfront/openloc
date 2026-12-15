@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/tasklist"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Pins that a new step assignee reaches in-flight jobs: assigning a project's
@@ -23,10 +25,11 @@ func TestIntegrationWorkflowSteps_SetAssigneePropagatesToInFlightJobs(t *testing
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PropagateCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@propagate.test", "pass")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@propagate.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, linguist.ID, "en", "de")
 	project := testutil.SeedProject(t, q, tenant.ID, "Propagate", "en", []string{"de"})
 	file := testutil.SeedFile(t, q, project.ID, "doc.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, file.ID, "de")
@@ -37,16 +40,16 @@ func TestIntegrationWorkflowSteps_SetAssigneePropagatesToInFlightJobs(t *testing
 
 	ctx := context.Background()
 	// Pre-condition: the linguist has nothing; the admin holds the task.
-	before, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenant.ID, AssignedTo: &linguist.ID, Lim: 1000})
+	before, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenant.ID, AssignedTo: &linguist.ID, Limit: 1000})
 	if err != nil {
-		t.Fatalf("ListTasksFiltered(linguist) before: %v", err)
+		t.Fatalf("tasklist.List(linguist) before: %v", err)
 	}
 	if len(before) != 0 {
 		t.Fatalf("precondition: expected linguist to have 0 tasks, got %d", len(before))
 	}
-	adminBefore, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenant.ID, AssignedTo: &admin.ID, Lim: 1000})
+	adminBefore, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenant.ID, AssignedTo: &admin.ID, Limit: 1000})
 	if err != nil {
-		t.Fatalf("ListTasksFiltered(admin) before: %v", err)
+		t.Fatalf("tasklist.List(admin) before: %v", err)
 	}
 	if len(adminBefore) != 1 {
 		t.Fatalf("precondition: expected admin to hold 1 task, got %d", len(adminBefore))
@@ -85,9 +88,9 @@ func TestIntegrationWorkflowSteps_SetAssigneePropagatesToInFlightJobs(t *testing
 	}
 
 	// ...so the linguist sees the task, and the admin no longer holds it.
-	after, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenant.ID, AssignedTo: &linguist.ID, Lim: 1000})
+	after, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenant.ID, AssignedTo: &linguist.ID, Limit: 1000})
 	if err != nil {
-		t.Fatalf("ListTasksFiltered(linguist) after: %v", err)
+		t.Fatalf("tasklist.List(linguist) after: %v", err)
 	}
 	if len(after) != 1 {
 		t.Fatalf("linguist cannot see the assignment: expected 1 task, got %d", len(after))
@@ -95,9 +98,9 @@ func TestIntegrationWorkflowSteps_SetAssigneePropagatesToInFlightJobs(t *testing
 	if after[0].ID != job.ID {
 		t.Fatalf("wrong task surfaced: got job %d, want %d", after[0].ID, job.ID)
 	}
-	adminAfter, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenant.ID, AssignedTo: &admin.ID, Lim: 1000})
+	adminAfter, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenant.ID, AssignedTo: &admin.ID, Limit: 1000})
 	if err != nil {
-		t.Fatalf("ListTasksFiltered(admin) after: %v", err)
+		t.Fatalf("tasklist.List(admin) after: %v", err)
 	}
 	if len(adminAfter) != 0 {
 		t.Fatalf("task still sitting on the admin's Tasks page: got %d tasks, want 0", len(adminAfter))
@@ -112,11 +115,13 @@ func TestIntegrationWorkflowSteps_AssigneePropagationLeavesOtherEditsAlone(t *te
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NarrowCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@narrow.test", "pass")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@narrow.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, linguist.ID, "en", "de")
 	bob := testutil.SeedUserWithRole(t, q, tenant.ID, "bob@narrow.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, bob.ID, "en", "de")
 	project := testutil.SeedProject(t, q, tenant.ID, "Narrow", "en", []string{"de"})
 	file := testutil.SeedFile(t, q, project.ID, "doc.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, file.ID, "de")
@@ -189,7 +194,7 @@ func TestIntegrationWorkflowSteps_AssigneePropagationLeavesOtherEditsAlone(t *te
 		testutil.AssertStatus(t, rec, http.StatusOK)
 		// Clearing means "no default for future jobs", not "yank this task off
 		// the translator's plate mid-job" — which would make it vanish from
-		// every Tasks page (ListTasksFiltered requires assigned_to).
+		// every Tasks page (the Tasks list requires assigned_to).
 		if got := assigneeOf(t); got == nil || *got != bob.ID {
 			t.Fatalf("clearing the default unassigned in-flight work: assignee is %v, want bob %d", got, bob.ID)
 		}
@@ -202,11 +207,12 @@ func TestIntegrationWorkflowSteps_AssigneePropagationSkipsCompletedSteps(t *test
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "HistoryCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@history.test", "pass")
 	didTheWork := testutil.SeedUserWithRole(t, q, tenant.ID, "did@history.test", "pass", "linguist")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@history.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, linguist.ID, "en", "de")
 	project := testutil.SeedProject(t, q, tenant.ID, "History", "en", []string{"de"})
 	file := testutil.SeedFile(t, q, project.ID, "doc.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, file.ID, "de")
@@ -257,7 +263,7 @@ func TestIntegrationWorkflowSteps_RejectsNonMemberAssignee(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TenantA")
 	other := testutil.SeedTenant(t, q, "TenantB")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@tenanta.test", "pass")

@@ -31,7 +31,7 @@ import (
 // MaxNameLength is the longest profile name (the column's check).
 const MaxNameLength = 100
 
-var errBuiltinReadOnly = httputil.NewConflictError("Built-in filter profiles are read-only. Copy it to make changes.")
+var errBuiltinReadOnly = httputil.NewConflictError("Built-in file configurations are read-only. Copy it to make changes.")
 
 // Service reads and writes filter profiles for one database.
 type Service struct {
@@ -128,7 +128,7 @@ func (s *Service) Create(ctx context.Context, tenantID, userID int64, in Input) 
 	if in.From != nil {
 		src, err := s.Get(ctx, tenantID, *in.From)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Profile{}, httputil.NewClientError("The filter profile to copy does not exist.")
+			return Profile{}, httputil.NewClientError("The file configuration to copy does not exist.")
 		}
 		if err != nil {
 			return Profile{}, err
@@ -178,7 +178,7 @@ func (s *Service) Update(ctx context.Context, tenantID, id int64, in Input) (Pro
 		return Profile{}, httputil.NewClientError("updated_at is required.")
 	}
 	if in.Format != "" && in.Format != cur.Format {
-		return Profile{}, httputil.NewClientError("A filter profile's format cannot change.")
+		return Profile{}, httputil.NewClientError("A file configuration's format cannot change.")
 	}
 	name, raw, err := validInput(in.Name, cur.Format, in.Options)
 	if err != nil {
@@ -192,7 +192,7 @@ func (s *Service) Update(ctx context.Context, tenantID, id int64, in Input) (Pro
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			// writable found it, so it was saved (or deleted) in between.
-			return httputil.NewConflictError("Someone else changed this filter profile. Reload it and make your changes again.")
+			return httputil.NewConflictError("Someone else changed this file configuration. Reload it and make your changes again.")
 		}
 		if err != nil {
 			return nameTaken(err)
@@ -230,14 +230,14 @@ func (s *Service) Delete(ctx context.Context, tenantID, id int64) error {
 			return err
 		}
 		if uses.Templates > 0 {
-			return httputil.NewConflictError(fmt.Sprintf("%s use this filter profile. Choose another profile for them first.", plural(uses.Templates, "template")))
+			return httputil.NewConflictError(fmt.Sprintf("%s use this file configuration. Choose another configuration for them first.", plural(uses.Templates, "template")))
 		}
 		isDefault, err := txq.IsFilterProfileDefault(ctx, db.IsFilterProfileDefaultParams{TenantID: tenantID, FilterProfileID: id})
 		if err != nil {
 			return err
 		}
 		if isDefault {
-			return httputil.NewConflictError("This filter profile is your organization's default for its format. Set another default first.")
+			return httputil.NewConflictError("This file configuration is your organization's default for its format. Set another default first.")
 		}
 		if _, err := txq.ClearFilterProfileFromProjects(ctx, db.ClearFilterProfileFromProjectsParams{TenantID: tenantID, ID: id}); err != nil {
 			return fmt.Errorf("clear filter profile from projects: %w", err)
@@ -304,7 +304,7 @@ func checkFormatFilter(format string) error {
 
 func nameTaken(err error) error {
 	if httputil.IsUniqueViolationOn(err, "filter_profiles_name_idx") {
-		return httputil.NewConflictError("A filter profile with this name already exists for this format.")
+		return httputil.NewConflictError("A file configuration with this name already exists for this format.")
 	}
 	return err
 }

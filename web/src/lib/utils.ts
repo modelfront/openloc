@@ -17,3 +17,10 @@ export function cn(...inputs: ClassValue[]) {
 export function capitalize(text: string) {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
+
+/** items cut into consecutive slices of at most size. */
+export function chunk<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
+  return out
+}

@@ -5,11 +5,11 @@
 
 import { useId, useMemo, useState } from 'react'
 
-import type { XLSXInspection, XLSXSheetInfo } from '@/api'
+import type { XLSXColumnInfo, XLSXInspection, XLSXSheetInfo } from '@/api'
 import { columnLabel, sheetColumns, sheetSummary, type SheetChoice } from '@/lib/xlsx-columns'
 import { targetColumnLabel } from '@/lib/filter-options'
 import { CheckboxField } from '@/components/ui/checkbox-field'
-import { MultiCombobox, type ComboboxOption } from '@/components/ui/combobox'
+import { Combobox, MultiCombobox, type ComboboxOption } from '@/components/ui/combobox'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { FormField } from '@/components/ui/form-field'
 import { TextLink } from '@/components/ui/text-link'
@@ -53,11 +53,30 @@ interface SheetRowProps {
 function SheetRow({ choice: c, sheet, canLeaveOut, onChange, testId }: SheetRowProps) {
   const [open, setOpen] = useState(false)
   const bodyId = useId()
-  const columns = useMemo(() => sheetColumns(sheet, c.columns), [sheet, c.columns])
-  const options: ComboboxOption[] = useMemo(
-    () => columns.map(col => ({ value: col.letter, label: columnLabel(col), shortLabel: col.letter })),
-    [columns],
+  // A chosen column the inspection did not list is still offered, so its
+  // field shows it instead of falling back to "None".
+  const allColumns = useMemo(
+    () => sheetColumns(sheet, [...c.columns, c.context_column, c.limit_column].filter(Boolean)),
+    [sheet, c.columns, c.context_column, c.limit_column],
   )
+  // The context and character limit columns are never translated: the columns
+  // to translate and Select all leave them out, and each of the two offers
+  // only the columns that are neither translated nor the other one. Its own
+  // value is always offered, so a typed letter that clashes shows in its field
+  // beside the error that names it.
+  const columns = useMemo(
+    () => allColumns.filter(col => col.letter !== c.context_column && col.letter !== c.limit_column),
+    [allColumns, c.context_column, c.limit_column],
+  )
+  const toOption = (col: XLSXColumnInfo): ComboboxOption => ({ value: col.letter, label: columnLabel(col), shortLabel: col.letter })
+  const options: ComboboxOption[] = useMemo(() => columns.map(toOption), [columns])
+  const [contextOptions, limitOptions] = useMemo(() => {
+    const offer = (own: string, other: string): ComboboxOption[] => [
+      { value: '', label: 'None' },
+      ...allColumns.filter(col => col.letter === own || (col.letter !== other && !c.columns.includes(col.letter))).map(toOption),
+    ]
+    return [offer(c.context_column, c.limit_column), offer(c.limit_column, c.context_column)]
+  }, [allColumns, c.columns, c.context_column, c.limit_column])
   const count = columns.length
   const multilingual = c.target_columns.length > 0
   // Select all picks every column the sheet offers; once all are picked, Clear
@@ -112,10 +131,39 @@ function SheetRow({ choice: c, sheet, canLeaveOut, onChange, testId }: SheetRowP
           </FormField>
           {multilingual && (
             <p className="text-xs text-muted-foreground" data-testid={`${testId}-targets`}>
-              The filter profile writes each language into its own column and keeps the source text:{' '}
+              The file configuration writes each language into its own column and keeps the source text:{' '}
               {c.target_columns.map(t => targetColumnLabel(t, ' in ')).join(', ')}.
             </p>
           )}
+          <FormField label="Context column">
+            <Combobox
+              options={contextOptions}
+              className="w-full"
+              value={c.context_column}
+              onChange={context_column => onChange({ context_column })}
+              placeholder="None"
+              aria-label={`Context column on sheet ${c.name}`}
+              data-testid={`${testId}-context-column`}
+            />
+            <p className="mt-1 text-xs text-muted-foreground">Each cell describes the text in its row and is never translated.</p>
+          </FormField>
+          <FormField label="Character limit column">
+            <Combobox
+              options={limitOptions}
+              className="w-full"
+              value={c.limit_column}
+              onChange={limit_column => onChange({ limit_column })}
+              onCreateOption={text => onChange({ limit_column: text.trim().toUpperCase() })}
+              createOptionLabel={'Use "{}"'}
+              searchPlaceholder="Search or type a column letter"
+              placeholder="None"
+              aria-label={`Character limit column on sheet ${c.name}`}
+              data-testid={`${testId}-limit-column`}
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Each cell holds the most characters the translation of its row may have and is never translated.
+            </p>
+          </FormField>
           <CheckboxField
             size="compact"
             checked={c.header_row}

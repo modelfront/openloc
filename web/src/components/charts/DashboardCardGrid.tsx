@@ -190,7 +190,7 @@ function DraggableDashboardCard({ id, name, editing, guide, children }: {
           {...attributes}
           {...listeners}
           aria-label={`Reorder ${name}`}
-          title="Drag to reorder. Keyboard: Space, arrows, Space."
+          tooltip="Drag to reorder. Keyboard: Space, arrows, Space."
           data-testid="dashboard-drag-handle"
           className="absolute left-1/2 top-0 -translate-x-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
         />

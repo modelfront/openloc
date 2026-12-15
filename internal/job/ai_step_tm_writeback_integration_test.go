@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Completing a QE+APE workflow step writes nothing to TM, even with a
@@ -19,7 +20,7 @@ func TestIntegrationAIStep_StepComplete_NoTMWrite(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIStepTMWriteCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@aisteptm.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "AIStep TM Write Project", "en", []string{"de"})
@@ -89,7 +90,7 @@ func TestIntegrationAIStep_PlainStepComplete_NoTMWrite(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PlainStepNoTMCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@plainstep.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "Plain Step Project", "en", []string{"de"})

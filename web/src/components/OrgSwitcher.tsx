@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, Building2, Check, FlaskConical } from 'lucide-react'
+import { ArrowLeft, Building2, Check, ChevronDown, FlaskConical } from 'lucide-react'
 import { getMe, listOrgs, selectOrg } from '../api'
 import { demoLeaveLabel, goToDemo, leavePlayground } from '../lib/demo'
 import { queryKeys } from '../lib/query-keys'
@@ -19,7 +19,9 @@ import {
 // Workspace switcher: the current org's name, at the left end of the
 // top header. Hovering it reveals the identity's orgs; the current one is
 // checkmarked. The shared demo organization (the Playground) is the last
-// entry while the server has it on. Inside the Playground the menu holds
+// entry while the server has it on. An org's test organization is switched in
+// the account menu (UserMenu); in it, the trigger reads "<org> test" and the
+// menu checkmarks the org it belongs to. Inside the Playground the menu holds
 // only the way back, as the banner does. Base UI's Menu has no built-in open-on-hover, so
 // we drive its controlled open state from mouse move/leave with a short close
 // delay that bridges the gap between the trigger and the popup. The trigger
@@ -60,12 +62,20 @@ export function OrgSwitcher() {
   }
 
   const name = me?.tenant_name ?? ''
+  const inTest = me?.test_of != null
   const label = 'flex max-md:min-w-0 max-md:max-w-full items-center gap-2 px-2 py-1.5 rounded-md text-sm text-gray-600 dark:text-gray-400 select-none'
   // Same icon as the menu's org rows.
   const content = (
     <>
       <Building2 className="w-4 h-4 shrink-0" />
-      <span className="max-md:min-w-0 max-w-[12rem] truncate">{name}</span>
+      {/* In a test organization: "<org> test", plain, so the name keeps its
+          place and the banner carries the warning. From md up only the name
+          shortens and "test" stays; on a phone the two shorten as one text, so
+          the name keeps a few letters. */}
+      <span className="max-md:min-w-0 max-md:truncate md:flex md:gap-1">
+        <span className="md:max-w-[12rem] md:truncate">{name}</span>
+        {inTest && <span className="md:shrink-0"> test</span>}
+      </span>
       {me?.tenant_kind === 'vendor' && <VendorOrgChip />}
     </>
   )
@@ -80,10 +90,11 @@ export function OrgSwitcher() {
       <DropdownMenuTrigger
         onMouseMove={openNow}
         onMouseLeave={closeSoon}
-        aria-label={`${name} — switch organization`}
+        aria-label={`${name}${inTest ? ' test' : ''} — switch organization`}
         className={`${label} outline-hidden cursor-pointer ${headerControlHover}`}
       >
         {content}
+        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" onMouseEnter={openNow} onMouseLeave={closeSoon}>
         {inDemo && (
@@ -93,15 +104,11 @@ export function OrgSwitcher() {
           </DropdownMenuItem>
         )}
         {orgs?.map(org => (
-          <DropdownMenuItem
-            key={org.tenant_id}
-            onClick={() => switchOrg(org.tenant_id)}
-            className="flex items-center gap-2"
-          >
+          <DropdownMenuItem key={org.tenant_id} onClick={() => switchOrg(org.tenant_id)} className="flex items-center gap-2">
             <Building2 className="w-4 h-4" />
             <span className="flex-1">{org.tenant_name}</span>
             {org.tenant_kind === 'vendor' && <VendorOrgChip />}
-            {org.tenant_id === currentId && <Check className="w-4 h-4 text-gray-500" />}
+            {org.tenant_id === (me?.test_of ?? currentId) && <Check className="w-4 h-4 text-gray-500" />}
           </DropdownMenuItem>
         ))}
         {playground && !inDemo && (

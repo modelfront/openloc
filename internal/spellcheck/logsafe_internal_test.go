@@ -20,7 +20,7 @@ func TestStatusErrorBodyStaysOutOfLogs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := NewClient(srv.URL).Check(context.Background(), "SECRET-SEGMENT-TEXT", "en-US")
+	_, _, err := NewClient(srv.URL).Check(context.Background(), "SECRET-SEGMENT-TEXT", "en-US")
 	if err == nil {
 		t.Fatal("expected an error")
 	}

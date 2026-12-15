@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { groupHistoryRows, type HistoryRowModel } from './segment-history-group'
+import { groupHistoryRows, restorableRows, restoreText, type HistoryRowModel } from './segment-history-group'
 import type { SegmentHistoryEvent } from '../api'
 
 let nextId = 0
@@ -197,5 +197,85 @@ describe('groupHistoryRows', () => {
 
   it('returns nothing for an empty list', () => {
     expect(groupHistoryRows([])).toEqual([])
+  })
+})
+
+describe('restorableRows', () => {
+  /** The texts of the rows Restore is offered on, in panel order. */
+  const offered = (events: SegmentHistoryEvent[], text: string | null, richText: string | null = null, plainText = false) => {
+    const rows = groupHistoryRows(events)
+    const ids = restorableRows(rows, { text, richText }, plainText)
+    return rows.filter(r => ids.has(r.status.id)).map(r => r.shown.rich_text ?? r.shown.text)
+  }
+
+  it('offers every older text, but not the one the segment holds now', () => {
+    expect(offered([ev({ text: 'C' }), tm({ text: 'B' }), machine({ kind: 'mt', text: 'A' })], 'C'))
+      .toEqual(['B', 'A'])
+  })
+
+  // A status event or a clear has no text to put back.
+  it('offers nothing on a row without text', () => {
+    expect(offered([machine({ kind: 'cleared', text: null }), tm({ text: 'A' })], null)).toEqual(['A'])
+  })
+
+  // The same words with other tags are another version: putting it back
+  // brings its tags back.
+  it('offers a version that differs from the segment only in its tags', () => {
+    const tagged = tm({ text: 'Click Save', rich_text: 'Click <g id="1">Save</g>' })
+    expect(offered([ev({ text: 'Click Save' }), tagged], 'Click Save')).toEqual(['Click <g id="1">Save</g>'])
+    expect(offered([ev({ text: 'Click Save', rich_text: 'Click <g id="1">Save</g>' }), tagged], 'Click Save', 'Click <g id="1">Save</g>'))
+      .toEqual([])
+  })
+
+  // An older row may have no tagged form stored: its words alone are no reason
+  // to offer it, and putting it back would only strip the tags.
+  it('does not offer a row whose words are the segment\'s and that stores no tags', () => {
+    expect(offered([ev({ text: 'Click Save', rich_text: 'Click <g id="1">Save</g>' }), tm({ text: 'Click Save', rich_text: null })],
+      'Click Save', 'Click <g id="1">Save</g>')).toEqual([])
+  })
+
+  it('compares words only in a plain-text file', () => {
+    expect(offered([ev({ text: 'Click Save' }), tm({ text: 'Click Save', rich_text: 'Click <g id="1">Save</g>' })],
+      'Click Save', null, true)).toEqual([])
+  })
+
+  // A join moves the removed segment's history here; that text translates the
+  // other segment's source.
+  it('never offers a row a join moved in from another segment', () => {
+    expect(offered([
+      ev({ text: 'AB' }),
+      tm({ text: 'B', details: { from_segment: '2' } }),
+    ], 'X')).toEqual(['AB'])
+  })
+
+  // The split labels its own row with the segment it cut, as the server writes it.
+  it('offers the split itself, and nothing written before it', () => {
+    expect(offered([
+      ev({ text: 'First half edited' }),
+      machine({ kind: 'split', text: 'First half', details: { from_segment: '1' } }),
+      tm({ text: 'First half. Second half.' }),
+    ], 'Now')).toEqual(['First half edited', 'First half'])
+  })
+
+  it('stops at the newest join too', () => {
+    expect(offered([
+      machine({ kind: 'joined', text: 'A B' }),
+      tm({ text: 'A' }),
+    ], 'Now')).toEqual(['A B'])
+  })
+})
+
+describe('restoreText', () => {
+  it('restores the tagged form when the row has one', () => {
+    expect(restoreText(tm({ text: 'Click Save', rich_text: 'Click <ph id="1"/>Save' }), false))
+      .toBe('Click <ph id="1"/>Save')
+  })
+
+  it('restores the plain text in a plain-text file', () => {
+    expect(restoreText(tm({ text: 'Click Save', rich_text: 'Click <ph id="1"/>Save' }), true)).toBe('Click Save')
+  })
+
+  it('falls back to the text when the row has no tagged form', () => {
+    expect(restoreText(tm({ text: 'Click Save', rich_text: null }), false)).toBe('Click Save')
   })
 })

@@ -13,13 +13,14 @@ import (
 	"openloc/internal/aiprompt"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationAIPrompts(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
 	tenantB := testutil.SeedTenant(t, q, "TenantB")
 	ownerA := testutil.SeedUserWithRole(t, q, tenantA.ID, "ownerA@test.com", "pass", "owner")
@@ -125,12 +126,11 @@ func TestIntegrationAIPrompts(t *testing.T) {
 	}
 
 	// Delete guard: create an engine whose row references the prompt, then the
-	// prompt delete must 409 (an engine row still uses it). The row also needs a
-	// (required) bad-output action.
+	// prompt delete must 409 (an engine row still uses it).
 	tok := testutil.SeedAIVendorToken(t, q, tenantA.ID, "openai", "Default", "enc")
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
 		map[string]any{"name": "eng", "rows": []map[string]any{
-			{"source_lang": "en", "target_langs": []string{"fr"}, "system_prompt_id": promptID, "token_id": tok.ID, "model": "gpt-4o", "bad_output_action": "reject"},
+			{"source_lang": "en", "target_langs": []string{"fr"}, "system_prompt_id": promptID, "token_id": tok.ID, "model": "gpt-4o"},
 		}},
 		ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusCreated)
@@ -145,7 +145,7 @@ func TestIntegrationAIPrompts_Defaults(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DefaultsCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@defaults.test", "pass", "owner")
 
@@ -271,7 +271,7 @@ func TestIntegrationAIPromptLanguageAdditions(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AdditionsTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 
@@ -410,7 +410,7 @@ func TestIntegrationAIPromptLanguageAdditionsTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "AdditionsTenantA")
 	ownerA := testutil.SeedUserWithRole(t, q, tenantA.ID, "ownerA@test.com", "pass", "owner")
 	tenantB := testutil.SeedTenant(t, q, "AdditionsTenantB")
@@ -508,7 +508,7 @@ func TestIntegrationAIPromptPreview(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PreviewTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@test.com", "pass", "project_manager")
@@ -567,7 +567,7 @@ func TestIntegrationAIPromptPreview(t *testing.T) {
 	var got previewResp
 	testutil.DecodeJSON(t, rec, &got)
 
-	want := ai.AssemblePrompt(ai.ModeQEAPE, "Be strict.", "en", "de", "")
+	want := ai.AssemblePrompt(ai.ModeQEAPE, "Be strict.", "en", "de", true)
 	if got.Data.SystemPrompt != want.SystemPrompt {
 		t.Errorf("preview differs from the assembled prompt\n got: %q\nwant: %q", got.Data.SystemPrompt, want.SystemPrompt)
 	}
@@ -613,7 +613,10 @@ func TestIntegrationAIPromptPreview(t *testing.T) {
 	}
 
 	// With a model in hand the preview also answers whether that model has the
-	// reply shape enforced, which is what the engine row shows.
+	// reply shape enforced, which is what the engine row shows. The answer
+	// comes from the org's model list, so the org needs a key at each vendor.
+	testutil.SeedAIVendorToken(t, q, tenant.ID, ai.ProviderClaude, "Claude", "enc")
+	testutil.SeedAIVendorToken(t, q, tenant.ID, ai.ProviderOpenAI, "OpenAI", "enc")
 	type enforcedResp struct {
 		Data struct {
 			SchemaEnforced bool           `json:"schema_enforced"`
@@ -622,7 +625,7 @@ func TestIntegrationAIPromptPreview(t *testing.T) {
 	}
 	var enf enforcedResp
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/prompts/preview",
-		map[string]any{"prompt_text": "x", "out_status": true, "model": "claude-opus-5"},
+		map[string]any{"prompt_text": "x", "out_status": true, "provider": "claude", "model": "claude-opus-5"},
 		owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	testutil.DecodeJSON(t, rec, &enf)
@@ -633,7 +636,7 @@ func TestIntegrationAIPromptPreview(t *testing.T) {
 	// A model that can't take one says so, and carries no schema — reporting a
 	// schema we never send would be worse than reporting none.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/prompts/preview",
-		map[string]any{"prompt_text": "x", "out_status": true, "model": "gpt-4-turbo"},
+		map[string]any{"prompt_text": "x", "out_status": true, "provider": "openai", "model": "gpt-4-turbo"},
 		owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	enf = enforcedResp{}

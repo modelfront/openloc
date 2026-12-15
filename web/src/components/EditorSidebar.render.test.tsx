@@ -7,11 +7,12 @@
 // MT panel rendered without firing onInsertMatch on click, the user couldn't
 // actually swap MT into the cell. The onInsertMatch spy assertion catches that.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PanelInsert } from '../lib/panel-insert'
 import EditorSidebar from './EditorSidebar'
+import { expectTooltip } from '@/test/tooltip'
 import type { TMMatch, TermLookupResult } from '../api'
 import type { QaFinding } from '../lib/qa-findings'
 
@@ -21,6 +22,8 @@ const mockIgnoreQAFinding = vi.fn()
 vi.mock('../api', () => ({
   getTMMatches: (...args: unknown[]) => mockGetTMMatches(...args),
   getMTPreview: (...args: unknown[]) => mockGetMTPreview(...args),
+  // The panel reads the job for its project setup; null flags keep the plain lines.
+  getJob: vi.fn().mockResolvedValue({ id: 1, project_id: 1, pipeline_status: 'completed' }),
   ignoreQAFinding: (...args: unknown[]) => mockIgnoreQAFinding(...args),
   unignoreQAFinding: vi.fn(),
 }))
@@ -89,18 +92,18 @@ beforeEach(() => {
 
 describe('EditorSidebar MT suggestion panel', () => {
   it('renders the MT suggestion text from the live fetch', async () => {
-    mockGetMTPreview.mockResolvedValue({ text: 'Bonjour le monde', engine: 'libretranslate' })
+    mockGetMTPreview.mockResolvedValue({ text: 'Bonjour le monde', engine: 'deepl' })
     renderSidebar()
 
     await waitFor(() => {
       expect(screen.getByTestId('mt-suggestion')).toBeInTheDocument()
     })
     expect(screen.getByTestId('mt-suggestion')).toHaveTextContent('Bonjour le monde')
-    expect(screen.getByText('libretranslate')).toBeInTheDocument()
+    expect(screen.getByText('deepl')).toBeInTheDocument()
   })
 
   it('click-to-insert fires onInsertMatch with the MT text and its insert token', async () => {
-    mockGetMTPreview.mockResolvedValue({ text: 'Bonjour le monde', engine: 'libretranslate', insert_token: 'mt-token' })
+    mockGetMTPreview.mockResolvedValue({ text: 'Bonjour le monde', engine: 'deepl', insert_token: 'mt-token' })
     const { onInsertMatch } = renderSidebar()
 
     await waitFor(() => expect(screen.getByTestId('mt-suggestion')).toBeInTheDocument())
@@ -317,7 +320,7 @@ describe('gated (too-short / no) source does not show the previous segment\'s da
 
   it('drops stale TM + MT when switching to a 1-char segment', async () => {
     mockGetTMMatches.mockResolvedValue([match])
-    mockGetMTPreview.mockResolvedValue({ text: 'MT für Segment 5', engine: 'libretranslate' })
+    mockGetMTPreview.mockResolvedValue({ text: 'MT für Segment 5', engine: 'deepl' })
     const { showSource } = renderPair()
 
     await screen.findByText('Testfahrt Probieren 92.00')
@@ -336,7 +339,7 @@ describe('gated (too-short / no) source does not show the previous segment\'s da
 
   it('drops stale TM when the segment is deactivated', async () => {
     mockGetTMMatches.mockResolvedValue([match])
-    mockGetMTPreview.mockResolvedValue({ text: 'MT für Segment 5', engine: 'libretranslate' })
+    mockGetMTPreview.mockResolvedValue({ text: 'MT für Segment 5', engine: 'deepl' })
     const { showSource } = renderPair()
 
     await screen.findByText('Testfahrt Probieren 92.00')
@@ -519,6 +522,19 @@ describe('Terminology term status', () => {
     })
   })
 
+  it('flags a forbidden term found in the translation, unless the term is from another domain', async () => {
+    const forbidden = { ...term(2, 'forbidden'), target_term: 'Bank' }
+    renderSidebar({ terms: [forbidden], sourceText: 'the src2 here', editText: 'die Bank' })
+    expect(screen.getByLabelText('forbidden term in use')).toBeInTheDocument()
+    cleanup()
+
+    // Match term domain puts it out of scope, as QA does: no warning.
+    renderSidebar({ terms: [{ ...forbidden, off_domain: true }], sourceText: 'the src2 here', editText: 'die Bank' })
+    expect(screen.queryByLabelText('forbidden term in use')).toBeNull()
+    // The term's row says why on hover.
+    await expectTooltip(screen.getByText('src2').parentElement!, 'Other domain: not checked in this project')
+  })
+
   it('shows an applied term as a check inside its status chip, not beside it', () => {
     renderSidebar({ terms: [term(1, 'approved')], sourceText: 'the src1 here', editText: 'the tgt1 here' })
     const chip = screen.getByText('Approved · applied').closest('[data-slot="chip"]')!
@@ -532,6 +548,34 @@ describe('Terminology term status', () => {
     const chip = screen.getByText('legacy')
     expect(chip).not.toHaveClass('sr-only')
     expect(chip.querySelector('svg')).toBeNull()
+  })
+})
+
+// With "Match term domain" on, the server orders the rows (preferred first,
+// other domains last) and marks them; the panel keeps that order and shows
+// the marks.
+describe('Terminology term domain', () => {
+  const row = (id: number, target: string, domain: string, over: Partial<TermLookupResult>): TermLookupResult => ({
+    id, concept_id: id, source_term: 'bank', target_term: target, mt_translation: '',
+    status: 'approved', notes: '', domain, term_base_id: 1, term_base_name: 'TB', priority: 0, ...over,
+  })
+
+  it('lists the preferred translation first and the other domain below, each marked', () => {
+    renderSidebar({ terms: [
+      row(1, 'Bank', 'Finance', { preferred: true }),
+      row(2, 'Ufer', 'Geography', { off_domain: true }),
+    ] })
+    const targets = screen.getAllByText(/^(Bank|Ufer)$/).map(e => e.textContent)
+    expect(targets).toEqual(['Bank', 'Ufer'])
+    const [preferred, other] = [screen.getByTestId('term-domain-preferred'), screen.getByTestId('term-domain-other')]
+    expect(preferred.closest('[class*="flex-wrap"]')).toHaveTextContent('Bank')
+    expect(other.closest('[class*="flex-wrap"]')).toHaveTextContent('Ufer')
+  })
+
+  it('shows no marks when the option is off', () => {
+    renderSidebar({ terms: [row(1, 'Bank', 'Finance', {}), row(2, 'Ufer', 'Geography', {})] })
+    expect(screen.queryByTestId('term-domain-preferred')).toBeNull()
+    expect(screen.queryByTestId('term-domain-other')).toBeNull()
   })
 })
 

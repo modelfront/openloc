@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A bilingual file brings translations for its own target language only. A
@@ -23,7 +24,7 @@ func TestIntegrationUploadBilingualFillsOnlyItsOwnLanguage(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "BilingualLang")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@bilingual-lang.test", "pass")
 	xliff, err := os.ReadFile("testdata/bilingual_de.xlf")

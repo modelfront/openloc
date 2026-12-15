@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupByJob, openTogetherBlock } from './editor-scope'
+import { groupByJob, openTogetherBlock, scopeHandedIn } from './editor-scope'
 import { editorScopePath, parseScopeJobs } from './editor-link'
 
 const job = (project_id: number, target_language: string) => ({ project_id, target_language })
@@ -48,13 +48,24 @@ describe('editor ids', () => {
     expect(editorApiPath(id, 'rows', 'segment_ids=1,2')).toBe('/projects/7/editor/rows?jobs=5,3&segment_ids=1,2')
   })
 
+  it('carries a view task, on the project route even for one job', async () => {
+    const { scopeEditorId, editorJobIds, editorApiPath } = await import('./editor-scope')
+    const one = scopeEditorId(7, [3], 9)
+    expect(one).toBe('7:3~9')
+    expect(editorJobIds(one)).toEqual([3])
+    expect(editorApiPath(one, 'index')).toBe('/projects/7/editor/index?jobs=3&view_task=9')
+    expect(editorApiPath(scopeEditorId(7, [5, 3], 9), 'rows', 'segment_ids=1')).toBe('/projects/7/editor/rows?jobs=5,3&view_task=9&segment_ids=1')
+    expect(scopeEditorId(7, [5, 3], null)).toBe('7:5,3')
+  })
+
   it('finds every open scope that holds a job', async () => {
     const { QueryClient } = await import('@tanstack/react-query')
     const { editorIdsHolding } = await import('./editor-scope')
     const qc = new QueryClient()
     qc.setQueryData(['job-translations', '7:5,3', 'index'], {})
     qc.setQueryData(['job-translations', '7:4,6', 'index'], {})
-    expect(editorIdsHolding(qc, 3)).toEqual([3, '7:5,3'])
+    qc.setQueryData(['job-translations', '7:3,4~9', 'index'], {})
+    expect(editorIdsHolding(qc, 3)).toEqual([3, '7:5,3', '7:3,4~9'])
   })
 })
 
@@ -67,5 +78,19 @@ describe('groupByJob', () => {
     const { byJob, readOnly } = groupByJob([30, 11, 20, 10, 99], id => files[id])
     expect([...byJob]).toEqual([[3, [30]], [1, [11, 10]]])
     expect(readOnly).toBe(1)
+  })
+})
+
+describe('scopeHandedIn', () => {
+  const file = (step_id: number | undefined, step_handed_in: boolean) => ({ step_id, step_handed_in })
+
+  it('holds when every file with a step in progress was handed in', () => {
+    expect(scopeHandedIn([file(1, true), file(2, true), file(undefined, false)])).toBe(true)
+  })
+
+  it('fails while one file can still be marked ready, or no file has a step', () => {
+    expect(scopeHandedIn([file(1, true), file(2, false)])).toBe(false)
+    expect(scopeHandedIn([file(undefined, false)])).toBe(false)
+    expect(scopeHandedIn([])).toBe(false)
   })
 })

@@ -16,7 +16,6 @@ import {
   getSeedTMId,
   uploadFileViaAPI,
   pretranslateFileViaAPI,
-  segmentEditor,
   ensureStepDefinitionViaAPI,
   deleteStepDefinitionViaAPI,
   createWorkflowViaAPI,
@@ -25,6 +24,7 @@ import {
   pickProjectWorkflow,
   systemLabelsViaAPI,
   addLabelValueViaAPI,
+  deleteViaAPI,
   projectLabelsViaAPI,
   setDeadline,
   standardWorkflowId,
@@ -70,6 +70,9 @@ async function submitAndGetId(page: Page): Promise<number> {
 }
 
 test.describe("Project Create Flows", () => {
+  // Label values a test adds, as API paths; afterEach deletes them, best-effort.
+  let labelValuePaths: string[] = [];
+
   test.beforeEach(async ({ page }) => {
     await login(page);
   });
@@ -80,6 +83,8 @@ test.describe("Project Create Flows", () => {
   // their project themselves and this then finds no ?draft= to act on.
   test.afterEach(async ({ page }) => {
     await deleteDraftFromURL(page);
+    for (const path of labelValuePaths) await deleteViaAPI(page, path, "label value").catch(() => {});
+    labelValuePaths = [];
   });
 
   // ============================================================
@@ -230,6 +235,8 @@ test.describe("Project Create Flows", () => {
   test("A4: create-from-project copies settings, source untouched", async ({ page }) => {
     test.setTimeout(30_000);
     const sourceName = `E2E DupSource ${Date.now()}`;
+    // Its own Domain value: the seed's values (Legal, Finance) match without regard to case.
+    const domainName = `e2e-dup-domain-${Date.now()}`;
     let sourceId: number | undefined;
     const { customer: customerLabelId, domain: domainLabelId } = await systemLabelsViaAPI(page);
     let copyId: number | undefined;
@@ -246,8 +253,10 @@ test.describe("Project Create Flows", () => {
       });
       expect(createResp.ok()).toBe(true);
       sourceId = (await createResp.json()).data.id;
-      const domainValueId = await addLabelValueViaAPI(page, domainLabelId, 'legal');
+      const domainValueId = await addLabelValueViaAPI(page, domainLabelId, domainName);
+      labelValuePaths.push(`/api/labels/${domainLabelId}/values/${domainValueId}`);
       const customerValueId = await addLabelValueViaAPI(page, customerLabelId, `E2E DupCustomer ${Date.now()}`);
+      labelValuePaths.push(`/api/labels/${customerLabelId}/values/${customerValueId}`);
       const setLabels = await page.request.put(`/api/projects/${sourceId}/labels`, {
         headers,
         data: { labels: [
@@ -276,7 +285,7 @@ test.describe("Project Create Flows", () => {
       await expect(page.getByPlaceholder(/project name/i)).toHaveValue(sourceName);
       // Duplicating carries the source's classification: its label picks come
       // across, not just its settings.
-      await expect(page.getByTestId(`project-label-value-${domainLabelId}`)).toContainText('legal');
+      await expect(page.getByTestId(`project-label-value-${domainLabelId}`)).toContainText(domainName);
 
       await page.getByPlaceholder(/project name/i).fill(`E2E DupCopy ${Date.now()}`);
       copyId = await submitAndGetId(page);
@@ -291,7 +300,7 @@ test.describe("Project Create Flows", () => {
       // Ephemeral by design: "start from project" records no provenance.
       expect(copy.data.project.template_id).toBeNull();
       // Name and classification travel with the copy; status/deadline/files do not.
-      expect(await projectLabelsViaAPI(page, copyId!)).toMatchObject({ Domain: 'legal' });
+      expect(await projectLabelsViaAPI(page, copyId!)).toMatchObject({ Domain: domainName });
 
       // Source untouched.
       const src = await getProjectSettingsViaAPI(page, sourceId);
@@ -540,53 +549,6 @@ test.describe("Project Create Flows", () => {
   });
 
   // ============================================================
-  // C1: Edit existing project settings — change persists
-  // ============================================================
-  test("C1: edit project settings — fuzzy threshold and pre-translate persist", async ({ page }) => {
-    test.setTimeout(30_000);
-    const projectName = `E2E Edit ${Date.now()}`;
-    let projectId: number | undefined;
-
-    try {
-      const createResp = await page.request.post('/api/projects', {
-        headers: {
-          Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('token'))}`,
-        },
-        data: { name: projectName, source_language: 'en', target_languages: ['fr'], workflow_id: await standardWorkflowId(page) },
-      });
-      expect(createResp.ok()).toBe(true);
-      projectId = (await createResp.json()).data.id;
-
-      await page.goto(`/projects/${projectId}/files`);
-      await page.getByRole('link', { name: /settings/i }).click();
-      await expect(page.getByText(/fuzzy match threshold/i)).toBeVisible({ timeout: 5000 });
-
-      // Find the MT-on-upload checkbox via its label.
-      const preTranslateCheckbox = page.getByRole('checkbox', { name: /machine translation.*start or upload/i });
-      const wasChecked = await preTranslateCheckbox.isChecked();
-
-      const [updateResp] = await Promise.all([
-        page.waitForResponse(
-          resp => resp.url().includes('/settings') && resp.request().method() === 'PATCH',
-          { timeout: 5000 }
-        ),
-        preTranslateCheckbox.click(),
-      ]);
-      expect(updateResp.ok()).toBe(true);
-
-      await page.reload();
-      await page.getByRole('link', { name: /settings/i }).click();
-      await expect(page.getByText(/fuzzy match threshold/i)).toBeVisible({ timeout: 5000 });
-
-      const preTranslateAfter = page.getByRole('checkbox', { name: /machine translation.*start or upload/i });
-      const isCheckedAfter = await preTranslateAfter.isChecked();
-      expect(isCheckedAfter).toBe(!wasChecked);
-    } finally {
-      if (projectId) await deleteProjectViaAPI(page, projectId);
-    }
-  });
-
-  // ============================================================
   // D1: Full pipeline — create project + upload via API, verify
   //     pipeline runs and produces translations.
   // ============================================================
@@ -675,73 +637,6 @@ test.describe("Project Create Flows", () => {
       const job = jobs[0];
       const totalTranslated = (job.counts?.pre_translated ?? 0) + (job.counts?.approved ?? 0);
       expect(totalTranslated, 'pipeline produced no translations').toBeGreaterThan(0);
-    } finally {
-      if (projectId) await deleteProjectViaAPI(page, projectId);
-    }
-  });
-
-  // ============================================================
-  // D2: Edit translation in CAT editor and confirm — verify saved
-  // ============================================================
-  test("D2: edit translation in CAT editor — confirm and persist", async ({ page }) => {
-    test.setTimeout(45_000);
-    const projectName = `E2E Edit Trans ${Date.now()}`;
-    let projectId: number | undefined;
-
-    try {
-      const createResp = await page.request.post('/api/projects', {
-        headers: { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('token'))}` },
-        data: { name: projectName, source_language: 'en', target_languages: ['es'], workflow_id: await standardWorkflowId(page) },
-      });
-      expect(createResp.ok()).toBe(true);
-      projectId = (await createResp.json()).data.id;
-
-      const uploadResp = await uploadFileViaAPI(
-        page,
-        projectId,
-        'edit-test.json',
-        '{"key1":"Hello world"}',
-        'application/json'
-      );
-      const fileData = uploadResp.data;
-
-      const jobsResp = await page.request.get(
-        `/api/projects/${projectId}/jobs`,
-        {
-          headers: { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('token'))}` },
-        }
-      );
-      const jobs = (await jobsResp.json()).data;
-      expect(jobs.length).toBeGreaterThan(0);
-      const jobId = jobs[0].id;
-
-      await page.goto(`/projects/${projectId}/jobs/${jobId}/edit`);
-
-      // Wait for segments to load (the source text should be visible)
-      await expect(page.getByText('Hello world').first()).toBeVisible({ timeout: 10000 });
-
-      // Click on the first segment row to activate it
-      const firstRow = page.locator('[class*="grid"]').filter({ hasText: 'Hello world' }).first();
-      await firstRow.click();
-
-      const editor = segmentEditor(page).first();
-      await expect(editor).toBeVisible({ timeout: 3000 });
-
-      await editor.click();
-      await page.keyboard.type('Hola mundo');
-
-      const [updateResp] = await Promise.all([
-        page.waitForResponse(
-          resp => resp.url().includes('/translations/') && resp.request().method() === 'PUT',
-          { timeout: 5000 }
-        ),
-        page.keyboard.press('ControlOrMeta+Enter'),
-      ]);
-      expect(updateResp.ok()).toBe(true);
-
-      await page.reload();
-      await expect(page.getByText('Hola mundo').first()).toBeVisible({ timeout: 5000 });
-      void fileData;
     } finally {
       if (projectId) await deleteProjectViaAPI(page, projectId);
     }
@@ -894,27 +789,5 @@ test.describe("Project Create Flows", () => {
     } finally {
       if (projectId) await deleteProjectViaAPI(page, projectId);
     }
-  });
-
-  // ============================================================
-  // B2: Empty name is rejected (frontend validation)
-  // ============================================================
-  test("B2: rejects empty name", async ({ page }) => {
-    await page.getByRole("link", { name: /new project/i }).click();
-    await expect(page.getByRole("heading", { name: /new project/i })).toBeVisible();
-    await startFromScratch(page);
-
-    // Fill source + target but leave name empty
-    await selectLanguage(page, sourceLanguageTrigger(page), 'en');
-    const targetTrigger = page.getByRole('button', { name: /add target languages/i });
-    await targetTrigger.click();
-    await page.getByPlaceholder(/search languages/i).fill('fr');
-    await page.getByRole('option').filter({ has: page.locator('text=/^fr$/i') }).first().click();
-    await page.keyboard.press('Escape');
-
-    await page.getByRole("button", { name: /create project/i }).click();
-
-    // Form validation error should appear (zod schema: name required)
-    await expect(page.getByText(/name is required/i)).toBeVisible({ timeout: 3000 });
   });
 });

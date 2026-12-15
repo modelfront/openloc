@@ -37,7 +37,7 @@ type CreateChartResult struct {
 // bind-parameterized, so nothing in this struct can address another tenant.
 type QueryMetricsIn struct {
 	Measure    string            `json:"measure" jsonschema:"which metric to aggregate; see the tool description for the full list of measures. Each has a precise definition returned with the result — relay it rather than inventing one."`
-	Dimensions []string          `json:"dimensions,omitempty" jsonschema:"group-by keys, max 3. Measure-specific keys (e.g. mt_engine, target_language, user, project, customer, workflow_step, segment_type, check_type, severity) plus time grains day, week, month. For a chart over time include exactly one grain."`
+	Dimensions []string          `json:"dimensions,omitempty" jsonschema:"group-by keys, max 3. Measure-specific keys (e.g. mt_engine, target_language, user, project, customer, workflow_step, segment_type, check_type, severity), any project label as label:<id> (ids from openloc_list_labels), plus time grains day, week, month. For a chart over time include exactly one grain."`
 	Filters    map[string]string `json:"filters,omitempty" jsonschema:"equality filters on the same keys (except time grains). Values are matched case-insensitively; language codes are normalized (DE and de-DE both work); project_id takes a numeric id."`
 	From       string            `json:"from" jsonschema:"start of the period, inclusive, as YYYY-MM-DD"`
 	To         string            `json:"to" jsonschema:"end of the period, exclusive, as YYYY-MM-DD. Max range 366 days."`
@@ -48,7 +48,7 @@ type QueryMetricsIn struct {
 // wrong name fails here where the model can correct it.
 type SetDashboardFiltersIn struct {
 	Dashboard string   `json:"dashboard" jsonschema:"name of an EXISTING dashboard, matched case-insensitively. This tool never creates one."`
-	Controls  []string `json:"controls" jsonschema:"which controls the dashboard shows. Allowed: date_range, unit, granularity, target_language, source_language, customer, project, user. Pass an empty list to remove the control row."`
+	Controls  []string `json:"controls" jsonschema:"which controls the dashboard shows. Allowed: date_range, unit, granularity, target_language, source_language, customer, project, user, and any project label as label:<id>. Pass an empty list to remove the control row."`
 }
 
 // SetChartFiltersIn replaces ONE chart's own control row. The chart is named by
@@ -56,7 +56,7 @@ type SetDashboardFiltersIn struct {
 type SetChartFiltersIn struct {
 	Dashboard string   `json:"dashboard" jsonschema:"name of the EXISTING dashboard the chart is on, matched case-insensitively."`
 	Chart     string   `json:"chart" jsonschema:"title of the chart on that dashboard, matched case-insensitively."`
-	Controls  []string `json:"controls" jsonschema:"which controls THIS CHART shows, in addition to the dashboard's. Allowed: date_range, unit, granularity, target_language, source_language, customer, project, user, ai_engine. Pass an empty list to remove the chart's own row."`
+	Controls  []string `json:"controls" jsonschema:"which controls THIS CHART shows, in addition to the dashboard's. Allowed: date_range, unit, granularity, target_language, source_language, customer, project, user, ai_engine, and any project label as label:<id>. Pass an empty list to remove the chart's own row."`
 }
 
 type SetChartFiltersResult struct {

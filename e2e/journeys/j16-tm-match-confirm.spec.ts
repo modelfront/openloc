@@ -48,7 +48,8 @@ const SOURCE_FILE = [
   "Thank you for your patience.",
 ].join("\n");
 
-// TMX with TWO different targets for "Reset your password." — multiple targets per source are allowed.
+// TMX with TWO different targets for "Reset your password.", imported with
+// Keep both so both stay entries.
 // Sidebar should show both as separate match cards.
 const TMX = `<?xml version="1.0" encoding="UTF-8"?>
 <tmx version="1.4">
@@ -83,16 +84,17 @@ test.describe.serial("J16 — TM Match Click Then Cmd+Enter", () => {
   test("A1: create TM with two different targets for the same source", async ({ page }) => {
     await login(page);
     tmId = await createTMViaAPI(page, TM_NAME);
-    await importTMXViaAPI(page, tmId, TMX, "j16.tmx");
-    // Give the async import a moment to settle
-    await page.waitForTimeout(500);
-
-    // Verify the TM actually has 3 entries (2 for "Reset your password.", 1 for "Welcome to the system.")
+    await importTMXViaAPI(page, tmId, TMX, "j16.tmx", "both");
+    // The import runs in the background: wait until the TM holds its 3
+    // entries (2 for "Reset your password.", 1 for "Welcome to the system.").
     const headers = await authHeader(page);
-    const res = await page.request.get(`${API}/api/tms/${tmId}/entries?limit=100`, { headers });
-    const body = await res.json();
-    expect(body.data.length,
-      "A1: TM should have 3 entries (2 same-source + 1 other)").toBe(3);
+    const entries = async () => {
+      const res = await page.request.get(`${API}/api/tms/${tmId}/entries?limit=100`, { headers });
+      return (await res.json()).data as any[];
+    };
+    await expect.poll(async () => (await entries()).length,
+      { message: "A1: TM should have 3 entries (2 same-source + 1 other)" }).toBe(3);
+    const body = { data: await entries() };
     const passwordEntries = body.data.filter((e: any) => e.source_text === "Reset your password.");
     expect(passwordEntries.length,
       "A1: TM should have 2 entries for 'Reset your password.' (multi-target)").toBe(2);

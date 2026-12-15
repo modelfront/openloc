@@ -1,0 +1,14 @@
+{
+  "id": "acme-qe",
+  "name": "Acme QE",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "Quality estimation and post-editing by Acme.",
+  "capabilities": ["qe", "ape"],
+  "settings": [
+    { "key": "token", "label": "API key", "secret": true }
+  ],
+  "allowed_hosts": ["api.acme.example.com"],
+  "limits": { "batch_size": 50, "requests_per_second": 10 },
+  "entry": "extension.wasm"
+}

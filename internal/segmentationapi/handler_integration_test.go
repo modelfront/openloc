@@ -11,6 +11,7 @@ import (
 	"openloc/internal/segmentation"
 	"openloc/internal/segmentationapi"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type profileResp struct {
@@ -29,7 +30,7 @@ var httpDef = map[string]any{"rules": []map[string]any{{"before": `[.!]`, "after
 func TestIntegrationSegmentationHTTP_OtherTenantGets404Everywhere(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	a := testutil.SeedTenant(t, q, "SegHTTPA")
 	b := testutil.SeedTenant(t, q, "SegHTTPB")
 	ownerA := testutil.SeedUser(t, q, a.ID, "a@seg-http.test", "pass")
@@ -78,7 +79,7 @@ func TestIntegrationSegmentationHTTP_OtherTenantGets404Everywhere(t *testing.T) 
 func TestIntegrationSegmentationHTTP_WritesAndErrors(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SegHTTPWrites")
 	owner := testutil.SeedUser(t, q, tenant.ID, "o@seg-writes.test", "pass")
 	do := func(method, path string, body any) (int, string) {
@@ -155,7 +156,7 @@ func TestIntegrationSegmentationHTTP_WritesAndErrors(t *testing.T) {
 func TestIntegrationSegmentationHTTP_PreviewAndSRX(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SegHTTPPreview")
 	owner := testutil.SeedUser(t, q, tenant.ID, "o@seg-preview.test", "pass")
 
@@ -231,7 +232,7 @@ func TestIntegrationSegmentationHTTP_PreviewAndSRX(t *testing.T) {
 func TestIntegrationSegmentationHTTP_PreviewIsRateLimitedPerUser(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SegPreviewLimit")
 	a := testutil.SeedUser(t, q, tenant.ID, "a@seg-limit.test", "pass")
 	b := testutil.SeedUser(t, q, tenant.ID, "b@seg-limit.test", "pass")
@@ -255,7 +256,7 @@ func TestIntegrationSegmentationHTTP_PreviewIsRateLimitedPerUser(t *testing.T) {
 func TestIntegrationSegmentationHTTP_PreviewLimitsAreClientErrors(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SegPreviewErrors")
 	owner := testutil.SeedUser(t, q, tenant.ID, "o@seg-preview-errors.test", "pass")
 	preview := func(rules any, text string) *httptest.ResponseRecorder {

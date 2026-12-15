@@ -46,14 +46,14 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 	standard := testutil.LibraryWorkflow(t, c.q, c.tenantA.ID)
 	// A template may have no workflow: it gets no steps.
 	var bare cfgTemplateOut
-	if isErr, text := callTool(t, c.asManager, "openloc_create_template", map[string]any{"name": "No workflow"}, &bare); isErr {
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", map[string]any{"name": "No workflow"}, &bare); isErr {
 		t.Fatalf("create_template without a workflow: %s", text)
 	}
 	if len(bare.WorkflowSteps) != 0 {
 		t.Errorf("create_template without a workflow: %d steps, want none", len(bare.WorkflowSteps))
 	}
 	var created cfgTemplateOut
-	if isErr, text := callTool(t, c.asManager, "openloc_create_template", map[string]any{
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", map[string]any{
 		"name": "Cfg legal", "source_language": "en", "target_languages": []string{"de", "fr"},
 		"mt_router_id": routerID, "mt_on_upload": false, "workflow_id": standard,
 	}, &created); isErr {
@@ -63,15 +63,15 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 		created.MtOnUpload || len(created.TargetLanguages) != 2 || len(created.WorkflowSteps) != 2 {
 		t.Errorf("create_template = %+v; want the defaults filled and the workflow's Translation/Review steps", created)
 	}
-	cfgMustRefuse(t, c.asManager, "openloc_create_template", map[string]any{"name": " ", "workflow_id": standard}, "name is required")
-	cfgMustRefuse(t, c.asManager, "openloc_create_template", map[string]any{"name": "Bad", "source_language": "en", "target_languages": []string{"en"}, "workflow_id": standard}, "same as source")
-	cfgMustRefuse(t, c.asReadOnly, "openloc_create_template", map[string]any{"name": "RO", "workflow_id": standard}, "write access")
+	cfgMustRefuse(t, c.asManager(t), "openloc_create_template", map[string]any{"name": " ", "workflow_id": standard}, "name is required")
+	cfgMustRefuse(t, c.asManager(t), "openloc_create_template", map[string]any{"name": "Bad", "source_language": "en", "target_languages": []string{"en"}, "workflow_id": standard}, "same as source")
+	cfgMustRefuse(t, c.asReadOnly(t), "openloc_create_template", map[string]any{"name": "RO", "workflow_id": standard}, "write access")
 
 	var list struct {
 		Templates []cfgTemplateOut `json:"templates"`
 		HasMore   bool             `json:"has_more"`
 	}
-	if isErr, text := callTool(t, c.asManager, "openloc_list_templates", map[string]any{"query": "legal"}, &list); isErr {
+	if isErr, text := callTool(t, c.asManager(t), "openloc_list_templates", map[string]any{"query": "legal"}, &list); isErr {
 		t.Fatalf("list_templates: %s", text)
 	}
 	if len(list.Templates) != 1 || list.Templates[0].TemplateID != created.TemplateID {
@@ -79,7 +79,7 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 	}
 
 	var dup cfgTemplateOut
-	if isErr, text := callTool(t, c.asManager, "openloc_duplicate_template", map[string]any{"template_id": created.TemplateID}, &dup); isErr {
+	if isErr, text := callTool(t, c.asManager(t), "openloc_duplicate_template", map[string]any{"template_id": created.TemplateID}, &dup); isErr {
 		t.Fatalf("duplicate_template: %s", text)
 	}
 	if dup.Name != "Copy of Cfg legal" || dup.MTRouterID != routerID || dup.TemplateID == created.TemplateID {
@@ -93,7 +93,7 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 	}
 	update := map[string]any{"template_id": created.TemplateID, "name": "Cfg legal v2", "mt_router_id": 0, "fuzzy_threshold": 0.9}
 	c.refresh(t)
-	g := cfgPreviewOnly(t, c.asManager, "openloc_update_template", update)
+	g := cfgPreviewOnly(t, c.asManager(t), "openloc_update_template", update)
 	if !strings.Contains(g.Preview.Summary, "Cfg legal") || !cfgEffectsContain(g, "1 project") {
 		t.Errorf("template preview should name it and count its project: %+v", g.Preview)
 	}
@@ -101,7 +101,7 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 		t.Fatalf("the preview renamed the template: %+v", cur)
 	}
 	var updated cfgTemplateOut
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", update, &updated); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", update, &updated); isErr {
 		t.Fatalf("update_template: %s", text)
 	}
 	if updated.Name != "Cfg legal v2" || updated.MTRouterID != 0 || updated.FuzzyThreshold < 0.89 || updated.ProjectsCreated != 1 {
@@ -113,15 +113,15 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 
 	// Scoring belongs to a linked TM profile, and the refusal says where to go.
 	tmp := testutil.SeedTMProfile(t, c.q, c.tenantA.ID, "Cfg TM profile", 0.8)
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", map[string]any{"template_id": created.TemplateID, "tm_profile_id": tmp.ID}, nil); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", map[string]any{"template_id": created.TemplateID, "tm_profile_id": tmp.ID}, nil); isErr {
 		t.Fatalf("link TM profile: %s", text)
 	}
-	cfgMustRefuse(t, c.asManager, "openloc_update_template", map[string]any{"template_id": created.TemplateID, "fuzzy_threshold": 0.5}, "follows a TM profile")
+	cfgMustRefuse(t, c.asManager(t), "openloc_update_template", map[string]any{"template_id": created.TemplateID, "fuzzy_threshold": 0.5}, "follows a TM profile")
 
 	c.refresh(t)
-	cfgMustNotFind(t, c.asOwnerB, "openloc_get_template", map[string]any{"template_id": created.TemplateID})
-	cfgMustNotFind(t, c.asOwnerB, "openloc_update_template", map[string]any{"template_id": created.TemplateID, "name": "stolen"})
-	cfgMustNotFind(t, c.asOwnerB, "openloc_duplicate_template", map[string]any{"template_id": created.TemplateID})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_get_template", map[string]any{"template_id": created.TemplateID})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_update_template", map[string]any{"template_id": created.TemplateID, "name": "stolen"})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_duplicate_template", map[string]any{"template_id": created.TemplateID})
 
 	// Tenant B's new template may not name any of tenant A's ids, one field per
 	// call; tenant A's template takes all five. The wording comes from the
@@ -139,7 +139,7 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 	var flow struct {
 		WorkflowID int64 `json:"workflow_id"`
 	}
-	if isErr, text := callTool(t, c.asManager, "openloc_create_workflow", map[string]any{"name": "Cfg tpl flow", "step_definition_ids": []int64{step.ID}}, &flow); isErr {
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_workflow", map[string]any{"name": "Cfg tpl flow", "step_definition_ids": []int64{step.ID}}, &flow); isErr {
 		t.Fatalf("create_workflow: %s", text)
 	}
 	// Each refusal below is for its own foreign id: the call carries tenant B's
@@ -158,17 +158,17 @@ func TestIntegrationMCPConfigTemplates(t *testing.T) {
 	} {
 		body := map[string]any{"name": "Cfg stolen " + field, "workflow_id": standardB}
 		body[field] = foreign.id
-		cfgMustRefuse(t, c.asOwnerB, "openloc_create_template", body, foreign.want)
+		cfgMustRefuse(t, c.asOwnerB(t), "openloc_create_template", body, foreign.want)
 		own[field] = foreign.id
 	}
 	var ownTpl cfgTemplateOut
-	if isErr, text := callTool(t, c.asManager, "openloc_create_template", own, &ownTpl); isErr || ownTpl.MTRouterID != routerID || ownTpl.QAProfileID != qaProfile.ID {
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", own, &ownTpl); isErr || ownTpl.MTRouterID != routerID || ownTpl.QAProfileID != qaProfile.ID {
 		t.Errorf("create_template with tenant A's own ids: isErr=%v %q %+v", isErr, text, ownTpl)
 	}
 	var otherList struct {
 		Templates []cfgTemplateOut `json:"templates"`
 	}
-	if isErr, text := callTool(t, c.asOwnerB, "openloc_list_templates", map[string]any{}, &otherList); isErr || len(otherList.Templates) != 0 {
+	if isErr, text := callTool(t, c.asOwnerB(t), "openloc_list_templates", map[string]any{}, &otherList); isErr || len(otherList.Templates) != 0 {
 		t.Errorf("another tenant listed templates: %s %+v", text, otherList)
 	}
 }
@@ -178,7 +178,7 @@ func TestIntegrationMCPConfigQAProfiles(t *testing.T) {
 	ctx := context.Background()
 
 	var p cfgQAProfileOut
-	if isErr, text := callTool(t, c.asManager, "openloc_create_qa_profile", map[string]any{
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_qa_profile", map[string]any{
 		"name": "Cfg strict", "description": "for legal",
 		"rules": []map[string]any{{"check_type": "tag_checks"}, {"check_type": "punctuation", "severity": "warning", "enabled": false}},
 	}, &p); isErr {
@@ -192,19 +192,19 @@ func TestIntegrationMCPConfigQAProfiles(t *testing.T) {
 		t.Errorf("stored rules = %+v; defaults are enabled + error", rules)
 	}
 	// A bad rule rolls the whole create back.
-	cfgMustRefuse(t, c.asManager, "openloc_create_qa_profile", map[string]any{
+	cfgMustRefuse(t, c.asManager(t), "openloc_create_qa_profile", map[string]any{
 		"name": "Cfg broken", "rules": []map[string]any{{"check_type": "tag_checks"}, {"check_type": "spelling"}},
 	}, "rule 2: invalid check_type")
 	var list struct {
 		Profiles []cfgQAProfileOut `json:"profiles"`
 	}
-	if isErr, text := callTool(t, c.asManager, "openloc_list_qa_profiles", map[string]any{}, &list); isErr || len(list.Profiles) != 1 {
+	if isErr, text := callTool(t, c.asManager(t), "openloc_list_qa_profiles", map[string]any{}, &list); isErr || len(list.Profiles) != 1 {
 		t.Fatalf("list_qa_profiles after a refused create: %s %+v", text, list)
 	}
 
 	// The template uses the profile: the preview counts it and the delete is refused.
 	tpl := testutil.SeedTemplate(t, c.q, c.tenantA.ID, "Cfg QA template")
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", map[string]any{"template_id": tpl.ID, "qa_profile_id": p.QAProfileID}, nil); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", map[string]any{"template_id": tpl.ID, "qa_profile_id": p.QAProfileID}, nil); isErr {
 		t.Fatalf("attach QA profile: %s", text)
 	}
 	upsert := map[string]any{"qa_profile_id": p.QAProfileID, "rules": []map[string]any{
@@ -212,14 +212,14 @@ func TestIntegrationMCPConfigQAProfiles(t *testing.T) {
 		{"check_type": "number_consistency", "config": map[string]any{"ignore_dates": true}},
 	}}
 	c.refresh(t)
-	g := cfgPreviewOnly(t, c.asManager, "openloc_upsert_qa_rules", upsert)
+	g := cfgPreviewOnly(t, c.asManager(t), "openloc_upsert_qa_rules", upsert)
 	if !strings.Contains(g.Preview.Summary, "2 rules") || !cfgEffectsContain(g, "1 settings profile") {
 		t.Errorf("rules preview = %+v", g.Preview)
 	}
 	if rules, _ := c.q.ListQARules(ctx, p.QAProfileID); len(rules) != 2 {
 		t.Fatalf("the preview wrote rules: %+v", rules)
 	}
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_upsert_qa_rules", upsert, &p); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_upsert_qa_rules", upsert, &p); isErr {
 		t.Fatalf("upsert_qa_rules: %s", text)
 	}
 	byType := map[string]db.QaRule{}
@@ -231,40 +231,40 @@ func TestIntegrationMCPConfigQAProfiles(t *testing.T) {
 		!strings.Contains(string(byType["number_consistency"].Config), "ignore_dates") || !byType["tag_checks"].Enabled {
 		t.Errorf("rules after upsert = %+v; unlisted rules stay", rules)
 	}
-	cfgMustRefuse(t, c.asManager, "openloc_upsert_qa_rules", map[string]any{"qa_profile_id": p.QAProfileID, "rules": []map[string]any{
+	cfgMustRefuse(t, c.asManager(t), "openloc_upsert_qa_rules", map[string]any{"qa_profile_id": p.QAProfileID, "rules": []map[string]any{
 		{"check_type": "punctuation"}, {"check_type": "punctuation"},
 	}}, "listed twice")
 
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_update_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID, "name": "Cfg strict v2"}, &p); isErr || p.Name != "Cfg strict v2" || p.UsedBy != 1 {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID, "name": "Cfg strict v2"}, &p); isErr || p.Name != "Cfg strict v2" || p.UsedBy != 1 {
 		t.Fatalf("update_qa_profile: %s %+v", text, p)
 	}
-	cfgMustRefuse(t, c.asManager, "openloc_update_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID, "name": ""}, "name is required")
-	cfgMustRefuse(t, c.asManager, "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID}, "use this QA profile")
+	cfgMustRefuse(t, c.asManager(t), "openloc_update_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID, "name": ""}, "name is required")
+	cfgMustRefuse(t, c.asManager(t), "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID}, "use this QA profile")
 
 	c.refresh(t)
-	cfgMustNotFind(t, c.asOwnerB, "openloc_get_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_get_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
 	// The same call shape tenant A confirmed above.
-	cfgMustNotFind(t, c.asOwnerB, "openloc_update_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID, "name": "Cfg stolen"})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_update_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID, "name": "Cfg stolen"})
 	if cur, err := c.q.GetQAProfile(ctx, db.GetQAProfileParams{ID: p.QAProfileID, TenantID: c.tenantA.ID}); err != nil || cur.Name != "Cfg strict v2" {
 		t.Errorf("tenant B's update renamed tenant A's QA profile: %+v (err %v)", cur, err)
 	}
-	cfgMustNotFind(t, c.asOwnerB, "openloc_upsert_qa_rules", upsert)
-	cfgMustNotFind(t, c.asOwnerB, "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
-	cfgMustRefuse(t, c.asReadOnly, "openloc_upsert_qa_rules", upsert, "write access")
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_upsert_qa_rules", upsert)
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
+	cfgMustRefuse(t, c.asReadOnly(t), "openloc_upsert_qa_rules", upsert, "write access")
 
 	// Detached, it deletes softly and leaves the list.
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", map[string]any{"template_id": tpl.ID, "qa_profile_id": 0}, nil); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", map[string]any{"template_id": tpl.ID, "qa_profile_id": 0}, nil); isErr {
 		t.Fatalf("detach QA profile: %s", text)
 	}
-	cfgPreviewOnly(t, c.asManager, "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
+	cfgPreviewOnly(t, c.asManager(t), "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
 	if c.softDeleted(t, "qa_profiles", p.QAProfileID) {
 		t.Fatal("the delete preview deleted the profile")
 	}
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID}, nil); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_delete_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID}, nil); isErr {
 		t.Fatalf("delete_qa_profile: %s", text)
 	}
 	if !c.softDeleted(t, "qa_profiles", p.QAProfileID) {
 		t.Error("the profile should remain with deleted_at set")
 	}
-	cfgMustNotFind(t, c.asManager, "openloc_get_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
+	cfgMustNotFind(t, c.asManager(t), "openloc_get_qa_profile", map[string]any{"qa_profile_id": p.QAProfileID})
 }

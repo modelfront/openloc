@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Linguists are barred from /api/projects by design (RequireManager — asserted in
@@ -22,7 +23,7 @@ import (
 func TestJobDetailCarriesProjectContextForLinguists(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "ContextCorp")
 	vendor := testutil.SeedUserWithRole(t, q, tenant.ID, "vendor@test.com", "pass", "linguist")
@@ -73,7 +74,7 @@ func TestJobDetailCarriesProjectContextForLinguists(t *testing.T) {
 func TestJobDetailProjectContextIsTenantScoped(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	victim := testutil.SeedTenant(t, q, "VictimCorp")
 	victimProject := testutil.SeedProject(t, q, victim.ID, "Secret Roadmap", "en", []string{"de"})

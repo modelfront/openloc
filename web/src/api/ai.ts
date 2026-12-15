@@ -11,7 +11,7 @@ import { request } from './request';
 // deepl/google hold a credential like any other provider but are NOT
 // text-generation models — they have no model catalog and cannot back an AI
 // engine.
-export type BuiltInProviderId = 'openai' | 'claude' | 'deepl' | 'google';
+export type BuiltInProviderId = 'openai' | 'claude' | 'azure' | 'gemini' | 'langdock' | 'deepl' | 'google';
 export type ExtensionProviderId = `ext:${string}`;
 export type AIProviderId = BuiltInProviderId | ExtensionProviderId;
 
@@ -36,8 +36,13 @@ export interface AIModelParam {
   max?: number;
   step?: number;
   options?: { value: string; label: string }[];
+  /** The value an unset parameter falls back to, when it is ours to know. */
+  default?: number;
   description: string;
 }
+
+/** What a key is for: the organization's engines, or the assistant. */
+export type AIKeyPurpose = 'engine' | 'assistant';
 
 export interface AIVendorToken {
   id: number;
@@ -47,12 +52,15 @@ export interface AIVendorToken {
   connection_id: number;
   /** Read-only echo of the connection's endpoint; edit it on the connection. */
   base_url?: string;
-  /**
-   * The key the built-in chat spends for this provider. At most one token per
-   * provider carries it; with nobody chosen, chat falls back to the oldest.
-   */
-  use_for_chat: boolean;
+  /** Runs engines, or serves the assistant (the built-in chat). Fixed on create. */
+  purpose: AIKeyPurpose;
+  /** An extension's license key is saved on this token. The key itself is write-only. */
+  has_license_key: boolean;
   created_at: string;
+  /** When the provider last refused this key (401/403); absent while it works. */
+  rejected_at?: string;
+  /** Why, in words safe to show: never the provider's own response. */
+  rejected_reason?: string;
 }
 
 // A connection is WHERE we reach a provider: {provider, name,
@@ -72,6 +80,18 @@ export interface AIConnection {
    */
   token_count: number;
   created_at: string;
+  /** The model deployments an Azure connection serves; empty for every other provider. */
+  deployments: AIDeployment[];
+  /** The same deployments as selectable models (an Azure key's model list). */
+  models: AIModel[];
+}
+
+/** One deployment on an Azure resource. Mirrors ai.Deployment. */
+export interface AIDeployment {
+  /** The name the resource owner gave it; what a request names. */
+  name: string;
+  /** The OpenAI model it runs, e.g. gpt-5. Decides the model settings. */
+  base_model: string;
 }
 
 export interface AIConnectionInput {
@@ -83,20 +103,47 @@ export interface AIConnectionInput {
    */
   name?: string;
   base_url?: string;
+  /** Azure only. Absent keeps the stored list on update; a list replaces it. */
+  deployments?: AIDeployment[];
 }
 
-/** What an extension can do. */
-export type ExtensionCapability = 'qe' | 'ape';
+/** What an extension can do. A `cms_connector` is a content connector,
+ *  listed on the Integrations page rather than as an AI vendor;
+ *  `mt_engine` and `ai_engine` are MT and AI engines. */
+export type ExtensionCapability = 'qe' | 'ape' | 'cms_connector' | 'mt_engine' | 'ai_engine';
 
 /**
- * A manifest setting. Manifest v1 has `token` (secret — the API key) and an
- * optional `base_url` (the connection's endpoint, with an optional default).
+ * Who vouches for an extension: only a marketplace counter-signature the
+ * server trusts gives verified; anything else is sideloaded (shown as
+ * "Custom"). Mirrors extsign.Tiers.
+ */
+export type ExtensionTier = 'verified' | 'sideloaded';
+
+/**
+ * A manifest setting. Manifest v1 has `token` (secret — the API key), an
+ * optional `base_url` (the connection's endpoint, with an optional default)
+ * and an optional `license_key` (secret — for an app that sells its own
+ * licenses).
  */
 export interface ExtensionSetting {
   key: string;
   label: string;
   secret?: boolean;
   default?: string;
+  /** "deployment": the server's operator sets it, never a user. */
+  source?: string;
+}
+
+/** A field a connector asks for on each connection. A `bool` value is the
+ *  string "true" or "false"; a `select` value is one of its options. */
+export interface ExtensionConfigField {
+  key: string;
+  label: string;
+  type: 'string' | 'text' | 'select' | 'bool';
+  required?: boolean;
+  default?: string;
+  help?: string;
+  options?: { value: string; label: string }[];
 }
 
 /** The extension behind an `ext:` vendor. Mirrors ai.extensionInfo. */
@@ -106,6 +153,9 @@ export interface AIVendorExtension {
   capabilities: ExtensionCapability[];
   settings: ExtensionSetting[];
   allowed_hosts: string[];
+  tier: ExtensionTier;
+  /** Why this integration from the Store does not run now; absent while it runs. */
+  stopped?: string;
 }
 
 export interface AIVendorStatus {
@@ -114,6 +164,9 @@ export interface AIVendorStatus {
   display_name: string;
   /** Set only for an extension vendor. */
   extension?: AIVendorExtension;
+  /** The fields of the key and endpoint forms, from the integration's
+   *  manifest; empty when the integration is not installed. */
+  settings: ExtensionSetting[];
   connected: boolean;
   tokens: AIVendorToken[];
   connections: AIConnection[];
@@ -137,12 +190,15 @@ export interface VendorTokenInput {
    * stored stay in step.
    */
   connection_id?: number;
+  /** On create only; defaults to engine. */
+  purpose?: AIKeyPurpose;
   /**
-   * Make this the chat key for its provider. Setting it moves the flag off
-   * whichever token held it. There is no way to set it false: a provider with
-   * keys always has a chat key, so you change it by choosing another.
+   * Only for an extension whose manifest has a `license_key` setting. Absent
+   * keeps the saved one on update; "" clears it.
    */
-  use_for_chat?: boolean;
+  license_key?: string;
+  /** On create only: the yes to the Store Terms, needed with the organization's first key for a pre-installed integration. */
+  accept_store_terms?: boolean;
 }
 
 export const listAIVendors = () =>
@@ -219,8 +275,9 @@ export const deleteAIConnection = (provider: AIProviderId, id: number) =>
 // ─── Extensions ───
 //
 // An extension is an uploaded zip (manifest.json + WASM) that adds a QE/APE
-// provider. Once installed it is listed as an AI vendor (`ext:<id>`) and takes
-// keys like any other. Listing is for managers and up; uploading and removing
+// provider or a content connector. A QE/APE one is listed as an AI vendor
+// (`ext:<id>`) and takes keys like any other; a connector is listed on the
+// Integrations page (api/integrations.ts). Listing is for managers and up; uploading and removing
 // are owner/admin.
 
 export interface Extension {
@@ -233,6 +290,17 @@ export interface Extension {
   settings: ExtensionSetting[];
   /** Hosts the extension may call. */
   allowed_hosts: string[];
+  /** What a connector asks for on each connection; empty for a QE/APE extension. */
+  config: ExtensionConfigField[];
+  tier: ExtensionTier;
+  /** Fingerprint of the developer key that signed the zip; absent when unsigned. */
+  developer?: string;
+  /** Installed by this server for every organization, from its image or the Store. */
+  preinstalled?: boolean;
+  /** The developer's name, on a pre-installed integration. */
+  developer_name?: string;
+  /** Why this integration from the Store does not run now (Store access stopped); absent while it runs. */
+  stopped?: string;
   created_at: string;
   updated_at: string;
 }
@@ -245,6 +313,27 @@ export const uploadExtension = (file: File) => {
   return request<{ data: Extension }>('/ai/extensions', { method: 'POST', body: form }).then(r => r.data);
 };
 
+/** The integrations this server installs for every organization. Manager-level. */
+export const listPreinstalledIntegrations = () =>
+  request<{ data: Extension[] }>('/ai/extensions/preinstalled').then(r => r.data);
+
 /** Removes an extension and deletes its keys and endpoints; engines on them read as having no key. */
 export const deleteExtension = (id: string) =>
   request<void>(`/ai/extensions/${id}`, { method: 'DELETE' });
+
+/** The trust levels the org lets owners and admins install. */
+export interface ExtensionPolicy {
+  allowed_tiers: ExtensionTier[];
+  /** Every trust level, most trusted first. */
+  tiers: ExtensionTier[];
+}
+
+/** Manager-level. */
+export const getExtensionPolicy = () =>
+  request<{ data: ExtensionPolicy }>('/ai/extensions/policy').then(r => r.data);
+
+/** Owner/admin. Decides future installs; installed extensions keep working. */
+export const setExtensionPolicy = (allowed_tiers: ExtensionTier[]) =>
+  request<{ data: ExtensionPolicy }>('/ai/extensions/policy', {
+    method: 'PUT', body: JSON.stringify({ allowed_tiers }),
+  }).then(r => r.data);

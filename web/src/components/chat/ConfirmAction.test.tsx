@@ -15,14 +15,15 @@ vi.mock('@/api', async () => {
   }
 })
 
-import { confirmChatAction, createIssue, getAppConfig, listChatModels, recordChatIssueReported, type ChatConfirmRequest, type ChatModelInfo, type Issue } from '@/api'
+import { confirmChatAction, createIssue, getAppConfig, listChatModels, recordChatIssueReported, type ChatConfirmRequest, type ChatModelInfo, type ReportedIssue } from '@/api'
+import { ApiError } from '@/api/request'
 import { queryKeys } from '@/lib/query-keys'
 import { ConfirmAction, type ConfirmState } from './ConfirmAction'
 
 const REPORT: ChatConfirmRequest = {
   tool: 'openloc_report_issue',
   args: {
-    kind: 'bug', severity: 'critical', area: 'billing', title: 'Export does nothing',
+    kind: 'bug', severity: 'critical', priority: 'high', areas: ['qa', 'billing'], title: 'Export does nothing',
     description: 'I click Export and nothing happens.', page: '/projects/1',
   },
   summary: 'Send “Export does nothing” to the support team.',
@@ -43,13 +44,13 @@ function renderCard(request = REPORT, onStateChange = vi.fn<(s: ConfirmState) =>
 }
 
 beforeEach(() => {
-  vi.mocked(createIssue).mockReset().mockResolvedValue({ id: 42, title: 'Export does nothing' } as Issue)
+  vi.mocked(createIssue).mockReset().mockResolvedValue({ id: 42, title: 'Export does nothing' } as ReportedIssue)
   vi.mocked(recordChatIssueReported).mockReset().mockResolvedValue({ ok: true, message: '' })
   vi.mocked(confirmChatAction).mockReset()
   vi.mocked(listChatModels).mockResolvedValue([])
   vi.mocked(getAppConfig).mockResolvedValue({
     version: 'abc123', app_url: '', docs_url: '', docs_host: false, developer_url: '', developer_host: false,
-    playground: false, issues: true,
+    playground: false, issues: true, tracker_url: "", issues_team: false, llm_log: false,
   })
 })
 
@@ -70,14 +71,38 @@ describe('ConfirmAction for an issue report', () => {
     await userEvent.click(screen.getByTestId('report-issue-submit'))
     await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1))
     const sent = vi.mocked(createIssue).mock.calls[0][0]
-    // An area the form does not know falls back to its default.
+    // An area the form does not know is dropped.
     expect(sent).toMatchObject({
-      kind: 'bug', severity: 'critical', area: 'other', title: 'Export does nothing',
+      kind: 'bug', severity: 'critical', priority: 'high', areas: ['qa'], title: 'Export does nothing',
       context: { path: '/projects/12', via: 'AI assistant' },
     })
     await waitFor(() => expect(onStateChange).toHaveBeenCalledWith('done'))
     expect(recordChatIssueReported).toHaveBeenCalledWith(7, 42)
     expect(confirmChatAction).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a server error', new ApiError(502, 'Bad gateway')],
+    ['a network error', new TypeError('Failed to fetch')],
+  ])('retries the conversation note of a sent report after %s', async (_name, failure) => {
+    vi.mocked(recordChatIssueReported).mockReset()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ ok: true, message: '' })
+    renderCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Review and send' }))
+    await userEvent.click(screen.getByTestId('report-issue-submit'))
+    await waitFor(() => expect(recordChatIssueReported).toHaveBeenCalledTimes(2), { timeout: 2000 })
+    expect(recordChatIssueReported).toHaveBeenLastCalledWith(7, 42)
+  })
+
+  it('does not retry the note when the server refuses it', async () => {
+    vi.mocked(recordChatIssueReported).mockReset().mockRejectedValue(new ApiError(404, 'Not found'))
+    renderCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Review and send' }))
+    await userEvent.click(screen.getByTestId('report-issue-submit'))
+    await waitFor(() => expect(recordChatIssueReported).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(recordChatIssueReported).toHaveBeenCalledTimes(1)
   })
 
   it('stays pending when the form is closed without sending', async () => {

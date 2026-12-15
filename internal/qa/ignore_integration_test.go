@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // finding is the wire shape both per-translation QA endpoints return
@@ -59,7 +60,7 @@ func TestIntegration_QAIgnore(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userA, tenantA := testutil.RegisterUser(t, q, "qaign")
 

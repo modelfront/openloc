@@ -33,7 +33,7 @@ func newTestRouter(h *Handler) *chi.Mux {
 func TestHandleExportFile_CrossTenantBlocked(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProjectTenant(1, 10, 1, nil, "en", []string{"de"})
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	h := NewHandler(mq, svc)
 
 	r := newTestRouter(h)
@@ -49,7 +49,7 @@ func TestHandleExportFile_CrossTenantBlocked(t *testing.T) {
 func TestHandleExportFile_MissingLang(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	h := NewHandler(mq, svc)
 
 	r := newTestRouter(h)
@@ -69,7 +69,7 @@ func TestHandleExportFile_MissingLang(t *testing.T) {
 func TestHandleExportFile_BilingualXLIFFContentType(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	h := NewHandler(mq, svc)
 
 	r := newTestRouter(h)
@@ -97,7 +97,7 @@ func TestHandleExportFile_BilingualXLIFFContentType(t *testing.T) {
 func TestHandleExportFile_InvalidFormatReturns400(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	h := NewHandler(mq, svc)
 
 	r := newTestRouter(h)
@@ -117,7 +117,7 @@ func TestHandleExportFile_InvalidFormatReturns400(t *testing.T) {
 func TestHandleExportFile_BilingualCrossTenantBlocked(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProjectTenant(1, 10, 1, nil, "en", []string{"de"})
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	h := NewHandler(mq, svc)
 
 	r := newTestRouter(h)

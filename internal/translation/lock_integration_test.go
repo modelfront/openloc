@@ -12,6 +12,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A lock is a manager's decision that the text is final: locking approves the
@@ -53,7 +54,7 @@ func setupLock(t *testing.T) *lockFixture {
 	// only the role gate can refuse them.
 	stepID := testutil.SeedJobStep(t, q, project.SettingsProfileID, job.ID, &ling.ID)
 	return &lockFixture{
-		pool: pool, q: q, router: testutil.NewTestRouter(pool), tenantID: tenant.ID,
+		pool: pool, q: q, router: apptest.NewTestRouter(pool), tenantID: tenant.ID,
 		pmID: pm.ID, lingID: ling.ID, fileID: file.ID, jobID: job.ID, stepID: stepID, tmID: tm.ID,
 	}
 }
@@ -109,7 +110,7 @@ func (f *lockFixture) tmEntries(t *testing.T) int {
 
 func (f *lockFixture) approvedEvents(t *testing.T, id int64) []db.ListTranslationHistoryRow {
 	t.Helper()
-	rows, err := f.q.ListTranslationHistory(context.Background(), id)
+	rows, err := f.q.ListTranslationHistory(context.Background(), db.ListTranslationHistoryParams{TranslationID: id})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -243,27 +244,6 @@ func TestIntegrationLockSelection(t *testing.T) {
 	testutil.AssertStatus(t, f.post(t, unlock, f.lingID, "linguist", map[string]any{"translation_ids": []int64{draft}}), http.StatusOK)
 	if f.get(t, draft).Locked {
 		t.Error("linguist's bulk unlock did not unlock")
-	}
-}
-
-// Propagation never overwrites a locked segment.
-func TestIntegrationPropagate_SkipsLocked(t *testing.T) {
-	f := setupLock(t)
-	source := f.row(t, "Same", db.TranslationStatusNeedsReview, "Gleich")
-	locked := f.row(t, "Same", db.TranslationStatusNeedsReview, "Fest")
-	open := f.row(t, "Same", db.TranslationStatusNeedsReview, "Offen")
-	testutil.AssertStatus(t, f.lockOne(t, locked, f.pmID, "project_manager"), http.StatusOK)
-
-	rec := f.post(t, fmt.Sprintf("/api/files/%d/propagate", f.fileID), f.pmID, "project_manager", map[string]any{
-		"source_text": "Same", "target_language": "de", "human_text": "Neu", "exclude_id": source,
-	})
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	if got := text(f.get(t, locked)); got != "Fest" {
-		t.Errorf("locked text = %q, want it unchanged", got)
-	}
-	if got := text(f.get(t, open)); got != "Neu" {
-		t.Errorf("unlocked repeat = %q, want the propagated text", got)
 	}
 }
 

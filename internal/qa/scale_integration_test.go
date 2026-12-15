@@ -12,6 +12,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // qaScale is a project with a QA profile, one file and its job, served by a
@@ -34,7 +35,7 @@ func newQAScale(t *testing.T, checks ...string) qaScale {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 	countPool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(countPool)
+	router := apptest.NewTestRouter(countPool)
 	userID, tenantID := testutil.RegisterUser(t, q, "qascale")
 
 	var created struct {
@@ -141,12 +142,14 @@ func (f qaScale) findings(t *testing.T) []string {
 	return out
 }
 
-// A job-wide run writes its findings in batches: the statement count must not
-// grow with the number of segments that have findings.
+// A job-wide run writes its findings in batches, and the consistency check
+// reads the file's repeated sources once per batch: the statement count must
+// not grow with the number of segments, nor with those that have findings.
 func TestIntegrationQAJobRun_WritesInBatches(t *testing.T) {
-	f := newQAScale(t, "number_consistency")
-	// "Bulk source N" carries a number the target drops: every segment has a finding.
-	testutil.SeedSegmentsBulk(t, f.pool, f.fileID, "de", 0, 2000, "Ein Satz ohne Zahl.")
+	f := newQAScale(t, "number_consistency", "consistency")
+	// "Bulk source N" carries a number the target drops: every segment has a
+	// number finding. The sources differ, so none has a consistency finding.
+	testutil.SeedSegmentsBulk(t, f.pool, f.fileID, "de", 0, 2000, "Satz ohne Zahl.")
 
 	f.log.Reset()
 	f.runJob(t)
@@ -172,19 +175,6 @@ func TestIntegrationQAJobRun_LoadsTermsOnce(t *testing.T) {
 	f.runJob(t)
 	if n := f.log.Total(); n > 100 {
 		t.Errorf("a 300-segment terminology run sent %d statements, want at most 100", n)
-	}
-}
-
-// The consistency check in a job run reads the file's repeated sources once
-// per batch, not once per segment.
-func TestIntegrationQAJobRun_ConsistencyReadsInBatches(t *testing.T) {
-	f := newQAScale(t, "consistency")
-	testutil.SeedSegmentsBulk(t, f.pool, f.fileID, "de", 0, 1000, "Ein Satz.")
-
-	f.log.Reset()
-	f.runJob(t)
-	if n := f.log.Total(); n > 100 {
-		t.Errorf("a 1000-segment consistency run sent %d statements, want at most 100", n)
 	}
 }
 

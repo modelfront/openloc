@@ -1,9 +1,13 @@
 package publicapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,6 +26,7 @@ func (h Handlers) listProjects(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, err.Error())
 		return
 	}
+	project.ScopeToCustomer(r.Context(), &params)
 	rows, err := h.Queries.ListProjectsFiltered(r.Context(), params)
 	if err != nil {
 		httputil.ServerError(w, "list", "projects")
@@ -72,6 +77,7 @@ func (h Handlers) createProject(w http.ResponseWriter, r *http.Request) {
 		SourceLanguage:  req.SourceLanguage,
 		TargetLanguages: req.TargetLanguages,
 		Deadline:        req.Deadline,
+		CreatedVia:      project.CreatedViaAPI,
 	}
 	var templateID *int64
 	if req.TemplateID != nil && *req.TemplateID != 0 {
@@ -106,18 +112,49 @@ func (h Handlers) updateProject(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid project ID")
 		return
 	}
+	setsLabelFields, err := hasCustomerFields(r)
+	if err != nil {
+		httputil.BadRequest(w, "invalid request body")
+		return
+	}
+	if setsLabelFields {
+		httputil.BadRequest(w, customerFieldsMessage)
+		return
+	}
 	patch, err := project.DecodeMetadataPatch(r)
 	if err != nil {
 		httputil.BadRequest(w, err.Error())
 		return
 	}
-	if patch.CustomerID != nil || patch.Client != nil || patch.Domain != nil {
-		httputil.BadRequest(w, customerFieldsMessage)
-		return
-	}
 	p, err := project.UpdateMetadata(r.Context(), h.Queries, auth.TenantIDFromContext(r.Context()), id, patch)
 	if err != nil {
 		project.WriteServiceError(w, err, "update", "project")
+		return
+	}
+	httputil.Data(w, projectDTO(p))
+}
+
+// archiveProject and unarchiveProject follow the app's rules: a draft or a
+// project with automation running can't be archived, and both are no-ops
+// when the project is already in the asked state.
+func (h Handlers) archiveProject(w http.ResponseWriter, r *http.Request) {
+	h.setProjectArchived(w, r, h.Projects.Archive, "archive")
+}
+
+func (h Handlers) unarchiveProject(w http.ResponseWriter, r *http.Request) {
+	h.setProjectArchived(w, r, h.Projects.Unarchive, "unarchive")
+}
+
+func (h Handlers) setProjectArchived(w http.ResponseWriter, r *http.Request,
+	set func(context.Context, int64, int64) (db.Project, error), verb string) {
+	id, err := httputil.ParseID(r, "projectID")
+	if err != nil {
+		httputil.BadRequest(w, "invalid project ID")
+		return
+	}
+	p, err := set(r.Context(), auth.TenantIDFromContext(r.Context()), id)
+	if err != nil {
+		project.WriteServiceError(w, err, verb, "project")
 		return
 	}
 	httputil.Data(w, projectDTO(p))
@@ -147,4 +184,27 @@ func (h Handlers) listProjectJobs(w http.ResponseWriter, r *http.Request) {
 func (h Handlers) projectExists(w http.ResponseWriter, r *http.Request, id int64) bool {
 	_, err := h.Queries.GetProject(r.Context(), db.GetProjectParams{ID: id, TenantID: auth.TenantIDFromContext(r.Context())})
 	return !httputil.DBError(w, err, "project")
+}
+
+// hasCustomerFields reports whether a JSON body sets customer_id, client or
+// domain, in any letter case as the JSON decoder matches them, which v1
+// refuses: they are labels. The body is put back for the decoder that follows.
+func hasCustomerFields(r *http.Request) (bool, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<20))
+	if err != nil {
+		return false, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return false, err
+	}
+	for key := range fields {
+		for _, f := range []string{"customer_id", "client", "domain"} {
+			if strings.EqualFold(key, f) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

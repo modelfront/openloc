@@ -14,6 +14,7 @@ import (
 	"openloc/internal/pipeline"
 	"openloc/internal/projectevents"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/workflow"
 )
 
@@ -108,7 +109,7 @@ func advanceWith(t *testing.T, router http.Handler, jobID int64, body any, userI
 func TestIntegrationHandoffNote(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 	ownerID, tenantID := testutil.RegisterUser(t, q, "handoff-note")
 
@@ -229,7 +230,7 @@ func TestIntegrationHandoffNote(t *testing.T) {
 	t.Run("an AI step passes the note on to the step after it", func(t *testing.T) {
 		nj := seedNoteJob(t, q, tenantID, "note-through-ai", "human", "ai", "human")
 		advanceWith(t, router, nj.jobID, map[string]any{"comment": "Check the glossary"}, ownerID, tenantID)
-		autostep.Complete(ctx, q, workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil), tenantID, nj.jobID, "ai", nil, nil)
+		autostep.CompleteIn(ctx, q, pool, workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil), tenantID, nj.jobID, "ai", nil, nil)
 
 		notes := stepNotes(t, router, nj.jobID, ownerID, tenantID)
 		active, err := q.GetActiveStepForJob(ctx, nj.jobID)
@@ -275,6 +276,7 @@ func TestIntegrationHandoffNoteNotifiesNextAssignee(t *testing.T) {
 	ctx := context.Background()
 	ownerID, tenantID := testutil.RegisterUser(t, q, "handoff-notify")
 	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "reviewer@handoff-notify.test", "pw", "linguist")
+	testutil.SeedLanguagePair(t, q, tenantID, reviewer.ID, "en", "es")
 	owner := workflow.Actor{UserID: ownerID, Role: "owner"}
 
 	for _, tc := range []struct{ name, comment, want string }{
@@ -306,7 +308,7 @@ func TestIntegrationHandoffNoteNotifiesNextAssignee(t *testing.T) {
 		if got := sent(); len(got) != 0 {
 			t.Fatalf("the AI step has nobody to notify, got %+v", got)
 		}
-		autostep.Complete(ctx, q, svc, tenantID, nj.jobID, "ai", nil, nil)
+		autostep.CompleteIn(ctx, q, pool, svc, tenantID, nj.jobID, "ai", nil, nil)
 
 		got := sent()
 		if len(got) != 1 || got[0].RecipientID != reviewer.ID {

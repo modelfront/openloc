@@ -12,12 +12,7 @@ var platformPages = []pageDef{
 		describe: "the support team's Organizations page (every organization on this server: approve or reject a sign-up, create one, open one to help it)",
 	},
 	{
-		pattern:  regexp.MustCompile(`^/platform/issues$`),
-		describe: "the support team's Reported issues queue (issues from every organization, with assignee, priority, tags and the assistant's check)",
-	},
-	{
-		pattern:  regexp.MustCompile(`^/platform/issues/(\d+)$`),
-		idParams: []string{"issue_id"},
-		describe: "issue %s in the support team's queue (the report, its conversation and internal notes, and the triage fields)",
+		pattern:  regexp.MustCompile(`^/platform/logs$`),
+		describe: "the support team's Logs page (every organization's requests sent by its integrations to external services, live: prompt, response, status and timing)",
 	},
 }

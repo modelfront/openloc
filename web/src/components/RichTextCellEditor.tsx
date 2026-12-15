@@ -7,7 +7,6 @@ import Superscript from '@tiptap/extension-superscript'
 import Subscript from '@tiptap/extension-subscript'
 import type { Extension } from '@tiptap/core'
 import { XliffTag, setTagLabelMode, setChipRefResolver } from '../lib/tiptap-xliff-tag'
-import { XliffBreakAttrs } from '../lib/tiptap-xliff-break'
 import { SpellCheck, toggleSpellCheck, clearSpellWord, type SpellFixRequest } from '../lib/tiptap-spellcheck'
 import { WhitespaceMarkers, toggleWhitespace } from '../lib/tiptap-whitespace'
 import { TrackChanges, setTrackChangesBaseline } from '../lib/tiptap-track-changes'
@@ -18,6 +17,7 @@ import { count } from '../lib/plural'
 import { positionFixMenu, FIX_MENU_WIDTH } from '../lib/spellcheck-menu-position'
 import type { ScopeCounts, SpellFixActions, SpellFixScope } from '../lib/spellcheck-scope'
 import { focusAtEntry, type EntryCaret } from '../lib/entry-caret'
+import { textDirection } from '../lib/text-direction'
 import SpellFixFields from './SpellFixFields'
 import { Button } from '@/components/ui/button'
 
@@ -165,7 +165,6 @@ const RichTextCellEditor = forwardRef<RichTextCellEditorHandle, RichTextCellEdit
       Superscript,
       Subscript,
       XliffTag.configure({ labelMode: labelModeFor(showWhitespace), resolveRef }),
-      XliffBreakAttrs,
       SpellCheck.configure({
         language,
         enabled: spellCheckEnabled,
@@ -429,7 +428,9 @@ const RichTextCellEditor = forwardRef<RichTextCellEditorHandle, RichTextCellEdit
   return (
     <div
       data-testid={dataTestId}
-      dir="auto"
+      // The language decides, not the first letter: an Arabic text that opens
+      // with a Latin name or a tag still runs right to left.
+      dir={textDirection(language)}
       className={className}
     >
       <EditorContent editor={editor} />

@@ -22,6 +22,7 @@ import (
 	"github.com/getkin/kin-openapi/routers/legacy"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // v1Client sends requests to /api/v1 with an access key and checks every
@@ -36,19 +37,25 @@ type v1Client struct {
 
 func newV1Client(t *testing.T, router http.Handler) *v1Client {
 	t.Helper()
-	// httptest requests are addressed to example.com; the served spec uses a
-	// relative server URL, which the matcher cannot resolve on its own.
-	doc, err := openapi3.NewLoader().LoadFromData(testutil.APISpec().JSON)
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc.Servers = openapi3.Servers{{URL: "http://example.com/api/v1"}}
-	specRouter, err := legacy.NewRouter(doc)
+	specRouter, err := specRouter()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &v1Client{t: t, router: router, spec: specRouter}
 }
+
+// specRouter matches requests to the spec's operations. Parsing the spec is
+// most of a fixture's cost, so the package builds it once; it is only read.
+var specRouter = sync.OnceValues(func() (routers.Router, error) {
+	// httptest requests are addressed to example.com; the served spec uses a
+	// relative server URL, which the matcher cannot resolve on its own.
+	doc, err := openapi3.NewLoader().LoadFromData(apptest.APISpec().JSON)
+	if err != nil {
+		return nil, err
+	}
+	doc.Servers = openapi3.Servers{{URL: "http://example.com/api/v1"}}
+	return legacy.NewRouter(doc)
+})
 
 // succeeded holds the operationId of every call that got a 2xx through a
 // v1Client, so TestMain can tell which operations no test ever exercised
@@ -84,7 +91,7 @@ func operationsWithoutSuccess() []string {
 		}
 	}
 	var missing []string
-	for _, item := range testutil.APISpec().Doc.Paths.Map() {
+	for _, item := range apptest.APISpec().Doc.Paths.Map() {
 		for _, op := range item.Operations() {
 			if _, ok := succeeded.Load(op.OperationID); !ok {
 				missing = append(missing, op.OperationID)

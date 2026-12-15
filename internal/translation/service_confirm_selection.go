@@ -91,7 +91,7 @@ func (s *Service) newConfirmScope(ctx context.Context, job db.Job, tenantID int6
 // confirmRows is the shared body of ConfirmSelection and ConfirmJob for ids
 // already normalized and within the selection cap.
 func (s *Service) confirmRows(ctx context.Context, job db.Job, tenantID, userID int64, ids []int64, sc confirmScope) (segmentbulk.Result, error) {
-	rows, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
+	rows, writable, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
@@ -103,7 +103,7 @@ func (s *Service) confirmRows(ctx context.Context, job db.Job, tenantID, userID 
 
 	reasons := make(map[int64]segmentbulk.SkipReason, len(rows))
 	var candidates []segmentbulk.Row
-	for _, id := range ids {
+	for _, id := range writable {
 		r, ok := rows[id]
 		if !ok {
 			continue

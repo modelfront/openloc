@@ -10,6 +10,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type memberPagePair struct {
@@ -40,7 +41,7 @@ func TestIntegrationMembersPage(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	org := testutil.SeedTenant(t, q, "Paged Org")
 	owner := testutil.SeedUserWithRole(t, q, org.ID, "zoe.owner@paged.test", "pw", auth.RoleOwner)

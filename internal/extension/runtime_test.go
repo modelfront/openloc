@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"openloc/internal/extension/exttest"
 	"openloc/internal/llmdebug"
+	"openloc/internal/logging"
 	"openloc/pkg/extsdk"
 )
 
@@ -220,11 +222,26 @@ func TestInvoke_DefaultClientRefusesInternalAddress(t *testing.T) {
 	p := mockPackage(t)
 	err := NewRuntime(nil, nil).Invoke(context.Background(), predictCall(p, "tok", srv.URL, extsdk.PredictRow{ID: "1", Target: "x"}), nil)
 	var ce *CallError
-	if !errors.As(err, &ce) || !strings.Contains(ce.Msg, "non-public") {
-		t.Fatalf("err = %v, want the non-public refusal", err)
+	if !errors.As(err, &ce) || !strings.Contains(ce.Msg, "address not allowed") {
+		t.Fatalf("err = %v, want the refusal", err)
 	}
 	if called {
 		t.Fatal("internal address was called")
+	}
+}
+
+// A CallError's text can quote the vendor's answer, so logs carry only its
+// classification.
+func TestCallError_LogsNoVendorText(t *testing.T) {
+	ce := &CallError{Msg: "vendor said: Hallo Welt", Kind: extsdk.ErrorAuth, VendorStatus: 401, Code: "invalid_key"}
+	got := logging.SafeErrorMessage(fmt.Errorf("check key: %w", ce))
+	if strings.Contains(got, "Hallo Welt") {
+		t.Fatalf("log text carries the vendor's text: %q", got)
+	}
+	for _, want := range []string{"check key: ", extsdk.ErrorAuth, "401", "invalid_key"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log text %q lacks %q", got, want)
+		}
 	}
 }
 

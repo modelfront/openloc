@@ -172,6 +172,18 @@ func TestCaptureAttachesRevisionAndScopeFields(t *testing.T) {
 	}
 }
 
+// The notice carries its Event in its context, the only place Honeybadger's
+// API returns it, so a triage can group faults by it across tenants.
+func TestCaptureRecordsTheEventInTheContext(t *testing.T) {
+	rec := errtracktest.Install(t)
+	errtrack.Capture(context.Background(), errors.New("boom"), errtrack.CaptureOptions{
+		Class: errtrack.ClassHTTPServerError, Subsystem: "http", Event: "GET /api/projects/{projectID}",
+	})
+	if got := rec.One(t).Context[errtrack.ContextEvent]; got != "GET /api/projects/{projectID}" {
+		t.Errorf("context[%s] = %v, want the Event", errtrack.ContextEvent, got)
+	}
+}
+
 // TestUserEmailInNoticeContext — the Scope's dedicated email slot must reach
 // the notice as Honeybadger's user_email convention,
 // context-only: never the message, and the scrubber must leave it
@@ -265,10 +277,10 @@ func TestBacktracePointsAtCaller(t *testing.T) {
 }
 
 func TestFingerprintGroupsByTenantAndEvent(t *testing.T) {
-	a := errtrack.Fingerprint("http", "HTTPServerError", "1", "", "/api/projects")
-	again := errtrack.Fingerprint("http", "HTTPServerError", "1", "", "/api/projects")
-	otherTenant := errtrack.Fingerprint("http", "HTTPServerError", "2", "", "/api/projects")
-	otherRoute := errtrack.Fingerprint("http", "HTTPServerError", "1", "", "/api/jobs")
+	a := errtrack.Fingerprint("http", "HTTPServerError", "1", "", "/api/projects", "")
+	again := errtrack.Fingerprint("http", "HTTPServerError", "1", "", "/api/projects", "")
+	otherTenant := errtrack.Fingerprint("http", "HTTPServerError", "2", "", "/api/projects", "")
+	otherRoute := errtrack.Fingerprint("http", "HTTPServerError", "1", "", "/api/jobs", "")
 
 	if a != again {
 		t.Errorf("fingerprint not stable: %q vs %q", a, again)
@@ -282,11 +294,89 @@ func TestFingerprintGroupsByTenantAndEvent(t *testing.T) {
 	}
 }
 
+// captureFingerprint sends one worker failure for tenant 1 and returns the
+// fingerprint Honeybadger receives.
+func captureFingerprint(t *testing.T, err error) string {
+	t.Helper()
+	rec := errtracktest.Install(t)
+	ctx, scope := logging.WithScope(context.Background())
+	scope.Set(logging.TenantID(1))
+	errtrack.Capture(ctx, err, errtrack.CaptureOptions{
+		Class: errtrack.ClassWorkerTaskFail, Subsystem: "worker",
+		Message: "task pipeline:full failed", Event: "pipeline:full",
+	})
+	return rec.One(t).Fingerprint
+}
+
+// TestFingerprintSeparatesDifferentErrors — Honeybadger alerts only on a new
+// fault or a resolved one coming back, so a new bug in a task type whose old
+// fault is still open must land in a fault of its own, or nobody hears of it.
+func TestFingerprintSeparatesDifferentErrors(t *testing.T) {
+	oldBug := captureFingerprint(t, errors.New("runtime error: slice bounds out of range [:373] with capacity 192"))
+	newBug := captureFingerprint(t, errors.New("runtime error: invalid memory address or nil pointer dereference"))
+	if oldBug == newBug {
+		t.Errorf("two different errors share the fingerprint %q: the new one adds to the old open fault and never alerts", oldBug)
+	}
+}
+
+// TestFingerprintIgnoresNumbersAndIDs — the same bug hit with other values
+// stays one fault, or every occurrence would alert on its own.
+func TestFingerprintIgnoresNumbersAndIDs(t *testing.T) {
+	cases := [][2]string{
+		{"runtime error: slice bounds out of range [:373] with capacity 192",
+			"runtime error: slice bounds out of range [:12] with capacity 7"},
+		{"load job bd8ddf0f-3ed3-4401-a437-ec254a2c34c8: no rows",
+			"load job 0b1c6a52-9f0e-4c1a-8d3e-2f4b5a6c7d8e: no rows"},
+		{`open "uploads/a.docx": not found`, `open "uploads/b.xlsx": not found`},
+		{"object 9f86d081884c7d65 missing", "object 2c26b46b68ffc68f missing"},
+		{"read uploads/a.docx: no such file", "read uploads/b.xlsx: no such file"},
+		{"dial tcp: lookup acme.openai.azure.com: timeout", "dial tcp: lookup other.example.com: timeout"},
+		{"AI engine 5 has no row for en→de", "AI engine 9 has no row for fr→it"},
+		{"vendor refused request req_aBxK", "vendor refused request req_QzPw"},
+		{"duplicate key: Key (name)=(Alpha) already exists", "duplicate key: Key (name)=(Beta) already exists"},
+	}
+	for _, c := range cases {
+		a := captureFingerprint(t, errors.New(c[0]))
+		b := captureFingerprint(t, errors.New(c[1]))
+		if a != b {
+			t.Errorf("same bug, other values, two faults: %q -> %q, %q -> %q", c[0], a, c[1], b)
+		}
+	}
+}
+
+// TestFingerprintCapsNewFaultsPerTask — an error carrying a changing value
+// the shape cannot take out must not open a fault, and an alert, per
+// occurrence: past a few shapes a day, a task's other errors share one fault.
+func TestFingerprintCapsNewFaultsPerTask(t *testing.T) {
+	rec := errtracktest.Install(t)
+	ctx, scope := logging.WithScope(context.Background())
+	scope.Set(logging.TenantID(1))
+	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
+	for _, w := range words {
+		errtrack.Capture(ctx, errors.New("vendor said "+w), errtrack.CaptureOptions{
+			Class: errtrack.ClassWorkerTaskFail, Subsystem: "worker", Event: "pipeline:full",
+		})
+	}
+	seen := map[string]bool{}
+	for _, n := range rec.Notices() {
+		seen[n.Fingerprint] = true
+	}
+	if len(rec.Notices()) != len(words) {
+		t.Fatalf("sent %d notices, want %d", len(rec.Notices()), len(words))
+	}
+	if len(seen) > 4 {
+		t.Errorf("%d different errors of one task opened %d faults; want at most 3 plus one shared fault", len(words), len(seen))
+	}
+	if len(seen) < 2 {
+		t.Errorf("different errors share one fault from the start: %v", seen)
+	}
+}
+
 // TestFingerprintEmptyPartsDoNotCollapse — if blanks were joined bare, an
 // unknown tenant would produce "http--..." and two structurally different
 // groups could merge into one.
 func TestFingerprintEmptyPartsDoNotCollapse(t *testing.T) {
-	got := errtrack.Fingerprint("", "", "", "", "")
+	got := errtrack.Fingerprint("", "", "", "", "", "")
 	if strings.Contains(got, "--") {
 		t.Errorf("fingerprint %q has empty parts collapsed into adjacent hyphens", got)
 	}

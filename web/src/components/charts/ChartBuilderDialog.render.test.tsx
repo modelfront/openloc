@@ -6,16 +6,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 vi.mock('@/api', async () => {
   const actual = await vi.importActual<typeof import('@/api')>('@/api')
-  return { ...actual, getMetricsCatalog: vi.fn(), suggestChart: vi.fn(), createChart: vi.fn() }
+  return { ...actual, getMetricsCatalog: vi.fn(), suggestChart: vi.fn(), createChart: vi.fn(), getMe: vi.fn() }
 })
 
-import { getMetricsCatalog, suggestChart, createChart, type DashboardChart } from '@/api'
+import { getMetricsCatalog, suggestChart, createChart, getMe, type DashboardChart, type UserProfile } from '@/api'
 import { CHAT_PROMPT_EVENT, type ChatPromptDetail } from '@/lib/chat-bus'
 import { metricLabel } from '@/lib/metric-labels'
 import { ChartBuilderDialog } from './ChartBuilderDialog'
 
 const CATALOG = {
   grains: ['day', 'week', 'month'],
+  labels: [],
   measures: [
     {
       name: 'words_processed', definition: 'Words.', dimensions: ['target_language'],
@@ -56,6 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(getMetricsCatalog).mockResolvedValue(CATALOG)
   vi.mocked(createChart).mockResolvedValue({ id: 99 })
+  vi.mocked(getMe).mockResolvedValue({ tenant_kind: 'customer', role: 'owner' } as UserProfile)
 })
 
 describe('ChartBuilderDialog', () => {
@@ -164,6 +166,22 @@ describe('ChartBuilderDialog', () => {
       expect(vi.mocked(suggestChart)).toHaveBeenCalledWith(1)
       expect(onClose).toHaveBeenCalled()
       expect(prompts[0].prompt).toBe('Chart QA issues by severity on "Operations".')
+    })
+
+    // A vendor org's assistant runs on its own key, so the builder offers it there too.
+    it('offers the assistant in a vendor org too', async () => {
+      vi.mocked(getMe).mockResolvedValue({ tenant_kind: 'vendor', role: 'admin' } as UserProfile)
+      renderDialog()
+      expect(await screen.findByTestId('builder-ask-assistant')).toBeInTheDocument()
+    })
+
+    it('offers no assistant in a vendor org whose client switched it off', async () => {
+      vi.mocked(getMe).mockResolvedValue({
+        tenant_kind: 'vendor', role: 'admin', vendor_ai_access: { mcp: true, assistant: false, edits: true },
+      } as UserProfile)
+      renderDialog()
+      expect(await screen.findByText('Pick a metric on the left.')).toBeInTheDocument()
+      expect(screen.queryByTestId('builder-ask-assistant')).toBeNull()
     })
 
     it('falls back to an example for this dashboard when the suggestion fails', async () => {

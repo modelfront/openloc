@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // An entry Find & Replace changed records its editor as "Name <email>", like
@@ -17,7 +18,7 @@ func TestIntegrationTMFindReplace_RecordsUserLabel(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LabelCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "fiona@test.com", "pass")
 	if _, err := pool.Exec(ctx, `UPDATE users SET name = 'Fiona Replace' WHERE id = $1`, user.ID); err != nil {

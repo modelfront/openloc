@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // deadlineOf returns the assignment's deadline for one job's only step.
@@ -62,7 +63,7 @@ func TestIntegrationWorkflowSteps_DeadlinesPropagateToInFlightJobs(t *testing.T)
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DeadlinePropCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@dlprop.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "DLProp", "en", []string{"de", "fr"})
@@ -118,7 +119,7 @@ func TestIntegrationWorkflowSteps_DeadlinesSkipCompletedAssignments(t *testing.T
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DeadlineDoneCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@dldone.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "DLDone", "en", []string{"de"})
@@ -158,7 +159,7 @@ func TestIntegrationWorkflowSteps_RejectsUnknownTargetLanguage(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DeadlineLangCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@dllang.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "DLLang", "en", []string{"de"})
@@ -183,14 +184,14 @@ func TestIntegrationWorkflowSteps_RejectsUnknownTargetLanguage(t *testing.T) {
 // and hands none to the projects it creates — so they are dropped on write
 // rather than sitting in the table as data nothing can reach.
 //
-// Anti-tautology: remove the !isProject branch from ReplaceWorkflowSteps and
+// Anti-tautology: remove the template branch (project == nil) from ReplaceWorkflowSteps and
 // both assertions flip.
 func TestIntegrationTemplateWorkflowSteps_StoreNoDeadlines(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TemplateDeadlineCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@tpldl.test", "pass")
 	template := testutil.SeedTemplate(t, q, tenant.ID, "Scheduled template")
@@ -225,7 +226,7 @@ func TestIntegrationWorkflowSteps_NormalizesTargetLanguage(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DeadlineNormCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@dlnorm.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "DLNorm", "en", []string{"de"})
@@ -258,7 +259,7 @@ func TestIntegrationWorkflowSteps_PropagationFallsBackToProjectDeadline(t *testi
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PropProjDLCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@propprojdl.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "PropProjDL", "en", []string{"de"})
@@ -354,7 +355,7 @@ func TestIntegrationWorkflowSteps_PropagationSkipsAISteps(t *testing.T) {
 	}
 
 	for _, id := range []int64{aiStep.ID, humanStep.ID} {
-		if err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
+		if _, err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
 			WorkflowStepID: id, TenantID: tenant.ID,
 		}); err != nil {
 			t.Fatalf("refresh: %v", err)
@@ -381,7 +382,7 @@ func TestIntegrationWorkflowSteps_HandSetJobDeadlineSurvivesUnrelatedEdit(t *tes
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "HandDeadlineCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@handdl.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "HandDL", "en", []string{"de"})
@@ -408,7 +409,7 @@ func TestIntegrationWorkflowSteps_HandSetJobDeadlineSurvivesUnrelatedEdit(t *tes
 	}
 	setByHand := func(d time.Time) {
 		t.Helper()
-		if err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+		if _, err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 			ID: a.ID, Deadline: pgtype.Timestamptz{Time: d, Valid: true},
 		}); err != nil {
 			t.Fatalf("set deadline by hand: %v", err)

@@ -67,15 +67,18 @@
 # ── Where the Playwright suites run ────────────────────────────────────────
 # Locally, e2e and journeys each get a throwaway stack (scripts/lib/stack.sh):
 # postgres + redis + seaweedfs on their own port block (instance 90+), plus a
-# backend and a Vite built from the current source, seeded fresh and torn down
-# after the suite. The developer's database and ports are never touched, so
+# backend and a frontend built from the current source, seeded fresh and torn
+# down after the suite. The frontend is a production build served by `vite
+# preview` (scripts/e2e-frontend.sh); E2E_FRONTEND=dev serves the Vite dev
+# server instead. The developer's database and ports are never touched, so
 # the gate can run while you keep working, and it tests the code on disk
 # rather than whatever server happens to be running. The stateless sidecars
-# (libretranslate, languagetool, parser) are shared from the dev instance.
+# (languagetool, parser) are shared from the dev instance.
 #
 # Under CI ($CI set) — and with --on-dev — the suites run on the dev instance
 # instead: its DB is dropped + recreated + seeded before EACH of e2e and
-# journeys, and its backend + Vite must already be running. CI boots exactly
+# journeys, and its backend + frontend must already be running, served as
+# they are (a `make fresh` dev server stays a dev server). CI boots exactly
 # one fresh stack per node, so a second one would be waste.
 #
 # Throwaway stacks wait their turn: at most STACK_MAX_CONCURRENT (default 2)
@@ -84,7 +87,8 @@
 # (seconds) makes it give up instead. $CI runs never wait; --on-dev waits
 # only for the throwaway shards of --parallel-journeys.
 #
-# Go uses ephemeral testcontainers; FE uses jsdom; neither touches any DB.
+# Go tests get one throwaway Postgres for the run (scripts/lib/go-test-db.sh);
+# FE uses jsdom; neither touches the dev DB.
 #
 # ── Toolchain requirements ─────────────────────────────────────────────────
 #   - Node 24  (older Node hits a require(ESM) bug with jsdom 29)
@@ -92,7 +96,7 @@
 #   - Docker compose stack up for THIS dev instance (`make dev`): the sidecars
 #     are shared with the throwaway stacks. About 1 GB of Docker memory free,
 #     or the stack refuses to boot (STACK_MIN_FREE_MB in scripts/lib/stack.sh).
-#   - --on-dev only: backend + Vite for THIS dev instance running (ports from
+#   - --on-dev only: backend + frontend for THIS dev instance running (ports from
 #     instance.conf; instance-1 :9001 / :9000 by default), i.e. `make fresh`.
 #
 # ── Flags ──────────────────────────────────────────────────────────────────
@@ -109,7 +113,7 @@
 #                       run journeys as N isolated sharded stacks (default 2)
 #                       instead of one serial pass — ~6:30 → ~3:30 locally.
 #                       Each shard boots its own postgres, redis, seaweedfs,
-#                       backend and vite, so N=3 costs three stateful stacks
+#                       backend and frontend, so N=3 costs three stateful stacks
 #                       (two with --on-dev, where shard 1 is the dev instance);
 #                       on a small Docker VM that can cost more than it saves.
 #   --fail-fast         abort after the first failing suite. Default is to
@@ -121,7 +125,29 @@
 #                       line are still written before exiting.
 #   --help              print this header
 #
+# ── Running only some tests (used to re-check failures) ───────────────────
+# These variables narrow a suite to the tests named; unset, the suite runs
+# whole. Each applies only to its own suite, so pair them with --only.
+#   GATE_GO_TEST_PKGS   go-test: the packages, space-separated
+#                       (./internal/x ./internal/y) instead of ./...
+#   GATE_GO_TEST_RUN    go-test: a -run pattern, e.g. ^(TestA|TestB)$
+#   GATE_VITEST_FILES   vitest: test files relative to web/, space-separated
+#   GATE_E2E_TESTS      e2e: Playwright file:line locations or whole spec
+#                       files, relative to e2e/
+#   GATE_JOURNEYS_TESTS journeys: the same, for journeys (not with
+#                       --parallel-journeys, which runs every journey)
+#   GATE_SKIP_PRE_GO_TEST
+#                       go-test: set to 1 to leave out scripts/pre-go-test.sh
+#                       (CI runs it as a job of its own)
+#
 set -uo pipefail
+
+# A relative INTEGRATIONS_SRC is from the caller's folder: the run below is in
+# a frozen copy elsewhere.
+if [ -n "${INTEGRATIONS_SRC:-}" ] && [ -d "$INTEGRATIONS_SRC" ]; then
+  INTEGRATIONS_SRC="$(cd "$INTEGRATIONS_SRC" && pwd -P)"
+  export INTEGRATIONS_SRC
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -136,6 +162,8 @@ set +a
 # Throwaway stacks for the Playwright suites (stack_up / stack_down_all).
 # shellcheck source=scripts/lib/stack.sh
 . scripts/lib/stack.sh
+# shellcheck source=scripts/lib/go-test-db.sh
+. scripts/lib/go-test-db.sh
 
 # ── Toolchain PATH ─────────────────────────────────────────────────────────
 #
@@ -380,28 +408,27 @@ reset_db() {
   # up but reads an empty world — jobs lists with no rows, API GETs that hang.
   # /health/complete checks connection + schema +
   # migration version through the same pool the handlers use, so a 200 here
-  # means a query can actually run.
-  local i=0
-  until curl -sf "http://localhost:${BACKEND_PORT:-9001}/health/complete" > /dev/null 2>&1; do
+  # means a query can actually run. It is also 200 only once the TM search
+  # index is ready: the new database has a new identity, so the server
+  # rebuilds the index from it, and the seed must be searchable (nothing
+  # queued) before the first spec runs.
+  local i=0 body
+  until body=$(curl -sf "http://localhost:${BACKEND_PORT:-9001}/health/complete" 2>/dev/null) &&
+      case "$body" in *'"outbox_pending":0,'*) true ;; *) false ;; esac; do
     i=$((i+1))
-    if [ "$i" -gt 60 ]; then
-      echo "  ✗ backend did not recover a working DB connection within 30s" >&2
+    if [ "$i" -gt 240 ]; then
+      echo "  ✗ backend did not recover a working DB connection and TM index within 120s" >&2
       return 1
     fi
     sleep 0.5
   done
-  printf "  ✓ DB ready\n"
+  printf "  ✓ DB and TM index ready\n"
 }
 
-# Warm the Vite dev server before handing over to Playwright.
-#
-# The per-test timeout is 10s by design (fail-fast). A cold Vite takes longer
-# than that to transform the app's module graph, so the first spec would fail
-# in its `beforeEach` on `page.goto('/')` for reasons unrelated to the code.
-# Requesting the entry module makes Vite do that work here, on the script's
-# clock. (`server.warmup` in vite.config.ts covers server start; this also
-# fails loudly if the frontend isn't up.)
-warm_frontend() {
+# Fail loudly when the dev server is not up. Warming it is Playwright's global
+# setup (e2e/warm-up.ts): it loads the first page in a browser before any spec
+# runs, so a cold start costs wall-clock instead of the first specs' 10 s.
+wait_for_frontend() {
   local url="http://localhost:${FRONTEND_PORT:-9000}"
   local i=0
   until curl -sf "$url/" > /dev/null 2>&1; do
@@ -412,14 +439,11 @@ warm_frontend() {
     fi
     sleep 0.5
   done
-  # index.html is served without touching the module graph; the entry module is
-  # what forces the transform.
-  curl -sf --max-time 120 "$url/src/main.tsx" > /dev/null 2>&1 || true
-  printf "  ✓ frontend warm\n"
+  printf "  ✓ frontend up\n"
 }
 
-# Package parallelism for `go test`, capped locally only. Each package starts its
-# own Postgres testcontainer; Go's GOMAXPROCS default sizes `-p` from the HOST's
+# Package parallelism for `go test`, capped locally only. A package without the
+# shared Postgres below starts its own testcontainer; Go's GOMAXPROCS default sizes `-p` from the HOST's
 # cores, oversubscribing Docker's smaller VM until the daemon wedges. On CI,
 # Docker runs natively on the same cores, so Go's default is kept there. The
 # local default matches the Makefile's.
@@ -430,6 +454,21 @@ else
 fi
 go_test_p_flag=""
 [ -n "$GO_TEST_P" ] && go_test_p_flag="-p $GO_TEST_P"
+
+# Local runs build with -trimpath. Without it, Go's build cache keys every
+# package by its folder, so each gate snapshot (a new random folder) and each
+# worktree rebuilds everything into ~/Library/Caches/go-build, and Go deletes
+# an entry only after 5 days unused: tens of GB a day. CI always builds in one
+# folder, so it keeps the default. Tests that need a file outside their
+# package find it with internal/reporoot, not runtime.Caller. Every edit still
+# adds new entries, so go-cache-trim.sh keeps the cache under a cap.
+if [ -z "${CI:-}" ]; then
+  case " ${GOFLAGS:-} " in
+    *" -trimpath "*) ;;
+    *) export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath" ;;
+  esac
+  [ ! -x "$ROOT/scripts/go-cache-trim.sh" ] || "$ROOT/scripts/go-cache-trim.sh" || true
+fi
 
 STARTED_AT="$(date -u +%FT%TZ)"
 # The git tree this run tests: the index's tree when the working tree matches
@@ -451,14 +490,52 @@ fi
 # ── Run suites ─────────────────────────────────────────────────────────────
 [ "$run_go_build"  -eq 1 ] && run_suite "go-build" "go build ./..."
 [ "$run_codegen"   -eq 1 ] && run_suite "codegen"  "make ci-types check-sqlc"
-# If scripts/pre-go-test.sh exists and is executable, it runs first to build
-# extra test inputs, and OPENLOC_PRIVATE_GATE=1 makes the tests that need those
-# inputs fail instead of skip.
-go_test_cmd="go test -count=1 $go_test_p_flag ./..."
-if [ -x scripts/pre-go-test.sh ]; then
-  go_test_cmd="scripts/pre-go-test.sh && OPENLOC_PRIVATE_GATE=1 $go_test_cmd"
+# If scripts/pre-go-test.sh exists and is executable, it runs first (the
+# private repository's extra checks), unless GATE_SKIP_PRE_GO_TEST=1: CI runs
+# it as a job of its own. That private gate also turns off the
+# vet checks go test runs by default (-vet=off in GOFLAGS), and links the test
+# binaries without debug info (-ldflags=-w: a third of the link time; stack
+# traces keep file and line). The hook's own builds do not get -w: the
+# extension zips must stay byte-identical. Without the hook, go test keeps
+# both.
+# The Go tests that search the TM index share one Elasticsearch: the dev
+# one (CI sets TEST_ELASTICSEARCH_URL to its own), each test on an index alias
+# of its own. Without it every test package starts a container with a 512 MB
+# heap, and several gates at once run Docker out of memory, so the suite fails
+# instead.
+es_url="${ELASTICSEARCH_URL:-http://localhost:9010}"
+es_password="${ELASTICSEARCH_PASSWORD:-openloc}"
+es_missing=0
+if [ "$run_go_test" -eq 1 ] && [ -z "${TEST_ELASTICSEARCH_URL:-}" ]; then
+  if stack_es_answers "$es_url" "$es_password"; then
+    export TEST_ELASTICSEARCH_URL="$es_url" TEST_ELASTICSEARCH_PASSWORD="$es_password"
+  else
+    es_missing=1
+  fi
 fi
-[ "$run_go_test"   -eq 1 ] && run_suite "go-test"  "$go_test_cmd"
+go_test_cmd="go test -count=1 $go_test_p_flag"
+[ -z "${GATE_GO_TEST_RUN:-}" ] || go_test_cmd="$go_test_cmd -run \"\$GATE_GO_TEST_RUN\""
+# The filters are expanded when the command runs, not written into it, so
+# their values are only ever words, never shell to parse.
+go_test_cmd="$go_test_cmd \${GATE_GO_TEST_PKGS:-./...}"
+if [ -x scripts/pre-go-test.sh ]; then
+  pre_go_test="scripts/pre-go-test.sh && "
+  [ "${GATE_SKIP_PRE_GO_TEST:-}" != 1 ] || pre_go_test=""
+  go_test_cmd="export GOFLAGS=\"\${GOFLAGS:+\$GOFLAGS }-vet=off\" && ${pre_go_test}GOFLAGS=\"\$GOFLAGS -ldflags=-w\" $go_test_cmd"
+fi
+# Without TEST_DATABASE_URL (CI sets it), the suite gets one Postgres of its
+# own, removed when the suite ends, also on a failure or Ctrl-C.
+if [ "$run_go_test" -eq 1 ] && [ "$es_missing" -eq 1 ]; then
+  run_suite "go-test" "echo \"✗ Elasticsearch is not answering at $es_url — start it with the dev-ready skill (or make dev), or set TEST_ELASTICSEARCH_URL\" >&2; false"
+elif [ "$run_go_test" -eq 1 ]; then
+  if [ -z "${TEST_DATABASE_URL:-}" ]; then
+    trap 'go_test_db_down' EXIT
+    trap 'go_test_db_down; exit 130' INT TERM
+    go_test_db_up "$ROOT" || true
+  fi
+  run_suite "go-test" "$go_test_cmd"
+  go_test_db_down
+fi
 # Fail fast on an unusable Node rather than reporting a wall of ERR_REQUIRE_ESM
 # as if the app were broken.
 if [ "$run_tsc" -eq 1 ] || [ "$run_vitest" -eq 1 ] || [ "$run_e2e" -eq 1 ] || [ "$run_journeys" -eq 1 ]; then
@@ -467,9 +544,9 @@ fi
 
 [ "$run_tsc"       -eq 1 ] && run_suite "tsc"      "cd web && npx tsc -b"
 [ "$run_guards"    -eq 1 ] && run_suite "guards"   "scripts/lint-guards.sh"
-[ "$run_vitest"    -eq 1 ] && run_suite "vitest"   "cd web && npm test"
+[ "$run_vitest"    -eq 1 ] && run_suite "vitest"   "cd web && npm test -- \${GATE_VITEST_FILES:-}"
 # The script tests are the scripts/*.test.sh, scripts/lib/*.test.sh and
-# .claude/skills/*/*.test.sh files (the last are private),
+# .claude/skills/*/*.test.sh files (the last is private),
 # run with bash whatever their mode. The gate's scripts run under whichever
 # bash a machine has: on macOS without a newer one that is /bin/bash 3.2,
 # which behaves differently, so the tests run under it too.
@@ -486,8 +563,8 @@ fi
 
 # Throwaway stacks are torn down right after their suite; the traps cover
 # Ctrl-C and --fail-fast, which exits from inside run_suite.
-trap 'stack_down_all' EXIT
-trap 'stack_down_all; exit 130' INT TERM
+trap 'go_test_db_down; stack_down_all' EXIT
+trap 'go_test_db_down; stack_down_all; exit 130' INT TERM
 
 # Boot a throwaway stack for one Playwright suite and run the suite against
 # it. Torn down before the next suite, so two stacks never coexist. A stack
@@ -513,7 +590,7 @@ if [ "$run_e2e" -eq 1 ]; then
     run_isolated "e2e" 0 "make e2e"
   else
     reset_db || true
-    warm_frontend || true
+    wait_for_frontend || true
     run_suite "e2e" "make e2e"
   fi
 fi
@@ -524,14 +601,14 @@ if [ "$run_journeys" -eq 1 ]; then
     if [ "$isolated" -eq 1 ]; then
       run_suite "journeys" "scripts/journeys-parallel.sh $journeys_shards"
     else
-      warm_frontend || true
+      wait_for_frontend || true
       run_suite "journeys" "scripts/journeys-parallel.sh $journeys_shards --on-dev"
     fi
   elif [ "$isolated" -eq 1 ]; then
     run_isolated "journeys" 1 "make journeys"
   else
     reset_db || true
-    warm_frontend || true
+    wait_for_frontend || true
     run_suite "journeys" "make journeys"
   fi
 fi

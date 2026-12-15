@@ -67,7 +67,7 @@ type Input struct {
 // the default answers for every language nobody named, so there is nothing to
 // check it against. A provider engine is asked whether it writes that language;
 // an LLM engine publishes no catalog and takes any pair.
-func checkEngine(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tenantID int64, ref EngineRef, targetLang string) string {
+func checkEngine(ctx context.Context, q db.Querier, langs mtengine.Languages, tenantID int64, ref EngineRef, targetLang string) string {
 	switch {
 	case ref.MTEngineID != nil && ref.AIEngineID != nil:
 		return "pick either an MT engine or an LLM translation engine, not both"
@@ -79,19 +79,14 @@ func checkEngine(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tena
 		if targetLang == "" {
 			return ""
 		}
-		// Credential, not eng.ApiKey: a provider engine keeps its key on a
-		// vendor token and leaves the column NULL, and an engine handed an
-		// empty key answers from the static table, which refuses nothing.
-		apiKey, apiURL, credErr := mtengine.Credential(eng, dec)
-		if credErr != nil {
-			// Unreadable key: no catalog to check against, so nothing is
-			// refused. Saving the router is not the place to report it.
+		engine, engErr := langs.Engine(ctx, tenantID, eng)
+		if engErr != nil {
+			// No key, an unreadable one or no integration: no list to check
+			// against, so nothing is refused. Saving the router is not the
+			// place to report it.
 			return ""
 		}
-		// nil settings: the providers' language endpoints take none of the
-		// request options an engine row carries.
-		catalog := mt.CatalogEngine(eng.EngineType, apiKey, apiURL, nil)
-		if v := mt.ValidateTarget(ctx, targetLang, catalog); v.Rejected {
+		if v := mt.ValidateTarget(ctx, targetLang, engine); v.Rejected {
 			return fmt.Sprintf("%s %s", eng.Name, v.Reason)
 		}
 	case ref.AIEngineID != nil:
@@ -112,7 +107,7 @@ func checkEngine(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tena
 // legal router: empty/long name, no route at all, a rule without a language,
 // two rules for one language, or an engine that is not this tenant's (or an
 // AI engine that does not translate). An empty message means valid.
-func Validate(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tenantID int64, in *Input) string {
+func Validate(ctx context.Context, q db.Querier, langs mtengine.Languages, tenantID int64, in *Input) string {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
 		return "name is required"
@@ -125,7 +120,7 @@ func Validate(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tenantI
 		return "a router needs at least one route: a default engine or a language rule"
 	}
 	if in.Default.IsSet() {
-		if msg := checkEngine(ctx, q, dec, tenantID, in.Default, ""); msg != "" {
+		if msg := checkEngine(ctx, q, langs, tenantID, in.Default, ""); msg != "" {
 			return "default engine: " + msg
 		}
 	}
@@ -147,7 +142,7 @@ func Validate(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tenantI
 		// into this array and drops the "all languages" entry, so a position
 		// here names nothing the user can see. Each message identifies itself
 		// by language or by engine instead.
-		if msg := checkEngine(ctx, q, dec, tenantID, r.EngineRef, r.TargetLang); msg != "" {
+		if msg := checkEngine(ctx, q, langs, tenantID, r.EngineRef, r.TargetLang); msg != "" {
 			return msg
 		}
 	}

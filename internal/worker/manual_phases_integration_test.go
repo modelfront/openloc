@@ -37,7 +37,7 @@ func TestIntegrationManualPhasesInTheWorker(t *testing.T) {
 			{name: "Review", stepType: "human", assignee: &user.ID},
 		})
 		svc := workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil).WithAIStep(&recordingEnqueuer{})
-		h := worker.NewHandler(&fakePipeline{outcome: outcome}, q).WithWorkflow(svc)
+		h := worker.NewHandler(&fakePipeline{outcome: outcome}, q).WithWorkflow(svc, pool)
 		payload := worker.PipelinePayload{
 			TenantID: tenant.ID, JobID: job.ID, FileID: job.FileID,
 			SourceLanguage: "en", TargetLanguage: "de", Phases: phases, TriggeredBy: &user.ID,

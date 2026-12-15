@@ -1,5 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
-import { authHeaders, inviteMember, login, openInviteDialog, pickComboboxValue, signInWithToken } from "./helpers";
+import { test, expect } from "@playwright/test";
+import { authHeaders, inviteMember, login, openInviteDialog, openMemberPage, signInWithToken } from "./helpers";
 import { emailedLink } from "./outbox";
 
 const API = "";
@@ -27,58 +27,67 @@ test.describe("Org Settings", () => {
     await page.getByText(/organization settings/i).click();
   });
 
-  // Registration lives on the Settings tab.
-  const openSettingsTab = (page: Page) =>
-    page.getByRole("navigation", { name: "Section" }).getByRole("link", { name: "Settings" }).click();
-
-  test("shows registration toggle", async ({ page }) => {
-    await openSettingsTab(page);
-    await expect(page).toHaveURL(/\/org\/settings$/);
-    await expect(page.getByText(/registration/i)).toBeVisible();
-    const toggle = page.getByRole("switch", { name: /open registration/i });
-    await expect(toggle).toBeVisible();
+  // The org settings a test changed, put back after it with the owner's token.
+  let restoreSettings: { data: Record<string, unknown>; headers: Record<string, string> } | undefined;
+  test.afterEach(async ({ request }) => {
+    if (!restoreSettings) return;
+    const res = await request.put(`${API}/api/org/settings`, { headers: restoreSettings.headers, data: restoreSettings.data });
+    restoreSettings = undefined;
+    expect(res.ok(), `restore org settings: ${res.status()} ${await res.text()}`).toBe(true);
   });
 
-  test("can toggle open registration", async ({ page }) => {
-    await openSettingsTab(page);
-    const toggle = page.getByRole("switch", { name: /open registration/i });
-    await expect(toggle).toBeVisible();
+  test("the email domain page turns domain sign-up on and off", async ({ page }) => {
+    const headers = await authHeaders(page);
+    const before = await page.request.get(`${API}/api/org/settings`, { headers });
+    expect(before.ok(), `read org settings: ${before.status()}`).toBe(true);
+    const { open_registration: initial, domain } = (await before.json()) as { open_registration: boolean; domain: string | null };
+    expect(domain, "the seed org has an email domain").toBeTruthy();
+    // The flag is tenant-wide: the afterEach puts the original value back even when a step below fails.
+    restoreSettings = { data: { open_registration: initial }, headers };
 
-    const initialState = await toggle.getAttribute("aria-checked");
-    expect(initialState).toMatch(/^(true|false)$/);
+    await page.goto("/org/people/customers");
+    await page.getByTestId("customer-defaults-change").click();
+    await expect(page).toHaveURL(/\/org\/people\/customers\/domain$/);
+    await expect(page.getByRole("dialog").getByRole("heading", { name: `Everyone at @${domain}` })).toBeVisible();
+    const toggle = page.getByRole("switch", { name: `Anyone at @${domain} can join as a customer` });
+    await expect(toggle).toHaveAttribute("aria-checked", String(initial));
 
+    const save = page.getByTestId("customer-domain-save");
     const settingsSaved = () =>
       page.waitForResponse(r => r.url().endsWith("/api/org/settings") && r.request().method() === "PUT");
-
-    try {
-      const [flipped] = await Promise.all([settingsSaved(), toggle.click()]);
-      expect(flipped.ok(), `flip open registration: ${flipped.status()}`).toBe(true);
-      await expect(toggle).not.toHaveAttribute("aria-checked", initialState!);
-
-      // Toggle back to restore the original state.
-      const [restored] = await Promise.all([settingsSaved(), toggle.click()]);
-      expect(restored.ok(), `restore open registration: ${restored.status()}`).toBe(true);
-      await expect(toggle).toHaveAttribute("aria-checked", initialState!);
-    } finally {
-      // The flag is tenant-wide: put the original value back even when a step above failed.
-      const res = await page.request.put(`${API}/api/org/settings`, {
-        headers: await authHeaders(page),
-        data: { open_registration: initialState === "true" },
-      });
-      expect(res.ok(), `restore org settings: ${res.status()} ${await res.text()}`).toBe(true);
-    }
+    const saveFlipped = async (to: boolean) => {
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-checked", String(to));
+      // The switch is a draft: the footer Save sends it, then the window closes on the Customers list.
+      const [res] = await Promise.all([settingsSaved(), save.click()]);
+      expect(res.ok(), `save domain sign-up: ${res.status()}`).toBe(true);
+      expect(res.request().postDataJSON(), "only the changed field is sent").toEqual({ open_registration: to });
+      expect((await res.json()).open_registration, "the PUT stores the new value").toBe(to);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page).toHaveURL(/\/org\/people\/customers$/);
+    };
+    await expect(save).toBeDisabled();
+    await saveFlipped(!initial);
   });
 
-  // Owners and admins invite team members and vendors from the Members tab.
-  test("the Organization page has Members and Settings tabs", async ({ page }) => {
-    const tabs = page.getByRole("navigation", { name: "Section" });
-    await expect(tabs.getByRole("link")).toHaveText(["Members", "Settings"]);
-    await expect(page).toHaveURL(/\/org$/);
+  // Owners and admins invite team members, vendors and customers from the
+  // People tab: one page with the three lists stacked, no second tab row.
+  test("the Organization page has People, Settings and Usage tabs", async ({ page }) => {
+    const sectionNav = page.getByRole("navigation", { name: "Section" });
+    await expect(sectionNav).toHaveCount(1);
+    await expect(sectionNav.getByRole("link")).toHaveText(["People", "Settings", "Usage"]);
+    await expect(page).toHaveURL(/\/org\/people$/);
+
     await openInviteDialog(page, "member-invite");
     await expect(page.getByTestId("member-invite-email")).toBeVisible();
     await page.keyboard.press("Escape");
+
     await openInviteDialog(page, "vendor-invite");
     await expect(page.getByTestId("vendor-invite-email")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await openInviteDialog(page, "customer-invite");
+    await expect(page.getByTestId("customer-invite-email")).toBeVisible();
   });
 
   test("a project manager has no Organization page", async ({ page }) => {
@@ -95,27 +104,10 @@ test.describe("Org Settings", () => {
     await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
     await expect(page.getByText(/organization settings/i)).toHaveCount(0);
 
-    for (const path of ["/org", "/org/settings", "/org/vendors", "/vendors"]) {
+    for (const path of ["/org", "/org/people/team", "/org/people/customers", "/org/settings", "/org/vendors", "/vendors"]) {
       await page.goto(path);
       await expect(page, `${path} sends a project manager to Projects`).toHaveURL(/\/projects$/);
     }
-  });
-
-  test("a member row opens the member dialog with the role picker", async ({ page }) => {
-    // The row only shows the role; it is changed in the dialog.
-    const ownerRow = page.locator('[data-testid^="member-row-"]').first();
-    await expect(ownerRow).toBeVisible();
-    await expect(ownerRow.locator('[data-slot="combobox-trigger"]')).toHaveCount(0);
-
-    await ownerRow.click();
-    const dialog = page.getByTestId("member-dialog");
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId("pair-row-0")).toBeVisible();
-
-    // Opening the picker reveals the four role options.
-    await dialog.getByTestId("member-role").click();
-    const popover = page.locator('[data-slot="popover-content"]');
-    await expect(popover.getByRole("option")).toHaveCount(4); // owner, admin, project_manager, linguist
   });
 
   test("can change member role", async ({ page }) => {
@@ -124,18 +116,13 @@ test.describe("Org Settings", () => {
     test.setTimeout(20_000);
     const memberEmail = `org-role-test-${Date.now()}@test.com`;
     // Setup: create a second member so the role-change UI has someone to act on.
-    // beforeEach already navigated to /org and the member only appears after a
-    // page reload, so create THEN reload + re-navigate.
+    // beforeEach already opened the Team list and the member only appears after
+    // a fresh load, so create THEN open the list searched for them (it is paged).
     const ownerHeaders = await authHeaders(page);
     const { userId: memberUserId } = await inviteMember(page, memberEmail);
     createdMember = { userId: memberUserId, ownerHeaders };
 
-    await page.reload();
-    await page.getByRole("button", { name: /account/i }).click();
-    await page.getByText(/organization settings/i).click();
-
-    // The list is paged, so find the new member by email first.
-    await page.getByTestId("member-search").fill(memberEmail);
+    await page.goto(`/org/people/team?q=${encodeURIComponent(memberEmail)}`);
     // Scope by the new member's row testid: a text-filtered ancestor also
     // contains the owner's row, and changing the owner's role is rejected.
     const newMemberRow = page.getByTestId(`member-row-${memberUserId}`);
@@ -146,13 +133,25 @@ test.describe("Org Settings", () => {
     const roleChip = newMemberRow.getByTestId(`member-role-${memberUserId}`);
     await expect(roleChip, "role chip for new member").toHaveText("Project manager");
 
-    // Invite created them as project_manager; switch to linguist in the dialog.
+    // Invite created them as project_manager; switch to linguist on their page.
     const newRole = "linguist";
-    await newMemberRow.click();
-    const dialog = page.getByTestId("member-dialog");
-    await expect(dialog).toBeVisible();
-    await pickComboboxValue(page, "member-role", newRole);
-    await dialog.getByTestId("member-save").click();
+    const memberPage = await openMemberPage(page, memberUserId);
+    // The window keeps the Team list's search in the address.
+    await expect(page).toHaveURL(new RegExp(`/org/people/team/${memberUserId}\\?q=`));
+    // One Roles picker: add Linguist, then remove Project manager.
+    const popover = page.locator('[data-slot="popover-content"]');
+    await memberPage.getByTestId("member-roles").click();
+    await expect(popover).toHaveCount(1, { timeout: 3000 });
+    const linguistRow = popover.getByTestId(`member-roles-option-${newRole}`);
+    await linguistRow.click();
+    await expect(linguistRow).toHaveAttribute("data-checked", "true");
+    const pmRow = popover.getByTestId("member-roles-option-project_manager");
+    await pmRow.click();
+    await expect(pmRow).toHaveAttribute("data-checked", "false");
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0, { timeout: 3000 });
+    // Save sits in the member dialog's header, beside the name.
+    await page.getByRole("dialog").getByTestId("member-save").click();
 
     // Downgrading an existing member to linguist prompts a confirmation that
     // explains they'll be added to the Vendors list. Confirm to proceed.
@@ -163,9 +162,12 @@ test.describe("Org Settings", () => {
     await confirm.getByRole("button", { name: /change to linguist/i }).click();
     expect((await saved).ok(), "role change request should succeed").toBe(true);
 
-    // OBSERVABLE OUTCOME: toast confirms the role change, the dialog closes and the row's chip reflects it
+    // OBSERVABLE OUTCOME: toast confirms the role change, Save goes back to the
+    // Team list, still searched, and the row's chip reflects it.
     await expect(page.getByText(/is now/i).first()).toBeVisible({ timeout: 5000 });
-    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/org\/people\/team\?q=/);
+    await expect(memberPage).toHaveCount(0);
+    await expect(page.getByTestId("member-search")).toHaveValue(memberEmail);
     await expect(roleChip, `row should show new role "${newRole}"`).toHaveText("Linguist");
 
     // Round-trip via API to confirm the change actually persisted, not just the UI.
@@ -191,7 +193,9 @@ test.describe("Org Settings", () => {
     createdInvite = { id: inviteId, headers };
     const firstLink = await emailedLink(page, email, "/invite/");
 
-    await page.goto("/org");
+    // Team invites show under the Team list's Show filter: Pending invites.
+    await page.goto("/org/people/team?status=pending");
+    await expect(page.getByTestId("pending-invites")).toBeVisible();
     const resendPromise = page.waitForResponse(
       (r) => r.url().endsWith(`/api/invites/${inviteId}/resend`) && r.request().method() === "POST",
     );

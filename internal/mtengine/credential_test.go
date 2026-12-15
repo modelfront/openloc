@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mtdefaults"
 	"openloc/internal/ptr"
 )
 
@@ -112,5 +113,27 @@ func TestCredential_TokenWinsOverTheColumn(t *testing.T) {
 	}
 	if key != "live-key" || url != "https://live.test" {
 		t.Errorf("got key=%q url=%q, want the token's", key, url)
+	}
+}
+
+// A mock row created before the mock had an address keeps api_url NULL; it
+// reaches this server's own mock vendor, wherever the mock is available.
+func TestCredential_MockRowWithoutAddress(t *testing.T) {
+	t.Setenv("PORT", "9123")
+	mock := db.GetMTEngineCredentialRow{EngineType: mtdefaults.TypeMock}
+
+	t.Setenv("ENV", "development")
+	if _, url, err := Credential(mock, nil); err != nil || url != "http://localhost:9123"+mtdefaults.MockVendorPath {
+		t.Errorf("mock row with no address: url=%q err=%v, want the server's mock vendor", url, err)
+	}
+	withURL := mock
+	withURL.ApiUrl = ptr.To("http://vendor.test/translate")
+	if _, url, _ := Credential(withURL, nil); url != "http://vendor.test/translate" {
+		t.Errorf("mock row with an address: url=%q, want its own", url)
+	}
+
+	t.Setenv("ENV", "production")
+	if _, url, _ := Credential(mock, nil); url != "" {
+		t.Errorf("production: url=%q, want none (no mock there)", url)
 	}
 }

@@ -16,11 +16,13 @@ import (
 // Text is kept exactly as stored, special spaces such as U+00A0 and U+202F
 // included.
 type ProfileFile struct {
-	Format        string     `json:"format"`
-	FormatVersion int        `json:"format_version"`
-	Name          string     `json:"name"`
-	Description   string     `json:"description"`
-	Rules         []FileRule `json:"rules"`
+	Format        string `json:"format"`
+	FormatVersion int    `json:"format_version"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	// Scope is the profile's QA scope; a file without one has the default.
+	Scope *Scope     `json:"scope,omitempty"`
+	Rules []FileRule `json:"rules"`
 }
 
 // FileRule is one rule of a ProfileFile.
@@ -47,10 +49,17 @@ func ExportProfile(ctx context.Context, q db.Querier, tenantID, id int64) (Profi
 	if err != nil {
 		return ProfileFile{}, fmt.Errorf("list QA rules: %w", err)
 	}
+	scope, err := ParseScope(profile.Scope)
+	if err != nil {
+		return ProfileFile{}, fmt.Errorf("read QA profile scope: %w", err)
+	}
 	out := ProfileFile{
 		Format: ProfileFileFormat, FormatVersion: ProfileFileVersion,
 		Name: profile.Name, Description: profile.Description,
 		Rules: make([]FileRule, 0, len(rules)),
+	}
+	if !scope.IsDefault() {
+		out.Scope = &scope
 	}
 	for _, r := range rules {
 		cfg := json.RawMessage(r.Config)
@@ -110,13 +119,14 @@ func ImportProfile(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenant
 	for n := 2; taken[name]; n++ {
 		name = fmt.Sprintf("%s (%d)", f.Name, n)
 	}
-	profile, _, err := CreateProfileWithRules(ctx, pool, tenantID, ProfileInput{Name: name, Description: f.Description}, rules)
+	profile, _, err := CreateProfileWithRules(ctx, pool, tenantID, ProfileInput{Name: name, Description: f.Description, Scope: f.Scope}, rules)
 	return profile, err
 }
 
 // ReplaceProfileRules replaces every rule of a profile with the rules of a
-// file, in one transaction; the profile's name and description stay. Every
-// rule is validated before anything is written.
+// file, and its scope with the file's (the default when the file has none),
+// in one transaction; the profile's name and description stay. Every rule is
+// validated before anything is written.
 func ReplaceProfileRules(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenantID, profileID int64, f ProfileFile) ([]db.QaRule, error) {
 	rules, err := fileRuleInputs(f)
 	if err != nil {
@@ -131,8 +141,18 @@ func ReplaceProfileRules(ctx context.Context, q db.Querier, pool *pgxpool.Pool, 
 			return nil, err
 		}
 	}
+	var scope Scope
+	if f.Scope != nil {
+		scope = *f.Scope
+	}
+	if _, err := scope.normalized(); err != nil {
+		return nil, err
+	}
 	var out []db.QaRule
 	err = inPoolTx(ctx, pool, func(txq db.Querier) error {
+		if _, err := UpdateProfileScope(ctx, txq, tenantID, profileID, scope); err != nil {
+			return fmt.Errorf("set QA profile scope: %w", err)
+		}
 		if err := txq.DeleteQARulesForProfile(ctx, profileID); err != nil {
 			return fmt.Errorf("delete QA rules: %w", err)
 		}

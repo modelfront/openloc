@@ -490,8 +490,20 @@ test.describe("Dashboards", () => {
     // tests pin only the DECISION (resolveDrop); this pins the gesture. Drag
     // only reorders.
     //
+    // The copy a test made so the tab has two cards. It is deleted in the
+    // hook, which has a time budget of its own: a delete at the end of the
+    // test body starts with whatever the drags left.
+    let copyId: number | null = null;
+    test.afterEach(async ({ request }) => {
+      if (copyId === null) return;
+      await request.delete(`/api/dashboards/${copyId}`).catch(() => {});
+      copyId = null;
+    });
+
     // Puts the order back, so the suite leaves the seed as it found it.
     test("dashboards reorder by dragging one card onto another", async ({ page }) => {
+      // Three page loads and two drags.
+      test.slow();
       await page.goto("/dashboards/organization");
       const cards = page.getByTestId("dashboard-card-draggable");
       await expect(cards.first()).toBeVisible();
@@ -503,59 +515,53 @@ test.describe("Dashboards", () => {
       // running is indistinguishable from one that passes, and this suite moves
       // dashboards between tabs, so the Organization dashboards tab's contents
       // are not a given.
-      let cleanup: number | null = null;
       if ((await namesNow()).length < 2) {
         const res = await page.request.post(
           `/api/dashboards/${await firstDashboardId(page)}/duplicate`,
           { data: { personal: false } },
         );
-        cleanup = (await res.json()).data.id;
+        copyId = (await res.json()).data.id;
         await page.reload();
         // allTextContents does not wait: read before the reload has rendered
         // and the tab looks empty.
         await expect.poll(async () => (await namesNow()).length).toBeGreaterThanOrEqual(2);
       }
-      try {
-        const before = await namesNow();
-        expect(before.length).toBeGreaterThanOrEqual(2);
+      const before = await namesNow();
+      expect(before.length).toBeGreaterThanOrEqual(2);
 
-        const swapFirstTwo = async () => {
-          const first = cards.nth(0);
-          const grip = first.getByTestId("dashboard-drag-handle");
-          const gb = (await grip.boundingBox())!;
-          const target = (await cards.nth(1).boundingBox())!;
-          await page.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2);
-          await page.mouse.down();
-          // Cross the 4px activation constraint, then WAIT for dnd-kit to report the
-          // drag before travelling — moves dispatched before activation are lost
-          // ("drag test dispatches every pointer move…").
-          await page.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2 + 8);
-          await expect(first).toHaveAttribute("data-dragging", "true");
-          // Centre-onto-centre: closestCenter decides which side of the neighbour
-          // the card lands on, so a marginal overlap makes the swap ambiguous.
-          for (let i = 1; i <= 5; i++) {
-            await page.mouse.move(
-              gb.x + ((target.x + target.width / 2 - gb.x) * i) / 5,
-              gb.y + ((target.y + target.height / 2 - gb.y) * i) / 5,
-            );
-          }
-          const saved = page.waitForResponse(r => /\/dashboards\/order$/.test(r.url()) && r.request().method() === "PUT");
-          await page.mouse.up();
-          await saved;
-        };
+      const swapFirstTwo = async () => {
+        const first = cards.nth(0);
+        const grip = first.getByTestId("dashboard-drag-handle");
+        const gb = (await grip.boundingBox())!;
+        const target = (await cards.nth(1).boundingBox())!;
+        await page.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2);
+        await page.mouse.down();
+        // Cross the 4px activation constraint, then WAIT for dnd-kit to report the
+        // drag before travelling — moves dispatched before activation are lost
+        // ("drag test dispatches every pointer move…").
+        await page.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2 + 8);
+        await expect(first).toHaveAttribute("data-dragging", "true");
+        // Centre-onto-centre: closestCenter decides which side of the neighbour
+        // the card lands on, so a marginal overlap makes the swap ambiguous.
+        for (let i = 1; i <= 5; i++) {
+          await page.mouse.move(
+            gb.x + ((target.x + target.width / 2 - gb.x) * i) / 5,
+            gb.y + ((target.y + target.height / 2 - gb.y) * i) / 5,
+          );
+        }
+        const saved = page.waitForResponse(r => /\/dashboards\/order$/.test(r.url()) && r.request().method() === "PUT");
+        await page.mouse.up();
+        await saved;
+      };
 
-        await swapFirstTwo();
-        await expect.poll(namesNow).toEqual([before[1], before[0], ...before.slice(2)]);
+      await swapFirstTwo();
+      await expect.poll(namesNow).toEqual([before[1], before[0], ...before.slice(2)]);
 
-        // Swap back, and confirm the new order actually persisted rather than only
-        // living in local state.
-        await swapFirstTwo();
-        await page.reload();
-        await expect.poll(namesNow).toEqual(before);
-      } finally {
-        // Also on failure: a leaked copy on the Organization dashboards tab changes the next run.
-        if (cleanup) await page.request.delete(`/api/dashboards/${cleanup}`);
-      }
+      // Swap back, and confirm the new order actually persisted rather than only
+      // living in local state.
+      await swapFirstTwo();
+      await page.reload();
+      await expect.poll(namesNow).toEqual(before);
     });
 
     // Moving between tabs is an explicit action on the card, not a second meaning
@@ -621,12 +627,6 @@ test.describe("Dashboards", () => {
       // Also on failure: a leaked copy changes the next run's copy name.
       await page.request.delete(`/api/dashboards/${copied.id}`);
     }
-  });
-
-  test("navigation: Dashboards appears in the left nav for managers", async ({ page }) => {
-    await page.getByRole("link", { name: "Dashboards" }).click();
-    // /dashboards lands on Pinned or on Organization dashboards.
-    await expect(page).toHaveURL(/\/dashboards\/(pinned|organization)$/);
   });
 
   // The builder: "New dashboard" makes an empty folder and

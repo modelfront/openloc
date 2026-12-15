@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { FileDiff } from 'lucide-react'
+import { BookA, FileDiff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { readStorage, writeStorage } from '@/lib/safe-storage'
@@ -14,15 +14,19 @@ function toggleStored(key: string) {
   }
 }
 
-/** The editor's per-user view choices: hidden characters and track changes. */
+/** The editor's per-user choices: hidden characters, track changes and term
+ *  suggestions (on unless switched off). */
 export function useEditorViewOptions() {
   const [showWhitespace, setShowWhitespace] = useState(() => readStorage('cat-show-whitespace') === 'true')
   const [trackChanges, setTrackChanges] = useState(() => readStorage('cat-track-changes') === 'true')
+  const [termSuggestions, setTermSuggestions] = useState(() => readStorage('cat-term-suggestions') !== 'false')
   return {
     showWhitespace,
     toggleWhitespace: () => setShowWhitespace(toggleStored('cat-show-whitespace')),
     trackChanges,
     toggleTrackChanges: () => setTrackChanges(toggleStored('cat-track-changes')),
+    termSuggestions,
+    toggleTermSuggestions: () => setTermSuggestions(toggleStored('cat-term-suggestions')),
   }
 }
 
@@ -37,7 +41,8 @@ interface EditorViewTogglesProps {
   previousStepName: string | undefined
 }
 
-/** The filter bar's view buttons: track changes, hidden characters, shortcuts. */
+/** The filter bar's view buttons: track changes, hidden characters, term
+ *  suggestions, shortcuts. */
 export function EditorViewToggles({ view, hasPreviousStep, showTrackChanges, previousStepName }: EditorViewTogglesProps) {
   return (
     <>
@@ -46,8 +51,7 @@ export function EditorViewToggles({ view, hasPreviousStep, showTrackChanges, pre
           <TooltipTrigger render={
             <Button
               variant="outline"
-              size="sm"
-              className="h-7 text-xs"
+              size="icon-toolbar"
               aria-label="Track changes"
               aria-pressed={showTrackChanges}
               onClick={view.toggleTrackChanges}
@@ -60,8 +64,7 @@ export function EditorViewToggles({ view, hasPreviousStep, showTrackChanges, pre
       ) : (
         <Button
           variant="outline"
-          size="sm"
-          className="h-7 text-xs"
+          size="icon-toolbar"
           aria-label="Track changes"
           disabled
           disabledReason="Track changes: available once a workflow step is finished"
@@ -74,14 +77,28 @@ export function EditorViewToggles({ view, hasPreviousStep, showTrackChanges, pre
           <Button
             variant="outline"
             aria-pressed={view.showWhitespace}
-            size="sm"
-            className="h-7 text-xs font-mono"
+            size="icon-toolbar"
+            className="text-xs font-mono"
             onClick={view.toggleWhitespace}
           />
         }>
           ¶
         </TooltipTrigger>
         <TooltipContent>Toggle hidden characters and full tag names (spaces, tabs, newlines, &lt;sub&gt;)</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger render={
+          <Button
+            variant="outline"
+            size="icon-toolbar"
+            aria-label="Term suggestions"
+            aria-pressed={view.termSuggestions}
+            onClick={view.toggleTermSuggestions}
+          />
+        }>
+          <BookA className="size-3.5" />
+        </TooltipTrigger>
+        <TooltipContent>Term suggestions: offer glossary terms as you type (Tab or Enter accepts)</TooltipContent>
       </Tooltip>
       <KeyboardShortcutsButton />
     </>

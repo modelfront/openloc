@@ -3,6 +3,7 @@ import { CopyLinkButton } from '@/components/ui/copy-link-button'
 import type { LLMDebugEntry } from '@/api'
 import { KindExtension } from '@/types/llmdebug'
 import { tryPretty } from './format'
+import { CodeBlock } from '@/components/ui/code-block'
 
 // Expanded view of one captured provider call. For LLM entries the assembled
 // prompts (system + user) come first — seeing exactly how the final prompt was
@@ -25,24 +26,26 @@ function CopyBlock({ label, value, pretty }: { label: string; value: string; pre
           errorMessage="Could not copy — select the text and copy it manually"
         />
       </div>
-      <pre className="text-xs bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-md p-3 whitespace-pre-wrap break-words max-h-80 overflow-y-auto">
-        {pretty ? tryPretty(value) : value}
-      </pre>
+      <CodeBlock wrap>{pretty ? tryPretty(value) : value}</CodeBlock>
     </div>
   )
 }
 
-export function LLMCallDetail({ entry }: { entry: LLMDebugEntry }) {
+export function LLMCallDetail({ entry, link }: { entry: LLMDebugEntry; link?: string }) {
   const isLLM = entry.kind !== KindExtension
   return (
     <div className="space-y-3 px-3 pb-3">
-      <div className="text-xs text-gray-500 dark:text-gray-400 break-all">
-        {isLLM && <span className="font-medium">POST </span>}{entry.url}
+      <div className="flex items-start justify-between gap-2">
+        <div className="text-xs text-gray-500 dark:text-gray-400 break-all">
+          {isLLM && <span className="font-medium">POST </span>}{entry.url}
+        </div>
+        {link && <CopyLinkButton url={link} size="xs" data-testid="llm-call-copy-link" />}
       </div>
       {isLLM && (
         <>
           <CopyBlock label="System prompt" value={entry.system ?? ''} />
-          <CopyBlock label="User message" value={entry.user ?? ''} />
+          <CopyBlock label="Document context" value={entry.context ?? ''} />
+          <CopyBlock label={entry.context ? 'Batch' : 'User message'} value={entry.user ?? ''} />
         </>
       )}
       <CopyBlock label="Request body (wire)" value={entry.request_body} pretty />

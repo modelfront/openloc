@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
 	db "openloc/internal/database/sqlcgen"
@@ -50,6 +51,16 @@ func RandomToken() (string, error) {
 	return base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(b), nil
 }
 
+// SeedTestOrg creates the test organization of the organization parentID.
+func SeedTestOrg(t testing.TB, q db.Querier, pool *pgxpool.Pool, parentID int64, name string) db.Tenant {
+	t.Helper()
+	tenant := SeedTenant(t, q, name)
+	if _, err := pool.Exec(context.Background(), `UPDATE tenants SET test_of = $1 WHERE id = $2`, parentID, tenant.ID); err != nil {
+		t.Fatalf("SeedTestOrg(%q): %v", name, err)
+	}
+	return tenant
+}
+
 // SeedTenant creates a tenant with the given name and an auto-generated slug.
 func SeedTenant(t testing.TB, q db.Querier, name string) db.Tenant {
 	t.Helper()
@@ -78,6 +89,18 @@ func SeedAIVendorToken(t testing.TB, q db.Querier, tenantID int64, provider, nam
 // call, since a test asking for a distinct endpoint wants a distinct connection.
 func SeedAIVendorTokenBase(t testing.TB, q db.Querier, tenantID int64, provider, name, encKey, baseURL string) db.AiVendorToken {
 	t.Helper()
+	return seedAIKey(t, q, tenantID, provider, name, encKey, baseURL, "engine")
+}
+
+// SeedAIAssistantToken is SeedAIVendorTokenBase for an assistant key: the key
+// the built-in chat uses (Claude, OpenAI, Azure, Gemini).
+func SeedAIAssistantToken(t testing.TB, q db.Querier, tenantID int64, provider, name, encKey, baseURL string) db.AiVendorToken {
+	t.Helper()
+	return seedAIKey(t, q, tenantID, provider, name, encKey, baseURL, "assistant")
+}
+
+func seedAIKey(t testing.TB, q db.Querier, tenantID int64, provider, name, encKey, baseURL, purpose string) db.AiVendorToken {
+	t.Helper()
 	v, err := q.UpsertAIVendor(context.Background(), db.UpsertAIVendorParams{TenantID: tenantID, Provider: provider})
 	if err != nil {
 		t.Fatalf("SeedAIVendorToken upsert vendor %q: %v", provider, err)
@@ -89,6 +112,7 @@ func SeedAIVendorTokenBase(t testing.TB, q db.Querier, tenantID int64, provider,
 		t.Fatalf("SeedAIVendorToken create connection: %v", err)
 	}
 	tok, err := q.CreateVendorToken(context.Background(), db.CreateVendorTokenParams{
+		Purpose:  purpose,
 		VendorID: v.ID, Name: name, ApiKeyEncrypted: encKey, ConnectionID: conn.ID,
 	})
 	if err != nil {
@@ -183,6 +207,16 @@ func SeedProject(t testing.TB, q db.Querier, tenantID int64, name, srcLang strin
 		t.Fatalf("SeedProject(%q): %v", name, err)
 	}
 	return project
+}
+
+// MakeDraft turns a project back into a draft: a deleted draft is purged at
+// once, while any other deleted project waits in Trash.
+func MakeDraft(t testing.TB, pool *pgxpool.Pool, projectID int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE projects SET status = 'draft' WHERE id = $1`, projectID); err != nil {
+		t.Fatalf("MakeDraft(%d): %v", projectID, err)
+	}
 }
 
 // SeedProjectSystemLabel gives a project its Customer or Domain pick — the two
@@ -650,5 +684,18 @@ func AssertStrings(t testing.TB, label string, got, want []string) {
 	t.Helper()
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") || len(got) != len(want) {
 		t.Errorf("%s = %v, want %v", label, got, want)
+	}
+}
+
+// SeedLanguages adds languages (code → name) to the global languages table,
+// keeping any that are already there. The import previews read it to guess
+// a column's language from its heading.
+func SeedLanguages(t testing.TB, pool *pgxpool.Pool, languages map[string]string) {
+	t.Helper()
+	for code, name := range languages {
+		if _, err := pool.Exec(context.Background(),
+			"INSERT INTO languages (code, name) VALUES ($1, $2) ON CONFLICT DO NOTHING", code, name); err != nil {
+			t.Fatalf("SeedLanguages(%s): %v", code, err)
+		}
 	}
 }

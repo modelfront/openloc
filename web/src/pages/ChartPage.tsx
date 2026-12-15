@@ -6,6 +6,7 @@
 // reuses that one query — and inherits its visibility rule (a personal
 // dashboard's charts are its owner's alone) without a second place to get it
 // wrong.
+import { CatalogLabelNames, useDimensionLabel } from '@/components/charts/label-names'
 import { useParams } from 'react-router-dom'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { getDashboard, getChartData, chartDataQuery, renameChart, shareChart, getMe, type ChartData, type DashboardChart, type DashboardFilterValues } from '../api'
@@ -31,11 +32,21 @@ import { PinButton } from '@/components/charts/PinButton'
 
 const ACTION = hoverActionClass('muted')
 
+// Label controls and groupings are named from the metrics catalog.
 export function ChartPage() {
+  return (
+    <CatalogLabelNames>
+      <ChartPageContent />
+    </CatalogLabelNames>
+  )
+}
+
+function ChartPageContent() {
   const { dashboardId, chartId } = useParams()
   const id = Number(dashboardId)
   const cid = Number(chartId)
   const [filters, setFilters] = useFilterValues()
+  const name = useDimensionLabel()
 
   const { data: dashboard, isLoading, isError } = useQuery({
     queryKey: queryKeys.dashboards.detail(id),
@@ -132,6 +143,7 @@ export function ChartPage() {
               { ...filters, last_days: filters.last_days ?? chart.definition.last_days },
               chart.available_controls,
               chart.definition.filters,
+              name,
             )}
           />
           {/* Share is for every reader; only a writer's creates a link that

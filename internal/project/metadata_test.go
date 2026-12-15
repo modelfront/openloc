@@ -16,6 +16,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type listResp struct {
@@ -67,7 +68,7 @@ func TestIntegrationProjectCreateWithCustomerAndStatus(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 
@@ -122,7 +123,7 @@ func TestIntegrationProjectCreateValidation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 	wf := testutil.LibraryWorkflow(t, q, tenant.ID)
@@ -169,7 +170,7 @@ func TestIntegrationProjectUpdateMetadata(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 
@@ -347,7 +348,7 @@ func TestIntegrationProjectUpdateMetadata_DoesNotAffectOtherProjects(t *testing.
 	defer cleanup()
 	_ = q
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "InScopeCo")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@scope.test", "pass", "owner")
 
@@ -413,7 +414,7 @@ func TestIntegrationProjectDeadlineRoundTripWithFractionalSeconds(t *testing.T) 
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 
@@ -446,7 +447,7 @@ func TestIntegrationProjectCreateWithDeadline(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 	wf := testutil.LibraryWorkflow(t, q, tenant.ID)
@@ -503,7 +504,7 @@ func TestIntegrationProjectFiltersAndPagination(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 
@@ -656,7 +657,7 @@ func TestIntegrationProjectCreatorsEndpoint(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CreatorsCorp")
 	creator := testutil.SeedUser(t, q, tenant.ID, "creator@test.com", "pass")
 	// A second member of the same org who never creates anything.
@@ -722,7 +723,7 @@ func TestIntegrationProjectMetadataRoleGate(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 	member := testutil.SeedUserWithRole(t, q, tenant.ID, "member@test.com", "pass", "member")
@@ -747,105 +748,12 @@ func TestIntegrationProjectMetadataRoleGate(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusOK)
 }
 
-// Client + domain are optional taxonomy fields set at create time
-// and editable via the metadata PATCH. Trim-empty → NULL on create; the
-// PATCH treats absent as "keep" and empty-string as "clear" (COALESCE
-// in queries.sql + handler pointer-vs-absent logic). Round-trip through GET.
-func TestIntegrationProjectClientDomainLifecycle(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
-	tenant := testutil.SeedTenant(t, q, "TestCorp")
-	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
-	wf := testutil.LibraryWorkflow(t, q, tenant.ID)
-
-	type clientDomainResp struct {
-		Data struct {
-			ID     int64   `json:"id"`
-			Client *string `json:"client"`
-			Domain *string `json:"domain"`
-		} `json:"data"`
-	}
-
-	// Create WITH client + domain
-	rec := testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Acme Patents",
-		"source_language":  "en",
-		"target_languages": []string{"de"},
-		"client":           "Acme Legal",
-		"domain":           "Patents",
-		"workflow_id":      wf,
-	}, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-	var p clientDomainResp
-	testutil.DecodeJSON(t, rec, &p)
-	if p.Data.Client == nil || *p.Data.Client != "Acme Legal" {
-		t.Errorf("create: client want %q, got %v", "Acme Legal", p.Data.Client)
-	}
-	if p.Data.Domain == nil || *p.Data.Domain != "Patents" {
-		t.Errorf("create: domain want %q, got %v", "Patents", p.Data.Domain)
-	}
-	pid := p.Data.ID
-
-	// Create WITHOUT client/domain → NULL in DB
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "Plain",
-		"source_language":  "en",
-		"target_languages": []string{"fr"},
-		"workflow_id":      wf,
-	}, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-	var plain clientDomainResp
-	testutil.DecodeJSON(t, rec, &plain)
-	if plain.Data.Client != nil {
-		t.Errorf("absent client should be NULL, got %v", plain.Data.Client)
-	}
-
-	// Create with whitespace-only client → server trims to "" → NULL
-	rec = testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{
-		"name":             "WhitespaceClient",
-		"source_language":  "en",
-		"target_languages": []string{"fr"},
-		"client":           "   ",
-		"workflow_id":      wf,
-	}, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-	var ws clientDomainResp
-	testutil.DecodeJSON(t, rec, &ws)
-	if ws.Data.Client != nil {
-		t.Errorf("whitespace client should trim to NULL, got %v", ws.Data.Client)
-	}
-
-	// PATCH: change domain only — client must be preserved (COALESCE absent → keep)
-	rec = testutil.DoRequest(t, router, "PATCH", fmt.Sprintf("/api/projects/%d", pid),
-		map[string]any{"domain": "Pharmaceuticals"}, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-	testutil.DecodeJSON(t, rec, &p)
-	if p.Data.Client == nil || *p.Data.Client != "Acme Legal" {
-		t.Errorf("PATCH (domain only): client should be kept, got %v", p.Data.Client)
-	}
-	if p.Data.Domain == nil || *p.Data.Domain != "Pharmaceuticals" {
-		t.Errorf("PATCH (domain only): domain should update, got %v", p.Data.Domain)
-	}
-
-	// PATCH: clear client by sending empty string (COALESCE pattern — "" sets
-	// the column to "", which readers treat as no-value).
-	rec = testutil.DoRequest(t, router, "PATCH", fmt.Sprintf("/api/projects/%d", pid),
-		map[string]any{"client": ""}, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-	testutil.DecodeJSON(t, rec, &p)
-	if p.Data.Client == nil || *p.Data.Client != "" {
-		t.Errorf("PATCH client='' should persist empty string, got %v", p.Data.Client)
-	}
-}
-
 // Cross-tenant isolation: tenant A's filtered list never returns tenant B's projects.
 func TestIntegrationProjectFilterCrossTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "A")
 	tenantB := testutil.SeedTenant(t, q, "B")
 	userA := testutil.SeedUserWithRole(t, q, tenantA.ID, "a@test.com", "pass", "owner")

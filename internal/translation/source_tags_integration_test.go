@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // In a JSON, PO, TXT or XLSX file a translation may hold only the tags its
@@ -18,7 +19,7 @@ import (
 func TestIntegrationTranslation_ConfirmRefusesTagNotInSource(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	user, tenantID := testutil.RegisterUser(t, q, "src-tags")

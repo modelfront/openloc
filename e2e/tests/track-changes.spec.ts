@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { authHeaders, createIsolatedCATJob, login } from "./helpers";
+import { authHeaders, createIsolatedCATJob, login, deleteProjectForGood } from "./helpers";
 
 // Track changes: in a later workflow step, the target column marks what
 // changed since the previous step ended. The toggle stays off on a first step.
@@ -23,7 +23,7 @@ let headers: Record<string, string> = {};
 let projectId: number | null = null;
 
 test.afterEach(async ({ request }) => {
-  if (projectId) await request.delete(`${API}/api/projects/${projectId}`, { headers }).catch(() => {});
+  if (projectId) await deleteProjectForGood(request, projectId, headers, API);
   projectId = null;
 });
 

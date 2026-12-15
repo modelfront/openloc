@@ -48,8 +48,29 @@ func parseRoleFilter(r *http.Request) (*string, error) {
 	if role == "" {
 		return nil, nil
 	}
-	if roleRank[role] == 0 {
+	if roleRank[NormalizeRole(role)] == 0 {
 		return nil, errors.New("unknown role")
 	}
-	return &role, nil
+	stored := StoredRole(NormalizeRole(role))
+	return &stored, nil
+}
+
+// The Members list's two groups (?group=): the team, and the customers.
+const (
+	MemberGroupTeam     = "team"
+	MemberGroupCustomer = "customer"
+)
+
+// oneOfQuery reads an optional query parameter that takes one of allowed.
+func oneOfQuery(r *http.Request, name string, allowed ...string) (*string, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return nil, nil
+	}
+	for _, a := range allowed {
+		if v == a {
+			return &v, nil
+		}
+	}
+	return nil, errors.New("unknown " + name)
 }

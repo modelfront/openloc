@@ -17,20 +17,20 @@ func TestCountWordsVsNaive(t *testing.T) {
 		reason  string
 	}{
 		{
-			name:    "standalone number excluded",
+			name:    "standalone number counted (same as naive)",
 			input:   "Process 1000 requests",
-			want:    2,
+			want:    3,
 			naive:   3,
-			diffPct: "33%",
-			reason:  "CountWords excludes standalone numbers (placeables)",
+			diffPct: "0%",
+			reason:  "A standalone number is a word by default",
 		},
 		{
-			name:    "currency excluded",
+			name:    "currency counted (same as naive)",
 			input:   "Price is $99.99 per unit",
-			want:    4, // Price(1) is(2) $99.99(skip) per(3) unit(4)
+			want:    5,
 			naive:   5,
-			diffPct: "20%",
-			reason:  "CountWords excludes currency amounts",
+			diffPct: "0%",
+			reason:  "An amount is a word by default",
 		},
 		{
 			name:    "tags stripped",
@@ -67,16 +67,16 @@ func TestCountWordsVsNaive(t *testing.T) {
 		{
 			name:    "realistic technical segment",
 			input:   "The <code>API</code> processes 10,000 requests at $0.01 each — totaling $100.00",
-			want:    7,  // The(1) API(2) processes(3) 10,000(skip) requests(4) at(5) $0.01(skip) each(6) —(skip) totaling(7) $100.00(skip)
+			want:    10, // every token but the em-dash; the tags are stripped
 			naive:   11, // All whitespace tokens counted including tags, numbers, currency, em-dash
-			diffPct: "36%",
+			diffPct: "9%",
 			reason:  "Technical content with numbers, currency, tags, and punctuation",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotWords := CountWords(tt.input)
+			gotWords := CountWords(tt.input, Options{})
 			gotNaive := len(strings.Fields(tt.input))
 
 			if gotWords != tt.want {
@@ -126,7 +126,7 @@ func TestCountWordsVsGMXV(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}

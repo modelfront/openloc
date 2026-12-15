@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 import { STORAGE_STATE } from "./global-setup";
 
-// Optional cross-machine sharding. CI (three nodes for
+// Optional cross-machine sharding. CI (two nodes for
 // the journeys job) exports PW_SHARD="<current>/<total>" per node; Playwright
 // splits the spec FILES across shards and keeps each describe.serial file
 // atomic on one node. Unset locally → whole suite runs unsharded. Journeys are
@@ -29,7 +29,7 @@ export default defineConfig({
   // clean up their own data, but several of them snapshot GLOBAL row counts and
   // assert they haven't moved, so a concurrently-running file breaks them.
   //
-  // CI's parallelism: 3 is safe only because each node boots its own compose
+  // CI's sharding across nodes is safe only because each node boots its own compose
   // stack + database, so its shard sees nobody else's rows. Reproducing that
   // locally needs isolated DB instances, not more workers.
   workers: 1,

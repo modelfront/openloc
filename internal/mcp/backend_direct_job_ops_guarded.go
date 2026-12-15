@@ -10,6 +10,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/job"
 	"openloc/internal/ptr"
+	"openloc/internal/segtarget"
 	"openloc/internal/translation"
 )
 
@@ -179,7 +180,7 @@ func (b *directBackend) PreviewClearSegment(ctx context.Context, in ClearSegment
 	if _, err := s.Translations.PreflightClear(ctx, tenantID, userID, fileID, t.ID); err != nil {
 		return Preview{}, serviceErr(err, "clear segment")
 	}
-	if t.ActiveText == nil || *t.ActiveText == "" {
+	if !segtarget.Has(t.ActiveText) {
 		return Preview{}, invalidf("this segment has no translation; nothing to clear")
 	}
 	return Preview{
@@ -247,12 +248,14 @@ func (b *directBackend) DeleteComment(ctx context.Context, in DeleteCommentIn) (
 // confirmParams builds the assistant confirm. Empty text confirms the
 // segment's current target text.
 func (b *directBackend) confirmParams(ctx context.Context, in ConfirmTranslationIn, t db.Translation) (translation.ConfirmParams, error) {
+	// No text confirms the target as it stands, a tag-only segment's tags
+	// included.
 	text := in.Text
 	if strings.TrimSpace(text) == "" {
-		text = ptr.Deref(t.ActiveText)
-	}
-	if strings.TrimSpace(text) == "" {
-		return translation.ConfirmParams{}, invalidf("this segment has no translation to confirm; pass text")
+		if !segtarget.Has(t.ActiveText) {
+			return translation.ConfirmParams{}, invalidf("this segment has no translation to confirm; pass text")
+		}
+		text = *t.ActiveText
 	}
 	expected, err := parseExpectedUpdatedAt(in.ExpectedUpdatedAt)
 	if err != nil {
@@ -313,4 +316,18 @@ func (b *directBackend) ConfirmTranslation(ctx context.Context, in ConfirmTransl
 		UpdatedAt:        tsVersion(res.Translation.UpdatedAt),
 		TMEntriesWritten: len(res.UpdatedTMIDs),
 	}, nil
+}
+
+// --- Resolve a comment thread -------------------------------------------------
+
+func (b *directBackend) ResolveComment(ctx context.Context, in ResolveCommentIn) (ResolveCommentResult, error) {
+	s, t, err := b.segmentOps(ctx, in.TranslationID)
+	if err != nil {
+		return ResolveCommentResult{}, err
+	}
+	tenantID, userID := scope(ctx)
+	if err := s.Comments.SetResolved(ctx, tenantID, userID, t.ID, in.CommentID, !in.Reopen); err != nil {
+		return ResolveCommentResult{}, serviceErr(err, "resolve comment thread")
+	}
+	return ResolveCommentResult{CommentID: in.CommentID, Resolved: !in.Reopen}, nil
 }

@@ -1,9 +1,9 @@
 /**
  * J13 — File Format Gauntlet (Adversarial)
  *
- * Core purpose: txt, json, po, html, md, xlsx and pptx (binary) upload,
- * create segments and get pre-translated. Exports are verified for txt, json,
- * xlsx and pptx only. Exercises QA findings #3 (.xlsx bilingual), #28 (Excel
+ * Core purpose: txt, json, po, html, md, xlsx, pptx, idml (binary) and svg
+ * upload, create segments and get pre-translated. Exports are verified for
+ * txt, json, xlsx, pptx, idml and svg only. Exercises QA findings #3 (.xlsx bilingual), #28 (Excel
  * upload failure).
  *
  * NOT NEGOTIABLE: "upload succeeded" is worthless without verifying SEGMENT COUNT.
@@ -95,6 +95,23 @@ const FIXTURES: { name: string; content: string | Buffer; mime: string; expected
     // alt text, notes (4); hidden slide 3: text box + two SmartArt nodes (3)
     expectedSegments: 10,
   },
+  {
+    // Built by idmltest.JourneyDoc (internal/parser/idmltest/journey.go).
+    name: "gauntlet.idml",
+    content: fs.readFileSync(path.join(__dirname, "../fixtures/journey-brochure.idml")),
+    mime: "application/vnd.adobe.indesign-idml-package",
+    // spread 1: heading + two-sentence paragraph (3), two table cells (2);
+    // master spread: footer (1); a hidden layer's frame adds none
+    expectedSegments: 6,
+  },
+  {
+    // An Illustrator "Save As SVG" export, hand-written.
+    name: "gauntlet.svg",
+    content: fs.readFileSync(path.join(__dirname, "../fixtures/journey-artwork.svg")),
+    mime: "image/svg+xml",
+    // the group's title, a one-line text and a two-line text
+    expectedSegments: 3,
+  },
 ];
 
 let projectId: number;
@@ -165,6 +182,32 @@ test.describe.serial("J13 — File Format Gauntlet", () => {
     });
     expect(res.status(), "a .ppt upload must be refused").toBe(400);
     expect(await res.text()).toContain("save it as .pptx");
+  });
+
+  test("B3: upload .indd — refused with a message that says how to save IDML", async ({ page }) => {
+    await login(page);
+    const headers = await authHeaders(page);
+    // The first bytes of an InDesign document; the app never reads it.
+    const indd = Buffer.from([0x06, 0x06, 0xed, 0xf5, 0xd8, 0x1d, 0x46, 0xe5]);
+    const res = await page.request.post(`${API}/api/projects/${projectId}/files`, {
+      headers,
+      multipart: { file: { name: "gauntlet.indd", mimeType: "application/x-indesign", buffer: indd } },
+    });
+    expect(res.status(), "an .indd upload must be refused").toBe(400);
+    expect(await res.text()).toContain("select InDesign CS4 or later (IDML)");
+  });
+
+  test("B4: upload .ai and .eps — refused with a message that says how to save SVG", async ({ page }) => {
+    await login(page);
+    const headers = await authHeaders(page);
+    for (const [name, head] of [["gauntlet.ai", "%PDF-1.6"], ["gauntlet.eps", "%!PS-Adobe-3.0 EPSF-3.0"]]) {
+      const res = await page.request.post(`${API}/api/projects/${projectId}/files`, {
+        headers,
+        multipart: { file: { name, mimeType: "application/postscript", buffer: Buffer.from(head) } },
+      });
+      expect(res.status(), `an ${name} upload must be refused`).toBe(400);
+      expect(await res.text()).toContain("select SVG (svg) as the format");
+    }
   });
 
   // ─── Phase C: Pre-translate + verify ──────────────────────────────
@@ -309,6 +352,80 @@ test.describe.serial("J13 — File Format Gauntlet", () => {
     } finally {
       fs.unlinkSync(tmpFile);
     }
+  });
+
+  test("D5: export idml — stories translated, hidden layer and package untouched", async ({ page }) => {
+    await login(page);
+    const headers = await authHeaders(page);
+
+    const { fileId, jobId } = fileIds.get("gauntlet.idml")!;
+    const transRes = await page.request.get(`${API}/api/jobs/${jobId}/translations`, { headers });
+    const translations = (await transRes.json()).data;
+    expect(translations.length, "idml should have 6 segments").toBe(6);
+    const marker = `__J13_IDML_MARKER_${Date.now()}__`;
+    await updateHumanTranslationViaAPI(page, fileId, translations[0].id, marker);
+
+    const res = await page.request.get(`${API}/api/files/${fileId}/export?lang=es-mx`, { headers });
+    expect(res.ok(), `export idml failed: ${res.status()}`).toBe(true);
+    const body = await res.body();
+    // InDesign needs the stored mimetype entry first: its name starts at
+    // byte 30 and its content follows uncompressed.
+    expect(body.subarray(30, 38).toString(), "mimetype is the first entry").toBe("mimetype");
+    expect(body.includes(Buffer.from("application/vnd.adobe.indesign-idml-package")), "mimetype is stored").toBe(true);
+
+    const tmpFile = `/tmp/j13-export-${Date.now()}.idml`;
+    const fixture = path.join(__dirname, "../fixtures/journey-brochure.idml");
+    fs.writeFileSync(tmpFile, body);
+    try {
+      const part = (file: string, name: string) => execSync(`unzip -p "${file}" "${name}"`);
+
+      // OBSERVABLE OUTCOME 1: the confirmed heading and the MT output reached
+      // the story, the table cells and the master spread's footer.
+      const story = part(tmpFile, "Stories/Story_u10.xml").toString();
+      expect(story, `confirmed segment marker should be in the story ("${marker}")`).toContain(marker);
+      const body = story.slice(0, story.indexOf("<Table"));
+      expect(body, "MT output reached the paragraph").toContain("[ES-MX]");
+      const cells = story.match(/<Cell\b[\s\S]*?<\/Cell>/g) ?? [];
+      expect(cells.length, "the table keeps its two cells").toBe(2);
+      for (const cell of cells) {
+        expect(cell, "MT output reached every table cell").toContain("[ES-MX]");
+      }
+      expect(part(tmpFile, "Stories/Story_u30.xml").toString(), "the footer is translated").toContain("[ES-MX]");
+
+      // OBSERVABLE OUTCOME 2: the hidden layer's story and the layout come
+      // back byte for byte.
+      for (const name of ["Stories/Story_u20.xml", "designmap.xml", "Spreads/Spread_s1.xml"]) {
+        expect(part(tmpFile, name).equals(part(fixture, name)), `${name} must be copied unchanged`).toBe(true);
+      }
+    } finally {
+      fs.unlinkSync(tmpFile);
+    }
+  });
+
+  test("D6: export svg — text translated, lines keep their place, Illustrator data removed", async ({ page }) => {
+    await login(page);
+    const headers = await authHeaders(page);
+
+    const { fileId, jobId } = fileIds.get("gauntlet.svg")!;
+    const transRes = await page.request.get(`${API}/api/jobs/${jobId}/translations`, { headers });
+    const translations = (await transRes.json()).data;
+    expect(translations.length, "svg should have 3 segments").toBe(3);
+    const marker = `__J13_SVG_MARKER_${Date.now()}__`;
+    await updateHumanTranslationViaAPI(page, fileId, translations[1].id, marker);
+
+    const res = await page.request.get(`${API}/api/files/${fileId}/export?lang=es-mx`, { headers });
+    expect(res.ok(), `export svg failed: ${res.status()}`).toBe(true);
+    const out = (await res.body()).toString();
+
+    // OBSERVABLE OUTCOME 1: the confirmed text and the MT output reached the drawing.
+    expect(out, `confirmed segment marker should be in the drawing ("${marker}")`).toContain(`class="st0">${marker}</text>`);
+    expect(out, "MT output reached the title").toMatch(/<title>\[ES-MX\][^<]*<\/title>/);
+    // OBSERVABLE OUTCOME 2: each line keeps its position, the styles stay.
+    expect(out).toContain('<tspan x="0" y="16.8" class="st0">');
+    expect(out).toContain(".st0{font-family:'Helvetica';font-size:14px;}");
+    // OBSERVABLE OUTCOME 3: Illustrator's own copy is gone, so it shows the translation.
+    expect(out).not.toContain("<i:pgf");
+    expect(out).not.toContain("<foreignObject");
   });
 
   // ─── Phase E: Cleanup ─────────────────────────────────────────────

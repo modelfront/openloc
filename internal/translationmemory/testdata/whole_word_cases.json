@@ -1,0 +1,19 @@
+[
+  {"name": "standalone word", "text": "Keep your chin up", "query": "chin", "match": true},
+  {"name": "any case", "text": "Chin, then nose", "query": "chin", "match": true},
+  {"name": "inside a longer word", "text": "Continue watching", "query": "chin", "match": false},
+  {"name": "word start only", "text": "The machine stops", "query": "chin", "match": false},
+  {"name": "whole text", "text": "chin", "query": "chin", "match": true},
+  {"name": "digit glues", "text": "chin2 model", "query": "chin", "match": false},
+  {"name": "underscore glues", "text": "chin_strap", "query": "chin", "match": false},
+  {"name": "hyphen separates", "text": "chin-up bar", "query": "chin", "match": true},
+  {"name": "apostrophe separates", "text": "the chin's shape", "query": "chin", "match": true},
+  {"name": "punctuation in the query", "text": "Written in C++ today", "query": "C++", "match": true},
+  {"name": "punctuation query glued to a letter", "text": "C++x is not it", "query": "C++", "match": false},
+  {"name": "regex characters are literal", "text": "a.b and axb", "query": "a.b", "match": true},
+  {"name": "dot does not match any character", "text": "axb only", "query": "a.b", "match": false},
+  {"name": "accented letter glues", "text": "un café", "query": "caf", "match": false},
+  {"name": "accented query", "text": "un café noir", "query": "café", "match": true},
+  {"name": "non-Latin letters glue", "text": "Привет мир", "query": "Прив", "match": false},
+  {"name": "non-Latin word", "text": "Привет мир", "query": "мир", "match": true}
+]

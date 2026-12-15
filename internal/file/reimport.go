@@ -2,14 +2,15 @@ package file
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/parser"
-	"openloc/internal/pipeline"
 	"openloc/internal/projectevents"
 	"openloc/internal/ptr"
 )
@@ -31,33 +32,65 @@ func (e *DuplicateKeysError) Error() string {
 	return fmt.Sprintf("duplicate trans-unit keys in upload: %v", e.Keys)
 }
 
-// ReimportXLIFFRequest is the validated input passed from the HTTP handler to
-// the re-import primitive. Inputs are pre-validated upstream (file ownership,
+// ReimportRequest is the validated input passed from the HTTP handler to
+// the re-import primitive, for an XLIFF or a review file. Inputs are pre-validated upstream (file ownership,
 // language belongs to project, content parsed) so this layer only owns the
 // diff/apply logic.
 //
-// EditedBy records the admin who triggered the re-import. Re-imported text
-// comes from outside OpenLoc, but the operation itself is admin-attributable
-// — translations.edited_by reflects the user who pressed "apply." Required
+// EditedBy records the user who ran the re-import. Re-imported text comes
+// from outside OpenLoc, but the operation itself is that user's —
+// translations.edited_by reflects who pressed "apply." Required
 // (non-zero) for real runs. Dry runs use it too: the segments another user
 // has open are skipped, and the importer's own are not.
-type ReimportXLIFFRequest struct {
-	FileID           int64
-	TargetLanguage   string
+type ReimportRequest struct {
+	FileID         int64
+	TargetLanguage string
+	// ViewTaskID, when set, keeps the import to the segments that filtered
+	// view task holds of the file.
+	ViewTaskID       int64
 	IncomingSegments []parser.Segment
 	Force            bool
-	DryRun           bool
-	EditedBy         int64
+	// KeepLocks: the locked segments the file unlocks stay locked and
+	// untouched, counted in SkippedLocked, and they need no force.
+	KeepLocks bool
+	DryRun    bool
+	EditedBy  int64
+	// CanLock: the importer may lock segments (a manager). Without it a lock
+	// in the file is not applied and is counted in LocksNotApplied.
+	CanLock bool
+	// Format is the kind of file read; it names the history rows' source and
+	// the event's format.
+	Format ImportFormat
+	// ConfirmChanged: a changed text the file gives no status for is
+	// confirmed (approved, confirmed_via file_import, so it stays out of TM)
+	// instead of going back to review.
+	ConfirmChanged bool
+	// IfSnapshot is the Snapshot of the preview the caller confirmed; empty
+	// skips the check.
+	IfSnapshot string
+	// Reviewer names the person outside OpenLoc who edited the file: kept in
+	// the history rows' details and as the author of comments without one.
+	Reviewer string
+	// Comments are the file's comments, added to the rows they name when the
+	// import applies; a dry run counts the ones that would be added.
+	Comments []IncomingComment
+	// SDLLineBreaks are an SDLXLIFF's line-break tag-defs (restoreSDLTargets).
+	SDLLineBreaks map[string]bool
+	// Rejected are the rows the reader refused. Their segments are neither
+	// changed nor counted as missing.
+	Rejected []RejectedRow
 	// Audit context for the project_events row. REQUIRED
 	// for non-dry-run calls: EmitInTx runs inside the apply tx, so a zero
 	// ProjectID/TenantID fails the FK and aborts the whole reimport. The
 	// handler already resolved the file tenant-scoped; passing these through
-	// avoids a re-fetch. ActorEmail is the render-safe snapshot kept in
-	// details after the user row is deleted (actor_id FK is SET NULL).
-	ProjectID  int64
-	TenantID   int64
-	FileName   string
-	ActorEmail string
+	// avoids a re-fetch. ActorID / ActorName are the audit actor
+	// (projectevents.ActorFromContext): the person, or the vendor org a vendor
+	// member works for, whose people the client never sees.
+	ProjectID int64
+	TenantID  int64
+	FileName  string
+	ActorID   *int64
+	ActorName string
 	// BeforeWrite, when set, runs in the re-import transaction right before
 	// the first translation is written, and only when one will be: a dry run,
 	// a run that needs force, or one that changes nothing never calls it. The
@@ -74,34 +107,70 @@ type ReimportXLIFFRequest struct {
 // flag is set so the UI can hint "showing 100 of 1247."
 const MaxKeysPerCategory = 100
 
-// ReimportXLIFFResult is the conflict report returned to the API caller.
+// ReimportResult is the conflict report returned to the API caller.
 // Counts cover every translation row in the file × target_language; the
 // per-category key lists exist so the frontend "preview" modal can show the
 // user *which* segments would be skipped before they decide to force.
-type ReimportXLIFFResult struct {
-	Updated           int  `json:"updated"`
-	SkippedLocked     int  `json:"skipped_locked"`
-	SkippedHeld       int  `json:"skipped_held"`
-	SkippedApproved   int  `json:"skipped_approved"`
-	UntouchedNoChange int  `json:"untouched_no_change"`
-	ExtraInUpload     int  `json:"extra_in_upload"`
-	MissingFromUpload int  `json:"missing_from_upload"`
-	ForceRequired     bool `json:"force_required"`
-	Applied           bool `json:"applied"`
+type ReimportResult struct {
+	// Updated counts new texts; StatusChanged counts unchanged texts whose
+	// status (or lock) the file changed. Locked counts the rows the import
+	// locks, Unlocked the rows it unlocks, LocksNotApplied the file's locks an
+	// importer who may not lock left out. ApprovedOverwritten counts the
+	// Approved rows a forced import changes (a new text or a lower status).
+	Updated             int `json:"updated"`
+	StatusChanged       int `json:"status_changed"`
+	Locked              int `json:"locked"`
+	Unlocked            int `json:"unlocked"`
+	LocksNotApplied     int `json:"locks_not_applied"`
+	SkippedLocked       int `json:"skipped_locked"`
+	SkippedHeld         int `json:"skipped_held"`
+	SkippedApproved     int `json:"skipped_approved"`
+	SkippedUnlock       int `json:"skipped_unlock"`
+	ApprovedOverwritten int `json:"approved_overwritten"`
+	UntouchedNoChange   int `json:"untouched_no_change"`
+	ExtraInUpload       int `json:"extra_in_upload"`
+	MissingFromUpload   int `json:"missing_from_upload"`
+	// Rejected counts the rows the reader refused (RejectedRows lists them),
+	// Comments the comments the import adds (a dry run: would add).
+	Rejected      int  `json:"rejected"`
+	Comments      int  `json:"comments"`
+	ForceRequired bool `json:"force_required"`
+	Applied       bool `json:"applied"`
+	// Snapshot names every row's status and lock as the diff saw them; an
+	// apply that passes it back (IfSnapshot) writes nothing, Stale, when an
+	// approval or a lock changed since, so the caller can show a new preview.
+	Snapshot string `json:"snapshot,omitempty"`
+	Stale    bool   `json:"stale,omitempty"`
 
+	// Changes lists the segments the import changes, for the preview; it and
+	// RejectedRows are capped at MaxChangesListed.
+	Changes           []ReimportChangeRow `json:"changes"`
+	ChangesTruncated  bool                `json:"changes_truncated,omitempty"`
+	RejectedRows      []RejectedRow       `json:"rejected_rows,omitempty"`
+	RejectedTruncated bool                `json:"rejected_truncated,omitempty"`
+
+	LocksNotAppliedKeys   []string `json:"locks_not_applied_keys,omitempty"`
 	SkippedLockedKeys     []string `json:"skipped_locked_keys,omitempty"`
 	SkippedHeldKeys       []string `json:"skipped_held_keys,omitempty"`
 	SkippedApprovedKeys   []string `json:"skipped_approved_keys,omitempty"`
+	SkippedUnlockKeys     []string `json:"skipped_unlock_keys,omitempty"`
 	ExtraInUploadKeys     []string `json:"extra_in_upload_keys,omitempty"`
 	MissingFromUploadKeys []string `json:"missing_from_upload_keys,omitempty"`
 
 	// *Truncated flags signal that the corresponding *Keys list was capped at
 	// MaxKeysPerCategory. The COUNT field is always the true total.
+	LocksNotAppliedTruncated   bool `json:"locks_not_applied_truncated,omitempty"`
 	SkippedLockedTruncated     bool `json:"skipped_locked_truncated,omitempty"`
 	SkippedHeldTruncated       bool `json:"skipped_held_truncated,omitempty"`
 	SkippedApprovedTruncated   bool `json:"skipped_approved_truncated,omitempty"`
+	SkippedUnlockTruncated     bool `json:"skipped_unlock_truncated,omitempty"`
 	ExtraInUploadTruncated     bool `json:"extra_in_upload_truncated,omitempty"`
 	MissingFromUploadTruncated bool `json:"missing_from_upload_truncated,omitempty"`
+	// Format is the kind of file read: "xliff", "review_docx" or "review_xlsx".
+	Format ImportFormat `json:"format"`
+	// SuggestedReviewer is who saved a review file last, as the file says,
+	// for the import dialog to offer as the reviewer's name.
+	SuggestedReviewer string `json:"suggested_reviewer,omitempty"`
 	// TaskReopened: the apply reopened the job's completed task. Sent beside
 	// the report (task_reopened), not inside it.
 	TaskReopened bool `json:"-"`
@@ -124,12 +193,16 @@ func appendCapped(list *[]string, truncated *bool, key string) {
 type reimportPlan struct {
 	translationID int64
 	key           string
-	newText       string
+	change        reimportChange
+	newText       string // with change.textChanged
 	newRichText   *string
+	locks         bool // the write adds a lock
+	preview       ReimportChangeRow
 }
 
-// ReimportXLIFF runs the diff against current DB state and (when
-// `dry_run=false` and either no approved segments require force or `force=true`)
+// Reimport runs the diff of an XLIFF's or a review file's segments against
+// current DB state and (when
+// `dry_run=false` and either nothing waits for force or `force=true`)
 // applies all updates within a single transaction. Atomicity is the load-bearing
 // invariant: either every queued update lands or none do.
 //
@@ -138,14 +211,17 @@ type reimportPlan struct {
 // another writer races between calls). Dry-run always rolls back.
 //
 // The caller is responsible for:
-//   - tenant-scoping the file lookup (HandleReimportXLIFF uses GetFileTenant)
+//   - tenant-scoping the file lookup (HandleReimport uses GetFileTenant)
 //   - validating that TargetLanguage is in the project's target list
 //   - parsing the uploaded content into IncomingSegments
 //
 // Returns the conflict report with `Applied` indicating whether writes landed.
 // `Applied=false` happens for dry-run runs and for force-required runs without
 // `force=true` — in both cases the report is still useful as a preview.
-func ReimportXLIFF(ctx context.Context, pool *pgxpool.Pool, req ReimportXLIFFRequest) (*ReimportXLIFFResult, error) {
+func Reimport(ctx context.Context, pool *pgxpool.Pool, req ReimportRequest) (*ReimportResult, error) {
+	if req.Format == "" {
+		req.Format = FormatXLIFF
+	}
 	if dups := findDuplicateKeys(req.IncomingSegments); len(dups) > 0 {
 		return nil, &DuplicateKeysError{Keys: dups}
 	}
@@ -159,7 +235,7 @@ func ReimportXLIFF(ctx context.Context, pool *pgxpool.Pool, req ReimportXLIFFReq
 			return nil, fmt.Errorf("resolve job for re-import: %w", err)
 		}
 	}
-	var result *ReimportXLIFFResult
+	var result *ReimportResult
 	err := database.InJobsTx(ctx, pool, req.TenantID, jobIDs, func(tx pgx.Tx, txq db.Querier) error {
 		editedByPtr := ptr.NilIfZero(req.EditedBy)
 		rows, err := txq.ListTranslationsByFileForReimport(ctx, db.ListTranslationsByFileForReimportParams{
@@ -171,15 +247,52 @@ func ReimportXLIFF(ctx context.Context, pool *pgxpool.Pool, req ReimportXLIFFReq
 			return fmt.Errorf("list translations for re-import: %w", err)
 		}
 
+		if rows, err = onlyViewTaskRows(ctx, txq, req, rows); err != nil {
+			return err
+		}
+		req.IncomingSegments = restoreSDLTargets(rows, req.IncomingSegments, req.SDLLineBreaks)
+
+		// A review file names its job and file in its properties; one without
+		// them is checked by its sources in reviewInput.
+		if req.Format == FormatXLIFF {
+			if err := checkReimportMatchesFile(rows, req.IncomingSegments); err != nil {
+				return err
+			}
+		}
+
 		var plan []reimportPlan
-		result, plan = computeReimportDiff(rows, req.IncomingSegments, req.Force)
+		result, plan = computeReimportDiff(rows, req.IncomingSegments, diffOptions{
+			force: req.Force, keepLocks: req.KeepLocks, canLock: req.CanLock,
+			confirmChanged: req.ConfirmChanged, rejected: rejectedKeys(req.Rejected),
+		})
+		result.addRejected(req.Rejected)
+
+		if !req.DryRun && req.IfSnapshot != "" && req.IfSnapshot != result.Snapshot {
+			result.Applied, result.Stale = false, true
+			return nil
+		}
 
 		shouldApply := !req.DryRun && (!result.ForceRequired || req.Force)
 		if !shouldApply {
 			// Dry-run OR force is required but caller didn't pass force=true. Either
-			// way, no writes land.
+			// way, no writes land; a dry run still counts the comments it would add.
 			result.Applied = false
+			if req.DryRun {
+				n, err := importComments(ctx, tx, rows, req, true)
+				if err != nil {
+					return err
+				}
+				result.Comments = n
+			}
 			return nil
+		}
+		if req.Reviewer != "" {
+			for i := range plan {
+				if plan[i].change.details == nil {
+					plan[i].change.details = map[string]any{}
+				}
+				plan[i].change.details["reviewer"] = req.Reviewer
+			}
 		}
 
 		if req.BeforeWrite != nil && len(plan) > 0 {
@@ -188,40 +301,51 @@ func ReimportXLIFF(ctx context.Context, pool *pgxpool.Pool, req ReimportXLIFFReq
 			}
 		}
 
+		applied, err := applyReimportPlan(ctx, txq, plan, editedByPtr, req.Format.historySource())
+		if err != nil {
+			return err
+		}
 		written := make([]int64, 0, len(plan))
+		var hist []reimportStatusRow
 		for _, p := range plan {
-			humanText := p.newText
-			n, err := txq.UpdateTranslationFromReimport(ctx, db.UpdateTranslationFromReimportParams{
-				ID:            p.translationID,
-				HumanText:     &humanText,
-				HumanRichText: p.newRichText,
-				EditedBy:      editedByPtr,
-			})
-			if err != nil {
-				return fmt.Errorf("apply re-import to translation %d: %w", p.translationID, err)
-			}
-			if n == 0 {
+			if !applied[p.translationID] {
 				// Another user opened the segment after the diff read it.
-				result.Updated--
-				result.SkippedHeld++
-				appendCapped(&result.SkippedHeldKeys, &result.SkippedHeldTruncated, p.key)
+				result.unplan(p)
 				continue
 			}
-			written = append(written, p.translationID)
-			// Provenance lives in translation_history. Emit a
-			// `file_import` automation event (origin='file_import') inside the
-			// same reimport tx so the audit + lineage commit atomically.
-			importedText := p.newText
-			if err := pipeline.EmitAutomationHistoryInTx(ctx, txq, pipeline.AutomationEmitOpts{
-				TranslationID: p.translationID,
-				Kind:          db.TranslationHistoryKindFileImport,
-				Origin:        db.TranslationOriginFileImport,
-				Text:          &importedText,
-				RichText:      p.newRichText,
-				CreatedBy:     editedByPtr,
-				Details:       map[string]any{"source": "xliff_reimport"},
+			// A new text has its file_import row, which records the lock
+			// change; a status row follows when the import approves the text.
+			// An unchanged text gets a status row, which records the lock
+			// change: lock_only when the status stays.
+			if p.change.textChanged {
+				written = append(written, p.translationID)
+				if p.change.status != db.TranslationStatusNeedsReview {
+					hist = append(hist, reimportStatusRow{
+						ID: p.translationID, Kind: string(statusHistoryKind(p.change.status)), Details: p.change.details,
+					})
+				}
+				continue
+			}
+			if !p.change.statusChanged && !p.locks && !p.change.unlocks {
+				// Only the TM match changed (fileMatch): no status event.
+				continue
+			}
+			hist = append(hist, reimportStatusRow{
+				ID: p.translationID, Kind: string(statusHistoryKind(p.change.status)),
+				Locked: p.locks, Unlocked: p.change.unlocks, LockOnly: !p.change.statusChanged,
+				Details: p.change.details,
+			})
+		}
+		if len(hist) > 0 {
+			raw, err := json.Marshal(hist)
+			if err != nil {
+				return fmt.Errorf("encode re-import statuses: %w", err)
+			}
+			if err := txq.InsertImportStatusHistory(ctx, db.InsertImportStatusHistoryParams{
+				Rows: raw, CreatedBy: editedByPtr, VendorTenantID: auth.ActingVendorID(ctx),
+				Source: req.Format.historySource(),
 			}); err != nil {
-				return fmt.Errorf("emit reimport history for translation %d: %w", p.translationID, err)
+				return fmt.Errorf("record re-import statuses: %w", err)
 			}
 		}
 
@@ -237,23 +361,34 @@ func ReimportXLIFF(ctx context.Context, pool *pgxpool.Pool, req ReimportXLIFFReq
 			}
 		}
 
+		if result.Comments, err = importComments(ctx, tx, rows, req, false); err != nil {
+			return err
+		}
+
 		// Project-level audit in the same tx, so it rolls back with the writes.
 		fileID := req.FileID
 		if err := projectevents.EmitInTx(ctx, txq, projectevents.Event{
 			ProjectID: req.ProjectID,
 			TenantID:  req.TenantID,
 			Type:      projectevents.TypeFileReimported,
-			ActorID:   editedByPtr,
-			ActorName: req.ActorEmail,
+			ActorID:   req.ActorID,
+			ActorName: req.ActorName,
 			FileID:    &fileID,
 			Details: map[string]any{
 				"file_name":        req.FileName,
+				"format":           string(req.Format),
+				"rejected":         result.Rejected,
+				"comments":         result.Comments,
 				"target_language":  req.TargetLanguage,
 				"updated":          result.Updated,
+				"status_changed":   result.StatusChanged,
+				"locked":           result.Locked,
+				"unlocked":         result.Unlocked,
 				"skipped_locked":   result.SkippedLocked,
 				"skipped_held":     result.SkippedHeld,
 				"skipped_approved": result.SkippedApproved,
 				"force":            req.Force,
+				"keep_locks":       req.KeepLocks,
 			},
 		}); err != nil {
 			return fmt.Errorf("record reimport event: %w", err)
@@ -267,112 +402,97 @@ func ReimportXLIFF(ctx context.Context, pool *pgxpool.Pool, req ReimportXLIFFReq
 	return result, nil
 }
 
-// computeReimportDiff classifies each existing (file, target_language)
-// translation row against the incoming XLIFF and produces both the user-facing
-// counts and the queue of writes to apply.
-//
-// Rows match incoming segments by key: row.segment_key = incoming.Key, the
-// trans-unit id the bilingual export wrote.
-//
-// Classification per matched row:
-//   - incoming target empty + rich empty  → untouched_no_change (R4: no wipe)
-//   - incoming target == active           → untouched_no_change
-//   - row.locked = true                   → skipped_locked
-//   - another user has the row open       → skipped_held
-//   - row.status = 'approved' && !force   → skipped_approved (sets force_required)
-//   - otherwise                           → update queued
-//
-// Unmatched rows → missing_from_upload. Unmatched incoming → extra_in_upload.
-//
-// Pure function — no DB calls. Safe to unit-test without a database.
-func computeReimportDiff(
-	rows []db.ListTranslationsByFileForReimportRow,
-	incoming []parser.Segment,
-	force bool,
-) (*ReimportXLIFFResult, []reimportPlan) {
-	result := &ReimportXLIFFResult{}
-	var plan []reimportPlan
+// reimportTextRow is one element of UpdateTranslationsFromReimport's @rows: a
+// new text with what the file says about it.
+type reimportTextRow struct {
+	ID             int64          `json:"id"`
+	Text           string         `json:"text"`
+	RichText       *string        `json:"rich_text"`
+	Status         string         `json:"status"`
+	ConfirmedVia   string         `json:"confirmed_via"`
+	Origin         *string        `json:"origin"`
+	TMMatchPercent *int16         `json:"tm_match_percent"`
+	OriginEdited   bool           `json:"origin_edited"`
+	Locked         bool           `json:"locked"`
+	Unlock         bool           `json:"unlock"`
+	AddsLock       bool           `json:"adds_lock"` // for the history: the write adds a lock
+	StatusFromFile bool           `json:"status_from_file"`
+	Details        map[string]any `json:"details"`
+}
 
-	incomingIdxByKey := make(map[string]int, len(incoming))
-	for i, s := range incoming {
-		if s.Key != "" {
-			incomingIdxByKey[s.Key] = i
+// reimportStatusRow is one element of InsertImportStatusHistory's @rows: the
+// status a re-import set, with the file's attributes in Details. LockOnly:
+// the status stays and only the lock changes, so the row records the lock.
+type reimportStatusRow struct {
+	ID       int64          `json:"id"`
+	Kind     string         `json:"kind"`
+	Locked   bool           `json:"locked"`
+	Unlocked bool           `json:"unlocked"`
+	LockOnly bool           `json:"lock_only"`
+	Details  map[string]any `json:"details,omitempty"`
+}
+
+// applyReimportPlan writes the queued changes, the new texts and the
+// status-only changes in one statement each, and returns the rows written: a
+// row another user holds is left out. A new text also records its file_import
+// provenance. Every statement on translations runs its statement-level
+// triggers, so the statement count must not grow with the file.
+func applyReimportPlan(ctx context.Context, txq db.Querier, plan []reimportPlan, editedBy *int64, source string) (map[int64]bool, error) {
+	var texts []reimportTextRow
+	statuses := db.UpdateTranslationStatusesFromReimportParams{EditedBy: editedBy}
+	for _, p := range plan {
+		if p.change.textChanged {
+			r := reimportTextRow{
+				ID: p.translationID, Text: p.newText, RichText: p.newRichText,
+				Status: string(p.change.status), ConfirmedVia: p.change.confirmedVia,
+				TMMatchPercent: p.change.tmMatchPercent, OriginEdited: p.change.originEdited, Locked: p.change.locked, Unlock: p.change.unlocks,
+				AddsLock: p.locks, StatusFromFile: p.change.fromFile, Details: p.change.details,
+			}
+			if p.change.origin.Valid {
+				o := string(p.change.origin.TranslationOrigin)
+				r.Origin = &o
+			}
+			texts = append(texts, r)
+			continue
 		}
+		statuses.Ids = append(statuses.Ids, p.translationID)
+		statuses.Statuses = append(statuses.Statuses, string(p.change.status))
+		statuses.ConfirmedVias = append(statuses.ConfirmedVias, p.change.confirmedVia)
+		statuses.Locked = append(statuses.Locked, p.change.locked)
+		statuses.Unlocks = append(statuses.Unlocks, p.change.unlocks)
+		statuses.StatusFromFile = append(statuses.StatusFromFile, p.change.fromFile)
+		match := int16(-1)
+		if p.change.fileMatch != nil {
+			match = *p.change.fileMatch
+		}
+		statuses.TmMatchPercents = append(statuses.TmMatchPercents, match)
 	}
-	// The incoming segments some row claimed; the rest are extras.
-	matchedIncoming := make(map[int]bool, len(incoming))
-
-	for _, row := range rows {
-		rowKey := ptr.Deref(row.SegmentKey)
-		idx, ok := incomingIdxByKey[rowKey]
-		if !ok {
-			result.MissingFromUpload++
-			if rowKey != "" {
-				appendCapped(&result.MissingFromUploadKeys, &result.MissingFromUploadTruncated, rowKey)
-			}
-			continue
+	applied := make(map[int64]bool, len(plan))
+	if len(texts) > 0 {
+		raw, err := json.Marshal(texts)
+		if err != nil {
+			return nil, fmt.Errorf("encode re-imported texts: %w", err)
 		}
-		matchedIncoming[idx] = true
-		seg := incoming[idx]
-
-		if seg.Target == "" && seg.TargetRichText == "" {
-			result.UntouchedNoChange++
-			continue
-		}
-
-		currentPlain := ptr.Deref(row.ActiveText)
-		currentRich := ptr.Deref(row.ActiveRichText)
-		if seg.TargetRichText != "" {
-			if seg.Target == currentPlain && parser.XLIFFRichTextEqual(seg.TargetRichText, currentRich) {
-				result.UntouchedNoChange++
-				continue
-			}
-		} else {
-			if seg.Target == currentPlain {
-				result.UntouchedNoChange++
-				continue
-			}
-		}
-
-		if row.Locked {
-			result.SkippedLocked++
-			appendCapped(&result.SkippedLockedKeys, &result.SkippedLockedTruncated, rowKey)
-			continue
-		}
-
-		if row.HeldByOther {
-			result.SkippedHeld++
-			appendCapped(&result.SkippedHeldKeys, &result.SkippedHeldTruncated, rowKey)
-			continue
-		}
-
-		if row.Status == db.TranslationStatusApproved && !force {
-			result.SkippedApproved++
-			appendCapped(&result.SkippedApprovedKeys, &result.SkippedApprovedTruncated, rowKey)
-			result.ForceRequired = true
-			continue
-		}
-
-		richPtr := ptr.NilIfZero(seg.TargetRichText)
-		plan = append(plan, reimportPlan{
-			translationID: row.TranslationID,
-			key:           rowKey,
-			newText:       seg.Target,
-			newRichText:   richPtr,
+		ids, err := txq.UpdateTranslationsFromReimport(ctx, db.UpdateTranslationsFromReimportParams{
+			Rows: raw, EditedBy: editedBy, VendorTenantID: auth.ActingVendorID(ctx), Source: source,
 		})
-		result.Updated++
-	}
-
-	// Extras: incoming segments no row claimed.
-	for i, seg := range incoming {
-		if matchedIncoming[i] {
-			continue
+		if err != nil {
+			return nil, fmt.Errorf("apply re-imported texts: %w", err)
 		}
-		result.ExtraInUpload++
-		appendCapped(&result.ExtraInUploadKeys, &result.ExtraInUploadTruncated, seg.Key)
+		for _, id := range ids {
+			applied[id] = true
+		}
 	}
-
-	return result, plan
+	if len(statuses.Ids) > 0 {
+		ids, err := txq.UpdateTranslationStatusesFromReimport(ctx, statuses)
+		if err != nil {
+			return nil, fmt.Errorf("apply re-imported statuses: %w", err)
+		}
+		for _, id := range ids {
+			applied[id] = true
+		}
+	}
+	return applied, nil
 }
 
 // findDuplicateKeys returns every key that appears two-or-more times in

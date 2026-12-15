@@ -148,5 +148,5 @@ func Resolve(ctx context.Context, q db.Querier, tenantID int64, profileID *int64
 	if p.Builtin {
 		src = segmentation.SnapshotSource{Kind: segmentation.SourceKindBuiltin, ID: p.BuiltinKey, Name: p.Name}
 	}
-	return segmentation.Snapshot{RuleSet: p.Definition, Source: src, Language: lang, ProfileID: p.ID}, nil
+	return segmentation.Snapshot{RuleSet: p.Definition, Source: src, Language: lang, ProfileID: p.ID, Engine: segmentation.CurrentEngine}, nil
 }

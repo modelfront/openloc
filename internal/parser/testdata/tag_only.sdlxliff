@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2" sdl:version="1.0">
+  <file original="C:\Projects\Example\en-US\guide.docx" datatype="x-sdlfilterframework2" source-language="en-US" target-language="de-DE">
+    <header>
+      <file-info xmlns="http://sdl.com/FileTypes/SdlXliff/1.0"><value key="SDL:FileId">7c2d</value></file-info>
+    </header>
+    <body>
+      <trans-unit id="t1">
+        <source>Introduction</source>
+        <seg-source><mrk mtype="seg" mid="1">Introduction</mrk></seg-source>
+        <target><mrk mtype="seg" mid="1">Einleitung</mrk></target>
+        <sdl:seg-defs><sdl:seg id="1" conf="Translated"/></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="t2">
+        <source><x id="12"/></source>
+        <seg-source><mrk mtype="seg" mid="2"><x id="12"/></mrk></seg-source>
+        <target><mrk mtype="seg" mid="2"><x id="12"/></mrk></target>
+        <sdl:seg-defs><sdl:seg id="2" locked="true" conf="ApprovedSignOff"/></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="t3">
+        <source><x id="13"/></source>
+        <seg-source><mrk mtype="seg" mid="3"><x id="13"/></mrk></seg-source>
+        <target><mrk mtype="seg" mid="3"/></target>
+        <sdl:seg-defs><sdl:seg id="3"/></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="t4">
+        <source>Page <x id="14"/></source>
+        <seg-source><mrk mtype="seg" mid="4">Page</mrk> <mrk mtype="seg" mid="5"><x id="14"/></mrk></seg-source>
+        <target><mrk mtype="seg" mid="4">Seite</mrk> <mrk mtype="seg" mid="5"><x id="14"/></mrk></target>
+        <sdl:seg-defs><sdl:seg id="4" conf="Translated"/><sdl:seg id="5" conf="Translated"/></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="t5">
+        <source><g id="20"><x id="21"/></g></source>
+        <seg-source><mrk mtype="seg" mid="6"><g id="20"><x id="21"/></g></mrk></seg-source>
+      </trans-unit>
+      <trans-unit id="t6">
+        <source>Done. </source>
+        <seg-source><mrk mtype="seg" mid="7">Done.</mrk> <mrk mtype="seg" mid="8"> </mrk></seg-source>
+        <target><mrk mtype="seg" mid="7">Fertig.</mrk> <mrk mtype="seg" mid="8"> </mrk></target>
+      </trans-unit>
+      <trans-unit id="t7">
+        <source><x id="30"/><x id="31"/></source>
+        <seg-source><x id="30"/><x id="31"/></seg-source>
+        <target><x id="30"/><x id="31"/></target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

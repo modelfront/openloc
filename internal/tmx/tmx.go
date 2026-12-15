@@ -71,6 +71,15 @@ type Entry struct {
 	Creator        string // creationid attribute
 	ChangeDate     string // changedate attribute
 	ChangeUser     string // changeid attribute
+	// Props are written as <prop> children of the <tu>. A parsed entry has
+	// none.
+	Props []Prop
+}
+
+// Prop is one <prop> of a <tu>: a named piece of metadata. TMX asks for an
+// "x-" prefix on a type a tool defines itself.
+type Prop struct {
+	Type, Value string
 }
 
 // XLIFF 1.2 inline-tag set per §4.2: bpt/ept paired, ph standalone, it isolated,
@@ -88,7 +97,7 @@ type Entry struct {
 //	                        open/close tags that survived (malformed input).
 var (
 	xliffPairedRE = regexp.MustCompile(`<bpt\b[^>]*>.*?</bpt>|<ept\b[^>]*>.*?</ept>|<ph\b[^>]*>.*?</ph>|<it\b[^>]*>.*?</it>|<g\b[^>]*>.*?</g>|<hi\b[^>]*>.*?</hi>|<sub\b[^>]*>.*?</sub>`)
-	xliffAnyTagRE = regexp.MustCompile(`</?(?:bpt|ept|ph|it|x|g|hi|sub)\b[^>]*/?>`)
+	xliffAnyTagRE = regexp.MustCompile(`</?(?:bpt|ept|ph|it|x|bx|ex|g|hi|sub)\b[^>]*/?>`)
 )
 
 // stripInlineTags returns the plain-text form of a TMX <seg> InnerXML by
@@ -282,6 +291,17 @@ func ParseEntries(r io.Reader) ([]Entry, error) {
 // XML stops the stream with an error. An error from fn stops it too and is
 // returned as is.
 func StreamEntries(r io.Reader, batchSize int, fn func([]Entry) error) error {
+	return streamEntries(r, batchSize, false, fn)
+}
+
+// StreamUnits is StreamEntries that also gives the target variants without
+// text (an empty <seg>), each as an Entry with an empty TargetText: the units
+// of the file that have no translation yet.
+func StreamUnits(r io.Reader, batchSize int, fn func([]Entry) error) error {
+	return streamEntries(r, batchSize, true, fn)
+}
+
+func streamEntries(r io.Reader, batchSize int, untranslated bool, fn func([]Entry) error) error {
 	r = detectAndWrapEncoding(r)
 	dec := xml.NewDecoder(r)
 	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
@@ -370,11 +390,11 @@ func StreamEntries(r io.Reader, batchSize int, fn func([]Entry) error) error {
 				}
 				raw := strings.TrimSpace(tuv.Seg.InnerXML)
 				plain := segText(raw)
-				if plain == "" {
+				if plain == "" && !untranslated {
 					continue
 				}
 				rich := ""
-				if hasInlineTags(raw) {
+				if plain != "" && hasInlineTags(raw) {
 					rich = raw
 				}
 				batch = append(batch, Entry{
@@ -505,6 +525,9 @@ func WriteEntries(w io.Writer, entries []Entry) error {
 			tu += fmt.Sprintf(` changeid="%s"`, xmlEscape(e.ChangeUser))
 		}
 		tu += ">\n"
+		for _, p := range e.Props {
+			tu += fmt.Sprintf("      <prop type=\"%s\">%s</prop>\n", xmlEscape(p.Type), xmlEscape(p.Value))
+		}
 		if _, err := fmt.Fprint(w, tu); err != nil {
 			return err
 		}

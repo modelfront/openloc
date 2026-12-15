@@ -97,6 +97,8 @@ export interface DashboardFilterValues {
   project?: string
   user?: string
   ai_engine?: string
+  /** A project label, by key: `label:12`. */
+  [label: `label:${number}`]: string | undefined
 }
 
 export const listDashboards = (): Promise<DashboardSummary[]> =>
@@ -175,6 +177,8 @@ export interface SharedChart {
   filters: DashboardFilterConfig
   /** Controls that change this chart — what a download lists as its filters. */
   available_controls: string[]
+  /** Names of the labels the chart and its dashboard use, by key. */
+  label_names: Record<string, string>
 }
 
 /** Issues a share link, replacing any previous one for this chart. */
@@ -289,9 +293,17 @@ export interface CatalogMeasure {
   filters: string[]
 }
 
+/** A project label as a dimension: its key (`label:12`) and its name. */
+export interface CatalogLabel {
+  key: string
+  name: string
+}
+
 export interface MetricsCatalog {
   measures: CatalogMeasure[]
   grains: string[]
+  /** The organization's labels, also listed in every measure's dimensions and filters. */
+  labels: CatalogLabel[]
 }
 
 export const getMetricsCatalog = (): Promise<MetricsCatalog> =>

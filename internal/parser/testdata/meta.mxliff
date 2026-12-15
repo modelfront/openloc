@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:m="http://www.memsource.com/mxlf/2.0" version="1.2">
+  <file original="guide.docx" source-language="en" target-language="it" datatype="x-undefined">
+    <body>
+      <group id="g1">
+        <trans-unit id="a:1" m:confirmed="1" m:locked="true" m:score="1.01" m:gross-score="1.01" m:trans-origin="tm">
+          <source>Turn the dial.</source>
+          <target>Ruotare la manopola.</target>
+        </trans-unit>
+        <trans-unit id="a:2" m:confirmed="0" m:locked="false" m:score="0.86" m:gross-score="0.86" m:trans-origin="tm">
+          <source>Turn the dials.</source>
+          <target>Ruotare la manopola.</target>
+        </trans-unit>
+        <trans-unit id="a:3" m:confirmed="0" m:locked="false" m:score="0.0" m:gross-score="0.0" m:trans-origin="mt">
+          <source>Wait for the signal.</source>
+          <target>Attendere il segnale.</target>
+        </trans-unit>
+      </group>
+    </body>
+  </file>
+</xliff>

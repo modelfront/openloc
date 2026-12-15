@@ -23,6 +23,7 @@ import (
 const (
 	DefaultSublanguagePenalty = 0.01 // per mismatched side
 	DefaultNearExactPenalty   = 0.01 // punctuation/case/whitespace-only difference
+	DefaultReversePenalty     = 0.05 // a TM used in the reverse language pair
 )
 
 // Penalties is the per-project penalty configuration. The zero value applies
@@ -35,6 +36,9 @@ type Penalties struct {
 	// NearExact is charged when the source texts differ only in punctuation,
 	// case or whitespace.
 	NearExact float64
+	// Reverse is charged on every match from a TM used in the reverse
+	// language pair (an en→it TM on an it→en project).
+	Reverse float64
 	// PerTM is a flat penalty on every match from a given TM, keyed by tm_id —
 	// for client-provided, legacy or otherwise lower-trust memories. Absent
 	// means 0.
@@ -50,14 +54,18 @@ type MatchInfo struct {
 	// NearExact: the source texts differ only in punctuation/case/whitespace.
 	// Callers get this from IsNearExact.
 	NearExact bool
+	// Reversed: the hit comes from a TM used in the reverse language pair.
+	// Want*/Got* are then already in the project's direction.
+	Reversed bool
 }
 
 // DefaultPenalties returns the built-in defaults (1% sublanguage, 1%
-// near-exact, no per-TM penalties).
+// near-exact, 5% reversed TM, no per-TM penalties).
 func DefaultPenalties() Penalties {
 	return Penalties{
 		Sublanguage: DefaultSublanguagePenalty,
 		NearExact:   DefaultNearExactPenalty,
+		Reverse:     DefaultReversePenalty,
 	}
 }
 
@@ -67,6 +75,7 @@ func PenaltiesFromProfile(p db.SettingsProfile) Penalties {
 	return Penalties{
 		Sublanguage: float64(p.SublanguagePenaltyPct) / 100,
 		NearExact:   float64(p.NearExactPenaltyPct) / 100,
+		Reverse:     float64(p.ReversePenaltyPct) / 100,
 	}
 }
 
@@ -102,6 +111,8 @@ const (
 	PenaltyNearExact PenaltyKind = "near_exact"
 	// PenaltyTM: the flat penalty set on the entry's TM.
 	PenaltyTM PenaltyKind = "tm"
+	// PenaltyReversed: the entry's TM is used in the reverse language pair.
+	PenaltyReversed PenaltyKind = "reversed"
 )
 
 // Penalty is one deduction a match attracted, as the Resources panel explains
@@ -125,7 +136,8 @@ func (p Penalties) Breakdown(in MatchInfo) []Penalty {
 }
 
 // Deduction totals the penalties this hit attracts. Zero means the hit is
-// unimpeachable: full score, and the pipeline may auto-confirm it.
+// at full score; the pipeline auto-confirms it unless it is reversed, which
+// is never confirmed automatically, whatever its penalty.
 func (p Penalties) Deduction(in MatchInfo) float64 {
 	var d float64
 	p.each(in, func(x Penalty) { d += x.amount })
@@ -148,6 +160,9 @@ func (p Penalties) each(in MatchInfo, f func(Penalty)) {
 	}
 	if in.NearExact {
 		charge(PenaltyNearExact, p.NearExact, "", "")
+	}
+	if in.Reversed {
+		charge(PenaltyReversed, p.Reverse, "", "")
 	}
 	charge(PenaltyTM, p.PerTM[in.TMID], "", "")
 }

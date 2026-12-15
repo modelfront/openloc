@@ -13,8 +13,11 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/auth"
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/emaillayout"
 	"openloc/internal/logging"
@@ -53,16 +56,18 @@ type EmailSender interface {
 
 // Sweeper runs the inactivity sweep.
 type Sweeper struct {
+	tx      database.TxBeginner
 	q       db.Querier
 	sender  EmailSender
 	baseURL string
 	batch   int32 // rows per statement; sweepBatch outside tests
 }
 
-// New returns a Sweeper. sender may be nil: nobody is warned, so nobody is
+// New returns a Sweeper; tx opens the transaction a batch of disables runs
+// in. sender may be nil: nobody is warned, so nobody is
 // disabled either.
-func New(q db.Querier, sender EmailSender, baseURL string) *Sweeper {
-	return &Sweeper{q: q, sender: sender, baseURL: baseURL, batch: sweepBatch}
+func New(tx database.TxBeginner, q db.Querier, sender EmailSender, baseURL string) *Sweeper {
+	return &Sweeper{tx: tx, q: q, sender: sender, baseURL: baseURL, batch: sweepBatch}
 }
 
 // RegisterHandlers mounts the sweep on mux.
@@ -71,7 +76,7 @@ func (s *Sweeper) RegisterHandlers(mux *asynq.ServeMux) {
 }
 
 // Sweep sends the warnings that are due, then disables the memberships whose
-// warning is WarnAhead old and still unused. A failed email is logged and
+// warning is WarnAhead old and still unused, and gives back their work. A failed email is logged and
 // tried again on the next sweep.
 func (s *Sweeper) Sweep(ctx context.Context) error {
 	now := time.Now()
@@ -81,9 +86,30 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 	if err := s.warn(ctx, now.Add(-(InactiveAfter - WarnAhead))); err != nil {
 		return err
 	}
-	var disabled int64
+	disabled := 0
 	for {
-		n, err := s.q.DisableInactiveVendorMemberships(ctx, db.DisableInactiveVendorMembershipsParams{
+		n, err := s.disableBatch(ctx, now)
+		if err != nil {
+			return err
+		}
+		disabled += n
+		if n < int(s.batch) {
+			break
+		}
+	}
+	if disabled > 0 {
+		logging.Info(ctx, "disabled unused vendor org memberships", "vendor-idle-disabled", logging.Count(disabled))
+	}
+	return nil
+}
+
+// disableBatch disables one batch of the memberships that are due and, in
+// the same transaction, gives back each person's work, as removing them
+// would: nobody is left holding a task they can no longer open.
+func (s *Sweeper) disableBatch(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := database.InTx(ctx, s.tx, func(_ pgx.Tx, q db.Querier) error {
+		rows, err := q.DisableInactiveVendorMemberships(ctx, db.DisableInactiveVendorMembershipsParams{
 			UnusedSince:  ts(now.Add(-InactiveAfter)),
 			WarnedBefore: ts(now.Add(-WarnAhead)),
 			Lim:          s.batch,
@@ -91,15 +117,18 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("disable inactive vendor memberships: %w", err)
 		}
-		disabled += n
-		if n < int64(s.batch) {
-			break
+		for _, m := range rows {
+			if m.ClientTenantID == nil {
+				continue
+			}
+			if _, err := auth.ReleaseVendorMemberWork(ctx, q, m.TenantID, *m.ClientTenantID, m.UserID); err != nil {
+				return err
+			}
 		}
-	}
-	if disabled > 0 {
-		logging.Info(ctx, "disabled unused vendor org memberships", "vendor-idle-disabled", logging.Count(int(disabled)))
-	}
-	return nil
+		n = len(rows)
+		return nil
+	})
+	return n, err
 }
 
 // warn claims the warnings that are due a batch at a time, emails them, and

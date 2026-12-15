@@ -1,15 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import type { InviteLookup } from '../api'
+import { ApiError, type InviteLookup } from '../api'
 
 const lookupInvite = vi.fn()
+const liveSessionEmail = vi.fn()
+const joinInvite = vi.fn()
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
     ...actual,
     getAuthConfig: () => Promise.resolve({ google_enabled: false, dev_login_enabled: false }),
     lookupInvite: (token: string) => lookupInvite(token),
+    liveSessionEmail: () => liveSessionEmail(),
+    joinInvite: (token: string) => joinInvite(token),
   }
 })
 
@@ -28,7 +32,11 @@ function renderPage() {
   )
 }
 
-beforeEach(() => lookupInvite.mockReset())
+beforeEach(() => {
+  lookupInvite.mockReset()
+  joinInvite.mockReset()
+  liveSessionEmail.mockReset().mockResolvedValue(null)
+})
 
 describe('AcceptInvite', () => {
   it('invites a member into the org', async () => {
@@ -47,5 +55,74 @@ describe('AcceptInvite', () => {
     const intro = await screen.findByTestId('invite-vendor-copy')
     expect(intro).toHaveTextContent("Set up Acme Translations as a vendor for Example Org. You'll be its admin.")
     expect(screen.queryByText(/You've been invited to/)).toBeNull()
+  })
+
+  // Whoever is signed in now may be another account: the form must show.
+  it('sends an existing account to the sign-in form for another account', async () => {
+    lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
+    renderPage()
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?switch=1')
+  })
+
+  it('joins at once when already signed in with the invited address', async () => {
+    lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
+    liveSessionEmail.mockResolvedValue('New@Example.com')
+    joinInvite.mockResolvedValue({ token: 't' })
+    const location = { href: '' }
+    vi.stubGlobal('location', location)
+    try {
+      renderPage()
+      await waitFor(() => expect(location.href).toBe('/'))
+      expect(joinInvite).toHaveBeenCalledWith('tok')
+      expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('says so when signed in with another address, and offers to switch', async () => {
+    lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
+    liveSessionEmail.mockResolvedValue('other@example.com')
+    renderPage()
+    const note = await screen.findByTestId('invite-other-account')
+    expect(note).toHaveTextContent("You're signed in as other@example.com. This invitation is for new@example.com.")
+    expect(screen.getByRole('link', { name: 'Sign in as new@example.com' })).toHaveAttribute('href', '/login?switch=1')
+    expect(joinInvite).not.toHaveBeenCalled()
+  })
+
+  it('sends a used or expired link to the app', async () => {
+    lookupInvite.mockRejectedValue(new Error('invalid_invite'))
+    renderPage()
+    expect(await screen.findByRole('link', { name: 'Open the app' })).toHaveAttribute('href', '/')
+    expect(screen.queryByText(/sign in/i)).toBeNull()
+  })
+
+  it('shows the used-link page when the join finds the invite gone', async () => {
+    lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
+    liveSessionEmail.mockResolvedValue('new@example.com')
+    joinInvite.mockRejectedValue(new ApiError(404, 'invitation not found'))
+    renderPage()
+    expect(await screen.findByRole('link', { name: 'Open the app' })).toHaveAttribute('href', '/')
+    expect(joinInvite).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops and offers to switch when the server says the address differs', async () => {
+    lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
+    liveSessionEmail.mockResolvedValue('new@example.com')
+    joinInvite.mockRejectedValue(new ApiError(409, 'different address', { error: { code: 'email_mismatch' } }))
+    renderPage()
+    expect(await screen.findByTestId('invite-other-account')).toHaveTextContent('This invitation is for new@example.com.')
+    expect(joinInvite).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('different address')).toBeNull()
+  })
+
+  it('shows the error, and no other-address warning, when the join fails for another reason', async () => {
+    lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
+    liveSessionEmail.mockResolvedValue('new@example.com')
+    joinInvite.mockRejectedValue(new ApiError(500, 'failed to accept invitation'))
+    renderPage()
+    expect(await screen.findByText('failed to accept invitation')).toBeInTheDocument()
+    expect(joinInvite).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('invite-other-account')).toBeNull()
   })
 })

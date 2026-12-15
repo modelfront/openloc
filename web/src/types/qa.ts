@@ -50,6 +50,11 @@ export interface ReportDTO {
    * QA run cannot start.
    */
   profile_assigned: boolean;
+  /**
+   * ProfileScope is the QA profile's scope, absent with no profile: the
+   * starting point of a one-off Run QA scope.
+   */
+  profile_scope?: Scope;
 }
 /**
  * ScopeRunDone: the job's rows were checked.
@@ -73,6 +78,10 @@ export interface ScopeRunJob {
    * Issues is the number of findings written, ignored ones included.
    */
   issues: number /* int */;
+  /**
+   * Excluded is the number of rows the run's QA scope left out.
+   */
+  excluded: number /* int */;
 }
 /**
  * RegexRuleConfig is the stored config of a regex rule. Pattern is matched
@@ -117,4 +126,33 @@ export interface PlaceablesConfig {
   urls_emails: boolean;
   codes: boolean;
   variables: boolean;
+}
+/**
+ * WhitespaceConfig picks what the whitespace rule reports. A field left out
+ * of a stored config is on.
+ */
+export interface WhitespaceConfig {
+  multiple_spaces: boolean;
+  leading_trailing: boolean;
+  before_punctuation: boolean;
+}
+/**
+ * Scope says which segments a QA run checks, by what it leaves out. The zero
+ * Scope ({} in JSON) leaves out nothing. The SQL function qa_in_scope is the
+ * one place a row is tested against it.
+ */
+export interface Scope {
+  /**
+   * ExcludeLocked leaves out locked segments.
+   */
+  exclude_locked: boolean;
+  /**
+   * ExcludeOrigins leaves out segments by where their text came from:
+   * ScopeOrigins. A machine or TM text a person edited counts as human.
+   */
+  exclude_origins: string[];
+  /**
+   * ExcludeStatuses leaves out segments by status: ScopeStatuses.
+   */
+  exclude_statuses: string[];
 }

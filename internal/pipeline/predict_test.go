@@ -262,7 +262,7 @@ func TestRunAIStep_NoExtensionRuntime_SkipsSilently(t *testing.T) {
 		{ID: 100, SegmentID: 1, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mtText},
 	}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetAIProvider(nil, nil, identityDecryptor{})
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil).SetAIProvider(nil, nil, identityDecryptor{})
 	res, err := svc.RunAIStep(context.Background(), 1, 5, nil)
 	if err != nil {
 		t.Fatalf("expected no error when extensions are not wired, got: %v", err)
@@ -465,5 +465,23 @@ func TestRoutePredictOutcome_PosteditWinsOverApproved(t *testing.T) {
 	if held.Status != db.TranslationStatusNeedsReview || held.PredictOutcome.PredictOutcome != db.PredictOutcomeApeNeedsReview {
 		t.Errorf("approved=true must not ship an unapproved postedit: outcome %s status %s",
 			held.PredictOutcome.PredictOutcome, held.Status)
+	}
+}
+
+// A postedit with no text (an extension answering "") leaves the MT text in
+// place for a person to review: an empty target is never stored as a fix.
+func TestRoutePredictOutcome_BlankPosteditIsNoFix(t *testing.T) {
+	mtText := "Hello translated"
+	row := db.ListPreTranslatedByFileRow{ID: 100, SourceText: "Hello", ActiveText: &mtText}
+	for _, blank := range []string{"", "  "} {
+		params := routePredictOutcome(row, aiPredictResult{predictVerdict: predictVerdict{
+			ID: "100", Postedit: ptr.To(blank), PosteditApproved: ptr.To(true),
+		}})
+		if params.ActiveText == nil || *params.ActiveText != mtText {
+			t.Errorf("postedit %q: active_text = %v, want the MT text", blank, params.ActiveText)
+		}
+		if params.Status != db.TranslationStatusNeedsReview || params.PredictOutcome.PredictOutcome != db.PredictOutcomeRejected {
+			t.Errorf("postedit %q: %s / %s, want needs_review / rejected", blank, params.Status, params.PredictOutcome.PredictOutcome)
+		}
 	}
 }

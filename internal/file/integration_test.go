@@ -9,6 +9,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationUploadCreatesAllRecords verifies that file upload atomically creates
@@ -17,7 +18,7 @@ func TestIntegrationUploadCreatesAllRecords(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Seed tenant + user + project (2 target languages)
@@ -86,7 +87,7 @@ func TestIntegrationUploadCrossTenantBlocked(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A owns the project
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
@@ -141,7 +142,7 @@ func TestIntegrationUploadXLSXBilingual(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "XLSXCorp")

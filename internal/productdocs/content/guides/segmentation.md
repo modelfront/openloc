@@ -1,9 +1,9 @@
 ---
 title: "Segmentation profiles"
 summary: "Choose where files are split into segments: a segmentation profile per project and template, with break and no-break rules, abbreviation lists, a live preview, and SRX import and export."
-order: 85
+order: 87
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-10-29
+updated_at: 2026-12-11
 sources:
   - web/src/pages/segmentation/**
   - web/src/pages/file-configurations/**
@@ -28,8 +28,9 @@ related:
 
 A file is split in two steps. First its structure gives the blocks: paragraphs,
 table cells, list items, JSON values, XML elements. Then a **segmentation
-profile** splits the text inside each block into sentences. A profile never
-joins two blocks. [File formats](/docs/reference/file-formats) says which
+profile** splits the text inside each block into sentences. A list number or
+letter that opens a block ("1.", "a)", "iv.") stays with the sentence after it.
+A profile never joins two blocks. [File formats](/docs/reference/file-formats) says which
 formats are split into sentences.
 
 Each project and template has a segmentation profile, and a file is split with
@@ -59,9 +60,9 @@ after the field opens the selected profile's page in a new tab.
   made from it starts with the profile for its own language.
 - When you change the source language and the profile no longer suits it, the
   field moves to the built-in profile for the new language.
-- Below it, the same section has one **Filter profiles** picker per file
+- Below it, under **File import settings**, the same section has one picker per file
   format. They decide how each format is read, not how it is split: see
-  [Filter profiles](/docs/guides/filter-profiles).
+  [File configurations](/docs/guides/filter-profiles).
 - A project keeps its profile when someone later changes that profile's
   language. Its **Settings** tab then shows the profile marked
   **(not for this language)** until you pick another.
@@ -70,7 +71,7 @@ after the field opens the selected profile's page in a new tab.
 
 **Default**, **Conservative**, **English**, **German**,
 **Spanish**, **French**, **Italian**, **Portuguese**, **Russian** and **Thai**
-come with OpenLoc. They are read-only: to change one, copy it.
+come with OpenLoc. They are read-only: to change one, duplicate it.
 
 - The language profiles end a sentence at `.`, `!`, `?` and `…` (with any
   closing quote or bracket) followed by a space and a capital letter, a digit or
@@ -88,19 +89,19 @@ come with OpenLoc. They are read-only: to change one, copy it.
 ## Open the Segmentation profiles tab
 
 Open **File configurations** in the left menu; it opens on the **Segmentation
-profiles** tab, next to the **Filter profiles** tab (see
-[Filter profiles](/docs/guides/filter-profiles)). Owners, admins and project
-managers see it and may create, edit, copy, delete and import profiles.
+profiles** tab, next to the **File import settings** tab (see
+[File configurations](/docs/guides/filter-profiles)). Owners, admins and project
+managers see it and may create, edit, duplicate, delete and import profiles.
 Linguists do not see it.
 
 The list shows every profile with its languages (**Any** for the
-language-neutral ones) and its mode. A built-in profile has **(built-in)**
-after its name, here and in the profile list of a project or template.
-Click a row to open it.
+language-neutral ones) and its mode (**Sentence** or **Paragraph**). A built-in
+profile has a **Built-in** chip beside its name; in the profile list of a
+project or template, its name is followed by **(built-in)**.
 
 ## Create a profile
 
-1. Click **Copy** on the row of the profile to start from, or **New profile**
+1. Click **Duplicate** on the row of the profile to start from, or **New profile**
    to start empty.
 2. Enter a **Name** and pick the **Source languages**: one or more languages,
    or **Any language**. Picking **Any language** clears the languages, and
@@ -147,7 +148,8 @@ The **Preview** splits the sample text with the rules as they are on screen,
 saved or not. Type or paste your own text into the box. The numbered list shows
 the segments. In the text above it, a scissors mark shows each break and a link
 mark each place a rule or a list kept whole; hover over a mark to see which
-rule (by its number) or which abbreviation decided it.
+rule (by its number), which abbreviation, or a list marker at the start of a
+line decided it.
 
 ## Delete a profile
 
@@ -158,8 +160,6 @@ segmentation profile" until someone picks one. A profile that a template uses
 cannot be deleted: pick another profile for the template first.
 
 ## Import and export SRX
-
-SRX is the segmentation rules format other translation tools read and write.
 
 - **Import SRX** reads a file and shows one profile per language rule in it,
   with its rules, ready to save. Name each one you keep, pick its source

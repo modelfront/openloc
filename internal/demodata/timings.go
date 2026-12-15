@@ -61,7 +61,7 @@ func syntheticRun(i int) *timing.Recorder {
 	}
 
 	// MT is the headline cost. The second job has one failed chunk.
-	engine := "libretranslate"
+	engine := "google"
 	if i%3 == 1 {
 		engine = "deepl"
 	}

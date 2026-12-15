@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
+	<!ENTITY ns_ai "http://ns.adobe.com/AdobeIllustrator/10.0/">
+]>
+<svg version="1.1" xmlns:i="&ns_ai;" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 200" xml:space="preserve">
+<style type="text/css">
+	.st0{font-family:'Helvetica';font-size:14px;}
+</style>
+<switch>
+	<foreignObject requiredExtensions="&ns_ai;" x="0" y="0" width="1" height="1">
+		<i:pgfRef  xlink:href="#adobe_illustrator_pgf">
+		</i:pgfRef>
+	</foreignObject>
+	<g i:extraneous="self">
+		<title>Window sticker</title>
+		<text transform="matrix(1 0 0 1 20 40)" class="st0">Energy saving window</text>
+		<text transform="matrix(1 0 0 1 20 80)"><tspan x="0" y="0" class="st0">The frame keeps the warmth </tspan><tspan x="0" y="16.8" class="st0">inside the house.</tspan></text>
+	</g>
+</switch>
+<i:pgf  id="adobe_illustrator_pgf">
+	<![CDATA[
+	eJzsvWuPHMlxKPrdgP/DnAP4A6DnHMs7t3bYqvd4Ur0dYYARaWnjCFiPx06aSGhKazXxWmbAx
+	]]>
+</i:pgf>
+</svg>

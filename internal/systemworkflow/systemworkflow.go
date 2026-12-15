@@ -3,7 +3,7 @@
 // pre-translation pipeline and completes itself. The rows carry a system_key,
 // which keeps them out of the step and workflow libraries — nobody can list,
 // edit, compose or delete them there. Projects and templates pick the workflow
-// with the Workflow card's Raw MT mode.
+// with the Workflow card's Raw MT/AI mode.
 //
 // It is a leaf package (database only) so tenant provisioning in auth, the
 // seed and the tests can all ensure the rows.
@@ -30,11 +30,19 @@ const (
 	WorkflowName = "Pre-translation"
 )
 
+// FirstStepScope is the stored scope (stepdef.Scope) of a step a job starts
+// on: pre-translation's clean ICE and 100% matches arrive approved. The
+// built-in Pre-translation step and the default Translation step carry it.
+// Kept as JSON here because stepdef and auth both need it and stepdef imports
+// this package.
+const FirstStepScope = `{"approve_types":["exact_tm","ice"]}`
+
 // EnsurePretranslate gives a tenant the built-in step definition and the
 // single-step workflow composed of it. Idempotent.
 func EnsurePretranslate(ctx context.Context, q db.Querier, tenantID int64) error {
 	if err := q.EnsureSystemStepDefinition(ctx, db.EnsureSystemStepDefinitionParams{
 		TenantID: tenantID, Name: StepName, StepType: StepType, SystemKey: ptr.To(StepKey),
+		Scope: []byte(FirstStepScope),
 	}); err != nil {
 		return fmt.Errorf("ensure pre-translation step: %w", err)
 	}

@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // settingsView captures only the two flags this file is responsible for.
@@ -44,7 +45,7 @@ func TestProjectSettingsRoundTripsAllUploadCombos(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TmMtRoundTrip")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@roundtrip.test", "pass")
 

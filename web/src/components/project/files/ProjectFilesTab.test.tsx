@@ -12,12 +12,14 @@ import { ProjectFilesTab } from './ProjectFilesTab'
 import { makeJob } from '@/test/fixtures/job'
 
 const mockDeleteFile = vi.fn()
+const mockSaveFileToTM = vi.fn()
 
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return {
     ...actual,
     deleteFile: (...a: unknown[]) => mockDeleteFile(...a),
+    saveFileToTM: (...a: unknown[]) => mockSaveFileToTM(...a),
   }
 })
 
@@ -35,6 +37,9 @@ const jobs = [
 
 beforeEach(() => {
   mockDeleteFile.mockReset().mockResolvedValue(undefined)
+  mockSaveFileToTM.mockReset().mockResolvedValue({
+    written: 3, unchanged: 0, tm_writes: 3, no_write_tm_languages: [], skipped: { empty: 1, unconfirmed: 2, auto_approved: 0, no_write_tm: 0 },
+  })
 })
 afterEach(cleanup)
 
@@ -43,7 +48,7 @@ function Where() {
   return <span data-testid="where">{l.pathname + l.search}</span>
 }
 
-function renderTab({ isAdmin = true, url = '/projects/42/files', tabJobs = jobs } = {}) {
+function renderTab({ isAdmin = true, isManager = true, url = '/projects/42/files', tabJobs = jobs, readOnly = false } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
@@ -52,10 +57,12 @@ function renderTab({ isAdmin = true, url = '/projects/42/files', tabJobs = jobs 
           projectId={42}
           jobs={tabJobs}
           isAdmin={isAdmin}
-          uploadLocked={false}
+          isManager={isManager}
+          uploadLocked={null}
           uploading={false}
           uploadLabel="Upload files"
           onPickFiles={() => {}}
+          readOnly={readOnly}
         />
         <Routes><Route path="*" element={<Where />} /></Routes>
       </MemoryRouter>
@@ -139,6 +146,29 @@ describe('ProjectFilesTab', () => {
     expect(screen.queryByTestId('file-bulk-delete-btn')).not.toBeInTheDocument()
   })
 
+  it('saves a file to the TMs for a manager in the languages ticked, and says what was saved and skipped', async () => {
+    const user = userEvent.setup()
+    renderTab({ isAdmin: false, isManager: true })
+    await user.click(screen.getByTestId('save-file-to-tm-10'))
+    expect(screen.getByTestId('save-to-tm-languages-de')).toBeChecked()
+    expect(screen.getByTestId('save-to-tm-languages-fr')).toBeChecked()
+    await user.click(screen.getByTestId('save-to-tm-languages-fr'))
+    await user.click(screen.getByTestId('save-to-tm-include-unconfirmed'))
+    await user.click(screen.getByTestId('save-to-tm-confirm'))
+
+    expect(mockSaveFileToTM).toHaveBeenCalledWith(10, { include_unconfirmed: true, target_languages: ['de'] })
+    const result = await screen.findByTestId('save-to-tm-result')
+    expect(result).toHaveTextContent('Saved 3 segments to translation memory.')
+    expect(screen.getByTestId('save-to-tm-skipped-unconfirmed')).toHaveTextContent('2 segments: not confirmed')
+    expect(screen.getByTestId('save-to-tm-skipped-empty')).toHaveTextContent('1 segment: empty')
+    expect(screen.queryByTestId('save-to-tm-skipped-auto_approved')).not.toBeInTheDocument()
+  })
+
+  it('offers Save to TM only to managers', () => {
+    renderTab({ isAdmin: false, isManager: false })
+    expect(screen.queryByTestId('save-file-to-tm-10')).not.toBeInTheDocument()
+  })
+
   it('filters by readiness from the URL, and says when nothing matches', () => {
     renderTab({ url: '/projects/42/files?file_status=ready' })
     expect(screen.queryByText('guide.docx')).not.toBeInTheDocument()
@@ -146,5 +176,32 @@ describe('ProjectFilesTab', () => {
     cleanup()
     renderTab({ url: '/projects/42/files?file_status=failed' })
     expect(screen.getByText('No files match the current filters.')).toBeInTheDocument()
+  })
+
+  it('gives a read-only viewer no upload, and opens a file\'s languages in the editor instead of its tasks', async () => {
+    renderTab({ isAdmin: false, readOnly: true })
+    expect(screen.queryByRole('button', { name: 'Upload files' })).toBeNull()
+
+    // One language: the button opens it.
+    const single = within(rowOf('api.md')).getByTestId('task-row-open-3')
+    expect(single).toHaveAttribute('href', '/projects/42/jobs/3/edit')
+    // Several: a menu, one entry per language; one still in progress does
+    // not open yet, as on the portal.
+    await userEvent.click(within(rowOf('guide.docx')).getByTestId('file-open-10'))
+    expect(await screen.findByTestId('file-open-10-fr')).toHaveAttribute('href', '/projects/42/jobs/1/edit')
+    expect(screen.getByTestId('file-open-10-de')).toHaveAttribute('aria-disabled', 'true')
+
+    // A language the customer who sent it reopened by editing opens too.
+    cleanup()
+    renderTab({ isAdmin: false, readOnly: true, tabJobs: [
+      makeJob({ id: 4, file_id: 30, file_name: 'notes.txt', target_language: 'de', pipeline_status: 'in_progress', current_step: 'Task reopen complete' }),
+    ] })
+    expect(within(rowOf('notes.txt')).getByTestId('task-row-open-4')).toHaveAttribute('href', '/projects/42/jobs/4/edit')
+    cleanup()
+    renderTab({ isAdmin: false, readOnly: true })
+
+    // A row click no longer leads to the Tasks tab.
+    fireEvent.click(screen.getByText('api.md'))
+    expect(screen.getByTestId('where')).toHaveTextContent('/projects/42/files')
   })
 })

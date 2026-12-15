@@ -10,6 +10,9 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/ptr"
+	"openloc/internal/tasklist"
+	"openloc/internal/workflow"
 )
 
 // taskResponse is one row of the "My Tasks" page. Deadline is a plain RFC3339
@@ -35,13 +38,33 @@ type taskResponse struct {
 	// Only populated in the owner/admin "everybody's tasks" view. Name, or email
 	// when the name is blank.
 	AssigneeName *string `json:"assignee_name,omitempty"`
+	// VendorOrgID is set when the task is with a vendor organization;
+	// AssigneeName then names the vendor, never its person.
+	VendorOrgID *int64 `json:"vendor_org_id,omitempty"`
+	// VendorAnswer: waiting (for the vendor's answer), proposed
+	// (VendorProposedDeadline waits for your verdict) or accepted. Only with
+	// VendorOrgID.
+	VendorAnswer           string  `json:"vendor_answer,omitempty"`
+	VendorProposedDeadline *string `json:"vendor_proposed_deadline,omitempty"`
+	// FilteredView is set on a task a filtered view created; JobID and
+	// FileID are 0 then.
+	FilteredView *taskViewRef `json:"filtered_view,omitempty"`
+}
+
+// taskViewRef names a task a filtered view created: its kind (repetitions,
+// tm_match with its range, or rest) and the view's jobs, which the editor
+// opens together.
+type taskViewRef struct {
+	ViewID   int64   `json:"view_id"`
+	TaskID   int64   `json:"task_id"`
+	Kind     string  `json:"kind"`
+	MinMatch *int16  `json:"min_match"`
+	MaxMatch *int16  `json:"max_match"`
+	JobIDs   []int64 `json:"job_ids"`
 }
 
 // Tasks list page size: 50 by default, at most taskListMaxLimit.
 const taskListMaxLimit int32 = 200
-
-// validTaskDeadlineFilters are the ?deadline= buckets ListTasksFiltered knows.
-var validTaskDeadlineFilters = map[string]bool{"overdue": true, "24h": true, "week": true, "none": true}
 
 // taskScope is the assignee filter for the caller: nil (every assignee) for
 // owner/admin, the caller's own id for everyone else.
@@ -53,30 +76,32 @@ func taskScope(r *http.Request) *int64 {
 	return &userID
 }
 
+// taskPortalOwner holds a customer's tasks to their own portal requests:
+// anything else a manager gave them stays out of their list. Nil for every
+// other role.
+func taskPortalOwner(r *http.Request) *int64 {
+	if auth.RoleFromContext(r.Context()) != auth.RoleCustomer {
+		return nil
+	}
+	userID := auth.UserIDFromContext(r.Context())
+	return &userID
+}
+
 // HandleListMyTasks returns one page of the Tasks page. Owner/admin see
 // EVERYONE's tasks in the tenant; project managers + linguists see only their
 // own. Always tenant-scoped. Optional filters: q (file or project name), step
-// (step name), deadline (overdue|24h|week|none). Paged by an opaque cursor
-// string; the response is {data, cursor, has_more}.
+// (step name), deadline (overdue|24h|week|none); optional sort: one key
+// (deadline, project, words, progress, job), "-" for descending. Paged by an
+// opaque cursor string; the response is {data, cursor, has_more}.
 func (h *Handler) HandleListMyTasks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	admin := auth.IsAdmin(r)
-	params := db.ListTasksFilteredParams{
-		TenantID:   auth.TenantIDFromContext(r.Context()),
-		AssignedTo: taskScope(r),
-	}
-
-	page := httputil.ParseCursor(r, taskListMaxLimit) // only Limit is used; the cursor is a string
-	params.Lim = page.Limit + 1                       // +1 to detect has_more
-	if c := strings.TrimSpace(q.Get("cursor")); c != "" {
-		cur, err := decodeTaskCursor(c)
-		if err != nil {
-			httputil.BadRequest(w, "invalid cursor")
-			return
-		}
-		params.After = true
-		params.CursorDeadline = cur.Deadline
-		params.CursorID = cur.JobID
+	params := tasklist.Params{
+		TenantID:    auth.TenantIDFromContext(r.Context()),
+		AssignedTo:  taskScope(r),
+		PortalOwner: taskPortalOwner(r),
+		Cursor:      strings.TrimSpace(q.Get("cursor")),
+		Limit:       httputil.ParseCursor(r, taskListMaxLimit).Limit, // only Limit is used; the cursor is a string
 	}
 	if s := strings.TrimSpace(q.Get("q")); s != "" {
 		params.Q = &s
@@ -85,22 +110,27 @@ func (h *Handler) HandleListMyTasks(w http.ResponseWriter, r *http.Request) {
 		params.StepName = &s
 	}
 	if s := strings.TrimSpace(q.Get("deadline")); s != "" {
-		if !validTaskDeadlineFilters[s] {
+		if !tasklist.DeadlineFilters[s] {
 			httputil.BadRequest(w, "invalid deadline filter")
 			return
 		}
 		params.Deadline = &s
 	}
+	sort, err := tasklist.ParseSort(strings.TrimSpace(q.Get("sort")))
+	if httputil.ServiceError(w, err, "sort", "tasks") {
+		return
+	}
+	params.Sort = sort
 
-	rows, err := h.queries.ListTasksFiltered(r.Context(), params)
+	rows, next, err := tasklist.List(r.Context(), h.pool, params)
 	if err != nil {
+		if msg, ok := httputil.AsClientError(err); ok {
+			httputil.BadRequest(w, msg)
+			return
+		}
 		logging.Error(r.Context(), err, "list tasks failed", "task-list-failed")
 		httputil.ServerError(w, "list", "tasks")
 		return
-	}
-	hasMore := len(rows) > int(page.Limit)
-	if hasMore {
-		rows = rows[:page.Limit]
 	}
 
 	tasks := make([]taskResponse, 0, len(rows))
@@ -114,27 +144,33 @@ func (h *Handler) HandleListMyTasks(w http.ResponseWriter, r *http.Request) {
 			TranslatedCount: row.TranslatedCount, TotalCount: row.TotalCount,
 			Deadline: fmtTaskDeadline(row.Deadline),
 		}
+		if row.ViewTaskID != 0 {
+			t.FilteredView = &taskViewRef{
+				ViewID: ptr.Deref(row.ViewID), TaskID: row.ViewTaskID, Kind: ptr.Deref(row.ViewTaskKind),
+				MinMatch: row.ViewMinMatch, MaxMatch: row.ViewMaxMatch, JobIDs: row.ViewJobIDs,
+			}
+		}
 		if admin {
 			name := row.AssigneeName
 			t.AssigneeName = &name
+			t.VendorOrgID = row.VendorOrgID
+			if row.VendorOrgID != nil {
+				t.VendorAnswer = ptr.Deref(row.VendorAnswer)
+				t.VendorProposedDeadline = fmtTaskDeadline(row.VendorProposedDeadline)
+			}
 		}
 		tasks = append(tasks, t)
 	}
-
-	next := ""
-	if hasMore {
-		last := rows[len(rows)-1]
-		next = encodeTaskCursor(last.Deadline, last.ID)
-	}
-	httputil.JSON(w, http.StatusOK, map[string]any{"data": tasks, "cursor": next, "has_more": hasMore})
+	httputil.JSON(w, http.StatusOK, map[string]any{"data": tasks, "cursor": next, "has_more": next != ""})
 }
 
 // HandleListTaskSteps returns the distinct step names across the caller's whole
 // Tasks scope — the options for the page's Step filter.
 func (h *Handler) HandleListTaskSteps(w http.ResponseWriter, r *http.Request) {
 	names, err := h.queries.ListTaskStepNames(r.Context(), db.ListTaskStepNamesParams{
-		TenantID:   auth.TenantIDFromContext(r.Context()),
-		AssignedTo: taskScope(r),
+		TenantID:    auth.TenantIDFromContext(r.Context()),
+		AssignedTo:  taskScope(r),
+		PortalOwner: taskPortalOwner(r),
 	})
 	if err != nil {
 		logging.Error(r.Context(), err, "list task steps failed", "task-steps-list-failed")
@@ -167,16 +203,13 @@ func (h *Handler) HandleAssignJob(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid job ID")
 		return
 	}
-	var req struct {
-		UserID int64 `json:"user_id"`
-	}
-	if err := httputil.Decode(r, &req); err != nil || req.UserID == 0 {
-		httputil.BadRequest(w, "user_id is required")
+	to, ok := workflow.DecodeAssignRequest(w, r)
+	if !ok {
 		return
 	}
-	err = h.AssignJob(r.Context(), auth.TenantIDFromContext(r.Context()), jobID, req.UserID)
+	err = h.AssignJobTo(r.Context(), auth.TenantIDFromContext(r.Context()), jobID, to)
 	if httputil.ServiceError(w, err, "assign", "job") {
 		return
 	}
-	httputil.Data(w, map[string]any{"assigned": true, "user_id": req.UserID})
+	httputil.Data(w, to.Response())
 }

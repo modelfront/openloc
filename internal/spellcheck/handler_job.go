@@ -114,7 +114,9 @@ func (h *Handler) HandleCheckJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(items) == 0 {
-		httputil.Data(w, map[string]any{"results": []segmentMatches{}, "failed": 0})
+		httputil.Data(w, map[string]any{
+			"results": []segmentMatches{}, "failed": 0, "language": h.client.Language(r.Context(), language),
+		})
 		return
 	}
 
@@ -137,7 +139,7 @@ func (h *Handler) HandleCheckJob(w http.ResponseWriter, r *http.Request) {
 	// (HandleCheck) has no job to attribute to and fires on every keystroke.
 	ctx, rec := timing.WithRecorder(r.Context())
 	checkCtx, doneCheck := timing.Start(ctx, timing.StageQASpellcheck)
-	batchResults := h.client.CheckBatch(checkCtx, items, language)
+	batchResults, checked := h.client.CheckBatch(checkCtx, items, language)
 	doneCheck(nil)
 	defer rec.Flush(ctx, h.queries, tenantID, jobID)
 
@@ -159,8 +161,9 @@ func (h *Handler) HandleCheckJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.Data(w, map[string]any{
-		"results": results,
-		"failed":  failed,
+		"results":  results,
+		"failed":   failed,
+		"language": checked,
 	})
 }
 

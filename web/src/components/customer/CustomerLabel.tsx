@@ -16,6 +16,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { listCustomers } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
+import { Hint } from '@/components/ui/tooltip'
 
 interface Props {
   id: number | null | undefined
@@ -43,13 +44,14 @@ export function CustomerLabel({ id, className = '', emptyText = 'None' }: Props)
   const found = customers.find(c => c.id === id)
   if (!found) {
     return (
-      <span
-        className={`italic text-rose-600 dark:text-rose-400 ${className}`}
-        title="Customer was deleted. Re-pick or clear on the project detail page."
-        data-testid={`customer-label-deleted-${id}`}
-      >
-        (deleted)
-      </span>
+      <Hint label="Customer was deleted. Re-pick or clear on the project detail page.">
+        <span
+          className={`italic text-rose-600 dark:text-rose-400 ${className}`}
+          data-testid={`customer-label-deleted-${id}`}
+        >
+          (deleted)
+        </span>
+      </Hint>
     )
   }
   return <span className={`text-gray-700 dark:text-gray-300 ${className}`} data-testid={`customer-label-${id}`}>{found.name}</span>

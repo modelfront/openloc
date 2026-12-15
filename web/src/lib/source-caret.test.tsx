@@ -91,3 +91,33 @@ describe('caretOffsetAt', () => {
     expect(caretOffsetAt(box, document.createTextNode('x'), 0)).toBeNull()
   })
 })
+
+// A source line-break tag is a chip on its line and one caret stop, as in the
+// editor. It counts as the "\n" the plain source has for <x …/>, and as nothing
+// for the XLIFF 1.2 <x …></x>, whose plain source has no break.
+describe('a line-break tag', () => {
+  const props = { text: 'One\nTwo', richText: 'One<x id="2" ctype="lb"/>Two' }
+
+  it('shows its chip', () => {
+    const { box } = setup(props, 'Two')
+    expect(box.querySelector('.xliff-tag[data-ctype="lb"]')?.textContent).toBe('{2}')
+  })
+
+  it('counts once in the source offset and the caret', () => {
+    const { box, node } = setup(props, 'Two')
+    expect(sourceOffsetAt(box, node, 0)).toBe('One\n'.length)
+    expect(caretOffsetAt(box, node, 0)).toBe('One\n'.length)
+  })
+
+  it('maps the offset after it back to a point at that offset', () => {
+    const { box } = setup(props, 'Two')
+    const point = sourcePointAt(box, 'One\n'.length)!
+    expect(sourceOffsetAt(box, point.node, point.offset)).toBe('One\n'.length)
+  })
+
+  it('counts as no source text in the XLIFF 1.2 form, whose plain source has no break', () => {
+    const { box, node } = setup({ text: 'OneTwo', richText: 'One<x id="2" ctype="lb"></x>Two' }, 'Two')
+    expect(sourceOffsetAt(box, node, 0)).toBe('One'.length)
+    expect(caretOffsetAt(box, node, 0)).toBe('One '.length)
+  })
+})

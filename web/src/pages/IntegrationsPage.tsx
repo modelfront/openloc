@@ -1,194 +1,105 @@
-// CMS integrations.
-//
-// Nothing self-serve yet: every connector ships disconnected and Connect opens
-// a "talk to us" dialog rather than a credential form. That is the honest state
-// — setup is a conversation today — and it avoids inventing auth fields for
-// flows (Adobe IMS, Sitecore XM Cloud OAuth2) the backend hasn't defined.
-import { useState } from 'react'
-import { Plug } from 'lucide-react'
-import {
-  siContentful,
-  siContentstack,
-  siDrupal,
-  siGithub,
-  siSitecore,
-  siWordpress,
-} from 'simple-icons'
-import { CMS_CONNECTORS, type CmsConnector } from '../lib/cms-connectors'
+// Integrations: one flat list of everything OpenLoc can work with — the
+// providers it ships with, the integrations the organization added and the
+// Store's other ones; under it, a button to the Store, which also lists the
+// integrations not built yet. A filter row narrows it by name, type, added or not, and trust level. Each
+// row opens the integration's own page, where its keys or repos are managed;
+// the list itself only removes an added integration.
+import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { ExternalLink } from 'lucide-react'
+import { getMe } from '@/api'
+import { filterIntegrations, parseIntegrationFilters } from '../lib/integrations'
+import { queryKeys } from '../lib/query-keys'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { EmptyState } from '@/components/layout/EmptyState'
+import { LoadFailed } from '@/components/layout/LoadFailed'
+import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Chip } from '@/components/ui/chip'
+import { CreateButton } from '@/components/ui/create-button'
 import { TextLink } from '@/components/ui/text-link'
-
-// Adobe's corporate "A", inlined because the current simple-icons registry
-// carries nothing Adobe — they had their marks removed, exactly as OpenAI did
-// (same situation, same handling, as the note in components/chat/ModelPicker.tsx).
-// Taken verbatim from simple-icons v5.24.0 via jsDelivr, which is CC0.
-//
-// One mark covers all three Adobe products. AEM, Commerce and Marketo each have
-// their own product logo in reality; the shared corporate mark is a deliberate
-// stand-in so the rows read as Adobe without inventing three logos.
-const ADOBE = {
-  path: 'M13.966 22.624l-1.69-4.281H8.122l3.892-9.144 5.662 13.425zM8.884 1.376H0v21.248zm15.116 0h-8.884L24 22.624Z',
-  hex: 'FF0000',
-}
-
-/** Official brand marks, by connector id. */
-const BRAND_ICONS: Record<string, { path: string; hex: string }> = {
-  aem: ADOBE,
-  'adobe-commerce': ADOBE,
-  marketo: ADOBE,
-  wordpress: siWordpress,
-  drupal: siDrupal,
-  contentful: siContentful,
-  contentstack: siContentstack,
-  sitecore: siSitecore,
-  github: siGithub,
-}
-
-/**
- * Relative luminance (WCAG). Used to spot brand marks that are so dark they
- * vanish on the dark-theme tile — GitHub's #181717 on gray-900 is about 1:1.
- */
-function luminance(hex: string): number {
-  const channels = [0, 2, 4]
-    .map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map(v => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)))
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
-}
-
-/**
- * Near-black marks get a theme-aware fill instead of their fixed hex, matching
- * how the brands publish them (GitHub ships a black mark and a white one for
- * exactly this reason).
- *
- * The 0.05 cut has wide margins: GitHub sits at 0.009, and the next darkest
- * mark here — WordPress — is at 0.154, so no coloured logo gets caught.
- */
-const DARK_MARK_LUMINANCE = 0.05
-
-function ConnectorMark({ connector }: { connector: CmsConnector }) {
-  const icon = BRAND_ICONS[connector.id]
-  const nearBlack = icon ? luminance(icon.hex) < DARK_MARK_LUMINANCE : false
-  return (
-    <span
-      className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"
-      aria-hidden
-    >
-      {icon ? (
-        // Coloured marks use the registry's official hex. Near-black ones flip
-        // to white in dark mode, otherwise the tile renders empty.
-        <svg
-          viewBox="0 0 24 24"
-          className={nearBlack ? 'size-5 text-[#181717] dark:text-white' : 'size-5'}
-          fill={nearBlack ? 'currentColor' : `#${icon.hex}`}
-          data-mark={nearBlack ? 'adaptive' : 'brand'}
-        >
-          <path d={icon.path} />
-        </svg>
-      ) : (
-        // Unreachable today (all eight are mapped) — kept so a connector added
-        // without a licensed mark degrades to a visible initial, not a blank tile.
-        <span className="text-xs font-semibold text-gray-500">{connector.name.charAt(0)}</span>
-      )}
-    </span>
-  )
-}
-
-function ConnectorRow({
-  connector,
-  onConnect,
-}: {
-  connector: CmsConnector
-  onConnect: () => void
-}) {
-  const connected = connector.status === 'connected'
-  return (
-    <li
-      className="flex flex-wrap items-center gap-3 gap-y-1 px-4 py-3 md:flex-nowrap"
-      data-testid="connector-row"
-      data-connector={connector.id}
-    >
-      <ConnectorMark connector={connector} />
-
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-medium">{connector.name}</span>
-        {/* Deliberately grey: the Connected/Disconnected chip is the one thing
-            worth scanning for, so the category must not compete. */}
-        <Chip data-testid="connector-category">{connector.category}</Chip>
-      </div>
-
-      {/* A phone has no room for a status column: the chip drops to its own
-          line under the name. */}
-      <div className="order-last basis-full pl-12 md:order-none md:basis-auto md:w-28 md:shrink-0 md:pl-0 md:text-right">
-        {connected ? (
-          <Chip color="green" data-testid="connector-status">Connected</Chip>
-        ) : (
-          <Chip color="grey" data-testid="connector-status">Disconnected</Chip>
-        )}
-      </div>
-
-      <div className="shrink-0 text-right md:w-28">
-        <Button variant="outline" size="sm" onClick={onConnect} startIcon={<Plug />} data-testid="connector-toggle">
-          Connect
-        </Button>
-      </div>
-    </li>
-  )
-}
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { IntegrationFilterBar } from './integrations/IntegrationFilterBar'
+import { IntegrationList } from './integrations/IntegrationList'
+import { NewIntegrationDialog } from './integrations/NewIntegrationDialog'
+import { ADMIN_ONLY_REASON, useCanWriteIntegrations, useIntegrationRows } from './integrations/useIntegrations'
 
 export function IntegrationsPage() {
-  const [contactOpen, setContactOpen] = useState(false)
+  const [params] = useSearchParams()
+  const filters = useMemo(() => parseIntegrationFilters(params), [params])
+  const canWrite = !!useCanWriteIntegrations()
+  const { data: me } = useQuery({ queryKey: queryKeys.me.all, queryFn: getMe })
+  const { rows, isLoading, failure, vendors, connectors, connections, store } = useIntegrationRows()
+  const visible = useMemo(() => filterIntegrations(rows, filters), [rows, filters])
+  const instances = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const c of connections.data ?? []) counts.set(c.ext_id, (counts.get(c.ext_id) ?? 0) + 1)
+    return counts
+  }, [connections.data])
+  const [newOpen, setNewOpen] = useState(false)
+  const addedProviders = useMemo(() => new Set<string>([
+    ...(connectors.data ?? []).map(c => c.provider),
+    ...(vendors.data ?? []).filter(v => v.extension).map(v => v.provider),
+  ]), [connectors.data, vendors.data])
 
   return (
-    <PageContainer>
-      <PageHeader
-        title="Integrations"
-      />
+    <TooltipProvider delay={200}>
+      <PageContainer>
+        <PageHeader
+          title="Integrations"
+          actions={(
+            <CreateButton
+              onClick={() => setNewOpen(true)}
+              disabled={!canWrite}
+              disabledReason={canWrite ? undefined : ADMIN_ONLY_REASON}
+              data-testid="integration-new"
+              data-guide="integrations.new"
+            >
+              New integration
+            </CreateButton>
+          )}
+        />
 
-      <ul
-        className="divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-gray-800 dark:border-gray-800"
-        data-testid="integrations-list"
-        data-guide="integrations.list"
-      >
-        {CMS_CONNECTORS.map(c => (
-          <ConnectorRow key={c.id} connector={c} onConnect={() => setContactOpen(true)} />
-        ))}
-      </ul>
+        {/* Without the Store the list still holds everything that works
+            here; the notice says why it holds no more, and who can change it. */}
+        {store.error ? (
+          <div className="mb-4"><LoadFailed what="Store" error={store.error} onRetry={() => store.refetch()} /></div>
+        ) : store.data && store.data.state !== 'connected' ? (
+          <Alert tone="warning" className="mb-4" data-testid="store-not-connected" data-state={store.data.state}>
+            {store.data.message}
+            {store.data.state === 'unavailable'
+              ? <> <TextLink onClick={() => store.refetch()}>Try again</TextLink></>
+              : me?.is_instance_admin && <> <TextLink to="/integrations-store" data-testid="store-connect-link">Open the Store settings</TextLink></>}
+          </Alert>
+        ) : null}
 
-      {/* One dialog for the whole list rather than one per row: the copy is
-          identical either way, and setup is a conversation, not a form. */}
-      <Dialog open={contactOpen} onOpenChange={setContactOpen}>
-        <DialogContent data-testid="contact-dialog">
-          <DialogHeader>
-            <DialogTitle>Request an integration</DialogTitle>
-            {/* The email line doubles as the dialog's description so it stays
-                wired to aria-describedby — the only body copy left. */}
-            <DialogDescription>
-              Email{' '}
-              <TextLink href="mailto:support@modelfront.com?subject=CMS%20integration" underlined className="font-medium">
-                support@modelfront.com
-              </TextLink>{' '}
-              and we'll get you connected.
-            </DialogDescription>
-          </DialogHeader>
+        {rows.some(r => r.heldBack) && (
+          <Alert tone="warning" className="mb-4" data-testid="integrations-need-newer">
+            Some integrations need a newer OpenLoc. Upgrade OpenLoc to install or update them.
+          </Alert>
+        )}
 
-          <DialogFooter>
-            <Button onClick={() => setContactOpen(false)} data-testid="contact-close">
-              Got it
+        <IntegrationFilterBar />
+
+        {isLoading ? <LoadingPlaceholder />
+          : failure ? <LoadFailed what="integrations" error={failure.error} onRetry={failure.retry} />
+          : visible.length === 0 ? <EmptyState message="No integrations match these filters." />
+          : <IntegrationList rows={visible} canWrite={canWrite} instances={instances} />}
+
+        {store.data?.store_url && (
+          <div className="mt-4 flex justify-center">
+            <Button variant="outline" size="sm" nativeButton={false} role="link"
+              render={<a href={store.data.store_url} target="_blank" rel="noopener noreferrer" />}
+              endIcon={<ExternalLink aria-hidden />} data-testid="integrations-store-link">
+              See more integrations in the Store
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </PageContainer>
+          </div>
+        )}
+
+        <NewIntegrationDialog open={newOpen} onOpenChange={setNewOpen} added={addedProviders} developerUrl={store.data?.developer_url} />
+      </PageContainer>
+    </TooltipProvider>
   )
 }

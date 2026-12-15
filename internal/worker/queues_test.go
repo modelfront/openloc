@@ -29,6 +29,12 @@ func TestEnqueuer_LongTasksHaveTheirOwnQueue(t *testing.T) {
 	if got := queueOf(t, stub.opts[3]); got != "deploy-a-long" {
 		t.Errorf("EnqueueLongTask queue = %q, want deploy-a-long", got)
 	}
+	if err := e.EnqueueConnectorTask(asynq.NewTask("connector:test", nil)); err != nil {
+		t.Fatalf("EnqueueConnectorTask: %v", err)
+	}
+	if got := queueOf(t, stub.opts[4]); got != "deploy-a-connector" {
+		t.Errorf("EnqueueConnectorTask queue = %q, want deploy-a-connector", got)
+	}
 	pipelineQ, aiStepQ, analysisQ := queueOf(t, stub.opts[0]), queueOf(t, stub.opts[1]), queueOf(t, stub.opts[2])
 	if pipelineQ == analysisQ || aiStepQ == analysisQ {
 		t.Fatalf("long tasks share the short tasks' queue: pipeline %q, QE+APE %q, analysis %q", pipelineQ, aiStepQ, analysisQ)
@@ -38,14 +44,20 @@ func TestEnqueuer_LongTasksHaveTheirOwnQueue(t *testing.T) {
 	}
 }
 
-// Each queue has its own pool: the long queue is drained only by the long
-// pool, so long tasks can never hold every worker.
+// Each queue has its own pool: the long and connector queues are drained
+// only by their own pools, so neither can hold every worker.
 func TestServerSpecs_SeparatePools(t *testing.T) {
-	specs := ServerSpecs("deploy-a", 3, 5)
-	if len(specs) != 2 {
-		t.Fatalf("want 2 pools, got %d", len(specs))
+	specs := ServerSpecs("deploy-a", 3, 5, 2)
+	if len(specs) != 3 {
+		t.Fatalf("want 3 pools, got %d", len(specs))
 	}
-	short, long := specs[0], specs[1]
+	short, long, connector := specs[0], specs[1], specs[2]
+	if _, ok := short.Queues[ConnectorQueue("deploy-a")]; ok {
+		t.Errorf("short pool drains the connector queue: %v", short.Queues)
+	}
+	if len(connector.Queues) != 1 || connector.Queues["deploy-a-connector"] == 0 || connector.Concurrency != 2 {
+		t.Errorf("connector pool = %+v, want only deploy-a-connector with 2 workers", connector)
+	}
 	if _, ok := short.Queues[LongQueue("deploy-a")]; ok {
 		t.Errorf("short pool drains the long queue: %v", short.Queues)
 	}
@@ -58,10 +70,10 @@ func TestServerSpecs_SeparatePools(t *testing.T) {
 	if short.Concurrency != 3 || long.Concurrency != 5 {
 		t.Errorf("concurrency = short %d, long %d; want 3, 5", short.Concurrency, long.Concurrency)
 	}
-	if got := ServerSpecs("", 0, -1); got[0].Concurrency != 1 || got[1].Concurrency != 1 {
-		t.Errorf("a pool must keep at least one worker, got %d and %d", got[0].Concurrency, got[1].Concurrency)
+	if got := ServerSpecs("", 0, -1, 0); got[0].Concurrency != 1 || got[1].Concurrency != 1 || got[2].Concurrency != 1 {
+		t.Errorf("a pool must keep at least one worker, got %d, %d and %d", got[0].Concurrency, got[1].Concurrency, got[2].Concurrency)
 	}
-	if got := ServerSpecs("", 1, 1)[0].Queues; len(got) != 1 || got["default"] == 0 {
+	if got := ServerSpecs("", 1, 1, 1)[0].Queues; len(got) != 1 || got["default"] == 0 {
 		t.Errorf("an un-namespaced deployment's short pool = %v, want only default", got)
 	}
 }

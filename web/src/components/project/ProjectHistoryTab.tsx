@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
@@ -22,6 +22,8 @@ import {
   workflowStepsChangesOf,
   type ChangeGroup,
 } from './project-event-render'
+import { formatDateTime } from '@/lib/datetime-format'
+import { Hint } from '@/components/ui/tooltip'
 
 /**
  * Project history / audit log tab: who did what and when,
@@ -40,7 +42,15 @@ import {
  */
 interface Props {
   projectId: number
+  /** A portal customer's view of their own request: no User filter and no
+   *  member list. Step assignees resolve against `userNames` (the project
+   *  settings' names), else show nothing. */
+  readOnly?: boolean
+  userNames?: Record<number, string>
 }
+
+/** Resolves an assignee id in a step diff to a name, or null. */
+type UserLabel = (id: number) => string | null
 
 // Category filters map to event_type prefixes ("file." matches every file
 // event). The API accepts any prefix, so exact types can be added here later
@@ -77,49 +87,44 @@ function ChangesCell({
   event,
   expanded,
   onToggleExpanded,
+  userLabel,
 }: {
   event: ProjectEvent
   expanded: boolean
   onToggleExpanded: () => void
+  userLabel: UserLabel
 }) {
-  // Assignee ids in workflow-step payloads resolve against the members list.
-  // Cached by react-query (the tab's user filter already fetches it), so this
-  // per-row hook costs a cache subscription, not a request.
-  const { data: members } = useQuery({ queryKey: queryKeys.members.all, queryFn: listMembers })
   const flat = changesOf(event)
   const groups = flat
     ? flatChangeGroups(flat)
     : event.event_type === 'project.workflow_steps_set'
-      ? workflowStepsChangesOf(event, (id) => {
-          const m = members?.find((m) => m.id === id)
-          return m ? m.name || m.email : null
-        })
+      ? workflowStepsChangesOf(event, userLabel)
       : null
   if (!groups || groups.length === 0) return <span className="text-gray-300 dark:text-gray-600">—</span>
   return (
     <div className="relative">
       <dl className="space-y-0.5" data-testid="event-changes">
         {groups.map((g, gi) => (
-          <div
-            key={gi}
-            // Collapsed: one line per change, ellipsized (hover title shows the
-            // full text). Expanded: the wide column, wrap freely.
-            className={expanded ? 'text-xs' : 'overflow-hidden text-ellipsis whitespace-nowrap text-xs'}
-            title={expanded ? undefined : changeGroupText(g)}
-          >
-            <dt className="inline font-medium text-gray-500 dark:text-gray-400">{g.label}: </dt>
-            <dd className="inline text-gray-700 dark:text-gray-300">
-              {g.entries.map((e, ei) => (
-                <span key={ei}>
-                  {ei > 0 && <span className="text-gray-400">, </span>}
-                  {e.field && <span className="text-gray-500 dark:text-gray-400">{e.field} </span>}
-                  <span className="line-through opacity-60">{formatChangeValue(e.from)}</span>
-                  <span className="mx-1 text-gray-400">→</span>
-                  <span>{formatChangeValue(e.to)}</span>
-                </span>
-              ))}
-            </dd>
-          </div>
+          <Hint key={gi} label={expanded ? undefined : changeGroupText(g)}>
+            <div
+              // Collapsed: one line per change, ellipsized (the hover hint shows the
+              // full text). Expanded: the wide column, wrap freely.
+              className={expanded ? 'text-xs' : 'overflow-hidden text-ellipsis whitespace-nowrap text-xs'}
+            >
+              <dt className="inline font-medium text-gray-500 dark:text-gray-400">{g.label}: </dt>
+              <dd className="inline text-gray-700 dark:text-gray-300">
+                {g.entries.map((e, ei) => (
+                  <span key={ei}>
+                    {ei > 0 && <span className="text-gray-400">, </span>}
+                    {e.field && <span className="text-gray-500 dark:text-gray-400">{e.field} </span>}
+                    <span className="line-through opacity-60">{formatChangeValue(e.from)}</span>
+                    <span className="mx-1 text-gray-400">→</span>
+                    <span>{formatChangeValue(e.to)}</span>
+                  </span>
+                ))}
+              </dd>
+            </div>
+          </Hint>
         ))}
       </dl>
       <Button
@@ -132,7 +137,7 @@ function ChangesCell({
         }}
         aria-pressed={expanded}
         aria-label={expanded ? 'Collapse changes column' : 'Expand changes column'}
-        title={expanded ? 'Collapse changes column' : 'Expand changes column'}
+        tooltip={expanded ? 'Collapse changes column' : 'Expand changes column'}
         data-testid="history-changes-toggle"
         // Revealed on row hover (the row is a `group` via rowClassName) or on
         // keyboard focus — no reserved space, it floats over the cell corner.
@@ -152,7 +157,7 @@ function ChangesCell({
 // Two width presets: the default layout, and a changes-focused one (toggled
 // from any Changes cell) that shrinks everything else so a long diff reads in
 // full. table-fixed stretches both proportionally on wider windows.
-function buildColumns(changesExpanded: boolean, onToggleChanges: () => void): ColumnDef<ProjectEvent>[] {
+function buildColumns(changesExpanded: boolean, onToggleChanges: () => void, userLabel: UserLabel): ColumnDef<ProjectEvent>[] {
   // In the changes-focused layout the de-emphasized text cells clamp to one
   // ellipsized line each (full value on hover via title) instead of wrapping
   // into tall rows at their narrow widths.
@@ -167,14 +172,15 @@ function buildColumns(changesExpanded: boolean, onToggleChanges: () => void): Co
       // overflowing; in the changes-focused layout every badge truncates.
       size: changesExpanded ? 64 : 98,
       cell: ({ row }) => (
-        <Badge
-          variant="outline"
-          className="max-w-full truncate"
-          title={categoryOf(row.original.event_type)}
-          data-testid="event-type-badge"
-        >
-          {categoryOf(row.original.event_type)}
-        </Badge>
+        <Hint label={categoryOf(row.original.event_type)}>
+          <Badge
+            variant="outline"
+            className="max-w-full truncate"
+            data-testid="event-type-badge"
+          >
+            {categoryOf(row.original.event_type)}
+          </Badge>
+        </Hint>
       ),
     },
     {
@@ -208,7 +214,7 @@ function buildColumns(changesExpanded: boolean, onToggleChanges: () => void): Co
       // ratio; focused: Changes takes the lion's share.
       size: changesExpanded ? 480 : 200,
       cell: ({ row }) => (
-        <ChangesCell event={row.original} expanded={changesExpanded} onToggleExpanded={onToggleChanges} />
+        <ChangesCell event={row.original} expanded={changesExpanded} onToggleExpanded={onToggleChanges} userLabel={userLabel} />
       ),
     },
     {
@@ -223,12 +229,16 @@ function buildColumns(changesExpanded: boolean, onToggleChanges: () => void): Co
         if (actor?.name && actor.email) {
           return (
             <div className="min-w-0">
-              <span className={`block text-sm font-medium text-gray-900 dark:text-gray-100 ${clamp || 'break-words'}`} title={actor.name}>
-                {actor.name}
-              </span>
-              <span className={`block text-xs text-gray-500 dark:text-gray-400 ${clamp || 'break-all'}`} title={actor.email}>
-                {actor.email}
-              </span>
+              <Hint label={actor.name}>
+                <span className={`block text-sm font-medium text-gray-900 dark:text-gray-100 ${clamp || 'break-words'}`}>
+                  {actor.name}
+                </span>
+              </Hint>
+              <Hint label={actor.email}>
+                <span className={`block text-xs text-gray-500 dark:text-gray-400 ${clamp || 'break-all'}`}>
+                  {actor.email}
+                </span>
+              </Hint>
             </div>
           )
         }
@@ -247,41 +257,43 @@ function buildColumns(changesExpanded: boolean, onToggleChanges: () => void): Co
       size: changesExpanded ? 100 : 165,
       cell: ({ row }) => {
         const iso = row.original.created_at
-        const when = new Date(iso).toLocaleString(undefined, {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        })
+        const when = formatDateTime(iso)
         return (
-          <time className="block truncate text-xs text-gray-500 dark:text-gray-400" dateTime={iso} title={iso}>
-            {when}
-          </time>
+          <Hint label={iso}>
+            <time className="block truncate text-xs text-gray-500 dark:text-gray-400" dateTime={iso}>
+              {when}
+            </time>
+          </Hint>
         )
       },
     },
   ]
 }
 
-export function ProjectHistoryTab({ projectId }: Props) {
+export function ProjectHistoryTab({ projectId, readOnly = false, userNames }: Props) {
   const [params] = useSearchParams()
   const typeFilter = params.get('evtype') ?? ''
-  const actorFilter = Number(params.get('evactor')) || 0
+  const actorFilter = readOnly ? 0 : Number(params.get('evactor')) || 0
+
+  const { setParam, clearParams } = useUrlParamSetters()
+
+  // Members feed the user filter and name the assignees in step diffs. A
+  // manager reads them (same gate as /api/members); a customer's view names
+  // assignees from the project settings instead.
+  const { data: members } = useQuery({ queryKey: queryKeys.members.all, queryFn: listMembers, enabled: !readOnly })
+  const userLabel = useCallback<UserLabel>((id) => {
+    if (readOnly) return userNames?.[id] || null
+    const m = members?.find((m) => m.id === id)
+    return m ? m.name || m.email : null
+  }, [readOnly, userNames, members])
 
   // Changes-focused layout (toggled from any Changes cell): the Changes
   // column widens, everything else clamps to one ellipsized line.
   const [changesExpanded, setChangesExpanded] = useState(false)
   const columns = useMemo(
-    () => buildColumns(changesExpanded, () => setChangesExpanded((v) => !v)),
-    [changesExpanded],
+    () => buildColumns(changesExpanded, () => setChangesExpanded((v) => !v), userLabel),
+    [changesExpanded, userLabel],
   )
-
-  const { setParam, clearParams } = useUrlParamSetters()
-
-  // Members feed the user filter. The tab is manager-gated (same as
-  // /api/members), so this never 403s for someone who can see it.
-  const { data: members } = useQuery({ queryKey: queryKeys.members.all, queryFn: listMembers })
 
   const {
     data,
@@ -337,7 +349,7 @@ export function ProjectHistoryTab({ projectId }: Props) {
             </>
           )}
         />
-        <FilterChip
+        {!readOnly && <FilterChip
           label="User"
           value={actorLabel}
           testId="history-filter-user"
@@ -357,7 +369,7 @@ export function ProjectHistoryTab({ projectId }: Props) {
               ))}
             </>
           )}
-        />
+        />}
         {/* One update for both keys: setParam twice in a row would start both
             writes from the same URL, and the second would re-add the key the
             first removed. */}

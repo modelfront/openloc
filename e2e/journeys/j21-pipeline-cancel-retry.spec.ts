@@ -5,7 +5,7 @@
  *   - Concurrent pre-translate on 3 files in parallel — each independent
  *   - DELETE-after-complete cleans up translations + cancels asynq task
  *   - DELETE on a never-translated job is a clean no-op (no zombie state)
- *   - Engine-level failure (an engine that cannot write the job's target)
+ *   - Engine-level failure (the router's engine is switched off)
  *     surfaces as `pipeline_status='failed'` + `error_message` populated
  *     (a failure is never silent)
  *
@@ -58,7 +58,8 @@ const RUN_ID = Date.now();
 
 let projectId: number;
 let mtEngineId: number;
-let badEngineId: number; // libretranslate, which writes no Arabic — used in Phase D
+let badEngineId: number; // a switched-off mock engine — used in Phase D
+const BAD_ENGINE_NAME = `J21 SwitchedOff ${RUN_ID}`;
 const fileIds: number[] = [];
 const jobIds: number[] = [];
 
@@ -306,41 +307,41 @@ test.describe.serial("J21 — Pipeline Cancel + Retry + Concurrent Jobs", () => 
   //
   // A failure must never be silent — no job stuck "queued" with no error.
   // When translate raises an error, the job ends in pipeline_status='failed'
-  // with error_message populated. We trigger it by sending the job a target
-  // language the engine does not write — the MT phase refuses the pair before
-  // it sends anything, propagates an error, and the job ends 'failed'.
+  // with error_message populated. We trigger it by routing the job to an
+  // engine that is switched off — the MT phase refuses to run it before it
+  // sends anything, propagates an error, and the job ends 'failed'.
   // ════════════════════════════════════════════════════════════════════════
 
-  test("D1: setup a libretranslate engine, which cannot write Arabic", async ({ page }) => {
+  test("D1: setup a mock engine that is switched off", async ({ page }) => {
     await login(page);
     const headers = await authHeader(page);
 
     // The endpoint is whatever this deployment supplies: `api_url` is not a
     // request field for an MT engine, so an engine cannot be pointed at a host
-    // of the test's choosing. The engine below is therefore a WORKING one, and
-    // the failure D2 wants comes from the language, not the address.
+    // of the test's choosing. The engine below is therefore one that WOULD
+    // work, and the failure D2 wants comes from its Enabled switch, not the
+    // address.
     const res = await page.request.post(`${API}/api/mt-engines`, {
       headers,
       data: {
-        name: `J21 NoArabic ${RUN_ID}`,
-        engine_type: "libretranslate",
+        name: BAD_ENGINE_NAME,
+        engine_type: "mock",
+        enabled: false,
       },
     });
-    expect(res.ok(), `D1: create libretranslate engine: ${res.status()}`).toBe(true);
-    badEngineId = (await res.json()).data.id;
+    expect(res.ok(), `D1: create switched-off mock engine: ${res.status()}`).toBe(true);
+    const created = (await res.json()).data;
+    expect(created.enabled, "D1: the engine must be stored switched off").toBe(false);
+    badEngineId = created.id;
   });
 
-  test("D2: route the project through an engine that cannot write its target, upload a fresh file, trigger translate → job ends 'failed' with non-empty error_message", async ({ page }) => {
+  test("D2: route the project through a switched-off engine, upload a fresh file, trigger translate → job ends 'failed' with non-empty error_message", async ({ page }) => {
     await login(page);
     const headers = await authHeader(page);
 
-    // Through the router's DEFAULT, not a rule. A rule names one target
-    // language and one engine, both known at save time, so saving a rule for a
-    // language the engine cannot write is refused outright.
-    // The default answers for every language no rule names, so there is nothing
-    // to check it against until a project supplies its targets — which is how a
-    // job still reaches an engine that cannot write its target, the failure
-    // this section is about.
+    // A router saves with a switched-off engine as its default: the engine's
+    // state is read when a job runs, which is how a job reaches an engine
+    // that cannot run, the failure this section is about.
     // "Journey router " prefix on purpose: cleanup retires only routers named
     // that way, so a hand-built one needs it too or it outlives the run.
     const badRouterId = await createMTRouterViaAPI(page, {
@@ -365,7 +366,7 @@ test.describe.serial("J21 — Pipeline Cancel + Retry + Concurrent Jobs", () => 
     const jobs = (await jobsRes.json()).data as Array<{ id: number; file_id: number }>;
     const failJob = jobs.find((j) => j.file_id === fileId)!;
 
-    // Wait for failure. A refused pair fails the same way on every attempt, so
+    // Wait for failure. A switched-off engine fails the same way on every attempt, so
     // the worker fails the job on the first one instead of retrying through
     // asynq's 1m/2m/4m backoff. Generous 60s budget.
     const final = await pollJob(page.request, headers, failJob.id,
@@ -374,7 +375,7 @@ test.describe.serial("J21 — Pipeline Cancel + Retry + Concurrent Jobs", () => 
     );
 
     expect(final.pipeline_status,
-      `D2: job whose engine cannot write its target must end 'failed', not 'completed' or stuck 'queued'. ` +
+      `D2: job whose engine is switched off must end 'failed', not 'completed' or stuck 'queued'. ` +
       `Got pipeline_status=${final.pipeline_status}. A 'completed' status here means the engine error was swallowed; ` +
       `a 'queued' status with a "Retrying" step means the refusal is being retried instead of failing at once.`,
     ).toBe("failed");
@@ -387,9 +388,9 @@ test.describe.serial("J21 — Pipeline Cancel + Retry + Concurrent Jobs", () => 
     expect(typeof final.error_message,
       "D2: error_message must be a string, not an object",
     ).toBe("string");
-    expect(final.error_message.length,
-      "D2: error_message string must be non-empty after stringification",
-    ).toBeGreaterThan(0);
+    expect(final.error_message,
+      "D2: error_message must name the engine that could not run",
+    ).toContain(BAD_ENGINE_NAME);
     // The editor and the task matrix offer Re-run only when the job says
     // which automation failed.
     expect(final.failed_phase,

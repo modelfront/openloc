@@ -135,15 +135,46 @@ func TestSPAHandler_HashedAssetImmutable(t *testing.T) {
 	}
 }
 
+// The editor fetches the word segmenter as a content-hashed /assets/…wasm:
+// it must come as application/wasm (WebAssembly.compileStreaming refuses any
+// other type) with the one-year cache of the other bundles.
+func TestSPAHandler_ServesWasmAsApplicationWasm(t *testing.T) {
+	dir := writeStaticDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "assets", "wordseg-abc123.wasm"), []byte("\x00asm\x01\x00\x00\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	addSPAHandler(r, dir, nil)
+
+	rec := doGet(t, r, "/assets/wordseg-abc123.wasm")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wasm asset: got %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/wasm" {
+		t.Errorf("wasm asset Content-Type = %q, want application/wasm", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") || !strings.Contains(cc, "max-age=31536000") {
+		t.Errorf("wasm asset Cache-Control = %q, want immutable + max-age=31536000", cc)
+	}
+}
+
+// writeAppStaticDir is writeStaticDir with an index.html shaped like the
+// built app's, which docseo fills in on a documentation host.
+func writeAppStaticDir(t *testing.T) (dir, index string) {
+	t.Helper()
+	dir = writeStaticDir(t)
+	index = "<!doctype html><html><head><title>OpenLoc</title></head><body><div id=\"root\"></div><script src=\"/assets/app-abc123.js\"></script></body></html>"
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, index
+}
+
 // docsHostRouter serves the built SPA with the documentation sites on
 // docs.example.com and developer.example.com.
 func docsHostRouter(t *testing.T) (chi.Router, string) {
 	t.Helper()
-	dir := writeStaticDir(t)
-	index := "<!doctype html><html><head><title>OpenLoc</title></head><body><div id=\"root\"></div><script src=\"/assets/app-abc123.js\"></script></body></html>"
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(index), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir, index := writeAppStaticDir(t)
 	docs, err := productdocs.Default()
 	if err != nil {
 		t.Fatal(err)

@@ -46,6 +46,13 @@ func xliffRichToXML(rich string) string {
 		if rich[i] == '<' {
 			if m := xliffRichTagRE.FindStringSubmatch(rich[i:]); m != nil && richTagAllowed(m, opaque) {
 				closing, name, selfClose := m[1] == "/", m[2], m[4] == "/"
+				if !closing && !selfClose && isEmptyInlineElement(name) && strings.HasPrefix(rich[i+len(m[0]):], "</"+name+">") {
+					// Stored as <x id="1"></x>; written as the empty element
+					// the file has, <x id="1"/>.
+					writeRichTag(&b, false, name, m[3], true)
+					i += len(m[0]) + len("</"+name+">")
+					continue
+				}
 				writeRichTag(&b, closing, name, m[3], selfClose)
 				switch {
 				case closing && len(opaque) > 0 && opaque[len(opaque)-1] == name:
@@ -69,6 +76,52 @@ func xliffRichToXML(rich string) string {
 		i = end
 	}
 	return b.String()
+}
+
+// balancedInlineTags reports whether every inline tag in rich is closed, in
+// order, as the tokenizer of xliffRichToXML reads them: a run it can write as
+// well-formed XML.
+func balancedInlineTags(rich string) bool {
+	var open []string
+	for i := 0; i < len(rich); i++ {
+		if rich[i] != '<' {
+			continue
+		}
+		m := xliffRichTagRE.FindStringSubmatch(rich[i:])
+		if m == nil || !richTagAllowed(m, opaqueOf(open)) {
+			continue
+		}
+		closing, name, selfClose := m[1] == "/", m[2], m[4] == "/"
+		switch {
+		case selfClose:
+		case closing:
+			if len(open) == 0 || open[len(open)-1] != name {
+				return false
+			}
+			open = open[:len(open)-1]
+		default:
+			open = append(open, name)
+		}
+		i += len(m[0]) - 1
+	}
+	return len(open) == 0
+}
+
+// opaqueOf is the open opaque elements of an open-tag stack, innermost last.
+func opaqueOf(open []string) []string {
+	var out []string
+	for _, name := range open {
+		if isOpaqueInlineElement(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// isEmptyInlineElement reports whether an inline element never has content
+// (XLIFF 1.2 <x/>, <bx/>, <ex/>).
+func isEmptyInlineElement(name string) bool {
+	return name == "x" || name == "bx" || name == "ex"
 }
 
 // richTagAllowed limits markup inside opaque content to <sub> and the closing

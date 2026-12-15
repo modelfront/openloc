@@ -13,6 +13,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type searchPage struct {
@@ -58,7 +59,7 @@ func seedSearchEntries(t *testing.T, q db.Querier, tmID int64, pairs [][2]string
 func TestIntegrationTMEntrySearch_Options(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SearchCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "search@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Search TM")
@@ -73,6 +74,8 @@ func TestIntegrationTMEntrySearch_Options(t *testing.T) {
 		{"5000 items", "5000 articles"},
 		{"The server is down", "Le serveur est en panne"},
 		{"servers", "serveurs"},
+		{"We need help", "Necesitamos ayuda"},
+		{"It needs a reset", "Necesita un reinicio"},
 	})
 
 	cases := []struct {
@@ -106,6 +109,18 @@ func TestIntegrationTMEntrySearch_Options(t *testing.T) {
 			url.Values{"q": {"hello|servers"}, "regex": {"true"}, "exact": {"true"}}, []string{"hello", "servers"}},
 		{"regex + case sensitive",
 			url.Values{"q": {"^h"}, "regex": {"true"}, "case_sensitive": {"true"}}, []string{"hello"}},
+		{"whole word: a word of its own, not inside a longer word",
+			url.Values{"q": {"need"}, "whole_word": {"true"}}, []string{"We need help"}},
+		{"whole word inside a longer field, any case",
+			url.Values{"q": {"HELLO"}, "whole_word": {"true"}}, []string{"Hello world", "Say hello", "hello"}},
+		{"whole word + case sensitive",
+			url.Values{"q": {"Hello"}, "whole_word": {"true"}, "case_sensitive": {"true"}}, []string{"Hello world"}},
+		{"whole word + target scope",
+			url.Values{"q": {"Necesita"}, "whole_word": {"true"}, "scope": {"target"}}, []string{"It needs a reset"}},
+		{"whole word + regex: the whole alternation is a word",
+			url.Values{"q": {"server|need"}, "whole_word": {"true"}, "regex": {"true"}}, []string{"The server is down", "We need help"}},
+		{"whole word + exact: the whole field still has to equal the query",
+			url.Values{"q": {"hello"}, "whole_word": {"true"}, "exact": {"true"}}, []string{"hello"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -121,7 +136,7 @@ func TestIntegrationTMEntrySearch_Options(t *testing.T) {
 func TestIntegrationTMEntrySearch_Pagination(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PageCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "page@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Page TM")
@@ -163,7 +178,7 @@ func TestIntegrationTMEntrySearch_Pagination(t *testing.T) {
 func TestIntegrationTMEntrySearch_BadInput(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "BadCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "bad@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Bad TM")
@@ -244,7 +259,7 @@ func TestIntegrationTMEntrySearch_RegexHelpPatternsWork(t *testing.T) {
 
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "HelpCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "help@test.com", "pass")
 

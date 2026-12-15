@@ -9,3 +9,17 @@ export const isMac =
 // form must add the `+` themselves.
 export const modKey = isMac ? '⌘' : 'Ctrl'
 export const altKey = isMac ? '⌥' : 'Alt'
+
+const MAC_MODIFIERS: Record<string, string> = { mod: '⌘', alt: '⌥', shift: '⇧' }
+const WORD_MODIFIERS: Record<string, string> = { mod: 'Ctrl', alt: 'Alt', shift: 'Shift' }
+
+/**
+ * A shortcut label from its keys, modifiers first ('mod', 'alt', 'shift'):
+ * Mac glyphs written together (`⌘⌥Enter`), elsewhere words joined by `+`
+ * (`Ctrl+Alt+Enter`).
+ */
+export function formatShortcut(keys: string[], mac = isMac): string {
+  return mac
+    ? keys.map(k => MAC_MODIFIERS[k] ?? k).join('')
+    : keys.map(k => WORD_MODIFIERS[k] ?? k).join('+')
+}

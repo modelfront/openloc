@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/publicapi"
 	"openloc/internal/stepround"
 	"openloc/internal/testutil"
@@ -55,15 +57,43 @@ func TestIntegrationV1_SegmentsAndComments(t *testing.T) {
 		t.Fatalf("approved filter = %+v", got)
 	}
 
-	rec = c.do(http.MethodPost, seg+"/comments", map[string]any{"content": "Is this formal enough?"}, f.key(t, "linguist"))
+	rec = c.do(http.MethodPost, seg+"/comments", map[string]any{"content": "Is this formal enough?",
+		"anchor": map[string]any{"side": "target", "start": 0, "end": 5, "quote": "Hallo"}}, f.key(t, "linguist"))
 	wantStatus(t, rec, http.StatusCreated)
 	mine := testutil.DecodeData[publicapi.Comment](t, rec)
+	if mine.Anchor == nil || mine.Anchor.Quote != "Hallo" || mine.Anchor.Side != "target" {
+		t.Fatalf("anchor = %+v", mine.Anchor)
+	}
+
+	// A reply joins the thread; the thread is resolved, then reopened.
+	owner := f.users["owner"]
+	rec = c.do(http.MethodPost, seg+"/comments", map[string]any{"content": fmt.Sprintf("Yes, @[user:%d] agrees", owner.ID), "parent_id": mine.ID}, f.key(t, "admin"))
+	wantStatus(t, rec, http.StatusCreated)
+	reply := testutil.DecodeData[publicapi.Comment](t, rec)
+	if reply.ParentID == nil || *reply.ParentID != mine.ID {
+		t.Fatalf("reply = %+v", reply)
+	}
+	if len(reply.Mentions) != 1 || reply.Mentions[0].ID != owner.ID || reply.Mentions[0].Name != owner.Name {
+		t.Fatalf("the created comment must name its mention: %+v", reply.Mentions)
+	}
+	rec = c.do(http.MethodPost, seg+"/comments", map[string]any{"content": "Stray", "parent_id": 999999999}, f.key(t, "admin"))
+	wantStatus(t, rec, http.StatusNotFound)
+	rec = c.do(http.MethodPost, fmt.Sprintf("%s/comments/%d/resolve", seg, mine.ID), nil, f.key(t, "admin"))
+	wantStatus(t, rec, http.StatusNoContent)
 
 	rec = c.do(http.MethodGet, seg+"/comments", nil, f.key(t, "admin"))
 	wantStatus(t, rec, http.StatusOK)
-	if got := testutil.DecodeData[[]publicapi.Comment](t, rec); len(got) != 2 {
+	got := testutil.DecodeData[[]publicapi.Comment](t, rec)
+	if len(got) != 3 {
 		t.Fatalf("comments = %+v", got)
 	}
+	for _, cm := range got {
+		if cm.ID == mine.ID && (cm.ResolvedAt == nil || cm.ResolvedByName == nil) {
+			t.Fatalf("resolved thread = %+v", cm)
+		}
+	}
+	rec = c.do(http.MethodPost, fmt.Sprintf("%s/comments/%d/reopen", seg, mine.ID), nil, f.key(t, "linguist"))
+	wantStatus(t, rec, http.StatusNoContent)
 
 	// Someone else's comment cannot be deleted; your own can.
 	rec = c.do(http.MethodDelete, fmt.Sprintf("%s/comments/%d", seg, f.ids["commentID"]), nil, f.key(t, "linguist"))
@@ -84,6 +114,10 @@ func TestIntegrationV1_SegmentMustBelongToJob(t *testing.T) {
 	}, f.key(t, "owner"))
 	wantStatus(t, rec, http.StatusCreated)
 	p := testutil.DecodeData[publicapi.Project](t, rec)
+	// The project list's Platform filter files it under API.
+	if got, err := f.q.GetProject(context.Background(), db.GetProjectParams{ID: p.ID, TenantID: f.tenant.ID}); err != nil || got.CreatedVia != "api" {
+		t.Errorf("created_via = %q (err %v), want api", got.CreatedVia, err)
+	}
 	rec = f.client.upload(fmt.Sprintf("/api/v1/projects/%d/files", p.ID), "a.txt", "One.\n", f.key(t, "owner"))
 	wantStatus(t, rec, http.StatusCreated)
 	rec = f.client.do(http.MethodGet, fmt.Sprintf("/api/v1/projects/%d/jobs", p.ID), nil, f.key(t, "owner"))
@@ -303,7 +337,8 @@ func TestIntegrationV1_SegmentsPreviousStep(t *testing.T) {
 	}
 
 	// Another organization's key sees nothing of this job.
-	other := newFixture(t, q, router, "PrevStepOther")
-	rec = c.do(http.MethodGet, base, nil, other.key(t, "owner"))
+	elsewhere := testutil.SeedTenant(t, q, "PrevStepOther")
+	owner := testutil.SeedUser(t, q, elsewhere.ID, "owner@prevstepother.example.com", "pass")
+	rec = c.do(http.MethodGet, base, nil, testutil.SeedAPIToken(t, q, elsewhere.ID, owner.ID, "write", time.Hour))
 	wantStatus(t, rec, http.StatusNotFound)
 }

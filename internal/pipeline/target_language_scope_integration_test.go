@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -18,7 +19,7 @@ var otherTargets = []string{"de", "es", "it"}
 // The TM and MT phases of a file with four target languages read only the rows
 // of the language they translate.
 func TestIntegrationTranslateFile_ReadsOnlyItsTargetLanguage(t *testing.T) {
-	_, q, cleanup := testutil.SetupTestDB(t)
+	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -35,7 +36,7 @@ func TestIntegrationTranslateFile_ReadsOnlyItsTargetLanguage(t *testing.T) {
 	}
 
 	cpool, log := testutil.CountingPool(t)
-	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil)
+	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 	log.Reset()
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -54,8 +55,8 @@ func TestIntegrationTranslateFile_ReadsOnlyItsTargetLanguage(t *testing.T) {
 // The QE+APE step of a file with four target languages reads only the rows of
 // the job's language.
 func TestIntegrationRunAIStep_ReadsOnlyItsTargetLanguage(t *testing.T) {
-	srv := usageStub(t, func(string) string { return `"approved":true,"score":95` })
-	e := newAIUsageEnv(t, srv.URL)
+	engines := usageStub(t, func(string) string { return `"approved":true,"score":95` })
+	e := newAIUsageEnv(t, engines)
 	ctx := context.Background()
 
 	// The env seeds one fr segment; add two more, every segment MT-filled in
@@ -85,8 +86,8 @@ func TestIntegrationRunAIStep_ReadsOnlyItsTargetLanguage(t *testing.T) {
 	testutil.SeedAIJobStepWithRouter(t, e.q, e.project.SettingsProfileID, job.ID, routerID)
 
 	cpool, log := testutil.CountingPool(t)
-	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil)
-	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, nil); err != nil {
+	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil).SetMTIntegrations(mttest.Integrations{})
+	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(e.pool, engines)); err != nil {
 		t.Fatalf("ConfigureAI: %v", err)
 	}
 	log.Reset()
@@ -102,10 +103,11 @@ func TestIntegrationRunAIStep_ReadsOnlyItsTargetLanguage(t *testing.T) {
 	}
 }
 
-// The TM phase sets the trigram threshold once per chunk of segments, not
-// once per fuzzy lookup in a transaction of its own.
-func TestIntegrationTranslateFile_FuzzyLookupsShareATransaction(t *testing.T) {
-	_, q, cleanup := testutil.SetupTestDB(t)
+// The TM phase looks up a whole window of segments in one search of the
+// index, not one search per segment and TM, and reads no candidate rows
+// when nothing matches.
+func TestIntegrationTranslateFile_FuzzyLookupsAreOneSearchPerWindow(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -122,19 +124,18 @@ func TestIntegrationTranslateFile_FuzzyLookupsShareATransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ts := tmSearch(t, pool)
+	finder := &countingFinder{inner: ts.Client}
 	cpool, log := testutil.CountingPool(t)
-	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil)
+	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(finder, ts.Index)
 	log.Reset()
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseTM: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
-	if c := log.Count("FuzzyLookupTM"); c < len(sources)-1 {
-		t.Fatalf("FuzzyLookupTM ran %d times, want one per unmatched segment", c)
+	if finder.calls != 1 || finder.lookups != len(sources) {
+		t.Fatalf("%d searches with %d lookups, want 1 search with one lookup per segment (%d)", finder.calls, finder.lookups, len(sources))
 	}
-	if c := log.Count("SetTrgmSimilarityThreshold"); c > 1 {
-		t.Errorf("threshold set %d times for %d lookups, want once per chunk", c, len(sources))
-	}
-	if c := log.CountPrefix("BEGIN"); c > 5 {
-		t.Errorf("%d transactions for %d fuzzy lookups, want one per chunk", c, len(sources))
+	if c := log.Count("GetTMEntriesByIDs"); c != 0 {
+		t.Errorf("read candidate rows %d times though nothing matched", c)
 	}
 }

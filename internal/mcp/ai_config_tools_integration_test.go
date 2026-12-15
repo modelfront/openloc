@@ -27,6 +27,8 @@ func TestIntegrationMCPAssembleAIWorkflow(t *testing.T) {
 	// A provider connection is the one piece MCP cannot create — it holds an
 	// API key. Seed it the way AI settings would.
 	tokenID := seedVendorToken(t, f, "claude")
+	// An assistant key serves only the chat: it is never offered for an engine.
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "claude", "Chat", "ENC(chat)", "")
 
 	var conns struct {
 		Connections []struct {
@@ -38,8 +40,8 @@ func TestIntegrationMCPAssembleAIWorkflow(t *testing.T) {
 	if isErr, text := callTool(t, s, "openloc_list_ai_connections", map[string]any{}, &conns); isErr {
 		t.Fatalf("list_ai_connections failed: %s", text)
 	}
-	if len(conns.Connections) == 0 {
-		t.Fatal("the seeded connection is not listed")
+	if len(conns.Connections) != 1 || conns.Connections[0].TokenID != tokenID {
+		t.Fatalf("connections = %+v, want only the engine key %d", conns.Connections, tokenID)
 	}
 	if len(conns.Connections[0].Models) == 0 {
 		t.Fatal("connection lists no models, so create_ai_engine has nothing to pick")
@@ -175,6 +177,10 @@ func TestIntegrationMCPAssembleAIWorkflow(t *testing.T) {
 	}
 	if !proj.WorkflowApplied {
 		t.Fatal("workflow_applied false — the created workflow did not reach the project")
+	}
+	// The project list's Platform filter files it under MCP.
+	if p, err := f.q.GetProject(ctx, db.GetProjectParams{ID: proj.ProjectID, TenantID: f.tenantA.ID}); err != nil || p.CreatedVia != "mcp" {
+		t.Errorf("created_via = %q (err %v), want mcp", p.CreatedVia, err)
 	}
 
 	// And it really landed in this tenant, not just in the response.
@@ -428,6 +434,7 @@ func seedVendorToken(t *testing.T, f *fixture, provider string) int64 {
 		t.Fatalf("seed connection: %v", err)
 	}
 	tok, err := f.q.CreateVendorToken(ctx, db.CreateVendorTokenParams{
+		Purpose:  "engine",
 		VendorID: vendor.ID, ConnectionID: conn.ID, Name: provider + " key",
 		ApiKeyEncrypted: "placeholder", KeyLast4: "1234",
 	})

@@ -14,14 +14,14 @@ vi.mock('@/api', async () => {
   return { ...actual, createIssue: vi.fn(), getAppConfig: vi.fn(), listChatModels: vi.fn(), fetchChatScreenshot: vi.fn() }
 })
 
-import { ApiError, createIssue, fetchChatScreenshot, getAppConfig, listChatModels, type ChatModelInfo, type Issue } from '@/api'
+import { ApiError, createIssue, fetchChatScreenshot, getAppConfig, listChatModels, type ChatModelInfo, type ReportedIssue } from '@/api'
 import { CHAT_PROMPT_EVENT, type ChatPromptDetail } from '@/lib/chat-bus'
 import { queryKeys } from '@/lib/query-keys'
 import { clearActionTrail, recordTrail } from '@/lib/action-trail'
 import { clearHeldRecording, heldRecording, startRecording } from '@/lib/watch-recording'
 import { ReportIssueDialog, type ReportIssueDefaults } from './ReportIssueDialog'
 
-const ISSUE = { id: 5, title: 'Export does nothing' } as Issue
+const ISSUE = { id: 5, title: 'Export does nothing' } as ReportedIssue
 
 let qc: QueryClient
 function renderDialog(path = '/projects/12/jobs/34/edit?tab=qa', onClose = vi.fn(), defaults?: ReportIssueDefaults) {
@@ -45,7 +45,7 @@ beforeEach(() => {
   vi.mocked(createIssue).mockReset().mockResolvedValue(ISSUE)
   vi.mocked(getAppConfig).mockResolvedValue({
     version: 'abc123', app_url: '', docs_url: '', docs_host: false, developer_url: '', developer_host: false,
-    playground: false, issues: true,
+    playground: false, issues: true, tracker_url: "", issues_team: false, llm_log: false,
   })
 })
 
@@ -64,12 +64,33 @@ describe('ReportIssueDialog', () => {
     await userEvent.click(screen.getByTestId('report-issue-submit'))
     expect(await screen.findByText('Add a short title.')).toBeInTheDocument()
     expect(screen.getByText('Describe what happened.')).toBeInTheDocument()
+    expect(screen.getByText('Pick a priority.')).toBeInTheDocument()
     expect(createIssue).not.toHaveBeenCalled()
+  })
+
+  // No priority is picked for the reporter: every kind needs one.
+  it('asks every kind for a priority, with none picked at first', async () => {
+    renderDialog()
+    await userEvent.click(screen.getByRole('radio', { name: /Feature request/ }))
+    for (const p of ['low', 'medium', 'high']) {
+      expect(screen.getByTestId(`report-issue-priority-${p}`)).toHaveAttribute('aria-checked', 'false')
+    }
+    await userEvent.type(screen.getByTestId('report-issue-title'), 'Bulk export')
+    await userEvent.type(screen.getByTestId('report-issue-description'), 'Export every job at once.')
+    await userEvent.click(screen.getByTestId('report-issue-submit'))
+    expect(await screen.findByText('Pick a priority.')).toBeInTheDocument()
+    expect(createIssue).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByTestId('report-issue-priority-low'))
+    await userEvent.click(screen.getByTestId('report-issue-submit'))
+    await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(createIssue).mock.calls[0][0]).toMatchObject({ kind: 'feature_request', priority: 'low' })
   })
 
   it('sends a bug with its severity, area, text, context and files, then closes', async () => {
     const onClose = renderDialog()
     await userEvent.click(screen.getByRole('radio', { name: /Critical/ }))
+    await userEvent.click(screen.getByTestId('report-issue-priority-high'))
     await userEvent.type(screen.getByTestId('report-issue-title'), 'Export does nothing')
     await userEvent.type(screen.getByTestId('report-issue-description'), 'I click Export and nothing happens.')
     const shot = new File(['png'], 'screen.png', { type: 'image/png' })
@@ -80,7 +101,7 @@ describe('ReportIssueDialog', () => {
     await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1))
     const sent = vi.mocked(createIssue).mock.calls[0][0]
     expect(sent).toMatchObject({
-      kind: 'bug', severity: 'critical', area: 'other',
+      kind: 'bug', severity: 'critical', priority: 'high', areas: [],
       // The picked image goes in the text where the cursor was; the log does not.
       title: 'Export does nothing', description: 'I click Export and nothing happens.\n![screen.png](upload:0)',
       context: { path: '/projects/12/jobs/34/edit', project_id: 12, job_id: 34 },
@@ -91,9 +112,10 @@ describe('ReportIssueDialog', () => {
 
   // A save that fails must leave the typed text to send again.
   it('stays open while it sends: Cancel is off and Escape does not close it', async () => {
-    let finish: (issue: Issue) => void = () => {}
-    vi.mocked(createIssue).mockReturnValue(new Promise<Issue>(resolve => { finish = resolve }))
+    let finish: (issue: ReportedIssue) => void = () => {}
+    vi.mocked(createIssue).mockReturnValue(new Promise<ReportedIssue>(resolve => { finish = resolve }))
     const onClose = renderDialog()
+    await userEvent.click(screen.getByTestId('report-issue-priority-high'))
     await userEvent.type(screen.getByTestId('report-issue-title'), 'Export does nothing')
     await userEvent.type(screen.getByTestId('report-issue-description'), 'I click Export and nothing happens.')
     await userEvent.click(screen.getByTestId('report-issue-submit'))
@@ -111,7 +133,7 @@ describe('ReportIssueDialog', () => {
   it("sends the assistant's check without showing it to the reporter", async () => {
     const verification = { result: 'verified' as const, note: 'The job has 120 segments.', token: 'tok' }
     renderDialog(undefined, vi.fn(), {
-      kind: 'bug', title: 'Editor stops at 100', description: 'It does.', fromAssistant: true, verification,
+      kind: 'bug', priority: 'medium', title: 'Editor stops at 100', description: 'It does.', fromAssistant: true, verification,
     })
     expect(screen.getByTestId('report-issue-dialog')).not.toHaveTextContent('Verified')
     expect(screen.getByTestId('report-issue-dialog')).not.toHaveTextContent(verification.note)
@@ -127,6 +149,7 @@ describe('ReportIssueDialog', () => {
     renderDialog()
     await userEvent.click(screen.getByTestId('report-issue-trail-toggle'))
     expect(screen.getByTestId('report-issue-trail-events')).toHaveTextContent('POST /api/projects/12/export failed (500)')
+    await userEvent.click(screen.getByTestId('report-issue-priority-high'))
     await userEvent.type(screen.getByTestId('report-issue-title'), 'Export fails')
     await userEvent.type(screen.getByTestId('report-issue-description'), 'It does.')
     await userEvent.click(screen.getByTestId('report-issue-submit'))
@@ -137,7 +160,7 @@ describe('ReportIssueDialog', () => {
   it("attaches the assistant's screenshots as files the user sees", async () => {
     const shot = new File(['jpeg'], 'screenshot-abc.jpg', { type: 'image/jpeg' })
     vi.mocked(fetchChatScreenshot).mockResolvedValue(shot)
-    renderDialog(undefined, vi.fn(), { title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['abc'] })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['abc'] })
     expect(await screen.findByText('screenshot-abc.jpg')).toBeInTheDocument()
     expect(fetchChatScreenshot).toHaveBeenCalledWith('abc')
     await userEvent.click(screen.getByTestId('report-issue-submit'))
@@ -152,11 +175,11 @@ describe('ReportIssueDialog', () => {
     stop()
     await waitFor(() => expect(heldRecording()).toBeDefined())
 
-    renderDialog(undefined, vi.fn(), { title: 'Export fails', description: 'It does.' })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Export fails', description: 'It does.' })
     expect(screen.queryByTestId('report-issue-recording')).toBeNull()
     cleanup()
 
-    renderDialog(undefined, vi.fn(), { title: 'Export fails', description: 'It does.', fromAssistant: true })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Export fails', description: 'It does.', fromAssistant: true })
     await userEvent.click(screen.getByTestId('report-issue-recording-toggle'))
     expect(screen.getByTestId('report-issue-recording-events')).toHaveTextContent('Clicked “Export”')
     await userEvent.click(screen.getByTestId('report-issue-submit'))
@@ -168,7 +191,7 @@ describe('ReportIssueDialog', () => {
   it('waits for the screenshots from the chat before it sends', async () => {
     let arrive: (f: File) => void = () => {}
     vi.mocked(fetchChatScreenshot).mockReturnValue(new Promise(resolve => { arrive = resolve }))
-    renderDialog(undefined, vi.fn(), { title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['abc'] })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['abc'] })
     const submit = screen.getByTestId('report-issue-submit')
     expect(submit).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(submit)
@@ -182,7 +205,7 @@ describe('ReportIssueDialog', () => {
 
   it('sends without a screenshot that has expired, and says so', async () => {
     vi.mocked(fetchChatScreenshot).mockRejectedValue(new ApiError(404, 'The screenshot is gone.'))
-    renderDialog(undefined, vi.fn(), { title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['gone'] })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['gone'] })
     await waitFor(() => expect(screen.getByTestId('report-issue-submit')).not.toHaveAttribute('aria-disabled', 'true'))
     expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('has expired'))
     expect(toast.error).not.toHaveBeenCalled()
@@ -194,7 +217,7 @@ describe('ReportIssueDialog', () => {
   it('offers to try again when a screenshot from the chat fails to load', async () => {
     vi.mocked(fetchChatScreenshot).mockRejectedValueOnce(new ApiError(500, 'Server error.'))
       .mockResolvedValueOnce(new File(['jpeg'], 'screenshot-abc.jpg', { type: 'image/jpeg' }))
-    renderDialog(undefined, vi.fn(), { title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['abc'] })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Grid is empty', description: 'It is.', screenshotUploadIds: ['abc'] })
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(toast.warning).not.toHaveBeenCalled()
     const [, options] = vi.mocked(toast.error).mock.calls[0] as [string, { action: { label: string; onClick: () => void } }]
@@ -208,7 +231,7 @@ describe('ReportIssueDialog', () => {
     const stop = startRecording(() => {})
     recordTrail({ kind: 'click', target: 'Export' })
     stop()
-    renderDialog(undefined, vi.fn(), { title: 'Export fails', description: 'It does.', fromAssistant: true })
+    renderDialog(undefined, vi.fn(), { priority: 'medium', title: 'Export fails', description: 'It does.', fromAssistant: true })
     await userEvent.click(screen.getByTestId('report-issue-recording-remove'))
     expect(screen.queryByTestId('report-issue-recording')).toBeNull()
     await userEvent.click(screen.getByTestId('report-issue-submit'))
@@ -222,6 +245,7 @@ describe('ReportIssueDialog', () => {
     expect(screen.getByTestId('report-issue-severity')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: /Feature request/ }))
     expect(screen.queryByTestId('report-issue-severity')).toBeNull()
+    await userEvent.click(screen.getByTestId('report-issue-priority-high'))
     await userEvent.type(screen.getByTestId('report-issue-title'), 'Dark mode')
     await userEvent.type(screen.getByTestId('report-issue-description'), 'Please.')
     await userEvent.click(screen.getByTestId('report-issue-submit'))

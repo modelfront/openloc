@@ -13,6 +13,7 @@ package publicapi
 
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
+	"openloc/internal/auth"
 
 	"openloc/internal/ai"
 	"openloc/internal/aiprompt"
@@ -28,6 +29,7 @@ import (
 	"openloc/internal/terminology"
 	"openloc/internal/translation"
 	"openloc/internal/translationmemory"
+	"openloc/internal/workflow"
 )
 
 // Handlers are the app's handler instances the v1 routes delegate to. They
@@ -54,4 +56,8 @@ type Handlers struct {
 	Segmentation *segmentationapi.Handler
 	// SegmentEdit splits and joins a job's segments.
 	SegmentEdit *segmentedit.Service
+	// Auth sets a member's and a vendor org's step and domain limits.
+	Auth *auth.Handler
+	// Workflow lists who a task may go to and serves the filtered views.
+	Workflow *workflow.Handler
 }

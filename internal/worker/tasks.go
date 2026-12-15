@@ -49,6 +49,12 @@ type PipelinePayload struct {
 	Phases         pipeline.TranslatePhases `json:"phases"`
 	TriggeredBy    *int64                   `json:"triggered_by,omitempty"`
 	EnqueuedAt     time.Time                `json:"enqueued_at,omitempty"`
+	// Waited: the run goes on after it waited for its plan's allowance. It
+	// is the same run as before the wait, so EnqueuedAt is the first day's.
+	Waited bool `json:"waited,omitempty"`
+	// Reviewed is, for a comment-only AI step that waited, how far the
+	// earlier days got in its list.
+	Reviewed pipeline.Reviewed `json:"reviewed,omitzero"`
 }
 
 // NewPipelineTask creates an asynq task for a pipeline operation.

@@ -216,3 +216,33 @@ func (f *fixture) lastHistory(t *testing.T, translationID int64) (string, map[st
 	}
 	return kind, details
 }
+
+// A split counts its pieces, and a join the joined segment, the way the file
+// was counted at upload, whatever the organization chose since.
+func TestIntegrationSplitJoin_CountNumbersLikeTheirFile(t *testing.T) {
+	const line = "Wait 30 seconds then press 2 buttons"
+	f := newFileFixture(t, line+"\n", []fileSegment{{"line:1", line}}, map[string][]string{"de": {"Warten"}})
+	// Uploaded while the org counted no numbers; the org counts them now.
+	f.exec(t, `UPDATE files SET count_numbers_as_words = false WHERE id = $1`, f.file.ID)
+	f.exec(t, `UPDATE tenants SET count_numbers_as_words = true WHERE id = $1`, f.tenantID)
+
+	res := f.split(t, "de", f.trs["de"][0].ID, len("Wait 30 seconds"))
+
+	idx := f.index(t, "de")
+	first, second := f.segment(t, idx.SegmentIDs[0]), f.segment(t, idx.SegmentIDs[1])
+	if first.WordCount != 2 || second.WordCount != 3 {
+		t.Errorf("piece word counts %d / %d, want 2 / 3 (the file counts no numbers)", first.WordCount, second.WordCount)
+	}
+
+	// The org now counts no numbers, the file was counted with them.
+	f.exec(t, `UPDATE files SET count_numbers_as_words = true WHERE id = $1`, f.file.ID)
+	f.exec(t, `UPDATE tenants SET count_numbers_as_words = false WHERE id = $1`, f.tenantID)
+	rec := f.join(t, "de", res.TranslationIDs...)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("join = %d %s", rec.Code, rec.Body.String())
+	}
+	idx = f.index(t, "de")
+	if joined := f.segment(t, idx.SegmentIDs[0]); joined.SourceText != line || joined.WordCount != 7 {
+		t.Errorf("joined segment %q has %d words, want the line with 7 (the file counts numbers)", joined.SourceText, joined.WordCount)
+	}
+}

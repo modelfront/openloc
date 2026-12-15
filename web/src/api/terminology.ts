@@ -1,5 +1,6 @@
 import { request, getToken, BASE } from './request';
 import { downloadFrom } from './download';
+import type { SheetMapping, SheetPreviewSheet } from './sheet-import';
 
 // ─── Terminology ───
 
@@ -110,6 +111,13 @@ export interface TermLookupResult {
   term_base_id: number;
   term_base_name: string;
   priority: number;
+  /** With the QA profile's "Match term domain" on: the concept matches the
+   *  project's Domain label and beat another domain for this source term. */
+  preferred?: boolean;
+  /** With "Match term domain" on: another domain's concept for a source term
+   *  the project's domain has. Listed, but QA does not enforce it, so the
+   *  editor neither underlines nor inserts it. */
+  off_domain?: boolean;
 }
 
 export const listTermBases = () =>
@@ -133,19 +141,46 @@ export const updateTermBase = (id: number, name: string, description: string) =>
 export const deleteTermBase = (id: number) =>
   request<void>(`/terminology/${id}`, { method: 'DELETE' });
 
-export type TermImportResult = { imported: number; skipped: number }
+export type TermImportResult = {
+  imported: number
+  skipped: number
+  /** A mapped import that wrote these rows and then had to stop: a sentence
+   *  for the user. */
+  warning?: string
+}
 
-// importTermFile uploads a glossary file (CSV or TBX) to the given endpoint with
-// XHR progress + abort support. importTermCSV/importTermTBX are thin wrappers.
-const importTermFile = (
+/** What a column of an imported spreadsheet holds. */
+export type TermSheetField =
+  | 'source_term' | 'target_term' | 'part_of_speech' | 'definition' | 'example' | 'domain' | 'notes' | 'status'
+
+/** How to read a spreadsheet of terms: one row per concept. */
+export type TermSheetMapping = SheetMapping<TermSheetField> & {
+  /** Splits a term cell that lists several terms ("car; automobile"). */
+  term_separator?: string
+}
+
+export type TermSheetPreviewSheet = SheetPreviewSheet<TermSheetField>
+
+export interface TermSheetPreview {
+  format: 'xlsx' | 'csv'
+  /** A CSV whose header the plain CSV import reads: it needs no mapping. */
+  recognized: boolean
+  sheets: TermSheetPreviewSheet[]
+}
+
+// postTermFile uploads a glossary file to the given endpoint, with any extra
+// form fields, with XHR progress + abort support.
+const postTermFile = <T>(
   baseId: number,
   file: File,
   endpoint: string,
   onUploadProgress?: (pct: number) => void,
-): { promise: Promise<TermImportResult>; abort: () => void } => {
+  fields?: Record<string, string>,
+): { promise: Promise<T>; abort: () => void } => {
   const xhr = new XMLHttpRequest()
-  const promise = new Promise<TermImportResult>((resolve, reject) => {
+  const promise = new Promise<T>((resolve, reject) => {
     const form = new FormData()
+    for (const [name, value] of Object.entries(fields ?? {})) form.append(name, value)
     form.append('file', file)
     xhr.open('POST', `${BASE}/terminology/${baseId}/${endpoint}`)
     const token = getToken()
@@ -189,11 +224,28 @@ export const importTermCSV = (
   if (opts?.source) qs.set('source', opts.source)
   if (opts?.target) qs.set('target', opts.target)
   const suffix = qs.toString() ? `?${qs}` : ''
-  return importTermFile(baseId, file, `import${suffix}`, onUploadProgress)
+  return postTermFile<TermImportResult>(baseId, file, `import${suffix}`, onUploadProgress)
 }
 
 export const importTermTBX = (baseId: number, file: File, onUploadProgress?: (pct: number) => void) =>
-  importTermFile(baseId, file, 'import-tbx', onUploadProgress)
+  postTermFile<TermImportResult>(baseId, file, 'import-tbx', onUploadProgress)
+
+/** Reads the start of an .xlsx or .csv for the mapping step. Stores nothing. */
+export const previewTermImport = (baseId: number, file: File) =>
+  postTermFile<{ data: TermSheetPreview }>(baseId, file, 'import/preview').promise.then(r => r.data)
+
+/** Imports an .xlsx or .csv by a column mapping. */
+export const importTermSheet = (
+  baseId: number,
+  file: File,
+  mapping: TermSheetMapping,
+  onUploadProgress?: (pct: number) => void,
+) => {
+  const { promise, abort } = postTermFile<{ data: TermImportResult }>(
+    baseId, file, 'import/sheet', onUploadProgress, { mapping: JSON.stringify(mapping) },
+  )
+  return { promise: promise.then(r => r.data), abort }
+}
 
 // exportTermFile downloads a glossary export from the given endpoint as a blob.
 const exportTermFile = (baseId: number, baseName: string, endpoint: string, ext: string) =>

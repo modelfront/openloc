@@ -8,11 +8,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
-  return { ...actual, getSharedChart: vi.fn(), getSharedChartData: vi.fn() }
+  return { ...actual, getSharedChart: vi.fn(), getSharedChartData: vi.fn(), triggerDownload: vi.fn() }
+})
+
+vi.mock('@/lib/chart-export', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/chart-export')>('@/lib/chart-export')
+  return { ...actual, chartWorkbook: vi.fn().mockResolvedValue(new Blob()) }
 })
 
 import { getSharedChart, getSharedChartData } from '../api'
 import { SharedChartPage } from './SharedChartPage'
+import { chartWorkbook } from '@/lib/chart-export'
 
 const chartMock = vi.mocked(getSharedChart)
 const dataMock = vi.mocked(getSharedChartData)
@@ -41,6 +47,7 @@ beforeEach(() => {
     dashboard: 'My experiments',
     filters: { controls: ['date_range', 'unit', 'granularity', 'customer'] },
     available_controls: ['date_range', 'granularity', 'unit', 'customer'],
+    label_names: {},
   })
   dataMock.mockResolvedValue({
     measure: 'words_processed',
@@ -128,5 +135,35 @@ describe('SharedChartPage', () => {
     renderPage()
     await waitFor(() => expect(screen.getByText(/no longer available/)).toBeInTheDocument())
     expect(screen.queryByText(/My experiments/)).not.toBeInTheDocument()
+  })
+})
+
+describe('SharedChartPage with a label', () => {
+  // The reader may not reach the metrics catalog, so the share response names
+  // the labels; a download says "Domain", not "Label".
+  it("names a label grouping and filter after the organization's label", async () => {
+    chartMock.mockResolvedValue({
+      title: 'Words by domain',
+      definition: { measure: 'source_volume', dimensions: ['label:12'], last_days: 90 },
+      viz: { type: 'bar', x_key: 'label:12', series: ['words'] },
+      dashboard: 'Ops',
+      filters: { controls: ['label:12'] },
+      available_controls: ['date_range', 'label:12'],
+      label_names: { 'label:12': 'Domain' },
+    })
+    dataMock.mockResolvedValue({
+      measure: 'source_volume',
+      definition: 'Source volume',
+      columns: ['label:12', 'words'],
+      rows: [{ 'label:12': 'Legal', words: 40 }],
+      x_key: 'label:12',
+    })
+    renderPage(`/shared/charts/${TOKEN}?label%3A12=Legal`)
+    await waitFor(() => expect(screen.getByTestId('chart-export')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('chart-export'))
+    await waitFor(() => expect(chartWorkbook).toHaveBeenCalled())
+    const [table, context] = vi.mocked(chartWorkbook).mock.calls[0]
+    expect(table.headers[0]).toBe('Domain')
+    expect(context.filters).toContainEqual(['Domain', 'Legal'])
   })
 })

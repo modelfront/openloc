@@ -5,11 +5,13 @@ import type { TMEntry } from '../api/tms'
 import type { EditorRef, EditorRow } from '../api/editor'
 import { indexFieldsOf, type EditorIndexData, type IndexRow } from './editor-index'
 import { editorIdsHolding, type EditorId } from './editor-scope'
+import { awaitEditorPropagations, hasEditorPropagations } from './propagation-guard'
 /**
  * Patch the CAT editor's caches for a job with saved translation rows (one
  * save, or every sibling a propagation wrote): the loaded pages that hold them
  * (the latest `updated_at` and text), their index rows (status, lock, origin)
- * and, for cross-reference targets, the references' text. Each cache is copied
+ * and, for cross-reference targets, the references' text; the last edits go
+ * stale. Each cache is copied
  * once however many rows change. Every editor open on the job is patched: its
  * own, and each multi-file scope that holds it. Call this from
  * `saveMut.onSuccess` BEFORE
@@ -35,6 +37,10 @@ export function advanceTranslationInCache(
 function patchEditorCaches(queryClient: QueryClient, editorId: EditorId, list: readonly Translation[]) {
   const byId = new Map(list.map(t => [t.id, t]))
   const bySegment = new Map(list.map(t => [t.segment_id, t]))
+
+  // A save can change who last edited a row. The edits refetch only while an
+  // Edited filter or the More filters popover reads them.
+  void queryClient.invalidateQueries({ queryKey: queryKeys.job.editorEdits(editorId), exact: true })
 
   queryClient.setQueriesData<EditorRow[]>({ queryKey: queryKeys.job.editorRows(editorId) }, old => {
     if (!Array.isArray(old)) return old
@@ -65,6 +71,34 @@ function patchEditorCaches(queryClient: QueryClient, editorId: EditorId, list: r
     return old.map(r => {
       const t = bySegment.get(r.segment_id)
       return t ? { ...r, target: t.active_text ?? '' } : r
+    })
+  })
+}
+
+/**
+ * Loads the editor index again once no mutation is running and no confirm is
+ * still copying its translation to the editor's repetitions. A fetch that
+ * starts before a save is stored can answer with the row as it was, and its
+ * answer would then overwrite the save's patch of the index.
+ */
+export async function reloadEditorIndexAfterSaves(queryClient: QueryClient, editorId: EditorId): Promise<void> {
+  // A confirm starts its copy when its mutation ends, so the copies are
+  // awaited after the mutations; a save or copy that starts meanwhile is
+  // awaited in the next pass.
+  do {
+    await mutationsSettled(queryClient)
+    await awaitEditorPropagations(editorId)
+  } while (queryClient.isMutating() > 0 || hasEditorPropagations(editorId))
+  await queryClient.invalidateQueries({ queryKey: queryKeys.job.editorIndex(editorId) })
+}
+
+function mutationsSettled(queryClient: QueryClient): Promise<void> {
+  if (queryClient.isMutating() === 0) return Promise.resolve()
+  return new Promise(resolve => {
+    const unsubscribe = queryClient.getMutationCache().subscribe(() => {
+      if (queryClient.isMutating() > 0) return
+      unsubscribe()
+      resolve()
     })
   })
 }
@@ -200,7 +234,6 @@ function projectSaveKeys(projectId: number): readonly (readonly unknown[])[] {
     queryKeys.segmentHistory.all,
     queryKeys.jobs.byProject(projectId),
     queryKeys.files.byProject(projectId),
-    queryKeys.projectAnalysis.v2(projectId),
   ]
 }
 
@@ -266,6 +299,8 @@ export function advanceTMEntryInCache(
       ? rows.map(r => (r.id === saved.id ? { ...r, ...saved } : r))
       : rows,
   )
+  // The saved entry now carries its new editor, who may be new to the TM.
+  queryClient.invalidateQueries({ queryKey: queryKeys.tm.editors(tmId) })
 }
 
 /**
@@ -287,6 +322,7 @@ export function removeTMEntryFromCache(
   queryClient.invalidateQueries({ queryKey: queryKeys.tms.all })
   queryClient.invalidateQueries({ queryKey: ['tm-entry-history'] })
   queryClient.invalidateQueries({ queryKey: queryKeys.tm.langPairs(tmId) })
+  queryClient.invalidateQueries({ queryKey: queryKeys.tm.editors(tmId) })
 }
 
 /**
@@ -302,10 +338,16 @@ export function removeTMEntryFromCache(
 export function invalidateTMContext(queryClient: QueryClient, tmId?: number) {
   queryClient.invalidateQueries({ queryKey: queryKeys.tms.all })
   queryClient.invalidateQueries({ queryKey: ['tm-entry-history'] })
-  if (tmId) {
-    queryClient.invalidateQueries({ queryKey: queryKeys.tm.allEntries(tmId) })
-    queryClient.invalidateQueries({ queryKey: queryKeys.tm.langPairs(tmId) })
-  }
+  if (tmId) invalidateOneTM(queryClient, tmId)
+}
+
+// The caches of one TM: its entries, language pairs, editors, and the
+// conflicts that show its entries.
+function invalidateOneTM(queryClient: QueryClient, tmId: number) {
+  queryClient.invalidateQueries({ queryKey: queryKeys.tm.allEntries(tmId) })
+  queryClient.invalidateQueries({ queryKey: queryKeys.tm.langPairs(tmId) })
+  queryClient.invalidateQueries({ queryKey: queryKeys.tm.editors(tmId) })
+  queryClient.invalidateQueries({ queryKey: queryKeys.tm.allConflicts(tmId) })
 }
 
 /**
@@ -326,10 +368,7 @@ export function invalidateUpdatedTMs(queryClient: QueryClient, tmIds: number[]) 
   // Global keys once, outside the loop.
   queryClient.invalidateQueries({ queryKey: queryKeys.tms.all })
   queryClient.invalidateQueries({ queryKey: ['tm-entry-history'] })
-  for (const tmId of tmIds) {
-    queryClient.invalidateQueries({ queryKey: queryKeys.tm.allEntries(tmId) })
-    queryClient.invalidateQueries({ queryKey: queryKeys.tm.langPairs(tmId) })
-  }
+  for (const tmId of tmIds) invalidateOneTM(queryClient, tmId)
 }
 
 // Throttle state for `notifyTMSaved`. Module-scoped so all save call sites

@@ -16,7 +16,7 @@ export function ReportCrashButton({ error }: { error: Error }) {
   const signedIn = isLoggedIn()
   const { data: config } = useAppConfig()
   const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe, enabled: signedIn })
-  if (!signedIn || !config?.issues || !me || me.demo) return null
+  if (!signedIn || !config?.issues || !me || me.demo || me.impersonating) return null
   const title = `Crash: ${error.message}`.slice(0, 200)
   return (
     <>

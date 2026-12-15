@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { Chip } from '@/components/ui/chip'
+import { expectTooltip } from '@/test/tooltip'
 import { computeDeadlinePill, deadlineChipProps } from './deadline'
 
 const NOW = new Date('2026-09-15T12:00:00Z')
@@ -138,12 +139,13 @@ describe('computeDeadlinePill', () => {
 })
 
 describe('deadlineChipProps (rendered through Chip)', () => {
-  it('carries the band through as data-band for inspection', () => {
+  it('carries the band through as data-band, with the deadline as its hover hint', async () => {
     const past = new Date(NOW.getTime() - DAY_MS).toISOString()
     render(<Chip {...deadlineChipProps(past, { now: NOW })} />)
     const el = screen.getByTestId('deadline-pill')
     expect(el).toHaveAttribute('data-band', 'overdue')
-    expect(el).toHaveAttribute('title')
+    expect(el).not.toHaveAttribute('title')
+    await expectTooltip(el, /^Deadline was /)
   })
 
   it('renders "No due date" for a missing deadline', () => {
@@ -190,34 +192,35 @@ describe('finished work', () => {
   })
 })
 
-// The Tasks page's extended text. Pinned to UTC so the zone name and the
-// clock time do not depend on the machine running the test.
+// The Tasks page's extended text. Pinned to UTC so the clock time does not
+// depend on the machine running the test. No zone name or offset: the zone is
+// the app's setting.
 describe('deadlineChipProps with exact', () => {
   const at = (offsetMs: number) => new Date(NOW.getTime() + offsetMs).toISOString()
   const text = (iso: string | null) =>
     deadlineChipProps(iso, { exact: true, now: NOW, timeZone: 'UTC' }).children
 
   it.each([
-    ['overdue', -2 * 60 * 60 * 1000, /^Overdue 2h · Sep 15, 10:00\s?AM UTC$/],
-    ['approaching', 5 * 60 * 60 * 1000, /^Due in 5h · Sep 15, 5:00\s?PM UTC$/],
-    ['soon', 3 * DAY_MS, /^Due in 3d · Sep 18, 12:00\s?PM UTC$/],
-  ] as const)('adds the exact date, time and zone to the %s band', (_band, offsetMs, want) => {
+    ['overdue', -2 * 60 * 60 * 1000, /^Overdue 2h · Sep 15, 10:00\s?AM$/],
+    ['approaching', 5 * 60 * 60 * 1000, /^Due in 5h · Sep 15, 5:00\s?PM$/],
+    ['soon', 3 * DAY_MS, /^Due in 3d · Sep 18, 12:00\s?PM$/],
+  ] as const)('adds the exact date and time to the %s band', (_band, offsetMs, want) => {
     expect(text(at(offsetMs))).toMatch(want)
   })
 
   // The far band's text is already a date; repeating it would read "Due Oct 15 · Oct 15, …".
   it('gives the far band the time once, not the date twice', () => {
-    expect(text(at(30 * DAY_MS))).toMatch(/^Due Oct 15, 12:00\s?PM UTC$/)
+    expect(text(at(30 * DAY_MS))).toMatch(/^Due Oct 15, 12:00\s?PM$/)
   })
 
   it('names the year only when it is not the current one', () => {
-    expect(text('2027-01-10T09:00:00Z')).toMatch(/^Due Jan 10, 2027, 9:00\s?AM UTC$/)
+    expect(text('2027-01-10T09:00:00Z')).toMatch(/^Due Jan 10, 2027, 9:00\s?AM$/)
   })
 
   it('gives finished work the date and time once, not Overdue', () => {
     const iso = at(-2 * 60 * 60 * 1000)
     expect(deadlineChipProps(iso, { exact: true, now: NOW, timeZone: 'UTC', done: true }).children)
-      .toMatch(/^Due Sep 15, 10:00\s?AM UTC$/)
+      .toMatch(/^Due Sep 15, 10:00\s?AM$/)
   })
 
   it('leaves "No due date" alone', () => {

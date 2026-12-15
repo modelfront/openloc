@@ -1,0 +1,77 @@
+{
+  "about": "Golden cases (golden.json, golden-zh-2.json) the segmenter gets wrong today, with the reason. go test and vitest both fail when a case not listed here misses, and when a listed case starts to pass, so this list changes only on purpose, together with wordseg.wasm.",
+  "misses": [
+    {
+      "id": "ja-30",
+      "reason": "context ambiguity: the dictionary lacks 参政権, so 外国|人参|政権"
+    },
+    {
+      "id": "ja-31",
+      "reason": "context ambiguity: the dictionary lacks 参政権, so 外国|人参|政権"
+    },
+    {
+      "id": "zh-15",
+      "reason": "context ambiguity: 马上 'at once'"
+    },
+    {
+      "id": "zh-16",
+      "reason": "context ambiguity: 马上 'at once'"
+    },
+    {
+      "id": "th-03",
+      "reason": "Thai longest-match split หาม|เห|สี"
+    },
+    {
+      "id": "th-08",
+      "reason": "the Thai dictionary splits รหัส|ผ่าน"
+    },
+    {
+      "id": "th-11",
+      "reason": "the Thai dictionary splits น้ำ|แข็ง"
+    },
+    {
+      "id": "th-20",
+      "reason": "the Thai dictionary keeps ตากลม as one word"
+    },
+    {
+      "id": "zh-10",
+      "reason": "the Chinese supplement list holds 长江大桥 as one word, so 南京市|长江大桥"
+    },
+    {
+      "id": "zh-12",
+      "reason": "the Chinese supplement list holds 发展中国家 as one word"
+    },
+    {
+      "id": "zh2-04",
+      "reason": "the supplement list's cost for 用户名 loses to ICU's 用户|名"
+    },
+    {
+      "id": "zh2-18",
+      "reason": "the supplement list's cost for 密码学 loses to ICU's 密码|学"
+    },
+    {
+      "id": "zh2-26",
+      "reason": "the supplement list leaves out 应用程序, because it splits into the ICU words 应用|程序"
+    },
+    {
+      "id": "zh2-30",
+      "reason": "the Chinese supplement list holds 编程语言 as one word"
+    },
+    {
+      "id": "zh2-31",
+      "reason": "the supplement list leaves out 人工智能, because it splits into the ICU words 人工|智能"
+    },
+    {
+      "id": "zh2-46",
+      "reason": "ICU's dictionary holds 人民法院 as one word"
+    },
+    {
+      "id": "zh2-50",
+      "reason": "context ambiguity: 将来 'future' against 将|来 'will come'"
+    },
+    {
+      "id": "zh2-55",
+      "reason": "context ambiguity: 成分|子 against 成|分子"
+    }
+  ]
+}

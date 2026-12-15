@@ -9,9 +9,10 @@ vi.mock('@/components/ui/tooltip', () => ({
   TooltipTrigger: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   TooltipContent: ({ children }: { children?: ReactNode }) => children,
   TooltipProvider: ({ children }: { children?: ReactNode }) => children,
+  Hint: ({ children }: { children?: ReactNode }) => children,
 }))
 
-const values = { fuzzyThreshold: 0.75, sublanguagePenaltyPct: 1, nearExactPenaltyPct: 2 }
+const values = { fuzzyThreshold: 0.75, sublanguagePenaltyPct: 1, nearExactPenaltyPct: 2, reversePenaltyPct: 5 }
 
 describe('TMScoringFields', () => {
   it('shows the threshold as a percentage and the penalties as stored', () => {
@@ -19,6 +20,7 @@ describe('TMScoringFields', () => {
     expect(screen.getByLabelText('Fuzzy match threshold')).toHaveValue(75)
     expect(screen.getByLabelText('Language-variant mismatch penalty')).toHaveValue(1)
     expect(screen.getByLabelText('Near-exact penalty')).toHaveValue(2)
+    expect(screen.getByLabelText('Reversed TM penalty')).toHaveValue(5)
   })
 
   it('edit mode commits on blur, as a 0–1 fraction for the threshold', () => {
@@ -36,6 +38,8 @@ describe('TMScoringFields', () => {
     render(<TMScoringFields values={values} isCreate onCommit={onCommit} />)
     fireEvent.change(screen.getByLabelText('Near-exact penalty'), { target: { value: '5' } })
     expect(onCommit).toHaveBeenCalledWith({ near_exact_penalty_pct: 5 })
+    fireEvent.change(screen.getByLabelText('Reversed TM penalty'), { target: { value: '12' } })
+    expect(onCommit).toHaveBeenCalledWith({ reverse_penalty_pct: 12 })
   })
 
   it('drops out-of-range values instead of committing them', () => {
@@ -43,13 +47,14 @@ describe('TMScoringFields', () => {
     render(<TMScoringFields values={values} isCreate={false} onCommit={onCommit} />)
     fireEvent.blur(screen.getByLabelText('Language-variant mismatch penalty'), { target: { value: '150' } })
     fireEvent.blur(screen.getByLabelText('Fuzzy match threshold'), { target: { value: '-1' } })
+    fireEvent.blur(screen.getByLabelText('Reversed TM penalty'), { target: { value: '101' } })
     expect(onCommit).not.toHaveBeenCalled()
   })
 
-  it('readOnly locks all three inputs and marks the box', () => {
+  it('readOnly locks every input and marks the box', () => {
     render(<TMScoringFields values={values} isCreate={false} readOnly onCommit={vi.fn()} />)
     expect(screen.getByTestId('tm-scoring')).toHaveAttribute('data-readonly', 'true')
-    for (const label of ['Fuzzy match threshold', 'Language-variant mismatch penalty', 'Near-exact penalty']) {
+    for (const label of ['Fuzzy match threshold', 'Language-variant mismatch penalty', 'Near-exact penalty', 'Reversed TM penalty']) {
       expect(screen.getByLabelText(label)).toBeDisabled()
     }
   })

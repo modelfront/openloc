@@ -19,6 +19,7 @@ import (
 	"openloc/internal/demodata"
 	"openloc/internal/demoorg"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // demoFixture is a customer org with an owner, plus the demo organization with
@@ -37,7 +38,7 @@ func newDemoFixture(t *testing.T) *demoFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &demoFixture{router: testutil.NewTestRouter(pool), pool: pool, q: q}
+	f := &demoFixture{router: apptest.NewTestRouter(pool), pool: pool, q: q}
 	f.customer = testutil.SeedTenant(t, q, "Customer Co")
 	f.owner = testutil.SeedUserWithRole(t, q, f.customer.ID, "owner@test.com", "pass", "owner")
 	f.demo = testutil.SeedTenant(t, q, "OpenLoc Demo")
@@ -315,7 +316,7 @@ func TestIntegrationDemoOrgHiddenFromPlatformList(t *testing.T) {
 func TestIntegrationDemoOrgUnavailable(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Solo")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "solo@test.com", "pass", "owner")
 	rec := testutil.DoRequest(t, router, http.MethodPost, "/api/auth/demo/enter", nil, user.ID, tenant.ID)
@@ -330,7 +331,7 @@ func TestIntegrationDemoOrgUnavailable(t *testing.T) {
 func TestIntegrationDemoOrgPagesLookComplete(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 	if _, _, err := demoorg.Ensure(ctx, pool, time.Now()); err != nil {
 		t.Fatalf("build the demo org: %v", err)
@@ -371,7 +372,7 @@ func TestIntegrationDemoOrgPagesLookComplete(t *testing.T) {
 func TestIntegrationDemoOrgChartsAllHaveData(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	if _, _, err := demoorg.Ensure(context.Background(), pool, time.Now()); err != nil {
 		t.Fatalf("build the demo org: %v", err)
 	}
@@ -485,7 +486,7 @@ func TestIntegrationDemoOrgOff(t *testing.T) {
 		t.Errorf("playground with DEMO_ORG on = %v, want true", got)
 	}
 
-	off := testutil.NewTestRouterWithoutDemoOrg(f.pool)
+	off := apptest.NewTestRouterWithoutDemoOrg(f.pool)
 	if got := appConfigPlayground(t, off); got != false {
 		t.Errorf("playground with DEMO_ORG off = %v, want false", got)
 	}

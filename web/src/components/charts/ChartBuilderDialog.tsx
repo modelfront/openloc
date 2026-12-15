@@ -25,11 +25,12 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AreaChart, BarChart3, LineChart, PieChart, Loader2Icon } from 'lucide-react'
-import { createChart, updateChart, getMetricsCatalog, suggestChart, type CatalogMeasure, type CatalogValue, type DashboardChart } from '@/api'
+import { createChart, updateChart, getMetricsCatalog, getMe, suggestChart, type CatalogMeasure, type CatalogValue, type DashboardChart } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
+import { assistantAllowed } from '@/lib/roles'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 import { useScrollToError } from '@/hooks/useScrollToError'
-import { metricLabel } from '@/lib/metric-labels'
+import { dimensionLabel, metricLabel } from '@/lib/metric-labels'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -82,7 +83,8 @@ const fromChart = (c: DashboardChart): Values => ({
 
 type Option = { value: string; label: string }
 
-const asOptions = (keys: string[]): Option[] => keys.map(k => ({ value: k, label: metricLabel(k) }))
+const asOptions = (keys: string[], name: (key: string) => string = metricLabel): Option[] =>
+  keys.map(k => ({ value: k, label: name(k) }))
 const grainOptions = (grains: string[]): Option[] =>
   grains.map(g => ({ value: g, label: GRAIN_LABELS[g] ?? metricLabel(g) }))
 
@@ -94,8 +96,13 @@ const grainOptions = (grains: string[]): Option[] =>
  *   bar          either. Bars are discrete, so "words per engine" reads fine.
  *   pie          a category. Slices are parts of one whole; time is not.
  */
-export function axisOptions(measure: CatalogMeasure | undefined, grains: string[], chartType: string): Option[] {
-  const dims = asOptions(measure?.dimensions ?? [])
+export function axisOptions(
+  measure: CatalogMeasure | undefined,
+  grains: string[],
+  chartType: string,
+  name: (key: string) => string = metricLabel,
+): Option[] {
+  const dims = asOptions(measure?.dimensions ?? [], name)
   if (chartType === 'pie') return dims
   if (chartType === 'bar') return [...grainOptions(grains), ...dims]
   return grainOptions(grains)
@@ -158,13 +165,19 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
   guided?: boolean
 }) {
   const queryClient = useQueryClient()
+  // No assistant in a vendor org whose client switched it off.
+  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
+  const assistant = assistantAllowed(me)
   const { data: catalog, isLoading, isError, error, refetch } = useQuery({
     queryKey: queryKeys.dashboards.catalog,
     queryFn: getMetricsCatalog,
-    // The registry only changes on deploy.
+    // The registry changes on deploy; the labels in it are invalidated by
+    // the label mutations.
     staleTime: Infinity,
     enabled: open,
   })
+  const labelNames = Object.fromEntries((catalog?.labels ?? []).map(l => [l.key, l.name]))
+  const name = (key: string) => dimensionLabel(key, labelNames)
 
   const { register, handleSubmit, reset, setValue, getValues, watch, formState: { errors } } = useForm<Values>({
     resolver: zodResolver(schema),
@@ -184,7 +197,7 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
   )
   const grains = catalog?.grains ?? []
   const isPie = chartType === 'pie'
-  const axes = axisOptions(measure, grains, chartType)
+  const axes = axisOptions(measure, grains, chartType, name)
 
   // Selecting a measure seeds the rest of the form from what that measure can
   // actually do — a first useful chart that only needs a press of Create.
@@ -194,7 +207,7 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
     set('series', m.values.slice(0, 1).map(v => v.name))
     set('seriesKey', NO_SPLIT)
     set('controls', [])
-    set('xKey', defaultAxis(axisOptions(m, grains, chartType)))
+    set('xKey', defaultAxis(axisOptions(m, grains, chartType, name)))
     // The title follows the metric while it is still the suggestion (empty, or
     // the current metric's name); a title someone wrote stays.
     if (!title.trim() || title === metricLabel(measureName)) set('title', metricLabel(m.name))
@@ -204,7 +217,7 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
   // a pie has to drop a weekly axis rather than keep an unofferable value.
   const pickChartType = (next: Values['chartType']) => {
     set('chartType', next)
-    const allowed = axisOptions(measure, grains, next)
+    const allowed = axisOptions(measure, grains, next, name)
     if (!allowed.some(o => o.value === xKey)) set('xKey', defaultAxis(allowed))
     if (next === 'pie') set('seriesKey', NO_SPLIT)
   }
@@ -282,7 +295,7 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
     { value: NO_SPLIT, label: 'No breakdown' },
     // Categories only, and never the axis itself. The catalog sends no grains
     // here: a chart split by week draws a band per week.
-    ...asOptions((measure?.dimensions ?? []).filter(d => d !== xKey)),
+    ...asOptions((measure?.dimensions ?? []).filter(d => d !== xKey), name),
   ]
   // Granularity swaps one time bucket for another, so it means nothing unless
   // the axis IS time. The server applies the same rule to what it stores.
@@ -336,9 +349,9 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
 
             {!measure ? (
               <div className="self-center text-sm text-gray-400" data-testid="builder-empty">
-                <p>Pick a metric on the left, or skip the form and ask the assistant.</p>
+                <p>{assistant ? 'Pick a metric on the left, or skip the form and ask the assistant.' : 'Pick a metric on the left.'}</p>
                 {/* Creating only: an edited chart always has its metric. */}
-                {!chart && (
+                {!chart && assistant && (
                   <TextLink
                     className="mt-1 inline-flex items-center gap-1"
                     disabled={asking}
@@ -427,7 +440,7 @@ export function ChartBuilderDialog({ open, onClose, dashboardId, dashboardName, 
                           key={c}
                           checked={controls.includes(c)}
                           onChange={on => set('controls', on ? [...controls, c] : controls.filter(x => x !== c))}
-                          label={CONTROL_LABELS[c] ?? metricLabel(c)}
+                          label={CONTROL_LABELS[c] ?? name(c)}
                           data-testid={`builder-filter-${c}`}
                         />
                       ))}

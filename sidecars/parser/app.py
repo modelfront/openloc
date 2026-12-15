@@ -28,7 +28,17 @@ async def parse_docx(file: UploadFile = File(...)):
 
     return {
         "segments": [
-            {"key": s.key, "text": s.text, "position": s.position, "context": s.context, "rich_text": s.rich_text}
+            {
+                "key": s.key,
+                "text": s.text,
+                "position": s.position,
+                "context": s.context,
+                "rich_text": s.rich_text,
+                "notes": s.notes,
+                "block_container": s.block_container,
+                "block_style": s.block_style,
+                "block_prev": s.block_prev,
+            }
             for s in segments
         ]
     }
@@ -54,15 +64,22 @@ async def parse_pdf(file: UploadFile = File(...)):
 async def reconstruct_docx(
     file: UploadFile = File(...),
     translations: str = Form(...),
+    joins: str = Form("[]"),
 ):
     content = await file.read()
     try:
         trans_map = json.loads(translations)
     except json.JSONDecodeError as e:
         return JSONResponse(status_code=400, content={"error": f"Invalid translations JSON: {e}"})
+    try:
+        join_list = json.loads(joins)
+    except json.JSONDecodeError as e:
+        return JSONResponse(status_code=400, content={"error": f"Invalid joins JSON: {e}"})
+    if not isinstance(join_list, list) or not all(isinstance(j, dict) for j in join_list):
+        return JSONResponse(status_code=400, content={"error": "joins must be a list of objects"})
 
     try:
-        result = docx_parser.reconstruct(content, trans_map)
+        result = docx_parser.reconstruct(content, trans_map, join_list)
     except Exception as e:
         return JSONResponse(status_code=400, content={"error": f"Failed to reconstruct DOCX: {e}"})
 

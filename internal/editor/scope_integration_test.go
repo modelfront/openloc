@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/editor"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	tm "openloc/internal/translationmemory"
 )
 
@@ -38,7 +39,7 @@ func newScopeFixture(t *testing.T) *scopeFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &scopeFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool),
+	f := &scopeFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool),
 		seg: map[string]db.Segment{}, tr: map[string]db.Translation{}}
 	f.ownerID, f.tenant = testutil.RegisterUser(t, q, "editor-scope")
 	f.linguist = testutil.SeedUserWithRole(t, q, f.tenant, "scope-linguist@test.com", "pw", "linguist")
@@ -306,23 +307,35 @@ func TestIntegrationEditorScope_HoldsCoverEveryFile(t *testing.T) {
 	}
 }
 
-// The scope's comment counts are the open comments of its own files: a
-// deleted comment and a file outside the scope count for nothing.
+// The scope's comment counts are the open threads of its own files: a reply,
+// a resolved thread, a deleted comment and a file outside the scope count for
+// nothing, and a deleted first comment whose reply is live still counts.
 func TestIntegrationEditorScope_CommentCountsCoverTheOpenFilesOnly(t *testing.T) {
 	f := newScopeFixture(t)
-	comment := func(key string, deleted bool) {
+	type commentRow struct {
+		deleted, resolved bool
+		parent            *int64
+	}
+	comment := func(key string, c commentRow) int64 {
 		t.Helper()
-		if _, err := f.pool.Exec(testutil.Ctx(),
-			`INSERT INTO segment_comments (translation_id, user_id, content, deleted_at)
-			 VALUES ($1, $2, 'note', CASE WHEN $3 THEN now() END)`, f.tr[key].ID, f.ownerID, deleted); err != nil {
+		var id int64
+		if err := f.pool.QueryRow(testutil.Ctx(),
+			`INSERT INTO segment_comments (translation_id, user_id, content, deleted_at, resolved_at, parent_id)
+			 VALUES ($1, $2, 'note', CASE WHEN $3 THEN now() END, CASE WHEN $4 THEN now() END, $5) RETURNING id`,
+			f.tr[key].ID, f.ownerID, c.deleted, c.resolved, c.parent).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
+		return id
 	}
-	comment("A:Save", false)
-	comment("A:Save", false)
-	comment("A:Save", true)
-	comment("B:Cancel", false)
-	comment("Outside:Open the files!", false)
+	comment("A:Save", commentRow{})
+	answered := comment("A:Save", commentRow{})
+	comment("A:Save", commentRow{parent: &answered})
+	comment("A:Save", commentRow{deleted: true})
+	comment("A:Save", commentRow{resolved: true})
+	placeholder := comment("A:Save", commentRow{deleted: true})
+	comment("A:Save", commentRow{parent: &placeholder})
+	comment("B:Cancel", commentRow{})
+	comment("Outside:Open the files!", commentRow{})
 
 	type count struct {
 		TranslationID int64 `json:"translation_id"`
@@ -332,9 +345,9 @@ func TestIntegrationEditorScope_CommentCountsCoverTheOpenFilesOnly(t *testing.T)
 	for _, c := range scopeGet[[]count](t, f, f.ownerID, scopePath(f.project.ID, "comment-counts", f.jobA, f.jobB)) {
 		got[c.TranslationID] = c.CommentCount
 	}
-	want := map[int64]int{f.tr["A:Save"].ID: 2, f.tr["B:Cancel"].ID: 1}
-	if len(got) != len(want) || got[f.tr["A:Save"].ID] != 2 || got[f.tr["B:Cancel"].ID] != 1 {
-		t.Errorf("counts = %v, want %v (Outside not open, deleted comment left out)", got, want)
+	want := map[int64]int{f.tr["A:Save"].ID: 3, f.tr["B:Cancel"].ID: 1}
+	if len(got) != len(want) || got[f.tr["A:Save"].ID] != 3 || got[f.tr["B:Cancel"].ID] != 1 {
+		t.Errorf("counts = %v, want %v (two open threads and the placeholder on A:Save; Outside not open)", got, want)
 	}
 	if rec := f.get(t, f.linguist.ID, scopePath(f.project.ID, "comment-counts", f.jobA, f.jobB)); rec.Code != http.StatusForbidden {
 		t.Errorf("linguist on a job not theirs: %d, want 403", rec.Code)
@@ -364,5 +377,29 @@ func TestIntegrationEditorScope_FilesSayWhetherAStepFinished(t *testing.T) {
 	}
 	if !idx.Files[1].HasPreviousStep {
 		t.Errorf("file B has_previous_step = false, want true")
+	}
+}
+
+// The multi-file editor's edits cover its own files, in the order asked.
+func TestIntegrationEditorScope_EditsCoverTheOpenFilesOnly(t *testing.T) {
+	f := newScopeFixture(t)
+	human := func(key string) {
+		t.Helper()
+		if _, err := f.pool.Exec(testutil.Ctx(),
+			`INSERT INTO translation_history (translation_id, kind, text, created_by) VALUES ($1, 'human', 'text', $2)`,
+			f.tr[key].ID, f.ownerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	human("A:Save")
+	human("B:Cancel")
+	human("Outside:Open the files!")
+
+	got := scopeGet[editor.Edits](t, f, f.ownerID, scopePath(f.project.ID, "edits", f.jobB, f.jobA))
+	if want := []int64{f.seg["B:Cancel"].ID, f.seg["A:Save"].ID}; !slices.Equal(got.SegmentIDs, want) {
+		t.Errorf("segment ids = %v, want %v (B, then A; Outside not open)", got.SegmentIDs, want)
+	}
+	if rec := f.get(t, f.linguist.ID, scopePath(f.project.ID, "edits", f.jobA, f.jobB)); rec.Code != http.StatusForbidden {
+		t.Errorf("linguist on a job not theirs: %d, want 403", rec.Code)
 	}
 }

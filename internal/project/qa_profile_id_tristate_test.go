@@ -14,13 +14,14 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestQAProfileIDTriState(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "QAProfileTriState")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@qatristate.test", "pass")
 	ctx := testutil.Ctx()

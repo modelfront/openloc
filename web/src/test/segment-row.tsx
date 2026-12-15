@@ -13,7 +13,7 @@ import type { QaFinding } from '../lib/qa-findings'
 export type InsertHandlers = NonNullable<ComponentProps<typeof SegmentRow>['insertRef']>['current']
 
 const rowSegment: Segment = {
-  id: 1, file_id: 11, source_text: 'Hello world', segment_key: null, position: 0, word_count: 2,
+  id: 1, file_id: 11, source_text: 'Hello world', segment_key: null, context: '', string_id: '', notes: [], file_notes: [], max_length: null, position: 0, word_count: 2,
 }
 
 export function rowTranslation(overrides: Partial<Translation> = {}): Translation {
@@ -32,6 +32,7 @@ export type RowProps = {
   qaIssues?: QaFinding[]
   inClearWindow?: boolean
   heldByName?: string | null
+  partLock?: string | null
   plainText?: boolean
   segment?: Partial<Segment>
   isRepetitionSource?: boolean
@@ -40,6 +41,10 @@ export type RowProps = {
   /** The row is no longer the open one: CATEditor passes it no insertRef. */
   detached?: boolean
   pretranslating?: boolean
+  sourceLanguage?: string
+  targetLanguage?: string
+  /** Glossary type-ahead, as the editor setting turns it on. */
+  termSuggestions?: boolean
 }
 
 export function renderSegmentRow(initial: RowProps) {
@@ -57,8 +62,8 @@ export function renderSegmentRow(initial: RowProps) {
         jobId={7}
         fileId={11}
         projectId={p.projectId ?? null}
-        targetLanguage="de"
-        sourceLanguage="en"
+        targetLanguage={p.targetLanguage ?? 'de'}
+        sourceLanguage={p.sourceLanguage ?? 'en'}
         isActive={p.isActive ?? true}
         onActivate={() => {}}
         onNavigate={onNavigate}
@@ -71,10 +76,12 @@ export function renderSegmentRow(initial: RowProps) {
         onQARefresh={() => {}}
         inClearWindow={p.inClearWindow}
         heldByName={p.heldByName}
+        partLock={p.partLock}
         plainText={p.plainText}
         isRepetitionSource={p.isRepetitionSource}
         isRepetition={p.isRepetition}
         pretranslating={p.pretranslating}
+        termSuggestions={p.termSuggestions}
       />
     </QueryClientProvider>
   )

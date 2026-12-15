@@ -11,6 +11,7 @@ vi.mock('../api', async () => {
   return {
     ...actual,
     getPinnedDashboard: vi.fn(),
+    getMetricsCatalog: vi.fn(),
     listPinnedDashboards: vi.fn(),
     getPinnedFilterOptions: vi.fn(),
     getFilterOptions: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock('../api', async () => {
 })
 
 import {
-  getPinnedDashboard, listPinnedDashboards, getPinnedFilterOptions, getFilterOptions, getChartData,
+  getMetricsCatalog, getPinnedDashboard, listPinnedDashboards, getPinnedFilterOptions, getFilterOptions, getChartData,
   updatePinnedFilters, updateDashboardFilters, removeDashboardFilter, renamePinnedDashboard, unpinChart, movePinnedChart,
 } from '../api'
 import { PinnedDashboardPage } from './PinnedDashboardPage'
@@ -84,6 +85,7 @@ function renderPage(path = '/dashboards/pinned/7') {
 beforeEach(() => {
   vi.clearAllMocks()
   detailMock.mockResolvedValue(PINNED)
+  vi.mocked(getMetricsCatalog).mockResolvedValue({ measures: [], grains: [], labels: [] })
   listMock.mockResolvedValue([
     { id: 7, name: 'My morning', chart_count: 2, preview_charts: [] },
     { id: 8, name: 'Quality', chart_count: 1, preview_charts: [] },
@@ -208,5 +210,16 @@ describe('PinnedDashboardPage', () => {
     detailMock.mockRejectedValue(new Error('not found'))
     renderPage()
     expect(await screen.findByText('Pinned dashboard not found.')).toBeInTheDocument()
+  })
+})
+
+describe('PinnedDashboardPage with a label control', () => {
+  it("names a label control after the organization's label, from the catalog", async () => {
+    vi.mocked(getMetricsCatalog).mockResolvedValue({ measures: [], grains: [], labels: [{ key: 'label:12', name: 'Domain' }] })
+    detailMock.mockResolvedValue({ ...PINNED, filters: { controls: ['label:12'] } })
+    pinnedOptionsMock.mockResolvedValue({ 'label:12': ['Legal'] })
+    renderPage('/dashboards/pinned/7?label%3A12=Legal')
+    expect(await screen.findByText('Domain')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-filter-label-12')).toHaveTextContent('Legal')
   })
 })

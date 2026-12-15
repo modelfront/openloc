@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegration_QAHandlers_CrossTenantReturns404 pins that
@@ -23,7 +24,7 @@ func TestIntegration_QAHandlers_CrossTenantReturns404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A — owns the project + file + job. No QA profile is needed for
 	// this test: the tenant check fires before the handler reaches the QA
@@ -90,7 +91,7 @@ func TestIntegration_RunTranslationQA_PersistsAndScoped(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userA, tenantA := testutil.RegisterUser(t, db.New(pool), "qaruna")
 
@@ -239,7 +240,7 @@ func TestIntegration_RunQAJob_PrunesFixedSegments(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userA, tenantA := testutil.RegisterUser(t, q, "qaprune")
 

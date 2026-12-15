@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/qa"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // scopeQAFixture: a German project with files A and B, two rows each, one of
@@ -34,7 +35,7 @@ func newScopeQAFixture(t *testing.T) *scopeQAFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &scopeQAFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool), jobs: map[string]db.Job{}, tr: map[string]int64{}}
+	f := &scopeQAFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool), jobs: map[string]db.Job{}, tr: map[string]int64{}}
 	f.owner, f.tenant = testutil.RegisterUser(t, q, "qa-scope")
 	f.linguist = testutil.SeedUserWithRole(t, q, f.tenant, "qa-scope-ling@test.com", "pw", "linguist")
 	f.project = testutil.SeedProject(t, q, f.tenant, "QA scope", "en", []string{"de"})
@@ -186,9 +187,9 @@ func TestIntegrationQAScope_RefusesWhatTheScopeRefuses(t *testing.T) {
 	secondProject := testutil.SeedProject(t, f.q, f.tenant, "Second", "en", []string{"de"})
 	secondJob := testutil.SeedJob(t, f.q, testutil.SeedFile(t, f.q, secondProject.ID, "Y", db.FileFormatJsonI18n).ID, "de")
 
-	for _, route := range []string{"qa-report", "run-qa"} {
+	for _, route := range []string{"qa-report", "run-qa", "qa-report/export"} {
 		method := http.MethodGet
-		if route == "run-qa" {
+		if route != "qa-report" {
 			method = http.MethodPost
 		}
 		for _, tc := range []struct {

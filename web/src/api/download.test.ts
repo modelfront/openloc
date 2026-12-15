@@ -69,6 +69,18 @@ describe('downloadFiles transport selection', () => {
     expect(lastCall()[0]).toBe('/api/jobs/7/export?format=xliff')
   })
 
+  it('passes the SDLXLIFF format through on the single-job route', async () => {
+    await downloadFiles(42, 'sdlxliff', { jobIds: [7], fileIds: [10] })
+    expect(lastCall()[0]).toBe('/api/jobs/7/export?format=sdlxliff')
+  })
+
+  it('passes the review file format through on the single-job route', async () => {
+    await downloadFiles(42, 'review_docx', { jobIds: [7], fileIds: [10] })
+    expect(lastCall()[0]).toBe('/api/jobs/7/export?format=review_docx')
+    await downloadFiles(42, 'review_xlsx', { jobIds: [7], fileIds: [10] })
+    expect(lastCall()[0]).toBe('/api/jobs/7/export?format=review_xlsx')
+  })
+
   it('sends one file to the source-download route', async () => {
     await downloadFiles(42, 'original', { jobIds: [], fileIds: [10] })
     expect(lastCall()[0]).toBe('/api/files/10/download')

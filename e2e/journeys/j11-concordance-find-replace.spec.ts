@@ -26,6 +26,7 @@ import {
   deleteTMViaAPI,
   deleteMTEngineViaAPI,
   selectWordInActiveSource,
+  activeSourceRedraws,
   segmentEditor,
 } from "./helpers";
 
@@ -191,19 +192,16 @@ test.describe.serial("J11 — Concordance + Find & Replace", () => {
     await expect(page.getByText(/Reset your password/i).first()).toBeVisible({ timeout: 10000 });
 
     // Activate segment 1 so its source renders in the outlined active box.
-    // Two things land after activation and both collapse a selection made
-    // before them: the editor's focus (a tick after it mounts) and the term
-    // lookup, whose answer redraws the source text with term underlines.
-    // Wait for both before selecting.
-    const termLookup = page.waitForResponse(
-      (r) => r.url().includes("/api/terminology/lookup") && r.request().method() === "GET",
-      { timeout: 10000 },
-    );
+    // Things land after activation that collapse a selection made before
+    // them: the editor's focus (a tick after it mounts), and the term and TM
+    // lookups, whose answers redraw the source text. Wait for all before
+    // selecting.
+    const redraws = activeSourceRedraws(page);
     await page.getByText(/Reset your password/i).first().click();
     const sourceBox = page.locator('[data-testid="active-source-box"]');
     await expect(sourceBox).toBeVisible({ timeout: 5000 });
     await expect(segmentEditor(page).first()).toBeFocused({ timeout: 5000 });
-    await termLookup;
+    await redraws;
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
 
     const selectWordInSource = (word: string) => selectWordInActiveSource(page, word);
@@ -270,18 +268,18 @@ test.describe.serial("J11 — Concordance + Find & Replace", () => {
     await page.keyboard.press(isMac ? "ControlOrMeta+h" : "Control+h");
 
     // F&R is a top bar, not a dialog — check the Find input appeared
-    await expect(page.locator("input[name='findText']")).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("segment-search")).toBeVisible({ timeout: 5000 });
 
     // OBSERVABLE OUTCOME: all 4 buttons must exist (QA Row 33)
     await expect(page.getByRole("button", { name: /^find$/i }), "Find button").toBeVisible();
     await expect(page.getByRole("button", { name: /^find all$/i }), "Find All button").toBeVisible();
     await expect(page.getByRole("button", { name: /^replace$/i }), "Replace button").toBeVisible();
     await expect(page.getByRole("button", { name: /^replace all$/i }), "Replace all button").toBeVisible();
-    await expect(page.locator("input[name='findText']"), "Find input").toBeVisible();
-    await expect(page.locator("input[name='replaceText']"), "Replace input").toBeVisible();
+    await expect(page.getByTestId("segment-search"), "Find input").toBeVisible();
+    await expect(page.getByTestId("replace-input"), "Replace input").toBeVisible();
 
     // Exercise Find: type search → click Find → match counter + highlights
-    await page.locator("input[name='findText']").fill("contraseña");
+    await page.getByTestId("segment-search").fill("contraseña");
     await page.getByRole("button", { name: /^find$/i }).click();
     await page.waitForTimeout(1000);
 
@@ -291,10 +289,10 @@ test.describe.serial("J11 — Concordance + Find & Replace", () => {
     const badgeText = await matchBadge.textContent();
     expect(badgeText, "badge should show position like 1/N").toMatch(/\d+\/\d+/);
 
-    // Close with Escape
-    await page.keyboard.press("Escape");
+    // Close the strip with its ✕
+    await page.getByRole("button", { name: "Close (the search stays on)" }).click();
     // Bar should disappear — check the Find input is gone (more specific than the toolbar button text)
-    await expect(page.locator("input[name='findText']")).not.toBeVisible({ timeout: 3000 });
+    await expect(page.getByTestId("segment-search")).not.toBeVisible({ timeout: 3000 });
   });
 
   test("C1a: Find advances to next match across the segment list", async ({ page }) => {
@@ -325,12 +323,12 @@ test.describe.serial("J11 — Concordance + Find & Replace", () => {
     // Open F&R modal
     const isMac = process.platform === "darwin";
     await page.keyboard.press(isMac ? "ControlOrMeta+h" : "Control+h");
-    await expect(page.locator("input[name='findText']")).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("segment-search")).toBeVisible({ timeout: 5000 });
 
     // Search for "contraseña" — Spanish translation of "password", present in
     // multiple Demo Project ES segments. This is the deterministic search term
     // for the seed; "password" was a fragile English-source-side fallback.
-    await page.locator("input[name='findText']").fill("contraseña");
+    await page.getByTestId("segment-search").fill("contraseña");
     await page.getByRole("button", { name: /^find$/i }).click();
 
     // Hard-assert at least 2 matches — anything less and the "advance to next"
@@ -372,13 +370,13 @@ test.describe.serial("J11 — Concordance + Find & Replace", () => {
     // Open F&R bar via keyboard
     const isMac = process.platform === "darwin";
     await page.keyboard.press(isMac ? "ControlOrMeta+h" : "Control+h");
-    await expect(page.locator("input[name='findText']")).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("segment-search")).toBeVisible({ timeout: 5000 });
 
     // Type into the REAL form fields (not API)
     // Use "[ES-MX]" (mock MT prefix in segments 2-4) — different from "contraseña"
     // which C2-C3 tests via API. This avoids the two tests interfering.
-    await page.locator("input[name='findText']").fill("[ES-MX]");
-    await page.locator("input[name='replaceText']").fill("[MOCK]");
+    await page.getByTestId("segment-search").fill("[ES-MX]");
+    await page.getByTestId("replace-input").fill("[MOCK]");
 
     // Click Replace all — this fires the actual frontend findReplace() call.
     // Await the real POST /jobs/:id/find-replace instead of a fixed sleep so the
@@ -401,8 +399,11 @@ test.describe.serial("J11 — Concordance + Find & Replace", () => {
       ).not.toContain("Failed to load");
     }
 
-    // Bar should have closed (Replace all dismisses it)
-    await expect(page.locator("input[name='findText']"), "bar should close on success").not.toBeVisible({ timeout: 3000 });
+    // The replace landed: its result line shows (an error shows a toast instead).
+    await expect(
+      page.getByText(/^Replaced \d+ occurrences? in \d+ segments?/),
+      "Replace all should report its result",
+    ).toBeVisible({ timeout: 3000 });
   });
 
   test("C2-C3: F&R replaces 'contraseña' with 'clave' in target text via API", async ({ page }) => {

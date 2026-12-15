@@ -4,35 +4,12 @@ import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "@/lib/utils"
 import { useReportPopupOpen } from "@/components/ui/layered-dismiss"
 
-/**
- * Popover wrapper that prevents scroll jumps on open.
- * When a Portal-based popover opens and a child (e.g. cmdk's CommandInput)
- * calls focus() without preventScroll, the browser scrolls to show the
- * focused element inside the Portal. We catch the first scroll event after
- * open and snap back — no monkey-patching, no timing assumptions.
- */
 function Popover({ onOpenChange, ...props }: PopoverPrimitive.Root.Props) {
   // Tells an enclosing dialog that a layer is stacked on top of it, so one
   // press on the backdrop closes this popover and not the dialog as well.
   const reportOpen = useReportPopupOpen()
   const handleOpenChange = React.useCallback((...args: Parameters<NonNullable<typeof onOpenChange>>) => {
-    const [open] = args
-    reportOpen(open)
-    if (open) {
-      const scrollX = window.scrollX
-      const scrollY = window.scrollY
-      const handler = () => {
-        window.scrollTo(scrollX, scrollY)
-      }
-      // AbortController rather than removeEventListener: the safety-cleanup
-      // timer below can outlive the page (or, in vitest, the jsdom environment
-      // of the test file that opened this popover). controller.abort() touches
-      // no globals, so it can't throw "window is not defined" after teardown.
-      const controller = new AbortController()
-      window.addEventListener('scroll', handler, { once: true, signal: controller.signal })
-      // Safety cleanup — drop the listener after 500ms so normal scrolling isn't blocked
-      setTimeout(() => controller.abort(), 500)
-    }
+    reportOpen(args[0])
     onOpenChange?.(...args)
   }, [onOpenChange, reportOpen])
 
@@ -52,6 +29,11 @@ const popoverSizeClasses: Record<PopoverSize, string> = {
   compact: "gap-2 px-3 py-2.5 text-xs",
 }
 
+// What a popover focuses as it opens when the caller names nothing: the
+// first field or control in it, as Base UI would.
+const FIRST_FOCUSABLE =
+  'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+
 function PopoverContent({
   className,
   align = "center",
@@ -60,12 +42,33 @@ function PopoverContent({
   sideOffset = 4,
   size = "default",
   anchor,
+  initialFocus,
+  ref,
   ...props
 }: PopoverPrimitive.Popup.Props &
   Pick<
     PopoverPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset" | "anchor"
-  > & { size?: PopoverSize }) {
+  > & { size?: PopoverSize; ref?: React.Ref<HTMLDivElement> }) {
+  const popupRef = React.useRef<HTMLDivElement | null>(null)
+  const setPopupRef = React.useCallback((el: HTMLDivElement | null) => {
+    popupRef.current = el
+    if (typeof ref === "function") ref(el)
+    else if (ref) ref.current = el
+  }, [ref])
+  // Focus moves in without scrolling anything. Base UI scrolls to a focused
+  // field, and the popup can still sit at its first, unplaced position when
+  // focus moves: the page would jump, and move again under the pointer as
+  // the popup settles. Opened by touch, the popup itself takes focus, so no
+  // on-screen keyboard opens.
+  const focusOnOpen = React.useCallback((openType: string) => {
+    const popup = popupRef.current
+    if (!popup) return true
+    const named = initialFocus && typeof initialFocus === "object" ? initialFocus.current : null
+    const target = named ?? (openType === "touch" ? popup : popup.querySelector<HTMLElement>(FIRST_FOCUSABLE) ?? popup)
+    target.focus({ preventScroll: true })
+    return false
+  }, [initialFocus])
   return (
     <PopoverPrimitive.Portal>
         <PopoverPrimitive.Positioner
@@ -77,10 +80,12 @@ function PopoverContent({
           className="isolate z-50"
         >
           <PopoverPrimitive.Popup
+            ref={setPopupRef}
+            initialFocus={typeof initialFocus === "function" || initialFocus === false ? initialFocus : focusOnOpen}
             data-slot="popover-content"
             data-size={size}
             className={cn(
-              "z-50 flex w-72 origin-(--transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+              "z-50 flex w-72 origin-(--transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/15 outline-hidden dark:shadow-black/60 dark:ring-foreground/20 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
               popoverSizeClasses[size],
               className
             )}

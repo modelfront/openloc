@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 
 	"openloc/internal/logging"
+	"openloc/internal/placeable"
 )
 
 // translation_events.go — emission helpers that pair every text-changing
@@ -51,7 +54,7 @@ import (
 type AutomationEmitOpts struct {
 	TranslationID int64
 	Kind          db.TranslationHistoryKind // must be 'tm' | 'mt' | 'ape' | 'file_import'
-	Origin        db.TranslationOrigin      // matching enum value for translations.origin
+	Origin        db.TranslationOrigin      // matching enum value for translations.origin; "" sets NULL
 	Text          *string                   // target text snapshot
 	RichText      *string
 	CreatedBy     *int64 // user who triggered the upstream pipeline (uploader / Pre-translate clicker / panel-insert clicker)
@@ -62,8 +65,12 @@ type AutomationEmitOpts struct {
 	// MtEngineID on purpose: "DeepL" and "GPT-4o behind prompt X" are not
 	// comparable units, so they get separate measures rather than one mixed
 	// engine dimension.
-	AIEngineID          *int64         // kind='mt' / 'ape', AI engines only
-	TmMatchPercent      *int16         // kind='tm' only
+	AIEngineID     *int64 // kind='mt' / 'ape', AI engines only
+	TmMatchPercent *int16 // kind='tm' only
+	// PlaceablesReplaced: kind='tm' only, how many placeables and terms the
+	// match took from the segment (placeable.Adapt). Above 0 it is stored on
+	// the row, for the Match column, and in the history row's details.
+	PlaceablesReplaced  int
 	JobStepAssignmentID *int64         // the active workflow step when this happened
 	Details             map[string]any // free-form payload; marshaled to jsonb; nil → '{}'
 }
@@ -105,18 +112,29 @@ func EmitAutomationHistoryInTx(ctx context.Context, q db.Querier, opts Automatio
 }
 
 func emitAutomationHistoryInQuerier(ctx context.Context, q db.Querier, opts AutomationEmitOpts) error {
+	var replaced *int16
+	if opts.PlaceablesReplaced > 0 {
+		n := int16(min(opts.PlaceablesReplaced, math.MaxInt16))
+		replaced = &n
+		if opts.Details == nil {
+			opts.Details = map[string]any{}
+		}
+		opts.Details[placeable.HistoryDetail] = opts.PlaceablesReplaced
+	}
 	detailsBytes, err := marshalDetails(opts.Details)
 	if err != nil {
 		return fmt.Errorf("marshal details: %w", err)
 	}
 	if err := q.UpdateTranslationActiveSource(ctx, db.UpdateTranslationActiveSourceParams{
-		ID:             opts.TranslationID,
-		Origin:         db.NullTranslationOrigin{TranslationOrigin: opts.Origin, Valid: true},
-		TmMatchPercent: opts.TmMatchPercent,
+		ID:                   opts.TranslationID,
+		Origin:               db.NullTranslationOrigin{TranslationOrigin: opts.Origin, Valid: opts.Origin != ""},
+		TmMatchPercent:       opts.TmMatchPercent,
+		TmPlaceablesReplaced: replaced,
 	}); err != nil {
 		return fmt.Errorf("update active_source: %w", err)
 	}
 	if _, err := q.InsertTranslationHistory(ctx, db.InsertTranslationHistoryParams{
+		VendorTenantID:      auth.ActingVendorID(ctx),
 		TranslationID:       opts.TranslationID,
 		Kind:                opts.Kind,
 		Text:                opts.Text,
@@ -180,6 +198,7 @@ func EmitHumanHistory(ctx context.Context, q db.Querier, opts HumanEmitOpts) {
 		return
 	}
 	if _, err := q.InsertTranslationHistory(ctx, db.InsertTranslationHistoryParams{
+		VendorTenantID:      auth.ActingVendorID(ctx),
 		TranslationID:       opts.TranslationID,
 		Kind:                opts.Kind,
 		Text:                opts.Text,

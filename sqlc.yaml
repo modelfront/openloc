@@ -4,22 +4,37 @@ sql:
     schema: "internal/database/migrations"
     queries:
       - "internal/project/queries.sql"
+      - "internal/projectarchive/queries.sql"
+      - "internal/portal/queries.sql"
       - "internal/file/queries.sql"
       - "internal/segment/queries.sql"
       - "internal/segmentedit/queries.sql"
+      - "internal/segmentedit/undo_queries.sql"
       - "internal/translation/queries.sql"
       - "internal/translationmemory/queries.sql"
+      - "internal/tmsearch/queries.sql"
       - "internal/mtengine/queries.sql"
       - "internal/template/queries.sql"
       - "internal/language/queries.sql"
       - "internal/job/queries.sql"
       - "internal/auth/queries.sql"
+      - "internal/usererase/queries.sql"
+      - "internal/auth/email_change_queries.sql"
+      - "internal/auth/signin_queries.sql"
+      - "internal/auth/setup_queries.sql"
+      - "internal/testorg/testorg_queries.sql"
+      - "internal/machineonly/queries.sql"
+      - "internal/trialcredit/queries.sql"
       - "internal/invite/queries.sql"
       - "internal/vendoridle/queries.sql"
+      - "internal/vendorwork/queries.sql"
+      - "internal/vendoraccess/queries.sql"
       - "internal/terminology/queries.sql"
       - "internal/qa/queries.sql"
       - "internal/spellcheck/queries.sql"
       - "internal/workflow/queries.sql"
+      - "internal/workflow/parts_queries.sql"
+      - "internal/workflow/view_queries.sql"
       - "internal/stepround/queries.sql"
       - "internal/workflowlib/queries.sql"
       - "internal/stepdef/queries.sql"
@@ -31,9 +46,16 @@ sql:
       - "internal/customer/queries.sql"
       - "internal/label/queries.sql"
       - "internal/userpair/queries.sql"
+      - "internal/assignlimit/queries.sql"
+      - "internal/assignrank/queries.sql"
       - "internal/analysis/queries.sql"
       - "internal/ai/queries.sql"
       - "internal/extension/queries.sql"
+      - "internal/cms/queries.sql"
+      - "internal/appstore/queries.sql"
+      - "internal/appstore/usage_queries.sql"
+      - "internal/storeterms/queries.sql"
+      - "internal/appstore/shared_queries.sql"
       - "internal/aiprompt/queries.sql"
       - "internal/aiengine/queries.sql"
       - "internal/airouter/queries.sql"
@@ -42,8 +64,9 @@ sql:
       - "internal/mcp/queries.sql"
       - "internal/projectevents/queries.sql"
       - "internal/hold/queries.sql"
-      - "internal/issues/queries.sql"
+      - "internal/tracker/queries.sql"
       - "internal/chat/queries.sql"
+      - "internal/attachbatch/queries.sql"
       - "internal/demodata/queries.sql"
       - "internal/demoorg/queries.sql"
       - "internal/dashboard/queries.sql"
@@ -54,6 +77,9 @@ sql:
       - "internal/editor/queries.sql"
       - "internal/segmentationapi/queries.sql"
       - "internal/filterprofile/queries.sql"
+      - "internal/promexport/queries.sql"
+      - "internal/datetimeformat/queries.sql"
+      - "internal/getstarted/queries.sql"
     gen:
       go:
         package: "db"
@@ -64,8 +90,44 @@ sql:
         emit_pointers_for_null_types: true
         emit_interface: true
         overrides:
+          # Returned inside import rows by the API: raw JSON, not base64 bytes
+          # (translationmemory.ImportBreakdown).
+          - column: "tm_imports.breakdown"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          # Returned inside breakdown rows by the API: raw JSON, not base64
+          # bytes (analysisbands.Band).
+          - column: "job_analysis.fuzzy_bands"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          # An organization's analysis bands and weights (analysisbands.Setup).
+          - column: "tenants.analysis_bands"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          # A project's or template's own analysis bands (analysisbands.Setup);
+          # NULL follows the organization.
+          - column: "settings_profiles.analysis_bands"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+            nullable: true
+          # The bands and weights an analysis ran with (analysisbands.Setup),
+          # returned inside analysis rows; NULL before weights applied.
+          - column: "analyses.analysis_bands"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+            nullable: true
           # Returned inside file rows by the API: raw JSON, not base64 bytes.
           - column: "files.xlsx_layout"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+            nullable: true
+          - column: "files.xml_limit"
             go_type:
               import: "encoding/json"
               type: "RawMessage"
@@ -85,6 +147,52 @@ sql:
               import: "encoding/json"
               type: "RawMessage"
             nullable: true
+            go_struct_tag: 'json:"-"'
+          # A QA profile's scope (qa.Scope), sent to clients as JSON.
+          - column: "qa_profiles.scope"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          # A step's scope (stepdef.Scope), sent to clients as JSON.
+          - column: "step_definitions.scope"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          - column: "workflow_steps.scope"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          # A saved analysis's words per AI step (analysis.AIStepWords).
+          - column: "job_analysis.ai_step_words"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+            nullable: true
+          # A task's last AI run (pipeline.AIStepSummary).
+          - column: "job_step_assignments.ai_last_run"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+            nullable: true
+          # A job's one-off QA run scope (qa.Scope); server-side only.
+          - column: "jobs.qa_run_scope"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+            nullable: true
+            go_struct_tag: 'json:"-"'
+          # When a person last wrote to the job; read by the machine-only sweep.
+          - column: "jobs.person_write_at"
+            go_struct_tag: 'json:"-"'
+          # The Store credentials never leave the server.
+          - column: "app_store_connection.secret_encrypted"
+            go_struct_tag: 'json:"-"'
+          - column: "app_store_connection.instance_key"
+            go_struct_tag: 'json:"-"'
+          # Two-step sign-in secrets never leave the server.
+          - column: "users.totp_secret_encrypted"
+            go_struct_tag: 'json:"-"'
+          - column: "users.totp_pending_secret_encrypted"
             go_struct_tag: 'json:"-"'
           # NULL on an org profile; sqlc reads the view's first UNION branch only.
           - column: "filter_profile_catalog.builtin_key"

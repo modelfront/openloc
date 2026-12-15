@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/assignlimit"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
@@ -105,7 +106,7 @@ func (s *Service) clearRows(ctx context.Context, job db.Job, opts clearRowsOpts)
 	}
 	if opts.historyBy != nil && len(clearedIDs) > 0 {
 		if err := q.InsertClearedHistoryBatch(ctx, db.InsertClearedHistoryBatchParams{
-			TranslationIds: clearedIDs, CreatedBy: *opts.historyBy,
+			TranslationIds: clearedIDs, CreatedBy: *opts.historyBy, VendorTenantID: auth.ActingVendorID(ctx),
 		}); err != nil {
 			return ClearResult{}, nil, fmt.Errorf("record cleared history: %w", err)
 		}
@@ -125,6 +126,12 @@ func (s *Service) clearRows(ctx context.Context, job db.Job, opts clearRowsOpts)
 			}
 			if err := q.ReopenStepAssignment(ctx, first.ID); err != nil {
 				return ClearResult{}, nil, fmt.Errorf("reopen first step: %w", err)
+			}
+			if err := q.ReopenUnfinishedTaskParts(ctx, job.ID); err != nil {
+				return ClearResult{}, nil, fmt.Errorf("reopen parts: %w", err)
+			}
+			if err := q.ReopenTaskViewTasksOfJob(ctx, job.ID); err != nil {
+				return ClearResult{}, nil, fmt.Errorf("reopen view tasks: %w", err)
 			}
 			if err := stepround.Open(ctx, q, job.ID, first.ID, stepround.Reset); err != nil {
 				return ClearResult{}, nil, err
@@ -159,21 +166,27 @@ func (s *Service) PreflightClearTranslations(ctx context.Context, job db.Job, sc
 	if _, ok := parseClearScope(scope); !ok {
 		return httputil.NewClientError(`scope must be "non_confirmed" or "all"`)
 	}
-	return s.preflightClearJob(ctx, job)
+	return s.preflightClearJob(ctx, job, true)
 }
 
 // preflightClearJob is the job-state half of every clear: no pipeline run
 // holding the job, the job's current task taking edits, and the job at or
-// before its first human or hybrid step.
-func (s *Service) preflightClearJob(ctx context.Context, job db.Job) error {
+// before its first human or hybrid step. A clear of the whole file is a
+// manager's on a task split into parts; a clear of chosen rows leaves the
+// rows outside the caller's parts alone.
+func (s *Service) preflightClearJob(ctx context.Context, job db.Job, wholeFile bool) error {
 	if pipeline.IsPipelineRunning(job.Status, job.CurrentStep) {
 		return httputil.NewConflictError("pipeline is running — wait for it to finish before clearing")
 	}
 	// The guard refuses an errored task, and a finished workflow for anyone
 	// but a manager. Its reopen is not applied: on a finished workflow this
 	// clear reverts to the first step instead.
-	if _, err := s.guard.Check(ctx, auth.TenantIDFromContext(ctx), taskedit.Ref{JobID: job.ID}, taskedit.Opts{}); err != nil {
+	edit, err := s.guard.Check(ctx, auth.TenantIDFromContext(ctx), taskedit.Ref{JobID: job.ID}, taskedit.Opts{})
+	if err != nil {
 		return err
+	}
+	if wholeFile && edit.PartLimited() {
+		return taskedit.ErrSplitWholeFile
 	}
 	inWindow, err := workflow.JobInClearWindow(ctx, s.queries, job)
 	if err != nil {
@@ -245,41 +258,88 @@ func (s *Service) MTPreview(ctx context.Context, tenantID int64, job db.Job, sou
 	}, nil
 }
 
-// Analysis returns the job's word-count analysis by match band, weighted by
-// the tenant's analysis weights.
-func (s *Service) Analysis(ctx context.Context, tenantID int64, job db.Job) (AnalysisBreakdown, error) {
-	rows, err := s.queries.GetJobAnalysis(ctx, db.GetJobAnalysisParams{
-		FileID:         job.FileID,
-		TargetLanguage: job.TargetLanguage,
-	})
-	if err != nil {
-		return AnalysisBreakdown{}, fmt.Errorf("job analysis: %w", err)
+// AssignJobTo puts the job's current workflow step with a member or in a
+// vendor organization's queue.
+func (s *Service) AssignJobTo(ctx context.Context, tenantID, jobID int64, to workflow.Target) error {
+	if to.UserID != 0 {
+		return s.AssignJob(ctx, tenantID, jobID, to.UserID)
 	}
-	resp := aggregateJobAnalysis(rows)
-	applyWeights(&resp, fetchWeightsMap(ctx, s.queries, tenantID))
-	return resp, nil
-}
-
-// AssignJob assigns a member to the job's current workflow step, so the job
-// shows on that member's Tasks page.
-func (s *Service) AssignJob(ctx context.Context, tenantID, jobID, userID int64) error {
-	job, err := s.queries.GetJobTenant(ctx, db.GetJobTenantParams{ID: jobID, TenantID: tenantID})
+	job, current, err := s.currentHumanStep(ctx, tenantID, jobID)
 	if err != nil {
 		return err
 	}
+	vendor, err := auth.CheckClientVendor(ctx, s.queries, tenantID, to.VendorID)
+	if err != nil {
+		return err
+	}
+	if current.VendorTenantID == nil || *current.VendorTenantID != vendor.ID {
+		if err := assignlimit.Enforce(ctx, s.queries, tenantID, to.Limit(), []int64{current.ID}); err != nil {
+			return err
+		}
+	}
+	if err := workflow.AssignToVendor(ctx, s.queries, current.ID, current.Status, vendor.ID); err != nil {
+		return err
+	}
+	s.emitJobEvent(ctx, projectevents.TypeJobAssigned, job, map[string]any{
+		"vendor_org_id": vendor.ID, "vendor_org_name": vendor.Name,
+	})
+	if s.workflow != nil {
+		s.workflow.NotifyVendorTasks(ctx, tenantID, vendor.ID, jobID, 1)
+	}
+	return nil
+}
+
+// AnswerVendorDeadline is the client's verdict on the deadline its vendor
+// proposed for the job's current step (workflow.Service.AnswerVendorDeadline).
+func (s *Service) AnswerVendorDeadline(ctx context.Context, tenantID, jobID int64, approve bool) error {
+	_, current, err := s.currentHumanStep(ctx, tenantID, jobID)
+	if err != nil {
+		return err
+	}
+	if s.workflow == nil {
+		return fmt.Errorf("answer vendor deadline: no workflow service")
+	}
+	return s.workflow.AnswerVendorDeadline(ctx, tenantID, jobID, current.ID, approve)
+}
+
+// currentHumanStep is the job's current step, refused when the job has none
+// or it runs by itself.
+func (s *Service) currentHumanStep(ctx context.Context, tenantID, jobID int64) (db.Job, db.GetCurrentStepForJobRow, error) {
+	job, err := s.queries.GetJobTenant(ctx, db.GetJobTenantParams{ID: jobID, TenantID: tenantID})
+	if err != nil {
+		return job, db.GetCurrentStepForJobRow{}, err
+	}
 	if job.CurrentStepID == nil {
-		return httputil.NewClientError("job has no active workflow step to assign")
+		return job, db.GetCurrentStepForJobRow{}, httputil.NewClientError("job has no active workflow step to assign")
 	}
 	current, err := s.queries.GetCurrentStepForJob(ctx, *job.CurrentStepID)
 	if err != nil {
-		return fmt.Errorf("load current step: %w", err)
+		return job, current, fmt.Errorf("load current step: %w", err)
 	}
 	if stepdef.IsAutomated(current.StepType) {
-		return httputil.NewClientError("the job's current step is automated: it runs by itself and cannot be assigned")
+		return job, current, httputil.NewClientError("the job's current step is automated: it runs by itself and cannot be assigned")
+	}
+	if current.Split {
+		return job, current, workflow.ErrTaskIsSplit
+	}
+	return job, current, nil
+}
+
+// AssignJob assigns a member to the job's current workflow step, so the job
+// shows on that member's Tasks page, and tells them unless it was theirs.
+func (s *Service) AssignJob(ctx context.Context, tenantID, jobID, userID int64) error {
+	job, current, err := s.currentHumanStep(ctx, tenantID, jobID)
+	if err != nil {
+		return err
 	}
 	assignee, err := workflow.CheckAssignee(ctx, s.queries, tenantID, userID)
 	if err != nil {
 		return err
+	}
+	if !workflow.HeldBy(current.AssignedTo, current.VendorTenantID, userID) {
+		if err := assignlimit.Enforce(ctx, s.queries, tenantID, assignlimit.Target{UserID: userID}, []int64{current.ID}); err != nil {
+			return err
+		}
 	}
 	if err := s.queries.AssignStepToUser(ctx, db.AssignStepToUserParams{
 		ID:         *job.CurrentStepID,
@@ -290,5 +350,8 @@ func (s *Service) AssignJob(ctx context.Context, tenantID, jobID, userID int64) 
 	s.emitJobEvent(ctx, projectevents.TypeJobAssigned, job, map[string]any{
 		"assignee_id": userID, "assignee_email": assignee.Email, "assignee_name": projectevents.PersonName(assignee),
 	})
+	if s.workflow != nil && !workflow.HeldBy(current.AssignedTo, current.VendorTenantID, userID) {
+		s.workflow.NotifyAssigned(ctx, tenantID, userID, []int64{current.ID})
+	}
 	return nil
 }

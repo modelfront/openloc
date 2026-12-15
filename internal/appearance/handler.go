@@ -1,13 +1,16 @@
 // Package appearance stores per-user UI appearance preferences:
-// which palette is active in light vs dark mode, plus the user's custom
-// palettes. It is keyed by user_id, so the choice follows the user across every
+// which palette is active in light vs dark mode, the event theme shown in
+// place of both (if any), plus the user's custom palettes. It is keyed by user_id, so the choice follows the user across every
 // org they belong to (unlike tenant-scoped settings).
 package appearance
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
@@ -22,18 +25,27 @@ func NewHandler(q db.Querier) *Handler { return &Handler{queries: q} }
 type appearanceResponse struct {
 	LightPalette   string          `json:"light_palette"`
 	DarkPalette    string          `json:"dark_palette"`
+	EventPalette   string          `json:"event_palette"`
+	EventAuto      bool            `json:"event_auto"`
+	EventAutoOff   string          `json:"event_auto_off"`
 	CustomPalettes json.RawMessage `json:"custom_palettes"`
 }
 
 // HandleGet returns the caller's appearance, or built-in defaults when no row
-// exists yet (brand-new user).
+// exists yet (brand-new user). A failed read is an error, never defaults: the
+// page saves what it is answered back whole, which would overwrite the row.
 func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	userID := auth.UserIDFromContext(r.Context())
 	a, err := h.queries.GetUserAppearance(r.Context(), userID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		httputil.DBError(w, err, "appearance")
+		return
+	}
 	if err != nil {
 		httputil.Data(w, appearanceResponse{
 			LightPalette:   DefaultLightPalette,
 			DarkPalette:    DefaultDarkPalette,
+			EventAuto:      true,
 			CustomPalettes: json.RawMessage("[]"),
 		})
 		return
@@ -45,6 +57,9 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, appearanceResponse{
 		LightPalette:   a.LightPalette,
 		DarkPalette:    a.DarkPalette,
+		EventPalette:   a.EventPalette,
+		EventAuto:      a.EventAuto,
+		EventAutoOff:   a.EventAutoOff,
 		CustomPalettes: custom,
 	})
 }
@@ -56,8 +71,13 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	userID := auth.UserIDFromContext(r.Context())
 
 	var req struct {
-		LightPalette   string          `json:"light_palette"`
-		DarkPalette    string          `json:"dark_palette"`
+		LightPalette string `json:"light_palette"`
+		DarkPalette  string `json:"dark_palette"`
+		EventPalette string `json:"event_palette"`
+		// Optional: left out keeps the stored setting, so an older client
+		// never turns automatic event themes off.
+		EventAuto      *bool           `json:"event_auto"`
+		EventAutoOff   string          `json:"event_auto_off"`
 		CustomPalettes json.RawMessage `json:"custom_palettes"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
@@ -66,6 +86,23 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.LightPalette) == "" || strings.TrimSpace(req.DarkPalette) == "" {
 		httputil.BadRequest(w, "light_palette and dark_palette are required")
+		return
+	}
+	// An id that resolves to nothing falls back to the mode's default in the
+	// UI, so light and dark are not checked further; an event theme in either
+	// slot would show as a light/dark palette, so that one is refused.
+	for _, id := range []string{req.LightPalette, req.DarkPalette} {
+		if p, ok := BuiltinByID(id); ok && p.Event {
+			httputil.BadRequest(w, "an event theme goes in event_palette, not light_palette or dark_palette")
+			return
+		}
+	}
+	if err := ValidateEventPalette(req.EventPalette); err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
+	if err := ValidateEventAutoOff(req.EventAutoOff); err != nil {
+		httputil.BadRequest(w, err.Error())
 		return
 	}
 
@@ -84,6 +121,9 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		UserID:         userID,
 		LightPalette:   req.LightPalette,
 		DarkPalette:    req.DarkPalette,
+		EventPalette:   req.EventPalette,
+		EventAuto:      req.EventAuto,
+		EventAutoOff:   req.EventAutoOff,
 		CustomPalettes: raw,
 	})
 	if err != nil {
@@ -93,6 +133,9 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, appearanceResponse{
 		LightPalette:   a.LightPalette,
 		DarkPalette:    a.DarkPalette,
+		EventPalette:   a.EventPalette,
+		EventAuto:      a.EventAuto,
+		EventAutoOff:   a.EventAutoOff,
 		CustomPalettes: a.CustomPalettes,
 	})
 }

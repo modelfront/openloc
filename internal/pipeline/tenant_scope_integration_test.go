@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -72,7 +73,7 @@ func TestIntegrationTranslateFile_OtherTenantRejected(t *testing.T) {
 		t.Fatalf("InsertTM: %v", err)
 	}
 	other := testutil.SeedTenant(t, q, "OtherCorp")
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 
 	before := fileTranslationState(t, pool, fileID)
 	_, err := svc.TranslateFile(ctx, other.ID, fileID, "en", "fr", nil, pipeline.FullPipeline)
@@ -91,11 +92,11 @@ func TestIntegrationTranslateFile_OtherTenantRejected(t *testing.T) {
 
 func TestIntegrationRunAIStep_OtherTenantRejected(t *testing.T) {
 	var sent atomic.Int32
-	srv := usageStub(t, func(string) string {
+	engines := usageStub(t, func(string) string {
 		sent.Add(1)
 		return `"approved":true,"score":95`
 	})
-	e := newAIUsageEnv(t, srv.URL)
+	e := newAIUsageEnv(t, engines)
 	ctx := context.Background()
 	if _, err := e.pool.Exec(ctx,
 		`UPDATE translations SET active_text = 'Bonjour le monde', origin = 'mt' WHERE id = $1`, e.tr.ID); err != nil {

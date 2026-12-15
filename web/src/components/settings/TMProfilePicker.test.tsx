@@ -29,6 +29,7 @@ vi.mock('@/components/ui/tooltip', async () => {
     TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactElement }) => render ? cloneElement(render, {}, children) : <span>{children}</span>,
     TooltipContent: ({ children }: { children?: ReactNode }) => children,
     TooltipProvider: ({ children }: { children?: ReactNode }) => children,
+    Hint: ({ children }: { children?: ReactNode }) => children,
   }
 })
 // ConfirmDialog → visible buttons so the detach confirmation can be driven.

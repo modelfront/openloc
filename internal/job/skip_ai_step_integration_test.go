@@ -8,13 +8,14 @@ import (
 
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 const aiStepFailure = "provider 404: deployment not found"
 
 func (f rerunFixture) skipAIStep(t *testing.T, userID, tenantID int64, role string) int {
 	t.Helper()
-	router := testutil.NewTestRouter(f.pool)
+	router := apptest.NewTestRouter(f.pool)
 	rec := testutil.DoRequestWithRole(t, router, "POST", fmt.Sprintf("/api/jobs/%d/skip-ai-step", f.jobID), nil, userID, tenantID, role)
 	return rec.Code
 }
@@ -23,7 +24,7 @@ func (f rerunFixture) skipAIStep(t *testing.T, userID, tenantID int64, role stri
 // who works the hybrid step after the AI.
 func (f rerunFixture) saveDraft(t *testing.T, text string) int {
 	t.Helper()
-	router := testutil.NewTestRouter(f.pool)
+	router := apptest.NewTestRouter(f.pool)
 	rec := testutil.DoRequestWithRole(t, router, "PUT",
 		fmt.Sprintf("/api/files/%d/translations/%d/draft", f.fileID, f.translationID),
 		map[string]any{"human_text": text}, f.linguist, f.tenantID, "linguist")

@@ -7,8 +7,8 @@
 //     error to managers
 //   - Skip AI step only appears for a manager whose selection holds a hybrid
 //     task whose AI run failed, and skips only those jobs
-//   - Import XLIFF shows for every role, takes exactly one task, and imports
-//     the picked file into that task's file and language
+//   - Update from file shows for every role, takes exactly one task, and previews
+//     the picked file against that task's file and language
 //
 // Eligibility itself (canStopJob, canRerunTask) is unit-tested in
 // lib/project-logic.test.ts and lib/current-task.test.ts; here we check the bar
@@ -27,14 +27,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { queryKeys } from '@/lib/query-keys'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
-import { BulkJobActionsBar, type StepTarget } from './BulkJobActionsBar'
+import { BulkJobActionsBar } from './BulkJobActionsBar'
+import { assignSkipReason, type StepTarget } from './bulk-job-actions-eligibility'
 import type { Job } from '../../api'
 import type { TaskState } from '../../lib/task-matrix'
 import { makeJob, makeJobCounts } from '@/test/fixtures/job'
 import { menuItem } from '@/test/menu'
+import { expectNoTooltip, expectTooltip } from '@/test/tooltip'
 import { toast } from 'sonner'
 
 const mockStopJob = vi.fn()
@@ -55,14 +58,17 @@ vi.mock('../../api', async (importOriginal) => {
     rerunJob: (...args: unknown[]) => mockRerunJob(...args),
     skipJobAIStep: (...args: unknown[]) => mockSkipJobAIStep(...args),
     listMembers: vi.fn().mockResolvedValue([]),
+    listTaskParts: vi.fn().mockResolvedValue([]),
+    getPartsLayout: vi.fn().mockResolvedValue({ positions: [] }),
+    listClientAssignCandidates: vi.fn().mockResolvedValue({ members: [], vendor_orgs: [] }),
   }
 })
 
-const mockReimportXLIFF = vi.fn()
-vi.mock('@/api/files', () => ({ reimportXLIFF: (...args: unknown[]) => mockReimportXLIFF(...args) }))
+const mockReimport = vi.fn()
+vi.mock('@/api/files', () => ({ reimportFile: (...args: unknown[]) => mockReimport(...args) }))
 
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(), loading: vi.fn(), dismiss: vi.fn() },
 }))
 
 beforeEach(() => {
@@ -81,12 +87,16 @@ const stopping = (id: number) =>
 
 // One task per job, on its active step.
 const activeTask = (j: Job, state: TaskState = 'in_progress'): StepTarget =>
-  ({ job: j, assignmentId: 900 + j.id, status: 'in_progress', stepType: 'human', state })
+  ({
+    job: j, assignmentId: 900 + j.id, status: 'in_progress', stepType: 'human', state,
+    stepName: 'translation', deadline: null, assignedTo: null, vendorOrgId: null, holderName: null, split: false, workflowStepId: 7, viewId: null,
+  })
 
-function renderBar(jobs: Job[], targets: StepTarget[] = jobs.map(j => activeTask(j)), isManager = false) {
+function renderBar(jobs: Job[], targets: StepTarget[] = jobs.map(j => activeTask(j)), isManager = false, mtRouterId: number | null = 4) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  qc.setQueryData(queryKeys.project.settings(42), { project: { mt_router_id: mtRouterId, mt_router_name: mtRouterId ? 'Default MT router' : null } })
   return render(
     <MemoryRouter>
       <QueryClientProvider client={qc}>
@@ -119,9 +129,11 @@ describe('BulkJobActionsBar — Open in editor', () => {
     open.mockRestore()
   })
 
-  it('is disabled for files of two target languages', () => {
+  it('is disabled for files of two target languages, and says why', async () => {
     renderBar([makeJob({ id: 5, target_language: 'de' }), makeJob({ id: 3, target_language: 'fr' })])
-    expect(screen.getByTestId('bulk-open-editor-btn')).toBeDisabled()
+    const btn = screen.getByTestId('bulk-open-editor-btn')
+    expect(btn).toHaveAttribute('aria-disabled', 'true')
+    await expectTooltip(btn, 'Select files of one target language')
   })
 })
 
@@ -236,28 +248,49 @@ describe('BulkJobActionsBar — Skip AI step', () => {
   })
 })
 
-describe('BulkJobActionsBar — Import XLIFF', () => {
+describe('BulkJobActionsBar — Update from file', () => {
   it('is enabled for a non-manager', () => {
     renderBar([idle(1)], undefined, false)
     expect(screen.getByTestId('bulk-reimport-btn')).toBeEnabled()
   })
 
-  it("imports the picked file into the one selected task's file and language", async () => {
-    mockReimportXLIFF.mockResolvedValueOnce({ applied: true, updated: 1 })
+  it("previews the picked file against the one selected task's file and language", async () => {
+    mockReimport.mockResolvedValueOnce({ format: 'xliff', applied: false, updated: 1, changes: [] })
     renderBar([makeJob({ id: 1, file_id: 77, target_language: 'es' })], undefined, true)
 
-    const input = screen.getByTestId('import-xliff-input')
+    const input = screen.getByTestId('import-file-input')
     const click = vi.spyOn(input, 'click')
     await userEvent.setup().click(screen.getByTestId('bulk-reimport-btn'))
     expect(click).toHaveBeenCalled()
 
     fireEvent.change(input, { target: { files: [new File(['<xliff/>'], 'guide_es.xlf')] } })
-    await waitFor(() => expect(mockReimportXLIFF).toHaveBeenCalledWith(77, expect.any(File), { lang: 'es', force: false }))
+    await waitFor(() => expect(mockReimport).toHaveBeenCalledWith(77, expect.any(File), { lang: 'es', dryRun: true, force: true }))
+    expect(await screen.findByTestId('import-preview')).toBeInTheDocument()
   })
 
-  it('is disabled when more than one task is selected', () => {
+  it('is disabled when more than one task is selected, and says why', async () => {
     renderBar([idle(1), idle(2)], undefined, true)
-    expect(screen.getByTestId('bulk-reimport-btn')).toBeDisabled()
+    const btn = screen.getByTestId('bulk-reimport-btn')
+    expect(btn).toHaveAttribute('aria-disabled', 'true')
+    await expectTooltip(btn, 'Select one task to update it from its XLIFF or review file')
+  })
+
+  it('shows a spinner and stays disabled while the file is read', async () => {
+    let answer!: (r: { format: string; applied: boolean; updated: number; changes: [] }) => void
+    mockReimport.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    renderBar([makeJob({ id: 1, file_id: 77, target_language: 'es' })], undefined, true)
+    const button = screen.getByTestId('bulk-reimport-btn')
+    expect(button).toHaveTextContent('Update from file')
+    expect(button).not.toHaveAttribute('aria-busy')
+
+    fireEvent.change(screen.getByTestId('import-file-input'), { target: { files: [new File(['<xliff/>'], 'guide_es.xlf')] } })
+
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'))
+    expect(button).toBeDisabled()
+    expect(button).toHaveTextContent(/^Update from file$/)
+
+    answer({ format: 'xliff', applied: false, updated: 1, changes: [] })
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-busy'))
   })
 })
 
@@ -295,6 +328,19 @@ describe('BulkJobActionsBar — Pre-translate', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Apply MT: 2 job(s) queued — 1 skipped (not in first step / still running).'))
   })
 
+  // The server refuses Apply MT without a router: the bulk menu says so up front.
+  it('disables Apply MT and says why when the project has no MT router', async () => {
+    mockPretranslate.mockReset()
+    renderBar([makeJob({ id: 1 })], undefined, true, null)
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('bulk-pretranslate-btn'))
+    const mt = await menuItem('bulk-apply-mt-btn')
+    expect(mt).toHaveAttribute('data-disabled')
+    expect(mt).toHaveTextContent('No MT router')
+    await user.click(mt)
+    expect(mockPretranslate).not.toHaveBeenCalled()
+  })
+
   it('Apply TM adds the jobs the server skipped to the summary', async () => {
     mockPretranslate.mockReset().mockResolvedValue({ queued: 1, skipped: 1, total: 2 })
     renderBar([makeJob({ id: 1 }), makeJob({ id: 2 })], undefined, true)
@@ -305,5 +351,116 @@ describe('BulkJobActionsBar — Pre-translate', () => {
 
     await waitFor(() => expect(mockPretranslate).toHaveBeenCalledWith(42, { jobIds: [1, 2], phase: 'tm' }))
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('Apply TM: 1 job(s) queued — 1 skipped (running or not in first step).'))
+  })
+})
+
+describe('BulkJobActionsBar — Assign on a split task', () => {
+  it('keeps Assign on for the same task when it is not split', () => {
+    const j = idle(7)
+    renderBar([j], [activeTask(j)], true)
+    expect(screen.getByTestId('bulk-assign-btn')).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('opens the Split dialog from Assign on one split task, to pick each part\'s linguist', async () => {
+    const j = idle(7)
+    renderBar([j], [{ ...activeTask(j), split: true }], true)
+    const btn = screen.getByTestId('bulk-assign-btn')
+    expect(btn).not.toHaveAttribute('aria-disabled')
+    await userEvent.click(btn)
+    expect(await screen.findByTestId('split-task-dialog')).toBeInTheDocument()
+  })
+
+  it('keeps a completed split task\'s Assign off without the several-tasks reason', async () => {
+    const j = idle(7)
+    renderBar([j], [{ ...activeTask(j), status: 'completed', split: true }], true)
+    const btn = screen.getByTestId('bulk-assign-btn')
+    expect(btn).toBeDisabled()
+    await expectNoTooltip(btn)
+  })
+
+  it('gives no reason for several split tasks that are all completed', async () => {
+    const a = idle(7)
+    const b = idle(8)
+    renderBar([a, b], [{ ...activeTask(a), status: 'completed', split: true }, { ...activeTask(b), status: 'completed', split: true }], true)
+    const btn = screen.getByTestId('bulk-assign-btn')
+    expect(btn).toBeDisabled()
+    await expectNoTooltip(btn)
+  })
+
+  it('turns Assign off with the reason when several split tasks are selected', async () => {
+    const a = idle(7)
+    const b = idle(8)
+    renderBar([a, b], [{ ...activeTask(a), split: true }, { ...activeTask(b), split: true }], true)
+    const btn = screen.getByTestId('bulk-assign-btn')
+    expect(btn).toHaveAttribute('aria-disabled', 'true')
+    await expectTooltip(btn, 'These tasks are split into parts. Select one to pick its linguists.')
+  })
+
+  it("offers only the view's actions when every picked task is in a view", () => {
+    const a = idle(7)
+    renderBar([a], [{ ...activeTask(a), viewId: 3 }], true)
+    expect(screen.getByTestId('bulk-cancel-view-btn')).toHaveTextContent('Cancel view')
+    for (const id of ['bulk-open-editor-btn', 'bulk-clear-btn', 'bulk-delete-btn']) expect(screen.getByTestId(id)).toBeInTheDocument()
+    for (const id of ['bulk-assign-btn', 'bulk-complete-btn', 'bulk-split-btn', 'bulk-filtered-view-btn', 'bulk-download-btn', 'bulk-reimport-btn']) {
+      expect(screen.queryByTestId(id)).not.toBeInTheDocument()
+    }
+  })
+})
+
+describe('assignSkipReason', () => {
+  const t = (over: Partial<StepTarget>): StepTarget => ({ ...activeTask(idle(1)), ...over })
+  it('names each reason the left-out tasks have, once', () => {
+    expect(assignSkipReason([t({ status: 'completed' }), t({ stepType: 'ai' }), t({ split: true }), t({ viewId: 4 }), t({ viewId: 5 })]))
+      .toBe('completed, an automated step, split into parts or in a view')
+    expect(assignSkipReason([t({ viewId: 4 })])).toBe('in a view')
+    expect(assignSkipReason([t({ split: true })])).toBe('split into parts')
+  })
+})
+
+describe('BulkJobActionsBar — archived project', () => {
+  // A job on its first, active step: Update from file, Pre-translate and
+  // Complete step all take it while its project is live.
+  const onFirstStep = (id: number, extra: Partial<Job> = {}) => makeJob({
+    id,
+    workflow_step: { id: 900 + id, step_name: 'translation', step_order: 0, is_first_step: true } as Job['workflow_step'],
+    ...extra,
+  })
+  const writeActions = ['bulk-reimport-btn', 'bulk-pretranslate-btn', 'bulk-complete-btn']
+  // A button with a tooltip stays hoverable when off: aria-disabled, not disabled.
+  const isOff = (id: string) => {
+    const el = screen.getByTestId(id)
+    return el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true'
+  }
+
+  it('offers the write actions on a live project', () => {
+    renderBar([onFirstStep(1)])
+    for (const id of writeActions) expect(isOff(id), id).toBe(false)
+  })
+
+  it('keeps every write action off on an archived project, and says why', async () => {
+    renderBar([onFirstStep(1, { project_archived: true })])
+    for (const id of writeActions) expect(isOff(id), id).toBe(true)
+    await expectTooltip(screen.getByTestId('bulk-pretranslate-btn'), 'Project is archived — unarchive it to change its tasks')
+  })
+
+  it("keeps a manager's Create view off on an archived project, and on for a live one", () => {
+    renderBar([onFirstStep(1)], undefined, true)
+    expect(isOff('bulk-filtered-view-btn')).toBe(false)
+    cleanup()
+    renderBar([onFirstStep(1, { project_archived: true })], undefined, true)
+    expect(isOff('bulk-filtered-view-btn')).toBe(true)
+  })
+
+  it('offers no Re-run of a failed pre-translation on an archived project', () => {
+    const j = onFirstStep(2, {
+      project_archived: true, pipeline_status: 'failed', current_step: 'MT: 3 / 9 segments', failed_phase: 'pretranslation',
+    })
+    renderBar([j], [activeTask(j, 'error')])
+    expect(screen.queryByTestId('bulk-rerun-btn')).toBeNull()
+  })
+
+  it('still stops a run on an archived project', () => {
+    renderBar([onFirstStep(3, { project_archived: true, pipeline_status: 'in_progress', current_step: 'Translating 5 / 10' })])
+    expect(screen.getByTestId('bulk-stop-btn')).toBeEnabled()
   })
 })

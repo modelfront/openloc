@@ -47,7 +47,7 @@ func (b *directBackend) GetFilterProfile(ctx context.Context, in GetFilterProfil
 
 func (b *directBackend) CreateFilterProfile(ctx context.Context, in CreateFilterProfileIn) (FilterProfileDetail, error) {
 	tenantID, userID := scope(ctx)
-	if err := b.needPool("creating a filter profile"); err != nil {
+	if err := b.needPool("creating a file configuration"); err != nil {
 		return FilterProfileDetail{}, err
 	}
 	p, err := b.filterProfiles().Create(ctx, tenantID, userID, filterprofile.Input{
@@ -68,7 +68,7 @@ func (b *directBackend) filterProfileUpdate(ctx context.Context, in UpdateFilter
 		return filterprofile.Profile{}, filterprofile.Input{}, configErr(err)
 	}
 	if cur.Builtin {
-		return filterprofile.Profile{}, filterprofile.Input{}, invalidf("built-in filter profiles are read-only; copy it with %s and from_profile_id", toolCreateFilterProfile)
+		return filterprofile.Profile{}, filterprofile.Input{}, invalidf("built-in file configurations are read-only; copy it with %s and from_profile_id", toolCreateFilterProfile)
 	}
 	up := filterprofile.Input{Name: cur.Name, Options: &cur.Options, UpdatedAt: &cur.UpdatedAt}
 	if in.Name != nil {
@@ -99,12 +99,12 @@ func (b *directBackend) PreviewUpdateFilterProfile(ctx context.Context, in Updat
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Summary: fmt.Sprintf("Change the filter profile %q.", cur.Name), Effects: []string{uses, filterProfileEffect}}, nil
+	return Preview{Summary: fmt.Sprintf("Change the file configuration %q.", cur.Name), Effects: []string{uses, filterProfileEffect}}, nil
 }
 
 func (b *directBackend) UpdateFilterProfile(ctx context.Context, in UpdateFilterProfileIn) (FilterProfileDetail, error) {
 	tenantID, _ := scope(ctx)
-	if err := b.needPool("updating a filter profile"); err != nil {
+	if err := b.needPool("updating a file configuration"); err != nil {
 		return FilterProfileDetail{}, err
 	}
 	_, up, err := b.filterProfileUpdate(ctx, in)
@@ -125,24 +125,24 @@ func (b *directBackend) PreviewDeleteFilterProfile(ctx context.Context, in Delet
 		return Preview{}, configErr(err)
 	}
 	if cur.Builtin {
-		return Preview{}, invalidf("built-in filter profiles cannot be deleted")
+		return Preview{}, invalidf("built-in file configurations cannot be deleted")
 	}
 	if cur.OrgDefault {
-		return Preview{}, invalidf("this filter profile is your organization's default for its format; set another default with %s first", toolSetFilterDefault)
+		return Preview{}, invalidf("this file configuration is your organization's default for its format; set another default with %s first", toolSetFilterDefault)
 	}
 	uses, err := b.filterProfileUses(ctx, cur.ID)
 	if err != nil {
 		return Preview{}, err
 	}
 	return Preview{
-		Summary: fmt.Sprintf("Delete the filter profile %q.", cur.Name),
-		Effects: []string{uses, "Projects that use it go back to the format's Default. Files already uploaded keep their options. A profile a template uses cannot be deleted."},
+		Summary: fmt.Sprintf("Delete the file configuration %q.", cur.Name),
+		Effects: []string{uses, "Projects that use it go back to the format's Default. Files already uploaded keep their options. A configuration a template uses cannot be deleted."},
 	}, nil
 }
 
 func (b *directBackend) DeleteFilterProfile(ctx context.Context, in DeleteFilterProfileIn) (DeletedConfig, error) {
 	tenantID, _ := scope(ctx)
-	if err := b.needPool("deleting a filter profile"); err != nil {
+	if err := b.needPool("deleting a file configuration"); err != nil {
 		return DeletedConfig{}, err
 	}
 	cur, err := b.filterProfiles().Get(ctx, tenantID, in.ProfileID)

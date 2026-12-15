@@ -27,6 +27,13 @@ export interface Palette {
   name: string
   mode: PaletteMode
   builtin?: boolean
+  /** A built-in event theme: shown in place of the light and dark palettes,
+   *  in its own mode, while the user has it picked. */
+  event?: boolean
+  /** An event theme's own days, "MM-DD", both included: it switches on by
+   *  itself then. `eventTo` before `eventFrom` runs over the new year. */
+  eventFrom?: string
+  eventTo?: string
   anchors: PaletteAnchors
 }
 
@@ -159,13 +166,17 @@ export function buildTokens(p: Palette): Record<string, string> {
   // a faded lime), so the label switches to whichever reads on the faded colour.
   const faded = lerpHex(a.accent, a.bg, 0.5)
   const fadedBase = contrast(onAccent, faded) >= 1.5 ? onAccent : onColor(faded)
+  // A popover sits over a card. In the dark it is one step lighter than the
+  // card, halfway to the elevated surface, so it reads as lifted; in the light
+  // the shadow does that on the same white.
+  const popover = p.mode === 'dark' ? lerpHex(a.surface, a.elevated, 0.5) : a.surface
   const onFaded = fadeToContrast(fadedBase, faded, 3)
   Object.assign(tokens, {
     '--background': a.bg,
     '--foreground': a.text,
     '--card': a.surface,
     '--card-foreground': a.text,
-    '--popover': a.surface,
+    '--popover': popover,
     '--popover-foreground': a.text,
     '--primary': a.accent,
     '--primary-foreground': onAccent,
@@ -197,20 +208,76 @@ export function applyPalette(p: Palette): void {
   const el = document.documentElement
   const tokens = buildTokens(p)
   for (const [k, v] of Object.entries(tokens)) el.style.setProperty(k, v)
-  cacheTokens(p.mode, tokens)
+  cacheTokens(p, tokens)
 }
 
 /** Resolve a palette id (built-in or custom) for a mode, falling back to the
- *  mode's default when the id is missing or belongs to the other mode. */
+ *  mode's default when the id is missing, belongs to the other mode or is an
+ *  event theme. */
 export function resolvePalette(id: string, mode: PaletteMode, customs: Palette[]): Palette {
-  const all = [...BUILTINS, ...customs]
-  const found = all.find(p => p.id === id && p.mode === mode)
+  const found = palettesForMode(mode, customs).find(p => p.id === id)
   if (found) return found
   return BUILTINS.find(p => p.id === (mode === 'dark' ? DARK_ID : LIGHT_ID))!
 }
 
+/** The light or dark palettes a user can pick for a mode: event themes are a
+ *  list of their own. */
 export const palettesForMode = (mode: PaletteMode, customs: Palette[]): Palette[] =>
-  [...BUILTINS, ...customs].filter(p => p.mode === mode)
+  [...BUILTINS, ...customs].filter(p => p.mode === mode && !p.event)
+
+export const EVENT_PALETTES: Palette[] = BUILTINS.filter(p => p.event)
+
+/** The event theme with this id, or null for '' or any other id. */
+export const eventPalette = (id: string | undefined): Palette | null =>
+  EVENT_PALETTES.find(p => p.id === id) ?? null
+
+const monthDay = (d: Date): string =>
+  `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+/** The event theme whose days include `day` (local time), with the key of
+ *  this occurrence, "<id>:<year it starts>", or null. */
+export function eventOnDay(day: Date): { palette: Palette; occurrence: string } | null {
+  const md = monthDay(day)
+  for (const p of EVENT_PALETTES) {
+    if (!p.eventFrom || !p.eventTo) continue
+    const overNewYear = p.eventTo < p.eventFrom
+    const inside = overNewYear ? md >= p.eventFrom || md <= p.eventTo : md >= p.eventFrom && md <= p.eventTo
+    if (!inside) continue
+    // Early January belongs to the occurrence that started last December.
+    const startYear = overNewYear && md <= p.eventTo ? day.getFullYear() - 1 : day.getFullYear()
+    return { palette: p, occurrence: `${p.id}:${startYear}` }
+  }
+  return null
+}
+
+/** The event theme settings of an appearance (all optional: an older build
+ *  saved none). */
+export type EventSettings = Partial<Pick<AppearanceCache, 'event_palette' | 'event_auto' | 'event_auto_off'>>
+
+/** The event theme that switches on by itself on `day` for this appearance:
+ *  none when automatic is off or the user turned this occurrence off. */
+export function autoEvent(a: EventSettings | null | undefined, day: Date): { palette: Palette; occurrence: string } | null {
+  if (a?.event_auto === false) return null
+  const e = eventOnDay(day)
+  return e && a?.event_auto_off !== e.occurrence ? e : null
+}
+
+/** The event theme on screen: the one picked by hand wins, else the one whose
+ *  days have come (see autoEvent). */
+export const shownEventPalette = (a: EventSettings | null | undefined, day: Date = new Date()): Palette | null =>
+  eventPalette(a?.event_palette) ?? autoEvent(a, day)?.palette ?? null
+
+/** An event theme's days for people: "Oct 19", "Oct 29 – 31", "Dec 25 – Jan 2". */
+export function formatEventDays(p: Palette): string {
+  if (!p.eventFrom || !p.eventTo) return ''
+  const at = (md: string) => new Date(2000, Number(md.slice(0, 2)) - 1, Number(md.slice(3)))
+  const from = at(p.eventFrom)
+  const to = at(p.eventTo)
+  const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+  if (p.eventFrom === p.eventTo) return day.format(from)
+  if (from.getMonth() === to.getMonth()) return `${day.format(from)} – ${to.getDate()}`
+  return `${day.format(from)} – ${day.format(to)}`
+}
 
 // --- FOUC-avoiding cache ---
 // PaletteProvider mirrors the server response here so a reload can apply the
@@ -218,21 +285,31 @@ export const palettesForMode = (mode: PaletteMode, customs: Palette[]): Palette[
 
 const CACHE_KEY = 'openloc-appearance'
 const THEME_KEY = 'openloc-theme' // next-themes storageKey (see main.tsx)
-// The last applied tokens per mode. The inline script in index.html reads
-// them, with THEME_KEY, to color the page before any app code has loaded.
+// The last applied tokens per mode, plus `event: { mode, tokens }` while an
+// event theme is on. The inline script in index.html reads them, with
+// THEME_KEY, to color the page before any app code has loaded; an event entry
+// wins over both modes.
 export const TOKENS_KEY = 'openloc-palette-tokens'
 
-function cacheTokens(mode: PaletteMode, tokens: Record<string, string>): void {
+function cacheTokens(p: Palette, tokens: Record<string, string>): void {
   try {
     const raw = localStorage.getItem(TOKENS_KEY)
     const all = raw ? JSON.parse(raw) : {}
-    localStorage.setItem(TOKENS_KEY, JSON.stringify({ ...all, [mode]: tokens }))
+    const next = p.event
+      ? { ...all, event: { mode: p.mode, tokens } }
+      : { ...all, [p.mode]: tokens, event: undefined }
+    localStorage.setItem(TOKENS_KEY, JSON.stringify(next))
   } catch { /* storage blocked or full */ }
 }
 
 export interface AppearanceCache {
   light_palette: string
   dark_palette: string
+  /** Missing in what an older build saved. */
+  event_palette?: string
+  /** Missing in what an older build saved: taken as on. */
+  event_auto?: boolean
+  event_auto_off?: string
   custom_palettes: Palette[]
 }
 
@@ -257,14 +334,21 @@ export function readCachedAppearance(): AppearanceCache | null {
   }
 }
 
+/** Apply what an appearance shows in `mode`: its event theme while one is
+ *  on (picked, or on its days), else its palette for the mode (the defaults
+ *  for a null appearance). */
+export function applyAppearance(a: AppearanceCache | null, mode: PaletteMode): void {
+  const event = shownEventPalette(a)
+  if (event) {
+    applyPalette(event)
+    return
+  }
+  const id = mode === 'dark' ? a?.dark_palette ?? DARK_ID : a?.light_palette ?? LIGHT_ID
+  applyPalette(resolvePalette(id, mode, a?.custom_palettes ?? []))
+}
+
 /** Apply the cached (or default) palette immediately on boot. Call before the
  *  React tree renders. */
 export function applyCachedPalette(): void {
-  const cache = readCachedAppearance()
-  const mode = resolvedMode()
-  const customs = cache?.custom_palettes ?? []
-  const id = mode === 'dark'
-    ? cache?.dark_palette ?? DARK_ID
-    : cache?.light_palette ?? LIGHT_ID
-  applyPalette(resolvePalette(id, mode, customs))
+  applyAppearance(readCachedAppearance(), resolvedMode())
 }

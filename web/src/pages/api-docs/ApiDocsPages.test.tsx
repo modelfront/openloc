@@ -177,6 +177,16 @@ describe('one API docs page', () => {
     expect(api.getDocsTree).toHaveBeenCalledWith('/api-docs')
   })
 
+  it('keeps the section summaries on the home page', async () => {
+    renderAt('/api-docs')
+    expect(await screen.findByText('First call.')).toBeInTheDocument()
+  })
+
+  it('keeps the summary line on a guide section page', async () => {
+    renderAt('/api-docs/getting-started')
+    expect(await screen.findByText('First call.')).toBeInTheDocument()
+  })
+
   it('shows the endpoint groups on the home page', async () => {
     renderAt('/api-docs')
     const cards = await screen.findByRole('region', { name: 'API documentation' })

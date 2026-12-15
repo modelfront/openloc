@@ -110,7 +110,8 @@ func List(ctx context.Context, q db.Querier, tenantID, projectID int64, p ListPa
 }
 
 // HandleList serves GET /api/projects/{projectID}/events — the project
-// history feed, newest first, cursor-paginated on id. Malformed filters fall
+// history feed, newest first, cursor-paginated on id. A customer reads it
+// through ForCustomer. Malformed filters fall
 // back to "no filter" rather than 400: they only narrow an authorized read.
 func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	projectID, err := httputil.ParseID(r, "projectID")
@@ -129,6 +130,12 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.ServiceError(w, err, "list", "project events")
 		return
+	}
+	if auth.RoleFromContext(r.Context()) == auth.RoleCustomer {
+		if page.Events, err = ForCustomer(page.Events); err != nil {
+			httputil.ServiceError(w, err, "list", "project events")
+			return
+		}
 	}
 	httputil.Paginated(w, page.Events, page.NextCursor, page.HasMore, -1)
 }

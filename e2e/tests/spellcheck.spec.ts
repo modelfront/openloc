@@ -194,6 +194,12 @@ async function stubLiveCheck(page: Page) {
   return requests;
 }
 
+const isBatchDraft = (r: { url(): string; request(): { method(): string } }) =>
+  r.url().includes("/translations/batch-draft") && r.request().method() === "PUT";
+
+/** A row as the batch draft save answers it. */
+type Saved = { id: number; active_text: string | null; active_rich_text?: string | null; status: string };
+
 async function runCheck(page: Page) {
   await page.getByTestId("open-spellcheck").click();
   await expect(page.getByTestId("spellcheck-dialog")).toBeVisible();
@@ -205,20 +211,23 @@ test.describe("Spell check review dialog", () => {
     await login(page);
   });
 
-  test("walks findings one at a time, showing source and target", async ({ page }) => {
-    await stubLanguageTool(page);
-    await openGermanJob(page);
-    await runCheck(page);
-
-    // Review phase: counter, the flagged word in context, and a suggestion.
-    await expect(page.getByTestId("spellfix-context")).toContainText(TYPO);
-    await expect(page.getByTestId("spellfix-suggestions").getByRole("radio", { name: FIX }))
-      .toBeVisible();
-    // The top suggestion prefills the editable correction field.
-    await expect(page.getByTestId("spellcheck-replacement")).toHaveValue(FIX);
-    // The source must be reproduced inside the modal — it covers the grid.
-    await expect(page.getByTestId("spellfix-source")).not.toBeEmpty();
-    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Error 1 of \d+/);
+  // Server-side state a test changed (fixture rows, a dictionary word), put
+  // back after the test. In the test body the cleanup would run on the test's
+  // own clock, and its failure would replace the test's own. Every cleanup
+  // runs; the first failure is thrown at the end, so a fixture left changed
+  // is reported where it happened.
+  const cleanups: (() => Promise<void>)[] = [];
+  const afterTest = (fn: () => Promise<void>) => { cleanups.push(fn); };
+  test.afterEach(async () => {
+    let first: unknown;
+    for (const fn of cleanups.splice(0)) {
+      try {
+        await fn();
+      } catch (err) {
+        first ??= err;
+      }
+    }
+    if (first) throw first;
   });
 
   // Own typo per write test: these run in parallel against a shared database, so
@@ -226,88 +235,162 @@ test.describe("Spell check review dialog", () => {
   test("Change applies the correction and drops the segment to needs review", async ({ page }) => {
     const stub = await stubLanguageTool(page, { word: "Zahlnug", fix: "Zahlung" });
     let appliedIds: number[] = [];
-    try {
-      await openGermanJob(page);
-      await runCheck(page);
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    await runCheck(page);
 
-      await expect(page.getByTestId("spellfix-context")).toContainText("Zahlnug");
+    await expect(page.getByTestId("spellfix-context")).toContainText("Zahlnug");
 
-      // Await the real write — never a timeout.
-      const write = page.waitForResponse(r =>
-        r.url().includes("/translations/batch-draft") && r.request().method() === "PUT");
-      await page.getByTestId("spellcheck-change").click();
-      const response = await write;
-      expect(response.ok()).toBe(true);
+    // Await the real write — never a timeout.
+    const write = page.waitForResponse(isBatchDraft);
+    await page.getByTestId("spellcheck-change").click();
+    const response = await write;
+    expect(response.ok()).toBe(true);
 
-      const body = await response.json();
-      appliedIds = body.data.applied.map((t: { id: number }) => t.id);
-      expect(body.data.applied.length).toBeGreaterThan(0);
-      // A spell fix is an edit, never a confirmation.
-      for (const t of body.data.applied) {
-        expect(t.status).toBe("needs_review");
-      }
-      expect(body.data.conflicts).toHaveLength(0);
-    } finally {
-      // Put the shared fixture back — the DB is reset per suite, not per test.
-      await restoreFixture(page, stub.snapshot, appliedIds);
+    const body = await response.json();
+    appliedIds = body.data.applied.map((t: { id: number }) => t.id);
+    expect(body.data.applied.length).toBeGreaterThan(0);
+    // A spell fix is an edit, never a confirmation.
+    for (const t of body.data.applied) {
+      expect(t.status).toBe("needs_review");
     }
+    expect(body.data.conflicts).toHaveLength(0);
   });
 
-  test("a typed correction is applied verbatim; selecting a suggestion applies nothing", async ({ page }) => {
+  test("the review shows a finding with source and target; a typed correction is applied verbatim; selecting a suggestion applies nothing", async ({ page }) => {
     const stub = await stubLanguageTool(page, { word: "Bestätiugng", fix: "Bestätigung" });
     let appliedIds: number[] = [];
-    try {
-      await openGermanJob(page);
-      await runCheck(page);
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    await runCheck(page);
 
-      await expect(page.getByTestId("spellfix-context")).toContainText("Bestätiugng");
+    // Review phase: counter, the flagged word in context, and a suggestion.
+    await expect(page.getByTestId("spellfix-context")).toContainText("Bestätiugng");
+    await expect(page.getByTestId("spellfix-suggestions").getByRole("radio", { name: "Bestätigung" }))
+      .toBeVisible();
+    // The top suggestion prefills the editable correction field.
+    await expect(page.getByTestId("spellcheck-replacement")).toHaveValue("Bestätigung");
+    // The source must be reproduced inside the modal — it covers the grid.
+    await expect(page.getByTestId("spellfix-source")).not.toBeEmpty();
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Error 1 of \d+/);
 
-      // Clicking a suggestion chip only selects it — the finding must still be
-      // under review afterwards, with no write fired. (The word occurs in one
-      // fixture segment, so an apply-on-click regression would end the review.)
-      await page.getByTestId("spellfix-suggestions").getByRole("radio", { name: "Bestätigung" }).click();
-      await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Error 1 of \d+/);
+    // Clicking a suggestion chip only selects it — the finding must still be
+    // under review afterwards, with no write fired. (The word occurs in one
+    // fixture segment, so an apply-on-click regression would end the review.)
+    await page.getByTestId("spellfix-suggestions").getByRole("radio", { name: "Bestätigung" }).click();
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Error 1 of \d+/);
 
-      // A typed fix overrides the suggestions entirely.
-      await page.getByTestId("spellcheck-replacement").fill("Empfangsbestätigung");
-      const write = page.waitForResponse(r =>
-        r.url().includes("/translations/batch-draft") && r.request().method() === "PUT");
-      await page.getByTestId("spellcheck-change").click();
-      const body = await (await write).json();
-      appliedIds = body.data.applied.map((t: { id: number }) => t.id);
+    // A typed fix overrides the suggestions entirely.
+    await page.getByTestId("spellcheck-replacement").fill("Empfangsbestätigung");
+    const write = page.waitForResponse(isBatchDraft);
+    await page.getByTestId("spellcheck-change").click();
+    const body = await (await write).json();
+    appliedIds = body.data.applied.map((t: { id: number }) => t.id);
 
-      expect(body.data.applied.length).toBeGreaterThan(0);
-      expect(body.data.applied[0].active_text).toContain("Empfangsbestätigung");
-    } finally {
-      // Put the shared fixture back — the DB is reset per suite, not per test.
-      await restoreFixture(page, stub.snapshot, appliedIds);
-    }
+    expect(body.data.applied.length).toBeGreaterThan(0);
+    expect(body.data.applied[0].active_text).toContain("Empfangsbestätigung");
   });
 
   test("Change all fixes every occurrence in one request", async ({ page }) => {
     // "Liferung" appears in two fixture segments.
     const stub = await stubLanguageTool(page, { word: "Liferung", fix: "Lieferung" });
     let appliedIds: number[] = [];
-    try {
-      await openGermanJob(page);
-      await runCheck(page);
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    await runCheck(page);
 
-      await expect(page.getByTestId("spellfix-context")).toContainText("Liferung");
+    await expect(page.getByTestId("spellfix-context")).toContainText("Liferung");
 
-      const write = page.waitForResponse(r =>
-        r.url().includes("/translations/batch-draft") && r.request().method() === "PUT");
-      await page.getByTestId("spellcheck-change-all").click();
-      const response = await write;
+    const write = page.waitForResponse(isBatchDraft);
+    await page.getByTestId("spellcheck-change-all").click();
+    const response = await write;
 
-      const body = await response.json();
-      appliedIds = body.data.applied.map((t: { id: number }) => t.id);
-      // Both occurrences must go in ONE request, not one request per segment.
-      expect(body.data.applied.length).toBeGreaterThanOrEqual(2);
-      await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Nothing left to review/i);
-    } finally {
-      // Put the shared fixture back — the DB is reset per suite, not per test.
-      await restoreFixture(page, stub.snapshot, appliedIds);
+    const body = await response.json();
+    appliedIds = body.data.applied.map((t: { id: number }) => t.id);
+    // Both occurrences must go in ONE request, not one request per segment.
+    expect(body.data.applied.length).toBeGreaterThanOrEqual(2);
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Nothing left to review/i);
+  });
+
+  // Own typo: "Passwrot" is in two fixture segments, one of them with an
+  // inline tag pair, so the Undo has both a plain and a tagged text to put back.
+  test("Undo last Change all puts each changed segment's text and tags back", async ({ page }) => {
+    const stub = await stubLanguageTool(page, { word: "Passwrot", fix: "Passwort" });
+    let appliedIds: number[] = [];
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    await runCheck(page);
+    await expect(page.getByTestId("spellfix-context")).toContainText("Passwrot");
+
+    const [changed] = await Promise.all([
+      page.waitForResponse(isBatchDraft),
+      page.getByTestId("spellcheck-change-all").click(),
+    ]);
+    const corrected: Saved[] = (await changed.json()).data.applied;
+    appliedIds = corrected.map(t => t.id).sort((a, b) => a - b);
+    expect(appliedIds).toHaveLength(2);
+    for (const row of corrected) expect(row.active_text).toContain("Passwort");
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Nothing left to review/i);
+    // One toast reports the write, the one with Undo: a second one would cover it.
+    const toasts = page.locator("[data-sonner-toast]");
+    await expect(toasts.filter({ hasText: "Corrected 2 segments" }).getByRole("button", { name: "Undo" })).toBeVisible();
+    await expect(toasts).toHaveCount(1);
+
+    stub.checks.length = 0;
+    const [undone] = await Promise.all([
+      page.waitForResponse(isBatchDraft),
+      page.getByRole("button", { name: "Undo last Change all (2 segments)" }).click(),
+    ]);
+    expect(undone.ok(), `batch draft: ${undone.status()}`).toBe(true);
+    const reverted: Saved[] = (await undone.json()).data.applied;
+    expect(reverted.map(t => t.id).sort((a, b) => a - b)).toEqual(appliedIds);
+    for (const row of reverted) {
+      const before = stub.snapshot.find(r => r.id === row.id);
+      expect(row.active_text, "the text from before Change all").toBe(before?.active_text);
+      expect(row.active_rich_text ?? null, "and its tags").toBe(before?.active_rich_text ?? null);
+      expect(row.status, "an Undo is a draft save").toBe("needs_review");
     }
+    expect(reverted.some(r => r.active_rich_text?.includes("<bpt")), "the tagged segment came back").toBe(true);
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Reverted 2 segments." })).toBeVisible();
+
+    // Used once, it is gone; and only the segments put back are checked again.
+    await expect(page.getByTestId("spellcheck-undo-change-all")).toHaveCount(0);
+    await expect.poll(() => stub.checks.flatMap(c => c.translation_ids).sort((a, b) => a - b)).toEqual(appliedIds);
+  });
+
+  // Own typo. The toast sits outside the dialog, which is modal: its Undo has
+  // to work all the same, and the dialog stays open.
+  test("Undo in the Change all toast works over the open dialog, and the review catches up", async ({ page }) => {
+    const stub = await stubLanguageTool(page, { word: "kundendienst", fix: "Kundendienst" });
+    let appliedIds: number[] = [];
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    await runCheck(page);
+    await expect(page.getByTestId("spellfix-context")).toContainText("kundendienst");
+
+    const [changed] = await Promise.all([
+      page.waitForResponse(isBatchDraft),
+      page.getByTestId("spellcheck-change-all").click(),
+    ]);
+    appliedIds = ((await changed.json()).data.applied as Saved[]).map(t => t.id).sort((a, b) => a - b);
+    expect(appliedIds.length).toBeGreaterThan(0);
+
+    stub.checks.length = 0;
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: /^Corrected \d+ segment/ });
+    const [undone] = await Promise.all([
+      page.waitForResponse(isBatchDraft),
+      toast.getByRole("button", { name: "Undo" }).click(),
+    ]);
+    expect(undone.ok(), `batch draft: ${undone.status()}`).toBe(true);
+    const reverted: Saved[] = (await undone.json()).data.applied;
+    expect(reverted.map(t => t.id).sort((a, b) => a - b)).toEqual(appliedIds);
+    for (const row of reverted) {
+      expect(row.active_text).toBe(stub.snapshot.find(r => r.id === row.id)?.active_text);
+    }
+
+    await expect(page.getByTestId("spellcheck-dialog")).toBeVisible();
+    await expect(page.getByTestId("spellcheck-undo-change-all")).toHaveCount(0);
+    await expect.poll(() => stub.checks.flatMap(c => c.translation_ids).sort((a, b) => a - b)).toEqual(appliedIds);
   });
 
   test("the tagged segment's correction preserves its inline tag", async ({ page }) => {
@@ -315,28 +398,23 @@ test.describe("Spell check review dialog", () => {
     // placeholder in `<ph id="3">` markup.
     const stub = await stubLanguageTool(page, { word: "rechnung", fix: "Rechnung" });
     let appliedIds: number[] = [];
-    try {
-      await openGermanJob(page);
-      await runCheck(page);
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    await runCheck(page);
 
-      const write = page.waitForResponse(r =>
-        r.url().includes("/translations/batch-draft") && r.request().method() === "PUT");
-      await page.getByTestId("spellcheck-change-all").click();
-      const body = await (await write).json();
-      appliedIds = body.data.applied.map((t: { id: number }) => t.id);
+    const write = page.waitForResponse(isBatchDraft);
+    await page.getByTestId("spellcheck-change-all").click();
+    const body = await (await write).json();
+    appliedIds = body.data.applied.map((t: { id: number }) => t.id);
 
-      // The tagged fixture row wraps a {ref} placeholder in `<ph id="3">` markup,
-      // with the typo alongside it. The tag must survive the correction — an
-      // offset-based rich-text splice would have eaten it.
-      const tagged = body.data.applied.find((t: { active_rich_text?: string }) =>
-        t.active_rich_text?.includes("<ph"));
-      expect(tagged, "expected one applied row to carry inline tag markup").toBeTruthy();
-      expect(tagged.active_rich_text).toContain('<ph id="3">{ref}</ph>');
-      expect(tagged.active_rich_text).toContain("Rechnung");
-    } finally {
-      // Put the shared fixture back — the DB is reset per suite, not per test.
-      await restoreFixture(page, stub.snapshot, appliedIds);
-    }
+    // The tagged fixture row wraps a {ref} placeholder in `<ph id="3">` markup,
+    // with the typo alongside it. The tag must survive the correction — an
+    // offset-based rich-text splice would have eaten it.
+    const tagged = body.data.applied.find((t: { active_rich_text?: string }) =>
+      t.active_rich_text?.includes("<ph"));
+    expect(tagged, "expected one applied row to carry inline tag markup").toBeTruthy();
+    expect(tagged.active_rich_text).toContain('<ph id="3">{ref}</ph>');
+    expect(tagged.active_rich_text).toContain("Rechnung");
   });
 
   test("Ignore all persists to the project dictionary and survives a reload", async ({ page }) => {
@@ -344,27 +422,24 @@ test.describe("Spell check review dialog", () => {
     await openGermanJob(page);
     const projectId = new URL(page.url()).pathname.split("/")[2];
 
-    try {
-      await runCheck(page);
+    afterTest(() => removeTypoFromDictionary(page, projectId));
+    await runCheck(page);
 
-      await expect(page.getByTestId("spellfix-context")).toContainText(TYPO);
+    await expect(page.getByTestId("spellfix-context")).toContainText(TYPO);
 
-      const saved = page.waitForResponse(r =>
-        r.url().includes("/spellcheck-dictionary") && r.request().method() === "POST");
-      await page.getByRole("button", { name: /ignore all/i }).click();
-      expect((await saved).ok()).toBe(true);
+    const saved = page.waitForResponse(r =>
+      r.url().includes("/spellcheck-dictionary") && r.request().method() === "POST");
+    await page.getByRole("button", { name: /ignore all/i }).click();
+    expect((await saved).ok()).toBe(true);
 
-      // The point of "Ignore all" is that it outlives the run, so assert the row
-      // is actually readable back from the API rather than trusting the POST.
-      const listed = await page.request.get(
-        `/api/projects/${projectId}/spellcheck-dictionary?language=de`,
-      );
-      expect(listed.ok()).toBe(true);
-      const words = (await listed.json()).data.map((e: { word: string }) => e.word);
-      expect(words).toContain(TYPO);
-    } finally {
-      await removeTypoFromDictionary(page, projectId);
-    }
+    // The point of "Ignore all" is that it outlives the run, so assert the row
+    // is actually readable back from the API rather than trusting the POST.
+    const listed = await page.request.get(
+      `/api/projects/${projectId}/spellcheck-dictionary?language=de`,
+    );
+    expect(listed.ok()).toBe(true);
+    const words = (await listed.json()).data.map((e: { word: string }) => e.word);
+    expect(words).toContain(TYPO);
   });
 
   // A run that couldn't check some segments must say so rather than presenting
@@ -416,25 +491,22 @@ test.describe("Spell check review dialog", () => {
     const jobId = Number(new URL(page.url()).pathname.match(/\/jobs\/(\d+)/)?.[1]);
     expect(jobId).toBeGreaterThan(0);
 
-    try {
-      await page.getByText("Bitte bestätigen Sie die adresse für die Lieferung.").click();
-      const underlines = page.locator('[data-testid="segment-editor"] .spellcheck-error');
-      await expect(underlines).toHaveCount(1);
-      expect(liveRequests.at(-1)?.job_id).toBe(jobId);
+    afterTest(() => removeTypoFromDictionary(page, projectId));
+    await page.getByText("Bitte bestätigen Sie die adresse für die Lieferung.").click();
+    const underlines = page.locator('[data-testid="segment-editor"] .spellcheck-error');
+    await expect(underlines).toHaveCount(1);
+    expect(liveRequests.at(-1)?.job_id).toBe(jobId);
 
-      await underlines.first().click();
-      const saved = page.waitForResponse(r =>
-        r.url().includes("/spellcheck-dictionary") && r.request().method() === "POST");
-      await page.getByTestId("spellfix-ignore-project").click();
-      expect((await saved).ok()).toBe(true);
+    await underlines.first().click();
+    const saved = page.waitForResponse(r =>
+      r.url().includes("/spellcheck-dictionary") && r.request().method() === "POST");
+    await page.getByTestId("spellfix-ignore-project").click();
+    expect((await saved).ok()).toBe(true);
 
-      await expect(page.getByTestId("spellcheck-fix-menu")).toBeHidden();
-      await expect(underlines).toHaveCount(0);
-      // The editor stays open — ignoring a word is not a reason to leave the segment.
-      await expect(page.getByTestId("segment-editor")).toBeVisible();
-    } finally {
-      await removeTypoFromDictionary(page, projectId);
-    }
+    await expect(page.getByTestId("spellcheck-fix-menu")).toBeHidden();
+    await expect(underlines).toHaveCount(0);
+    // The editor stays open — ignoring a word is not a reason to leave the segment.
+    await expect(page.getByTestId("segment-editor")).toBeVisible();
   });
 
   // The flagged word lives only in the locked fixture row (own typo, like every
@@ -443,61 +515,56 @@ test.describe("Spell check review dialog", () => {
   test("opens on non-locked segments; only All segments checks locked ones", async ({ page }) => {
     const stub = await stubLanguageTool(page, { word: "geändert", fix: "angepasst" });
     let appliedIds: number[] = [];
-    try {
-      await openGermanJob(page);
-      const scope = (value: string) => page.locator(`input[name="spellcheck-scope"][value="${value}"]`);
-      const lockedIds = stub.snapshot.filter(r => r.locked).map(r => r.id);
-      expect(lockedIds.length, "the fixture has a locked row").toBeGreaterThan(0);
-      expect(
-        stub.snapshot.filter(r => r.active_text?.includes("geändert")).map(r => r.id),
-        "the flagged word lives only in the locked row",
-      ).toEqual(lockedIds);
-      const requestedIds = () => stub.checks.flatMap(c => c.translation_ids);
+    afterTest(() => restoreFixture(page, stub.snapshot, appliedIds));
+    await openGermanJob(page);
+    const scope = (value: string) => page.locator(`input[name="spellcheck-scope"][value="${value}"]`);
+    const lockedIds = stub.snapshot.filter(r => r.locked).map(r => r.id);
+    expect(lockedIds.length, "the fixture has a locked row").toBeGreaterThan(0);
+    expect(
+      stub.snapshot.filter(r => r.active_text?.includes("geändert")).map(r => r.id),
+      "the flagged word lives only in the locked row",
+    ).toEqual(lockedIds);
+    const requestedIds = () => stub.checks.flatMap(c => c.translation_ids);
 
-      await page.getByTestId("open-spellcheck").click();
-      await expect(scope("nonlocked")).toBeChecked();
-      await expect(scope("all")).toBeEnabled();
-      await expect(scope("all")).not.toBeChecked();
-      // Disabled until the segment filter bar has an active filter.
-      await expect(scope("filtered")).toBeDisabled();
+    await page.getByTestId("open-spellcheck").click();
+    await expect(scope("nonlocked")).toBeChecked();
+    await expect(scope("all")).toBeEnabled();
+    await expect(scope("all")).not.toBeChecked();
+    // Disabled until the segment filter bar has an active filter.
+    await expect(scope("filtered")).toBeDisabled();
 
-      // Default scope: the locked row is not requested, the server is not asked
-      // to check locked rows, so the locked row's typo is never found.
-      await page.getByTestId("spellcheck-start").click();
-      await expect(page.getByTestId("spellcheck-dialog")).toContainText(/No spelling issues found/i);
-      expect(stub.checks.length).toBeGreaterThan(0);
-      for (const id of lockedIds) expect(requestedIds()).not.toContain(id);
-      expect(stub.checks.every(c => c.include_locked === undefined)).toBe(true);
+    // Default scope: the locked row is not requested, the server is not asked
+    // to check locked rows, so the locked row's typo is never found.
+    await page.getByTestId("spellcheck-start").click();
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/No spelling issues found/i);
+    expect(stub.checks.length).toBeGreaterThan(0);
+    for (const id of lockedIds) expect(requestedIds()).not.toContain(id);
+    expect(stub.checks.every(c => c.include_locked === undefined)).toBe(true);
 
-      // All segments: the locked row is requested with include_locked.
-      await page.keyboard.press("Escape");
-      await expect(page.getByTestId("spellcheck-dialog")).toBeHidden();
-      stub.checks.length = 0;
-      await page.getByTestId("open-spellcheck").click();
-      await scope("all").check();
-      await page.getByTestId("spellcheck-start").click();
-      await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Error 1 of 1/);
-      expect(stub.checks.length).toBeGreaterThan(0);
-      expect(requestedIds()).toEqual(expect.arrayContaining(lockedIds));
-      expect(stub.checks.every(c => c.include_locked === true)).toBe(true);
+    // All segments: the locked row is requested with include_locked.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("spellcheck-dialog")).toBeHidden();
+    stub.checks.length = 0;
+    await page.getByTestId("open-spellcheck").click();
+    await scope("all").check();
+    await page.getByTestId("spellcheck-start").click();
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Error 1 of 1/);
+    expect(stub.checks.length).toBeGreaterThan(0);
+    expect(requestedIds()).toEqual(expect.arrayContaining(lockedIds));
+    expect(stub.checks.every(c => c.include_locked === true)).toBe(true);
 
-      // The fix of the locked row goes through: the write carries include_locked
-      // and the server applies the row instead of listing it under `locked`.
-      await expect(page.getByTestId("spellfix-context")).toContainText("geändert");
-      const write = page.waitForResponse(r =>
-        r.url().includes("/translations/batch-draft") && r.request().method() === "PUT");
-      await page.getByTestId("spellcheck-change-all").click();
-      const response = await write;
-      expect(response.ok()).toBe(true);
-      expect(response.request().postDataJSON().include_locked).toBe(true);
-      const body = await response.json();
-      appliedIds = body.data.applied.map((t: { id: number }) => t.id);
-      expect(appliedIds).toEqual(expect.arrayContaining(lockedIds));
-      expect(body.data.locked).toEqual([]);
-      await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Nothing left to review/i);
-    } finally {
-      // Put the shared fixture back — the DB is reset per suite, not per test.
-      await restoreFixture(page, stub.snapshot, appliedIds);
-    }
+    // The fix of the locked row goes through: the write carries include_locked
+    // and the server applies the row instead of listing it under `locked`.
+    await expect(page.getByTestId("spellfix-context")).toContainText("geändert");
+    const write = page.waitForResponse(isBatchDraft);
+    await page.getByTestId("spellcheck-change-all").click();
+    const response = await write;
+    expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON().include_locked).toBe(true);
+    const body = await response.json();
+    appliedIds = body.data.applied.map((t: { id: number }) => t.id);
+    expect(appliedIds).toEqual(expect.arrayContaining(lockedIds));
+    expect(body.data.locked).toEqual([]);
+    await expect(page.getByTestId("spellcheck-dialog")).toContainText(/Nothing left to review/i);
   });
 });

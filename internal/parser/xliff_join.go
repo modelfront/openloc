@@ -17,8 +17,12 @@ func xliffRangeKey(unitKey, firstMid, lastMid string) string {
 }
 
 // SentenceBlocks lists the trans-units segmented into several <mrk>
-// sentences. A run keeps the file's chip ids, so its offsets are 0.
+// sentences (XLIFF 1.2 only). A run keeps the file's chip ids, so its offsets are 0.
 func (p XLIFF) SentenceBlocks(original []byte) ([]SentenceBlock, error) {
+	if isXLIFF2(original) {
+		// An XLIFF 2 unit's segments are not joined.
+		return nil, nil
+	}
 	doc := string(original)
 	var out []SentenceBlock
 	err := walkTransUnits(original, func(u xliffUnit) {

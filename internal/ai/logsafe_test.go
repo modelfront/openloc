@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"openloc/internal/extension"
 	"openloc/internal/logging"
+	"openloc/pkg/extsdk"
 )
 
 // A provider's own error text can echo the request. ProviderError keeps it in
@@ -37,19 +37,11 @@ func captureWarn(t *testing.T, err error) string {
 	return buf.String()
 }
 
-// A non-2xx answer logs the provider's error code, parsed from the body, and
-// not its message text.
+// A failed vendor call logs the vendor's error code, passed on by the
+// integration, and not its message text.
 func TestProviderErrorLogsCodeNotMessage(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":{"message":"bad input SECRET-SEGMENT-TEXT","type":"invalid_request_error"}}`))
-	}))
-	defer srv.Close()
-	req, err := http.NewRequest(http.MethodPost, srv.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, callErr := (&HTTPTranslator{client: srv.Client()}).do(req, ProviderOpenAI)
+	ce := &extension.CallError{Kind: extsdk.ErrorProvider, VendorStatus: 400, Code: "invalid_request_error", Msg: "bad input SECRET-SEGMENT-TEXT"}
+	callErr := providerError(context.Background(), context.Background(), ProviderOpenAI, ce)
 
 	out := captureWarn(t, fmt.Errorf("translate: %w", callErr))
 	if !strings.Contains(out, "openai provider provider (status 400): code invalid_request_error") {

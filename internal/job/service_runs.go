@@ -16,6 +16,7 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/notification"
 	"openloc/internal/pipeline"
+	"openloc/internal/planlimit"
 	"openloc/internal/projectevents"
 	"openloc/internal/stepdef"
 	"openloc/internal/taskedit"
@@ -121,11 +122,13 @@ func (s *Service) runFailed(ctx, runCtx context.Context, tenantID, jobID int64, 
 		logging.Warn(ctx, err, label+" interrupted by shutdown", "job-pipeline-interrupted", logging.JobID(jobID))
 		s.markJobError(jobID, ErrRunInterrupted)
 		s.notifyFailure(ctx, tenantID, jobID, ErrRunInterrupted)
+		s.jobSettled(ctx, tenantID, jobID)
 		return ErrRunInterrupted
 	}
 	logging.Error(ctx, err, label+" failed", "job-pipeline-run-failed", logging.JobID(jobID))
 	s.markJobError(jobID, err)
 	s.notifyFailure(ctx, tenantID, jobID, err)
+	s.jobSettled(ctx, tenantID, jobID)
 	// A message for the user (400), or a vendor outage with its own status (502).
 	var coded httputil.CodedError
 	if _, ok := httputil.AsClientError(err); ok || errors.As(err, &coded) {
@@ -157,6 +160,14 @@ func (s *Service) notifyFailure(ctx context.Context, tenantID, jobID int64, err 
 	}
 }
 
+// jobSettled tells the settled notifier that a job may have stopped running;
+// the notifier checks.
+func (s *Service) jobSettled(ctx context.Context, tenantID, jobID int64) {
+	if s.settled != nil {
+		s.settled.JobSettled(ctx, tenantID, jobID)
+	}
+}
+
 // interruptedByDrain distinguishes "the run died because WE canceled it"
 // from a genuine failure that merely coincided with draining.
 func interruptedByDrain(runCtx context.Context, err error) bool {
@@ -167,6 +178,9 @@ func interruptedByDrain(runCtx context.Context, err error) bool {
 type PhaseRunResult struct {
 	// Stopped: a user stopped the run; the saved segments are kept.
 	Stopped bool
+	// Waiting: the plan's allowance of words for today is used; the saved
+	// segments are kept and the rest runs by itself the next day.
+	Waiting bool
 	// SkipReason is "no_segments" when there was nothing to translate.
 	SkipReason string
 	// TaskReopened: the run reopened the job's completed task.
@@ -179,10 +193,14 @@ type PhaseRunResult struct {
 // by Apply TM/MT and Re-run. Pre-translation writes text into the job's current
 // task, so the task edit guard applies, first step only. A task whose
 // pre-translation failed may run it again: that is how the error is fixed.
+// On a task split into parts only a manager runs it.
 func (s *Service) checkPretranslation(ctx context.Context, tenantID, jobID int64) (taskedit.Decision, error) {
 	edit, err := s.guard.Check(ctx, tenantID, taskedit.Ref{JobID: jobID}, taskedit.Opts{AllowPretranslationError: true})
 	if err != nil {
 		return taskedit.Decision{}, err
+	}
+	if edit.PartLimited() {
+		return taskedit.Decision{}, taskedit.ErrSplitWholeFile
 	}
 	if !edit.InFirstStep() {
 		return taskedit.Decision{}, httputil.NewForbiddenError("pre-translation is only available in the first workflow step")
@@ -229,6 +247,17 @@ func (s *Service) ApplyPhases(ctx context.Context, tenantID int64, job db.Job, s
 			s.finishStopped(ctx, job, pipeline.PhaseNoun(phases), st)
 			return PhaseRunResult{Stopped: true}, nil
 		}
+		if errors.Is(err, planlimit.ErrWaits) {
+			// The queue ends the run the way this button does.
+			rest := phases
+			rest.Manual = true
+			if werr := s.waitForNextDay(func(q NextDayRunner) error {
+				return q.PipelineNextDay(ctx, job.FileID, sourceLang, job.TargetLanguage, job.ID, tenantID, rest, auth.UserIDPtr(auth.UserIDFromContext(ctx)))
+			}); werr != nil {
+				return PhaseRunResult{}, s.runFailed(ctx, runCtx, tenantID, job.ID, label, werr)
+			}
+			return PhaseRunResult{Waiting: true}, nil
+		}
 		return PhaseRunResult{}, s.runFailed(ctx, runCtx, tenantID, job.ID, label, err)
 	}
 	// The pipeline no-ops a phase with no configuration (right for the upload
@@ -244,7 +273,7 @@ func (s *Service) ApplyPhases(ctx context.Context, tenantID int64, job db.Job, s
 	// Recorded once the run is over, with what it filled.
 	s.emitJobEvent(ctx, eventType, job, outcome.HistoryDetails(phases))
 	// "completed" is reserved for job completion (CompleteJob).
-	s.setJobStatus(job.ID, "in_progress", label+" complete")
+	s.rest(ctx, tenantID, job.ID, label+" complete", false)
 	// MT ran, so the job no longer lacks it, and a Pre-translation step left
 	// open for want of an engine is done — the same bookkeeping as the upload
 	// worker. After setJobStatus: completing the last step completes the job.
@@ -253,9 +282,10 @@ func (s *Service) ApplyPhases(ctx context.Context, tenantID int64, job db.Job, s
 	if phases.UseMT {
 		autostep.RecordMTMissing(ctx, s.queries, job.ID, outcome.MTMissing())
 		if outcome.MTMissing() == "" && phases.TranslationIDs == nil {
-			autostep.Complete(ctx, s.queries, s.workflow, tenantID, job.ID, stepdef.TypePretranslate,
+			autostep.CompleteIn(ctx, s.queries, s.pool, s.workflow, tenantID, job.ID, stepdef.TypePretranslate,
 				auth.UserIDPtr(auth.UserIDFromContext(ctx)), map[string]any{"phase": pipeline.PhaseNoun(phases)})
 		}
+		s.jobSettled(ctx, tenantID, job.ID)
 	}
 	return PhaseRunResult{SkipReason: phaseSkipReason(phases, outcome), TaskReopened: task.Reopened, Held: outcome.Held}, nil
 }
@@ -263,6 +293,8 @@ func (s *Service) ApplyPhases(ctx context.Context, tenantID int64, job db.Job, s
 // AIStepRunResult is what one Re-run AI step did.
 type AIStepRunResult struct {
 	Stopped bool
+	// Waiting: as PhaseRunResult.Waiting.
+	Waiting bool
 	pipeline.AIStepResult
 }
 
@@ -273,12 +305,21 @@ type AIStepRunResult struct {
 func (s *Service) RunAIStep(ctx context.Context, tenantID int64, job db.Job) (AIStepRunResult, error) {
 	// Keep the label in sync with internal/worker (enqueue.go / handler.go).
 	aiClaimStep := "Running " + pipeline.AIStepMarker
+	// A job with a kept AI step goes on where that step got to.
+	var reviewed pipeline.Reviewed
+	if kept, ok := s.enqueuer.(NextDayRunner); ok {
+		var err error
+		if reviewed, err = kept.AIStepReviewed(ctx, job.ID, tenantID); err != nil {
+			return AIStepRunResult{}, err
+		}
+	}
 	claimed, err := s.claimJob(ctx, tenantID, job, aiClaimStep)
 	if err != nil {
 		return AIStepRunResult{}, err
 	}
 	runCtx, cancel := s.runContext(ctx)
 	defer cancel()
+	runCtx = pipeline.WithReviewed(runCtx, reviewed)
 	res, err := s.pipeline.RunAIStep(runCtx, tenantID, job.ID, s.pipelineProgress(job.ID, cancel))
 	ctx, cancelAfter := afterRunContext(ctx)
 	defer cancelAfter()
@@ -287,13 +328,22 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID int64, job db.Job) (AI
 			s.finishStopped(ctx, job, pipeline.PhaseQEAPE, st)
 			return AIStepRunResult{Stopped: true}, nil
 		}
+		if errors.Is(err, planlimit.ErrWaits) {
+			if werr := s.waitForNextDay(func(q NextDayRunner) error {
+				return q.AIStepNextDay(ctx, job.ID, tenantID, auth.UserIDPtr(auth.UserIDFromContext(ctx)), res.Reviewed)
+			}); werr != nil {
+				return AIStepRunResult{}, s.runFailed(ctx, runCtx, tenantID, job.ID, "ai-step", werr)
+			}
+			return AIStepRunResult{Waiting: true, AIStepResult: res}, nil
+		}
 		return AIStepRunResult{}, s.runFailed(ctx, runCtx, tenantID, job.ID, "ai-step", err)
 	}
 	if msg := aiStepSkipMessage(res.SkipReason); msg != "" {
 		s.restoreJobState(ctx, job.ID, claimed, aiClaimStep)
 		return AIStepRunResult{}, httputil.NewClientError(msg)
 	}
-	s.emitJobEvent(ctx, projectevents.TypeJobAIApplyStarted, job, nil)
-	s.setJobStatus(job.ID, "in_progress", "ai-step complete")
+	s.emitJobEvent(ctx, projectevents.TypeJobAIApplyStarted, job, res.HistoryDetails())
+	// This run went on from the kept AI step and finished it.
+	s.rest(ctx, tenantID, job.ID, "ai-step complete", true)
 	return AIStepRunResult{AIStepResult: res}, nil
 }

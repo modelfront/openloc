@@ -35,6 +35,8 @@ type fakeSMTP struct {
 	helos  []string // EHLO names, one per session; STARTTLS starts a new one
 	logins []fakeLogin
 	mails  []fakeMail
+	busy   int // messages answered with 421 so far
+	grey   int // recipients answered with 450 so far
 }
 
 type fakeOptions struct {
@@ -45,6 +47,9 @@ type fakeOptions struct {
 	password    string
 	token       string // accepted XOAUTH2 token
 	refuseRcpt  bool   // answer RCPT TO with 550
+	busyData    int    // answer the first n messages with 421, like a busy server
+	greyRcpt    int    // answer the first n RCPT TO with 450, like a greylisting mailbox
+	greyClosing bool   // answer those RCPT TO with 421 instead, like a server that refuses everyone
 }
 
 type fakeLogin struct{ mech, username, secret string }
@@ -155,6 +160,18 @@ func (s *fakeSession) Rcpt(to string, _ *gosmtp.RcptOptions) error {
 	if s.srv.opts.refuseRcpt {
 		return &gosmtp.SMTPError{Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 1, 1}, Message: "Mailbox unavailable"}
 	}
+	s.srv.mu.Lock()
+	grey := s.srv.grey < s.srv.opts.greyRcpt
+	if grey {
+		s.srv.grey++
+	}
+	s.srv.mu.Unlock()
+	if grey && s.srv.opts.greyClosing {
+		return &gosmtp.SMTPError{Code: 421, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Try again later, closing connection"}
+	}
+	if grey {
+		return &gosmtp.SMTPError{Code: 450, EnhancedCode: gosmtp.EnhancedCode{4, 2, 0}, Message: "Mailbox busy, try again later"}
+	}
 	s.to = append(s.to, to)
 	return nil
 }
@@ -165,6 +182,11 @@ func (s *fakeSession) Data(r io.Reader) error {
 		return err
 	}
 	s.srv.mu.Lock()
+	if s.srv.busy < s.srv.opts.busyData {
+		s.srv.busy++
+		s.srv.mu.Unlock()
+		return &gosmtp.SMTPError{Code: 421, EnhancedCode: gosmtp.EnhancedCode{4, 3, 0}, Message: "Temporary System Problem. Try again later."}
+	}
 	s.srv.mails = append(s.srv.mails, fakeMail{from: s.from, to: s.to, data: data})
 	s.srv.mu.Unlock()
 	return nil
@@ -329,4 +351,11 @@ func listenLocal(t *testing.T) (net.Listener, int) {
 		t.Fatalf("listen: %v", err)
 	}
 	return l, l.Addr().(*net.TCPAddr).Port
+}
+
+// refuse makes the server answer the next n messages with 421.
+func (f *fakeSMTP) refuse(n int) {
+	f.mu.Lock()
+	f.opts.busyData = f.busy + n
+	f.mu.Unlock()
 }

@@ -7,13 +7,14 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationGetMe(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "bob@test.com", "pass123")
 
@@ -45,7 +46,7 @@ func TestIntegrationDeletedUserJWTReturns401(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "GhostCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "ghost@test.com", "pass123")
 
@@ -71,7 +72,7 @@ func TestIntegrationRemoveMember(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RemoveCorp")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@remove.test", "pw", "owner")
@@ -110,7 +111,7 @@ func TestIntegrationAdminCannotPromoteToOwner(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "EscCorp")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@esc.test", "pw", "owner")
@@ -163,7 +164,7 @@ func TestIntegrationAdminCannotPromoteToOwner(t *testing.T) {
 func TestIntegrationDevSetRole(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DevRoleCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@test.com", "pass")
 

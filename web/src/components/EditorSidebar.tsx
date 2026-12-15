@@ -3,15 +3,20 @@ import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { getMTPreview, type TermLookupResult } from '../api'
 import { queryKeys } from '../lib/query-keys'
 import { useTMMatches, TM_LOOKUP_DEBOUNCE_MS } from '../hooks/useTMMatches'
-import { isTermApplied } from '../lib/cat-editor-logic'
-import { countWordOccurrences } from '../lib/term-match'
+import { useJobDetail } from '../hooks/useJobDetail'
+import { termRowState } from '../lib/cat-editor-logic'
+import { useWordSegReady } from '../hooks/useWordSeg'
 import { PanelRightClose, Check, AlertTriangle, ArrowRight, Plus } from 'lucide-react'
 import CommentPanel from './CommentPanel'
+import type { CommentAnchorActions } from '@/lib/comment-anchors'
 import QAFindingsSection from './QAFindingsSection'
 import { EditorSidebarTMSection } from './EditorSidebarTMSection'
 import { EditorSidebarCustomizer } from './EditorSidebarCustomizer'
 import { EditorSidebarSection } from './EditorSidebarSection'
 import { EditorSidebarFuzzySection } from './EditorSidebarFuzzySection'
+import { EditorSidebarContextSection, type SegmentFileContext } from './EditorSidebarContextSection'
+import { draftLength } from '@/lib/text-length'
+import { EditorSidebarEmpty, type ProjectSetup } from './EditorSidebarEmpty'
 import type { EditorId } from '../lib/editor-scope'
 import SegmentHistorySection from './SegmentHistorySection'
 import { qaIssuesEqual, type QaFinding } from '../lib/qa-findings'
@@ -20,7 +25,8 @@ import { SegmentText } from './SegmentRow.shared'
 import { Button } from '@/components/ui/button'
 import { tableHeaderRowClass } from '@/components/list/list-row'
 import { Chip } from '@/components/ui/chip'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { TermOtherDomainChip, TermPreferredChip } from '@/components/ui/chip-presets'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, Hint } from '@/components/ui/tooltip'
 import { altKey } from '@/lib/platform'
 import { TERM_STATUS_COLOR, TERM_STATUS_ICON, termStatusLabel } from '@/lib/term-status'
 import { isSectionVisible, loadSidebarLayout, saveSidebarLayout, visibleSections, type SidebarLayout, type SidebarSectionId } from '@/lib/sidebar-sections'
@@ -73,14 +79,18 @@ interface Props {
   fileNames?: ReadonlyMap<number, string>
   sourceText: string
   editText: string
+  /** The open segment's text with its tags, as typed: the length limit counts it. */
+  editDraft?: string
   terms: TermLookupResult[]
   /** Cross-references in the active segment; section hidden when empty. */
   references?: SegmentReference[]
+  /** What the file says about the open segment's string; null when none is open. */
+  fileContext?: SegmentFileContext | null
   /** A TM match (the editor re-anchors its tags onto the current source) or
    *  an MT suggestion, each with the insert token that records it. */
   onInsertMatch: (insert: PanelInsert) => void
-  onTermClick: (sourceTerm: string, targetTerm: string, mtTranslation?: string) => void
-  onTermHover?: (sourceTerm: string, targetTerm: string, mtTranslation?: string) => void
+  onTermClick: (sourceTerm: string, targetTerm: string) => void
+  onTermHover?: (sourceTerm: string, targetTerm: string) => void
   /** Jump to (scroll + activate) the segment a reference points at. */
   onJumpToReference?: (refKey: string) => void
   /** The active segment's stored QA findings; empty when none are active. */
@@ -96,6 +106,18 @@ interface Props {
   plainText?: boolean
   /** Opens the term quick-add; no + button without it. */
   onAddTerm?: () => void
+  /** Puts a History version back into the open segment; undefined when the
+   *  segment can't be edited. */
+  onRestore?: (text: string) => void
+  /** Undoes the join that made the active segment (History's newest row). */
+  onUndoJoin?: () => void
+  /** The open segment's saved text and tagged form. */
+  currentText?: string | null
+  currentRichText?: string | null
+  /** The user may change the project settings: the empty lines link there. */
+  canEditSettings?: boolean
+  /** The open segment's selection and highlight, for comments on its words. */
+  commentAnchors?: CommentAnchorActions
 }
 
 export function editorSidebarEqual(prev: Props, next: Props): boolean {
@@ -109,12 +131,21 @@ export function editorSidebarEqual(prev: Props, next: Props): boolean {
     prev.fileNames === next.fileNames &&
     prev.sourceText === next.sourceText &&
     prev.editText === next.editText &&
+    prev.editDraft === next.editDraft &&
     prev.terms === next.terms &&
     prev.references === next.references &&
+    prev.fileContext === next.fileContext &&
     prev.translationId === next.translationId &&
     prev.onMatchHover === next.onMatchHover &&
     prev.plainText === next.plainText &&
     prev.onAddTerm === next.onAddTerm &&
+    prev.onRestore === next.onRestore &&
+    // Present or not: it acts on the translation compared above.
+    !prev.onUndoJoin === !next.onUndoJoin &&
+    prev.currentText === next.currentText &&
+    prev.currentRichText === next.currentRichText &&
+    prev.canEditSettings === next.canEditSettings &&
+    prev.commentAnchors === next.commentAnchors &&
     // Structural, not by reference: an ignore flip rewrites the array in place
     // of the same length, and that flip is exactly what the section re-renders
     // for. Reference equality would also miss it — the parent rebuilds the
@@ -124,12 +155,14 @@ export function editorSidebarEqual(prev: Props, next: Props): boolean {
 }
 
 export default memo(function EditorSidebar({
-  jobId, editorId, segmentId = null, fileNames, sourceText, editText, terms, references, qaIssues,
-  onInsertMatch, onTermClick, onTermHover, onJumpToReference, onQARefresh, onClose, onMatchHover, translationId, plainText = false, onAddTerm,
+  jobId, editorId, segmentId = null, fileNames, sourceText, editText, editDraft = editText, terms, references, fileContext = null, qaIssues,
+  onInsertMatch, onTermClick, onTermHover, onJumpToReference, onQARefresh, onClose, onMatchHover, translationId, plainText = false, onAddTerm, canEditSettings = false,
+  onRestore, onUndoJoin, currentText = null, currentRichText = null, commentAnchors,
 }: Props) {
   const [mtOpen, setMtOpen] = useState(true)
   const [termOpen, setTermOpen] = useState(true)
   const [refsOpen, setRefsOpen] = useState(true)
+  const [contextOpen, setContextOpen] = useState(true)
   const [qaOpen, setQaOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
   const [commentsOpen, setCommentsOpen] = useState(true)
@@ -156,9 +189,20 @@ export default memo(function EditorSidebar({
   // its data.
   const resourcesEnabled = debouncedSource.length > 2
 
+  // What the project sets up, off the job read the editor already makes (same
+  // query key). In a multi-file editor jobId follows the active segment.
+  const { data: job } = useJobDetail(jobId)
+  // The terms' ✓ and ⚠ in text written without spaces wait for the word
+  // segmenter; this re-renders the panel when it is ready.
+  useWordSegReady()
+  const setup = useMemo<ProjectSetup>(() => ({
+    resources: job?.resources,
+    settingsHref: canEditSettings && job ? `/projects/${job.project_id}/settings` : null,
+  }), [job, canEditSettings])
+
   // TM matches — the same hook CATEditor uses to diff the segment's source
   // against the top hit, so both land on one query key and one request.
-  const { matches, isFetching: tmFetching, stale: matchesStale } = useTMMatches(jobId, sourceText, translationId ?? null)
+  const { matches, isFetching: tmFetching, stale: matchesStale, error: tmError, refetch: refetchTM } = useTMMatches(jobId, sourceText, translationId ?? null)
 
   // MT preview query — reuses the pipeline's stored MT when the segment has
   // one (translation_id → translation_history kind='mt' lookup server-side);
@@ -204,9 +248,12 @@ export default memo(function EditorSidebar({
         fetching={tmFetching}
         stale={matchesStale}
         sourceText={sourceText}
+        error={tmError}
+        onRetry={refetchTM}
         onInsertMatch={onInsertMatch}
         onMatchHover={onMatchHover}
         modKey={modKey}
+        setup={setup}
       />
     ),
 
@@ -231,31 +278,28 @@ export default memo(function EditorSidebar({
           meta={mtData?.engine && <span className="block text-[9px] truncate max-w-[100px]">{mtData.engine}</span>}
           bodyClassName={`transition-opacity duration-200 ${mtFetching || mtStale ? 'opacity-50' : 'opacity-100'}`}
         >
-          {!debouncedSource && (
-            <p className="text-[10px] text-gray-400 px-1">Select a segment</p>
-          )}
-          {debouncedSource && mtError && (
-            <p className="text-[10px] text-gray-400 px-1">No MT available</p>
-          )}
+          {!debouncedSource && <EditorSidebarEmpty resource="mt" idle message="No MT available" />}
+          {debouncedSource && mtError && <EditorSidebarEmpty setup={setup} resource="mt" message="No MT available" />}
           {debouncedSource && !mtError && mtData?.text && (
-            <div
-              data-testid="mt-suggestion"
-              className={`rounded border border-primary/40 bg-primary/10 text-primary px-2 py-1.5 ${mtStale ? 'cursor-default' : 'cursor-pointer hover:ring-1 hover:ring-ring'}`}
-              // Insert the rich form when the suggestion carries tags, so
-              // the editor parses them into chips instead of dropping them.
-              // Unlike a TM hit this needs no tag remap: the engine placed
-              // these tags in THIS segment's source, so the ids already
-              // match — and a remap would reject a legitimately split pair.
-              onClick={() => { if (!mtStale) onInsertMatch({ kind: 'mt', text: plainText ? mtData.text : mtData.rich_text || mtData.text, insertToken: mtData.insert_token }) }}
-              title={mtStale ? 'Loading the suggestion for this segment…' : 'Click to insert MT suggestion'}
-            >
-              <div className="text-[11px] font-medium">
-                <SegmentText text={mtData.text} richText={mtData.rich_text} />
+            <Hint label={mtStale ? 'Loading the suggestion for this segment…' : 'Click to insert MT suggestion'}>
+              <div
+                data-testid="mt-suggestion"
+                className={`rounded border border-primary/40 bg-primary/10 text-primary px-2 py-1.5 ${mtStale ? 'cursor-default' : 'cursor-pointer hover:ring-1 hover:ring-ring'}`}
+                // Insert the rich form when the suggestion carries tags, so
+                // the editor parses them into chips instead of dropping them.
+                // Unlike a TM hit this needs no tag remap: the engine placed
+                // these tags in THIS segment's source, so the ids already
+                // match — and a remap would reject a legitimately split pair.
+                onClick={() => { if (!mtStale) onInsertMatch({ kind: 'mt', text: plainText ? mtData.text : mtData.rich_text || mtData.text, insertToken: mtData.insert_token }) }}
+              >
+                <div className="text-[11px] font-medium">
+                  <SegmentText text={mtData.text} richText={mtData.rich_text} />
+                </div>
               </div>
-            </div>
+            </Hint>
           )}
           {debouncedSource && !mtError && !mtFetching && !mtData?.text && (
-            <p className="text-[10px] text-gray-400 px-1">No MT available</p>
+            <EditorSidebarEmpty setup={setup} resource="mt" message="No MT available" />
           )}
         </EditorSidebarSection>
     ),
@@ -276,7 +320,7 @@ export default memo(function EditorSidebar({
               onClick={onAddTerm}
               data-testid="add-term-btn"
               className="mr-1 text-gray-400"
-              title={`Add term (${altKey}⇧G)`}
+              tooltip={`Add term (${altKey}⇧G)`}
               aria-label="Add term"
             >
               <Plus className="w-3 h-3" />
@@ -285,33 +329,36 @@ export default memo(function EditorSidebar({
           bodyClassName="space-y-0.5"
         >
           {displayTerms.length === 0 && (
-            <p className="text-[10px] text-gray-400 px-1">No terms</p>
+            <EditorSidebarEmpty setup={setup} resource="term_base" message="No terms" />
           )}
           {displayTerms.map(term => {
             // Forbidden terms invert the whole "applied" concept: you never
             // WANT a forbidden term in the target, so there's no green ✓ and
             // no click-to-insert. Instead, if the banned target term is
             // actually present we flag it as a violation (red ⚠). Approved /
-            // pending terms keep the insert + ✓ behaviour.
+            // pending terms keep the insert + ✓ behaviour. A term from another
+            // domain (Match term domain) is not checked, as in QA. A state
+            // that waits for the word segmenter shows neither ✓ nor ⚠.
             const isForbidden = term.status === 'forbidden'
-            const forbiddenPresent = isForbidden && countWordOccurrences(editText, term.target_term) > 0
-            const applied = !isForbidden && isTermApplied(sourceText, editText, term.source_term, term.target_term)
+            const state = termRowState(term, sourceText, editText)
+            const forbiddenPresent = state === 'forbidden-used'
+            const applied = state === 'satisfied'
             const interactive = !isForbidden && !applied
             return (
-              <div
-                key={term.id}
+              <Hint key={term.id} label={isForbidden && term.off_domain
+                    ? 'Other domain: not checked in this project'
+                    : isForbidden
+                    ? (forbiddenPresent ? 'Forbidden term is used in the translation — replace it' : 'Forbidden — do not use this term')
+                    : (applied ? 'Already applied' : 'Click to replace selection')}><div
                 className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs rounded px-1.5 py-1 ${
                   interactive
                     ? 'group/term cursor-pointer hover:bg-primary/10'
                     : 'cursor-default'
                 }`}
-                onMouseDown={interactive ? (e) => { e.preventDefault(); onTermClick(term.source_term, term.target_term, term.mt_translation) } : undefined}
-                onMouseEnter={interactive ? () => onTermHover?.(term.source_term, term.target_term, term.mt_translation) : undefined}
-                title={
-                  isForbidden
-                    ? (forbiddenPresent ? 'Forbidden term is used in the translation — replace it' : 'Forbidden — do not use this term')
-                    : (applied ? 'Already applied' : 'Click to replace selection')
-                }
+                data-testid="term-row"
+                data-term-state={state}
+                onMouseDown={interactive ? (e) => { e.preventDefault(); onTermClick(term.source_term, term.target_term) } : undefined}
+                onMouseEnter={interactive ? () => onTermHover?.(term.source_term, term.target_term) : undefined}
               >
                 <span className={`font-mono min-w-0 wrap-anywhere ${interactive ? 'text-primary' : 'text-gray-700 dark:text-gray-300'}`}>{term.source_term}</span>
                 <span className="text-gray-400 dark:text-gray-500">&rarr;</span>
@@ -321,10 +368,12 @@ export default memo(function EditorSidebar({
                   <TermStatusChip status={term.status} applied={applied} />
                   {forbiddenPresent && <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400" aria-label="forbidden term in use" />}
                   {term.domain && (
-                    <Chip size="small" title={`Domain: ${term.domain}`}>{term.domain}</Chip>
+                    <Chip size="small" tooltip={`Domain: ${term.domain}`}>{term.domain}</Chip>
                   )}
+                  {term.preferred && <TermPreferredChip />}
+                  {term.off_domain && <TermOtherDomainChip />}
                 </span>
-              </div>
+              </div></Hint>
             )
           })}
         </EditorSidebarSection>
@@ -344,25 +393,30 @@ export default memo(function EditorSidebar({
             bodyClassName="space-y-0.5"
           >
             {references.map(ref => (
-              // eslint-disable-next-line no-restricted-syntax -- whole-row navigation target (jumps to the defining segment), not an action button
-              <button
-                key={ref.refKey}
-                onClick={() => onJumpToReference?.(ref.refKey)}
-                className="group/ref flex items-center gap-2 w-full text-left text-xs rounded px-1.5 py-1 cursor-pointer hover:bg-primary/10"
-                title={`This reference renders segment ${ref.segmentNumber ?? '?'}'s translation — click to go there`}
-              >
-                <span className="font-mono text-primary">{`{${ref.source}}`}</span>
-                <span className="text-gray-400 dark:text-gray-500">&rarr;</span>
-                {ref.target
-                  ? <span className="font-semibold text-gray-900 dark:text-gray-100 truncate">{ref.target}</span>
-                  : <span className="italic text-gray-400 dark:text-gray-500">untranslated</span>}
-                <span className="ml-auto shrink-0 text-gray-400 group-hover/ref:text-primary">
-                  #{ref.segmentNumber ?? '?'}
-                  <ArrowRight className="inline w-3 h-3 ml-0.5 align-[-2px]" aria-hidden="true" />
-                </span>
-              </button>
+              <Hint key={ref.refKey} label={`This reference renders segment ${ref.segmentNumber ?? '?'}'s translation — click to go there`}>
+                {/* eslint-disable-next-line no-restricted-syntax -- whole-row navigation target (jumps to the defining segment), not an action button */}
+                <button
+                  onClick={() => onJumpToReference?.(ref.refKey)}
+                  className="group/ref flex items-center gap-2 w-full text-left text-xs rounded px-1.5 py-1 cursor-pointer hover:bg-primary/10"
+                >
+                  <span className="font-mono text-primary">{`{${ref.source}}`}</span>
+                  <span className="text-gray-400 dark:text-gray-500">&rarr;</span>
+                  {ref.target
+                    ? <span className="font-semibold text-gray-900 dark:text-gray-100 truncate">{ref.target}</span>
+                    : <span className="italic text-gray-400 dark:text-gray-500">untranslated</span>}
+                  <span className="ml-auto shrink-0 text-gray-400 group-hover/ref:text-primary">
+                    #{ref.segmentNumber ?? '?'}
+                    <ArrowRight className="inline w-3 h-3 ml-0.5 align-[-2px]" aria-hidden="true" />
+                  </span>
+                </button>
+              </Hint>
             ))}
           </EditorSidebarSection>
+    ),
+
+    context: (
+        <EditorSidebarContextSection fileContext={fileContext} open={contextOpen} onToggle={() => setContextOpen(v => !v)}
+          targetLength={fileContext?.max_length == null ? 0 : draftLength(editText, editDraft)} />
     ),
 
     // Where the current translation came from — the last of the "provenance"
@@ -373,6 +427,11 @@ export default memo(function EditorSidebar({
           translationId={translationId ?? null}
           open={historyOpen}
           onOpenChange={setHistoryOpen}
+          onRestore={onRestore}
+          onUndoJoin={onUndoJoin}
+          currentText={currentText}
+          currentRichText={currentRichText}
+          plainText={plainText}
         />
     ),
 
@@ -385,6 +444,7 @@ export default memo(function EditorSidebar({
           open={qaOpen}
           onOpenChange={setQaOpen}
           onRefresh={onQARefresh}
+          setup={setup}
         />
     ),
 
@@ -399,7 +459,8 @@ export default memo(function EditorSidebar({
           {/* Keyed by translation: the panel holds an unsent draft in local
               state, and a draft typed against one segment must not survive
               into the next one — it would post onto the wrong segment. */}
-          <CommentPanel key={translationId ?? 'none'} translationId={translationId ?? null} />
+          <CommentPanel key={translationId ?? 'none'} translationId={translationId ?? null}
+            sourceText={sourceText} targetText={editText} anchors={commentAnchors} />
         </EditorSidebarSection>
     ),
   }
@@ -411,7 +472,7 @@ export default memo(function EditorSidebar({
         <span>Resources</span>
         <div className="flex items-center">
           <EditorSidebarCustomizer layout={layout} onChange={updateLayout} />
-          <Button variant="ghost" size="icon-xs" onClick={onClose} title="Close sidebar">
+          <Button variant="ghost" size="icon-xs" onClick={onClose} tooltip="Close sidebar">
             <PanelRightClose className="w-3.5 h-3.5 text-gray-400" />
           </Button>
         </div>

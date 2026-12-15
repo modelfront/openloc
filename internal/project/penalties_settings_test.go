@@ -13,13 +13,14 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PenaltySettings")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@penalty.test", "pass")
 	ctx := testutil.Ctx()
@@ -38,21 +39,22 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 
 	t.Run("defaults_match_the_column_defaults", func(t *testing.T) {
 		p := profile(t)
-		if p.SublanguagePenaltyPct != 1 || p.NearExactPenaltyPct != 1 {
-			t.Errorf("defaults = %d/%d, want 1/1", p.SublanguagePenaltyPct, p.NearExactPenaltyPct)
+		if p.SublanguagePenaltyPct != 1 || p.NearExactPenaltyPct != 1 || p.ReversePenaltyPct != 5 {
+			t.Errorf("defaults = %d/%d/%d, want 1/1/5", p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct)
 		}
 	})
 
-	t.Run("persists_both_penalties", func(t *testing.T) {
+	t.Run("persists_every_penalty", func(t *testing.T) {
 		rec := testutil.DoRequest(t, router, "PATCH", settingsPath, map[string]any{
 			"sublanguage_penalty_pct": 5,
 			"near_exact_penalty_pct":  3,
+			"reverse_penalty_pct":     12,
 		}, user.ID, tenant.ID)
 		testutil.AssertStatus(t, rec, http.StatusOK)
 
 		p := profile(t)
-		if p.SublanguagePenaltyPct != 5 || p.NearExactPenaltyPct != 3 {
-			t.Errorf("stored = %d/%d, want 5/3", p.SublanguagePenaltyPct, p.NearExactPenaltyPct)
+		if p.SublanguagePenaltyPct != 5 || p.NearExactPenaltyPct != 3 || p.ReversePenaltyPct != 12 {
+			t.Errorf("stored = %d/%d/%d, want 5/3/12", p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct)
 		}
 	})
 
@@ -61,11 +63,12 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 	t.Run("zero_is_stored_not_treated_as_absent", func(t *testing.T) {
 		rec := testutil.DoRequest(t, router, "PATCH", settingsPath, map[string]any{
 			"sublanguage_penalty_pct": 0,
+			"reverse_penalty_pct":     0,
 		}, user.ID, tenant.ID)
 		testutil.AssertStatus(t, rec, http.StatusOK)
 
-		if p := profile(t); p.SublanguagePenaltyPct != 0 {
-			t.Errorf("sublanguage_penalty_pct = %d, want 0", p.SublanguagePenaltyPct)
+		if p := profile(t); p.SublanguagePenaltyPct != 0 || p.ReversePenaltyPct != 0 {
+			t.Errorf("sublanguage/reverse = %d/%d, want 0/0", p.SublanguagePenaltyPct, p.ReversePenaltyPct)
 		}
 	})
 
@@ -76,6 +79,7 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 		rec := testutil.DoRequest(t, router, "PATCH", settingsPath, map[string]any{
 			"sublanguage_penalty_pct": 8,
 			"near_exact_penalty_pct":  4,
+			"reverse_penalty_pct":     9,
 		}, user.ID, tenant.ID)
 		testutil.AssertStatus(t, rec, http.StatusOK)
 
@@ -85,8 +89,8 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 		testutil.AssertStatus(t, rec, http.StatusOK)
 
 		p := profile(t)
-		if p.SublanguagePenaltyPct != 8 || p.NearExactPenaltyPct != 4 {
-			t.Errorf("penalties = %d/%d after an unrelated save, want 8/4", p.SublanguagePenaltyPct, p.NearExactPenaltyPct)
+		if p.SublanguagePenaltyPct != 8 || p.NearExactPenaltyPct != 4 || p.ReversePenaltyPct != 9 {
+			t.Errorf("penalties = %d/%d/%d after an unrelated save, want 8/4/9", p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct)
 		}
 	})
 
@@ -96,12 +100,21 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 		rec := testutil.DoRequest(t, router, "PATCH", settingsPath, map[string]any{
 			"sublanguage_penalty_pct": 150,
 			"near_exact_penalty_pct":  -20,
+			"reverse_penalty_pct":     101,
 		}, user.ID, tenant.ID)
 		testutil.AssertStatus(t, rec, http.StatusOK)
 
 		p := profile(t)
-		if p.SublanguagePenaltyPct != 100 || p.NearExactPenaltyPct != 0 {
-			t.Errorf("clamped = %d/%d, want 100/0", p.SublanguagePenaltyPct, p.NearExactPenaltyPct)
+		if p.SublanguagePenaltyPct != 100 || p.NearExactPenaltyPct != 0 || p.ReversePenaltyPct != 100 {
+			t.Errorf("clamped = %d/%d/%d, want 100/0/100", p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct)
+		}
+
+		rec = testutil.DoRequest(t, router, "PATCH", settingsPath, map[string]any{
+			"reverse_penalty_pct": -3,
+		}, user.ID, tenant.ID)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		if p := profile(t); p.ReversePenaltyPct != 0 {
+			t.Errorf("reverse_penalty_pct = %d after -3, want 0", p.ReversePenaltyPct)
 		}
 	})
 
@@ -114,6 +127,7 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 				Project struct {
 					SublanguagePenaltyPct int32 `json:"sublanguage_penalty_pct"`
 					NearExactPenaltyPct   int32 `json:"near_exact_penalty_pct"`
+					ReversePenaltyPct     int32 `json:"reverse_penalty_pct"`
 				} `json:"project"`
 			} `json:"data"`
 		}
@@ -121,10 +135,11 @@ func TestIntegrationProjectSettings_Penalties(t *testing.T) {
 
 		p := profile(t)
 		if resp.Data.Project.SublanguagePenaltyPct != p.SublanguagePenaltyPct ||
-			resp.Data.Project.NearExactPenaltyPct != p.NearExactPenaltyPct {
-			t.Errorf("GET returned %d/%d, stored %d/%d",
-				resp.Data.Project.SublanguagePenaltyPct, resp.Data.Project.NearExactPenaltyPct,
-				p.SublanguagePenaltyPct, p.NearExactPenaltyPct)
+			resp.Data.Project.NearExactPenaltyPct != p.NearExactPenaltyPct ||
+			resp.Data.Project.ReversePenaltyPct != p.ReversePenaltyPct {
+			t.Errorf("GET returned %d/%d/%d, stored %d/%d/%d",
+				resp.Data.Project.SublanguagePenaltyPct, resp.Data.Project.NearExactPenaltyPct, resp.Data.Project.ReversePenaltyPct,
+				p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct)
 		}
 	})
 }

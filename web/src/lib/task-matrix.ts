@@ -11,21 +11,24 @@
 // Selection is a set of task ids, not cell keys: a cell reads as selected when
 // every task it stands for is.
 
-import type { Job, ProjectTask } from '../api'
+import type { FilteredViewState, Job, ProjectTask } from '../api'
 import type { ChipColor } from '@/components/ui/chip'
 import { currentStep, sentBack } from './current-task'
 import { computeDeadlinePill } from './deadline'
 import { isAutomatedStep } from './workflow-steps'
 import { capitalize } from './utils'
+import { viewNumbers } from './filtered-view'
 
 // --- Task state ------------------------------------------------------------
 
-export const TASK_STATES = ['not_started', 'in_progress', 'completed', 'error'] as const
+export const TASK_STATES = ['not_started', 'in_progress', 'handed_in', 'completed', 'error'] as const
 export type TaskState = (typeof TASK_STATES)[number]
 
 export const TASK_STATE_DISPLAY = {
   not_started: { label: 'Not started', color: 'grey' },
   in_progress: { label: 'In progress', color: 'yellow' },
+  // Only a vendor's own data carries a hand-in; to anyone else it is in progress.
+  handed_in: { label: 'In progress', color: 'yellow' },
   completed: { label: 'Completed', color: 'green' },
   error: { label: 'Error', color: 'red' },
 } as const satisfies Record<TaskState, { label: string; color: ChipColor }>
@@ -38,7 +41,7 @@ export const TASK_STATE_DISPLAY = {
 export function taskState(task: ProjectTask, job: Job): TaskState {
   if (job.pipeline_status === 'failed' && job.workflow_step?.id === task.id) return 'error'
   if (task.status === 'completed') return 'completed'
-  if (task.status === 'in_progress') return 'in_progress'
+  if (task.status === 'in_progress') return task.vendor_ready_at ? 'handed_in' : 'in_progress'
   return 'not_started'
 }
 
@@ -53,14 +56,106 @@ export const DUE_FILTER_LABELS: Record<DueFilter, string> = {
   none: 'No deadline',
 }
 
-/** `assignee`: a user id, or 'none' for unassigned tasks. */
+/** Who a task is with, as one key: a user id, `v<id>` for a vendor
+ *  organization (its people stay private), or null when nobody has it. */
+export type AssigneeKey = number | `v${number}`
+
+export function taskAssigneeKey(t: Pick<ProjectTask, 'assigned_to' | 'vendor_org_id'>): AssigneeKey | null {
+  if (t.vendor_org_id != null) return `v${t.vendor_org_id}`
+  return t.assigned_to ?? null
+}
+
+/** The distinct linguists of a split task's parts, in file order; empty when
+ *  the task is not split or no part has anyone on it. */
+export function splitAssignees(t: Pick<ProjectTask, 'part_assignee_ids' | 'part_assignee_names'>): { id: number; name: string }[] {
+  const ids = t.part_assignee_ids ?? []
+  const seen = new Set<number>()
+  const out: { id: number; name: string }[] = []
+  ids.forEach((id, i) => {
+    if (id === 0 || seen.has(id)) return
+    seen.add(id)
+    out.push({ id, name: t.part_assignee_names?.[i] || `User ${id}` })
+  })
+  return out
+}
+
+/** The filtered view a task is joined in: its id, its number on its step,
+ *  the linguists of the tasks it created, in task order (null for a task
+ *  with nobody on it), and how many of those tasks are completed. Null when
+ *  the task is in no view. */
+export function taskView(t: Pick<ProjectTask, 'task_view_id' | 'task_view_assignee_names' | 'task_view_done' | 'task_view_state' | 'task_view_failure'>, number: number): CellView | null {
+  if (!t.task_view_id) return null
+  return {
+    id: t.task_view_id,
+    number,
+    names: (t.task_view_assignee_names ?? []).map(n => n || null),
+    done: t.task_view_done ?? 0,
+    state: (t.task_view_state || 'ready') as FilteredViewState,
+    failure: t.task_view_failure || null,
+  }
+}
+
+export interface CellView {
+  id: number
+  /** Its number on its step, in the order the step's views were made: the
+   *  name "View 1" (viewNumbers). */
+  number: number
+  names: (string | null)[]
+  /** The created tasks that are completed, of `names.length`. */
+  done: number
+  /** creating, ready, failed or cancelling; `failure` says why it failed. */
+  state: FilteredViewState
+  failure: string | null
+}
+
+/** One part of a split task as its cell shows it: segment numbers as the
+ *  editor numbers them (`to` null for the last part, which runs to the end),
+ *  the linguist (null for nobody), done or not, its due date and its words
+ *  (null when the list did not carry them). */
+export interface CellPart {
+  from: number
+  to: number | null
+  name: string | null
+  completed: boolean
+  deadline: string | null
+  words: number | null
+}
+
+/** A split task's parts in file order; empty when the task is not split. */
+export function splitParts(t: Pick<ProjectTask, 'part_assignee_ids' | 'part_assignee_names' | 'part_starts' | 'part_statuses' | 'part_deadlines' | 'part_words'>): CellPart[] {
+  const starts = t.part_starts ?? []
+  return starts.map((start, i) => ({
+    from: start + 1,
+    to: i + 1 < starts.length ? starts[i + 1] : null,
+    name: (t.part_assignee_ids?.[i] ?? 0) === 0 ? null : t.part_assignee_names?.[i] || `User ${t.part_assignee_ids![i]}`,
+    completed: t.part_statuses?.[i] === 'completed',
+    deadline: t.part_deadlines?.[i] || null,
+    words: t.part_words?.[i] ?? null,
+  }))
+}
+
+/** A task's due date: a split task's is its earliest open part's, else the
+ *  task's own. The cell and the Due filter both read it. */
+export function taskDue(t: Pick<ProjectTask, 'deadline' | 'part_assignee_ids' | 'part_assignee_names' | 'part_starts' | 'part_statuses' | 'part_deadlines' | 'part_words'>): string | null {
+  const partDue = splitParts(t).flatMap(p => (!p.completed && p.deadline ? [p.deadline] : [])).sort(byTime)[0]
+  return partDue ?? t.deadline
+}
+
+/** The name a task's assignee shows under: the vendor's, or the person's. */
+export function taskAssigneeName(t: Pick<ProjectTask, 'assigned_to' | 'assignee_name' | 'vendor_org_id' | 'vendor_org_name'>): string {
+  if (t.vendor_org_id != null) return t.vendor_org_name ?? 'Vendor'
+  return t.assignee_name ?? `User ${t.assigned_to}`
+}
+
+/** `assignee`: a user id, `v<id>` for a vendor organization, or 'none' for
+ *  unassigned tasks. */
 export interface TaskMatrixFilters {
   q?: string
   /** One file, by id — where a click on the Files tab lands. */
   file?: number
   target?: string
   state?: TaskState
-  assignee?: number | 'none'
+  assignee?: AssigneeKey | 'none'
   due?: DueFilter
 }
 
@@ -90,6 +185,7 @@ export function parseTaskMatrixFilters(params: URLSearchParams): TaskMatrixFilte
   const assignee = params.get('assignee')
   if (assignee === 'none') f.assignee = 'none'
   else if (assignee && /^\d+$/.test(assignee)) f.assignee = Number(assignee)
+  else if (assignee && /^v\d+$/.test(assignee)) f.assignee = assignee as `v${number}`
   const due = params.get('due')
   if (due && (DUE_FILTERS as readonly string[]).includes(due)) f.due = due as DueFilter
   return f
@@ -99,7 +195,7 @@ const includesCI = (haystack: string | null | undefined, needle: string) =>
   !!haystack && haystack.toLowerCase().includes(needle.toLowerCase())
 
 function dueMatches(t: MatrixTask, due: DueFilter, now: Date): boolean {
-  const band = computeDeadlinePill(t.task.deadline, now).band
+  const band = computeDeadlinePill(taskDue(t.task), now).band
   if (due === 'none') return band === 'none'
   // A finished task is never overdue or due soon.
   if (t.state === 'completed') return false
@@ -113,10 +209,11 @@ function dueMatches(t: MatrixTask, due: DueFilter, now: Date): boolean {
  * task's assignee, so searching a person lights up only their tasks.
  */
 function taskMatches(t: MatrixTask, f: TaskMatrixFilters, jobMatchesQuery: boolean, now: Date): boolean {
-  if (f.q && !jobMatchesQuery && !includesCI(t.task.assignee_name, f.q)) return false
+  if (f.q && !jobMatchesQuery && !includesCI(t.task.assignee_name ?? t.task.vendor_org_name, f.q)) return false
   if (f.state && t.state !== f.state) return false
-  if (f.assignee === 'none' && t.task.assigned_to != null) return false
-  if (typeof f.assignee === 'number' && t.task.assigned_to !== f.assignee) return false
+  const who = taskAssigneeKey(t.task)
+  if (f.assignee === 'none' && who != null) return false
+  if (f.assignee != null && f.assignee !== 'none' && who !== f.assignee) return false
   if (f.due && !dueMatches(t, f.due, now)) return false
   return true
 }
@@ -149,9 +246,16 @@ export interface MatrixCell {
   /** The cell has tasks, but the filters keep none of them. */
   dimmed: boolean
   state: TaskState
-  /** Everyone assigned, with how many of the cell's tasks each holds; by name. */
-  assignees: { name: string; count: number }[]
+  /** Everyone assigned (a vendor organization counts as one), with how many
+   *  of the cell's tasks each holds; by name. */
+  assignees: { name: string; count: number; vendor: boolean }[]
   unassigned: number
+  /** The parts of the cell's one task when it is split, else null. Its
+   *  people above are then in part order. */
+  parts: CellPart[] | null
+  /** The filtered view of the cell's one task when it is joined in one,
+   *  else null. */
+  view: CellView | null
   /** Earliest deadline among unfinished tasks. */
   deadline: string | null
   /** Latest completion time, when every task is completed. */
@@ -189,25 +293,41 @@ export interface TaskMatrix {
   rows: MatrixRow[]
 }
 
-function summarize(key: string, rowKey: string, stepId: number, all: MatrixTask[], kept: MatrixTask[]): MatrixCell {
+function summarize(key: string, rowKey: string, stepId: number, all: MatrixTask[], kept: MatrixTask[], viewNumber: ReadonlyMap<number, number>): MatrixCell {
   const shown = kept.length > 0 ? kept : all
   const states = shown.map(t => t.state)
   const state: TaskState =
     states.includes('error') ? 'error'
       : states.every(s => s === 'completed') ? 'completed'
-        : states.every(s => s === 'not_started') ? 'not_started'
-          : 'in_progress'
+        : states.every(s => s === 'completed' || s === 'handed_in') ? 'handed_in'
+          : states.every(s => s === 'not_started') ? 'not_started'
+            : 'in_progress'
 
-  const byPerson = new Map<number, { name: string; count: number }>()
-  for (const t of shown) {
-    if (t.task.assigned_to == null) continue
-    const person = byPerson.get(t.task.assigned_to) ?? { name: t.task.assignee_name ?? 'Unknown', count: 0 }
+  const byPerson = new Map<AssigneeKey, { name: string; count: number; vendor: boolean }>()
+  const add = (key: AssigneeKey, name: string, vendor: boolean) => {
+    const person = byPerson.get(key) ?? { name, count: 0, vendor }
     person.count++
-    byPerson.set(t.task.assigned_to, person)
+    byPerson.set(key, person)
   }
-  const assignees = [...byPerson.values()].sort((a, b) => a.name.localeCompare(b.name))
+  for (const t of shown) {
+    // A split task counts once for each linguist of its parts.
+    const parts = splitAssignees(t.task)
+    if (parts.length > 0) {
+      for (const p of parts) add(p.id, p.name, false)
+      continue
+    }
+    const key = taskAssigneeKey(t.task)
+    if (key == null) continue
+    add(key, taskAssigneeName(t.task), t.task.vendor_org_id != null)
+  }
+  const parts = shown.length === 1 && (shown[0].task.part_starts?.length ?? 0) > 0 ? splitParts(shown[0].task) : null
+  // One split task keeps its people in part order, so part 1's linguist leads.
+  const assignees = parts ? [...byPerson.values()] : [...byPerson.values()].sort((a, b) => a.name.localeCompare(b.name))
   const open = shown.filter(t => t.state !== 'completed')
-  const openDeadlines = open.flatMap(t => (t.task.deadline ? [t.task.deadline] : [])).sort(byTime)
+  const openDeadlines = open.flatMap(t => {
+    const due = taskDue(t.task)
+    return due ? [due] : []
+  }).sort(byTime)
   const completedTimes = shown.flatMap(t => (t.task.completed_at ? [t.task.completed_at] : [])).sort(byTime)
   const jobs = new Map(shown.map(t => [t.job.id, t.job]))
 
@@ -219,7 +339,10 @@ function summarize(key: string, rowKey: string, stepId: number, all: MatrixTask[
     dimmed: kept.length === 0,
     state,
     assignees,
-    unassigned: shown.filter(t => t.task.assigned_to == null && !isAutomatedStep(t.task.step_type)).length,
+    unassigned: shown.filter(t => taskAssigneeKey(t.task) == null && splitAssignees(t.task).length === 0
+      && !t.task.task_view_id && !isAutomatedStep(t.task.step_type)).length,
+    parts,
+    view: shown.length === 1 ? taskView(shown[0].task, viewNumber.get(shown[0].task.task_view_id ?? 0) ?? 0) : null,
     deadline: openDeadlines[0] ?? null,
     completedAt: state === 'completed' ? (completedTimes[completedTimes.length - 1] ?? null) : null,
     words: [...jobs.values()].reduce((n, j) => n + j.word_count, 0),
@@ -248,6 +371,16 @@ export function buildTaskMatrix(
   now: Date = new Date(),
 ): TaskMatrix {
   const jobById = new Map(jobs.map(j => [j.id, j]))
+  // Each step's views numbered from every task, not the filtered rows, so a
+  // filter never renames one. A view belongs to one step.
+  const viewNumber = new Map<number, number>()
+  const viewsByStep = new Map<number, number[]>()
+  for (const t of tasks) {
+    if (t.task_view_id) viewsByStep.set(t.workflow_step_id, [...(viewsByStep.get(t.workflow_step_id) ?? []), t.task_view_id])
+  }
+  for (const ids of viewsByStep.values()) {
+    for (const [id, n] of viewNumbers(ids)) viewNumber.set(id, n)
+  }
 
   const columnById = new Map<number, MatrixColumn>()
   const tasksByJob = new Map<number, MatrixTask[]>()
@@ -282,7 +415,7 @@ export function buildTaskMatrix(
     for (const col of columns) {
       const all = jobTasks.filter(t => t.task.workflow_step_id === col.stepId)
       if (all.length === 0) continue
-      cells[col.stepId] = summarize(`${key}|${col.stepId}`, key, col.stepId, all, kept.filter(t => all.includes(t)))
+      cells[col.stepId] = summarize(`${key}|${col.stepId}`, key, col.stepId, all, kept.filter(t => all.includes(t)), viewNumber)
     }
     const jobSteps = jobTasks.map(t => t.task)
     const current = currentStep(jobSteps) ?? [...jobSteps].sort((a, b) => a.step_order - b.step_order)[0]
@@ -334,19 +467,22 @@ export function stepSections(m: TaskMatrix): StepSection[] {
 }
 
 /**
- * A colour for each step's header: green when every task at the step is
- * completed, yellow when one is in progress. Other steps have none. Reads every task in the rows the filters
- * keep, not only the current ones: a step every job is past holds no current
- * task, and is the one that is done.
+ * A colour for each step's header, in `display`'s colours: completed's when
+ * every task at the step is completed, handed in's when every one is at least
+ * handed in, in progress's when one is in progress. Other steps have none.
+ * Reads every task in the rows the filters keep, not only the current ones: a
+ * step every job is past holds no current task, and is the one that is done.
  */
-export function stepTones(m: TaskMatrix): Map<number, ChipColor> {
+export function stepTones(m: TaskMatrix, display: Record<TaskState, { color: ChipColor }> = TASK_STATE_DISPLAY): Map<number, ChipColor> {
   const tones = new Map<number, ChipColor>()
   for (const col of m.columns) {
     const states = m.rows.flatMap(r => r.cells[col.stepId]?.state ?? [])
     if (states.length > 0 && states.every(s => s === 'completed')) {
-      tones.set(col.stepId, 'green')
+      tones.set(col.stepId, display.completed.color)
+    } else if (states.length > 0 && states.every(s => s === 'completed' || s === 'handed_in')) {
+      tones.set(col.stepId, display.handed_in.color)
     } else if (states.includes('in_progress')) {
-      tones.set(col.stepId, 'yellow')
+      tones.set(col.stepId, display.in_progress.color)
     }
   }
   return tones

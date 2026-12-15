@@ -13,6 +13,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Configuration tools (register_config.go) over the real protocol: MT engines,
@@ -22,22 +23,24 @@ import (
 // id is checked only where a test makes that tool call from asOwnerB.
 
 // configFixture is the standard two-tenant setup plus the pool (to read
-// deleted_at, which no live query returns) and sessions per role.
+// deleted_at, which no live query returns) and a session per role, each
+// opened on its first use.
 type configFixture struct {
 	*fixture
-	pool       *pgxpool.Pool
-	pm         db.User
-	asOwner    *sdk.ClientSession
-	asManager  *sdk.ClientSession
-	asOwnerB   *sdk.ClientSession
-	asReadOnly *sdk.ClientSession
+	t            *testing.T
+	pool         *pgxpool.Pool
+	pm           db.User
+	sessOwner    *sdk.ClientSession
+	sessManager  *sdk.ClientSession
+	sessOwnerB   *sdk.ClientSession
+	sessReadOnly *sdk.ClientSession
 }
 
 func newConfigFixture(t *testing.T) *configFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	srv := httptest.NewServer(testutil.NewTestRouter(pool))
+	srv := httptest.NewServer(apptest.NewTestRouter(pool))
 	t.Cleanup(srv.Close)
 
 	f := &fixture{q: q, url: srv.URL}
@@ -48,22 +51,53 @@ func newConfigFixture(t *testing.T) *configFixture {
 	f.ownerB = testutil.SeedUserWithRole(t, q, f.tenantB.ID, "cfg-b@test.com", "pass", "owner")
 	f.projectA = testutil.SeedProject(t, q, f.tenantA.ID, "Cfg Project", "en", []string{"de"})
 
-	c := &configFixture{fixture: f, pool: pool}
+	c := &configFixture{fixture: f, t: t, pool: pool}
 	c.pm = testutil.SeedUserWithRole(t, q, f.tenantA.ID, "cfg-pm@test.com", "pass", "project_manager")
-	c.asOwner = connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
-	c.asManager = connect(t, f.url, writeToken(t, f, f.tenantA.ID, c.pm.ID))
-	c.asOwnerB = connect(t, f.url, writeToken(t, f, f.tenantB.ID, f.ownerB.ID))
-	c.asReadOnly = connect(t, f.url, testutil.SeedAPIToken(t, q, f.tenantA.ID, f.ownerA.ID, auth.CapabilityRead, time.Hour))
 	return c
 }
 
-// refresh gives each role a new token. The MCP endpoint rate-limits per token
-// (burst 20), so a long scenario starts a new phase with fresh sessions.
+// session returns *s, first connecting it with a new token when it is nil.
+// The session lives until the whole test ends, so a subtest may open one that
+// a later subtest uses.
+func (c *configFixture) session(t *testing.T, s **sdk.ClientSession, tenantID, userID int64, capability string) *sdk.ClientSession {
+	t.Helper()
+	if *s == nil {
+		sess, err := dial(c.url, testutil.SeedAPIToken(t, c.q, tenantID, userID, capability, time.Hour))
+		if err != nil {
+			t.Fatalf("connect to /mcp: %v", err)
+		}
+		c.t.Cleanup(func() { _ = sess.Close() })
+		*s = sess
+	}
+	return *s
+}
+
+func (c *configFixture) asOwner(t *testing.T) *sdk.ClientSession {
+	t.Helper()
+	return c.session(t, &c.sessOwner, c.tenantA.ID, c.ownerA.ID, auth.CapabilityWrite)
+}
+
+func (c *configFixture) asManager(t *testing.T) *sdk.ClientSession {
+	t.Helper()
+	return c.session(t, &c.sessManager, c.tenantA.ID, c.pm.ID, auth.CapabilityWrite)
+}
+
+func (c *configFixture) asOwnerB(t *testing.T) *sdk.ClientSession {
+	t.Helper()
+	return c.session(t, &c.sessOwnerB, c.tenantB.ID, c.ownerB.ID, auth.CapabilityWrite)
+}
+
+func (c *configFixture) asReadOnly(t *testing.T) *sdk.ClientSession {
+	t.Helper()
+	return c.session(t, &c.sessReadOnly, c.tenantA.ID, c.ownerA.ID, auth.CapabilityRead)
+}
+
+// refresh gives each write role a new token on its next use. The MCP
+// endpoint rate-limits per token (burst 20), so a long scenario starts a new
+// phase with fresh sessions.
 func (c *configFixture) refresh(t *testing.T) {
 	t.Helper()
-	c.asOwner = connect(t, c.url, writeToken(t, c.fixture, c.tenantA.ID, c.ownerA.ID))
-	c.asManager = connect(t, c.url, writeToken(t, c.fixture, c.tenantA.ID, c.pm.ID))
-	c.asOwnerB = connect(t, c.url, writeToken(t, c.fixture, c.tenantB.ID, c.ownerB.ID))
+	c.sessOwner, c.sessManager, c.sessOwnerB = nil, nil, nil
 }
 
 // softDeleted reports whether a row still exists and carries deleted_at.

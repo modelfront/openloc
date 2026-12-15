@@ -107,3 +107,27 @@ def test_parse_empty_docx():
 
     segments = docx_parser.parse(buf.getvalue())
     assert segments == []
+
+
+def _marked(seg_id: str, text: str) -> str:
+    """The editor preview's marks around text (internal/preview/marks.go)."""
+    digits = "".join(chr(0xE010 + int(d)) for d in seg_id)
+    return f"\ue000{digits}\ue001{text}\ue002{digits}\ue003"
+
+
+def test_reconstruct_keeps_preview_marks_around_formatted_text():
+    """The preview's private-use marks survive write_translation in order,
+    around a translation whose chips become separate runs."""
+    content = (FIXTURES / "sample.docx").read_bytes()
+    segments = docx_parser.parse(content)
+    tagged = segments[1]
+    assert '<g id="1" ctype="bold">' in tagged.rich_text
+    translations = {
+        "para:0": _marked("12", "Bienvenido"),
+        tagged.key: _marked("345", tagged.rich_text),
+    }
+    result = docx_parser.reconstruct(content, translations)
+
+    by_key = {s.key: s.text for s in docx_parser.parse(result)}
+    assert by_key["para:0"] == _marked("12", "Bienvenido")
+    assert by_key[tagged.key] == _marked("345", tagged.text)

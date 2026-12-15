@@ -23,8 +23,12 @@ interface Props {
   // actions like Complete that warn before proceeding but aren't destructive.
   variant?: 'destructive' | 'default'
   onConfirm: () => void
+  /** A second way to go ahead, shown as an outline button before the action. */
+  secondaryAction?: { label: string; onConfirm: () => void }
   /** `data-testid` on the confirm button. */
   testId?: string
+  /** `wide` for details that list several items; three buttons are always wide. */
+  size?: 'default' | 'wide'
 }
 
 export default function ConfirmDialog({
@@ -37,11 +41,16 @@ export default function ConfirmDialog({
   cancelLabel = 'Cancel',
   variant = 'destructive',
   onConfirm,
+  secondaryAction,
   testId,
+  size = 'default',
 }: Props) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
+        // Three buttons, or a list in the details, need more room than the
+        // default width.
+        className={secondaryAction || size === 'wide' ? 'data-[size=default]:sm:max-w-lg' : undefined}
         // Outside click cancels; Base UI AlertDialog is
         // non-dismissible by default.
         onBackdropClick={() => onOpenChange(false)}
@@ -54,10 +63,25 @@ export default function ConfirmDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
-          {details && <div className="text-sm text-muted-foreground">{details}</div>}
+          {/* The header's grid sizes a child to its content: without a width
+              of its own, one long unbreakable line (a file name) carries the
+              details past the dialog's edge. */}
+          {details && <div className="w-full min-w-0 text-sm text-muted-foreground">{details}</div>}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{cancelLabel}</AlertDialogCancel>
+          {secondaryAction && (
+            <AlertDialogAction
+              variant="outline"
+              onClick={(e) => {
+                e.stopPropagation()
+                secondaryAction.onConfirm()
+                onOpenChange(false)
+              }}
+            >
+              {secondaryAction.label}
+            </AlertDialogAction>
+          )}
           <AlertDialogAction
             variant={variant}
             data-testid={testId}

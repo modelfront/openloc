@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -69,43 +70,59 @@ const (
 
 // Client talks to a LanguageTool /v2/check endpoint.
 type Client struct {
-	url   string
-	http  *http.Client
-	cache *ttlCache
+	url       string
+	http      *http.Client
+	cache     *ttlCache
+	languages *languageList
 }
 
 func NewClient(ltURL string) *Client {
+	// Sized for a joined request (up to maxGroupUnits) on a busy server, not a
+	// single segment.
+	httpClient := &http.Client{Timeout: 60 * time.Second}
 	return &Client{
-		url: ltURL,
-		// Sized for a joined request (up to maxGroupUnits) on a busy server, not
-		// a single segment.
-		http:  &http.Client{Timeout: 60 * time.Second},
-		cache: newTTLCache(),
+		url:       ltURL,
+		http:      httpClient,
+		cache:     newTTLCache(),
+		languages: newLanguageList(ltURL, httpClient),
 	}
 }
 
-// Check runs one text through LanguageTool. Results are cached by
+// Language resolves the language a text in `code` is checked in.
+func (c *Client) Language(ctx context.Context, code string) Language {
+	return resolveLanguage(code, c.languages.get(ctx))
+}
+
+// Check runs one text through LanguageTool and says which language it was
+// checked in. A language LanguageTool has no rules for is no error: a refused
+// locale moves on to the plain language, and a language with nothing comes
+// back unsupported, with no matches.
+func (c *Client) Check(ctx context.Context, text, language string) ([]Match, Language, error) {
+	lang := c.Language(ctx, language)
+	for {
+		if lang.Status == LanguageUnsupported || strings.TrimSpace(text) == "" {
+			return nil, lang, nil
+		}
+		matches, err := c.checkIn(ctx, text, lang.lt)
+		if !errors.Is(err, errUnsupportedLanguage) {
+			return matches, lang, err
+		}
+		lang = refusedLanguage(lang)
+	}
+}
+
+// checkIn checks one text in a LanguageTool code. Results are cached by
 // (language, text) — repeated segments and re-runs after a partial fix are
 // common enough in a document-wide check that this measurably cuts the work.
-func (c *Client) Check(ctx context.Context, text, language string) ([]Match, error) {
-	if strings.TrimSpace(text) == "" {
-		return nil, nil
-	}
-	lang := toLTLanguage(language)
-	if lang == "" {
-		return nil, fmt.Errorf("spellcheck: empty language code")
-	}
-
-	key := cacheKey(lang, text)
+func (c *Client) checkIn(ctx context.Context, text, lt string) ([]Match, error) {
+	key := cacheKey(lt, text)
 	if cached, ok := c.cache.get(key); ok {
 		return cached, nil
 	}
-
-	raw, err := c.doCheck(ctx, text, lang)
+	raw, err := c.doCheck(ctx, text, lt)
 	if err != nil {
 		return nil, err
 	}
-
 	matches := filterMatches(raw)
 	c.cache.set(key, matches)
 	return matches, nil
@@ -137,6 +154,9 @@ func (c *Client) doCheck(ctx context.Context, text, lang string) ([]Match, error
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("spellcheck: reading LanguageTool response: %w", err)
+	}
+	if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(body), ltUnknownLanguage) {
+		return nil, errUnsupportedLanguage
 	}
 	if resp.StatusCode != http.StatusOK {
 		// An unrecognised language makes LanguageTool echo the full request
@@ -175,8 +195,8 @@ func filterMatches(matches []Match) []Match {
 //     (`de` → 0 matches, `de-DE` → the typo).
 //
 //  2. For ~20 other languages LanguageTool ships only regional forms (pl-PL,
-//     ru-RU, zh-CN …) and rejects the bare code outright. That one at least
-//     fails loudly and lands in the `failed` count.
+//     ru-RU, zh-CN …) and rejects the bare code outright. A base missing here
+//     is reported as not supported (resolveLanguage).
 //
 // Languages deliberately absent: es, fr, nl, it, ar, eo, fa, sv all have a
 // working speller under the bare code, so remapping them would silently pick a
@@ -243,7 +263,7 @@ func toLTLanguage(code string) string {
 	// A script subtag ("zh-hans") is not a LanguageTool code at all — it would
 	// 400. Drop to the base language's default variant, which is closer to what
 	// the user meant than a guaranteed failure.
-	if len(parts[1]) == 4 {
+	if hasScript(normalized) {
 		if variant, ok := ltDefaultVariants[base]; ok {
 			return variant
 		}

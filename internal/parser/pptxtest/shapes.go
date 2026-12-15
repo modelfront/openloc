@@ -133,3 +133,19 @@ func DrawingShape(modelID string, paras ...string) string {
 func txBody(prefix string, paras []string) string {
 	return `<` + prefix + `:txBody><a:bodyPr/><a:lstStyle/>` + strings.Join(paras, "") + `</` + prefix + `:txBody>`
 }
+
+// At places a shape: its box at x, y with size w × h, in EMU, and the
+// shape-properties elements fill (a solid fill, a preset geometry…).
+func At(shape string, x, y, w, h int64, fill ...string) string {
+	i := strings.Index(shape, "<p:spPr/>")
+	if i < 0 {
+		panic("pptxtest: shape has no empty spPr")
+	}
+	pr := fmt.Sprintf(`<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>%s</p:spPr>`, x, y, w, h, strings.Join(fill, ""))
+	return shape[:i] + pr + shape[i+len("<p:spPr/>"):]
+}
+
+// SolidFill is a solid fill of an RGB colour ("1F6FEB").
+func SolidFill(rgb string) string {
+	return `<a:solidFill><a:srgbClr val="` + rgb + `"/></a:solidFill>`
+}

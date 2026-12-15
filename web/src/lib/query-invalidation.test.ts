@@ -45,7 +45,6 @@ const EXPECTED_JOB_INVALIDATIONS: ReadonlyArray<readonly unknown[]> = [
   queryKeys.segmentHistory.all,     // Apply TM/MT and AI re-runs append history rows
   queryKeys.jobs.byProject(PROJECT_ID),
   queryKeys.files.byProject(PROJECT_ID),
-  queryKeys.projectAnalysis.v2(PROJECT_ID),
   queryKeys.tmMatches.byJob(JOB_ID, '', null).slice(0, 2), // every cached source of the job
   queryKeys.comments.allCounts,     // segment-grid comment indicator — QE+APE writes AI comments
   queryKeys.comments.all,           // a clear deletes AI comments; the open panel's list has to follow
@@ -66,7 +65,6 @@ const UNTOUCHED_JOB_QUERIES: ReadonlyArray<readonly unknown[]> = [
   queryKeys.job.translations(99),
   queryKeys.jobs.byProject(11),
   queryKeys.files.byProject(11),
-  queryKeys.projectAnalysis.v2(11),
   queryKeys.tmMatches.byJob(43, 'other job source', null),
   ['unrelated'],
 ]
@@ -221,6 +219,8 @@ describe('invalidateTMContext', () => {
       ['tm-entry-history'], // prefix invalidation for any open history dialog
       ['tm-entries', 5],
       ['tm-lang-pairs', 5],
+      ['tm-editors', 5],
+      ['tm-conflicts', 5],
     ]
     expect(invalidatedKeys).toEqual(expect.arrayContaining(expectedKeys))
     expect(
@@ -256,17 +256,21 @@ describe('invalidateUpdatedTMs', () => {
     invalidateUpdatedTMs(qc, [3, 7])
 
     const invalidatedKeys = spy.mock.calls.map(c => c[0]?.queryKey)
-    // Pins one global invalidation per call, then per-TM keys: two TMs → 6
-    // calls (2 globals + 2 per-TM × 2 TMs).
+    // Pins one global invalidation per call, then per-TM keys: two TMs → 10
+    // calls (2 globals + 4 per-TM × 2 TMs).
     expect(invalidatedKeys).toEqual(expect.arrayContaining([
       ['tms'],
       ['tm-entry-history'],
       ['tm-entries', 3],
       ['tm-lang-pairs', 3],
+      ['tm-editors', 3],
+      ['tm-conflicts', 3],
       ['tm-entries', 7],
       ['tm-lang-pairs', 7],
+      ['tm-editors', 7],
+      ['tm-conflicts', 7],
     ]))
-    expect(invalidatedKeys).toHaveLength(6)
+    expect(invalidatedKeys).toHaveLength(10)
     // Anti-tautology guard against the helper "accidentally" calling
     // invalidateTMContext for the WRONG ID — assert per-ID counts.
     expect(invalidatedKeys.filter(k => Array.isArray(k) && k[0] === 'tm-entries')).toHaveLength(2)
@@ -405,10 +409,14 @@ describe('applyTMUpdatesAfterSave (chokepoint for post-save TM effects)', () => 
       ['tm-entry-history'],
       ['tm-entries', 11],
       ['tm-lang-pairs', 11],
+      ['tm-editors', 11],
+      ['tm-conflicts', 11],
       ['tm-entries', 22],
       ['tm-lang-pairs', 22],
+      ['tm-editors', 22],
+      ['tm-conflicts', 22],
     ]))
-    expect(keys).toHaveLength(6)
+    expect(keys).toHaveLength(10)
     // The toast fired (within throttle window, single TMset).
     expect(notify).toHaveBeenCalledWith('TM updated')
     expect(notify).toHaveBeenCalledTimes(1)
@@ -476,11 +484,27 @@ describe('advanceTranslationInCache', () => {
   }
   const row = (t: Translation): EditorRow => ({ segment: { id: t.segment_id } as EditorRow['segment'], translation: t, previous_step_text: null, placeables: [] })
   const indexRow = (id: number, extra: Partial<IndexRow> = {}): IndexRow => ({
-    segmentId: id, translationId: id, position: id, subPosition: 0, joinsNext: false, wordCount: 1, status: 'needs_review',
+    segmentId: id, translationId: id, position: id, subPosition: 0, joinsNext: false, joinsNextParagraph: false, wordCount: 1, status: 'needs_review',
     hasText: false, stepEdited: false, predicted: false, origin: '', tmMatch: null, locked: false,
-    inFlight: '', confirmedVia: '', qeNoteHead: '', repetition: 0, fileIdx: 0, ...extra,
+    inFlight: '', confirmedVia: '', qeNoteHead: '', hasNotes: false, repetition: 0, fileIdx: 0, sourceRank: 0, sourceLength: 0, targetRank: 0, ...extra,
   })
   const jobId = 42
+
+  // A save can change who last edited the row, which the Edited by and
+  // Edited filters read: the edits go stale, in a multi-file editor too.
+  it('marks the editor\'s edits stale', () => {
+    const qc = new QueryClient()
+    qc.setQueryData(queryKeys.job.editorEdits(jobId), { bySegment: new Map(), editors: [] })
+    qc.setQueryData(queryKeys.job.editorEdits('7:41,42'), { bySegment: new Map(), editors: [] })
+    qc.setQueryData(queryKeys.job.editorEdits('7:40,43'), { bySegment: new Map(), editors: [] })
+    qc.setQueryData<EditorRow[]>(queryKeys.job.editorPage('7:41,42', 0, '1'), [row(makeTr(1, 'T0'))])
+
+    advanceTranslationInCache(qc, jobId, makeTr(1, 'T1', { active_text: 'edited' }))
+
+    expect(qc.getQueryState(queryKeys.job.editorEdits(jobId))?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(queryKeys.job.editorEdits('7:41,42'))?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(queryKeys.job.editorEdits('7:40,43'))?.isInvalidated).toBe(false)
+  })
 
   // A multi-file editor keeps its pages under its scope id; a row there
   // patches it by its own job id.
@@ -578,6 +602,7 @@ describe('advanceTMEntryInCache', () => {
       target_text: 'hola',
       created_at: '2026-01-01T00:00:00Z',
       updated_at,
+      status: 'confirmed',
       ...extra,
     }
   }
@@ -611,7 +636,7 @@ describe('advanceTMEntryInCache', () => {
     const tmId = 5
     const noFilter = queryKeys.tm.entries(tmId)
     const withSrc = queryKeys.tm.entries(tmId, 'en')
-    const withSearch = queryKeys.tm.entries(tmId, undefined, undefined, 'foo')
+    const withSearch = queryKeys.tm.entries(tmId, undefined, undefined, undefined, 'foo')
 
     qc.setQueryData(noFilter, { pages: [{ data: [makeEntry(1, 'T0')] }], pageParams: [0] })
     qc.setQueryData(withSrc, { pages: [{ data: [makeEntry(1, 'T0')] }], pageParams: [0] })
@@ -670,7 +695,7 @@ describe('advanceTMEntryInCache', () => {
 describe('removeTMEntryFromCache', () => {
   const entry = (id: number, tm_id = 5): TMEntry => ({
     id, tm_id, source_language: 'en', target_language: 'es',
-    source_text: 'hello', target_text: 'hola', created_at: '', updated_at: '',
+    source_text: 'hello', target_text: 'hola', created_at: '', updated_at: '', status: 'confirmed',
   })
 
   it('drops the row from whichever page holds it and lowers the total on every page', () => {
@@ -743,5 +768,24 @@ describe('invalidateQAReports', () => {
     expect(isInvalidated(qc, queryKeys.job.qaReport(JOB_ID))).toBe(true)
     expect(isInvalidated(qc, queryKeys.job.qaReport(scope))).toBe(true)
     expect(isInvalidated(qc, queryKeys.job.qaReport(999))).toBe(false)
+  })
+})
+
+describe('TM editors list', () => {
+  const entry = { id: 1, tm_id: 5, source_language: 'en', target_language: 'de', source_text: 'a', target_text: 'b',
+    created_at: '', updated_at: 'T1', updated_by: 'Ana <ana@test.com>' } as unknown as TMEntry
+
+  it('goes stale after an inline edit, which may bring a new editor', () => {
+    const qc = new QueryClient()
+    qc.setQueryData(queryKeys.tm.editors(5), ['Ben <ben@test.com>'])
+    advanceTMEntryInCache(qc, 5, entry)
+    expect(qc.getQueryState(queryKeys.tm.editors(5))?.isInvalidated).toBe(true)
+  })
+
+  it('goes stale after a delete, which may remove an editor\'s last entry', () => {
+    const qc = new QueryClient()
+    qc.setQueryData(queryKeys.tm.editors(5), ['Ana <ana@test.com>'])
+    removeTMEntryFromCache(qc, 5, 1)
+    expect(qc.getQueryState(queryKeys.tm.editors(5))?.isInvalidated).toBe(true)
   })
 })

@@ -13,19 +13,91 @@ type AppleStrings struct{}
 func (AppleStrings) Parse(content []byte) ([]Segment, error) {
 	lines := strings.Split(string(content), "\n")
 	var segments []Segment
+	var notes stringsNotes
 	for _, line := range lines {
 		line = strings.TrimRight(line, "\r")
+		if notes.inBlock() {
+			notes.line(line)
+			continue
+		}
 		key, val, ok := parseStringsLine(line)
 		if !ok {
+			notes.line(line)
 			continue
 		}
 		segments = append(segments, Segment{
 			Key:      key,
 			Text:     val,
 			Position: len(segments),
+			StringID: key,
+			Notes:    notes.take(),
 		})
 	}
 	return segments, nil
+}
+
+// appleNoCommentNote is what Xcode writes when the developer gave no comment.
+const appleNoCommentNote = "No comment provided by engineer."
+
+// stringsNotes collects the comments written right above a .strings entry:
+// `/* … */` blocks, which may span lines, and `//` lines. A blank line or any
+// other text in between drops them, so a file header is nobody's note.
+type stringsNotes struct {
+	pending []string
+	block   []string // the lines of an open /* comment
+	open    bool
+}
+
+func (n *stringsNotes) inBlock() bool { return n.open }
+
+// line reads one line that is not an entry.
+func (n *stringsNotes) line(line string) {
+	trimmed := strings.TrimSpace(line)
+	if n.open {
+		n.blockLine(trimmed)
+		return
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "/*"):
+		n.open = true
+		n.blockLine(strings.TrimPrefix(trimmed, "/*"))
+	case strings.HasPrefix(trimmed, "//"):
+		n.add(strings.TrimPrefix(trimmed, "//"))
+	default:
+		n.pending = nil
+	}
+}
+
+// blockLine reads one line of an open /* comment. The comment ends at the
+// first */ on the line. Text after it on the same line is no comment, so the
+// notes read so far belong to no entry.
+func (n *stringsNotes) blockLine(text string) {
+	body, rest, closed := strings.Cut(text, "*/")
+	n.block = append(n.block, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body), "*")))
+	if !closed {
+		return
+	}
+	n.open = false
+	n.add(strings.Join(n.block, "\n"))
+	n.block = nil
+	if strings.TrimSpace(rest) != "" {
+		n.pending = nil
+	}
+}
+
+func (n *stringsNotes) add(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" || text == appleNoCommentNote {
+		return
+	}
+	n.pending = append(n.pending, text)
+}
+
+// take returns the notes for the entry just read and starts afresh.
+func (n *stringsNotes) take() []string {
+	out := n.pending
+	n.pending = nil
+	return out
 }
 
 func (AppleStrings) Reconstruct(original []byte, translations map[string]string) ([]byte, error) {

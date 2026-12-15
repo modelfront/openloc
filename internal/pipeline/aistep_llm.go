@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,9 +10,12 @@ import (
 	"openloc/internal/ai"
 	"openloc/internal/aiprompt"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/enginehealth"
+	"openloc/internal/extension"
 	"openloc/internal/inlinetag"
 	"openloc/internal/logging"
 	"openloc/internal/ptr"
+	"openloc/internal/segmentprompt"
 )
 
 // resolveLLMPredictRunner builds the QE+APE batch runner for an engine row
@@ -24,8 +28,8 @@ import (
 // (PhaseSkipNoProvider + log): the step still lets the human review, predict
 // just doesn't pre-approve anything. Only prompt-load failures are hard errors.
 func (s *Service) resolveLLMPredictRunner(
-	ctx context.Context, tenantID int64, row *db.AiEngineRow,
-	stepName string, jobID int64, project db.Project, sourceLang, targetLang string,
+	ctx context.Context, tenantID int64, engineName string, row *db.AiEngineRow,
+	stepName string, jobID int64, project db.Project, file db.File, sourceLang, targetLang string,
 ) (runner aiPredictRunner, mode, source, model string, skip PhaseSkipReason, err error) {
 	prompt, err := s.queries.GetAIPrompt(ctx, db.GetAIPromptParams{ID: *row.SystemPromptID, TenantID: tenantID})
 	if err != nil {
@@ -48,28 +52,27 @@ func (s *Service) resolveLLMPredictRunner(
 	if row.TokenID == nil {
 		return benignSkip(fmt.Sprintf("AI engine row %d has no model configured", row.ID))
 	}
-	tok, err := s.queries.GetVendorToken(ctx, db.GetVendorTokenParams{ID: *row.TokenID, TenantID: tenantID})
+	tok, err := s.queries.GetEngineVendorToken(ctx, db.GetEngineVendorTokenParams{ID: *row.TokenID, TenantID: tenantID})
 	if err != nil {
 		return benignSkip(fmt.Sprintf("load token %d failed: %v", *row.TokenID, err))
 	}
 	provider := strings.TrimSpace(tok.Provider)
-	if !ai.CanPredict(provider) {
+	// An organization's own integration is checked by the predictor, which
+	// knows the organization's integrations.
+	if _, own := extension.IDFromProvider(provider); !own && !ai.CanPredict(provider) {
 		return benignSkip(fmt.Sprintf("provider %q cannot run LLM QE+APE", provider))
 	}
 	apiKey, err := s.aiDecryptor.Decrypt(tok.ApiKeyEncrypted)
 	if err != nil {
 		return benignSkip(fmt.Sprintf("decrypt provider %q key failed: %v", provider, err))
 	}
+	keyUse := ai.KeyUse{TenantID: tenantID, TokenID: tok.ID, Ciphertext: tok.ApiKeyEncrypted}
 	// From the token's CONNECTION; "" = the vendor's public API.
 	baseURL := strings.TrimSpace(tok.BaseUrl)
 	model = strings.TrimSpace(row.Model)
-
-	// Unparseable model output is handled per the row's bad-output action:
-	// "ignore" leaves the segment untouched; "reject" drops it to the human;
-	// "comment" rejects AND attaches the raw output as an AI segment comment.
-	badOutput := "reject"
-	if row.BadOutputAction != nil && strings.TrimSpace(*row.BadOutputAction) != "" {
-		badOutput = strings.TrimSpace(*row.BadOutputAction)
+	baseModel, err := ai.BaseModelFor(ctx, s.queries, tenantID, provider, tok.ConnectionID, model)
+	if err != nil {
+		return benignSkip(fmt.Sprintf("resolve model failed: %v", err))
 	}
 
 	// A step runs one language pair, so the additions resolve once here rather
@@ -78,8 +81,10 @@ func (s *Service) resolveLLMPredictRunner(
 		prompt.PromptText, s.loadLanguageAdditions(ctx, prompt.ID), targetLang)
 
 	cfg := ai.PredictConfig{
+		TenantID:   tenantID,
 		Provider:   provider,
 		Model:      model,
+		BaseModel:  baseModel,
 		APIKey:     apiKey,
 		BaseURL:    baseURL,
 		PromptText: promptText,
@@ -89,11 +94,18 @@ func (s *Service) resolveLLMPredictRunner(
 		SegmentContext: prompt.SegmentContext,
 		Settings:       ai.ParseSettings(ctx, row.Settings),
 		Mode:           mode,
+		Vars:           s.promptVars(ctx, tenantID, project, file.Name),
+	}
+	// Without its context the step still runs, as it would for a prompt that
+	// asks for none; a failed read must not cost the review.
+	if cfg.Document, err = s.loadDocument(ctx, tenantID, file.ID, targetLang, prompt, stepContextID); err != nil {
+		logging.Warn(ctx, err, "document context unavailable; reviewing without it", "llm-document-context-failed", logging.JobID(jobID))
+		err = nil
 	}
 
 	// Each segment's user message is generated from the context the system
 	// prompt asks for; resolved once for the step rather than per batch.
-	renderer := s.newSegPromptRenderer(ctx, tenantID, prompt, mode, project, targetLang)
+	renderer := s.newSegPromptRenderer(ctx, tenantID, jobID, prompt, mode, project, targetLang)
 
 	runner = func(ctx context.Context, batch []db.ListPreTranslatedByFileRow, batchIdx, totalBatches int) ([]aiPredictResult, error) {
 		// Inline tags travel as chip labels so the model can judge and fix tag
@@ -120,15 +132,36 @@ func (s *Service) resolveLLMPredictRunner(
 		if renderer != nil {
 			segRows := make([]segPromptRow, len(batch))
 			for i, r := range batch {
-				segRows[i] = segPromptRow{TranslationID: r.ID, SourceText: enc.Sources[i], TargetText: enc.Targets[i], PlainSource: r.SourceText}
+				segRows[i] = segPromptRow{
+					TranslationID: r.ID, SourceText: enc.Sources[i], TargetText: enc.Targets[i], PlainSource: r.SourceText,
+					stored: segmentprompt.QASegment{
+						TranslationID: r.ID, Source: r.SourceText, SourceRich: ptr.Deref(r.SourceRichText),
+						Target: ptr.Deref(r.ActiveText), TargetRich: ptr.Deref(r.ActiveRichText),
+						MaxLength: int(ptr.Deref(r.MaxLength)),
+					},
+				}
 			}
-			for i, content := range renderer.RenderBatch(ctx, segRows) {
+			contents, err := renderer.RenderBatch(ctx, segRows)
+			if err != nil {
+				return nil, err
+			}
+			for i, content := range contents {
 				inputs[i].Content = content
 			}
 		}
 		bcfg := cfg
 		bcfg.Tagged = enc.Tagged
 		results, err := s.aiPredictor.PredictBatch(ctx, bcfg, inputs)
+		ai.NoteKeyResult(ctx, s.queries, keyUse, err)
+		if errors.Is(err, extension.ErrNotInstalled) {
+			return nil, aiStepUnusable(&EngineUnusableError{EngineName: engineName, Reason: enginehealth.NotInstalled})
+		}
+		if errors.Is(err, ai.ErrNotLanguageModel) {
+			return nil, notLanguageModel("The AI step could not complete", engineName, enginehealth.PageAI)
+		}
+		if stopped := refusedEngine(err, engineName); stopped != nil {
+			return nil, aiStepUnusable(stopped)
+		}
 		if err != nil {
 			logging.Warn(ctx, err, "LLM predict batch failed", "ai-step-llm-batch-failed", logging.JobID(jobID), logging.WorkflowStep(stepName), logging.Provider(provider), logging.Label("batch_index", strconv.Itoa(batchIdx)))
 			if vErr, ok := vendorFailure(err, aiStepProviderMessage); ok {
@@ -143,18 +176,11 @@ func (s *Service) resolveLLMPredictRunner(
 			// segment number is a wire detail, and everything downstream of this
 			// runner addresses rows by id.
 			translationID := strconv.FormatInt(batch[i].ID, 10)
+			// An answer still unusable after its retry rejects the segment to
+			// a person.
 			if r.Invalid {
-				if badOutput == "ignore" {
-					logging.Warn(ctx, nil, "bad LLM output ignored", "ai-step-llm-bad-output", logging.JobID(jobID), logging.IDFromString(logging.KeyTranslationID, translationID), logging.Label("bad_output_action", "ignore"))
-					continue
-				}
-				logging.Warn(ctx, nil, "bad LLM output rejected", "ai-step-llm-bad-output", logging.JobID(jobID), logging.IDFromString(logging.KeyTranslationID, translationID), logging.Label("bad_output_action", badOutput))
-				rejected := aiPredictResult{predictVerdict: predictVerdict{ID: translationID, Approved: false}}
-				if badOutput == "comment" {
-					c := fmt.Sprintf("AI returned unparseable output: %.500s", strings.TrimSpace(r.Raw))
-					rejected.Comment = &c
-				}
-				out = append(out, rejected)
+				logging.Warn(ctx, nil, "bad LLM output rejected", "ai-step-llm-bad-output", logging.JobID(jobID), logging.IDFromString(logging.KeyTranslationID, translationID))
+				out = append(out, aiPredictResult{predictVerdict: predictVerdict{ID: translationID, Approved: false}})
 				continue
 			}
 			mapped := mapLLMPredictResult(
@@ -249,6 +275,17 @@ func mapLLMPredictResult(r ai.PredictResult, mode string, currentText, currentRi
 	}
 	res.predictVerdict = mapped
 	res.Comment = r.Comment
+	if mode != ai.ModeComment {
+		if r.Postedit != nil && changed {
+			res.Suggested = &plain
+		}
+	}
+	if mode != ai.ModeComment && mode != ai.ModeAPE {
+		if r.Score != nil {
+			note := strconv.FormatFloat(*r.Score, 'f', -1, 64)
+			res.TextNote = &note
+		}
+	}
 	if score != nil {
 		note := strconv.FormatFloat(*score, 'f', -1, 64)
 		res.Note = &note

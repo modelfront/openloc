@@ -20,17 +20,28 @@ SELECT * FROM templates WHERE id = $1 AND tenant_id = $2;
 -- name: CreateTemplate :one
 -- A template's project name starts as the template's own name unless the
 -- caller gives one, so every creator (API, duplicate, seed) agrees.
-INSERT INTO templates (name, tenant_id, settings_profile_id, project_name, source_language, target_languages, customer_id, domain)
-VALUES (@name, @tenant_id, @settings_profile_id, COALESCE(NULLIF(TRIM(sqlc.narg('project_name')::text), ''), @name), @source_language, COALESCE(@target_languages::text[], '{}'::text[]), @customer_id, @domain)
+INSERT INTO templates (name, tenant_id, settings_profile_id, project_name, source_language, target_languages, customer_id)
+VALUES (@name, @tenant_id, @settings_profile_id, COALESCE(NULLIF(TRIM(sqlc.narg('project_name')::text), ''), @name), @source_language, COALESCE(@target_languages::text[], '{}'::text[]), @customer_id)
 RETURNING *;
 
 -- name: UpdateTemplate :one
 UPDATE templates
 SET name = @name, project_name = @project_name, source_language = @source_language,
     target_languages = COALESCE(@target_languages::text[], '{}'::text[]),
-    customer_id = @customer_id, domain = @domain, updated_at = now()
+    customer_id = @customer_id, updated_at = now()
 WHERE id = @id AND tenant_id = @tenant_id
 RETURNING *;
+
+-- name: LockTemplate :exec
+-- Locks the template row for a delete. A portal save that publishes the
+-- template checks its foreign key against this row, so it waits.
+SELECT id FROM templates WHERE id = @id AND tenant_id = @tenant_id FOR UPDATE;
+
+-- name: IsTemplatePortalSetup :one
+-- Whether the translation portal publishes the template as an org setup.
+SELECT EXISTS (
+  SELECT 1 FROM portal_org_setups WHERE template_id = @template_id AND tenant_id = @tenant_id
+);
 
 -- name: DeleteTemplate :exec
 DELETE FROM templates WHERE id = $1 AND tenant_id = $2;

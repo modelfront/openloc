@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Apply TM and Apply MT record what they filled in the project history, the
@@ -18,7 +19,7 @@ func TestIntegrationApplyPhases_HistoryEventCarriesCounts(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	tenant := testutil.SeedTenant(t, q, "ApplyCountsCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@applycounts.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Apply Counts", "en", []string{"de"})

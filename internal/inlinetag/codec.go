@@ -17,6 +17,10 @@ type Table struct {
 	byKey map[string]string
 	// used is every label handed out, so a second tag cannot claim it.
 	used map[string]bool
+	// content is every label handed out as a chip's own content. Two chips
+	// showing the same content may share one label; a chip showing something
+	// else may not take it, or Decode would hand back the wrong markup.
+	content map[string]bool
 	// literal is the visible text seen so far, so a label that also occurs as
 	// real content is never handed out.
 	literal string
@@ -31,7 +35,7 @@ type entry struct {
 // NewTable returns an empty Table. Encode calls it for you; use it directly
 // only when encoding several strings that must share one labelling.
 func NewTable() *Table {
-	return &Table{byKey: map[string]string{}, used: map[string]bool{}, nextNum: 1}
+	return &Table{byKey: map[string]string{}, used: map[string]bool{}, content: map[string]bool{}, nextNum: 1}
 }
 
 // Encode replaces every inline tag in rich with its chip label and returns the
@@ -103,19 +107,25 @@ func (t *Table) assign(pair []Tag) {
 		return
 	}
 
-	// A placeholder shows its own content (`%s`). Content labels are handled
-	// per tag: they carry no number to bump, and two `%s` placeholders are
-	// interchangeable, so duplicates are fine and Decode resolves them by
-	// occurrence order.
-	if c := phContent(pair[0].Raw); c != "" && !pairedTypes[pair[0].Kind] {
-		if !strings.Contains(t.literal, c) {
+	// A placeholder shows its own content (`%s`), a tag-pattern chip the code
+	// it protects (`{{ name }}`). Content labels are handled per tag: they
+	// carry no number to bump, and two chips with the same content are
+	// interchangeable, so those duplicates are fine and Decode resolves them
+	// by occurrence order.
+	//
+	// A content that is already another chip's label is not one of those
+	// duplicates: a protected code may read `{1}`, which a numbered chip can
+	// hold too, and sharing the label there would decode one into the other.
+	if c := chipContent(pair[0]); c != "" && !pairedTypes[pair[0].Kind] {
+		if !strings.Contains(t.literal, c) && (!t.used[c] || t.content[c]) {
+			t.content[c] = true
 			for _, tg := range pair {
 				t.record(tg, c)
 			}
 			return
 		}
-		// The content also appears as real text — a number is the only safe
-		// label left.
+		// The content also stands in the text, or names another chip — a
+		// number is the only safe label left.
 	}
 
 	body := pair[0].ID

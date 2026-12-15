@@ -13,6 +13,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type acceptedPage struct {
@@ -35,7 +36,7 @@ func TestIntegrationAcceptedInvites(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	org := testutil.SeedTenant(t, q, "Invite Org")
 	owner := testutil.SeedUser(t, q, org.ID, "owner@invites.test", "pw")

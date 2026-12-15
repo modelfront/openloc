@@ -3,25 +3,35 @@
 // keys can reach, grouped by provider. Unselectable rows render greyed with the
 // reason, so a model that exists but can't be used says why.
 //
-// A vendor with no key contributes no rows at all: the list comes from each
-// vendor's API, called with the org's own key, so there is
-// nothing to enumerate until a key exists.
+// A vendor with no key has no model rows: the list comes from each vendor's
+// API, called with the org's own key. It gets one row instead, under the
+// models: an owner or admin follows it to the provider's key page, everyone
+// else sees it greyed.
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { siClaude } from 'simple-icons'
-import { providerMark } from '../ai/provider-marks'
+import { ProviderIcon } from '../ai/ProviderIcon'
 import { ChevronDown } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLinkItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { vendorName } from '@/components/ai/vendor-catalog'
+import { assistantRowId } from '@/lib/integrations'
+import { isAdminRole } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useStoredState } from '@/hooks/useStoredState'
 import { readStorage } from '@/lib/safe-storage'
-import { listChatModels } from '../../api'
+import { getMe, listChatModels } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
+import { useAssistantStatus } from '@/hooks/useAssistantStatus'
+import { Hint } from '@/components/ui/tooltip'
+import { ChipButton } from '@/components/ui/chip'
+import { useClipped } from '@/components/ui/truncated-text'
 
 // A bare model id, not JSON.
 const MODEL_STORAGE_KEY = 'openloc-chat-model'
@@ -30,12 +40,6 @@ const MODEL_STORAGE_KEY = 'openloc-chat-model'
 export function useStoredModel() {
   return useStoredState(MODEL_STORAGE_KEY, stored => stored ?? '', { raw: true })
 }
-
-// Brand colour for the non-OpenAI marks. OpenAI's is black on light / white on
-// dark (its published usage), which is a class rather than a colour, so it is
-// handled separately below. `muted` drops to currentColor so disabled/greyed
-// contexts inherit their gray.
-const CLAUDE_HEX = `#${siClaude.hex}` // #D97757
 
 /**
  * Provider of the currently selected chat model ("claude" until models load).
@@ -54,18 +58,23 @@ export function useChatProvider(): string {
 }
 
 export function ProviderLogo({ provider, className, muted }: { provider: string; className?: string; muted?: boolean }) {
-  // Paths come from the shared registry, so the chat and the AI settings badges
-  // cannot end up drawing the same vendor differently.
-  const path = providerMark(provider)?.path ?? siClaude.path
+  // The same badge Integrations shows for the provider: its integration's icon.
+  return <ProviderIcon provider={provider} className={cn(muted && 'opacity-50 grayscale', className)} />
+}
+
+/** Three four-point stars: the assistant's own mark. */
+const STARS_PATHS = [
+  'M9 4 10.8 10.2 17 12 10.8 13.8 9 20 7.2 13.8 1 12 7.2 10.2Z',
+  'M18 2 18.9 5.1 22 6 18.9 6.9 18 10 17.1 6.9 14 6 17.1 5.1Z',
+  'M18 14 18.9 17.1 22 18 18.9 18.9 18 22 17.1 18.9 14 18 17.1 17.1Z',
+]
+
+/** The provider's logo, or the blue stars when no key is connected. */
+export function AssistantMark({ provider, className }: { provider?: string; className?: string }) {
+  if (provider) return <ProviderLogo provider={provider} className={className} />
   return (
-    <svg
-      viewBox="0 0 24 24"
-      className={cn(!muted && provider === 'openai' && 'text-black dark:text-white', className)}
-      style={!muted && provider !== 'openai' ? { color: CLAUDE_HEX } : undefined}
-      aria-hidden
-      fill="currentColor"
-    >
-      <path d={path} />
+    <svg data-testid="assistant-stars" viewBox="0 0 24 24" className={cn('text-blue-500', className)} fill="currentColor" aria-hidden>
+      {STARS_PATHS.map(d => <path key={d} d={d} />)}
     </svg>
   )
 }
@@ -75,9 +84,11 @@ interface ModelPickerProps {
   model: string
   onSelect: (model: string) => void
   disabled?: boolean
+  /** Called when an "Add a key" row is followed, so the chat can close. */
+  onAddKey?: () => void
 }
 
-export function ModelPicker({ model, onSelect, disabled }: ModelPickerProps) {
+export function ModelPicker({ model, onSelect, disabled, onAddKey }: ModelPickerProps) {
   const { data: models, isPending, isError } = useQuery({
     queryKey: queryKeys.chat.models,
     queryFn: listChatModels,
@@ -97,39 +108,56 @@ export function ModelPicker({ model, onSelect, disabled }: ModelPickerProps) {
 
   const current = models?.find(m => m.id === model)
   const anySelectable = models?.some(m => m.selectable) ?? false
+  const { data: status } = useAssistantStatus()
+  const ready = status?.assistant_ready
+  const keyless = status?.providers?.filter(p => !p.has_key).map(p => p.provider) ?? []
+  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
+  // Only an owner or admin can add a key, so only they get the links.
+  const admin = isAdminRole(me?.role)
   const label = current?.label ?? 'Model'
   const provider = current?.provider ?? 'claude'
+  // A cut name comes back in full in the tooltip.
+  const { ref: labelRef, clipped, measure } = useClipped()
+  const hint = ready === false ? 'No key added' : !anySelectable ? 'No model to choose' : clipped ? `${label}: choose a model` : 'Choose a model'
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        data-testid="chat-model-picker"
-        disabled={disabled}
-        className={cn(
-          // Borderless, like the composer controls it sits between — the
-          // surrounding box already carries the input's border.
-          'inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs transition-colors',
-          anySelectable
-            ? 'text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'
-            : 'text-gray-300 dark:text-gray-600', // no key anywhere → greyed logo
-        )}
-        title={anySelectable ? 'Choose a model' : 'No AI provider connected'}
-      >
-        <ProviderLogo provider={provider} muted={!anySelectable} className="h-3.5 w-3.5" />
-        <span className="max-w-24 truncate">{label}</span>
-        <ChevronDown className="h-3 w-3 opacity-60" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
+      <Hint label={hint}>
+        <DropdownMenuTrigger
+          render={
+            // A chip in the settings row under the message box; a long name
+            // shortens before the mode chip beside it does.
+            <ChipButton
+              color="grey"
+              fill="soft"
+              disabled={disabled}
+              className="min-w-0 py-1 font-normal"
+              onPointerEnter={measure}
+              onFocus={measure}
+              data-testid="chat-model-picker"
+            />
+          }
+        >
+          {/* Stars only while no key is set; a key that lists no models keeps its greyed logo. */}
+          {ready === false
+            ? <AssistantMark className="h-3.5 w-3.5" />
+            : <ProviderLogo provider={provider} muted={!anySelectable} className="h-3.5 w-3.5" />}
+          <span ref={labelRef} className="min-w-0 truncate">{label}</span>
+          <ChevronDown className="h-3 w-3 opacity-60" />
+        </DropdownMenuTrigger>
+      </Hint>
+      <DropdownMenuContent align="start" className="w-56">
         {/* Every state that yields no rows says so. `models` is undefined while
             loading and on error, so testing only for an empty array would open
-            an empty menu with no explanation. */}
-        {!models?.length && (
+            an empty menu with no explanation. With no key at all, the
+            "Add a key" rows say it. */}
+        {!models?.length && ready !== false && (
           <DropdownMenuItem disabled className="text-xs opacity-50">
             {isPending
               ? 'Loading models…'
               : isError
                 ? "Couldn't load models"
-                : 'No AI provider connected'}
+                : 'No models'}
           </DropdownMenuItem>
         )}
         {(models ?? []).map(m => (
@@ -150,6 +178,31 @@ export function ModelPicker({ model, onSelect, disabled }: ModelPickerProps) {
             )}
           </DropdownMenuItem>
         ))}
+        {keyless.length > 0 && models?.length ? <DropdownMenuSeparator /> : null}
+        {keyless.map(p => {
+          const row = (
+            <>
+              <ProviderLogo provider={p} muted className="h-4 w-4 shrink-0" />
+              <span className="flex-1 truncate">{vendorName(p)}</span>
+            </>
+          )
+          return admin ? (
+            <DropdownMenuLinkItem
+              key={p}
+              data-testid={`chat-add-key-${p}`}
+              render={<Link to={`/integrations/${assistantRowId(p)}`} />}
+              onClick={onAddKey}
+            >
+              {row}
+              <span className="text-[10px] text-primary">Add a key</span>
+            </DropdownMenuLinkItem>
+          ) : (
+            <DropdownMenuItem key={p} data-testid={`chat-add-key-${p}`} disabled className="gap-2">
+              {row}
+              <span className="text-[10px] text-gray-400">No key</span>
+            </DropdownMenuItem>
+          )
+        })}
       </DropdownMenuContent>
     </DropdownMenu>
   )

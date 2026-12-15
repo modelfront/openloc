@@ -3,6 +3,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { plainOffsetToPm, pmPlainText } from './pm-offset'
 import { checkSpelling } from '../api/spellcheck'
+import { DATA_TOOLTIP } from '@/components/ui/data-tooltip-layer'
 
 const spellcheckKey = new PluginKey('spellcheck')
 
@@ -233,7 +234,7 @@ export const SpellCheck = Extension.create<{
                   decorations.push(
                     Decoration.inline(from, to, {
                       class: 'spellcheck-error',
-                      title: m.message + (m.replacements.length > 0
+                      [DATA_TOOLTIP]: m.message + (m.replacements.length > 0
                         ? ` → ${m.replacements.slice(0, 3).map(r => r.value).join(', ')}`
                         : ''),
                     })

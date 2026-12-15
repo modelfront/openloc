@@ -402,6 +402,12 @@ func TestIntegrationMCPClearAndPretranslateProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The job did its first step and is on the second.
+	if _, err := f.q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
+		JobID: f.jobA.ID, WorkflowStepID: wfSteps[0].ID, Status: "completed",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	a, err := f.q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
 		JobID: f.jobA.ID, WorkflowStepID: wfSteps[1].ID, Status: "in_progress",
 	})

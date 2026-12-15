@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,5 +299,46 @@ func TestReconnectJitter_SpreadsInsideItsRange(t *testing.T) {
 	}
 	if len(seen) < 2 {
 		t.Fatal("the delay is the same for every stream")
+	}
+}
+
+// A stream whose session stops passing its re-check (the member was removed,
+// the password changed) ends; one that still passes stays open.
+func TestSSEHandler_ClosesWhenTheSessionEnds(t *testing.T) {
+	for _, valid := range []bool{false, true} {
+		var ended atomic.Bool
+		handler := NewSSEHandler(NewInProcessBroker(), &stubCounter{}, nil)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := auth.WithClaims(r.Context(), &auth.Claims{UserID: 42, TenantID: 1})
+			ctx = auth.WithSessionCheck(ctx, 20*time.Millisecond, func(context.Context) (bool, error) {
+				return !ended.Load(), nil
+			})
+			handler.HandleStream(w, r.WithContext(ctx))
+		}))
+		resp, _ := getStream(t, server, 5*time.Second)
+		frames := ssetest.Frames(resp.Body)
+		if got := readSSEFrame(t, frames, 2*time.Second); !strings.Contains(got, "event: connected") {
+			t.Fatalf("stream did not open: %q", got)
+		}
+		ended.Store(!valid)
+
+		closed := false
+		deadline := time.After(time.Second)
+	wait:
+		for {
+			select {
+			case _, open := <-frames:
+				if !open {
+					closed = true
+					break wait
+				}
+			case <-deadline:
+				break wait
+			}
+		}
+		if closed == valid {
+			t.Errorf("session valid=%v: stream closed=%v", valid, closed)
+		}
+		server.Close()
 	}
 }

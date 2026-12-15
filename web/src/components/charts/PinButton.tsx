@@ -23,7 +23,7 @@ export function PinButton({ pinned, onToggle, subject, loading, size = 'icon-xs'
     <Button
       variant="ghost"
       size={size}
-      title={label}
+      tooltip={label}
       aria-label={`${label} ${subject}`}
       aria-pressed={pinned}
       disabled={loading}

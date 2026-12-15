@@ -1,16 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const createInvite = vi.fn()
-vi.mock('../../api', () => ({
+vi.mock('../../api', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api')>(),
   createInvite: (...args: unknown[]) => createInvite(...args),
 }))
 
 import { InviteDialog } from './InviteDialog'
+import { queryKeys } from '@/lib/query-keys'
 
 const onInvited = vi.fn()
 
@@ -152,14 +155,78 @@ describe('InviteDialog errors', () => {
     expect(screen.queryByText('Valid email is required')).toBeNull()
   })
 
-  it('does not send a bad email, and Send says why', async () => {
+  it('keeps Send disabled until the email is valid, does not send a bad one, and says why', async () => {
     const user = await openMemberDialog()
-    await user.type(screen.getByTestId('member-invite-email'), 'not-an-email{Enter}')
-    const send = screen.getByTestId('member-invite-submit')
-    expect(send).toHaveAttribute('aria-disabled', 'true')
-    await user.hover(send)
+    const email = screen.getByTestId('member-invite-email')
+    const send = () => screen.getByTestId('member-invite-submit')
+    expect(send()).toHaveAttribute('aria-disabled', 'true')
+    await user.type(email, 'not-an-email{Enter}')
+    expect(send()).toHaveAttribute('aria-disabled', 'true')
+    await user.hover(send())
     expect(await screen.findByText('Enter a valid email address first.')).toBeInTheDocument()
     expect(createInvite).not.toHaveBeenCalled()
+    await user.clear(email)
+    await user.type(email, 'new@example.com')
+    await waitFor(() => expect(send()).not.toHaveAttribute('aria-disabled'))
   })
 })
 
+
+describe('InviteDialog adding a customer to the team', () => {
+  it('says the person was moved to the team, not invited, and uses its own submit label', async () => {
+    createInvite.mockResolvedValue({ moved: true, user_id: 4, role: 'linguist' })
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    // The Team list: the moved person shows there.
+    qc.setQueryData(queryKeys.members.page({}, 1), [])
+    render(
+      <QueryClientProvider client={qc}>
+        <InviteDialog
+          title="Add member"
+          submitLabel="Add"
+          description="A new person gets an email."
+          icon={null}
+          roles={['linguist']}
+          placeholder="colleague@example.com"
+          testIdPrefix="member-invite"
+          guide="org.invite"
+          onInvited={onInvited}
+        />
+      </QueryClientProvider>,
+    )
+    await user.click(screen.getByTestId('member-invite-open'))
+    await user.type(await screen.findByTestId('member-invite-email'), 'rita@example.com')
+    expect(screen.getByTestId('member-invite-submit')).toHaveTextContent(/^Add$/)
+    await user.click(screen.getByTestId('member-invite-submit'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('rita@example.com moved to the team as Linguist'))
+    expect(onInvited).toHaveBeenCalled()
+    expect(qc.getQueryState(queryKeys.members.page({}, 1))?.isInvalidated).toBe(true)
+  })
+})
+
+describe('InviteDialog refusing an email', () => {
+  it('names the person and the reason', async () => {
+    createInvite.mockRejectedValue(new Error('they are already on the team'))
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <InviteDialog
+          title="Add member"
+          submitLabel="Add"
+          description="A new person gets an email."
+          icon={null}
+          roles={['linguist']}
+          placeholder="colleague@example.com"
+          testIdPrefix="member-invite"
+          guide="org.invite"
+          onInvited={onInvited}
+        />
+      </QueryClientProvider>,
+    )
+    await user.click(screen.getByTestId('member-invite-open'))
+    await user.type(await screen.findByTestId('member-invite-email'), 'pm@example.com')
+    await user.click(screen.getByTestId('member-invite-submit'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not add pm@example.com: they are already on the team'))
+  })
+})

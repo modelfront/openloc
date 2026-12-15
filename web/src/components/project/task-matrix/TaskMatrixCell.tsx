@@ -2,11 +2,11 @@
 // shows who has it, where it stands and how many words; the background
 // carries the state and turns blue when selected.
 
+import { useTaskStateDisplay } from './task-state-display'
 import { memo } from 'react'
 
 import { cn } from '@/lib/utils'
 import {
-  TASK_STATE_DISPLAY,
   type CellSelection,
   type MatrixCell,
   type MatrixColumn,
@@ -23,7 +23,7 @@ interface Props {
 }
 
 function TaskMatrixCellImpl({ cell, column, selection, onSelect }: Props) {
-  const display = TASK_STATE_DISPLAY[cell.state]
+  const display = useTaskStateDisplay()[cell.state]
   const selectable = !cell.dimmed
 
   return (

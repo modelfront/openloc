@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { TriangleAlert } from 'lucide-react'
 import { Alert } from './alert'
-import { chipSurfaceClass, chipTextClass } from './chip'
+import { chipPanelClass } from './chip'
 
 function classesOf(el: HTMLElement) {
   return el.className.split(/\s+/)
@@ -35,13 +35,9 @@ describe('Alert', () => {
     )
     const warning = classesOf(screen.getByTestId('w'))
     const error = classesOf(screen.getByTestId('e'))
-    for (const cls of [...chipSurfaceClass('yellow').split(' '), ...chipTextClass('yellow').split(' ')]) {
-      expect(warning).toContain(cls)
-    }
-    for (const cls of [...chipSurfaceClass('red').split(' '), ...chipTextClass('red').split(' ')]) {
-      expect(error).toContain(cls)
-    }
-    expect(warning).not.toContain(chipSurfaceClass('red').split(' ')[0])
+    for (const cls of chipPanelClass('yellow').split(' ')) expect(warning).toContain(cls)
+    for (const cls of chipPanelClass('red').split(' ')) expect(error).toContain(cls)
+    expect(warning).not.toContain(chipPanelClass('red').split(' ')[0])
   })
 
   it('renders the title before the body', () => {

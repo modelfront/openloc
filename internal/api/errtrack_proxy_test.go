@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"openloc/internal/llmdebug"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack/errtracktest"
@@ -122,7 +124,7 @@ func testProxy(hbURL string) *errtrackProxy {
 
 func testIdentityQuerier() stubIdentityQuerier {
 	return stubIdentityQuerier{
-		users:  map[int64]db.User{testOperatorUserID: {Email: testOperatorEmail}},
+		users:  map[int64]db.User{testOperatorUserID: {Email: testOperatorEmail}, testMemberUserID: {Email: testMemberEmail}},
 		owners: map[int64]db.GetTenantOwnerRow{testOrgTenantID: {Email: testOrgOwnerEmail}},
 	}
 }
@@ -258,7 +260,7 @@ func TestProxyImpersonatedSessionCarriesBothEmails(t *testing.T) {
 	hb := newFakeHoneybadger(t)
 	p := testProxy(hb.URL)
 
-	token, err := auth.GenerateImpersonationToken(42, 7, "owner", testProxyJWTSecret, time.Hour)
+	token, err := auth.GenerateImpersonationToken(auth.Session{}, 42, 7, "owner", testProxyJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatalf("signing impersonation token: %v", err)
 	}
@@ -285,7 +287,7 @@ func TestProxyOwnerlessOrgKeepsTheOperator(t *testing.T) {
 	hb := newFakeHoneybadger(t)
 	p := testProxy(hb.URL)
 
-	token, err := auth.GenerateImpersonationToken(testOperatorUserID, testOwnerlessTenantID, "owner", testProxyJWTSecret, time.Hour)
+	token, err := auth.GenerateImpersonationToken(auth.Session{}, testOperatorUserID, testOwnerlessTenantID, "owner", testProxyJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatalf("signing impersonation token: %v", err)
 	}
@@ -602,7 +604,7 @@ func TestConfigEndpoint(t *testing.T) {
 		{"reporting disabled", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			deps := Deps{Revision: "abc123", Environment: "staging", HoneybadgerAPIKey: tc.key, BaseURL: "https://app.example.com"}
+			deps := Deps{Revision: "abc123", ReleaseVersion: "v0.2.0", Environment: "staging", HoneybadgerAPIKey: tc.key, BaseURL: "https://app.example.com"}
 			captureLogs(t)
 			r := testRouter(t, func(r chi.Router) {
 				r.Get("/api/config", handleAppConfig(deps))
@@ -618,14 +620,20 @@ func TestConfigEndpoint(t *testing.T) {
 			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
 				t.Fatalf("response is not JSON: %v", err)
 			}
-			if len(body) != 10 {
-				t.Errorf("response has %d keys, want exactly version/environment/error_reporting/app_url/docs_host/docs_url/developer_host/developer_url/playground/issues", len(body))
+			if len(body) != 14 {
+				t.Errorf("response has %d keys, want exactly version/release_version/environment/error_reporting/app_url/docs_host/docs_url/developer_host/developer_url/playground/issues/tracker_url/issues_team/llm_log", len(body))
 			}
-			if body["issues"] != false {
-				t.Errorf("issues = %v, want false without platform admins", body["issues"])
+			if body["issues"] != false || body["tracker_url"] != "" || body["issues_team"] != false {
+				t.Errorf("issues = %v, tracker_url = %v, issues_team = %v, want off without a tracker", body["issues"], body["tracker_url"], body["issues_team"])
+			}
+			if body["llm_log"] != false {
+				t.Errorf("llm_log = %v, want false without an LLM call log", body["llm_log"])
 			}
 			if body["app_url"] != "https://app.example.com" {
 				t.Errorf("app_url = %v, want https://app.example.com", body["app_url"])
+			}
+			if body["release_version"] != "v0.2.0" {
+				t.Errorf("release_version = %v, want v0.2.0", body["release_version"])
 			}
 			if body["version"] != "abc123" || body["environment"] != "staging" {
 				t.Errorf("version/environment = %v/%v, want abc123/staging", body["version"], body["environment"])
@@ -635,6 +643,37 @@ func TestConfigEndpoint(t *testing.T) {
 			}
 			if tc.key != "" && strings.Contains(res.Body.String(), tc.key) {
 				t.Error("the API key leaked into the /api/config response")
+			}
+		})
+	}
+}
+
+// llm_log is true when the server keeps an LLM call log, the dev ring or the
+// persisted reader; the AI and MT Logs tabs and the Logs menu item show
+// only then.
+func TestConfigEndpoint_LLMLog(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name string
+		deps Deps
+		want bool
+	}{
+		{"dev ring", Deps{LLMDebugRing: llmdebug.NewRing(1)}, true},
+		{"persisted reader", Deps{LLMDebugReader: llmdebug.NewRing(1)}, true},
+		{"no log", Deps{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRouter(t, func(r chi.Router) {
+				r.Get("/api/config", handleAppConfig(tc.deps))
+			})
+			res := httptest.NewRecorder()
+			r.ServeHTTP(res, httptest.NewRequest("GET", "/api/config", nil))
+			var body map[string]any
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatalf("response is not JSON: %v", err)
+			}
+			if body["llm_log"] != tc.want {
+				t.Errorf("llm_log = %v, want %v", body["llm_log"], tc.want)
 			}
 		})
 	}
@@ -718,5 +757,30 @@ func TestConfigEndpoint_DeveloperHost(t *testing.T) {
 		if body["developer_url"] != "https://developer.example.com" || body["docs_url"] != "https://docs.example.com" {
 			t.Errorf("%s: urls = %v / %v", tc.host, body["docs_url"], body["developer_url"])
 		}
+	}
+}
+
+// A session from before the user's last password change no longer names
+// anyone: the notice is forwarded without the session's identity.
+func TestProxyIdentityIgnoresASessionFromBeforeAPasswordChange(t *testing.T) {
+	hb := newFakeHoneybadger(t)
+	p := testProxy(hb.URL)
+	stub := testIdentityQuerier()
+	u := stub.users[testOperatorUserID]
+	u.PasswordChangedAt = pgtype.Timestamptz{Time: time.Now().Add(time.Minute), Valid: true}
+	stub.users[testOperatorUserID] = u
+	p.queries = stub
+
+	token, err := auth.GenerateToken(testOperatorUserID, testOrgTenantID, "owner", testProxyJWTSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postNoticeAs(t, p, token, `{"error": {"class": "Error", "message": "x"}}`)
+	if hb.calls != 1 {
+		t.Fatalf("forwarded %d notices, want 1", hb.calls)
+	}
+	ctx := noticeContext(t, hb)
+	if _, present := ctx["user_id"]; present {
+		t.Errorf("user_id = %v, want absent for an ended session", ctx["user_id"])
 	}
 }

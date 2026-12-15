@@ -11,7 +11,7 @@ test.describe("Docs pages", () => {
     expect((await ctx.request.get("/api/docs")).status()).toBe(200);
     const page = await ctx.newPage();
     await page.goto("/docs/guides/cat-editor");
-    await expect(page.getByRole("heading", { level: 1, name: "The CAT editor" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "CAT editor" })).toBeVisible();
     await expect(page.getByText("Open app", { exact: true })).toBeVisible();
     await expect(page.getByTestId("nav-rail")).toHaveCount(0);
     // Only the docs are public. The login page signs in by itself in dev;
@@ -32,7 +32,7 @@ test.describe("Docs pages", () => {
     // exact: the always-rendered sr-only "Search docs" dialog title also matches a substring.
     await expect(docs.getByRole("heading", { name: "Docs", exact: true })).toBeVisible();
     await expect(docs.getByTestId("docs-sidebar")).toContainText("Getting started");
-    await expect(docs.getByTestId("docs-sidebar")).toContainText("The CAT editor");
+    await expect(docs.getByTestId("docs-sidebar")).toContainText("CAT editor");
     await expect(docs.getByTestId("nav-rail")).toHaveCount(0);
     await docs.getByText("Back to app", { exact: true }).click();
     await expect(docs.getByTestId("nav-rail")).toBeVisible();
@@ -41,7 +41,7 @@ test.describe("Docs pages", () => {
 
   test("an article renders with breadcrumb, updated date and body", async ({ page }) => {
     await page.goto("/docs/guides/cat-editor");
-    await expect(page.getByRole("heading", { level: 1, name: "The CAT editor" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "CAT editor" })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Docs/Guides");
     await expect(page.getByTestId("docs-updated")).toContainText(/Updated .*20\d\d/);
     // The body is real content, not the stub notice.
@@ -72,9 +72,9 @@ test.describe("Docs pages", () => {
     // A cross-page link with a hash, as written inside the docs (router
     // navigation, no full page load), lands on the section too.
     await page.goto("/docs/reference/glossary");
-    await page.locator('[data-testid="docs-article"] a[href="/docs/guides/cat-editor#work-with-tags"]').first().click();
-    await expect(page).toHaveURL(/\/docs\/guides\/cat-editor#work-with-tags$/);
-    await expect(page.locator("#work-with-tags")).toBeInViewport();
+    await page.locator('[data-testid="docs-article"] a[href="/docs/guides/cat-editor#insert-placeables"]').first().click();
+    await expect(page).toHaveURL(/\/docs\/guides\/cat-editor#insert-placeables$/);
+    await expect(page.locator("#insert-placeables")).toBeInViewport();
   });
 
   test("a section landing page lists its pages", async ({ page }) => {

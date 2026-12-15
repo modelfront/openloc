@@ -5,9 +5,11 @@ package dashboard
 // chat's create_chart tool, so both paths store the same row.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -119,7 +121,7 @@ func (h *Handler) HandleCreateChart(w http.ResponseWriter, r *http.Request) {
 		httputil.Error(w, http.StatusForbidden, "insufficient permissions")
 		return
 	}
-	built, ok := buildChart(w, body, nil)
+	built, ok := h.buildChart(w, r, body, ChartDefinition{})
 	if !ok {
 		return
 	}
@@ -157,16 +159,19 @@ func (h *Handler) HandleUpdateChart(w http.ResponseWriter, r *http.Request) {
 	// filter removal, the builder has no field for them, and silently dropping
 	// one would change what the chart counts while the user was renaming it.
 	// Ticking a control off only takes away the dropdown.
-	var frozen map[string]string
-	if cur, err := h.q.GetDashboardChartTenant(r.Context(), db.GetDashboardChartTenantParams{
+	cur, err := h.q.GetDashboardChartTenant(r.Context(), db.GetDashboardChartTenantParams{
 		ID: chartID, TenantID: claims.TenantID, UserID: &claims.UserID,
-	}); err == nil {
-		var def ChartDefinition
-		if json.Unmarshal(cur.Definition, &def) == nil {
-			frozen = def.Filters
-		}
+	})
+	if httputil.DBError(w, err, "chart") {
+		return
 	}
-	built, valid := buildChart(w, body, frozen)
+	// A corrupt stored definition has nothing to carry over; the edit replaces it.
+	var stored ChartDefinition
+	if err := json.Unmarshal(cur.Definition, &stored); err != nil {
+		logging.Warn(r.Context(), err, "dashboard chart row is corrupt", "dashboard-chart-corrupt", logging.ChartID(chartID))
+		stored = ChartDefinition{}
+	}
+	built, valid := h.buildChart(w, r, body, stored)
 	if !valid {
 		return
 	}
@@ -191,7 +196,9 @@ func (h *Handler) HandleUpdateChart(w http.ResponseWriter, r *http.Request) {
 // tools enforce exactly these rules, which is the point of it being one
 // function. A caller mistake is a httputil.ClientError; a definition the
 // metrics compiler rejects is an UnprocessableError.
-func BuildChart(body ChartSpec, frozen map[string]string) (BuiltChart, error) {
+//
+// tenantID is the org the dashboard belongs to; sc is whose work its charts read.
+func BuildChart(ctx context.Context, q db.Querier, tenantID int64, sc metrics.Scope, body ChartSpec, stored ChartDefinition) (BuiltChart, error) {
 	title := strings.TrimSpace(body.Title)
 	if title == "" || len([]rune(title)) > maxNameLen {
 		return BuiltChart{}, httputil.NewClientError(fmt.Sprintf("title must be 1-%d characters", maxNameLen))
@@ -246,8 +253,8 @@ func BuildChart(body ChartSpec, frozen map[string]string) (BuiltChart, error) {
 	// A frozen value the new measure cannot take is dropped: switching measures
 	// is redefining the chart, and a filter on a dimension it no longer has
 	// would fail to compile.
-	for k, v := range frozen {
-		if slices.Contains(metrics.DimensionsFor(body.Measure), k) {
+	for k, v := range stored.Filters {
+		if sc.Supports(body.Measure, k) {
 			if def.Filters == nil {
 				def.Filters = map[string]string{}
 			}
@@ -260,19 +267,30 @@ func BuildChart(body ChartSpec, frozen map[string]string) (BuiltChart, error) {
 	if err != nil {
 		return BuiltChart{}, fmt.Errorf("chart window: %w", err)
 	}
-	if err := metrics.Validate(metrics.Request{
+	if err := sc.Validate(metrics.Request{
 		Measure: def.Measure, Dimensions: def.Dimensions, From: from, To: to,
 	}); err != nil {
 		return BuiltChart{}, UnprocessableError{Msg: trimValidation(err)}
 	}
+	// A label the stored chart already uses may have been deleted since.
+	known := slices.Concat(stored.Dimensions, slices.Collect(maps.Keys(stored.Filters)))
+	if err := CheckLabelKeys(ctx, q, tenantID, known, body.Dimensions...); err != nil {
+		return BuiltChart{}, err
+	}
+	live, err := liveControls(ctx, q, tenantID, body.Controls)
+	if err != nil {
+		return BuiltChart{}, err
+	}
 
 	// Controls are intersected with what this definition can actually use, so a
 	// control that would do nothing is dropped rather than shown and ignored —
-	// the same rule the add-filter menu applies (AvailableControls).
-	usable := AvailableControls(def)
+	// the same rule the add-filter menu applies (AvailableControls, plus the
+	// labels every measure takes).
+	usable := AvailableControls(sc, def)
 	controls := []string{}
-	for _, c := range body.Controls {
-		if slices.Contains(usable, c) && !slices.Contains(controls, c) {
+	for _, c := range live {
+		_, label := metrics.ParseLabelDim(c)
+		if ((label && sc.Supports(def.Measure, c)) || slices.Contains(usable, c)) && !slices.Contains(controls, c) {
 			controls = append(controls, c)
 		}
 	}
@@ -297,8 +315,9 @@ func (e UnprocessableError) Error() string { return e.Msg }
 
 // buildChart is BuildChart for a handler: it writes the error response itself
 // and reports whether the caller may carry on.
-func buildChart(w http.ResponseWriter, body ChartSpec, frozen map[string]string) (BuiltChart, bool) {
-	built, err := BuildChart(body, frozen)
+func (h *Handler) buildChart(w http.ResponseWriter, r *http.Request, body ChartSpec, stored ChartDefinition) (BuiltChart, bool) {
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	built, err := BuildChart(r.Context(), h.q, claims.TenantID, readScope(r.Context()), body, stored)
 	if err == nil {
 		return built, true
 	}
@@ -323,8 +342,21 @@ func buildChart(w http.ResponseWriter, body ChartSpec, frozen map[string]string)
 // Generated from the registry rather than mirrored in the client, for the same
 // reason the chat's tool description is: a hand-kept copy drifts the moment a
 // measure is added, and the drift is silent.
+//
+// The tenant's project labels are appended to every measure's dimensions and
+// controls, and `labels` names them for display.
 func (h *Handler) HandleMetricsCatalog(w http.ResponseWriter, r *http.Request) {
-	defs := metrics.Definitions()
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	labels, _, err := tenantLabels(r.Context(), h.q, claims.TenantID)
+	if err != nil {
+		logging.Error(r.Context(), err, "listing labels for the metrics catalog failed", "metrics-catalog-labels-failed")
+		httputil.ServerError(w, "load", "metrics catalog")
+		return
+	}
+	labelKeys := labelControls(labels)
+	sc := readScope(r.Context())
+
+	defs := sc.Definitions()
 	names := make([]string, 0, len(defs))
 	for name := range defs {
 		names = append(names, name)
@@ -343,18 +375,18 @@ func (h *Handler) HandleMetricsCatalog(w http.ResponseWriter, r *http.Request) {
 		// project_id is an internal join key, never something to group by in a
 		// picker — it would render a chart of database ids. Time grains are sent
 		// separately, as `grains`.
-		dims := slices.DeleteFunc(metrics.CategoricalDimensionsFor(name), func(d string) bool {
+		dims := slices.DeleteFunc(sc.CategoricalDimensionsFor(name), func(d string) bool {
 			return d == "project_id"
 		})
 		// The widest control set this measure can carry. Granularity is in it
 		// only because the axis MIGHT be a time grain; the create endpoint
 		// intersects against the definition it actually receives, so a control
 		// the chart cannot use is dropped there rather than trusted from here.
-		filters := AvailableControls(ChartDefinition{Measure: name, Dimensions: []string{"week"}})
+		filters := AvailableControls(sc, ChartDefinition{Measure: name, Dimensions: []string{"week"}})
 		out = append(out, measureOut{
-			Name: name, Definition: defs[name], Dimensions: dims,
-			Values: metrics.ValueColumnsWithUnits(name), Filters: filters,
+			Name: name, Definition: defs[name], Dimensions: slices.Concat(dims, labelKeys),
+			Values: metrics.ValueColumnsWithUnits(name), Filters: slices.Concat(filters, labelKeys),
 		})
 	}
-	httputil.Data(w, map[string]any{"measures": out, "grains": []string{"day", "week", "month"}})
+	httputil.Data(w, map[string]any{"measures": out, "grains": []string{"day", "week", "month"}, "labels": labels})
 }

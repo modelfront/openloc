@@ -5,36 +5,40 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/xuri/excelize/v2"
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/httputil"
 )
 
 // A saved analysis as a spreadsheet: one row per file × target language, and
-// for every band its segments, words and characters, each with its
-// auto-approved subset. CSV and XLSX carry the same rows; XLSX leaves an
+// for every band its segments, words and characters, and its weighted words
+// when the analysis ran with weights, each with its auto-approved subset. CSV and XLSX carry the same rows; XLSX leaves an
 // empty row between target languages so each language reads as its own block.
 
-type exportFormat string
+// ExportFormat is an analysis export's file type, csv or xlsx.
+type ExportFormat string
 
 const (
-	exportCSV  exportFormat = "csv"
-	exportXLSX exportFormat = "xlsx"
+	exportCSV  ExportFormat = "csv"
+	exportXLSX ExportFormat = "xlsx"
 )
 
-func parseExportFormat(s string) (exportFormat, bool) {
-	switch f := exportFormat(s); f {
+func parseExportFormat(s string) (ExportFormat, bool) {
+	switch f := ExportFormat(s); f {
 	case exportCSV, exportXLSX:
 		return f, true
 	}
 	return "", false
 }
 
-func (f exportFormat) contentType() string {
+func (f ExportFormat) contentType() string {
 	if f == exportXLSX {
 		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	}
@@ -43,13 +47,18 @@ func (f exportFormat) contentType() string {
 
 // bandCounts is one band's numbers for one row, in column order.
 type bandCounts struct {
-	Segments, SegmentsAutoApproved     int64
-	Words, WordsAutoApproved           int64
-	Characters, CharactersAutoApproved int64
+	Segments, SegmentsAutoApproved           int64
+	Words, WordsAutoApproved                 int64
+	Characters, CharactersAutoApproved       int64
+	WeightedWords, WeightedWordsAutoApproved int64
 }
 
-func (c bandCounts) values() []int64 {
-	return []int64{c.Segments, c.SegmentsAutoApproved, c.Words, c.WordsAutoApproved, c.Characters, c.CharactersAutoApproved}
+func (c bandCounts) values(weighted bool) []int64 {
+	out := []int64{c.Segments, c.SegmentsAutoApproved, c.Words, c.WordsAutoApproved, c.Characters, c.CharactersAutoApproved}
+	if weighted {
+		out = append(out, c.WeightedWords, c.WeightedWordsAutoApproved)
+	}
+	return out
 }
 
 var bandColumnSuffixes = []string{
@@ -58,96 +67,139 @@ var bandColumnSuffixes = []string{
 	"characters", "characters auto-approved",
 }
 
-func counts(seg, segAA, words, wordsAA, chars, charsAA int32) bandCounts {
-	return bandCounts{int64(seg), int64(segAA), int64(words), int64(wordsAA), int64(chars), int64(charsAA)}
+var weightedColumnSuffixes = []string{"weighted words", "weighted words auto-approved"}
+
+func columnSuffixes(weighted bool) []string {
+	if weighted {
+		return slices.Concat(bandColumnSuffixes, weightedColumnSuffixes)
+	}
+	return bandColumnSuffixes
 }
 
-// exportBands is the band order and labels of the Analyses tab
-// (ANALYSIS_BANDS in web/src/api/analyses.ts).
-var exportBands = []struct {
-	label  string
-	counts func(r db.JobAnalysis) bandCounts
-}{
-	{"Repetitions", func(r db.JobAnalysis) bandCounts {
-		return counts(r.RepetitionsSegments, r.RepetitionsSegmentsAutoApproved, r.RepetitionsWords, r.RepetitionsWordsAutoApproved, r.RepetitionsCharacters, r.RepetitionsCharactersAutoApproved)
-	}},
-	{"New", func(r db.JobAnalysis) bandCounts {
-		return counts(r.NewSegments, r.NewSegmentsAutoApproved, r.NewWords, r.NewWordsAutoApproved, r.NewCharacters, r.NewCharactersAutoApproved)
-	}},
-	{"65–84%", func(r db.JobAnalysis) bandCounts {
-		return counts(r.Tm6584Segments, r.Tm6584SegmentsAutoApproved, r.Tm6584Words, r.Tm6584WordsAutoApproved, r.Tm6584Characters, r.Tm6584CharactersAutoApproved)
-	}},
-	{"85–99%", func(r db.JobAnalysis) bandCounts {
-		return counts(r.Tm8599Segments, r.Tm8599SegmentsAutoApproved, r.Tm8599Words, r.Tm8599WordsAutoApproved, r.Tm8599Characters, r.Tm8599CharactersAutoApproved)
-	}},
-	{"100%", func(r db.JobAnalysis) bandCounts {
-		return counts(r.Tm100Segments, r.Tm100SegmentsAutoApproved, r.Tm100Words, r.Tm100WordsAutoApproved, r.Tm100Characters, r.Tm100CharactersAutoApproved)
-	}},
-	{"101%", func(r db.JobAnalysis) bandCounts {
-		return counts(r.Tm101Segments, r.Tm101SegmentsAutoApproved, r.Tm101Words, r.Tm101WordsAutoApproved, r.Tm101Characters, r.Tm101CharactersAutoApproved)
-	}},
+func counts(seg, segAA, words, wordsAA, chars, charsAA, weighted, weightedAA int32) bandCounts {
+	return bandCounts{int64(seg), int64(segAA), int64(words), int64(wordsAA), int64(chars), int64(charsAA), int64(weighted), int64(weightedAA)}
 }
 
-// exportRow is one file × target language. Bands holds every exportBands
-// entry in order.
+// exportTable is an export's band labels, in column order, and its rows.
+// The bands are those of the Analyses tab (ANALYSIS_BANDS in
+// web/src/api/analyses.ts): Repetitions, New, the fuzzy bands from the
+// lowest up, 100%, 101%.
+type exportTable struct {
+	Labels []string
+	Rows   []exportRow
+	// Weighted adds each band's weighted words: the analysis ran with weights.
+	Weighted bool
+	// Weights is each band's weight, by label order, named in its weighted
+	// words column; set only when Weighted.
+	Weights []string
+}
+
+// exportRow is one file × target language. Bands holds one entry per label.
 type exportRow struct {
 	File           string
 	TargetLanguage string
 	Bands          []bandCounts
 }
 
-func (r exportRow) numbers() []int64 {
-	out := make([]int64, 0, len(r.Bands)*len(bandColumnSuffixes))
+func (r exportRow) numbers(weighted bool) []int64 {
+	out := make([]int64, 0, len(r.Bands)*len(columnSuffixes(weighted)))
 	for _, b := range r.Bands {
-		out = append(out, b.values()...)
+		out = append(out, b.values(weighted)...)
 	}
 	return out
 }
 
-func exportHeader() []string {
+func (t exportTable) header() []string {
 	h := []string{"File", "Target language"}
-	for _, b := range exportBands {
-		for _, s := range bandColumnSuffixes {
-			h = append(h, b.label+" "+s)
+	for i, label := range t.Labels {
+		for _, s := range columnSuffixes(t.Weighted) {
+			if s == weightedColumnSuffixes[0] && i < len(t.Weights) {
+				s += " (" + t.Weights[i] + ")"
+			}
+			h = append(h, label+" "+s)
 		}
 	}
 	return h
 }
 
-// exportRows turns the breakdown rows into export rows, sorted by target
-// language, then file name, so two downloads of one analysis match line for
-// line.
-func exportRows(breakdowns []db.JobAnalysis) []exportRow {
-	rows := make([]exportRow, 0, len(breakdowns))
-	for _, b := range breakdowns {
-		row := exportRow{File: b.JobNameSnapshot, TargetLanguage: b.TargetLanguage, Bands: make([]bandCounts, len(exportBands))}
-		for i, band := range exportBands {
-			row.Bands[i] = band.counts(b)
-		}
-		rows = append(rows, row)
+// bandLabels is the export's band labels for fuzzy, given highest first.
+func bandLabels(fuzzy []analysisbands.Band) []string {
+	labels := []string{"Repetitions", "New"}
+	for i := len(fuzzy) - 1; i >= 0; i-- {
+		labels = append(labels, fuzzy[i].Label())
 	}
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].TargetLanguage != rows[j].TargetLanguage {
-			return rows[i].TargetLanguage < rows[j].TargetLanguage
+	return append(labels, "100%", "101%")
+}
+
+// bandWeights is each band's weight in bandLabels order.
+func bandWeights(s analysisbands.Setup, fuzzy []analysisbands.Band) []string {
+	pct := func(w int32) string { return strconv.Itoa(int(w)) + "%" }
+	weights := []string{pct(s.Repetitions), pct(s.New)}
+	for i := len(fuzzy) - 1; i >= 0; i-- {
+		weights = append(weights, pct(fuzzy[i].WeightPct))
+	}
+	return append(weights, pct(s.TM100), pct(s.TM101))
+}
+
+// exportRows turns the breakdown rows into an export table, sorted by target
+// language, then file name, so two downloads of one analysis match line for
+// line. Every row of one analysis has the same fuzzy bands. setup is the
+// weights the analysis ran with; nil for one run before weights applied.
+func exportRows(breakdowns []db.JobAnalysis, setup *analysisbands.Setup) (exportTable, error) {
+	t := exportTable{Rows: make([]exportRow, 0, len(breakdowns)), Weighted: setup != nil}
+	for i, b := range breakdowns {
+		fuzzy, err := analysisbands.Of(b)
+		if err != nil {
+			return exportTable{}, err
 		}
-		return rows[i].File < rows[j].File
+		labels := bandLabels(fuzzy)
+		if i == 0 {
+			t.Labels = labels
+			if setup != nil {
+				t.Weights = bandWeights(*setup, fuzzy)
+			}
+		} else if !slices.Equal(labels, t.Labels) {
+			return exportTable{}, fmt.Errorf("breakdown %d has other fuzzy bands than breakdown %d", b.ID, breakdowns[0].ID)
+		}
+		bands := []bandCounts{
+			counts(b.RepetitionsSegments, b.RepetitionsSegmentsAutoApproved, b.RepetitionsWords, b.RepetitionsWordsAutoApproved, b.RepetitionsCharacters, b.RepetitionsCharactersAutoApproved, b.RepetitionsWeightedWords, b.RepetitionsWeightedWordsAutoApproved),
+			counts(b.NewSegments, b.NewSegmentsAutoApproved, b.NewWords, b.NewWordsAutoApproved, b.NewCharacters, b.NewCharactersAutoApproved, b.NewWeightedWords, b.NewWeightedWordsAutoApproved),
+		}
+		for j := len(fuzzy) - 1; j >= 0; j-- {
+			f := fuzzy[j]
+			bands = append(bands, counts(f.Segments, f.SegmentsAutoApproved, f.Words, f.WordsAutoApproved, f.Characters, f.CharactersAutoApproved, f.WeightedWords, f.WeightedWordsAutoApproved))
+		}
+		bands = append(bands,
+			counts(b.Tm100Segments, b.Tm100SegmentsAutoApproved, b.Tm100Words, b.Tm100WordsAutoApproved, b.Tm100Characters, b.Tm100CharactersAutoApproved, b.Tm100WeightedWords, b.Tm100WeightedWordsAutoApproved),
+			counts(b.Tm101Segments, b.Tm101SegmentsAutoApproved, b.Tm101Words, b.Tm101WordsAutoApproved, b.Tm101Characters, b.Tm101CharactersAutoApproved, b.Tm101WeightedWords, b.Tm101WeightedWordsAutoApproved),
+		)
+		t.Rows = append(t.Rows, exportRow{File: b.JobNameSnapshot, TargetLanguage: b.TargetLanguage, Bands: bands})
+	}
+	if t.Labels == nil {
+		t.Labels = bandLabels(nil)
+	}
+	sort.SliceStable(t.Rows, func(i, j int) bool {
+		if t.Rows[i].TargetLanguage != t.Rows[j].TargetLanguage {
+			return t.Rows[i].TargetLanguage < t.Rows[j].TargetLanguage
+		}
+		return t.Rows[i].File < t.Rows[j].File
 	})
-	return rows
+	return t, nil
 }
 
 // writeCSV writes a UTF-8 BOM (Excel reads a CSV without one as Latin-1),
 // the header and one line per row.
-func writeCSV(w io.Writer, rows []exportRow) error {
+func writeCSV(w io.Writer, t exportTable) error {
 	if _, err := io.WriteString(w, "\uFEFF"); err != nil {
 		return err
 	}
 	cw := csv.NewWriter(w)
-	if err := cw.Write(exportHeader()); err != nil {
+	if err := cw.Write(t.header()); err != nil {
 		return err
 	}
-	for _, r := range rows {
-		line := []string{csvText(r.File), csvText(r.TargetLanguage)}
-		for _, n := range r.numbers() {
+	for _, r := range t.Rows {
+		line := []string{httputil.CSVText(r.File), httputil.CSVText(r.TargetLanguage)}
+		for _, n := range r.numbers(t.Weighted) {
 			line = append(line, strconv.FormatInt(n, 10))
 		}
 		if err := cw.Write(line); err != nil {
@@ -158,15 +210,6 @@ func writeCSV(w io.Writer, rows []exportRow) error {
 	return cw.Error()
 }
 
-// csvText stops a spreadsheet from running a file name as a formula: a cell
-// starting with = + - @ tab or CR gets a leading apostrophe.
-func csvText(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
-		return "'" + s
-	}
-	return s
-}
-
 const (
 	sheetAnalysis = "Analysis"
 	sheetAbout    = "About"
@@ -175,7 +218,7 @@ const (
 // writeXLSX writes two sheets: the table, with an empty row between target
 // languages, and what the table is. Text goes in as text cells, never as
 // formulas.
-func writeXLSX(w io.Writer, a db.Analysis, rows []exportRow, exportedAt time.Time) (err error) {
+func writeXLSX(w io.Writer, a db.Analysis, t exportTable, exportedAt time.Time) (err error) {
 	f := excelize.NewFile()
 	defer func() {
 		if cerr := f.Close(); err == nil {
@@ -199,7 +242,8 @@ func writeXLSX(w io.Writer, a db.Analysis, rows []exportRow, exportedAt time.Tim
 	if err != nil {
 		return err
 	}
-	header := exportHeader()
+	header := t.header()
+	rows := t.Rows
 	if err := f.SetSheetRow(sheetAnalysis, "A1", &header); err != nil {
 		return err
 	}
@@ -215,7 +259,7 @@ func writeXLSX(w io.Writer, a db.Analysis, rows []exportRow, exportedAt time.Tim
 			line++
 		}
 		cells := []any{r.File, r.TargetLanguage}
-		for _, n := range r.numbers() {
+		for _, n := range r.numbers(t.Weighted) {
 			cells = append(cells, n)
 		}
 		cell, err := excelize.CoordinatesToCellName(1, line)
@@ -265,6 +309,13 @@ func writeAboutSheet(f *excelize.File, a db.Analysis, exportedAt time.Time, bold
 		{"Completed", completed},
 		{"Exported", formatUTC(exportedAt)},
 	}
+	if a.AnalysisBands != nil {
+		setup, err := analysisbands.Parse(a.AnalysisBands)
+		if err != nil {
+			return err
+		}
+		about = append(about, [2]string{"Weights", setup.DescribeApplied()})
+	}
 	for i, kv := range about {
 		row := []any{kv[0], kv[1]}
 		if err := f.SetSheetRow(sheetAbout, fmt.Sprintf("A%d", i+1), &row); err != nil {
@@ -288,7 +339,7 @@ var unsafeFilenameChars = regexp.MustCompile(`[\\/:*?"<>|]+`)
 
 // exportFilename is "<analysis name> <yyyy-mm-dd>.<ext>": dated so two
 // downloads do not collide and the file says when it was taken.
-func exportFilename(name string, f exportFormat, now time.Time) string {
+func exportFilename(name string, f ExportFormat, now time.Time) string {
 	safe := strings.Join(strings.Fields(unsafeFilenameChars.ReplaceAllString(name, "-")), " ")
 	if r := []rune(safe); len(r) > 100 {
 		safe = strings.TrimSpace(string(r[:100]))

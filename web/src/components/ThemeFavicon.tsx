@@ -1,13 +1,14 @@
 import { useEffect } from 'react'
-import { useTheme } from 'next-themes'
+import { useShownMode } from '@/hooks/useShownMode'
 
-/** Follow the app's resolved theme, including an explicit override of the OS. */
+/** Follow the mode on screen, including an explicit override of the OS and an
+ *  event theme's own mode. */
 export function ThemeFavicon() {
-  const { resolvedTheme } = useTheme()
+  const mode = useShownMode()
   useEffect(() => {
-    if (!resolvedTheme) return
+    if (!mode) return
     const icon = document.querySelector<HTMLLinkElement>('link[data-theme-favicon]')
-    if (icon) icon.href = resolvedTheme === 'dark' ? '/favicon-dark.svg' : '/favicon.svg'
-  }, [resolvedTheme])
+    if (icon) icon.href = mode === 'dark' ? '/favicon-dark.svg' : '/favicon.svg'
+  }, [mode])
   return null
 }

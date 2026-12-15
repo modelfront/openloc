@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { formatDateTime } from '../utils'
-import { tmEntryStamps, tmStampText } from './tm-entry-stamps'
+import { formatDateTime } from '@/lib/datetime-format'
+import { tmEntryStamps, tmStampText, tmUserName } from './tm-entry-stamps'
 
 const entry = {
   created_at: '2026-09-03T09:10:00Z',
@@ -23,5 +23,20 @@ describe('tmEntryStamps', () => {
 describe('tmStampText', () => {
   it('is the date alone when no user was recorded', () => {
     expect(tmStampText(entry.updated_at, '')).toBe(formatDateTime(entry.updated_at))
+  })
+
+  it('says No date for a unit whose file gives none', () => {
+    expect(tmStampText(null, 'vendor')).toBe('No date · vendor')
+  })
+})
+
+describe('tmUserName', () => {
+  it('drops the email of an app user', () => {
+    expect(tmUserName('Anna Miller <anna@test.com>')).toBe('Anna Miller')
+  })
+
+  it('keeps a file label as it is', () => {
+    expect(tmUserName('translator01')).toBe('translator01')
+    expect(tmUserName('<anna@test.com>')).toBe('<anna@test.com>')
   })
 })

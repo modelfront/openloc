@@ -62,7 +62,7 @@ type Button struct {
 // falls through to each platform's own sans-serif.
 const fontStack = `Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif`
 
-const defaultFooter = template.HTML("Sent by OpenLoc.")
+const defaultFooter = template.HTML("Sent by OpenLoc")
 
 var layoutTmpl = template.Must(template.New("email").Parse(`<!DOCTYPE html>
 <html lang="en">
@@ -91,7 +91,7 @@ var layoutTmpl = template.Must(template.New("email").Parse(`<!DOCTYPE html>
 </table>
 {{- end}}
 {{- with .Button}}
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top: 24px;"><tr><td bgcolor="#155dfc" style="background-color: #155dfc; border-radius: 6px;"><a href="{{.URL}}" style="display: inline-block; padding: 11px 20px; font-family: ` + fontStack + `; font-size: 14px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 6px;">{{.Label}}</a></td></tr></table>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top: 24px;"><tr><td bgcolor="#000000" style="background-color: #000000; border-radius: 6px;"><a href="{{.URL}}" style="display: inline-block; padding: 11px 20px; font-family: ` + fontStack + `; font-size: 14px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 6px;">{{.Label}}</a></td></tr></table>
 {{- end}}
 {{.Notes}}
 </td></tr>

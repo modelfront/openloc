@@ -14,13 +14,14 @@ import (
 	"openloc/internal/filterprofile"
 	"openloc/internal/project"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationProjectCreate_OrgFilterDefaults(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterDefaults")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-defaults.test", "pass")
 	plainJSON := testutil.BuiltinFilterProfile(t, q, "builtin:json_i18n-plain@1")

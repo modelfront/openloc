@@ -70,3 +70,35 @@ describe('MissingTagsBar — readOnly defense', () => {
       'MissingTagsBar must return null on empty list — SegmentRow uses missingTags.length > 0 guard, but the component must also self-defend').toBeNull()
   })
 })
+
+describe('MissingTagsBar — what each tag is', () => {
+  const br = (id: string, before: string, after: string): MissingTag =>
+    ({ tagType: 'x', tagId: id, ctype: 'lb', rawXml: `<x id="${id}" ctype="lb"/>`, context: { before, after } })
+
+  it('labels chips in the source column mode', () => {
+    render(<MissingTagsBar missing={[bpt1, ept1]} labelMode="full" onInsert={() => {}} onInsertAll={() => {}} />)
+    expect(screen.getAllByTestId('missing-tag-chip').map((c) => c.textContent)).toEqual(['<b>', '</b>'])
+  })
+
+  it('shows a cross-reference as its term, as the source does', () => {
+    const ref: MissingTag = { tagType: 'x', tagId: '2', ctype: 'x-xml-meta-ref', rawXml: '<x id="2" ctype="x-xml-meta-ref"/>', refKey: 'k1' }
+    render(<MissingTagsBar missing={[ref]} resolveRef={() => 'Wet'} onInsert={() => {}} onInsertAll={() => {}} />)
+    expect(screen.getByTestId('missing-tag-chip')).toHaveTextContent('{Wet}')
+  })
+
+  it('shows the source words around a tag on hover, so identical line breaks read apart', async () => {
+    render(<MissingTagsBar missing={[br('1', 'Price ', ' Total'), br('2', 'Total ', ' Thanks')]} labelMode="full" onInsert={() => {}} onInsertAll={() => {}} />)
+    await userEvent.hover(screen.getAllByTestId('missing-tag-chip')[1])
+    const tip = await screen.findByTestId('missing-tag-context')
+    expect(tip.textContent).toBe('Total {br} Thanks')
+    expect(screen.getAllByText('Insert {br} at cursor (F8 inserts the first one)').length).toBeGreaterThan(0)
+  })
+
+  it('names a placeholder by its label in the hint, not by its stored markup', async () => {
+    const ph: MissingTag = { tagType: 'ph', tagId: '2', ctype: '', rawXml: '<ph id="2">{orderNumber}</ph>', context: { before: 'is ', after: '.' } }
+    render(<MissingTagsBar missing={[ph]} onInsert={() => {}} onInsertAll={() => {}} />)
+    await userEvent.hover(screen.getByTestId('missing-tag-chip'))
+    expect((await screen.findByTestId('missing-tag-context')).textContent).toBe('is {orderNumber}.')
+    expect(screen.queryAllByText(/<ph id/)).toHaveLength(0)
+  })
+})

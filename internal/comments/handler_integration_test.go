@@ -12,6 +12,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationAIComments(t *testing.T) {
@@ -19,7 +20,7 @@ func TestIntegrationAIComments(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AICommentCo")
 	author := testutil.SeedUserWithRole(t, q, tenant.ID, "author@ai.test", "pass", "owner")
 	other := testutil.SeedUserWithRole(t, q, tenant.ID, "other@ai.test", "pass", "admin")
@@ -78,7 +79,7 @@ func TestIntegrationAIComments(t *testing.T) {
 		fmt.Sprintf("/api/translations/%d/comments/%d", tr.ID, humanComment.ID), nil, other.ID, tenant.ID, "admin")
 	testutil.AssertStatus(t, rec, http.StatusNotFound)
 
-	remaining, err := q.ListCommentsByTranslation(ctx, tr.ID)
+	remaining, err := q.ListCommentsByTranslation(ctx, db.ListCommentsByTranslationParams{TranslationID: tr.ID})
 	if err != nil {
 		t.Fatalf("ListCommentsByTranslation: %v", err)
 	}
@@ -102,7 +103,7 @@ func TestIntegrationCommentDeleteScopedToTranslation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "CommentScopeA")
 	tenantB := testutil.SeedTenant(t, q, "CommentScopeB")
@@ -127,7 +128,7 @@ func TestIntegrationCommentDeleteScopedToTranslation(t *testing.T) {
 		fmt.Sprintf("/api/translations/%d/comments/%d", trA.ID, aiA.ID), nil, ownerB.ID, tenantB.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusNotFound)
 
-	left, err := q.ListCommentsByTranslation(ctx, trA.ID)
+	left, err := q.ListCommentsByTranslation(ctx, db.ListCommentsByTranslationParams{TranslationID: trA.ID})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -141,7 +142,7 @@ func TestIntegrationCommentDeleteScopedToTranslation(t *testing.T) {
 func TestIntegrationCommentCreateScopedToTenant(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	victim := testutil.SeedTenant(t, q, "CommentVictim")
 	project := testutil.SeedProject(t, q, victim.ID, "Victim project", "en", []string{"de"})
@@ -156,7 +157,7 @@ func TestIntegrationCommentCreateScopedToTenant(t *testing.T) {
 		fmt.Sprintf("/api/translations/%d/comments", tr.ID), map[string]any{"content": "planted"}, manager.ID, attacker.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusNotFound)
 
-	rows, err := q.ListCommentsByTranslation(context.Background(), tr.ID)
+	rows, err := q.ListCommentsByTranslation(context.Background(), db.ListCommentsByTranslationParams{TranslationID: tr.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

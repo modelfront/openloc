@@ -13,6 +13,7 @@ import (
 	"github.com/xuri/excelize/v2"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // seedExportAnalysis inserts a completed analysis with one breakdown row for
@@ -62,7 +63,7 @@ func TestHandleExport_CSV(t *testing.T) {
 	project := testutil.SeedProject(t, q, tenant.ID, "export-proj", "en", []string{"de"})
 	a := seedExportAnalysis(t, pool, q, tenant.ID, project.ID, "Quote batch")
 
-	rec := testutil.DoRequest(t, testutil.NewTestRouter(pool), http.MethodGet, exportPath(a.ID, "csv"), nil, user.ID, tenant.ID)
+	rec := testutil.DoRequest(t, apptest.NewTestRouter(pool), http.MethodGet, exportPath(a.ID, "csv"), nil, user.ID, tenant.ID)
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	if ct := rec.Header().Get("Content-Type"); ct != "text/csv; charset=utf-8" {
 		t.Errorf("Content-Type: got %q", ct)
@@ -91,6 +92,48 @@ func TestHandleExport_CSV(t *testing.T) {
 	if _, ok := cols["Total words"]; ok {
 		t.Errorf("unexpected Total words column")
 	}
+	if _, ok := cols["New weighted words auto-approved"]; ok {
+		t.Errorf("an analysis run before weights applied has no weighted words column")
+	}
+}
+
+// An analysis run with weights adds its weighted words to the download.
+func TestHandleExport_CSVWeightedWords(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	tenant := testutil.SeedTenant(t, q, "ana-export-weighted")
+	user := testutil.SeedUser(t, q, tenant.ID, "export-weighted@test", "pass")
+	project := testutil.SeedProject(t, q, tenant.ID, "export-weighted-proj", "en", []string{"de"})
+	a := seedExportAnalysis(t, pool, q, tenant.ID, project.ID, "Weighted batch")
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `UPDATE analyses SET analysis_bands = $2 WHERE id = $1`, a.ID,
+		`{"repetitions":0,"tm_101":0,"tm_100":10,"fuzzy":[{"min":85,"weight_pct":50}],"new":50,"qe":0}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE job_analysis SET new_weighted_words = 6, tm_100_weighted_words = 3 WHERE analysis_id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := testutil.DoRequest(t, apptest.NewTestRouter(pool), http.MethodGet, exportPath(a.ID, "csv"), nil, user.ID, tenant.ID)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(rec.Body.Bytes(), []byte("\xEF\xBB\xBF")))).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv: %v", err)
+	}
+	cols := map[string]int{}
+	for i, h := range records[0] {
+		cols[h] = i
+	}
+	for name, want := range map[string]string{"New weighted words (50%)": "6", "100% weighted words (10%)": "3"} {
+		i, ok := cols[name]
+		if !ok {
+			t.Errorf("column %q missing from %v", name, records[0])
+			continue
+		}
+		if got := records[1][i]; got != want {
+			t.Errorf("%s: want %s, got %s", name, want, got)
+		}
+	}
 }
 
 func TestHandleExport_XLSX(t *testing.T) {
@@ -101,7 +144,7 @@ func TestHandleExport_XLSX(t *testing.T) {
 	project := testutil.SeedProject(t, q, tenant.ID, "export-proj", "en", []string{"de"})
 	a := seedExportAnalysis(t, pool, q, tenant.ID, project.ID, "Quote batch")
 
-	rec := testutil.DoRequest(t, testutil.NewTestRouter(pool), http.MethodGet, exportPath(a.ID, "xlsx"), nil, user.ID, tenant.ID)
+	rec := testutil.DoRequest(t, apptest.NewTestRouter(pool), http.MethodGet, exportPath(a.ID, "xlsx"), nil, user.ID, tenant.ID)
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	if ct := rec.Header().Get("Content-Type"); ct != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" {
 		t.Errorf("Content-Type: got %q", ct)
@@ -148,7 +191,7 @@ func TestHandleExport_Rejections(t *testing.T) {
 		t.Fatalf("seed pending: %v", err)
 	}
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	cases := []struct {
 		name string
 		path string

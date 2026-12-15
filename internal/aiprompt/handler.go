@@ -14,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/segmentprompt"
 )
 
 type Handler struct {
@@ -22,10 +23,12 @@ type Handler struct {
 	// Nil is allowed (tests that don't write additions); writes then run on the
 	// plain querier, mirroring qa.NewService.
 	pool *pgxpool.Pool
+	// models answers the preview's schema question; nil assumes a schema.
+	models SchemaLookup
 }
 
-func NewHandler(q db.Querier, pool *pgxpool.Pool) *Handler {
-	return &Handler{queries: q, pool: pool}
+func NewHandler(q db.Querier, pool *pgxpool.Pool, models SchemaLookup) *Handler {
+	return &Handler{queries: q, pool: pool, models: models}
 }
 
 // promptInput is the JSON write shape for create + update. Non-pointer scalars
@@ -40,6 +43,17 @@ type promptInput struct {
 	OutComments       bool               `json:"out_comments"`
 	SegmentContext    []string           `json:"segment_context"`
 	LanguageAdditions []LanguageAddition `json:"language_additions"`
+	segmentprompt.Context
+}
+
+// input is the service shape of the body.
+func (in promptInput) input() Input {
+	return Input{
+		Name: in.Name, PromptText: in.PromptText,
+		OutStatus: in.OutStatus, OutText: in.OutText, OutNote: in.OutNote, OutComments: in.OutComments,
+		SegmentContext: in.SegmentContext, LanguageAdditions: in.LanguageAdditions,
+		Context: in.Context,
+	}
 }
 
 func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +82,7 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	prompt, additions, err := CreateTx(r.Context(), h.queries, h.pool, tenantID, Input(in))
+	prompt, additions, err := CreateTx(r.Context(), h.queries, h.pool, tenantID, in.input())
 	if err != nil {
 		// Validation covers the duplicate-name case too, so it reaches the
 		// caller as an actionable 400 rather than an opaque 500.
@@ -96,7 +110,7 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Tenant-scoped: a foreign id is a 404 like a missing one.
-	prompt, additions, err := Edit(r.Context(), h.queries, h.pool, tenantID, id, Input(in))
+	prompt, additions, err := Edit(r.Context(), h.queries, h.pool, tenantID, id, in.input())
 	if msg, ok := AsValidation(err); ok {
 		httputil.BadRequest(w, msg)
 		return

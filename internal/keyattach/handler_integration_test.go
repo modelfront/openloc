@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/keyattach"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type listResp struct {
@@ -23,7 +24,7 @@ func TestIntegrationKeyAttach(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "AttachCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@attach.test", "pass", "owner")
@@ -41,7 +42,7 @@ func TestIntegrationKeyAttach(t *testing.T) {
 	createAI := func(name, model string) int64 {
 		t.Helper()
 		rec := testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines", map[string]any{
-			"name": name, "rows": []map[string]any{{"system_prompt_id": prompt.ID, "token_id": oldAI.ID, "model": model, "bad_output_action": "reject"}},
+			"name": name, "rows": []map[string]any{{"system_prompt_id": prompt.ID, "token_id": oldAI.ID, "model": model}},
 		}, owner.ID, tenant.ID, "owner")
 		testutil.AssertStatus(t, rec, http.StatusCreated)
 		var resp struct{ Data struct{ ID int64 } }
@@ -121,6 +122,18 @@ func TestIntegrationKeyAttach(t *testing.T) {
 		testutil.AssertStatus(t, rec, http.StatusForbidden)
 		rec = testutil.DoRequestWithRole(t, router, "GET", fmt.Sprintf("/api/ai/vendors/openai/tokens/%d/engines", newAI.ID), nil, pm.ID, tenant.ID, "project_manager")
 		testutil.AssertStatus(t, rec, http.StatusForbidden)
+	})
+
+	t.Run("an assistant key is offered no engine and attaches to none", func(t *testing.T) {
+		chatKey := testutil.SeedAIAssistantToken(t, q, tenant.ID, "openai", "Chat", "enc", "")
+		base := fmt.Sprintf("/api/ai/vendors/openai/tokens/%d", chatKey.ID)
+		rec := testutil.DoRequestWithRole(t, router, "GET", base+"/keyless-engines", nil, owner.ID, tenant.ID, "owner")
+		testutil.AssertStatus(t, rec, http.StatusNotFound)
+		rec = testutil.DoRequestWithRole(t, router, "POST", base+"/attach", map[string]any{"ai_engine_ids": []int64{fits}}, owner.ID, tenant.ID, "owner")
+		testutil.AssertStatus(t, rec, http.StatusNotFound)
+		if tok := tokenOf(t, pool, fits); tok != nil && *tok == chatKey.ID {
+			t.Error("an engine was attached to an assistant key")
+		}
 	})
 
 	t.Run("another tenant cannot see or use the key", func(t *testing.T) {
@@ -231,7 +244,7 @@ func TestIntegrationKeyAttachMultiRowEngine(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RowsCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@rows.test", "pass", "owner")
@@ -241,7 +254,7 @@ func TestIntegrationKeyAttachMultiRowEngine(t *testing.T) {
 	}
 	oldAI := testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "old", "enc")
 	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines", map[string]any{
-		"name": "Mixed", "rows": []map[string]any{{"system_prompt_id": prompt.ID, "token_id": oldAI.ID, "model": "gpt-4o", "bad_output_action": "reject"}},
+		"name": "Mixed", "rows": []map[string]any{{"system_prompt_id": prompt.ID, "token_id": oldAI.ID, "model": "gpt-4o"}},
 	}, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var created struct{ Data struct{ ID int64 } }
@@ -249,8 +262,8 @@ func TestIntegrationKeyAttachMultiRowEngine(t *testing.T) {
 	mixed := created.Data.ID
 	// A second row on a model the new key cannot use, listed after the first.
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO ai_engine_rows (engine_id, source_lang, target_langs, system_prompt_id, bad_output_action, sort_order, token_id, model, settings, provider)
-		SELECT engine_id, 'fr', target_langs, system_prompt_id, bad_output_action, sort_order + 1, token_id, 'gpt-3', settings, provider
+		INSERT INTO ai_engine_rows (engine_id, source_lang, target_langs, system_prompt_id, sort_order, token_id, model, settings, provider)
+		SELECT engine_id, 'fr', target_langs, system_prompt_id, sort_order + 1, token_id, 'gpt-3', settings, provider
 		FROM ai_engine_rows WHERE engine_id = $1`, mixed); err != nil {
 		t.Fatal(err)
 	}

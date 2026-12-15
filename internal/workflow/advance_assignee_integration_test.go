@@ -20,6 +20,9 @@ func TestIntegrationAdvanceKeepsTheStepsAssignee(t *testing.T) {
 	ownerID, tenantID := testutil.RegisterUser(t, q, "advance-keeps")
 	def := testutil.SeedUserWithRole(t, q, tenantID, "default@advance-keeps.test", "pw", "linguist")
 	chosen := testutil.SeedUserWithRole(t, q, tenantID, "chosen@advance-keeps.test", "pw", "linguist")
+	// Both take the job's pair: the default is not skipped for it.
+	testutil.SeedLanguagePair(t, q, tenantID, def.ID, "en", "es")
+	testutil.SeedLanguagePair(t, q, tenantID, chosen.ID, "en", "es")
 	owner := workflow.Actor{UserID: ownerID, Role: "owner"}
 
 	for _, tc := range []struct {

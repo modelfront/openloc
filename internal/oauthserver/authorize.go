@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -126,9 +127,15 @@ func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	// Browser identity: any existing sign-in produced this session. Without
 	// one, bounce to the SPA login and come back here afterwards.
-	claims, err := auth.SessionClaims(r, s.jwtSecret)
+	claims, err := auth.SessionClaims(r, s.jwtSecret, auth.SessionUserLookup(s.q))
 	if err != nil {
-		next := r.URL.String()
+		// The form's own fields stay behind: after the sign-in the consent
+		// screen opens again with the app's request.
+		params := maps.Clone(queryOf(r))
+		for _, field := range []string{"csrf", "decision", "tenant_id"} {
+			params.Del(field)
+		}
+		next := r.URL.Path + "?" + params.Encode()
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusFound)
 		return
 	}
@@ -136,6 +143,11 @@ func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// that barrier, does not run here: a grant would write into it.
 	if claims.Demo {
 		renderError(w, r, http.StatusForbidden, "You are in the Playground. Leave it to connect an app.")
+		return
+	}
+	// A grant would outlive an operator's session in the member's name.
+	if claims.AsUser() {
+		renderError(w, r, http.StatusForbidden, "You are logged in as another user. Exit to connect an app.")
 		return
 	}
 
@@ -190,7 +202,7 @@ func (s *Server) renderConsent(w http.ResponseWriter, r *http.Request, req *auth
 	}
 	opts := make([]orgOpt, 0, len(orgs))
 	for _, m := range orgs {
-		opts = append(opts, orgOpt{ID: m.TenantID, Name: m.TenantName, Role: m.Role, Selected: m.TenantID == claims.TenantID})
+		opts = append(opts, orgOpt{ID: m.TenantID, Name: m.TenantName, Role: auth.NormalizeRole(m.Role), Selected: m.TenantID == claims.TenantID})
 	}
 
 	// CSRF: the POST must echo an HMAC bound to this user + client. No stored
@@ -256,13 +268,29 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, req *aut
 		s.redirectErr(w, r, req, "access_denied", "not a member of the selected organization")
 		return
 	}
+	// The organization's sign-in rules hold for a connection as for the app.
+	missing, err := auth.SignInMissing(r.Context(), s.q, tenantID, claims.UserID, claims.SignIn)
+	if err != nil {
+		s.redirectErr(w, r, req, "server_error", "could not check the organization's sign-in rules")
+		return
+	}
+	if missing != "" {
+		s.redirectErr(w, r, req, "access_denied", "the organization's sign-in rules are not met: sign in again the way it requires")
+		return
+	}
 
 	code, codeHash, err := newSecret(codePrefix)
 	if err != nil {
 		s.redirectErr(w, r, req, "server_error", "could not issue an authorization code")
 		return
 	}
-	if err := s.q.CreateOAuthCode(r.Context(), db.CreateOAuthCodeParams{
+	// The grant begins with the approving session: the code and every token
+	// pair made from it carry that time.
+	var granted pgtype.Timestamptz
+	if claims.IssuedAt != nil {
+		granted = pgtype.Timestamptz{Time: claims.IssuedAt.Time, Valid: true}
+	}
+	stored, err := s.q.CreateOAuthCode(r.Context(), db.CreateOAuthCodeParams{
 		CodeHash:      codeHash,
 		ClientID:      req.client.ID,
 		UserID:        claims.UserID,
@@ -272,9 +300,17 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, req *aut
 		CodeChallenge: req.codeChallenge,
 		Resource:      req.resource,
 		ExpiresAt:     pgtype.Timestamptz{Time: time.Now().Add(codeTTL), Valid: true},
-	}); err != nil {
+		GrantedAt:     granted,
+	})
+	if err != nil {
 		logging.Error(r.Context(), err, "authorization code insert failed", "oauth-code-insert-failed")
 		s.redirectErr(w, r, req, "server_error", "could not issue an authorization code")
+		return
+	}
+	if stored == 0 {
+		// The password changed since this session began: the app starts the
+		// connection again, and the consent screen then asks for a sign-in.
+		s.redirectErr(w, r, req, "access_denied", "the session has ended; sign in and connect again")
 		return
 	}
 

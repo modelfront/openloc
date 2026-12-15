@@ -180,6 +180,18 @@ describe('chat requests answered by an error page', () => {
   })
 })
 
+describe('a send with no key to use', () => {
+  const answer412 = (code: string, message: string) =>
+    new Response(JSON.stringify({ error: { code, message } }), { status: 412, headers: { 'Content-Type': 'application/json' } })
+
+  it('carries the trial AI credit notice, and none for a missing key', async () => {
+    stubFetch(answer412('trial_ai_credit_used_up', 'The trial AI credit is used up.'))
+    await expect(sendChatMessage({ message: 'q' }, handlers())).rejects.toMatchObject({ name: 'NoClaudeKeyError', notice: 'The trial AI credit is used up.' })
+    stubFetch(answer412('no_claude_key', 'No Claude assistant key is configured.'))
+    await expect(sendChatMessage({ message: 'q' }, handlers())).rejects.toMatchObject({ name: 'NoClaudeKeyError', notice: undefined })
+  })
+})
+
 describe('dispatchFrame', () => {
   it('routes text deltas', () => {
     const h = handlers()
@@ -208,14 +220,20 @@ describe('dispatchFrame', () => {
     dispatchFrame('event: tool_start\ndata: {"tool":"openloc_list_jobs"}', h)
     dispatchFrame('event: tool_end\ndata: {"tool":"openloc_list_jobs","ok":true}', h)
     expect(h.onToolStart).toHaveBeenCalledWith('openloc_list_jobs')
-    expect(h.onToolEnd).toHaveBeenCalledWith('openloc_list_jobs', true)
+    expect(h.onToolEnd).toHaveBeenCalledWith('openloc_list_jobs', true, false)
   })
 
   it('treats a missing ok as failure, not success', () => {
     const h = handlers()
     // The backend omits ok:false via omitempty — absence must read as failed.
     dispatchFrame('event: tool_end\ndata: {"tool":"openloc_get_job"}', h)
-    expect(h.onToolEnd).toHaveBeenCalledWith('openloc_get_job', false)
+    expect(h.onToolEnd).toHaveBeenCalledWith('openloc_get_job', false, false)
+  })
+
+  it('passes the write flag of a tool that changed data', () => {
+    const h = handlers()
+    dispatchFrame('event: tool_end\ndata: {"tool":"openloc_resolve_comment","ok":true,"write":true}', h)
+    expect(h.onToolEnd).toHaveBeenCalledWith('openloc_resolve_comment', true, true)
   })
 
   it('routes start with the conversation id as a number', () => {

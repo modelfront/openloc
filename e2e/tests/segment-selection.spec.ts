@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { login, authHeaders, createIsolatedCATJob, getSeedTemplateMTRouter, seedDrafts } from "./helpers";
+import { login, authHeaders, createIsolatedCATJob, getSeedTemplateMTRouter, openFindStrip, seedDrafts, deleteProjectForGood } from "./helpers";
 
 // Multi-segment selection in the CAT editor: the # checkboxes, Shift range,
 // Cmd/Ctrl+click, select-all, and the bulk Lock / Unlock / Clear actions on
@@ -44,7 +44,7 @@ test.describe("Segment selection", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 
@@ -226,13 +226,15 @@ test.describe("Segment selection", () => {
     await job.navigateToEditor(/Line one/);
 
     await page.keyboard.press("ControlOrMeta+h");
+    // Include locked is a lock toggle, off by default.
     const includeLocked = page.getByTestId("find-include-locked");
-    await expect(includeLocked).not.toBeChecked();
+    await expect(includeLocked).toHaveAttribute("aria-pressed", "false");
     await page.getByPlaceholder("Find...").fill("Zeile");
     await page.getByRole("button", { name: "Find All" }).click();
     await expect(page.getByTestId("match-count")).toHaveText("4 matches");
 
-    await includeLocked.check();
+    await includeLocked.click();
+    await expect(includeLocked).toHaveAttribute("aria-pressed", "true");
     await page.getByRole("button", { name: "Find All" }).click();
     await expect(page.getByTestId("match-count")).toHaveText("5 matches");
 
@@ -282,7 +284,7 @@ test.describe("Segment selection", () => {
     expect(after[1].active_text, "MT must not overwrite the locked row").toBe(TARGETS[1]);
   });
 
-  test("actions run only on the selected rows the filter shows", async ({ page }) => {
+  test("header selects every row shown and Escape clears it; actions run only on the selected rows the filter shows", async ({ page }) => {
     const job = await createIsolatedCATJob(page, {
       onCreated: id => projectIds.push(id),
       fileName: `seg-select-filter-${Date.now()}.txt`,
@@ -294,9 +296,16 @@ test.describe("Segment selection", () => {
 
     await page.getByTestId("segment-select-all").check();
     await expect(page.getByTestId("segment-selected-count")).toHaveText("5 segments selected");
+    // Escape clears the selection; the header selects every row again.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("segment-actions-bar")).toHaveCount(0);
+    await expect(page.getByTestId("segment-select-all")).not.toBeChecked();
+    await page.getByTestId("segment-select-all").check();
+    await expect(page.getByTestId("segment-selected-count")).toHaveText("5 segments selected");
     // "Line t" keeps two and three.
-    await page.getByPlaceholder("Search segments...").fill("Line t");
-    await page.getByPlaceholder("Search segments...").press("Enter");
+    const search = await openFindStrip(page);
+    await search.fill("Line t");
+    await search.press("Enter");
     await expect(page.getByTestId("segment-selected-count")).toHaveText("2 segments selected · 3 hidden by filter");
 
     const locked = bulkResponse(page, "lock");
@@ -304,21 +313,5 @@ test.describe("Segment selection", () => {
     const res = await locked;
     expect(res.request().postDataJSON()).toEqual({ translation_ids: [ids[1], ids[2]] });
     expect((await rows(page, job.jobId)).map(r => r.locked)).toEqual([false, true, true, false, false]);
-  });
-
-  test("header selects every row shown; Escape clears the selection", async ({ page }) => {
-    const job = await createIsolatedCATJob(page, {
-      onCreated: id => projectIds.push(id),
-      fileName: `seg-select-all-${Date.now()}.txt`,
-      content: LINES.join("\n"),
-    });
-    await job.navigateToEditor(/Line one/);
-
-    await page.getByTestId("segment-select-all").check();
-    await expect(page.getByTestId("segment-selected-count")).toHaveText("5 segments selected");
-
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("segment-actions-bar")).toHaveCount(0);
-    await expect(page.getByTestId("segment-select-all")).not.toBeChecked();
   });
 });

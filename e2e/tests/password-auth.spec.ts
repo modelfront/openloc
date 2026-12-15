@@ -1,7 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { login } from "./helpers";
+import { seedOrgToken } from "./helpers";
 import { emailedLink } from "./outbox";
-import { SEED_ORG_SLUG } from "../seed-identity";
 
 /**
  * Email+password auth journey: owner invites a fresh email → the
@@ -16,20 +15,11 @@ import { SEED_ORG_SLUG } from "../seed-identity";
 
 // Create an invite via API as the seed owner and return {id, ownerToken}.
 // storageState only carries localStorage (the Bearer token lives there), and
-// page.request doesn't send it — so dev-login and select the seed org
-// (the seed identity belongs to 2 orgs, so dev-login alone yields an
-// org-unscoped identity token that tenant routes reject).
+// page.request doesn't send it — so dev-login and select the seed org.
 async function createInviteViaAPI(page: Page, email: string, role: string) {
   const loginRes = await page.request.post(`/api/auth/dev-login`, { data: {} });
   expect(loginRes.ok(), `dev-login: ${loginRes.status()}`).toBe(true);
-  const identity = await loginRes.json();
-  const org = (identity.orgs ?? []).find((o: any) => o.tenant_slug === SEED_ORG_SLUG);
-  expect(org, `seed org '${SEED_ORG_SLUG}' in dev-login orgs`).toBeTruthy();
-  const selectRes = await page.request.post(`/api/auth/orgs/${org.tenant_id}/select`, {
-    headers: { Authorization: `Bearer ${identity.token}` },
-  });
-  expect(selectRes.ok(), `select org: ${selectRes.status()}`).toBe(true);
-  const ownerToken = (await selectRes.json()).token;
+  const ownerToken = await seedOrgToken(page.request, (await loginRes.json()).token);
   const res = await page.request.post(`/api/invites`, {
     data: { email, role },
     headers: { Authorization: `Bearer ${ownerToken}` },
@@ -67,8 +57,10 @@ test.describe("Password auth", () => {
     createdOwnerToken = invite.ownerToken;
 
     // The accept page validates the token server-side and shows the org+email.
+    // The test browser is signed in as the seed owner, so a warning names the
+    // invited address too.
     await page.goto(await emailedLink(page, email, "/invite/", invite.ownerToken));
-    await expect(page.getByText(email)).toBeVisible();
+    await expect(page.getByText(/You've been invited to/)).toContainText(email);
 
     // New identity → the set-password form is offered.
     await page.getByLabel("Name").fill("E2E Password Person");
@@ -85,7 +77,7 @@ test.describe("Password auth", () => {
 
     // Sign back in with email+password. Block dev auto-login so LoginPage
     // doesn't clobber the form flow (see testing.md multi-context pattern).
-    await page.evaluate(() => localStorage.removeItem("token"));
+    await page.evaluate(() => { localStorage.removeItem("token"); sessionStorage.removeItem("token"); });
     await page.context().clearCookies();
     await page.route("**/api/auth/dev-login", (r) => r.abort());
     await page.goto("/login?signedout=1");
@@ -98,7 +90,7 @@ test.describe("Password auth", () => {
     await expect(page.getByRole("heading", { name: /projects/i })).toBeVisible();
 
     // Wrong password shows the uniform error and stays on the page.
-    await page.evaluate(() => localStorage.removeItem("token"));
+    await page.evaluate(() => { localStorage.removeItem("token"); sessionStorage.removeItem("token"); });
     await page.context().clearCookies();
     await page.goto("/login?signedout=1");
     await page.getByLabel("Email").fill(email);
@@ -112,13 +104,14 @@ test.describe("Password auth", () => {
   test("invalid or expired invite link shows a clear error", async ({ page }) => {
     await page.goto("/invite/definitely-not-a-real-token");
     await expect(page.getByText(/invalid or has expired/i)).toBeVisible();
-    await expect(page.getByRole("link", { name: /sign in/i })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open the app" })).toHaveAttribute("href", "/");
   });
 
   test("login page offers the password form and forgot-password link", async ({ page }) => {
-    // Block auto-login so the form is actually visible in dev mode.
+    // The seed owner's session is live: the form for another account shows
+    // anyway. Block auto-login so it stays visible in dev mode.
     await page.route("**/api/auth/dev-login", (r) => r.abort());
-    await page.goto("/login?signedout=1");
+    await page.goto("/login?switch=1");
     await expect(page.getByLabel("Email")).toBeVisible();
     await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: /forgot password/i }).click();
@@ -130,9 +123,5 @@ test.describe("Password auth", () => {
     await page.getByRole("button", { name: /send reset link/i }).click();
     expect((await resp).status()).toBe(200);
     await expect(page.getByText(/if an account exists/i)).toBeVisible();
-  });
-
-  test("seed owner session lands (storageState sanity)", async ({ page }) => {
-    await login(page);
   });
 });

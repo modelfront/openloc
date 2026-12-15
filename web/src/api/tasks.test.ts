@@ -33,6 +33,16 @@ describe('listTasksPage', () => {
   })
 })
 
+describe('listTasksPage sort', () => {
+  it('sends the order as ?sort=, and nothing for the default', async () => {
+    await listTasksPage({}, '', 50, '-words')
+    expect(query()).toEqual({ limit: '50', sort: '-words' })
+    mockRequest.mockClear()
+    await listTasksPage({}, '', 50, null)
+    expect(query()).toEqual({ limit: '50' })
+  })
+})
+
 describe('listTaskSteps', () => {
   it('reads the step names from /tasks/steps', async () => {
     mockRequest.mockResolvedValue({ data: ['Review', 'Translation'] })

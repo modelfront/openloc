@@ -4,7 +4,9 @@
     {"name": "full URL keeps host and query", "in": "https://app.example.com/invite/abc123?error=email_mismatch", "want": "https://app.example.com/invite/[REDACTED]?error=email_mismatch"},
     {"name": "fragment kept", "in": "/invite/abc123#top", "want": "/invite/[REDACTED]#top"},
     {"name": "invite lookup API", "in": "/api/invites/lookup/abc123", "want": "/api/invites/lookup/[REDACTED]"},
+    {"name": "invite join API", "in": "/api/auth/invites/abc123/join", "want": "/api/auth/invites/[REDACTED]/join"},
     {"name": "password reset page", "in": "/reset-password/abc123", "want": "/reset-password/[REDACTED]"},
+    {"name": "email change confirm page", "in": "/confirm-email/abc123", "want": "/confirm-email/[REDACTED]"},
     {"name": "shared chart page", "in": "/shared/charts/abc123", "want": "/shared/charts/[REDACTED]"},
     {"name": "only the token segment", "in": "/api/shared/charts/abc123/data", "want": "/api/shared/charts/[REDACTED]/data"},
     {"name": "any case, as the router matches", "in": "/INVITE/abc123", "want": "/INVITE/[REDACTED]"},
@@ -26,6 +28,7 @@
     {"name": "prefix inside a longer segment", "in": "/reinvite/abc123", "want": "/reinvite/abc123"},
     {"name": "a longer first segment", "in": "/invite-members/abc123", "want": "/invite-members/abc123"},
     {"name": "reset-password API carries no token", "in": "/api/auth/reset-password", "want": "/api/auth/reset-password"},
+    {"name": "email-change confirm API carries no token", "in": "/api/auth/email-change/confirm", "want": "/api/auth/email-change/confirm"},
     {"name": "accept-invite API carries no token", "in": "/api/auth/accept-invite", "want": "/api/auth/accept-invite"},
     {"name": "unrelated path", "in": "/projects/7/jobs/42", "want": "/projects/7/jobs/42"},
     {"name": "empty", "in": "", "want": ""}

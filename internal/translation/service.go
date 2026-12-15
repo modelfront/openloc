@@ -42,6 +42,9 @@ func NewService(q db.Querier, pool *pgxpool.Pool, tw TMWriter, qc QAChecker) *Se
 const (
 	ConfirmedViaUser      = "user"
 	ConfirmedViaAssistant = "assistant"
+	// ConfirmedViaFileImport: the uploaded bilingual file marked it confirmed.
+	// Like an assistant confirm, it never reaches the TM.
+	ConfirmedViaFileImport = "file_import"
 )
 
 var (
@@ -100,7 +103,7 @@ func (s *Service) Confirm(ctx context.Context, p ConfirmParams) (ConfirmResult, 
 	if p.Via == "" {
 		p.Via = ConfirmedViaUser
 	}
-	old, edit, err := s.preflightConfirm(ctx, p)
+	old, edit, err := s.preflightConfirm(ctx, &p)
 	if err != nil {
 		return ConfirmResult{}, err
 	}
@@ -196,11 +199,12 @@ func (s *Service) commitConfirm(ctx context.Context, p ConfirmParams, prevText *
 // current row. A preview uses it so it refuses exactly what the confirm would
 // refuse.
 func (s *Service) PreflightConfirm(ctx context.Context, p ConfirmParams) (db.Translation, error) {
-	old, _, err := s.preflightConfirm(ctx, p)
+	old, _, err := s.preflightConfirm(ctx, &p)
 	return old, err
 }
 
-func (s *Service) preflightConfirm(ctx context.Context, p ConfirmParams) (db.Translation, taskedit.Decision, error) {
+// preflightConfirm also sets p.HumanText to the text to store (CheckTarget).
+func (s *Service) preflightConfirm(ctx context.Context, p *ConfirmParams) (db.Translation, taskedit.Decision, error) {
 	var old db.Translation
 	var err error
 	if p.FileID != 0 {
@@ -216,6 +220,9 @@ func (s *Service) preflightConfirm(ctx context.Context, p ConfirmParams) (db.Tra
 	}
 	if old.Locked {
 		return db.Translation{}, taskedit.Decision{}, ErrLocked
+	}
+	if p.HumanText, err = s.CheckTarget(ctx, old, p.HumanText, p.HumanRichText); err != nil {
+		return db.Translation{}, taskedit.Decision{}, err
 	}
 	if err := CheckHeld(ctx, s.queries, p.TenantID, p.ID, p.UserID); err != nil {
 		return db.Translation{}, taskedit.Decision{}, err

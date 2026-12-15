@@ -128,7 +128,7 @@ export function MoveCopyChartMenu({ chartId, chartTitle, dashboardId, canWriteCu
               variant="ghost"
               size="icon-sm"
               className={hoverActionClass('muted')}
-              title="Move or copy to another dashboard"
+              tooltip="Move or copy to another dashboard"
               aria-label={`Move or copy ${chartTitle}`}
               data-testid="chart-folder-menu"
               disabled={mut.isPending}

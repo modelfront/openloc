@@ -46,8 +46,9 @@ func xlsxStringCells(content []byte) (map[string]map[string]bool, error) {
 // xlsxPackage is a workbook's sheet list, read from its package parts without
 // opening the workbook.
 type xlsxPackage struct {
-	parts  map[string]*zip.File
-	sheets []xlsxSheet
+	parts    map[string]*zip.File
+	workbook string
+	sheets   []xlsxSheet
 }
 
 // xlsxSheet is one sheet of the workbook: its name, the part that holds its
@@ -77,6 +78,7 @@ func readXLSXPackage(content []byte) (*xlsxPackage, error) {
 	} else if target, ok := rels.byTypeSuffix("/officeDocument"); ok {
 		workbook = resolvePart("", target)
 	}
+	pkg.workbook = workbook
 	refs, err := readWorkbookSheets(pkg.parts, workbook)
 	if err != nil {
 		return nil, err

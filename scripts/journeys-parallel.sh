@@ -13,18 +13,18 @@
 #   `workers: 1` inside each avoids it, which is the shape this script builds.
 #
 # What each shard gets vs. shares (see scripts/lib/stack.sh):
-#   isolated  postgres, redis, seaweedfs, backend, vite   (state — must not mix)
-#   shared    libretranslate, languagetool, parser    (stateless request/reply)
+#   isolated  postgres, redis, seaweedfs, backend, frontend (state — must not mix)
+#   shared    languagetool, parser                    (stateless request/reply)
 #
-# Sharing the three heavy sidecars is what keeps this affordable: N shards cost
+# Sharing the heavy sidecars is what keeps this affordable: N shards cost
 # N × (postgres + redis + seaweedfs), not N × the whole compose file. They're
 # taken from the dev instance described by instance.conf, whose compose
-# services must be up (`make dev`); its backend and Vite need not be running.
+# services must be up (`make dev`); its backend and frontend need not be running.
 #
 # Every shard gets a fresh stack on its own port block (instance 91+), torn
 # down on exit — including on Ctrl-C. The developer's database and ports are
 # never touched. `--on-dev` is the exception: shard 1 then runs on the dev
-# instance itself (reset + reseeded, backend + Vite must be running), which
+# instance itself (reset + reseeded, backend + frontend must be running), which
 # saves one stack at the price of the dev data.
 #
 # Before the first stack boots, the run waits for one gate slot per stack

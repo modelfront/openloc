@@ -8,7 +8,7 @@ import (
 )
 
 // Shared helpers for the batched-request tests. Both client_test.go
-// and predict_test.go drive stub providers that must speak the contract:
+// and predict_test.go drive fake integrations that speak the contract:
 // request [{"id",…context keys}] → reply {"results":[{"id",…}]}.
 
 // reqSegment is one segment as sent: the id alongside its context keys, flat.
@@ -33,8 +33,8 @@ func (s *reqSegment) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// text is the segment's source text — what a stub provider "translates" and
-// echoes into its fake reply.
+// text is the segment's source text — what a fake integration "translates"
+// and echoes into its reply.
 func (s reqSegment) text() string {
 	var str string
 	if err := json.Unmarshal(s.Rest["source"], &str); err == nil {
@@ -43,7 +43,7 @@ func (s reqSegment) text() string {
 	return ""
 }
 
-// raw is the whole context as JSON, minus the id: for a stub that scripts its
+// raw is the whole context as JSON, minus the id: for a fake that scripts its
 // answer off a key other than the source, and for asserting what a prompt chose
 // to send.
 func (s reqSegment) raw() string {
@@ -55,35 +55,6 @@ func (s reqSegment) raw() string {
 		return ""
 	}
 	return string(out)
-}
-
-// decodeRequest pulls the system prompt and the batched segments out of a
-// provider request body (OpenAI messages shape, or Claude's system+messages).
-func decodeRequest(t *testing.T, body []byte) (system string, segs []reqSegment) {
-	t.Helper()
-	var req struct {
-		System   string `json:"system"`
-		Messages []struct {
-			Role, Content string
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		t.Fatalf("decode request: %v (body %s)", err, body)
-	}
-	system = req.System
-	user := ""
-	for _, m := range req.Messages {
-		switch m.Role {
-		case "system":
-			system = m.Content
-		case "user":
-			user = m.Content
-		}
-	}
-	if err := json.Unmarshal([]byte(user), &segs); err != nil {
-		t.Fatalf("user message must be a flat [{\"id\",…}] array, got %q (err %v)", user, err)
-	}
-	return system, segs
 }
 
 // jsonBody carries a plain string as a segment body — the shape a prose segment
@@ -122,32 +93,32 @@ func TestBatchUserMessage_OneSegmentPerLineWithoutEscapes(t *testing.T) {
 }
 
 // Two and a half batches' worth, derived from the constant so the case stays
-// a count split whatever llmBatchSize becomes.
+// a count split whatever DefaultBatchSegments becomes.
 func TestChunkBatches_SplitsByCount(t *testing.T) {
 	const remainder = 5
-	n := llmBatchSize*2 + remainder
+	n := DefaultBatchSegments*2 + remainder
 	items := make([]batchItem, n)
 	for i := range items {
 		items[i] = batchItem{ID: fmt.Sprintf("s%d", i), Content: jsonBody("short")}
 	}
-	got := chunkBatches(items, batchItemContent)
+	got := chunkBatches(items, batchItemContent, Settings(nil).batchLimits())
 	if len(got) != 3 {
-		t.Fatalf("%d items at batch size %d → want 3 batches, got %d", n, llmBatchSize, len(got))
+		t.Fatalf("%d items at batch size %d → want 3 batches, got %d", n, DefaultBatchSegments, len(got))
 	}
-	if len(got[0]) != llmBatchSize || len(got[1]) != llmBatchSize || len(got[2]) != remainder {
+	if len(got[0]) != DefaultBatchSegments || len(got[1]) != DefaultBatchSegments || len(got[2]) != remainder {
 		t.Errorf("want %d/%d/%d, got %d/%d/%d",
-			llmBatchSize, llmBatchSize, remainder, len(got[0]), len(got[1]), len(got[2]))
+			DefaultBatchSegments, DefaultBatchSegments, remainder, len(got[0]), len(got[1]), len(got[2]))
 	}
 }
 
 func TestChunkBatches_SplitsByCharBudget(t *testing.T) {
-	big := strings.Repeat("x", llmBatchCharBudget/2+1)
+	big := strings.Repeat("x", DefaultBatchChars/2+1)
 	items := []batchItem{
 		{ID: "1", Content: jsonBody(big)},
 		{ID: "2", Content: jsonBody(big)},
 		{ID: "3", Content: jsonBody("small")},
 	}
-	got := chunkBatches(items, batchItemContent)
+	got := chunkBatches(items, batchItemContent, Settings(nil).batchLimits())
 	if len(got) != 2 {
 		t.Fatalf("two over-half-budget items must not share a request; got %d batches", len(got))
 	}
@@ -161,10 +132,10 @@ func TestChunkBatches_SplitsByCharBudget(t *testing.T) {
 func TestChunkBatches_OversizedSegmentTravelsAlone(t *testing.T) {
 	items := []batchItem{
 		{ID: "1", Content: jsonBody("small")},
-		{ID: "2", Content: jsonBody(strings.Repeat("y", llmBatchCharBudget*2))},
+		{ID: "2", Content: jsonBody(strings.Repeat("y", DefaultBatchChars*2))},
 		{ID: "3", Content: jsonBody("small")},
 	}
-	got := chunkBatches(items, batchItemContent)
+	got := chunkBatches(items, batchItemContent, Settings(nil).batchLimits())
 	var seen []string
 	for _, b := range got {
 		for _, it := range b {
@@ -186,39 +157,18 @@ func TestChunkBatches_OversizedSegmentTravelsAlone(t *testing.T) {
 }
 
 func TestChunkBatches_Empty(t *testing.T) {
-	if got := chunkBatches(nil, batchItemContent); got != nil {
+	if got := chunkBatches(nil, batchItemContent, Settings(nil).batchLimits()); got != nil {
 		t.Fatalf("no items → no batches, got %v", got)
 	}
 }
 
-// Claude requires max_tokens; pins that it scales with the batch so an APE
-// batch that returns a postedit per segment is not truncated.
+// The output cap scales with the batch, so an APE batch that returns a
+// post-edit per segment is not cut off, within a floor and a ceiling.
 func TestBatchMaxTokens_ScalesWithBatch(t *testing.T) {
-	if got := batchMaxTokens(1, false); got != 4096 {
-		t.Errorf("single segment should keep the 4096 floor, got %d", got)
-	}
-	if got := batchMaxTokens(10, false); got != 10240 {
-		t.Errorf("10 segments → 10240, got %d", got)
-	}
-	if got := batchMaxTokens(1000, false); got != 32000 {
-		t.Errorf("must cap at 32000, got %d", got)
-	}
-}
-
-// Thinking shares the max_tokens budget with the answer, so the allowance has
-// to grow or a batched reply gets spent on reasoning and truncated
-func TestBatchMaxTokens_ThinkingGetsHeadroom(t *testing.T) {
-	if got := batchMaxTokens(1, true); got != 8192 {
-		t.Errorf("thinking floor should be 8192, got %d", got)
-	}
-	if got := batchMaxTokens(10, true); got != 20480 {
-		t.Errorf("10 thinking segments → 20480, got %d", got)
-	}
-	if got := batchMaxTokens(1000, true); got != 64000 {
-		t.Errorf("thinking cap should be 64000, got %d", got)
-	}
-	if batchMaxTokens(10, true) <= batchMaxTokens(10, false) {
-		t.Error("thinking must never get a smaller budget than non-thinking")
+	for _, tc := range []struct{ segments, want int }{{1, 4096}, {10, 10240}, {1000, 32000}} {
+		if got := batchMaxTokens(tc.segments); got != tc.want {
+			t.Errorf("batchMaxTokens(%d) = %d, want %d", tc.segments, got, tc.want)
+		}
 	}
 }
 

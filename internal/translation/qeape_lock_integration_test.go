@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // seedRunningQEStep attaches a QE AI engine to a fresh in_progress
@@ -67,7 +68,7 @@ func seedRunningQEStep(t *testing.T, q db.Querier, tenantID, settingsProfileID, 
 func TestIntegrationQEAPELock_BlocksHumanEditAndDraft(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "qeape-lock")
@@ -120,7 +121,7 @@ func TestIntegrationQEAPELock_BlocksHumanEditAndDraft(t *testing.T) {
 func TestIntegrationQEAPELock_MTRunningNotBlocked(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "qeape-mt")
@@ -154,7 +155,7 @@ func TestIntegrationQEAPELock_MTRunningNotBlocked(t *testing.T) {
 func TestIntegrationQEAPELock_CompletedQEStepNotBlocked(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := registerUser(t, q, "qeape-done")

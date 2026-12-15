@@ -3,11 +3,7 @@ package pipeline_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
@@ -15,46 +11,21 @@ import (
 	"openloc/internal/testutil"
 )
 
-// contextStub is an OpenAI-shaped provider that records each request's user
-// message and answers every segment with a fixed translation.
-func contextStub(t *testing.T) (*httptest.Server, func() []map[string]any) {
+// contextStub is an AI integration double that answers every segment with a
+// fixed translation. The returned func reads the segments of the last request.
+func contextStub(t *testing.T) (*testutil.FakeEngines, func() []map[string]any) {
 	t.Helper()
-	var mu sync.Mutex
-	var last []map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req struct {
-			Messages []struct{ Role, Content string } `json:"messages"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Errorf("decode provider request: %v", err)
+	engines := usageStub(t, func(string) string { return `"target":"Voir les détails."` })
+	return engines, func() []map[string]any {
+		calls := engines.Calls()
+		if len(calls) == 0 {
+			return nil
 		}
 		var segs []map[string]any
-		for _, m := range req.Messages {
-			if m.Role == "user" {
-				if err := json.Unmarshal([]byte(m.Content), &segs); err != nil {
-					t.Errorf("user message is not a segment array: %v", err)
-				}
-			}
+		if err := json.Unmarshal([]byte(calls[len(calls)-1].Request.User), &segs); err != nil {
+			t.Errorf("user message is not a segment array: %v", err)
 		}
-		mu.Lock()
-		last = segs
-		mu.Unlock()
-		results := make([]map[string]any, len(segs))
-		for i, s := range segs {
-			results[i] = map[string]any{"id": s["id"], "target": "Voir les détails."}
-		}
-		content, _ := json.Marshal(map[string]any{"results": results})
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]string{"content": string(content)}}},
-			"usage":   map[string]int{"prompt_tokens": stubPromptTokens, "completion_tokens": stubCompletionTokens},
-		})
-	}))
-	t.Cleanup(srv.Close)
-	return srv, func() []map[string]any {
-		mu.Lock()
-		defer mu.Unlock()
-		return last
+		return segs
 	}
 }
 
@@ -63,12 +34,12 @@ func contextStub(t *testing.T) (*httptest.Server, func() []map[string]any) {
 const taggedHelloWorld = `<g id="1" ctype="bold">Hello</g> world`
 
 // newTMContextEnv is the usage env with an AI MT engine whose prompt asks for
-// the TM match, and a TM holding the env segment's source. A non-empty
+// the TM match, a TM holding the env segment's source, and the fuzzy TM index. A non-empty
 // sourceRichText tags the segment.
 func newTMContextEnv(t *testing.T, sourceRichText string) (*aiUsageEnv, func() []map[string]any) {
 	t.Helper()
-	srv, lastSegments := contextStub(t)
-	e := newAIUsageEnv(t, srv.URL)
+	engines, lastSegments := contextStub(t)
+	e := newAIUsageEnv(t, engines)
 	ctx := context.Background()
 	engine := e.engine(t, "GPT translator", "mt", false)
 	if _, err := e.pool.Exec(ctx,
@@ -85,6 +56,10 @@ func newTMContextEnv(t *testing.T, sourceRichText string) (*aiUsageEnv, func() [
 	tm := testutil.SeedTMWithLangs(t, e.q, e.tenant.ID, "Main TM", "en", []string{"fr"})
 	testutil.SeedTMAssignment(t, e.q, e.project.SettingsProfileID, tm.ID, "read_write", 0)
 	testutil.SeedTMEntry(t, e.q, tm.ID, "en", "fr", "Hello world", "Bonjour le monde")
+	ts := tmSearch(t, e.pool)
+	e.svc.SetTMSearch(ts.ForPipeline())
+	// MT preview searches the index as it is, without waiting for it.
+	ts.Sync(t)
 	return e, lastSegments
 }
 
@@ -154,8 +129,8 @@ func TestIntegrationTranslateFile_TaggedSegmentTMMatchUsesPlainSource(t *testing
 // reach the model beside the term, so it can tell two senses of one source
 // term apart.
 func TestIntegrationMTPreview_TermsCarrySenseInfo(t *testing.T) {
-	srv, lastSegments := contextStub(t)
-	e := newAIUsageEnv(t, srv.URL)
+	engines, lastSegments := contextStub(t)
+	e := newAIUsageEnv(t, engines)
 	ctx := context.Background()
 	engine := e.engine(t, "GPT translator", "mt", false)
 	if _, err := e.pool.Exec(ctx,

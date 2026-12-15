@@ -43,18 +43,25 @@ export function qaButtonLabel(isPending: boolean, summary: ReportSummary | null 
   return open > 0 ? `QA (${open})` : 'Run QA'
 }
 
-/** Toast after a job-wide run. */
-export function qaRunToast(summary: ReportSummary): string {
+/** Toast after a job-wide run, with the rows its QA scope left out
+ *  (`excluded`, from the run). */
+export function qaRunToast(summary: ReportSummary, excluded = 0): string {
   const total = summary.error + summary.warning
-  const base = `QA completed: ${total} issue(s) found`
-  return summary.ignored > 0 ? `${base}, ${summary.ignored} ignored` : base
+  const found = `QA completed: ${total} issue(s) found`
+  const base = summary.ignored > 0 ? `${found}, ${summary.ignored} ignored` : found
+  return withLeftOut(base, excluded)
 }
 
-/** Toast after a run on a segment selection: open findings on those rows. */
-export function qaSelectionToast(results: readonly { translation_id: number; severity: string; ignored: boolean }[], ids: readonly number[]): string {
+/** Toast after a run on a segment selection: open findings on those rows,
+ *  and how many of them the QA scope left out (`excluded`, from the run). */
+export function qaSelectionToast(results: readonly { translation_id: number; severity: string; ignored: boolean }[], ids: readonly number[], excluded = 0): string {
   const picked = new Set(ids)
   const open = results.filter(r => picked.has(r.translation_id) && !r.ignored && (r.severity === 'error' || r.severity === 'warning')).length
-  return `QA on ${count(ids.length, 'segment')}: ${open} issue(s) found`
+  return withLeftOut(`QA on ${count(ids.length - excluded, 'segment')}: ${open} issue(s) found`, excluded)
+}
+
+function withLeftOut(message: string, excluded: number): string {
+  return excluded > 0 ? `${message}; ${count(excluded, 'segment')} left out by the QA scope` : message
 }
 
 /**
@@ -180,6 +187,7 @@ export function mergeScopeRuns(parts: readonly (readonly ScopeRunJob[])[]): Scop
       continue
     }
     prev.issues += r.issues
+    prev.excluded += r.excluded
     if ((RUN_OUTCOME_RANK[r.outcome] ?? 0) > (RUN_OUTCOME_RANK[prev.outcome] ?? 0)) prev.outcome = r.outcome
   }
   return [...byJob.values()]

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { TermLookupResult } from '@/api'
 import type { SegmentRowHandle } from '@/components/SegmentRow'
 import type { EntryCaret } from '@/lib/entry-caret'
 import { useLatestRef } from '@/hooks/useLatestRef'
+import type { CommentAnchorActions } from '@/lib/comment-anchors'
 
 /**
  * The open segment of the editor grid: its index, the refs the open
@@ -23,6 +24,12 @@ export function useActiveSegment(segmentScrollRef: RefObject<HTMLDivElement | nu
 
   const [activeTerms, setActiveTerms] = useState<TermLookupResult[]>([])
   const [activeEditText, setActiveEditText] = useState('')
+  // The same text with its tags, for the document preview's live draft.
+  const [activeDraft, setActiveDraft] = useState('')
+  const reportEditText = useCallback((text: string, draft: string) => {
+    setActiveEditText(text)
+    setActiveDraft(draft)
+  }, [])
   // The deactivating row can't clear these itself — it only
   // receives `onTermsLoaded`/`onEditTextChange` WHILE it's the active row (see
   // the row props in SegmentGrid), so its deactivate cleanup sees them
@@ -33,6 +40,7 @@ export function useActiveSegment(segmentScrollRef: RefObject<HTMLDivElement | nu
       // eslint-disable-next-line react-hooks/set-state-in-effect -- the closing row reports into this state and cannot clear it itself
       setActiveTerms([])
       setActiveEditText('')
+      setActiveDraft('')
     }
   }, [activeSegmentIdx])
 
@@ -45,6 +53,26 @@ export function useActiveSegment(segmentScrollRef: RefObject<HTMLDivElement | nu
   // skips via a `.ProseMirror` closest() check to avoid double-firing.
   const activeInsertRef = useRef<SegmentRowHandle>({ selectAndReplace: () => {}, selectTerm: () => {} })
   const flushDraftRef = useRef<() => Promise<void>>(async () => {})
+  // The comments panel's way to the open row's selection and highlight.
+  const commentAnchors = useMemo<CommentAnchorActions>(() => ({
+    get: () => activeInsertRef.current.getCommentAnchor?.() ?? null,
+    show: at => activeInsertRef.current.showCommentAnchor?.(at),
+  }), [])
+
+  // Saves the open row's unsaved typing. Every change that can unmount the
+  // row's editor runs it first: moving to another row, and a filter or a
+  // search that may hide the row (useSegmentFiltering).
+  const flushActiveDraft = useCallback(async (): Promise<void> => {
+    if (activeSegmentIdxRef.current === null || !activeRowDirtyRef.current) return
+    try {
+      await flushDraftRef.current()
+    } catch (err) {
+      // saveDraft already toasts on conflict (409) and other errors; we just
+      // don't want a flush failure to block the change.
+      console.warn('flushActiveDraft: flushDraft failed:', err)
+    }
+    activeRowDirtyRef.current = false
+  }, [activeSegmentIdxRef])
 
   // Single chokepoint for changing the active segment. Every
   // transition (row click, Tab, Cmd+G, F&R navigate, click-outside) flushes
@@ -57,25 +85,13 @@ export function useActiveSegment(segmentScrollRef: RefObject<HTMLDivElement | nu
     newIdx: number | null,
     opts: { discard?: boolean; caret?: EntryCaret } = {},
   ): Promise<void> => {
-    if (
-      !opts.discard &&
-      activeSegmentIdxRef.current !== null &&
-      activeRowDirtyRef.current
-    ) {
-      try {
-        await flushDraftRef.current()
-      } catch (err) {
-        // saveDraft already toasts on conflict (409) and other errors; we just
-        // don't want a flush failure to block the transition.
-        console.warn('switchActiveSegment: flushDraft failed:', err)
-      }
-    }
+    if (!opts.discard) await flushActiveDraft()
     activeRowDirtyRef.current = false
     setEntryCaret(opts.caret && newIdx !== null ? { idx: newIdx, caret: opts.caret } : null)
     // The ONLY legitimate setActiveSegmentIdx call site, gated by the flush invariant above.
     // eslint-disable-next-line no-restricted-syntax
     setActiveSegmentIdx(newIdx)
-  }, [activeSegmentIdxRef])
+  }, [flushActiveDraft])
 
   // Click outside active segment → deactivate.
   // Route through `switchActiveSegment(null)` so the flush-on-transition
@@ -85,27 +101,36 @@ export function useActiveSegment(segmentScrollRef: RefObject<HTMLDivElement | nu
     const handleMouseDown = (e: MouseEvent) => {
       const idx = activeSegmentIdxRef.current
       if (idx === null) return
-      const target = e.target as HTMLElement
+      // Where the mousedown landed, read from the path it took: a handler
+      // earlier on that path may already have removed the target (an @ list
+      // empties on a pick), and a removed node has no ancestors to look up.
+      const path = e.composedPath().filter((n): n is Element => n instanceof Element)
+      const inside = (sel: string) => path.some(el => el.matches(sel))
       // Don't deactivate if clicking inside the editor, the sidebar, or a button
-      if (target.closest('[data-testid="segment-editor"]') || target.closest('[data-term-panel]') || target.closest('[data-testid="editor-sidebar"]') || target.closest('button')) return
+      if (inside('[data-testid="segment-editor"]') || inside('[data-term-panel]') || inside('[data-testid="editor-sidebar"]') || inside('button')) return
       // Don't deactivate if clicking inside any portaled dialog (Jump, Step Completion,
       // Step Rejection, Keyboard shortcuts, Analysis, conflict — anything Radix portals
       // to <body>). Without this, mousedown bubbles past the portal subtree to document
       // and trips the deactivation path.
-      if (target.closest('[data-slot$="-portal"]')) return
+      if (inside('[data-slot$="-portal"]')) return
       // Popovers portal to <body> without a "-portal" slot; their popup carries
       // data-slot="popover-content". The QA finding popover lives inside a
       // segment row, and a mousedown on its text would otherwise deactivate the
       // row here while the React click, bubbling through the portal to the row,
       // re-activates it — a needless editor unmount/remount on every click.
-      if (target.closest('[data-slot="popover-content"]')) return
+      if (inside('[data-slot="popover-content"]')) return
+      // A dropdown menu portals the same way; the symbols menu inserts into
+      // the open segment.
+      if (inside('[data-slot="dropdown-menu-content"]')) return
       // Same for the inline spell fix panel — portaled to <body> too, and its
       // non-<button> parts (source text, the "Change to" input) must not
       // deactivate the segment the panel is fixing.
-      if (target.closest('[data-spellcheck-menu]')) return
+      if (inside('[data-spellcheck-menu]')) return
+      // The document preview opens segments itself; its controls must not close one.
+      if (inside('[data-document-preview]')) return
       // Don't deactivate if clicking inside the segment list (gaps between rows, row borders, etc.)
       // Row clicks will fire onActivate to switch segments; only deactivate for clicks fully outside.
-      if (segmentScrollRef.current?.contains(target)) return
+      if (segmentScrollRef.current && path.includes(segmentScrollRef.current)) return
       void switchActiveSegment(null)
     }
     document.addEventListener('mousedown', handleMouseDown)
@@ -120,9 +145,12 @@ export function useActiveSegment(segmentScrollRef: RefObject<HTMLDivElement | nu
     activeTerms,
     setActiveTerms,
     activeEditText,
-    setActiveEditText,
+    activeDraft,
+    reportEditText,
     activeInsertRef,
+    commentAnchors,
     flushDraftRef,
+    flushActiveDraft,
     switchActiveSegment,
   }
 }

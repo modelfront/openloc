@@ -39,7 +39,8 @@ func (h *Handler) HandleFuzzy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	segs, err := h.queries.ListEditorSegmentsByIDs(ctx, db.ListEditorSegmentsByIDsParams{
 		FileIds: scope.FileIDs(), TargetLanguage: scope.TargetLanguage, TenantID: scope.TenantID,
-		Ids: []int64{segmentID},
+		Ids:         []int64{segmentID},
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "load", "segment")
@@ -58,6 +59,7 @@ func (h *Handler) HandleFuzzy(w http.ResponseWriter, r *http.Request) {
 	candidates, err := h.fuzzyCandidates(ctx, db.ListEditorFuzzyCandidatesParams{
 		TargetLanguage: scope.TargetLanguage, FileIds: scope.FileIDs(), TenantID: scope.TenantID,
 		SegmentID: segmentID, Query: query, CandidateLimit: fuzzyCandidateLimit,
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "find", "internal fuzzy matches")

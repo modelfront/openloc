@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/scopecomplete"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // fixture: a German project with files A, B and C, each one approved segment
@@ -32,7 +33,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &fixture{pool: pool, q: q, router: testutil.NewTestRouter(pool), jobs: map[string]db.Job{}, tr: map[string]db.Translation{}}
+	f := &fixture{pool: pool, q: q, router: apptest.NewTestRouter(pool), jobs: map[string]db.Job{}, tr: map[string]db.Translation{}}
 	f.ownerID, f.tenant = testutil.RegisterUser(t, q, "scope-complete")
 	f.linguist = testutil.SeedUserWithRole(t, q, f.tenant, "scope-complete-ling@test.com", "pw", "linguist")
 	f.project = testutil.SeedProject(t, q, f.tenant, "Scope complete", "en", []string{"de"})

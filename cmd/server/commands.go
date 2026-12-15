@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,20 +10,35 @@ import (
 	"os"
 	"strings"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver "pgx", for goose
-
 	"openloc/internal/auth"
 	"openloc/internal/config"
 	"openloc/internal/database"
+	db "openloc/internal/database/sqlcgen"
 )
 
 const commandsUsage = `Usage:
   server                    start the server
-  server migrate            apply pending database migrations, then exit
+  server migrate            apply pending database migrations, install the
+                            pre-installed integrations the image pins
+                            (EXTENSION_PREINSTALLED_DIR), then exit
   server create-org --name <org> --owner-email <email>
                             create an organization and its owner, then exit.
                             The owner's password comes from OWNER_PASSWORD,
                             or from the first line of stdin.
+  server tm-reindex         rebuild the fuzzy TM search index from the
+                            database beside the live one, swap it in, then exit
+  server tm-index-check [--repair]
+                            compare the search index with the database and
+                            print the differences; --repair queues them and
+                            syncs, then exit (status 1 while differences remain)
+  server docs               serve only the documentation sites (DOCS_HOST,
+                            DEVELOPER_HOST) from this build, with no database,
+                            queue or storage, until stopped
+  server integrations lock|verify|check
+                            write integrations.lock, check the zips it pins
+                            as an install would, or check that every
+                            engine's integration is installed (see
+                            ` + "`server integrations`" + `)
 `
 
 // runCommand runs `server <command>` and reports whether args named one.
@@ -37,9 +51,17 @@ func runCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (handl
 	var err error
 	switch args[0] {
 	case "migrate":
-		err = runMigrate(ctx, config.Load().DatabaseURL, stdout)
+		err = runMigrate(ctx, config.Load(), stdout)
 	case "create-org":
 		err = runCreateOrg(ctx, config.Load().DatabaseURL, args[1:], stdin, stdout)
+	case "tm-reindex":
+		err = runTMReindex(ctx, config.Load(), stdout)
+	case "tm-index-check":
+		err = runTMIndexCheck(ctx, config.Load(), args[1:], stdout)
+	case "docs":
+		err = runDocs(config.Load(), stdout)
+	case "integrations":
+		err = runIntegrations(ctx, config.Load(), args[1:], stdout)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, commandsUsage)
 		return true, 0
@@ -54,18 +76,13 @@ func runCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (handl
 	return true, 0
 }
 
-func runMigrate(ctx context.Context, databaseURL string, stdout io.Writer) error {
-	sqlDB, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		return fmt.Errorf("open database: %w", err)
-	}
-	defer sqlDB.Close()
-	applied, err := database.Migrate(ctx, sqlDB)
+func runMigrate(ctx context.Context, cfg config.Config, stdout io.Writer) error {
+	applied, err := database.Migrate(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
 
-	pool, err := database.New(ctx, databaseURL)
+	pool, err := database.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
@@ -74,7 +91,11 @@ func runMigrate(ctx context.Context, databaseURL string, stdout io.Writer) error
 		return fmt.Errorf("schema check after migrating: %w", err)
 	}
 	fmt.Fprintf(stdout, "migrations applied: %d; schema is up to date\n", applied)
-	return nil
+	q := db.New(pool)
+	if err := installPreinstalled(ctx, cfg, q, stdout); err != nil {
+		return err
+	}
+	return checkEngineIntegrations(ctx, q)
 }
 
 func runCreateOrg(ctx context.Context, databaseURL string, args []string, stdin io.Reader, stdout io.Writer) error {

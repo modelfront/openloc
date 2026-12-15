@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // GET /api/projects/{id}/jobs?ids=… returns only those jobs of the project:
@@ -16,7 +17,7 @@ import (
 func TestIntegrationListJobsByProject_IDsFilter(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "JobIDsCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@jobids.test", "pass")

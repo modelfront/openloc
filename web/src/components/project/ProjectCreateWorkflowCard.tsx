@@ -1,5 +1,5 @@
 // The New Project wizard's Workflow card: the mode toggle, then either the
-// library dropdown (Workflow) or the Raw MT pane, with the steps read-only
+// library dropdown (Workflow) or the Raw MT/AI pane, with the steps read-only
 // under it and their deadlines. "New template" builds a workflow from the
 // steps on screen.
 import { useRef } from 'react'

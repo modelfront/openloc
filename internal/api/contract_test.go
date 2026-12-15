@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Contract tests validate that API JSON responses match the TypeScript interfaces
@@ -19,7 +20,7 @@ func TestContractProjectListResponse(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ContractCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
 	testutil.SeedProject(t, q, tenant.ID, "Test", "en", []string{"fr", "de"})
@@ -57,7 +58,7 @@ func TestContractTMListResponse(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ContractCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
 	testutil.SeedTM(t, q, tenant.ID, "Test TM")
@@ -82,7 +83,7 @@ func TestContractTemplateListResponse(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ContractCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
 	testutil.SeedTemplate(t, q, tenant.ID, "Test Template")
@@ -109,119 +110,43 @@ func TestContractTemplateListResponse(t *testing.T) {
 	assertKeysPresent(t, "Template", raw.Data[0], requiredKeys)
 }
 
-// TestContractAnalysisV2Response validates GET /api/projects/:id/analysis/v2
-// matches TS ProjectAnalysisV2Response interface.
-func TestContractAnalysisV2Response(t *testing.T) {
+// TestContractOrgAnalysisBands validates the analysis_bands of GET
+// /api/org/settings against the TS AnalysisBandsSetup, and that no live
+// analysis or weights route is registered.
+func TestContractOrgAnalysisBands(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
-	tenant := testutil.SeedTenant(t, q, "ContractCo")
-	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
-	project := testutil.SeedProject(t, q, tenant.ID, "Test", "en", []string{"es"})
-	file := testutil.SeedFile(t, q, project.ID, "t.txt", db.FileFormatJsonI18n)
-	testutil.SeedJob(t, q, file.ID, "es")
-
-	// Seed one segment + translation so we get file entries
-	seg := testutil.SeedSegment(t, q, file.ID, "Test segment.", 1)
-	tr := testutil.SeedTranslation(t, q, seg.ID, "es", db.TranslationStatusNeedsReview)
-	_, _ = pool.Exec(testutil.Ctx(), `UPDATE translations SET origin = 'mt' WHERE id = $1`, tr.ID)
-
-	rec := testutil.DoRequest(t, router, "GET",
-		fmt.Sprintf("/api/projects/%d/analysis/v2", project.ID),
-		nil, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var raw map[string]map[string]json.RawMessage
-	testutil.DecodeJSON(t, rec, &raw)
-
-	data := raw["data"]
-
-	// TS: interface ProjectAnalysisV2Response { files, languages, total, total_repetitions }
-	assertRawKeysPresent(t, "ProjectAnalysisV2Response", data, []string{"files", "languages", "total", "total_repetitions"})
-
-	// Validate total (AnalysisResponse)
-	var total map[string]json.RawMessage
-	json.Unmarshal(data["total"], &total)
-	assertRawKeysPresent(t, "AnalysisResponse (total)", total, []string{
-		"tm_exact", "tm_fuzzy_95", "tm_fuzzy_85", "tm_fuzzy_75", "tm_fuzzy_50",
-		"qe", "new", "total", "qp",
-	})
-
-	// Validate MatchBand shape
-	var band map[string]json.RawMessage
-	json.Unmarshal(total["tm_exact"], &band)
-	assertRawKeysPresent(t, "MatchBand", band, []string{"segments", "words", "characters", "weighted_words", "weight_pct"})
-
-	// Validate QPBreakdown shape
-	var qp map[string]json.RawMessage
-	json.Unmarshal(total["qp"], &qp)
-	assertRawKeysPresent(t, "QPBreakdown", qp, []string{
-		"approved", "ape_approved", "ape_needs_review", "rejected", "not_run", "saved_from_review",
-	})
-
-	// Validate FileAnalysis shape
-	var files []map[string]json.RawMessage
-	json.Unmarshal(data["files"], &files)
-	if len(files) == 0 {
-		t.Fatal("expected at least 1 file in analysis")
-	}
-	assertRawKeysPresent(t, "FileAnalysis", files[0], []string{
-		"file_id", "file_name", "target_language", "analysis", "repetitions",
-	})
-}
-
-// TestContractJobAnalysisResponse validates GET /api/jobs/:id/analysis
-// matches TS AnalysisResponse interface.
-func TestContractJobAnalysisResponse(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ContractCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Test", "en", []string{"es"})
 	file := testutil.SeedFile(t, q, project.ID, "j.txt", db.FileFormatJsonI18n)
 	job := testutil.SeedJob(t, q, file.ID, "es")
 
-	rec := testutil.DoRequest(t, router, "GET",
+	rec := testutil.DoRequest(t, router, "GET", "/api/org/settings", nil, user.ID, tenant.ID)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	var raw map[string]json.RawMessage
+	testutil.DecodeJSON(t, rec, &raw)
+	var bands map[string]json.RawMessage
+	if err := json.Unmarshal(raw["analysis_bands"], &bands); err != nil {
+		t.Fatalf("analysis_bands: %v", err)
+	}
+	// TS: interface Setup { repetitions, tm_101, tm_100, fuzzy, new, qe }
+	assertRawKeysPresent(t, "AnalysisBandsSetup", bands, []string{"repetitions", "tm_101", "tm_100", "fuzzy", "new", "qe"})
+
+	for _, path := range []string{
+		"/api/analytics/weights",
+		fmt.Sprintf("/api/projects/%d/analysis", project.ID),
+		fmt.Sprintf("/api/projects/%d/analysis/v2", project.ID),
+		fmt.Sprintf("/api/projects/%d/analysis.csv", project.ID),
 		fmt.Sprintf("/api/jobs/%d/analysis", job.ID),
-		nil, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var raw map[string]map[string]json.RawMessage
-	testutil.DecodeJSON(t, rec, &raw)
-
-	// TS: AnalysisResponse
-	assertRawKeysPresent(t, "AnalysisResponse (job)", raw["data"], []string{
-		"tm_exact", "tm_fuzzy_95", "tm_fuzzy_85", "tm_fuzzy_75", "tm_fuzzy_50",
-		"qe", "new", "total", "qp",
-	})
-}
-
-// TestContractWeightsResponse validates GET /api/analytics/weights matches TS WeightEntry[].
-func TestContractWeightsResponse(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	router := testutil.NewTestRouter(pool)
-	tenant := testutil.SeedTenant(t, q, "ContractCo")
-	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
-
-	rec := testutil.DoRequest(t, router, "GET", "/api/analytics/weights", nil, user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var raw struct {
-		Data []map[string]json.RawMessage `json:"data"`
+	} {
+		rec := testutil.DoRequest(t, router, "GET", path, nil, user.ID, tenant.ID)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET %s: %d, want the route gone", path, rec.Code)
+		}
 	}
-	testutil.DecodeJSON(t, rec, &raw)
-
-	if len(raw.Data) == 0 {
-		t.Fatal("expected at least 1 weight entry (defaults)")
-	}
-
-	// TS: interface WeightEntry { band, weight_pct }
-	assertKeysPresent(t, "WeightEntry", raw.Data[0], []string{"band", "weight_pct"})
 }
 
 // TestContractProductivityResponse validates GET /api/projects/:id/productivity
@@ -230,7 +155,7 @@ func TestContractProductivityResponse(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ContractCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "contract@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Test", "en", []string{"es"})

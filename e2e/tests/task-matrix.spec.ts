@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { authHeaders, createProjectViaAPI, deleteProjectViaAPI, getSeedProjectId, login, openTaskSteps, withResizeStripsHidden } from "./helpers";
+import { authHeaders, createProjectViaAPI, deleteProjectViaAPI, expectHint, getSeedProjectId, login, openTaskSteps, withResizeStripsHidden } from "./helpers";
 
 // Project page → Tasks tab (the page's index route): a section per workflow
 // step holding each job's current task, and Expand for the job × step matrix. Runs on the seeded Demo Project (one file, three languages,
@@ -25,13 +25,17 @@ test.describe("Task matrix", () => {
     await login(page);
   });
 
-  test("the page shows a closed section per step, each job once; Expand shows a cell per job and step", async ({ page }) => {
+  test("a project with files opens on Tasks: a closed section per step, each job once; Expand shows a cell per job and step", async ({ page }) => {
     const projectId = await getSeedProjectId(page);
     const tasks = await listTasks(page, projectId);
     const jobIds = [...new Set(tasks.map((t) => t.job_id))];
     const stepIds = [...new Set(tasks.map((t) => t.workflow_step_id))];
 
     await page.goto(`/projects/${projectId}`);
+    const tabs = page.getByRole("navigation", { name: "Section" });
+    await expect(tabs.getByRole("link", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("task-step-sections")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/projects/${projectId}$`));
     await expect(page.locator('[data-testid^="task-step-section-"]')).toHaveCount(stepIds.length);
     await expect(page.locator('[data-testid^="task-row-job:"]')).toHaveCount(0);
     await openTaskSteps(page);
@@ -146,7 +150,7 @@ test.describe("Task matrix", () => {
     await editor.close();
   });
 
-  test("a step table never scrolls: narrow, it drops Words and nothing overflows", async ({ page }) => {
+  test("a step table never scrolls: narrow, it drops Words and nothing overflows; the sections line up with the tab", async ({ page }) => {
     const projectId = await getSeedProjectId(page);
     const stepTable = '[data-testid="task-step-sections"] table';
     const fits = async () => ({
@@ -178,6 +182,17 @@ test.describe("Task matrix", () => {
         expect(await fits(), `at ${width}px`).toEqual({
           tableFitsBox: true, boxScrolls: false, pageScrollsSideways: false, overflowingCells: 0, headers,
         });
+        // The column the toolbar sits in: the sections must not stick out of it,
+        // and every table stays inside them.
+        const sections = page.getByTestId("task-step-sections");
+        const [own, column] = await sections.evaluate((el) =>
+          [el, el.parentElement!].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
+        expect(own, `sections line up at ${width}px`).toEqual(column);
+        for (const table of await sections.locator("table").all()) {
+          const t = (await table.boundingBox())!, s = (await sections.boundingBox())!;
+          expect(t.x, `table left at ${width}px`).toBeGreaterThanOrEqual(s.x);
+          expect(t.x + t.width, `table right at ${width}px`).toBeLessThanOrEqual(s.x + s.width);
+        }
       }
     } finally {
       await page.setViewportSize({ width: 1280, height: 720 });
@@ -202,7 +217,7 @@ test.describe("Task matrix", () => {
     await openTaskSteps(page);
 
     const chip = page.getByTestId(`task-row-job:${runningJobId}`).getByTestId("task-progress-chip");
-    await expect(chip).toHaveAttribute("title", label);
+    await expectHint(chip, label);
     const box = await chip.evaluate((el) => {
       const cell = el.closest("td")!.getBoundingClientRect();
       const chipBox = el.getBoundingClientRect();
@@ -213,6 +228,36 @@ test.describe("Task matrix", () => {
       };
     });
     expect(box).toEqual({ insideCell: true, ellipsis: true });
+  });
+
+  test("a job waiting for a retry: the chip's hint reads the label, then the last attempt's error under it", async ({ page }) => {
+    const projectId = await getSeedProjectId(page);
+    const label = "Retrying TM + MT pre-translation after an error";
+    const reason = "Machine translation failed: OpenAI is having a problem right now. Try again in a few minutes.";
+    // One seed job reads as waiting for its retry; the page polls running
+    // jobs with ?ids=, so that answer is set too.
+    let retryingJobId = 0;
+    await page.route(new RegExp(`/api/projects/${projectId}/jobs(\\?.*)?$`), async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      if (!retryingJobId) retryingJobId = body.data[0].id;
+      body.data = body.data.map((j: { id: number }) =>
+        j.id === retryingJobId ? { ...j, pipeline_status: "queued", current_step: label, error_message: reason } : j);
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.goto(`/projects/${projectId}`);
+    await openTaskSteps(page);
+
+    const chip = page.getByTestId(`task-row-job:${retryingJobId}`).getByTestId("task-progress-chip");
+    await expectHint(chip, reason);
+    const hint = page.locator('[data-slot="tooltip-content"][data-open]');
+    // Both boxes from one frame: the hint is still zooming in.
+    const stacked = await hint.evaluate((el, [title, error]) => {
+      const lines = [...el.querySelectorAll("p")];
+      const box = (text: string) => lines.find((p) => p.textContent === text)!.getBoundingClientRect();
+      return box(title).bottom <= box(error).top + 1;
+    }, [label, reason]);
+    expect(stacked, "the label sits above the error, not beside it").toBe(true);
   });
 
   test("a seven-digit word count shows in full in the Words column", async ({ page }) => {
@@ -276,22 +321,6 @@ test.describe("Task matrix", () => {
     await expect(page.getByTestId("bulk-actions-bar")).toHaveCount(0);
 
     await page.evaluate(() => localStorage.removeItem("task-matrix-column-widths:fullScreen"));
-  });
-
-  test("the step sections line up with the rest of the tab, and every table stays inside them", async ({ page }) => {
-    const projectId = await getSeedProjectId(page);
-    await page.goto(`/projects/${projectId}`);
-    await openTaskSteps(page);
-    const sections = page.getByTestId("task-step-sections");
-    // The column the toolbar sits in: the sections must not stick out of it.
-    const [own, column] = await sections.evaluate((el) =>
-      [el, el.parentElement!].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
-    expect(own).toEqual(column);
-    for (const table of await sections.locator("table").all()) {
-      const t = (await table.boundingBox())!, s = (await sections.boundingBox())!;
-      expect(t.x).toBeGreaterThanOrEqual(s.x);
-      expect(t.x + t.width).toBeLessThanOrEqual(s.x + s.width);
-    }
   });
 
   test("a step table's header edge drags a column wider, Assignee gives way down to 120px, and the width survives a reload", async ({ page }) => {
@@ -371,15 +400,6 @@ test.describe("Task matrix", () => {
     await expect(page).not.toHaveURL(/target=/);
     await openTaskSteps(page);
     await expect(page.locator('[data-testid^="task-row-job:"]')).toHaveCount(jobCount);
-  });
-
-  test("a project with files opens on Tasks", async ({ page }) => {
-    const projectId = await getSeedProjectId(page);
-    await page.goto(`/projects/${projectId}`);
-    const tabs = page.getByRole("navigation", { name: "Section" });
-    await expect(tabs.getByRole("link", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByTestId("task-step-sections")).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/projects/${projectId}$`));
   });
 
   test("a project without files opens on Files, with Tasks disabled", async ({ page }) => {

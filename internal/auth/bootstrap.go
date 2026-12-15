@@ -39,44 +39,98 @@ func provisionApprovedTenant(ctx context.Context, q db.Querier, name string, dom
 	if err != nil {
 		return db.Tenant{}, &provisionError{"organization", err}
 	}
-	// The built-in MT engine is created now, not at the next server restart: the
-	// AI settings page shows it as built in and ready, so without the row it
-	// advertises a vendor that cannot be assigned to anything.
-	if err := mtdefaults.EnsureForTenant(ctx, q, tenant.ID); err != nil {
-		return db.Tenant{}, &provisionError{"organization", err}
-	}
-	if err := dashboarddefaults.InstallDefaults(ctx, q, tenant.ID, nil); err != nil {
-		return db.Tenant{}, &provisionError{"organization", err}
-	}
-	if err := EnsureDefaultWorkflow(ctx, q, tenant.ID); err != nil {
-		return db.Tenant{}, &provisionError{"default workflow", err}
-	}
-	return tenant, nil
+	return tenant, provisionDefaults(ctx, q, tenant.ID)
 }
 
-// ErrAccountExists is returned by CreateOrgWithOwner when the owner email
-// already has an account.
+// provisionDefaults gives a new org what every org starts with, on q.
+func provisionDefaults(ctx context.Context, q db.Querier, tenantID int64) error {
+	// The built-in MT engine is created now, not at the next server restart: the
+	// Integrations page shows it as built in and ready, so without the row it
+	// advertises a vendor that cannot be assigned to anything.
+	if err := mtdefaults.EnsureForTenant(ctx, q, tenantID); err != nil {
+		return &provisionError{"organization", err}
+	}
+	if err := dashboarddefaults.InstallDefaults(ctx, q, tenantID, nil); err != nil {
+		return &provisionError{"organization", err}
+	}
+	if err := EnsureDefaultWorkflow(ctx, q, tenantID); err != nil {
+		return &provisionError{"default workflow", err}
+	}
+	return nil
+}
+
+// ErrAccountExists is returned by CreateOrgWithOwner and SetUpFirstOrg when
+// the owner email already has an account.
 var ErrAccountExists = errors.New("an account for this email already exists")
+
+// ErrSetupDone is returned by SetUpFirstOrg once the server has an
+// organization.
+var ErrSetupDone = errors.New("this server already has an organization")
+
+// InputError is a refused field value; its message is safe to show.
+type InputError struct{ msg string }
+
+func (e *InputError) Error() string { return e.msg }
+
+// NewOrg is an organization and the owner who creates it. OwnerName is
+// optional and defaults to the email.
+type NewOrg struct {
+	OrgName   string
+	OwnerName string
+	Email     string
+	Password  string
+	// ProviderVerified: Google or Microsoft verified the email. The owner has
+	// no password, and an existing account with the email becomes the owner.
+	ProviderVerified bool
+}
 
 // CreateOrgWithOwner creates an approved organization and its owner, who signs
 // in with the given password. Tenant, owner and membership are written in one
 // transaction. This is the first-run path for a self-hosted install, which has
 // no OAuth and no email set up yet: password sign-in is always available.
 func CreateOrgWithOwner(ctx context.Context, pool *pgxpool.Pool, name, ownerEmail, password string) (db.Tenant, db.User, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return db.Tenant{}, db.User{}, errors.New("organization name is required")
+	return createOrgWithOwner(ctx, pool, NewOrg{OrgName: name, Email: ownerEmail, Password: password}, false)
+}
+
+// SetUpFirstOrg is CreateOrgWithOwner for the setup page: it refuses with
+// ErrSetupDone once the server has an organization. The check and the
+// creation run under one lock, so only the first of two visitors wins.
+func SetUpFirstOrg(ctx context.Context, pool *pgxpool.Pool, in NewOrg) (db.Tenant, db.User, error) {
+	return createOrgWithOwner(ctx, pool, in, true)
+}
+
+func (in *NewOrg) normalize() error {
+	in.OrgName = strings.TrimSpace(in.OrgName)
+	in.OwnerName = strings.TrimSpace(in.OwnerName)
+	in.Email = normalizeEmail(in.Email)
+	if in.OrgName == "" {
+		return &InputError{"organization name is required"}
 	}
-	email := normalizeEmail(ownerEmail)
-	if email == "" || !strings.Contains(email, "@") {
-		return db.Tenant{}, db.User{}, errors.New("a valid owner email is required")
+	if in.Email == "" || !strings.Contains(in.Email, "@") {
+		return &InputError{"a valid owner email is required"}
 	}
-	if err := ValidatePassword(password); err != nil {
+	if in.ProviderVerified {
+		in.Password = ""
+	} else if err := ValidatePassword(in.Password); err != nil {
+		return &InputError{err.Error()}
+	}
+	if in.OwnerName == "" {
+		in.OwnerName = in.Email
+	}
+	return nil
+}
+
+func createOrgWithOwner(ctx context.Context, pool *pgxpool.Pool, in NewOrg, firstOnly bool) (db.Tenant, db.User, error) {
+	if err := in.normalize(); err != nil {
 		return db.Tenant{}, db.User{}, err
 	}
-	hash, err := HashPassword(password)
-	if err != nil {
-		return db.Tenant{}, db.User{}, fmt.Errorf("hash password: %w", err)
+	var hash *string
+	if !in.ProviderVerified {
+		h, err := HashPassword(in.Password)
+		if err != nil {
+			return db.Tenant{}, db.User{}, fmt.Errorf("hash password: %w", err)
+		}
+		hash = &h
 	}
 
 	tx, err := pool.Begin(ctx)
@@ -86,19 +140,30 @@ func CreateOrgWithOwner(ctx context.Context, pool *pgxpool.Pool, name, ownerEmai
 	defer tx.Rollback(ctx)
 	q := db.New(tx)
 
-	if _, err := q.GetUserByEmail(ctx, email); err == nil {
+	if firstOnly {
+		if err := lockOpenSetup(ctx, q); err != nil {
+			return db.Tenant{}, db.User{}, err
+		}
+	}
+
+	existing, err := q.GetUserByEmail(ctx, in.Email)
+	switch {
+	case err == nil && !in.ProviderVerified:
 		return db.Tenant{}, db.User{}, ErrAccountExists
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return db.Tenant{}, db.User{}, fmt.Errorf("load user: %w", err)
 	}
 
-	tenant, err := provisionApprovedTenant(ctx, q, name, nil)
+	tenant, err := provisionApprovedTenant(ctx, q, in.OrgName, nil)
 	if err != nil {
 		return db.Tenant{}, db.User{}, err
 	}
-	user, err := q.CreateUser(ctx, db.CreateUserParams{Email: email, PasswordHash: &hash, Name: email})
-	if err != nil {
-		return db.Tenant{}, db.User{}, fmt.Errorf("create user: %w", err)
+	user := existing
+	if user.ID == 0 {
+		user, err = q.CreateUser(ctx, db.CreateUserParams{Email: in.Email, PasswordHash: hash, Name: in.OwnerName})
+		if err != nil {
+			return db.Tenant{}, db.User{}, fmt.Errorf("create user: %w", err)
+		}
 	}
 	if err := q.CreateMembership(ctx, db.CreateMembershipParams{UserID: user.ID, TenantID: tenant.ID, Role: RoleOwner}); err != nil {
 		return db.Tenant{}, db.User{}, fmt.Errorf("create membership: %w", err)
@@ -107,4 +172,37 @@ func CreateOrgWithOwner(ctx context.Context, pool *pgxpool.Pool, name, ownerEmai
 		return db.Tenant{}, db.User{}, fmt.Errorf("commit: %w", err)
 	}
 	return tenant, user, nil
+}
+
+// lockOpenSetup takes the first-run setup lock for the rest of q's
+// transaction and returns ErrSetupDone once the server has an organization.
+func lockOpenSetup(ctx context.Context, q db.Querier) error {
+	if err := q.LockFirstRunSetup(ctx); err != nil {
+		return fmt.Errorf("lock setup: %w", err)
+	}
+	done, err := q.SetupDone(ctx)
+	if err != nil {
+		return fmt.Errorf("check setup: %w", err)
+	}
+	if done {
+		return ErrSetupDone
+	}
+	return nil
+}
+
+// withOpenSetup runs fn under the first-run setup lock, only until the server
+// is set up (else ErrSetupDone).
+func withOpenSetup(ctx context.Context, pool *pgxpool.Pool, fn func() error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockOpenSetup(ctx, db.New(tx)); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

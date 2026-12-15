@@ -3,7 +3,7 @@ title: "Quality estimation and automatic post-editing"
 summary: "How a quality check decides which machine translations a person still has to read, and the four outcomes."
 order: 40
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-11-02
+updated_at: 2026-12-11
 sources:
   - internal/pipeline/**
   - internal/airouter/**
@@ -31,15 +31,19 @@ related:
 screenshots:
   - workflow-steps.png
 ---
-**Quality estimation (QE)** is an AI model that reads a source sentence and its translation and decides whether a professional would accept it as it is. **Automatic post-editing (APE)** goes one step further and proposes a corrected translation. Together they let the reviewer spend their time on the sentences that need it.
+**Quality estimation (QE)** is an AI model that reads a source sentence and its translation and decides whether a professional would accept it as it is. **Automatic post-editing (APE)** goes one step further and proposes a corrected translation.
 
 A language model does the work with your own prompt. You choose per workflow step and target language.
 
 ## What gets checked
 
-The check runs over every segment that automation filled in and no human has touched yet: machine translation output, fuzzy matches from the translation memory, and any memory match that was not confirmed automatically — one from another language variant, for example. Segments a linguist already edited are left alone, and so are clean exact matches, which are already **Approved**. See [How TM matching works](/docs/concepts/tm-matching).
+By default the check runs over every segment that automation filled in and no human has touched yet: machine translation output, fuzzy matches from the translation memory, and any memory match that was not confirmed automatically — one from another language variant, for example. Segments a linguist already edited are left alone, and so are locked segments, whatever their status, and clean exact matches, which are already **Approved**. See [How TM matching works](/docs/concepts/tm-matching).
 
-A language model gets segments in batches of 10, and each batch carries only what the prompt asks for: the source, the translation, and — if you tick them — a translation memory match and the glossary terms that apply. See [Choose what each segment carries](/docs/guides/ai-engines-and-prompts#choose-what-each-segment-carries).
+A Hybrid or AI step can change that. Its **In scope** column in the step dialog's **Scope** section lists the segment types it sends to the AI: MT, Fuzzy TM, 100% TM, ICE (101%), File import and Human. The default leaves out Human. Segments waiting for review are sent; an approved or locked segment is not, unless the step's **Approved segments** choice says otherwise. So an ICE match goes through APE when it is in scope and the step does not approve it.
+
+The step's [Approved segments](/docs/guides/workflows-and-tasks#set-a-steps-scope) choice can send approved and auto-approved segments too, for a score and a comment or for a rewrite. A later AI step sends them again, including ones an earlier AI step auto-approved.
+
+A language model gets segments in batches, 10 by default, and each batch carries only what the prompt asks for: the source, the translation, and — if you tick them — a translation memory match (the project's own **Pending** entries count) and the glossary terms that apply. The prompt can also send nearby segments or the whole file as read-only context (a file too large for one call goes in sections). If the memory cannot be searched for a batch, the step fails with "Translation memory search is unavailable. Try again later." rather than sending the prompt without the match. See [Choose what each segment carries](/docs/guides/ai-engines-and-prompts#choose-what-each-segment-carries).
 
 Inline tags travel with the text: the check reads the same numbered chips the editor shows, in the source and in the translation, so it can judge where a tag sits and a rewrite can move it. If it returns a tag that matches nothing in the source, the segment gets an AI [comment](/docs/guides/cat-editor#comment-on-a-segment) naming that tag, so somebody checks the tags before delivery.
 
@@ -55,6 +59,8 @@ For each segment the check decides three things: is the translation good enough 
 | **Fixed and approved** | Not acceptable, but the rewrite is | Text replaced by the rewrite | Auto-approved |
 | **Fixed, needs review** | Not acceptable, and the rewrite is not certain either | Text replaced by the rewrite, left for a human | Draft |
 | **Rejected** | Not acceptable, and no rewrite offered | Original text kept, left for a human | Draft |
+
+A segment the model gives no usable answer for, even after a second try on its own, is **Rejected** too.
 
 Whenever the check offers a rewrite, the rewrite replaces the text, and the verdict on the rewrite decides the outcome. The segment's history keeps the original machine output. Every auto-approval is recorded there as well: an **Auto-approved** entry when the text was accepted untouched, and the same mark on the **APE** entry when it was the rewrite that was approved.
 
@@ -78,7 +84,7 @@ A Hybrid or AI step needs an **AI router**. Pick one in the step dialog and ever
 
 The check runs when a job reaches the step: after pre-translation on upload if the Hybrid or AI step is the first one, or when the job is advanced into it. While it runs, the job's badge shows the progress — **Running AI step** at first, then a count such as **AI step (QE+APE): 30 / 880** — and the editor is locked, so nobody edits sentences the model is about to rewrite. On the **Tasks** page the card is marked **QE+APE running**. **Apply TM** and **Apply MT**, from the CAT editor toolbar or the project's selection bar, never start the check; use **Re-run AI step** for that.
 
-What happens when the check finishes depends on the step type. On a Hybrid step the editor opens on its own and the assignee reviews. An AI step completes itself: the job moves to the next step with the [comment](/docs/guides/workflows-and-tasks#complete-a-step) the previous person left. There every segment starts unconfirmed for the next person, and the ones the AI approved show a grey check with sparkles in the status column. If the AI step is the last step, the job is completed; a manager who then edits a segment reopens the step, and completes it again by hand. A run that fails keeps the job on the step — see [When the run fails](#when-the-run-fails).
+What happens when the check finishes depends on the step type. On a Hybrid step the editor opens on its own and the assignee reviews. An AI step completes itself: the job moves to the next step with the [comment](/docs/guides/tasks#complete-a-step) the previous person left. There every segment starts unconfirmed for the next person, and the ones the AI approved show a grey check with sparkles in the status column. If the AI step is the last step, the job is completed; a manager who then edits a segment reopens the step, and completes it again by hand. A run that fails keeps the job on the step — see [When the run fails](#when-the-run-fails).
 
 The pipeline actions menu offers **Re-run AI step** to managers when a job sits on a Hybrid or AI step that has not failed and nothing else is running. The re-run checks only segments that have not been checked yet, for example segments filled after the first pass. Clearing a job removes the earlier verdicts, so its segments are checked afresh once they are filled again. [Splitting or joining](/docs/reference/file-formats#split-and-join-in-the-editor) a segment removes the verdict and score of the rows it changes, because they were given on the old source, and leaves those rows needing review.
 
@@ -86,19 +92,29 @@ A long run does not have to be waited out. While the check is running, **Stop** 
 
 ## Choose a provider
 
-Providers are connected under **AI settings → Providers**, each with its own key — none of them works before somebody adds one. A language-model provider (OpenAI or Claude) runs this check with a prompt you write, so you can name your style guide, your customer, or the mistakes you keep seeing, and returns a score as well as a verdict, shown as the blue **QE** chip. A machine translation provider connected there only translates.
+Providers are connected on **Integrations**, each with its own key added on its page there — none of them works before somebody adds one. A language-model provider (OpenAI, Claude, Google Gemini, Microsoft Azure or Langdock) runs this check with a prompt you write, so you can name your style guide, your customer, or the mistakes you keep seeing, and returns a score as well as a verdict, shown as the blue **QE** chip. A machine translation provider connected there only translates.
 
-See [AI engines and prompts](/docs/guides/ai-engines-and-prompts) to set it up, [Integrations](/docs/guides/integrations#check-that-an-ai-provider-is-connected) for what a provider does with what you send it, and [Workflows and tasks](/docs/guides/workflows-and-tasks) for the step.
+See [AI](/docs/guides/ai-engines-and-prompts) to set it up, [Integrations](/docs/guides/integrations#check-that-an-ai-provider-is-connected) for what a provider does with what you send it, and [Workflows](/docs/guides/workflows-and-tasks) for the step.
+
+## What a run sent and what it left out
+
+Every run, a manual **Re-run AI step** included, reports how many segments it sent to the AI and why it left each other one out: **empty**, **approved**, **already reviewed by AI**, **locked**, **out of scope**, or **reviewed earlier** (a Comment only review that carries on after waiting for the plan's allowance). For approved and out-of-scope segments the report names the segment type, such as *88 approved (File import)*.
+
+The report shows in three places:
+
+- the toast when a manager runs it by hand with **Re-run AI step**, for example **AI step complete: 17 sent, 112 skipped**, or **Nothing sent: 88 approved (File import), 23 empty** when nothing went out;
+- the project's History, which also records a run that sent nothing;
+- a grey chip beside the editor's toolbar buttons while the step is in progress, for example **17 sent · 112 skipped**, which opens the reasons; the next run replaces it.
 
 ## When the check approves nothing
 
-The step can finish without touching a single segment, and it says so rather than failing. That happens when the step's provider is not connected under **AI settings → Providers**, when the step's AI router has no rule for the job's target language and no default engine, or when nothing was pre-translated — there is simply nothing to check. The job still opens for the person assigned to it, with every segment as it was.
+The step can finish without touching a single segment, and it says so rather than failing. That happens when the step's provider has no key on **Integrations**, when the step's AI router has no rule for the job's target language and no default engine, or when nothing was pre-translated — there is simply nothing to check. The job still opens for the person assigned to it, with every segment as it was.
 
 ## When the run fails
 
-If the run fails, the job stays on the step and its task is in error: nobody can edit its segments. A row under the CAT editor toolbar shows the provider's message, for example *The AI step could not complete: OpenAI rejected the API key. Check the key in AI settings → Providers.*, and the task shows as **Error** on the project's **Tasks** tab.
+If the run fails, the job stays on the step and its task is in error: nobody can edit its segments. A row under the CAT editor toolbar shows the provider's message, for example *The AI step could not complete: OpenAI rejected the API key. Check the key under Integrations.*, and the task shows as **Error** on the project's **Tasks** tab.
 
-A failed attempt is tried again on its own, up to three attempts in all. Until the last attempt fails, the job's badge reads **Retrying AI step after an error** and the editor stays locked, as during the run.
+A failure that can pass is tried again on its own, up to three attempts in all; one that no retry can fix, such as a rejected API key, fails on the first attempt, and the key reads [**Rejected**](/docs/guides/integrations#check-that-an-ai-provider-is-connected) on **Integrations**. While a run waits for its next attempt, its badge is yellow and reads **Retrying AI step after an error**, and the editor stays locked, as during the run. [Recover from a failed run](/docs/guides/workflows-and-tasks#recover-from-a-failed-run) lists which failures are retried and where the last attempt's error shows.
 
 A manager can **Re-run** it, complete the step to accept the error, or, on a Hybrid step, **Skip AI step** so the assignee works the machine translation without the check — see [Recover from a failed run](/docs/guides/workflows-and-tasks#recover-from-a-failed-run). A re-run goes like an automatic one: an AI step completes itself when it succeeds.
 
@@ -106,11 +122,13 @@ A manager can **Re-run** it, complete the step to accept the error, or, on a Hyb
 
 Text an AI step approved, and text it rewrote, stay out of the memory, however confident the verdict. The memory should hold only text a person checked. If machine output were saved, it would come back in the next project as a 100% match, be approved without a look, and skip the check entirely. Over time the model would also learn from its own output instead of from human corrections, and its judgement would get worse.
 
-The moment a linguist edits or confirms an auto-approved segment, its status becomes Approved and it is written to the memory like any other human work. An AI step that completes itself writes nothing to the memory, for the same reason.
+The moment a linguist edits or confirms an auto-approved segment, its status becomes Approved and it is written to the memory like any other human work: first as a **Pending** entry that only its own project is offered, then as a confirmed entry for every project when the job is completed. See [What is written back, and when](/docs/concepts/tm-matching#what-is-written-back-and-when). An AI step that completes itself writes nothing to the memory, for the same reason.
+
+The one exception is the manual [Save to TM](/docs/guides/translation-memory#save-to-tm-without-completing) action, available to owners, admins and project managers on a task or a file. It skips AI-approved segments unless the project setting **Save to TM includes segments approved by AI** is on (off by default). With it on, those segments are saved as confirmed entries.
 
 ## What the numbers mean in the analysis
 
-The saved analysis shows, under every band, how many segments and words were auto-approved: the sentences nobody had to read. On the **Settings** tab of the **Organization** page, the analysis weights include a **QE approved** band with a default weight of 0%, the same as an exact match. See [Analysis bands and word counts](/docs/concepts/analysis-bands).
+The saved analysis shows, under every band, how many segments and words were auto-approved: the sentences nobody had to read. On the **Settings** tab of the **Organization** page, the **Analysis bands** list has a **QE approved** row, 0% by default; the words QE approved count at their band's weight. See [Analysis bands and word counts](/docs/concepts/analysis-bands).
 
 ## What a human should still check
 
@@ -120,10 +138,10 @@ Quality estimation judges fluency and meaning. It does not know your glossary or
 - numbers, units and tags, which a rewrite can move;
 - consistency across a document, which a sentence-level model cannot judge.
 
-A practical order: filter the editor to **Draft** first, then skim the auto-approved segments. See [Quality assurance](/docs/guides/quality-assurance).
+A practical order: filter the editor to **Draft** first, then skim the auto-approved segments. See [QA profiles](/docs/guides/quality-assurance).
 
 ## A worked example
 
-A 1,000-segment manual is uploaded into a project whose first step is a Hybrid step named "Translation" that points at an AI router. Pre-translation fills 120 segments from the memory as exact matches and 880 from machine translation. The check looks at the 880: it approves 500 as they are, fixes and approves 150, offers an uncertain rewrite for 100, and rejects 130. The translator opens a task with 230 segments needing review and 650 auto-approved segments to skim. When the step is completed, the 230 confirmed segments go into the memory. The 650 auto-approved ones go nowhere until a human touches them.
+A 1,000-segment manual is uploaded into a project whose first step is a Hybrid step named "Translation" that points at an AI router. Pre-translation fills 120 segments from the memory as exact matches and 880 from machine translation. The check looks at the 880: it approves 500 as they are, fixes and approves 150, offers an uncertain rewrite for 100, and rejects 130. The translator opens a task with 230 segments needing review and 650 auto-approved segments to skim. As the translator confirms the 230, each goes into the memory as a pending entry for this project; completing the job makes them confirmed entries for every project. The 650 auto-approved ones go nowhere until a human touches them.
 
 Had that step been an AI step, it would have completed itself as soon as the check finished, moving the job to "Review" with those 230 segments still at **Draft** and writing nothing to the memory.

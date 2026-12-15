@@ -252,7 +252,7 @@ describe('SegmentRow — Cmd+Enter around an exact-match insert', () => {
     await act(async () => { puts[0]() })
     await waitFor(() => expect(puts).toHaveLength(2))
     await act(async () => { puts[1]() })
-    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('next'))
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('next-to-confirm'))
 
     act(() => insertRef.current.confirm!())
     await waitFor(() => expect(mockUpdateHuman).toHaveBeenCalledTimes(3))

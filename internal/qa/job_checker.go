@@ -2,6 +2,7 @@ package qa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -11,13 +12,18 @@ import (
 	"openloc/internal/segmentbulk"
 )
 
-// jobScope is what every check on one job's rows shares: the segment scope
-// and the enabled rules. profileAssigned is false when the project has no QA
-// profile (rs is then empty).
+// jobScope is what every check on one job's rows shares: the segment scope,
+// the enabled rules and the QA profile's scope (which rows a run checks).
+// profileAssigned is false when the project has no QA profile (rs is then
+// empty).
 type jobScope struct {
 	sc              segmentScope
 	rs              ruleSet
+	scope           Scope
 	profileAssigned bool
+	// viewTasks keeps a whole-job run to the rows these filtered view tasks
+	// hold; nil checks every row.
+	viewTasks []int64
 }
 
 // resolveJobScope loads the job's project, QA profile and rules. The job must
@@ -32,7 +38,6 @@ func (s *Service) resolveJobScope(ctx context.Context, job db.Job, tenantID int6
 		settingsProfileID: project.SettingsProfileID,
 		sourceLanguage:    project.SourceLanguage,
 		targetLanguage:    job.TargetLanguage,
-		projectDomain:     ptr.Deref(project.Domain),
 	}}
 	if profile.QaProfileID == nil {
 		return js, nil
@@ -40,18 +45,51 @@ func (s *Service) resolveJobScope(ctx context.Context, job db.Job, tenantID int6
 	if js.rs, err = s.loadRules(ctx, *profile.QaProfileID, job.TargetLanguage); err != nil {
 		return jobScope{}, err
 	}
+	if js.scope, err = s.profileScope(ctx, *profile.QaProfileID); err != nil {
+		return jobScope{}, err
+	}
 	js.profileAssigned = true
+	if js.sc.projectDomain, err = s.termProjectDomain(ctx, js.rs, tenantID, project.ID); err != nil {
+		return jobScope{}, err
+	}
+	js.sc.matchDomain = js.rs.matchDomain
 	return js, nil
 }
 
-// JobHasQAProfile reports whether the job's project has a QA profile, which a
-// QA run needs. The job must come from a tenant-scoped lookup.
-func (s *Service) JobHasQAProfile(ctx context.Context, job db.Job, tenantID int64) (bool, error) {
+// JobQAProfile reports whether the job's project has a QA profile, which a
+// QA run needs, and that profile's scope. The job must come from a
+// tenant-scoped lookup.
+func (s *Service) JobQAProfile(ctx context.Context, job db.Job, tenantID int64) (bool, *Scope, error) {
 	_, profile, err := s.jobSettings(ctx, job, tenantID)
-	if err != nil {
-		return false, err
+	if err != nil || profile.QaProfileID == nil {
+		return false, nil, err
 	}
-	return profile.QaProfileID != nil, nil
+	scope, err := s.profileScope(ctx, *profile.QaProfileID)
+	if err != nil {
+		return false, nil, err
+	}
+	return true, &scope, nil
+}
+
+// ErrNoQARules refuses a QA report on a profile with no check turned on: an
+// empty report would read as a clean one.
+var ErrNoQARules = errors.New("the QA profile has no checks turned on")
+
+// CanReport says whether a QA report on the job means anything: its project
+// has a QA profile (else ErrNoQAProfile) with a check turned on for the job's
+// language (else ErrNoQARules). The job must come from a tenant-scoped lookup.
+func (s *Service) CanReport(ctx context.Context, job db.Job, tenantID int64) error {
+	js, err := s.resolveJobScope(ctx, job, tenantID)
+	if err != nil {
+		return err
+	}
+	if !js.profileAssigned {
+		return ErrNoQAProfile
+	}
+	if js.rs.empty() {
+		return ErrNoQARules
+	}
+	return nil
 }
 
 // jobSettings loads the job's project and its settings profile. The job must
@@ -79,7 +117,7 @@ func (s *Service) jobSettings(ctx context.Context, job db.Job, tenantID int64) (
 type JobChecker struct {
 	s  *Service
 	js jobScope
-	// terms is the glossary, loaded by the first CheckAndPersist.
+	// terms is the glossary, loaded by the first check (loadTerms).
 	terms       *termIndex
 	termsLoaded bool
 }
@@ -117,42 +155,47 @@ func (s *Service) RunAndPersistSelection(ctx context.Context, jobID, tenantID in
 	return s.runSelection(ctx, job, js, ids, func() (*termIndex, error) { return s.loadRunTerms(ctx, js) })
 }
 
-// runSelection checks the job's rows among ids. terms loads the run's terms;
-// it is not called when no id is a row of the job.
+// runSelection checks the job's rows among ids that are inside the job's
+// shown scope (shownScope). terms loads the run's terms; it is not called
+// when no such row is left.
 func (s *Service) runSelection(ctx context.Context, job db.Job, js jobScope, ids []int64,
 	terms func() (*termIndex, error)) (JobRunResult, error) {
-	rows, err := segmentbulk.JobRows(ctx, s.queries, job, auth.UserIDFromContext(ctx), ids)
+	// QA only reads the rows: a linguist checks the whole file, their parts
+	// or not.
+	rows, _, err := segmentbulk.JobRows(ctx, s.queries, job, auth.UserIDFromContext(ctx), ids)
 	if err != nil {
 		return JobRunResult{}, err
 	}
-	found := make([]int64, 0, len(rows))
-	for _, id := range ids {
-		if _, ok := rows[id]; ok {
-			found = append(found, id)
-		}
+	if js.scope, err = shownScope(job, js); err != nil {
+		return JobRunResult{}, err
+	}
+	found, excluded, err := s.inScope(ctx, ids, rows, js.scope)
+	if err != nil {
+		return JobRunResult{}, err
 	}
 	// No enabled rules: the selected rows keep no findings, as in a job run.
 	if js.rs.empty() {
 		if err := s.queries.DeleteQAResultsForTranslations(ctx, found); err != nil {
 			return JobRunResult{}, fmt.Errorf("clear QA results: %w", err)
 		}
-		return JobRunResult{NoRules: true}, nil
+		return JobRunResult{NoRules: true, Excluded: excluded}, nil
 	}
 
 	if len(found) == 0 {
-		return JobRunResult{}, nil
+		return JobRunResult{Excluded: excluded}, nil
 	}
 	idx, err := terms()
 	if err != nil {
 		return JobRunResult{}, err
 	}
-	var result JobRunResult
+	result := JobRunResult{Excluded: excluded}
 	for page := range slices.Chunk(found, runPageSize) {
 		batch := make([]qaRow, 0, len(page))
 		for _, id := range page {
 			r := rows[id]
 			batch = append(batch, qaRow{id: r.ID, source: r.SourceText, target: ptr.Deref(r.ActiveText),
-				sourceRich: ptr.Deref(r.SourceRichText), targetRich: ptr.Deref(r.ActiveRichText)})
+				sourceRich: ptr.Deref(r.SourceRichText), targetRich: ptr.Deref(r.ActiveRichText),
+				maxLength: int(ptr.Deref(r.MaxLength))})
 		}
 		n, err := s.runRows(ctx, js, idx, batch)
 		result.Findings += n

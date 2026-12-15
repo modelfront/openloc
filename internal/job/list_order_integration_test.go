@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationListJobsByProject_OrderedByFileCreatedAtDesc pins that the
@@ -23,7 +24,7 @@ import (
 func TestIntegrationListJobsByProject_OrderedByFileCreatedAtDesc(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "OrderCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@order.test", "pass")

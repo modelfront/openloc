@@ -27,6 +27,11 @@ type pptxUnit struct {
 	context string
 	para    *pptxParagraph
 	alt     *pptxAlt
+	// shapeID is the cNvPr id of the shape, table or diagram frame the unit
+	// belongs to; slide comments anchor to it.
+	shapeID string
+	// notes are the slide comments about the unit (Parse only).
+	notes []string
 	// mirrors are the SmartArt drawing paragraphs that show this paragraph;
 	// export writes the same translation into them.
 	mirrors []pptxMirror
@@ -69,14 +74,22 @@ type pptxCollector struct {
 	// titles are the current slide's title shapes, already collected.
 	titles map[*xmlNode]bool
 	seg    *segmentation.Segmenter
+	// shapeID is the id of the shape whose text is being collected.
+	shapeID string
+	// comments says to read slide comments into the units' notes; only
+	// Parse needs them.
+	comments bool
+	// authors are the comment author names, read on first use.
+	authors *pptxAuthors
 	// err is the first segmentation error; the walk stops adding units.
 	err error
 }
 
 // collectPPTX returns every translatable unit in reading order. Parse and
 // Reconstruct both go through here, which keeps their keys in lockstep.
-func collectPPTX(pkg *pptxPackage, seg *segmentation.Segmenter) ([]*pptxUnit, error) {
-	c := &pptxCollector{pkg: pkg, visited: map[string]bool{}, seg: seg}
+// withComments also reads each slide's comments into its units' notes.
+func collectPPTX(pkg *pptxPackage, seg *segmentation.Segmenter, withComments bool) ([]*pptxUnit, error) {
+	c := &pptxCollector{pkg: pkg, visited: map[string]bool{}, seg: seg, comments: withComments}
 	slides, err := pkg.slideParts()
 	if err != nil {
 		return nil, err
@@ -87,8 +100,14 @@ func collectPPTX(pkg *pptxPackage, seg *segmentation.Segmenter) ([]*pptxUnit, er
 		}
 		c.visited[part] = true
 		c.slide = i + 1
+		start := len(c.units)
 		if err := c.slideOrNotes(part, false); err != nil {
 			return nil, err
+		}
+		if c.comments {
+			if err := c.slideComments(part, c.units[start:]); err != nil {
+				return nil, err
+			}
 		}
 		notes, err := pkg.relatedByType(part, pptxRelNotesSlide)
 		if err != nil {
@@ -189,6 +208,7 @@ func (c *pptxCollector) walkTree(part string, doc *xmlDoc, tree *xmlNode, depth 
 
 // shape adds a shape's text, then its alt text.
 func (c *pptxCollector) shape(part string, doc *xmlDoc, sp *xmlNode) {
+	c.shapeID = xmlPath(sp, "nvSpPr", "cNvPr").attr("id")
 	c.textBody(part, doc, xmlChild(sp, "txBody"), c.context(""))
 	c.altText(part, doc, xmlChild(sp, "nvSpPr"))
 }
@@ -196,6 +216,7 @@ func (c *pptxCollector) shape(part string, doc *xmlDoc, sp *xmlNode) {
 // graphicFrame collects a table's cells or a SmartArt diagram's text. Charts
 // and embedded objects are not translated.
 func (c *pptxCollector) graphicFrame(part string, doc *xmlDoc, frame *xmlNode) error {
+	c.shapeID = xmlPath(frame, "nvGraphicFramePr", "cNvPr").attr("id")
 	data := xmlPath(frame, "graphic", "graphicData")
 	if data == nil {
 		return nil
@@ -234,24 +255,9 @@ func (c *pptxCollector) textBody(part string, doc *xmlDoc, body *xmlNode, contex
 		if para == nil {
 			continue
 		}
-		u := &pptxUnit{part: part, key: part + xmlNodePath(p), context: context, para: para}
+		u := &pptxUnit{part: part, key: part + xmlNodePath(p), context: context, para: para, shapeID: c.shapeID}
 		c.units = append(c.units, u)
 		added = append(added, u)
 	}
 	return added
-}
-
-// childrenNamed returns n's child elements with the given local name. A nil
-// n has none.
-func (n *xmlNode) childrenNamed(name string) []*xmlNode {
-	if n == nil {
-		return nil
-	}
-	var out []*xmlNode
-	for _, c := range n.children {
-		if c.name == name {
-			out = append(out, c)
-		}
-	}
-	return out
 }

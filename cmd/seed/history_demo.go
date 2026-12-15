@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,7 +10,6 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
-	"openloc/internal/settings"
 	"openloc/internal/strdist"
 	"openloc/internal/wordcount"
 )
@@ -65,42 +63,12 @@ var historyDemoSegments = []struct {
 }
 
 // healHistoryDemo creates the History demo in the "acme" org unless a project
-// by its name is already there. Everything is written in one transaction, so a
-// failed run leaves nothing half-made for the next one to skip over.
+// by its name is already there.
 func healHistoryDemo(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, userID int64) {
-	tenant, err := q.GetTenantBySlug(ctx, "acme")
-	if err != nil {
-		log.Printf("⚠ History demo skipped, no second org: %v", err)
-		return
-	}
-	projects, err := q.ListProjects(ctx, tenant.ID)
-	if err != nil {
-		log.Printf("⚠ History demo: list projects: %v", err)
-		return
-	}
-	for _, p := range projects {
-		if p.Name == historyDemoProjectName {
-			log.Printf("✓ History demo already present (%s, project %d)", tenant.Name, p.ID)
-			return
-		}
-	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		log.Printf("⚠ History demo: begin: %v", err)
-		return
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
-	projectID, err := createHistoryDemo(ctx, q.WithTx(tx), tx, tenant.ID, userID)
-	if err != nil {
-		log.Printf("⚠ History demo not created: %v", err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		log.Printf("⚠ History demo: commit: %v", err)
-		return
-	}
-	log.Printf("✓ History demo created in %s (project %d, Apply TM ×%d)", tenant.Name, projectID, historyDemoTMRuns)
+	healSecondOrgDemo(ctx, q, pool, "History demo", historyDemoProjectName,
+		func(ctx context.Context, q *db.Queries, tx pgx.Tx, tenantID int64) (int64, error) {
+			return createHistoryDemo(ctx, q, tx, tenantID, userID)
+		})
 }
 
 func createHistoryDemo(ctx context.Context, q *db.Queries, tx pgx.Tx, tenantID, userID int64) (int64, error) {
@@ -125,51 +93,32 @@ func createHistoryDemo(ctx context.Context, q *db.Queries, tx pgx.Tx, tenantID, 
 		entries[e.source] = row
 	}
 
-	// Read-only, so the confirms below never write back into the memory.
-	profile, err := settings.CreateProfileFor(ctx, q, db.CreateSettingsProfileParams{TenantID: tenantID, FuzzyThreshold: 0.75}, source)
+	demo, err := createDemoProject(ctx, q, tenantID, userID, historyDemoProjectName, source, []string{target})
 	if err != nil {
-		return 0, fmt.Errorf("create settings profile: %w", err)
+		return 0, err
 	}
+	fileID, err := createDemoFile(ctx, q, demo.projectID, "history-demo.txt", "txt",
+		fmt.Sprintf("seed/history-demo-%d.txt", demo.projectID), len(historyDemoSegments))
+	if err != nil {
+		return 0, err
+	}
+	// Read-only, so the confirms below never write back into the memory.
 	if _, err := q.CreateSettingsTMAssignment(ctx, db.CreateSettingsTMAssignmentParams{
-		SettingsProfileID: profile.ID, TmID: tm.ID, Mode: "read",
+		SettingsProfileID: demo.profileID, TmID: tm.ID, Mode: "read",
 	}); err != nil {
 		return 0, fmt.Errorf("assign TM: %w", err)
 	}
-	if err := settings.CreateDefaultWorkflowSteps(ctx, q, tenantID, profile.ID); err != nil {
-		return 0, fmt.Errorf("create workflow steps: %w", err)
-	}
-	steps, err := q.ListSettingsWorkflowSteps(ctx, profile.ID)
-	if err != nil || len(steps) == 0 {
-		return 0, fmt.Errorf("list workflow steps (%d): %v", len(steps), err)
-	}
-
-	project, err := q.CreateProject(ctx, db.CreateProjectParams{
-		Name: historyDemoProjectName, SourceLanguage: source, TargetLanguages: []string{target},
-		TenantID: tenantID, SettingsProfileID: profile.ID,
-		Status: db.ProjectStatusInProgress, CreatedBy: auth.UserIDPtr(userID),
-	})
-	if err != nil {
-		return 0, fmt.Errorf("create project: %w", err)
-	}
-	// storage_path is a placeholder — the file is not S3-exportable.
-	file, err := q.CreateFile(ctx, db.CreateFileParams{
-		ProjectID: project.ID, Name: "history-demo.txt", Format: "txt",
-		StoragePath: fmt.Sprintf("seed/history-demo-%d.txt", project.ID), SegmentCount: int32(len(historyDemoSegments)),
-	})
-	if err != nil {
-		return 0, fmt.Errorf("create file: %w", err)
-	}
 	words := 0
 	for _, s := range historyDemoSegments {
-		words += wordcount.CountWords(s.source)
+		words += wordcount.CountWords(s.source, wordcount.Options{})
 	}
-	job, err := q.CreateJob(ctx, db.CreateJobParams{FileID: file.ID, TargetLanguage: target, WordCount: int32(words)})
+	job, err := q.CreateJob(ctx, db.CreateJobParams{FileID: fileID, TargetLanguage: target, WordCount: int32(words)})
 	if err != nil {
 		return 0, fmt.Errorf("create job: %w", err)
 	}
 
 	// The edits below are attributed to the job's first step.
-	activeStep, err := startDemoJob(ctx, q, job.ID, steps, userID)
+	activeStep, err := startDemoJob(ctx, q, job.ID, demo.steps, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -180,7 +129,7 @@ func createHistoryDemo(ctx context.Context, q *db.Queries, tx pgx.Tx, tenantID, 
 	editAt := func(i int) time.Time { return now.Add(-3*time.Hour + time.Duration(i)*10*time.Minute) }
 
 	for pos, s := range historyDemoSegments {
-		hist, err := historyDemoSegmentRows(ctx, q, tx, file.ID, pos, s.source, wordcount.CountWords(s.source),
+		hist, err := historyDemoSegmentRows(ctx, q, tx, fileID, pos, s.source, wordcount.CountWords(s.source, wordcount.Options{}),
 			s.tmSource, s.percent, s.edits, entries, tm.ID, userID, activeStep)
 		if err != nil {
 			return 0, err
@@ -195,7 +144,7 @@ func createHistoryDemo(ctx context.Context, q *db.Queries, tx pgx.Tx, tenantID, 
 			}
 		}
 	}
-	return project.ID, nil
+	return demo.projectID, nil
 }
 
 // historyDemoSegmentRows writes one segment, its es translation as its last

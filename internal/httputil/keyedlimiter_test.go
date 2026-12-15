@@ -24,6 +24,18 @@ func TestKeyedLimiterKeepsOneBucketPerKey(t *testing.T) {
 	spend(t, l, 2, 3)
 }
 
+// TakeN takes n tokens at once, or none when the bucket holds fewer.
+func TestKeyedLimiterTakeN(t *testing.T) {
+	l := NewKeyedLimiter[int64](1.0/60, 5, 0, "test")
+	if ok, _ := l.TakeN(1, 4); !ok {
+		t.Fatal("4 of a burst of 5 refused")
+	}
+	if ok, wait := l.TakeN(1, 2); ok || wait <= 0 {
+		t.Fatalf("2 more = %v, %v; want refused with a wait", ok, wait)
+	}
+	spend(t, l, 1, 1) // the refused call took nothing
+}
+
 // A full map resets: every key starts again with a full bucket.
 func TestKeyedLimiterResetsWhenFull(t *testing.T) {
 	l := NewKeyedLimiter[int64](1.0/60, 1, 2, "test")

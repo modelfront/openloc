@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
@@ -35,8 +36,13 @@ type ProjectSettings struct {
 	MTRouterName            *string `json:"mt_router_name"`
 	SublanguagePenaltyPct   int32   `json:"sublanguage_penalty_pct"`
 	NearExactPenaltyPct     int32   `json:"near_exact_penalty_pct"`
+	ReversePenaltyPct       int32   `json:"reverse_penalty_pct"`
 	TMLookupOrder           string  `json:"tm_lookup_order"`
 	AutoComplete            bool    `json:"auto_complete"`
+	TMSaveAutoApproved      bool    `json:"tm_save_auto_approved"`
+	// AnalysisBands is the project's own analysis bands with their weights
+	// (analysisbands.Setup); null follows the organization's.
+	AnalysisBands json.RawMessage `json:"analysis_bands"`
 	// FilterProfiles are the project's filter profile per format; a format
 	// left out uses its Default.
 	FilterProfiles []filterprofile.Choice `json:"filter_profiles"`
@@ -69,7 +75,9 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		QAProfileID           json.RawMessage `json:"qa_profile_id"`
 		SublanguagePenaltyPct *int32          `json:"sublanguage_penalty_pct"`
 		NearExactPenaltyPct   *int32          `json:"near_exact_penalty_pct"`
+		ReversePenaltyPct     *int32          `json:"reverse_penalty_pct"`
 		AutoComplete          *bool           `json:"auto_complete"`
+		TMSaveAutoApproved    *bool           `json:"tm_save_auto_approved"`
 		LinguistTerms         *string         `json:"linguist_terms"`
 		TMLookupOrder         *string         `json:"tm_lookup_order"`
 		TMProfileID           json.RawMessage `json:"tm_profile_id"`
@@ -79,9 +87,17 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		// Per format; a null id goes back to the Default, a format left out
 		// keeps its choice.
 		FilterProfileIDs map[string]*int64 `json:"filter_profile_ids"`
+		// Absent keeps, null follows the organization, a setup sets own bands
+		// and weights.
+		AnalysisBands json.RawMessage `json:"analysis_bands"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "invalid request body")
+		return
+	}
+	bands, err := analysisbands.ParsePatch(req.AnalysisBands)
+	if err != nil {
+		WriteServiceError(w, err, "update", "project settings")
 		return
 	}
 
@@ -91,11 +107,14 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		TmOnUpload:            req.TmOnUpload,
 		SublanguagePenaltyPct: req.SublanguagePenaltyPct,
 		NearExactPenaltyPct:   req.NearExactPenaltyPct,
+		ReversePenaltyPct:     req.ReversePenaltyPct,
 		AutoComplete:          req.AutoComplete,
+		TMSaveAutoApproved:    req.TMSaveAutoApproved,
 		LinguistTerms:         req.LinguistTerms,
 		TMLookupOrder:         req.TMLookupOrder,
 		SegmentationProfileID: req.SegmentationProfileID,
 		FilterProfileIDs:      req.FilterProfileIDs,
+		AnalysisBands:         bands,
 	}
 	if len(req.QAProfileID) > 0 {
 		var n int64
@@ -164,7 +183,10 @@ func (h *Handler) newProjectSettings(ctx context.Context, tenantID int64, projec
 		SegmentationProfileName: settings.SegmentationProfileName(ctx, h.queries, tenantID, p.SegmentationProfileID),
 		SublanguagePenaltyPct:   p.SublanguagePenaltyPct,
 		NearExactPenaltyPct:     p.NearExactPenaltyPct,
+		ReversePenaltyPct:       p.ReversePenaltyPct,
 		AutoComplete:            p.AutoComplete,
+		TMSaveAutoApproved:      p.TmSaveAutoApproved,
+		AnalysisBands:           p.AnalysisBands,
 		FilterProfiles:          filters,
 		LinguistTerms:           p.LinguistTerms,
 		TMLookupOrder:           p.TmLookupOrder,

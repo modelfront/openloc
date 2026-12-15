@@ -6,13 +6,15 @@ import (
 	"strings"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/wordseg"
 )
 
 // termIndex answers LookupSettingsTerms for many segments from one load of the
 // glossary: a row is a candidate for a segment when
-// `source ILIKE '%' || source_term || '%'`, and candidates keep the query's
-// row order. ILIKE compares lower-cased text; in the term, `%` is any run of
-// characters, `_` any one character, and `\` makes the next character literal.
+// `termLookupText(source) ILIKE '%' || source_term || '%'`, and candidates
+// keep the query's row order. ILIKE compares lower-cased text; in the term,
+// `%` is any run of characters, `_` any one character, and `\` makes the next
+// character literal.
 type termIndex struct {
 	rows     []TermRow
 	patRows  [][]int // rows of each pattern, in row order
@@ -29,21 +31,26 @@ type termPattern struct {
 
 const termPrefixLen = 3
 
-func newTermIndex(rows []db.ListSettingsTermsForQARow) *termIndex {
-	ix := &termIndex{
-		rows:     make([]TermRow, len(rows)),
-		byPrefix: make(map[string][]int),
-	}
-	seen := make(map[string]int)
+func newTermIndex(rows []db.ListSettingsTermsForQARow, matchDomain bool) *termIndex {
+	trs := make([]TermRow, len(rows))
 	for i, r := range rows {
-		ix.rows[i] = TermRow{
+		trs[i] = TermRow{
 			ConceptID:    r.ConceptID,
 			Domain:       r.Domain,
+			DomainMatch:  r.DomainMatch,
 			SourceTerm:   r.SourceTerm,
 			TargetTerm:   r.TargetTerm,
 			Status:       r.Status,
 			SourceStatus: r.SourceStatus,
 		}
+	}
+	trs = scopeTermRows(trs, matchDomain)
+	ix := &termIndex{
+		rows:     trs,
+		byPrefix: make(map[string][]int),
+	}
+	seen := make(map[string]int)
+	for i, r := range trs {
 		key := strings.ToLower(r.SourceTerm)
 		p, ok := seen[key]
 		if !ok {
@@ -97,10 +104,25 @@ func compileTermPattern(term string) termPattern {
 	return termPattern{re: regexp.MustCompile("(?s)" + re.String())}
 }
 
+// termLookupText is the text glossary candidates are found in: the source
+// and, when folding (lowercase and NFKC) changes more than its case, the
+// folded source after a line break. A source in half-width katakana or
+// full-width Latin then finds a term written normally (ｳｨﾝﾄﾞｳ finds
+// ウィンドウ), as the editor's lookup does. The per-segment query and the
+// run's term index both read it, so they find the same candidates; the
+// whole-word checks then read the source itself.
+func termLookupText(source string) string {
+	folded := wordseg.Fold(source).Text
+	if folded == strings.ToLower(source) {
+		return source
+	}
+	return source + "\n" + folded
+}
+
 // concepts is ConceptsFromLookupRows of the rows LookupSettingsTerms returns
 // for source.
 func (ix *termIndex) concepts(source string) []ConceptForQA {
-	lower := strings.ToLower(source)
+	lower := strings.ToLower(termLookupText(source))
 	matched := make(map[int]bool)
 	for _, p := range ix.short {
 		if strings.Contains(lower, ix.patterns[p].lit) {

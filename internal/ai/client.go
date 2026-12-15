@@ -1,12 +1,10 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 
@@ -14,25 +12,13 @@ import (
 	"openloc/internal/jsonutil"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
-	"openloc/internal/netguard"
 )
 
-// AI-as-MT: a minimal text-generation client that turns an AI
-// provider (OpenAI / Anthropic) into a machine translator. The pipeline wires
+// AI-as-MT: an AI engine as a machine translator. The pipeline wires
 // TranslateBatch behind an mt.Engine adapter (internal/mt/llm.go) so an AI
-// engine of type 'mt' can be assigned exactly like a classic MT engine.
-//
-// Deliberately small: chat/messages completion with a system prompt that
-// carries the engine's instruction text, llmBatchSize segments per request,
-// bounded concurrency. No streaming, no function calling —
-// translation is a single-shot request/response.
-
-// Fallback models when an engine row names none — used by previews and the
-// debug viewer, since a row cannot be saved without a model.
-const (
-	defaultOpenAIModel = "gpt-4o-mini"
-	defaultClaudeModel = "claude-sonnet-5"
-)
+// engine of type 'mt' can be assigned exactly like a classic MT engine. A
+// batch of segments goes out per request, a bounded number at a time; each
+// request is one call of the provider's integration (engine.go).
 
 // llmConcurrency bounds parallel provider calls per run so a large file
 // doesn't fan out hundreds of simultaneous requests (rate limits, cost
@@ -52,14 +38,24 @@ type ProviderError struct {
 	Kind     string
 	Detail   string
 	Code     string
+	// TimedOut marks an unreachable call that ran past its deadline: the
+	// provider took the request and did not answer in time, which a slow
+	// connection or a slow first answer to a new request shape causes. A run
+	// sends such a batch once more before giving up.
+	TimedOut bool
 }
 
 const (
 	ProviderErrAuth        = "auth"        // key rejected (401/403)
-	ProviderErrQuota       = "quota"       // out of credit (429 insufficient_quota)
+	ProviderErrQuota       = "quota"       // out of credit
 	ProviderErrRateLimit   = "rate_limit"  // throttled (429)
 	ProviderErrUnreachable = "unreachable" // transport failure
 	ProviderErrProvider    = "provider"    // other non-2xx
+	// ProviderErrBlocked is the provider refusing the request's content (a
+	// blocked prompt, a stop that is not about one segment). It comes back
+	// the same on every try, and the user fixes it (the instruction, the text,
+	// the engine), so it is neither retried nor reported as a vendor fault.
+	ProviderErrBlocked = "blocked"
 )
 
 var _ logging.LogSafe = (*ProviderError)(nil)
@@ -84,10 +80,16 @@ func (e *ProviderError) LogMessage() string {
 // which may be our integration, so they still reach error tracking.
 func (e *ProviderError) UserFixable() bool {
 	switch e.Kind {
-	case ProviderErrAuth, ProviderErrQuota, ProviderErrRateLimit:
+	case ProviderErrAuth, ProviderErrQuota, ProviderErrRateLimit, ProviderErrBlocked:
 		return true
 	}
 	return false
+}
+
+// OutlastsRetry reports whether the failure stays until the user changes the
+// key or the plan. A rate limit is the user's too, but it passes on its own.
+func (e *ProviderError) OutlastsRetry() bool {
+	return e.Kind == ProviderErrAuth || e.Kind == ProviderErrQuota || e.Kind == ProviderErrBlocked
 }
 
 func (e *ProviderError) Error() string {
@@ -99,8 +101,14 @@ func (e *ProviderError) Error() string {
 
 // TranslateConfig is everything needed to run one AI-as-MT batch.
 type TranslateConfig struct {
-	Provider   string // openai | claude
-	Model      string // provider model id; falls back to the provider default when empty
+	// TenantID is the organization the run belongs to: its integration
+	// sandboxes and its model list serve the run.
+	TenantID int64
+	Provider string // openai | claude | azure | gemini | langdock | ext:<id> with ai_engine
+	Model    string // provider model id (an Azure deployment name)
+	// BaseModel is the OpenAI model an Azure deployment runs. It decides the
+	// request parameters and schema support; empty for every other vendor.
+	BaseModel  string
 	APIKey     string
 	BaseURL    string // optional provider base URL override
 	PromptText string // the engine prompt's instruction text (system prompt)
@@ -117,6 +125,14 @@ type TranslateConfig struct {
 	// contract to the system prompt. Per-request, not per-engine: one file mixes
 	// tagged and untagged segments.
 	Tagged bool
+	// Vars fill the project and file tokens of PromptText.
+	Vars PromptVars
+	// Document is the read-only context sent beside each batch.
+	Document Document
+	// SchemaEnforced says the model takes the answer's JSON schema, so the
+	// prompt need not spell the format out. TranslateBatch sets it from the
+	// model list; the prompt preview sets it itself.
+	SchemaEnforced bool
 }
 
 // TranslateInput is one segment to translate. Content is the rendered segment
@@ -143,52 +159,82 @@ type Translator interface {
 	TranslateBatch(ctx context.Context, cfg TranslateConfig, rows []TranslateInput) ([]TranslateResult, error)
 }
 
-// HTTPTranslator is the production Translator — real provider calls.
-type HTTPTranslator struct {
-	client *http.Client
-	rec    llmdebug.Recorder // nil = capture off (production)
-	usage  aiusage.Recorder  // nil = accounting off (tests, chat previews)
+// EngineClient is the production Translator and Predictor: each request is
+// one call of the provider's integration.
+type EngineClient struct {
+	engines Engines
+	models  ModelInfo
+	// callTimeout is the per-request deadline; nil means callTimeout, the
+	// package function. Tests shorten it.
+	callTimeout func(segments int, withContext bool) time.Duration
+	usage       aiusage.Recorder // nil = accounting off (tests, chat previews)
 }
 
-// NewHTTPTranslator returns the production translator (60s timeout per call —
-// generous headroom for long segments on slower models).
-func NewHTTPTranslator() *HTTPTranslator {
-	return &HTTPTranslator{client: netguard.Client(60 * time.Second)}
+// ModelInfo says whether a run's model takes the answer's JSON schema.
+// *Catalog implements it.
+type ModelInfo interface {
+	SchemaEnforced(ctx context.Context, tenantID int64, provider, model, baseModel string) bool
 }
 
-// WithUsageRecorder turns on token accounting. Separate from WithRecorder: the
-// debug ring is a dev tool, this is a ledger, and they are switched on in
-// different environments.
-func (t *HTTPTranslator) WithUsageRecorder(r aiusage.Recorder) *HTTPTranslator {
+// ErrNotLanguageModel is the refusal of a provider that is no language model
+// for the organization, such as its own integration after an update dropped
+// ai_engine. No retry fixes it: the engine needs another provider.
+var ErrNotLanguageModel = errors.New("not a language model")
+
+// requireLanguageModel refuses a provider that is no language model for
+// tenantID (ErrNotLanguageModel): neither a pre-installed one nor the
+// organization's own ai_engine integration. A failed lookup comes back
+// wrapped, so a missing integration still reads as extension.ErrNotInstalled.
+func (t *EngineClient) requireLanguageModel(ctx context.Context, tenantID int64, provider, refusal string) error {
+	if CanMachineTranslate(provider) {
+		return nil
+	}
+	if t.engines != nil {
+		ok, err := t.engines.IsOwnLanguageModel(ctx, tenantID, provider)
+		if err != nil {
+			return fmt.Errorf("provider %q: %w", provider, err)
+		}
+		if ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("provider %q %s: %w", provider, refusal, ErrNotLanguageModel)
+}
+
+func NewEngineClient(engines Engines, models ModelInfo) *EngineClient {
+	return &EngineClient{engines: engines, models: models}
+}
+
+// WithUsageRecorder turns on token accounting.
+func (t *EngineClient) WithUsageRecorder(r aiusage.Recorder) *EngineClient {
 	t.usage = r
 	return t
 }
 
 // recordUsage is a no-op when accounting is off, so the call sites stay flat.
-func (t *HTTPTranslator) recordUsage(ctx context.Context, provider, model string, u aiusage.Usage) {
+func (t *EngineClient) recordUsage(ctx context.Context, provider, model string, u aiusage.Usage) {
 	if t.usage != nil {
 		t.usage.Record(ctx, provider, model, u)
 	}
 }
 
-// WithRecorder enables the dev-only request/response capture (see
-// internal/llmdebug). Returns t for chaining at the wiring sites.
-func (t *HTTPTranslator) WithRecorder(r llmdebug.Recorder) *HTTPTranslator {
-	t.rec = r
-	return t
+// schemaEnforced reports whether the run's model takes the answer's JSON
+// schema; false with no model list.
+func (t *EngineClient) schemaEnforced(ctx context.Context, tenantID int64, provider, model, baseModel string) bool {
+	return t.models != nil && t.models.SchemaEnforced(ctx, tenantID, provider, model, baseModel)
 }
 
 // TranslateBatch translates rows in order, preserving index alignment (result
 // i is the translation of rows i). Blank inputs pass through as empty and are
 // never sent. The first provider error aborts everything.
 //
-// Rows are chunked into llmBatchSize-sized provider requests and
+// Rows are chunked into batch-sized provider requests (batchlimits.go) and
 // matched back by id. A segment the model omitted is retried once on its own;
 // if it's still missing the result stays empty, and the pipeline skips the row
 // rather than writing a blank translation over it.
-func (t *HTTPTranslator) TranslateBatch(ctx context.Context, cfg TranslateConfig, rows []TranslateInput) ([]TranslateResult, error) {
-	if !CanMachineTranslate(cfg.Provider) {
-		return nil, fmt.Errorf("provider %q cannot be used as an AI translator", cfg.Provider)
+func (t *EngineClient) TranslateBatch(ctx context.Context, cfg TranslateConfig, rows []TranslateInput) ([]TranslateResult, error) {
+	if err := t.requireLanguageModel(ctx, cfg.TenantID, cfg.Provider, "cannot be used as an AI translator"); err != nil {
+		return nil, err
 	}
 	out := make([]TranslateResult, len(rows))
 	pos := make(map[string]int, len(rows))
@@ -204,16 +250,24 @@ func (t *HTTPTranslator) TranslateBatch(ctx context.Context, cfg TranslateConfig
 		return out, nil
 	}
 
+	cfg.SchemaEnforced = t.schemaEnforced(ctx, cfg.TenantID, cfg.Provider, cfg.Model, cfg.BaseModel)
 	system := systemPrompt(cfg)
 	cc := callConfig{
-		provider: cfg.Provider, model: cfg.Model, apiKey: cfg.APIKey,
-		baseURL: cfg.BaseURL, kind: llmdebug.KindMT, mode: ModeMT, settings: cfg.Settings,
+		tenantID: cfg.TenantID, provider: cfg.Provider, model: cfg.Model, baseModel: cfg.BaseModel, apiKey: cfg.APIKey,
+		baseURL: cfg.BaseURL, kind: llmdebug.KindMT, mode: ModeMT, settings: cfg.Settings, document: cfg.Document,
 	}
-	apply := func(item batchItem, raw json.RawMessage) {
-		out[pos[item.ID]] = parseTargetOutput(string(raw))
+	// A placeholder translation is refused, and so asked for again.
+	apply := func(item batchItem, raw json.RawMessage) bool {
+		i := pos[item.ID]
+		res, ok := parseTargetOutput(string(raw))
+		if !ok || placeholderText(rows[i].Text, res.Text) {
+			return false
+		}
+		out[i] = res
+		return true
 	}
 
-	missing, err := t.runBatches(ctx, cc, system, chunkBatches(items, batchItemContent), apply)
+	missing, err := t.runBatches(ctx, cc, system, chunkBatches(items, batchItemContent, cfg.Settings.batchLimits()), apply)
 	if err != nil {
 		return nil, err
 	}
@@ -252,27 +306,65 @@ func translateContent(r TranslateInput) json.RawMessage {
 
 // parseTargetOutput extracts the translation from one per-segment object.
 // Expected shape is {"target": string}; tolerates fences/preamble via
-// extractJSONObject and falls back to the raw text when the contract wasn't
-// followed — a chatty model should still translate rather than fail the batch.
-func parseTargetOutput(raw string) TranslateResult {
+// extractJSONObject. A reply that is not JSON at all is taken as the
+// translation itself: a chatty model should still translate rather than fail
+// the batch. A JSON reply without a string "target" (malformed, cut off, or
+// another shape) is no answer.
+func parseTargetOutput(raw string) (TranslateResult, bool) {
 	if payload := extractJSONObject(raw); payload != "" {
 		var p struct {
 			Target *string `json:"target"`
 		}
 		if json.Unmarshal([]byte(payload), &p) == nil && p.Target != nil {
-			return TranslateResult{Text: strings.TrimSpace(*p.Target)}
+			return TranslateResult{Text: strings.TrimSpace(*p.Target)}, true
 		}
 	}
-	return TranslateResult{Text: strings.TrimSpace(raw)}
+	if looksLikeJSON(raw) {
+		return TranslateResult{}, false
+	}
+	return TranslateResult{Text: strings.TrimSpace(raw)}, true
 }
 
-// callConfig is the provider-agnostic transport config for one completion
-// call — shared by translate (AI-as-MT) and predict (LLM QE+APE).
-// kind labels the call for the dev debug recorder (llmdebug.Kind*).
-// maxTokens scales Anthropic's required output cap with the batch
-// size; 0 uses the single-response default.
+// looksLikeJSON reports whether raw, past a markdown fence, is JSON or the
+// start of a JSON object or array of objects: `{"` or `[{"`, spaces allowed
+// between. A reply that opens with a placeholder (`{name} éléments`,
+// `[{0}] éléments`) or a bracketed tag (`[Draft] rapport`) is plain text.
+func looksLikeJSON(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "```") {
+		s = strings.TrimPrefix(s, "```")
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+			s = s[nl+1:]
+		} else {
+			s = ""
+		}
+		s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "```"))
+	}
+	if len(s) < 2 || (s[0] != '{' && s[0] != '[') {
+		return false // a bare "2024" is valid JSON, and a fine translation
+	}
+	if json.Valid([]byte(s)) {
+		return true
+	}
+	next := strings.TrimLeft(s[1:], " \t\r\n")
+	if s[0] == '[' {
+		if !strings.HasPrefix(next, "{") {
+			return false
+		}
+		next = strings.TrimLeft(next[1:], " \t\r\n")
+	}
+	return strings.HasPrefix(next, `"`)
+}
+
+// callConfig is the provider-agnostic config for one completion call —
+// shared by translate (AI-as-MT) and predict (LLM QE+APE). kind labels the
+// call in the LLM log (llmdebug.Kind*). maxTokens is the output cap sized for
+// the batch's answer; 0 uses the single-response default.
 type callConfig struct {
+	tenantID                               int64
 	provider, model, apiKey, baseURL, kind string
+	// baseModel is the OpenAI model behind an Azure deployment.
+	baseModel string
 	// mode is the output mode the reply must satisfy (ModeMT / ModeQE /
 	// ModeAPE). It selects the JSON schema sent to the provider. Carried
 	// separately from kind: kind labels the call for the debug recorder, and
@@ -288,39 +380,9 @@ type callConfig struct {
 	// two, retry the third.
 	segments int
 	retry    bool
-}
 
-// outputSchema is the JSON schema for this call's replies, or nil when the
-// model can't take one (the prose contract carries it alone then).
-func (cc callConfig) outputSchema(resolvedModel string) map[string]any {
-	if !SupportsStructuredOutput(cc.provider, resolvedModel) {
-		return nil
-	}
-	return ResultsSchema(cc.mode)
-}
-
-// resolveModel is the model a request will actually name: the configured one,
-// or the provider's default when it is blank.
-//
-// Everything that must agree about "which model" goes through this — the
-// outbound body, and the system prompt's decision about whether the provider
-// will enforce a schema. Two spellings of the default could leave a prompt
-// omitting the format instructions for a request that carries no schema.
-func resolveModel(provider, model string) string {
-	return orDefault(model, defaultModelFor(provider))
-}
-
-// complete issues one system+user chat completion against the configured
-// provider and returns the model's text output.
-func (t *HTTPTranslator) complete(ctx context.Context, cc callConfig, system, user string) (string, error) {
-	switch cc.provider {
-	case ProviderOpenAI:
-		return t.openAI(ctx, cc, system, user)
-	case ProviderClaude:
-		return t.claude(ctx, cc, system, user)
-	default:
-		return "", fmt.Errorf("unknown provider %q", cc.provider)
-	}
+	// document is the run's read-only context; each batch gets its share.
+	document Document
 }
 
 // systemPrompt combines the engine's instruction text with the batched MT
@@ -331,23 +393,6 @@ func systemPrompt(cfg TranslateConfig) string {
 	return translateInstruction(cfg) + translateSuffix(cfg)
 }
 
-// SchemaEnforced reports whether the provider will constrain this request's
-// reply to ResultsSchema, which decides how much of the contract the prompt
-// still has to spell out.
-//
-// An unknown model is assumed to take one. That case is the prompt editor,
-// which previews a prompt no engine is attached to yet: assuming otherwise
-// prints the legacy prose contract beside the schema that replaced it, and
-// every current model would be shown a block it never receives. Every runtime
-// caller has a model — an LLM engine row cannot be saved without one — so this
-// only ever decides what the preview says.
-func SchemaEnforced(provider, model string) bool {
-	if strings.TrimSpace(model) == "" && strings.TrimSpace(provider) == "" {
-		return true
-	}
-	return SupportsStructuredOutput(provider, resolveModel(provider, model))
-}
-
 // translateInstruction is the tenant's own text with the language tokens
 // resolved, or the built-in stand-in when an engine carries none.
 func translateInstruction(cfg TranslateConfig) string {
@@ -355,7 +400,7 @@ func translateInstruction(cfg TranslateConfig) string {
 	if instruction == "" {
 		instruction = "You are a professional translator."
 	}
-	return substituteLanguages(instruction, cfg.SourceLang, cfg.TargetLang)
+	return substituteVariables(instruction, cfg.SourceLang, cfg.TargetLang, cfg.Vars)
 }
 
 // translateSuffix is everything the platform appends to the instruction: the
@@ -371,189 +416,5 @@ func translateSuffix(cfg TranslateConfig) string {
 func translateFormats(cfg TranslateConfig) promptFormats {
 	return batchFormats(
 		`"target": string`,
-		SchemaEnforced(cfg.Provider, cfg.Model))
-}
-
-func (t *HTTPTranslator) openAI(ctx context.Context, cc callConfig, system, user string) (string, error) {
-	base := orDefault(cc.baseURL, "https://api.openai.com")
-	model := resolveModel(ProviderOpenAI, cc.model)
-	payload := map[string]any{
-		"model": model,
-		"messages": []map[string]string{
-			{"role": "system", "content": system},
-			{"role": "user", "content": user},
-		},
-	}
-	// Sets temperature: 0 by default, then overlays the provider config's
-	// settings.
-	cc.settings.applyOpenAI(payload, model)
-	if schema := cc.outputSchema(model); schema != nil {
-		payload["response_format"] = openAISchemaFormat(schema)
-	}
-	body, err := jsonutil.MarshalNoEscape(payload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	SetOpenAIAuth(req, cc.apiKey, base)
-	req.Header.Set("Content-Type", "application/json")
-
-	start := time.Now()
-	raw, status, err := t.do(req, cc.provider)
-	t.record(ctx, cc, req.URL.String(), body, raw, status, err, time.Since(start), system, user)
-	if err != nil {
-		return "", err
-	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", fmt.Errorf("decode openai response: %w", err)
-	}
-	// Recorded before the no-choices check below: the tokens were spent whether
-	// or not the reply was usable.
-	t.recordUsage(ctx, cc.provider, model, aiusage.Usage{
-		InputTokens: parsed.Usage.PromptTokens, OutputTokens: parsed.Usage.CompletionTokens,
-	})
-	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("openai returned no choices")
-	}
-	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
-}
-
-func (t *HTTPTranslator) claude(ctx context.Context, cc callConfig, system, user string) (string, error) {
-	base := orDefault(cc.baseURL, "https://api.anthropic.com")
-	model := resolveModel(ProviderClaude, cc.model)
-	maxTokens := cc.maxTokens
-	if maxTokens <= 0 {
-		maxTokens = batchMaxTokens(1, cc.settings.thinkingEnabled(cc.provider, model))
-	}
-	payload := map[string]any{
-		"model":  model,
-		"system": system,
-		"messages": []map[string]string{
-			{"role": "user", "content": user},
-		},
-	}
-	// Sets max_tokens (batch-derived unless the config pins one) plus thinking,
-	// effort and any sampling knobs the model accepts.
-	cc.settings.applyClaude(payload, model, maxTokens)
-	if schema := cc.outputSchema(model); schema != nil {
-		setClaudeOutputFormat(payload, schema)
-	}
-	body, err := jsonutil.MarshalNoEscape(payload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/messages", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("x-api-key", cc.apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("Content-Type", "application/json")
-
-	start := time.Now()
-	raw, status, err := t.do(req, cc.provider)
-	t.record(ctx, cc, req.URL.String(), body, raw, status, err, time.Since(start), system, user)
-	if err != nil {
-		return "", err
-	}
-	var parsed struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Usage struct {
-			InputTokens  int64 `json:"input_tokens"`
-			OutputTokens int64 `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", fmt.Errorf("decode claude response: %w", err)
-	}
-	t.recordUsage(ctx, cc.provider, model, aiusage.Usage{
-		InputTokens: parsed.Usage.InputTokens, OutputTokens: parsed.Usage.OutputTokens,
-	})
-	var sb strings.Builder
-	for _, c := range parsed.Content {
-		if c.Type == "text" {
-			sb.WriteString(c.Text)
-		}
-	}
-	return strings.TrimSpace(sb.String()), nil
-}
-
-// do executes req and returns the body and status, mapping transport failures
-// and non-2xx responses to a *ProviderError classified by kind so callers can
-// turn it into an actionable, client-safe message. The raw body is returned
-// even on error so the debug recorder can show what the provider actually said
-// (status 0 = transport failure, no response).
-func (t *HTTPTranslator) do(req *http.Request, provider string) ([]byte, int, error) {
-	resp, err := t.client.Do(req)
-	if err != nil {
-		// A canceled context (a user's Stop, a deleted job) keeps its cause in
-		// the chain, so the run reads as stopped, not as the provider failing.
-		if req.Context().Err() != nil {
-			return nil, 0, fmt.Errorf("%s: request failed: %w", provider, err)
-		}
-		return nil, 0, &ProviderError{Provider: provider, Kind: ProviderErrUnreachable, Detail: err.Error()}
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return raw, resp.StatusCode, nil
-	}
-	msg, code := parseProviderError(raw)
-	pe := &ProviderError{Provider: provider, Status: resp.StatusCode, Detail: msg, Code: code}
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		pe.Kind = ProviderErrAuth
-	case code == "insufficient_quota":
-		pe.Kind = ProviderErrQuota
-	case resp.StatusCode == http.StatusTooManyRequests:
-		pe.Kind = ProviderErrRateLimit
-	default:
-		pe.Kind = ProviderErrProvider
-	}
-	return raw, resp.StatusCode, pe
-}
-
-// parseProviderError extracts the human-readable message and error code from an
-// OpenAI/Anthropic error body ({"error":{"message","code","type"}}), falling
-// back to the raw (truncated) body when it isn't the expected shape.
-func parseProviderError(raw []byte) (message, code string) {
-	var p struct {
-		Error struct {
-			Message string `json:"message"`
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(raw, &p) == nil && p.Error.Message != "" {
-		code = p.Error.Code
-		if code == "" {
-			code = p.Error.Type
-		}
-		return truncate(strings.TrimSpace(p.Error.Message), 300), truncate(code, 64)
-	}
-	return truncate(strings.TrimSpace(string(raw)), 300), ""
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
+		cfg.SchemaEnforced, cfg.Document.active())
 }

@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { login, authHeaders, createIsolatedCATJob, segmentEditor } from "./helpers";
+import { login, authHeaders, createIsolatedCATJob, segmentEditor, deleteProjectForGood } from "./helpers";
 
 // A closed row's translation is drawn as the editor that replaces it, so one
 // click opens the row AND puts the caret where the user clicked: in the
@@ -76,7 +76,7 @@ test.describe("Click to caret in the CAT editor", () => {
 
   test.afterEach(async ({ request, page }) => {
     const headers = await authHeaders(page).catch(() => ({}));
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 

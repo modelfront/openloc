@@ -1,5 +1,6 @@
 import { useQueries, useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { ApiError, getEditorIndex, getEditorRefs, getEditorRows, searchEditor, type EditorRow, type EditorSearch } from '../api'
+import { ApiError, getEditorEdits, getEditorIndex, getEditorRefs, getEditorRows, searchEditor, type EditorEditor, type EditorRow, type EditorSearch } from '../api'
+import type { RowEdit } from '../lib/segment-filters'
 import { queryKeys } from '../lib/query-keys'
 import { indexLookup, toIndexData, type IndexRow } from '../lib/editor-index'
 import type { EditorId } from '../lib/editor-scope'
@@ -70,6 +71,30 @@ export function useEditorPages(editorId: EditorId, rows: readonly IndexRow[] | u
   })
 }
 
+/**
+ * Text of the rows a sorted grid shows at these display positions, by
+ * segment id. A page is a slice of `order`, the grid's rows as it shows them,
+ * so a screen of sorted rows costs a page or two, as in document order.
+ * Nothing loads without an order.
+ */
+export function useEditorSortedPages(
+  editorId: EditorId, rows: readonly IndexRow[] | undefined, order: readonly number[] | null, positions: Iterable<number>,
+) {
+  const pages = rows && order ? pagesFor(positions) : []
+  return useQueries({
+    queries: pages.map(page => {
+      const slice = order!.slice(page * EDITOR_PAGE_SIZE, (page + 1) * EDITOR_PAGE_SIZE).map(i => rows![i])
+      return {
+        queryKey: queryKeys.job.editorSortedPage(editorId, editorPageKey(slice)),
+        queryFn: () => getEditorRows(editorId, slice.map(r => r.segmentId)),
+        enabled: slice.length > 0,
+        staleTime: PAGE_STALE_MS,
+      }
+    }),
+    combine: combineRows,
+  })
+}
+
 /** The query of one page of rows of this index. */
 function editorPageQuery(editorId: EditorId, rows: readonly IndexRow[], page: number) {
   const slice = rows.slice(page * EDITOR_PAGE_SIZE, (page + 1) * EDITOR_PAGE_SIZE)
@@ -96,7 +121,9 @@ export async function refetchIndexWithPages(queryClient: QueryClient, editorId: 
   const data = toIndexData(await getEditorIndex(editorId))
   const shown = queryClient.getQueryCache()
     .findAll({ queryKey: queryKeys.job.editorRows(editorId), type: 'active' })
-    .map(q => q.queryKey[3] as number)
+    .map(q => q.queryKey[3])
+    // A sorted grid's pages are keyed on their segments alone.
+    .filter((page): page is number => typeof page === 'number')
   const pages = shown.length ? new Set([...shown, Math.max(...shown) + 1]) : new Set<number>()
   await Promise.all([...pages].map(page => {
     const query = editorPageQuery(editorId, data.rows, page)
@@ -138,6 +165,30 @@ export function useEditorRefs(editorId: EditorId, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.job.editorRefs(editorId),
     queryFn: () => getEditorRefs(editorId),
+    enabled,
+  })
+}
+
+/** The job's last human edits by segment id, and the people who made them. */
+export interface EditorEditsData {
+  bySegment: ReadonlyMap<number, RowEdit>
+  editors: EditorEditor[]
+}
+
+/**
+ * Who last edited each row by hand, for the Edited by and Edited date
+ * filters. Loaded only while `enabled`: the server reads the history of every
+ * row. Under the editor prefix, so it refreshes with the search and index.
+ */
+export function useEditorEdits(editorId: EditorId, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.job.editorEdits(editorId),
+    queryFn: async (): Promise<EditorEditsData> => {
+      const e = await getEditorEdits(editorId)
+      const bySegment = new Map<number, RowEdit>()
+      e.segment_ids.forEach((id, i) => bySegment.set(id, { userId: e.user_ids[i], at: Date.parse(e.edited_at[i]) }))
+      return { bySegment, editors: e.editors }
+    },
     enabled,
   })
 }

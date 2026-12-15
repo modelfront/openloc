@@ -20,16 +20,6 @@ import (
 	"openloc/internal/testutil"
 )
 
-// verdictTester fails every key except "good-key", with no network call.
-type verdictTester struct{}
-
-func (verdictTester) Test(_ context.Context, _, apiKey, _ string) error {
-	if apiKey == "good-key" {
-		return nil
-	}
-	return errors.New("invalid API key (status 401)")
-}
-
 // errorField decodes the error body's field tag and message.
 func errorField(t *testing.T, rec *httptest.ResponseRecorder) (field, message string) {
 	t.Helper()
@@ -67,7 +57,7 @@ func keyFailureRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
 // A failed key check logs a masked key so support can tell what was pasted;
 // a passing check logs nothing. Covers both create and update.
 func TestIntegrationFailedKeyCheckLogsMaskedKey(t *testing.T) {
-	_, q, cleanup := testutil.SetupTestDB(t)
+	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
 	tenant := testutil.SeedTenant(t, q, "KeyLogTenant")
@@ -78,7 +68,10 @@ func TestIntegrationFailedKeyCheckLogsMaskedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := ai.NewHandler(q, enc, verdictTester{}, ai.NewCatalog(nil, nil, ai.DefaultModelLimit))
+	// The integration fails every key but "good-key" with an error that is no
+	// vendor verdict, so the user is told to check the endpoint.
+	engines := &keyEngines{good: map[string]bool{"good-key": true}, refusal: errors.New("invalid API key (status 401)")}
+	h := ai.NewHandler(q, pool, enc, nil, ai.NewCatalog(engines, nil, ai.DefaultModelLimit))
 
 	call := func(method string, fn http.HandlerFunc, params map[string]string, body string) *httptest.ResponseRecorder {
 		t.Helper()

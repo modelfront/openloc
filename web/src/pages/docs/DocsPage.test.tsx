@@ -1,7 +1,9 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AUTO_FORMAT, setDateTimeFormat } from '@/lib/datetime-format'
+import { runInBrowserZone } from '@/test/browser-zone'
 import type { DocPage, DocSection } from '@/types/productdocs'
 
 const api = vi.hoisted(() => ({
@@ -81,6 +83,13 @@ describe('DocsPage', () => {
     expect(api.getDocsTree).toHaveBeenCalledWith('/docs')
   })
 
+  it('shows no tagline and no section summaries on the home page', async () => {
+    renderAt('/docs')
+    await screen.findByTestId('docs-home')
+    expect(screen.queryByText('How OpenLoc works, one topic at a time.')).toBeNull()
+    expect(screen.queryByText('How-to.')).toBeNull()
+  })
+
   it('lists the home page sections under "On this page"', async () => {
     renderAt('/docs')
     const toc = await screen.findByRole('navigation', { name: 'On this page' })
@@ -94,6 +103,12 @@ describe('DocsPage', () => {
     expect(await screen.findByTestId('docs-section')).toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Docs/Guides')
     expect(api.getDocPage).not.toHaveBeenCalled()
+  })
+
+  it('shows no summary line on a section page', async () => {
+    renderAt('/docs/guides')
+    await screen.findByTestId('docs-section')
+    expect(screen.queryByText('How-to.')).toBeNull()
   })
 
   it('names the section in the browser tab', async () => {
@@ -145,5 +160,17 @@ describe('formatDocDate', () => {
     expect(formatDocDate('2026-09-08')).toMatch(/8/)
     expect(formatDocDate('2026-09-08')).toMatch(/2026/)
     expect(formatDocDate('garbage')).toBe('garbage')
+  })
+
+  // The browser in Berlin, the app's zone behind it: a page updated on
+  // 7 December still reads 7 December.
+  describe('with an app zone west of the browser', () => {
+    runInBrowserZone('Europe/Berlin')
+    afterEach(() => setDateTimeFormat(AUTO_FORMAT))
+
+    it.each(['America/New_York', 'Pacific/Pago_Pago'])('keeps the day in %s', zone => {
+      setDateTimeFormat({ date_format: 'dmy', time_format: '24h', time_zone: zone })
+      expect(formatDocDate('2026-12-07')).toBe('07/12/2026')
+    })
   })
 })

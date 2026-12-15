@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,10 +10,30 @@ import (
 	"openloc/internal/testutil"
 )
 
+// TestIntegrationMCPWritesRespectTheCurrentTask runs the task-guard cases on
+// one fixture.
+func TestIntegrationMCPWritesRespectTheCurrentTask(t *testing.T) {
+	shared := newFixture(t)
+	t.Run("SaveDraftRespectsTheCurrentTask", func(t *testing.T) { saveDraftRespectsTheCurrentTask(t, shared) })
+	t.Run("ServiceWritesNeverReopen", func(t *testing.T) { serviceWritesNeverReopen(t, shared) })
+}
+
+// newTaskCase gives a case its own project A and job A on the shared fixture,
+// so each case's workflow steps and task stay its own.
+func newTaskCase(t *testing.T, shared *fixture, name string) *fixture {
+	t.Helper()
+	f := *shared
+	f.projectA = testutil.SeedProject(t, f.q, f.tenantA.ID, "Task "+name, "en", []string{"de"})
+	f.jobA = seedJobWithSegments(t, f.q, f.projectA.ID, name+".txt", "de", []string{
+		"Hello world", "Second segment", "Third segment",
+	})
+	return &f
+}
+
 // save_draft follows the editor's task rule without its reopen: a tool never
 // puts a completed task back in progress, even for an owner, and an errored
 // task takes no draft. The segment stays untouched either way.
-func TestIntegrationMCPSaveDraftRespectsTheCurrentTask(t *testing.T) {
+func saveDraftRespectsTheCurrentTask(t *testing.T, shared *fixture) {
 	cases := []struct {
 		name    string
 		status  string // status of the job's single task
@@ -22,9 +43,9 @@ func TestIntegrationMCPSaveDraftRespectsTheCurrentTask(t *testing.T) {
 		{name: "completed task", status: "completed", want: "completed"},
 		{name: "errored task", status: "in_progress", failJob: true, want: "error"},
 	}
-	for _, c := range cases {
+	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t)
+			f := newTaskCase(t, shared, fmt.Sprintf("draft-%d", i))
 			ctx := context.Background()
 			testutil.SeedWorkflow(t, f.q, f.projectA.SettingsProfileID, f.jobA.ID,
 				testutil.WorkflowStepSpec{Name: "Translate", Assignee: &f.ownerA.ID, Status: c.status})
@@ -64,8 +85,8 @@ func TestIntegrationMCPSaveDraftRespectsTheCurrentTask(t *testing.T) {
 // The write tools built on the shared services (here the batch draft) refuse
 // a completed task too, even for an owner: every tool call is marked as a
 // caller that never reopens, whatever the service passes.
-func TestIntegrationMCPServiceWritesNeverReopen(t *testing.T) {
-	f := newFixture(t)
+func serviceWritesNeverReopen(t *testing.T, shared *fixture) {
+	f := newTaskCase(t, shared, "batch")
 	ctx := context.Background()
 	testutil.SeedWorkflow(t, f.q, f.projectA.SettingsProfileID, f.jobA.ID,
 		testutil.WorkflowStepSpec{Name: "Translate", Assignee: &f.ownerA.ID, Status: "completed"})

@@ -1,5 +1,6 @@
 import { request } from './request'
 import { taskReopenedOf, type TaskReopenedFlag, type Translation } from './projects'
+import { recordSpellLanguage, type SpellLanguage } from '../lib/spellcheck-language'
 
 // --- Spell check (LanguageTool) ---
 
@@ -31,20 +32,26 @@ export interface SpellcheckSegmentResult {
 
 export interface SpellcheckJobResult {
   results: SpellcheckSegmentResult[]
-  /** Segments LanguageTool failed on (outage, rate limit, unsupported language). */
+  /** Segments LanguageTool failed on (outage, rate limit). */
   failed: number
+  /** The language the segments were checked in. */
+  language?: SpellLanguage
 }
 
 /**
  * Single-segment check — backs the live underlines while typing. With a job id
  * the server drops words in that job's project dictionary, so the underlines
- * agree with the review dialog.
+ * agree with the review dialog. Both checks record the language they ran in
+ * (recordSpellLanguage), which the editor's note reads.
  */
 export const checkSpelling = (text: string, language: string, jobId?: number) =>
-  request<{ matches: SpellMatch[] }>('/spellcheck', {
+  request<{ matches: SpellMatch[]; language?: SpellLanguage }>('/spellcheck', {
     method: 'POST',
     body: JSON.stringify({ text, language, ...(jobId !== undefined ? { job_id: jobId } : {}) }),
-  }).then(r => r.matches ?? [])
+  }).then(r => {
+    recordSpellLanguage(r.language)
+    return r.matches ?? []
+  })
 
 /**
  * Check one chunk of a job's translations. The caller chunks so it can render
@@ -64,7 +71,10 @@ export const checkJobSpelling = (
       ...(opts.includeLocked ? { include_locked: true } : {}),
     }),
     signal,
-  }).then(r => r.data)
+  }).then(r => {
+    recordSpellLanguage(r.data.language)
+    return r.data
+  })
 
 // --- Per-project dictionary (what "Ignore all" persists to) ---
 

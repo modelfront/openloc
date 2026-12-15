@@ -37,6 +37,7 @@ export interface SegmentExtras {
   qeLabel: string | null
   hasQA: boolean
   commentCount: number
+  hasNotes: boolean
 }
 
 export interface ExtrasTextWidths {
@@ -52,6 +53,8 @@ const ITEM_GAP = 4
 const QE_CHIP_PADDING = 16
 const QA_DOT = 8
 const COMMENT_CHIP_EXTRA = 8 + 2 + 12
+// An icon-only chip: px-1 each side and the 12px icon.
+const NOTE_CHIP_WIDTH = 8 + 12
 /** Slack for sub-pixel rounding, so a row that only just fits stays on one line. */
 const SLACK = 1
 
@@ -69,6 +72,7 @@ export function extrasContentWidth(e: SegmentExtras, w: ExtrasTextWidths): numbe
   if (e.qeLabel) items.push(w.chip(e.qeLabel) + QE_CHIP_PADDING)
   if (e.hasQA) items.push(QA_DOT)
   if (e.commentCount > 0) items.push(String(e.commentCount).length * widestDigit(w) + COMMENT_CHIP_EXTRA)
+  if (e.hasNotes) items.push(NOTE_CHIP_WIDTH)
   if (items.length === 0) return 0
   return items.reduce((n, x) => n + x, 0) + ITEM_GAP * (items.length - 1)
 }

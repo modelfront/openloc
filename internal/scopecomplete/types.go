@@ -13,6 +13,9 @@ const (
 	OutcomeBlocked = "blocked"
 	// OutcomeFailed: a step of the way refused or failed; Error says why.
 	OutcomeFailed = "failed"
+	// OutcomeHandedIn: a vendor's member handed the step in; it waits for
+	// the vendor's managers to deliver it.
+	OutcomeHandedIn = "handed_in"
 )
 
 // JobResult is what happened to one job.

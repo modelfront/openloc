@@ -1,5 +1,6 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { login, getSeedProjectId, createIsolatedCATJob, expectSelectionBarPins, openBulkPretranslate, openTaskSteps, setProjectWorkflowStepsViaAPI } from "./helpers";
+import { SEED_LINGUIST_NAME } from "../seed-identity";
+import { authHeaders, login, getSeedProjectId, createIsolatedCATJob, expectSelectionBarPins, openBulkPretranslate, openTaskSteps, setProjectWorkflowStepsViaAPI, deleteProjectForGood } from "./helpers";
 
 // Bulk actions on the project page's Tasks tab: selecting task cells reveals
 // the bar above the matrix; Apply TM / Apply MT queue the selection in one
@@ -7,8 +8,15 @@ import { login, getSeedProjectId, createIsolatedCATJob, expectSelectionBarPins, 
 // useBulkJobActions). These run on the
 // page's step sections: each job once, holding its current task.
 test.describe("Bulk job actions", () => {
+  let projectIds: number[] = [];
+
   test.beforeEach(async ({ page }) => {
     await login(page);
+  });
+  test.afterEach(async ({ request, page }) => {
+    const headers = await authHeaders(page).catch(() => ({}));
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
+    projectIds = [];
   });
 
   // Row select boxes in order: Demo Project's de/es/fr jobs all sit at
@@ -18,7 +26,7 @@ test.describe("Bulk job actions", () => {
   /** The job id behind a row select box (`task-select-job:<id>`). */
   const jobIdOf = async (cell: Locator) => (await cell.getAttribute("data-testid"))!.replace("task-select-job:", "");
 
-  test("selecting tasks reveals the bar with a live count; Clear dismisses it", async ({ page }) => {
+  test("selecting tasks reveals the bar with a live count and every job action; a step header selects its tasks; Clear dismisses it", async ({ page }) => {
     const projectId = await getSeedProjectId(page, "Demo Project");
     await page.goto(`/projects/${projectId}`);
     await openTaskSteps(page);
@@ -39,6 +47,36 @@ test.describe("Bulk job actions", () => {
     await expect(bar).toHaveCount(0);
     await expect(cells(page).nth(0)).not.toBeChecked();
     await expect(cells(page).nth(2)).not.toBeChecked();
+
+    // A step header selects every task of that step: all jobs sit at Translation.
+    const jobCount = await page.locator('[data-testid^="task-row-job:"]').count();
+    await page.locator('[data-testid^="task-select-all-"]').first().click();
+    await expect(page.getByTestId("bulk-selected-count")).toHaveText(`${jobCount} tasks selected`);
+    await page.getByTestId("bulk-clear-selection").click();
+    await expect(bar).toHaveCount(0);
+
+    // With one task selected the bar offers every job action. The Pre-translate
+    // menu is checked last: it stays open.
+    await cells(page).nth(0).click();
+    for (const id of [
+      "bulk-download-btn",
+      "bulk-pretranslate-btn",
+      "bulk-complete-btn",
+      "bulk-assign-btn",
+      "bulk-deadline-btn",
+      "bulk-clear-btn",
+      "bulk-delete-btn",
+    ]) {
+      await expect(page.getByTestId(id)).toBeVisible();
+    }
+    // Stop only appears for jobs with a pipeline run in flight; the seed
+    // project's jobs are idle, so the bar must not offer it.
+    await expect(page.getByTestId("bulk-stop-btn")).toHaveCount(0);
+    // Apply TM / Apply MT live in the Pre-translate menu.
+    await expect(await openBulkPretranslate(page, "tm")).toBeVisible();
+    await expect(page.getByTestId("bulk-apply-mt-btn")).toBeVisible();
+    // QP+APE is a workflow step, not a project-page bulk action.
+    await expect(page.getByTestId("bulk-apply-predict-btn")).toHaveCount(0);
   });
 
   test("the bar stays solid and flush under the header while the task list scrolls, with square top corners", async ({ page }) => {
@@ -49,6 +87,119 @@ test.describe("Bulk job actions", () => {
     await openTaskSteps(page);
     await cells(page).nth(0).click();
     await expectSelectionBarPins(page, page.getByTestId("bulk-actions-bar"));
+  });
+
+  test("the Assign menu stays inside a short window and scrolls to every name", async ({ page }) => {
+    // A short window, so the list of names is taller than the room it has. The
+    // click on a task leaves the bar near the window's bottom edge, with a
+    // thin strip under the Assign button and most of the window above it.
+    const windowHeight = 420;
+    await page.setViewportSize({ width: 1280, height: windowHeight });
+    const projectId = await getSeedProjectId(page, "Demo Project");
+    await page.goto(`/projects/${projectId}`);
+    await openTaskSteps(page);
+    await cells(page).nth(0).click();
+    await page.getByTestId("bulk-assign-btn").click();
+    await expect(page.locator('[data-testid^="bulk-assign-user-"]').first()).toBeVisible();
+
+    const menu = page.locator('[data-slot="dropdown-menu-content"]');
+    // Polled: the menu grows into place as it opens.
+    await expect.poll(async () => {
+      const box = (await menu.boundingBox())!;
+      return box.y >= 0 && box.y + box.height <= windowHeight;
+    }).toBe(true);
+    // The search box is a fixed header; the names scroll in the list under it.
+    const list = menu.locator('[data-slot="dropdown-menu-list"]');
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight), "the names must not all fit, or this test proves nothing").toBe(true);
+    expect(await menu.evaluate(el => el.scrollHeight > el.clientHeight), "the menu itself must not scroll").toBe(false);
+
+    const names = menu.getByRole("menuitem");
+    // The menu opens on the side of the button that has room. The other specs
+    // add vendors while this one runs, so the last row is a one-line name or a
+    // name with its reason line: the list holds two rows of either kind.
+    // Layout sizes, which the opening zoom does not scale.
+    await expect.poll(() => list.evaluate(el => {
+      const rows = el.querySelectorAll<HTMLElement>('[role="menuitem"]');
+      return el.clientHeight / rows[rows.length - 1].offsetHeight;
+    }), "the menu must open where it has room, not squeeze into the strip under its button").toBeGreaterThanOrEqual(2);
+    await names.last().scrollIntoViewIfNeeded();
+    await expect(names.last()).toBeInViewport({ ratio: 1 });
+    // The search box stays at the top of the menu, and the list starts under it.
+    expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    const search = page.getByTestId("bulk-assign-menu-search");
+    await expect(search).toBeInViewport({ ratio: 1 });
+    const searchBox = (await search.boundingBox())!;
+    const fromMenuTop = searchBox.y - (await menu.boundingBox())!.y;
+    expect(fromMenuTop).toBeGreaterThanOrEqual(0);
+    expect(fromMenuTop).toBeLessThan(16);
+    expect((await list.boundingBox())!.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
+
+    await names.first().scrollIntoViewIfNeeded();
+    await expect(names.first()).toBeInViewport({ ratio: 1 });
+  });
+
+  test("typing in the Assign menu's search keeps only the matching names, and Enter picks the match", async ({ page }) => {
+    const projectId = await getSeedProjectId(page, "Demo Project");
+    await page.goto(`/projects/${projectId}`);
+    await openTaskSteps(page);
+    await cells(page).nth(0).click();
+    await page.getByTestId("bulk-assign-btn").click();
+    const menu = page.getByTestId("bulk-assign-menu");
+    const names = menu.getByRole("menuitem");
+    const vendorsHeading = menu.getByText("Vendors", { exact: true });
+    const vendorsLine = menu.locator('[data-slot="dropdown-menu-separator"]');
+    await expect(page.locator('[data-testid^="bulk-assign-vendor-"]').first()).toBeVisible();
+    await expect(vendorsHeading).toBeVisible();
+    await expect(vendorsLine).toBeVisible();
+    const all = await names.count();
+    expect(all).toBeGreaterThan(2);
+
+    const search = page.getByTestId("bulk-assign-menu-search");
+    await search.fill(SEED_LINGUIST_NAME.slice(0, 5).toLowerCase());
+    await expect(names).toHaveCount(1);
+    await expect(names).toContainText(SEED_LINGUIST_NAME);
+    // With no vendor among the matches, the Vendors heading and its line leave too.
+    await expect(vendorsHeading).toBeHidden();
+    await expect(vendorsLine).toBeHidden();
+
+    await search.fill("no such person");
+    await expect(names).toHaveCount(0);
+    await expect(menu).toContainText("No matches");
+
+    await search.fill("");
+    await expect(names).toHaveCount(all);
+
+    // Enter picks the highlighted match, which opens the confirmation for that person; nothing is written.
+    await search.fill(SEED_LINGUIST_NAME);
+    await search.press("Enter");
+    await expect(page.getByTestId("assign-confirm-who")).toContainText(SEED_LINGUIST_NAME);
+  });
+
+  test("the Assign confirmation keeps a long file name and its due date inside the window", async ({ page }) => {
+    // A name far wider than the confirmation window, with nowhere to wrap.
+    const fileName = `assign-confirm-${"long-file-name-".repeat(8)}${Date.now()}.txt`;
+    const job = await createIsolatedCATJob(page, {
+      onCreated: id => projectIds.push(id),
+      fileName,
+      content: "Hello world",
+      qaProfile: null,
+    });
+    await page.goto(`/projects/${job.projectId}`);
+    await openTaskSteps(page);
+    await cells(page).nth(0).click();
+    await page.getByTestId("bulk-assign-btn").click();
+    await page.locator('[data-testid^="bulk-assign-user-"]').first().click();
+
+    const dialog = page.locator('[data-slot="alert-dialog-content"]');
+    const task = page.getByTestId("assign-confirm-tasks").getByRole("listitem");
+    await expect(task).toContainText(fileName);
+    const due = task.getByTestId("deadline-pill");
+    await expect(due).toHaveText("No due date");
+    // Polled: the window grows into place as it opens.
+    await expect.poll(async () => {
+      const edge = async (l: Locator) => { const b = (await l.boundingBox())!; return b.x + b.width; };
+      return { list: (await edge(task)) <= (await edge(dialog)), due: (await edge(due)) <= (await edge(task)) };
+    }, "the task line, and the due date in it, must end inside the confirmation window").toEqual({ list: true, due: true });
   });
 
   test("bulk Apply MT queues exactly the selected tasks' jobs in one request", async ({ page }) => {
@@ -72,45 +223,6 @@ test.describe("Bulk job actions", () => {
     expect(body.phase).toBe("mt");
     expect(body.job_ids.map(String).sort()).toEqual([...selectedJobIds].sort());
     await expect(page.getByText(/Apply MT: 2 job\(s\) queued/)).toBeVisible({ timeout: 30_000 });
-  });
-
-  test("a step header selects every task of that step", async ({ page }) => {
-    const projectId = await getSeedProjectId(page, "Demo Project");
-    await page.goto(`/projects/${projectId}`);
-    await openTaskSteps(page);
-    const rows = page.locator('[data-testid^="task-row-job:"]');
-    await expect(rows.first()).toBeVisible();
-    const jobCount = await rows.count();
-
-    await page.locator('[data-testid^="task-select-all-"]').first().click();
-    await expect(page.getByTestId("bulk-selected-count")).toHaveText(`${jobCount} tasks selected`);
-  });
-
-  test("the bar exposes every job action (incl. Complete, Clear, Delete)", async ({ page }) => {
-    const projectId = await getSeedProjectId(page, "Demo Project");
-    await page.goto(`/projects/${projectId}`);
-    await openTaskSteps(page);
-    await cells(page).nth(0).click();
-
-    for (const id of [
-      "bulk-download-btn",
-      "bulk-pretranslate-btn",
-      "bulk-complete-btn",
-      "bulk-assign-btn",
-      "bulk-deadline-btn",
-      "bulk-clear-btn",
-      "bulk-delete-btn",
-    ]) {
-      await expect(page.getByTestId(id)).toBeVisible();
-    }
-    // Apply TM / Apply MT live in the Pre-translate menu.
-    await expect(await openBulkPretranslate(page, "tm")).toBeVisible();
-    await expect(page.getByTestId("bulk-apply-mt-btn")).toBeVisible();
-    // QP+APE is a workflow step, not a project-page bulk action.
-    await expect(page.getByTestId("bulk-apply-predict-btn")).toHaveCount(0);
-    // Stop only appears for jobs with a pipeline run in flight; the seed
-    // project's jobs are idle, so the bar must not offer it.
-    await expect(page.getByTestId("bulk-stop-btn")).toHaveCount(0);
   });
 
   test("bulk Delete removes the selected jobs", async ({ page }) => {

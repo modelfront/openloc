@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="fr"
+       xmlns:mtc="urn:oasis:names:tc:xliff:matches:2.0"
+       xmlns:slr="urn:oasis:names:tc:xliff:sizerestriction:2.0"
+       xmlns:fs="urn:oasis:names:tc:xliff:fs:2.0">
+  <file id="f1" original="app/strings.json">
+    <slr:profiles generalProfile="xliff:codepoints" storageProfile="xliff:utf8"/>
+    <notes>
+      <note id="n1">File-wide note</note>
+    </notes>
+    <unit id="greeting" name="home.greeting" slr:sizeRestriction="20">
+      <notes>
+        <note category="description">Shown on the home page</note>
+      </notes>
+      <segment id="s1" state="translated" subState="acme:checked">
+        <source>Hello</source>
+        <target>Bonjour</target>
+      </segment>
+    </unit>
+    <group id="login" name="login">
+      <notes><note>Sign-in screen</note></notes>
+      <unit id="login.title">
+        <mtc:matches>
+          <mtc:match ref="#s1" similarity="80">
+            <source>Sign up</source>
+            <target>Inscription</target>
+          </mtc:match>
+        </mtc:matches>
+        <segment>
+          <source>Sign in</source>
+        </segment>
+      </unit>
+      <group id="hidden" translate="no">
+        <unit id="login.debug">
+          <segment><source>Debug only</source></segment>
+        </unit>
+      </group>
+      <unit id="login.internal" translate="no">
+        <segment><source>Internal</source></segment>
+      </unit>
+    </group>
+    <unit id="intro">
+      <segment id="a" state="initial">
+        <source>First sentence.</source>
+      </segment>
+      <ignorable>
+        <source> </source>
+      </ignorable>
+      <segment id="b" state="reviewed">
+        <source>Second sentence.</source>
+        <target>Deuxième phrase.</target>
+      </segment>
+      <segment state="final">
+        <source>Third sentence.</source>
+        <target>Troisième phrase.</target>
+      </segment>
+    </unit>
+    <unit id="codes">
+      <originalData>
+        <data id="d1">&lt;b&gt;</data>
+        <data id="d2">&lt;/b&gt;</data>
+        <data id="d3">&lt;br/&gt;</data>
+      </originalData>
+      <segment>
+        <source>Click <pc id="1" dataRefStart="d1" dataRefEnd="d2" fs:fs="b">here</pc> now<ph id="2" dataRef="d3"/> and <sc id="3" dataRef="d1"/>bold<ec startRef="3" dataRef="d2"/> <mrk id="m1" translate="no">ACME</mrk>.<sm id="m2" type="comment" value="check"/>x<em startRef="m2"/></source>
+      </segment>
+    </unit>
+  </file>
+  <file id="f2">
+    <unit id="greeting">
+      <segment>
+        <source>Hello again</source>
+      </segment>
+    </unit>
+  </file>
+</xliff>

@@ -1,9 +1,10 @@
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Clock, LogOut } from 'lucide-react'
-import { getMe, logout } from '../api'
+import { Clock } from 'lucide-react'
+import { getMe } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { Button } from '../components/ui/button'
+import { isVendorOrg } from '../lib/roles'
+import { SignOutButton } from '../components/auth/AuthCard'
 import { TextLink } from '../components/ui/text-link'
 import { usePageTitle } from '../hooks/usePageTitle'
 
@@ -20,7 +21,9 @@ export default function AwaitingApproval() {
   })
   // A vendor org whose client org is not approved is closed with it.
   const clientInactive = me?.tenant_status === 'client_inactive'
-  usePageTitle(me?.membership_disabled ? 'Access disabled' : clientInactive ? 'Not available' : 'Awaiting approval')
+  // A vendor org its client turned off (offboarding).
+  const vendorDisabled = me?.tenant_status === 'vendor_disabled'
+  usePageTitle(me?.membership_disabled ? 'Access disabled' : clientInactive || vendorDisabled ? 'Not available' : 'Awaiting approval')
 
   // Approved (or the org was never gated) → drop into the app.
   const approved = !!me && !!me.tenant_id && !me.org_pending && !me.membership_disabled
@@ -32,7 +35,8 @@ export default function AwaitingApproval() {
   // A disabled/declined org gets a different message than one under review.
   const disabled = me?.tenant_status === 'suspended' || me?.tenant_status === 'rejected'
   const orgName = me?.tenant_name ?? 'Your organization'
-  // A vendor org disabled this person's access after 90 days without use.
+  // The org disabled this person's access: an admin turned it off, or, in a
+  // vendor org, 90 days without use. The copy names neither: the admin knows.
   const memberDisabled = !!me?.membership_disabled
   // A person blocked in one org may still work in another.
   const otherOrgs = (
@@ -54,8 +58,20 @@ export default function AwaitingApproval() {
                 Your access to {orgName} is disabled
               </h1>
               <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                Access ends after 90 days without use. Ask an admin of {orgName} to
-                enable it. This page updates once they do.
+                {isVendorOrg(me)
+                  ? `Ask an admin of ${orgName} to enable it. Access also ends after 90 days without use.`
+                  : `Ask an owner or admin of ${orgName} to enable it.`} This page updates once they do.
+              </p>
+              {otherOrgs}
+            </>
+          ) : vendorDisabled ? (
+            <>
+              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
+                {orgName} is not available
+              </h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
+                The organization this vendor works for has turned off its access.
+                This page updates if it is turned on again.
               </p>
               {otherOrgs}
             </>
@@ -80,6 +96,18 @@ export default function AwaitingApproval() {
                 mistake, contact our team and we&rsquo;ll take a look.
               </p>
             </>
+          ) : me?.shared_access?.state === 'trial_refused' ? (
+            <>
+              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
+                No new trial for {orgName}
+              </h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2" data-testid="trial-refused">
+                {me.shared_access.reason}
+              </p>
+              <p className="text-xs text-gray-400 dark:text-gray-500 mt-4">
+                This page updates once a license is in place.
+              </p>
+            </>
           ) : (
             <>
               <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
@@ -97,18 +125,7 @@ export default function AwaitingApproval() {
           )}
         </div>
 
-        <div className="mt-4 flex justify-center">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => logout()}
-            startIcon={<LogOut />}
-            className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"
-          >
-            Sign out
-          </Button>
-        </div>
+        <SignOutButton className="mt-4" />
       </div>
     </div>
   )

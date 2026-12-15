@@ -4,6 +4,7 @@
 // so it also runs under fake timers.
 
 import { act, fireEvent, screen, within } from '@testing-library/react'
+import { displayClockTime } from '@/lib/datetime-format'
 
 // By slot, not by role: the picker may sit inside a modal, which is a dialog too.
 function panel(): HTMLElement {
@@ -44,8 +45,9 @@ export function clickDay(day: string) {
   throw new Error(`calendar never reached ${day}`)
 }
 
+/** Types `time` ("HH:mm") the way the app's clock writes it: "10:30" or "10:30 AM". */
 export function typeTime(time: string) {
-  act(() => { fireEvent.change(within(panel()).getByLabelText('Time'), { target: { value: time } }) })
+  act(() => { fireEvent.change(within(panel()).getByLabelText('Time'), { target: { value: displayClockTime(time) } }) })
 }
 
 export function clickDone() {

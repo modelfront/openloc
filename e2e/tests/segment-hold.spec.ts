@@ -1,5 +1,5 @@
 import type { Browser, Page } from "@playwright/test";
-import { authHeaders, createIsolatedCATJob, expect, inviteMember, login, segmentEditor, sessionAs, test } from "./helpers";
+import { authHeaders, createIsolatedCATJob, expect, inviteMember, login, segmentEditor, sessionAs, test, deleteProjectForGood } from "./helpers";
 
 // Segment holds with two people in one job: a segment one user has open is
 // read-only for the other, with the holder's name, until the holder moves on;
@@ -25,7 +25,7 @@ let projectId: number | null = null;
 let memberId: number | null = null;
 
 test.afterEach(async ({ request }) => {
-  if (projectId) await request.delete(`${API}/api/projects/${projectId}`, { headers: ownerHeaders }).catch(() => {});
+  if (projectId) await deleteProjectForGood(request, projectId, ownerHeaders, API);
   if (memberId) await request.delete(`${API}/api/members/${memberId}`, { headers: ownerHeaders }).catch(() => {});
   projectId = null;
   memberId = null;

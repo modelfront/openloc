@@ -4,7 +4,7 @@ package job_test
 // (a browser refresh must not cancel them; only server draining does) and that
 // the atomic double-start claim turns a second start into a 409.
 //
-// These use a fake PipelineService rather than testutil.NewTestRouter because
+// These use a fake PipelineService rather than apptest.NewTestRouter because
 // the unit under test is the HANDLER's context/lifecycle handling — the fake
 // lets a test block the pipeline mid-run and observe exactly which context it
 // was given.
@@ -25,6 +25,8 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/job"
 	"openloc/internal/pipeline"
+	"openloc/internal/reviewdoc"
+	"openloc/internal/preview"
 	"openloc/internal/testutil"
 )
 
@@ -35,7 +37,9 @@ type fakePipeline struct {
 	mu             sync.Mutex
 	translateCalls int
 	aiCalls        int
-	sawCtxErr      error
+	// aiFrom is where each AI step run was told to go on from.
+	aiFrom    []pipeline.Reviewed
+	sawCtxErr error
 
 	release    chan struct{} // non-nil: block until closed
 	blockOnCtx bool          // block until ctx.Done() instead
@@ -46,6 +50,8 @@ type fakePipeline struct {
 	aiResult     pipeline.AIStepResult     // returned by RunAIStep on success
 	failWith     error                     // non-nil: TranslateFile and RunAIStep return it at once
 	failAfter    error                     // non-nil: returned once released, in place of success
+	exportErr    error                     // non-nil: ExportFile returns it
+	previewErr   error                     // non-nil: PreviewFile returns it
 }
 
 func (f *fakePipeline) wait(ctx context.Context, label string) error {
@@ -111,9 +117,10 @@ func (f *fakePipeline) TranslateFile(ctx context.Context, tenantID, fileID int64
 func (f *fakePipeline) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgress pipeline.ProgressFunc) (pipeline.AIStepResult, error) {
 	f.mu.Lock()
 	f.aiCalls++
+	f.aiFrom = append(f.aiFrom, pipeline.ReviewedFrom(ctx))
 	f.mu.Unlock()
 	if f.failWith != nil {
-		return pipeline.AIStepResult{}, f.failWith
+		return f.aiResult, f.failWith
 	}
 	if f.progressLoop {
 		return pipeline.AIStepResult{}, f.loopProgress(ctx, onProgress, pipeline.PhaseQEAPE, "ai step")
@@ -122,15 +129,30 @@ func (f *fakePipeline) RunAIStep(ctx context.Context, tenantID, jobID int64, onP
 }
 
 func (f *fakePipeline) ExportFile(context.Context, int64, int64, string) ([]byte, string, error) {
-	return nil, "", nil
+	return nil, "", f.exportErr
+}
+
+func (f *fakePipeline) PreviewFile(context.Context, int64, int64, string, preview.Side, string) (preview.Document, error) {
+	return preview.Document{}, f.previewErr
 }
 
 func (f *fakePipeline) ExportBilingualXLIFF(context.Context, int64, int64, string, string) ([]byte, string, error) {
 	return nil, "", nil
 }
+func (f *fakePipeline) ExportBilingualSDLXLIFF(context.Context, int64, int64, string, string) ([]byte, string, error) {
+	return nil, "", nil
+}
+
+func (f *fakePipeline) ExportReview(context.Context, int64, int64, string, string, reviewdoc.Format, bool) ([]byte, string, error) {
+	return nil, "", nil
+}
 
 func (f *fakePipeline) SaveApprovedToTM(context.Context, int64, int64, string, string) (pipeline.TMWriteResult, error) {
 	return pipeline.TMWriteResult{}, nil
+}
+
+func (f *fakePipeline) SaveFileToTM(context.Context, int64, int64, []string, pipeline.TMSaveOptions) (pipeline.TMSaveSummary, error) {
+	return pipeline.TMSaveSummary{}, nil
 }
 
 func (f *fakePipeline) MTPreview(context.Context, int64, int64, string, string, string, string, int64) (pipeline.MTPreviewOutput, error) {
@@ -177,6 +199,7 @@ func detachRouter(h *job.Handler, userID, tenantID int64) chi.Router {
 		})
 	})
 	r.Post("/api/jobs/{jobID}/mt-apply", h.HandleMTApply)
+	r.Post("/api/jobs/{jobID}/tm-apply", h.HandleTMApply)
 	r.Post("/api/jobs/{jobID}/ai-step", h.HandleAIStep)
 	r.Post("/api/jobs/{jobID}/stop", h.HandleStopJob)
 	return r

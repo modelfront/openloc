@@ -76,7 +76,7 @@ test.describe.serial("J27 — Deadline notification cron", () => {
     projectId = await createProjectViaAPI(page, "J27 Deadline Cron", "en", ["nb-no"]);
 
     // Single linguist workflow step. Assignment
-    // happens explicitly in A3 via `assignJobStep`, not via default_assignee.
+    // happens explicitly in A3 via the step assign endpoint, not via default_assignee.
     await setProjectWorkflowViaAPI(page, projectId, [
       { name: "translate", role_required: "linguist" },
     ]);
@@ -114,7 +114,7 @@ test.describe.serial("J27 — Deadline notification cron", () => {
     };
 
     // Get the job's current step (created by the workflow setup +
-    // file upload). Need its `id` — that's what `assignJobStep` keys on.
+    // file upload). Need its `id` — that is what the step assign endpoint keys on.
     const stepsResp = await page.request.get(`${API}/api/jobs/${jobId}/workflow/steps`, { headers });
     expect(stepsResp.ok(), `list job steps: ${stepsResp.status()}`).toBe(true);
     const steps = (await stepsResp.json()).data;
@@ -221,9 +221,8 @@ test.describe.serial("J27 — Deadline notification cron", () => {
     // Wait for the bell to render. The bell mount fetches its count
     // via `/api/notifications/count`; the count >= 1 means our
     // Phase B notification is included. The bell button has no text
-    // content (SVG only) — matched by its `title="Notifications"`
-    // attribute which is what tooltips render.
-    const bellButton = page.getByTitle("Notifications");
+    // content (SVG only) — matched by its accessible name.
+    const bellButton = page.getByRole("button", { name: "Notifications" });
     await expect(bellButton, "bell button must render").toBeVisible({ timeout: 5000 });
 
     // OBSERVABLE OUTCOME 1 — the unread badge is visible (count >= 1).

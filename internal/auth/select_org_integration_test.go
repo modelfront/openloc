@@ -8,6 +8,7 @@ import (
 
 	"openloc/internal/auth"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Selecting an org mints a token for it, so the membership check is the only
@@ -17,7 +18,7 @@ import (
 func TestIntegrationSelectOrg_OnlyForMembers(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	home := testutil.SeedTenant(t, q, "Home Org")

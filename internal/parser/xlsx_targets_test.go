@@ -230,7 +230,7 @@ func TestInspectXLSX_LayoutForCarriesTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := in.LayoutFor(nil, true, []string{"b"}, []XLSXTargetColumn{{Language: "FR", Column: "c"}})
+	l := in.LayoutFor(nil, XLSXSheetLayout{HeaderRow: true, Columns: []string{"b"}, TargetColumns: []XLSXTargetColumn{{Language: "FR", Column: "c"}}})
 	if l == nil || len(l.Sheets) != 1 {
 		t.Fatalf("layout %+v", l)
 	}

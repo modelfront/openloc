@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
@@ -91,17 +89,8 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 // HandleGet implements GET /api/analyses/{analysisID}. Returns the
 // analysis row plus its breakdown rows. Tenant-scoped.
 func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
-	id, err := httputil.ParseID(r, "analysisID")
-	if err != nil {
-		httputil.BadRequest(w, "invalid analysis ID")
-		return
-	}
-	a, breakdowns, err := Get(r.Context(), h.queries, auth.TenantIDFromContext(r.Context()), id)
-	if err != nil {
-		if httputil.DBError(w, err, "analysis") {
-			return
-		}
-		httputil.ServerError(w, "load", "analysis")
+	a, breakdowns, ok := h.load(w, r)
+	if !ok {
 		return
 	}
 	httputil.Data(w, map[string]any{
@@ -110,130 +99,31 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// leverageBand holds one band's totals for the live job leverage response.
-type leverageBand struct {
-	Segments               int32 `json:"segments"`
-	Words                  int32 `json:"words"`
-	Characters             int32 `json:"characters"`
-	SegmentsAutoApproved   int32 `json:"segments_auto_approved"`
-	WordsAutoApproved      int32 `json:"words_auto_approved"`
-	CharactersAutoApproved int32 `json:"characters_auto_approved"`
-	// Needs-review subset — segments in this band with status='needs_review'.
-	// The CAT-editor status bar surfaces this as "(N needs review)" so the
-	// translator sees at a glance how many segments still need human
-	// attention. Always a subset of the band totals; mutually exclusive
-	// with the auto_approved subset (status is a single enum, can only
-	// be one of needs_review / auto_approved / approved at any moment).
-	SegmentsNeedsReview   int32 `json:"segments_needs_review"`
-	WordsNeedsReview      int32 `json:"words_needs_review"`
-	CharactersNeedsReview int32 `json:"characters_needs_review"`
-}
-
-type leverageResponse struct {
-	JobID          int64        `json:"job_id"`
-	TargetLanguage string       `json:"target_language"`
-	Tm101          leverageBand `json:"tm_101"`
-	Tm100          leverageBand `json:"tm_100"`
-	Tm8599         leverageBand `json:"tm_85_99"`
-	Tm6584         leverageBand `json:"tm_65_84"`
-	New            leverageBand `json:"new"`
-	Repetitions    leverageBand `json:"repetitions"`
-}
-
-// HandleJobLeverage implements GET /api/jobs/{jobID}/leverage. Returns the
-// 6-band breakdown for ONE job — the same band shape as a saved analysis,
-// but computed live from current stored translations.tm_match_percent +
-// status. Drives the CAT-editor status bar.
-//
-// Response shape mirrors a single job_analysis row (just the band totals,
-// no auto_approved subset split into a separate object — flat for cheap
-// status-bar rendering).
-func (h *Handler) HandleJobLeverage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	tenantID := auth.TenantIDFromContext(ctx)
-
-	jobID, err := strconv.ParseInt(chi.URLParam(r, "jobID"), 10, 64)
+// load reads the analysis named by {analysisID}, tenant-scoped, with its
+// breakdown rows. A customer reaches only an analysis of their own portal
+// request; any other reads as not found. When it reports false it has
+// answered the request.
+func (h *Handler) load(w http.ResponseWriter, r *http.Request) (db.Analysis, []db.JobAnalysis, bool) {
+	id, err := httputil.ParseID(r, "analysisID")
 	if err != nil {
-		httputil.BadRequest(w, "invalid job ID")
-		return
+		httputil.BadRequest(w, "invalid analysis ID")
+		return db.Analysis{}, nil, false
 	}
-
-	// Tenant scope via the job → file → project → tenant chain. We use
-	// GetJobForAnalysis (already in our queries) since it returns tenant_id
-	// alongside the job context — one round-trip for the scope check + the
-	// metadata the response needs.
-	jobCtx, err := h.queries.GetJobForAnalysis(ctx, jobID)
+	a, breakdowns, err := Get(r.Context(), h.queries, auth.TenantIDFromContext(r.Context()), id)
+	if httputil.DBError(w, err, "analysis") {
+		return db.Analysis{}, nil, false
+	}
+	own, err := auth.CustomerMayReadProject(r.Context(), h.queries, a.ProjectID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httputil.NotFound(w, "job")
-			return
-		}
-		httputil.ServerError(w, "load", "job")
-		return
+		httputil.ServiceError(w, err, "verify", "portal request")
+		return db.Analysis{}, nil, false
 	}
-	if jobCtx.TenantID != tenantID {
-		httputil.NotFound(w, "job") // don't leak existence across tenants
-		return
+	if !own {
+		// The same answer as a missing id, so no id can be probed.
+		httputil.NotFound(w, "analysis")
+		return db.Analysis{}, nil, false
 	}
-
-	bands, err := h.queries.GetSavedAnalysisBands(ctx, jobID)
-	if err != nil {
-		httputil.ServerError(w, "compute", "leverage")
-		return
-	}
-	// Second small query for the needs-review subset (planning doc §"Live
-	// job-level view"). Separate from the totals query because the totals
-	// group by (band, is_auto_approved) and needs_review is a different
-	// status that wouldn't compose cleanly into the same GROUP BY.
-	needsReview, err := h.queries.GetJobLeverageNeedsReview(ctx, jobID)
-	if err != nil {
-		httputil.ServerError(w, "compute", "leverage needs-review")
-		return
-	}
-
-	resp := leverageResponse{JobID: jobID, TargetLanguage: jobCtx.TargetLanguage}
-	for _, b := range bands {
-		target := pickBand(&resp, b.Band)
-		if target == nil {
-			continue
-		}
-		target.Segments += b.Segments
-		target.Words += b.Words
-		target.Characters += b.Characters
-		if b.IsAutoApproved {
-			target.SegmentsAutoApproved += b.Segments
-			target.WordsAutoApproved += b.Words
-			target.CharactersAutoApproved += b.Characters
-		}
-	}
-	for _, b := range needsReview {
-		target := pickBand(&resp, b.Band)
-		if target == nil {
-			continue
-		}
-		target.SegmentsNeedsReview += b.Segments
-		target.WordsNeedsReview += b.Words
-		target.CharactersNeedsReview += b.Characters
-	}
-	httputil.Data(w, resp)
-}
-
-func pickBand(r *leverageResponse, name string) *leverageBand {
-	switch name {
-	case "tm_101":
-		return &r.Tm101
-	case "tm_100":
-		return &r.Tm100
-	case "tm_85_99":
-		return &r.Tm8599
-	case "tm_65_84":
-		return &r.Tm6584
-	case "new":
-		return &r.New
-	case "repetitions":
-		return &r.Repetitions
-	}
-	return nil
+	return a, breakdowns, true
 }
 
 // HandleDelete implements DELETE /api/analyses/{analysisID}. Soft delete
@@ -244,7 +134,7 @@ func (h *Handler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid analysis ID")
 		return
 	}
-	if err := Delete(r.Context(), h.queries, auth.TenantIDFromContext(r.Context()), id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := Delete(r.Context(), h.queries, auth.TenantIDFromContext(r.Context()), nil, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		logging.Error(r.Context(), err, "deleting analysis failed", "analysis.delete_failed", logging.AnalysisID(id))
 		httputil.ServerError(w, "delete", "analysis")
 		return

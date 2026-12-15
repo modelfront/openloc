@@ -85,45 +85,70 @@ type ParseOptions struct {
 	// XLSXLayout is the uploader's column layout of a workbook; nil reads an
 	// Excel file by its row 1.
 	XLSXLayout *XLSXLayout
-	// HTML and XML are the file's filter options for an HTML or generic XML
-	// file; nil is DefaultHTMLOptions / DefaultXMLOptions.
+	// HTML, XML and SVG are the file's filter options for an HTML, generic
+	// XML or SVG file; nil is DefaultHTMLOptions / DefaultXMLOptions /
+	// DefaultSVGOptions.
 	HTML *HTMLOptions
 	XML  *XMLOptions
+	SVG  *SVGOptions
+	// SplitListMarkers lets a list marker that opens a block ("1.", "a)")
+	// end a sentence of its own, as files whose segmentation snapshot has an
+	// engine below 2 are split (segmentation.Snapshot.Engine).
+	SplitListMarkers bool
+	// TagPatterns turn the code they match into chips, in a TagPatternFormat;
+	// none reads the file as before.
+	TagPatterns []TagPattern
 }
 
 // GetParserWith is GetParserFor that also applies an Excel column layout and
 // the file's segmentation rules.
 func GetParserWith(format string, o ParseOptions) (Parser, error) {
+	if len(o.TagPatterns) > 0 && TagPatternFormat(format) {
+		return tagPatternParser(format, o)
+	}
 	if format == "xlsx" && o.XLSXLayout != nil {
 		return XLSX{PlainText: !o.InlineHTML, Layout: o.XLSXLayout}, nil
 	}
 	switch {
 	case format == "html" && o.HTML != nil:
-		return withSegmenter(sentenceSegmenter{inner: HTML{Options: o.HTML}, richExport: true}, o.Segmenter), nil
+		return withSegmenter(sentenceSegmenter{inner: HTML{Options: o.HTML}, richExport: true}, o), nil
 	case format == "xml" && o.XML != nil:
-		return withSegmenter(XML{Options: o.XML}, o.Segmenter), nil
+		return withSegmenter(XML{Options: o.XML}, o), nil
+	case format == "svg" && o.SVG != nil:
+		return withSegmenter(SVG{Options: o.SVG}, o), nil
 	}
 	p, err := GetParserFor(format, o.InlineHTML)
 	if err != nil {
 		return nil, err
 	}
-	return withSegmenter(p, o.Segmenter), nil
+	return withSegmenter(p, o), nil
 }
 
-// withSegmenter returns p splitting sentences with seg, for the parsers that
-// split; nil keeps the conservative default.
-func withSegmenter(p Parser, seg *segmentation.Segmenter) Parser {
+// withSegmenter returns p splitting sentences as o says, for the parsers that
+// split; a nil Segmenter keeps the conservative default.
+func withSegmenter(p Parser, o ParseOptions) Parser {
+	if v, ok := p.(sentenceSegmenter); ok {
+		v.splitMarkers = o.SplitListMarkers
+		if o.Segmenter != nil {
+			v.seg = o.Segmenter
+		}
+		return v
+	}
+	seg := o.Segmenter
 	if seg == nil {
 		return p
 	}
 	switch v := p.(type) {
-	case sentenceSegmenter:
-		v.seg = seg
-		return v
 	case XML:
 		v.Segmenter = seg
 		return v
 	case PPTX:
+		v.Segmenter = seg
+		return v
+	case IDML:
+		v.Segmenter = seg
+		return v
+	case SVG:
 		v.Segmenter = seg
 		return v
 	}
@@ -138,34 +163,71 @@ func FileXLSXLayout(raw []byte) (*XLSXLayout, error) {
 	return ParseXLSXLayout(raw)
 }
 
+// StoredFile holds the columns of a file row that say how it is parsed.
+type StoredFile struct {
+	InlineHTML bool
+	// XLSXLayout is the stored Excel layout (FileXLSXLayout).
+	XLSXLayout []byte
+	// XMLLimit is the uploader's answer for a generic XML file (FileXMLLimit).
+	XMLLimit []byte
+	// Segmentation is the segmentation snapshot the file was imported with;
+	// nil or JSON null is the conservative built-in set.
+	Segmentation []byte
+	// FilterProfile is the file's filter profile snapshot; nil is the defaults.
+	FilterProfile []byte
+}
+
 // FileOptions are the ParseOptions a stored file is parsed with again: its
-// strings mode, its Excel layout (FileXLSXLayout), the segmentation snapshot
-// it was imported with (nil or JSON null: the conservative built-in set) and
-// the HTML or XML options of its filter profile snapshot (nil: the defaults).
-// Every re-parse of a stored file goes through here, so it reads exactly as
-// it did on import.
-func FileOptions(inlineHTML bool, xlsxLayout, segmentationSnapshot, filterSnapshot []byte) (ParseOptions, error) {
-	layout, err := FileXLSXLayout(xlsxLayout)
+// strings mode, its Excel layout, its segmentation snapshot, the HTML, XML or
+// SVG options of its filter profile snapshot, and the uploader's character
+// limit for a generic XML file, which replaces the snapshot's. Every re-parse
+// of a stored file goes through here, so every read gives the import's segments.
+func FileOptions(f StoredFile) (ParseOptions, error) {
+	layout, err := FileXLSXLayout(f.XLSXLayout)
 	if err != nil {
 		return ParseOptions{}, fmt.Errorf("read stored xlsx layout: %w", err)
 	}
-	seg, err := segmentation.ForSnapshot(segmentationSnapshot)
+	snap, ok, err := segmentation.ReadSnapshot(f.Segmentation)
 	if err != nil {
 		return ParseOptions{}, err
 	}
-	o := ParseOptions{InlineHTML: inlineHTML, XLSXLayout: layout, Segmenter: seg}
-	if len(filterSnapshot) > 0 && string(filterSnapshot) != "null" {
+	o := ParseOptions{InlineHTML: f.InlineHTML, XLSXLayout: layout, SplitListMarkers: true}
+	if ok {
+		if o, err = SnapshotOptions(f.InlineHTML, layout, snap); err != nil {
+			return ParseOptions{}, err
+		}
+	}
+	if len(f.FilterProfile) > 0 && string(f.FilterProfile) != "null" {
 		// The parse-relevant part of filterprofile.Snapshot.
-		var snap struct {
+		var filter struct {
 			Options struct {
-				HTML *HTMLOptions `json:"html"`
-				XML  *XMLOptions  `json:"xml"`
+				HTML        *HTMLOptions `json:"html"`
+				XML         *XMLOptions  `json:"xml"`
+				SVG         *SVGOptions  `json:"svg"`
+				TagPatterns []TagPattern `json:"tag_patterns"`
 			} `json:"options"`
 		}
-		if err := json.Unmarshal(filterSnapshot, &snap); err != nil {
+		if err := json.Unmarshal(f.FilterProfile, &filter); err != nil {
 			return ParseOptions{}, fmt.Errorf("read stored filter profile: %w", err)
 		}
-		o.HTML, o.XML = snap.Options.HTML, snap.Options.XML
+		o.HTML, o.XML, o.SVG, o.TagPatterns = filter.Options.HTML, filter.Options.XML, filter.Options.SVG, filter.Options.TagPatterns
+	}
+	limit, err := FileXMLLimit(f.XMLLimit)
+	if err != nil {
+		return ParseOptions{}, fmt.Errorf("read stored xml limit: %w", err)
+	}
+	if limit != nil {
+		o.XML = o.XML.WithLimit(*limit)
 	}
 	return o, nil
+}
+
+// SnapshotOptions are the ParseOptions of a file split with snap: its rules,
+// and what its engine version decides.
+func SnapshotOptions(inlineHTML bool, layout *XLSXLayout, snap segmentation.Snapshot) (ParseOptions, error) {
+	seg, err := segmentation.Cached(snap.RuleSet)
+	if err != nil {
+		return ParseOptions{}, err
+	}
+	return ParseOptions{InlineHTML: inlineHTML, XLSXLayout: layout, Segmenter: seg, SplitListMarkers: snap.Engine < 2}, nil
 }

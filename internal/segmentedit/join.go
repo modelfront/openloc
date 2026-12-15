@@ -3,16 +3,20 @@ package segmentedit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/parser"
 	"openloc/internal/ptr"
+	"openloc/internal/segnum"
+	"openloc/internal/segtarget"
 	"openloc/internal/taskedit"
 )
 
@@ -48,7 +52,7 @@ func (s *Service) Join(ctx context.Context, job db.Job, tenantID, userID int64, 
 		return Result{}, err
 	}
 	rows, err := s.q.ListJobEditRowsByTranslations(ctx, db.ListJobEditRowsByTranslationsParams{
-		FileID: job.FileID, TargetLanguage: job.TargetLanguage, TenantID: tenantID, TranslationIds: ids,
+		FileID: job.FileID, TargetLanguage: job.TargetLanguage, TenantID: tenantID, PartActor: auth.PartActor(ctx), TranslationIds: ids,
 	})
 	if err != nil {
 		return Result{}, err
@@ -68,14 +72,21 @@ func (s *Service) Join(ctx context.Context, job db.Job, tenantID, userID int64, 
 			return Result{}, err
 		}
 	}
+	f, err := s.q.GetFileTenant(ctx, db.GetFileTenantParams{ID: job.FileID, TenantID: tenantID})
+	if err != nil {
+		return Result{}, fmt.Errorf("get file: %w", err)
+	}
 	var plan joinPlan
 	if onePieceGroup(rows) {
-		plan, err = s.planPieceJoin(ctx, job, rows, between)
+		plan, err = s.planPieceJoin(ctx, job, f, rows, between)
 	} else {
-		plan, err = s.planSentenceJoin(ctx, job, tenantID, rows, between)
+		plan, err = s.planSentenceJoin(ctx, job, tenantID, f, rows, between)
 	}
 	if err != nil {
 		return Result{}, err
+	}
+	if req.DryRun {
+		return Result{TranslationIDs: []int64{}}, nil
 	}
 	if err := s.commitJoin(ctx, job, tenantID, userID, decision, rows, expected, plan); err != nil {
 		return Result{}, err
@@ -135,7 +146,7 @@ func (s *Service) rowsAround(ctx context.Context, job db.Job, tenantID int64, ro
 // rowsAt lists the job's rows at one position: a row and its pieces.
 func (s *Service) rowsAt(ctx context.Context, job db.Job, tenantID int64, position int32) ([]row, error) {
 	at, err := s.q.ListJobEditRowsAt(ctx, db.ListJobEditRowsAtParams{
-		FileID: job.FileID, TargetLanguage: job.TargetLanguage, TenantID: tenantID, Position: position,
+		FileID: job.FileID, TargetLanguage: job.TargetLanguage, TenantID: tenantID, Position: position, PartActor: auth.PartActor(ctx),
 	})
 	if err != nil {
 		return nil, err
@@ -176,7 +187,7 @@ func onePieceGroup(rows []row) bool {
 // planPieceJoin joins pieces of one split segment: their sources with the
 // gaps between them, in the segment's chip numbering. Every piece gives back
 // the imported segment.
-func (s *Service) planPieceJoin(ctx context.Context, job db.Job, rows []row, between []row) (joinPlan, error) {
+func (s *Service) planPieceJoin(ctx context.Context, job db.Job, f db.File, rows []row, between []row) (joinPlan, error) {
 	first := rows[0]
 	key := exportKey(first)
 	source := make([]parser.Piece, len(rows))
@@ -188,7 +199,7 @@ func (s *Service) planPieceJoin(ctx context.Context, job db.Job, rows []row, bet
 	if rich != "" {
 		rich, base = parser.RenumberChips(rich)
 	}
-	plan := joinPlan{segment: languageSegment(job, first, key, parser.Piece{
+	plan := joinPlan{segment: languageSegment(job, f, first, key, parser.Piece{
 		Text: text, Rich: rich, ChipBase: base, Gap: ptr.Deref(first.GapBefore),
 	})}
 	plan.targetText, plan.targetRich = joinTargets(rows, func(r row) int { return int(r.ChipBase) - base })
@@ -214,7 +225,7 @@ func (s *Service) commitJoin(ctx context.Context, job db.Job, tenantID, userID i
 	labels := make([]string, len(rows))
 	var positions []int32
 	for i, r := range rows {
-		labels[i] = Number(r.Position, r.SubPosition)
+		labels[i] = segnum.Label(r.Position, r.SubPosition)
 		if !slices.Contains(positions, r.Position) {
 			positions = append(positions, r.Position)
 		}
@@ -222,6 +233,9 @@ func (s *Service) commitJoin(ctx context.Context, job db.Job, tenantID, userID i
 	return database.InJobsTx(ctx, s.pool, tenantID, []int64{job.ID}, func(tx pgx.Tx, q db.Querier) error {
 		task, err := s.guard.ApplyInTx(ctx, tx, tenantID, decision)
 		if err != nil {
+			return err
+		}
+		if err := markViewsChanged(ctx, q, job.ID); err != nil {
 			return err
 		}
 		for _, r := range rows[1:] {
@@ -232,6 +246,10 @@ func (s *Service) commitJoin(ctx context.Context, job db.Job, tenantID, userID i
 			} else if err != nil {
 				return err
 			}
+		}
+		undo, err := s.joinUndoDetails(ctx, q, job, rows, positions)
+		if err != nil {
+			return err
 		}
 		segmentID := plan.sharedID
 		if segmentID == 0 {
@@ -272,7 +290,8 @@ func (s *Service) commitJoin(ctx context.Context, job db.Job, tenantID, userID i
 		if err := s.afterSourceChange(ctx, q, kept.ID); err != nil {
 			return err
 		}
-		details, err := historyDetails(map[string]any{"joined_segments": labels})
+		undo.Version = kept.UpdatedAt.Time
+		details, err := historyDetails(map[string]any{"joined_segments": labels, "undo": undo})
 		if err != nil {
 			return err
 		}
@@ -282,6 +301,7 @@ func (s *Service) commitJoin(ctx context.Context, job db.Job, tenantID, userID i
 			TranslationID: kept.ID, Kind: db.TranslationHistoryKindJoined,
 			Text: kept.ActiveText, RichText: kept.ActiveRichText,
 			CreatedBy: &userID, JobStepAssignmentID: activeStep(task), Details: details,
+			VendorTenantID: auth.ActingVendorID(ctx),
 		})
 		return err
 	})
@@ -301,22 +321,28 @@ func (s *Service) foldInto(ctx context.Context, q db.Querier, keptID, removedID 
 }
 
 // joinTargets joins the rows' translations in order, each translation's chip
-// ids moved into the joined source's numbering by shift. Empty targets are
-// skipped; nil when every target is empty.
+// ids moved into the joined source's numbering by shift. Rows with no target
+// are skipped (a tag-only row's tags are a target); nil when no row has one.
 func joinTargets(rows []row, shift func(row) int) (text, rich *string) {
 	var pieces []parser.Piece
 	prev := ""
 	for _, r := range rows {
-		t := ptr.Deref(r.ActiveText)
-		if t == "" {
+		if !segtarget.Has(r.ActiveText) {
 			continue
 		}
+		t := *r.ActiveText
 		p := parser.Piece{Text: t, Rich: ptr.Deref(r.ActiveRichText), ChipBase: shift(r)}
-		if len(pieces) > 0 {
-			p.Gap = targetSeparator(prev, t)
+		// A target of tags alone sits against its neighbours: a space there
+		// would be text the source does not have. Between two text pieces the
+		// separator ignores any tags-only piece in between (prev is the last
+		// text), so one join of a run equals joining it step by step.
+		if prev != "" && t != "" {
+			p.Gap = parser.TargetSeparator(prev, t)
 		}
 		pieces = append(pieces, p)
-		prev = t
+		if t != "" {
+			prev = t
+		}
 	}
 	if len(pieces) == 0 {
 		return nil, nil

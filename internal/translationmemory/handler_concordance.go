@@ -14,14 +14,12 @@ import (
 	"openloc/internal/suggestion"
 )
 
-const (
-	matchesPerTMCandidateLimit = 30 // stage-1 candidates per TM before rescore
-	maxMatchesInResponse       = 10
-)
+const maxMatchesInResponse = 10
 
 // Concordance + per-job TM matches.
 
-// HandleConcordanceSearch searches all TMs assigned to a project (or template) for substring matches.
+// HandleConcordanceSearch searches all TMs assigned to a project (or template) for substring matches,
+// or, with whole_word=true, for the query as a word of its own.
 // Accepts project_id (preferred) or template_id (backwards compat).
 // Both resolve to a settings_profile_id and use the unified SettingsConcordanceSearch query.
 func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +33,8 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 		httputil.BadRequest(w, "q (search query) is required")
 		return
 	}
+	wholeWord := r.URL.Query().Get("whole_word") == "true"
+	wordPattern := WholeWordPattern(query)
 
 	limit := int32(20)
 	if l := r.URL.Query().Get("limit"); l != "" {
@@ -43,12 +43,17 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Resolve settings profile ID from either project or template
+	// Resolve settings profile ID from either project or template. A
+	// project also sees its own pending entries.
 	var settingsProfileID int64
+	var pendingProjectID *int64
 	if projectIDStr != "" {
 		projectID, err := strconv.ParseInt(projectIDStr, 10, 64)
 		if err != nil || projectID == 0 {
 			httputil.BadRequest(w, "invalid project_id")
+			return
+		}
+		if !auth.CustomerProjectAccess(w, r, h.queries, projectID) {
 			return
 		}
 		tenantID := auth.TenantIDFromContext(r.Context())
@@ -60,10 +65,14 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 			return
 		}
 		settingsProfileID = project.SettingsProfileID
+		pendingProjectID = &project.ID
 	} else if templateIDStr != "" {
 		templateID, err := strconv.ParseInt(templateIDStr, 10, 64)
 		if err != nil || templateID == 0 {
 			httputil.BadRequest(w, "invalid template_id")
+			return
+		}
+		if !auth.CustomerProjectAccess(w, r, h.queries, 0) {
 			return
 		}
 		tenantID := auth.TenantIDFromContext(r.Context())
@@ -115,9 +124,12 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 			SourceLanguage:    srcLang,
 			TargetLanguage:    tgtLang,
 			Query:             &query,
+			WholeWord:         wholeWord,
+			WordPattern:       wordPattern,
 			EntryLimit:        limit,
+			ProjectID:         pendingProjectID,
 		})
-		tmCh <- tmResult{data: results, err: err}
+		tmCh <- tmResult{data: ConcordanceInProjectDirection(results), err: err}
 	}()
 
 	go func() {
@@ -133,6 +145,8 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 			SourceLanguage:    srcLang,
 			TargetLanguage:    tgtLang,
 			Query:             &query,
+			WholeWord:         wholeWord,
+			WordPattern:       wordPattern,
 			EntryLimit:        limit,
 		})
 		termCh <- termResult{data: results, err: err}
@@ -189,7 +203,7 @@ func (h *Handler) HandleTMMatches(w http.ResponseWriter, r *http.Request) {
 		}
 		token, err := h.suggestions.Sign(tenantID, suggestion.Claims{
 			Kind: suggestion.KindTM, JobID: jobID, Source: suggestion.SourceHash(sourceText), TranslationID: translationID,
-			TMID: m.TMID, TMEntryID: m.TMEntryID, Percent: m.Percent,
+			TMID: m.TMID, TMEntryID: m.TMEntryID, Percent: m.Percent, PlaceablesReplaced: m.PlaceablesReplaced,
 		})
 		if err != nil {
 			httputil.ServerError(w, "sign", "TM matches")

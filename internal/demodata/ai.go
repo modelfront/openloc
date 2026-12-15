@@ -136,11 +136,10 @@ func (b *builder) aiEngine(e aiEngine, tokenID *int64) (int64, error) {
 	if err := b.record(ItemAIEngine, engine.ID); err != nil {
 		return 0, err
 	}
-	badOutput := "comment"
 	if _, err := b.q.CreateAIEngineRow(b.ctx, db.CreateAIEngineRowParams{
 		EngineID: engine.ID, SourceLang: langcode.Wildcard, TargetLangs: []string{langcode.Wildcard},
-		SystemPromptID: &p.ID, BadOutputAction: &badOutput,
-		TokenID: tokenID, Model: e.model, Settings: []byte("{}"), SortOrder: 0,
+		SystemPromptID: &p.ID,
+		TokenID:        tokenID, Model: e.model, Settings: []byte("{}"), SortOrder: 0,
 	}); err != nil {
 		return 0, fmt.Errorf("ai engine row %s: %w", e.name, err)
 	}

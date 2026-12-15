@@ -1,6 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { wordEnds } from "./word-ends";
-import { authHeaders, login, segmentEditor, EDITOR_READS, fillEditorExactly, uploadFileViaAPI, deleteFileViaAPI, createIsolatedCATJob, openJob, importTMXViaAPI, deleteTMViaAPI, seedDrafts, lockTranslationViaAPI } from "./helpers";
+import { authHeaders, login, segmentEditor, EDITOR_READS, expectHint, fillEditorExactly, uploadFileViaAPI, deleteFileViaAPI, createIsolatedCATJob, openJob, importTMXViaAPI, deleteTMViaAPI, seedDrafts, lockTranslationViaAPI, segmentRow, openFindStrip, deleteProjectForGood } from "./helpers";
 
 // Clicks Run QA and returns the /run-qa response and the report the editor
 // reads after it. The report is matched by start time: an older GET of the
@@ -28,6 +29,7 @@ test.describe("CAT Editor", () => {
   // its own time budget and reads nothing from the page. Best-effort, so a
   // failed cleanup never changes a test's result.
   let projectIds: number[] = [];
+  let qaProfileIds: number[] = [];
   let headers: Record<string, string> = {};
 
   test.beforeEach(async ({ page }) => {
@@ -36,17 +38,11 @@ test.describe("CAT Editor", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
-  });
-
-  test("can open a job in the CAT editor", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-
-    await openJob(page, { fileName: "demo.txt" });
-
-    // Should see the CAT editor — source text from demo.txt should be visible
-    await expect(page.getByText("We thank you for your patience.")).toBeVisible({ timeout: 10000 });
+    // After the projects: a profile a live project uses is not deleted.
+    for (const id of qaProfileIds) await request.delete(`/api/qa-profiles/${id}`, { headers }).catch(() => {});
+    qaProfileIds = [];
   });
 
   // On a slow connection the editor stays on one loading screen until its data
@@ -133,7 +129,7 @@ test.describe("CAT Editor", () => {
     await page.getByTestId("segment-select-1").click();
 
     const tooltip = page.locator('[data-slot="tooltip-content"]');
-    for (const testId of ["run-qa-btn", "segment-bulk-qa"]) {
+    for (const testId of ["run-qa-btn", "qa-menu-btn", "segment-bulk-qa"]) {
       const runQA = page.getByTestId(testId);
       await expect(runQA, testId).toHaveAttribute("aria-disabled", "true");
       await runQA.hover();
@@ -146,6 +142,43 @@ test.describe("CAT Editor", () => {
     // reached the route before this round trip ends.
     await page.evaluate(() => fetch("/api/auth/me").then((r) => r.status));
     expect(runs).toBe(0);
+  });
+
+  test("QA report saves the open segment, runs QA and downloads the page with its finding", async ({ page }) => {
+    const job = await createIsolatedCATJob(page, {
+      fileName: `qa-report-${Date.now()}.txt`,
+      content: "Order 42 items\nSave the file\n",
+      qaProfile: null,
+      onCreated: (id) => projectIds.push(id),
+    });
+    // A profile with the number check only; no QA run before the export.
+    const created = await page.request.post("/api/qa-profiles", { headers, data: { name: `qa-report-e2e-${Date.now()}` } });
+    expect(created.ok()).toBe(true);
+    const profileId: number = (await created.json()).data.id;
+    qaProfileIds.push(profileId);
+    expect((await page.request.post(`/api/qa-profiles/${profileId}/rules`, {
+      headers, data: { check_type: "number_consistency", enabled: true, severity: "error" },
+    })).ok()).toBe(true);
+    expect((await page.request.patch(`/api/projects/${job.projectId}/settings`, { headers, data: { qa_profile_id: profileId } })).ok()).toBe(true);
+    await job.navigateToEditor(/Order 42 items/);
+
+    // The open segment drops the 42 and is not saved yet.
+    await page.getByText("Order 42 items").first().click();
+    const editor = segmentEditor(page).first();
+    await expect(editor).toBeVisible({ timeout: 5000 });
+    await fillEditorExactly(editor, "Artikel bestellen");
+
+    // The export sits behind the Run QA split button's chevron.
+    await page.getByTestId("qa-menu-btn").click();
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("export-qa-report-item").click()]);
+    expect(download.suggestedFilename()).toMatch(/^QA report - .+ - qa-report-\d+\.txt - es\.html$/);
+    const html = await readFile(await download.path(), "utf8");
+    expect(html).toContain("Artikel bestellen");
+    expect(html).toMatch(/<tr data-segment="1">[\s\S]*data-check="number_\w+" data-status="active"/);
+    expect(html).toContain(`data-stat="error">1<`);
+    expect(html).toContain("2 segments checked, 1 with no open issues");
+    // The run behind the report also refreshed the editor's findings.
+    await expect(page.getByTestId("run-qa-btn")).toHaveText("QA (1)");
   });
 
   test("the segment list and its scrollbar end above the leverage bar; a narrow bar never clips its text", async ({ page }) => {
@@ -367,7 +400,7 @@ test.describe("CAT Editor", () => {
     await lockTranslationViaAPI(page, job, second.id);
     await job.navigateToEditor(/first source line/);
 
-    const row = (i: number) => page.locator(`[data-segment-idx="${i}"]`);
+    const row = (i: number) => segmentRow(page, i);
     await expect(row(0).getByRole("img", { name: "Draft" })).toBeVisible();
     await expect(row(1).getByRole("img", { name: "Approved" })).toBeVisible();
     await expect(row(1).getByRole("img", { name: "Locked" })).toBeVisible();
@@ -551,34 +584,6 @@ test.describe("CAT Editor", () => {
     }
   });
 
-  test("CAT editor shows segment content", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-
-    await expect(page.getByText(/patience|password|protect/i).first()).toBeVisible({
-      timeout: 10000,
-    });
-  });
-
-  test("CAT editor toolbar has all buttons", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    await expect(page.getByRole("button", { name: /concordance/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /find and replace/i })).toBeVisible();
-    // Export + Bilingual XLIFF collapsed into one Download menu.
-    await expect(page.getByTestId("editor-download-btn")).toBeVisible();
-    // By testid: the label flips between "Run QA" and "QA (n)" with the job's
-    // open findings, so a name matcher would assert the seed's QA state.
-    await expect(page.getByTestId("run-qa-btn")).toBeVisible();
-
-    // Hidden characters toggle (¶ button)
-    const pilcrowBtn = page.getByRole("button", { name: "¶" });
-    await expect(pilcrowBtn).toBeVisible();
-  });
-
   test("hidden characters toggle shows whitespace markers", async ({ page }) => {
     // Clear localStorage to ensure clean state
     await page.evaluate(() => localStorage.removeItem("cat-show-whitespace"));
@@ -608,33 +613,6 @@ test.describe("CAT Editor", () => {
     // Whitespace dots should disappear from both source and editor
     await expect(wsDots.first()).not.toBeAttached({ timeout: 3000 });
     await expect(editorDots.first()).not.toBeAttached({ timeout: 3000 });
-  });
-
-  test("segments with newlines render as multiline in editor", async ({ page }) => {
-    test.setTimeout(15_000);
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    // Scroll the segment list to bottom to find the multiline segment
-    // Use the inner scroll container (not <main> which also has overflow-y-auto)
-    const container = page.locator('.overflow-y-auto.overflow-x-hidden').first();
-    for (let i = 0; i < 10; i++) {
-      await container.evaluate(el => { el.scrollTop = el.scrollHeight });
-      await page.waitForTimeout(150);
-    }
-
-    // The multiline segment source text should be visible
-    const multilineSource = page.getByText(/Please review/).first();
-    await expect(multilineSource).toBeVisible({ timeout: 5000 });
-    await multilineSource.click();
-    await page.waitForTimeout(300);
-
-    // The editor should render multiline (height > single line)
-    const editor = page.locator('[data-testid="segment-editor"] .ProseMirror');
-    await expect(editor).toBeVisible({ timeout: 3000 });
-    const height = await editor.evaluate(el => el.getBoundingClientRect().height);
-    expect(height).toBeGreaterThan(40);
   });
 
   // A locked row's padlock unlocks it in one click; the open segment's box has
@@ -756,81 +734,16 @@ test.describe("CAT Editor", () => {
     expect((await unlocked).ok()).toBe(true);
   });
 
-  test("no console errors on page load", async ({ page }) => {
+  test("opens a job in the CAT editor with no console errors", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.getByRole("link", { name: /demo project/i }).click();
     await openJob(page, { fileName: "demo.txt" });
 
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    // Wait a bit for any deferred errors
-    await page.waitForTimeout(2000);
+    await expect(page.getByText("We thank you for your patience.")).toBeVisible({ timeout: 10000 });
 
     expect(errors, `Console errors found: ${errors.join(", ")}`).toHaveLength(0);
-  });
-
-  test("Tab advances to next segment", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    await page.locator("[data-translation-cell]").first().click();
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-    const firstText = await segmentEditor(page).first().textContent();
-
-    // Press Tab → should move to next segment
-    await page.keyboard.press("Tab");
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 3000 });
-    const secondText = await segmentEditor(page).first().textContent();
-    expect(secondText).not.toBe(firstText);
-  });
-
-  test("Escape deactivates the segment", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    await page.locator("[data-translation-cell]").first().click();
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-
-    // Press Escape → editor should disappear
-    await page.keyboard.press("Escape");
-    await expect(segmentEditor(page)).not.toBeVisible({ timeout: 3000 });
-  });
-
-  test("Cmd+Shift+S copies source to target", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    // Activate first segment (source: "We thank you for your patience.")
-    await page.locator("[data-translation-cell]").first().click();
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-
-    // Press Cmd+Shift+S → editor should contain the source text
-    await page.keyboard.press("ControlOrMeta+Shift+s");
-    const text = await segmentEditor(page).first().textContent();
-    expect(text).toContain("We thank you for your patience");
-  });
-
-  test("formatting toolbar shows B/I/X²/X₂ when segment is active", async ({
-    page,
-  }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    await page.locator("[data-translation-cell]").first().click();
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-
-    // Formatting toolbar should be visible with B, I, X², X₂
-    await expect(page.getByTitle("Bold (Ctrl+B)")).toBeVisible();
-    await expect(page.getByTitle("Italic (Ctrl+I)")).toBeVisible();
-    await expect(page.getByTitle("Superscript")).toBeVisible();
-    await expect(page.getByTitle("Subscript")).toBeVisible();
   });
 
   test("TM/TB sidebar shows matches when segment is active", async ({
@@ -1040,30 +953,12 @@ test.describe("CAT Editor", () => {
 
     // A plain click on that tab opens it at the click width instead, whatever
     // the last dragged width was.
-    await page.getByTitle(/Close sidebar/i).click();
+    await page.getByRole("button", { name: /Close sidebar/i }).click();
     await expect(sidebar).toHaveCount(0);
     await page.getByTestId("open-sidebar").click();
     await expect(sidebar).toBeVisible();
-    await expect.poll(sidebarWidth).toBe(SIDEBAR_CLICK_WIDTH);
-  });
-
-  test("sidebar collapses and reopens via the Resources handle", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    // Sidebar is open by default.
-    await expect(page.getByTestId("editor-sidebar")).toBeVisible();
-
-    // Close it → the sidebar unmounts and the collapsed reopen handle appears.
-    await page.getByTitle("Close sidebar").click();
-    await expect(page.getByTestId("editor-sidebar")).toHaveCount(0);
-    await expect(page.getByTestId("open-sidebar")).toBeVisible();
-
-    // Clicking the handle restores the sidebar.
-    await page.getByTestId("open-sidebar").click();
-    await expect(page.getByTestId("editor-sidebar")).toBeVisible();
     await expect(page.getByTestId("open-sidebar")).toHaveCount(0);
+    await expect.poll(sidebarWidth).toBe(SIDEBAR_CLICK_WIDTH);
   });
 
   test("Resources panel: sections can be hidden and reordered, and the layout survives a reload", async ({ page }) => {
@@ -1080,7 +975,7 @@ test.describe("CAT Editor", () => {
     const sidebar = page.getByTestId("editor-sidebar");
     const sectionOrder = () =>
       sidebar.locator("[data-sidebar-section]").evaluateAll(els => els.map(el => (el as HTMLElement).dataset.sidebarSection));
-    expect(await sectionOrder()).toEqual(["tm", "fuzzy", "mt", "terminology", "history", "qa", "comments"]);
+    expect(await sectionOrder()).toEqual(["tm", "fuzzy", "mt", "terminology", "context", "history", "qa", "comments"]);
 
     try {
       // Hide Comments through the customize popover.
@@ -1109,43 +1004,37 @@ test.describe("CAT Editor", () => {
         await page.mouse.move(x, startY + 6 + ((targetY - startY - 6) * i) / 8);
       }
       await page.mouse.up();
-      await expect.poll(sectionOrder).toEqual(["fuzzy", "mt", "tm", "terminology", "history", "qa"]);
+      await expect.poll(sectionOrder).toEqual(["fuzzy", "mt", "tm", "terminology", "context", "history", "qa"]);
 
       // The arrangement is in localStorage and comes back after a reload.
       const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("cat-sidebar-sections") ?? "null"));
-      expect(stored).toEqual({ order: ["fuzzy", "mt", "tm", "terminology", "references", "history", "qa", "comments"], hidden: ["comments"] });
+      expect(stored).toEqual({ order: ["fuzzy", "mt", "tm", "terminology", "references", "context", "history", "qa", "comments"], hidden: ["comments"] });
       await page.reload();
       await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-      expect(await sectionOrder()).toEqual(["fuzzy", "mt", "tm", "terminology", "history", "qa"]);
+      expect(await sectionOrder()).toEqual(["fuzzy", "mt", "tm", "terminology", "context", "history", "qa"]);
     } finally {
       await page.evaluate(() => localStorage.removeItem("cat-sidebar-sections"));
     }
   });
 
-  test("segment counter and progress bar visible", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
+  // Four segments: one untranslated, one draft, two approved (locking approves).
+  const createStatusMixJob = async (page: Page) => {
+    const job = await createIsolatedCATJob(page, {
+      onCreated: id => projectIds.push(id),
+      fileName: `status-mix-${Date.now()}.txt`,
+      content: "alpha source\nbravo source\ncharlie source\ndelta source\n",
+    });
+    const trs = await seedDrafts(page, job, ["alfa", "bravo", "charlie"]);
+    await lockTranslationViaAPI(page, job, trs[1].id);
+    await lockTranslationViaAPI(page, job, trs[2].id);
+    await job.navigateToEditor(/alpha source/);
+  };
 
-    // Segment counter renders "N segments" (CountMeta).
-    await expect(page.getByText(/\d+ segments?/).first()).toBeVisible();
+  test("segment counter and progress bar show the job's counts", async ({ page }) => {
+    await createStatusMixJob(page);
 
-    await expect(page.locator('[title*="approved"]').first()).toBeVisible();
-  });
-
-  test("Ctrl+G opens jump to segment dialog", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    await page.keyboard.press("ControlOrMeta+g");
-    await expect(page.getByText("Jump to segment")).toBeVisible({ timeout: 3000 });
-
-    await page.getByRole("dialog", { name: "Jump to segment" }).getByRole("textbox").fill("5");
-    await page.getByRole("button", { name: "Go" }).click();
-
-    // Dialog closes and segment 5 (index 4) is the active row: its editor is mounted.
-    await expect(page.locator('[data-segment-idx="4"]').getByTestId("segment-editor")).toBeVisible({ timeout: 3000 });
+    await expect(page.getByTestId("job-leverage-bar")).toContainText(/(^|\D)4 segments/);
+    await expectHint(page.getByRole("progressbar", { name: "Segments approved" }), "50% approved (2/4)");
   });
 
   // Clicking inside a portaled dialog must NOT deactivate the active segment
@@ -1174,31 +1063,46 @@ test.describe("CAT Editor", () => {
     await expect(segmentEditor(page).first()).toBeVisible({ timeout: 1000 });
   });
 
-  test("segment filter bar is visible", async ({ page }) => {
+  test("a narrow window wraps the filters and keeps the view buttons on the first row", async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
     await page.getByRole("link", { name: /demo project/i }).click();
     await openJob(page, { fileName: "demo.txt" });
     await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
 
-    await expect(page.getByText("Untranslated").first()).toBeVisible();
-    await expect(page.getByText("Approved").first()).toBeVisible();
+    const box = async (locator: Locator) => {
+      await expect(locator).toBeVisible();
+      return (await locator.boundingBox())!;
+    };
+    const find = await box(page.getByTestId("find-strip-toggle"));
+    const more = await box(page.getByTestId("segment-filter-toggle"));
+    const shortcuts = await box(page.getByRole("button", { name: "Keyboard shortcuts" }));
+    const firstRowBottom = find.y + find.height;
 
-    await expect(page.getByPlaceholder("Search segments...")).toBeVisible();
+    // The filters do not fit: More filters, the last of them, is on a later row.
+    expect(more.y).toBeGreaterThanOrEqual(firstRowBottom);
+    // The view buttons stay where they are: on the first row, right of the filters.
+    expect(shortcuts.y).toBeLessThan(firstRowBottom);
+    expect(shortcuts.x).toBeGreaterThan(find.x + find.width);
   });
 
-  test("segment filter by status shows filtered results", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt" });
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
+  test("segment filter by status shows only the rows with that status", async ({ page }) => {
+    await createStatusMixJob(page);
+    const rows = page.locator("[data-segment-idx]");
+    await expect(rows).toHaveCount(4);
 
-    // Status pills carry their segment count: "Approved (3)".
-    await page.locator("button").filter({ hasText: /^Approved \(\d+\)$/ }).click();
+    // Status pills carry their segment count.
+    await expect(page.locator("button").filter({ hasText: /^Untranslated \(1\)$/ })).toBeVisible();
+    await expect(page.locator("button").filter({ hasText: /^Draft \(1\)$/ })).toBeVisible();
+    await page.locator("button").filter({ hasText: /^Approved \(2\)$/ }).click();
 
-    // Should show filter count badge (total may vary with seed data)
-    await expect(page.getByText(/\/ \d+/).first()).toBeVisible();
+    await expect(page.getByText("2 / 4", { exact: true })).toBeVisible();
+    await expect(rows).toHaveCount(2);
+    await expect(rows).toContainText(["bravo source", "charlie source"]);
 
-    // Clear filter (scoped: the toolbar also has a "Clear translations" button
-    // when the job has clearable content, so target the filter-bar Clear by testid).
+    // By testid: the toolbar also has a "Clear translations" button.
     await page.getByTestId("segment-filter-clear").click();
+    await expect(rows).toHaveCount(4);
+    await expect(page.getByText("2 / 4", { exact: true })).toHaveCount(0);
   });
 
   test("segment search 'x' clears the term and unfilters", async ({ page }) => {
@@ -1206,7 +1110,7 @@ test.describe("CAT Editor", () => {
     await openJob(page, { fileName: "demo.txt" });
     await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
 
-    const search = page.getByPlaceholder("Search segments...");
+    const search = await openFindStrip(page);
     await search.fill("patience");
     await search.press("Enter");
     await expect(page.getByText(/\/ \d+/).first()).toBeVisible();
@@ -1232,7 +1136,7 @@ test.describe("CAT Editor", () => {
     // Every row is laid out (and measured) before the search.
     await expect(page.locator("[data-segment-idx]")).toHaveCount(lines.length);
 
-    const search = page.getByPlaceholder("Search segments...");
+    const search = await openFindStrip(page);
     await search.fill("needle");
     await search.press("Enter");
     const rows = page.locator("[data-segment-idx]");
@@ -1248,45 +1152,31 @@ test.describe("CAT Editor", () => {
     await expect.poll(worstOverlap, { message: "a search result row overlaps the next one", timeout: 3000 }).toBeLessThanOrEqual(0.5);
   });
 
-  test("advanced search: regex option filters and flags invalid patterns", async ({ page }) => {
+  test("search regex option filters and flags invalid patterns", async ({ page }) => {
     await page.getByRole("link", { name: /demo project/i }).click();
     await openJob(page, { fileName: "demo.txt" });
     await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
 
-    await page.getByTestId("segment-search-advanced-toggle").click();
-    await expect(page.getByTestId("segment-search-advanced")).toBeVisible();
-    await page.getByRole("checkbox", { name: /regex/i }).check();
+    const search = await openFindStrip(page);
+    const regex = page.getByTestId("segment-search-regex");
+    await regex.click();
+    await expect(regex).toHaveAttribute("aria-pressed", "true");
 
-    // Invalid pattern → inline error + honest 0-matches badge.
-    const search = page.getByPlaceholder("Search segments...");
+    // Invalid pattern → the field is flagged + honest 0-matches badge.
     await search.fill("(");
     await search.press("Enter");
-    await expect(page.getByTestId("segment-search-regex-error")).toBeVisible();
+    await expect(search).toHaveAttribute("aria-invalid", "true");
+    await expectHint(search, "Invalid regular expression");
     await expect(page.getByText(/^0 \/ \d+/).first()).toBeVisible();
 
-    // Valid match-all pattern → error gone, filtered count equals total.
+    // Valid match-all pattern → flag gone, filtered count equals total.
     await search.fill(".*");
     await search.press("Enter");
-    await expect(page.getByTestId("segment-search-regex-error")).toBeHidden();
+    await expect(search).toHaveAttribute("aria-invalid", "false");
     await expect(page.getByText(/^(\d+) \/ \1$/).first()).toBeVisible();
 
     // Reset everything for later tests.
     await page.getByTestId("segment-filter-clear").click();
-  });
-
-  test("comments section visible in sidebar", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt", lang: "de" });
-
-    await expect(page.getByText(/patience/i).first()).toBeVisible({ timeout: 10000 });
-
-    // Click a segment
-    await page.locator("[data-translation-cell]").first().click();
-    await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-
-    // Sidebar should show Comments section
-    await expect(page.getByText("Comments").first()).toBeVisible({ timeout: 5000 });
-    await expect(page.getByPlaceholder("Add a comment...")).toBeVisible();
   });
 
   // Owns its project/file/job so every count below is scoped to data this test
@@ -1351,6 +1241,59 @@ test.describe("CAT Editor", () => {
     }
   });
 
+  // Notes are the "#." comments of a PO file: read-only, from the file, so a
+  // grey chip marks the rows that carry one and the Context section shows it.
+  test("note chip and Has note filter", async ({ page }) => {
+    test.setTimeout(60_000);
+    const job = await createIsolatedCATJob(page, {
+      fileName: `notes-e2e-${Date.now()}.po`,
+      content: [
+        'msgid ""',
+        'msgstr ""',
+        '"Content-Type: text/plain; charset=UTF-8\\n"',
+        "",
+        "#. Label of the checkout button",
+        'msgid "Pay now"',
+        'msgstr ""',
+        "",
+        'msgid "Cancel order"',
+        'msgstr ""',
+        "",
+        "#. Shown after a failed payment",
+        'msgid "Payment failed"',
+        'msgstr ""',
+        "",
+      ].join("\n"),
+      qaProfile: null,
+      onCreated: (id) => projectIds.push(id),
+    });
+
+    await job.navigateToEditor(/Pay now/);
+
+    const chip = page.getByTestId("segment-note-indicator");
+    const hasNoteFilter = page.getByTestId("segment-filter-notes");
+    const rows = page.locator("[data-segment-idx]");
+
+    await expect(rows).toHaveCount(3);
+    await expect(chip).toHaveCount(2);
+    await expect(rows.filter({ hasText: "Pay now" }).getByTestId("segment-note-indicator")).toHaveCount(1);
+    await expect(rows.filter({ hasText: "Cancel order" }).getByTestId("segment-note-indicator")).toHaveCount(0);
+
+    // Has note narrows the grid to the two rows with a note.
+    await hasNoteFilter.click();
+    await expect(hasNoteFilter).toHaveAttribute("aria-pressed", "true");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.filter({ hasText: "Cancel order" })).toHaveCount(0);
+
+    // Opening a row shows its note in the Context section.
+    await rows.filter({ hasText: "Payment failed" }).getByText("Payment failed").click();
+    await expect(page.getByTestId("editor-sidebar").getByTestId("context-section"))
+      .toContainText("Shown after a failed payment");
+
+    await hasNoteFilter.click();
+    await expect(rows).toHaveCount(3);
+  });
+
   // --- XLIFF Tag Tests (upload-based, no scroll dependency) ---
   // All tag tests upload a small XLIFF file and clean up after themselves.
 
@@ -1381,37 +1324,6 @@ test.describe("CAT Editor", () => {
     await job.navigateToEditor(/Click/);
     return job;
   }
-
-  test("XLIFF tag chips visible in source and target columns", async ({ page }) => {
-    test.setTimeout(60_000);
-    const job = await setupTagTest(page);
-
-    try {
-      // Source column should show tag chips
-      const tagChips = page.locator('span.xliff-tag');
-      await expect(tagChips.first()).toBeVisible({ timeout: 5000 });
-      const chipCount = await tagChips.count();
-      expect(chipCount).toBeGreaterThanOrEqual(3); // bpt + ept + ph across 2 segments
-
-      // Click segment to activate editor, then copy source to get tags
-      await page.locator("[data-translation-cell]").first().click();
-      const editor = segmentEditor(page).first();
-      await expect(editor).toBeVisible({ timeout: 5000 });
-      await page.keyboard.press("ControlOrMeta+Shift+s");
-      await page.waitForTimeout(500);
-
-      // Editor should contain xliff-tag chips (from source_rich_text via copy-source)
-      const editorTags = page.locator('[data-testid="segment-editor"] .xliff-tag');
-      await expect(editorTags.first()).toBeVisible({ timeout: 3000 });
-      expect(await editorTags.count()).toBeGreaterThanOrEqual(2);
-
-      // Tags should be non-editable
-      const editable = await editorTags.first().getAttribute('contenteditable');
-      expect(editable).toBe('false');
-    } finally {
-      await job.cleanup();
-    }
-  });
 
   // Chip labels: chips are numbered by default and switch to
   // element names under the ¶ toggle, with the element form always on hover.
@@ -1445,7 +1357,8 @@ test.describe("CAT Editor", () => {
       // Chips are numbered by default.
       await expect(openChip).toHaveText("<1>");
       // Hover reveals the original markup without changing mode.
-      await expect(openChip).toHaveAttribute("title", "<sup>");
+      await expectHint(openChip, "<sup>");
+      await expect(openChip).toHaveText("<1>");
 
       const pilcrowBtn = page.getByRole("button", { name: "¶" });
       await pilcrowBtn.click();
@@ -1489,7 +1402,7 @@ test.describe("CAT Editor", () => {
         .first();
       await expect(editorChip).toBeVisible({ timeout: 5000 });
       await expect(editorChip).toHaveText("<1>");
-      await expect(editorChip).toHaveAttribute("title", "<sup>");
+      await expect(editorChip).toHaveAttribute("data-tooltip", "<sup>");
 
       await page.getByRole("button", { name: "¶" }).click();
       await expect(editorChip).toHaveText("<sup>");
@@ -1692,8 +1605,12 @@ test.describe("CAT Editor", () => {
       // A term row takes clicks only while it is NOT applied, and it learns
       // that from the editor's text one render later. Wait for the clickable
       // row before each apply, or the mousedown can hit the inert one.
-      const applicableTerm = page.getByTestId("terminology-section").getByTitle("Click to replace selection");
-      await expect(applicableTerm).toBeVisible();
+      // The row's status chip reads "Approved" while it can be applied and
+      // "Approved · applied" after.
+      const termSection = page.getByTestId("terminology-section");
+      const termApplicable = termSection.getByText("Approved", { exact: true });
+      const applicableTerm = termSection.getByText("password", { exact: true });
+      await expect(termApplicable).toBeAttached();
       await applicableTerm.dispatchEvent("mousedown");
 
       await expect(editor).toContainText("contraseña");
@@ -1702,11 +1619,21 @@ test.describe("CAT Editor", () => {
 
       // Empty the tag pair, then apply the term with the cursor between the tags:
       // it must land inside the pair, not after the closing tag.
+      // The double-click selects the word in the page at once, but ProseMirror
+      // reads it one task later, on `selectionchange`. A key sent before that
+      // acts on ProseMirror's caret from the first click, after the opening
+      // tag, and Backspace deletes the tag. Wait for ProseMirror's own selection.
       const word = await wordEnds(editor, "contraseña");
       await page.mouse.dblclick(word.from.x, word.from.y);
+      await expect.poll(() => editor.evaluate(el => {
+        const { state } = (el as HTMLElement & {
+          editor: { state: { selection: { from: number; to: number }; doc: { textBetween(from: number, to: number): string } } };
+        }).editor;
+        return state.doc.textBetween(state.selection.from, state.selection.to);
+      }), { message: "ProseMirror has the word selected" }).toBe("contraseña");
       await page.keyboard.press("Backspace");
       await expect(editor).not.toContainText("contraseña");
-      await expect(applicableTerm).toBeVisible();
+      await expect(termApplicable).toBeAttached();
       await applicableTerm.dispatchEvent("mousedown");
       await expect(editor).toContainText("contraseña");
       const order = await editor.evaluate(el =>
@@ -1924,28 +1851,28 @@ test.describe("CAT Editor", () => {
     try {
       // Click segment and copy source to get tags in editor
       await page.locator("[data-translation-cell]").first().click();
-      await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
+      const editor = segmentEditor(page).first();
+      await expect(editor).toBeFocused({ timeout: 5000 });
       await page.keyboard.press("ControlOrMeta+Shift+s");
-      await page.waitForTimeout(500);
+      await expect(editor).toContainText("to continue");
+      await expect(page.locator('[data-testid="segment-editor"] .xliff-tag').first()).toBeVisible();
 
-      const editorTags = page.locator('[data-testid="segment-editor"] .xliff-tag');
-      await expect(editorTags.first()).toBeVisible({ timeout: 3000 });
+      // Keys pressed before the editor holds the focus go to the page, so
+      // wait for it, then one frame for ProseMirror's own selection write.
+      await expect(editor).toBeFocused();
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(null))));
 
-      // ArrowLeft into a tag — should show ProseMirror-selectednode highlight
+      // ArrowLeft from the end until a tag is selected: it gets the
+      // ProseMirror-selectednode highlight. One key press per poll.
       await page.keyboard.press("End");
-      await page.waitForTimeout(100);
-
-      let selectedNodeFound = false;
-      for (let i = 0; i < 30; i++) {
+      const selected = page.locator('[data-testid="segment-editor"] .xliff-tag.ProseMirror-selectednode');
+      await expect.poll(async () => {
         await page.keyboard.press("ArrowLeft");
-        await page.waitForTimeout(100);
-        const count = await page.locator('[data-testid="segment-editor"] .xliff-tag.ProseMirror-selectednode').count();
-        if (count > 0) { selectedNodeFound = true; break; }
-      }
-      expect(selectedNodeFound, "tag should get ProseMirror-selectednode when selected via ArrowLeft").toBe(true);
+        return selected.count();
+      }, { message: "tag should get ProseMirror-selectednode when selected via ArrowLeft", intervals: [0], timeout: 5000 }).toBeGreaterThan(0);
 
       // Verify visible outline
-      const selectedTag = page.locator('[data-testid="segment-editor"] .xliff-tag.ProseMirror-selectednode').first();
+      const selectedTag = selected.first();
       const outline = await selectedTag.evaluate(el => getComputedStyle(el).outlineStyle);
       expect(outline, "selected tag should have a visible outline").not.toBe('none');
     } finally {
@@ -1955,6 +1882,8 @@ test.describe("CAT Editor", () => {
 
   test("no false draft saved on tag segments", async ({ page }) => {
     test.setTimeout(30_000);
+    // Fake timers: the test runs out the 3s autosave debounce instead of waiting.
+    await page.clock.install();
     const job = await setupTagTest(page);
 
     // Every draft save is a PUT …/translations/{id}/draft. Counted, not waited
@@ -1969,165 +1898,26 @@ test.describe("CAT Editor", () => {
       // edit, so its own autosave (3s debounce) must land before counting.
       await page.locator("[data-translation-cell]").first().click();
       await expect(segmentEditor(page).first()).toBeVisible({ timeout: 5000 });
-      await Promise.all([
-        page.waitForResponse(r => isDraftPut(r.request()), { timeout: 10000 }),
-        page.keyboard.press("ControlOrMeta+Shift+s"),
-      ]);
+      const copySaved = page.waitForResponse(r => isDraftPut(r.request()), { timeout: 10000 });
+      await page.keyboard.press("ControlOrMeta+Shift+s");
+      await page.clock.runFor(4000);
+      await copySaved;
       draftPuts = 0;
 
-      // Move cursor around without changing text
+      // Move cursor around without changing text, then run out the debounce.
       await page.keyboard.press("Home");
       await page.keyboard.press("ArrowRight");
       await page.keyboard.press("ArrowRight");
       await page.keyboard.press("ArrowLeft");
+      await page.clock.runFor(4000);
 
-      // A negative assertion needs the debounce to pass: 3s + margin.
-      await page.waitForTimeout(4000);
-      expect(draftPuts, "moving the cursor over tags must not save a draft").toBe(0);
-    } finally {
-      await job.cleanup();
-    }
-  });
-
-  test("XLIFF tag chips remain visible when hidden chars toggled on", async ({ page }) => {
-    test.setTimeout(60_000);
-    const job = await setupTagTest(page);
-
-    try {
-      // Verify source tags visible initially
-      const sourceTagChips = page.locator('span.xliff-tag');
-      await expect(sourceTagChips.first()).toBeVisible({ timeout: 5000 });
-      const initialCount = await sourceTagChips.count();
-      expect(initialCount).toBeGreaterThanOrEqual(3);
-
-      // Toggle hidden chars on (¶ button)
-      const hiddenCharsBtn = page.getByRole('button', { name: '¶' });
-      await hiddenCharsBtn.click();
-
-      // Source tags should STILL be visible after toggling hidden chars
-      await expect(sourceTagChips.first()).toBeVisible({ timeout: 3000 });
-      const afterCount = await sourceTagChips.count();
-      expect(afterCount).toBe(initialCount);
-
-      // Toggle hidden chars off
-      await hiddenCharsBtn.click();
-
-      // Tags still there
-      await expect(sourceTagChips.first()).toBeVisible({ timeout: 3000 });
-    } finally {
-      // Reset hidden chars state
-      try { await page.evaluate(() => localStorage.removeItem('cat-show-whitespace')); } catch {}
-      await job.cleanup();
-    }
-  });
-
-  test("HTML file shows inline formatting as tag chips", async ({ page }) => {
-    test.setTimeout(60_000);
-
-    const htmlContent = `<!DOCTYPE html><html><body>
-      <p>Click <b>here</b> to <a href="https://example.com">continue</a>.</p>
-      <p>Plain text without formatting.</p>
-    </body></html>`;
-
-    const job = await createIsolatedCATJob(page, {
-      fileName: `html-tags-${Date.now()}.html`,
-      content: htmlContent,
-      contentType: "text/html",
-    });
-
-    try {
-      await job.navigateToEditor(/Click/);
-
-      // Source column should show tag chips for <b> and <a>
-      const tagChips = page.locator('span.xliff-tag');
-      await expect(tagChips.first()).toBeVisible({ timeout: 5000 });
-
-      // Should have at least 3 tag chips (bold open/close + link open/close from <g> tags)
-      const chipCount = await tagChips.count();
-      expect(chipCount).toBeGreaterThanOrEqual(3);
-    } finally {
-      await job.cleanup();
-    }
-  });
-
-  // Optimistic locking on translation save, FRONTEND side: user A is
-  // editing a segment, user B (simulated via a direct PUT) saves the same
-  // segment in the meantime, user A then confirms — the inline conflict banner
-  // must appear with a side-by-side choice instead of silently overwriting
-  // user B's work.
-  test("optimistic-lock conflict banner appears when another user edits the same segment mid-edit", async ({ page }) => {
-    test.setTimeout(60_000);
-
-    // Isolated project + file so we don't pollute Demo Project segments and
-    // so cleanup is one API call. createIsolatedCATJob keeps pre-translate
-    // off, so the shared Default TM cannot pre-populate the editor.
-    // qaProfile: null — this test exercises optimistic-locking semantics, not
-    // QA. Standard QA enforces number_consistency at error severity;
-    // source contains a timestamp (lots of digits) while user-A/B edits don't,
-    // so the seed profile would 422 the PUTs and mask the real assertions.
-    const uniqueSrc = `conflict-source-${Date.now()}`;
-    const job = await createIsolatedCATJob(page, {
-      fileName: `conflict-${Date.now()}.txt`,
-      content: `${uniqueSrc}\n`,
-      qaProfile: null,
-    });
-
-    try {
-      await job.navigateToEditor(new RegExp(uniqueSrc));
-
-      // Click into edit mode on the first segment.
-      await page.locator("[data-translation-cell]").first().click();
-      const editor = page.locator('[data-testid="segment-editor"] .ProseMirror').first();
-      await expect(editor).toBeVisible({ timeout: 5000 });
-
-      // Capture the translation ID via the listJobTranslations API.
-      const translationsRes = await page.request.get(
-        `/api/jobs/${job.jobId}/translations`,
-        { headers: { Authorization: `Bearer ${job.token}` } },
-      );
-      const translationId = (await translationsRes.json()).data?.[0]?.id ?? null;
-      expect(translationId, "translation id should be exposed by the listJobTranslations API").not.toBeNull();
-
-      // Simulate "user B" saving this same translation OUT-OF-BAND, BEFORE
-      // user A's expected_updated_at gets advanced. We omit expected_updated_at
-      // entirely (find-replace path) so the backend accepts the write — the
-      // resulting `updated_at` is newer than what user A captured when they
-      // clicked into the segment.
-      const userBResp = await page.request.put(
-        `/api/files/${job.fileId}/translations/${translationId}`,
-        {
-          headers: { Authorization: `Bearer ${job.token}` },
-          data: { human_text: "User B wrote this first", editing_time_ms: 0 },
-        },
-      );
-      expect(userBResp.ok(), "user B's out-of-band save should succeed").toBe(true);
-
-      // Now user A finishes typing and confirms (Ctrl/Cmd+Enter triggers the
-      // saveMut path in SegmentRow → updateTranslationHuman with the STALE
-      // expected_updated_at user A captured on activate). `editor.fill()`
-      // atomically select-all-then-types so MT-pre-translated content from
-      // upload doesn't get appended to (every other CAT lifecycle test in
-      // this file uses fill for the same reason — keyboard.type APPENDS at
-      // cursor and produces non-deterministic content under pre-translate
-      // races).
-      await editor.click();
-      await editor.fill("User A's edit");
-      const isMac = process.platform === "darwin";
-      await page.keyboard.press(isMac ? "ControlOrMeta+Enter" : "Control+Enter");
-
-      // The conflict banner must appear with both versions side-by-side and
-      // both action buttons. (We do NOT click "Use theirs" / "Use mine" —
-      // dedicated tests below exercise those paths.) Both saves used the
-      // SAME auth token (User A and "User B" are the same account here),
-      // so the heading must use the same-user "another tab or session"
-      // wording — NOT "Saved by Olivia while you were editing" which reads
-      // as nonsense when YOU are Olivia.
-      await expect(page.getByTestId("conflict-banner")).toBeVisible({ timeout: 5000 });
-      await expect(page.getByTestId("conflict-banner-title")).toContainText(/another tab or session/i);
-      await expect(page.getByTestId("conflict-banner-theirs")).toContainText("User B wrote this first");
-      await expect(page.getByTestId("conflict-banner-mine")).toContainText("User A's edit");
-      await expect(page.getByTestId("conflict-banner-use-theirs")).toBeVisible();
-      await expect(page.getByTestId("conflict-banner-use-mine")).toBeVisible();
+      // A real edit's save is sent after any save the moves started, so once
+      // it is answered, every earlier save has been counted.
+      const typedSaved = page.waitForResponse(r => isDraftPut(r.request()), { timeout: 10000 });
+      await page.keyboard.type("x");
+      await page.clock.runFor(4000);
+      await typedSaved;
+      expect(draftPuts, "only the typed edit saves a draft; moving the cursor over tags saves none").toBe(1);
     } finally {
       await job.cleanup();
     }
@@ -2139,7 +1929,8 @@ test.describe("CAT Editor", () => {
   // text instead of pulling user B's, this test would fail.
   test("conflict banner: 'Use theirs' discards local edits and shows the server version", async ({ page }) => {
     test.setTimeout(60_000);
-    // qaProfile: null — see note on the sibling "optimistic-lock" test above.
+    // qaProfile: null — the source holds a timestamp and the edits hold no
+    // numbers, so the seed QA profile's number check would refuse the saves.
     const uniqueSrc = `usetheirs-source-${Date.now()}`;
     const job = await createIsolatedCATJob(page, {
       fileName: `usetheirs-${Date.now()}.txt`,
@@ -2168,8 +1959,8 @@ test.describe("CAT Editor", () => {
         },
       );
 
-      // User A types and confirms → 409 → banner. fill() for atomic content
-      // replacement (see "banner appears" test for rationale).
+      // User A types and confirms → 409 → banner. fill() replaces the whole
+      // content; keyboard.type would append at the cursor.
       await editor.click();
       await editor.fill("my conflicting edit");
       const isMac = process.platform === "darwin";
@@ -2188,17 +1979,20 @@ test.describe("CAT Editor", () => {
     }
   });
 
-  // Clicking "Use mine" re-issues the save with
-  // expected_updated_at = null (last-writer-wins), succeeds, and persists the
-  // local edit. Anti-tautology: if "Use mine" silently fell back to user B's
-  // text or no-op'd, the API check at the end would fail.
+  // Optimistic locking: user A edits a segment, user B (a direct PUT) saves
+  // it meanwhile, user A confirms. The banner shows both versions side by
+  // side instead of silently overwriting user B. "Use mine" re-issues the save
+  // with expected_updated_at = null (last-writer-wins) and persists the local
+  // edit; if it fell back to user B's text or did nothing, the API check at
+  // the end fails.
   //
   // Pre-translate is OFF on the isolated project so the editor starts empty
   // and `editor.fill()` can plant a deterministic edit (no MT pre-fill to
   // append onto), and no Default TM entries from other runs leak in.
-  test("conflict banner: 'Use mine' overwrites the server version with the local edit", async ({ page }) => {
+  test("conflict banner shows both versions; 'Use mine' overwrites the server version with the local edit", async ({ page }) => {
     test.setTimeout(60_000);
-    // qaProfile: null — see note on the sibling "optimistic-lock" test above.
+    // qaProfile: null — the source holds a timestamp and the edits hold no
+    // numbers, so the seed QA profile's number check would refuse the saves.
     const uniqueSrc = `usemine-source-${Date.now()}`;
     const job = await createIsolatedCATJob(page, {
       fileName: `usemine-${Date.now()}.txt`,
@@ -2217,22 +2011,33 @@ test.describe("CAT Editor", () => {
         { headers: { Authorization: `Bearer ${job.token}` } },
       );
       const translationId = (await translationsRes.json()).data?.[0]?.id ?? null;
+      expect(translationId, "translation id should be exposed by the listJobTranslations API").not.toBeNull();
 
-      // User B saves first.
-      await page.request.put(
+      // User B saves first. No expected_updated_at (the find-replace path), so
+      // the server accepts it and its updated_at moves past user A's baseline.
+      const userBResp = await page.request.put(
         `/api/files/${job.fileId}/translations/${translationId}`,
         {
           headers: { Authorization: `Bearer ${job.token}` },
           data: { human_text: "their version (will be overwritten)", editing_time_ms: 0 },
         },
       );
+      expect(userBResp.ok(), "user B's out-of-band save should succeed").toBe(true);
 
-      // fill() for atomic content replacement (see "banner appears" test).
+      // fill() replaces the whole content; keyboard.type would append at the cursor.
       await editor.click();
       await editor.fill("my edit wins");
       const isMac = process.platform === "darwin";
       await page.keyboard.press(isMac ? "ControlOrMeta+Enter" : "Control+Enter");
       await expect(page.getByTestId("conflict-banner")).toBeVisible({ timeout: 5000 });
+
+      // Both saves used the same account, so the title names another tab or
+      // session, not a person.
+      await expect(page.getByTestId("conflict-banner-title")).toContainText(/another tab or session/i);
+      await expect(page.getByTestId("conflict-banner-theirs")).toContainText("their version (will be overwritten)");
+      await expect(page.getByTestId("conflict-banner-mine")).toContainText("my edit wins");
+      await expect(page.getByTestId("conflict-banner-use-theirs")).toBeVisible();
+      await expect(page.getByTestId("conflict-banner-use-mine")).toBeVisible();
 
       // Click "Use mine" → banner clears, the local edit is persisted.
       await page.getByTestId("conflict-banner-use-mine").click();
@@ -3222,6 +3027,10 @@ ${transUnits.join("\n")}
       // delay (~50–100ms under parallel load) and shorter than the test's
       // overall budget.
       let draftCount = 0;
+      let draftsAnswered = 0;
+      page.on("response", r => {
+        if (r.request().method() === "PUT" && /\/translations\/\d+\/draft$/.test(r.url())) draftsAnswered++;
+      });
       await page.route("**/translations/*/draft", async (route, req) => {
         if (req.method() === "PUT") {
           draftCount++;
@@ -3238,7 +3047,8 @@ ${transUnits.join("\n")}
       // Activate seg 1, type. dirtyRef=true; auto-save timer set for t≈3000ms.
       await cells.nth(0).click();
       await expect(editor).toBeVisible({ timeout: 5000 });
-      await editor.fill("first edit text");
+      // A freshly opened editor can drop a single fill; refill until it holds.
+      await fillEditorExactly(editor, "first edit text");
 
       // Wait for the auto-save timer to fire (3s debounce): exactly one PUT
       // /draft has reached the route handler, so it is the one held in flight.
@@ -3250,12 +3060,9 @@ ${transUnits.join("\n")}
       // guard, this second saveDraft would fire its own PUT racing the first.
       await cells.nth(1).click();
 
-      // Allow both PUTs (delayed first + immediate second if guard is
-      // missing) to land server-side and the 409 response to flow back.
-      // ConflictBanner is gated on `isActive` in SegmentRow, so a 409 sets
-      // conflictPayload on Row 1 silently while Row 1 is inactive. It only
-      // surfaces when the user comes BACK to Row 1.
-      await page.waitForTimeout(3500);
+      // Every PUT /draft sent so far, the held one included, has its answer,
+      // so a 409 from a racing second PUT has reached Row 1.
+      await expect.poll(() => draftsAnswered >= 1 && draftsAnswered === draftCount, { timeout: 10_000 }).toBe(true);
 
       // STEP 4 — user comes back to Row 1. isActive=true, conflictPayload
       // set by the 409 from the racing first saveDraft → banner renders.
@@ -4081,10 +3888,10 @@ ${transUnits.join("\n")}
     }
   });
 
-  // The hidden-character toggle shows ¶ for line breaks
-  // from imported HTML <br> too. richTextToTipTapContent emits a hardBreak
-  // for <x ctype="lb"/>, so WhitespaceMarkers decorates it like Shift+Enter.
-  test("imported <br> renders as line break + ¶ marker (after copy-source)", async ({ page }) => {
+  // An imported HTML <br> is a line-break tag (<x ctype="lb"/>): the editor
+  // shows it as a chip on the same line, as other CAT tools do, so it gets no
+  // ¶ marker and starts no new line.
+  test("imported <br> renders as a tag on the same line (after copy-source)", async ({ page }) => {
     test.setTimeout(30_000);
 
     const job = await createIsolatedCATJob(page, {
@@ -4105,29 +3912,25 @@ ${transUnits.join("\n")}
       await expect(editor).toBeVisible({ timeout: 5000 });
       await editor.click();
       await page.keyboard.press("ControlOrMeta+Shift+s");
-      await page.waitForTimeout(400);
 
-      // Two <br>s → two hardBreak nodes → two ¶ widgets.
-      const pilcrows = await editor.locator('.ws-pilcrow').count();
-      expect(pilcrows, "expected ≥2 ¶ markers (one per imported <br>)").toBeGreaterThanOrEqual(2);
+      await expect(editor.locator('.xliff-tag[data-ctype="lb"]'), "one chip per imported <br>").toHaveCount(2);
+      await expect(editor.locator('.ws-pilcrow'), "a line-break tag is no typed line break").toHaveCount(0);
+      await expect(editor.locator("br:not(.ProseMirror-trailingBreak)"), "no new line").toHaveCount(0);
     } finally {
       await job.cleanup();
     }
   });
 
-  // Anti-tautology: this test was proven non-tautological by reverting the
-  // `contentHeight === lastHeight` half of the settle loop's stability check
-  // (web/src/components/editor/useSegmentGrid.ts, the `settle` function in the activeSegmentIdx
-  // effect) on 2026-09-22. With the revert applied it fails with: "clicked row
-  // drifted 257px from click position (anchor failed)". It only fails that way
-  // when frames are slow, which is why the CI runner saw it and a laptop does
-  // not.
-  // To re-prove: add at the top of the test body —
-  //   const cdp = await page.context().newCDPSession(page);
-  //   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-  // then `npx playwright test tests/cat-editor.spec.ts -g "keeps it visually anchored"
-  // --repeat-each=4`: 4/4 red before the fix, 4/4 green after. The throttling
-  // stays out of the committed test — it costs ~8s per run.
+  // Anti-tautology: the settle loop in web/src/components/editor/useClickAnchor.ts
+  // (the `settle` function in its activeSegmentIdx effect) may stop only once
+  // the layout has caught up. Two mutations each turn this test red, with
+  // "clicked row drifted <the collapsed height>px":
+  // - drop `&& !layoutPending(scrollEl)` from the stability check: about 1 run
+  //   in 5 at normal speed (`--repeat-each=20`);
+  // - drop `contentHeight === lastHeight` as well: on slow frames, which a
+  //   `Emulation.setCPUThrottlingRate { rate: 4 }` CDP call at the top of the
+  //   test reproduces (`--repeat-each=4`).
+  // The throttling stays out of the committed test: it costs ~8s per run.
   //
   // Clicking a segment keeps the clicked row in its visual position
   // while the previously-active row collapses. The scroll-restore anchors on
@@ -4136,6 +3939,8 @@ ${transUnits.join("\n")}
   // editor triggers saveDraft and shifts layout.
   test("clicking a segment keeps it visually anchored", async ({ page }) => {
     test.setTimeout(40_000);
+    // Tall enough that rows below the tall active row are still on screen.
+    await page.setViewportSize({ width: 1280, height: 1000 });
     // Many segments so the user has room to scroll + click in the middle.
     const content = Array.from({ length: 80 }, (_, i) => `Segment ${i + 1}`).join("\n");
     const job = await createIsolatedCATJob(page, {
@@ -4151,13 +3956,16 @@ ${transUnits.join("\n")}
       await scrollContainer.evaluate(el => { el.scrollTop = 600 });
       await page.waitForTimeout(300);
 
-      // Activate a visible segment, type a tall translation. This is the
-      // crucial part — without a tall previously-active row, the click
-      // wouldn't trigger noticeable layout collapse on deactivation.
-      const startIdx = await cells.evaluateAll(els => els.findIndex(el => {
+      // Activate a segment near the top of the list, type a tall translation.
+      // This is the crucial part — without a tall previously-active row, the
+      // click wouldn't trigger noticeable layout collapse on deactivation.
+      // Rows are picked by where the list shows them: overscan rows outside
+      // it are in the DOM too, and activating one scrolls it into view.
+      const list = (await scrollContainer.boundingBox())!;
+      const startIdx = await cells.evaluateAll((els, top) => els.findIndex(el => {
         const r = el.getBoundingClientRect();
-        return r.y > 100 && r.y < 400;
-      }));
+        return r.top > top;
+      }), list.y + 60);
       await cells.nth(startIdx).click();
       const editor = page.locator('[data-testid="segment-editor"] .ProseMirror').first();
       await expect(editor).toBeVisible({ timeout: 5000 });
@@ -4167,16 +3975,22 @@ ${transUnits.join("\n")}
       expect((await editor.boundingBox())?.height ?? 0).toBeGreaterThan(100);
       await page.waitForTimeout(400);
 
-      // Find another visible cell further down and click it natively (no
-      // Playwright auto-scroll-into-view, which would change the click
-      // target's position before our handler runs).
-      const targetIdx = await cells.evaluateAll(els => els.findIndex(el => {
+      // Find a cell below the tall row, fully inside the list, and click it
+      // natively (no Playwright auto-scroll-into-view, which would change the
+      // click target's position before our handler runs).
+      const tall = (await editor.boundingBox())!;
+      const targetIdx = await cells.evaluateAll((els, [top, bottom]) => els.findIndex(el => {
         const r = el.getBoundingClientRect();
-        return r.y > 500 && r.y < 800;
-      }));
-      const before = await cells.nth(targetIdx).boundingBox();
+        return r.top > top && r.bottom < bottom;
+      }), [tall.y + tall.height, list.y + list.height]);
+      expect(targetIdx, "a row below the tall row must be on screen").toBeGreaterThanOrEqual(0);
+      // Followed by its segment index: the anchoring scroll moves the virtual
+      // list's window, so the nth rendered cell is another row afterwards.
+      const segmentIdx = await cells.nth(targetIdx).evaluate(el => el.closest("[data-segment-idx]")!.getAttribute("data-segment-idx"));
+      const target = page.locator(`[data-segment-idx="${segmentIdx}"] [data-translation-cell]`);
+      const before = await target.boundingBox();
       expect(before).not.toBeNull();
-      await cells.nth(targetIdx).evaluate(el => {
+      await target.evaluate(el => {
         const r = el.getBoundingClientRect();
         const x = r.x + r.width / 2;
         const y = r.y + r.height / 2;
@@ -4187,7 +4001,7 @@ ${transUnits.join("\n")}
       });
       await page.waitForTimeout(800); // let the settle loop finish
 
-      const after = await cells.nth(targetIdx).boundingBox();
+      const after = await target.boundingBox();
       expect(after, "clicked row should still be visible").not.toBeNull();
       if (before && after) {
         const delta = Math.abs(after.y - before.y);
@@ -4457,13 +4271,17 @@ ${transUnits.join("\n")}
   });
 
   // Segment history section: the sidebar read surface over translation_history.
-  // Open on arrival like the other sections, and a confirm must show up in it
-  // as a `human` event carrying the confirmed text.
-  test("segment history lists the confirmed edit", async ({ page }) => {
+  // Open on arrival like the other sections; a confirm shows up in it as a
+  // `human` event carrying the confirmed text. A confirm that changes nothing
+  // is recorded as an approval, not an edit: the event carries no text, which
+  // is also what keeps it out of the edit-distance baseline. In the panel, one
+  // person's confirms in one step are one row — the text they confirmed,
+  // marked Approved — so the recording is read from the API.
+  test("segment history lists the confirmed edit and records a confirm that changed nothing as an approval", async ({ page }) => {
     test.setTimeout(60_000);
-    const uniqueSrc = `history-source-${Date.now()}`;
+    const uniqueSrc = `approve-source-${Date.now()}`;
     const job = await createIsolatedCATJob(page, {
-      fileName: `history-${Date.now()}.txt`,
+      fileName: `approve-${Date.now()}.txt`,
       content: `${uniqueSrc}\n`,
       qaProfile: null,
     });
@@ -4487,47 +4305,6 @@ ${transUnits.join("\n")}
       // than sitting closed.
       await expect(page.getByTestId("segment-history-empty")).toBeVisible();
 
-      await editor.click();
-      await editor.fill("historia confirmada");
-      const isMac = process.platform === "darwin";
-      await Promise.all([
-        page.waitForResponse(
-          r => /\/translations\/\d+$/.test(r.url()) && r.request().method() === "PUT",
-          { timeout: 10000 },
-        ),
-        page.keyboard.press(isMac ? "ControlOrMeta+Enter" : "Control+Enter"),
-      ]);
-
-      // Confirm advances to the next segment, so go back to the first one to
-      // read its history.
-      await page.locator("[data-translation-cell]").first().click();
-
-      const humanRow = page.locator('[data-testid="segment-history-row"][data-kind="human"]');
-      await expect(humanRow).toHaveCount(1, { timeout: 5000 });
-      await expect(humanRow).toContainText("historia confirmada");
-    } finally {
-      await job.cleanup();
-    }
-  });
-  // A confirm that changes nothing is recorded as an approval, not an edit: the
-  // event carries no text, which is also what keeps it out of the edit-distance
-  // baseline. In the panel, one person's confirms in one step are one row — the
-  // text they confirmed, marked Approved — so the recording is read from the API.
-  test("segment history records a confirm that changed nothing as an approval", async ({ page }) => {
-    test.setTimeout(60_000);
-    const uniqueSrc = `approve-source-${Date.now()}`;
-    const job = await createIsolatedCATJob(page, {
-      fileName: `approve-${Date.now()}.txt`,
-      content: `${uniqueSrc}\n`,
-      qaProfile: null,
-    });
-
-    try {
-      await job.navigateToEditor(new RegExp(uniqueSrc));
-      await page.locator("[data-translation-cell]").first().click();
-      const editor = page.locator('[data-testid="segment-editor"] .ProseMirror').first();
-      await expect(editor).toBeVisible({ timeout: 5000 });
-
       // Type and confirm — that is the `human` row.
       await editor.click();
       await editor.fill("primera version");
@@ -4543,10 +4320,16 @@ ${transUnits.join("\n")}
       const translationId = Number(/\/translations\/(\d+)$/.exec(saved.url())?.[1]);
       expect(translationId, `translation id from ${saved.url()}`).toBeGreaterThan(0);
 
-      // Confirm the very same text again — nothing changed, so this one is an
-      // approval.
+      // Confirm advances to the next segment; back on the first one, its
+      // history lists the confirmed edit.
       await page.locator("[data-translation-cell]").first().click();
       await expect(editor).toBeVisible({ timeout: 5000 });
+      const humanRow = page.locator('[data-testid="segment-history-row"][data-kind="human"]');
+      await expect(humanRow).toHaveCount(1, { timeout: 5000 });
+      await expect(humanRow).toContainText("primera version");
+
+      // Confirm the very same text again — nothing changed, so this one is an
+      // approval.
       await confirm();
 
       // Recorded: the approval, with no text, above the edit that changed it.

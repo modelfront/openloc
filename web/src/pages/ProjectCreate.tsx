@@ -30,7 +30,7 @@ import { isAdminRole, isManagerRole } from '../lib/roles'
 import { buildProjectCreatePayload } from '../lib/project-create-payload'
 import { createTemplateFromForm } from '../lib/create-template'
 import { ProjectCreateWorkflowCard } from '../components/project/ProjectCreateWorkflowCard'
-import { focusMTRouter } from '../components/workflow/RawMTPane'
+import { focusMTRouter } from '@/lib/mt-router-picker'
 import { TemplatePickerDialog } from '../components/project/TemplatePickerDialog'
 import { SaveAsTemplateDialog } from '../components/project/SaveAsTemplateDialog'
 import { ProjectCreateFilesCard } from '../components/project/ProjectCreateFilesCard'
@@ -112,7 +112,6 @@ export default function ProjectCreate() {
   // state suffices. The deadline is a UTC ISO string, null for none.
   const [customerID, setCustomerID] = useState<number | null>(null)
   const [deadline, setDeadline] = useState<string | null>(null)
-  const [domain, setDomain] = useState<string>('')
   const [analyzeUploaded, setAnalyzeUploaded] = useState(true)
   const [labelsDialogOpen, setLabelsDialogOpen] = useState(false)
   // The project's label picks. Not part of the draft payload — labels have
@@ -139,9 +138,9 @@ export default function ProjectCreate() {
   const { withSegmentation, missingReason } = useFormSegmentation(watch('source_language'))
 
   // Settings draft + "Start from" prefill + workflow step draft. The prefill
-  // (a template or an existing project) seeds languages + settings + name,
-  // domain and customer — and is deep-linkable via ?fromTemplate= /
-  // ?fromProject= (the Duplicate and "Use as template" actions use those).
+  // (a template or an existing project) seeds languages + settings + name
+  // and customer — and is deep-linkable via ?fromTemplate= /
+  // ?fromProject= (the Duplicate action uses those).
   // ?draft= resumes a saved draft, metadata included (applyDraft).
   const {
     settings, currentSettings, workflows, templateId, templateName, fromProjectId, fromProjectName, workflowId, hasStartFromDeepLink,
@@ -155,14 +154,13 @@ export default function ProjectCreate() {
       if (source) setValue('source_language', source)
       if (targets.length > 0) setValue('target_languages', targets, { shouldValidate: true })
     },
-    // A template brings its project name, customer and domain; a project its own.
+    // A template brings its project name and customer; a project its own.
     // The name fills an empty or untouched field only: the source's settings
     // arrive after the pick, and a name typed meanwhile is the user's.
-    applyMetadata: ({ name, domain, customerId }) => {
+    applyMetadata: ({ name, customerId }) => {
       if (!getFieldState('name').isDirty || !getValues('name').trim()) {
         setValue('name', name, { shouldValidate: true })
       }
-      setDomain(domain ?? '')
       setCustomerID(customerId)
     },
     applyDraft: (project: Project) => {
@@ -172,7 +170,6 @@ export default function ProjectCreate() {
       setValue('target_languages', project.target_languages)
       setCustomerID(project.customer_id ?? null)
       setDeadline(project.deadline ?? null)
-      setDomain(project.domain ?? '')
       // Labels are not on the project payload, so a resume fetches them.
       // Straight into state: this is what the server already holds, so it must
       // not round-trip back out through handleLabelsChange.
@@ -193,7 +190,6 @@ export default function ProjectCreate() {
         targetLanguages: v.target_languages,
         customerId: customerID,
         deadline,
-        domain,
         templateId,
         workflowId,
       }, withSegmentation(currentSettings()))
@@ -337,7 +333,6 @@ export default function ProjectCreate() {
     reset()
     setCustomerID(null)
     setDeadline(null)
-    setDomain('')
     setLabelPicks([])
     setAnalyzeUploaded(true)
     await draft.discardDraft()

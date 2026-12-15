@@ -7,6 +7,7 @@ import {
   fileMatchesFilters,
   jobReadiness,
   parseFileFilters,
+  readinessHint,
   summarizeFiles,
 } from './file-readiness'
 import { TASK_STATE_DISPLAY } from './task-matrix'
@@ -14,7 +15,7 @@ import { makeJob } from '@/test/fixtures/job'
 import type { Job } from '../api'
 
 const step = (over: Partial<NonNullable<Job['workflow_step']>> = {}): NonNullable<Job['workflow_step']> => ({
-  id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null, ...over,
+  id: 1, step_name: 'review', step_order: 1, status: 'in_progress', is_last_step: false, is_first_step: false, is_ai_step: false, deadline: null, ...over,
 })
 
 describe('jobReadiness', () => {
@@ -31,6 +32,12 @@ describe('jobReadiness', () => {
     expect(jobReadiness(makeJob({ pipeline_status: 'completed' }))).toBe('ready')
     expect(jobReadiness(makeJob({ workflow_step: step({ is_last_step: true, status: 'completed' }) }))).toBe('ready')
     expect(jobReadiness(makeJob({ workflow_step: step({ is_last_step: true, status: 'in_progress' }) }))).toBe('in_progress')
+  })
+
+  it('reads a run that waits for the next day as waiting, not as stopped', () => {
+    const waits = { pipeline_status: 'stopped', current_step: "Waiting — today's allowance of the plan is used" } as const
+    expect(jobReadiness(makeJob({ ...waits, workflow_step: step() }))).toBe('waiting')
+    expect(jobReadiness(makeJob({ ...waits, workflow_step: step({ is_last_step: true, status: 'completed' }) }))).toBe('ready')
   })
 
   it('reads a stopped run as stopped, until the workflow finishes anyway', () => {
@@ -73,7 +80,7 @@ describe('summarizeFiles', () => {
 
   it('counts ready languages and lists each state\'s codes', () => {
     expect(guide).toMatchObject({ readiness: 'in_progress', readyCount: 1, languageCount: 3 })
-    expect(guide.languages).toEqual({ processing: [], in_progress: ['de', 'es'], no_mt: [], stopped: [], ready: ['fr'], failed: [] })
+    expect(guide.languages).toEqual({ processing: [], in_progress: ['de', 'es'], no_mt: [], waiting: [], stopped: [], ready: ['fr'], failed: [] })
   })
 
   it('is ready only when every language is', () => {
@@ -110,5 +117,13 @@ describe('summarizeFiles', () => {
     expect(f).toEqual({ q: 'GUIDE', readiness: 'in_progress' })
     expect([guide, api, broken].filter(x => fileMatchesFilters(x, f)).map(x => x.name)).toEqual(['guide.docx'])
     expect(parseFileFilters(new URLSearchParams({ file_status: 'nope' }))).toEqual({})
+  })
+})
+
+describe('readinessHint', () => {
+  it('says when a waiting run goes on: tomorrow, in a test organization next month', () => {
+    expect(readinessHint('waiting', false)).toBe("Today's allowance of the plan is used; the run goes on by itself tomorrow (UTC)")
+    expect(readinessHint('waiting', true)).toBe("The test organization's words of this month are used; the run goes on by itself next month (UTC)")
+    expect(readinessHint('ready', true)).toBe(FILE_READINESS_DISPLAY.ready.hint)
   })
 })

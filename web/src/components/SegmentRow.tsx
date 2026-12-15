@@ -18,34 +18,41 @@ import { useClearSegment } from '../hooks/useClearTranslations'
 import { refResolver, type RefTerms } from '../lib/ref-terms'
 import ConfirmDialog from './ConfirmDialog'
 import { isSaveConflictError, isSegmentHeldError, isSuggestionGoneError, getConflictPayload, type ConflictPayload } from '../lib/save-conflict'
-import { SegmentHeldIcon, SegmentHeldNotice } from './SegmentHoldIndicators'
+import { SegmentHeldIcon, SegmentHeldNotice, SegmentPartIcon, SegmentPartNotice } from './SegmentHoldIndicators'
 import { handleTaskLocked, handleTaskReopened, isTaskLockedError } from '../lib/task-edit'
 import { warnHeldSkipped } from '../lib/segment-bulk'
 import { isQABlockError, getQAIssuesFromError, formatQAErrorToast } from '../lib/qa-block'
 import { highlightText } from '../lib/text-highlight'
 import { searchHighlightRegex } from '../lib/text-search'
 import { qaIssuesEqual, type QaFinding } from '../lib/qa-findings'
+import SegmentMatchChip from './SegmentMatchChip'
 import QASummaryDot from './QASummaryDot'
 import { toast } from 'sonner'
 import type { EditorId } from '../lib/editor-scope'
 import { queryKeys } from '../lib/query-keys'
 import { invalidateJobContext, invalidateQAReports, invalidateSegmentSaveContext, applyTMUpdatesAfterSave } from '../lib/query-invalidation'
 import { applySegmentSaveSuccess, patchPropagatedSiblings } from '../lib/segment-save'
-import { deriveDisplayStatus, deriveMatchChip } from '../lib/segment-status'
+import { deriveDisplayStatus, deriveMatchChip, hasTarget, isTagOnly } from '../lib/segment-status'
+import { baselineEditText, editedEditText } from '../lib/target-edit'
 import { useInFlightGuard } from '../hooks/useInFlightGuard'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
-import { trackPropagation, reconcilePropagationBaseline } from '../lib/propagation-guard'
+import { awaitPropagation, trackPropagation, reconcilePropagationBaseline } from '../lib/propagation-guard'
+import { anchorFromSelection, type CommentAnchor } from '../lib/comment-anchors'
+import { markCommentAnchor, sourceDomRange, targetDomRange } from './editor/comment-anchor-dom'
 import { smartReplace, getTermSelection } from '../lib/term-insert'
-import { plainOffsetToPm } from '../lib/pm-offset'
-import SegmentEditor, { type SegmentEditorHandle } from './SegmentEditor'
+import { livePlainSelection, plainOffsetToPm } from '../lib/pm-offset'
+import SegmentEditor, { type ConfirmTarget, type SegmentEditorHandle } from './SegmentEditor'
 import type { SpellFixActions } from '../lib/spellcheck-scope'
 import SegmentEditorToolbar from './SegmentEditorToolbar'
 import MissingTagsBar from './MissingTagsBar'
 import { getMissingTags, type MissingTag } from '../lib/missing-tags'
 import type { Placeable } from '../lib/placeables'
 import { useSourceInserts } from '../hooks/useSourceInserts'
+import { useWordSegForText, useWordSegReady } from '../hooks/useWordSeg'
+import { suggestableTerms, type TermCandidate } from '../lib/term-suggest'
 import { flattenRichText } from '../lib/xliff-tiptap'
-import { MessageSquare } from 'lucide-react'
+import { labelModeFor } from '../lib/xliff-tag-label'
+import { MessageSquare, NotepadText } from 'lucide-react'
 import { Chip } from '@/components/ui/chip'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { SafeHTML } from './SafeHTML'
@@ -57,6 +64,7 @@ import { altKey } from '../lib/platform'
 import type { LineCaret } from '../lib/line-caret'
 import { isLineCaret, type EntryCaret, type TextCaret } from '../lib/entry-caret'
 import { textCaretAt } from '../lib/source-caret'
+import { textDirection } from '../lib/text-direction'
 import { SegmentRowAction, SegmentRowActionBar } from './SegmentRowAction'
 
 // Shared grid template for the segment table. The header row (CATEditor) and
@@ -87,12 +95,12 @@ import {
   hasHTMLFormatting,
   STATUS_CHIP_COLORS,
   qeChipInfo,
-  tmMatchChipInfo,
   modKey,
   SEGMENT_PREVIEW_CLAMP,
 } from './SegmentRow.shared'
 import { PREVIOUS_AUTO_APPROVED_TOOLTIP } from './step-status-labels'
 import { SegmentStatusIcon, LockIcon, statusIconFor } from './SegmentStatusIcon'
+import { RowSelectCheckbox } from '@/components/list/RowSelectCheckbox'
 
 // Re-exported for external callers (CATEditor, tests) that import them from
 // this file.
@@ -101,7 +109,6 @@ export {
   RichSourceText,
   HighlightedSource,
   findTextRange,
-  WS_MARKERS,
   STATUS_CHIP_COLORS,
   STATUS_LABELS,
   statusLabel,
@@ -110,12 +117,6 @@ export {
   modKey,
 } from './SegmentRow.shared'
 
-const REPETITION_SOURCE_TITLE = 'Source of repetitions — confirming this auto-propagates to identical-source segments'
-
-// XLIFF tag wrappers, dropped when the stored text is compared with the
-// editor's plain text for dirty detection.
-const XLIFF_WRAPPER_RE = /<(bpt|ept|ph|it|x|g|hi|sub)(\s[^>]*)?>(.+?)<\/\1>|<(bpt|ept|ph|it|x|g|hi|sub)(\s[^>]*)?\/>/g
-const withoutXliffTags = (text: string) => (hasXliffTags(text) ? text.replace(XLIFF_WRAPPER_RE, '') : text)
 
 // The parts of a row version the editor loads.
 type RowVersion = { active_text?: string | null; active_rich_text?: string | null; updated_at?: string | null }
@@ -124,23 +125,39 @@ type RowVersion = { active_text?: string | null; active_rich_text?: string | nul
  *  sidebar's inserts. A handler that writes is undefined when the row is
  *  read-only. */
 export interface SegmentRowHandle {
-  selectAndReplace: (src: string, tgt: string, mt?: string) => void
-  selectTerm: (src: string, tgt: string, mt?: string) => void
+  selectAndReplace: (src: string, tgt: string) => void
+  selectTerm: (src: string, tgt: string) => void
   /** Replaces the target. With an insert token (a Resources-panel insert)
    *  it saves the draft at once, recording where the text came from; with
    *  `approve` it then confirms the segment, staying on it. */
   replaceAll?: (text: string, insertToken?: string, approve?: boolean) => void
-  confirm?: () => void
+  /** Replaces the target with a past version from History and saves it as
+   *  a draft at once, even when only its tags differ. */
+  restore?: (text: string) => void
+  /** Confirms the segment, then opens the next one that awaits a confirm,
+   *  or with `'next'` the next one whatever its status. */
+  confirm?: (to?: ConfirmTarget) => void
   copySource?: () => void
+  /** Inserts text at the caret: the symbols menu's pick. */
+  insertText?: (text: string) => void
   clear?: () => void
   split?: () => void
   joinNext?: () => void
+  /** Ctrl+Z on the row a join just made: undoes the join while the
+   *  translation box has no typing to undo, and says whether it did. */
+  undoJoin?: () => boolean
   /** The text selected in the source (the last selection there) and in the
    *  translation, for the term quick-add. Empty when nothing is selected. */
   getTermSelection?: () => { source: string; target: string }
   /** Forgets the remembered source selection and removes its mark, once the
    *  quick-add dialog closes. */
   clearSourceSelection?: () => void
+  /** The words selected in the translation, else the last ones selected in
+   *  the source, for a comment on them; null when nothing is selected. */
+  getCommentAnchor?: () => CommentAnchor | null
+  /** Marks the words [start, end) of one side as a comment's, or clears the
+   *  mark (null). */
+  showCommentAnchor?: (at: Omit<CommentAnchor, 'quote'> | null) => void
   /** Tab/Shift+Tab or Down/Up out of a read-only row, whose editor takes no
    *  keys: to the next or previous segment, by line keeping the caret's place
    *  across. */
@@ -166,16 +183,19 @@ export interface SegmentRowProps {
   actionsBelow?: boolean
   /** Opens the row; `caret` is where a click on its translation put the caret. */
   onActivate: (caret?: TextCaret) => void
-  /** `caret`: where the next or previous segment's caret goes, when an arrow
-   *  key leaves this one from its last or first line. */
-  onNavigate: (dir: 'next' | 'prev', caret?: LineCaret) => void
+  /** `'next-to-confirm'` is the next segment that awaits a confirm. `caret`:
+   *  where the next or previous segment's caret goes, when an arrow key
+   *  leaves this one from its last or first line. */
+  onNavigate: (dir: 'prev' | ConfirmTarget, caret?: LineCaret) => void
   /** Where the open editor's caret starts: where an arrow key from the
    *  segment above or below, or a click on the translation, put it. */
   entryCaret?: EntryCaret
   onDeactivate: () => void
   dirtyRef: React.MutableRefObject<boolean>
   onTermsLoaded?: (terms: TermLookupResult[]) => void
-  onEditTextChange?: (text: string) => void
+  /** The open row's text as typed, and the same with its tags (the live
+   *  draft the document preview shows). */
+  onEditTextChange?: (text: string, draft: string) => void
   insertRef?: React.MutableRefObject<SegmentRowHandle>
   /** Splits the row at an offset in its plain source, with the version its
    *  draft save left. Absent when the row may not be split. */
@@ -183,11 +203,16 @@ export interface SegmentRowProps {
   /** Joins the row with the next one, a piece of the same split segment.
    *  Absent when there is none or the row may not be joined. */
   onJoinNext?: (expectedUpdatedAt: string) => void
+  /** Undoes the join that made this row, given the row's version now, and
+   *  says whether it tried. Present only on the row the last join made. */
+  onUndoJoin?: (version: string | undefined) => boolean
   flushDraftRef?: React.MutableRefObject<() => Promise<void>>
   readOnly?: boolean
   qaIssues: QaFinding[]
   onQARefresh?: (translationId: number, issues: QaFinding[]) => void
   showWhitespace?: boolean
+  /** Complete the row's glossary terms while typing. */
+  termSuggestions?: boolean
   /** Cross-reference terms for this file. Identity-stable — see
    *  lib/ref-terms.ts — so it can be compared by reference in the memo. */
   refTerms?: RefTerms
@@ -231,6 +256,9 @@ export interface SegmentRowProps {
   onSelectClick?: (translationId: number, shift: boolean) => void
   /** Another user has this segment open: their name, and the row is read-only. */
   heldByName?: string | null
+  /** The row is outside the user's open part of a split task: why, as a
+   *  sentence. The caller makes the row read-only too. */
+  partLock?: string | null
   /** The last finished workflow step left this segment auto-approved. */
   autoApprovedBeforeStep?: boolean
   /** The row's AI verdict came from an earlier step (see deriveDisplayStatus). */
@@ -260,6 +288,8 @@ export function segmentRowEqual(prev: SegmentRowProps, next: SegmentRowProps): b
   return (
     prev.segment.id === next.segment.id &&
     prev.number === next.number &&
+    prev.sourceLanguage === next.sourceLanguage &&
+    prev.targetLanguage === next.targetLanguage &&
     prev.actionsBelow === next.actionsBelow &&
     prev.translation?.id === next.translation?.id &&
     // The status badge keys off the DERIVED display status, which
@@ -271,6 +301,8 @@ export function segmentRowEqual(prev: SegmentRowProps, next: SegmentRowProps): b
     prev.translation?.active_rich_text === next.translation?.active_rich_text &&
     // The Match chip reads tm_match_percent (e.g. 100% → 101% context match).
     prev.translation?.tm_match_percent === next.translation?.tm_match_percent &&
+    prev.translation?.tm_placeables_replaced === next.translation?.tm_placeables_replaced &&
+    prev.translation?.origin_edited === next.translation?.origin_edited &&
     prev.translation?.predict_outcome === next.translation?.predict_outcome &&
     // The QE chip reads qe_note (LLM quality score).
     prev.translation?.qe_note === next.translation?.qe_note &&
@@ -278,6 +310,7 @@ export function segmentRowEqual(prev: SegmentRowProps, next: SegmentRowProps): b
     prev.translation?.confirmed_via === next.translation?.confirmed_via &&
     prev.readOnly === next.readOnly &&
     prev.showWhitespace === next.showWhitespace &&
+    prev.termSuggestions === next.termSuggestions &&
     prev.plainText === next.plainText &&
     !prev.pretranslating === !next.pretranslating &&
     prev.refTerms === next.refTerms &&
@@ -291,9 +324,11 @@ export function segmentRowEqual(prev: SegmentRowProps, next: SegmentRowProps): b
     prev.commentCount === next.commentCount &&
     prev.isSelected === next.isSelected &&
     (prev.heldByName ?? null) === (next.heldByName ?? null) &&
+    (prev.partLock ?? null) === (next.partLock ?? null) &&
     !prev.onSelectClick === !next.onSelectClick &&
     !prev.onSplit === !next.onSplit &&
     !prev.onJoinNext === !next.onJoinNext &&
+    !prev.onUndoJoin === !next.onUndoJoin &&
     prev.autoApprovedBeforeStep === next.autoApprovedBeforeStep &&
     !prev.trackChanges === !next.trackChanges &&
     (prev.trackChangesFrom ?? null) === (next.trackChangesFrom ?? null) &&
@@ -305,6 +340,7 @@ export function segmentRowEqual(prev: SegmentRowProps, next: SegmentRowProps): b
 // keep their identity.
 const NO_MISSING_TAGS: MissingTag[] = []
 const NO_TERMS: TermLookupResult[] = []
+const NO_TERM_CANDIDATES: TermCandidate[] = []
 const NO_SOURCE_PLACEABLES: readonly Placeable[] = []
 
 // The text a version loads into the editor. Rich text (with tags) first:
@@ -344,6 +380,7 @@ export const SegmentRow = memo(function SegmentRow({
   qaIssues,
   onQARefresh,
   showWhitespace,
+  termSuggestions,
   refTerms,
   spellCheck,
   spellFixActions,
@@ -357,6 +394,7 @@ export const SegmentRow = memo(function SegmentRow({
   isSelected = false,
   onSelectClick,
   heldByName = null,
+  partLock = null,
   autoApprovedBeforeStep,
   predictedBeforeStep,
   plainText = false,
@@ -366,6 +404,7 @@ export const SegmentRow = memo(function SegmentRow({
   placeables = NO_SOURCE_PLACEABLES,
   onSplit,
   onJoinNext,
+  onUndoJoin,
 }: SegmentRowProps) {
   // Source column mirrors the source document, target the deliverable — so a
   // reference reads "Wet" on the left and "Feucht" on the right.
@@ -395,7 +434,9 @@ export const SegmentRow = memo(function SegmentRow({
   // A row that mounts active starts loaded; one that turns active loads in
   // the activation hook below.
   const [editText, setEditText] = useState(() => (isActive ? rowText(translation) : ''))  // raw on init, then plain text from editor.getText()
-  const [originalText, setOriginalText] = useState(() => (isActive ? withoutXliffTags(rowText(translation)) : ''))  // plain text baseline for dirty detection
+  // A tag-only segment's target may be its tags alone (baselineEditText).
+  const tagOnly = isTagOnly(segment.source_text, segment.source_rich_text)
+  const [originalText, setOriginalText] = useState(() => (isActive ? baselineEditText(tagOnly, rowText(translation)) : ''))  // baseline for dirty detection
   // True once the row's text is loaded into editText. Until then the editor
   // mounts with editorInitialText; after that an empty editText means "cleared".
   const [editTextReady, setEditTextReady] = useState(isActive)
@@ -418,6 +459,12 @@ export const SegmentRow = memo(function SegmentRow({
   const matchingTerms = termKey == null
     ? NO_TERMS
     : termLookupCache.get(termKey) ?? (lookedUpTerms?.key === termKey ? lookedUpTerms.terms : NO_TERMS)
+  // Text written without spaces needs the word segmenter for its term states:
+  // the first such letter shown starts the download, and the open row (the
+  // only one that shows term states) re-renders when it is ready — its memo
+  // comparator never sees that.
+  useWordSegForText(segment.source_text, translation?.active_text)
+  const wordSegReady = useWordSegReady(isActive)
   // The editor handle: in a ref for callbacks and effects, in state for render.
   const editorRef = useRef<SegmentEditorHandle | null>(null)
   const [editorHandle, setEditorHandle] = useState<SegmentEditorHandle | null>(null)
@@ -434,6 +481,13 @@ export const SegmentRow = memo(function SegmentRow({
   // chip delete via Backspace) don't change it. The re-render this forces
   // recomputes the missing tags from the live document.
   const [, setDocTick] = useState(0)
+  // The text a save would send, formatting marks included, for the editor
+  // update that produced `plain`. Bold or superscript on the same words
+  // leaves editText as it was, so dirty detection compares this instead.
+  // It counts only while editText is still that update's text: anything
+  // that sets editText without an editor update (a loaded version, Clear)
+  // falls back to editText.
+  const [savedShape, setSavedShape] = useState<{ plain: string; text: string; richText: string | undefined } | null>(null)
   // Editing-time accounting: start() on activate, stop() on deactivate, consume() on confirm.
   const editingTimer = useSegmentEditingTimer(translation?.id)
   const queryClient = useQueryClient()
@@ -461,15 +515,20 @@ export const SegmentRow = memo(function SegmentRow({
     caretRef: sourceCaretRef, hasCaret: sourceHasCaret, fieldProps: sourceFieldProps, fieldKey: sourceFieldKey,
   } = useSourceCaret(canSplit)
   const {
-    fieldRef: sourceSelectionRef, getText: getSourceSelection, clear: clearSourceSelection,
+    fieldRef: sourceSelectionRef, attach: attachSourceSelection,
+    getText: getSourceSelection, getRange: getSourceRange, clear: clearSourceSelection,
   } = useSourceSelection(isActive)
   // The source element carries both hooks' refs: the caret's only while
   // Split is on, the selection's whenever the row is open.
   const caretFieldRef = sourceFieldProps.ref
   const attachSourceField = useCallback((el: HTMLDivElement | null) => {
-    sourceSelectionRef.current = el
-    return typeof caretFieldRef === 'function' ? caretFieldRef(el) : undefined
-  }, [caretFieldRef, sourceSelectionRef])
+    const detachSelection = attachSourceSelection(el)
+    const detachCaret = typeof caretFieldRef === 'function' ? caretFieldRef(el) : undefined
+    return () => {
+      detachSelection?.()
+      if (typeof detachCaret === 'function') detachCaret()
+    }
+  }, [caretFieldRef, attachSourceSelection])
 
   // Unlock from the padlock in the last column. An unlock can leave the row
   // approved, so counts and the progress bar refresh with it.
@@ -533,7 +592,7 @@ export const SegmentRow = memo(function SegmentRow({
       // fresh baseline so we don't 409 against the user's own propagation.
       await reconcilePropagationBaseline(editorId ?? jobId, segment.source_text, translation?.id, baselineUpdatedAtRef)
       const delta = editingTimer.consume()
-      const { text, richText } = vars ?? serializeEditor(editorRef.current, editText, plainText)
+      const { text, richText } = vars ?? serializeEditor(editorRef.current, editText, plainText, tagOnly)
       let result: Awaited<ReturnType<typeof updateTranslationHuman>>
       try {
         result = await updateTranslationHuman(
@@ -639,9 +698,10 @@ export const SegmentRow = memo(function SegmentRow({
   const loadVersionText = useCallback((v: RowVersion | undefined) => {
     const raw = rowText(v)
     setEditText(raw)
+    setSavedShape(null)
     setEditTextReady(true)
-    setOriginalText(withoutXliffTags(raw))
-  }, [])
+    setOriginalText(baselineEditText(tagOnly, raw))
+  }, [tagOnly])
   const loadVersion = useCallback((v: RowVersion | undefined) => {
     loadVersionText(v)
     baselineUpdatedAtRef.current = v?.updated_at ?? null
@@ -684,9 +744,16 @@ export const SegmentRow = memo(function SegmentRow({
   // Turning read-only alone loads nothing: the typing stays readable.
   // The text loads during render; the effect then moves the baseline, under
   // the same test on the state the render left (equal text once loaded).
-  const followsNewVersion = isActive && editTextReady && (effectiveReadOnly || withoutXliffTags(editText) === originalText)
+  // A version whose text and tags are what the editor already holds (the
+  // echo of its own save) moves only the baseline: reloading it would put
+  // the caret at the end.
+  const editorShape = savedShape?.plain === editText ? savedShape : null
+  const editedText = editedEditText(tagOnly, editorShape, editText)
+  const followsNewVersion = isActive && editTextReady && (effectiveReadOnly || editedText === originalText)
+  const holdsVersion = editorShape !== null && translation?.active_text === editorShape.text
+    && (translation?.active_rich_text || undefined) === (editorShape.richText || undefined)
   useOnChange([translation?.active_text, translation?.active_rich_text, translation?.updated_at], () => {
-    if (followsNewVersion) loadVersionText(translation)
+    if (followsNewVersion && !holdsVersion) loadVersionText(translation)
   })
   useEffect(() => {
     if (followsNewVersion) baselineUpdatedAtRef.current = translation?.updated_at ?? null
@@ -712,12 +779,11 @@ export const SegmentRow = memo(function SegmentRow({
   // Sync dirty state and editText to parent (for unsaved changes warning + term panel)
   useEffect(() => {
     if (isActive) {
-      const ep = withoutXliffTags(editText)
-      emptiedRef.current = ep.trim() === '' && originalText.trim() !== ''
-      dirtyRef.current = (ep.trim() !== '' && ep !== originalText) || (emptiedRef.current && canClear)
-      onEditTextChange?.(editText)
+      emptiedRef.current = editedText.trim() === '' && originalText.trim() !== ''
+      dirtyRef.current = (editedText.trim() !== '' && editedText !== originalText) || (emptiedRef.current && canClear)
+      onEditTextChange?.(editText, editorShape?.richText ?? editorRef.current?.getRichText() ?? editText)
     }
-  }, [isActive, editText, originalText, dirtyRef, onEditTextChange, canClear])
+  }, [isActive, editText, editedText, editorShape?.richText, originalText, dirtyRef, onEditTextChange, canClear])
 
   // --- Centralized draft save ---
   // Single save function used by auto-save, flush (before QA), deactivate and
@@ -731,7 +797,9 @@ export const SegmentRow = memo(function SegmentRow({
   // The parent passes an inline arrow, new every render: read it through a ref
   // so saveDraft keeps its identity and the autosave timer below isn't reset.
   const onQARefreshRef = useLatestRef(onQARefresh)
-  const saveDraft = useCallback(async (insert?: { text: string; insertToken: string }): Promise<boolean> => {
+  // `insert` is text just put into the editor, saved even when the row does
+  // not look changed; its insertToken records a Resources-panel match.
+  const saveDraft = useCallback(async (insert?: { text: string; insertToken?: string }): Promise<boolean> => {
     if (!translation || effectiveReadOnly) return false
     return guardSave(async () => {
       // Re-check INSIDE the guarded section: after awaiting any prior
@@ -749,7 +817,7 @@ export const SegmentRow = memo(function SegmentRow({
       // Same in-flight propagation reconcile as saveMut — an autosave/flush on
       // a propagated sibling must not 409 against the user's own propagation.
       await reconcilePropagationBaseline(editorId ?? jobId, segment.source_text, translation.id, baselineUpdatedAtRef)
-      const { text, richText } = serializeEditor(editorRef.current, insert?.text ?? editText, plainText)
+      const { text, richText } = serializeEditor(editorRef.current, insert?.text ?? editText, plainText, tagOnly)
       try {
         const { translation: saved, taskReopened } = await saveTranslationDraft(
           fileId,
@@ -795,7 +863,7 @@ export const SegmentRow = memo(function SegmentRow({
         throw err
       }
     })
-  }, [translation, effectiveReadOnly, editText, fileId, projectId, dirtyRef, queryClient, jobId, editorId, guardSave, clearMut, loadVersion, onQARefreshRef, segment.source_text, plainText, syncSaved])
+  }, [translation, effectiveReadOnly, editText, fileId, projectId, dirtyRef, queryClient, jobId, editorId, guardSave, clearMut, loadVersion, onQARefreshRef, segment.source_text, plainText, tagOnly, syncSaved])
 
   // Split and join replace this row, so its draft is saved first and the
   // write carries the version that save left.
@@ -817,7 +885,7 @@ export const SegmentRow = memo(function SegmentRow({
     if (version) onJoinNext(version)
   }, [onJoinNext, saveDraft, translation?.updated_at])
 
-  // Auto-save: debounced 3s after edit, only if dirty.
+  // Auto-save: debounced 3s after edit (formatting included), only if dirty.
   // `isActive` is in deps so deactivating the segment (any
   // transition path) runs the cleanup `clearTimeout(timer)` and no draft PUT
   // fires after deactivate.
@@ -825,7 +893,7 @@ export const SegmentRow = memo(function SegmentRow({
     if (!isActive || !translation || !dirtyRef.current || emptiedRef.current || effectiveReadOnly) return
     const timer = setTimeout(() => { saveDraft().catch(() => toast.error('Draft save failed')) }, 3000)
     return () => clearTimeout(timer)
-  }, [editText, isActive]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [editText, editedText, isActive]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Expose flush for parent (before QA, on deactivate). Always saves — no dirty check.
   useEffect(() => {
@@ -861,9 +929,9 @@ export const SegmentRow = memo(function SegmentRow({
     return () => { cancelled = true }
   }, [isActive, projectId, sourceLanguage, targetLanguage, segment.source_text, termLookupVersion]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Select a term's match in the editor (for hover preview and auto-select)
-  // Uses source term match + MT translation match for cross-language detection
-  const selectTermInTextarea = (sourceTerm: string, targetTerm?: string, mtTranslation?: string) => {
+  // Select a term's match in the editor (for hover preview and auto-select):
+  // the source term where it stands as a whole word in the translation.
+  const selectTermInTextarea = (sourceTerm: string, targetTerm?: string) => {
     const editor = editorRef.current
     if (!editor) return
     // Hover-preview must NOT clobber an existing manual selection: the linguist
@@ -872,7 +940,7 @@ export const SegmentRow = memo(function SegmentRow({
     const cur = cursorPosRef.current
     if (cur.start !== cur.end) return
     const text = editor.getText()
-    const sel = getTermSelection(text, sourceTerm, targetTerm, mtTranslation)
+    const sel = getTermSelection(text, sourceTerm, targetTerm)
     if (sel) {
       cursorPosRef.current = sel
       editor.selectPlainRange(sel.start, sel.end)
@@ -881,14 +949,14 @@ export const SegmentRow = memo(function SegmentRow({
 
   // Smart replace: find source term in translation and replace with target,
   // or insert at cursor if source not found
-  const selectAndReplace = (sourceTerm: string, targetTerm: string, mtTranslation?: string) => {
+  const selectAndReplace = (sourceTerm: string, targetTerm: string) => {
     const editor = editorRef.current
     const tiptap = editor?.getEditor()
     if (effectiveReadOnly || !editor || !tiptap) return
     const text = editor.getText()
     const doc = tiptap.state.doc
     const cursor = cursorPosRef.current
-    const result = smartReplace(text, sourceTerm, targetTerm, cursor, mtTranslation)
+    const result = smartReplace(text, sourceTerm, targetTerm, cursor)
     // Replace only the changed range, so tag chips elsewhere in the doc survive.
     const start = result.cursor.end - targetTerm.length
     const end = start + (text.length - result.newText.length) + targetTerm.length
@@ -921,10 +989,18 @@ export const SegmentRow = memo(function SegmentRow({
   // A save that lands after the user left the row (Cmd+G, a find result) must
   // not pull them back to the row after it.
   const isActiveRef = useLatestRef(isActive)
-  const confirmAndAdvance = useCallback(() => {
+  const confirmAndAdvance = useCallback((to: ConfirmTarget = 'next-to-confirm') => {
     if (confirmingRef.current) return
     // The saved row is already in the translations cache (applySegmentSaveSuccess).
-    const afterSave = () => { if (isActiveRef.current) onNavigate('next') }
+    // A row with repetitions approves them through the propagation that follows
+    // the save: the move to the next row to confirm waits for it, so it never
+    // lands on a repetition about to turn approved. Other rows move at once.
+    const afterSave = async () => {
+      if (to === 'next-to-confirm' && (isRepetition || isRepetitionSource)) {
+        await awaitPropagation(editorId ?? jobId, segment.source_text)
+      }
+      if (isActiveRef.current) onNavigate(to)
+    }
     const confirm = () => {
       confirmingRef.current = true
       // A failure is shown by saveMut's onError.
@@ -937,19 +1013,21 @@ export const SegmentRow = memo(function SegmentRow({
     // refuses with 422 (saveMut.onError shows its findings). The cached
     // `qaIssues` describe the text the last QA run saw, which is often not
     // the text in the editor, so they never decide a confirm.
-    if (editText.trim() === '' && segment.source_text) {
+    // A tag-only segment's tags in the editor are a target.
+    const holdsTags = tagOnly && !!editorRef.current?.getRichText()
+    if (editText.trim() === '' && !holdsTags && (segment.source_text || tagOnly)) {
       // Empty confirm → copy source to target, save, advance
       const src = plainText ? segment.source_text : segment.source_rich_text || segment.source_text
       setEditText(segment.source_text) // plain text
       editorRef.current?.setText(src)
       confirm()
-    } else if (editText.trim()) {
+    } else if (editText.trim() || holdsTags) {
       // Always save on Cmd+Enter — confirms/approves the segment even if unedited
       confirm()
     } else {
-      onNavigate('next')
+      onNavigate(to)
     }
-  }, [editText, segment.source_text, segment.source_rich_text, plainText, saveMut, onNavigate, isActiveRef])
+  }, [editText, tagOnly, segment.source_text, segment.source_rich_text, plainText, saveMut, onNavigate, isActiveRef, isRepetition, isRepetitionSource, editorId, jobId])
 
   // Copy source → target. Same logic as SegmentEditor's onCopySource
   // prop — extracted here so we can expose it via insertRef for the window-level
@@ -973,12 +1051,19 @@ export const SegmentRow = memo(function SegmentRow({
   }
 
   const hasSourceTags = !!segment.source_rich_text && hasXliffTags(segment.source_rich_text)
+  const flatSource = isActive && hasSourceTags ? flattenRichText(segment.source_rich_text!) : segment.source_text
   const { insertTag, insertText, insertNext, insertAll } = useSourceInserts({
     sourceRich: hasSourceTags ? segment.source_rich_text : null,
-    flatSource: isActive && hasSourceTags ? flattenRichText(segment.source_rich_text!) : segment.source_text,
+    flatSource,
     placeables, terms: matchingTerms, missingTags, isActive, readOnly: effectiveReadOnly, editorRef,
     target: isActive ? plainTargetText(editorHandle, editText) : '',
   })
+  // The target terms the editor completes while the translator types.
+  const termCandidates = useMemo(
+    () => termSuggestions && isActive && !effectiveReadOnly ? suggestableTerms(matchingTerms, flatSource) : NO_TERM_CANDIDATES,
+    // wordSegReady: the source terms found change when the word segmenter loads.
+    [termSuggestions, isActive, effectiveReadOnly, matchingTerms, flatSource, wordSegReady], // eslint-disable-line react-hooks/exhaustive-deps
+  )
 
   // A click on a placeable in the open row's source inserts it at the
   // target's cursor (renderRanges marks it with data-placeable). Only the first
@@ -1002,12 +1087,15 @@ export const SegmentRow = memo(function SegmentRow({
   // or unmounts, so a shortcut never reaches a row the user has left.
   useEffect(() => {
     if (!insertRef) return
+    const putText = (text: string) => {
+      setEditText(text)
+      editorRef.current?.setText(text)
+    }
     insertRef.current = {
       selectAndReplace,
       selectTerm: selectTermInTextarea,
       replaceAll: effectiveReadOnly ? undefined : (text: string, insertToken?: string, approve?: boolean) => {
-        setEditText(text)
-        editorRef.current?.setText(text)
+        putText(text)
         if (!insertToken) return
         // The editor's plain text, as typing sends it; the tags travel in the
         // rich text the save reads from the editor. The draft records the
@@ -1024,20 +1112,45 @@ export const SegmentRow = memo(function SegmentRow({
           })
           .catch(() => toast.error('Draft save failed'))
       },
+      restore: effectiveReadOnly ? undefined : (text: string) => {
+        putText(text)
+        saveDraft({ text: editorRef.current?.getText() ?? text }).catch(() => toast.error('Draft save failed'))
+      },
       confirm: effectiveReadOnly ? undefined : confirmAndAdvance,
       copySource: effectiveReadOnly ? undefined : copySourceToTarget,
+      insertText: effectiveReadOnly ? undefined : insertText,
       clear: canClear ? requestClear : undefined,
       split: !effectiveReadOnly && onSplit ? () => void splitAtCaret() : undefined,
       joinNext: !effectiveReadOnly && onJoinNext ? () => void joinWithNext() : undefined,
+      undoJoin: !effectiveReadOnly && onUndoJoin ? () => {
+        if (editorRef.current?.getEditor()?.can().undo()) return false
+        return onUndoJoin(baselineUpdatedAtRef.current ?? translation?.updated_at)
+      } : undefined,
       getTermSelection: () => {
-        const { start, end } = cursorPosRef.current
+        const view = editorRef.current?.getEditor()?.view
+        const { start, end } = view ? livePlainSelection(view) : { start: 0, end: 0 }
         const text = editorRef.current?.getText() ?? ''
-        return {
-          source: getSourceSelection(),
-          target: text.slice(Math.min(start, end), Math.max(start, end)).trim(),
-        }
+        return { source: getSourceSelection(), target: text.slice(start, end).trim() }
       },
       clearSourceSelection,
+      getCommentAnchor: () => {
+        const view = editorRef.current?.getEditor()?.view
+        if (view) {
+          const { start, end } = livePlainSelection(view)
+          const onTarget = anchorFromSelection('target', editorRef.current?.getText() ?? '', start, end)
+          if (onTarget) return onTarget
+        }
+        const src = getSourceRange()
+        return src ? anchorFromSelection('source', src.text, src.start, src.end) : null
+      },
+      showCommentAnchor: at => {
+        if (!at) { markCommentAnchor(null); return }
+        const view = editorRef.current?.getEditor()?.view
+        const box = sourceSelectionRef.current
+        markCommentAnchor(at.side === 'target'
+          ? (view ? targetDomRange(view, at.start, at.end) : null)
+          : (box ? sourceDomRange(box, at.start, at.end) : null))
+      },
       leaveReadOnly: effectiveReadOnly
         ? (dir, byLine) => onNavigate(dir, byLine ? { line: dir === 'next' ? 'first' : 'last', x: entryCaret && isLineCaret(entryCaret) ? entryCaret.x : 0 } : undefined)
         : undefined,
@@ -1050,11 +1163,18 @@ export const SegmentRow = memo(function SegmentRow({
   const originVal = translation?.origin?.valid ? translation.origin.translation_origin : ''
   // Exactly one provenance chip per row (repetition > TM% > APE > MT > File).
   const matchChip = deriveMatchChip({ isRepetitionSource, isRepetition, origin: originVal })
-  const tmChip = tmMatchChipInfo(translation?.tm_match_percent)
+  const originEdited = translation?.origin_edited ?? false
   const qe = qeChipInfo(translation)
   // The extras column can be 0px wide (no row in the job has extras); an empty
   // cell then drops its padding so it doesn't spill past the row.
-  const hasExtras = isLocked || qe != null || qaIssues.length > 0 || commentCount > 0
+  const hasNotes = segment.notes.length > 0
+  const hasExtras = isLocked || qe != null || qaIssues.length > 0 || commentCount > 0 || hasNotes
+  // Each text runs in its language's direction, so a translation that opens
+  // with a Latin name or a tag still reads right to left in Arabic. Only the
+  // text elements carry it: the row, its columns and the action bars keep the
+  // page's direction.
+  const sourceText = { dir: textDirection(sourceLanguage), lang: sourceLanguage }
+  const targetText = { dir: textDirection(targetLanguage), lang: targetLanguage }
 
   // A click opens the row with the caret where it landed in the translation,
   // in one click. A selection dragged in the source stays, to be copied.
@@ -1087,18 +1207,17 @@ export const SegmentRow = memo(function SegmentRow({
           data-testid="segment-select-cell"
         >
           <div className="segment-number flex items-center gap-1.5 leading-5">
-            <input
-              type="checkbox"
+            <RowSelectCheckbox
               checked={!!isSelected}
               // The cell handles the click (bubbled from here too); keyboard
               // Space also arrives as a click.
               onChange={() => {}}
-              className="size-3.5 shrink-0 cursor-pointer accent-primary"
               aria-label={`Select segment ${number}`}
               data-testid={`segment-select-${number}`}
             />
             {number}
             {heldByName && <SegmentHeldIcon name={heldByName} />}
+            {partLock && <SegmentPartIcon reason={partLock} />}
           </div>
         </div>
       ) : (
@@ -1106,6 +1225,7 @@ export const SegmentRow = memo(function SegmentRow({
           <div className="segment-number flex items-center gap-1 leading-5">
             {number}
             {heldByName && <SegmentHeldIcon name={heldByName} />}
+            {partLock && <SegmentPartIcon reason={partLock} />}
           </div>
         </div>
       )}
@@ -1135,7 +1255,7 @@ export const SegmentRow = memo(function SegmentRow({
                 onClick={() => void splitAtCaret()}
                 disabled={!sourceHasCaret}
                 disabledReason="First click in the source text where you want to cut the segment."
-                title={`Split at the cursor (${altKey}⇧T)`}
+                tooltip={`Split at the cursor (${altKey}⇧T)`}
                 data-testid="split-segment-btn"
               >✂ Split</SegmentRowAction>
             </SegmentRowActionBar>
@@ -1144,6 +1264,7 @@ export const SegmentRow = memo(function SegmentRow({
             key={sourceFieldKey}
             className={isActive ? cn(canSplit && 'outline-none cursor-text', !effectiveReadOnly && '[&_[data-placeable]]:cursor-pointer') : SEGMENT_PREVIEW_CLAMP}
             data-testid={isActive ? 'active-source-text' : undefined}
+            {...sourceText}
             {...sourceFieldProps}
             ref={attachSourceField}
             onClick={isActive && !effectiveReadOnly ? insertClickedPlaceable : undefined}
@@ -1230,11 +1351,14 @@ export const SegmentRow = memo(function SegmentRow({
               />
             )}
             {heldByName && <SegmentHeldNotice name={heldByName} />}
+            {partLock && <SegmentPartNotice reason={partLock} />}
             {!effectiveReadOnly && missingTags.length > 0 && (
               <MissingTagsBar
                 missing={missingTags}
                 onInsert={insertTag}
                 onInsertAll={() => { for (const t of missingTags) insertTag(t) }}
+                labelMode={labelModeFor(showWhitespace)}
+                resolveRef={resolveRefSource}
               />
             )}
             {/* segment-editor-frame (index.css): activating a row keeps its
@@ -1250,7 +1374,7 @@ export const SegmentRow = memo(function SegmentRow({
                       tone="danger"
                       onClick={requestClear}
                       disabled={clearMut.isPending}
-                      title={`Clear translation (${modKey}⇧⌫)`}
+                      tooltip={`Clear translation (${modKey}⇧⌫)`}
                       data-testid="clear-translation-btn"
                     >🧹 Clear</SegmentRowAction>
                   )}
@@ -1273,6 +1397,7 @@ export const SegmentRow = memo(function SegmentRow({
                 trackChangesFrom={trackable && unformatted ? trackChangesFrom : null}
                 onTextChange={(text) => {
                   setEditText(text)
+                  setSavedShape({ plain: text, ...serializeEditor(editorRef.current, text, plainText) })
                   // Force memo recomputation on every editor transaction —
                   // even ones that don't change plain text (atom-node moves).
                   setDocTick(t => t + 1)
@@ -1290,6 +1415,8 @@ export const SegmentRow = memo(function SegmentRow({
                 onInsertNextFromSource={insertNext}
                 onInsertAllFromSource={insertAll}
                 onClearTranslation={() => { if (canClear) requestClear() }}
+                termSuggestions={termCandidates}
+                sourceLanguage={sourceLanguage}
               />
             </div>
           </div>
@@ -1301,6 +1428,7 @@ export const SegmentRow = memo(function SegmentRow({
               ref={targetBoxRef}
               className={`segment-target-box cursor-text ${effectiveReadOnly ? 'segment-target-box-readonly' : ''}`}
               data-testid="segment-target-box"
+              {...targetText}
             >
               <div className={SEGMENT_PREVIEW_CLAMP}>
                 {trackView
@@ -1314,7 +1442,7 @@ export const SegmentRow = memo(function SegmentRow({
                         resolveRef={resolveRefTarget}
                       />
                     </span>
-                  : translation?.active_text
+                  : hasTarget(translation)
                   ? ((!plainText && translation.active_rich_text && hasXliffTags(translation.active_rich_text))
                         ? <RichSourceText richText={translation.active_rich_text} showWhitespace={showWhitespace} resolveRef={resolveRefTarget} />
                         : !plainText && hasXliffTags(translation.active_text)
@@ -1326,7 +1454,9 @@ export const SegmentRow = memo(function SegmentRow({
                               : findHighlightTerm
                                 ? highlightText(translation.active_text, findHighlightTerm)
                                 : translation.active_text)
-                  : <span className="text-gray-300 dark:text-gray-600" data-testid="empty-target">
+                  // English copy in the translation's box: its own direction
+                  // keeps the trailing "…" at its end in a right-to-left box.
+                  : <span className="text-gray-300 dark:text-gray-600" data-testid="empty-target" dir="ltr" lang="en">
                       {pretranslating ? 'Pre-translating…' : effectiveReadOnly ? 'Empty' : 'Click to translate'}
                     </span>
                 }
@@ -1336,54 +1466,8 @@ export const SegmentRow = memo(function SegmentRow({
         )}
       </div>
       <div className="segment-cell px-2 flex items-center justify-center">
-        {/* ONE provenance chip per row — deriveMatchChip picks it with
-            priority repetition > TM% > APE > MT > File (mutually exclusive
-            by design). A repetition source from TM keeps its percentage and
-            adds the arrow: 98%→.
-
-            Provenance is grey; only the TM percentage carries a colour,
-            because only it says something about quality. Otherwise this
-            column would light up on every row and stop meaning anything.
-
-            The two repetition chips are told apart by their arrow glyph
-            (→R solid = source, ⇢R dashed = derived), not by colour. A dashed
-            outline is not available: Chip's edge is a ring, and rings are
-            box-shadows, which CSS cannot dash. */}
-        {matchChip === 'tm_repetition_source' && (
-          <Chip
-            color={tmChip.color}
-            title={`${tmChip.title}. ${REPETITION_SOURCE_TITLE}`}
-            data-testid="repetition-source-badge"
-          >
-            {tmChip.label}→
-          </Chip>
-        )}
-        {matchChip === 'repetition_source' && (
-          <Chip
-            title={REPETITION_SOURCE_TITLE}
-            data-testid="repetition-source-badge"
-            className="font-semibold"
-          >
-            →R
-          </Chip>
-        )}
-        {matchChip === 'repetition' && (
-          <Chip
-            title="Repetition — the same source appears in an earlier segment"
-            data-testid="repetition-badge"
-            className="font-semibold"
-          >
-            ⇢R
-          </Chip>
-        )}
-        {matchChip === 'tm' && (
-          <Chip color={tmChip.color} title={tmChip.title}>{tmChip.label}</Chip>
-        )}
-        {matchChip === 'ape' && (
-          <Chip title="Machine translated, post-edited by APE">APE</Chip>
-        )}
-        {matchChip === 'mt' && <Chip title="Machine translated">MT</Chip>}
-        {matchChip === 'file' && <Chip title="Imported from bilingual file">File</Chip>}
+        <SegmentMatchChip chip={matchChip} tmPercent={translation?.tm_match_percent} originEdited={originEdited}
+          placeablesReplaced={translation?.tm_placeables_replaced} />
       </div>
       <div className="segment-cell px-2 flex flex-wrap items-center gap-1">
         {/* At most one icon (statusIconFor). The previous step's auto-approval
@@ -1406,7 +1490,7 @@ export const SegmentRow = memo(function SegmentRow({
         )}
         {/* LLM QE+APE score chip (a segment can be MT *and* scored). */}
         {qe && (
-          <Chip color={qe.color} data-testid="qe-note-badge" title={qe.title}>
+          <Chip color={qe.color} data-testid="qe-note-badge" tooltip={qe.title}>
             {qe.label}
           </Chip>
         )}
@@ -1431,6 +1515,24 @@ export const SegmentRow = memo(function SegmentRow({
             </TooltipTrigger>
             <TooltipContent side="top">
               {commentCount} comment{commentCount === 1 ? '' : 's'} — open the segment to read them
+            </TooltipContent>
+          </Tooltip>
+        )}
+        {/* Note from the source file — non-interactive, like the comment
+            chip: the row's click opens the sidebar's Context section. */}
+        {hasNotes && (
+          <Tooltip>
+            <TooltipTrigger>
+              <Chip
+                color="grey"
+                icon={<NotepadText />}
+                data-testid="segment-note-indicator"
+                className="px-1"
+                aria-label="Note from the file"
+              />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Note from the file — open the segment to read it
             </TooltipContent>
           </Tooltip>
         )}

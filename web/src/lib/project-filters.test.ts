@@ -21,6 +21,21 @@ describe('parseProjectFilters', () => {
     expect(parseProjectFilters(params({ status: 'on_hold' }))).toEqual({ status: 'on_hold' })
   })
 
+  // Archived is not a project status: it is the list of archived projects,
+  // whatever their status. No status is the Active list.
+  it('parses status=archived, and only that exact word', () => {
+    expect(parseProjectFilters(params({ status: 'archived' }))).toEqual({ status: 'archived' })
+    expect(parseProjectFilters(params({ status: 'archived', q: 'acme' }))).toEqual({ status: 'archived', q: 'acme' })
+    expect(parseProjectFilters(params({ status: 'Archived' }))).toEqual({})
+    expect(parseProjectFilters(params({ status: 'archive' }))).toEqual({})
+  })
+
+  it('parses status=trash with the name search alone', () => {
+    expect(parseProjectFilters(params({ status: 'trash' }))).toEqual({ status: 'trash' })
+    expect(parseProjectFilters(params({ status: 'trash', q: 'acme', deadline: 'overdue', customer_id: '3' })))
+      .toEqual({ status: 'trash', q: 'acme' })
+  })
+
   it('drops invalid status values silently (no crash on garbage URL)', () => {
     expect(parseProjectFilters(params({ status: 'garbage' }))).toEqual({})
     expect(parseProjectFilters(params({ status: '' }))).toEqual({})
@@ -93,5 +108,33 @@ describe('parseProjectFilters', () => {
     expect(parseProjectFilters(params({ deadline: 'approaching,garbage,done' }))).toEqual({ deadline: ['approaching'] })
     expect(parseProjectFilters(params({ deadline: 'garbage' }))).toEqual({})
     expect(parseProjectFilters(params({ deadline: '' }))).toEqual({})
+  })
+
+  // No param is every project; each platform narrows the list.
+  it('parses created_via platforms and drops anything else', () => {
+    for (const via of ['app', 'integration', 'mcp', 'api', 'portal'] as const) {
+      expect(parseProjectFilters(params({ created_via: via }))).toEqual({ created_via: via })
+    }
+    expect(parseProjectFilters(params({ created_via: 'all' }))).toEqual({})
+    expect(parseProjectFilters(params({ created_via: 'garbage' }))).toEqual({})
+  })
+
+  it('parses the creator group, and a person wins over it', () => {
+    expect(parseProjectFilters(params({ creator: 'customers' }))).toEqual({ creator: 'customers' })
+    expect(parseProjectFilters(params({ creator: 'me' }))).toEqual({})
+    expect(parseProjectFilters(params({ creator: 'team', created_by: '4' }))).toEqual({ created_by: 4 })
+  })
+
+  it('parses the workflow kind or one workflow, and the workflow wins', () => {
+    expect(parseProjectFilters(params({ workflow: 'ai' }))).toEqual({ workflow: 'ai' })
+    expect(parseProjectFilters(params({ workflow: 'robot' }))).toEqual({})
+    expect(parseProjectFilters(params({ workflow: 'human', workflow_id: '9' }))).toEqual({ workflow_id: 9 })
+    expect(parseProjectFilters(params({ workflow_id: 'x' }))).toEqual({})
+  })
+
+  // Repeats and bad ids are parseIdList's rules (id-list.test.ts).
+  it('parses label value ids', () => {
+    expect(parseProjectFilters(params({ labels: '5,3' }))).toEqual({ labels: [5, 3] })
+    expect(parseProjectFilters(params({ labels: 'x' }))).toEqual({})
   })
 })

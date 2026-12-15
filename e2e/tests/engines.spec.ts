@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { deleteViaAPI, login } from "./helpers";
+import { deleteViaAPI, login, seededMockEngineRow } from "./helpers";
 
 // The Engines tab of the MT page (/mt/engines). The sidebar item is "MT" and
 // lands on the Routers tab; the tabs are a SubNav, one route each.
@@ -12,7 +12,7 @@ test.describe("MT engines", () => {
     token = await page.evaluate(() => localStorage.getItem("token"));
   });
 
-  test("engines tab is reached from the MT nav item and shows LibreTranslate", async ({ page }) => {
+  test("engines tab is reached from the MT nav item and the old /engines address, and shows the Mock engine", async ({ page }) => {
     await page.getByRole("link", { name: /^MT$/ }).click();
     await expect(page).toHaveURL(/\/mt$/);
     await expect(page.getByRole("heading", { level: 1, name: /^MT$/ })).toBeVisible();
@@ -20,10 +20,9 @@ test.describe("MT engines", () => {
     await page.getByRole("link", { name: /^Engines$/ }).click();
     await expect(page).toHaveURL(/\/mt\/engines$/);
     await expect(page.getByRole("heading", { level: 2, name: /^MT$/ })).toBeVisible();
-    await expect(page.getByText(/libretranslate/i).first()).toBeVisible();
-  });
+    await expect(await seededMockEngineRow(page)).toBeVisible();
 
-  test("the old /engines address redirects to the Engines tab", async ({ page }) => {
+    // The old /engines address redirects to the Engines tab.
     await page.goto("/engines");
     await expect(page).toHaveURL(/\/mt\/engines$/);
     await expect(page.getByRole("heading", { level: 2, name: /^MT$/ })).toBeVisible();
@@ -43,14 +42,12 @@ test.describe("MT engines", () => {
     // By testid rather than by row text: a `div` filtered on `^name$` matches
     // whatever the row happens to render today and breaks the moment anything
     // joins the name.
-    const libreRow = page
-      .locator('[data-testid^="mt-engine-row-"]')
-      .filter({ hasText: "LibreTranslate" });
-    await expect(libreRow, "LibreTranslate row should render").toBeVisible();
+    const mockRow = await seededMockEngineRow(page);
+    await expect(mockRow, "the seeded Mock row should render").toBeVisible();
     // A provisioned engine is deletable like any other.
-    await expect(libreRow.getByRole("button", { name: "Delete" })).toBeVisible();
+    await expect(mockRow.getByRole("button", { name: "Delete" })).toBeVisible();
 
-    await libreRow.getByTestId(/^mt-engine-open-/).click();
+    await mockRow.getByTestId(/^mt-engine-open-/).click();
     const form = page.getByTestId("mt-engine-form");
     await expect(form).toBeVisible();
     await expect(form.getByTestId("mt-engine-name")).toBeEnabled();
@@ -103,7 +100,7 @@ test.describe("MT engines", () => {
   });
 
   // A provider engine IS configured here: it is a name, a
-  // provider, a key from AI settings and that provider's options. The form must
+  // provider, a key from Integrations and that provider's options. The form must
   // ask for all four — a create form missing the key would make an engine that
   // cannot authenticate.
   test("builds a provider engine from a key and the provider's options", async ({ page }) => {
@@ -114,9 +111,9 @@ test.describe("MT engines", () => {
     // a link behind it is unreachable by role.
     const hint = page.getByTestId("mt-engines-hint");
     await expect(hint).toBeVisible();
-    await expect(hint.getByRole("link", { name: /ai settings/i })).toHaveAttribute(
+    await expect(hint.getByRole("link", { name: /integrations/i })).toHaveAttribute(
       "href",
-      "/ai-settings",
+      "/integrations",
     );
 
     await page.getByTestId("mt-engine-add").click();

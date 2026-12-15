@@ -15,15 +15,17 @@ const listAIEngines = vi.fn()
 const listLanguages = vi.fn()
 const listCustomers = vi.fn()
 const createAIEngine = vi.fn()
+const updateAIEngine = vi.fn()
 vi.mock('../../api', () => ({
+  getAppConfig: () => Promise.resolve({ llm_log: false }),
   listAIVendors: () => listAIVendors(),
   createVendorToken: vi.fn(), updateVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
   getMe: () => getMe(),
   listAIPrompts: () => listAIPrompts(),
-  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false }),
+  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false, document_preview: '', batch_segments: 10, batch_chars: 12000 }),
   listAIEngines: () => listAIEngines(),
   createAIPrompt: vi.fn(), updateAIPrompt: vi.fn(), deleteAIPrompt: vi.fn(),
-  createAIEngine: (input: unknown) => createAIEngine(input), updateAIEngine: vi.fn(), deleteAIEngine: vi.fn(),
+  createAIEngine: (input: unknown) => createAIEngine(input), updateAIEngine: (id: number, input: unknown) => updateAIEngine(id, input), deleteAIEngine: vi.fn(),
   listLanguages: () => listLanguages(),
   listCustomers: () => listCustomers(),
   validateEngineTypeOutput: () => '',
@@ -58,10 +60,11 @@ beforeEach(() => {
   listLanguages.mockResolvedValue([])
   listCustomers.mockResolvedValue([])
   createAIEngine.mockImplementation(async (input: { name: string }) => ({ id: 99, ...input }))
+  updateAIEngine.mockImplementation(async (id: number, input: { name: string }) => ({ id, ...input }))
 })
 
 describe('AIEnginesPage', () => {
-  // Providers live on /ai-settings (AISettingsPage.test.tsx covers them).
+  // Provider keys live on Integrations (ProviderKeysPanel.test.tsx covers them).
   it('renders only the engines section', async () => {
     listAIVendors.mockResolvedValue([{ provider: 'openai', connected: true, tokens: [], models: [] }])
     renderPage()
@@ -94,7 +97,7 @@ describe('AIEnginesPage', () => {
   describe('name autofill', () => {
     const openaiVendor = {
       provider: 'openai', connected: true,
-      tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }],
+      tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }],
       models: [
         { id: 'gpt-4o', label: 'GPT-4o', params: [] },
         { id: 'gpt-4o-mini', label: 'GPT-4o mini', params: [] },
@@ -169,7 +172,7 @@ describe('AIEnginesPage', () => {
       is_default: true, created_at: '2026-01-01', updated_at: '2026-01-01',
     }])
     listAIVendors.mockResolvedValue([
-      { provider: 'openai', connected: true, tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }], models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }] },
+      { provider: 'openai', connected: true, tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }], models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }] },
     ])
     const user = userEvent.setup()
     renderPage()
@@ -202,54 +205,46 @@ describe('AIEnginesPage', () => {
     expect(open).toHaveBeenCalledWith('/ai/prompts/new', '_blank')
     open.mockRestore()
 
-    // …and the same link in the prompt preview, which is where you land when
-    // you open the panel to read the prompt and decide you want to change it.
-    await user.click(within(form).getByRole('button', { name: /prompt preview/i }))
-    const fromPreview = await within(form).findByTestId('ai-engine-row-0-preview-open-prompt')
-    expect(fromPreview).toHaveAttribute('href', '/ai/prompts/5')
-    expect(fromPreview).toHaveAttribute('target', '_blank')
-
-    // Advanced holds only the bad-output action, which defaults to Ignore.
-    await user.click(within(form).getByRole('button', { name: /advanced/i }))
-    expect(within(form).getByText('Ignore (leave unchanged)')).toBeInTheDocument()
   })
 
 
-  // Model settings collapse behind a toggle so the common case (model defaults)
-  // isn't six empty inputs — but a row that HAS overrides must not hide them.
-  describe('model settings disclosure', () => {
+  // Model settings sit behind a toggle so the common case (model defaults)
+  // is not a box of empty inputs, but a row that HAS values never hides them.
+  describe('model settings', () => {
     const openaiVendor = {
       provider: 'openai', connected: true,
-      tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }],
+      tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }],
       models: [{
         id: 'gpt-4o', label: 'GPT-4o',
         params: [{ key: 'temperature', label: 'Temperature', type: 'number', description: 'x' }],
       }],
     }
 
-    it('starts collapsed for a new engine', async () => {
+    it('starts collapsed for a new engine and opens on click', async () => {
       listAIVendors.mockResolvedValue([openaiVendor])
       const user = userEvent.setup()
       renderPage()
       await user.click(await screen.findByTestId('ai-engine-add'))
       const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
 
-      const toggle = within(form).getByTestId('ai-engine-row-0-settings-toggle')
-      await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'false'))
+      const toggle = await within(form).findByTestId('ai-engine-row-0-settings-toggle')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
       expect(within(form).queryByLabelText(/temperature/i)).not.toBeInTheDocument()
 
       await user.click(toggle)
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(within(form).getByLabelText(/temperature/i)).toBeInTheDocument()
     })
 
-    it('starts open, and counts the overrides, when the row already has settings', async () => {
+    // Anti-tautology RED proof: drop `overrideCount > 0` from the
+    // useCollapsibleOpen call → the panel starts closed and this fails.
+    it('starts open, and counts the values when collapsed, when the row has settings', async () => {
       listAIVendors.mockResolvedValue([openaiVendor])
       listAIEngines.mockResolvedValue([{
         id: 3, tenant_id: 1, name: 'Tuned', purpose: 'qe_ape',
         created_at: '2026-01-01', updated_at: '2026-01-01',
         rows: [{
           id: 1, source_lang: '*', target_langs: ['*'], system_prompt_id: 5,
-          bad_output_action: 'reject',
           token_id: 1, model: 'gpt-4o', settings: { temperature: 0.3 },
         }],
       }])
@@ -268,9 +263,9 @@ describe('AIEnginesPage', () => {
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
       expect(within(form).getByDisplayValue('0.3')).toBeInTheDocument()
 
-      // Collapsing it leaves a marker that overrides exist.
+      // Collapsing it leaves a marker that values are set.
       await user.click(toggle)
-      expect(within(form).getByText('1 set')).toBeInTheDocument()
+      expect(toggle).toHaveTextContent('1 set')
     })
   })
 
@@ -286,12 +281,12 @@ describe('AIEnginesPage', () => {
     listAIVendors.mockResolvedValue([
       {
         provider: 'openai', connected: true,
-        tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }],
+        tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }],
         models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }],
       },
       {
         provider: 'deepl', connected: true,
-        tokens: [{ id: 2, name: 'Default', key_last4: 'b2', created_at: '2026-01-01' }],
+        tokens: [{ id: 2, name: 'Default', key_last4: 'b2', purpose: 'engine', created_at: '2026-01-01' }],
         models: [],
       },
     ])
@@ -329,7 +324,7 @@ describe('AIEnginesPage', () => {
       { provider: 'claude', connected: false, tokens: [], models: [] },
       {
         provider: 'deepl', connected: true,
-        tokens: [{ id: 2, name: 'Default', key_last4: 'b2', created_at: '2026-01-01' }],
+        tokens: [{ id: 2, name: 'Default', key_last4: 'b2', purpose: 'engine', created_at: '2026-01-01' }],
         models: [],
       },
     ])
@@ -390,25 +385,38 @@ describe('AIEnginesPage', () => {
     await waitFor(() => expect(screen.queryByTestId('ai-engine-form')).not.toBeInTheDocument())
   })
 
-  // Anti-tautology RED proof: drop `setShowFull(false)` from toggleAdvanced →
-  // both panels stay open and this fails.
-  it('Advanced and Prompt preview start closed and only one opens at a time', async () => {
+  it('shows no model settings with no model', async () => {
     const user = userEvent.setup()
     renderPage()
     await user.click(await screen.findByTestId('ai-engine-add'))
     const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
-    const advanced = within(form).getByRole('button', { name: /advanced/i })
-    const preview = within(form).getByRole('button', { name: /prompt preview/i })
-    expect(advanced).toHaveAttribute('aria-expanded', 'false')
-    expect(preview).toHaveAttribute('aria-expanded', 'false')
-    await user.click(preview)
-    expect(preview).toHaveAttribute('aria-expanded', 'true')
-    await user.click(advanced)
-    expect(advanced).toHaveAttribute('aria-expanded', 'true')
-    expect(preview).toHaveAttribute('aria-expanded', 'false')
-    await user.click(preview)
-    expect(preview).toHaveAttribute('aria-expanded', 'true')
-    expect(advanced).toHaveAttribute('aria-expanded', 'false')
+    expect(within(form).getByTestId('ai-engine-row-0-system-prompt')).toBeInTheDocument()
+    expect(within(form).queryByText('Model settings')).not.toBeInTheDocument()
+  })
+
+  // An LLM engine saves a provider, a model and a prompt, and nothing else.
+  it('saves an LLM engine with provider, model and prompt only', async () => {
+    listAIPrompts.mockResolvedValue([{
+      id: 5, tenant_id: 1, name: 'Built-in reviewer', prompt_text: '',
+      out_status: true, out_text: true, out_note: true, out_comments: true,
+      is_default: true, created_at: '2026-01-01', updated_at: '2026-01-01',
+    }])
+    listAIVendors.mockResolvedValue([
+      { provider: 'openai', connected: true, tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }], models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }] },
+    ])
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByTestId('ai-engine-add'))
+    const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+    await waitFor(() => expect(within(form).getByTestId('ai-engine-row-0-model')).toHaveTextContent('GPT-4o'))
+    await waitFor(() => expect(within(form).getByText('Built-in reviewer')).toBeInTheDocument())
+
+    await user.click(within(form).getByTestId('ai-engine-submit'))
+    await waitFor(() => expect(createAIEngine).toHaveBeenCalled())
+    expect(createAIEngine.mock.calls[0][0].rows).toEqual([{
+      source_lang: '*', target_langs: ['*'], token_id: 1, model: 'gpt-4o', settings: {},
+      system_prompt_id: 5,
+    }])
   })
 
   // Anti-tautology RED proof: drop `!isDirty` from the submit's disabled
@@ -417,7 +425,7 @@ describe('AIEnginesPage', () => {
     listAIEngines.mockResolvedValue([{
       id: 3, tenant_id: 1, name: 'Tuned', purpose: 'qe_ape',
       created_at: '2026-01-01', updated_at: '2026-01-01',
-      rows: [{ id: 1, source_lang: '*', target_langs: ['*'], system_prompt_id: 5, bad_output_action: 'reject', token_id: 1, model: 'gpt-4o', settings: {} }],
+      rows: [{ id: 1, source_lang: '*', target_langs: ['*'], system_prompt_id: 5, token_id: 1, model: 'gpt-4o', settings: {} }],
     }])
     listAIPrompts.mockResolvedValue([{
       id: 5, tenant_id: 1, name: 'Built-in reviewer', prompt_text: '',
@@ -486,7 +494,7 @@ describe('AIEnginesPage — one press, one layer', () => {
 
   beforeEach(() => {
     listAIVendors.mockResolvedValue([
-      { provider: 'openai', connected: true, tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }], models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }] },
+      { provider: 'openai', connected: true, tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }], models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }] },
     ])
   })
 
@@ -546,12 +554,12 @@ describe('AIEnginesPage — one press, one layer', () => {
     }
     const openaiVendor = {
       provider: 'openai', display_name: 'OpenAI', connected: true,
-      tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }],
+      tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }],
       models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [{ key: 'temperature', label: 'Temperature', type: 'number', description: 'x' }] }],
     }
     const extVendor = {
       provider: 'ext:mockqe', display_name: 'Mock QE', connected: true,
-      tokens: [{ id: 3, name: 'Default', key_last4: 'c3', created_at: '2026-01-01' }],
+      tokens: [{ id: 3, name: 'Default', key_last4: 'c3', purpose: 'engine', created_at: '2026-01-01' }],
       models: [],
       extension: { id: 'mockqe', version: '1.0.0', capabilities: ['qe', 'ape'], settings: [], allowed_hosts: [] },
     }
@@ -571,7 +579,6 @@ describe('AIEnginesPage — one press, one layer', () => {
 
       expect(within(form).queryByTestId('ai-engine-row-0-model')).not.toBeInTheDocument()
       expect(within(form).queryByTestId('ai-engine-row-0-system-prompt')).not.toBeInTheDocument()
-      expect(within(form).queryByTestId('ai-engine-row-0-settings-toggle')).not.toBeInTheDocument()
       expect(within(form).getByTestId('ai-engine-row-0-extension-note')).toHaveTextContent('Mock QE')
       // Named by the extension's display name and the mode its capabilities give it.
       await waitFor(() => expect(within(form).getByTestId('ai-engine-name')).toHaveValue('QE+APE (Mock QE)'))
@@ -583,7 +590,7 @@ describe('AIEnginesPage — one press, one layer', () => {
         purpose: 'qe_ape',
         rows: [{
           source_lang: '*', target_langs: ['*'], token_id: 3, model: 'mockqe', settings: {},
-          system_prompt_id: null, bad_output_action: null,
+          system_prompt_id: null,
         }],
       })
     })
@@ -621,6 +628,129 @@ describe('AIEnginesPage — one press, one layer', () => {
       await user.click(screen.getByTestId('ai-engine-row-0-token'))
       expect(await screen.findByRole('option', { name: /OpenAI/ })).toBeInTheDocument()
       expect(screen.queryByRole('option', { name: /Mock QE/ })).not.toBeInTheDocument()
+    })
+
+    // An organization's own language model (ai_engine) runs like a
+    // pre-installed one: offered to an LLM translation engine, with its
+    // models and a prompt.
+    //
+    // RED proof: treat every extension as a reviewer in tokenFilter → the
+    // Acme AI option is missing and this fails.
+    it('offers an uploaded language model to an LLM translation engine, with a model and prompt', async () => {
+      const lmVendor = {
+        provider: 'ext:acme-ai', display_name: 'Acme AI', connected: true,
+        tokens: [{ id: 5, name: 'Default', key_last4: 'e5', purpose: 'engine', created_at: '2026-01-01' }],
+        models: [{ id: 'acme-large', label: 'Acme Large', params: [] }],
+        extension: { id: 'acme-ai', version: '1.0.0', capabilities: ['ai_engine'], settings: [], allowed_hosts: [] },
+      }
+      listAIPrompts.mockResolvedValue([mtPrompt])
+      listAIVendors.mockResolvedValue([lmVendor])
+      const user = userEvent.setup()
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter><AIEnginesSection canWrite purpose="mt" title="LLM engines" layout="static" /></MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await user.click(await screen.findByTestId('ai-engine-add'))
+      const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+      await waitFor(() => expect(within(form).getByTestId('ai-engine-row-0-token')).toHaveTextContent('Acme AI · Default'))
+      expect(within(form).getByTestId('ai-engine-row-0-model')).toHaveTextContent('Acme Large')
+      expect(within(form).getByTestId('ai-engine-row-0-system-prompt')).toBeInTheDocument()
+      expect(within(form).queryByTestId('ai-engine-row-0-extension-note')).not.toBeInTheDocument()
+
+      await user.click(within(form).getByTestId('ai-engine-submit'))
+      await waitFor(() => expect(createAIEngine).toHaveBeenCalled())
+      expect(createAIEngine.mock.calls[0][0]).toMatchObject({
+        purpose: 'mt',
+        rows: [{ token_id: 5, model: 'acme-large', system_prompt_id: 6 }],
+      })
+    })
+
+    // An integration that both reviews and is a language model takes both
+    // kinds of row, as the backend reads them: the model is the integration's
+    // id for a reviewer row (no prompt), a listed model for a language-model
+    // row (with a prompt).
+    describe('on an integration that both reviews and is a language model', () => {
+      const mixVendor = {
+        ...extVendor, provider: 'ext:mixai', display_name: 'Mix AI',
+        models: [{ id: 'acme-large', label: 'Acme Large', params: [] }],
+        extension: { ...extVendor.extension, id: 'mixai', capabilities: ['qe', 'ai_engine'] },
+      }
+      const savedEngine = (row: { model: string, system_prompt_id: number | null }) => ({
+        id: 7, tenant_id: 1, name: 'Mix engine', purpose: 'qe_ape', enabled: true, unusable: '',
+        created_at: '2026-01-01', updated_at: '2026-01-01',
+        rows: [{ id: 1, source_lang: '*', target_langs: ['*'], token_id: 3, settings: {}, ...row }],
+      })
+
+      it('keeps a reviewer row a reviewer row when it is saved again', async () => {
+        listAIPrompts.mockResolvedValue([qeApePrompt])
+        listAIVendors.mockResolvedValue([mixVendor])
+        listAIEngines.mockResolvedValue([savedEngine({ model: 'mixai', system_prompt_id: null })])
+        const user = userEvent.setup()
+        renderPage()
+        await user.click(await screen.findByTestId('ai-engine-7'))
+        const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+        await waitFor(() => expect(within(form).getByTestId('ai-engine-row-0-extension-note')).toHaveTextContent('Mix AI'))
+        expect(within(form).queryByTestId('ai-engine-row-0-system-prompt')).not.toBeInTheDocument()
+
+        await user.clear(within(form).getByTestId('ai-engine-name'))
+        await user.type(within(form).getByTestId('ai-engine-name'), 'Mix engine v2')
+        await user.click(within(form).getByTestId('ai-engine-submit'))
+        await waitFor(() => expect(updateAIEngine).toHaveBeenCalled())
+        expect(updateAIEngine.mock.calls[0][1].rows).toMatchObject([{ token_id: 3, model: 'mixai', system_prompt_id: null }])
+      })
+
+      it('shows the model and prompt for a language-model row', async () => {
+        listAIPrompts.mockResolvedValue([qeApePrompt])
+        listAIVendors.mockResolvedValue([mixVendor])
+        listAIEngines.mockResolvedValue([savedEngine({ model: 'acme-large', system_prompt_id: qeApePrompt.id })])
+        const user = userEvent.setup()
+        renderPage()
+        await user.click(await screen.findByTestId('ai-engine-7'))
+        const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+        await waitFor(() => expect(within(form).getByTestId('ai-engine-row-0-model')).toHaveTextContent('Acme Large'))
+        expect(within(form).getByTestId('ai-engine-row-0-system-prompt')).toBeInTheDocument()
+        expect(within(form).queryByTestId('ai-engine-row-0-extension-note')).not.toBeInTheDocument()
+      })
+
+      it('creates a reviewer row from the model picker', async () => {
+        listAIPrompts.mockResolvedValue([qeApePrompt])
+        listAIVendors.mockResolvedValue([mixVendor])
+        const user = userEvent.setup()
+        renderPage()
+        await user.click(await screen.findByTestId('ai-engine-add'))
+        const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+        await waitFor(() => expect(within(form).getByTestId('ai-engine-row-0-model')).toHaveTextContent('Acme Large'))
+        await user.click(within(form).getByTestId('ai-engine-row-0-model'))
+        await user.click(await screen.findByRole('option', { name: /Mix AI reviews translations itself/ }))
+        expect(within(form).queryByTestId('ai-engine-row-0-system-prompt')).not.toBeInTheDocument()
+
+        await user.click(within(form).getByTestId('ai-engine-submit'))
+        await waitFor(() => expect(createAIEngine).toHaveBeenCalled())
+        expect(createAIEngine.mock.calls[0][0]).toMatchObject({
+          purpose: 'qe_ape',
+          rows: [{ token_id: 3, model: 'mixai', system_prompt_id: null }],
+        })
+      })
+
+      it('offers no reviewer row to an LLM translation engine', async () => {
+        listAIPrompts.mockResolvedValue([mtPrompt])
+        listAIVendors.mockResolvedValue([mixVendor])
+        const user = userEvent.setup()
+        const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+        render(
+          <QueryClientProvider client={qc}>
+            <MemoryRouter><AIEnginesSection canWrite purpose="mt" title="LLM engines" layout="static" /></MemoryRouter>
+          </QueryClientProvider>,
+        )
+        await user.click(await screen.findByTestId('ai-engine-add'))
+        const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+        await waitFor(() => expect(within(form).getByTestId('ai-engine-row-0-model')).toHaveTextContent('Acme Large'))
+        await user.click(within(form).getByTestId('ai-engine-row-0-model'))
+        expect(await screen.findByRole('option', { name: 'Acme Large' })).toBeInTheDocument()
+        expect(screen.queryByRole('option', { name: /reviews translations itself/ })).not.toBeInTheDocument()
+      })
     })
 
     it('names an extension engine by the extension in the list', async () => {

@@ -14,6 +14,7 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/mtdefaults"
+	"openloc/pkg/storeapi"
 )
 
 // Tenant approval lifecycle. Existing tenants default to
@@ -81,6 +82,47 @@ func orgNameFromDomain(domain string) string {
 	return strings.ToUpper(label[:1]) + label[1:]
 }
 
+// Why an email domain can't back a new org: one already owns it. That org may
+// still wait for approval, or be turned off: then nobody in it can invite.
+const (
+	signupDomainTaken    = "domain_taken"
+	signupDomainPending  = "domain_pending"
+	signupDomainInactive = "domain_inactive"
+)
+
+// signupBlock reports why domain can't back a new org, "" when it can. A
+// domain backs exactly one org, whatever that org's status.
+func (h *Handler) signupBlock(ctx context.Context, domain string) (string, error) {
+	existing, err := h.queries.GetTenantByDomain(ctx, &domain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch existing.Status {
+	case statusPending:
+		return signupDomainPending, nil
+	case statusRejected, statusSuspended:
+		return signupDomainInactive, nil
+	default:
+		return signupDomainTaken, nil
+	}
+}
+
+// signupBlockFor is signupBlock for /me, for a session with no org selected:
+// the SPA shows a person with no org whom to ask instead of the
+// create-organization form. A failed check is logged and reports nothing, as
+// HandleCreateOrg checks again.
+func (h *Handler) signupBlockFor(ctx context.Context, email string) string {
+	block, err := h.signupBlock(ctx, emailDomain(email))
+	if err != nil {
+		logging.Error(ctx, err, "signup domain check failed", "auth-signup-domain-check-failed")
+		return ""
+	}
+	return block
+}
+
 // HandleCreateOrg is the self-serve org-signup endpoint. Served under
 // RequireIdentity: the caller has a valid identity but belongs to no org yet.
 //
@@ -91,7 +133,8 @@ func orgNameFromDomain(domain string) string {
 // is created in 'pending' status with the caller as owner, platform
 // operators are notified, and a tenant token is returned — the pending-gate in
 // auth.Middleware keeps the owner on the "awaiting approval" screen until an
-// operator approves.
+// operator approves. On a server we host and share, a trial from the Store
+// approves it at once instead (askForTrial).
 func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromContext(r.Context())
 	user, err := h.queries.GetUser(r.Context(), userID)
@@ -114,10 +157,19 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	// A domain can back exactly one org. If one already exists (any status), the
 	// caller must be invited / wait — never a duplicate. (An approved+open org
 	// would already have auto-joined them, so they wouldn't reach here.)
-	if existing, err := h.queries.GetTenantByDomain(r.Context(), &domain); err == nil {
+	block, err := h.signupBlock(r.Context(), domain)
+	if err != nil {
+		logging.Error(r.Context(), err, "signup domain check failed", "auth-signup-domain-check-failed")
+		httputil.ServerError(w, "create", "organization")
+		return
+	}
+	if block != "" {
 		msg := fmt.Sprintf("An organization for %s already exists. Ask an admin to invite you.", domain)
-		if existing.Status == statusPending {
+		switch block {
+		case signupDomainPending:
 			msg = fmt.Sprintf("A signup for %s is already pending approval.", domain)
+		case signupDomainInactive:
+			msg = fmt.Sprintf("The organization for %s is not active. Contact our team.", domain)
 		}
 		httputil.ErrorCode(w, http.StatusConflict, "domain_taken", msg)
 		return
@@ -126,8 +178,25 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	// Optional caller-supplied name; default to the domain label.
 	var req struct {
 		Name string `json:"name"`
+		// AcceptPapers is the creator's tick on the papers, for the whole
+		// organization, where this server asks for it: the id and version of
+		// each paper the page showed.
+		AcceptPapers []storeapi.AcceptedPaper `json:"accept_papers"`
 	}
 	_ = httputil.Decode(r, &req) // body optional
+	papers, err := h.signupPapers(r.Context())
+	if httputil.WriteCodedError(w, err) {
+		return
+	}
+	if err != nil {
+		logging.Error(r.Context(), err, "papers check failed", "auth-org-papers-failed")
+		httputil.ServerError(w, "create", "organization")
+		return
+	}
+	if len(papers) > 0 && len(req.AcceptPapers) == 0 {
+		httputil.ErrorCode(w, http.StatusBadRequest, "papers_required", "Accept the terms to create the organization.")
+		return
+	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = orgNameFromDomain(domain)
@@ -155,9 +224,9 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A new org must get the deployment's built-in MT engine straight away,
-	// not at the next server restart: the AI settings page shows LibreTranslate
-	// as built in and ready, so without the row it advertises a vendor that
-	// cannot be assigned to anything. Inside the same
+	// not at the next server restart: the Integrations page shows a supplied
+	// engine as built in and ready, so without the row it advertises a vendor
+	// that cannot be assigned to anything. Inside the same
 	// transaction as the tenant, so a half-provisioned org cannot exist.
 	if err := mtdefaults.EnsureForTenant(r.Context(), q, tenant.ID); err != nil {
 		httputil.ServerError(w, "create", "organization")
@@ -182,6 +251,18 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "update", "user")
 		return
 	}
+	var accepted []storeapi.AcceptedPaper
+	if len(papers) > 0 {
+		accepted, err = h.trials.AcceptPapers(r.Context(), q, tenant.ID, userID, papers, req.AcceptPapers)
+		if httputil.WriteCodedError(w, err) {
+			return
+		}
+		if err != nil {
+			logging.Error(r.Context(), err, "papers record failed", "auth-org-papers-record-failed")
+			httputil.ServerError(w, "record", "the terms")
+			return
+		}
+	}
 	// A "Default" library workflow, so its Workflows and
 	// Steps pages are never empty.
 	if err := EnsureDefaultWorkflow(r.Context(), q, tenant.ID); err != nil {
@@ -193,23 +274,28 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Notify platform operators to review the signup. Best-effort: the tenant
-	// row is durable, so an email failure must not fail the request (mirrors the
-	// invite-email pattern).
-	h.notifyOperatorsOfSignup(r.Context(), tenant, user)
+	// On a server we host and share, the Store's trial approves the org at
+	// once; without one it waits for an operator, who is told.
+	status, refusal := h.askForTrial(r, tenant, domain, accepted)
+	if status == statusPending {
+		// Best-effort: the tenant row is durable, so an email failure must not
+		// fail the request (mirrors the invite-email pattern).
+		h.notifyOperatorsOfSignup(r.Context(), tenant, user)
+	}
 
 	// Mint a tenant token for the pending org. The pending-gate blocks real work
 	// until approval, but this lets a reload land on the awaiting-approval screen
 	// without another round-trip.
-	token, err := GenerateToken(userID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
+	token, err := GenerateTokenSince(SessionOf(r.Context()), userID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
 	}
-	setTokenCookie(w, token)
+	h.setTokenCookie(w, r, token)
 	httputil.JSON(w, http.StatusCreated, map[string]any{
-		"token":  token,
-		"status": statusPending,
+		"token":         token,
+		"status":        status,
+		"trial_refused": refusal,
 		"tenant": map[string]any{
 			"id":     tenant.ID,
 			"name":   tenant.Name,
@@ -217,5 +303,27 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 			"domain": domain,
 		},
 	})
-	logging.Info(r.Context(), "org signup created pending", "auth-org-signup-pending", logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("domain", domain))
+	logging.Info(r.Context(), "org signup created "+status, "auth-org-signup-"+status, logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("domain", domain))
+}
+
+// askForTrial asks the Store for the new org's trial, when this server has a
+// TrialSignup. A started trial approves the org; a refusal or a failure
+// leaves it pending, the refusal with the Store's message for the person.
+func (h *Handler) askForTrial(r *http.Request, tenant db.Tenant, domain string, papers []storeapi.AcceptedPaper) (status, refusal string) {
+	if h.trials == nil {
+		return statusPending, ""
+	}
+	out, err := h.trials.SignUpOrganization(r.Context(), tenant.ID, domain, tenant.Name, papers)
+	if err != nil {
+		logging.Error(r.Context(), err, "trial sign-up failed; the organization waits for approval", "auth-org-trial-failed", logging.TenantID(tenant.ID))
+		return statusPending, ""
+	}
+	if !out.Started {
+		return statusPending, out.Refusal
+	}
+	if _, err := h.queries.SetTenantStatus(r.Context(), db.SetTenantStatusParams{ID: tenant.ID, Status: statusApproved}); err != nil {
+		logging.Error(r.Context(), err, "trial started but the organization was not approved", "auth-org-trial-approve-failed", logging.TenantID(tenant.ID))
+		return statusPending, ""
+	}
+	return statusApproved, ""
 }

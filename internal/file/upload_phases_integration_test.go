@@ -22,6 +22,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // recordingEnqueuer captures every EnqueuePipeline call so tests can assert
@@ -71,7 +72,7 @@ func uploadWithSettings(t *testing.T, mtOnUpload, tmOnUpload bool) []enqueueCall
 	t.Cleanup(cleanup)
 
 	rec := &recordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, rec)
+	router := apptest.NewTestRouterWithEnqueuer(pool, rec)
 
 	tenant := testutil.SeedTenant(t, q, "UploadPhases")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@uploadphases.test", "pass")

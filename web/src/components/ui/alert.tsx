@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
-import { chipSurfaceClass, chipTextClass, type ChipColor } from '@/components/ui/chip'
+import { chipPanelClass, type ChipColor } from '@/components/ui/chip'
 
 // Alert — the inline bordered box for a warning or an error inside a page,
 // dialog or form: an auth error above the sign-in fields, a section that
@@ -9,8 +9,8 @@ import { chipSurfaceClass, chipTextClass, type ChipColor } from '@/components/ui
 // header (SessionBanner), a one-line note under a field, or async feedback
 // (a toast).
 //
-// The colours are the Chip palette's: the surface from chipSurfaceClass, the
-// text from chipTextClass, and the border is that text colour at low opacity,
+// The colours are the Chip palette's panel shade (chipPanelClass: surface and
+// text), and the border is that text colour at low opacity,
 // so a palette change moves the alert with the chips. A panel nested inside
 // that needs neutral text takes `bg-background text-foreground border-border`.
 const TONES = {
@@ -43,8 +43,7 @@ export function Alert({ tone, icon, title, className, children, role, ...props }
       role={role ?? toneRole}
       className={cn(
         'flex items-start gap-2 rounded-md border border-current/20 p-3 text-sm',
-        chipSurfaceClass(color),
-        chipTextClass(color),
+        chipPanelClass(color),
         className,
       )}
       {...props}

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -90,9 +89,8 @@ func TestXLSXCells_ParsesEveryTextCellOfEveryVisibleSheet(t *testing.T) {
 			t.Errorf("segment %d = {%s %q pos %d}, want {%s %q pos %d}", i, s.Key, s.Text, s.Position, w.key, w.text, i)
 		}
 	}
-	var meta struct{ Sheet, Cell string }
-	if err := json.Unmarshal([]byte(segs[4].Context), &meta); err != nil || meta.Sheet != "Sheet2" || meta.Cell != "B3" {
-		t.Errorf("context = %q, want the sheet and cell (err %v)", segs[4].Context, err)
+	if segs[4].StringID != "Sheet2!B3" || segs[4].Context != "" {
+		t.Errorf("string id %q, context %q; want the sheet and cell, no context", segs[4].StringID, segs[4].Context)
 	}
 }
 

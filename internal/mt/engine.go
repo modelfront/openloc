@@ -14,8 +14,8 @@ type TranslateRequest struct {
 	Rows []SegmentRef
 	// Tagged marks Texts as carrying inline tag chips, so an AI engine can add
 	// the tag contract to its prompt. Set by LLMEngine.TranslateTagged on its
-	// way to the injected Fn; classic engines signal tag mode through their own
-	// API instead (DeepL uses tag_handling=xml) and ignore this.
+	// way to the injected Fn; an integration engine sends tagged text in the
+	// xml format instead and ignores this.
 	Tagged bool
 }
 
@@ -66,7 +66,7 @@ type TagPreservingEngine interface {
 // LanguageLister is implemented by engines that publish their supported
 // languages over their own API, the same optional-capability pattern as
 // TagPreservingEngine. An engine without it resolves locales against the
-// static table in languages.go.
+// static table in languages.go. The cache reaches it by type assertion.
 //
 // Implementations do the bare fetch; caching, staleness and failure fallback
 // are the caller's job (SupportedLanguages).
@@ -81,11 +81,3 @@ type LanguageLister interface {
 	// entry, never per read.
 	FetchLanguages(ctx context.Context) (Catalog, error)
 }
-
-// The cache reaches this interface by type assertion, so an engine that stops
-// satisfying it goes quiet rather than failing to build. These pin the three.
-var (
-	_ LanguageLister = DeepL{}
-	_ LanguageLister = Google{}
-	_ LanguageLister = LibreTranslate{}
-)

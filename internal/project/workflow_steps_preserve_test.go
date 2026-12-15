@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/tasklist"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Pins that a step kept across a workflow edit keeps its id and its in-flight
@@ -22,7 +24,7 @@ func TestIntegrationWorkflowSteps_EditPreservesJobAssignments(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PreserveCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@preserve.test", "pass")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@preserve.test", "pass", "linguist")
@@ -35,9 +37,9 @@ func TestIntegrationWorkflowSteps_EditPreservesJobAssignments(t *testing.T) {
 
 	ctx := context.Background()
 	// Pre-condition: the linguist sees the task.
-	before, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenant.ID, AssignedTo: &linguist.ID, Lim: 1000})
+	before, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenant.ID, AssignedTo: &linguist.ID, Limit: 1000})
 	if err != nil {
-		t.Fatalf("ListTasksFiltered before: %v", err)
+		t.Fatalf("tasklist.List before: %v", err)
 	}
 	if len(before) != 1 {
 		t.Fatalf("precondition: expected linguist to have 1 task, got %d", len(before))
@@ -64,9 +66,9 @@ func TestIntegrationWorkflowSteps_EditPreservesJobAssignments(t *testing.T) {
 	}
 
 	// ...and the linguist must still see it (assignment + assignee preserved).
-	after, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenant.ID, AssignedTo: &linguist.ID, Lim: 1000})
+	after, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenant.ID, AssignedTo: &linguist.ID, Limit: 1000})
 	if err != nil {
-		t.Fatalf("ListTasksFiltered after: %v", err)
+		t.Fatalf("tasklist.List after: %v", err)
 	}
 	if len(after) != 1 {
 		t.Fatalf("assignment lost: expected linguist to still have 1 task after edit, got %d", len(after))

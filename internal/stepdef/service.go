@@ -21,9 +21,13 @@ func Create(ctx context.Context, q db.Querier, tenantID int64, in Input) (db.Ste
 	if msg := Validate(ctx, q, tenantID, &in); msg != "" {
 		return db.StepDefinition{}, httputil.NewClientError(msg)
 	}
+	if in.Scope == nil {
+		sc := DefaultScope(in.StepType)
+		in.Scope = &sc
+	}
 	sd, err := q.CreateStepDefinition(ctx, db.CreateStepDefinitionParams{
 		TenantID: tenantID, Name: in.Name, StepType: in.StepType,
-		RoleRequired: DefaultRole, AiRouterID: in.AIRouterID,
+		RoleRequired: DefaultRole, AiRouterID: in.AIRouterID, Scope: scopeJSON(in.Scope),
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -38,12 +42,25 @@ func Create(ctx context.Context, q db.Querier, tenantID int64, in Input) (db.Ste
 // snapshotted the old values are untouched by design — a library edit never
 // rewrites a running project.
 func Update(ctx context.Context, q db.Querier, tenantID, id int64, in Input) (db.StepDefinition, error) {
-	if _, err := ValidateUpdate(ctx, q, tenantID, id, &in); err != nil {
+	cur, err := ValidateUpdate(ctx, q, tenantID, id, &in)
+	if err != nil {
 		return db.StepDefinition{}, err
+	}
+	if in.Scope == nil && RunsAI(in.StepType) != RunsAI(cur.StepType) {
+		// The stored scope is kept, but a step that stops running AI can
+		// leave no types out and sends no confirmed segments, and one that
+		// starts leaves out people's text, as a new AI step does.
+		stored, err := ParseScope(cur.Scope)
+		if err != nil {
+			return db.StepDefinition{}, err
+		}
+		def := DefaultScope(in.StepType)
+		stored.ExcludeTypes, stored.Confirmed = def.ExcludeTypes, def.Confirmed
+		in.Scope = &stored
 	}
 	sd, err := q.UpdateStepDefinition(ctx, db.UpdateStepDefinitionParams{
 		ID: id, TenantID: tenantID, Name: in.Name, StepType: in.StepType,
-		RoleRequired: DefaultRole, AiRouterID: in.AIRouterID,
+		RoleRequired: DefaultRole, AiRouterID: in.AIRouterID, Scope: scopeJSON(in.Scope),
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -52,6 +69,14 @@ func Update(ctx context.Context, q db.Querier, tenantID, id int64, in Input) (db
 		return db.StepDefinition{}, err
 	}
 	return sd, nil
+}
+
+// scopeJSON is the stored form of an optional scope; nil stays nil.
+func scopeJSON(sc *Scope) []byte {
+	if sc == nil {
+		return nil
+	}
+	return sc.JSON()
 }
 
 // ValidateUpdate normalizes and checks an edit exactly as Update does, without

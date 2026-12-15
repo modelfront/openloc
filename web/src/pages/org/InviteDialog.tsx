@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { FormField } from '@/components/ui/form-field'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { createInvite } from '../../api'
-import { roleLabel } from '../../lib/roles'
+import { ROLE_DESCRIPTIONS, roleLabel } from '../../lib/roles'
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 
@@ -37,9 +37,11 @@ type InviteFormValues = z.infer<ReturnType<typeof inviteSchema>>
  * under each field of this short form instead.
  */
 export function InviteDialog({
-  title, description, icon, roles, placeholder, testIdPrefix, guide, onInvited, emailLabel = 'Email', orgNameField,
+  title, submitLabel = 'Send invite', description, icon, roles, placeholder, testIdPrefix, guide, onInvited, emailLabel = 'Email', orgNameField,
 }: {
   title: string
+  /** The submit button's words. */
+  submitLabel?: string
   /** What the invite does, under the popup's title. */
   description: ReactNode
   icon: ReactNode
@@ -47,7 +49,8 @@ export function InviteDialog({
   placeholder: string
   testIdPrefix: string
   guide: string
-  onInvited: () => void
+  /** After the invite is sent; the invite lists reload on their own. */
+  onInvited?: () => void
   emailLabel?: string
   orgNameField?: { label: string; placeholder: string }
 }) {
@@ -56,6 +59,7 @@ export function InviteDialog({
     control,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isValid },
   } = useForm<InviteFormValues>({
     resolver: zodResolver(inviteSchema(!!orgNameField)),
@@ -69,13 +73,16 @@ export function InviteDialog({
 
   const inviteMut = useMutationWithToast({
     mutationFn: (v: InviteFormValues) => createInvite(v.email, v.role, orgNameField ? v.orgName : undefined),
-    successMessage: (_, v) => `Invite sent to ${v.email}`,
-    errorMessage: 'Failed to create invite',
-    invalidateKeys: [queryKeys.invites.all],
+    // A customer of the organization is moved to the team, with no email.
+    successMessage: (data, v) => 'moved' in data
+      ? `${v.email} moved to the team as ${roleLabel(data.role)}`
+      : `Invite sent to ${v.email}`,
+    errorMessage: v => `Could not add ${v.email}`,
+    invalidateKeys: [queryKeys.invites.all, queryKeys.members.all],
     onSuccess: () => {
       reset()
       setOpen(false)
-      onInvited()
+      onInvited?.()
     },
   })
   const close = (next: boolean) => {
@@ -125,6 +132,11 @@ export function InviteDialog({
                       />
                     )}
                   />
+                  {ROLE_DESCRIPTIONS[watch('role')] && (
+                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400" data-testid={`${testIdPrefix}-role-hint`}>
+                      {ROLE_DESCRIPTIONS[watch('role')]}
+                    </p>
+                  )}
                 </FormField>
               )}
             </div>
@@ -139,7 +151,7 @@ export function InviteDialog({
                 loading={inviteMut.isPending}
                 data-testid={`${testIdPrefix}-submit`}
               >
-                Send invite
+                {submitLabel}
               </Button>
             </DialogFooter>
           </form>

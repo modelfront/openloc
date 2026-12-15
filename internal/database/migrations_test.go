@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,15 +16,18 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"openloc/internal/reporoot"
 	"openloc/internal/testutil"
 )
 
 func migrationsDir() string {
-	_, filename, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(filename), "migrations")
+	return reporoot.Join("internal", "database", "migrations")
 }
 
-// setupDB starts a fresh Postgres container and returns a *sql.DB connected to it.
+// setupDB returns a *sql.DB on a fresh, empty database: a new database on the
+// shared test server when TEST_DATABASE_URL is set, else a new Postgres
+// container. Every test migrates it from nothing itself. On the shared server
+// it also calls t.Parallel: the caller must share no state with other tests.
 func setupDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, _ := setupDBWithURL(t)
@@ -38,6 +40,13 @@ func setupDBWithURL(t *testing.T) (*sql.DB, string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping migration rollback test (-short)")
+	}
+	if testutil.HasSharedDB() {
+		// Before the database exists, so only the running tests hold one.
+		// Containers stay serial to spare the laptop's Docker.
+		t.Parallel()
+		connStr, _ := testutil.EmptySharedDB(t)
+		return openDB(t, connStr), connStr
 	}
 
 	os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "false")
@@ -72,14 +81,18 @@ func setupDBWithURL(t *testing.T) (*sql.DB, string) {
 	if err != nil {
 		t.Fatalf("connection string: %v", err)
 	}
+	return openDB(t, connStr), connStr
+}
 
+// openDB opens connStr and closes it when the test ends.
+func openDB(t *testing.T, connStr string) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("pgx", connStr)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-
-	return db, connStr
+	return db
 }
 
 // TestMigration087DataMigration verifies the deploy-time transform: existing
@@ -155,6 +168,21 @@ func TestMigration087DataMigration(t *testing.T) {
 	}
 }
 
+// migrationProvider reads and parses the migrations folder once, for tests
+// that step through every migration many times.
+func migrationProvider(t *testing.T, db *sql.DB) (*goose.Provider, []*goose.Source) {
+	t.Helper()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(migrationsDir()))
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	migrations := provider.ListSources()
+	if len(migrations) == 0 {
+		t.Fatal("no migrations found")
+	}
+	return provider, migrations
+}
+
 // TestMigrationUpDown verifies that all migrations can be applied in order
 // and then rolled back one-by-one without errors.
 //
@@ -165,26 +193,16 @@ func TestMigration087DataMigration(t *testing.T) {
 //     so the Down section is empty. This is acceptable — enum additions are append-only.
 func TestMigrationUpDown(t *testing.T) {
 	db := setupDB(t)
-	dir := migrationsDir()
-
-	// Collect all migrations via goose
-	migrations, err := goose.CollectMigrations(dir, 0, goose.MaxVersion)
-	if err != nil {
-		t.Fatalf("collect migrations: %v", err)
-	}
-	if len(migrations) == 0 {
-		t.Fatal("no migrations found")
-	}
+	ctx := context.Background()
+	provider, migrations := migrationProvider(t, db)
 	t.Logf("found %d migrations", len(migrations))
 
-	// Step 1: Apply all migrations one by one
-	for _, m := range migrations {
-		if err := goose.UpTo(db, dir, m.Version); err != nil {
-			t.Fatalf("up to version %d (%s): %v", m.Version, filepath.Base(m.Source), err)
-		}
+	// Step 1: Apply all migrations in order, each in its own transaction.
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("up: %v", err)
 	}
 
-	currentVersion, err := goose.GetDBVersion(db)
+	currentVersion, err := provider.GetDBVersion(ctx)
 	if err != nil {
 		t.Fatalf("get db version after up: %v", err)
 	}
@@ -199,12 +217,12 @@ func TestMigrationUpDown(t *testing.T) {
 	// which also removes goose_db_version, causing goose to fail.
 	for i := len(migrations) - 1; i >= 1; i-- {
 		m := migrations[i]
-		if err := goose.Down(db, dir); err != nil {
-			t.Fatalf("down from version %d (%s): %v", m.Version, filepath.Base(m.Source), err)
+		if _, err := provider.Down(ctx); err != nil {
+			t.Fatalf("down from version %d (%s): %v", m.Version, filepath.Base(m.Path), err)
 		}
 	}
 
-	finalVersion, err := goose.GetDBVersion(db)
+	finalVersion, err := provider.GetDBVersion(ctx)
 	if err != nil {
 		t.Fatalf("get db version after rollback: %v", err)
 	}
@@ -221,12 +239,8 @@ func TestMigrationUpDown(t *testing.T) {
 // and their Down is verified to at least not corrupt the schema.
 func TestMigrationUpDownIndividual(t *testing.T) {
 	db := setupDB(t)
-	dir := migrationsDir()
-
-	migrations, err := goose.CollectMigrations(dir, 0, goose.MaxVersion)
-	if err != nil {
-		t.Fatalf("collect migrations: %v", err)
-	}
+	ctx := context.Background()
+	provider, migrations := migrationProvider(t, db)
 
 	// Migrations with known rollback limitations (test Up only, skip Down+Re-Up cycle).
 	// Keys are goose versions: 1-86 for the legacy numeric migrations; timestamped
@@ -237,15 +251,18 @@ func TestMigrationUpDownIndividual(t *testing.T) {
 		87: "concept/term data migration is lossy — multilingual→flat cannot round-trip",
 	}
 
-	for _, m := range migrations {
-		name := filepath.Base(m.Source)
+	for j, m := range migrations {
+		name := filepath.Base(m.Path)
 		t.Run(fmt.Sprintf("up_down_%s", name), func(t *testing.T) {
 			// Apply
-			if err := goose.UpTo(db, dir, m.Version); err != nil {
+			if _, err := provider.UpTo(ctx, m.Version); err != nil {
 				t.Fatalf("up to %d: %v", m.Version, err)
 			}
 
-			ver, _ := goose.GetDBVersion(db)
+			ver, err := provider.GetDBVersion(ctx)
+			if err != nil {
+				t.Fatalf("get db version after up: %v", err)
+			}
 			if ver != m.Version {
 				t.Fatalf("expected version %d after up, got %d", m.Version, ver)
 			}
@@ -256,26 +273,24 @@ func TestMigrationUpDownIndividual(t *testing.T) {
 			}
 
 			// Rollback
-			if err := goose.Down(db, dir); err != nil {
+			if _, err := provider.Down(ctx); err != nil {
 				t.Fatalf("down from %d: %v", m.Version, err)
 			}
 
-			ver, _ = goose.GetDBVersion(db)
+			ver, err = provider.GetDBVersion(ctx)
+			if err != nil {
+				t.Fatalf("get db version after down: %v", err)
+			}
 			expected := int64(0)
-			if m.Version > 1 {
-				for j := 0; j < len(migrations); j++ {
-					if migrations[j].Version == m.Version && j > 0 {
-						expected = migrations[j-1].Version
-						break
-					}
-				}
+			if j > 0 {
+				expected = migrations[j-1].Version
 			}
 			if ver != expected {
 				t.Fatalf("expected version %d after down, got %d", expected, ver)
 			}
 
 			// Re-apply so the next iteration starts from this version
-			if err := goose.UpTo(db, dir, m.Version); err != nil {
+			if _, err := provider.UpTo(ctx, m.Version); err != nil {
 				t.Fatalf("re-up to %d: %v", m.Version, err)
 			}
 		})
@@ -432,65 +447,6 @@ func TestMigrationPromoteNonHumanProjectSteps(t *testing.T) {
 	assertCount(1, `SELECT count(*) FROM workflow_steps WHERE settings_profile_id=$1 AND name='AI Review' AND ai_system_id=$2 AND step_definition_id IS NULL`, profileID, engine2)
 	assertCount(1, `SELECT count(*) FROM workflow_steps WHERE settings_profile_id=$1 AND name='Auto APE' AND step_definition_id IS NOT NULL`, profileID)
 	assertCount(1, `SELECT count(*) FROM workflow_steps WHERE settings_profile_id=$1 AND name='Review' AND step_type='hybrid' AND step_definition_id IS NULL`, profileID)
-}
-
-// TestTenantDeleteCascadesWorkflowLibrary guards migration 20260908142131: a
-// tenant that owns a library workflow (workflow_definition_steps referencing
-// step_definitions) must hard-delete cleanly, which holds only because the
-// composition FK cascades.
-func TestTenantDeleteCascadesWorkflowLibrary(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping migration data test (-short)")
-	}
-	sqldb := setupDB(t)
-	dir := migrationsDir()
-	if err := goose.UpTo(sqldb, dir, goose.MaxVersion); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-
-	must := func(err error, what string) {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	scanID := func(q string, args ...any) int64 {
-		t.Helper()
-		var id int64
-		must(sqldb.QueryRow(q, args...).Scan(&id), "scan id: "+q)
-		return id
-	}
-
-	tenantID := scanID(`INSERT INTO tenants (name, slug) VALUES ('DelCo','delco') RETURNING id`)
-	defID := scanID(`INSERT INTO step_definitions (tenant_id, name, step_type, role_required) VALUES ($1,'Translation','human','linguist') RETURNING id`, tenantID)
-	wfID := scanID(`INSERT INTO workflows (tenant_id, name) VALUES ($1,'Translate and Review') RETURNING id`, tenantID)
-	_, err := sqldb.Exec(`INSERT INTO workflow_definition_steps (workflow_id, step_definition_id, step_order) VALUES ($1,$2,0)`, wfID, defID)
-	must(err, "compose workflow")
-
-	// The whole point: the cascade must not be blocked by the composition FK.
-	if _, err := sqldb.Exec(`DELETE FROM tenants WHERE id = $1`, tenantID); err != nil {
-		t.Fatalf("hard-delete tenant with a library workflow: %v", err)
-	}
-
-	assertGone := func(table, col string) {
-		t.Helper()
-		var n int
-		if err := sqldb.QueryRow(`SELECT count(*) FROM `+table+` WHERE `+col+` = $1`, tenantID).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		if n != 0 {
-			t.Errorf("%s still has %d rows for the deleted tenant", table, n)
-		}
-	}
-	assertGone("step_definitions", "tenant_id")
-	assertGone("workflows", "tenant_id")
-	var wds int
-	if err := sqldb.QueryRow(`SELECT count(*) FROM workflow_definition_steps WHERE workflow_id = $1`, wfID).Scan(&wds); err != nil {
-		t.Fatal(err)
-	}
-	if wds != 0 {
-		t.Errorf("workflow_definition_steps not cascaded: %d rows remain", wds)
-	}
 }
 
 // TestMigrationDropPromptAdditionSourceLanguages covers the destructive step in

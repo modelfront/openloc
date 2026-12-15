@@ -1,153 +1,5 @@
 package metrics
 
-import "strings"
-
-// Join graphs. Frozen constants — the compiler never edits these, only
-// appends parameterized predicates. All terminate in projects (alias p) so
-// the tenant pin applies structurally.
-const (
-	// customerJoin reads a project's customer from its Customer label, exposed
-	// as alias c. Shared by every graph so one customer filter narrows all of
-	// them the same way; it needs alias p.
-	customerJoin = `LEFT JOIN label_definitions ld_c ON ld_c.tenant_id = p.tenant_id
-                               AND ld_c.system_key = 'customer' AND ld_c.deleted_at IS NULL
-LEFT JOIN project_labels pl_c ON pl_c.project_id = p.id AND pl_c.label_definition_id = ld_c.id
-LEFT JOIN label_values c ON c.id = pl_c.label_value_id AND c.deleted_at IS NULL`
-
-	// translationToProject walks a translation (alias t) up to its project
-	// (alias p), where the compiler pins the tenant.
-	translationToProject = `JOIN segments s ON s.id = t.segment_id
-JOIN files f ON f.id = s.file_id
-JOIN projects p ON p.id = f.project_id
-`
-
-	historyGraph = `translation_history th
-JOIN translations t ON t.id = th.translation_id
-` + translationToProject + `LEFT JOIN users u ON u.id = th.created_by
-LEFT JOIN mt_engines me ON me.id = th.mt_engine_id
-` + customerJoin + `
-LEFT JOIN ai_engines ais ON ais.id = th.ai_engine_id
-LEFT JOIN job_step_assignments jsa ON jsa.id = th.job_step_assignment_id
-LEFT JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id`
-
-	// Token spend. Terminates in projects like the others, which is why a usage
-	// row carries project_id: the compiler pins on `p.tenant_id`, so a call with
-	// no project (chat, MT preview) is recorded but not chartable.
-	aiUsageGraph = `ai_usage_events e
-JOIN projects p ON p.id = e.project_id
-` + customerJoin + `
-LEFT JOIN ai_engines ais ON ais.id = e.ai_engine_id`
-
-	qaGraph = `qa_results qr
-JOIN translations t ON t.id = qr.translation_id
-` + translationToProject + customerJoin
-
-	// One row per translation (a segment in one target language), so every
-	// segment counts once whatever its history.
-	translationGraph = `translations t
-` + translationToProject + customerJoin
-)
-
-// dimensions shared by measures on the history graph.
-// graphTenantPins is the fact table's own tenant column, for the graphs whose
-// fact table has one. The compiler pins it next to p.tenant_id, so a time
-// range is read through the table's (tenant_id, created_at) index.
-var graphTenantPins = map[string]string{
-	historyGraph: "th.tenant_id",
-}
-
-var historyDims = map[string]dimension{
-	"target_language": {expr: "t.target_language", normalizeLang: true},
-	"source_language": {expr: "p.source_language", normalizeLang: true},
-	"user":            {expr: "u.name"},
-	"mt_engine":       {expr: "me.name"},
-	"project":         {expr: "p.name"},
-	"project_id":      {expr: "p.id", numeric: true},
-	// Customer is a built-in label, so its "name" is the label value.
-	"customer": {expr: "c.value"},
-	"kind":     {expr: "th.kind::text"},
-	// Where the text came from before this event: the kind of the translation's
-	// last MT, TM or file-import row. Splits auto-approvals into "MT we trusted"
-	// and "TM we trusted".
-	"segment_type": {expr: "(SELECT h2.kind::text FROM translation_history h2 " +
-		"WHERE h2.translation_id = th.translation_id AND h2.kind IN ('mt', 'tm', 'file_import') " +
-		"AND h2.id < th.id ORDER BY h2.id DESC LIMIT 1)"},
-	// How quality prediction resolved this translation. Four values:
-	// approved / ape_approved / ape_needs_review / rejected.
-	"predict_outcome": {expr: "t.predict_outcome::text"},
-	// AI engines are attributed separately from vendor MT engines: "DeepL" and
-	// "GPT-4o behind prompt X" are not comparable units, so they never share a
-	// dimension. Keyed `ai_engine` to pair with `mt_engine`.
-	"ai_engine":  {expr: "ais.name"},
-	"ai_purpose": {expr: "ais.purpose"},
-	// The workflow step the event happened in, by name: steps are copied per
-	// settings profile, so grouping by name sums "Review" across projects.
-	// Human confirms, step handoffs and the AI step's rows carry a step; MT and
-	// TM rows do not, and read as empty.
-	"workflow_step": {expr: "ws.name"},
-}
-
-// dimensions for the token-spend graph. Names match the history ones where they
-// mean the same thing, so one dashboard control narrows both.
-var aiUsageDims = map[string]dimension{
-	"ai_engine":  {expr: "e.ai_engine_name"},
-	"ai_purpose": {expr: "e.purpose"},
-	"provider":   {expr: "e.provider"},
-	"model":      {expr: "e.model"},
-	"project":    {expr: "p.name"},
-	"project_id": {expr: "p.id", numeric: true},
-	"customer":   {expr: "c.value"},
-}
-
-var translationDims = map[string]dimension{
-	"target_language": {expr: "t.target_language", normalizeLang: true},
-	"source_language": {expr: "p.source_language", normalizeLang: true},
-	"project":         {expr: "p.name"},
-	"project_id":      {expr: "p.id", numeric: true},
-	"customer":        {expr: "c.value"},
-	// How the target was first filled: tm, mt, ape or file_import. Empty when
-	// nothing automatic filled it — a person translated it, or nobody has yet.
-	// A later human edit keeps it.
-	"origin": {expr: "t.origin::text"},
-	// Where the translation stands now: needs_review, approved, auto_approved…
-	"status": {expr: "t.status::text"},
-}
-
-var qaDims = map[string]dimension{
-	"check_type":      {expr: "qr.check_type"},
-	"severity":        {expr: "qr.severity"},
-	"target_language": {expr: "t.target_language", normalizeLang: true},
-	"source_language": {expr: "p.source_language", normalizeLang: true},
-	"project":         {expr: "p.name"},
-	"project_id":      {expr: "p.id", numeric: true},
-	// Customer is a built-in label, so its "name" is the label value.
-	"customer": {expr: "c.value"},
-}
-
-// originKinds are the history kinds that change a translation's text, which is
-// what gives it an origin. The other kinds (statusKinds) are status events,
-// and the split and join that reshape a segment without giving its text a new
-// origin. Together they are every translation_history kind — pinned by an
-// integration test, so a new kind has to be placed in one of them.
-var (
-	originKinds = []string{"tm", "mt", "ape", "human", "propagation", "file_import"}
-	statusKinds = []string{"cleared", "approved", "auto_approved", "unconfirmed", "split", "joined"}
-)
-
-// sqlList renders constant identifiers as a SQL IN list: 'a', 'b'.
-func sqlList(values []string) string {
-	quoted := make([]string, len(values))
-	for i, v := range values {
-		quoted[i] = "'" + v + "'"
-	}
-	return strings.Join(quoted, ", ")
-}
-
-// timeGrains are dimension keys available on every measure; the compiler
-// expands them over the measure's timeExpr. Range filters come from
-// Request.From/To, never from these.
-var timeGrains = map[string]bool{"day": true, "week": true, "month": true}
-
 // measures is THE whitelist. Adding an entry means adding: a definition the
 // model can quote, a frozen join graph, and a cross-tenant integration test
 // (see integration_test.go — a measure without one doesn't ship).
@@ -159,7 +11,7 @@ var measures = map[string]measure{
 			"dimension combination, so repeated saves of the same segment don't inflate " +
 			"the number. Returns words, segments and source characters.",
 		from:         historyGraph,
-		where:        "th.kind IN ('human', 'approved')",
+		where:        "th.kind IN ('human', 'approved') AND " + notLockOnly,
 		timeExpr:     "th.created_at",
 		distinctUnit: historyUnit,
 		values: []valueCol{
@@ -176,7 +28,8 @@ var measures = map[string]measure{
 			"(a segment in one target language) once, dated when it was created, with its " +
 			"source words. Not an activity count — a segment's history does not add to it. " +
 			"Group by 'origin' for how it was first filled (tm, mt, ape, file_import; empty = " +
-			"nothing automatic) and by 'status' for where it stands now. " +
+			"nothing automatic), by 'status' for where it stands now, and by 'tm_band' for TM " +
+			"leverage (100%, 95-99%, 85-94%, 75-84%, 50-74%, Below 50%, No match). " +
 			"Returns segments, words and source characters.",
 		from:     translationGraph,
 		timeExpr: "t.created_at",
@@ -185,8 +38,44 @@ var measures = map[string]measure{
 			{name: "segments", expr: "COUNT(*)", unit: "segments"},
 			{name: "characters", expr: "COALESCE(SUM(length(s.source_text)), 0)", unit: "characters"},
 		},
-		dims:      []string{"origin", "status", "target_language", "source_language", "project", "project_id", "customer"},
+		dims:      []string{"origin", "status", "tm_band", "target_language", "source_language", "project", "project_id", "customer"},
 		dimSource: translationDims,
+	},
+
+	"portal_words_requested": {
+		definition: "Source volume people sent through the translation portal in the period: " +
+			"every translation of a portal request (a segment in one target language) once, " +
+			"dated when it was created. Group by 'user' for who asked and by the languages " +
+			"for the pair. Returns words, segments and source characters.",
+		from:     portalGraph,
+		where:    "p.created_via = 'portal'",
+		timeExpr: "t.created_at",
+		values: []valueCol{
+			{name: "words", expr: "COALESCE(SUM(s.word_count), 0)", unit: "words"},
+			{name: "segments", expr: "COUNT(*)", unit: "segments"},
+			{name: "characters", expr: "COALESCE(SUM(length(s.source_text)), 0)", unit: "characters"},
+		},
+		dims:      []string{"user", "source_language", "target_language", "project", "project_id", "customer"},
+		dimSource: portalDims,
+	},
+
+	"portal_text_words": {
+		definition: "Text people translated on the spot in the portal (pasted text, by app, API or " +
+			"assistant), which makes no project: each target language of a text once, dated when " +
+			"it was translated. Files sent through the portal are in portal_words_requested. " +
+			"Group by 'user' for who asked and by the languages for the pair. Returns words, " +
+			"segments, characters and texts.",
+		from:      portalTextGraph,
+		tenantCol: "pt.tenant_id",
+		timeExpr:  "pt.created_at",
+		values: []valueCol{
+			{name: "words", expr: "COALESCE(SUM(pt.words), 0)", unit: "words"},
+			{name: "segments", expr: "COALESCE(SUM(pt.segments), 0)", unit: "segments"},
+			{name: "characters", expr: "COALESCE(SUM(pt.characters), 0)", unit: "characters"},
+			{name: "texts", expr: "COUNT(*)", unit: "texts"},
+		},
+		dims:      []string{"user", "source_language", "target_language"},
+		dimSource: portalTextDims,
 	},
 
 	"segments_by_origin": {
@@ -284,7 +173,7 @@ var measures = map[string]measure{
 		// approval nor adds a 'human' bucket. ape_needs_review and rejected are
 		// excluded: APE produced something, but a person still had to look.
 		where: "t.predict_outcome IN ('approved', 'ape_approved') AND (th.kind = 'auto_approved' " +
-			"OR (th.kind = 'ape' AND th.details->>'predict_outcome' = 'ape_approved'))",
+			"OR (th.kind = 'ape' AND th.details->>'predict_outcome' = 'ape_approved')) AND " + notLockOnly,
 		timeExpr:     "th.created_at",
 		distinctUnit: historyUnit,
 		values: []valueCol{
@@ -313,16 +202,59 @@ var measures = map[string]measure{
 
 	"post_edit_effort": {
 		definition: "Average character edit distance of human edits in the period (proxy for " +
-			"post-editing effort; higher = more rewriting), plus the number of edit events.",
+			"post-editing effort; higher = more rewriting), the same as a percent of the " +
+			"segment's source characters ('edit_rate'), plus the number of edit events. " +
+			"Group by 'segment_type' to compare edits of MT, TM and imported text.",
 		from:     historyGraph,
 		where:    "th.kind = 'human' AND th.edit_distance IS NOT NULL",
 		timeExpr: "th.created_at",
 		values: []valueCol{
 			{name: "avg_edit_distance", expr: "ROUND(AVG(th.edit_distance), 1)::float8", average: true, unit: "edit distance"},
+			{name: "edit_rate", expr: "ROUND((AVG(th.edit_distance::float8 / NULLIF(" + carryCharCount + ", 0)) * 100)::numeric, 1)::float8", average: true, unit: "percent"},
 			{name: "events", expr: "COUNT(*)", unit: "events"},
+		},
+		dims:      []string{"segment_type", "user", "target_language", "source_language", "project", "project_id", "customer", "workflow_step"},
+		dimSource: historyDims,
+	},
+
+	"words_per_hour": {
+		definition: "Editing speed: source words per hour of active editing, over the human " +
+			"confirms in the period that recorded editing time. Each translation's words count " +
+			"once per dimension combination, and all of its editing time counts, so a segment " +
+			"edited over three visits is one segment at the time of all three. Returns " +
+			"words_per_hour (an average), words and hours.",
+		from:         historyGraph,
+		where:        "th.kind IN ('human', 'approved') AND th.editing_time_ms > 0",
+		timeExpr:     "th.created_at",
+		distinctUnit: historyUnit,
+		windowSums:   []windowSum{{name: "editing_ms", expr: "th.editing_time_ms"}},
+		values: []valueCol{
+			{name: "words_per_hour", expr: "ROUND(SUM(word_count) * 3600000.0 / NULLIF(SUM(editing_ms), 0))::float8", average: true, unit: "words per hour"},
+			{name: "words", expr: "COALESCE(SUM(word_count), 0)", unit: "words"},
+			{name: "hours", expr: "ROUND(COALESCE(SUM(editing_ms), 0) / 3600000.0, 2)::float8", unit: "hours"},
 		},
 		dims:      []string{"user", "target_language", "source_language", "project", "project_id", "customer", "workflow_step"},
 		dimSource: historyDims,
+	},
+
+	"step_turnaround": {
+		definition: "Workflow steps people completed in the period, dated by completion: " +
+			"average hours from the step becoming active to its completion, and how many " +
+			"finished on time, late, or with no deadline. Only human and hybrid steps count: " +
+			"AI and pre-translation steps are left out. A reopened step counts once, when it " +
+			"is completed again, with the time of its last round. 'user' is the step's " +
+			"assignee; to its client, a step a vendor holds reads as the vendor organization.",
+		from:     stepGraph,
+		where:    "jsa.status = 'completed' AND jsa.completed_at IS NOT NULL AND ws.step_type IN ('human', 'hybrid')",
+		timeExpr: "jsa.completed_at",
+		values: []valueCol{
+			{name: "avg_hours", expr: "ROUND((AVG(EXTRACT(EPOCH FROM jsa.completed_at - jsa.started_at)) / 3600)::numeric, 1)::float8", average: true, unit: "hours"},
+			{name: "on_time", expr: "COUNT(*) FILTER (WHERE jsa.deadline IS NOT NULL AND jsa.completed_at <= jsa.deadline)", unit: "steps"},
+			{name: "late", expr: "COUNT(*) FILTER (WHERE jsa.deadline IS NOT NULL AND jsa.completed_at > jsa.deadline)", unit: "steps"},
+			{name: "no_deadline", expr: "COUNT(*) FILTER (WHERE jsa.deadline IS NULL)", unit: "steps"},
+		},
+		dims:      []string{"workflow_step", "user", "target_language", "source_language", "project", "project_id", "customer"},
+		dimSource: stepDims,
 	},
 
 	"qa_issues": {
@@ -353,8 +285,12 @@ var carries = map[string]string{
 	// Source characters, counted the same way every measure counts words: off
 	// the segment, deduped per translation. Cheap enough to carry on every
 	// two-layer measure rather than gate it per measure.
-	"char_count": "COALESCE((th.details->>'char_count')::int, length(s.source_text))",
+	"char_count": carryCharCount,
 }
+
+// carryCharCount is a history row's source characters: the ones a split or
+// join recorded on it, else its segment's.
+const carryCharCount = "COALESCE((th.details->>'char_count')::int, length(s.source_text))"
 
 // historyUnit is what history measures count once: a translation, or for an
 // event a join moved onto another row, the translation it was written for.
@@ -362,13 +298,7 @@ const historyUnit = "COALESCE((th.details->>'translation_id')::bigint, t.id)"
 
 // Definitions returns measure name → human definition, for the tool
 // description. Sorted iteration is the caller's job if it needs stable order.
-func Definitions() map[string]string {
-	out := make(map[string]string, len(measures))
-	for name, m := range measures {
-		out[name] = m.definition
-	}
-	return out
-}
+func Definitions() map[string]string { return Scope{}.Definitions() }
 
 // IsTimeGrain reports whether key is one of the time grains every measure
 // accepts as a dimension. Grains are never valid as FILTERS — they have no
@@ -377,15 +307,7 @@ func IsTimeGrain(key string) bool { return timeGrains[key] }
 
 // DimensionsFor returns the dimension keys (including time grains) a measure
 // supports, or nil if the measure is unknown.
-func DimensionsFor(name string) []string {
-	m, ok := measures[name]
-	if !ok {
-		return nil
-	}
-	out := append([]string{}, m.dims...)
-	out = append(out, "day", "week", "month")
-	return out
-}
+func DimensionsFor(name string) []string { return Scope{}.DimensionsFor(name) }
 
 // ValueColumn is one output column as a chart builder needs it: its name and
 // what it counts.
@@ -415,13 +337,7 @@ func ValueColumnsWithUnits(name string) []ValueColumn {
 // CategoricalDimensionsFor is DimensionsFor without the time grains: the
 // dimensions that name a THING rather than a bucket of time. A picker offering
 // "split by week" alongside a weekly axis is offering nonsense.
-func CategoricalDimensionsFor(name string) []string {
-	m, ok := measures[name]
-	if !ok {
-		return nil
-	}
-	return append([]string{}, m.dims...)
-}
+func CategoricalDimensionsFor(name string) []string { return Scope{}.CategoricalDimensionsFor(name) }
 
 // ValueColumnsFor lists the value columns a measure returns, in the order it
 // declares them. Callers use it to decide whether a control is meaningful: a

@@ -3,6 +3,7 @@ package tenantdelete_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/tenantdelete"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // seedVendorOrg is a vendor org of clientID with an admin, an invite, an MT
@@ -61,7 +63,7 @@ func TestIntegrationDeleteTenant_DeletesTheClientsVendorOrgsFirst(t *testing.T) 
 	}
 
 	countPool, log := testutil.CountingPool(t)
-	if err := tenantdelete.New(countPool, nil).Delete(ctx, clientID); err != nil {
+	if err := tenantdelete.New(countPool, nil, nil).Delete(ctx, clientID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
@@ -95,17 +97,13 @@ func TestIntegrationDeleteTenant_WaitsForARunningVendorDelete(t *testing.T) {
 	if _, err := q.MarkTenantDeleting(ctx, clientID); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
+	conn := testutil.SessionConn(t, pool)
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('tenant-delete:' || $1::bigint, 0))`, vendorID).Scan(&locked); err != nil || !locked {
 		t.Fatalf("take the vendor org's delete lock: %v %v", locked, err)
 	}
 
-	if err := tenantdelete.New(pool, nil).Delete(ctx, clientID); err == nil {
+	if err := tenantdelete.New(pool, nil, nil).Delete(ctx, clientID); err == nil {
 		t.Fatal("the client delete succeeded while its vendor org's delete held the lock")
 	}
 	if n := testutil.CountRows(t, pool, `SELECT count(*) FROM tenants WHERE id = $1`, clientID); n != 1 {
@@ -115,12 +113,84 @@ func TestIntegrationDeleteTenant_WaitsForARunningVendorDelete(t *testing.T) {
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended('tenant-delete:' || $1::bigint, 0))`, vendorID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tenantdelete.New(pool, nil).Delete(ctx, clientID); err != nil {
+	if err := tenantdelete.New(pool, nil, nil).Delete(ctx, clientID); err != nil {
 		t.Fatalf("retried Delete: %v", err)
 	}
 	for _, id := range []int64{clientID, vendorID} {
 		if left := orgRows(t, pool, id); left != 0 {
 			t.Errorf("%d rows of tenant %d left after the retry", left, id)
 		}
+	}
+}
+
+// Deleting a vendor org takes its people off every client task it had, done
+// ones too, so the client never sees a vendor person once the vendor is gone.
+func TestIntegrationDeleteTenant_VendorPeopleLeaveClientTasks(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	clientID, ownerID := seedOrg(t, pool, q, "client", 1, 1, 1)
+	vendorID := seedVendorOrg(t, pool, q, clientID, "vendor-a", 0)
+	member := testutil.SeedUserWithRole(t, q, vendorID, "member@vendor.example.com", "pass", "linguist")
+
+	project := testutil.SeedProject(t, q, clientID, "client work", "en", []string{"de"})
+	file := testutil.SeedFile(t, q, project.ID, "work.txt", db.FileFormatTxt)
+	job := testutil.SeedJob(t, q, file.ID, "de")
+	ids := testutil.SeedWorkflow(t, q, project.SettingsProfileID, job.ID,
+		testutil.WorkflowStepSpec{Name: "Translation", StepType: "human", Assignee: &member.ID, Status: "completed"},
+		testutil.WorkflowStepSpec{Name: "Review", StepType: "human", Assignee: &member.ID, Status: "in_progress"},
+	)
+	if _, err := pool.Exec(ctx, `UPDATE job_step_assignments SET vendor_tenant_id = $1 WHERE id = ANY($2)`, vendorID, ids); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := q.MarkTenantDeleting(ctx, vendorID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tenantdelete.New(pool, nil, nil).Delete(ctx, vendorID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if n := testutil.CountRows(t, pool, `SELECT count(*) FROM job_step_assignments WHERE id = ANY($1) AND (assigned_to IS NOT NULL OR vendor_tenant_id IS NOT NULL)`, ids); n != 0 {
+		t.Fatalf("%d client tasks still name the vendor or its person", n)
+	}
+	if n := listedPeople(t, pool); n != 0 {
+		t.Fatalf("%d people are listed to erase while the client is live", n)
+	}
+	router := apptest.NewTestRouter(pool)
+	rec := testutil.DoRequestWithRole(t, router, "GET", fmt.Sprintf("/api/projects/%d/tasks", project.ID), nil, ownerID, clientID, "owner")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "member@vendor.example.com") {
+		t.Fatalf("the client's task list after the vendor left: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Closing an organization closes its test organization too, on the same
+// path.
+func TestIntegrationDeleteTenant_DeletesItsTestOrg(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	orgID, _ := seedOrg(t, pool, q, "real", 1, 10, 10)
+	testID, err := auth.EnsureTestOrg(ctx, pool, orgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := testutil.SeedProject(t, q, testID, "test project", "en", []string{"de"})
+	testutil.SeedFile(t, q, project.ID, "test.txt", db.FileFormatTxt)
+	if _, err := q.MarkTenantDeleting(ctx, orgID); err != nil {
+		t.Fatal(err)
+	}
+	countPool, log := testutil.CountingPool(t)
+	if err := tenantdelete.New(countPool, nil, nil).Delete(ctx, orgID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	for _, id := range []int64{orgID, testID} {
+		if left := orgRows(t, pool, id); left != 0 {
+			t.Errorf("%d rows of tenant %d left", left, id)
+		}
+	}
+	// One file statement per file, the test organization's included.
+	if rows := log.Rows("DeleteProjectFileBatch"); rows != 2 {
+		t.Errorf("file deletes removed %d files one by one, want 2 (the test organization's went by cascade)", rows)
 	}
 }

@@ -13,11 +13,11 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
 	"openloc/internal/segmentbulk"
+	"openloc/internal/segtarget"
 )
 
-// ErrLockEmpty refuses a lock on a segment with no translation: a locked
-// segment is always Approved or Auto-approved, and empty text cannot be
-// approved.
+// ErrLockEmpty refuses a lock on a segment with no translation: locking
+// approves, and empty text cannot be approved.
 var ErrLockEmpty = errors.New("translate the segment before locking it")
 
 // A lock is a manager's decision that the text is final. Locking approves the
@@ -25,6 +25,9 @@ var ErrLockEmpty = errors.New("translate the segment before locking it")
 // unless QE+APE already auto-approved it, which stays as it is. The QA gate
 // does not apply: the lock overrides it. Locked segments are read-only to
 // every write until someone unlocks them; unlocking keeps the status.
+// A bilingual file can import a segment locked but unconfirmed (Trados
+// locks pre-translated matches); it is read-only too, and locking it again
+// changes nothing.
 // The routes and the MCP tool allow locking to managers only. A lock by
 // anyone but an owner or admin leaves alone a segment another user holds.
 
@@ -36,7 +39,7 @@ func (s *Service) LockOne(ctx context.Context, tenantID, userID int64, t db.Tran
 	if t.Locked {
 		return nil
 	}
-	if t.ActiveText == nil || *t.ActiveText == "" {
+	if !segtarget.Has(t.ActiveText) {
 		return ErrLockEmpty
 	}
 	skipHeld := lockSkipsHeld(ctx)
@@ -63,12 +66,12 @@ func (s *Service) LockSelection(ctx context.Context, job db.Job, tenantID, userI
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
-	rows, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
+	rows, writable, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
 	skipHeld := lockSkipsHeld(ctx)
-	written, err := s.lock(ctx, tenantID, userID, job.FileID, job.TargetLanguage, ids, ConfirmedViaUser, skipHeld)
+	written, err := s.lock(ctx, tenantID, userID, job.FileID, job.TargetLanguage, writable, ConfirmedViaUser, skipHeld)
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
@@ -92,17 +95,19 @@ func (s *Service) UnlockSelection(ctx context.Context, job db.Job, tenantID, use
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
-	rows, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
+	rows, writable, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
 	var written []int64
 	err = database.InJobsTx(ctx, s.pool, tenantID, []int64{job.ID}, func(_ pgx.Tx, q db.Querier) error {
 		var err error
-		written, err = q.UnlockJobTranslations(ctx, db.UnlockJobTranslationsParams{
-			FileID: job.FileID, TargetLanguage: job.TargetLanguage, Ids: ids,
-		})
-		return err
+		if written, err = q.UnlockJobTranslations(ctx, db.UnlockJobTranslationsParams{
+			FileID: job.FileID, TargetLanguage: job.TargetLanguage, Ids: writable,
+		}); err != nil {
+			return err
+		}
+		return markPersonWrite(ctx, q, written)
 	})
 	if err != nil {
 		return segmentbulk.Result{}, fmt.Errorf("unlock translations: %w", err)
@@ -132,6 +137,13 @@ func (s *Service) lock(ctx context.Context, tenantID, userID, fileID int64, lang
 			ConfirmedVia: via, FileID: fileID, TargetLanguage: lang, Ids: ids,
 			SkipHeld: skipHeld, ActorID: &userID,
 		}); err != nil {
+			return err
+		}
+		ids := make([]int64, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+		}
+		if err := markPersonWrite(ctx, q, ids); err != nil {
 			return err
 		}
 		// Read under the job lock: the step the approvals belong to.
@@ -170,6 +182,34 @@ func (s *Service) lock(ctx context.Context, tenantID, userID, fileID int64, lang
 		}
 	}
 	return locked, nil
+}
+
+// UnlockOne unlocks one segment; its status stays. The caller checked the
+// tenant and the segment's part.
+func (s *Service) UnlockOne(ctx context.Context, id int64) error {
+	return database.InTx(ctx, s.pool, func(_ pgx.Tx, q db.Querier) error {
+		// The job row first, in the order a job-locked write takes it.
+		if err := markPersonWrite(ctx, q, []int64{id}); err != nil {
+			return err
+		}
+		if err := q.UnlockTranslation(ctx, id); err != nil {
+			return fmt.Errorf("unlock translation: %w", err)
+		}
+		return nil
+	})
+}
+
+// markPersonWrite marks the jobs of ids as written by a person, for a write
+// that leaves no other mark on the rows: a lock, an unlock, a bulk confirm of
+// machine-approved rows. The machine-only sweep keeps a marked job's project.
+func markPersonWrite(ctx context.Context, q db.Querier, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := q.MarkJobsPersonWrite(ctx, ids); err != nil {
+		return fmt.Errorf("mark person write: %w", err)
+	}
+	return nil
 }
 
 // lockSkipsHeld reports whether a lock by the caller leaves alone the segments

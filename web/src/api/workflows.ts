@@ -3,12 +3,17 @@
 // into one. Manager surface end to end.
 import { request } from './request'
 import type { StepDefinition, Workflow, WorkflowStep } from '../types/generated'
+import type { StepScope } from '../lib/step-scope'
 
 export type { StepDefinition, Workflow }
 
 /** `pretranslate` is the built-in Pre-translation step's type only; the step
  *  library never offers it, so STEP_TYPES leaves it out. */
 export type StepType = 'human' | 'hybrid' | 'ai' | 'pretranslate'
+
+/** Which of a project's target languages a workflow step runs for: all of
+ *  them, only the listed ones, or every one except the listed ones. */
+export type StepLanguageScope = 'all' | 'only' | 'except'
 
 export const STEP_TYPES: { value: StepType; label: string; description: string }[] = [
   { value: 'human', label: 'Human', description: 'A linguist works and completes the step' },
@@ -27,6 +32,8 @@ export interface StepDefinitionInput {
   name: string
   step_type: StepType
   ai_router_id: number | null
+  /** Left out on update, the server keeps the stored scope. */
+  scope?: Partial<StepScope>
 }
 
 export const listStepDefinitions = () =>
@@ -88,7 +95,7 @@ export const getWorkflow = (id: number) =>
   request<{ data: WorkflowDetail }>(`/workflows/${id}`).then(r => r.data)
 
 /** The built-in Pre-translation workflow. The library hides it; the
- *  Workflow card's Raw MT mode finds it here. */
+ *  Workflow card's Raw MT/AI mode finds it here. */
 export const getPretranslateWorkflow = () =>
   request<{ data: WorkflowDetail }>('/workflows/pretranslate-only').then(r => r.data)
 
@@ -108,9 +115,15 @@ export interface WorkflowStepPayload {
   step_definition_id?: number
   existing_step_id?: number
   default_assignee: number | null
+  /** Vendor organization whose queue gets the step's tasks; null for none. */
+  default_vendor_tenant_id: number | null
   deadline: string | null
   /** Per-target-language overrides of `deadline`, sent as a complete set. */
   language_deadlines: { target_language: string; deadline: string }[]
+  /** Which target languages the step runs for, and the languages `only` or
+   *  `except` names (empty for `all`). */
+  language_scope: StepLanguageScope
+  scope_languages: string[]
   /** Per-profile AI router for a hybrid / ai step; absent keeps the snapshot. */
   ai_router_id?: number
 }

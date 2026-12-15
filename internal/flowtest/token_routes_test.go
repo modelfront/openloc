@@ -16,6 +16,7 @@ import (
 	"openloc/internal/errtrack/errtracktest"
 	"openloc/internal/logging"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationTokenRoutesNeverRecordTheirToken walks the real router. Every
@@ -28,7 +29,7 @@ import (
 func TestIntegrationTokenRoutesNeverRecordTheirToken(t *testing.T) {
 	pool, _, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	notices := errtracktest.Install(t)
 	var logs bytes.Buffer
 	prev := logging.L()

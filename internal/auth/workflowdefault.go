@@ -31,8 +31,13 @@ func EnsureDefaultWorkflow(ctx context.Context, q db.Querier, tenantID int64) er
 	if err := systemworkflow.EnsurePretranslate(ctx, q, tenantID); err != nil {
 		return err
 	}
-	for _, name := range defaultWorkflowStepNames {
-		if err := q.EnsureStepDefinition(ctx, db.EnsureStepDefinitionParams{TenantID: tenantID, Name: name}); err != nil {
+	for i, name := range defaultWorkflowStepNames {
+		// The Default workflow starts on its first step.
+		var scope []byte
+		if i == 0 {
+			scope = []byte(systemworkflow.FirstStepScope)
+		}
+		if err := q.EnsureStepDefinition(ctx, db.EnsureStepDefinitionParams{TenantID: tenantID, Name: name, Scope: scope}); err != nil {
 			return fmt.Errorf("ensure step definition %q: %w", name, err)
 		}
 	}

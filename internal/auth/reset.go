@@ -87,7 +87,8 @@ func (h *Handler) sendPasswordResetEmail(ctx context.Context, email, rawToken st
 
 // HandleResetPassword redeems a reset link: POST /api/auth/reset-password
 // {token, password}. Single-use; on success the new password is set and the
-// user is logged in (the email round-trip just proved their identity).
+// user is logged in (the email round-trip just proved their identity). Every
+// session issued before the change ends (auth.Middleware).
 func (h *Handler) HandleResetPassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Token    string `json:"token"`
@@ -115,25 +116,53 @@ func (h *Handler) HandleResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// resetFailed logs why the reset could not be stored: the 500 alone
+	// carries no cause.
+	resetFailed := func(err error) {
+		logging.Error(r.Context(), err, "storing a password reset failed", "auth-reset-store-password-failed", logging.UserID(row.UserID))
+		httputil.ServerError(w, "update", "password")
+	}
+
 	// Set + consume atomically so a crash between the two can't leave a live
 	// token for an already-changed password.
 	tx, err := h.pool.Begin(r.Context())
 	if err != nil {
-		httputil.ServerError(w, "update", "password")
+		resetFailed(err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	q := db.New(tx)
-	if err := q.SetUserPassword(r.Context(), db.SetUserPasswordParams{ID: row.UserID, PasswordHash: &hash}); err != nil {
-		httputil.ServerError(w, "update", "password")
+	if err := q.SetUserPassword(r.Context(), db.SetUserPasswordParams{
+		ID: row.UserID, PasswordHash: &hash,
+		// The app's clock, not the database's: the session minted below
+		// must not look older than the change.
+		PasswordChangedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	}); err != nil {
+		resetFailed(err)
 		return
 	}
 	if err := q.MarkPasswordResetTokenUsed(r.Context(), row.ID); err != nil {
-		httputil.ServerError(w, "update", "password")
+		resetFailed(err)
+		return
+	}
+	// The reset also ends the user's connected apps, as it ends their
+	// browser sessions. Access keys stay.
+	if err := q.RevokeUserOAuthTokens(r.Context(), row.UserID); err != nil {
+		resetFailed(err)
+		return
+	}
+	if err := q.DeleteUserOAuthCodes(r.Context(), row.UserID); err != nil {
+		resetFailed(err)
+		return
+	}
+	// A pending email-change link ends too: one asked for from a session the
+	// reset is ending must not move the account afterwards.
+	if err := q.DeleteEmailChangeTokensForUser(r.Context(), row.UserID); err != nil {
+		resetFailed(err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		httputil.ServerError(w, "update", "password")
+		resetFailed(err)
 		return
 	}
 
@@ -142,6 +171,6 @@ func (h *Handler) HandleResetPassword(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "load", "user")
 		return
 	}
-	h.materializeMemberships(r.Context(), user.ID, user.Email, "")
-	h.respondLoggedIn(w, r.Context(), user)
+	h.signInMemberships(r.Context(), user.ID, user.Email, "")
+	h.respondPasswordSignIn(w, r, user)
 }

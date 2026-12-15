@@ -28,8 +28,16 @@ type docSearchOut struct {
 	Hits []productdocs.DocSearchHit `json:"hits"`
 }
 
-func TestIntegrationMCPListDocs_SameForEveryRole(t *testing.T) {
+// TestIntegrationMCPDocsTools runs the docs cases on one fixture: the docs
+// are read-only content. Each case gets new tokens: /mcp rate-limits per token.
+func TestIntegrationMCPDocsTools(t *testing.T) {
 	f := newFixture(t)
+	t.Run("ListDocs_SameForEveryRole", func(t *testing.T) { docsListSameForEveryRole(t, withNewTokens(t, f)) })
+	t.Run("GetDocPage", func(t *testing.T) { docsGetDocPage(t, withNewTokens(t, f)) })
+	t.Run("SearchDocs", func(t *testing.T) { docsSearchDocs(t, withNewTokens(t, f)) })
+}
+
+func docsListSameForEveryRole(t *testing.T, f *fixture) {
 
 	var manager docTreeOut
 	if isErr, text := callTool(t, connect(t, f.url, f.tokenA), "openloc_list_docs", map[string]any{}, &manager); isErr {
@@ -80,8 +88,7 @@ func treeHas(tree docTreeOut, slug string) bool {
 	return false
 }
 
-func TestIntegrationMCPGetDocPage(t *testing.T) {
-	f := newFixture(t)
+func docsGetDocPage(t *testing.T, f *fixture) {
 	ling := connect(t, f.url, f.tokenLingA)
 
 	var page productdocs.DocPage
@@ -89,7 +96,7 @@ func TestIntegrationMCPGetDocPage(t *testing.T) {
 		map[string]any{"slug": "guides/cat-editor"}, &page); isErr {
 		t.Fatalf("get_doc_page: %s", text)
 	}
-	if page.Title != "The CAT editor" || page.Stub || !strings.Contains(page.Body, "##") || page.UpdatedAt == "" {
+	if page.Title != "CAT editor" || page.Stub || !strings.Contains(page.Body, "##") || page.UpdatedAt == "" {
 		t.Fatalf("page payload: title=%q stub=%v updated=%q body=%d bytes", page.Title, page.Stub, page.UpdatedAt, len(page.Body))
 	}
 
@@ -112,8 +119,7 @@ func TestIntegrationMCPGetDocPage(t *testing.T) {
 	}
 }
 
-func TestIntegrationMCPSearchDocs(t *testing.T) {
-	f := newFixture(t)
+func docsSearchDocs(t *testing.T, f *fixture) {
 	s := connect(t, f.url, f.tokenA)
 
 	var out docSearchOut

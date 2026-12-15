@@ -11,11 +11,13 @@ import { bulkSegmentAction } from '@/api'
 import { SegmentEditButtons, SelectionActionButton } from '@/components/SegmentSelectionBar'
 import { SelectionBar, SelectionBarDivider } from '@/components/list/SelectionBar'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
+import { useSpellLanguageNote } from '@/hooks/useSpellLanguageNote'
 import type { IndexRow } from '@/lib/editor-index'
 import { groupByJob } from '@/lib/editor-scope'
 import { invalidateJobsContext } from '@/lib/query-invalidation'
 import { bulkSummary, mapChunks, mergeResults, type SegmentBulkAction, type SegmentBulkResult } from '@/lib/segment-bulk'
 import { selectionLabel } from '@/lib/segment-selection'
+import { spellCheckOffReason } from '@/lib/spellcheck-language'
 import { handleTaskReopened } from '@/lib/task-edit'
 import type { RowFile } from './SegmentGrid'
 
@@ -39,14 +41,17 @@ interface Props {
   /** Why Run QA is off, if it is. */
   qaDisabledReason?: string
   onSpellCheck: () => void
+  /** The files' target language: Spell check is off when it has no spell check. */
+  targetLanguage: string | undefined
   onFindReplace: () => void
 }
 
 export function ScopeSelectionBar({
   projectId, picked, selectedCount, rowOf, rowFile, isManager, beforeRun, onClearSelection,
-  onJoin, joinRefusal, onRunQA, qaRunning, qaDisabledReason, onSpellCheck, onFindReplace,
+  onJoin, joinRefusal, onRunQA, qaRunning, qaDisabledReason, onSpellCheck, targetLanguage, onFindReplace,
 }: Props) {
   const queryClient = useQueryClient()
+  const spellCheckOff = spellCheckOffReason(useSpellLanguageNote(targetLanguage))
   // Every file the selection touches, at once: one reload of the editor.
   const invalidatePicked = () => {
     const jobIds = new Set(picked.flatMap(id => {
@@ -97,7 +102,7 @@ export function ScopeSelectionBar({
       {onJoin && toolButton('segment-bulk-join', 'Join', onJoin, joinRefusal ?? undefined)}
       <SelectionBarDivider />
       {toolButton('segment-bulk-qa', qaRunning ? 'Checking…' : 'Run QA', onRunQA, qaDisabledReason)}
-      {toolButton('segment-bulk-spellcheck', 'Spell check', onSpellCheck)}
+      {toolButton('segment-bulk-spellcheck', 'Spell check', onSpellCheck, spellCheckOff)}
       {toolButton('segment-bulk-find-replace', 'Find & replace', onFindReplace)}
     </SelectionBar>
   )

@@ -30,6 +30,7 @@ import {
   verifyProjectSettings,
   setProjectTMsViaAPI,
   setProjectMTViaAPI,
+  getSeedMockEngineId,
   setProjectTermsViaAPI,
   setProjectWorkflowViaAPI,
   updateProjectSettingsViaAPI,
@@ -60,6 +61,7 @@ let journeyWorkflowId: number | undefined;
 const journeyWorkflowName = `Journey workflow ${Date.now()}`;
 let projectId: number;
 let mtRouterId: number | null;
+let mockEngineId: number;
 let fileId: number;
 let file2Id: number;
 let jobId: number;
@@ -151,21 +153,21 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
     expect(journeyQAProfileId).toBeGreaterThan(0);
   });
 
-  test("A7: verify LibreTranslate MT engine exists and is enabled", async ({ page }) => {
+  test("A7: verify the seeded Mock MT engine exists and is enabled", async ({ page }) => {
     await login(page);
+    mockEngineId = await getSeedMockEngineId(page);
     // Engines live under MT → Engines (the MT nav entry opens the Routers tab).
     await page.getByRole("link", { name: /^MT$/ }).click();
     await page.getByRole("link", { name: /^Engines$/ }).click();
     await expect(page).toHaveURL(/\/mt\/engines/);
-    const libreRow = page
-      .locator('[data-testid^="mt-engine-row-"]')
-      .filter({ hasText: "LibreTranslate" });
-    await expect(libreRow).toBeVisible({ timeout: 5000 });
+    // By id: every engine of the mock type shows the word "Mock" on its row.
+    const mockRow = page.getByTestId(`mt-engine-row-${mockEngineId}`);
+    await expect(mockRow).toBeVisible({ timeout: 5000 });
     // Engine state is the Enabled switch INSIDE the engine's dialog,
     // not a badge and not a control on the row. Opening
     // that engine is what proves THIS engine is on, rather than that the word
     // appears somewhere on the page.
-    await libreRow.getByTestId(/^mt-engine-open-/).click();
+    await mockRow.getByTestId(`mt-engine-open-${mockEngineId}`).click();
     await expect(
       page.getByTestId("mt-engine-form").getByTestId("mt-engine-enabled"),
     ).toBeChecked();
@@ -309,11 +311,11 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
       { tm_id: journeyTMId, source_language: "en", target_language: "es", mode: "read_write", priority: 1 },
       { tm_id: journeyTM2Id, source_language: "en", target_language: "es", mode: "read", priority: 2 },
     ]);
-    // LibreTranslate supports base codes only (es, not es-mx). The pipeline's
-    // ResolveLocale (internal/mt/locale.go) maps es-mx → es before calling
-    // the engine.
+    // The mock engine lists es-mx itself, so the pipeline's ResolveLocale
+    // (internal/mt/locale.go) sends es-mx as it is and the engine answers
+    // with the "[ES-MX] " prefix that F3-F4 checks.
     mtRouterId = await setProjectMTViaAPI(page, projectId, [
-      { mt_engine_id: 1, source_language: "en", target_language: "es-mx" },
+      { mt_engine_id: mockEngineId, source_language: "en", target_language: "es-mx" },
     ]);
     await setProjectTermsViaAPI(page, projectId, [
       { term_base_id: journeyTermBaseId, source_language: "en", target_language: "es", mode: "read", priority: 1 },
@@ -482,9 +484,12 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
     await page.goto(`/projects/${projectId}/jobs/${jobId}/edit`);
     await expect(page.getByText(/Reset your password/i).first()).toBeVisible({ timeout: 10000 });
 
-    // Click the SECOND segment (should have pre-translated MT text)
+    // The THIRD segment ("TODO: fix this later") holds the mock engine's
+    // text and its source has no term of the Journey Term base, so the
+    // unedited text passes the terminology check that blocks a confirm.
     const translationCells = page.locator("[data-translation-cell]");
-    await translationCells.nth(1).click();
+    await expect(translationCells.nth(2)).toContainText("[ES-MX] TODO: fix this later");
+    await translationCells.nth(2).click();
     const editor = segmentEditor(page).first();
     await expect(editor).toBeVisible({ timeout: 5000 });
 
@@ -528,24 +533,18 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
     expect(resp.ok(), `Confirm with number failed: ${resp.status()}`).toBe(true);
   });
 
-  test("D8: confirm remaining segments (3 + 4) to complete the job", async ({ page }) => {
+  test("D8: confirm remaining segments (2 + 4) to complete the job", async ({ page }) => {
     test.setTimeout(30_000);
     await login(page);
     await page.goto(`/projects/${projectId}/jobs/${jobId}/edit`);
     await expect(page.getByText(/Reset your password/i).first()).toBeVisible({ timeout: 10000 });
 
-    // Confirmed so far: seg 1 (D4), seg 2 (D6), seg 5 (D9). Segs 3 and 4
-    // ("TODO: fix this later", "Enter your email address") are still open.
-    // Confirm seg 3 (index 2) and seg 4 (index 3).
+    // Seg 2's source has two terms of the Journey Term base, which the mock
+    // engine's text lacks, so it gets a typed translation that carries them;
+    // seg 4 has none and is confirmed as it is.
     const isMacD8 = process.platform === "darwin";
     const translationCells = page.locator("[data-translation-cell]");
-
-    for (const idx of [2, 3]) {
-      await translationCells.nth(idx).click();
-      const editor = segmentEditor(page).first();
-      await expect(editor).toBeVisible({ timeout: 5000 });
-      await editor.click();
-
+    const confirmOpenSegment = async (segment: number) => {
       const [resp] = await Promise.all([
         page.waitForResponse(
           (r) => r.url().includes("/translations/") && r.request().method() === "PUT" && !r.url().includes("/draft"),
@@ -553,8 +552,21 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
         ),
         page.keyboard.press(isMacD8 ? "ControlOrMeta+Enter" : "Control+Enter"),
       ]);
-      expect(resp.ok(), `Confirm segment ${idx + 1} failed: ${resp.status()}`).toBe(true);
-    }
+      expect(resp.ok(), `Confirm segment ${segment} failed: ${resp.status()}`).toBe(true);
+    };
+    const editor = segmentEditor(page).first();
+
+    await translationCells.nth(1).click();
+    await expect(editor).toBeVisible({ timeout: 5000 });
+    await editor.click();
+    await page.keyboard.press(isMacD8 ? "ControlOrMeta+a" : "Control+a");
+    await page.keyboard.type("Revise la configuración de su cuenta");
+    await confirmOpenSegment(2);
+
+    await translationCells.nth(3).click();
+    await expect(editor).toBeVisible({ timeout: 5000 });
+    await editor.click();
+    await confirmOpenSegment(4);
     // All 5 segments should now be confirmed
   });
 
@@ -640,7 +652,7 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
       mt_on_upload: false,
       qa_profile_id: 1,           // Standard QA (not Journey QA)
       tm_count: 1,                // Journey TM only (TM 2 removed)
-      mt_router_id: mtRouterId,   // LibreTranslate router still there
+      mt_router_id: mtRouterId,   // Mock engine's router still there
       term_count: 1,              // Journey Term base still there
       workflow_step_count: 4,     // unchanged
     });
@@ -709,11 +721,12 @@ test.describe.serial("J1 — Full Project Lifecycle", () => {
     await page.goto(`/projects/${projectId}/jobs/${file2Job.id}/edit`);
     await expect(page.getByText(/Welcome to the app/i).first()).toBeVisible({ timeout: 10000 });
 
-    // Verify segments have MT text (LibreTranslate should have translated them
-    // using the locale resolver: es-mx → es)
+    // No TM entry matches this file, so every segment is the mock engine's
+    // output: the source behind the "[ES-MX] " prefix.
     const translationCells = page.locator("[data-translation-cell]");
-    const firstCellText = await translationCells.first().textContent();
-    expect(firstCellText?.length, "second file's segments should have pre-translated text").toBeGreaterThan(0);
+    await expect(translationCells.nth(0)).toContainText("[ES-MX] Welcome to the app");
+    await expect(translationCells.nth(1)).toContainText("[ES-MX] Please confirm your email");
+    await expect(translationCells.nth(2)).toContainText("[ES-MX] Thank you for signing up");
   });
 
   // ════════════════════════════════════════════════════════════════════════

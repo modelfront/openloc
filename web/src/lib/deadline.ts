@@ -1,22 +1,13 @@
 import type { ChipColor } from '@/components/ui/chip';
+import { formatDateTime, formatShortDate } from '@/lib/datetime-format';
 
 /**
- * Format a deadline for display in the user's locale + browser timezone, with
- * the zone's offset so nobody has to guess it: "Sep 15, 2026, 5:00 PM GMT+2".
- * Empty string for null/invalid.
+ * Format a deadline in the app's date and time format and zone: "Sep 15,
+ * 2026, 5:00 PM". The zone is the person's setting, so the text carries no
+ * offset. Empty string for null/invalid.
  */
 export function formatDeadline(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return '';
-  return d.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'shortOffset',
-  });
+  return formatDateTime(iso);
 }
 
 // --- Deadline chip ---------------------------------------------------------
@@ -128,23 +119,19 @@ export function computeDeadlinePill(
 
 /** "Sep 18", with the year when it is not this year's. */
 function shortDate(target: Date, now: Date): string {
-  return target.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: target.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
-  });
+  return formatShortDate(target, { now });
 }
 
 export interface DeadlineChipOptions {
   /**
-   * Extended text: the relative band plus the exact local date, time and
-   * zone ("Due in 3d · Oct 1, 5:00 PM GMT+2"). For views where the reader
+   * Extended text: the relative band plus the exact date and time in the
+   * app's zone ("Due in 3d · Oct 1, 5:00 PM"). For views where the reader
    * plans around the hour and cannot hover for the tooltip — the Tasks page.
    */
   exact?: boolean;
   /** Injectable for deterministic tests; production callers omit it. */
   now?: Date;
-  /** Injectable for deterministic tests; defaults to the browser's zone. */
+  /** Injectable for deterministic tests; defaults to the app's zone. */
   timeZone?: string;
   /** Finished work (a completed project or job): never late or urgent. */
   done?: boolean;
@@ -162,7 +149,7 @@ export function deadlineChipProps(
   { exact = false, now = new Date(), timeZone, done = false }: DeadlineChipOptions = {},
 ): {
   color: ChipColor;
-  title: string;
+  tooltip: string;
   children: string;
   'data-band': DeadlineBand;
   'data-testid': string;
@@ -170,7 +157,7 @@ export function deadlineChipProps(
   const r = computeDeadlinePill(deadline, now, done);
   return {
     color: r.color,
-    title: r.title,
+    tooltip: r.title,
     children: exact && deadline ? exactChipText(r, new Date(deadline), now, timeZone) : r.text,
     'data-band': r.band,
     'data-testid': 'deadline-pill',
@@ -184,16 +171,7 @@ export function deadlineChipProps(
  */
 function exactChipText(r: DeadlineChip, target: Date, now: Date, timeZone?: string): string {
   if (r.band === 'none') return r.text;
-  const sameYear = target.getFullYear() === now.getFullYear();
-  const exact = target.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: sameYear ? undefined : 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'short',
-    timeZone,
-  });
+  const exact = formatDateTime(target, { now, timeZone });
   return r.band === 'far' || r.band === 'done' ? `Due ${exact}` : `${r.text} · ${exact}`;
 }
 

@@ -8,8 +8,17 @@
 package mcp_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"openloc/internal/auth"
+	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mcp"
+	"openloc/internal/testutil"
 )
 
 type paletteView struct {
@@ -23,6 +32,7 @@ type paletteView struct {
 type appearanceOut struct {
 	LightPalette    string        `json:"light_palette"`
 	DarkPalette     string        `json:"dark_palette"`
+	EventPalette    string        `json:"event_palette"`
 	CustomPalettes  []paletteView `json:"custom_palettes"`
 	BuiltinPalettes []paletteView `json:"builtin_palettes"`
 }
@@ -35,8 +45,35 @@ func darkAnchors() map[string]any {
 	}
 }
 
-func TestIntegrationMCPGetAppearanceDefaults(t *testing.T) {
+// TestIntegrationMCPThemeTools runs every theme case on one fixture. The
+// tools are user-scoped, so each case gets its own owner and linguist in
+// tenant A, with a read token for the owner: no case sees another's palettes.
+func TestIntegrationMCPThemeTools(t *testing.T) {
 	f := newFixture(t)
+	for i, c := range []struct {
+		name string
+		run  func(*testing.T, *fixture)
+	}{
+		{"GetAppearanceDefaults", themeGetAppearanceDefaults},
+		{"UpsertAndActivatePalette", themeUpsertAndActivatePalette},
+		{"PaletteValidation", themePaletteValidation},
+		{"SetActivePalette", themeSetActivePalette},
+		{"ThemeToolsKeepEventTheme", themeThemeToolsKeepEventTheme},
+		{"DeleteCustomPalette", themeDeleteCustomPalette},
+		{"ThemeIsPerUser", themeThemeIsPerUser},
+		{"ThemeWritesNeedWriteToken", themeThemeWritesNeedWriteToken},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			uf := *f
+			uf.ownerA = testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, fmt.Sprintf("theme-owner-%d@test.com", i), "pass", "owner")
+			uf.linguistA = testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, fmt.Sprintf("theme-linguist-%d@test.com", i), "pass", "linguist")
+			uf.tokenA = testutil.SeedAPIToken(t, f.q, f.tenantA.ID, uf.ownerA.ID, auth.CapabilityRead, time.Hour)
+			c.run(t, &uf)
+		})
+	}
+}
+
+func themeGetAppearanceDefaults(t *testing.T, f *fixture) {
 	// A read token is enough: get_appearance is not a write.
 	s := connect(t, f.url, f.tokenA)
 
@@ -53,8 +90,8 @@ func TestIntegrationMCPGetAppearanceDefaults(t *testing.T) {
 	}
 	// Built-ins are the reason this tool exists in read form — without their
 	// anchors a model has to invent colours instead of deriving from one.
-	if len(out.BuiltinPalettes) != 6 {
-		t.Fatalf("want 6 builtins, got %d", len(out.BuiltinPalettes))
+	if len(out.BuiltinPalettes) != 9 {
+		t.Fatalf("want 9 builtins, got %d", len(out.BuiltinPalettes))
 	}
 	var paper *paletteView
 	for i := range out.BuiltinPalettes {
@@ -73,8 +110,7 @@ func TestIntegrationMCPGetAppearanceDefaults(t *testing.T) {
 	}
 }
 
-func TestIntegrationMCPUpsertAndActivatePalette(t *testing.T) {
-	f := newFixture(t)
+func themeUpsertAndActivatePalette(t *testing.T, f *fixture) {
 	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 
 	var out appearanceOut
@@ -115,8 +151,7 @@ func TestIntegrationMCPUpsertAndActivatePalette(t *testing.T) {
 	}
 }
 
-func TestIntegrationMCPPaletteValidation(t *testing.T) {
-	f := newFixture(t)
+func themePaletteValidation(t *testing.T, f *fixture) {
 	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 
 	badHex := darkAnchors()
@@ -171,8 +206,7 @@ func TestIntegrationMCPPaletteValidation(t *testing.T) {
 	}
 }
 
-func TestIntegrationMCPSetActivePalette(t *testing.T) {
-	f := newFixture(t)
+func themeSetActivePalette(t *testing.T, f *fixture) {
 	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 
 	var out appearanceOut
@@ -211,8 +245,47 @@ func TestIntegrationMCPSetActivePalette(t *testing.T) {
 	}
 }
 
-func TestIntegrationMCPDeleteCustomPalette(t *testing.T) {
-	f := newFixture(t)
+// The theme tools never pick an event theme: one is refused as the light or
+// dark palette, and the event theme the user picked in Settings survives
+// the tools' saves.
+func themeThemeToolsKeepEventTheme(t *testing.T, f *fixture) {
+	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
+
+	off := false
+	if _, err := f.q.UpsertUserAppearance(context.Background(), db.UpsertUserAppearanceParams{
+		UserID: f.ownerA.ID, LightPalette: "paper", DarkPalette: "dim",
+		EventPalette: "halloween", EventAuto: &off, EventAutoOff: "new-year:2026", CustomPalettes: []byte("[]"),
+	}); err != nil {
+		t.Fatalf("seed appearance: %v", err)
+	}
+
+	var out appearanceOut
+	if isErr, text := callTool(t, s, "openloc_set_active_palette", map[string]any{
+		"dark_palette": "halloween",
+	}, &out); !isErr {
+		t.Error("event theme accepted as the dark palette")
+	} else if !strings.Contains(text, "event theme") {
+		t.Errorf("error should say it is an event theme: %q", text)
+	}
+
+	if isErr, text := callTool(t, s, "openloc_set_active_palette", map[string]any{
+		"dark_palette": "graphite",
+	}, &out); isErr {
+		t.Fatalf("set dark failed: %s", text)
+	}
+	if out.DarkPalette != "graphite" || out.EventPalette != "halloween" {
+		t.Errorf("event theme lost by a theme tool save: %+v", out)
+	}
+	saved, err := f.q.GetUserAppearance(context.Background(), f.ownerA.ID)
+	if err != nil {
+		t.Fatalf("read appearance: %v", err)
+	}
+	if saved.EventAuto || saved.EventAutoOff != "new-year:2026" {
+		t.Errorf("automatic event theme settings lost by a theme tool save: auto=%v off=%q", saved.EventAuto, saved.EventAutoOff)
+	}
+}
+
+func themeDeleteCustomPalette(t *testing.T, f *fixture) {
 	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 
 	var out appearanceOut
@@ -260,12 +333,11 @@ func TestIntegrationMCPDeleteCustomPalette(t *testing.T) {
 	}
 }
 
-// TestIntegrationMCPThemeIsPerUser is the isolation test for this tool family.
+// themeThemeIsPerUser is the isolation test for this tool family.
 // The table is keyed by user_id, NOT tenant_id, so the boundary that
 // matters is between two users — and here they are in the SAME tenant, which is
 // the case a tenant-scoped check would miss entirely.
-func TestIntegrationMCPThemeIsPerUser(t *testing.T) {
-	f := newFixture(t)
+func themeThemeIsPerUser(t *testing.T, f *fixture) {
 	owner := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 	linguist := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.linguistA.ID))
 
@@ -308,8 +380,7 @@ func TestIntegrationMCPThemeIsPerUser(t *testing.T) {
 
 // A read-capability token must not be able to restyle anything: the writes are
 // gated by requireWrite even though they are not manager-gated.
-func TestIntegrationMCPThemeWritesNeedWriteToken(t *testing.T) {
-	f := newFixture(t)
+func themeThemeWritesNeedWriteToken(t *testing.T, f *fixture) {
 	s := connect(t, f.url, f.tokenA) // read-only
 
 	var out appearanceOut
@@ -330,5 +401,32 @@ func TestIntegrationMCPThemeWritesNeedWriteToken(t *testing.T) {
 		if !strings.Contains(text, "write") {
 			t.Errorf("%s: error should explain the write gate, got %q", tc.tool, text)
 		}
+	}
+}
+
+// appearanceReader answers GetUserAppearance with err and fails the test on
+// any save; any other query panics through the nil embedded Querier.
+type appearanceReader struct {
+	db.Querier
+	t   *testing.T
+	err error
+}
+
+func (q appearanceReader) GetUserAppearance(context.Context, int64) (db.GetUserAppearanceRow, error) {
+	return db.GetUserAppearanceRow{}, q.err
+}
+
+func (q appearanceReader) UpsertUserAppearance(context.Context, db.UpsertUserAppearanceParams) (db.UpsertUserAppearanceRow, error) {
+	q.t.Error("saved over a row it could not read")
+	return db.UpsertUserAppearanceRow{}, nil
+}
+
+// A theme tool that cannot read the caller's row fails; it never saves the
+// defaults over it (custom palettes, event theme settings).
+func TestThemeToolsDoNotSaveOverAnUnreadRow(t *testing.T) {
+	ctx := auth.WithWriteGrant(auth.WithClaims(context.Background(), &auth.Claims{TenantID: 1, UserID: 7, Role: "owner"}))
+	b := mcp.NewDirectBackend(appearanceReader{t: t, err: errors.New("connection reset")})
+	if _, err := b.SetActivePalette(ctx, mcp.SetActivePaletteIn{DarkPalette: "graphite"}); err == nil {
+		t.Error("set_active_palette succeeded on a row it could not read")
 	}
 }

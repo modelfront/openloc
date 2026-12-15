@@ -1,8 +1,8 @@
-.PHONY: dev dev-down dev-restart dev-logs seed-spellcheck seed-task-matrix seed-task-statuses seed-ai-steps seed-analysis seed-multi-file seed-all seed-docs docs-screenshots journeys-parallel ports-free \
-       run watch test test-short test-integration ci-go ci-types check-sqlc ci-web ci-images ci-lint ci-e2e ci-journeys check-go-short check-tsc check-licenses scan-secrets scan-vulns lint fmt vet \
-       migrate-up migrate-down migrate-status migrate-create \
+.PHONY: dev dev-down dev-restart dev-logs seed-spellcheck seed-task-matrix seed-task-statuses seed-task-parts seed-filtered-view seed-ai-steps seed-analysis seed-multi-file seed-all seed-docs docs-screenshots journeys-parallel ports-free \
+       run watch test test-short test-integration ci-go ci-types check-sqlc ci-web ci-web-build ci-images ci-lint ci-wordseg ci-e2e ci-journeys check-go-short check-tsc check-licenses scan-secrets scan-vulns lint fmt vet \
+       migrate-up migrate-down migrate-status migrate-create integrations-dev \
        sqlc types frontend build clean check e2e reset reset-storage seed \
-       sidecar sidecar-test help
+       sidecar sidecar-test selfhost help
 
 # --- Config (dev instance) ---
 # Dev "instance" config. Each checkout runs in a 20-wide port block in the
@@ -20,9 +20,9 @@ REDIS_PORT           ?= 9003
 # S3-compatible storage (SeaweedFS): API and file browser.
 S3_PORT              ?= 9004
 S3_UI_PORT           ?= 9005
-LIBRETRANSLATE_PORT  ?= 9006
 PARSER_PORT          ?= 9007
 LANGUAGETOOL_PORT    ?= 9008
+ELASTICSEARCH_PORT   ?= 9010
 COMPOSE_PROJECT_NAME ?= openloc
 
 DATABASE_URL       ?= postgres://openloc:openloc@localhost:$(POSTGRES_PORT)/openloc?sslmode=disable
@@ -30,8 +30,13 @@ PORT               ?= $(BACKEND_PORT)
 REDIS_ADDR         ?= localhost:$(REDIS_PORT)
 S3_ENDPOINT        ?= http://localhost:$(S3_PORT)
 PARSER_SIDECAR_URL ?= http://localhost:$(PARSER_PORT)
-LIBRETRANSLATE_URL ?= http://localhost:$(LIBRETRANSLATE_PORT)
 SPELLCHECK_LT_URL  ?= http://localhost:$(LANGUAGETOOL_PORT)/v2/check
+ELASTICSEARCH_URL  ?= http://localhost:$(ELASTICSEARCH_PORT)
+# The dev compose file's `elastic` password: a public dev default, like postgres'.
+ELASTICSEARCH_PASSWORD ?= openloc
+# The TM search alias. Dev instances share one Elasticsearch, so each one's
+# instance.conf names its own.
+ELASTICSEARCH_INDEX ?= openloc-tm
 BASE_URL           ?= http://localhost:$(FRONTEND_PORT)
 APP_URL            ?= http://localhost:$(FRONTEND_PORT)
 API_BASE           ?= http://localhost:$(BACKEND_PORT)
@@ -43,8 +48,48 @@ DEV_SERVICES       ?=
 
 -include instance.conf
 
+# The Prometheus /metrics listener: the block's +9 port, on localhost only, so
+# side-by-side checkouts and the server's :9091 default never clash.
+METRICS_PORT ?= $(shell expr $(FRONTEND_PORT) + 9)
+METRICS_ADDR ?= localhost:$(METRICS_PORT)
+
+# The Store this server talks to: the block's +11 port, where the E2E
+# specs start a fake store (e2e/tests/app-store.spec.ts) and a local store
+# service can listen. Set APP_STORE_URL to use another store.
+APP_STORE_PORT ?= $(shell expr $(FRONTEND_PORT) + 11)
+APP_STORE_URL  ?= http://localhost:$(APP_STORE_PORT)
+
+# The pre-installed integrations a dev server installs at `make migrate-up`:
+# the locked ones, Store-signed from the Store (or, with INTEGRATIONS_SRC set
+# to a folder of their sources, built from it), and the mock MT
+# integration, signed with a development Store key that lives in the user
+# cache folder (scripts/integrations-dev.sh). Production never reads this folder: its image
+# has its own, from integrations.lock. EXTENSION_TRUSTED_KEYS trusts the key; a
+# value of your own replaces it, so add the development key to it. Recursive,
+# so a recipe reads the file after `integrations-dev` wrote it.
+INTEGRATIONS_DEV_DIR       ?= $(CURDIR)/.integrations-dev
+EXTENSION_PREINSTALLED_DIR ?= $(INTEGRATIONS_DEV_DIR)
+ifeq ($(EXTENSION_TRUSTED_KEYS),)
+EXTENSION_TRUSTED_KEYS = $(shell cat "$(INTEGRATIONS_DEV_DIR)/trusted-keys" 2>/dev/null)
+endif
+
+# The issue tracker this server reports to: the block's +14 port, where the
+# E2E specs start a fake tracker (e2e/tests/app-store.spec.ts). Point it at
+# a local tracker (make dev in its repository: http://localhost:7400) to try
+# the real one; it answers only with the Store's instance key.
+TRACKER_PORT ?= $(shell expr $(FRONTEND_PORT) + 14)
+TRACKER_URL  ?= http://localhost:$(TRACKER_PORT)
+# Platform admins get the support team's view of Reported issues at
+# /platform/issues, as on a server the tracker names; the E2E fake tracker
+# gives it to the emails a spec names.
+TRACKER_TEAM_VIEW ?= true
+
 comma            := ,
 DEV_SERVICE_ARGS  = $(subst $(comma), ,$(DEV_SERVICES))
+# `server migrate` creates the storage bucket, and a SeaweedFS container that
+# has only started refuses the connection: wait for its health check (30 tries
+# 2 s apart).
+WAIT_STORAGE      = docker compose up -d --wait --wait-timeout 120 seaweedfs
 
 BIN          := bin/server
 FRONTEND_URL := http://localhost:$(FRONTEND_PORT)
@@ -54,17 +99,33 @@ FRONTEND_URL := http://localhost:$(FRONTEND_PORT)
 # (it isn't in the default macOS /etc/paths). When it's absent, `goose`/`air`
 # fail with "command not found" — even right after `go install` succeeds. Prefer
 # PATH, fall back to GOPATH/bin, so both setups work. Call these via the vars.
-GO_BIN := $(shell go env GOPATH)/bin
+GO_BIN := $(shell go env GOPATH 2>/dev/null)/bin
 GOOSE  ?= $(shell command -v goose 2>/dev/null || echo $(GO_BIN)/goose)
 AIR    ?= $(shell command -v air   2>/dev/null || echo $(GO_BIN)/air)
 
 export INSTANCE COMPOSE_PROJECT_NAME
-export FRONTEND_PORT BACKEND_PORT POSTGRES_PORT REDIS_PORT S3_PORT S3_UI_PORT LIBRETRANSLATE_PORT PARSER_PORT LANGUAGETOOL_PORT
-export DATABASE_URL PORT REDIS_ADDR S3_ENDPOINT PARSER_SIDECAR_URL LIBRETRANSLATE_URL SPELLCHECK_LT_URL BASE_URL APP_URL API_BASE
-export PLATFORM_ADMIN_EMAILS
+export FRONTEND_PORT BACKEND_PORT POSTGRES_PORT REDIS_PORT S3_PORT S3_UI_PORT PARSER_PORT LANGUAGETOOL_PORT ELASTICSEARCH_PORT
+export DATABASE_URL PORT REDIS_ADDR S3_ENDPOINT PARSER_SIDECAR_URL SPELLCHECK_LT_URL ELASTICSEARCH_URL ELASTICSEARCH_PASSWORD ELASTICSEARCH_INDEX BASE_URL APP_URL API_BASE METRICS_ADDR
+export PLATFORM_ADMIN_EMAILS APP_STORE_URL TRACKER_URL TRACKER_TEAM_VIEW
+export EXTENSION_PREINSTALLED_DIR EXTENSION_TRUSTED_KEYS
+
+# Local Go builds use -trimpath, as local scripts/test-all.sh runs do: Go's
+# build cache then keys a package by its import path, not its folder, so all
+# worktrees share one copy instead of each adding its own. CI keeps the default.
+ifndef CI
+ifeq ($(filter -trimpath,$(GOFLAGS)),)
+GOFLAGS += -trimpath
+endif
+export GOFLAGS
+endif
 
 # Cross-platform browser open
 OPEN_CMD := $(shell command -v xdg-open 2>/dev/null || command -v open 2>/dev/null || echo "")
+
+# --- Self-host ---
+
+selfhost: ## Run OpenLoc for real use (deploy/): published images on a release tag, built from this checkout otherwise; see deploy/README.md
+	@deploy/selfhost.sh
 
 # --- Dev environment ---
 
@@ -72,6 +133,8 @@ dev: ## Start dev dependencies (postgres, redis, seaweedfs, …)
 	docker compose up -d $(DEV_SERVICE_ARGS)
 	@echo "Waiting for postgres..."
 	@until docker compose exec -T postgres pg_isready -U openloc > /dev/null 2>&1; do sleep 0.5; done
+	@echo "Waiting for SeaweedFS..."
+	@$(WAIT_STORAGE)
 	@echo "Dependencies ready. Run 'make migrate-up' then 'make watch'."
 
 dev-down: ## Stop dev dependencies
@@ -88,7 +151,7 @@ dev-logs: ## Tail dev dependency logs
 run: ## Run the server (no reload)
 	go run ./cmd/server
 
-watch: ## Run backend + frontend with live reload
+watch: integrations-dev ## Migrate and install the pre-installed integrations, then run backend + frontend with live reload
 	@if [ ! -x "$(AIR)" ] && ! command -v air > /dev/null 2>&1; then \
 		echo "Installing air..."; \
 		go install github.com/air-verse/air@latest; \
@@ -113,9 +176,13 @@ watch: ## Run backend + frontend with live reload
 	fi
 	@# Kill orphan Vite/Air/esbuild processes from previous runs to avoid stale servers
 	@$(MAKE) -s kill >/dev/null
+	@scripts/go-cache-trim.sh || true
+	@$(MAKE) -s migrate-up
 	@sleep 0.5
+	@# A local dev server is a developer's own: dev mode lets a custom
+	@# integration call a vendor on this machine and logs its output.
 	@trap 'kill 0' EXIT; \
-	$(AIR) & \
+	EXTENSION_DEV_MODE=on $(AIR) & \
 	cd web && npm run dev & \
 	sleep 2 && [ -n "$(OPEN_CMD)" ] && $(OPEN_CMD) $(FRONTEND_URL) & \
 	wait
@@ -160,6 +227,28 @@ ci-go: ## CI: build, vet and test the Go code, integration tests included (needs
 ci-web: ## CI: install, typecheck and unit-test the frontend (Node 24)
 	cd web && npm ci --no-audit --no-fund && npx tsc -b && npm test
 
+# The production image's frontend build (`npm run build`: tsc, then vite with
+# source maps) runs under a fixed Node heap, the ARG WEB_BUILD_HEAP_MB in
+# dockerfiles/openloc.dockerfile, and fails above it with "JavaScript heap out
+# of memory". ci-web-build runs the same two steps under that heap less
+# WEB_BUILD_HEAP_MARGIN_MB, so a pull request that outgrows it fails in CI
+# before an image build does. The margin covers CI machines whose CPU differs
+# from the image build's: V8 gives up sooner where garbage collection takes
+# most of the time. The heap value is checked first, because Node ignores a
+# malformed --max-old-space-size and runs with its default heap.
+IMAGE_WEB_HEAP_MB = $(shell sed -n 's/^ARG WEB_BUILD_HEAP_MB=//p' dockerfiles/openloc.dockerfile)
+WEB_BUILD_HEAP_MARGIN_MB = 50
+WEB_BUILD_HEAP_MB ?= $(shell expr $(IMAGE_WEB_HEAP_MB) - $(WEB_BUILD_HEAP_MARGIN_MB) 2>/dev/null)
+
+ci-web-build: ## CI: the production frontend build (tsc, then vite with source maps) under the image build's Node heap less WEB_BUILD_HEAP_MARGIN_MB (Node 24; after npm ci in web/)
+	@case "$(IMAGE_WEB_HEAP_MB):$(WEB_BUILD_HEAP_MB)" in :*|*:|*[!0-9:]*) \
+	  echo "ci-web-build: needs one ARG WEB_BUILD_HEAP_MB=<MB> in dockerfiles/openloc.dockerfile and a whole number of MB (got '$(IMAGE_WEB_HEAP_MB)', '$(WEB_BUILD_HEAP_MB)')"; exit 1 ;; esac
+	@out=$$(mktemp -d) && \
+	if (cd web && export NODE_OPTIONS=--max-old-space-size=$(WEB_BUILD_HEAP_MB) && npx tsc -b --force && \
+	    env -u HONEYBADGER_API_KEY -u VERSION npx vite build --outDir "$$out" --emptyOutDir); then \
+	  rm -rf "$$out"; echo "ci-web-build: the build fits in $(WEB_BUILD_HEAP_MB) MB of Node heap"; \
+	else rm -rf "$$out"; echo "ci-web-build: the build failed. If the log says \"JavaScript heap out of memory\", it needs more than $(WEB_BUILD_HEAP_MB) MB of Node heap, too close to the $(IMAGE_WEB_HEAP_MB) MB the production image build has (ARG WEB_BUILD_HEAP_MB in dockerfiles/openloc.dockerfile)"; exit 1; fi
+
 # The platforms images.yml publishes, so a merge proves a release can build.
 IMAGE_PLATFORMS ?= linux/amd64,linux/arm64
 
@@ -171,6 +260,14 @@ ci-types: ## CI: the TypeScript types tygo generates match the committed web/src
 	@tmp=$$(mktemp -d) && cp -R web/src/types "$$tmp/types" && $(TYGO) generate && \
 	if diff -ru "$$tmp/types" web/src/types; then rm -rf "$$tmp"; \
 	else rm -rf "$$tmp"; echo "web/src/types is stale: run 'make types' and commit the result"; exit 1; fi
+
+ci-wordseg: ## CI: run the Rust unit tests, then rebuild internal/wordseg/wordseg.wasm and its licenses/ with the pinned Rust on linux/arm64 and fail when they differ from the files in the tree (Docker, or a linux/arm64 machine with rustup)
+	$(MAKE) -C internal/wordseg test
+	@tmp=$$(mktemp -d) && cp -R internal/wordseg/wordseg.wasm internal/wordseg/licenses "$$tmp/" && \
+	$(MAKE) -C internal/wordseg -B && \
+	if cmp -s "$$tmp/wordseg.wasm" internal/wordseg/wordseg.wasm && diff -r "$$tmp/licenses" internal/wordseg/licenses; then \
+	  rm -rf "$$tmp"; echo "ci-wordseg: the rebuild matches the files in the tree"; \
+	else rm -rf "$$tmp"; echo "ci-wordseg: a rebuild changes wordseg.wasm or licenses/: run 'make -C internal/wordseg' and commit the result"; exit 1; fi
 
 check-sqlc: ## The sqlc code in internal/database/sqlcgen matches the queries (needs the sqlc version it was generated with; tested by scripts/check-sqlc.test.sh)
 	scripts/check-sqlc.sh
@@ -225,8 +322,11 @@ vet: ## Run go vet
 
 # --- Database ---
 
-migrate-up: ## Run all pending migrations (-allow-missing: timestamped migrations can merge out of order)
-	$(GOOSE) -dir internal/database/migrations postgres "$(DATABASE_URL)" up -allow-missing
+integrations-dev: ## Build the folder of pre-installed integrations a dev server installs (INTEGRATIONS_DEV_DIR) and print the key that trusts them; INTEGRATIONS_DEV_FORCE=1 rebuilds
+	@keys=$$(scripts/integrations-dev.sh "$(INTEGRATIONS_DEV_DIR)") && echo "EXTENSION_TRUSTED_KEYS=$$keys"
+
+migrate-up: integrations-dev ## Run all pending migrations (out of order too) and install the pre-installed integrations: `server migrate`, as a deploy
+	go run ./cmd/server migrate
 
 migrate-down: ## Roll back last migration
 	$(GOOSE) -dir internal/database/migrations postgres "$(DATABASE_URL)" down
@@ -251,6 +351,12 @@ seed-task-matrix: ## Create the "Task Matrix Showcase" project: every Tasks/File
 seed-task-statuses: ## Create the "All task statuses" project: 2 files × 5 languages, one task state per job, editable (run by `make reset`)
 	go run ./cmd/seed-task-statuses
 
+seed-task-parts: ## Create the "Split task" project: one 40-segment file whose Translation task is split between two linguists (run by `make reset`)
+	go run ./cmd/seed-task-parts
+
+seed-filtered-view: ## Create the "Views" project (three files joined in a view) and "Views: many TM matches" (six files to try the dialog on; run by `make reset`)
+	go run ./cmd/seed-filtered-view
+
 seed-ai-steps: ## Create the "AI step states" project: Hybrid → AI workflow, an AI run failed and one running in each step (run by `make reset`)
 	go run ./cmd/seed-ai-steps
 
@@ -260,12 +366,14 @@ seed-analysis: ## Create the "Analysis export demo" project: 5 files × 5 langua
 seed-multi-file: ## Create the "App strings (many small files)" project: 40 short screens × 2 languages for the multi-file editor (run by `make reset`)
 	go run ./cmd/seed-multi-file
 
-seed-all: ## Seed the full demo set `make reset` loads (seed, task statuses, AI steps, analysis, many small files)
+seed-all: ## Seed the full demo set `make reset` loads (seed, task statuses, AI steps, analysis, many small files, split task)
 	@$(MAKE) seed
 	@$(MAKE) seed-task-statuses
 	@$(MAKE) seed-ai-steps
 	@$(MAKE) seed-analysis
 	@$(MAKE) seed-multi-file
+	@$(MAKE) seed-task-parts
+	@$(MAKE) seed-filtered-view
 
 # `make reset` refuses to drop a database something is still connected to (a
 # dev server, a psql session) and says so; FORCE=1 ends those sessions and drops
@@ -325,8 +433,8 @@ check: ## Run all pre-flight checks (build, test, typecheck, sqlc)
 
 # --- E2E tests ---
 
-e2e: ## Run Playwright E2E tests (requires running backend + frontend)
-	cd e2e && npx playwright test
+e2e: ## Run Playwright E2E tests (requires running backend + frontend); GATE_E2E_TESTS narrows to file:line locations or spec files
+	cd e2e && npx playwright test $$GATE_E2E_TESTS
 
 e2e-headed: ## Run E2E tests with visible browser
 	cd e2e && npx playwright test --headed
@@ -334,8 +442,8 @@ e2e-headed: ## Run E2E tests with visible browser
 e2e-ui: ## Open Playwright UI mode
 	cd e2e && npx playwright test --ui
 
-journeys: ## Run journey tests headless (results written to e2e/journey-results.json)
-	cd e2e && npx playwright test --config=playwright.journeys.config.ts
+journeys: ## Run journey tests headless (results written to e2e/journey-results.json); GATE_JOURNEYS_TESTS narrows them
+	cd e2e && npx playwright test --config=playwright.journeys.config.ts $$GATE_JOURNEYS_TESTS
 
 journeys-parallel: ## Run journeys as N isolated sharded stacks (default 3, ~2x faster); ARGS=--on-dev puts shard 1 on the dev instance
 	bash scripts/journeys-parallel.sh $(SHARDS) $(ARGS)
@@ -407,9 +515,10 @@ ports-free: ## Fail while something listens on this checkout's backend or fronte
 		fi; \
 	done
 
-fresh: ## Kill everything, start backend + frontend from scratch
+fresh: integrations-dev ## Kill everything, migrate and install the pre-installed integrations, start backend + frontend from scratch
 	@echo "==> Stopping old processes..."
 	@$(MAKE) -s kill >/dev/null
+	@scripts/go-cache-trim.sh || true
 	@sleep 1
 	@# Assert the ports are actually FREE before starting. Without this, a
 	@# survivor keeps the port, the new server dies with "bind: address already
@@ -420,9 +529,12 @@ fresh: ## Kill everything, start backend + frontend from scratch
 	@$(MAKE) -s ports-free
 	@echo "==> Starting docker services..."
 	@docker compose up -d $(DEV_SERVICE_ARGS) 2>/dev/null || true
+	@$(WAIT_STORAGE)
+	@echo "==> Migrating and installing the pre-installed integrations..."
+	@$(MAKE) -s migrate-up
 	@echo "==> Starting backend + frontend..."
 	@trap 'kill 0' EXIT; \
-	DEV_AUTO_LOGIN=true $(AIR) & \
+	DEV_AUTO_LOGIN=true EXTENSION_DEV_MODE=on $(AIR) & \
 	cd web && npm run dev & \
 	sleep 3; \
 	echo "==> Waiting for backend..."; \

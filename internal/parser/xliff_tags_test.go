@@ -185,9 +185,9 @@ func TestHasXLIFFInlineTags(t *testing.T) {
 		{`<x id="3"/>`, true},
 	}
 	for _, tt := range tests {
-		got := hasXLIFFInlineTags(tt.input)
+		got := HasInlineTag(tt.input)
 		if got != tt.want {
-			t.Errorf("hasXLIFFInlineTags(%q) = %v, want %v", tt.input, got, tt.want)
+			t.Errorf("HasInlineTag(%q) = %v, want %v", tt.input, got, tt.want)
 		}
 	}
 }

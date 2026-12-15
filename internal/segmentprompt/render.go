@@ -12,6 +12,7 @@
 package segmentprompt
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -30,15 +31,21 @@ const (
 	// The optional keys, stored per prompt.
 	KeyTMMatch = "tm_match"
 	KeyTerms   = "terms"
+	KeyQA      = "qa"
 )
 
 // Optional is every key a prompt may switch on, in canonical order. Single
 // source of truth for validation, for the checkbox list, and for the order of
 // the generated object.
 //
-// Both describe the SOURCE, which is why they suit every mode: a TM match and
-// the glossary terms exist before anything has been translated.
-var Optional = []string{KeyTMMatch, KeyTerms}
+// A TM match and the glossary terms describe the SOURCE, so they suit every
+// mode. QA findings describe the translation, so an MT prompt never sends them
+// (see FieldsFor).
+var Optional = []string{KeyTMMatch, KeyTerms, KeyQA}
+
+// needsTarget is the optional context that only exists once there is a
+// translation.
+var needsTarget = map[string]bool{KeyQA: true}
 
 // ModeMT is the one output mode that produces a translation from nothing.
 // Mirrors ai.ModeMT, which this package must not import.
@@ -52,6 +59,13 @@ var jsonKey = map[string]string{
 	KeyTargetText: "translation",
 	KeyTMMatch:    "tm_matches",
 	KeyTerms:      "terms",
+	KeyQA:         "qa",
+}
+
+// Offered reports whether a prompt of the output mode may send the optional
+// key: everything but the context that needs a translation, on MT.
+func Offered(mode, key string) bool {
+	return !(mode == ModeMT && needsTarget[key])
 }
 
 // Fields is the resolved set of context a prompt sends per segment, in
@@ -77,6 +91,9 @@ func (f Fields) Has(key string) bool {
 // not exist yet. Neither is a tenant choice, so neither is stored; storing them
 // would let a prompt be saved in a state that cannot run.
 //
+// Context that needs a translation (needsTarget) is dropped for MT, as the
+// translation is.
+//
 // Unknown stored keys are dropped rather than passed through: segment_context
 // is written by an older build's UI as easily as by this one, and a key the
 // generator does not understand would reach the model as an empty member.
@@ -86,6 +103,9 @@ func FieldsFor(mode string, stored []string) Fields {
 		out = append(out, KeyTargetText)
 	}
 	for _, key := range Optional {
+		if !Offered(mode, key) {
+			continue
+		}
 		for _, s := range stored {
 			if s == key {
 				out = append(out, key)
@@ -122,6 +142,30 @@ type TMMatch struct {
 	Score int `json:"score"`
 }
 
+// QAFinding is one finding of the project's rule-based QA checks on the
+// segment's current translation.
+type QAFinding struct {
+	// Check is the rule's key ("terminology", "tag_checks", …).
+	Check    string `json:"check"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+}
+
+// QASegment is one segment to run the QA checks on: the stored texts, without
+// the chip labels the model reads.
+type QASegment struct {
+	TranslationID      int64
+	Source, SourceRich string
+	Target, TargetRich string
+	// MaxLength is the segment's limit from the file; 0 when it has none.
+	MaxLength int
+}
+
+// QAFindingsFunc runs one job's QA checks on segments without saving the
+// findings, keyed by translation id. Ignored findings are left out; a project
+// without a QA profile gives none.
+type QAFindingsFunc func(ctx context.Context, segs []QASegment) (map[int64][]QAFinding, error)
+
 // Values are the resolved context for one segment. A typed struct rather than a
 // map because terms is not a string, and because a stringly-typed bag is how
 // the next context field ends up misspelled at one of its two call sites.
@@ -129,9 +173,11 @@ type Values struct {
 	SourceText string
 	TargetText string
 	// TMMatches is a list so more matches can be sent without changing the
-	// shape the model and prompt authors rely on; today it holds the best one.
+	// shape the model and prompt authors rely on; the prompt sets how many.
 	TMMatches []TMMatch
 	Terms     []Term
+	// QAFindings is empty when the translation passes every check.
+	QAFindings []QAFinding
 }
 
 // Build renders one segment's user-message body as a JSON object.
@@ -170,6 +216,10 @@ func Build(fields Fields, v Values) json.RawMessage {
 		case KeyTerms:
 			if len(v.Terms) > 0 {
 				add(key, v.Terms)
+			}
+		case KeyQA:
+			if len(v.QAFindings) > 0 {
+				add(key, v.QAFindings)
 			}
 		}
 	}

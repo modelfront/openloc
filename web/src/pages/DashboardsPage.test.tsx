@@ -170,6 +170,24 @@ describe('DashboardsPage', () => {
     await waitFor(() => expect(screen.getByText(/share it when it's ready/i)).toBeInTheDocument())
   })
 
+  it('offers an admin the standard dashboards on an empty organization tab', async () => {
+    listMock.mockResolvedValue([DASHBOARDS[1]])
+    renderPage()
+    // The admin-only button, not the shared text: `me` may arrive after the list.
+    fireEvent.click(await screen.findByRole('button', { name: 'Add the standard dashboards' }))
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    // The tab-row icon stays: the empty state adds a second way in, it does not replace it.
+    expect(screen.getByTestId('reset-defaults')).toBeInTheDocument()
+  })
+
+  it('tells a non-admin who adds organization dashboards, with no button', async () => {
+    getMeMock.mockResolvedValue({ role: 'project_manager' } as Awaited<ReturnType<typeof getMe>>)
+    listMock.mockResolvedValue([DASHBOARDS[1]])
+    renderPage()
+    await waitFor(() => expect(screen.getByText(/an owner or admin adds them/i)).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Add the standard dashboards' })).not.toBeInTheDocument()
+  })
+
   it('offers a drag handle for reordering', async () => {
     renderPage('/dashboards/mine')
     await waitFor(() => expect(screen.getByText('My scratch')).toBeInTheDocument())

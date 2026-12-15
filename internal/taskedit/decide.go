@@ -6,6 +6,8 @@
 //   - in progress → editable, except while the AI step runs, while
 //     pre-translation runs on a Pre-translation step, or when the job's
 //     automation failed (the task is errored until it is re-run or completed);
+//     on a task split into parts or in a filtered view, a linguist edits
+//     only the rows of their open parts or created tasks;
 //   - completed → a manager's edit reopens it; anyone else is refused;
 //   - nothing started → refused.
 package taskedit
@@ -16,6 +18,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
+	"openloc/internal/projectarchive"
 	"openloc/internal/stepdef"
 )
 
@@ -29,6 +32,12 @@ const (
 	CodePretranslationRunning = "pretranslation_running"
 	CodeTaskCompleted         = "task_completed"
 	CodeTaskNotStarted        = "task_not_started"
+	// CodeTaskWithTeam refuses a customer while someone else works the
+	// current task of their request.
+	CodeTaskWithTeam = "task_with_team"
+	// CodeOutsidePart refuses a linguist's edit outside their open parts of a
+	// task split into parts.
+	CodeOutsidePart = "outside_part"
 )
 
 // LockedError is a refused edit: the HTTP status, a stable code and a message
@@ -57,6 +66,18 @@ var (
 		"This task is completed. Only a manager can reopen it by editing."}
 	errTaskNotStarted = &LockedError{http.StatusConflict, CodeTaskNotStarted,
 		"This task has not started yet."}
+	errProjectArchived = &LockedError{http.StatusConflict, projectarchive.Code, projectarchive.Message}
+	errTaskWithTeam    = &LockedError{http.StatusConflict, CodeTaskWithTeam,
+		"Your request is still being worked on. You can correct it once it is finished."}
+	// ErrOutsidePart is exported for the job-wide writes that refuse a
+	// linguist on a split task themselves.
+	ErrOutsidePart = &LockedError{http.StatusForbidden, CodeOutsidePart,
+		"This segment is not in an open part or task of yours. Another linguist works on it."}
+	// ErrSplitWholeFile refuses a linguist a write over the whole file while
+	// the task is shared (split into parts, or in a filtered view): a
+	// re-import, a clear of the file, Apply TM or MT. A manager does these.
+	ErrSplitWholeFile = &LockedError{http.StatusForbidden, CodeOutsidePart,
+		"This task is shared between linguists. Only a manager can change the whole file at once."}
 )
 
 // State is what the decision reads about a job. ActiveID and LastCompletedID
@@ -78,25 +99,36 @@ type State struct {
 	LastCompletedOrder int32
 	LastCompletedName  string
 	LastCompletedType  string
-	// LastClearStepOrder is the order of the workflow's first human or hybrid
-	// step, the last one a clear is allowed in (0 without one).
+	// FirstStepOrder is the order of the job's first step: the first of the
+	// project's steps that runs for its language.
+	FirstStepOrder int32
+	// LastClearStepOrder is the order of the job's first human or hybrid
+	// step, the last one a clear is allowed in (its first step without one).
 	LastClearStepOrder int32
+	// ActiveSplit: the task in progress is shared: split into parts or in a
+	// filtered view.
+	ActiveSplit bool
+	// OutsidePart: the edited row is in no open part of the caller on the
+	// split task in progress (only read for an edit of one translation).
+	OutsidePart bool
+	// ProjectArchived: the job's project is archived, so nothing in it changes.
+	ProjectArchived bool
 }
 
-// inFirstStep reports whether the current task is the workflow's first step
+// inFirstStep reports whether the current task is the job's first step
 // (true for a job without a workflow). Apply TM/MT reads it.
 func (st State) inFirstStep() bool {
 	switch {
 	case st.ActiveID != 0:
-		return st.ActiveStepOrder == 0
+		return st.ActiveStepOrder == st.FirstStepOrder
 	case st.LastCompletedID != 0:
-		return st.LastCompletedOrder == 0
+		return st.LastCompletedOrder == st.FirstStepOrder
 	}
 	return true
 }
 
 // inClearWindow reports whether the current task is at or before the
-// workflow's first human or hybrid step (true for a job without a workflow).
+// job's first human or hybrid step (true for a job without a workflow).
 // Clearing a segment reads it.
 func (st State) inClearWindow() bool {
 	switch {
@@ -126,6 +158,9 @@ const (
 )
 
 func decide(st State, role string, opts Opts) (verdict, *LockedError) {
+	if st.ProjectArchived {
+		return 0, errProjectArchived
+	}
 	if !st.HasWorkflow {
 		return allow, nil
 	}
@@ -149,13 +184,23 @@ func decide(st State, role string, opts Opts) (verdict, *LockedError) {
 		if st.ActiveStepType == stepdef.TypePretranslate && running {
 			return 0, errPretranslationRunning
 		}
+		// A customer corrects a finished request: the task their own edit
+		// reopened is theirs, any other task in progress is the team's.
+		if role == auth.RoleCustomer && !(st.JobStatus == "in_progress" && st.JobCurrentStep == pipeline.ReopenedStepLabel) {
+			return 0, errTaskWithTeam
+		}
+		if st.OutsidePart {
+			return 0, ErrOutsidePart
+		}
 		return allow, nil
 	}
 	if st.LastCompletedID != 0 {
 		if failed {
 			return 0, errTaskErrored
 		}
-		if !opts.NoReopen && auth.IsManagerRole(role) {
+		// A customer reaches only the jobs of their own portal requests (the
+		// linguist gates), so they may reopen those.
+		if !opts.NoReopen && (auth.IsManagerRole(role) || role == auth.RoleCustomer) {
 			return reopen, nil
 		}
 		return 0, errTaskCompleted
@@ -170,7 +215,10 @@ func stateFromJob(r db.ListTaskEditStatesRow) State {
 		HasWorkflow: r.HasWorkflow, ActiveID: r.ActiveID, ActiveIsAIStep: r.ActiveIsAiStep, ActiveStepType: r.ActiveStepType, ActiveStepOrder: r.ActiveStepOrder,
 		LastCompletedID: r.LastCompletedID, LastCompletedOrder: r.LastCompletedOrder,
 		LastCompletedName: r.LastCompletedName, LastCompletedType: r.LastCompletedType,
+		FirstStepOrder:     r.FirstStepOrder,
 		LastClearStepOrder: r.LastClearStepOrder,
+		ActiveSplit:        r.ActiveSplit, OutsidePart: r.OutsidePart,
+		ProjectArchived: r.ProjectArchived,
 	}
 }
 

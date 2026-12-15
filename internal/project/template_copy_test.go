@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Workflow-step copies (template from the form, apply-template) must preserve
@@ -17,7 +18,7 @@ func TestIntegrationTemplateCopyPreservesAIEngineID(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CopyCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "copy@test.com", "pass")
 
@@ -93,7 +94,7 @@ func TestIntegrationTemplateCopyPreservesAIEngineID(t *testing.T) {
 func TestIntegrationTemplateCopyKeepsWorkflowEditedMark(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EditedCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "edited@test.com", "pass")
 	tr := testutil.SeedStepDefinition(t, q, tenant.ID, "Translate", "human", "", nil)

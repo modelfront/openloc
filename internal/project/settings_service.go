@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
@@ -32,7 +33,9 @@ type SettingsPatch struct {
 	TmOnUpload            *bool
 	SublanguagePenaltyPct *int32
 	NearExactPenaltyPct   *int32
+	ReversePenaltyPct     *int32
 	AutoComplete          *bool
+	TMSaveAutoApproved    *bool
 	LinguistTerms         *string
 	TMLookupOrder         *string
 	// QAProfileID, MTRouterID: 0 clears, a positive id sets.
@@ -47,6 +50,9 @@ type SettingsPatch struct {
 	// FilterProfileIDs picks the filter profile per format: a nil id goes
 	// back to the format's Default, a format left out keeps its choice.
 	FilterProfileIDs map[string]*int64
+	// AnalysisBands sets own analysis bands with their weights, or follows
+	// the organization's again; unset keeps them.
+	AnalysisBands analysisbands.Patch
 }
 
 // SettingsDetail is a project's settings with every assignment list — what
@@ -58,6 +64,7 @@ type SettingsDetail struct {
 	TMProfile       *settings.TMProfileRef             `json:"tm_profile"`
 	TermAssignments []db.SettingsTerminologyAssignment `json:"term_assignments"`
 	WorkflowSteps   []settings.StepWithDeadlines       `json:"workflow_steps"`
+	Names           SettingsNames                      `json:"names"`
 }
 
 // Settings loads a project's settings and assignment lists.
@@ -86,12 +93,17 @@ func (h *Handler) Settings(ctx context.Context, tenantID, id int64) (SettingsDet
 	if err != nil {
 		return SettingsDetail{}, err
 	}
+	names, err := settingsNames(ctx, h.queries, tenantID, project, ps.QaProfileID, scope.TMAssignments, terms, steps)
+	if err != nil {
+		return SettingsDetail{}, err
+	}
 	return SettingsDetail{
 		Project:         ps,
 		TMAssignments:   scope.TMAssignments,
 		TMProfile:       scope.Linked,
 		TermAssignments: terms,
 		WorkflowSteps:   steps,
+		Names:           names,
 	}, nil
 }
 
@@ -143,9 +155,14 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 	if err := filterprofile.ValidateChoices(ctx, h.queries, tenantID, p.FilterProfileIDs); err != nil {
 		return ProjectSettings{}, err
 	}
+	if p.AnalysisBands.Setup != nil {
+		if err := p.AnalysisBands.Setup.Validate(); err != nil {
+			return ProjectSettings{}, err
+		}
+	}
 	linking := p.TMProfileID != nil
 	// Match scoring belongs to the profile while linked.
-	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, p.FuzzyThreshold, p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.TMLookupOrder); err != nil {
+	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, p.FuzzyThreshold, p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct, p.TMLookupOrder); err != nil {
 		return ProjectSettings{}, err
 	}
 
@@ -171,7 +188,9 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 			QaProfileID:           qaProfileID,
 			SublanguagePenaltyPct: settings.ClampPctPtr(p.SublanguagePenaltyPct),
 			NearExactPenaltyPct:   settings.ClampPctPtr(p.NearExactPenaltyPct),
+			ReversePenaltyPct:     settings.ClampPctPtr(p.ReversePenaltyPct),
 			AutoComplete:          p.AutoComplete,
+			TmSaveAutoApproved:    p.TMSaveAutoApproved,
 			LinguistTerms:         p.LinguistTerms,
 			TmLookupOrder:         p.TMLookupOrder,
 		})
@@ -199,6 +218,11 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 			}
 			if err != nil {
 				return fmt.Errorf("set segmentation profile: %w", err)
+			}
+		}
+		if p.AnalysisBands.Set {
+			if updated, err = settings.SetAnalysisBands(ctx, q, project.SettingsProfileID, p.AnalysisBands.Setup); err != nil {
+				return err
 			}
 		}
 		if filtersBefore, err = filterprofile.Choices(ctx, q, project.SettingsProfileID); err != nil {

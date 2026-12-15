@@ -56,6 +56,11 @@ func RenderTypeScript() string {
 		b.WriteString(fmt.Sprintf("    name: %q,\n", p.Name))
 		b.WriteString(fmt.Sprintf("    mode: '%s',\n", p.Mode))
 		b.WriteString("    builtin: true,\n")
+		if p.Event {
+			b.WriteString("    event: true,\n")
+			b.WriteString(fmt.Sprintf("    eventFrom: '%s',\n", p.EventFrom))
+			b.WriteString(fmt.Sprintf("    eventTo: '%s',\n", p.EventTo))
+		}
 		b.WriteString("    anchors: {\n")
 		// AnchorKeys order, not map order, so regenerating produces an
 		// identical file rather than a spurious diff.

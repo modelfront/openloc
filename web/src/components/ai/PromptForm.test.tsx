@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -37,6 +37,7 @@ function prompt(overrides: Partial<AIPromptWithAdditions> = {}): AIPromptWithAdd
     is_default: true,
     language_additions: [],
     segment_context: [],
+    document_context: 'none', neighbor_count: 2, tm_match_limit: 1,
     ...overrides,
   }
 }
@@ -59,6 +60,20 @@ function renderForm(p: AIPromptWithAdditions, purpose: 'mt' | 'qe_ape' = 'qe_ape
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+// Renders an editable reviewing prompt and returns its submit spy.
+function renderWithSubmit(p: AIPromptWithAdditions) {
+  const onSubmit = vi.fn()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <PromptForm initial={p} purpose="qe_ape" isPending={false} onSubmit={onSubmit} onCancel={() => {}} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  return onSubmit
 }
 
 // The instructions field is a TipTap surface, not a textarea — it has to draw
@@ -96,9 +111,9 @@ describe('PromptForm — unsaved changes', () => {
   it('keeps context explanations in info tooltips', async () => {
     renderForm(prompt({ is_default: false }))
     await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
-    expect(screen.queryByText(/The closest TM entry/)).not.toBeInTheDocument()
-    await userEvent.hover(screen.getByLabelText('About Translation memory match'))
-    expect(await screen.findByText(/The closest TM entry/)).toBeVisible()
+    expect(screen.queryByText(/The closest translation memory entries/)).not.toBeInTheDocument()
+    await userEvent.hover(screen.getByLabelText('About Matches'))
+    expect(await screen.findByText(/The closest translation memory entries/)).toBeVisible()
   })
 })
 
@@ -124,14 +139,17 @@ describe('PromptForm — read-only built-ins', () => {
 // Placeholders are inserted at the cursor rather than shown as a legend the
 // author has to retype.
 describe('PromptForm — placeholders', () => {
-  // Only the language pair is offered: nothing else in a system prompt is
-  // substituted, and a token that never resolves reaches the model verbatim.
-  it('offers the language tokens and nothing else', async () => {
+  // Only the tokens the runtime substitutes are offered: a token that never
+  // resolves reaches the model verbatim.
+  // Ordered job, file, project, then the project's domain and customer.
+  it('offers the runtime tokens and nothing else, narrowest scope first', async () => {
     renderForm(prompt({ is_default: false }))
 
-    expect(screen.getByRole('button', { name: '<source_lang>' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '<customer>' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '<domain>' })).not.toBeInTheDocument()
+    const tokens = screen.getAllByRole('button', { name: /^<[a-z_]+>$/ }).map(b => b.textContent)
+    expect(tokens).toEqual([
+      '<source_lang>', '<target_lang>', '<file_name>',
+      '<project_name>', '<project_description>', '<labels>', '<domain>', '<customer>',
+    ])
     expect(screen.queryByRole('button', { name: '<step>' })).not.toBeInTheDocument()
   })
 
@@ -173,6 +191,9 @@ const PREVIEW = {
   output_format: 'Return one result per segment with approved and score.',
   mode: 'qe',
   schema_enforced: false,
+  document_preview: '',
+  batch_segments: 10,
+  batch_chars: 12000,
 }
 
 // The author cannot change any of this, which is exactly why it is shown.
@@ -237,10 +258,19 @@ describe('PromptForm — collapsible prompt and formats', () => {
     renderForm(prompt({ is_default: false }))
     expect(screen.queryByTestId('prompt-output-schema')).not.toBeInTheDocument()
     await userEvent.click(screen.getByTestId('ai-prompt-output_format-toggle'))
+    // The prompt the platform adds is always shown, framed like the other
+    // request previews; the schema is technical, so it starts closed.
+    expect((await screen.findByTestId('prompt-output_format')).className).toMatch(/max-h-/)
+    expect(screen.queryByTestId('prompt-output-schema')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('prompt-output-schema-toggle'))
     expect(await screen.findByTestId('prompt-output-schema')).toHaveTextContent('segment_results')
-    // Captioned: bare JSON under prose reads as a sample reply, not as the rule.
-    expect(screen.getByText(/JSON schema/)).toBeVisible()
-    expect(screen.queryByTestId('prompt-schema-toggle')).not.toBeInTheDocument()
+    // Two titled parts: bare JSON under prose reads as a sample reply, not as the rule.
+    expect(screen.getByText('Prompt', { selector: 'label' })).toBeVisible()
+    expect(screen.getByTestId('prompt-output-schema-toggle')).toHaveTextContent('JSON schema')
+    // The explanation lives in the tooltip, with a link to the help page.
+    await userEvent.hover(screen.getByTestId('output-format-info'))
+    expect(await screen.findByRole('link', { name: 'Learn more' }))
+      .toHaveAttribute('href', '/docs/guides/ai-engines-and-prompts#write-your-own-system-prompt')
     expect(screen.queryByRole('tab', { name: 'OpenAI' })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'Claude' })).not.toBeInTheDocument()
     expect(screen.queryByTestId('prompt-output-model')).not.toBeInTheDocument()
@@ -299,10 +329,11 @@ describe('PromptForm — segment context', () => {
     expect(screen.getByTestId('segment-context-tm_match')).toBeDisabled()
   })
 
-  // Both fields describe the source, so both suit every mode. A segment note
-  // and the comments people leave are about a translation and are offered
-  // nowhere (segmentprompt.Optional).
-  it('offers the same source-side context on every mode', async () => {
+  // Matches and terms describe the source, so both suit every mode. QA
+  // findings describe the translation, which MT has not written yet. A
+  // segment note and the comments people leave are offered nowhere
+  // (segmentprompt.Optional).
+  it('offers the source-side context on MT, but not QA', async () => {
     renderForm(prompt({
       name: 'Built-in MT', is_default: false,
       out_status: false, out_text: true, out_note: false, out_comments: false,
@@ -311,10 +342,152 @@ describe('PromptForm — segment context', () => {
     await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
     expect(screen.getByTestId('segment-context-tm_match')).toBeInTheDocument()
     expect(screen.getByTestId('segment-context-terms')).toBeInTheDocument()
+    expect(screen.queryByTestId('segment-context-qa')).not.toBeInTheDocument()
     expect(screen.queryByTestId('segment-context-note')).not.toBeInTheDocument()
     expect(screen.queryByTestId('segment-context-comments')).not.toBeInTheDocument()
     expect(screen.getByTestId('segment-context-source_text')).toBeChecked()
     expect(screen.queryByTestId('segment-context-target_text')).not.toBeInTheDocument()
+  })
+})
+
+describe('PromptForm — QA', () => {
+  beforeEach(() => { previewAIPrompt.mockResolvedValue(PREVIEW) })
+
+  it('offers QA on a reviewing prompt and sends the key in canonical order', async () => {
+    const onSubmit = renderWithSubmit(prompt({ is_default: false, segment_context: ['terms'] }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    const box = screen.getByTestId('segment-context-qa')
+    expect(box).not.toBeChecked()
+    await userEvent.click(box)
+    await userEvent.click(screen.getByTestId('segment-context-tm_match'))
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ segment_context: ['tm_match', 'terms', 'qa'] }))
+  })
+})
+
+describe('PromptForm — document context', () => {
+  beforeEach(() => { previewAIPrompt.mockResolvedValue(PREVIEW) })
+
+  // The range input inside the thumb, which takes the keyboard.
+  const slider = () => within(screen.getByTestId('document-context-slider')).getByLabelText('Document context')
+
+  it('sends the slider stop the author picked', async () => {
+    const onSubmit = renderWithSubmit(prompt({ is_default: false, segment_context: ['tm_match'] }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    expect(screen.getByTestId('document-context-slider')).toHaveAttribute('data-stop', '0')
+
+    // 0 → 1 → 2 → 5 on each side.
+    slider().focus()
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}')
+    expect(screen.getByTestId('document-context-slider')).toHaveAttribute('data-stop', '5')
+    const tm = screen.getByTestId('ai-prompt-tm-match-limit')
+    await userEvent.clear(tm)
+    await userEvent.type(tm, '3')
+    await userEvent.click(screen.getByTestId('ai-prompt-submit'))
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      document_context: 'neighbors', neighbor_count: 5, tm_match_limit: 3,
+    }))
+  })
+
+  // A count set through the API may sit between two stops: it shows on the
+  // nearest one and is saved unchanged until the author moves the slider.
+  it('keeps a stored count between stops', async () => {
+    const onSubmit = renderWithSubmit(prompt({ is_default: false, document_context: 'neighbors', neighbor_count: 3, segment_context: ['tm_match'] }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    expect(screen.getByTestId('document-context-slider')).toHaveAttribute('data-stop', '2')
+    expect(screen.getByText('3 nearby segments')).toBeInTheDocument()
+    // Another edit, so the form has something to save.
+    const tm = screen.getByTestId('ai-prompt-tm-match-limit')
+    await userEvent.clear(tm)
+    await userEvent.type(tm, '2')
+    await userEvent.click(screen.getByTestId('ai-prompt-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ document_context: 'neighbors', neighbor_count: 3 }))
+  })
+
+  // The TM-match count means nothing while no TM match is sent.
+  it('shows the TM-match count only while TM matches are on', async () => {
+    renderWithSubmit(prompt({ is_default: false, segment_context: [] }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    expect(screen.queryByTestId('ai-prompt-tm-match-limit')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('segment-context-tm_match'))
+    expect(screen.getByTestId('ai-prompt-tm-match-limit')).toBeInTheDocument()
+  })
+
+  it('previews the context message for the chosen mode', async () => {
+    previewAIPrompt.mockImplementation((input: { document_context?: string }) => Promise.resolve({
+      ...PREVIEW,
+      document_preview: input.document_context ? '{"document_context":[{"id":"0","source":"<previous source>"}]}' : '',
+    }))
+    renderWithSubmit(prompt({ is_default: false }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    await screen.findByTestId('context-json-preview')
+    expect(screen.queryByTestId('document-context-preview')).not.toBeInTheDocument()
+
+    slider().focus()
+    await userEvent.keyboard('{End}')
+    expect(previewAIPrompt).toHaveBeenCalledWith(expect.objectContaining({ document_context: 'file' }))
+    expect(await screen.findByTestId('document-context-preview')).toHaveTextContent('<previous source>')
+  })
+
+  // Each preview says which part of the request it is, and stays a bounded
+  // box rather than a screen-long column.
+  it('captions each preview and bounds its height', async () => {
+    previewAIPrompt.mockImplementation((input: { document_context?: string }) => Promise.resolve({
+      ...PREVIEW,
+      document_preview: input.document_context ? '{"document_context":[{"id":"0","source":"<previous source>"}]}' : '',
+    }))
+    renderWithSubmit(prompt({ is_default: false, document_context: 'neighbors' }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    expect(await screen.findByText('Example of what is sent with each batch.')).toBeInTheDocument()
+    expect(screen.getByText(/Example of the batch: one entry per segment/)).toBeInTheDocument()
+    for (const id of ['document-context-preview', 'context-json-preview']) {
+      expect(screen.getByTestId(id).className).toMatch(/max-h-/)
+    }
+  })
+
+  // Only the whole-file context repeats across requests, so only Max is cached.
+  it('says the context is cached only at Max', async () => {
+    previewAIPrompt.mockImplementation((input: { document_context?: string }) => Promise.resolve({
+      ...PREVIEW,
+      document_preview: input.document_context ? '{"document_context":[{"id":"0","source":"<previous source>"}]}' : '',
+    }))
+    renderWithSubmit(prompt({ is_default: false, document_context: 'neighbors' }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    await screen.findByTestId('document-context-preview')
+    expect(screen.queryByText(/caches it/)).not.toBeInTheDocument()
+
+    slider().focus()
+    await userEvent.keyboard('{End}')
+    expect(await screen.findByText(
+      'Example of what is sent with each batch. It repeats across batches, so the AI provider caches it.',
+    )).toBeInTheDocument()
+  })
+
+  // One example segment would read as "exactly one is sent".
+  it('ends each preview list with an ellipsis', async () => {
+    previewAIPrompt.mockImplementation((input: { document_context?: string }) => Promise.resolve({
+      ...PREVIEW,
+      document_preview: input.document_context ? '{"document_context":[{"id":"0","source":"<previous source>"}]}' : '',
+    }))
+    renderWithSubmit(prompt({ is_default: false, document_context: 'file' }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    expect((await screen.findByTestId('context-json-preview')).textContent).toMatch(/},\n {2}…\n]$/)
+    expect((await screen.findByTestId('document-context-preview')).textContent).toMatch(/},\n {4}…\n {2}]\n}$/)
+  })
+
+  it('runs from 0 to Max and explains the stops in an info tip', async () => {
+    const onSubmit = renderWithSubmit(prompt({ is_default: false, document_context: 'neighbors' }))
+    await userEvent.click(screen.getByTestId('ai-prompt-context-toggle'))
+    await userEvent.hover(screen.getByTestId('document-context-info'))
+    expect(await screen.findByText('Only the segments being worked on')).toBeVisible()
+    slider().focus()
+    await userEvent.keyboard('{Home}')
+    expect(screen.getByTestId('document-context-slider')).toHaveAttribute('data-stop', '0')
+    await userEvent.keyboard('{End}')
+    expect(screen.getByTestId('document-context-slider')).toHaveAttribute('data-stop', 'Max')
+    await userEvent.click(screen.getByTestId('ai-prompt-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ document_context: 'file' }))
   })
 })
 
@@ -382,17 +555,19 @@ describe('PromptForm — language additions', () => {
   it('will not add a second prompt while one is unfinished', async () => {
     renderForm(prompt({ is_default: false }))
     await openLanguages()
-    const add = screen.getByTestId('prompt-language-addition-add')
-    expect(add).toBeEnabled()
+    // Queried fresh each time: the button gains a hover hint when it closes,
+    // which renders a new element.
+    const add = () => screen.getByTestId('prompt-language-addition-add')
+    expect(add()).toBeEnabled()
 
-    await userEvent.click(add)
+    await userEvent.click(add())
     expect(screen.getAllByTestId('prompt-language-addition')).toHaveLength(1)
-    expect(add).toBeDisabled()
+    expect(add()).toBeDisabled()
 
     // Text alone does not finish it: a row naming no language would apply to
     // every job, which is what the prompt's own text is for.
     await userEvent.type(screen.getByTestId('prompt-language-addition-0-text'), 'Be formal.')
-    expect(add).toBeDisabled()
+    expect(add()).toBeDisabled()
   })
 
   // The gate reads the live values, not useFieldArray's `fields` snapshot —
@@ -403,11 +578,11 @@ describe('PromptForm — language additions', () => {
       language_additions: [{ target_languages: ['de'], text: 'Use formal address.' }],
     }))
     await openLanguages()
-    const add = screen.getByTestId('prompt-language-addition-add')
-    expect(add).toBeEnabled()
+    const add = () => screen.getByTestId('prompt-language-addition-add')
+    expect(add()).toBeEnabled()
 
     await userEvent.clear(screen.getByTestId('prompt-language-addition-0-text'))
-    expect(add).toBeDisabled()
+    expect(add()).toBeDisabled()
   })
 
   it('offers no editing controls on a read-only built-in', async () => {

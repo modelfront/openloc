@@ -25,6 +25,8 @@ type WorkflowPreview struct {
 	StartNow []StepStart `json:"start_now"`
 	// Effects says the above in sentences, for the confirm dialog and MCP.
 	Effects []string `json:"effects"`
+	// taskChanges: what a changed language scope does to the open jobs.
+	taskChanges []settings.StepTaskChange
 }
 
 // StepStart is a step a workflow change starts on jobs right away.
@@ -72,7 +74,7 @@ func (h *Handler) previewWorkflow(ctx context.Context, tenantID, id int64, write
 	if err != nil {
 		return WorkflowPreview{}, fmt.Errorf("list jobs: %w", err)
 	}
-	p := WorkflowPreview{Changed: res.Changed, StartNow: []StepStart{}}
+	p := WorkflowPreview{Changed: res.Changed, StartNow: []StepStart{}, taskChanges: res.TaskChanges}
 	if d := len(res.After) - len(res.Before); d > 0 {
 		p.Added = d
 	} else {
@@ -105,6 +107,26 @@ func (p WorkflowPreview) effects() []string {
 			line += " Its AI runs at once, which may cost money."
 		}
 		out = append(out, line)
+	}
+	// A step that changed the languages it runs for: the jobs that have not
+	// got to it follow the change, the others stay as they are.
+	for _, c := range p.taskChanges {
+		name := c.Step.Name
+		if c.Added > 0 {
+			out = append(out, fmt.Sprintf("%s “%s”.", plural(c.Added, "job gets", "jobs get"), name))
+		}
+		if c.Passed > 0 {
+			out = append(out, fmt.Sprintf("%s already past “%s” and %s not get it.", plural(c.Passed, "job is", "jobs are"), name, pick(c.Passed, "does", "do")))
+		}
+		if c.Removed > 0 {
+			out = append(out, fmt.Sprintf("%s no longer %s “%s”.", plural(c.Removed, "job", "jobs"), pick(c.Removed, "gets", "get"), name))
+		}
+		if c.Kept > 0 {
+			out = append(out, fmt.Sprintf("%s already reached “%s” and %s it.", plural(c.Kept, "job has", "jobs have"), name, pick(c.Kept, "keeps", "keep")))
+		}
+		if c.InView > 0 {
+			out = append(out, fmt.Sprintf("%s “%s”: %s in a view.", plural(c.InView, "job keeps", "jobs keep"), name, pick(c.InView, "its task is", "their tasks are")))
+		}
 	}
 	return out
 }

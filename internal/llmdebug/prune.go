@@ -1,20 +1,24 @@
 package llmdebug
 
-// Retention for the persisted LLM debug log.
+// Retention for the persisted LLM call log: each org keeps its last calls.
 //
-// Rotation is free because the date IS the object key: Store writes under
-// llm-debug/<YYYY-MM-DD>/ and this deletes whole date prefixes once they age
-// out. There is no read-modify-write anywhere, which is exactly why retention
-// is time-based rather than a "last N requests" cap.
+// Objects are immutable and their keys carry their call count (keys.go), so
+// the prune counts an org's calls from the listing alone and deletes whole
+// objects older than the newest Keep calls; nothing is ever rewritten. An org
+// keeps between Keep and Keep plus one batch of calls, none older than MaxAge.
+// The folder of an org that no longer exists, or is being deleted, goes
+// whole. The cross-org feed's markers are kept for the newest platformWindow
+// calls of objects that stay. Objects directly under <prefix>/<YYYY-MM-DD>/
+// are not per-org keys and are deleted.
 //
 // The asynq task type lives in this package rather than internal/worker,
 // following the convention that a scheduled task belongs to its own
-// domain (see internal/notification/scheduled.go). It is registered @daily by
-// cmd/server/main.go under RUN_SCHEDULER, which is true on exactly one replica
-// — so two pods never prune against each other.
+// domain (see internal/notification/scheduled.go).
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,38 +27,48 @@ import (
 	"openloc/internal/logging"
 )
 
-// TaskDebugLogPrune is the asynq task type for the daily retention sweep.
+// TaskDebugLogPrune is the asynq task type for the hourly retention sweep.
 // Producer: asynq.Scheduler in cmd/server/main.go. Consumer: Pruner.HandlePrune.
 const TaskDebugLogPrune = "scheduler:llm-debug-prune"
 
-// NewPruneTask returns the task the scheduler enqueues daily. No payload — the
+// NewPruneTask returns the task the scheduler enqueues every hour. No payload — the
 // Pruner holds its own configuration.
 func NewPruneTask() *asynq.Task {
 	return asynq.NewTask(TaskDebugLogPrune, nil)
 }
 
-// DefaultRetainDays keeps today and yesterday. Deleting everything older than
-// 24h would discard this morning's log the moment the clock passed midnight.
-const DefaultRetainDays = 1
-
 // pruneStore is the storage seam for retention — list + delete, nothing else.
-// *file.Storage satisfies it.
+// *file.Storage satisfies it. ListFolders returns the folders directly under
+// prefix, each ending in "/".
 type pruneStore interface {
 	ListKeys(ctx context.Context, prefix string) ([]string, error)
+	ListFolders(ctx context.Context, prefix string) ([]string, error)
 	DeleteKeys(ctx context.Context, keys []string) error
 }
+
+// LiveTenants returns the ids among ids of orgs that exist and are not being
+// deleted.
+type LiveTenants func(ctx context.Context, ids []int64) ([]int64, error)
 
 // PrunerOpts configures a Pruner; the zero value is usable.
 type PrunerOpts struct {
 	// KeyPrefix defaults to DefaultKeyPrefix. Must match the Store's.
 	KeyPrefix string
-	// RetainDays is how many days BEFORE today to keep. Negative is clamped to
-	// 0. Defaults to DefaultRetainDays when zero-valued via NewPruner's caller
-	// (an explicit 0 means "keep only today").
-	RetainDays int
-	// Now is injectable for tests.
+	// Keep is how many calls each org keeps; defaults to DefaultKeep.
+	Keep int
+	// Live, when set, decides which org folders are kept at all.
+	Live LiveTenants
+	// MaxAge is how long any call is kept, however few calls its org has;
+	// defaults to DefaultMaxAge.
+	MaxAge time.Duration
+	// Now defaults to time.Now.
 	Now func() time.Time
 }
+
+// DefaultMaxAge bounds how long a quiet org keeps a call. The log holds
+// prompts and segment text, and a deleted project's calls are only hidden
+// from its org, so they must age out even when no newer calls push them out.
+const DefaultMaxAge = 30 * 24 * time.Hour
 
 // Pruner deletes aged-out debug objects.
 type Pruner struct {
@@ -62,14 +76,16 @@ type Pruner struct {
 	opts  PrunerOpts
 }
 
-// NewPruner returns a Pruner. RetainDays is taken as given (including 0) so a
-// caller can express "keep only today"; the config layer supplies the default.
+// NewPruner returns a Pruner.
 func NewPruner(store pruneStore, opts PrunerOpts) *Pruner {
 	if opts.KeyPrefix == "" {
 		opts.KeyPrefix = DefaultKeyPrefix
 	}
-	if opts.RetainDays < 0 {
-		opts.RetainDays = 0
+	if opts.Keep <= 0 {
+		opts.Keep = DefaultKeep
+	}
+	if opts.MaxAge <= 0 {
+		opts.MaxAge = DefaultMaxAge
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -77,21 +93,136 @@ func NewPruner(store pruneStore, opts PrunerOpts) *Pruner {
 	return &Pruner{store: store, opts: opts}
 }
 
-// Prune deletes every object whose date prefix is older than the retention
-// window and returns how many were removed.
+// Prune deletes what each org no longer keeps and returns how many objects
+// were removed. It lists and cleans one org folder at a time, so its memory
+// grows with the largest org, not with the number of orgs; only the feed's
+// markers, bounded by the call rate, are held across folders.
 func (p *Pruner) Prune(ctx context.Context) (int, error) {
-	keys, err := p.store.ListKeys(ctx, p.opts.KeyPrefix+"/")
+	prefix := p.opts.KeyPrefix
+	deleted := 0
+	del := func(keys []string) error {
+		if len(keys) == 0 {
+			return nil
+		}
+		if err := p.store.DeleteKeys(ctx, keys); err != nil {
+			return err
+		}
+		deleted += len(keys)
+		return nil
+	}
+
+	if err := p.pruneDateFolders(ctx, del); err != nil {
+		return deleted, err
+	}
+
+	// The markers name their objects; each folder pass below tells which of
+	// those objects stay.
+	markerKeys, err := p.store.ListKeys(ctx, feedPrefix(prefix))
 	if err != nil {
-		return 0, err
+		return deleted, err
 	}
-	stale := staleKeys(keys, p.opts.KeyPrefix, p.opts.Now().UTC(), p.opts.RetainDays)
-	if len(stale) == 0 {
-		return 0, nil
+	markerOf := map[string]string{} // object key → its marker
+	for _, m := range markerKeys {
+		if o, ok := parseFeedKey(prefix, m); ok {
+			markerOf[o.key] = m
+		}
 	}
-	if err := p.store.DeleteKeys(ctx, stale); err != nil {
-		return 0, err
+	kept := map[string]bool{} // object keys that have a marker and stay
+
+	folders, err := p.store.ListFolders(ctx, allTenantsPrefix(prefix))
+	if err != nil {
+		return deleted, err
 	}
-	return len(stale), nil
+	gone, err := p.goneTenants(ctx, folderTenants(prefix, folders))
+	if err != nil {
+		return deleted, err
+	}
+	cutoff := p.opts.Now().Add(-p.opts.MaxAge).UnixMilli()
+	parse := func(k string) (object, bool) { return parseKey(prefix, k) }
+	for _, folder := range folders {
+		tenant, ok := folderTenant(prefix, folder)
+		if !ok {
+			continue // not ours: left alone
+		}
+		keys, err := p.store.ListKeys(ctx, folder)
+		if err != nil {
+			return deleted, err
+		}
+		stay := map[string]bool{}
+		if !gone[tenant] {
+			for _, o := range newestObjects(keys, parse, p.opts.Keep) {
+				if o.ms > cutoff {
+					stay[o.key] = true
+				}
+			}
+		}
+		var stale []string
+		for _, k := range keys {
+			if _, ours := parseKey(prefix, k); !ours {
+				continue // a key it cannot read is left alone
+			}
+			if stay[k] {
+				if _, ok := markerOf[k]; ok {
+					kept[k] = true
+				}
+				continue
+			}
+			stale = append(stale, k)
+		}
+		if err := del(stale); err != nil {
+			return deleted, err
+		}
+	}
+
+	// Markers of kept objects stay while they are among the feed's newest
+	// calls; every other marker goes.
+	var live, stale []string
+	for obj, m := range markerOf {
+		if kept[obj] {
+			live = append(live, m)
+		} else {
+			stale = append(stale, m)
+		}
+	}
+	inFeed := map[string]bool{}
+	for _, o := range newestObjects(live, func(k string) (object, bool) { return parseFeedKey(prefix, k) }, platformWindow) {
+		inFeed[feedKey(prefix, o)] = true
+	}
+	for _, m := range live {
+		if !inFeed[m] {
+			stale = append(stale, m)
+		}
+	}
+	return deleted, del(stale)
+}
+
+// pruneDateFolders deletes the objects directly under <prefix>/<YYYY-MM-DD>/,
+// which are not per-org keys.
+func (p *Pruner) pruneDateFolders(ctx context.Context, del func([]string) error) error {
+	prefix := p.opts.KeyPrefix
+	top, err := p.store.ListFolders(ctx, prefix+"/")
+	if err != nil {
+		return err
+	}
+	for _, folder := range top {
+		if _, err := time.Parse("2006-01-02", strings.TrimSuffix(strings.TrimPrefix(folder, prefix+"/"), "/")); err != nil {
+			continue
+		}
+		keys, err := p.store.ListKeys(ctx, folder)
+		if err != nil {
+			return err
+		}
+		var stale []string
+		for _, k := range keys {
+			if isDateLayoutKey(prefix, k) {
+				stale = append(stale, k)
+			}
+		}
+		if err := del(stale); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RegisterHandlers wires the prune task onto the shared asynq mux, alongside
@@ -101,7 +232,7 @@ func (p *Pruner) RegisterHandlers(mux *asynq.ServeMux) {
 }
 
 // HandlePrune is the asynq handler. A failure is returned so asynq retries;
-// losing one day's sweep just means the objects go on the next one.
+// losing one sweep just means the objects go on the next one.
 func (p *Pruner) HandlePrune(ctx context.Context, _ *asynq.Task) error {
 	deleted, err := p.Prune(ctx)
 	if err != nil {
@@ -112,43 +243,78 @@ func (p *Pruner) HandlePrune(ctx context.Context, _ *asynq.Task) error {
 	logging.Info(ctx, "llm debug log pruned", "llm-debug-pruned",
 		logging.TaskType(TaskDebugLogPrune),
 		logging.Debugf("deleted_objects", deleted),
-		logging.Debugf("retain_days", p.opts.RetainDays))
+		logging.Debugf("keep_calls", p.opts.Keep))
 	return nil
 }
 
-// staleKeys returns the keys under prefix whose date component is strictly
-// older than (today - retainDays).
-//
-// A key it cannot confidently date is LEFT ALONE — an unparseable prefix might
-// not be ours, and the cost of skipping is a stale object while the cost of
-// guessing is deleting someone else's data. Same reasoning applies to
-// future-dated keys (clock skew between pods): they're simply not stale yet.
-func staleKeys(keys []string, prefix string, today time.Time, retainDays int) []string {
-	if retainDays < 0 {
-		retainDays = 0
+// folderTenant reads the org id of a folder <prefix>/t/<id>/.
+func folderTenant(prefix, folder string) (int64, bool) {
+	rest, ok := strings.CutPrefix(folder, allTenantsPrefix(prefix))
+	if !ok {
+		return 0, false
 	}
-	// Truncate to a date before subtracting so the comparison is date-vs-date
-	// and doesn't depend on what time of day the sweep happens to run.
-	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).
-		AddDate(0, 0, -retainDays)
+	idPart, ok := strings.CutSuffix(rest, "/")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(idPart, 10, 64)
+	if err != nil || id < 0 || strconv.FormatInt(id, 10) != idPart {
+		return 0, false
+	}
+	return id, true
+}
 
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		rest, ok := strings.CutPrefix(k, prefix+"/")
-		if !ok {
-			continue
-		}
-		datePart, _, ok := strings.Cut(rest, "/")
-		if !ok {
-			continue // no date component (e.g. a stray file at the prefix root)
-		}
-		d, err := time.ParseInLocation(dateLayout, datePart, time.UTC)
-		if err != nil {
-			continue // not a date we wrote
-		}
-		if d.Before(cutoff) {
-			out = append(out, k)
+// folderTenants returns the org ids of the folders it can read.
+func folderTenants(prefix string, folders []string) []int64 {
+	var ids []int64
+	for _, f := range folders {
+		if id, ok := folderTenant(prefix, f); ok {
+			ids = append(ids, id)
 		}
 	}
-	return out
+	return ids
+}
+
+// goneTenants returns the orgs among ids that Live does not return. Folder 0
+// belongs to no org and is never gone.
+func (p *Pruner) goneTenants(ctx context.Context, ids []int64) (map[int64]bool, error) {
+	gone := map[int64]bool{}
+	if p.opts.Live == nil {
+		return gone, nil
+	}
+	var ask []int64
+	for _, id := range ids {
+		if id != 0 {
+			ask = append(ask, id)
+		}
+	}
+	if len(ask) == 0 {
+		return gone, nil
+	}
+	live, err := p.opts.Live(ctx, ask)
+	if err != nil {
+		return nil, fmt.Errorf("live tenants: %w", err)
+	}
+	alive := map[int64]bool{}
+	for _, id := range live {
+		alive[id] = true
+	}
+	for _, id := range ask {
+		gone[id] = !alive[id]
+	}
+	return gone, nil
+}
+
+// isDateLayoutKey reports a key <prefix>/<YYYY-MM-DD>/<name>.
+func isDateLayoutKey(prefix, key string) bool {
+	rest, ok := strings.CutPrefix(key, prefix+"/")
+	if !ok {
+		return false
+	}
+	datePart, name, ok := strings.Cut(rest, "/")
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", datePart)
+	return err == nil
 }

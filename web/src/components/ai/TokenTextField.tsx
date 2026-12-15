@@ -5,12 +5,12 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { cn } from '@/lib/utils'
 import { controlFrameClasses, controlTextClasses } from '@/components/ui/control-box'
 import {
-  LanguageTokenNode, TOKEN_SERIALIZERS, toDoc, type LanguageToken,
+  LanguageTokenNode, TOKEN_SERIALIZERS, toDoc, type PromptToken,
 } from '@/lib/tiptap-language-token'
 
 export interface TokenTextFieldHandle {
   /** Inserts a token where the caret is, then puts focus back. */
-  insertToken: (token: LanguageToken) => void
+  insertToken: (token: PromptToken) => void
 }
 
 /**
@@ -68,19 +68,21 @@ export function TokenTextField({
 
   // Follow an outside change (the mode picker rewrites the starter template),
   // but never echo the user's own typing back into the document — that would
-  // reset the caret to the start on every keystroke.
+  // reset the caret to the start on every keystroke. A destroyed editor is
+  // skipped: the effect can run before the field renders with TipTap's next
+  // one (the field hidden by a section that suspended).
   useEffect(() => {
-    if (editor && value !== editor.getText({ textSerializers: TOKEN_SERIALIZERS })) {
+    if (editor && !editor.isDestroyed && value !== editor.getText({ textSerializers: TOKEN_SERIALIZERS })) {
       editor.commands.setContent(toDoc(value), { emitUpdate: false })
     }
   }, [editor, value])
 
   useEffect(() => {
-    editor?.setEditable(!disabled)
+    if (editor && !editor.isDestroyed) editor.setEditable(!disabled)
   }, [editor, disabled])
 
   useImperativeHandle(handleRef, () => ({
-    insertToken: (token: LanguageToken) => {
+    insertToken: (token: PromptToken) => {
       editor?.chain().focus().insertContent({ type: 'languageToken', attrs: { token } }).run()
     },
   }), [editor])

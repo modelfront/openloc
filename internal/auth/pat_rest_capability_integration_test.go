@@ -11,6 +11,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func assertReadOnlyKey(t *testing.T, status int, body string) {
@@ -23,7 +24,7 @@ func assertReadOnlyKey(t *testing.T, status int, body string) {
 func TestIntegrationReadOnlyPATCannotWriteOverREST(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "ReadKeyOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner-readkey@test.com", "pass", "owner")
@@ -74,7 +75,7 @@ func TestIntegrationReadOnlyPATCannotWriteOverREST(t *testing.T) {
 func TestIntegrationWritePATWritesButCannotMintKeys(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "WriteKeyOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner-writekey@test.com", "pass", "owner")

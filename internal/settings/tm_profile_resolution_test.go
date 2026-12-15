@@ -110,7 +110,7 @@ func TestIntegrationTMProfile_LookupsResolveThroughLink(t *testing.T) {
 }
 
 // Link clears the row's own TM assignments; detach copies the profile's TM rows
-// and its three scoring values back and clears the link, so the project keeps
+// and its scoring values back and clears the link, so the project keeps
 // translating the same way with no profile behind it.
 func TestIntegrationTMProfile_LinkAndDetach(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
@@ -128,9 +128,9 @@ func TestIntegrationTMProfile_LinkAndDetach(t *testing.T) {
 		t.Fatalf("assign own TM: %v", err)
 	}
 	tp := testutil.SeedTMProfile(t, q, tenant.ID, "Shared", 0.6)
-	sub, near := int32(9), int32(4)
+	sub, near, reverse := int32(9), int32(4), int32(14)
 	if _, err := q.UpdateSettingsProfile(ctx, db.UpdateSettingsProfileParams{
-		ID: tp.SettingsProfileID, FuzzyThreshold: 0.6, SublanguagePenaltyPct: &sub, NearExactPenaltyPct: &near,
+		ID: tp.SettingsProfileID, FuzzyThreshold: 0.6, SublanguagePenaltyPct: &sub, NearExactPenaltyPct: &near, ReversePenaltyPct: &reverse,
 	}); err != nil {
 		t.Fatalf("configure profile scoring: %v", err)
 	}
@@ -174,8 +174,9 @@ func TestIntegrationTMProfile_LinkAndDetach(t *testing.T) {
 	if row.TmProfileID != nil {
 		t.Errorf("detach must clear the link, got %v", *row.TmProfileID)
 	}
-	if row.FuzzyThreshold != 0.6 || row.SublanguagePenaltyPct != 9 || row.NearExactPenaltyPct != 4 {
-		t.Errorf("detach must copy scoring 0.6/9/4, got %v/%d/%d", row.FuzzyThreshold, row.SublanguagePenaltyPct, row.NearExactPenaltyPct)
+	if row.FuzzyThreshold != 0.6 || row.SublanguagePenaltyPct != 9 || row.NearExactPenaltyPct != 4 || row.ReversePenaltyPct != 14 {
+		t.Errorf("detach must copy scoring 0.6/9/4/14, got %v/%d/%d/%d",
+			row.FuzzyThreshold, row.SublanguagePenaltyPct, row.NearExactPenaltyPct, row.ReversePenaltyPct)
 	}
 	rows, err := q.ListSettingsTMAssignments(ctx, project.SettingsProfileID)
 	if err != nil || len(rows) != 1 {

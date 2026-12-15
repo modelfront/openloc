@@ -1,6 +1,11 @@
 package mcp
 
-import "context"
+import (
+	"context"
+
+	"openloc/internal/terminology"
+	"openloc/internal/translationmemory"
+)
 
 // resourceTools is the Backend slice for the translation memories, TM profiles, term bases tools.
 type resourceTools interface {
@@ -11,6 +16,7 @@ type resourceTools interface {
 	CreateTM(context.Context, CreateTMIn) (TMSummary, error)
 	RenameTM(context.Context, RenameTMIn) (TMSummary, error)
 	UpdateTMEntry(context.Context, UpdateTMEntryIn) (TMEntry, error)
+	PreviewTMFile(context.Context, PreviewTMFileIn) (TMFilePreview, error)
 	ImportTMX(context.Context, ImportTMXIn) (TMImport, error)
 	ExportTMX(context.Context, GetTMIn) (ResourceExport, error)
 	PreviewDeleteTM(context.Context, DeleteTMIn) (Preview, error)
@@ -28,6 +34,7 @@ type resourceTools interface {
 	ListConcepts(context.Context, ListConceptsIn) (ConceptPage, error)
 	GetConcept(context.Context, GetConceptIn) (ConceptDetail, error)
 	RenameTermBase(context.Context, RenameTermBaseIn) (TermBaseSummary, error)
+	PreviewTermsFile(context.Context, PreviewTermsFileIn) (TermsFilePreview, error)
 	ImportTerms(context.Context, ImportTermsIn) (ImportTermsResult, error)
 	ExportTerms(context.Context, ExportTermsIn) (ResourceExport, error)
 	PreviewDeleteTermBase(context.Context, DeleteTermBaseIn) (Preview, error)
@@ -95,6 +102,8 @@ type ListTMEntriesIn struct {
 	Query          string `json:"query,omitempty" jsonschema:"optional substring to find in the source or target text"`
 	SourceLanguage string `json:"source_language,omitempty" jsonschema:"optional BCP-47 source language filter, e.g. en"`
 	TargetLanguage string `json:"target_language,omitempty" jsonschema:"optional BCP-47 target language filter, e.g. de"`
+	Status         string `json:"status,omitempty" jsonschema:"optional: confirmed (shared with every project) or pending (confirmed in a project that is not finished; offered only inside it); omit for both"`
+	UpdatedBy      string `json:"updated_by,omitempty" jsonschema:"optional last editor filter: only the entries whose updated_by is exactly this label"`
 	Cursor         int64  `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page; omit for the first page"`
 	Limit          int    `json:"limit,omitempty" jsonschema:"entries per page (default 50, max 200)"`
 }
@@ -106,10 +115,19 @@ type TMEntry struct {
 	SourceText     string `json:"source_text"`
 	TargetText     string `json:"target_text"`
 	// HasTags is true when the entry carries inline tags (rich text).
-	HasTags   bool   `json:"has_tags"`
+	HasTags bool `json:"has_tags"`
+	// Who created the entry and when, and who changed it last and when; a
+	// user is "" when no person is recorded.
+	CreatedBy string `json:"created_by"`
+	CreatedAt string `json:"created_at"`
 	UpdatedBy string `json:"updated_by"`
+	UpdatedAt string `json:"updated_at"`
 	// Version is the optimistic-lock token for openloc_update_tm_entry.
 	Version string `json:"version"`
+	// Status is confirmed or pending; ProjectID is the project that wrote
+	// the entry last (absent for imported entries).
+	Status    string `json:"status"`
+	ProjectID *int64 `json:"project_id,omitempty"`
 }
 
 type TMEntryPage struct {
@@ -121,17 +139,23 @@ type TMEntryPage struct {
 }
 
 type TMImport struct {
-	ImportID     int64  `json:"import_id"`
-	TMID         int64  `json:"tm_id"`
-	FileName     string `json:"file_name"`
-	Status       string `json:"status"`
-	TotalUnits   int32  `json:"total_units"`
-	Imported     int32  `json:"imported"`
-	Skipped      int32  `json:"skipped"`
-	ErrorMessage string `json:"error_message,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-	Hint         string `json:"hint,omitempty"`
+	ImportID   int64  `json:"import_id"`
+	TMID       int64  `json:"tm_id"`
+	FileName   string `json:"file_name"`
+	Status     string `json:"status"`
+	TotalUnits int32  `json:"total_units"`
+	Imported   int32  `json:"imported"`
+	Skipped    int32  `json:"skipped"`
+	// OnConflict is what the import did with a conflict.
+	OnConflict string `json:"on_conflict"`
+	// Breakdown splits Skipped by reason, counts the imported units that met
+	// a conflict, and warns about imported units in a language pair the TM
+	// does not declare.
+	Breakdown    translationmemory.ImportBreakdown `json:"breakdown"`
+	ErrorMessage string                            `json:"error_message,omitempty"`
+	CreatedAt    string                            `json:"created_at"`
+	UpdatedAt    string                            `json:"updated_at"`
+	Hint         string                            `json:"hint,omitempty"`
 }
 
 type TMImportList struct {
@@ -162,6 +186,25 @@ type UpdateTMEntryIn struct {
 type ImportTMXIn struct {
 	TMID int64 `json:"tm_id" jsonschema:"the translation memory to import into, from openloc_list_tms"`
 	UploadRef
+	Units         string `json:"units,omitempty" jsonschema:"XLIFF only: confirmed (default) takes the units the file marks confirmed; all takes every unit with a translation. Ask the user when they have not said"`
+	IncludeLocked bool   `json:"include_locked,omitempty" jsonschema:"XLIFF only: also take the units the file marks translate=\"no\" (locked); left out by default"`
+	OnConflict    string `json:"on_conflict,omitempty" jsonschema:"what a unit does when an entry holds its languages, source and source tags with another target: newest (default) keeps the newer translation, and a unit without a date (every XLIFF, Excel and CSV unit) replaces the entry's target, the old one going to the entry's history; existing skips the unit; both adds it as another entry; review holds it for a person to decide in the app"`
+	// Mapping says which column of an .xlsx or .csv is the source and which
+	// are targets.
+	Mapping *translationmemory.SheetMapping `json:"mapping,omitempty" jsonschema:"Excel (.xlsx) and CSV only, and required for them. Start from the suggested mapping of openloc_preview_tm_file. sheet: the sheet to read (omit for the first visible one). header_row: true when row 1 names the columns and is not imported. columns: [{column, field, language}] with column a letter such as A; field source or target; language the language code of the column. Exactly one source column and 1 to 100 target columns, in any language but the source one; columns left out are not read. Each row gives one entry per filled target cell"`
+}
+
+type PreviewTMFileIn struct {
+	TMID int64 `json:"tm_id" jsonschema:"the translation memory the file will be imported into, from openloc_list_tms"`
+	UploadRef
+}
+
+// TMFilePreview is the start of an attached .xlsx or .csv: per sheet the
+// column letters with their row 1 text, the first rows, and a mapping
+// guessed from row 1 and the TM's languages.
+type TMFilePreview struct {
+	TMID int64 `json:"tm_id"`
+	translationmemory.SheetPreview
 }
 
 type DeleteTMIn struct {
@@ -187,6 +230,7 @@ type TMProfileSummary struct {
 	FuzzyThreshold        float32       `json:"fuzzy_threshold"`
 	SublanguagePenaltyPct int32         `json:"sublanguage_penalty_pct"`
 	NearExactPenaltyPct   int32         `json:"near_exact_penalty_pct"`
+	ReversePenaltyPct     int32         `json:"reverse_penalty_pct"`
 	TMs                   []TMProfileTM `json:"tms"`
 	// UsageCount is how many projects and templates follow the profile.
 	UsageCount int32 `json:"usage_count"`
@@ -210,6 +254,7 @@ type CreateTMProfileIn struct {
 	FuzzyThreshold        *float32        `json:"fuzzy_threshold,omitempty" jsonschema:"lowest match score shown, 0.0-1.0 (default 0.75)"`
 	SublanguagePenaltyPct *int32          `json:"sublanguage_penalty_pct,omitempty" jsonschema:"penalty for a match from another variant of the language (e.g. de-AT for de-DE), 0-100"`
 	NearExactPenaltyPct   *int32          `json:"near_exact_penalty_pct,omitempty" jsonschema:"penalty for a match that differs only in numbers, tags or punctuation, 0-100"`
+	ReversePenaltyPct     *int32          `json:"reverse_penalty_pct,omitempty" jsonschema:"penalty for a match from a TM used in the reverse language pair, 0-100"`
 	TMs                   []TMProfileTMIn `json:"tms,omitempty" jsonschema:"the translation memories the profile bundles"`
 }
 
@@ -220,6 +265,7 @@ type UpdateTMProfileIn struct {
 	FuzzyThreshold        *float32 `json:"fuzzy_threshold,omitempty" jsonschema:"new lowest match score, 0.0-1.0; omit to keep"`
 	SublanguagePenaltyPct *int32   `json:"sublanguage_penalty_pct,omitempty" jsonschema:"new sublanguage penalty, 0-100; omit to keep"`
 	NearExactPenaltyPct   *int32   `json:"near_exact_penalty_pct,omitempty" jsonschema:"new near-exact penalty, 0-100; omit to keep"`
+	ReversePenaltyPct     *int32   `json:"reverse_penalty_pct,omitempty" jsonschema:"new penalty for a match from a TM used in the reverse language pair, 0-100; omit to keep"`
 	// A pointer so "omit" (keep) and [] (remove every TM) stay distinct,
 	// also in the confirm token's argument hash.
 	TMs *[]TMProfileTMIn `json:"tms,omitempty" jsonschema:"the complete new TM list, replacing the current one; omit to keep the TMs"`
@@ -307,9 +353,24 @@ type RenameTermBaseIn struct {
 type ImportTermsIn struct {
 	TermBaseID int64 `json:"term_base_id" jsonschema:"the term base to import into, from openloc_list_term_bases"`
 	UploadRef
-	Format         string `json:"format,omitempty" jsonschema:"csv or tbx; omit to decide from the file name (.csv, .tbx, .xml)"`
-	SourceLanguage string `json:"source_language,omitempty" jsonschema:"CSV only: source language for rows without a source_language column (default: the base's source language)"`
-	TargetLanguage string `json:"target_language,omitempty" jsonschema:"CSV only: target language for rows without a target_language column"`
+	Format         string `json:"format,omitempty" jsonschema:"csv, tbx or xlsx; omit to decide from the file name (.csv, .tbx, .xml, .xlsx)"`
+	SourceLanguage string `json:"source_language,omitempty" jsonschema:"CSV without a mapping only: source language for rows without a source_language column (default: the base's source language)"`
+	TargetLanguage string `json:"target_language,omitempty" jsonschema:"CSV without a mapping only: target language for rows without a target_language column"`
+	// Mapping says what each column of an .xlsx or .csv holds.
+	Mapping *terminology.SheetMapping `json:"mapping,omitempty" jsonschema:"what each column holds; required for .xlsx, optional for a .csv whose columns are not the plain ones. Start from the suggested mapping of openloc_preview_terms_file. sheet: the sheet to read (omit for the first visible one). header_row: true when row 1 names the columns. term_separator: set it (for example ;) when one cell lists several terms. columns: [{column, field, language}] with column a letter such as A; field one of source_term, target_term, part_of_speech, definition, example, domain, notes, status; language the language code of a term column (a source_term without one uses the base's source language). Exactly one source_term and at least one target_term; every other field at most once; columns left out are not read. One row becomes one concept. definition and domain go to the concept, part_of_speech to every term of the row, and status, notes and example to the target terms"`
+}
+
+type PreviewTermsFileIn struct {
+	TermBaseID int64 `json:"term_base_id" jsonschema:"the term base the file will be imported into, from openloc_list_term_bases"`
+	UploadRef
+}
+
+// TermsFilePreview is the start of an attached .xlsx or .csv: per sheet the
+// column letters with their row 1 text, the first rows, and a mapping
+// guessed from row 1.
+type TermsFilePreview struct {
+	TermBaseID int64 `json:"term_base_id"`
+	terminology.SheetPreview
 }
 
 type ImportTermsResult struct {
@@ -319,6 +380,9 @@ type ImportTermsResult struct {
 	Imported int `json:"imported"`
 	Terms    int `json:"terms"`
 	Skipped  int `json:"skipped"`
+	// Warning: the import wrote these concepts and then had to stop; tell the
+	// user, and do not send the same file again without their say.
+	Warning string `json:"warning,omitempty"`
 }
 
 type ExportTermsIn struct {

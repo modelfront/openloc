@@ -1,37 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { issueDefaultsFromToolArgs, issueWaitingOn, waitingOnLabel } from './issue-labels'
-
-describe('issueWaitingOn', () => {
-  it('waits on the side that did not act last on an open issue', () => {
-    expect(issueWaitingOn({ status: 'open', last_activity_by: 'reporter' })).toBe('support')
-    expect(issueWaitingOn({ status: 'open', last_activity_by: 'operator' })).toBe('reporter')
-  })
-
-  it('waits on the support team while in progress, whoever moved it there', () => {
-    expect(issueWaitingOn({ status: 'in_progress', last_activity_by: 'operator' })).toBe('support')
-    expect(issueWaitingOn({ status: 'in_progress', last_activity_by: 'reporter' })).toBe('support')
-  })
-
-  it('waits on the reporter\'s org for an answer', () => {
-    expect(issueWaitingOn({ status: 'needs_info', last_activity_by: 'operator' })).toBe('reporter')
-  })
-
-  it('waits on nobody once the issue is closed', () => {
-    for (const status of ['resolved', 'wont_fix', 'duplicate'] as const) {
-      expect(issueWaitingOn({ status, last_activity_by: 'reporter' })).toBeNull()
-    }
-  })
-
-  it('names the reporter\'s side for each viewer', () => {
-    expect(waitingOnLabel('reporter', 'mine')).toBe('Your organization')
-    expect(waitingOnLabel('reporter', 'platform')).toBe("Reporter's org")
-    expect(waitingOnLabel('support', 'mine')).toBe('Support team')
-  })
-})
+import { optionSearchText } from '@/components/ui/combobox'
+import { ISSUE_AREA_OPTIONS, issueDefaultsFromToolArgs } from './issue-labels'
 
 describe('issueDefaultsFromToolArgs', () => {
   const args = {
-    kind: 'bug', severity: 'major', area: 'editor', title: 'Editor stops at 100', description: 'It does.',
+    kind: 'bug', severity: 'major', areas: ['editor'], title: 'Editor stops at 100', description: 'It does.',
     verification: 'verified', verification_note: 'The job has 120 segments.',
   }
 
@@ -47,6 +20,22 @@ describe('issueDefaultsFromToolArgs', () => {
   })
 
   it('falls back to the form defaults for values it does not know', () => {
-    expect(issueDefaultsFromToolArgs({ kind: 'question', area: 'kitchen' })).toMatchObject({ kind: undefined, area: undefined })
+    expect(issueDefaultsFromToolArgs({ kind: 'question', priority: 'urgent', areas: 'kitchen' }))
+      .toMatchObject({ kind: undefined, priority: undefined, areas: undefined })
+    expect(issueDefaultsFromToolArgs({ priority: 'high' }).priority).toBe('high')
+  })
+
+  it('keeps the known areas and drops the rest', () => {
+    expect(issueDefaultsFromToolArgs({ areas: ['qa', 'kitchen', 'ai_engines', 'portals'] }).areas).toEqual(['qa', 'portals'])
+  })
+})
+
+describe('area search words', () => {
+  const find = (q: string) => ISSUE_AREA_OPTIONS.filter(o => optionSearchText(o).includes(q)).map(o => o.value)
+
+  it('finds an area by the names of the areas it covers', () => {
+    expect(find('ai engines')).toEqual(['mt'])
+    expect(find('prompt')).toEqual(['mt'])
+    expect(find('project settings')).toEqual(['projects'])
   })
 })

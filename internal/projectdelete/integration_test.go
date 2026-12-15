@@ -13,7 +13,9 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/projectdelete"
+	"openloc/internal/tasklist"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // taskRecorder is the router's enqueuer, recording the long tasks it is
@@ -102,15 +104,16 @@ func markDeleted(t *testing.T, q db.Querier, tenantID, projectID int64) {
 	}
 }
 
-// The delete request purges nothing itself: the project is hidden from every
-// read at once, and a background task is queued to purge it.
+// The delete request of a draft purges nothing itself: the project is hidden
+// from every read at once, and a background task is queued to purge it.
 func TestIntegrationProjectDelete_RequestHidesTheProjectAndQueuesThePurge(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	rec := &taskRecorder{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, rec)
+	router := apptest.NewTestRouterWithEnqueuer(pool, rec)
 	userID, tenantID := testutil.RegisterUser(t, q, "hiding")
 	s := seedProject(t, pool, q, tenantID, "Hidden", 20, "de")
+	testutil.MakeDraft(t, pool, s.project.ID)
 	other := seedProject(t, pool, q, tenantID, "Kept", 5, "de")
 	before := projectRows(t, pool, s)
 
@@ -157,13 +160,14 @@ func TestIntegrationProjectDelete_RequestHidesTheProjectAndQueuesThePurge(t *tes
 	}
 }
 
-// Without a worker queue the purge runs in the request.
+// Without a worker queue the purge of a draft runs in the request.
 func TestIntegrationProjectDelete_WithoutAQueuePurgesInTheRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "inline")
 	s := seedProject(t, pool, q, tenantID, "Inline", 10, "de")
+	testutil.MakeDraft(t, pool, s.project.ID)
 
 	resp := testutil.DoRequest(t, router, "DELETE", fmt.Sprintf("/api/projects/%d", s.project.ID), nil, userID, tenantID)
 	testutil.AssertStatus(t, resp, http.StatusNoContent)
@@ -177,7 +181,7 @@ func TestIntegrationProjectDelete_TenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	rec := &taskRecorder{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, rec)
+	router := apptest.NewTestRouterWithEnqueuer(pool, rec)
 	_, tenantA := testutil.RegisterUser(t, q, "victim")
 	userB, tenantB := testutil.RegisterUser(t, q, "intruder")
 	s := seedProject(t, pool, q, tenantA, "Victim", 10, "de")
@@ -359,12 +363,7 @@ func TestIntegrationProjectPurge_SecondPurgeStopsWhileOneRuns(t *testing.T) {
 	markDeleted(t, q, tenantID, s.project.ID)
 	before := projectRows(t, pool, s)
 
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire: %v", err)
-	}
-	defer conn.Release()
-	lq := db.New(conn)
+	lq := db.New(testutil.SessionConn(t, pool))
 	if locked, err := lq.TryLockProjectDelete(ctx, s.project.ID); err != nil || !locked {
 		t.Fatalf("take the lock: locked %v, err %v", locked, err)
 	}
@@ -424,8 +423,9 @@ func TestIntegrationMarkProjectDeleted_DraftOnlyRefusesALiveProject(t *testing.T
 }
 
 // A deleted project's settings no longer count as a use of any shared
-// resource, so none of them is blocked or shown as in use while the purge is
-// pending.
+// resource once it is due for its purge, so none of them is blocked or shown
+// as in use while the purge is pending. A project in Trash still counts for
+// the checks that refuse a delete.
 func TestIntegrationProjectDelete_UsageCountsSkipADeletedProject(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -523,21 +523,41 @@ func TestIntegrationProjectDelete_UsageCountsSkipADeletedProject(t *testing.T) {
 			return q.CountProjectsForCustomer(ctx, db.CountProjectsForCustomerParams{CustomerID: &customer, TenantID: tenantID})
 		},
 	}
-	check := func(when string, want int64) {
+	// The counts that refuse a delete keep a project in Trash in use, so it
+	// comes back with what it used; the others only warn, and skip it.
+	locks := map[string]bool{
+		"TM": true, "TM profile": true, "TM profile list": true, "TM profile detail": true,
+		"MT router": true, "AI router": true, "QA profile": true,
+	}
+	check := func(when string, want, wantLocks int64) {
 		t.Helper()
 		for name, count := range counts {
 			n, err := count()
 			if err != nil {
 				t.Fatalf("%s count %s: %v", name, when, err)
 			}
-			if n != want {
-				t.Errorf("%s count %s = %d, want %d", name, when, n, want)
+			w := want
+			if locks[name] {
+				w = wantLocks
+			}
+			if n != w {
+				t.Errorf("%s count %s = %d, want %d", name, when, n, w)
 			}
 		}
 	}
-	check("before the delete", 1)
-	markDeleted(t, q, tenantID, s.project.ID)
-	check("after the delete", 0)
+	check("before the delete", 1, 1)
+	if n, err := q.MarkProjectDeleted(ctx, db.MarkProjectDeletedParams{ID: s.project.ID, TenantID: tenantID, TrashDays: 30}); err != nil || n != 1 {
+		t.Fatalf("move the project to Trash: rows %d, err %v", n, err)
+	}
+	check("while in Trash", 0, 1)
+	if _, err := pool.Exec(ctx, `UPDATE projects SET purge_after = now() - interval '1 second' WHERE id = $1`, s.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("once due for its purge", 0, 0)
+	if _, err := pool.Exec(ctx, `UPDATE projects SET purge_after = NULL WHERE id = $1`, s.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("after a delete that skips Trash", 0, 0)
 }
 
 // A segment batch that loses a deadlock (an open editor writing a hold on the
@@ -643,7 +663,7 @@ func TestIntegrationProjectDelete_TenantWideReadsDropTheProject(t *testing.T) {
 				seen("label usage", p)
 			}
 		}
-		tasks, err := q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{TenantID: tenantID, Lim: 10})
+		tasks, _, err := tasklist.List(ctx, pool, tasklist.Params{TenantID: tenantID, Limit: 10})
 		if err != nil {
 			t.Fatalf("task list: %v", err)
 		}

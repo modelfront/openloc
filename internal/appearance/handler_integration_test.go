@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationAppearance(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Tenant")
 	userA := testutil.SeedUserWithRole(t, q, tenant.ID, "a@test.com", "pass", "linguist")
 	userB := testutil.SeedUserWithRole(t, q, tenant.ID, "b@test.com", "pass", "linguist")
@@ -97,5 +98,134 @@ func TestIntegrationAppearance(t *testing.T) {
 	testutil.DecodeJSON(t, rec, &got)
 	if got.Data.LightPalette != "light-default" || got.Data.DarkPalette != "custom-mine" || len(got.Data.CustomPalettes) != 1 {
 		t.Errorf("rejected PUT changed the saved appearance: %+v", got.Data)
+	}
+}
+
+// An event theme is saved in event_palette only: it persists there, empty turns
+// it off, and an event id in a light/dark slot (or a plain palette as the
+// event) is refused without changing what is saved.
+func TestIntegrationAppearanceEventPalette(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+
+	router := apptest.NewTestRouter(pool)
+	tenant := testutil.SeedTenant(t, q, "Tenant")
+	user := testutil.SeedUserWithRole(t, q, tenant.ID, "a@test.com", "pass", "linguist")
+
+	type resp struct {
+		Data struct {
+			LightPalette string `json:"light_palette"`
+			DarkPalette  string `json:"dark_palette"`
+			EventPalette string `json:"event_palette"`
+		} `json:"data"`
+	}
+	put := func(light, dark, event string) int {
+		body := map[string]any{"light_palette": light, "dark_palette": dark, "event_palette": event, "custom_palettes": []any{}}
+		return testutil.DoRequestWithRole(t, router, "PUT", "/api/appearance", body, user.ID, tenant.ID, "linguist").Code
+	}
+	get := func() resp {
+		var got resp
+		rec := testutil.DoRequestWithRole(t, router, "GET", "/api/appearance", nil, user.ID, tenant.ID, "linguist")
+		testutil.DecodeJSON(t, rec, &got)
+		return got
+	}
+
+	if got := get(); got.Data.EventPalette != "" {
+		t.Fatalf("a new user has event theme %q, want none", got.Data.EventPalette)
+	}
+
+	if code := put("paper", "dim", "halloween"); code != http.StatusOK {
+		t.Fatalf("saving an event theme: status %d", code)
+	}
+	if got := get(); got.Data.EventPalette != "halloween" || got.Data.LightPalette != "paper" {
+		t.Fatalf("event theme not saved: %+v", got.Data)
+	}
+
+	for _, c := range []struct{ light, dark, event string }{
+		{"eltiemeso", "dim", ""},          // event theme as the light palette
+		{"paper", "new-year", ""},         // event theme as the dark palette
+		{"paper", "dim", "paper"},         // a plain palette as the event theme
+		{"paper", "dim", "no-such-theme"}, // an unknown event theme
+	} {
+		if code := put(c.light, c.dark, c.event); code != http.StatusBadRequest {
+			t.Errorf("put(%q, %q, %q): status %d, want 400", c.light, c.dark, c.event, code)
+		}
+	}
+	if got := get(); got.Data.EventPalette != "halloween" {
+		t.Errorf("a refused PUT changed the event theme: %+v", got.Data)
+	}
+
+	if code := put("paper", "dim", ""); code != http.StatusOK {
+		t.Fatalf("turning the event theme off: status %d", code)
+	}
+	if got := get(); got.Data.EventPalette != "" {
+		t.Errorf("event theme still %q after turning it off", got.Data.EventPalette)
+	}
+}
+
+// Automatic event themes: on for a new user; a save that leaves event_auto
+// out keeps it as it is (so an older client never turns it off); false turns
+// it off and stays off. The turned-off occurrence persists, and a malformed
+// one is refused without changing what is saved.
+func TestIntegrationAppearanceEventAuto(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+
+	router := apptest.NewTestRouter(pool)
+	tenant := testutil.SeedTenant(t, q, "Tenant")
+	user := testutil.SeedUserWithRole(t, q, tenant.ID, "a@test.com", "pass", "linguist")
+
+	type resp struct {
+		Data struct {
+			EventAuto    bool   `json:"event_auto"`
+			EventAutoOff string `json:"event_auto_off"`
+		} `json:"data"`
+	}
+	put := func(extra map[string]any) int {
+		body := map[string]any{"light_palette": "paper", "dark_palette": "dim", "event_palette": "", "custom_palettes": []any{}}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return testutil.DoRequestWithRole(t, router, "PUT", "/api/appearance", body, user.ID, tenant.ID, "linguist").Code
+	}
+	get := func() resp {
+		var got resp
+		rec := testutil.DoRequestWithRole(t, router, "GET", "/api/appearance", nil, user.ID, tenant.ID, "linguist")
+		testutil.DecodeJSON(t, rec, &got)
+		return got
+	}
+
+	if got := get(); !got.Data.EventAuto || got.Data.EventAutoOff != "" {
+		t.Fatalf("a new user: %+v, want automatic on and nothing turned off", got.Data)
+	}
+	// First save, no event_auto in it: the new row starts with it on.
+	if code := put(nil); code != http.StatusOK {
+		t.Fatalf("first save: status %d", code)
+	}
+	if got := get(); !got.Data.EventAuto {
+		t.Fatal("a first save without event_auto turned automatic event themes off")
+	}
+
+	if code := put(map[string]any{"event_auto": false, "event_auto_off": "halloween:2026"}); code != http.StatusOK {
+		t.Fatalf("turning automatic off: status %d", code)
+	}
+	if got := get(); got.Data.EventAuto || got.Data.EventAutoOff != "halloween:2026" {
+		t.Fatalf("not saved: %+v", got.Data)
+	}
+	// A later save without event_auto keeps it off.
+	if code := put(map[string]any{"event_auto_off": "halloween:2026"}); code != http.StatusOK {
+		t.Fatalf("save without event_auto: status %d", code)
+	}
+	if got := get(); got.Data.EventAuto {
+		t.Error("a save without event_auto turned automatic event themes back on")
+	}
+
+	for _, bad := range []string{"halloween", "paper:2026", "halloween:26"} {
+		if code := put(map[string]any{"event_auto_off": bad}); code != http.StatusBadRequest {
+			t.Errorf("event_auto_off %q: status %d, want 400", bad, code)
+		}
+	}
+	if got := get(); got.Data.EventAutoOff != "halloween:2026" {
+		t.Errorf("a refused save changed event_auto_off: %+v", got.Data)
 	}
 }

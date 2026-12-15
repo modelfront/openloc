@@ -14,13 +14,14 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationAIEngines(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
 	tenantB := testutil.SeedTenant(t, q, "TenantB")
 	ownerA := testutil.SeedUserWithRole(t, q, tenantA.ID, "ownerA@test.com", "pass", "owner")
@@ -38,10 +39,10 @@ func TestIntegrationAIEngines(t *testing.T) {
 	// An OpenAI token and an extension token — the vendor behind the ROW's
 	// token is what makes it an extension row vs an LLM one.
 	llmTok := testutil.SeedAIVendorToken(t, q, tenantA.ID, "openai", "Default", "enc")
-	testutil.SeedExtension(t, q, tenantA.ID, "acme-qe", "qe")
+	apptest.SeedExtension(t, q, tenantA.ID, "acme-qe", "qe")
 	extTok := testutil.SeedAIVendorToken(t, q, tenantA.ID, "ext:acme-qe", "Default", "enc")
 	// A key whose extension is installed only in ANOTHER tenant.
-	testutil.SeedExtension(t, q, tenantB.ID, "other-qe", "qe")
+	apptest.SeedExtension(t, q, tenantB.ID, "other-qe", "qe")
 	strayTok := testutil.SeedAIVendorToken(t, q, tenantA.ID, "ext:other-qe", "Default", "enc")
 	promptB, err := q.CreateAIPrompt(context.Background(), db.CreateAIPromptParams{
 		TenantID: tenantB.ID, Name: "sysB", PromptText: "x", OutStatus: true,
@@ -68,7 +69,6 @@ func TestIntegrationAIEngines(t *testing.T) {
 	llmRow := func(extra map[string]any) map[string]any {
 		m := map[string]any{
 			"system_prompt_id": sysPrompt.ID, "token_id": llmTok.ID, "model": "gpt-4o",
-			"bad_output_action": "reject",
 		}
 		for k, v := range extra {
 			m[k] = v
@@ -122,7 +122,7 @@ func TestIntegrationAIEngines(t *testing.T) {
 	// A token is required — there is no provider to fall back to.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
 		map[string]any{"name": "no-token", "rows": []map[string]any{
-			{"system_prompt_id": sysPrompt.ID, "bad_output_action": "reject"},
+			{"system_prompt_id": sysPrompt.ID},
 		}}, ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 
@@ -140,6 +140,7 @@ func TestIntegrationAIEngines(t *testing.T) {
 			llmRow(map[string]any{"token_id": tokB.ID}),
 		}}, ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	unknownKey := rec.Body.String()
 
 	// Name required.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
@@ -176,6 +177,18 @@ func TestIntegrationAIEngines(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 	if !strings.Contains(rec.Body.String(), "is not added") {
 		t.Errorf("want 'is not added', got %s", rec.Body.String())
+	}
+
+	// An assistant key serves only the chat: no engine runs on it.
+	assistantTok := testutil.SeedAIAssistantToken(t, q, tenantA.ID, "openai", "Chat", "enc", "")
+	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
+		map[string]any{"name": "on-assistant-key", "rows": []map[string]any{
+			{"system_prompt_id": sysPrompt.ID, "token_id": assistantTok.ID, "model": "gpt-4o"},
+		}}, ownerA.ID, tenantA.ID, "owner")
+	// Refused exactly like a key the organization does not have.
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	if rec.Body.String() != unknownKey {
+		t.Fatalf("assistant key refusal = %s, want the unknown-key refusal %s", rec.Body.String(), unknownKey)
 	}
 
 	// ── Engine purpose ──
@@ -329,34 +342,36 @@ func TestIntegrationAIEngines(t *testing.T) {
 	// A provider is required.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
 		map[string]any{"name": "no-provider", "rows": []map[string]any{
-			{"system_prompt_id": sysPrompt.ID, "bad_output_action": "reject"},
+			{"system_prompt_id": sysPrompt.ID},
 		}}, ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 
 	// System prompt is required on an LLM row.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
 		map[string]any{"name": "no-sys-prompt", "rows": []map[string]any{
-			{"token_id": llmTok.ID, "model": "gpt-4o", "bad_output_action": "reject"},
+			{"token_id": llmTok.ID, "model": "gpt-4o"},
 		}}, ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 
-	// Bad-output action is required on an LLM row.
+	// An LLM row needs only a provider, a model and a system prompt.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
-		map[string]any{"name": "no-action", "rows": []map[string]any{
+		map[string]any{"name": "prompt-only", "rows": []map[string]any{
 			{"token_id": llmTok.ID, "model": "gpt-4o", "system_prompt_id": sysPrompt.ID},
 		}}, ownerA.ID, tenantA.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusBadRequest)
-
-	// Invalid bad_output_action is rejected.
+	testutil.AssertStatus(t, rec, http.StatusCreated)
+	if strings.Contains(rec.Body.String(), "bad_output_action") {
+		t.Errorf("an engine row has no bad_output_action: %s", rec.Body.String())
+	}
+	// An unknown field in a row is ignored.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
-		map[string]any{"name": "bad-action", "rows": []map[string]any{llmRow(map[string]any{"bad_output_action": "explode"})}},
+		map[string]any{"name": "old-client", "rows": []map[string]any{llmRow(map[string]any{"bad_output_action": "ignore"})}},
 		ownerA.ID, tenantA.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	testutil.AssertStatus(t, rec, http.StatusCreated)
 
 	// Cross-tenant system prompt reference is rejected (tenant-scoped lookup).
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
 		map[string]any{"name": "cross", "rows": []map[string]any{
-			{"token_id": llmTok.ID, "model": "gpt-4o", "system_prompt_id": promptB.ID, "bad_output_action": "reject"},
+			{"token_id": llmTok.ID, "model": "gpt-4o", "system_prompt_id": promptB.ID},
 		}}, ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 
@@ -416,10 +431,10 @@ func TestIntegrationAIEngineUpdateKeepsTheSwitch(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SwitchTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@switch.test", "pass", "owner")
-	testutil.SeedExtension(t, q, tenant.ID, "acme-qe", "qe")
+	apptest.SeedExtension(t, q, tenant.ID, "acme-qe", "qe")
 	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "ext:acme-qe", "ext", "ENC(ext-key)")
 
 	engine, err := q.CreateAIEngine(context.Background(), db.CreateAIEngineParams{

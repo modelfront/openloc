@@ -6,12 +6,13 @@ const DEFAULT_TM_SEARCH: TextSearchOptions = {
   searchSource: true,
   searchTarget: true,
   exactMatch: false,
+  wholeWord: false,
   caseSensitive: false,
   useRegex: false,
 }
 
 const regexInvalid = (text: string, o: TextSearchOptions) =>
-  o.useRegex && text !== '' && getRegexError(text) !== null
+  o.useRegex && text !== '' && getRegexError(text, o) !== null
 
 /**
  * Search state of the TM browser. The text is debounced before it reaches the

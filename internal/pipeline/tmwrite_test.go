@@ -21,7 +21,7 @@ func TestSaveApprovedToTM_PopulatesTM(t *testing.T) {
 	}
 	mq.settingsWriteTMs[langKey(projectID, "en", "de")] = []int64{50}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	res, err := svc.SaveApprovedToTM(context.Background(), 1, 1, "en", "de")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -49,7 +49,7 @@ func TestSaveApprovedToTM_MultipleWriteTMs(t *testing.T) {
 	}
 	mq.settingsWriteTMs[langKey(projectID, "en", "de")] = []int64{50, 51}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	res, err := svc.SaveApprovedToTM(context.Background(), 1, 1, "en", "de")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -74,7 +74,7 @@ func TestSaveApprovedToTM_SkipsNilText(t *testing.T) {
 	}
 	mq.settingsWriteTMs[langKey(projectID, "en", "de")] = []int64{50}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	res, err := svc.SaveApprovedToTM(context.Background(), 1, 1, "en", "de")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -103,7 +103,7 @@ func TestSaveApprovedToTM_NoWriteTMs(t *testing.T) {
 	logging.Init(logging.Options{ECS: true, Writer: &buf})
 	t.Cleanup(func() { logging.SetLogger(prev) })
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	res, err := svc.SaveApprovedToTM(context.Background(), 1, 1, "en", "de")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -132,7 +132,7 @@ func TestSaveApprovedToTM_BaseLangFallback(t *testing.T) {
 	}
 	mq.settingsWriteTMs[langKey(projectID, "en", "fr-fr")] = []int64{50}
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	res, err := svc.SaveApprovedToTM(context.Background(), 1, 1, "en", "fr")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -149,7 +149,7 @@ func TestSaveApprovedToTM_EmptyRows_NoOp(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	res, err := svc.SaveApprovedToTM(context.Background(), 1, 1, "en", "de")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)

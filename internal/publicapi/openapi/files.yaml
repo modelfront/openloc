@@ -34,6 +34,8 @@ paths:
       description: |
         Adds a document to the project and makes one job per target language.
         The format is detected from the file. The maximum size is 50 MB.
+        A completed project accepts no new files (409). A draft published while
+        the file uploads is also a 409: upload the file again.
       tags: [Files]
       x-roles: [owner, admin, project_manager]
       requestBody:
@@ -61,6 +63,15 @@ paths:
                     translation is written back into its own cell. A workbook
                     with language codes in row 1 is read by them and refuses
                     a layout (400).
+                xml_limit:
+                  type: string
+                  description: |
+                    For a generic `.xml` file: where it stores the most
+                    characters a translation may have, an `XMLLimit` as JSON
+                    text, for example `{"kind":"attribute","name":"maxlength"}`.
+                    `{"kind":"","name":""}` reads no limit. Left out, the
+                    file's filter profile decides. Any other file refuses it
+                    (400).
                 filter_profile_id:
                   type: integer
                   format: int64
@@ -89,6 +100,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /projects/{projectID}/files/{fileID}:
     parameters:
@@ -118,15 +130,20 @@ paths:
       summary: Delete a file
       description: |
         Deletes the file with its jobs and translations. Owner and Admin only,
-        except on a draft project, where a Project manager may delete too.
+        except on a draft project, where a Project manager may delete too. A
+        view in progress the file is in is cancelled in the background; the
+        delete is refused with 400 when a segment of the view's files was
+        split or joined after the view began.
       tags: [Files]
       x-roles: [owner, admin, project_manager]
       x-handler-check: true
       responses:
         "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /files/{fileID}/source:
     parameters:
@@ -134,9 +151,9 @@ paths:
     get:
       operationId: downloadSourceFile
       summary: Download the original upload
-      description: The file exactly as it was uploaded. A Linguist may download files of jobs assigned to them.
+      description: The file exactly as it was uploaded. A Linguist may download files of jobs assigned to them, a customer the files of their own portal requests.
       tags: [Files]
-      x-roles: [owner, admin, project_manager, linguist]
+      x-roles: [owner, admin, project_manager, linguist, customer]
       responses:
         "200":
           description: The original file.
@@ -147,8 +164,54 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /files/{fileID}/save-to-tm:
+    parameters:
+      - $ref: "#/components/parameters/FileID"
+    post:
+      operationId: saveFileToTM
+      summary: Save a file to translation memory
+      description: >-
+        Does what `saveJobToTM` does for every job of the file, or only for the jobs of
+        `target_languages` when given: writes the approved segments to the project's write
+        translation memories as confirmed entries, in any workflow step.
+      tags: [Files]
+      x-roles: [owner, admin, project_manager]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveFileToTMRequest" }
+      responses:
+        "200":
+          description: What was written and what was left out, over the saved jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/TMSaveSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
   schemas:
+    SaveFileToTMRequest:
+      type: object
+      properties:
+        include_unconfirmed:
+          type: boolean
+          default: false
+          description: Also write segments that are translated but not confirmed.
+        target_languages:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: >-
+            Save only these target languages of the file. Each must have a job in the file,
+            or the call fails with 400. Omit to save every language.
     File:
       type: object
       required: [id, project_id, name, format, segment_count, created_at, updated_at]
@@ -170,6 +233,32 @@ components:
           allOf: [{ $ref: "#/components/schemas/XLSXLayout" }]
           nullable: true
           description: The column layout an Excel workbook was uploaded with; null for every other file.
+        xml_limit:
+          allOf: [{ $ref: "#/components/schemas/XMLLimit" }]
+          nullable: true
+          description: >-
+            Where a generic XML file was told at upload to read its character limit; null when
+            the upload did not say, so the file's filter profile decides, and for every other file.
+    XMLLimit:
+      type: object
+      required: [kind, name]
+      description: >-
+        Where a generic XML file stores the most characters a translation may have. The value is
+        a whole number above 0; any other value means no limit for that element. An element
+        with a limit is one segment: its text is not split into sentences.
+      properties:
+        kind:
+          type: string
+          enum: ["", attribute, tag]
+          description: >-
+            `attribute`: read on the element that holds the text, else on its nearest parent
+            that has it. `tag`: an element next to the text under the same parent; its content
+            is the number and it is never translated. Empty, with an empty `name`: no limit.
+          example: attribute
+        name:
+          type: string
+          description: The attribute's or the element's name, without a namespace prefix.
+          example: maxlength
     XLSXLayout:
       type: object
       required: [sheets]
@@ -195,6 +284,12 @@ components:
           maxItems: 100
           items: { $ref: "#/components/schemas/XLSXTargetColumn" }
           description: Writes each target language into its own column on the source text's row, and the source text stays. Needs exactly one column in `columns`, the source column. Omit it to write each translation back into its source cell. The export refuses a language that has no column.
+        context_column:
+          type: string
+          description: Letter of a column whose cell is the context of its row's segments, shown to the translator and never translated, for example `D`. Not one of `columns` or `target_columns`. Omit it for no context column.
+        limit_column:
+          type: string
+          description: Letter of a column whose cell is the most characters the translation of its row may have, for example `E`. A cell with a whole number above 0 is the limit; any other value means no limit for that row. The column is never translated. Not one of `columns`, `target_columns` or `context_column`. Omit it for no limit column.
     XLSXTargetColumn:
       type: object
       required: [language, column]

@@ -10,10 +10,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/assignlimit"
 	"openloc/internal/auth"
+	"openloc/internal/comments"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/ptr"
 	"openloc/internal/taskedit"
 	"openloc/internal/translation"
+	"openloc/internal/workflow"
 )
 
 // Write tools, plus the ListFiles and ListMembers reads.
@@ -22,10 +26,6 @@ import (
 // because a scoping mistake in a write corrupts data rather than leaking it.
 // Every method below starts from a tenant-scoped lookup and uses only ids
 // returned by it.
-
-// maxCommentLength bounds a single comment. It is stricter than the REST path
-// on purpose: an agent can generate unbounded prose into a comment field.
-const maxCommentLength = 5000
 
 // --- Reads ---------------------------------------------------------------------
 
@@ -103,6 +103,14 @@ func (b *directBackend) ListMembers(ctx context.Context, in ListMembersIn) (Memb
 		last := rows[len(rows)-1]
 		out.NextCursor = membersCursor{name: last.Name, id: last.ID}.String()
 	}
+	ids := make([]int64, len(rows))
+	for i, m := range rows {
+		ids[i] = m.ID
+	}
+	limits, err := assignlimit.LoadLimits(ctx, b.q, tenantID, ids, tenantID, nil)
+	if err != nil {
+		return MemberList{}, err
+	}
 	for _, m := range rows {
 		pairs := m.LanguagePairs
 		if pairs == nil {
@@ -111,9 +119,11 @@ func (b *directBackend) ListMembers(ctx context.Context, in ListMembersIn) (Memb
 		out.Members = append(out.Members, Member{
 			UserID:        m.ID,
 			Name:          m.Name,
-			Role:          m.Role,
+			Role:          auth.NormalizeRole(m.Role),
 			LanguagePairs: pairs,
+			Limits:        limits.User(m.ID).View(),
 			ActiveJobs:    m.ActiveJobs,
+			Disabled:      m.Disabled,
 		})
 	}
 	out.Count = len(out.Members)
@@ -148,31 +158,39 @@ func (b *directBackend) translation(ctx context.Context, translationID int64) (d
 }
 
 func (b *directBackend) AddComment(ctx context.Context, in AddCommentIn) (CommentResult, error) {
-	content := strings.TrimSpace(in.Content)
-	if content == "" {
-		return CommentResult{}, invalidf("content is required")
-	}
-	if len(content) > maxCommentLength {
-		return CommentResult{}, invalidf(
-			"comment is too long (%d characters, max %d)", len(content), maxCommentLength)
-	}
-	if _, err := b.translation(ctx, in.TranslationID); err != nil {
+	t, err := b.translation(ctx, in.TranslationID)
+	if err != nil {
 		return CommentResult{}, err
 	}
-	_, userID := scope(ctx)
-	c, err := b.q.CreateComment(ctx, db.CreateCommentParams{
-		TranslationID: in.TranslationID,
-		UserID:        &userID,
-		Content:       content,
+	tenantID, userID := scope(ctx)
+	c, err := b.commentService().Create(ctx, tenantID, userID, t.ID, comments.NewComment{
+		Content: in.Content, ReplyTo: in.ReplyTo, Share: in.ShareWithClient,
 	})
+	if comments.InvalidInput(err) {
+		return CommentResult{}, invalidf("%s", err.Error())
+	}
+	if errors.Is(err, comments.ErrClientCommentsOff) {
+		return CommentResult{}, fmt.Errorf("%w: %s", errDenied, err.Error())
+	}
 	if err != nil {
-		return CommentResult{}, fmt.Errorf("create comment: %w", err)
+		return CommentResult{}, serviceErr(err, "add comment")
 	}
 	return CommentResult{
 		CommentID:     c.ID,
-		TranslationID: in.TranslationID,
+		ThreadID:      ptr.Deref(c.ParentID),
+		TranslationID: t.ID,
 		CreatedAt:     tsString(c.CreatedAt),
 	}, nil
+}
+
+// commentService is the app's comment service, which notifies the people a
+// comment mentions, once WireJobOps has run; a backend without the job
+// services (an in-process test server) writes comments without notices.
+func (b *directBackend) commentService() *comments.Service {
+	if b.jobOps != nil && b.jobOps.Comments != nil {
+		return b.jobOps.Comments
+	}
+	return comments.NewService(b.q)
 }
 
 func (b *directBackend) LockSegment(ctx context.Context, in LockSegmentIn) (LockResult, error) {
@@ -183,8 +201,15 @@ func (b *directBackend) LockSegment(ctx context.Context, in LockSegmentIn) (Lock
 
 	if in.Unlock {
 		// Anyone who may edit the segment may unlock it, like the unlock routes.
-		if err := b.q.UnlockTranslation(ctx, t.ID); err != nil {
-			return LockResult{}, fmt.Errorf("unlock translation: %w", err)
+		if err := taskedit.CheckPart(ctx, b.q, t.ID); err != nil {
+			return LockResult{}, err
+		}
+		s, err := b.jobServices()
+		if err != nil {
+			return LockResult{}, err
+		}
+		if err := s.Translations.UnlockOne(ctx, t.ID); err != nil {
+			return LockResult{}, err
 		}
 		return LockResult{TranslationID: t.ID, Locked: false}, nil
 	}
@@ -227,14 +252,24 @@ func (b *directBackend) LockSegment(ctx context.Context, in LockSegmentIn) (Lock
 // (without its reopen), the optimistic-locking argument, and the
 // ErrNoRows→held-vs-conflict-vs-not-found disambiguation.
 func (b *directBackend) SaveDraft(ctx context.Context, in SaveDraftIn) (SegmentWriteResult, error) {
-	text := in.Text
-	if strings.TrimSpace(text) == "" {
+	rich, err := translation.APIRichText(in.Text, ptr.NilIfZero(in.RichText), nil)
+	if err != nil {
+		return SegmentWriteResult{}, invalidf("%s", err.Error())
+	}
+	if strings.TrimSpace(in.Text) == "" && rich == nil {
 		return SegmentWriteResult{}, invalidf("text is required")
 	}
 
 	existing, err := b.translation(ctx, in.TranslationID)
 	if err != nil {
 		return SegmentWriteResult{}, err
+	}
+	text, err := translation.CheckTarget(ctx, b.q, existing, in.Text, rich)
+	if errors.Is(err, translation.ErrEmptyTarget) {
+		return SegmentWriteResult{}, invalidf("text is required: only a segment made only of tags takes a target of tags alone")
+	}
+	if err != nil {
+		return SegmentWriteResult{}, fmt.Errorf("check target: %w", err)
 	}
 	if existing.Locked {
 		return SegmentWriteResult{}, invalidf(
@@ -257,6 +292,7 @@ func (b *directBackend) SaveDraft(ctx context.Context, in SaveDraftIn) (SegmentW
 	t, err := b.q.SaveTranslationDraft(ctx, db.SaveTranslationDraftParams{
 		ID:                in.TranslationID,
 		HumanText:         &text,
+		HumanRichText:     rich,
 		EditedBy:          &userID,
 		ExpectedUpdatedAt: expected,
 	})
@@ -297,4 +333,29 @@ func parseExpectedUpdatedAt(raw string) (pgtype.Timestamptz, error) {
 			"expected_updated_at must be an RFC3339 timestamp like 2026-08-04T12:00:00Z, got %q", raw)
 	}
 	return pgtype.Timestamptz{Time: ts, Valid: true}, nil
+}
+
+func (b *directBackend) ListVendorOrgs(ctx context.Context, _ ListVendorOrgsIn) (VendorOrgList, error) {
+	tenantID, _ := scope(ctx)
+	vendors, err := workflow.ListAssignableVendors(ctx, b.q, tenantID)
+	if err != nil {
+		return VendorOrgList{}, err
+	}
+	ids := make([]int64, len(vendors))
+	for i, v := range vendors {
+		ids[i] = v.ID
+	}
+	limits, err := assignlimit.LoadLimits(ctx, b.q, tenantID, nil, tenantID, ids)
+	if err != nil {
+		return VendorOrgList{}, err
+	}
+	out := VendorOrgList{VendorOrgs: make([]VendorOrg, len(vendors))}
+	for i, v := range vendors {
+		pairs := make([]string, len(v.LanguagePairs))
+		for k, p := range v.LanguagePairs {
+			pairs[k] = p.SourceLang + "→" + p.TargetLang
+		}
+		out.VendorOrgs[i] = VendorOrg{ID: v.ID, Name: v.Name, LanguagePairs: pairs, Limits: limits.Vendor(v.ID).View()}
+	}
+	return out, nil
 }

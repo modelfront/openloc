@@ -85,12 +85,46 @@ const (
 	// it failed also fails, it displays as "running" forever with no error path
 	// left to notice.
 	ClassStateWriteFailed = "StateWriteFailed"
+
+	// ClassMetricsUnavailable is the Prometheus /metrics listener failing to
+	// start or stopping. The app keeps serving without it, so this notice and
+	// the scrape-target-down alert are the only signs that this replica's
+	// alerts are blind.
+	ClassMetricsUnavailable = "MetricsUnavailable"
+
+	// ClassDependencyDegraded is a dependency answering in a way the app
+	// works around: requests keep succeeding, so this notice is the only sign
+	// that a feature runs on its fallback (spell check without LanguageTool's
+	// language list).
+	ClassDependencyDegraded = "DependencyDegraded"
+	// ClassTextTranslateFailed is a text translated on the spot (the portal)
+	// failing for a reason the user cannot act on. The response is still a
+	// 200 with that language marked failed, so the HTTP error metrics never
+	// see it.
+	ClassTextTranslateFailed = "TextTranslateFailed"
+	// ClassTMDuplicateCheckCut is a TM import whose duplicate check read only
+	// part of the TM's entries for a batch's texts: the TM holds too many tag
+	// variants of one text. The import goes on and can add a unit the TM holds
+	// in the other tag form, so this notice is the only sign.
+	ClassTMDuplicateCheckCut = "TMDuplicateCheckCut"
+	// ClassTMConflictCheckCut is a TM import whose conflict check read only
+	// part of the TM's entries for one of a batch's sources. The import goes
+	// on and can add a unit beside an entry it conflicts with, so this notice
+	// is the only sign.
+	ClassTMConflictCheckCut = "TMConflictCheckCut"
 )
 
 // ContextRevision is the deploy identifier. The Go SDK has no Revision config
 // field (unlike the JS one), so deploy correlation is a filterable context key
 // rather than a first-class release view.
 const ContextRevision = "revision"
+
+// ContextEvent is the notice's Event. The fingerprint groups on it too, but
+// Honeybadger's API returns no fingerprint, so a triage reading faults
+// through the API groups them by this key across tenants. It is not the
+// event.action of the log line beside the notice: an HTTP notice's Event is
+// "<method> <route>", a task's is its type.
+const ContextEvent = "event"
 
 // ContextUserID gets special aggregation treatment in Honeybadger's UI, so the
 // key name matters.
@@ -196,6 +230,7 @@ func Init(o Options) (flush func()) {
 	// accounting has no bearing on the new one, and without this the limiter
 	// would carry counts across every test in a package.
 	defaultLimiter.reset()
+	defaultShapes.reset()
 
 	enabled.Store(o.APIKey != "" || o.Backend != nil)
 	return honeybadger.Flush
@@ -270,6 +305,9 @@ func notify(ctx context.Context, err error, o CaptureOptions, skip int) {
 	for k, v := range o.Extra {
 		hbCtx[k] = v
 	}
+	if o.Event != "" {
+		hbCtx[ContextEvent] = o.Event
+	}
 	if revision != "" {
 		hbCtx[ContextRevision] = revision
 	}
@@ -291,7 +329,6 @@ func notify(ctx context.Context, err error, o CaptureOptions, skip int) {
 	}
 
 	tenant, _ := hbCtx[logging.KeyTenantID].(string)
-	fp := Fingerprint(o.Subsystem, o.Class, tenant, o.Entity, o.Event)
 
 	// The reported message is a human sentence followed by the underlying
 	// cause. Identity is deliberately NOT in the message — it lives in the
@@ -306,6 +343,9 @@ func notify(ctx context.Context, err error, o CaptureOptions, skip int) {
 	case o.Message != "":
 		reported = fmt.Errorf("%s: %w", o.Message, reported)
 	}
+	group := Fingerprint(o.Subsystem, o.Class, tenant, o.Entity, o.Event, "")
+	fp := Fingerprint(o.Subsystem, o.Class, tenant, o.Entity, o.Event,
+		defaultShapes.admit(group, errorShapeHash(reported.Error())))
 
 	if _, notifyErr := honeybadger.Notify(
 		withStack(reported, skip+1),
@@ -320,16 +360,22 @@ func notify(ctx context.Context, err error, o CaptureOptions, skip int) {
 }
 
 // Fingerprint builds the grouping key, hyphen-joined in the shape
-// subsystem-class-tenant-entity-event. Empty
-// parts become "unknown" rather than collapsing into adjacent hyphens, so a
-// missing tenant can't silently merge two different groups.
-func Fingerprint(subsystem, class, tenant, entity, event string) string {
+// subsystem-class-tenant-entity-event-text. Empty parts become "unknown" rather
+// than collapsing into adjacent hyphens, so a missing tenant can't silently
+// merge two different groups.
+//
+// shape is the error's shape key (shape.go): Honeybadger alerts only on a new
+// fault or on a resolved one that comes back, so a new bug must get a fault
+// of its own even while an older fault of the same task or route is still
+// open.
+func Fingerprint(subsystem, class, tenant, entity, event, shape string) string {
 	parts := []string{
 		orFallback(subsystem, "unknown"),
 		orFallback(class, "unknown"),
 		orFallback(tenant, "unknown"),
 		orFallback(entity, "none"),
 		orFallback(event, "unknown"),
+		orFallback(shape, "none"),
 	}
 	return strings.ToLower(strings.Join(parts, "-"))
 }

@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type batchDraftResponse struct {
@@ -38,7 +39,7 @@ func setupBatchScenario(t *testing.T, n int) batchScenario {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "batchdraft")
 	project := testutil.SeedProject(t, q, tenantID, "Batch Draft", "en", []string{"de"})
 	file := testutil.SeedFile(t, q, project.ID, "doc.docx", db.FileFormatDocx)
@@ -241,7 +242,7 @@ func TestIntegrationBatchDraft_RecordsUnapprovalOncePerCycle(t *testing.T) {
 
 	unapprovals := func(translationID int64) []db.ListTranslationHistoryRow {
 		t.Helper()
-		rows, err := s.q.ListTranslationHistory(ctx, translationID)
+		rows, err := s.q.ListTranslationHistory(ctx, db.ListTranslationHistoryParams{TranslationID: translationID})
 		if err != nil {
 			t.Fatalf("list history: %v", err)
 		}

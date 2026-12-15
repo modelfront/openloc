@@ -93,7 +93,7 @@ func TestIntegrationMCPHold_WritesRefusedWithHolderName(t *testing.T) {
 // ApplyTM's PhaseRunResult) fails that tool's count assertion.
 func TestIntegrationMCPHold_BulkToolsSkipAnotherMembersHold(t *testing.T) {
 	store := file.NewMemoryStore()
-	f := newFixtureWithStore(t, store)
+	f := newFixtureWithTMSearch(t, store)
 	ctx := context.Background()
 	holder := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, "ana@mcphold.test", "pass", "project_manager")
 	if _, err := f.pool.Exec(ctx, `UPDATE segments SET segment_key = 'k' || position WHERE file_id = $1`, f.jobA.FileID); err != nil {

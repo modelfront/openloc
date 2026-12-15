@@ -37,3 +37,11 @@ describe('useFilterValues', () => {
     }
   })
 })
+
+describe('useFilterValues with labels', () => {
+  it('reads a project label selection back from the URL', () => {
+    const values = readValues('?label%3A12=Legal&label%3Ax=no')
+    expect(values['label:12']).toBe('Legal')
+    expect(Object.keys(values)).not.toContain('label:x')
+  })
+})

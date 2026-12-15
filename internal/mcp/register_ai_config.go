@@ -13,8 +13,8 @@ import sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 // (auth.RequireRole("owner","admin") on /api/ai/prompts and
 // /api/ai/systems): a project manager may read them but not create them,
 // and MCP must not be the way around that.
-func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerAIConfig(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListAIPrompts,
 		title: "List AI system prompts",
 		description: "List the organization's system prompts with their ids and output modes — " +
@@ -24,18 +24,18 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListAIPrompts)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListAIConnections,
 		title: "List AI provider connections",
 		description: "List the AI provider connections already set up, with their token ids and " +
 			"the models each offers. openloc_create_ai_engine needs a token_id from here. API " +
 			"keys are never returned, and a new connection cannot be created over MCP — it is " +
-			"added once in AI settings.",
+			"added once on Integrations.",
 		requireManager: true,
 		openWorld:      true,
 	}, b.ListAIConnections)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListAIEngines,
 		title: "List AI engines",
 		description: "List the organization's AI engines with their ids and purpose — mt engines " +
@@ -45,7 +45,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListAIEngines)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListAIRouters,
 		title: "List AI routers",
 		description: "List the organization's AI routers with their ids and what each one routes " +
@@ -55,7 +55,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListAIRouters)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListMTRouters,
 		title: "List MT routers",
 		description: "List the organization's MT routers with their ids and what each one routes " +
@@ -65,7 +65,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListMTRouters)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListStepDefinitions,
 		title: "List workflow step definitions",
 		description: "List the step library — the reusable steps a workflow is composed from, " +
@@ -74,7 +74,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListStepDefinitions)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListWorkflows,
 		title: "List workflows",
 		description: "List the organization's library workflows with their ids and step names. " +
@@ -82,7 +82,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListWorkflows)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateAIPrompt,
 		title: "Create AI system prompt",
 		description: "Create a system prompt: the standing instruction an AI engine runs on every " +
@@ -99,7 +99,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:      true,
 	}, b.CreateAIPrompt)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolUpdateAIPrompt,
 		title: "Update AI system prompt",
 		description: "Edit a system prompt's instruction text, its per-segment context and its " +
@@ -112,7 +112,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:      true,
 	}, b.UpdateAIPrompt)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateAIEngine,
 		title: "Create AI engine",
 		description: "Create an AI engine by binding a system prompt to a provider " +
@@ -126,7 +126,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		openWorld:         true,
 	}, b.CreateAIEngine)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateAIRouter,
 		title: "Create AI router",
 		description: "Create an AI router: the thing a hybrid or ai workflow step actually points " +
@@ -140,7 +140,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:      true,
 	}, b.CreateAIRouter)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateMTRouter,
 		title: "Create MT router",
 		description: "Create an MT router: the thing a project points at for machine translation. " +
@@ -152,7 +152,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateMTRouter)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateStepDef,
 		title: "Create workflow step definition",
 		description: "Add a reusable step to the step library, optionally running an AI router. " +
@@ -166,7 +166,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateStepDefinition)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateWorkflow,
 		title: "Create workflow",
 		description: "Create a library workflow: an ordered list of existing step definitions. " +
@@ -177,7 +177,7 @@ func registerAIConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateWorkflow)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolSetProjectMTRouter,
 		title: "Set a project's MT router",
 		description: "Point a project at an MT router, so machine translation for the project " +

@@ -4,6 +4,7 @@
 // `MT router: Default → Production` is the noise this guards against.
 import { describe, it, expect } from 'vitest'
 import { flatChangeGroups } from './project-event-render'
+import { FILTER_FORMATS, FILTER_FORMAT_LABELS } from '@/lib/filter-formats'
 
 describe('flatChangeGroups', () => {
   it('shows the MT router by name only when both id and name changed', () => {
@@ -29,5 +30,12 @@ describe('flatChangeGroups', () => {
       mt_on_upload: { from: false, to: true },
     })
     expect(groups.map(g => g.label)).toEqual(['QA profile', 'MT on upload'])
+  })
+
+  it('labels the file configuration pick of every format that has one', () => {
+    const changes = Object.fromEntries(FILTER_FORMATS.map(f => [`filter_profile_${f}`, { from: 'Default', to: 'Mine' }]))
+    expect(flatChangeGroups(changes).map(g => g.label)).toEqual(
+      FILTER_FORMATS.map(f => `${FILTER_FORMAT_LABELS[f]} file configuration`),
+    )
   })
 })

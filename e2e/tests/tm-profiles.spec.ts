@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import {
   login,
   startFromScratch,
@@ -13,6 +13,7 @@ import {
   emptyTMProfileViaAPI,
   deleteTMProfileViaAPI,
   deleteProjectViaAPI,
+  deleteDraftFromURL,
   getProjectSettingsViaAPI,
   pickComboboxValue,
   chooseTMFromScratch,
@@ -27,13 +28,40 @@ import {
  * from project settings (rows + scoring read-only), detach (copy back), and
  * the delete guard while a project still follows the profile.
  *
- * Every entity created here is removed in `finally`. Nothing touches the
+ * Every entity created here is removed in `finally` or, for the wizard
+ * tests, after the test. Nothing touches the
  * seeded Demo Project's own TM rows: the test creates its own project.
  */
 test.describe("TM profiles", () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
   });
+
+  // The wizard tests clean up after the test, not in a `finally`: a cleanup
+  // that fails (a draft still holding a TM) is then reported beside the
+  // test's own error instead of replacing it. Projects go first, a wizard's
+  // unsubmitted draft included, as their TM rows block deleting a TM or a
+  // profile. Every cleanup runs; the first failure is thrown at the end.
+  let cleanups: (() => Promise<void>)[] = [];
+  test.afterEach(async () => {
+    let first: unknown;
+    for (const fn of cleanups) {
+      try {
+        await fn();
+      } catch (err) {
+        first ??= err;
+      }
+    }
+    cleanups = [];
+    if (first) throw first;
+  });
+  /** Deletes the wizard's project, or its draft when it was never submitted. */
+  const cleanUpWizardProject = (page: Page, projectId: () => number | null) =>
+    cleanups.push(async () => {
+      const id = projectId();
+      if (id) await deleteProjectViaAPI(page, id);
+      else await deleteDraftFromURL(page);
+    });
 
   test("TM page lists profiles; the profile page edits scoring + TMs", async ({ page }) => {
     test.setTimeout(30_000);
@@ -225,33 +253,29 @@ test.describe("TM profiles", () => {
     test.setTimeout(30_000);
     const stamp = Date.now();
     const tmId = await getSeedTMId(page);
-    let profileId: number | null = null;
     let projectId: number | null = null;
-    try {
-      profileId = await createTMProfileViaAPI(page, `E2E wizard ${stamp}`, { tmIds: [tmId] });
-      await page.goto("/projects/new");
-      await startFromScratch(page);
-      await page.getByPlaceholder(/project name/i).fill(`E2E wizard project ${stamp}`);
-      await selectLanguage(page, sourceLanguageTrigger(page), "en");
-      await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);
-      await pickProjectWorkflow(page);
-      await pickComboboxValue(page, "tm-profile-select", String(profileId));
-      await page.getByTestId("tm-profile-settings-toggle").click();
-      // The profile's rows show before the project exists; nothing follows the
-      // profile yet, so they are editable in place rather than read-only.
-      await expect(page.getByTestId(`tm-assignment-row-${tmId}`)).toBeVisible({ timeout: 5000 });
-      await expect(page.getByTestId("tm-profile-linked")).toHaveAttribute("data-editable", "true");
-      await expect(page.getByTestId("tm-assignments")).not.toHaveAttribute("data-readonly", "true");
+    cleanUpWizardProject(page, () => projectId);
+    const profileId = await createTMProfileViaAPI(page, `E2E wizard ${stamp}`, { tmIds: [tmId] });
+    cleanups.push(() => deleteTMProfileViaAPI(page, profileId));
+    await page.goto("/projects/new");
+    await startFromScratch(page);
+    await page.getByPlaceholder(/project name/i).fill(`E2E wizard project ${stamp}`);
+    await selectLanguage(page, sourceLanguageTrigger(page), "en");
+    await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);
+    await pickProjectWorkflow(page);
+    await pickComboboxValue(page, "tm-profile-select", String(profileId));
+    await page.getByTestId("tm-profile-settings-toggle").click();
+    // The profile's rows show before the project exists; nothing follows the
+    // profile yet, so they are editable in place rather than read-only.
+    await expect(page.getByTestId(`tm-assignment-row-${tmId}`)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("tm-profile-linked")).toHaveAttribute("data-editable", "true");
+    await expect(page.getByTestId("tm-assignments")).not.toHaveAttribute("data-readonly", "true");
 
-      const { response: createResp, id: createdId } = await submitProjectWizard(page);
-      expect(createResp.ok()).toBe(true);
-      projectId = createdId;
-      const settings = await getProjectSettingsViaAPI(page, projectId!);
-      expect(settings.data.tm_profile?.id).toBe(profileId);
-    } finally {
-      if (projectId) await deleteProjectViaAPI(page, projectId);
-      if (profileId) await deleteTMProfileViaAPI(page, profileId);
-    }
+    const { response: createResp, id: createdId } = await submitProjectWizard(page);
+    expect(createResp.ok()).toBe(true);
+    projectId = createdId;
+    const settings = await getProjectSettingsViaAPI(page, projectId!);
+    expect(settings.data.tm_profile?.id).toBe(profileId);
   });
 
   test("New Project wizard can create a profile from its draft and follow it", async ({ page }) => {
@@ -260,61 +284,62 @@ test.describe("TM profiles", () => {
     let profileId: number | null = null;
     let projectId: number | null = null;
     const tmIds: number[] = [];
-    try {
-      tmIds.push(await createTMViaAPI(page, `E2E wizard TM A ${stamp}`));
-      tmIds.push(await createTMViaAPI(page, `E2E wizard TM B ${stamp}`));
-      await page.goto("/projects/new");
-      await startFromScratch(page);
-      await page.getByPlaceholder(/project name/i).fill(`E2E wizard-save project ${stamp}`);
-      await selectLanguage(page, sourceLanguageTrigger(page), "en");
-      await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);
-      await pickProjectWorkflow(page);
-      await chooseTMFromScratch(page);
-      await page.getByLabel("Fuzzy match threshold").fill("62");
-      for (const tmId of tmIds) await pickComboboxValue(page, "add-tm-select", String(tmId));
-      await pickComboboxValue(page, "tm-lookup-order-select", "tm_order");
-      await expect(page.getByTestId("tm-lookup-order-select")).toContainText("By TM order");
-
-      await page.getByTestId("tm-profile-save-as").click();
-      await page.getByTestId("tm-profile-name").fill(`E2E from wizard ${stamp}`);
-      const [createResp] = await Promise.all([
-        page.waitForResponse(r => r.url().endsWith("/api/tm-profiles") && r.request().method() === "POST"),
-        page.getByTestId("tm-profile-submit").click(),
-      ]);
-      expect(createResp.ok()).toBe(true);
-      const created = (await createResp.json()).data;
-      profileId = created.id;
-      expect(created.fuzzy_threshold).toBeCloseTo(0.62, 5);
-      expect(created.tm_lookup_order).toBe("tm_order");
-      await expect(page.getByTestId("tm-profile-select")).toContainText(`E2E from wizard ${stamp}`);
-      await expect(page.getByTestId("tm-profile-settings-toggle")).toHaveAttribute("aria-expanded", "true");
-      // Nothing else follows the new profile, so it stays editable right here and
-      // the edit goes to the profile itself.
-      await expect(page.getByTestId("tm-profile-linked")).toHaveAttribute("data-editable", "true");
-      await expect(page.getByTestId("tm-scoring")).not.toHaveAttribute("data-readonly", "true");
-      const threshold = page.getByLabel("Fuzzy match threshold");
-      await threshold.fill("70");
-      const [patchResp] = await Promise.all([
-        page.waitForResponse(r => r.url().includes(`/api/tm-profiles/${profileId}`) && r.request().method() === "PATCH"),
-        threshold.blur(),
-      ]);
-      expect(patchResp.ok()).toBe(true);
-      expect((await patchResp.json()).data.fuzzy_threshold).toBeCloseTo(0.7, 5);
-
-      const { response: projectResp, id: createdId } = await submitProjectWizard(page);
-      expect(projectResp.ok()).toBe(true);
-      projectId = createdId;
-      const settings = await getProjectSettingsViaAPI(page, projectId!);
-      expect(settings.data.tm_profile?.id).toBe(profileId);
-      expect(settings.data.project.fuzzy_threshold).toBeCloseTo(0.7, 5);
-    } finally {
-      if (projectId) await deleteProjectViaAPI(page, projectId);
+    cleanUpWizardProject(page, () => projectId);
+    cleanups.push(async () => {
       if (profileId) {
         await emptyTMProfileViaAPI(page, profileId);
         await deleteTMProfileViaAPI(page, profileId);
       }
+    });
+    cleanups.push(async () => {
       for (const tmId of tmIds) await deleteTMViaAPI(page, tmId);
-    }
+    });
+    tmIds.push(await createTMViaAPI(page, `E2E wizard TM A ${stamp}`));
+    tmIds.push(await createTMViaAPI(page, `E2E wizard TM B ${stamp}`));
+    await page.goto("/projects/new");
+    await startFromScratch(page);
+    await page.getByPlaceholder(/project name/i).fill(`E2E wizard-save project ${stamp}`);
+    await selectLanguage(page, sourceLanguageTrigger(page), "en");
+    await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);
+    await pickProjectWorkflow(page);
+    await chooseTMFromScratch(page);
+    await page.getByLabel("Fuzzy match threshold").fill("62");
+    for (const tmId of tmIds) await pickComboboxValue(page, "add-tm-select", String(tmId));
+    await pickComboboxValue(page, "tm-lookup-order-select", "tm_order");
+    await expect(page.getByTestId("tm-lookup-order-select")).toContainText("By TM order");
+
+    await page.getByTestId("tm-profile-save-as").click();
+    await page.getByTestId("tm-profile-name").fill(`E2E from wizard ${stamp}`);
+    const [createResp] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/tm-profiles") && r.request().method() === "POST"),
+      page.getByTestId("tm-profile-submit").click(),
+    ]);
+    expect(createResp.ok()).toBe(true);
+    const created = (await createResp.json()).data;
+    profileId = created.id;
+    expect(created.fuzzy_threshold).toBeCloseTo(0.62, 5);
+    expect(created.tm_lookup_order).toBe("tm_order");
+    await expect(page.getByTestId("tm-profile-select")).toContainText(`E2E from wizard ${stamp}`);
+    await expect(page.getByTestId("tm-profile-settings-toggle")).toHaveAttribute("aria-expanded", "true");
+    // Nothing else follows the new profile, so it stays editable right here and
+    // the edit goes to the profile itself.
+    await expect(page.getByTestId("tm-profile-linked")).toHaveAttribute("data-editable", "true");
+    await expect(page.getByTestId("tm-scoring")).not.toHaveAttribute("data-readonly", "true");
+    const threshold = page.getByLabel("Fuzzy match threshold");
+    await threshold.fill("70");
+    const [patchResp] = await Promise.all([
+      page.waitForResponse(r => r.url().includes(`/api/tm-profiles/${profileId}`) && r.request().method() === "PATCH"),
+      threshold.blur(),
+    ]);
+    expect(patchResp.ok()).toBe(true);
+    expect((await patchResp.json()).data.fuzzy_threshold).toBeCloseTo(0.7, 5);
+
+    const { response: projectResp, id: createdId } = await submitProjectWizard(page);
+    expect(projectResp.ok()).toBe(true);
+    projectId = createdId;
+    const settings = await getProjectSettingsViaAPI(page, projectId!);
+    expect(settings.data.tm_profile?.id).toBe(profileId);
+    expect(settings.data.project.fuzzy_threshold).toBeCloseTo(0.7, 5);
   });
 
   test("New Project wizard: From scratch keeps the TM lookup order the user picks", async ({ page }) => {
@@ -322,37 +347,36 @@ test.describe("TM profiles", () => {
     const stamp = Date.now();
     let projectId: number | null = null;
     const tmIds: number[] = [];
-    try {
-      tmIds.push(await createTMViaAPI(page, `E2E order TM A ${stamp}`));
-      tmIds.push(await createTMViaAPI(page, `E2E order TM B ${stamp}`));
-      await page.goto("/projects/new");
-      await startFromScratch(page);
-      await page.getByPlaceholder(/project name/i).fill(`E2E lookup order ${stamp}`);
-      await selectLanguage(page, sourceLanguageTrigger(page), "en");
-      await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);
-      await pickProjectWorkflow(page);
-      await chooseTMFromScratch(page);
-
-      const orderSelect = page.getByTestId("tm-lookup-order-select");
-      const field = page.getByTestId("tm-lookup-order-field");
-      // Hidden until the draft holds two TMs.
-      await expect(field).toHaveCount(0);
-      await pickComboboxValue(page, "add-tm-select", String(tmIds[0]));
-      await expect(field).toHaveCount(0);
-      await pickComboboxValue(page, "add-tm-select", String(tmIds[1]));
-      await expect(orderSelect).toContainText("By match percentage");
-      await pickComboboxValue(page, "tm-lookup-order-select", "tm_order");
-      await expect(orderSelect).toContainText("By TM order");
-
-      const { response, id } = await submitProjectWizard(page);
-      expect(response.ok()).toBe(true);
-      projectId = id;
-      const settings = await getProjectSettingsViaAPI(page, projectId!);
-      expect(settings.data.project.tm_lookup_order).toBe("tm_order");
-    } finally {
-      if (projectId) await deleteProjectViaAPI(page, projectId);
+    cleanUpWizardProject(page, () => projectId);
+    cleanups.push(async () => {
       for (const tmId of tmIds) await deleteTMViaAPI(page, tmId);
-    }
+    });
+    tmIds.push(await createTMViaAPI(page, `E2E order TM A ${stamp}`));
+    tmIds.push(await createTMViaAPI(page, `E2E order TM B ${stamp}`));
+    await page.goto("/projects/new");
+    await startFromScratch(page);
+    await page.getByPlaceholder(/project name/i).fill(`E2E lookup order ${stamp}`);
+    await selectLanguage(page, sourceLanguageTrigger(page), "en");
+    await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);
+    await pickProjectWorkflow(page);
+    await chooseTMFromScratch(page);
+
+    const orderSelect = page.getByTestId("tm-lookup-order-select");
+    const field = page.getByTestId("tm-lookup-order-field");
+    // Hidden until the draft holds two TMs.
+    await expect(field).toHaveCount(0);
+    await pickComboboxValue(page, "add-tm-select", String(tmIds[0]));
+    await expect(field).toHaveCount(0);
+    await pickComboboxValue(page, "add-tm-select", String(tmIds[1]));
+    await expect(orderSelect).toContainText("By match percentage");
+    await pickComboboxValue(page, "tm-lookup-order-select", "tm_order");
+    await expect(orderSelect).toContainText("By TM order");
+
+    const { response, id } = await submitProjectWizard(page);
+    expect(response.ok()).toBe(true);
+    projectId = id;
+    const settings = await getProjectSettingsViaAPI(page, projectId!);
+    expect(settings.data.project.tm_lookup_order).toBe("tm_order");
   });
 
   test("the TM profile page saves the TM lookup order once the profile has two TMs", async ({ page }) => {

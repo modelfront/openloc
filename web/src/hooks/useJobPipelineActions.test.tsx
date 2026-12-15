@@ -234,6 +234,24 @@ describe('useJobPipelineActions', () => {
     expect(toastSuccess).not.toHaveBeenCalled()
   })
 
+  it('an apply that resolves waiting:true says the rest runs tomorrow, not success', async () => {
+    mockApplyMT.mockResolvedValueOnce({ message: 'mt-apply waits for the next day', job_id: 7, waiting: true })
+    const { result } = setup()
+    result.current.applyMT.mutate()
+    await waitFor(() => expect(result.current.applyMT.isSuccess).toBe(true))
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith("Today's allowance of the plan is used — the rest runs by itself tomorrow (UTC)")
+    expect(toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('in a test organization, a waiting apply says the rest runs next month', async () => {
+    mockApplyMT.mockResolvedValueOnce({ message: 'mt-apply waits', job_id: 7, waiting: true })
+    const { result, qc } = setup()
+    qc.setQueryData(queryKeys.auth.me, { tenant_id: 9, tenant_name: 'Acme', test_of: 1 })
+    result.current.applyMT.mutate()
+    await waitFor(() => expect(result.current.applyMT.isSuccess).toBe(true))
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith("The test organization's words of this month are used — the rest runs by itself next month (UTC)")
+  })
+
   it('stop.mutate calls stopJob(jobId), fires the stopping info toast, and refreshes the job list', async () => {
     const { result, invalidateSpy } = setup()
     result.current.stop.mutate()

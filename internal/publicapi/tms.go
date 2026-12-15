@@ -9,6 +9,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
+	"openloc/internal/sliceutil"
 	"openloc/internal/translationmemory"
 )
 
@@ -32,35 +33,87 @@ func tmDTO(c db.TmCollection, entries int64) TM {
 		EntryCount: entries, CreatedAt: timestamp(c.CreatedAt), UpdatedAt: timestamp(c.UpdatedAt)}
 }
 
-// TMEntry is one translation unit. score is set on a search: how close the
-// source is to the query, from 0 to 1.
+// TMEntry is one translation unit. updated_by is the label of its last editor.
+// score is set on a search: how close the source is to the query, from 0 to 1.
 type TMEntry struct {
-	ID             int64    `json:"id"`
-	SourceLanguage string   `json:"source_language"`
-	TargetLanguage string   `json:"target_language"`
-	SourceText     string   `json:"source_text"`
-	TargetText     string   `json:"target_text"`
-	Score          *float64 `json:"score,omitempty"`
-	CreatedAt      string   `json:"created_at"`
-	UpdatedAt      string   `json:"updated_at"`
+	ID             int64  `json:"id"`
+	SourceLanguage string `json:"source_language"`
+	TargetLanguage string `json:"target_language"`
+	SourceText     string `json:"source_text"`
+	TargetText     string `json:"target_text"`
+	// CreatedBy and UpdatedBy are who created the entry and who changed it
+	// last; "" when no person is recorded.
+	CreatedBy string   `json:"created_by"`
+	UpdatedBy string   `json:"updated_by"`
+	Score     *float64 `json:"score,omitempty"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at"`
+	// Status is confirmed (shared with every project) or pending (confirmed
+	// in a project that is not finished, offered only inside it).
+	Status string `json:"status"`
+	// ProjectID is the project that wrote the entry last; null for imports.
+	ProjectID *int64 `json:"project_id"`
 }
 
-// TMImport is the progress of one TMX import.
+// TMImport is the progress of one TMX or XLIFF import.
 type TMImport struct {
-	ID           int64   `json:"id"`
-	FileName     string  `json:"file_name"`
-	Status       string  `json:"status"`
-	TotalUnits   int32   `json:"total_units"`
-	Imported     int32   `json:"imported"`
-	Skipped      int32   `json:"skipped"`
-	ErrorMessage *string `json:"error_message"`
-	CreatedAt    string  `json:"created_at"`
-	UpdatedAt    string  `json:"updated_at"`
+	ID         int64  `json:"id"`
+	FileName   string `json:"file_name"`
+	Status     string `json:"status"`
+	TotalUnits int32  `json:"total_units"`
+	Imported   int32  `json:"imported"`
+	Skipped    int32  `json:"skipped"`
+	// OnConflict is what the import did with a unit whose source the TM held
+	// with another target: newest, existing, both or review.
+	OnConflict   string            `json:"on_conflict"`
+	Breakdown    TMImportBreakdown `json:"breakdown"`
+	ErrorMessage *string           `json:"error_message"`
+	CreatedAt    string            `json:"created_at"`
+	UpdatedAt    string            `json:"updated_at"`
+}
+
+// TMImportBreakdown splits an import's skipped units by reason, counts the
+// imported units that met a conflict, and counts the imported units in a
+// language pair the TM does not declare.
+type TMImportBreakdown struct {
+	Overwritten          int32            `json:"overwritten"`
+	KeptBoth             int32            `json:"kept_both"`
+	KeptExisting         int32            `json:"kept_existing"`
+	HeldForReview        int32            `json:"held_for_review"`
+	DuplicateInTM        int32            `json:"duplicate_in_tm"`
+	DuplicateInFile      int32            `json:"duplicate_in_file"`
+	NotConfirmed         int32            `json:"not_confirmed"`
+	NotConfirmedStatuses map[string]int32 `json:"not_confirmed_statuses"`
+	Locked               int32            `json:"locked"`
+	NoTranslation        int32            `json:"no_translation"`
+	NoSource             int32            `json:"no_source"`
+	Unreadable           int32            `json:"unreadable"`
+	Failed               int32            `json:"failed"`
+	FailedUnitIDs        []string         `json:"failed_unit_ids"`
+	OtherLanguagePairs   map[string]int32 `json:"other_language_pairs"`
 }
 
 func tmImportDTO(i db.TmImport) TMImport {
+	b := translationmemory.ParseImportBreakdown(i.Breakdown)
 	return TMImport{ID: i.ID, FileName: i.FileName, Status: i.Status, TotalUnits: i.TotalUnits, Imported: i.Imported,
-		Skipped: i.Skipped, ErrorMessage: i.ErrorMessage, CreatedAt: timestamp(i.CreatedAt), UpdatedAt: timestamp(i.UpdatedAt)}
+		Skipped: i.Skipped, OnConflict: i.OnConflict, ErrorMessage: i.ErrorMessage, CreatedAt: timestamp(i.CreatedAt), UpdatedAt: timestamp(i.UpdatedAt),
+		Breakdown: TMImportBreakdown{
+			Overwritten: b.Overwritten, KeptBoth: b.KeptBoth, KeptExisting: b.KeptExisting, HeldForReview: b.HeldForReview,
+			DuplicateInTM: b.DuplicateInTM, DuplicateInFile: b.DuplicateInFile,
+			NotConfirmed: b.NotConfirmed, NotConfirmedStatuses: nonNilCounts(b.NotConfirmedStatuses),
+			Locked: b.Locked, NoTranslation: b.NoTranslation, NoSource: b.NoSource, Unreadable: b.Unreadable,
+			Failed: b.Failed, FailedUnitIDs: sliceutil.NonNil(b.FailedUnitIDs),
+			OtherLanguagePairs: nonNilCounts(b.OtherLanguagePairs),
+		}}
+}
+
+// nonNilCounts is m, or an empty map when it is nil, so the field is an
+// object in JSON.
+func nonNilCounts(m map[string]int32) map[string]int32 {
+	if m == nil {
+		return map[string]int32{}
+	}
+	return m
 }
 
 // writeTMError maps a translation memory service error.
@@ -130,7 +183,7 @@ func (h Handlers) getTM(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := h.Queries.CountTMEntries(r.Context(), db.CountTMEntriesParams{TmID: tm.ID})
+	n, err := h.Queries.CountTMEntries(r.Context(), db.CountTMEntriesParams{TmID: tm.ID, Status: translationmemory.ConfirmedOnly})
 	if err != nil {
 		httputil.ServerError(w, "count", "TM entries")
 		return
@@ -167,9 +220,16 @@ func (h Handlers) listTMEntries(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	page := httputil.ParseCursor(r, listMaxLimit)
+	status, err := translationmemory.ParseEntryStatus(q.Get("status"))
+	if err != nil {
+		httputil.FieldError(w, http.StatusBadRequest, "status", err.Error())
+		return
+	}
 	res, err := h.TMs.ListEntries(r.Context(), tm.ID, translationmemory.EntryFilter{
+		Status:         status,
 		SourceLanguage: langcode.Normalize(q.Get("source_language")),
 		TargetLanguage: langcode.Normalize(q.Get("target_language")),
+		UpdatedBy:      q.Get("updated_by"),
 		Query:          strings.TrimSpace(q.Get("q")),
 		Cursor:         page.Cursor,
 		Limit:          page.Limit + 1, // +1 to detect has_more
@@ -182,7 +242,8 @@ func (h Handlers) listTMEntries(w http.ResponseWriter, r *http.Request) {
 	if res.Matches != nil {
 		writePage(w, res.Matches, page.Limit, func(e db.SearchTMEntriesCursorRow) int64 { return e.ID }, func(e db.SearchTMEntriesCursorRow) TMEntry {
 			out := TMEntry{ID: e.ID, SourceLanguage: e.SourceLanguage, TargetLanguage: e.TargetLanguage, SourceText: e.SourceText,
-				TargetText: e.TargetText, CreatedAt: timestamp(e.CreatedAt), UpdatedAt: timestamp(e.UpdatedAt)}
+				TargetText: e.TargetText, CreatedBy: e.CreatedBy, UpdatedBy: e.UpdatedBy, CreatedAt: timestamp(e.CreatedAt), UpdatedAt: timestamp(e.UpdatedAt),
+				Status: string(e.Status), ProjectID: e.ProjectID}
 			switch s := e.Score.(type) {
 			case float64:
 				out.Score = &s
@@ -194,9 +255,11 @@ func (h Handlers) listTMEntries(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writePage(w, res.Entries, page.Limit, func(e db.TranslationMemory) int64 { return e.ID }, func(e db.TranslationMemory) TMEntry {
+	writePage(w, res.Entries, page.Limit, func(r db.ListTMEntriesCursorRow) int64 { return r.TranslationMemory.ID }, func(r db.ListTMEntriesCursorRow) TMEntry {
+		e := r.TranslationMemory
 		return TMEntry{ID: e.ID, SourceLanguage: e.SourceLanguage, TargetLanguage: e.TargetLanguage, SourceText: e.SourceText,
-			TargetText: e.TargetText, CreatedAt: timestamp(e.CreatedAt), UpdatedAt: timestamp(e.UpdatedAt)}
+			TargetText: e.TargetText, CreatedBy: e.CreatedBy, UpdatedBy: e.UpdatedBy, CreatedAt: timestamp(e.CreatedAt), UpdatedAt: timestamp(e.UpdatedAt),
+			Status: string(e.Status), ProjectID: e.ProjectID}
 	})
 }
 

@@ -2,7 +2,6 @@ package parser
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +33,16 @@ var xlsxEntryPoints = map[string]func([]byte) error{
 		return err
 	},
 	"InspectXLSX": func(c []byte) error { _, err := InspectXLSX(c); return err },
+	"WithXLSXBook": func(c []byte) error {
+		return WithXLSXBook(context.Background(), c, "xlsx rows", func(b XLSXBook) error {
+			for _, err := range b.Rows("Sheet1") {
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	},
 }
 
 // xlsxCheckedEntryPoints run checkXLSX without opening the workbook: the
@@ -285,21 +294,19 @@ func TestCheckXLSX_AcceptsExcelGridEdges(t *testing.T) {
 	}
 }
 
-// excelize 2.11.0 panics (makeslice) on a zip64 size that overflows int64.
-// checkXLSX stops that file first, so this opens it with excelize directly to
-// prove recoverXLSX turns a real excelize panic into ErrXLSXMalformed.
+// recoverXLSX turns a real excelize panic (a Go runtime error, not the string
+// the entry-point test injects) into ErrXLSXMalformed. excelize panics on a
+// nil reader, so this opens one directly.
 func TestRecoverXLSX_TurnsExcelizePanicIntoError(t *testing.T) {
-	valid := buildXLSX(t, []string{"en", "fr"}, [][]string{{"Hello", "Bonjour"}})
-	crafted := withDeclaredSheetSize(t, valid, 1<<63)
-	open := func(c []byte) (err error) {
+	open := func([]byte) (err error) {
 		defer recoverXLSX(context.Background(), "xlsx", &err)
-		f, err := excelize.OpenReader(bytes.NewReader(c))
+		f, err := excelize.OpenReader(nil)
 		if err != nil {
 			return err
 		}
 		return f.Close()
 	}
-	err := callGuarded(t, open, crafted)
+	err := callGuarded(t, open, nil)
 	if !errors.Is(err, ErrXLSXMalformed) {
 		t.Fatalf("err = %v, want ErrXLSXMalformed", err)
 	}

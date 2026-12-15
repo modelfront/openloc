@@ -20,13 +20,14 @@ func TestDescribePath(t *testing.T) {
 		{"/settings", "settings"},
 		// The support team's pages are described.
 		{"/platform/orgs", "support team's Organizations page"},
-		{"/platform/issues", "support team's Reported issues queue"},
-		{"/platform/issues/12", "issue 12 in the support team's queue"},
+		// /platform/issues has no page description: it redirects to the tracker.
+		{"/platform/issues", ""},
+		{"/integrations-store", "OpenLoc Integration Store page"},
 		// The multi-file editor is described, never opened.
 		{"/projects/42/edit", "several files of project 42 opened together"},
 		// Unknown, malformed, or hostile paths yield NOTHING — no junk line.
 		{"/projects/42/jobs/7/edit/whatever", ""},
-		{"/platform/issues/12/extra", ""},
+		{"/platform/logs/extra", ""},
 		{"not-a-path", ""},
 		{"", ""},
 		{"/" + strings.Repeat("a", 400), ""},

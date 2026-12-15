@@ -1,6 +1,7 @@
 import { Search } from 'lucide-react'
-import type { TMLanguagePair } from '@/api'
+import type { TMEntryStatus, TMLanguagePair } from '@/api'
 import { ChoiceToggle } from '@/components/ui/choice-toggle'
+import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { LanguageCode } from '@/components/ui/language-code'
 import { SearchOptionsFields } from '@/components/SearchOptions'
@@ -14,18 +15,26 @@ interface Props {
   /** 'all' or an encodeLangPair key. */
   selectedPair: string
   onSelectPair: (key: string) => void
+  /** Undefined lists confirmed and pending entries alike. */
+  status?: TMEntryStatus
+  onStatusChange: (status: TMEntryStatus | undefined) => void
   search: TMEntrySearch
   /** The server's message for a search it refused. */
   serverSearchError: string | null
+  /** The labels the TM's entries were last edited under. */
+  editors?: string[]
+  /** '' for any editor, else one of `editors`. */
+  selectedEditor: string
+  onSelectEditor: (editor: string) => void
 }
 
 /**
- * The TM browser's filters on one row: the target-language choice, the search
- * field, and the search options, which wrap to the next line as a group when
- * the row runs out of room. The source language is shown once above the list,
- * so the choice only needs the target language.
+ * The TM browser's filters on one row: the target-language choice, the status,
+ * the last editor, the search field, and the search options, which wrap to the
+ * next line as a group when the row runs out of room. The source language is
+ * shown once above the list, so the choice only needs the target language.
  */
-export function TMEntryFilters({ langPairs, selectedPair, onSelectPair, search, serverSearchError }: Props) {
+export function TMEntryFilters({ langPairs, selectedPair, onSelectPair, status, onStatusChange, search, serverSearchError, editors, selectedEditor, onSelectEditor }: Props) {
   const searchError = search.draftInvalid ? 'Invalid regular expression' : serverSearchError
 
   return (
@@ -47,6 +56,30 @@ export function TMEntryFilters({ langPairs, selectedPair, onSelectPair, search, 
         // the checked segment's shadow inside the scroll box.
         className="max-w-full overflow-x-auto p-1"
         data-testid="tm-pair-filter"
+      />
+      <ChoiceToggle
+        size="sm"
+        aria-label="Entry status"
+        value={status ?? 'all'}
+        onChange={v => onStatusChange(v === 'all' ? undefined : v as TMEntryStatus)}
+        options={[
+          { value: 'all', label: 'All' },
+          { value: 'confirmed', label: 'Confirmed' },
+          { value: 'pending', label: 'Pending' },
+        ]}
+        data-testid="tm-status-filter"
+      />
+      <Combobox
+        aria-label="Edited by"
+        placeholder="Edited by"
+        searchPlaceholder="Search editors..."
+        value={selectedEditor}
+        onChange={onSelectEditor}
+        options={(editors ?? []).map(e => ({ value: e, label: e }))}
+        clearable
+        // The search field beside it is h-8; the row reads as one height.
+        className="w-56 h-8"
+        data-testid="tm-editor-filter"
       />
       {/* A fixed basis, not flex-1: the field holds 18rem, so a narrow row
           moves the options to the next line instead of squeezing the field. */}

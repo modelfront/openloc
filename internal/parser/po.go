@@ -70,9 +70,27 @@ func (e poEntry) units() []poUnit {
 	return units
 }
 
+// notes is the entry's extracted comment: its "#." lines, the comment the
+// developer wrote for translators. xgettext wraps one comment over several
+// lines, so they are one note.
+func (e poEntry) notes() []string {
+	var lines []string
+	for _, c := range e.comments {
+		if text, ok := strings.CutPrefix(c, "#."); ok {
+			lines = append(lines, strings.TrimSpace(text))
+		}
+	}
+	note := strings.TrimSpace(strings.Join(lines, "\n"))
+	if note == "" {
+		return nil
+	}
+	return []string{note}
+}
+
 func (p PO) Parse(content []byte) ([]Segment, error) {
 	var segments []Segment
 	for _, e := range parsePOEntries(string(content)) {
+		notes := e.notes()
 		for _, u := range e.units() {
 			srcPlain, srcRich := importString(u.source, p.PlainText)
 			tgtPlain, tgtRich := importString(u.msgstr.text, p.PlainText)
@@ -84,6 +102,7 @@ func (p PO) Parse(content []byte) ([]Segment, error) {
 				TargetRichText: tgtRich,
 				Position:       len(segments),
 				Context:        u.context,
+				Notes:          notes,
 			})
 		}
 	}

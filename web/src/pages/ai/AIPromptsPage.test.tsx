@@ -13,11 +13,12 @@ const listAIEngines = vi.fn()
 const listLanguages = vi.fn()
 const listCustomers = vi.fn()
 vi.mock('../../api', () => ({
+  getAppConfig: () => Promise.resolve({ llm_log: false }),
   listAIVendors: () => listAIVendors(),
   createVendorToken: vi.fn(), updateVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
   getMe: () => getMe(),
   listAIPrompts: () => listAIPrompts(),
-  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false }),
+  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false, document_preview: '', batch_segments: 10, batch_chars: 12000 }),
   listAIEngines: () => listAIEngines(),
   createAIPrompt: vi.fn(), updateAIPrompt: vi.fn(), deleteAIPrompt: vi.fn(),
   createAIEngine: vi.fn(), updateAIEngine: vi.fn(), deleteAIEngine: vi.fn(),

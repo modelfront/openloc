@@ -5,12 +5,10 @@ import type { ModelSettings } from './ai'
 //
 // An engine is a name plus language-routing rows. Each row maps a source
 // language + target languages either to a system prompt (+ optional segment
-// prompt + bad-output action) or to an installed extension's own review
+// prompt) or to an installed extension's own review
 // (system_prompt_id null). Each row carries its own {token_id, model, settings}.
 // The rows drive
 // AI-as-MT + QE+APE workflow-step execution.
-
-export type BadOutputAction = 'reject' | 'comment' | 'ignore'
 
 // An engine is used EITHER as an MT engine (settings MT assignment)
 // OR as a QE+APE workflow-step engine. Chosen at creation, immutable after.
@@ -20,10 +18,9 @@ export interface AIEngineRow {
   id?: number
   source_lang: string
   target_langs: string[]
-  // null ⇒ an extension row: no system prompt, segment prompt, or bad-output
-  // action. Derived from the token's vendor, not stored.
+  // null ⇒ an extension row: no system prompt or segment prompt. Derived from
+  // the token's vendor, not stored.
   system_prompt_id?: number | null
-  bad_output_action?: BadOutputAction | null
   // The row's own vendor connection. `token_id` picks the vendor + API key,
   // `model` must be in that vendor's catalog (an extension's is its id), and
   // `settings` are that model's parameters (none for an extension).
@@ -50,7 +47,7 @@ export interface AIEngine {
  * Why an engine cannot translate. Shared by MT and AI
  * engines, so a router flags either kind without caring which it is.
  *
- * '' = usable. 'disabled' = switched off. 'no_key' = the AI settings key it
+ * '' = usable. 'disabled' = switched off. 'no_key' = the provider key it
  * spent was deleted; the engine kept everything else.
  */
 export type UnusableReason = '' | 'disabled' | 'no_key'

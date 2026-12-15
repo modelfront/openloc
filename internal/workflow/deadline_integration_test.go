@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The deadline lives on the step assignment and is set via
@@ -22,7 +23,7 @@ func TestIntegrationSetStepDeadline(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DeadlineEditCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@deadline-edit.test", "pw")
 	project := testutil.SeedProject(t, q, tenant.ID, "Deadline Edit", "en", []string{"de"})
@@ -87,7 +88,7 @@ func TestIntegrationSetStepDeadline_AIStepRefused(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIDeadlineCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@ai-deadline.test", "pw")
 	project := testutil.SeedProject(t, q, tenant.ID, "AI Deadline", "en", []string{"de"})

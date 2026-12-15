@@ -151,7 +151,8 @@ describe('ManageLabelsDialog', () => {
       { id: 1, name: 'Country', in_use: true, values: [{ id: 10, value: 'Germany', in_use: true, project_count: 1 }] },
     ])
     renderDialog({ canDelete: true })
-    expect(await screen.findByTestId('label-delete-1')).toBeDisabled()
+    // Disabled but focusable, so the reason tooltip can still open.
+    expect(await screen.findByTestId('label-delete-1')).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('enables the bin once no remaining value is in use', async () => {

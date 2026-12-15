@@ -9,7 +9,7 @@ import (
 // and XML options its re-parses use; no snapshot is the defaults.
 func TestFileOptionsReadsFilterSnapshot(t *testing.T) {
 	snap := []byte(`{"id":7,"name":"Buttons","format":"html","builtin":false,"options":{"html":{"attributes":{"button":["aria-label"]},"meta_description":false,"skip_pre":true}}}`)
-	o, err := FileOptions(true, nil, nil, snap)
+	o, err := FileOptions(StoredFile{InlineHTML: true, FilterProfile: snap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,12 +19,12 @@ func TestFileOptionsReadsFilterSnapshot(t *testing.T) {
 	}
 
 	xmlSnap := []byte(`{"options":{"xml":{"inline_elements":["term"],"no_translate":[],"ref_elements":[],"ref_attributes":[],"skip_elements":["code"]}}}`)
-	if o, err = FileOptions(true, nil, nil, xmlSnap); err != nil || o.XML == nil || !reflect.DeepEqual(o.XML.SkipElements, []string{"code"}) {
+	if o, err = FileOptions(StoredFile{InlineHTML: true, FilterProfile: xmlSnap}); err != nil || o.XML == nil || !reflect.DeepEqual(o.XML.SkipElements, []string{"code"}) {
 		t.Errorf("xml snapshot: %+v, %v", o.XML, err)
 	}
 
 	for _, empty := range [][]byte{nil, []byte("null")} {
-		if o, err := FileOptions(true, nil, nil, empty); err != nil || o.HTML != nil || o.XML != nil {
+		if o, err := FileOptions(StoredFile{InlineHTML: true, FilterProfile: empty}); err != nil || o.HTML != nil || o.XML != nil {
 			t.Errorf("no snapshot (%q): html %v xml %v err %v, want the defaults", empty, o.HTML, o.XML, err)
 		}
 	}

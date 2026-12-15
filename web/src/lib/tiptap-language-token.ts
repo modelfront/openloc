@@ -4,8 +4,8 @@ import { cn } from '@/lib/utils'
 import type { JSONContent } from '@tiptap/core'
 
 /**
- * The `<source_lang>` / `<target_lang>` tokens a system prompt may carry,
- * rendered as chips inside the editable instruction field.
+ * The tokens a system prompt may carry — the job's languages, project and
+ * file — rendered as chips inside the editable instruction field.
  *
  * An atom node rather than styled text: a token is one thing. Arrow keys step
  * over it, Backspace removes the whole token, and no edit can leave half of
@@ -18,15 +18,36 @@ import type { JSONContent } from '@tiptap/core'
  * `<source_lang>` and never knows a chip existed.
  */
 
-/** The tokens the runtime substitutes. Mirrors `ai.TokenSourceLang` / `TokenTargetLang`. */
-export const LANGUAGE_TOKENS = ['<source_lang>', '<target_lang>'] as const
+/**
+ * The tokens the runtime substitutes. Mirrors the `ai.Token*` constants in Go.
+ * Ordered from the narrowest scope to the widest: job, file, project, then the
+ * project's domain and customer. The Insert row shows them in this order.
+ */
+export const PROMPT_TOKENS = [
+  '<source_lang>', '<target_lang>',
+  '<file_name>',
+  '<project_name>', '<project_description>', '<labels>',
+  '<domain>', '<customer>',
+] as const
 
-export type LanguageToken = (typeof LANGUAGE_TOKENS)[number]
+export type PromptToken = (typeof PROMPT_TOKENS)[number]
 
-const TOKEN_SPLIT = new RegExp(`(${LANGUAGE_TOKENS.join('|')})`, 'g')
+/** What each token becomes when the prompt runs, for its insert chip's tooltip. */
+export const PROMPT_TOKEN_HINTS: Record<PromptToken, string> = {
+  '<source_lang>': "Replaced with the job's source language, as a name and code — for example, English (en).",
+  '<target_lang>': "Replaced with the job's target language, as a name and code — for example, Austrian German (de-AT).",
+  '<file_name>': 'Replaced with the name of the file being translated.',
+  '<project_name>': "Replaced with the project's name.",
+  '<project_description>': "Replaced with the project's description. Empty when it has none.",
+  '<labels>': "Replaced with the project's labels, one \"Name: value\" line each.",
+  '<domain>': "Replaced with the project's domain. Empty when it has none.",
+  '<customer>': "Replaced with the project's customer. Empty when it has none.",
+}
 
-export function isLanguageToken(s: string): s is LanguageToken {
-  return (LANGUAGE_TOKENS as readonly string[]).includes(s)
+const TOKEN_SPLIT = new RegExp(`(${PROMPT_TOKENS.join('|')})`, 'g')
+
+export function isPromptToken(s: string): s is PromptToken {
+  return (PROMPT_TOKENS as readonly string[]).includes(s)
 }
 
 export const LanguageTokenNode = Node.create({
@@ -39,7 +60,7 @@ export const LanguageTokenNode = Node.create({
   addAttributes() {
     return {
       token: {
-        default: LANGUAGE_TOKENS[0],
+        default: PROMPT_TOKENS[0],
         parseHTML: el => el.getAttribute('data-language-token'),
         renderHTML: attrs => ({ 'data-language-token': attrs.token as string }),
       },
@@ -91,7 +112,7 @@ export function toDoc(text: string): JSONContent {
         continue
       }
       content.push(
-        isLanguageToken(part)
+        isPromptToken(part)
           ? { type: 'languageToken', attrs: { token: part } }
           : { type: 'text', text: part },
       )

@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"testing"
 
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Journey test: full PM flow for a saved analysis. Exercises HTTP POST →
@@ -61,7 +63,7 @@ func TestSavedAnalysis_FullJourney(t *testing.T) {
 
 	// ─── Step 1: POST /api/projects/{id}/analyses ───
 	enq := &fakeAPIEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 
 	createRec := testutil.DoRequest(t, router, http.MethodPost,
 		fmt.Sprintf("/api/projects/%d/analyses", project.ID),
@@ -114,9 +116,10 @@ func TestSavedAnalysis_FullJourney(t *testing.T) {
 	if row.Tm100Segments != 1 || row.Tm100Words != 5 || row.Tm100SegmentsAutoApproved != 1 {
 		t.Errorf("tm_100: want 1 seg / 5 words / 1 aa, got %d / %d / %d", row.Tm100Segments, row.Tm100Words, row.Tm100SegmentsAutoApproved)
 	}
-	// tm_65_84: seg2 (needs_review, 5 words)
-	if row.Tm6584Segments != 1 || row.Tm6584Words != 5 || row.Tm6584SegmentsAutoApproved != 0 {
-		t.Errorf("tm_65_84: want 1 seg / 5 words / 0 aa, got %d / %d / %d", row.Tm6584Segments, row.Tm6584Words, row.Tm6584SegmentsAutoApproved)
+	// 65–84%: seg2 (needs_review, 5 words), read from fuzzy_bands
+	fuzzy := storedFuzzyBands(t, row)
+	if i := analysisbands.Find(fuzzy, 65); i < 0 || fuzzy[i].Segments != 1 || fuzzy[i].Words != 5 || fuzzy[i].SegmentsAutoApproved != 0 {
+		t.Errorf("65–84%%: want 1 seg / 5 words / 0 aa, got %+v", fuzzy)
 	}
 	// new: seg3 (untranslated, 5 words)
 	if row.NewSegments != 1 || row.NewWords != 5 || row.NewSegmentsAutoApproved != 0 {

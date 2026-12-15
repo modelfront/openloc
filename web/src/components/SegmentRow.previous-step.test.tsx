@@ -16,7 +16,7 @@ import { SegmentRow } from './SegmentRow'
 import type { Segment, Translation } from '../api'
 
 const segment: Segment = {
-  id: 1, file_id: 11, source_text: 'Hello world', segment_key: null, position: 0, word_count: 2,
+  id: 1, file_id: 11, source_text: 'Hello world', segment_key: null, context: '', string_id: '', notes: [], file_notes: [], max_length: null, position: 0, word_count: 2,
 }
 const translation: Translation = {
   id: 99, segment_id: 1, target_language: 'de', status: 'needs_review', tm_match_percent: null,

@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The CAT editor sidebar's MT preview must reuse the MT the pipeline already
@@ -26,7 +27,7 @@ func TestIntegrationMTPreview_ReusesStoredMT(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MTPreviewStoredCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@mtpreview.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "MT Preview Project", "en", []string{"de"})

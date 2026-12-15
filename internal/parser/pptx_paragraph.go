@@ -83,6 +83,9 @@ type pptxParagraph struct {
 	base      string
 	basePiece int
 	sentences []pptxSentence
+	// ctype, when set, names a chip in place of chipCtype; a format whose
+	// run properties are not DrawingML sets it.
+	ctype func(piece pptxPiece) string
 }
 
 // pptxSentence is one segment of a paragraph.
@@ -125,19 +128,26 @@ func newPPTXParagraph(src string, p *xmlNode, seg *segmentation.Segmenter) (*ppt
 			raw = append(raw, pptxPiece{kind: pptxOpaque, node: c})
 		}
 	}
-	para.pieces = mergeRuns(raw)
-	para.layout()
-	if !hasWords(para.plain) {
+	return para.build(raw, seg)
+}
+
+// build merges the raw pieces, lays them out and splits the paragraph into
+// sentences. It returns nil when the paragraph has no text to translate.
+// IDML builds its paragraphs here too, from its own pieces.
+func (p *pptxParagraph) build(raw []pptxPiece, seg *segmentation.Segmenter) (*pptxParagraph, error) {
+	p.pieces = mergeRuns(raw)
+	p.layout()
+	if !hasWords(p.plain) {
 		return nil, nil
 	}
-	para.pickBase()
-	if err := para.split(seg); err != nil {
+	p.pickBase()
+	if err := p.split(seg); err != nil {
 		return nil, err
 	}
-	if len(para.sentences) == 0 {
+	if len(p.sentences) == 0 {
 		return nil, nil
 	}
-	return para, nil
+	return p, nil
 }
 
 // hasWords reports whether text holds a letter or a digit. Text without
@@ -291,16 +301,16 @@ func (p *pptxParagraph) sentence(rng TextRange) pptxSentence {
 				continue
 			}
 			sent.chips = append(sent.chips, s.piece)
-			fmt.Fprintf(&rich, `<g id="%d" ctype="%s">%s</g>`, len(sent.chips), p.chipCtype(piece), text)
+			fmt.Fprintf(&rich, `<g id="%d" ctype="%s">%s</g>`, len(sent.chips), p.chipCtypeOf(piece), text)
 		case pptxBreak:
 			sent.chips = append(sent.chips, s.piece)
 			fmt.Fprintf(&rich, `<x id="%d" ctype="lb"/>`, len(sent.chips))
 		case pptxField:
 			sent.chips = append(sent.chips, s.piece)
-			fmt.Fprintf(&rich, `<x id="%d" ctype="x-xml-fld"/>`, len(sent.chips))
+			fmt.Fprintf(&rich, `<x id="%d" ctype="%s"/>`, len(sent.chips), p.chipCtypeOf(piece))
 		default:
 			sent.chips = append(sent.chips, s.piece)
-			fmt.Fprintf(&rich, `<x id="%d" ctype="x-xml-%s"/>`, len(sent.chips), piece.node.name)
+			fmt.Fprintf(&rich, `<x id="%d" ctype="%s"/>`, len(sent.chips), p.chipCtypeOf(piece))
 		}
 	}
 	if len(sent.chips) > 0 {
@@ -309,10 +319,24 @@ func (p *pptxParagraph) sentence(rng TextRange) pptxSentence {
 	return sent
 }
 
-// chipCtype names what sets a chip's text apart from the base text, so the
-// editor can label the chip: bold, italic, underlined, a link, or a generic
-// span for anything else (colour, size, font).
+func (p *pptxParagraph) chipCtypeOf(piece pptxPiece) string {
+	if p.ctype != nil {
+		return p.ctype(piece)
+	}
+	return p.chipCtype(piece)
+}
+
+// chipCtype names a chip so the editor can label it. A field and an opaque
+// piece are named after their element. For text it names what sets the
+// chip apart from the base text: bold, italic, underlined, a link, or a
+// generic span for anything else (colour, size, font).
 func (p *pptxParagraph) chipCtype(piece pptxPiece) string {
+	switch piece.kind {
+	case pptxField:
+		return "x-xml-fld"
+	case pptxOpaque:
+		return "x-xml-" + piece.node.name
+	}
 	base := p.pieces[p.basePiece].rPr
 	if xmlChild(piece.rPr, "hlinkClick") != nil && xmlChild(base, "hlinkClick") == nil {
 		return "x-html-a"
@@ -404,26 +428,7 @@ func pptxRunText(src string, t *xmlNode) string {
 	if t == nil {
 		return ""
 	}
-	raw := src[t.innerStart:t.innerEnd]
-	var b strings.Builder
-	for {
-		i := strings.Index(raw, "<![CDATA[")
-		if i < 0 {
-			text, _ := xmlUnescape(raw)
-			b.WriteString(text)
-			return b.String()
-		}
-		text, _ := xmlUnescape(raw[:i])
-		b.WriteString(text)
-		raw = raw[i+len("<![CDATA["):]
-		j := strings.Index(raw, "]]>")
-		if j < 0 {
-			b.WriteString(raw)
-			return b.String()
-		}
-		b.WriteString(raw[:j])
-		raw = raw[j+len("]]>"):]
-	}
+	return xmlPlainText(src[t.innerStart:t.innerEnd])
 }
 
 // elementPrefix returns the namespace prefix of a start tag, with its colon:

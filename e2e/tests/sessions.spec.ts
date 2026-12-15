@@ -24,11 +24,11 @@ test("signing in as another user loads no page, and the page calls the API as th
   expect((await me.json()).data.email).toBe(SEED_LINGUIST_EMAIL);
   // The app's own first call carries the stored token, not only the cookie.
   const loaded = page.waitForResponse(r => r.url().endsWith("/api/auth/me"));
-  await page.goto("/issues");
+  await page.goto("/settings");
   const res = await loaded;
   expect(await res.request().headerValue("authorization"), "the page sends the session's token").toBe(`Bearer ${token}`);
   expect((await res.json()).data.email, "the page signs in as the user").toBe(SEED_LINGUIST_EMAIL);
-  await expect(page.getByTestId("issues-report")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 });
 
 test("the session's context closes after the test, with its trace export there", async ({ browser }) => {

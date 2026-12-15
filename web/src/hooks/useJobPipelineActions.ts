@@ -1,13 +1,14 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import { applyJobMT, runJobAIStep, applyJobTM, rerunJob, skipJobAIStep, stopJob } from '../api'
+import { applyJobMT, runJobAIStep, applyJobTM, rerunJob, skipJobAIStep, stopJob, type UserProfile } from '../api'
 import { mergeApplyResponses, type ApplyPhaseResponse } from '../api/analytics'
 import { useMutationWithToast } from './use-mutation-with-toast'
 import { invalidateJobContext } from '../lib/query-invalidation'
 import { queryKeys } from '../lib/query-keys'
 import { mapChunks, warnHeldSkipped } from '../lib/segment-bulk'
 import { handleTaskReopened, taskLockFailure } from '../lib/task-edit'
+import { skippedText, type AIRunSummary } from '../lib/ai-run-summary'
 
 // Owner of the phase-apply mutations (Apply TM / Apply MT / re-run QE+APE
 // AI step), the Re-run of a failed job's automation, and the cooperative Stop
@@ -18,21 +19,37 @@ import { handleTaskReopened, taskLockFailure } from '../lib/task-edit'
 // A synchronous apply resolves with `stopped: true` when the run was stopped
 // mid-way; the segments translated before the stop are kept.
 const STOPPED_MSG = 'Stopped — translated segments are kept'
+const WAITING_MSG = "Today's allowance of the plan is used — the rest runs by itself tomorrow (UTC)"
+const TEST_ORG_WAITING_MSG = "The test organization's words of this month are used — the rest runs by itself next month (UTC)"
+
+/** "AI step complete: 17 sent, 112 skipped" — the history and the task say why. */
+export function aiStepDoneMessage(summary?: AIRunSummary): string {
+  if (!summary) return 'AI step complete'
+  const skipped = summary.skipped.reduce((n, s) => n + s.count, 0)
+  return `AI step complete: ${summary.sent.toLocaleString()} sent, ${skipped.toLocaleString()} skipped`
+}
+
+/** "Nothing sent: 88 approved (File import), 23 empty" — why a run sent nothing. */
+export function aiStepEmptyMessage(summary?: AIRunSummary): string {
+  const why = summary ? skippedText(summary.skipped) : ''
+  return why ? `Nothing sent: ${why}` : 'No segments to score'
+}
 
 export function useJobPipelineActions(jobId: number, projectId: number) {
   const queryClient = useQueryClient()
 
-  // A stopped run and an empty one get an info notice instead of the success
+  // A stopped run, a waiting one and an empty one get an info notice instead of the success
   // toast, so `successMessage` returns null for them.
   const afterApply = (data: ApplyPhaseResponse, emptyMsg: string) => {
     invalidateJobContext(queryClient, projectId, jobId)
     if (data?.task_reopened) handleTaskReopened(queryClient, projectId, jobId)
     if (data?.stopped) toast.info(STOPPED_MSG)
+    else if (data?.waiting) toast.info(queryClient.getQueryData<UserProfile>(queryKeys.auth.me)?.test_of != null ? TEST_ORG_WAITING_MSG : WAITING_MSG)
     else if (data?.skip_reason === 'no_segments') toast.info(emptyMsg)
     warnHeldSkipped(data?.held)
   }
   const applied = (data: ApplyPhaseResponse, successMsg: string) =>
-    data?.stopped || data?.skip_reason === 'no_segments' ? null : successMsg
+    data?.stopped || data?.waiting || data?.skip_reason === 'no_segments' ? null : successMsg
 
   // Errors show the backend message verbatim. Backend 4xx responses carry
   // user-facing text ("No MT engine configured for en → de — add one
@@ -78,8 +95,8 @@ export function useJobPipelineActions(jobId: number, projectId: number) {
   const runAIStep = useMutationWithToast({
     mutationKey: runRequest,
     mutationFn: () => runJobAIStep(jobId),
-    successMessage: data => applied(data, 'AI step complete'),
-    onSuccess: data => afterApply(data, 'No segments to score'),
+    successMessage: data => applied(data, aiStepDoneMessage(data.summary)),
+    onSuccess: data => afterApply(data, aiStepEmptyMessage(data.summary)),
     ...failure,
   })
 

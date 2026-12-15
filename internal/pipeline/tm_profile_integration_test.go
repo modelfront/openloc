@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -46,7 +47,7 @@ func TestIntegrationTranslateFile_LinkedTMProfileDrivesMatching(t *testing.T) {
 	}
 	testutil.LinkTMProfile(t, q, project.SettingsProfileID, tp.ID)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}

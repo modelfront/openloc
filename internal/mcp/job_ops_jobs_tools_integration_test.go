@@ -5,6 +5,7 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -213,7 +214,7 @@ func TestIntegrationMCPWorkflowStepTools(t *testing.T) {
 }
 
 func TestIntegrationMCPApplyTMFindReplaceAndClearJob(t *testing.T) {
-	f := newFixture(t)
+	f := newFixtureWithTMSearch(t, nil)
 	tm := seedWriteTM(t, f)
 	if _, err := f.q.InsertTM(context.Background(), db.InsertTMParams{
 		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "de",
@@ -374,23 +375,34 @@ func TestIntegrationMCPJobReadTools(t *testing.T) {
 	if exp.DownloadPath != "/api/jobs/"+itoa(f.jobA.ID)+"/export?format=xliff" || exp.Filename != "alpha_de.xlf" {
 		t.Errorf("unexpected export link: %+v", exp)
 	}
+	if isErr, text := callTool(t, s, "openloc_export_job", map[string]any{"job_id": f.jobA.ID, "format": "sdlxliff"}, &exp); isErr {
+		t.Fatalf("export_job sdlxliff: %s", text)
+	}
+	if exp.DownloadPath != "/api/jobs/"+itoa(f.jobA.ID)+"/export?format=sdlxliff" || exp.Filename != "alpha_de.sdlxliff" {
+		t.Errorf("unexpected SDLXLIFF export link: %+v", exp)
+	}
+	for format, name := range map[string]string{"review_docx": "alpha_de_review.docx", "review_xlsx": "alpha_de_review.xlsx"} {
+		if isErr, text := callTool(t, s, "openloc_export_job", map[string]any{"job_id": f.jobA.ID, "format": format}, &exp); isErr {
+			t.Fatalf("export_job %s: %s", format, text)
+		}
+		if exp.DownloadPath != "/api/jobs/"+itoa(f.jobA.ID)+"/export?format="+format || exp.Filename != name {
+			t.Errorf("unexpected %s export link: %+v", format, exp)
+		}
+	}
 	if isErr, _ := callTool(t, s, "openloc_export_job", map[string]any{"job_id": f.jobA.ID, "format": "pdf"}, nil); !isErr {
 		t.Error("an unknown export format was accepted")
 	}
 
+	// No saved analysis counts the job yet.
 	var analysis struct {
-		JobID    int64 `json:"job_id"`
-		Analysis struct {
-			Total struct {
-				Segments int `json:"segments"`
-			} `json:"total"`
-		} `json:"analysis"`
+		JobID     int64           `json:"job_id"`
+		Breakdown json.RawMessage `json:"breakdown"`
 	}
 	if isErr, text := callTool(t, s, "openloc_get_job_analysis", map[string]any{"job_id": f.jobA.ID}, &analysis); isErr {
 		t.Fatalf("get_job_analysis: %s", text)
 	}
-	if analysis.Analysis.Total.Segments != 3 {
-		t.Errorf("want 3 segments in the analysis, got %+v", analysis)
+	if analysis.JobID != f.jobA.ID || string(analysis.Breakdown) != "null" {
+		t.Errorf("want job %d with no analysis, got %+v", f.jobA.ID, analysis)
 	}
 
 	// preview_mt needs a segment of this job or free text.

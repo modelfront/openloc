@@ -1,24 +1,37 @@
 package file
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"openloc/internal/analysis"
 	"openloc/internal/auth"
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/logging"
+	"openloc/internal/notification"
 	"openloc/internal/parser"
 	"openloc/internal/pipeline"
+	"openloc/internal/planlimit"
 	projectsvc "openloc/internal/project"
 	"openloc/internal/projectevents"
 	"openloc/internal/taskedit"
+	"openloc/internal/workflow"
 )
 
-const segmentBatchSize = 500 // 500 rows * 5 cols = 2500 params (PG limit: 65535)
+// segmentBatchSize rows of segmentInsertCols params stay far under
+// Postgres's 65535-parameter limit.
+const (
+	segmentBatchSize  = 500
+	segmentInsertCols = 11
+)
 
 const MaxUploadSize = 50 << 20 // 50 MB
 
@@ -38,11 +51,21 @@ type Handler struct {
 	queries          db.Querier
 	pool             *pgxpool.Pool
 	storage          BlobStore
-	enqueuer         TaskEnqueuer      // nil if async processing is not available
-	aiEnqueuer       AIStepEnqueuer    // nil if async processing is not available
-	analysisEnqueuer analysis.Enqueuer // nil skips auto-analysis-on-upload
-	guard            *taskedit.Guard   // checks XLIFF re-import against the job's current task
+	enqueuer         TaskEnqueuer                              // nil if async processing is not available
+	aiEnqueuer       AIStepEnqueuer                            // nil if async processing is not available
+	analysisEnqueuer analysis.Enqueuer                         // nil skips auto-analysis-on-upload
+	guard            *taskedit.Guard                           // checks XLIFF re-import against the job's current task
+	notify           func(context.Context, notification.Event) // nil drops the vendor notices
+	views            *workflow.Service                         // queues the cancel of a deleted file's views; nil leaves them to the sweep
+	limits           planlimit.Checker                         // refuses a new file the plan's storage has no room for; nil limits nothing
 }
+
+// SetPlanLimits makes Ingest refuse a new file that does not fit in the
+// storage of the organization's plan.
+func (h *Handler) SetPlanLimits(c planlimit.Checker) { h.limits = c }
+
+// SetViews lets a file delete queue the cancel of the views the file is in.
+func (h *Handler) SetViews(w *workflow.Service) { h.views = w }
 
 // NewHandler takes the store as an interface so a nil *Storage never becomes a
 // non-nil BlobStore holding nil — callers pass an untyped nil for "no storage".
@@ -50,9 +73,31 @@ func NewHandler(q db.Querier, pool *pgxpool.Pool, s BlobStore, enqueuer TaskEnqu
 	return &Handler{queries: q, pool: pool, storage: s, enqueuer: enqueuer, guard: taskedit.New(q, pool)}
 }
 
+// NewWiredHandler is NewHandler with the optional enqueuers wired from
+// enqueuer when it provides them: the production enqueuer (*worker.Enqueuer)
+// also enqueues predict-on-start and auto-analysis-on-upload; a nil or
+// pipeline-only enqueuer skips them. notify sends an upload's notices (a
+// vendor whose queue the new tasks enter); every place that ingests files
+// passes one, and nil sends none.
+func NewWiredHandler(q db.Querier, pool *pgxpool.Pool, s BlobStore, enqueuer TaskEnqueuer, notify func(context.Context, notification.Event)) *Handler {
+	h := NewHandler(q, pool, s, enqueuer)
+	h.SetNotifier(notify)
+	if e, ok := enqueuer.(AIStepEnqueuer); ok {
+		h.SetAIStepEnqueuer(e)
+	}
+	if e, ok := enqueuer.(analysis.Enqueuer); ok {
+		h.SetAnalysisEnqueuer(e)
+	}
+	return h
+}
+
 // SetAIStepEnqueuer wires the QE+APE predict-on-start enqueuer for the upload
 // path. Optional — nil skips the auto-predict on first-step AI.
 func (h *Handler) SetAIStepEnqueuer(e AIStepEnqueuer) { h.aiEnqueuer = e }
+
+// SetNotifier wires the notices an upload sends: a vendor whose queue the new
+// tasks enter is told. Optional — nil sends none.
+func (h *Handler) SetNotifier(n func(context.Context, notification.Event)) { h.notify = n }
 
 // SetAnalysisEnqueuer wires auto-analysis-on-upload for the upload path.
 // On projects with no pretranslate enabled, jobs are analysis-ready
@@ -78,8 +123,9 @@ func (h *Handler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 // Upload reads a multipart upload for the {projectID} route param and ingests
 // it. The project is looked up first so a foreign id is a 404 whatever the
 // body; the rest is Ingest. An optional `xlsx_layout` field carries the
-// column layout of an Excel workbook. It has written the error response when
-// ok is false.
+// column layout of an Excel workbook, an optional `xml_limit` field where a
+// generic XML file stores its character limit. It has written the error
+// response when ok is false.
 func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) (IngestResult, bool) {
 	up, ok := h.readUpload(w, r)
 	if !ok {
@@ -94,6 +140,11 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) (IngestResult, 
 		}
 		layout = l
 	}
+	xmlLimit, err := ParseXMLLimit(r.FormValue("xml_limit"))
+	if err != nil {
+		httputil.BadRequest(w, "The character limit is not valid JSON.")
+		return IngestResult{}, false
+	}
 	filterID, err := formID(r, "filter_profile_id")
 	if err != nil {
 		httputil.BadRequest(w, "invalid filter_profile_id")
@@ -102,6 +153,7 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) (IngestResult, 
 	res, err := h.Ingest(r.Context(), up.project, up.filename, up.content, IngestOptions{
 		Analyze:         r.FormValue("analyze") == "true",
 		XLSXLayout:      layout,
+		XMLLimit:        xmlLimit,
 		FilterProfileID: filterID,
 	})
 	if err != nil {
@@ -227,13 +279,41 @@ func (h *Handler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.queries.DeleteFileTenant(r.Context(), db.DeleteFileTenantParams{
-		ID:       id,
-		TenantID: tenantID,
+	// A filtered view in progress the file is in is cancelled: marked in the
+	// delete's transaction, its other files put back in the background once
+	// it commits.
+	// The file's jobs are locked first, as a step advance locks its job
+	// before the view, so the two never wait on each other.
+	var jobIDs []int64
+	if fetchErr == nil { // the file is the tenant's
+		jobs, err := h.queries.ListJobsByFile(r.Context(), id)
+		if err != nil {
+			httputil.ServerError(w, "delete", "file")
+			return
+		}
+		for _, j := range jobs {
+			jobIDs = append(jobIDs, j.ID)
+		}
+	}
+	var views []int64
+	if err := database.InJobsTx(r.Context(), h.pool, tenantID, jobIDs, func(_ pgx.Tx, q db.Querier) error {
+		var err error
+		if views, err = workflow.MarkFileViewsCancelling(r.Context(), q, tenantID, id); err != nil {
+			return err
+		}
+		return q.DeleteFileTenant(r.Context(), db.DeleteFileTenantParams{ID: id, TenantID: tenantID})
 	}); err != nil {
+		// A filtered view that cannot be cancelled says why; anything else is ours.
+		var refused *httputil.ClientError
+		if errors.As(err, &refused) {
+			httputil.BadRequest(w, refused.Error())
+			return
+		}
+		logging.Error(r.Context(), err, "file delete failed", "file-delete-failed", logging.FileID(id))
 		httputil.ServerError(w, "delete", "file")
 		return
 	}
+	h.views.QueueDeleteCancels(r.Context(), tenantID, views)
 	if fetchErr == nil {
 		actorID, actorName := projectevents.ActorFromContext(r.Context())
 		projectevents.Emit(r.Context(), h.queries, projectevents.Event{
@@ -257,7 +337,7 @@ func (h *Handler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		// this moves to just after the deleted_at write,
 		// the soft delete must propagate to the file's jobs, and the restore
 		// path needs a call of its own.
-		projectsvc.Reevaluate(r.Context(), h.queries, tenantID, oldFile.ProjectID)
+		projectsvc.Reevaluate(r.Context(), h.pool, tenantID, oldFile.ProjectID)
 	}
 	httputil.NoContent(w)
 }

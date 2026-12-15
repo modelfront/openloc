@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { login, authHeaders, createIsolatedCATJob, seedDrafts, lockTranslationViaAPI, segmentEditor } from "./helpers";
+import { login, authHeaders, createIsolatedCATJob, seedDrafts, lockTranslationViaAPI, segmentEditor, deleteProjectForGood } from "./helpers";
 
 // Up and Down in the translation move between lines of a segment, and from
 // its first or last line into the segment above or below, with the cursor at
@@ -39,8 +39,7 @@ async function clickLine(page: Page, line: "first" | "last", dx: number) {
 
 /** Opens the first row with a click at the start of its closed translation,
  *  which puts the caret there. A second click right after opening can be
- *  undone by ProseMirror's focus write-back (docs/internal/testing.md, "A text
- *  selection made right after activating a segment is gone by the next step"). */
+ *  undone by ProseMirror's focus write-back. */
 async function openAtLineStart(page: Page) {
   const box = (await page.getByTestId("segment-target-box").first().boundingBox())!;
   await page.mouse.click(box.x + 2, box.y + 12);
@@ -65,7 +64,7 @@ test.describe("Arrow keys between segments", () => {
 
   test.afterEach(async ({ request, page }) => {
     const headers = await authHeaders(page).catch(() => ({}));
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 
@@ -206,6 +205,9 @@ test.describe("Arrow keys between segments", () => {
     await expect(openSource).toHaveText(LINES[1]);
     await page.keyboard.press("Tab");
     await expect(openSource).toHaveText(LINES[2]);
+    // An editable row takes Shift+Tab in its editor, which gets focus a moment
+    // after the row opens; a key pressed before that is lost.
+    await expect(segmentEditor(page).first()).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(openSource).toHaveText(LINES[1]);
     await page.keyboard.press("Shift+Tab");

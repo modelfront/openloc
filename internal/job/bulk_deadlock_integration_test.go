@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationJobBulkWrites_QueueBehindStepChange pins that a job's
@@ -44,7 +45,7 @@ func TestIntegrationJobBulkWrites_QueueBehindStepChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, q, cleanup := testutil.SetupTestDB(t)
 			defer cleanup()
-			router := testutil.NewTestRouter(pool)
+			router := apptest.NewTestRouter(pool)
 			j := testutil.SeedRecountJob(t, pool, q, "JobDeadlockCo", 3)
 			ids := j.IDs
 

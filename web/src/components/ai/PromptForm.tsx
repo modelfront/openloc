@@ -3,9 +3,9 @@ import { useGuideReveal } from '@/lib/guide-reveal'
 import { useForm, useWatch, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Copy } from 'lucide-react'
-import type { AIPromptWithAdditions, AIPromptInput, EnginePurpose } from '../../api'
+import type { AIPromptWithAdditions, AIPromptInput, DocumentContextMode, EnginePurpose } from '../../api'
 import { Button } from '@/components/ui/button'
+import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { FormField } from '@/components/ui/form-field'
 import { Input } from '@/components/ui/input'
 import { Chip, chipVariants } from '@/components/ui/chip'
@@ -15,9 +15,10 @@ import { MODE_FLAGS, MODE_LABELS, MODE_DESCRIPTIONS, flagsToMode, defaultPromptN
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { PromptFormats } from './PromptFormats'
 import { TokenTextField, type TokenTextFieldHandle } from './TokenTextField'
-import { LANGUAGE_TOKENS } from '@/lib/tiptap-language-token'
+import { PROMPT_TOKENS, PROMPT_TOKEN_HINTS } from '@/lib/tiptap-language-token'
 import { ModeCards } from './mode-cards'
-import { SegmentContextField } from './segment-context'
+import { DocumentContextFields, SegmentContextField } from './segment-context'
+import { DEFAULT_NEIGHBOR_COUNT } from './document-context-slider'
 import { LanguageAdditionsField, isCompleteAddition, isUntouchedAddition, type LanguageAdditionRow } from './LanguageAdditionsField'
 import { LanguageCode } from '@/components/ui/language-code'
 import { useScrollToError } from '../../hooks/useScrollToError'
@@ -78,6 +79,10 @@ const promptSchema = z.object({
   prompt_text: z.string().min(1, 'Prompt text is required'),
   mode: z.enum(['qe', 'qe_ape', 'ape', 'comment', 'mt']),
   segment_context: z.array(z.string()),
+  document_context: z.enum(['none', 'neighbors', 'file']),
+  // Bounds mirror segmentprompt.Context.Normalize in Go.
+  neighbor_count: z.number({ message: 'Enter a number' }).int().min(1, 'At least 1').max(10, 'At most 10'),
+  tm_match_limit: z.number({ message: 'Enter a number' }).int().min(1, 'At least 1').max(5, 'At most 5'),
   // An addition needs a target language plus text. A row left completely alone
   // is someone who changed their mind and is dropped on submit; anything in
   // between is rejected, because a rule with no language would apply to every
@@ -92,6 +97,12 @@ const promptSchema = z.object({
 })
 
 type PromptFormValues = z.infer<typeof promptSchema>
+
+// The stored column is free text to the generated type; anything unknown reads
+// as none, which is what the server sends for it.
+function toDocumentMode(v: string | undefined): DocumentContextMode {
+  return v === 'neighbors' || v === 'file' ? v : 'none'
+}
 
 // Assistant anchors (internal/chat/pages_registry.go): the MT and AI prompt
 // pages share this form, and each page has its own anchor ids.
@@ -141,6 +152,10 @@ export function PromptForm({
       // A new prompt starts with the TM match on: it is the context that most
       // often decides a verdict, and the built-in templates ship with it.
       segment_context: initial?.segment_context ?? ['tm_match'],
+      // A new prompt starts in the middle of the document-context slider.
+      document_context: initial ? toDocumentMode(initial.document_context) : 'neighbors',
+      neighbor_count: initial ? initial.neighbor_count || 2 : DEFAULT_NEIGHBOR_COUNT,
+      tm_match_limit: initial?.tm_match_limit || 1,
       // A duplicate carries the source prompt's additions — they are part of
       // what makes it worth copying.
       language_additions: initial?.language_additions ?? [],
@@ -148,7 +163,7 @@ export function PromptForm({
   })
   useScrollToError(errors)
 
-  const [mode, segmentContext, languageAdditions] = useWatch({ control, name: ['mode', 'segment_context', 'language_additions'] })
+  const [mode, segmentContext, languageAdditions, documentContext, neighborCountValue] = useWatch({ control, name: ['mode', 'segment_context', 'language_additions', 'document_context', 'neighbor_count'] })
   // The array-level refine message. Kept in a variable because it drives two
   // things: the field's own error slot, and forcing the disclosure open — a
   // validation message inside a collapsed panel is a form that refuses to
@@ -186,6 +201,9 @@ export function PromptForm({
       prompt_text: data.prompt_text.trim(),
       ...MODE_FLAGS[data.mode],
       segment_context: data.segment_context,
+      document_context: data.document_context,
+      neighbor_count: data.neighbor_count,
+      tm_match_limit: data.tm_match_limit,
       // Drop the rows the author opened and left alone; the schema already
       // rejected the partly-filled ones.
       language_additions: data.language_additions
@@ -196,7 +214,7 @@ export function PromptForm({
 
   // Saved prompts keep their type as a label.
   const modeChip = (
-    <Chip title={MODE_DESCRIPTIONS[mode]} className="shrink-0">{MODE_LABELS[mode]}</Chip>
+    <Chip tooltip={MODE_DESCRIPTIONS[mode]} className="shrink-0">{MODE_LABELS[mode]}</Chip>
   )
 
   return (
@@ -264,7 +282,7 @@ export function PromptForm({
               <TooltipProvider delay={200}>
                 <div className="mt-1 flex flex-wrap items-center gap-1">
                 <span className="text-[10px] text-muted-foreground">Insert</span>
-                {LANGUAGE_TOKENS.map(p => (
+                {PROMPT_TOKENS.map(p => (
                   <Tooltip key={p}>
                     <TooltipTrigger
                       type="button"
@@ -278,8 +296,7 @@ export function PromptForm({
                       {p}
                     </TooltipTrigger>
                     <TooltipContent className="max-w-xs" data-testid="ai-prompt-placeholder-hint">
-                      Replaced with the job's {p === '<source_lang>' ? 'source' : 'target'} language when the prompt runs,
-                      as a name and code — for example, {p === '<source_lang>' ? 'English (en)' : 'Austrian German (de-AT)'}.
+                      {PROMPT_TOKEN_HINTS[p]}
                     </TooltipContent>
                   </Tooltip>
                 ))}
@@ -323,20 +340,41 @@ export function PromptForm({
                 onChange={field.onChange}
                 readOnly={readOnly}
                 revealAnchor={guide.context}
+                documentContext={documentContext}
+                documentFields={
+                  <DocumentContextFields
+                    mode={documentContext}
+                    neighbors={neighborCountValue}
+                    onChange={(next, n) => {
+                      setValue('document_context', next, { shouldDirty: true })
+                      if (n) setValue('neighbor_count', n, { shouldDirty: true, shouldValidate: true })
+                    }}
+                    readOnly={readOnly}
+                    error={errors.neighbor_count?.message}
+                    outputMode={mode}
+                    segmentContext={field.value}
+                  />
+                }
+                tmMatchLimit={field.value.includes('tm_match') && (
+                  <FormField className="w-44" label="TM matches per segment" error={errors.tm_match_limit?.message}>
+                    <Input type="number" min={1} max={5} step={1} disabled={readOnly}
+                      {...register('tm_match_limit', { valueAsNumber: true })} data-testid="ai-prompt-tm-match-limit" />
+                  </FormField>
+                )}
               />
             )}
           />
         </div>
 
         <div data-guide={guide.schema}>
-          <PromptFormats mode={mode} segmentContext={segmentContext} revealAnchor={guide.schema} />
+          <PromptFormats mode={mode} segmentContext={segmentContext} documentContext={documentContext} revealAnchor={guide.schema} />
         </div>
 
       </div>}
 
       {typeChosen && <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
         {readOnly && onDuplicate && (
-          <Button type="button" variant="outline" onClick={onDuplicate} startIcon={<Copy />} data-testid="ai-prompt-duplicate-form">Duplicate</Button>
+          <DuplicateButton withText type="button" onClick={onDuplicate} data-testid="ai-prompt-duplicate-form" />
         )}
         <Button type="button" variant="outline" onClick={onCancel}>{readOnly ? 'Back' : 'Cancel'}</Button>
         {!readOnly && (

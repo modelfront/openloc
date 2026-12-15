@@ -25,6 +25,12 @@ describe('RawMTPane', () => {
     expect(onPickRouter).toHaveBeenCalledTimes(1)
   })
 
+  it("shows the logos of the MT router's engines after its name, read only too", () => {
+    renderPane({ mtRouterName: 'Default MT router', mtRouterEngines: [{ provider: 'deepl', name: 'DeepL' }], plain: true })
+    expect(screen.getByTestId('raw-mt-pretranslation')).toHaveTextContent('Default MT router')
+    expect(screen.getByRole('img', { name: 'DeepL' })).toBeInTheDocument()
+  })
+
   it('says so when there is no router yet', () => {
     renderPane({ mtRouterName: null })
     expect(screen.getByTestId('raw-mt-router-link')).toHaveTextContent('No MT router yet')

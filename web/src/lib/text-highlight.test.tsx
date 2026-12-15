@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
 import { highlightText, HIGHLIGHT_TINT } from './text-highlight'
+import { wholeWordRegex } from './regex'
 
 describe('highlightText', () => {
   it('returns plain string when term is empty', () => {
@@ -45,5 +46,12 @@ describe('highlightText', () => {
     const { container } = render(<>{highlightText('Hello world', 'world')}</>)
     const mark = container.querySelector('mark')
     expect(mark?.className).toContain(HIGHLIGHT_TINT)
+  })
+
+  it('with a whole-word pattern, marks the word but not the same letters inside other words', () => {
+    const { container } = render(<>{highlightText('Chin up, watching the machine, chin.', wholeWordRegex('chin')!)}</>)
+    const marks = [...container.querySelectorAll('mark')].map(m => m.textContent)
+    expect(marks).toEqual(['Chin', 'chin'])
+    expect(container.textContent).toBe('Chin up, watching the machine, chin.')
   })
 })

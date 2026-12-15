@@ -1,5 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { notifyManager } from '@tanstack/react-query'
+import { afterAll, vi } from 'vitest'
+import { waitForEditorDestroys } from './editor-teardown'
 
 // ─── Web Storage polyfill ─────────────────────────────────────────────────
 //
@@ -131,3 +133,22 @@ if (typeof globalThis.IntersectionObserver === 'undefined') {
 // whichever file ran last. A microtask always runs before teardown; it stays
 // asynchronous, so no update lands in the middle of a render.
 notifyManager.setScheduler(queueMicrotask)
+
+// ─── Tiptap editors destroyed before teardown ─────────────────────────────
+// Each file waits for the editors its last test unmounted (see
+// editor-teardown.ts). Under fake timers Tiptap's timer never fires, so there
+// is nothing to wait for, and a real-time wait would hang.
+afterAll(async () => {
+  if (vi.isFakeTimers()) return
+  await waitForEditorDestroys()
+})
+
+// ─── Name regex worker ────────────────────────────────────────────────────
+//
+// jsdom has no Worker: the name regex search runs in the inline stand-in. A
+// test that needs another one (a stuck worker) sets it with
+// vi.mocked(createNameRegexWorker).mockImplementation(...).
+vi.mock('../lib/name-regex-worker', async () => {
+  const { InlineNameRegexWorker } = await import('./inline-name-regex-worker')
+  return { createNameRegexWorker: vi.fn(() => new InlineNameRegexWorker()) }
+})

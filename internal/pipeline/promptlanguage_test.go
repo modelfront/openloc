@@ -41,7 +41,7 @@ func runLLMStepWithAdditions(t *testing.T, targetLang string, setup func(*mockQu
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{targetLang})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, targetLang, "qe", "LLM QE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, targetLang, "qe", "LLM QE", "openai")
 	setup(mq)
 
 	mtText := "Hallo"

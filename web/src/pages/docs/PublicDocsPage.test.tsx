@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   getDocPage: vi.fn(),
   searchDocs: vi.fn(),
   getAppConfig: vi.fn(),
+  getMe: vi.fn(),
 }))
 
 vi.mock('@/api', async () => {
@@ -46,6 +47,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   api.getDocsTree.mockResolvedValue(tree)
   api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: false, docs_url: '' })
+  api.getMe.mockResolvedValue({ tenant_id: 1, tenant_name: 'Acme' })
 })
 
 describe('PublicDocsPage', () => {
@@ -54,7 +56,7 @@ describe('PublicDocsPage', () => {
     await screen.findByTestId('docs-home')
     await waitFor(() => expect(screen.getByText('Open app').closest('a')).toHaveAttribute('href', 'https://app.example.com/'))
     expect(screen.getByRole('link', { name: 'OpenLoc' })).toHaveAttribute('href', 'https://openloc.com')
-    expect(screen.getByTitle(/^Theme:/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Theme:/ })).toBeInTheDocument()
     for (const link of [screen.getByText('Open app').closest('a'), screen.getByRole('link', { name: 'OpenLoc' })]) {
       expect(link).toHaveAttribute('target', '_blank')
       expect(link).toHaveAttribute('rel', 'noopener noreferrer')
@@ -67,8 +69,29 @@ describe('DocsLayout', () => {
     renderAt(<DocsLayout signedIn><DocsPage /></DocsLayout>)
     await screen.findByTestId('docs-home')
     expect(screen.getByText('Back to app').closest('a')).toHaveAttribute('href', '/')
-    expect(screen.getByTitle(/^Theme:/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Theme:/ })).toBeInTheDocument()
     expect(screen.queryByText('Open app')).toBeNull()
+  })
+
+  it('signed in to a test organization, shows its mark', async () => {
+    api.getMe.mockResolvedValue({ tenant_id: 7, tenant_name: 'Acme', test_of: 1 })
+    renderAt(<DocsLayout signedIn><DocsPage /></DocsLayout>)
+    expect(await screen.findByTestId('session-banner')).toHaveTextContent('Test organization of Acme')
+  })
+
+  it('shows the release version in the header, linked to the source code', async () => {
+    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: false, docs_url: '', release_version: 'v0.9.0' })
+    renderAt(<DocsLayout signedIn={false}><DocsPage /></DocsLayout>)
+    const link = await screen.findByRole('link', { name: /^v0\.9\.0/ })
+    expect(link).toHaveAttribute('href', 'https://github.com/modelfront/openloc')
+    expect(link).toHaveAttribute('target', '_blank')
+  })
+
+  it('shows no version when the build is not a release', async () => {
+    renderAt(<DocsLayout signedIn={false}><DocsPage /></DocsLayout>)
+    await screen.findByTestId('docs-home')
+    await waitFor(() => expect(screen.getByText('Open app').closest('a')).toHaveAttribute('href', 'https://app.example.com/'))
+    expect(screen.queryByRole('link', { name: /^v\d/ })).toBeNull()
   })
 })
 
@@ -87,7 +110,7 @@ describe('theme switch on the public docs', () => {
     const background = () => document.documentElement.style.getPropertyValue('--background')
     await waitFor(() => expect(background()).not.toBe(''))
     const light = background()
-    act(() => screen.getByTitle(/^Theme:/).click())
+    act(() => screen.getByRole('button', { name: /^Theme:/ }).click())
     await waitFor(() => expect(background()).not.toBe(light))
     expect(fetchAppearance).not.toHaveBeenCalled()
   })

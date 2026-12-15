@@ -24,6 +24,8 @@ export interface Label {
   name: string
   /** Built in (Customer, Domain): its values are editable, the label is not deletable. */
   system: boolean
+  /** Which built-in label it is; absent on an org's own labels. */
+  system_key?: 'customer' | 'domain'
   /** Some project carries one of its values, so it cannot be deleted. */
   in_use: boolean
   values: LabelValue[]

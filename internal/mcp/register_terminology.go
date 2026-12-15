@@ -3,24 +3,28 @@ package mcp
 import sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 // registerTerminology registers the terminology tools.
-func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
-		name:  toolLookupTerm,
-		title: "Look up glossary terms",
+func registerTerminology(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
+		name:   toolLookupTerm,
+		vendor: vendorActing,
+		title:  "Look up glossary terms",
 		description: "Find approved glossary terms occurring in a piece of source text, using the " +
 			"term bases assigned to a project. Use this to check terminology " +
 			"compliance. For free-text search of past translations, use openloc_search_tm.",
 	}, b.LookupTerm)
 
-	addTool(s, srv, managerTier, toolSpec{
-		name:  toolSearchTM,
-		title: "Search translation memory",
+	addTool(s, srv, tr, toolSpec{
+		name:   toolSearchTM,
+		vendor: vendorActing,
+		title:  "Search translation memory",
 		description: "Search a project's translation memories for previously translated text " +
 			"(concordance search). Use this to find how a phrase was translated before. " +
+			"A hit with reversed: true comes from a TM in the reverse language pair and is shown " +
+			"with its sides swapped; never send its texts to openloc_update_tm_entry. " +
 			"For glossary terms specifically, use openloc_lookup_term.",
 	}, b.SearchTM)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolLookupConcept,
 		title: "Look up termbase concepts",
 		description: "Find concepts inside ONE term base by EXACT term text (case-sensitive, whole " +
@@ -32,7 +36,7 @@ func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend
 		requireManager: true,
 	}, b.LookupConcept)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateTermBase,
 		title: "Create term base",
 		description: "Create a term base (glossary). A term base has ONE source language; " +
@@ -43,7 +47,7 @@ func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend
 		requireWrite:   true,
 	}, b.CreateTermBase)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolAddTerm,
 		title: "Add glossary term",
 		description: "Quick add of a single source→target term pair to a term base. If a concept " +
@@ -58,7 +62,7 @@ func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend
 		requireWrite:   true,
 	}, b.AddTerm)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateConcept,
 		title: "Create termbase concept",
 		description: "Add a full concept to a term base. A concept is ONE meaning; its terms " +
@@ -70,7 +74,7 @@ func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend
 		requireWrite:   true,
 	}, b.CreateConcept)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolAddTermToConcept,
 		title: "Add term to concept",
 		description: "Add one term (in one language) to an EXISTING concept — e.g. a synonym, " +
@@ -82,7 +86,7 @@ func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend
 		requireWrite:   true,
 	}, b.AddTermToConcept)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolUpdateConcept,
 		title: "Update termbase concept",
 		description: "Edit an existing concept's definition and/or domain (e.g. set a gloss on a " +
@@ -94,7 +98,7 @@ func registerTerminology(s *Server, srv *sdk.Server, managerTier bool, b Backend
 		requireWrite:   true,
 	}, b.UpdateConcept)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolUpdateTerm,
 		title: "Update term",
 		description: "Edit one existing term: its text, status (approved/pending/forbidden), part " +

@@ -77,7 +77,7 @@ test.describe("CAT editor — Resources panel insert", () => {
     const tmSave = isDraftSave(page);
     await card.click();
     expect((await tmSave).status()).toBe(200);
-    await expect(tmRow.getByTitle("Fuzzy TM match")).toHaveText(`${pct}%`);
+    await expect(tmRow.getByLabel("Fuzzy TM match")).toHaveText(`${pct}%`);
 
     // MT: the suggestion inserts as MT.
     const mtRow = page.locator('[data-segment-idx="1"]');
@@ -87,7 +87,7 @@ test.describe("CAT editor — Resources panel insert", () => {
     const mtSave = isDraftSave(page);
     await suggestion.click();
     expect((await mtSave).status()).toBe(200);
-    await expect(mtRow.getByTitle("Machine translated")).toBeVisible();
+    await expect(mtRow.getByLabel("Machine translated")).toBeVisible();
 
     // Ctrl/Cmd+1 inserts the first hit the same way.
     const keyRow = page.locator('[data-segment-idx="2"]');
@@ -99,15 +99,100 @@ test.describe("CAT editor — Resources panel insert", () => {
     const keySave = isDraftSave(page);
     await page.keyboard.press(process.platform === "darwin" ? "Meta+1" : "Control+1");
     expect((await keySave).status()).toBe(200);
-    await expect(keyRow.getByTitle("Fuzzy TM match")).toHaveText(`${keyPct}%`);
+    await expect(keyRow.getByLabel("Fuzzy TM match")).toHaveText(`${keyPct}%`);
 
     // All three are stored, not just drawn: they survive a reload.
     await page.reload();
-    await expect(page.locator('[data-segment-idx="0"]').getByTitle("Fuzzy TM match")).toHaveText(`${pct}%`, {
+    await expect(page.locator('[data-segment-idx="0"]').getByLabel("Fuzzy TM match")).toHaveText(`${pct}%`, {
       timeout: 10000,
     });
-    await expect(page.locator('[data-segment-idx="1"]').getByTitle("Machine translated")).toBeVisible();
-    await expect(page.locator('[data-segment-idx="2"]').getByTitle("Fuzzy TM match")).toHaveText(`${keyPct}%`);
+    await expect(page.locator('[data-segment-idx="1"]').getByLabel("Machine translated")).toBeVisible();
+    await expect(page.locator('[data-segment-idx="2"]').getByLabel("Fuzzy TM match")).toHaveText(`${keyPct}%`);
+  });
+
+  test("a TM match that differs only in a number inserts the segment's number", async ({ page }) => {
+    // A job, a TM, an import and an insert.
+    test.slow();
+    await login(page);
+    const job = await createIsolatedCATJob(page, {
+      fileName: `panel-placeables-${RUN}.txt`,
+      content: "Order 12 boxes before Friday.\n",
+      targetLanguages: ["es"],
+    });
+    cleanups.push(() => deleteProjectViaAPI(page, job.projectId));
+    const tmId = await createTMViaAPI(page, `Panel placeables TM ${RUN}`, { source: "en", targets: ["es"] });
+    cleanups.push(() => deleteTMViaAPI(page, tmId));
+    await importTMXViaAPI(page, tmId, TMX.replace(
+      "</body>",
+      `<tu><tuv xml:lang="en"><seg>Order 5 boxes before Friday.</seg></tuv><tuv xml:lang="es"><seg>Pida 5 cajas antes del viernes.</seg></tuv></tu></body>`,
+    ));
+    await setProjectTMsViaAPI(page, job.projectId, [
+      { tm_id: tmId, source_language: "en", target_language: "es", mode: "read_write", priority: 0 },
+    ]);
+
+    await job.navigateToEditor(/Order 12 boxes/);
+    const row = page.locator('[data-segment-idx="0"]');
+    await row.getByText("Order 12 boxes before Friday.").click();
+    const card = page.getByTestId("editor-sidebar").getByTestId("tm-match-card").filter({ hasText: "Pida 12 cajas" });
+    await expect(card).toBeVisible({ timeout: 10000 });
+    await expect(card.getByTestId("tm-match-placeables")).toBeVisible();
+    const pct = (await card.getByTestId("tm-match-percent").innerText()).match(/(\d+)%/)?.[1];
+    expect(Number(pct)).toBeLessThan(100);
+
+    const save = isDraftSave(page);
+    await card.click();
+    expect((await save).status()).toBe(200);
+    await expect(segmentEditor(page).first()).toHaveText("Pida 12 cajas antes del viernes.");
+    // Still a fuzzy match, as the TM entry is not the segment's own, marked
+    // as one that took the segment's placeables.
+    const match = row.getByLabel("Fuzzy TM match");
+    await expect(match).toHaveText(`${pct}%`);
+    await expect(match).toHaveAttribute("data-adapted", "true");
+  });
+
+  test("a TM entry edited in the TM browser reaches the panel within seconds", async ({ page }) => {
+    // A job, a TM, an import, an edit and a poll of up to 10 s.
+    test.slow();
+    await login(page);
+    const job = await createIsolatedCATJob(page, {
+      fileName: `panel-tm-edit-${RUN}.txt`,
+      content: "Thank you very much!\n",
+      targetLanguages: ["es"],
+    });
+    cleanups.push(() => deleteProjectViaAPI(page, job.projectId));
+    const tmId = await createTMViaAPI(page, `Panel TM edit ${RUN}`, { source: "en", targets: ["es"] });
+    cleanups.push(() => deleteTMViaAPI(page, tmId));
+    await importTMXViaAPI(page, tmId, TMX);
+    await setProjectTMsViaAPI(page, job.projectId, [
+      { tm_id: tmId, source_language: "en", target_language: "es", mode: "read_write", priority: 0 },
+    ]);
+    const headers = { Authorization: `Bearer ${job.token}` };
+    const targets = async (source: string) => {
+      const res = await page.request.get(
+        `/api/jobs/${job.jobId}/tm-matches?source_text=${encodeURIComponent(source)}`,
+        { headers },
+      );
+      expect(res.ok(), `tm-matches: ${res.status()}`).toBe(true);
+      return ((await res.json()).matches ?? []).map((m: { target_text: string }) => m.target_text);
+    };
+    expect(await targets("Thank you very much!")).toContain("Muchas gracias");
+    expect(await targets("Please close the window now!")).not.toContain("Cierre la ventana ahora");
+
+    // The TM browser's edit of the entry's source: only the search index can
+    // find it under its new words.
+    const list = await page.request.get(`/api/tms/${tmId}/entries?limit=10`, { headers });
+    const entry = (await list.json()).data.find((e: { source_text: string }) => e.source_text === "Thank you very much");
+    expect(entry, "the imported entry").toBeTruthy();
+    const edit = await page.request.patch(`/api/tms/${tmId}/entries/${entry.id}`, {
+      headers,
+      data: { source_text: "Please close the window now", target_text: "Cierre la ventana ahora" },
+    });
+    expect(edit.ok(), `edit: ${edit.status()}`).toBe(true);
+
+    await expect
+      .poll(() => targets("Please close the window now!"), { timeout: 10000, message: "the edit did not reach the panel" })
+      .toContain("Cierre la ventana ahora");
+    expect(await targets("Thank you very much!")).toEqual([]);
   });
 
   test("an in-context exact match reads 101% on its card and in the Match column", async ({ page }) => {
@@ -156,7 +241,7 @@ test.describe("CAT editor — Resources panel insert", () => {
     const save = isDraftSave(page);
     await card.click();
     expect((await save).status()).toBe(200);
-    await expect(sameRow.getByTitle(/101%/)).toHaveText("101%");
+    await expect(sameRow.getByLabel(/101%/)).toHaveText("101%");
   });
 
   test("an exact TM match is approved when chosen; a fuzzy one stays a draft", async ({ page }) => {
@@ -198,7 +283,7 @@ test.describe("CAT editor — Resources panel insert", () => {
     expect((await exactDraft).status()).toBe(200);
     expect((await exactConfirm).status()).toBe(200);
     await expect(exactRow.getByRole("img", { name: "Approved" })).toBeVisible();
-    await expect(exactRow.getByTitle(/100%/)).toHaveText("100%");
+    await expect(exactRow.getByLabel(/100%/)).toHaveText("100%");
     // Choosing the match does not move on to the next segment.
     await expect(exactRow.getByTestId("segment-editor")).toBeVisible();
 

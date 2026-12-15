@@ -105,6 +105,7 @@ import { ApiError } from '../api/request'
 // Build the api mock AFTER the imports above so the mocks are wired in time.
 const mockListTMCollections = vi.fn()
 const mockListTMLanguagePairs = vi.fn()
+const mockListTMEditors = vi.fn()
 const mockListTMEntries = vi.fn()
 const mockListTMImports = vi.fn()
 const mockUpdateTMEntry = vi.fn()
@@ -116,12 +117,13 @@ vi.mock('../api', async () => {
     ApiError: (await vi.importActual<typeof import('../api/request')>('../api/request')).ApiError,
     listTMCollections: (...a: unknown[]) => mockListTMCollections(...a),
     listTMLanguagePairs: (...a: unknown[]) => mockListTMLanguagePairs(...a),
+    listTMEditors: (...a: unknown[]) => mockListTMEditors(...a),
     listTMEntries: (...a: unknown[]) => mockListTMEntries(...a),
     listTMImports: (...a: unknown[]) => mockListTMImports(...a),
     updateTMEntry: (...a: unknown[]) => mockUpdateTMEntry(...a),
     deleteTMEntry: (...a: unknown[]) => mockDeleteTMEntry(...a),
     listTMEntryHistory: (...a: unknown[]) => mockListTMEntryHistory(...a),
-    importTMX: () => ({ promise: Promise.resolve({}), abort: () => {} }),
+    importTMFile: () => ({ promise: Promise.resolve({}), abort: () => {} }),
     exportTMX: vi.fn(),
   }
 })
@@ -165,6 +167,7 @@ beforeEach(() => {
   mockEditor.richText = null
   mockListTMCollections.mockResolvedValue([{ id: 1, name: 'Test TM', created_at: '', updated_at: '' }])
   mockListTMLanguagePairs.mockResolvedValue([{ source_language: 'en', target_language: 'es' }])
+  mockListTMEditors.mockResolvedValue(['Ana <ana@test.com>', 'Ben <ben@test.com>'])
   mockListTMEntries.mockResolvedValue({
     data: [SAMPLE_ENTRY],
     cursor: 0,
@@ -621,7 +624,7 @@ describe('TMBrowser search options', () => {
 
     await waitFor(() => expect(lastSearchCall()?.search).toBe('Hola mundo'))
     expect(lastSearchCall()?.searchOptions).toEqual({
-      searchSource: false, searchTarget: true, exactMatch: true, caseSensitive: true, useRegex: false,
+      searchSource: false, searchTarget: true, exactMatch: true, wholeWord: false, caseSensitive: true, useRegex: false,
     })
   })
 
@@ -672,6 +675,19 @@ describe('TMBrowser search options', () => {
     expect(mockListTMEntries.mock.calls.some(c => c[1]?.search === '(')).toBe(false)
   })
 
+  it('with Whole words, a regex the whole-word highlight cannot compile is flagged too', async () => {
+    renderTMBrowser()
+    await screen.findByTestId('tm-cell-42-source')
+    await userEvent.click(screen.getByLabelText('Regex'))
+    await userEvent.click(screen.getByLabelText('Whole words'))
+    // Valid without the u flag, a SyntaxError with it.
+    await userEvent.type(screen.getByTestId('tm-search'), 'C\\-3PO')
+
+    expect(screen.getByTestId('tm-search-regex-error')).toHaveTextContent('Invalid regular expression')
+    await waitFor(() => expect(screen.queryByTestId('tm-cell-42-source')).not.toBeInTheDocument())
+    expect(mockListTMEntries.mock.calls.some(c => c[1]?.search === 'C\\-3PO')).toBe(false)
+  })
+
   // A search the server refuses fails for the same reason every time, so the
   // page must not retry it. Run with production's retry-once default, so the
   // control (a 500) proves retries are on.
@@ -703,6 +719,24 @@ describe('TMBrowser search options', () => {
     await userEvent.type(screen.getByTestId('tm-search'), 'hello')
 
     await waitFor(() => expect(searchCalls()).toBe(2))
+  })
+})
+
+describe('TMBrowser editor filter', () => {
+  const lastCall = () => mockListTMEntries.mock.calls.at(-1)?.[1]
+
+  it('asks for the picked editor\'s entries, and clearing it asks for all', async () => {
+    const user = userEvent.setup()
+    renderTMBrowser()
+    await screen.findByTestId('tm-cell-42-source')
+    expect(lastCall()?.updatedBy).toBeUndefined()
+
+    await user.click(screen.getByTestId('tm-editor-filter'))
+    await user.click(await screen.findByTestId('tm-editor-filter-option-Ben <ben@test.com>'))
+    await waitFor(() => expect(lastCall()?.updatedBy).toBe('Ben <ben@test.com>'))
+
+    await user.click(screen.getByTestId('tm-editor-filter-clear'))
+    await waitFor(() => expect(lastCall()?.updatedBy).toBeUndefined())
   })
 })
 

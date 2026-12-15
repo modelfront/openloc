@@ -1,11 +1,10 @@
 package translationmemory
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -14,12 +13,12 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/parser"
 	"openloc/internal/ptr"
 	"openloc/internal/tmx"
 )
 
-// TMX Import + Export: the bulk insert, streaming export and TMX date
-// helpers.
+// TMX Import + Export: the upload, streaming export and TMX date helpers.
 
 const maxTMXUploadSize = 4 << 30 // 4 GB — enterprise TMs can be very large
 
@@ -33,7 +32,9 @@ func (h *Handler) HandleImportTMX(w http.ResponseWriter, r *http.Request) {
 	httputil.JSON(w, http.StatusAccepted, map[string]any{"data": imp})
 }
 
-// Import reads a multipart TMX upload (field `file`) for the {tmID} route
+// Import reads a multipart TMX, XLIFF, Excel or CSV upload (field `file`,
+// `on_conflict`, plus `units` and `include_locked` for XLIFF:
+// ParseImportOptions, and `mapping` for Excel and CSV: parseSheetMapping) for the {tmID} route
 // param and starts its import. The TM is looked up first, so a foreign id is
 // a 404 whatever the body. It has written the error response when ok is false.
 func (h *Handler) Import(w http.ResponseWriter, r *http.Request) (db.TmImport, bool) {
@@ -58,6 +59,16 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) (db.TmImport, b
 		return db.TmImport{}, false
 	}
 
+	opts, err := ParseImportOptions(r.FormValue("units"), r.FormValue("include_locked"), r.FormValue("on_conflict"))
+	if err != nil {
+		httputil.BadRequest(w, err.Error())
+		return db.TmImport{}, false
+	}
+	if opts.Sheet, err = parseSheetMapping(r.FormValue("mapping")); err != nil {
+		httputil.BadRequest(w, err.Error())
+		return db.TmImport{}, false
+	}
+	opts.UserID = auth.UserIDFromContext(r.Context())
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		httputil.BadRequest(w, "missing file field")
@@ -65,70 +76,71 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) (db.TmImport, b
 	}
 	defer file.Close()
 
-	imp, err := h.StartImport(r.Context(), tenantID, tmID, header.Filename, file)
-	var verr ValidationError
-	if errors.As(err, &verr) {
-		httputil.BadRequest(w, verr.Msg)
+	imp, err := h.StartImport(r.Context(), tenantID, tmID, header.Filename, file, opts)
+	if refusedUpload(w, err) {
 		return db.TmImport{}, false
 	}
 	if err != nil {
-		logging.Error(r.Context(), err, "TMX import could not start", "tm-import-start-failed", logging.TMID(tmID))
+		logging.Error(r.Context(), err, "TM import could not start", "tm-import-start-failed", logging.TMID(tmID))
 		httputil.ServerError(w, "create", "import record")
 		return db.TmImport{}, false
 	}
 	return imp, true
 }
 
-// batchUpsertTM inserts multiple TM entries in a single multi-row INSERT.
-// No deduplication — every TMX <tu> is stored as-is. Returns rows inserted.
-func (s *Service) batchUpsertTM(ctx context.Context, tmID int64, entries []tmx.Entry) (int, error) {
-	if len(entries) == 0 {
-		return 0, nil
+// refusedUpload answers an upload the caller can fix or retry: a
+// ValidationError is a 400 with its reason, a busy parser a 503. It reports
+// whether it wrote the response.
+func refusedUpload(w http.ResponseWriter, err error) bool {
+	var verr ValidationError
+	switch {
+	case errors.As(err, &verr):
+		httputil.BadRequest(w, verr.Msg)
+	case errors.Is(err, parser.ErrBusy):
+		httputil.WriteCodedError(w, parser.ErrBusy)
+	default:
+		return false
 	}
+	return true
+}
 
-	// Columns: tm_id, source_language, target_language, source_text, target_text,
-	//          created_by, updated_by, tu_id, created_at, updated_at,
-	//          source_rich_text, target_rich_text
-	// (source_hash + target_hash are computed inline via md5() — no extra args.)
-	const paramsPerRow = 12
-	var b strings.Builder
-	b.WriteString("INSERT INTO translation_memory (tm_id, source_language, target_language, source_text, target_text, source_hash, target_hash, created_by, updated_by, tu_id, created_at, updated_at, source_rich_text, target_rich_text) VALUES ")
-
-	now := time.Now()
-	args := make([]any, 0, len(entries)*paramsPerRow)
-	for i, e := range entries {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		base := i * paramsPerRow
-		// Positional placeholders: scalars, then md5() of the text positions
-		// already used (4=source_text, 5=target_text), then the rich-text
-		// positions (11=source_rich, 12=target_rich) wrapped in NULLIF for
-		// "" → NULL conversion (matches the InsertTM single-row query).
-		fmt.Fprintf(&b, "($%d, $%d, $%d, $%d, $%d, md5($%d), md5($%d), $%d, $%d, $%d, $%d, $%d, NULLIF($%d, ''), NULLIF($%d, ''))",
-			base+1, base+2, base+3, base+4, base+5, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11, base+12)
-		creator := e.Creator
-		if creator == "" {
-			creator = e.ChangeUser
-		}
-		updater := e.ChangeUser
-		if updater == "" {
-			updater = creator
-		}
-		createdAt := parseTMXDate(e.CreationDate, now)
-		updatedAt := parseTMXDate(e.ChangeDate, createdAt)
-		args = append(args,
-			tmID, e.SourceLang, e.TargetLang, e.SourceText, e.TargetText,
-			creator, updater, e.TUId, createdAt, updatedAt,
-			e.SourceRichText, e.TargetRichText,
-		)
-	}
-
-	tag, err := s.db.Exec(ctx, b.String(), args...)
+// HandlePreviewXLIFFImport handles POST /api/tms/{tmID}/import/preview: the
+// number of units in an XLIFF upload (field `file`) and how many of them are
+// locked, for the import dialog. Nothing is imported or kept. For managers
+// and above (the route's gate).
+func (h *Handler) HandlePreviewXLIFFImport(w http.ResponseWriter, r *http.Request) {
+	tmID, err := httputil.ParseID(r, "tmID")
 	if err != nil {
-		return 0, err
+		httputil.BadRequest(w, "invalid TM ID")
+		return
 	}
-	return int(tag.RowsAffected()), nil
+	// The form's own bytes come on top of the file's.
+	r.Body = http.MaxBytesReader(w, r.Body, maxXLIFFImportSize+1<<20)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		httputil.BadRequest(w, "file too large or invalid multipart form")
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		httputil.BadRequest(w, "missing file field")
+		return
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, maxXLIFFImportSize+1))
+	if err != nil {
+		httputil.BadRequest(w, "the file could not be read")
+		return
+	}
+	preview, err := h.PreviewXLIFF(r.Context(), auth.TenantIDFromContext(r.Context()), content)
+	if refusedUpload(w, err) {
+		return
+	}
+	if err != nil {
+		logging.Error(r.Context(), err, "TM import preview failed", "tm-import-preview-failed", logging.TMID(tmID))
+		httputil.ServerError(w, "read", "file")
+		return
+	}
+	httputil.Data(w, preview)
 }
 
 // parseTMXDate parses TMX ISO 8601 dates like "20260115T120000Z". Falls back to the provided default.
@@ -193,9 +205,15 @@ func (h *Handler) HandleExportTMX(w http.ResponseWriter, r *http.Request) {
 	if httputil.DBError(w, err, "TM") {
 		return
 	}
+	status, err := ParseExportStatus(r.URL.Query().Get("status"))
+	if err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
 
 	// Check if TM has any entries before starting the stream
 	count, err := h.queries.CountTMEntries(r.Context(), db.CountTMEntriesParams{
+		Status:         status,
 		TmID:           tmID,
 		SourceLanguage: "",
 		TargetLanguage: "",
@@ -205,7 +223,11 @@ func (h *Handler) HandleExportTMX(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if count == 0 {
-		httputil.Error(w, http.StatusNotFound, "TM has no entries to export")
+		msg := "TM has no entries to export"
+		if status.Valid {
+			msg = fmt.Sprintf("TM has no %s entries to export", status.TmEntryStatus)
+		}
+		httputil.Error(w, http.StatusNotFound, msg)
 		return
 	}
 
@@ -214,8 +236,9 @@ func (h *Handler) HandleExportTMX(w http.ResponseWriter, r *http.Request) {
 	httputil.SetAttachmentFilename(w, filename)
 
 	// Determine source language from first entry
-	firstBatch, err := h.queries.ListTMEntriesBatch(r.Context(), db.ListTMEntriesBatchParams{
+	firstBatch, err := exportBatch(r.Context(), h.queries, db.ListTMEntriesBatchParams{
 		TmID:       tmID,
+		Status:     status,
 		Cursor:     0,
 		BatchLimit: 1,
 	})
@@ -234,8 +257,9 @@ func (h *Handler) HandleExportTMX(w http.ResponseWriter, r *http.Request) {
 	const exportBatchSize = 1000
 	var cursor int64
 	for {
-		dbEntries, err := h.queries.ListTMEntriesBatch(r.Context(), db.ListTMEntriesBatchParams{
+		dbEntries, err := exportBatch(r.Context(), h.queries, db.ListTMEntriesBatchParams{
 			TmID:       tmID,
+			Status:     status,
 			Cursor:     cursor,
 			BatchLimit: exportBatchSize,
 		})

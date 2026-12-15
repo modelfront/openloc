@@ -59,7 +59,8 @@ function ModelParamControl({
       max={param.max}
       step={param.step ?? (param.type === 'integer' ? 1 : 'any')}
       value={value === undefined ? '' : String(value)}
-      placeholder="Default"
+      // The bare number: "Default: 12000" does not fit the box. The tooltip says it is the default.
+      placeholder={param.default !== undefined ? String(param.default) : 'Default'}
       onChange={e => onChange(e.target.value === '' ? undefined : Number(e.target.value))}
     />
   )
@@ -69,7 +70,7 @@ function ModelParamControl({
 // to the preset's settings. Key it off the selected provider so it re-renders
 // with a fresh param set when the provider changes.
 export function ModelSettingsPanel({
-  params, value, onChange, showHeader = true, title = 'Model settings', columns = 3,
+  params, value, onChange, showHeader = true, title = 'Model settings',
 }: {
   params: AIModelParam[]
   value: ModelSettings
@@ -78,12 +79,6 @@ export function ModelSettingsPanel({
   showHeader?: boolean
   /** What the panel tunes — an MT engine's panel tunes a provider, not a model. */
   title?: string
-  /**
-   * Widest column count. 3 suits the AI engine form, which sits in a page-width
-   * card; a dialog is narrower, and at 3 the label truncates to "Form…" while
-   * the control keeps its fixed width. Drop to 2 there.
-   */
-  columns?: 2 | 3
 }) {
   const set = (key: string, v: number | boolean | string | undefined) => {
     const next = { ...value }
@@ -100,10 +95,9 @@ export function ModelSettingsPanel({
           {title}
         </div>
       )}
-      <div className={cn(
-        'grid gap-x-4 gap-y-2',
-        columns === 3 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2',
-      )}>
+      {/* Two columns: the panel sits in dialogs, where a third column truncates
+          a label to "Form…" while the control keeps its fixed width. */}
+      <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
         {params.map(p => (
           <div key={p.key} className="flex min-w-0 items-center gap-2">
             <span className="flex min-w-0 flex-1 items-center gap-1 text-xs font-medium text-gray-700 dark:text-gray-300">
@@ -115,6 +109,7 @@ export function ModelSettingsPanel({
                   </TooltipTrigger>
                   <TooltipContent className="max-w-72 text-xs font-normal normal-case leading-relaxed tracking-normal">
                     {p.description}
+                    {p.default !== undefined && ` Default: ${p.default}.`}
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>

@@ -1,0 +1,275 @@
+{
+  "actor": "eyJvcmciOnsiaWQiOjEsIm5hbWUiOiJBY21lIn0sInVzZXIiOnsiaWQiOjExLCJuYW1lIjoiQW5uIiwiZW1haWwiOiJhbm5AYWNtZS5leGFtcGxlIiwicm9sZSI6Im93bmVyIn19",
+  "actor_header": "X-OpenLoc-Actor",
+  "answers": {
+    "answers": [
+      {
+        "option": 1,
+        "other": ""
+      },
+      {
+        "option": null,
+        "other": "x"
+      }
+    ],
+    "extra": "x"
+  },
+  "check": {
+    "kind": "",
+    "severity": "",
+    "reported_priority": "",
+    "areas": null,
+    "title": "",
+    "description": "",
+    "verification": "",
+    "verification_note": ""
+  },
+  "count": {
+    "count": 0
+  },
+  "embed_pass": {
+    "data": {
+      "pass": "",
+      "expires_at": "2026-01-02T03:04:05Z",
+      "url": ""
+    }
+  },
+  "embed_pass_request": {
+    "origin": "",
+    "issue_id": 1,
+    "theme": "dark",
+    "palette": "x",
+    "team": true
+  },
+  "error": {
+    "error": {
+      "code": "",
+      "message": ""
+    }
+  },
+  "errors": [
+    "key_missing",
+    "key_invalid",
+    "key_expired",
+    "revoked",
+    "not_configured",
+    "actor_invalid",
+    "instance_refused",
+    "session_expired",
+    "team_refused"
+  ],
+  "event_kinds": [
+    "issue_updated",
+    "issue_resolved"
+  ],
+  "event_payload": {
+    "issue_id": 0,
+    "reporter_id": 0,
+    "title": "",
+    "subject_title": "",
+    "created_at": "2026-01-02T03:04:05Z",
+    "actor_name": "",
+    "status": "x",
+    "status_value": "x",
+    "reason": "x"
+  },
+  "events": {
+    "data": [
+      {
+        "id": 0,
+        "kind": "",
+        "org_id": 0,
+        "issue_id": 0,
+        "payload": {},
+        "created_at": "2026-01-02T03:04:05Z"
+      }
+    ],
+    "next": 0,
+    "has_more": false
+  },
+  "form_fields": [
+    "kind",
+    "severity",
+    "reported_priority",
+    "areas",
+    "title",
+    "description",
+    "context",
+    "trail",
+    "recording",
+    "files",
+    "verification",
+    "verification_note",
+    "verification_token_id",
+    "body",
+    "reply_to"
+  ],
+  "issue": {
+    "data": {
+      "issue": {
+        "id": 0,
+        "kind": "",
+        "severity": "x",
+        "reported_priority": "x",
+        "areas": null,
+        "title": "",
+        "description": "",
+        "status": "",
+        "context": {},
+        "attachments": [
+          {
+            "id": 0,
+            "filename": "",
+            "size_bytes": 0,
+            "is_image": false
+          }
+        ],
+        "last_activity_by": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "resolved_at": "2026-01-02T03:04:05Z",
+        "confirmed_at": "2026-01-02T03:04:05Z",
+        "assignee": {
+          "name": ""
+        },
+        "duplicate_of": {
+          "id": 0,
+          "title": "x",
+          "status": "",
+          "can_open": false
+        },
+        "reporter_name": "x",
+        "reporter_email": "x",
+        "can_delete": false,
+        "can_edit": false
+      },
+      "comments": [
+        {
+          "id": 0,
+          "author_id": 7,
+          "author_side": "",
+          "author_name": "",
+          "body": "x",
+          "status": "x",
+          "internal": true,
+          "change": {
+            "field": "",
+            "from": "x",
+            "to": "x"
+          },
+          "edit": {
+            "title_edited": false,
+            "description_edited": false,
+            "title_from": "x",
+            "title_to": "x",
+            "description_from": "x",
+            "description_to": "x",
+            "texts_removed": true
+          },
+          "attachments": [],
+          "created_at": "2026-01-02T03:04:05Z",
+          "reply_to_id": 7,
+          "questions": {
+            "intro": "x",
+            "items": [
+              {
+                "text": "x",
+                "options": [
+                  "x"
+                ],
+                "answer": {
+                  "text": "x",
+                  "other": true
+                }
+              }
+            ],
+            "open": false,
+            "answered_by": "x",
+            "answered_side": "x",
+            "answered_at": "2026-01-02T03:04:05Z",
+            "extra": "x"
+          },
+          "answers_to": 7
+        }
+      ]
+    }
+  },
+  "limits": [
+    10,
+    26214400
+  ],
+  "member_role": {
+    "role": ""
+  },
+  "messages": [
+    "tracker:ready",
+    "tracker:report",
+    "tracker:route",
+    "tracker:resize",
+    "tracker:expired"
+  ],
+  "page": {
+    "data": [],
+    "cursor": "",
+    "has_more": false
+  },
+  "paths": [
+    "/status",
+    "/issues",
+    "/issues/check",
+    "/issues/count",
+    "/embed-passes",
+    "/events",
+    "/issues/3",
+    "/issues/3/comments",
+    "/issues/3/confirm",
+    "/issues/3/reopen",
+    "/issues/3/questions/5/answers",
+    "/orgs/1",
+    "/users/11",
+    "/orgs/1/members/11"
+  ],
+  "prefix": "/instance/v1",
+  "query": [
+    "status",
+    "kind",
+    "area",
+    "severity",
+    "q",
+    "sort",
+    "cursor",
+    "limit",
+    "after",
+    "palette_anchors",
+    "view"
+  ],
+  "roles": [
+    "owner",
+    "admin",
+    "project_manager",
+    "linguist",
+    "requester"
+  ],
+  "status": {
+    "instance_id": "",
+    "plan": ""
+  },
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "update": {
+    "kind": "x",
+    "severity": "x",
+    "reported_priority": "x",
+    "areas": [
+      "x"
+    ],
+    "title": "x",
+    "description": "x"
+  },
+  "via_assistant": "AI assistant",
+  "views": [
+    "team"
+  ]
+}

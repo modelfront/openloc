@@ -8,7 +8,6 @@ const form: ProjectCreateForm = {
   targetLanguages: ['fr', 'de'],
   customerId: 3,
   deadline: null,
-  domain: ' legal ',
   templateId: '5',
   workflowId: '',
 }
@@ -17,7 +16,6 @@ describe('buildProjectCreatePayload', () => {
   it('trims free text and maps ids, leaving absent optionals undefined', () => {
     const p = buildProjectCreatePayload(form, DEFAULT_SETTINGS)
     expect(p.name).toBe('Alpha')
-    expect(p.domain).toBe('legal')
     expect(p.customer_id).toBe(3)
     expect(p.deadline).toBeNull()
     expect(p.template_id).toBe(5)
@@ -33,7 +31,7 @@ describe('buildProjectCreatePayload', () => {
   })
 
   it('sends an empty form as empty — a draft may have nothing yet', () => {
-    const p = buildProjectCreatePayload({ ...form, name: '', sourceLanguage: '', targetLanguages: [], customerId: null, domain: '', templateId: '' }, DEFAULT_SETTINGS)
+    const p = buildProjectCreatePayload({ ...form, name: '', sourceLanguage: '', targetLanguages: [], customerId: null, templateId: '' }, DEFAULT_SETTINGS)
     expect(p.name).toBe('')
     expect(p.source_language).toBe('')
     expect(p.target_languages).toEqual([])
@@ -59,11 +57,11 @@ describe('buildProjectCreatePayload', () => {
 describe('buildProjectSetupPayload: filter_profile_ids', () => {
   it('sends the picks and null for every other format', () => {
     expect(buildProjectSetupPayload('', { ...DEFAULT_SETTINGS, filterProfileIds: { xlsx: 7 } }).settings.filter_profile_ids)
-      .toEqual({ html: null, xlsx: 7, json_i18n: null, po: null, txt: null, xml: null })
+      .toEqual({ html: null, xlsx: 7, json_i18n: null, po: null, txt: null, markdown: null, mdx: null, xml: null, svg: null })
   })
 
   it('sends null everywhere by default', () => {
-    expect(Object.values(buildProjectSetupPayload('', DEFAULT_SETTINGS).settings.filter_profile_ids)).toEqual([null, null, null, null, null, null])
+    expect(Object.values(buildProjectSetupPayload('', DEFAULT_SETTINGS).settings.filter_profile_ids)).toEqual([null, null, null, null, null, null, null, null, null])
   })
 })
 

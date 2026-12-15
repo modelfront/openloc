@@ -81,14 +81,14 @@ func (h *Handler) speechKey(r *http.Request) (apiKey, baseURL string, ok bool, e
 		}
 		tenantID = claims.RealTenantID
 	}
-	apiKey, baseURL, err = h.tenantVendorKey(r.Context(), tenantID, ai.ProviderOpenAI)
+	apiKey, baseURL, _, err = h.tenantVendorKey(r.Context(), tenantID, ai.ProviderOpenAI)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", false, nil
 	}
 	if err != nil {
 		return "", "", false, err
 	}
-	if ai.IsAzureEndpoint(baseURL) {
+	if isAzureEndpoint(baseURL) {
 		return "", "", false, nil
 	}
 	if baseURL == "" {
@@ -141,7 +141,7 @@ func (h *Handler) HandleSpeech(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		httputil.ErrorCode(w, http.StatusPreconditionFailed, "no_voice_key",
-			"Voice needs an OpenAI key in AI settings.")
+			"Voice needs an OpenAI assistant key: add one under Integrations → OpenAI · Assistant.")
 		return
 	}
 
@@ -220,7 +220,7 @@ func openAISpeech(ctx context.Context, apiKey, baseURL, text string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	ai.SetOpenAIAuth(req, apiKey, baseURL)
+	setOpenAIAuth(req, apiKey, baseURL)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := speechClient.Do(req)
 	if err != nil {
@@ -243,15 +243,15 @@ func (h *Handler) SetTrustedSpeechBase(url string) { h.trustedSpeechBase = url }
 
 // speechErrorMessage is what the tour card says when the voice fails. In the
 // demo organization the key is the visitor's own org's, so the message sends
-// them there, not to the demo's (empty, read-only) AI settings.
+// them there, not to the demo's (empty, read-only) Integrations page.
 func speechErrorMessage(r *http.Request, err error) string {
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if claims == nil || !claims.Demo {
 		return userFacingLLMError(err)
 	}
 	var pe *ai.ProviderError
-	if errors.As(err, &pe) && (pe.Kind == ai.ProviderErrAuth || pe.Kind == ai.ProviderErrQuota) {
-		return "The voice uses your own organization's OpenAI key, and OpenAI refused it. Check the key in AI settings in your own organization."
+	if errors.As(err, &pe) && pe.OutlastsRetry() {
+		return "The voice uses your own organization's OpenAI key, and OpenAI refused it. Check the key under Integrations → OpenAI · Assistant in your own organization."
 	}
 	return userFacingLLMError(err)
 }

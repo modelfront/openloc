@@ -16,8 +16,8 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
-	"openloc/internal/issues"
 	"openloc/internal/logging"
+	"openloc/internal/tracker"
 )
 
 // A screenshot the user took for the assistant: the browser captures the page,
@@ -27,7 +27,7 @@ import (
 
 // maxScreenshotBytes is the largest screenshot a model gets: a fixed cap,
 // below what each vendor takes for one image, and what a report attaches.
-const maxScreenshotBytes = issues.MaxScreenshotSize
+const maxScreenshotBytes = tracker.MaxScreenshotSize
 
 // errNotScreenshot: the upload is gone, someone else's, too large or not an
 // image. One answer for all, like an unknown upload id.
@@ -74,7 +74,7 @@ func (h *Handler) loadUploadImage(ctx context.Context, claims *auth.Claims, uplo
 		return nil, fmt.Errorf("read upload: %w", err)
 	}
 	// The image types the app shows are the ones every vendor takes.
-	mediaType, image := issues.SniffImage(data)
+	mediaType, image := tracker.SniffImage(data)
 	if len(data) > maxScreenshotBytes || !image {
 		return nil, errNotScreenshot
 	}

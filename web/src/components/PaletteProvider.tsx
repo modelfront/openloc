@@ -3,19 +3,13 @@ import { useTheme } from 'next-themes'
 import { useQuery } from '@tanstack/react-query'
 import { getAppearance } from '../api/appearance'
 import { queryKeys } from '../lib/query-keys'
-import {
-  applyPalette,
-  cacheAppearance,
-  readCachedAppearance,
-  resolvePalette,
-  DEFAULT_DARK_ID,
-  DEFAULT_LIGHT_ID,
-} from '../lib/palettes'
+import { applyAppearance, cacheAppearance, readCachedAppearance } from '../lib/palettes'
 
 /**
  * Applies the user's chosen palette. It watches the active mode from
  * next-themes and the user's appearance from the server, resolves the palette
  * for whichever mode is showing, and writes its CSS variables onto <html>.
+ * An event theme wins over both modes (AppThemeProvider forces its mode).
  *
  * The server appearance is fetched once and cached to localStorage so a reload
  * can apply the right colors before React renders (see applyCachedPalette in
@@ -43,12 +37,7 @@ export function PaletteProvider({ anonymous = false, children }: { anonymous?: b
     const mode = resolvedTheme === 'dark' ? 'dark' : 'light'
     // Until the server answers, the copy saved in this browser stands in, so
     // the colors main.tsx applied at boot don't drop to the defaults meanwhile.
-    const appearance = data ?? readCachedAppearance()
-    const customs = appearance?.custom_palettes ?? []
-    const id = mode === 'dark'
-      ? appearance?.dark_palette ?? DEFAULT_DARK_ID
-      : appearance?.light_palette ?? DEFAULT_LIGHT_ID
-    applyPalette(resolvePalette(id, mode, customs))
+    applyAppearance(data ?? readCachedAppearance(), mode)
     if (data) cacheAppearance(data)
   }, [resolvedTheme, data, anonymous])
 

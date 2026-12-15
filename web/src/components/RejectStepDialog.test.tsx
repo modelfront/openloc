@@ -13,6 +13,7 @@ vi.mock('../api', async (importOriginal) => ({
 
 import type { JobStepAssignment, StepType } from '../api'
 import { RejectStepDialog } from './RejectStepDialog'
+import { expectTooltip } from '@/test/tooltip'
 
 afterEach(cleanup)
 
@@ -56,10 +57,10 @@ describe('RejectStepDialog', () => {
     expect(pick(3).checked).toBe(true)
   })
 
-  it('blocks pre-translation, the current and later steps, and AI steps for a non-manager', () => {
+  it('blocks pre-translation, the current and later steps, and AI steps for a non-manager', async () => {
     renderDialog(false)
     expect([0, 1, 2, 3, 4, 5].map(i => pick(i).disabled)).toEqual([true, false, true, false, true, true])
-    expect(screen.getByTestId('workflow-step-option-2')).toHaveAttribute('title', 'Only a manager can run the AI step again')
+    await expectTooltip(screen.getByTestId('workflow-step-option-2'), 'Only a manager can run the AI step again')
     // A non-manager is not offered the AI re-run on a hybrid step.
     expect(screen.queryByTestId('reject-rerun-ai')).toBeNull()
   })

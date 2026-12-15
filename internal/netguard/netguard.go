@@ -8,11 +8,15 @@ package netguard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"syscall"
 	"time"
 )
+
+// ErrNotAllowed is the error of a refused dial.
+var ErrNotAllowed = errors.New("netguard: address not allowed")
 
 // Dialer refuses to connect to any non-public address (loopback,
 // link-local, private RFC 1918 / ULA, CGNAT, unspecified, multicast).
@@ -31,7 +35,7 @@ func guardedDialer(timeout time.Duration, allow func(net.IP) bool) *net.Dialer {
 			}
 			ip := net.ParseIP(host)
 			if ip == nil || !allow(ip) {
-				return fmt.Errorf("netguard: refusing to connect to non-public address %q", host)
+				return fmt.Errorf("%w: refusing to connect to non-public address %q", ErrNotAllowed, host)
 			}
 			return nil
 		},

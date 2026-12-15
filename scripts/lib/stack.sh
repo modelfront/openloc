@@ -5,10 +5,12 @@
 # Sourced (not run) by scripts/test-all.sh and scripts/journeys-parallel.sh
 # from the repo root, after instance.conf. A stack is
 # everything that holds state: postgres, redis, seaweedfs (one Docker Compose
-# project on its own port block), plus a backend and a Vite dev server started
-# from the current source. The stateless sidecars — libretranslate,
-# languagetool, the parser — are shared from the dev instance, so a stack
+# project on its own port block), plus a backend and a frontend server started
+# from the current source. The stateless sidecars — languagetool and
+# the parser — are shared from the dev instance, so a stack
 # costs three small containers and two processes, not the whole compose file.
+# So is the dev Elasticsearch (one for every instance), with a TM index alias of the stack's
+# own (openloc-tm-<project>), deleted at teardown.
 #
 # Stacks live on dev-instance numbers 90+ (port block 9000 + (N-1)*20, i.e.
 # 10780 and up), far above any dev-ready checkout. stack_up takes the first
@@ -53,11 +55,16 @@ STACK_DEFAULT_SEEDERS=(seed seed-spellcheck)
 
 # Sidecars shared from the dev instance. instance.conf (sourced by the caller)
 # moves them off the instance-1 defaults.
-STACK_LIBRETRANSLATE_URL="${LIBRETRANSLATE_URL:-http://localhost:9006}"
 STACK_PARSER_URL="${PARSER_SIDECAR_URL:-http://localhost:9007}"
 STACK_SPELLCHECK_URL="${SPELLCHECK_LT_URL:-http://localhost:9008/v2/check}"
+STACK_ES_URL="${ELASTICSEARCH_URL:-http://localhost:9010}"
+STACK_ES_PASSWORD="${ELASTICSEARCH_PASSWORD:-openloc}"
 
-STACK_GOOSE="$(command -v goose 2>/dev/null || echo "$(go env GOPATH)/bin/goose")"
+# The pre-installed integrations every stack installs (scripts/integrations-
+# dev.sh: the modules and the mock MT integration, with a development Store
+# key), and the EXTENSION_TRUSTED_KEYS value that trusts them.
+STACK_INTEGRATIONS_DIR="${STACK_INTEGRATIONS_DIR:-$PWD/.integrations-dev}"
+STACK_TRUSTED_KEYS=""
 
 # Everything a stack starts, so stack_down_all can take it all down — on
 # success, on failure and on Ctrl-C alike.
@@ -97,14 +104,13 @@ stack_require_memory() {
   fi
 }
 
-# Probe the three shared sidecars over HTTP. They come from `make dev` (the
+# Probe the shared sidecars over HTTP. They come from `make dev` (the
 # dev instance's compose project) and are the only thing a gate run needs from
 # the developer's environment.
 stack_require_sidecars() {
   local lt_languages="${STACK_SPELLCHECK_URL%/check}/languages"
   local probe name url
   for probe in \
-      "libretranslate|${STACK_LIBRETRANSLATE_URL}/languages" \
       "parser sidecar|${STACK_PARSER_URL}/health" \
       "languagetool|${lt_languages}"; do
     name="${probe%%|*}"; url="${probe#*|}"
@@ -113,6 +119,44 @@ stack_require_sidecars() {
       return 1
     }
   done
+  stack_es_answers "$STACK_ES_URL" "$STACK_ES_PASSWORD" || {
+    echo "✗ elasticsearch is not answering at ${STACK_ES_URL} — the dev instance's must be up: make dev" >&2
+    return 1
+  }
+}
+
+# stack_es_answers <url> <password> — true when the Elasticsearch at <url>
+# answers as the `elastic` user.
+stack_es_answers() {
+  curl -sf --max-time 2 -u "elastic:$2" "$1/_cluster/health" > /dev/null 2>&1
+}
+
+# stack_es_alias <project> — the TM search alias a stack's backend uses.
+stack_es_alias() { printf 'openloc-tm-%s' "$1"; }
+
+# stack_es_drop <project> — deletes the stack's TM search indices from the
+# shared Elasticsearch. Best effort, like the rest of a teardown.
+stack_es_drop() {
+  local names
+  # Deletes need exact names (action.destructive_requires_name): list first.
+  names=$(curl -sf --max-time 10 -u "elastic:${STACK_ES_PASSWORD}" \
+    "${STACK_ES_URL}/_cat/indices/$(stack_es_alias "$1")-v*?h=index&expand_wildcards=all" 2>/dev/null | paste -sd ',' -)
+  [ -n "$names" ] || return 0
+  curl -sf --max-time 10 -X DELETE -u "elastic:${STACK_ES_PASSWORD}" "${STACK_ES_URL}/${names}" > /dev/null 2>&1
+}
+
+# stack_wait_tm_index <backend port> [tries] — waits until the backend's
+# /health/complete is 200 with nothing queued for the TM index: the seed is
+# searchable before Playwright starts. Polls every 0.5 s (default 240 tries).
+stack_wait_tm_index() {
+  local port=$1 tries=${2:-240} body
+  for _ in $(seq 1 "$tries"); do
+    body=$(curl -sf --max-time 2 "http://localhost:${port}/health/complete" 2>/dev/null) &&
+      case "$body" in *'"outbox_pending":0,'*) return 0 ;; esac
+    sleep 0.5
+  done
+  echo "✗ the TM search index of the backend on :${port} was not ready in time" >&2
+  return 1
 }
 
 # stack_wait_http <url> [tries] — polls every 0.5 s until <url> answers 2xx;
@@ -128,13 +172,17 @@ stack_wait_http() {
 }
 
 # Builds the server and the seeders every stack runs, plus any extra commands
-# named (cmd/<name> → bin/<name>) for a caller's own seeders.
+# named (cmd/<name> → bin/<name>) for a caller's own seeders, plus the
+# pre-installed integrations (STACK_INTEGRATIONS_DIR), plus the frontend
+# (scripts/e2e-frontend.sh: web/dist, unless E2E_FRONTEND=dev).
 stack_build_bins() {
   local cmd
   go build -o bin/server ./cmd/server || return 1
   for cmd in "${STACK_DEFAULT_SEEDERS[@]}" "$@"; do
     go build -o "bin/${cmd}" "./cmd/${cmd}" || return 1
   done
+  STACK_TRUSTED_KEYS="$(scripts/integrations-dev.sh "$STACK_INTEGRATIONS_DIR")" || return 1
+  scripts/e2e-frontend.sh build
 }
 
 # True when something accepts a connection on the port. Probes BOTH families:
@@ -179,6 +227,7 @@ stack_reclaim_dead() {
     proj=$(cat "${lock}.project")
     printf '    instance %s: tearing down %s, left by a killed run\n' "$1" "$proj"
     docker compose -p "$proj" down -v --remove-orphans > /dev/null 2>&1
+    stack_es_drop "$proj"
   fi
   # The same during the teardown: the lock and its files are that run's now.
   [ "$(readlink "$lock" 2>/dev/null)" = "$dead" ] || return 0
@@ -284,56 +333,63 @@ stack_up() {
   # A crashed run with this name can leave stopped containers and volumes;
   # `up` would restart them with their old data. The lock makes the name ours.
   docker compose -p "$proj" down -v --remove-orphans > "${log}.docker.log" 2>&1
+  stack_es_drop "$proj"
   COMPOSE_PROJECT_NAME="$proj" POSTGRES_PORT="$pg" REDIS_PORT="$rd" \
     S3_PORT="$s3" S3_UI_PORT="$s3c" \
     docker compose -p "$proj" up -d --wait postgres redis seaweedfs >> "${log}.docker.log" 2>&1 || return 1
 
   local dburl="postgres://openloc:openloc@localhost:${pg}/openloc?sslmode=disable"
-  "$STACK_GOOSE" -dir internal/database/migrations postgres "$dburl" up -allow-missing >> "${log}.docker.log" 2>&1 || return 1
+  # Migrates and installs the pre-installed integrations, as a deploy does.
+  DATABASE_URL="$dburl" S3_ENDPOINT="http://localhost:${s3}" \
+    EXTENSION_PREINSTALLED_DIR="$STACK_INTEGRATIONS_DIR" EXTENSION_TRUSTED_KEYS="$STACK_TRUSTED_KEYS" \
+    ./bin/server migrate >> "${log}.docker.log" 2>&1 || { echo "error: server migrate failed (see ${log}.docker.log)" >&2; return 1; }
 
   # Seed + serve with the stack's own state, but the shared sidecars.
   #
-  # LIBRETRANSLATE_URL matters at SEED time, not just at run time: the seeder
-  # writes it into the mt_engines row, and an unset value leaves the row's url
-  # empty so the pipeline falls back to localhost:5100 and every MT step 500s
-  # with "connection refused". seed-spellcheck writes deterministic typo'd
-  # content for the spell check specs from SPELLCHECK_LT_URL.
+  # PORT matters at SEED time, not just at run time: the seeder writes the
+  # mock engine's address (this backend's own mock vendor route) into the
+  # mt_engines rows.
+  # seed-spellcheck writes deterministic typo'd content for the spell check
+  # specs from SPELLCHECK_LT_URL.
   local seeder
   for seeder in "${seeders[@]}"; do
-    DATABASE_URL="$dburl" REDIS_ADDR="localhost:${rd}" S3_ENDPOINT="http://localhost:${s3}" \
-      LIBRETRANSLATE_URL="$STACK_LIBRETRANSLATE_URL" PARSER_SIDECAR_URL="$STACK_PARSER_URL" \
+    DATABASE_URL="$dburl" REDIS_ADDR="localhost:${rd}" S3_ENDPOINT="http://localhost:${s3}" PORT="$be" \
+      PARSER_SIDECAR_URL="$STACK_PARSER_URL" \
       SPELLCHECK_LT_URL="$STACK_SPELLCHECK_URL" \
       "./bin/${seeder}" >> "${log}.docker.log" 2>&1 || { echo "error: ${seeder} failed (see ${log}.docker.log)" >&2; return 1; }
   done
 
+  # METRICS_ADDR port 0: the system picks a free one, so concurrent stacks and
+  # a dev server never fight over the metrics port nobody scrapes here.
   DATABASE_URL="$dburl" REDIS_ADDR="localhost:${rd}" S3_ENDPOINT="http://localhost:${s3}" \
-    PORT="$be" BASE_URL="http://localhost:${fe}" DEV_AUTO_LOGIN=true \
+    PORT="$be" BASE_URL="http://localhost:${fe}" DEV_AUTO_LOGIN=true METRICS_ADDR=localhost:0 \
     PLATFORM_ADMIN_EMAILS="${PLATFORM_ADMIN_EMAILS:-ops@operators.example.com}" \
-    PARSER_SIDECAR_URL="$STACK_PARSER_URL" LIBRETRANSLATE_URL="$STACK_LIBRETRANSLATE_URL" \
+    APP_STORE_URL="http://localhost:$((fe + 11))" TRACKER_URL="http://localhost:$((fe + 14))" \
+    TRACKER_TEAM_VIEW=true \
+    PARSER_SIDECAR_URL="$STACK_PARSER_URL" \
     SPELLCHECK_LT_URL="$STACK_SPELLCHECK_URL" \
+    ELASTICSEARCH_URL="$STACK_ES_URL" ELASTICSEARCH_PASSWORD="$STACK_ES_PASSWORD" \
+    ELASTICSEARCH_INDEX="$(stack_es_alias "$proj")" \
+    EXTENSION_PREINSTALLED_DIR="$STACK_INTEGRATIONS_DIR" EXTENSION_TRUSTED_KEYS="$STACK_TRUSTED_KEYS" \
     ./bin/server < /dev/null > "${log}.backend.log" 2>&1 &
   STACK_BG_PIDS+=($!)
   disown $! 2>/dev/null
 
   local server_pid=$!
-  (cd web && FRONTEND_PORT="$fe" BACKEND_PORT="$be" exec npx vite) < /dev/null > "${log}.vite.log" 2>&1 &
+  BACKEND_PORT="$be" scripts/e2e-frontend.sh serve "$fe" < /dev/null > "${log}.vite.log" 2>&1 &
   STACK_BG_PIDS+=($!)
   disown $! 2>/dev/null
   stack_proc_ids "$server_pid" "$!" > "${meta}.pids"
 
   stack_wait_for_port "$be" "$proj backend" || return 1
   stack_wait_for_port "$fe" "$proj frontend" || return 1
-  # `npx vite` serves from a child node process: record the listeners too.
+  stack_wait_tm_index "$be" || return 1
+  # Vite serves from a child node process: record the listeners too.
   # shellcheck disable=SC2046 # one pid per word
   stack_proc_ids $(lsof -t -iTCP:"$fe" -iTCP:"$be" -sTCP:LISTEN 2>/dev/null) >> "${meta}.pids"
 
-  # Warm Vite: the per-test timeout is 10s by design, and a cold Vite takes
-  # longer than that to transform the app's module graph, so the first spec
-  # would fail in `page.goto('/')` for reasons unrelated to the code.
-  # index.html is served without touching the module graph; the entry module
-  # is what forces the transform.
-  curl -sf --max-time 120 "http://localhost:${fe}/src/main.tsx" > /dev/null 2>&1 || true
-
+  # Open ports are not a served page: Playwright's global setup
+  # (e2e/warm-up.ts) loads the first page before any spec runs.
   STACK_FE="$fe"
   STACK_BE="$be"
   STACK_DBURL="$dburl"
@@ -358,7 +414,7 @@ stack_down_all() {
   for pid in "${STACK_BG_PIDS[@]:-}"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
   done
-  # `npx vite` spawns node as a CHILD, so killing the npx pid can orphan the
+  # Vite runs node as a CHILD of npx, so killing the started pid can orphan the
   # server still holding the port — and the next run then dies with "Port N
   # is already in use". Sweep the ports we claimed; the instance lock means
   # nothing else was started on them.
@@ -376,6 +432,7 @@ stack_down_all() {
     # -v: the whole point of a throwaway stack is that its data does not
     # outlive the run.
     docker compose -p "$proj" down -v --remove-orphans > /dev/null 2>&1
+    stack_es_drop "$proj"
   done
   # Released last, so no other stack_up claims the block while it still holds
   # containers.

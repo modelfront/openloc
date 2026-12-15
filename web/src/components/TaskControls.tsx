@@ -1,23 +1,30 @@
 // The CAT editor's current task: the state of the task the editor works on,
 // and what can be done with it. The breadcrumb names it (TaskStepChip, then
 // TaskDeadlineChip); its state and actions sit at the right end of the same
-// line (TaskActions); an error, a "sent back" reason and the previous step's
-// hand-off note get a row under the toolbar (TaskNotes). All of them read the
+// line (TaskActions); an error and a "sent back" reason get a row under the
+// toolbar (TaskNotes); the previous step's hand-off note and the last AI run
+// are chips in the toolbar (TaskNoteChips). All of them read the
 // `CurrentTask` from lib/current-task, so they and the editor's read-only
 // state never disagree.
 
 import { useId, useState } from 'react'
 import type { JobStepAssignment } from '../api'
-import { HANDOFF_NOTE_TITLE, taskStepTooltip, type CurrentTask, type TaskMode, type TooltipJob } from '../lib/current-task'
+import { stepBounds, taskStepTooltip, type CurrentTask, type TaskMode, type TooltipJob } from '../lib/current-task'
 import { deadlineChipProps } from '../lib/deadline'
+import type { PipelineBadgeInfo } from '../lib/project-logic'
+import { formatDateTime } from '../lib/datetime-format'
+import { vendorDue } from '../lib/vendor-task'
+import { partsDue } from '@/lib/task-parts'
+import type { MyTaskParts } from '@/hooks/useMyTaskParts'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Chip, chipSurfaceClass, chipTextClass, type ChipColor } from '@/components/ui/chip'
+import { ProjectArchivedChip } from '@/components/ui/chip-presets'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { isAutomatedStep } from '@/lib/workflow-steps'
 
-/** The step chip's colour per mode: in progress, completed, error, not started. */
+/** The step chip's colour per mode: in progress, completed, error, not started or archived. */
 const TASK_MODE_CHIP_COLOR: Record<TaskMode, ChipColor> = {
   loading: 'grey',
   editable: 'blue',
@@ -25,6 +32,7 @@ const TASK_MODE_CHIP_COLOR: Record<TaskMode, ChipColor> = {
   reopenable: 'green',
   read_only: 'green',
   errored: 'red',
+  archived: 'grey',
   none: 'grey',
 }
 
@@ -40,7 +48,7 @@ interface TaskStepChipProps {
  * is no current task, so the chip names the workflow's first step, in grey.
  */
 export function TaskStepChip({ task, steps, job, isFinalStep }: TaskStepChipProps) {
-  const step = task.step ?? (task.mode === 'none' ? firstStep(steps) : null)
+  const step = task.step ?? (task.mode === 'none' ? stepBounds(steps).first : null)
   if (!step || task.mode === 'loading') return null
   return (
     <Tooltip>
@@ -60,15 +68,18 @@ export function TaskStepChip({ task, steps, job, isFinalStep }: TaskStepChipProp
   )
 }
 
-function firstStep(steps: JobStepAssignment[]): JobStepAssignment | null {
-  return steps.reduce<JobStepAssignment | null>((a, s) => (a === null || s.step_order < a.step_order ? s : a), null)
-}
-
-/** The deadline of a task in progress, after the step chip. An automated step has none. */
-export function TaskDeadlineChip({ task }: { task: CurrentTask }) {
+/** The deadline of a task in progress, after the step chip. An automated step
+ *  has none. A linguist on a split task works to their part's due date. */
+export function TaskDeadlineChip({ task, myParts }: { task: CurrentTask; myParts: Pick<MyTaskParts, 'limited' | 'mine'> }) {
   const step = task.step
   if (!step || isAutomatedStep(step.step_type) || (task.mode !== 'editable' && task.mode !== 'automation_running')) return null
-  const { title, ...chip } = deadlineChipProps(step.deadline)
+  const partDue = myParts.limited ? partsDue(myParts.mine) : null
+  // A vendor's people work to the vendor's own due date; its managers also
+  // read the client's deadline in the tooltip.
+  const { tooltip: dueTitle, ...chip } = deadlineChipProps(partDue ?? vendorDue(step))
+  const title = !partDue && step.vendor_deadline && step.deadline
+    ? `${dueTitle} · Client deadline ${formatDateTime(step.deadline)}`
+    : dueTitle
   return (
     <Tooltip>
       <TooltipTrigger render={<Chip {...chip} data-testid="cat-step-deadline" className="cursor-help" tabIndex={0} />} />
@@ -90,6 +101,10 @@ export interface TaskActionsProps {
   onRerun: () => void
   /** Opens the complete dialog. */
   onComplete: () => void
+  /** Completing is delivering: a vendor's manager on a task already handed in. */
+  deliver?: boolean
+  /** Why Complete step is off (a task joined in a filtered view), or none. */
+  completeBlocked?: string
   /** Opens the reject dialog. */
   onReject: () => void
 }
@@ -106,10 +121,10 @@ export function TaskActions(props: TaskActionsProps) {
 
 function ActionsBody({
   task, isFinalStep, canRerun, canReject, rerunPending, completePending, rejectPending,
-  onRerun, onComplete, onReject,
+  onRerun, onComplete, onReject, deliver, completeBlocked,
 }: TaskActionsProps) {
   const step = task.step
-  const complete = <CompleteButton isFinalStep={isFinalStep} pending={completePending} onClick={onComplete} />
+  const complete = <CompleteButton isFinalStep={isFinalStep} deliver={deliver} pending={completePending} blocked={completeBlocked} onClick={onComplete} />
   switch (task.mode) {
     case 'editable':
     case 'automation_running':
@@ -145,6 +160,8 @@ function ActionsBody({
           <Chip>Read-only</Chip>
         </>
       )
+    case 'archived':
+      return <ProjectArchivedChip />
     case 'errored':
       return (
         <>
@@ -164,39 +181,45 @@ function ActionsBody({
   }
 }
 
-function CompleteButton({ isFinalStep, pending, onClick }: { isFinalStep: boolean; pending?: boolean; onClick: () => void }) {
+function CompleteButton({ isFinalStep, deliver, pending, blocked, onClick }: { isFinalStep: boolean; deliver?: boolean; pending?: boolean; blocked?: string; onClick: () => void }) {
   return (
     <Button
       onClick={onClick}
-      disabled={pending}
-      variant={isFinalStep ? 'final' : 'success'}
+      disabled={pending || blocked != null}
+      disabledReason={blocked}
+      variant={deliver ? 'deliver' : isFinalStep ? 'final' : 'success'}
       size="sm"
       className="h-7 text-xs"
       data-testid="task-complete-btn"
       data-guide="editor.complete"
     >
-      {isFinalStep ? 'Complete final step ✓' : 'Complete step →'}
+      {deliver ? 'Deliver ✓' : isFinalStep ? 'Complete final step ✓' : 'Complete step →'}
     </Button>
   )
 }
 
 /**
  * The rows under the toolbar: the job's error while the task is errored, the
- * reason a later step sent the job back, and, while the task is in progress,
- * the comment the previous step left on completing.
+ * last attempt's error while its run waits for a retry, and the reason a later
+ * step sent the job back.
  */
 export interface TaskNotesProps {
   task: CurrentTask
   steps: JobStepAssignment[]
   errorMessage?: string
+  /** The job's running pipeline (lib/project-logic `pipelineBadge`). */
+  pipeline?: PipelineBadgeInfo | null
   /** Offers Skip AI step in the error row (lib/current-task `canSkipAIStep`). */
   onSkipAIStep?: () => void
   skipAIStepPending?: boolean
 }
 
-export function TaskNotes({ task, steps, errorMessage, onSkipAIStep, skipAIStepPending }: TaskNotesProps) {
+export function TaskNotes({ task, steps, errorMessage, pipeline, onSkipAIStep, skipAIStepPending }: TaskNotesProps) {
   const rejected = steps.find(s => s.status === 'rejected' && s.rejection_reason)
-  const handoffNote = task.step?.status === 'in_progress' ? task.step.handoff_note : null
+  // A vendor's member reads the comment on their own task instead: what
+  // their managers passed on, or what a colleague wrote sending it back.
+  const returnNote = task.step?.status === 'in_progress' ? task.step.vendor_return_note : null
+  const sentBackFrom = steps.find(s => s.status === 'rejected')?.step_name
   return (
     <>
       {task.mode === 'errored' && (
@@ -228,10 +251,13 @@ export function TaskNotes({ task, steps, errorMessage, onSkipAIStep, skipAIStepP
           )}
         </div>
       )}
+      {pipeline?.retryReason && <TaskNoteBanner variant="retrying" title={pipeline.label} text={pipeline.retryReason} />}
       {rejected && (
         <TaskNoteBanner variant="sent_back" title={`Sent back from ${rejected.step_name}`} text={rejected.rejection_reason} />
       )}
-      {handoffNote && <TaskNoteBanner variant="handoff" title={HANDOFF_NOTE_TITLE} text={handoffNote} />}
+      {!rejected && returnNote && (
+        <TaskNoteBanner variant="sent_back" title={sentBackFrom ? `Sent back from ${sentBackFrom}` : 'Sent back'} text={returnNote} />
+      )}
     </>
   )
 }
@@ -239,8 +265,8 @@ export function TaskNotes({ task, steps, errorMessage, onSkipAIStep, skipAIStepP
 // Surface and text per variant, both from the chip palette: the banner is a
 // surface carrying a state, like a task-matrix cell.
 const NOTE_BANNER_CLASS = {
+  retrying: cn(chipSurfaceClass('yellow'), chipTextClass('yellow')),
   sent_back: cn(chipSurfaceClass('red'), chipTextClass('red')),
-  handoff: cn(chipSurfaceClass('blue'), chipTextClass('blue')),
 } as const
 
 interface TaskNoteBannerProps {
@@ -250,8 +276,8 @@ interface TaskNoteBannerProps {
 }
 
 const NOTE_BANNER_TESTID = {
+  retrying: 'task-retry-note',
   sent_back: 'task-sent-back',
-  handoff: 'task-handoff-note',
 } as const
 
 /**

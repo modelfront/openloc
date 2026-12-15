@@ -3,6 +3,7 @@ package qa
 import (
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/qa/numeric"
 )
@@ -44,6 +45,9 @@ type ReportDTO struct {
 	// ProfileAssigned is false when the job's project has no QA profile, so a
 	// QA run cannot start.
 	ProfileAssigned bool `json:"profile_assigned"`
+	// ProfileScope is the QA profile's scope, absent with no profile: the
+	// starting point of a one-off Run QA scope.
+	ProfileScope *Scope `json:"profile_scope,omitempty"`
 }
 
 // Outcomes of a scope QA run on one job.
@@ -62,6 +66,8 @@ type ScopeRunJob struct {
 	Outcome string `json:"outcome"`
 	// Issues is the number of findings written, ignored ones included.
 	Issues int `json:"issues"`
+	// Excluded is the number of rows the run's QA scope left out.
+	Excluded int `json:"excluded"`
 }
 
 func tsPtr(ts pgtype.Timestamptz) *string {
@@ -90,7 +96,7 @@ func translationRowsToDTO(rows []db.ListQAResultsForTranslationRow) []ResultDTO 
 			Message:       r.Message,
 			CreatedAt:     tsString(r.CreatedAt),
 			Ignored:       r.Ignored,
-			IgnoredByName: r.IgnoredByName,
+			IgnoredByName: auth.ShownName(r.IgnoredByName, r.IgnoredByVendorName),
 			IgnoredAt:     tsPtr(r.IgnoredAt),
 		})
 	}
@@ -108,7 +114,7 @@ func jobRowsToDTO(rows []db.ListQAResultsForJobRow) []ResultDTO {
 			Message:         r.Message,
 			CreatedAt:       tsString(r.CreatedAt),
 			Ignored:         r.Ignored,
-			IgnoredByName:   r.IgnoredByName,
+			IgnoredByName:   auth.ShownName(r.IgnoredByName, r.IgnoredByVendorName),
 			IgnoredAt:       tsPtr(r.IgnoredAt),
 			SegmentID:       r.SegmentID,
 			SegmentPosition: r.SegmentPosition,
@@ -175,4 +181,25 @@ type PlaceablesConfig struct {
 	URLsEmails bool `json:"urls_emails"`
 	Codes      bool `json:"codes"`
 	Variables  bool `json:"variables"`
+}
+
+// WhitespaceConfig picks what the whitespace rule reports. A field left out
+// of a stored config is on.
+type WhitespaceConfig struct {
+	MultipleSpaces    bool `json:"multiple_spaces"`
+	LeadingTrailing   bool `json:"leading_trailing"`
+	BeforePunctuation bool `json:"before_punctuation"`
+}
+
+// Scope says which segments a QA run checks, by what it leaves out. The zero
+// Scope ({} in JSON) leaves out nothing. The SQL function qa_in_scope is the
+// one place a row is tested against it.
+type Scope struct {
+	// ExcludeLocked leaves out locked segments.
+	ExcludeLocked bool `json:"exclude_locked"`
+	// ExcludeOrigins leaves out segments by where their text came from:
+	// ScopeOrigins. A machine or TM text a person edited counts as human.
+	ExcludeOrigins []string `json:"exclude_origins"`
+	// ExcludeStatuses leaves out segments by status: ScopeStatuses.
+	ExcludeStatuses []string `json:"exclude_statuses"`
 }

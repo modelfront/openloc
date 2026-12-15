@@ -15,8 +15,8 @@ import (
 //
 // The email stays parseable out of the "Name <email>" form (angle brackets),
 // which is what GetTMEntryConflictDetails relies on to resolve the editing
-// user back to a users row. Callers substitute NoUserLabel when there is no
-// user (system / asynq writes).
+// user back to a users row. A write with no user (system / asynq writes)
+// stores "".
 func UserLabel(name, email string) string {
 	switch {
 	case email == "":
@@ -27,11 +27,6 @@ func UserLabel(name, email string) string {
 		return fmt.Sprintf("%s <%s>", name, email)
 	}
 }
-
-// NoUserLabel stands in for a user in a free-text audit column when no person
-// is behind the write: system and asynq writes, and translation_memory's
-// created_by for every editor write, where it is also the dedupe key.
-const NoUserLabel = "human"
 
 // LabelName is a UserLabel label without its email: the name of
 // "Name <email>", and any other label (a TMX creationid, say) as it is unless

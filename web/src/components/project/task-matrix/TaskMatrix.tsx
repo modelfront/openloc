@@ -6,16 +6,20 @@
 // with thousands of jobs renders only what is on screen. Rows share one fixed
 // height, so the virtualizer never measures them.
 //
+// A split task's parts follow its job's row, one row each with the part's
+// segments, and its linguist, due date and words under the task's step.
+//
 // Selection: click selects a cell's tasks, Ctrl/Cmd+click adds or removes a
 // cell. A row header or number selects its row and a step header its column,
 // with the same keys. Escape clears.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useReactTable, getCoreRowModel, flexRender, type ColumnDef } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
 
 import type { Job } from '@/api'
 import { cn } from '@/lib/utils'
+import { splitPartRows } from '@/lib/split-part-rows'
 import {
   applySelection,
   cellSelection,
@@ -36,11 +40,15 @@ import {
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { STEP_TYPE_CHIPS } from '@/components/ui/chip-presets'
 import { LanguageCode } from '@/components/ui/language-code'
-import { OpenJobButton } from './OpenJobButton'
+import { OpenJobButton, type OpenBlocked } from './OpenJobButton'
 import { TaskMatrixCell } from './TaskMatrixCell'
+import { MatrixPartRow, PART_ROW_HEIGHT } from './MatrixPartRow'
 import { useColumnSizing } from './column-sizing'
 import { ColumnResizeHandle } from '@/components/ui/column-resize-handle'
 import { useProjectRefreshOnReturn } from './refresh-on-return'
+import { stepFitWidth } from './step-fit-width'
+import { useTaskStateView } from './task-state-display'
+import { Hint } from '@/components/ui/tooltip'
 
 // Per row: two lines (assignee; deadline + words), three when one of its cells
 // has a note (lib/task-matrix cellHasNote). Heights are computed, never
@@ -52,12 +60,15 @@ const EXTRA_LINE = 20
 // Columns never stretch: an empty filler column takes the space they leave.
 // These are the defaults: every column but # is resizable by dragging its
 // header's right edge (column-sizing.ts remembers the widths), within
-// [minWidth, MAX_COLUMN_WIDTH].
+// [minWidth, MAX_COLUMN_WIDTH]. A step whose cells carry a vendor answer
+// chip starts wider, up to MAX_FIT_WIDTH, so the chip's text fits
+// (step-fit-width.ts).
 const HEAD_WIDTH = 310
 const STEP_WIDTH = 190
 const LANGUAGE_COLUMN_WIDTH = 100
 const MIN_WIDTH = { language: 48, name: 80, step: 120 }
 const MAX_COLUMN_WIDTH = 800
+const MAX_FIT_WIDTH = 360
 
 /** The sticky columns before the steps. */
 type HeadColumnId = 'language' | 'file'
@@ -77,11 +88,12 @@ interface Props {
   matrix: TaskMatrixModel
   selected: ReadonlySet<number>
   onSelectedChange: (next: Set<number>) => void
+  openBlocked?: OpenBlocked
   /** Sizes the scroll container. */
   className?: string
 }
 
-export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, className }: Props) {
+export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, openBlocked, className }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Open starts the editor in a new tab. Armed here, not in the row: a
@@ -121,9 +133,14 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
       return col
     })
   }, [headSpec, columnSizing, numberWidth])
+  const { answerViewer } = useTaskStateView()
+  const stepDefaults = useMemo(
+    () => new Map(matrix.columns.map(c => [c.stepId, stepFitWidth(matrix, c.stepId, answerViewer, STEP_WIDTH, MAX_FIT_WIDTH)])),
+    [matrix, answerViewer],
+  )
   const stepWidths = useMemo(
-    () => new Map(matrix.columns.map(c => [c.stepId, clampWidth(columnSizing[`step-${c.stepId}`] ?? STEP_WIDTH, MIN_WIDTH.step)])),
-    [matrix.columns, columnSizing],
+    () => new Map(matrix.columns.map(c => [c.stepId, clampWidth(columnSizing[`step-${c.stepId}`] ?? stepDefaults.get(c.stepId) ?? STEP_WIDTH, MIN_WIDTH.step)])),
+    [matrix.columns, columnSizing, stepDefaults],
   )
   const tableWidth = numberWidth
     + headColumns.reduce((n, c) => n + c.width, 0)
@@ -138,10 +155,10 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
     ...matrix.columns.map((col): ColumnDef<MatrixRow> => ({
       id: `step-${col.stepId}`,
       header: () => <StepHeader matrix={matrix} column={col} />,
-      size: STEP_WIDTH, minSize: MIN_WIDTH.step, maxSize: MAX_COLUMN_WIDTH,
+      size: stepDefaults.get(col.stepId) ?? STEP_WIDTH, minSize: MIN_WIDTH.step, maxSize: MAX_COLUMN_WIDTH,
       meta: { column: col },
     })),
-  ], [matrix, headSpec, numberWidth])
+  ], [matrix, headSpec, numberWidth, stepDefaults])
 
   const table = useReactTable({
     data: matrix.rows,
@@ -165,10 +182,24 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
     handler(e)
   }
 
-  const rowHeights = useMemo(
+  const stepIds = useMemo(() => matrix.columns.map(c => c.stepId), [matrix.columns])
+  const partRows = useMemo(() => matrix.rows.map(r => splitPartRows(r, stepIds)), [matrix.rows, stepIds])
+  const jobHeights = useMemo(
     () => matrix.rows.map(r => TWO_LINES + (rowHasNotes(r) ? EXTRA_LINE : 0)),
     [matrix.rows],
   )
+  // One virtual item is a job's row and its part rows together, so the
+  // language runs and the row numbers keep counting jobs.
+  const rowHeights = useMemo(
+    () => jobHeights.map((h, i) => h + partRows[i].length * PART_ROW_HEIGHT),
+    [jobHeights, partRows],
+  )
+  // Each item's first aria row index: the header is row 1.
+  const ariaRows = useMemo(() => {
+    let next = 2
+    return partRows.map(parts => { const at = next; next += 1 + parts.length; return at })
+  }, [partRows])
+  const ariaRowCount = 1 + matrix.rows.length + partRows.reduce((n, p) => n + p.length, 0)
   const labelRows = useMemo(() => languageLabelRows(runs, rowHeights), [runs, rowHeights])
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -201,7 +232,7 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
       <table
         role="grid"
         aria-multiselectable="true"
-        aria-rowcount={rows.length + 1}
+        aria-rowcount={ariaRowCount}
         className="w-full table-fixed border-separate border-spacing-0"
         style={{ minWidth: tableWidth }}
       >
@@ -221,37 +252,37 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
                 const col = meta?.column
                 const head = headColumns.find(c => c.id === header.column.id)
                 return (
-                  <th
-                    key={header.id}
-                    scope="col"
-                    style={head ? { left: head.left } : undefined}
-                    className={cn(
-                      'relative border-b border-r border-gray-200 bg-muted py-2 font-medium dark:border-gray-800',
-                      col && 'cursor-pointer px-2.5 hover:bg-primary/10',
-                      meta?.sticky === 'number' && 'sticky left-0 z-10 px-1.5 text-center',
-                      meta?.sticky === 'row' && 'sticky z-10 px-2',
-                      head?.id === 'language' && 'text-center',
-                    )}
-                    onClick={col ? e => {
-                      if (suppressHeaderClick.current) { suppressHeaderClick.current = false; return }
-                      selectIds(columnTaskIds(matrix, col.stepId), e)
-                    } : undefined}
-                    title={col ? 'Select this step' : undefined}
-                    data-testid={col ? `task-matrix-step-${col.stepId}` : undefined}
-                  >
-                    {flexRender(header.column.columnDef.header, header.getContext())}
-                    {header.column.getCanResize() && (
-                      // Drag to resize; double-click restores the default.
-                      <ColumnResizeHandle
-                        active={header.column.getIsResizing()}
-                        onMouseDown={startResize(header.getResizeHandler())}
-                        onTouchStart={startResize(header.getResizeHandler())}
-                        onClick={e => e.stopPropagation()}
-                        onDoubleClick={e => { e.stopPropagation(); header.column.resetSize() }}
-                        data-testid={`task-matrix-resize-${header.column.id}`}
-                      />
-                    )}
-                  </th>
+                  <Hint key={header.id} label={col ? 'Select this step' : undefined}>
+                    <th
+                      scope="col"
+                      style={head ? { left: head.left } : undefined}
+                      className={cn(
+                        'relative border-b border-r border-gray-200 bg-muted py-2 font-medium dark:border-gray-800',
+                        col && 'cursor-pointer px-2.5 hover:bg-primary/10',
+                        meta?.sticky === 'number' && 'sticky left-0 z-10 px-1.5 text-center',
+                        meta?.sticky === 'row' && 'sticky z-10 px-2',
+                        head?.id === 'language' && 'text-center',
+                      )}
+                      onClick={col ? e => {
+                        if (suppressHeaderClick.current) { suppressHeaderClick.current = false; return }
+                        selectIds(columnTaskIds(matrix, col.stepId), e)
+                      } : undefined}
+                      data-testid={col ? `task-matrix-step-${col.stepId}` : undefined}
+                    >
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                      {header.column.getCanResize() && (
+                        // Drag to resize; double-click restores the default.
+                        <ColumnResizeHandle
+                          active={header.column.getIsResizing()}
+                          onMouseDown={startResize(header.getResizeHandler())}
+                          onTouchStart={startResize(header.getResizeHandler())}
+                          onClick={e => e.stopPropagation()}
+                          onDoubleClick={e => { e.stopPropagation(); header.column.resetSize() }}
+                          data-testid={`task-matrix-resize-${header.column.id}`}
+                        />
+                      )}
+                    </th>
+                  </Hint>
                 )
               })}
               <th aria-hidden="true" className="bg-card" />
@@ -262,8 +293,10 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
           {padTop > 0 && <tr style={{ height: padTop }}><td colSpan={colSpan} /></tr>}
           {items.map(item => {
             const row = rows[item.index].original
+            const parts = partRows[item.index]
             return (
-              <tr key={row.key} style={{ height: rowHeights[item.index] }} aria-rowindex={item.index + 2} data-testid={`task-row-${row.key}`}>
+              <Fragment key={row.key}>
+              <tr style={{ height: jobHeights[item.index] }} aria-rowindex={ariaRows[item.index]} data-testid={`task-row-${row.key}`}>
                 {/* Position in the current order, so it follows the filters.
                     A click selects the row, like its header. */}
                 <td
@@ -289,7 +322,7 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
                     className={cn(
                       'sticky z-10 cursor-pointer border-b border-r border-gray-200 bg-card px-2 py-1.5 text-left font-normal dark:border-gray-800',
                       run ? labelTop != null && 'z-[11]' : 'align-middle hover:bg-muted',
-                      run && !run.end && 'border-b-transparent dark:border-b-transparent',
+                      run && (!run.end || parts.length > 0) && 'border-b-transparent dark:border-b-transparent',
                     )}
                     onClick={e => selectIds(run ? run.taskIds : rowTaskIds(row), e)}
                     // The file cell keeps the row-header id: it names the row
@@ -305,7 +338,7 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
                         />
                       )
                     ) : (
-                      <JobFileCell projectId={projectId} job={row.job} onOpen={refreshOnReturn} />
+                      <JobFileCell projectId={projectId} job={row.job} onOpen={refreshOnReturn} openBlocked={openBlocked} />
                     )}
                   </th>
                   )
@@ -328,6 +361,18 @@ export function TaskMatrix({ projectId, matrix, selected, onSelectedChange, clas
                 })}
                 <td aria-hidden="true" />
               </tr>
+              {parts.map((p, i) => (
+                <MatrixPartRow
+                  key={p.key}
+                  item={p}
+                  columns={matrix.columns}
+                  headColumns={headColumns}
+                  ariaRowIndex={ariaRows[item.index] + 1 + i}
+                  // The language run goes on under its last part.
+                  languageBorder={i === parts.length - 1 && runs[item.index].end}
+                />
+              ))}
+              </Fragment>
             )
           })}
           {padBottom > 0 && <tr style={{ height: padBottom }}><td colSpan={colSpan} /></tr>}
@@ -355,11 +400,11 @@ function StepHeader({ matrix, column }: { matrix: TaskMatrixModel; column: Matri
 }
 
 /** A row's file: its name, and Open. */
-function JobFileCell({ projectId, job, onOpen }: { projectId: number; job: Job; onOpen: () => void }) {
+function JobFileCell({ projectId, job, onOpen, openBlocked }: { projectId: number; job: Job; onOpen: () => void; openBlocked?: OpenBlocked }) {
   return (
     <div className="flex min-w-0 items-center gap-1.5">
       <EditableTitle name={job.file_name} canEdit={false} className="text-sm text-gray-900 dark:text-gray-100" />
-      <OpenJobButton projectId={projectId} job={job} onOpen={onOpen} className="ml-auto" />
+      <OpenJobButton projectId={projectId} job={job} onOpen={onOpen} openBlocked={openBlocked} className="ml-auto" />
     </div>
   )
 }

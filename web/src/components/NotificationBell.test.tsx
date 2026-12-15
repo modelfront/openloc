@@ -3,8 +3,10 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import NotificationBell, { NotificationPreview } from './NotificationBell'
+import NotificationBell from './NotificationBell'
+import { NotificationPreview } from './notifications/NotificationContent'
 import type { Notification } from '../api'
+import { expectTooltip } from '@/test/tooltip'
 
 vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -37,8 +39,9 @@ describe('NotificationBell', () => {
 
   it('shows the unread count and opens the menu with the notifications', async () => {
     renderBell()
-    const bell = screen.getByTitle('Notifications')
+    const bell = screen.getByRole('button', { name: 'Notifications' })
     await waitFor(() => expect(bell).toHaveTextContent('1'))
+    await expectTooltip(bell, 'Notifications')
 
     await userEvent.click(bell)
     const menu = await screen.findByTestId('notification-menu')
@@ -47,7 +50,7 @@ describe('NotificationBell', () => {
 
   it('closes the menu on Escape', async () => {
     renderBell()
-    await userEvent.click(screen.getByTitle('Notifications'))
+    await userEvent.click(screen.getByRole('button', { name: 'Notifications' }))
     await screen.findByTestId('notification-menu')
 
     await userEvent.keyboard('{Escape}')
@@ -56,11 +59,37 @@ describe('NotificationBell', () => {
 
   it('marks a notification read and closes the menu when it is clicked', async () => {
     renderBell()
-    await userEvent.click(screen.getByTitle('Notifications'))
+    await userEvent.click(screen.getByRole('button', { name: 'Notifications' }))
     await userEvent.click(await screen.findByText('You were assigned a task'))
 
     await waitFor(() => expect(vi.mocked(api.markNotificationRead).mock.calls[0]?.[0]).toBe(7))
     await waitFor(() => expect(screen.queryByTestId('notification-menu')).toBeNull())
+  })
+
+  it('links to the Notifications page and closes the menu', async () => {
+    renderBell()
+    await userEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    const link = await screen.findByRole('link', { name: 'See all' })
+    expect(link).toHaveAttribute('href', '/notifications')
+
+    await userEvent.click(link)
+    await waitFor(() => expect(screen.queryByTestId('notification-menu')).toBeNull())
+  })
+
+  it('lists unread notifications first, even ones older than the ten newest', async () => {
+    const at = (id: number, read: boolean): Notification => ({ ...UNREAD, id, read, subject: `Notice ${id}` })
+    // The ten newest (ids 20..11) are read; the unread ones are older.
+    const recent = Array.from({ length: 10 }, (_, i) => at(20 - i, true))
+    const unread = [at(9, false), at(5, false)]
+    vi.mocked(api.listNotifications).mockImplementation(async opts =>
+      opts?.unread ? { data: unread, cursor: 0, has_more: false } : { data: recent, cursor: 11, has_more: true })
+
+    renderBell()
+    await userEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    await screen.findByText('Notice 9')
+
+    const rows = screen.getAllByText(/^Notice \d+$/).map(el => el.textContent)
+    expect(rows).toEqual(['Notice 9', 'Notice 5', 'Notice 20', 'Notice 19', 'Notice 18', 'Notice 17', 'Notice 16', 'Notice 15', 'Notice 14', 'Notice 13'])
   })
 })
 

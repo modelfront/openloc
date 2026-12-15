@@ -1,8 +1,9 @@
 # Publishes the two images to GitHub's registry (GHCR), for amd64 and arm64.
 #
-# Started by publishing a GitHub Release whose tag is a version vX.Y.Z on a
-# commit on main, or by hand for an existing tag (Actions → Publish images →
-# Run workflow) to build it again. The images are named after the repo:
+# Run by hand for a version tag vX.Y.Z on a commit on main (Actions → Publish
+# images → Run workflow), before the GitHub Release is published: the last step
+# starts the pushed images with `make selfhost`, so a green run says the release
+# starts. The images are named after the repo:
 # ghcr.io/modelfront/openloc and ghcr.io/modelfront/openloc-parser (a fork gets
 # its own names). v1.4.3 is pushed as
 # 1.4.3, 1.4, 1 and latest; a 0.x version gets no bare major tag. A moving tag
@@ -18,15 +19,13 @@
 name: Publish images
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
         description: "An existing version tag on main, e.g. v1.4.3"
         required: true
 
-# One run at a time, so two releases published close together push in order.
+# One run at a time, so two versions run close together push in order.
 # GitHub keeps one waiting run per group: a third run replaces the waiting one,
 # which then needs a run by hand.
 concurrency:
@@ -41,7 +40,7 @@ jobs:
   images:
     runs-on: ubuntu-24.04
     env:
-      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      TAG: ${{ inputs.tag }}
       PLATFORMS: linux/amd64,linux/arm64
     steps:
       - uses: actions/checkout@v7
@@ -53,11 +52,13 @@ jobs:
       - name: Check the version tag
         run: |
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a version tag vX.Y.Z"; exit 1; }
-          [ "${{ github.event.release.prerelease || false }}" != true ] || { echo "::error::$TAG is a pre-release; it publishes no images"; exit 1; }
           git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null || { echo "::error::tag $TAG does not exist"; exit 1; }
           git merge-base --is-ancestor "refs/tags/$TAG^{commit}" origin/main || { echo "::error::$TAG is not on main"; exit 1; }
+      # The app image's build args, once for the build and the push step: the
+      # push rebuilds its last layer, which bakes in the commit and the release.
       - id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          printf 'app_args<<EOF\nGIT_HASH=%s\nRELEASE_VERSION=%s\nEOF\n' "$(git rev-parse HEAD)" "$TAG" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -73,7 +74,7 @@ jobs:
           context: .
           file: dockerfiles/openloc.dockerfile
           platforms: ${{ env.PLATFORMS }}
-          build-args: GIT_HASH=${{ steps.source.outputs.sha }}
+          build-args: ${{ steps.source.outputs.app_args }}
           cache-to: type=gha,scope=app,mode=max
       - name: Build the parser image
         uses: docker/build-push-action@v7
@@ -84,7 +85,7 @@ jobs:
           cache-to: type=gha,scope=parser,mode=max
 
       # 2. Which moving tags this version may take, from the tags on main now:
-      # a release published during the build is counted, and a tag that is not
+      # a version tagged during the build is counted, and a tag that is not
       # on main (which this workflow never publishes) is not.
       - id: newest
         name: Which moving tags this version may take
@@ -130,7 +131,7 @@ jobs:
           context: .
           file: dockerfiles/openloc.dockerfile
           platforms: ${{ env.PLATFORMS }}
-          build-args: GIT_HASH=${{ steps.source.outputs.sha }}
+          build-args: ${{ steps.source.outputs.app_args }}
           cache-from: type=gha,scope=app
           push: true
           tags: ${{ steps.app.outputs.tags }}
@@ -145,3 +146,21 @@ jobs:
           push: true
           tags: ${{ steps.parser.outputs.tags }}
           labels: ${{ steps.parser.outputs.labels }}
+
+      # 4. Start what was pushed, as a self-hoster would: a release whose images
+      # do not come up healthy fails here, before its GitHub Release exists.
+      - name: Start the pushed images
+        id: start
+        env:
+          OPENLOC_IMAGE: ${{ steps.name.outputs.repo }}:${{ steps.app.outputs.version }}
+          OPENLOC_PARSER_IMAGE: ${{ steps.name.outputs.repo }}-parser:${{ steps.parser.outputs.version }}
+        run: |
+          if [ ! -f deploy/selfhost.sh ]; then
+            echo "::warning::$TAG has no deploy/selfhost.sh: the pushed images were not started"
+            exit 0
+          fi
+          make selfhost
+      - name: Logs of the stack that did not start
+        if: failure() && steps.start.outcome == 'failure'
+        working-directory: deploy
+        run: docker compose ps -a; docker compose logs --tail 200

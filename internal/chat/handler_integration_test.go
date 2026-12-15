@@ -16,18 +16,21 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"openloc/internal/ai"
+	"openloc/internal/appstore"
 	"openloc/internal/auth"
 	"openloc/internal/chat"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
 	"openloc/internal/httputil/ssetest"
-	"openloc/internal/issues"
 	"openloc/internal/mcp"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/internal/tracker"
+	"openloc/internal/tracker/trackertest"
 )
 
 // scriptedLLM emits turns in order; the second turn's text proves history
@@ -35,6 +38,8 @@ import (
 type scriptedLLM struct {
 	turns []*chat.Turn
 	seen  []chat.Request
+	// err, when set, fails every call, as a vendor refusing the key does.
+	err error
 }
 
 // reset swaps the script and clears the record, so one fixture can drive
@@ -67,6 +72,9 @@ func (s *scriptedLLM) lastUser() string {
 func (s *scriptedLLM) Stream(_ context.Context, req chat.Request, onDelta func(string)) (*chat.Turn, error) {
 	i := len(s.seen)
 	s.seen = append(s.seen, req)
+	if s.err != nil {
+		return nil, s.err
+	}
 	if i >= len(s.turns) {
 		return &chat.Turn{Text: "(exhausted)", StopReason: "end_turn"}, nil
 	}
@@ -90,9 +98,12 @@ type chatFixture struct {
 	// cipher is the encrypted test key, kept so a test can seed a SECOND
 	// vendor's token (the multi-provider path) without re-deriving it.
 	cipher string
-	// backend is the MCP backend behind the chat, for a test that wires a
-	// service into it (mcp.WireIssues).
+	// backend is the MCP backend behind the chat.
 	backend mcp.Backend
+	// fake and svc are the issue tracker, connected to the Store; nil on
+	// a fixture whose deployment takes no issue reports.
+	fake *trackertest.Fake
+	svc  *tracker.Service
 
 	tenantA db.Tenant
 	tenantB db.Tenant
@@ -107,7 +118,7 @@ func newChatFixture(t *testing.T, script []*chat.Turn) *chatFixture {
 }
 
 // newChatFixtureWith is newChatFixture on a deployment that does (or does not)
-// take issue reports.
+// have an issue tracker, a fake one connected to the Store.
 func newChatFixtureWith(t *testing.T, script []*chat.Turn, issueReports bool) *chatFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
@@ -130,9 +141,16 @@ func newChatFixtureWith(t *testing.T, script []*chat.Turn, issueReports bool) *c
 		t.Fatalf("encrypt: %v", err)
 	}
 	f.cipher = cipher
-	testutil.SeedAIVendorToken(t, q, f.tenantA.ID, "claude", "Default", cipher)
+	testutil.SeedAIAssistantToken(t, q, f.tenantA.ID, "claude", "Default", cipher, "")
 
 	f.backend = mcp.NewDirectBackend(q)
+	if issueReports {
+		f.fake = trackertest.New(t)
+		store := appstore.NewService(q, enc, appstore.Config{StoreURL: "http://localhost:1", BaseURL: "http://localhost"})
+		f.svc = tracker.NewService(q, store, f.fake.URL, "http://localhost", tracker.DeriveVerificationKey([]byte("chat-test-verify")))
+		trackertest.Connect(t, q, trackertest.Key, time.Now().Add(24*time.Hour))
+		mcp.WireTracker(f.backend, f.svc)
+	}
 	mcpSrv, err := mcp.NewServer(mcp.Deps{Backend: f.backend, Audit: q, Version: "test", IssueReports: issueReports})
 	if err != nil {
 		t.Fatalf("mcp server: %v", err)
@@ -141,7 +159,7 @@ func newChatFixtureWith(t *testing.T, script []*chat.Turn, issueReports bool) *c
 	f.catalog = testutil.TestAICatalog(pool)
 	f.handler = chat.NewHandler(q, enc, mcpSrv, nil, f.catalog)
 	f.handler.SetPlayground(true)
-	f.handler.SetIssueReports(issueReports)
+	f.handler.SetTracker(f.svc)
 	f.store = file.NewMemoryStore()
 	f.handler.SetStorage(f.store)
 	f.handler.SetLLMFactory(func(_, apiKey, _, model string) chat.LLM {
@@ -164,19 +182,12 @@ func newChatFixtureWith(t *testing.T, script []*chat.Turn, issueReports bool) *c
 	r.Get("/api/chat/speech", f.handler.HandleSpeechStatus)
 	r.Post("/api/chat/speech", f.handler.HandleSpeech)
 	r.Get("/api/chat/models", f.handler.HandleListModels)
+	r.Get("/api/chat/ready", f.handler.HandleReady)
 	r.Get("/api/chat/conversations", f.handler.HandleListConversations)
 	r.Get("/api/chat/conversations/{id}/messages", f.handler.HandleGetMessages)
 	r.Delete("/api/chat/conversations/{id}", f.handler.HandleDeleteConversation)
 	f.router = r
 	return f
-}
-
-// wireIssues puts an issue service, with one support team member, behind the
-// chat's MCP backend and returns it.
-func (f *chatFixture) wireIssues() *issues.Service {
-	svc := issues.NewService(f.pool, nil, nil, nil, []string{"ops@test.com"}, "http://localhost")
-	mcp.WireIssues(f.backend, svc)
-	return svc
 }
 
 func (f *chatFixture) do(t *testing.T, method, path, body string, user db.User, tenantID int64) *httptest.ResponseRecorder {
@@ -355,7 +366,7 @@ func TestIntegrationChatConversationTenantIsolation(t *testing.T) {
 
 	// A key of its own takes tenant B past the missing-key 412 to the
 	// conversation lookup.
-	testutil.SeedAIVendorToken(t, f.q, f.tenantB.ID, "claude", "Default", f.cipher)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantB.ID, "claude", "Default", f.cipher, "")
 	body := fmt.Sprintf(`{"conversation_id":%d,"message":"continue"}`, convID)
 	rec = f.do(t, "POST", "/api/chat", body, f.ownerB, f.tenantB.ID)
 	if rec.Code != http.StatusNotFound {
@@ -457,7 +468,7 @@ func TestIntegrationChatWriteModeExecutesWrites(t *testing.T) {
 		t.Fatalf("write-mode comment denied: %s", res.Content)
 	}
 	// And the comment genuinely exists.
-	comments, err := f.q.ListCommentsByTranslation(context.Background(), tr.ID)
+	comments, err := f.q.ListCommentsByTranslation(context.Background(), db.ListCommentsByTranslationParams{TranslationID: tr.ID})
 	if err != nil || len(comments) != 1 || comments[0].Content != "chat says hi" {
 		t.Fatalf("comment not persisted: %v %+v", err, comments)
 	}
@@ -567,9 +578,11 @@ func TestIntegrationChatPageContextAndNavigation(t *testing.T) {
 func TestIntegrationChatModelsEndpoint(t *testing.T) {
 	f := newChatFixture(t, nil)
 
-	// Tenant A has a Claude key only. Claude models: connected+selectable.
-	// OpenAI models: listed but not selectable (no key AND no adapter yet).
-	// An installed extension never appears — it runs QE+APE, not chat.
+	// Tenant A has a Claude assistant key, and an OpenAI key for its engines
+	// only. Claude models: connected+selectable. OpenAI: never connected or
+	// selectable, since engine keys do not serve the chat. An installed
+	// extension never appears — it runs QE+APE, not chat.
+	testutil.SeedAIVendorToken(t, f.q, f.tenantA.ID, "openai", "Engines", f.cipher)
 	rec := f.do(t, "GET", "/api/chat/models", "", f.ownerA, f.tenantA.ID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body: %s", rec.Code, rec.Body.String())
@@ -601,11 +614,11 @@ func TestIntegrationChatModelsEndpoint(t *testing.T) {
 				sawClaudeDefault = true
 			}
 		case "openai":
-			// The catalog comes from the vendor's API, called with the tenant's
-			// own key. Tenant A has no OpenAI key, so there
-			// is no list to show — the picker can't advertise models it has no
-			// way to enumerate.
-			t.Fatalf("openai has no key for this tenant, so it should contribute no rows: %+v", m)
+			// The catalog may list OpenAI's models through the engine key, but
+			// the chat has no OpenAI key to answer with.
+			if m.Connected || m.Selectable {
+				t.Fatalf("openai has only an engine key, so its models must not be connected or selectable: %+v", m)
+			}
 		case "ext:mockqe":
 			t.Fatalf("an extension leaked into the chat model list: %+v", m)
 		}
@@ -657,7 +670,7 @@ func TestIntegrationChatModelValidation(t *testing.T) {
 		gotProvider, gotModel = provider, model
 		return f.llm
 	})
-	testutil.SeedAIVendorToken(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, "")
 	rec = f.do(t, "POST", "/api/chat", `{"message":"q","model":"gpt-4o"}`, f.ownerA, f.tenantA.ID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("openai model with a key rejected: %d %s", rec.Code, rec.Body.String())
@@ -743,6 +756,40 @@ func TestIntegrationChatValidation(t *testing.T) {
 				t.Fatalf("status = %d, want 400", rec.Code)
 			}
 		})
+	}
+}
+
+// A message carries one note per attached file on top of what the user typed:
+// the notes of a full message never count against the typed-text limit.
+func TestIntegrationChatAttachmentNotesFitTheMessage(t *testing.T) {
+	note := func(i int) string {
+		name := fmt.Sprintf("%03d-%s.docx", i, strings.Repeat("n", 191)) // 200 bytes, the longest name an upload keeps
+		return fmt.Sprintf("[Attached file: %s (upload_id: %s)]", name, uuid.NewString())
+	}
+	notes := func(n int) string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = note(i)
+		}
+		return strings.Join(out, "\n\n")
+	}
+	f := newChatFixture(t, []*chat.Turn{{Text: "ok", StopReason: "end_turn"}})
+	send := func(t *testing.T, msg string) int {
+		body, err := json.Marshal(map[string]string{"message": msg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.do(t, "POST", "/api/chat", string(body), f.ownerA, f.tenantA.ID).Code
+	}
+	typed := strings.Repeat("a", 8000)
+	if code := send(t, typed+"\n\n"+notes(mcp.MaxAttachFiles)); code != http.StatusOK {
+		t.Errorf("full text and %d notes: status %d, want 200", mcp.MaxAttachFiles, code)
+	}
+	if code := send(t, typed+"a\n\n"+notes(1)); code != http.StatusBadRequest {
+		t.Errorf("typed text over the limit beside a note: status %d, want 400", code)
+	}
+	if code := send(t, notes(mcp.MaxAttachFiles+1)); code != http.StatusBadRequest {
+		t.Errorf("%d notes: status %d, want 400", mcp.MaxAttachFiles+1, code)
 	}
 }
 
@@ -869,20 +916,41 @@ func TestIntegrationSuggestChartOnPersonalDashboard(t *testing.T) {
 	}
 }
 
-// A deployment without platform operators takes no reports: the assistant is
-// neither offered the tool nor told it may report.
-func TestIntegrationChatNoIssueReportsWithoutOperators(t *testing.T) {
+// A deployment with no tracker takes no reports: the assistant is neither
+// offered the tool nor told it may report.
+func TestIntegrationChatNoIssueReportsWithoutTracker(t *testing.T) {
 	f := newChatFixtureWith(t, []*chat.Turn{{Text: "ok", StopReason: "end_turn"}}, false)
 	if rec := f.do(t, "POST", "/api/chat", `{"message":"hi"}`, f.ownerA, f.tenantA.ID); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	for _, tool := range f.llm.seen[0].Tools {
 		if tool.Name == "openloc_report_issue" {
-			t.Error("offered openloc_report_issue without operators")
+			t.Error("offered openloc_report_issue without a tracker")
 		}
 	}
 	if strings.Contains(f.llm.seen[0].FullSystem(), "openloc_report_issue") {
-		t.Error("the prompt mentions reporting without operators")
+		t.Error("the prompt mentions reporting without a tracker")
+	}
+}
+
+// A tracker the server has no store access for takes no reports: the
+// assistant is not told it may report, and the report playbook is not listed.
+func TestIntegrationChatNoIssueReportsWithoutStoreAccess(t *testing.T) {
+	f := newChatFixture(t, []*chat.Turn{{Text: "ok", StopReason: "end_turn"}})
+	if _, listed := f.playbooks(t, "linguist")["report-an-issue"]; !listed {
+		t.Fatal("the report playbook is not listed with store access")
+	}
+	if err := f.q.DeleteAppStoreConnection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, listed := f.playbooks(t, "linguist")["report-an-issue"]; listed {
+		t.Error("the report playbook is listed without store access")
+	}
+	if rec := f.do(t, "POST", "/api/chat", `{"message":"hi"}`, f.ownerA, f.tenantA.ID); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if strings.Contains(f.llm.seen[0].FullSystem(), "openloc_report_issue") {
+		t.Error("the prompt mentions reporting without store access")
 	}
 }
 

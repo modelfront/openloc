@@ -4,12 +4,12 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { IssueTextField } from './IssueTextField'
 
-function Harness({ initial = '' }: { initial?: string }) {
+function Harness({ initial = '', maxLength }: { initial?: string, maxLength?: number }) {
   const [text, setText] = useState(initial)
   const [files, setFiles] = useState<File[]>([])
   return (
     <>
-      <IssueTextField value={text} onChange={setText} files={files} onFilesChange={setFiles}
+      <IssueTextField value={text} onChange={setText} files={files} onFilesChange={setFiles} maxLength={maxLength}
         data-testid="field" filesTestId="files" />
       <output data-testid="names">{files.map(f => f.name).join(',')}</output>
     </>
@@ -27,6 +27,26 @@ describe('IssueTextField', () => {
     fireEvent.paste(field(), { clipboardData: { files: [png('shot.png')] } })
     expect(field().value).toBe('Click Export.\n![shot.png](upload:0)\n Nothing.')
     expect(screen.getByTestId('names')).toHaveTextContent('shot.png')
+  })
+
+  it('pastes formatted text as Markdown where the cursor is', () => {
+    render(<Harness initial="Before  after" />)
+    field().focus()
+    field().setSelectionRange(7, 7)
+    fireEvent.paste(field(), { clipboardData: {
+      files: [], getData: (t: string) => (t === 'text/html' ? '<p><strong>Bold</strong></p><ul><li>item</li></ul>' : 'Bold item'),
+    } })
+    expect(field().value).toBe('Before **Bold**\n\n- item after')
+  })
+
+  it('cuts pasted Markdown at the field\'s length limit, counting the selection it replaces', () => {
+    render(<Harness initial="Before  after" maxLength={16} />)
+    field().focus()
+    field().setSelectionRange(0, 6)
+    fireEvent.paste(field(), { clipboardData: {
+      files: [], getData: (t: string) => (t === 'text/html' ? '<p><strong>Bold</strong></p><ul><li>item</li></ul>' : 'Bold item'),
+    } })
+    expect(field().value).toBe('**Bold**\n  after')
   })
 
   it('puts a dropped image in the text and attaches any other file without a reference', () => {

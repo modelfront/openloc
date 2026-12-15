@@ -183,3 +183,32 @@ func TestSidecarUnavailable(t *testing.T) {
 		t.Fatal("expected error when sidecar is down")
 	}
 }
+
+// A sidecar that cannot be reached, or answers a gateway error, is a passing
+// outage and says so; a refusal of the file is not.
+func TestSidecarUnavailableIsMarked(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	downURL := down.URL
+	down.Close()
+	if _, err := (DocxSidecar{BaseURL: downURL}).Parse([]byte("x")); !errors.Is(err, ErrSidecarUnavailable) {
+		t.Errorf("unreachable sidecar: %v, want ErrSidecarUnavailable", err)
+	}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer gateway.Close()
+	if _, err := (DocxSidecar{BaseURL: gateway.URL}).Parse([]byte("x")); !errors.Is(err, ErrSidecarUnavailable) {
+		t.Errorf("503 without a body: %v, want ErrSidecarUnavailable", err)
+	}
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		if _, err := io.WriteString(w, `{"error":"not a docx file"}`); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer refused.Close()
+	if _, err := (DocxSidecar{BaseURL: refused.URL}).Parse([]byte("x")); err == nil || errors.Is(err, ErrSidecarUnavailable) {
+		t.Errorf("refused file: %v, want an error that is not ErrSidecarUnavailable", err)
+	}
+}

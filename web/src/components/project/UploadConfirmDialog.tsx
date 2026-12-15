@@ -1,7 +1,8 @@
 // Shown when uploading file(s) to a project: confirm what is about to be
 // uploaded and whether to analyze it, the filter profile of each file that has
-// one, and, for each Excel workbook without language codes in row 1, what to
-// translate in it. Open while `files` is set.
+// one, for each Excel workbook without language codes in row 1, what to
+// translate in it, and, for each XML file with a likely character limit,
+// where the limit is. Open while `files` is set.
 // Confirm → upload; Cancel → discard the queued files.
 
 import { useState } from 'react'
@@ -21,13 +22,16 @@ import { LoadFailed } from '@/components/layout/LoadFailed'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { useLastNonNull } from '@/hooks/useLastNonNull'
 import type { FilterProfileChoice } from '@/api'
-import type { LayoutAnswer } from '@/hooks/useUploadQueue'
+import type { UploadBatchOptions } from '@/hooks/useUploadQueue'
 import { useUploadFilterPicks } from '@/hooks/useUploadFilterPicks'
 import { useXLSXUploadChoices } from '@/hooks/useXLSXUploadChoices'
+import { useXMLLimitUploadChoices } from '@/hooks/useXMLLimitUploadChoices'
 import { XLSXColumnsFields } from '@/components/project/files/XLSXColumnsFields'
+import { XMLLimitField, XMLLimitInfo } from '@/components/project/files/XMLLimitField'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { XLSXColumnsInfo } from '@/components/project/files/XLSXLayoutDialog'
 import { UploadFilterProfileRows } from '@/components/project/files/UploadFilterProfileRows'
+import { Hint } from '@/components/ui/tooltip'
 
 interface Props {
   projectId: number
@@ -36,13 +40,9 @@ interface Props {
   onOpenChange: (open: boolean) => void
   /** The project's filter profile per format; a format left out uses its Default. */
   filterChoices: FilterProfileChoice[] | null | undefined
-  /** Called with whether the upload should be auto-analyzed, the Excel
-   *  answers, and the filter profiles picked other than the project's. */
-  onConfirm: (
-    analyze: boolean,
-    layouts: ReadonlyMap<File, LayoutAnswer>,
-    filterProfiles: ReadonlyMap<File, number>,
-  ) => void
+  /** Called with whether the upload should be auto-analyzed, the Excel and
+   *  XML answers, and the filter profiles picked other than the project's. */
+  onConfirm: (options: Required<UploadBatchOptions>) => void
 }
 
 export function UploadConfirmDialog({ projectId, files: queued, filterChoices, onOpenChange, onConfirm }: Props) {
@@ -57,19 +57,24 @@ export function UploadConfirmDialog({ projectId, files: queued, filterChoices, o
   const filters = useUploadFilterPicks(files, filterChoices, open)
   const xlsx = useXLSXUploadChoices(projectId, files, open, filters.overrideOf)
   const asking = xlsx.entries.filter(e => e.pending || e.failed || e.choices)
+  const xml = useXMLLimitUploadChoices(projectId, files, open, filters.overrideOf)
+  // An XML file shows only once it asks: most have no limit to ask about.
+  const askingLimit = xml.entries.flatMap(e => (e.choice && e.inspection ? [{ ...e, choice: e.choice, inspection: e.inspection }] : []))
+  const wide = asking.length > 0 || askingLimit.length > 0 || filters.picks.length > 0
+  const hold = xlsx.hold ?? xml.hold
 
   const confirm = () => {
-    onConfirm(analyze, xlsx.answers(), filters.overrides())
+    onConfirm({ analyze, layouts: xlsx.answers(), limits: xml.answers(), filterProfiles: filters.overrides() })
     onOpenChange(false)
   }
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
-        className={asking.length > 0 || filters.picks.length > 0 ? 'data-[size=default]:sm:max-w-lg' : undefined}
-        // The Excel block starts with an info icon; focused on open, its
-        // tooltip would show by itself.
-        initialFocus={asking.length > 0 ? false : undefined}
+        className={wide ? 'data-[size=default]:sm:max-w-lg' : undefined}
+        // The Excel and XML blocks start with an info icon; focused on open,
+        // its tooltip would show by itself.
+        initialFocus={asking.length > 0 || askingLimit.length > 0 ? false : undefined}
       >
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -81,9 +86,11 @@ export function UploadConfirmDialog({ projectId, files: queued, filterChoices, o
         </AlertDialogHeader>
 
         {files.length > 0 && (
-          <p className="text-xs text-gray-500 dark:text-gray-400 truncate" title={files.map(f => f.name).join(', ')}>
-            {files.map(f => f.name).join(', ')}
-          </p>
+          <Hint label={files.map(f => f.name).join(', ')}>
+            <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+              {files.map(f => f.name).join(', ')}
+            </p>
+          </Hint>
         )}
 
         <UploadFilterProfileRows picks={filters.picks} />
@@ -114,6 +121,26 @@ export function UploadConfirmDialog({ projectId, files: queued, filterChoices, o
         )}
         {xlsx.problem && <Alert tone="error" data-testid="upload-xlsx-problem">{xlsx.problem}</Alert>}
 
+        {askingLimit.length > 0 && (
+          <div className="max-h-[40vh] space-y-3 overflow-y-auto" data-testid="upload-xml-limits">
+            {askingLimit.map(e => (
+              <section key={e.key} className="space-y-1.5">
+                <h3 className="flex items-center gap-1.5 text-sm font-medium">
+                  <EditableTitle name={e.file.name} canEdit={false} />
+                  <XMLLimitInfo />
+                </h3>
+                <XMLLimitField
+                  fileName={e.file.name}
+                  candidates={e.inspection.candidates}
+                  value={e.choice}
+                  onChange={e.setChoice}
+                  testId={`upload-xml-limit-${e.file.name}`}
+                />
+              </section>
+            ))}
+          </div>
+        )}
+
         <CheckboxField
           checked={analyze}
           onChange={setAnalyze}
@@ -127,8 +154,8 @@ export function UploadConfirmDialog({ projectId, files: queued, filterChoices, o
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
             onClick={confirm}
-            disabled={xlsx.hold !== null}
-            disabledReason={xlsx.hold ?? undefined}
+            disabled={hold !== null}
+            disabledReason={hold ?? undefined}
             data-testid="upload-confirm"
           >
             Upload

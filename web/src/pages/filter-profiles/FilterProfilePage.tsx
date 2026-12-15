@@ -1,7 +1,8 @@
 // FilterProfilePage — one filter profile: its name, its format and the
-// format's import options. A built-in is read-only (Copy makes an editable
+// format's import options. A built-in is read-only (Duplicate makes an editable
 // org profile); /file-configurations/filter-profiles/new creates one, from
-// scratch or as a copy (?from=<id>), and the format is picked only there.
+// scratch or as a copy (?from=<id>, also set by the page's "Copy from" field),
+// and the format is picked only there.
 // Owners, admins and project managers edit; linguists never reach the page.
 
 import { useMemo, useState } from 'react'
@@ -9,12 +10,13 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Copy } from 'lucide-react'
 import { ApiError, createFilterProfile, getFilterProfile, getMe, updateFilterProfile, type FilterProfile } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { isManagerRole } from '../../lib/roles'
-import { FILTER_FORMAT_EXTENSIONS, FILTER_FORMAT_LABELS, FILTER_FORMATS, filterFormatHint, isFilterFormat } from '../../lib/filter-formats'
-import { filterProfileSchema, optionsOf, valuesOf, type FilterProfileForm } from '../../lib/filter-options'
+import { FILTER_FORMAT_EXTENSIONS, FILTER_FORMAT_LABELS, FILTER_FORMATS, filterFormatHint, isFilterFormat, type FilterFormat } from '../../lib/filter-formats'
+import { filterProfileSchema, optionsOf, sortFilterProfiles, valuesOf, type FilterProfileForm } from '../../lib/filter-options'
+import { profileLabel } from '../../lib/segmentation'
+import { useFilterProfiles } from '../../hooks/useFilterProfiles'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { useScrollToError } from '../../hooks/useScrollToError'
 import { Breadcrumbs } from '@/components/layout/Breadcrumbs'
@@ -25,6 +27,7 @@ import { SettingsCard } from '@/components/layout/SettingsCard'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { Alert } from '@/components/ui/alert'
 import { Button, NOTHING_CHANGED_REASON } from '@/components/ui/button'
+import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { Chip } from '@/components/ui/chip'
 import { Combobox } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
@@ -53,8 +56,8 @@ export default function FilterProfilePage() {
   if (id && (profileQuery.error || !profile)) {
     return (
       <PageContainer>
-        <Breadcrumbs items={[{ label: 'Filter profiles', to: FILTER_PROFILES_PATH }, { label: 'Not found' }]} />
-        <LoadFailed what="filter profile" error={profileQuery.error} onRetry={() => profileQuery.refetch()} />
+        <Breadcrumbs items={[{ label: 'File configurations', to: FILTER_PROFILES_PATH }, { label: 'Not found' }]} />
+        <LoadFailed what="file configuration" error={profileQuery.error} onRetry={() => profileQuery.refetch()} />
       </PageContainer>
     )
   }
@@ -106,8 +109,8 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
         ? createFilterProfile({ name: v.name, format: v.format, options: opts, from: fromId })
         : updateFilterProfile(profile.id, { name: v.name, options: opts, updated_at: profile.updated_at })
     },
-    successMessage: creating ? 'Filter profile created' : 'Filter profile saved',
-    errorMessage: 'Failed to save the filter profile',
+    successMessage: creating ? 'File configuration created' : 'File configuration saved',
+    errorMessage: 'Failed to save the file configuration',
     errorToast: err => !(err instanceof ApiError && err.status === 409 && !creating),
     // Project and template settings name the profiles they use.
     invalidateKeys: [queryKeys.filterProfiles.lists, queryKeys.project.allSettings, queryKeys.template.all],
@@ -123,14 +126,23 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
   const save = handleSubmit(v => saveMut.mutate(v))
   // A copy keeps the format of the profile it copies.
   const pickFormat = creating && !fromId
+  // The configurations a new one can start from, format by format.
+  const { profiles, error: profilesError, refetch: refetchProfiles } = useFilterProfiles()
+  const copyOptions = useMemo(() => sortFilterProfiles(profiles).filter(p => isFilterFormat(p.format)).map(p => ({
+    value: String(p.id),
+    label: profileLabel(p),
+    group: p.format,
+    chip: FILTER_FORMAT_LABELS[p.format as FilterFormat],
+    keywords: `${FILTER_FORMAT_LABELS[p.format as FilterFormat]} ${FILTER_FORMAT_EXTENSIONS[p.format as FilterFormat]}`,
+  })), [profiles])
 
   return (
     <PageContainer>
       <Breadcrumbs
         items={[
-          { label: 'Filter profiles', to: FILTER_PROFILES_PATH },
+          { label: 'File configurations', to: FILTER_PROFILES_PATH },
           {
-            label: creating ? 'New filter profile' : (
+            label: creating ? 'New file configuration' : (
               <span className="flex min-w-0 items-center gap-2">
                 <EditableTitle name={name} canEdit={!readOnly} onRename={n => setValue('name', n, { shouldDirty: true })}
                   data-testid="filter-profile-rename" />
@@ -142,10 +154,7 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
         actions={(
           <div className="flex gap-2">
             {!creating && profile && canCopy && (
-              <Button variant="outline" onClick={() => navigate(`${FILTER_PROFILES_PATH}/new?from=${profile.id}`)}
-                startIcon={<Copy />} data-testid="filter-profile-copy">
-                Copy
-              </Button>
+              <DuplicateButton withText onClick={() => navigate(`${FILTER_PROFILES_PATH}/new?from=${profile.id}`)} data-testid="filter-profile-copy" />
             )}
             {!readOnly && (
               <Button onClick={save} disabled={saveMut.isPending || !dirty}
@@ -158,7 +167,7 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
       />
       {!creating && profile?.builtin && (
         <p className="mb-4 text-sm text-muted-foreground" data-testid="filter-profile-builtin-note">
-          Built-in — copy it to make changes.{profile.description && ` ${profile.description}`}
+          Built-in — duplicate it to make changes.{profile.description && ` ${profile.description}`}
         </p>
       )}
       {!creating && errors.name && <Alert tone="error" className="mb-4">{errors.name.message}</Alert>}
@@ -174,6 +183,24 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
         <SettingsCard title="Settings">
           <div className="grid gap-4">
             {creating && (
+              <FormField label="Copy from (optional)">
+                {profilesError ? (
+                  <LoadFailed what="file configurations" error={profilesError} onRetry={() => refetchProfiles()} />
+                ) : (
+                  <>
+                    {/* The copy restarts the form from the picked configuration: its format and its options. */}
+                    <Combobox value={fromId ? String(fromId) : ''} options={copyOptions} clearable
+                      onChange={v => navigate(v ? `${FILTER_PROFILES_PATH}/new?from=${v}` : `${FILTER_PROFILES_PATH}/new`, { replace: true })}
+                      placeholder="Create from scratch" aria-label="Copy from" className="w-full"
+                      data-testid="filter-profile-copy-from" />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Starts the new configuration with the format and options of the one you pick.
+                    </p>
+                  </>
+                )}
+              </FormField>
+            )}
+            {creating && (
               <FormField label="Name" required error={errors.name?.message}>
                 <Input {...register('name')} data-testid="filter-profile-name" />
               </FormField>
@@ -183,7 +210,7 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
                 <div data-field="format">
                   <Controller control={control} name="format" render={({ field }) => (
                     <Combobox value={field.value} onChange={field.onChange} options={FORMAT_OPTIONS} searchable={false}
-                      placeholder="Choose a format" aria-label="Format" aria-invalid={!!errors.format}
+                      placeholder="Choose a format" aria-label="Format" aria-invalid={!!errors.format} className="w-full"
                       data-testid="filter-profile-format" />
                   )} />
                 </div>
@@ -206,11 +233,13 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
                   onChange={patch => field.onChange({ ...field.value, ...patch })}
                   errors={{
                     sheets: errors.options?.sheets?.message, columns: errors.options?.columns?.message,
-                    targetColumns: errors.options?.targetColumns?.message,
+                    targetColumns: errors.options?.targetColumns?.message, contextColumn: errors.options?.contextColumn?.message,
+                    limitColumn: errors.options?.limitColumn?.message,
                     htmlAttributes: errors.options?.htmlAttributes?.message,
                     xmlInline: errors.options?.xmlInline?.message, xmlNoTranslate: errors.options?.xmlNoTranslate?.message,
                     xmlRefElements: errors.options?.xmlRefElements?.message, xmlRefAttributes: errors.options?.xmlRefAttributes?.message,
-                    xmlSkip: errors.options?.xmlSkip?.message,
+                    xmlSkip: errors.options?.xmlSkip?.message, xmlLimit: errors.options?.xmlLimitName?.message,
+                    svgSkip: errors.options?.svgSkip?.message, svgNoTranslate: errors.options?.svgNoTranslate?.message, tagPatterns: errors.options?.tagPatterns?.message,
                   }} />
               )} />
             ) : (

@@ -51,6 +51,52 @@ describe('usePanelResize', () => {
     expect(result.current.width).toBe(420)
   })
 
+  it('holds to a max that shrinks below the stored width, and the stored width comes back when it grows', () => {
+    localStorage.setItem(KEY, '500')
+    // Mounted while the max is already lower.
+    const { result, rerender } = renderHook((max: number) => usePanelResize({ ...OPTS, max }), { initialProps: 300 })
+    expect(result.current.width).toBe(300)
+    expect(result.current.separatorProps['aria-valuenow']).toBe(300)
+    rerender(600)
+    expect(result.current.width).toBe(500)
+
+    rerender(300)
+    expect(result.current.width).toBe(300)
+    expect(localStorage.getItem(KEY)).toBe('500')
+    rerender(600)
+    expect(result.current.width).toBe(500)
+
+    // A drag starts from the width shown, not the stored one.
+    rerender(300)
+    act(() => result.current.separatorProps.onPointerDown({ clientX: 800, preventDefault: () => {} } as React.PointerEvent))
+    act(() => pointer('pointermove', 850))
+    expect(result.current.width).toBe(250)
+    act(() => pointer('pointerup', 850))
+    expect(localStorage.getItem(KEY)).toBe('250')
+  })
+
+  it('keeps the stored width when a capped panel is only clicked, or dragged shut', () => {
+    localStorage.setItem(KEY, '500')
+    const onCollapse = vi.fn()
+    const { result } = renderHook(() => usePanelResize({ ...OPTS, max: 300, onCollapse }))
+    const press = { clientX: 800, clientY: 0, preventDefault: () => {} } as React.PointerEvent
+
+    act(() => result.current.reopenDragProps.onPointerDown(press))
+    act(() => pointer('pointerup', 800))
+    expect(localStorage.getItem(KEY)).toBe('500')
+
+    act(() => result.current.separatorProps.onPointerDown(press))
+    act(() => pointer('pointerup', 800))
+    expect(localStorage.getItem(KEY)).toBe('500')
+
+    act(() => result.current.separatorProps.onPointerDown(press))
+    act(() => pointer('pointermove', 1000))
+    act(() => pointer('pointerup', 1000))
+    expect(onCollapse).toHaveBeenCalled()
+    expect(result.current.width).toBe(300)
+    expect(localStorage.getItem(KEY)).toBe('500')
+  })
+
   it('widens the panel when the handle is dragged left, and persists on release', () => {
     const { result } = renderHook(() => usePanelResize(OPTS))
 
@@ -234,6 +280,38 @@ describe('usePanelResize', () => {
       expect(result.current.width).toBe(320 + KEY_STEP)
       press('ArrowLeft')
       press('ArrowLeft')
+      expect(result.current.width).toBe(320 - KEY_STEP)
+    })
+  })
+
+  describe("with edge: 'top' (a bottom panel sized by its height)", () => {
+    const TOP = { ...OPTS, edge: 'top' as const }
+    function pointerY(type: string, clientY: number) {
+      // clientX moves the opposite way, so a hook reading the wrong axis fails.
+      window.dispatchEvent(new MouseEvent(type, { clientX: 2000 - clientY, clientY }))
+    }
+
+    it('grows when dragged up and shrinks when dragged down, with a row cursor', () => {
+      const { result } = renderHook(() => usePanelResize(TOP))
+      act(() => result.current.separatorProps.onPointerDown({ clientX: 1500, clientY: 500, preventDefault: () => {} } as React.PointerEvent))
+      expect(document.body.style.cursor).toBe('row-resize')
+      act(() => pointerY('pointermove', 400))
+      expect(result.current.width).toBe(420)
+      act(() => pointerY('pointermove', 560))
+      expect(result.current.width).toBe(260)
+      act(() => pointerY('pointerup', 560))
+      expect(localStorage.getItem(KEY)).toBe('260')
+    })
+
+    it('ArrowUp grows, ArrowDown shrinks, and the separator is horizontal', () => {
+      const { result } = renderHook(() => usePanelResize(TOP))
+      expect(result.current.separatorProps['aria-orientation']).toBe('horizontal')
+      const press = (key: string) => act(() =>
+        result.current.separatorProps.onKeyDown({ key, preventDefault: () => {} } as React.KeyboardEvent))
+      press('ArrowUp')
+      expect(result.current.width).toBe(320 + KEY_STEP)
+      press('ArrowDown')
+      press('ArrowDown')
       expect(result.current.width).toBe(320 - KEY_STEP)
     })
   })

@@ -1,18 +1,22 @@
 import type { ReactNode } from 'react'
+import { isReviewFormat } from '@/api/download'
 import type { FieldChange, ProjectEvent } from '@/api/project-events'
 import { fileRef, num, str, strList, type Renderer } from './project-event-render-shared'
 import { count } from '../../lib/plural'
 import { JOB_WORKFLOW_RENDERERS } from './project-event-render-workflow'
+import { formatDateTime } from '@/lib/datetime-format'
+import { FILTER_FORMATS, FILTER_FORMAT_LABELS } from '@/lib/filter-formats'
 
 // Human rendering for project history events. One entry
 // per event_type; unknown types fall back to the raw slug + pretty details so
 // new backend event types render usefully before the FE catches up. The job
 // and workflow sentences live in project-event-render-workflow.tsx.
 
-/** Actor display precedence: joined user → emit-time snapshot → System. */
+/** Actor display precedence: joined user → emit-time snapshot → System. A
+ *  joined user with neither name nor email (a portal customer's view names
+ *  staff by name only) reads as "Someone". */
 export function eventActorName(ev: ProjectEvent): string {
-  if (ev.actor?.name) return ev.actor.name
-  if (ev.actor?.email) return ev.actor.email
+  if (ev.actor) return ev.actor.name || ev.actor.email || 'Someone'
   const snap = ev.details['actor_name']
   if (typeof snap === 'string' && snap !== '') return snap
   return 'System'
@@ -23,17 +27,14 @@ export function eventActorName(ev: ProjectEvent): string {
 // and workflow_steps_set). Anchored so ordinary strings never match.
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/
 
-/** ISO timestamp → "Aug 30, 2026, 05:00 PM". Fixed locale AND UTC (same
- *  rationale as formatDeadline). Unlike the sentence renderings, the changes
+/** ISO timestamp → "Aug 30, 2026, 5:00 PM" in the app's date and time
+ *  format, in UTC (same rationale as formatDeadline). Unlike the sentence renderings, the changes
  *  cell keeps the time-of-day — date-only would render a time-only deadline
  *  edit as "Aug 30, 2026 → Aug 30, 2026". */
 function formatTimestamp(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric',
-    hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
-  })
+  return formatDateTime(d, { timeZone: 'UTC' })
 }
 
 /** Renders one details.changes value for the diff rows. */
@@ -170,7 +171,8 @@ const parseTermAssignmentRow = (o: Record<string, unknown>): AssignmentRowView |
 
 // --- workflow-steps diffing ---------------------------------------------------
 // workflow_steps_set carries full before/after step snapshots ({name,
-// role_required, default_assignee, deadline, ai_router_id, ai_router_name}).
+// role_required, default_assignee, deadline, ai_router_id, ai_router_name,
+// language_scope, scope_languages}).
 // The Changes cell renders per-step field diffs, built here in ChangesCell's
 // {label: {from, to}} shape; a name-list sentence ("A, B → A, B") says nothing
 // about a deadline/assignee/role edit.
@@ -182,6 +184,15 @@ interface WorkflowStepView {
   assignee: number | null
   deadline: string | null // ISO
   aiRouter: string | null // "name" or "#id" for pre-enrichment payloads
+  languages: string // the target languages the step runs for, in words
+}
+
+/** A step's language scope in words; a payload without one runs for all. */
+function scopeInWords(scope: string, langs: unknown): string {
+  const codes = Array.isArray(langs) ? langs.filter((l): l is string => typeof l === 'string').map(l => l.toUpperCase()).join(', ') : ''
+  if (scope === 'only' && codes) return `only ${codes}`
+  if (scope === 'except' && codes) return `all except ${codes}`
+  return 'all languages'
 }
 
 /** Parses one details.before/after array; null when the payload lacks the
@@ -209,6 +220,7 @@ function workflowStepRows(v: unknown): WorkflowStepView[] | null {
       assignee: num(o['default_assignee']),
       deadline: str(o['deadline']) || null,
       aiRouter: str(o['ai_router_name'] ?? o['ai_engine_name'] ?? o['ai_system_name']) || (aiId !== null ? `#${aiId}` : null),
+      languages: scopeInWords(str(o['language_scope']), o['scope_languages']),
     })
   }
   return out
@@ -246,16 +258,13 @@ const FIELD_LABELS: Record<string, string> = {
   fuzzy_threshold: 'Fuzzy threshold',
   sublanguage_penalty_pct: 'Language-variant mismatch penalty',
   near_exact_penalty_pct: 'Near-exact penalty',
+  reverse_penalty_pct: 'Reversed TM penalty',
   tm_lookup_order: 'TM lookup order',
   mt_on_upload: 'MT on upload',
   tm_on_upload: 'TM on upload',
   inline_html: 'Strings contain HTML',
-  filter_profile_html: 'HTML filter profile',
-  filter_profile_xlsx: 'Excel filter profile',
-  filter_profile_json_i18n: 'JSON filter profile',
-  filter_profile_po: 'PO filter profile',
-  filter_profile_txt: 'Plain text filter profile',
-  filter_profile_xml: 'XML filter profile',
+  // One label per format that has file configurations, so a new format is never shown by its key.
+  ...Object.fromEntries(FILTER_FORMATS.map(f => [`filter_profile_${f}`, `${FILTER_FORMAT_LABELS[f]} file configuration`])),
   linguist_terms: 'Linguists can add terms',
   qa_profile_id: 'QA profile ID',
   qa_profile_name: 'QA profile',
@@ -263,6 +272,7 @@ const FIELD_LABELS: Record<string, string> = {
   segmentation_profile_name: 'Segmentation profile',
   mt_router_id: 'MT router ID',
   mt_router_name: 'MT router',
+  analysis_bands: 'Analysis bands',
 }
 
 /** details.changes ({field: {from,to}}) → one single-entry group per field,
@@ -319,6 +329,9 @@ export function workflowStepsChangesOf(
     if (prev.aiRouter !== r.aiRouter) {
       entries.push({ field: 'AI router', from: prev.aiRouter, to: r.aiRouter })
     }
+    if (prev.languages !== r.languages) {
+      entries.push({ field: 'languages', from: prev.languages, to: r.languages })
+    }
     if (entries.length > 0) groups.push({ label: `“${r.name}”`, entries })
   }
   return groups
@@ -344,6 +357,10 @@ const RENDERERS: Record<string, Renderer> = {
   // the phrasing credits the trigger rather than a deliberate status pick.
   'project.auto_completed': () => <>completed the last task — project marked completed</>,
   'project.auto_reopened': () => <>project reopened — it has unfinished tasks again</>,
+  'project.archived': () => <>archived the project</>,
+  'project.unarchived': () => <>unarchived the project</>,
+  'project.trashed': () => <>moved the project to Trash</>,
+  'project.restored': () => <>restored the project from Trash</>,
   'project.settings_updated': () => <>updated project settings</>,
   'project.tm_assignments_set': (ev) => renderAssignmentsSet(ev, 'TM', 'TM assignments', parseTMAssignmentRow),
   'project.mt_assignments_set': (ev) => (
@@ -390,9 +407,24 @@ const RENDERERS: Record<string, Renderer> = {
   // The untouched upload leaving the system. Distinct from
   // job.exported, which covers deliverables rebuilt from translations.
   'file.downloaded': (ev) => <>downloaded the source file {str(ev.details['file_name'], '?')}</>,
-  'file.reimported': (ev) => (
-    <>imported an XLIFF into {fileRef(ev)}: {count(num(ev.details['updated']), 'segment') || '? segments'} updated</>
-  ),
+  'file.reimported': (ev) => {
+    const statusChanged = num(ev.details['status_changed']) ?? 0
+    const locked = num(ev.details['locked']) ?? 0
+    const unlocked = num(ev.details['unlocked']) ?? 0
+    const rejected = num(ev.details['rejected']) ?? 0
+    const comments = num(ev.details['comments']) ?? 0
+    const what = isReviewFormat(str(ev.details['format']) ?? '') ? 'a review file' : 'an XLIFF'
+    return (
+      <>
+        updated {fileRef(ev)} from {what}: {count(num(ev.details['updated']), 'segment') || '? segments'} updated
+        {statusChanged > 0 ? `, ${statusChanged} more took the file's status` : ''}
+        {locked > 0 ? `, ${locked} locked` : ''}
+        {unlocked > 0 ? `, ${unlocked} unlocked` : ''}
+        {rejected > 0 ? `, ${count(rejected, 'row')} not imported` : ''}
+        {comments > 0 ? `, ${count(comments, 'comment')} added` : ''}
+      </>
+    )
+  },
   ...JOB_WORKFLOW_RENDERERS,
   'analysis.created': (ev) =>
     ev.details['trigger'] === 'auto' ? (

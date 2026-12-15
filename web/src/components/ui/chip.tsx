@@ -2,6 +2,7 @@ import { cva, type VariantProps } from 'class-variance-authority'
 
 import { cn } from '@/lib/utils'
 import { controlFocusVisibleClasses } from '@/components/ui/control-box'
+import { Hint } from '@/components/ui/tooltip'
 
 // Chip — the one small colored label in the app.
 //
@@ -53,13 +54,34 @@ const chipVariants = cva(
         default: 'rounded-md px-2 py-0.5 text-xs',
         large: 'rounded-md px-2.5 py-1 text-sm',
       },
+      // `outline` keeps the color's ring and text without the fill: the same
+      // thing in a weaker form, such as a TM match a person has since edited.
+      fill: {
+        solid: '',
+        outline: 'bg-transparent dark:bg-transparent',
+        // `soft` is a paler fill with no ring, for a quiet control that is
+        // always on screen, such as the chat's model and mode pickers.
+        soft: 'ring-transparent dark:ring-transparent',
+      },
     },
-    defaultVariants: { color: 'grey', size: 'default' },
+    compoundVariants: [
+      { fill: 'soft', color: 'grey', className: 'bg-gray-50 dark:bg-gray-800/50' },
+      { fill: 'soft', color: 'blue', className: 'bg-blue-50 dark:bg-blue-950/20' },
+      { fill: 'soft', color: 'yellow', className: 'bg-amber-50 dark:bg-amber-950/20' },
+      { fill: 'soft', color: 'green', className: 'bg-emerald-50 dark:bg-emerald-950/20' },
+      { fill: 'soft', color: 'red', className: 'bg-rose-50 dark:bg-rose-950/20' },
+      { fill: 'soft', color: 'violet', className: 'bg-violet-50 dark:bg-violet-950/20' },
+      { fill: 'soft', color: 'indigo', className: 'bg-indigo-50 dark:bg-indigo-950/20' },
+    ],
+    defaultVariants: { color: 'grey', size: 'default', fill: 'solid' },
   },
 )
 
 /** Every color the component can render, freeform + preset. */
 export type ChipAnyColor = NonNullable<VariantProps<typeof chipVariants>['color']>
+
+/** `solid` (the default), `outline` or `soft`. */
+export type ChipFill = NonNullable<VariantProps<typeof chipVariants>['fill']>
 
 /** Preset-only hues. Reserved for named chips in `chip-presets.tsx`. */
 export const CHIP_PRESET_COLORS = ['violet', 'indigo'] as const
@@ -91,12 +113,12 @@ export function chipTextClass(color: ChipAnyColor): string {
 
 // Background-only counterpart of each freeform color, for a surface larger
 // than a chip that carries the same state — a task-matrix cell. The chip's own
-// shade: a chip on top still reads through its ring. Dark yellow is the
-// exception: amber-950 is a brown that reads as the red surface beside it,
-// so it is a wash of yellow-500 instead.
+// shade: a chip on top still reads through its ring. Dark yellow and blue are
+// the exceptions, each a wash of its -500: amber-950 is a brown that reads as
+// the red surface beside it, and blue-950 a navy far heavier than the others.
 const CHIP_SURFACE_CLASS: Record<ChipColor, string> = {
   grey: 'bg-gray-100 dark:bg-gray-800/70',
-  blue: 'bg-blue-100 dark:bg-blue-950/60',
+  blue: 'bg-blue-100 dark:bg-blue-500/15',
   yellow: 'bg-amber-100 dark:bg-yellow-500/20',
   green: 'bg-emerald-100 dark:bg-emerald-950/60',
   red: 'bg-rose-100 dark:bg-rose-950/60',
@@ -106,11 +128,23 @@ export function chipSurfaceClass(color: ChipColor): string {
   return CHIP_SURFACE_CLASS[color]
 }
 
+// Surface and text for a whole panel, such as an Alert: the cell's surface and
+// the chip's text, except dark yellow, which glares over a panel. It takes the
+// session banner's dark amber instead (SessionBanner), so the app's yellow
+// notices match.
+const CHIP_PANEL_OVERRIDE: Partial<Record<ChipColor, string>> = {
+  yellow: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-200',
+}
+
+export function chipPanelClass(color: ChipColor): string {
+  return CHIP_PANEL_OVERRIDE[color] ?? `${CHIP_SURFACE_CLASS[color]} ${CHIP_TEXT_CLASS[color]}`
+}
+
 // The same surfaces one step deeper, for a tinted row's hover: the row stays
 // its state's colour under the pointer instead of going grey.
 const CHIP_SURFACE_HOVER_CLASS: Record<ChipColor, string> = {
   grey: 'hover:bg-gray-200 dark:hover:bg-gray-800',
-  blue: 'hover:bg-blue-200/70 dark:hover:bg-blue-950/90',
+  blue: 'hover:bg-blue-200/70 dark:hover:bg-blue-500/25',
   yellow: 'hover:bg-amber-200/70 dark:hover:bg-yellow-500/30',
   green: 'hover:bg-emerald-200/70 dark:hover:bg-emerald-950/90',
   red: 'hover:bg-rose-200/70 dark:hover:bg-rose-950/90',
@@ -154,11 +188,13 @@ export interface ChipProps
   // `color` is omitted because HTMLAttributes still carries the deprecated
   // presentational `color` attribute, typed as plain string — it would widen
   // the prop and let any value through.
-  extends Omit<React.ComponentProps<'span'>, 'color'>,
+  extends Omit<React.ComponentProps<'span'>, 'color' | 'title'>,
     VariantProps<typeof chipVariants> {
+  /** Hover hint, shown with the app's tooltip (never a native `title`). */
+  tooltip?: React.ReactNode
   /**
    * Leading icon. lucide icons are sized by the root's `[&_svg]:size-3` and
-   * need no className. A non-SVG icon (ProviderIcon renders a monogram span)
+   * need no className. A non-SVG icon (ProviderIcon renders a badge span)
    * sizes itself — pass `className="size-3.5"` there.
    */
   icon?: React.ReactNode
@@ -176,22 +212,26 @@ function ChipIcon({ icon }: { icon: React.ReactNode }) {
   )
 }
 
-export function Chip({ className, color, size, icon, children, ...props }: ChipProps) {
+export function Chip({ className, color, size, fill, icon, tooltip, children, ...props }: ChipProps) {
   return (
-    <span
-      data-slot="chip"
-      className={cn(chipVariants({ color, size }), className)}
-      {...props}
-    >
-      <ChipIcon icon={icon} />
-      {children}
-    </span>
+    <Hint label={tooltip}>
+      <span
+        data-slot="chip"
+        className={cn(chipVariants({ color, size, fill }), className)}
+        {...props}
+      >
+        <ChipIcon icon={icon} />
+        {children}
+      </span>
+    </Hint>
   )
 }
 
 export interface ChipButtonProps
-  extends Omit<React.ComponentProps<'button'>, 'color'>,
+  extends Omit<React.ComponentProps<'button'>, 'color' | 'title'>,
     VariantProps<typeof chipVariants> {
+  /** Hover hint, shown with the app's tooltip (never a native `title`). */
+  tooltip?: React.ReactNode
   icon?: React.ReactNode
   /** Makes it a toggle: `aria-pressed`, and a thicker ring in the text colour while on. */
   pressed?: boolean
@@ -199,28 +239,33 @@ export interface ChipButtonProps
 
 /**
  * A chip that is also the click target — a legend entry that filters, a
- * segmented choice. Same colors and sizes as `Chip`, plus a pointer, a hover
- * fade and the shared focus ring. Never nest a `Chip` inside a `<button>`.
+ * segmented choice, a chip that opens a menu. Same colors and sizes as
+ * `Chip`, plus a pointer, a stronger ring and fill on hover, and the shared
+ * focus ring. Never nest a `Chip` inside a `<button>`.
  */
-export function ChipButton({ className, color, size, icon, pressed, children, type = 'button', ...props }: ChipButtonProps) {
+export function ChipButton({ className, color, size, fill, icon, pressed, tooltip, children, type = 'button', ...props }: ChipButtonProps) {
   return (
-    // eslint-disable-next-line no-restricted-syntax -- the chip's own click-target form, not an action button
-    <button
-      type={type}
-      data-slot="chip"
-      aria-pressed={pressed}
-      className={cn(
-        chipVariants({ color, size }),
-        'cursor-pointer transition-opacity hover:opacity-80',
-        pressed && 'ring-2 ring-current dark:ring-current',
-        controlFocusVisibleClasses,
-        className,
-      )}
-      {...props}
-    >
-      <ChipIcon icon={icon} />
-      {children}
-    </button>
+    <Hint label={tooltip}>
+      {/* eslint-disable-next-line no-restricted-syntax -- the chip's own click-target form, not an action button */}
+      <button
+        type={type}
+        data-slot="chip"
+        aria-pressed={pressed}
+        className={cn(
+          chipVariants({ color, size, fill }),
+          // Hover makes the chip stronger, never fainter: its ring takes the
+          // text colour and the fill deepens (lightens on dark).
+          'cursor-pointer transition-[box-shadow,filter] hover:ring-current hover:brightness-95 dark:hover:ring-current dark:hover:brightness-125',
+          pressed && 'ring-2 ring-current dark:ring-current',
+          controlFocusVisibleClasses,
+          className,
+        )}
+        {...props}
+      >
+        <ChipIcon icon={icon} />
+        {children}
+      </button>
+    </Hint>
   )
 }
 

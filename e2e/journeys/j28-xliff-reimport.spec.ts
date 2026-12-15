@@ -14,14 +14,19 @@
  *
  *   - B: happy round-trip — re-import lands the new targets, one event logged
  *   - C: force flow — approved segment skipped without force, applied with
- *   - D: locked segment never updated, even with force=true (locks > force)
+ *   - D: a locked segment the file does not unlock is never updated, even with force=true (locks > force)
  *   - E: empty <target/> = no-op
- *   - F: renumbered IDs do not match, even with the same source text
+ *   - F: a file that is not this file's export is refused (renumbered IDs
+ *        match nothing; the same IDs with other sources are another file)
  *   - G: file-revision optimistic lock returns 409 with current_revision
  *   - H: > 50,000-segment cap returns 413 + X-Reimport-Max-Segments header
  *   - I: cross-tenant 404 (compound defense — both layers must hold)
  *   - J: a linguist not assigned to the task gets 403
  *   - K: file.reimported project events match the applied runs; dry-runs do NOT log
+ *   - M: Word review file round-trip — export, edit as Word would (a tracked
+ *        change and a Comment-column note), dry run, apply, re-import the
+ *        same file: the text is confirmed, the comment names the reviewer,
+ *        and nothing is added twice
  *
  * Each segment is touched by exactly ONE phase to keep state isolated:
  *
@@ -29,12 +34,16 @@
  *   - segment 3   → C
  *   - segment 4   → D (locked)
  *   - segment 5   → E (empty target)
- *   - segment 6   → F (renumbered ID)
- *   - segment 7   → control (untouched)
+ *   - segment 6   → F (stays untouched)
+ *   - segment 7   → G, I, J, then M (after K, so K's count stays this
+ *                   journey's XLIFF runs)
  *
  * Honest scope notes:
- *   - This is API-level. The frontend dialog is exercised by the vitest tests
- *     in `web/src/components/file/ReimportXLIFFDialog.test.tsx`.
+ *   - This is API-level. The frontend import and its preview are exercised by
+ *     the vitest tests in `web/src/components/project/ImportFileAction.test.tsx`.
+ *   - Phase M edits the review file with python3's zipfile, as a reviewer's
+ *     Word would save it; the reader's edge cases (moves, flattened controls,
+ *     broken tags) live with the Go tests in `internal/reviewdoc`.
  *   - Anti-tautology RED proofs live with the Go tests; J28 verifies the
  *     green state against the running server.
  *   - `force_required` paths consume a request without an event; the
@@ -50,6 +59,7 @@ import {
   uploadFileViaAPI,
   deleteProjectViaAPI,
 } from "./helpers";
+import { editReviewRow, readDocxPart, replaceDocxPart } from "./review-docx";
 
 const API = "";
 const RUN_ID = Date.now();
@@ -197,6 +207,43 @@ async function getReimportEvents(req: APIRequestContext, headers: Record<string,
   expect(r.ok(), `events fetch ${r.status()}`).toBe(true);
   return ((await r.json()).data as ReimportEvent[]).filter(e => e.file_id === fileId);
 }
+
+// ─── Word review file (phase M) ───────────────────────────────────────────
+
+interface ReviewImportResult {
+  format: string;
+  updated: number;
+  comments: number;
+  rejected: number;
+  applied: boolean;
+  changes: { key: string; new_text: string; new_status: string }[];
+}
+
+async function importReviewViaAPI(
+  req: APIRequestContext,
+  token: string,
+  docx: Buffer,
+  query: { dry_run?: boolean },
+) {
+  const params = new URLSearchParams({ lang: "fr", force: "true", confirm_changed: "true", reviewer: M_REVIEWER });
+  if (query.dry_run) params.set("dry_run", "true");
+  return req.post(`${API}/api/files/${fileId}/reimport?${params.toString()}`, {
+    headers: await bearerHeader(token),
+    multipart: {
+      file: {
+        name: "j28_fr_review.docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        buffer: docx,
+      },
+    },
+  });
+}
+
+const M_REVIEWER = "Anna Reviewer";
+const M_TARGET = "M: Content de vous revoir";
+const M_COMMENT = "M: Please check the tone";
+/** The review file phase M edits and imports twice. */
+let reviewDocx: Buffer;
 
 async function getHistoryCount(req: APIRequestContext, headers: Record<string, string>): Promise<number> {
   return (await getReimportEvents(req, headers)).length;
@@ -402,7 +449,7 @@ test.describe.serial("J28 — XLIFF Re-import Round-Trip Gauntlet", () => {
   });
 
   // ════════════════════════════════════════════════════════════════════════
-  // Phase D — Lock invariant (locks > force)
+  // Phase D — Lock invariant: a file that gives no status never unlocks (locks > force)
   // ════════════════════════════════════════════════════════════════════════
 
   test("D1 setup: lock segment 4's translation via the lock endpoint", async ({ page }) => {
@@ -429,15 +476,15 @@ test.describe.serial("J28 — XLIFF Re-import Round-Trip Gauntlet", () => {
     const before = await getHistoryCount(page.request, headers);
 
     const xliff = buildXLIFF([{ id: "4", source: "S4: Submit form", target: "D2: ATTACK against lock" }]);
-    // force=true ON PURPOSE — proves locks beat force (architecture spec §E).
+    // force=true ON PURPOSE: a file with no status cannot unlock, even forced.
     const r = await reimportViaAPI(page.request, ownerToken, fileId, xliff, { lang: "fr", force: true });
     expect(r.status()).toBe(200);
     const result = (await r.json()).data as ReimportResult;
 
     expect(result.applied).toBe(true);
     expect(result.skipped_locked,
-      "D2 (CORE invariant — locks > force): locked segments are NEVER overwritten, even with " +
-      "force=true. Admins must unlock first.",
+      "D2 (CORE invariant — locks > force): a locked segment the file gives no status for is " +
+      "never overwritten, even with force=true.",
     ).toBe(1);
     expect(result.updated).toBe(0);
 
@@ -491,28 +538,42 @@ test.describe.serial("J28 — XLIFF Re-import Round-Trip Gauntlet", () => {
   });
 
   // ════════════════════════════════════════════════════════════════════════
-  // Phase F — Renumbered IDs
+  // Phase F — Not this file's export
   // ════════════════════════════════════════════════════════════════════════
 
-  test("F1: renumbered IDs → 0 updates, segment is missing + extra", async ({ page }) => {
+  test("F1: renumbered IDs match nothing → 400 with the reason, nothing written", async ({ page }) => {
     const headers = await bearerHeader(ownerToken);
     const before = await getHistoryCount(page.request, headers);
 
     // Source matches DB segment 6's source exactly, but ID is renamed.
     const xliff = buildXLIFF([{ id: "renamed-by-external-tool", source: "S6: Confirm action please", target: "F1: Confirmer" }]);
     const r = await reimportViaAPI(page.request, ownerToken, fileId, xliff, { lang: "fr" });
-    expect(r.status()).toBe(200);
-    const result = (await r.json()).data as ReimportResult;
-
-    expect(result.updated, "F1: segments match by ID only; a matching source does NOT update.").toBe(0);
-    expect(result.extra_in_upload, "F1: incoming with unknown key counts as extra").toBe(1);
-    // Note: DB has 7 segments; only 1 was in the upload (with the renamed key, not matching).
-    expect(result.missing_from_upload).toBe(7);
+    expect(r.status(), "F1: segments match by ID only; a file none of whose IDs is in the task is refused.").toBe(400);
+    expect(await r.text()).toContain("None of the segments in the file are in");
 
     const t6 = await getActiveText(page.request, headers, "6");
     expect(t6.active_text, "F1: segment 6 must be untouched.").toBeNull();
 
-    expect(await getHistoryCount(page.request, headers)).toBe(before + 1);
+    expect(await getHistoryCount(page.request, headers), "F1: a refused file records no event.").toBe(before);
+  });
+
+  test("F2: another file's export with the same IDs → 400 with the reason, nothing written", async ({ page }) => {
+    const headers = await bearerHeader(ownerToken);
+    const before = await getHistoryCount(page.request, headers);
+
+    // Same IDs as this file, other sources: an export of another file of the same format.
+    const xliff = buildXLIFF([
+      { id: "5", source: "Invoice total", target: "F2: Total" },
+      { id: "6", source: "Due date", target: "F2: Échéance" },
+    ]);
+    const r = await reimportViaAPI(page.request, ownerToken, fileId, xliff, { lang: "fr" });
+    expect(r.status(), "F2: matched IDs with other sources are another file's export.").toBe(400);
+    expect(await r.text()).toContain("2 of 2 segments have a different source text");
+
+    const t6 = await getActiveText(page.request, headers, "6");
+    expect(t6.active_text, "F2: segment 6 must be untouched.").toBeNull();
+
+    expect(await getHistoryCount(page.request, headers), "F2: a refused file records no event.").toBe(before);
   });
 
   // ════════════════════════════════════════════════════════════════════════
@@ -665,21 +726,20 @@ test.describe.serial("J28 — XLIFF Re-import Round-Trip Gauntlet", () => {
     // Applied runs from this journey (events are newest-first):
     //   B2  — applied
     //   C3  — applied with force
-    //   D2  — applied with force (locks > force)
+    //   D2  — applied with force (no status in the file: the lock holds)
     //   E   — applied (empty target → untouched)
-    //   F1  — applied (renumbered ID, nothing matched)
     //   G2  — applied (matching revision)
-    // Total: 6. NOTHING from B1 (dry-run), C2 (force_required+!force),
-    // G1 (409), H (413), I (404), or J1 (403) may be logged.
+    // Total: 5. NOTHING from B1 (dry-run), C2 (force_required+!force),
+    // F1/F2 (400: not this file's export), G1 (409), H (413), I (404),
+    // or J1 (403) may be logged.
     expect(events.length,
-      "K (CORE audit invariant): EXACTLY 6 file.reimported events for this journey's applied runs. " +
-      "If <6, an applied run was lost. If >6, a non-event (dry-run / force-required-without-force / " +
+      "K (CORE audit invariant): EXACTLY 5 file.reimported events for this journey's applied runs. " +
+      "If <5, an applied run was lost. If >5, a non-event (dry-run / force-required-without-force / " +
       "rejected attempt) leaked into the project history.",
-    ).toBe(6);
+    ).toBe(5);
 
     const expectedNewestFirst = [
       { phase: "G2", force: false, updated: 1 },
-      { phase: "F1", force: false, updated: 0 },
       { phase: "E",  force: false, updated: 0 },
       { phase: "D2", force: true,  updated: 0 },
       { phase: "C3", force: true,  updated: 1 },
@@ -692,6 +752,94 @@ test.describe.serial("J28 — XLIFF Re-import Round-Trip Gauntlet", () => {
       expect(ev.details.updated, `K[${i}] (${expected.phase}): updated count`).toBe(expected.updated);
       expect(ev.actor?.email, `K[${i}] (${expected.phase}): the actor is the owner (email captured in A1)`).toBe(ownerEmail);
     });
+  });
+
+  // ════════════════════════════════════════════════════════════════════════
+  // Phase M — Word review file round-trip (after K: its events are its own)
+  // ════════════════════════════════════════════════════════════════════════
+
+  test("M1: export the Word review file — a DOCX whose rows carry the segment keys and current targets", async ({ page }) => {
+    const res = await page.request.get(`${API}/api/files/${fileId}/export?format=review_docx&lang=fr`, {
+      headers: await bearerHeader(ownerToken),
+    });
+    expect(res.status(), `M1: export status (body: ${res.status() === 200 ? "" : await res.text()})`).toBe(200);
+    expect(res.headers()["content-type"]).toContain("wordprocessingml.document");
+    const docx = await res.body();
+    expect(docx.subarray(0, 2).toString(), "M1: a zip package").toBe("PK");
+
+    const doc = readDocxPart(docx, "word/document.xml");
+    for (const key of ["1", "2", "3", "4", "5", "6", "7"]) {
+      expect(doc, `M1: row for segment ${key}`).toContain(`w:val="openloc-seg:${key}"`);
+    }
+    expect(doc, "M1: segment 7's current target (from G2) is in the file").toContain("G2: Bon retour");
+
+    // The reviewer deletes the old text and types a new one with Track
+    // Changes on, and writes a note in the Comment column.
+    const edited = editReviewRow(doc, "7",
+      `<w:p><w:del w:id="9001" w:author="${M_REVIEWER}"><w:r><w:delText>G2: Bon retour</w:delText></w:r></w:del>` +
+      `<w:ins w:id="9002" w:author="${M_REVIEWER}"><w:r><w:t>${M_TARGET}</w:t></w:r></w:ins></w:p>`,
+      `<w:p><w:r><w:t>${M_COMMENT}</w:t></w:r></w:p>`);
+    reviewDocx = replaceDocxPart(docx, "word/document.xml", edited);
+  });
+
+  test("M2: dry run previews the tracked change and the comment, and writes nothing", async ({ page }) => {
+    const headers = await bearerHeader(ownerToken);
+    const eventsBefore = await getHistoryCount(page.request, headers);
+
+    const res = await importReviewViaAPI(page.request, ownerToken, reviewDocx, { dry_run: true });
+    expect(res.status(), `M2: dry run status (body: ${res.status() === 200 ? "" : await res.text()})`).toBe(200);
+    const r = (await res.json()).data as ReviewImportResult;
+    expect(r.format).toBe("review_docx");
+    expect(r.applied).toBe(false);
+    expect(r.updated, "M2: only segment 7 changed — the untouched rows read back as they were").toBe(1);
+    expect(r.rejected).toBe(0);
+    expect(r.comments, "M2: the Comment-column note would be added").toBe(1);
+    expect(r.changes).toEqual([expect.objectContaining({ key: "7", new_text: M_TARGET, new_status: "approved" })]);
+
+    const t7 = await getActiveText(page.request, headers, "7");
+    expect(t7.active_text, "M2: a dry run leaves the text").toBe("G2: Bon retour");
+    expect(await getHistoryCount(page.request, headers), "M2: a dry run logs no event").toBe(eventsBefore);
+  });
+
+  test("M3: apply — the accepted text is confirmed, the comment names the reviewer, one review_docx event", async ({ page }) => {
+    const headers = await bearerHeader(ownerToken);
+    const res = await importReviewViaAPI(page.request, ownerToken, reviewDocx, {});
+    expect(res.status(), `M3: apply status (body: ${res.status() === 200 ? "" : await res.text()})`).toBe(200);
+    const r = (await res.json()).data as ReviewImportResult;
+    expect(r.applied).toBe(true);
+    expect(r.updated).toBe(1);
+    expect(r.comments).toBe(1);
+
+    const t7 = await getActiveText(page.request, headers, "7");
+    expect(t7.active_text, "M3: the inserted text, without the deleted one").toBe(M_TARGET);
+    expect(t7.status, "M3: confirm_changed confirms the reviewed text").toBe("approved");
+
+    const { translations, segIdByKey } = await loadTranslationsByKey(page.request, headers);
+    const tid = translations.find(t => t.segment_id === segIdByKey.get("7"))!.id;
+    const cRes = await page.request.get(`${API}/api/translations/${tid}/comments`, { headers });
+    expect(cRes.ok(), `M3: comments fetch ${cRes.status()}`).toBe(true);
+    const comments = (await cRes.json()).data as { content: string; external_author: string | null }[];
+    expect(comments).toEqual([expect.objectContaining({ content: M_COMMENT, external_author: M_REVIEWER })]);
+
+    const [newest] = await getReimportEvents(page.request, headers);
+    const details = newest.details as ReimportEvent["details"] & { format?: string; comments?: number };
+    expect(details.format, "M3: the event says a review file was imported").toBe("review_docx");
+    expect(details.updated).toBe(1);
+    expect(details.comments).toBe(1);
+  });
+
+  test("M4: importing the same file again changes nothing and adds no second comment", async ({ page }) => {
+    const headers = await bearerHeader(ownerToken);
+    const res = await importReviewViaAPI(page.request, ownerToken, reviewDocx, {});
+    expect(res.status()).toBe(200);
+    const r = (await res.json()).data as ReviewImportResult;
+    expect(r.updated, "M4: the text is already the file's").toBe(0);
+    expect(r.comments, "M4: an identical comment is never added twice").toBe(0);
+
+    const { translations, segIdByKey } = await loadTranslationsByKey(page.request, headers);
+    const tid = translations.find(t => t.segment_id === segIdByKey.get("7"))!.id;
+    const comments = (await (await page.request.get(`${API}/api/translations/${tid}/comments`, { headers })).json()).data as unknown[];
+    expect(comments).toHaveLength(1);
   });
 
   // ════════════════════════════════════════════════════════════════════════

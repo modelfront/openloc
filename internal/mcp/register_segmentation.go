@@ -16,8 +16,8 @@ const (
 // registerSegmentation registers the segmentation profile tools. Gates mirror
 // /api/segmentation-profiles: every member reads, previews and exports;
 // owners, admins and project managers create, edit, delete and read SRX.
-func registerSegmentation(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerSegmentation(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListSegmentationProfiles,
 		title: "List segmentation profiles",
 		description: "List the segmentation profiles: the read-only built-ins and the organization's own, each for a " +
@@ -25,27 +25,27 @@ func registerSegmentation(s *Server, srv *sdk.Server, managerTier bool, b Backen
 			"with; with source_language, the list keeps the profiles that suit it and marks the one a new project starts with.",
 	}, b.ListSegmentationProfiles)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetSegmentationProfile,
 		title: "Get segmentation profile",
 		description: "Read one segmentation profile: its mode (sentence or paragraph), its ordered rules (the first " +
 			"rule whose before and after patterns match a position breaks there or not) and its abbreviation lists.",
 	}, b.GetSegmentationProfile)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolPreviewSegmentation,
 		title: "Preview segmentation",
 		description: "Split sample text with a stored profile or with unsaved rules, and say which rule or word list " +
 			"decided each position. Nothing is stored.",
 	}, b.PreviewSegmentation)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:        toolExportSegmentationSRX,
 		title:       "Export segmentation profile as SRX",
 		description: "Return a segmentation profile as an SRX 2.0 file, for other translation tools.",
 	}, b.ExportSegmentationSRX)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolReadSegmentationSRX,
 		title: "Read SRX file",
 		description: "Read an SRX file into unsaved segmentation profiles, with every rule that could not be used and " +
@@ -53,7 +53,7 @@ func registerSegmentation(s *Server, srv *sdk.Server, managerTier bool, b Backen
 		requireManager: true,
 	}, b.ReadSegmentationSRX)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateSegmentationProfile,
 		title: "Create segmentation profile",
 		description: "Create a segmentation profile for a source language, from rules or as a copy of another profile " +
@@ -62,7 +62,7 @@ func registerSegmentation(s *Server, srv *sdk.Server, managerTier bool, b Backen
 		requireWrite:   true,
 	}, b.CreateSegmentationProfile)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateSegmentationProfile,
 		title: "Update segmentation profile",
 		description: "Change a segmentation profile's name, language or rules; omitted fields keep their value. " +
@@ -70,7 +70,7 @@ func registerSegmentation(s *Server, srv *sdk.Server, managerTier bool, b Backen
 		requireManager: true,
 	}, b.PreviewUpdateSegmentationProfile, b.UpdateSegmentationProfile)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteSegmentationProfile,
 		title: "Delete segmentation profile",
 		description: "Delete one of the organization's segmentation profiles. Files already uploaded keep their " +

@@ -3,7 +3,9 @@ package mtengine
 import (
 	"fmt"
 
+	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mtdefaults"
 	"openloc/internal/ptr"
 )
 
@@ -20,9 +22,16 @@ type Decryptor interface {
 // the column and no token. Anything that reads a catalog needs this, not the
 // column: an engine handed an empty key falls back to the static table, and a
 // static table refuses nothing.
+//
+// A mock row with no address (created before the mock had one) reaches this
+// server's own mock vendor, where the mock is available.
 func Credential(eng db.GetMTEngineCredentialRow, d Decryptor) (apiKey, apiURL string, err error) {
 	if eng.TokenID == nil {
-		return ptr.Deref(eng.ApiKey), ptr.Deref(eng.ApiUrl), nil
+		apiURL = ptr.Deref(eng.ApiUrl)
+		if apiURL == "" && eng.EngineType == mtdefaults.TypeMock && mtdefaults.MockAvailable() {
+			apiURL = mtdefaults.MockURL()
+		}
+		return ptr.Deref(eng.ApiKey), apiURL, nil
 	}
 	if eng.TokenKeyEncrypted == nil {
 		return "", "", fmt.Errorf("key %d no longer exists", *eng.TokenID)
@@ -35,4 +44,13 @@ func Credential(eng db.GetMTEngineCredentialRow, d Decryptor) (apiKey, apiURL st
 		return "", "", fmt.Errorf("decrypt key %d: %w", *eng.TokenID, decErr)
 	}
 	return plain, ptr.Deref(eng.TokenBaseUrl), nil
+}
+
+// KeyUse names the stored key an engine spends, for recording what its
+// provider says about it. Zero for a deployment engine, which spends none.
+func KeyUse(tenantID int64, eng db.GetMTEngineCredentialRow) ai.KeyUse {
+	if eng.TokenID == nil || eng.TokenKeyEncrypted == nil {
+		return ai.KeyUse{}
+	}
+	return ai.KeyUse{TenantID: tenantID, TokenID: *eng.TokenID, Ciphertext: *eng.TokenKeyEncrypted}
 }

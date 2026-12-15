@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +14,9 @@ import (
 	"openloc/internal/auth"
 	"openloc/internal/errtrack"
 	"openloc/internal/httputil"
+	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
+	"openloc/internal/promexport"
 )
 
 // This file owns HTTP observability: structured request logging and 5xx
@@ -37,6 +40,12 @@ var probePaths = map[string]bool{
 	"/health/complete":  true,
 	"/api/config":       true,
 }
+
+// httpServerErrors counts the 5xx responses clients received, for the
+// operators' error-rate alert. The route label is the chi pattern, so the
+// series stay few.
+var httpServerErrors = promexport.NewCounterVec("http_server_errors_total",
+	"HTTP 5xx responses sent, by method and route pattern.", "method", "route")
 
 // requestObservability creates the per-request logging.Scope, logs the request in
 // ECS form, and reports 5xx responses to Honeybadger.
@@ -92,6 +101,11 @@ func requestObservability(next http.Handler) http.Handler {
 			attachRouteParams(r, scope)
 
 			logRequest(r, route, status, time.Since(start), panicked, rec.Err())
+
+			// A 500 to a client that already left reached nobody (see below).
+			if status >= http.StatusInternalServerError && r.Context().Err() == nil {
+				httpServerErrors.WithLabelValues(r.Method, metricRoute(r)).Inc()
+			}
 
 			// Panics are already reported by honeybadger.Handler, with the
 			// panic's own stack — reporting again here would double-count.
@@ -253,6 +267,18 @@ func routePattern(r *http.Request) string {
 	return errtrack.RedactTokenPaths(r.URL.Path)
 }
 
+// metricRoute is the matched chi pattern, or "unmatched": unlike
+// routePattern it never falls back to the concrete path, which would add a
+// series per id.
+func metricRoute(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil {
+		if p := rc.RoutePattern(); p != "" {
+			return p
+		}
+	}
+	return "unmatched"
+}
+
 // attachIdentity copies auth claims into the request's logging.Scope so every
 // subsequent log line and any error notice carries tenant, user and role.
 //
@@ -280,6 +306,9 @@ func attachIdentityHandler(deps Deps, next http.Handler) http.Handler {
 			scope := logging.ScopeFromContext(ctx)
 			if claims.TenantID != 0 {
 				scope.Set(logging.TenantID(claims.TenantID))
+				// A provider call made for this request lands in the org's
+				// LLM call log.
+				r = r.WithContext(llmdebug.WithMeta(ctx, llmdebug.Meta{TenantID: claims.TenantID}))
 			}
 			if claims.UserID != 0 {
 				scope.Set(logging.UserID(claims.UserID))
@@ -287,22 +316,35 @@ func attachIdentityHandler(deps Deps, next http.Handler) http.Handler {
 			if claims.Role != "" {
 				scope.Set(logging.UserRole(claims.Role))
 			}
+			// A vendor member working the client's job: the tenant above is
+			// the client's, this names the vendor they act for.
+			if a, acting := auth.ActingVendorFromContext(ctx); acting {
+				scope.Set(logging.Label("acting_vendor_id", strconv.FormatInt(a.VendorTenantID, 10)))
+			}
 			// The email goes to the Scope's notice-only slot, never Set() —
 			// notices carry user_email, ECS
 			// logs must not. PAT requests carry the token owner's email.
-			if email := auth.UserEmailFromContext(ctx); email != "" {
-				scope.SetUserEmail(email)
-			}
-			// Claims carry no email, hence the lookup — impersonated sessions
-			// are a handful of operators, so the per-request cost is bounded.
+			email := auth.UserEmailFromContext(ctx)
+			// An operator's session: user_email is the operator, and
+			// impersonating_user_email the account the session shows. Claims
+			// carry no email, hence the lookup — impersonated sessions are a
+			// handful of operators, so the per-request cost is bounded.
 			// Best-effort: a failed lookup drops the address, never the flag.
 			if claims.Impersonated {
 				scope.SetImpersonating()
-				if deps.Queries != nil && claims.TenantID != 0 {
-					if owner, err := deps.Queries.GetTenantOwner(ctx, claims.TenantID); err == nil {
-						scope.SetImpersonatingUserEmail(owner.Email)
+				if claims.AsUser() {
+					scope.Set(logging.Label("operator_user_id", strconv.FormatInt(claims.RealUserID, 10)))
+				}
+				if deps.Queries != nil {
+					var shown string
+					email, shown = impersonationEmails(ctx, deps.Queries, claims, email)
+					if shown != "" {
+						scope.SetImpersonatingUserEmail(shown)
 					}
 				}
+			}
+			if email != "" {
+				scope.SetUserEmail(email)
 			}
 		}
 		next.ServeHTTP(w, r)

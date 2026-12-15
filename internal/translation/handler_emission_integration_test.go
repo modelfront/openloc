@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // These tests pin that each HTTP handler write path emits its
@@ -31,7 +32,7 @@ func TestIntegrationHandlerEmission_Human(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "history-human")
 	projectID := createProject(t, q, router, "History Human Project", userID, tenantID)
 
@@ -99,7 +100,7 @@ func TestIntegrationHandlerEmission_HumanRecordsStepAndEditingTime(t *testing.T)
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "history-step")
 	projectID := createProject(t, q, router, "History Step Project", userID, tenantID)
 
@@ -153,7 +154,7 @@ func TestIntegrationHandlerEmission_Propagation(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "history-prop")
 	projectID := createProject(t, q, router, "History Propagation Project", userID, tenantID)
 	file := testutil.SeedFile(t, q, projectID, "propagate.txt", db.FileFormatTxt)
@@ -221,7 +222,7 @@ func TestIntegrationHandlerEmission_Cleared(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "history-clear")
 	projectID := createProject(t, q, router, "History Clear Project", userID, tenantID)
 	file := testutil.SeedFile(t, q, projectID, "clear.txt", db.FileFormatTxt)

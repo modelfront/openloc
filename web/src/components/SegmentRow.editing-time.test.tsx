@@ -97,7 +97,7 @@ describe('SegmentRow — editing time', () => {
 
     now += 3_000
     act(() => insertRef.current.confirm!())
-    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('next'))
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('next-to-confirm'))
 
     expect(mockUpdateHuman).toHaveBeenCalledTimes(2)
     expect(mockUpdateHuman.mock.calls[0][3]).toBe(5_000)

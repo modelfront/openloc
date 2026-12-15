@@ -166,3 +166,21 @@ describe('useTMMatches per segment', () => {
     await waitFor(() => expect(result.current.usable.map(m => m.percent)).toEqual([100]))
   })
 })
+
+// A lookup the server could not run (TM search unavailable) reaches the panel
+// as an error, never as an empty list, and Retry asks again.
+describe('useTMMatches failed lookup', () => {
+  it('reports the error with no hits, and a retry clears it', async () => {
+    mockGetTMMatches
+      .mockRejectedValueOnce(new Error('Translation memory search is unavailable. Try again later.'))
+      .mockResolvedValueOnce([hit('Reset your admin password.')])
+    const { result } = renderHook(() => useTMMatches(7, 'Reset your password.', null), { wrapper: wrapper() })
+
+    await waitFor(() => expect(result.current.error?.message).toBe('Translation memory search is unavailable. Try again later.'))
+    expect(result.current.matches).toEqual([])
+
+    act(() => result.current.refetch())
+    await waitFor(() => expect(result.current.matches.length).toBe(1))
+    expect(result.current.error).toBeNull()
+  })
+})

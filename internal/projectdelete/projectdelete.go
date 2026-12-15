@@ -1,8 +1,8 @@
 // Package projectdelete purges a deleted project in the background, in
 // bounded statements: its segments in batches (each takes its translations,
 // history, holds, comments and QA results by cascade), then its files with
-// their jobs, its AI usage and activity events, and last the project row with
-// its settings profile. Each batch commits on its own, so no step holds a long
+// their jobs, its AI usage and activity events, its stored files in the
+// object store, and last the project row with its settings profile. Each batch commits on its own, so no step holds a long
 // transaction or outlives a request timeout, and a retried task continues
 // where the last one stopped.
 //
@@ -85,11 +85,25 @@ type Purger struct {
 	pool  *pgxpool.Pool
 	q     db.Querier
 	queue TaskEnqueuer // nil: the sweep has nowhere to enqueue
+	store ObjectStore  // nil: no object store, nothing to remove from it
+}
+
+// ObjectStore is the slice of file storage a purge needs: the project's
+// stored files live under the key prefix projects/<id>/.
+type ObjectStore interface {
+	ListKeys(ctx context.Context, prefix string) ([]string, error)
+	DeleteKeys(ctx context.Context, keys []string) error
 }
 
 // New returns a Purger on pool. queue is where the sweep enqueues purges.
 func New(pool *pgxpool.Pool, queue TaskEnqueuer) *Purger {
 	return &Purger{pool: pool, q: db.New(pool), queue: queue}
+}
+
+// WithStore makes the purge remove the project's stored files too.
+func (p *Purger) WithStore(store ObjectStore) *Purger {
+	p.store = store
+	return p
 }
 
 // RegisterHandlers wires the purge and the sweep onto the shared asynq mux.
@@ -156,7 +170,7 @@ func (p *Purger) Purge(ctx context.Context, tenantID, projectID int64) error {
 				logging.TenantID(tenantID), logging.ProjectID(projectID))
 		}
 	}()
-	return purgeLocked(ctx, conn, lq, tenantID, projectID)
+	return p.purgeLocked(ctx, conn, lq, tenantID, projectID)
 }
 
 // purgeLocked runs every statement on conn, the connection holding the lock,
@@ -164,7 +178,7 @@ func (p *Purger) Purge(ctx context.Context, tenantID, projectID int64) error {
 // transaction and runs again when it loses a deadlock: an editor still open on
 // the project can be writing a segment hold on the rows a batch cascades
 // through.
-func purgeLocked(ctx context.Context, conn *pgxpool.Conn, lq *db.Queries, tenantID, projectID int64) error {
+func (p *Purger) purgeLocked(ctx context.Context, conn *pgxpool.Conn, lq *db.Queries, tenantID, projectID int64) error {
 	if _, err := lq.GetDeletedProject(ctx, db.GetDeletedProjectParams{ID: projectID, TenantID: tenantID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			logging.Info(ctx, "project purge skipped: no deleted project to purge", "project-purge-nothing",
@@ -178,6 +192,12 @@ func purgeLocked(ctx context.Context, conn *pgxpool.Conn, lq *db.Queries, tenant
 		name string
 		run  func(context.Context, db.Querier) (int64, error)
 	}{
+		{"pending TM entries", func(ctx context.Context, q db.Querier) (int64, error) {
+			return q.PurgeDeletedProjectPendingTMBatch(ctx, db.PurgeDeletedProjectPendingTMBatchParams{ProjectID: projectID, Lim: rowBatch})
+		}},
+		{"TM entry links", func(ctx context.Context, q db.Querier) (int64, error) {
+			return q.PurgeDeletedProjectTMLinkBatch(ctx, db.PurgeDeletedProjectTMLinkBatchParams{ProjectID: projectID, Lim: rowBatch})
+		}},
 		{"segments", func(ctx context.Context, q db.Querier) (int64, error) {
 			return q.PurgeDeletedProjectSegmentBatch(ctx, db.PurgeDeletedProjectSegmentBatchParams{ProjectID: projectID, Lim: segmentBatch})
 		}},
@@ -213,6 +233,13 @@ func purgeLocked(ctx context.Context, conn *pgxpool.Conn, lq *db.Queries, tenant
 		}
 	}
 
+	// The stored files go after the rows that point at them and before the
+	// project row: a bucket failure leaves the row marked deleted, so a retry
+	// or the sweep runs the purge again and lists what is left.
+	if err := DeleteStoredFiles(ctx, p.store, tenantID, projectID); err != nil {
+		return err
+	}
+
 	// The settings profile has no cascade from the project (the FK points the
 	// other way), so it goes in the same transaction as the row.
 	err := database.RetryConflicts(ctx, "project-purge-conflict-retried", func() error {
@@ -234,5 +261,30 @@ func purgeLocked(ctx context.Context, conn *pgxpool.Conn, lq *db.Queries, tenant
 		return fmt.Errorf("purge project: %w", err)
 	}
 	logging.Info(ctx, "project purged", "project-purged", logging.TenantID(tenantID), logging.ProjectID(projectID))
+	return nil
+}
+
+// DeleteStoredFiles removes every object under projects/<projectID>/, the
+// prefix file uploads are stored under. The trailing slash keeps project 12
+// from matching project 123. A nil store removes nothing. Running it again
+// lists and removes whatever is left.
+func DeleteStoredFiles(ctx context.Context, store ObjectStore, tenantID, projectID int64) error {
+	if store == nil {
+		return nil
+	}
+	keys, err := store.ListKeys(ctx, fmt.Sprintf("projects/%d/", projectID))
+	if err != nil {
+		return fmt.Errorf("list stored files: %w", err)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := store.DeleteKeys(ctx, keys); err != nil {
+		logging.Error(ctx, err, "stored files of a deleted project not removed", "project-files-delete-failed",
+			logging.TenantID(tenantID), logging.ProjectID(projectID), logging.Count(len(keys)))
+		return fmt.Errorf("delete stored files: %w", err)
+	}
+	logging.Info(ctx, "stored files of a deleted project removed", "project-files-deleted",
+		logging.TenantID(tenantID), logging.ProjectID(projectID), logging.Count(len(keys)))
 	return nil
 }

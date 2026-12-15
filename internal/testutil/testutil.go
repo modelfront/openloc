@@ -4,27 +4,23 @@ package testutil
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pressly/goose/v3"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	// pgx stdlib adapter for goose
-	_ "github.com/jackc/pgx/v5/stdlib"
-
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/reporoot"
 )
 
 // PostgresImage is the testcontainers Postgres image. It matches the postgres
@@ -33,14 +29,14 @@ const PostgresImage = "postgres:17.11-alpine@sha256:b0f9560a2de083e2cc7382e75f80
 
 var (
 	sharedConnStr string
+	sharedPool    *pgxpool.Pool
 	containerOnce sync.Once
 	containerErr  error
 )
 
 // migrationsDir returns the absolute path to the migrations directory.
 func migrationsDir() string {
-	_, filename, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(filename), "..", "database", "migrations")
+	return reporoot.Join("internal", "database", "migrations")
 }
 
 func init() {
@@ -50,8 +46,23 @@ func init() {
 	os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "false")
 }
 
-// startContainer starts a shared Postgres testcontainer (called once per process).
-func startContainer() {
+// openSharedPool gives this process its database and the one pool every test
+// shares (called once per process).
+func openSharedPool() {
+	sharedConnStr, containerErr = testDatabase()
+	if containerErr == nil {
+		sharedPool, containerErr = pgxpool.New(context.Background(), sharedConnStr)
+	}
+}
+
+// testDatabase returns the URL of this process's database: a clone of the
+// migrated template on the server TEST_DATABASE_URL names, or else a Postgres
+// testcontainer of its own, migrated here.
+func testDatabase() (string, error) {
+	if adminURL := os.Getenv(testDatabaseURLEnv); adminURL != "" {
+		return cloneSharedDB(adminURL)
+	}
+
 	ctx := context.Background()
 
 	container, err := postgres.Run(ctx,
@@ -73,34 +84,34 @@ func startContainer() {
 		),
 	)
 	if err != nil {
-		containerErr = fmt.Errorf("failed to start postgres container: %w", err)
-		return
+		return "", fmt.Errorf("failed to start postgres container: %w", err)
 	}
 
 	connStr, err := container.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
-		containerErr = fmt.Errorf("failed to get connection string: %w", err)
-		return
+		return "", fmt.Errorf("failed to get connection string: %w", err)
 	}
 
-	// Run migrations using goose
-	sqlDB, err := sql.Open("pgx", connStr)
-	if err != nil {
-		containerErr = fmt.Errorf("failed to open sql connection for migrations: %w", err)
-		return
+	if err := migrate(connStr); err != nil {
+		return "", err
 	}
-	defer sqlDB.Close()
-
-	if err := goose.Up(sqlDB, migrationsDir()); err != nil {
-		containerErr = fmt.Errorf("failed to run migrations: %w", err)
-		return
-	}
-
-	sharedConnStr = connStr
+	return connStr, nil
 }
 
-// SetupTestDB returns a connection pool and querier connected to a real Postgres testcontainer.
-// The returned cleanup function truncates all tables to ensure test isolation.
+// SetupTestDB returns the connection pool and querier on this package's own
+// Postgres database. Every test of the process shares the one pool, so a new
+// connection's first query (loading the catalog, some 25 ms) is paid once per
+// connection, not once per test. The tables are emptied before the test. When
+// the test ends, its cleanup waits until no connection of the pool is in use,
+// so the database work the test started on a connection has ended. Work that
+// has not taken a connection yet (a detached goroutine) is not waited for: a
+// row it writes later references the test's deleted rows, whose ids are never
+// reused, and fails on the foreign key; only a table without one keeps it. A
+// test that starts such work and counts rows waits for it itself. The
+// returned cleanup function does nothing; it stays for the callers.
+//
+// Never Close the pool. A test that changes session state (SET, a session
+// advisory lock) does it on a SessionConn.
 // Automatically calls t.Skip when -short flag is set.
 func SetupTestDB(t testing.TB) (*pgxpool.Pool, db.Querier, func()) {
 	t.Helper()
@@ -109,26 +120,36 @@ func SetupTestDB(t testing.TB) (*pgxpool.Pool, db.Querier, func()) {
 		t.Skip("skipping integration test (use -short to skip)")
 	}
 
-	containerOnce.Do(startContainer)
+	containerOnce.Do(openSharedPool)
 	if containerErr != nil {
 		t.Fatalf("testcontainer setup failed: %v", containerErr)
 	}
 
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, sharedConnStr)
+	truncateAll(t, sharedPool)
+	t.Cleanup(func() {
+		WaitForWithin(t, 30*time.Second, func() bool { return sharedPool.Stat().AcquiredConns() == 0 },
+			"every database connection the test took is back in the pool")
+	})
+
+	return sharedPool, db.New(sharedPool), func() {}
+}
+
+// SessionConn takes a connection of the shared pool for session state that
+// must not reach a later test (SET, a session advisory lock), and closes it
+// when the test ends, which ends that state.
+func SessionConn(t testing.TB, pool *pgxpool.Pool) *pgxpool.Conn {
+	t.Helper()
+	conn, err := pool.Acquire(context.Background())
 	if err != nil {
-		t.Fatalf("failed to create pgx pool: %v", err)
+		t.Fatalf("acquire connection: %v", err)
 	}
-
-	// Truncate before the test to ensure clean state
-	truncateAll(t, pool)
-
-	cleanup := func() {
-		truncateAll(t, pool)
-		pool.Close()
-	}
-
-	return pool, db.New(pool), cleanup
+	t.Cleanup(func() {
+		if err := conn.Conn().Close(context.Background()); err != nil {
+			t.Errorf("close session connection: %v", err)
+		}
+		conn.Release()
+	})
+	return conn
 }
 
 // Ctx returns a background context for use in test fixtures.
@@ -147,75 +168,136 @@ func CountRows(t testing.TB, pool *pgxpool.Pool, query string, args ...any) int6
 	return n
 }
 
-// truncateAll removes all data from application tables.
+// wipedTables are the tables every test starts with empty, together with
+// every table that reaches one of them through foreign keys (the set
+// TRUNCATE ... CASCADE would empty). A table with no foreign-key path into
+// this list keeps its rows and leaks them into the next test, so when a
+// migration adds such a table, ADD IT HERE.
+var wipedTables = []string{
+	"invites",
+	"api_tokens",
+	"mcp_tool_calls",
+	"translation_memory",
+	// No foreign key: the queue outlives the entries it names. Not
+	// tm_index_state: the migration seeds its one row.
+	"tm_index_outbox",
+	// No foreign key: the mark outlives the organization that set it.
+	"first_run_setup_done",
+	"tm_imports",
+	"translations",
+	"segments",
+	"jobs",
+	"files",
+	"mt_router_rules",
+	"mt_routers",
+	"settings_tm_assignments",
+	"settings_terminology_assignments",
+	"workflow_steps",
+	"settings_profiles",
+	"templates",
+	"tm_collections",
+	"mt_engines",
+	"term_bases",
+	"term_concept",
+	"term",
+	"ai_engine_rows",
+	"ai_engines",
+	"ai_vendor_tokens",
+	"ai_connections",
+	"ai_vendors",
+	"demo_workspace_items",
+	// Not segmentation_builtin_profiles: the migration seeds it and tests
+	// read those rows.
+	"segmentation_profiles",
+	// No foreign key: the issue tracker client's own state.
+	"tracker_client_state",
+	"tracker_event_receipts",
+	"tracker_outbox",
+	// No foreign key: the Store state and the daily words outlive the
+	// connection and the organizations they name.
+	"app_store_access_history",
+	"app_store_usage_daily",
+	// No foreign key: the pre-installed integrations are the server's.
+	"server_extensions",
+	"projects",
+	"users",
+	"tenants",
+}
+
+var (
+	wipeOnce sync.Once
+	wipeSQL  string
+	wipeErr  error
+)
+
+// wipeStatement is one batch over wipedTables and their foreign-key closure,
+// built once per process from the catalog.
+func wipeStatement(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	const closure = `
+		WITH RECURSIVE wiped(rel) AS (
+			SELECT to_regclass(name) FROM unnest($1::text[]) AS name
+			UNION
+			SELECT c.conrelid::regclass
+			  FROM pg_constraint c JOIN wiped w ON c.confrelid = w.rel
+			 WHERE c.contype = 'f'
+		)
+		SELECT rel::text FROM wiped ORDER BY 1`
+	rows, err := pool.Query(ctx, closure, wipedTables)
+	if err != nil {
+		return "", fmt.Errorf("list wiped tables: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return "", fmt.Errorf("list wiped tables: %w", err)
+	}
+	tables := make([]string, len(names))
+	var b strings.Builder
+	for i, n := range names {
+		if n == nil {
+			return "", errors.New("wipedTables names a table that does not exist")
+		}
+		tables[i] = *n
+		b.WriteString("DELETE FROM " + *n + ";\n")
+	}
+	return "LOCK TABLE " + strings.Join(tables, ", ") + " IN EXCLUSIVE MODE;\n" + b.String(), nil
+}
+
+// truncateAll empties wipedTables and every table that references them.
 //
-// Each test package gets its own container and its own database (containerOnce
-// is per-process, and `go test` gives every package its own process), and no
-// DB-backed package calls t.Parallel(). So nothing else is touching these
-// tables while this runs. Two properties are still worth keeping:
+// It runs DELETE, not TRUNCATE: on the near-empty tables of a test, TRUNCATE
+// replaces the files of every table and index it touches and costs about ten
+// times more (some 200 ms against 20 ms per test). Foreign-key checks
+// and triggers are off for the batch (session_replication_role = replica,
+// SET LOCAL so it ends with the transaction; the test role is a superuser),
+// which matches TRUNCATE: no row trigger fires, the order of the DELETEs does
+// not matter, and sequences keep counting.
 //
-//  1. **List every table explicitly.** CASCADE only reaches tables linked by a
-//     foreign key, so a table with no FK path into this list keeps its rows and
-//     leaks them into the next test. When a migration adds a table, ADD IT HERE
-//     rather than assuming CASCADE finds it. Explicit listing also fixes the
-//     lock-acquisition order, which is what makes (2) a safety net rather than
-//     a necessity.
-//  2. **Retry on deadlock.** TRUNCATE takes ACCESS EXCLUSIVE locks. Deadlock
-//     (40P01) is unreachable while each package owns its database, but it is a
-//     documented retryable condition and the retry is what keeps this correct
-//     if packages ever share one — retrying is the right handling, not a
-//     workaround masking a product bug.
+// The batch first locks every table it empties (EXCLUSIVE: reads go on). A
+// write a test left running, such as a detached goroutine's insert, either
+// commits before the DELETEs, which then remove its row, or waits for the
+// wipe and fails on the foreign key to the deleted tenant. Without the lock,
+// a row committed between its table's DELETE and its parent's survives,
+// pointing at nothing. A deadlock (40P01) with such a write is retried.
 func truncateAll(t testing.TB, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
 
-	const stmt = `
-		TRUNCATE
-			invites,
-			api_tokens,
-			mcp_tool_calls,
-			translation_memory,
-			tm_imports,
-			translations,
-			segments,
-			jobs,
-			files,
-			mt_router_rules,
-			mt_routers,
-			settings_tm_assignments,
-			settings_terminology_assignments,
-			workflow_steps,
-			settings_profiles,
-			templates,
-			tm_collections,
-			mt_engines,
-			term_bases,
-			term_concept,
-			term,
-			-- AI vendor graph, listed explicitly (see the doc comment).
-			-- Children first: rows → systems, tokens → connections → vendors.
-			ai_engine_rows,
-			ai_engines,
-			ai_vendor_tokens,
-			ai_connections,
-			ai_vendors,
-			demo_workspace_items,
-			-- Not segmentation_builtin_profiles: the migration seeds it and
-			-- tests read those rows.
-			segmentation_profiles,
-			-- No foreign key: the queue outlives the issues it names.
-			issue_slack_blanks,
-			projects,
-			users,
-			tenants
-		CASCADE
-	`
+	wipeOnce.Do(func() { wipeSQL, wipeErr = wipeStatement(ctx, pool) })
+	if wipeErr != nil {
+		t.Fatalf("failed to prepare the table wipe: %v", wipeErr)
+	}
 
 	// Bounded retry with a tiny backoff. Attempts are cheap (the tables are
 	// empty or near-empty) and a real failure still surfaces as t.Fatalf.
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
-		if _, err = pool.Exec(ctx, stmt); err == nil {
+		if err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SET LOCAL session_replication_role = replica"); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, wipeSQL)
+			return err
+		}); err == nil {
 			return
 		}
 		var pgErr *pgconn.PgError
@@ -224,7 +306,7 @@ func truncateAll(t testing.TB, pool *pgxpool.Pool) {
 		}
 		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
 	}
-	t.Fatalf("failed to truncate tables: %v", err)
+	t.Fatalf("failed to wipe tables: %v", err)
 }
 
 // pgerrcodeDeadlockDetected is Postgres SQLSTATE 40P01. Spelled out rather than

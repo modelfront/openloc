@@ -67,7 +67,7 @@ const CTYPE_ELEMENT: Record<string, string> = {
  * Recover the original element name from a ctype.
  *
  * Prefixed ctypes carry their element name directly — `x-html-sub` → `sub`,
- * `x-xml-meta-ref` → `meta-ref` — which is why this needs no backend support
+ * `x-xml-meta-ref` → `meta-ref`, an XLIFF 2 marker `x-xliff2-sm` → `sm` — which is why this needs no backend support
  * and works on rows already in the database. OASIS reserves the `x-` prefix
  * for custom types, so the values stay standards-correct in the data while
  * only the display changes.
@@ -78,7 +78,7 @@ export function ctypeToElementName(ctype?: string): string {
   if (!ctype) return ''
   if (CTYPE_ELEMENT[ctype]) return CTYPE_ELEMENT[ctype]
 
-  const prefixed = /^x-(?:html|xml)-(.+)$/.exec(ctype)
+  const prefixed = /^x-(?:html|xml|xliff2)-(.+)$/.exec(ctype)
   if (prefixed) return prefixed[1]
 
   // Unknown ctype: show it verbatim rather than inventing a name.
@@ -134,7 +134,7 @@ function elementNameFromRawXml(rawXml?: string): string {
  * number: a translator has to be able to tell `%s` from `{count}` to place it
  * correctly, and a bare `{2}` hides exactly the information they need.
  */
-function placeholderContent(rawXml?: string): string {
+export function placeholderContent(rawXml?: string): string {
   return innerContentFromRawXml(rawXml, /^<(?:ph|it)\b[^>]*>([\s\S]+)<\/(?:ph|it)>$/)
 }
 
@@ -157,6 +157,10 @@ export function decodeEntities(s: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
 }
+
+/** The ctype of a chip a filter profile's tag pattern made (internal/parser). */
+const PATTERN_CTYPE = 'x-pattern'
+const MAX_PATTERN_LABEL = 24
 
 /**
  * The visible text of a chip.
@@ -181,6 +185,13 @@ export function chipLabel(
   if (attrs.refKey && resolveRef) {
     const term = resolveRef(attrs.refKey)
     if (term) return `{${term}}`
+  }
+
+  // Code a filter profile's tag pattern protected shows as that code, like a
+  // placeholder, shortened so a long template tag does not fill the row.
+  if (!paired && attrs.ctype === PATTERN_CTYPE && attrs.originalMarkup) {
+    const code = decodeEntities(attrs.originalMarkup)
+    return code.length > MAX_PATTERN_LABEL ? `${code.slice(0, MAX_PATTERN_LABEL - 1)}…` : code
   }
 
   // A placeholder's content outranks both the number and the element name —

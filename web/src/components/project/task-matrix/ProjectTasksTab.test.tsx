@@ -5,12 +5,15 @@
 // Anti-tautology RED proofs:
 //   - Build stepTargets from each job's active step (`t.job.workflow_step.id`)
 //     instead of the picked task → "Assign reaches the exact step" fails
-//     (assignJobStep gets 21, not 22).
+//     (assignProjectTasks gets 21, not 22).
+//   - Call onAssign's request straight from the menu → "picking a name only
+//     opens the confirmation" fails (the request goes out before Assign).
 //   - Make selectModeFor ignore ctrlKey → the Ctrl+click test fails.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, within, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 
@@ -18,21 +21,30 @@ import { chipSurfaceClass, chipVariants } from '@/components/ui/chip'
 import { ProjectTasksTab } from './ProjectTasksTab'
 import { makeJob } from '@/test/fixtures/job'
 import { makeProjectTask } from '@/test/fixtures/project-task'
-import { menuItem } from '@/test/menu'
+import { menuItem, menuText } from '@/test/menu'
+import { expectTooltip } from '@/test/tooltip'
 import { clickPreset, openPicker } from '@/test/deadline-picker'
 
 const mockListProjectTasks = vi.fn()
-const mockAssignJobStep = vi.fn()
+const mockAssignProjectTasks = vi.fn()
 const mockSetStepDeadline = vi.fn()
+const CANDIDATES = {
+  members: [
+    { id: 8, name: 'Bob', role: 'linguist', qualified: true, reasons: [] },
+    { id: 9, name: 'Cara', role: 'linguist', qualified: true, reasons: [] },
+  ],
+  vendor_orgs: [{ id: 31, name: 'Vendor One', language_pairs: [{ source_lang: 'en', target_lang: 'de' }], qualified: true, reasons: [] }],
+}
+const mockListCandidates = vi.fn()
 
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return {
     ...actual,
     listProjectTasks: (...a: unknown[]) => mockListProjectTasks(...a),
-    assignJobStep: (...a: unknown[]) => mockAssignJobStep(...a),
+    assignProjectTasks: (...a: unknown[]) => mockAssignProjectTasks(...a),
     setStepDeadline: (...a: unknown[]) => mockSetStepDeadline(...a),
-    listMembers: vi.fn().mockResolvedValue([{ id: 8, name: 'Bob', email: 'bob@test.com', role: 'linguist' }]),
+    listClientAssignCandidates: (...a: unknown[]) => mockListCandidates(...a),
   }
 })
 
@@ -55,7 +67,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 const TRANSLATE = { workflow_step_id: 100, step_name: 'translate', step_order: 0 }
 const REVIEW = { workflow_step_id: 200, step_name: 'review', step_order: 1 }
 const activeStep = (id: number) =>
-  ({ id, step_name: 'translate', step_order: 0, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null })
+  ({ id, step_name: 'translate', step_order: 0, status: 'in_progress', is_last_step: false, is_first_step: true, is_ai_step: false, deadline: null })
 
 const jobs = [
   makeJob({ id: 1, file_id: 10, file_name: 'guide.docx', target_language: 'de', word_count: 120, workflow_step: activeStep(12) }),
@@ -71,6 +83,11 @@ const tasks = [
   makeProjectTask({ id: 32, job_id: 3, ...REVIEW, status: 'pending' }),
 ]
 
+// Assign asks first: the dialog's Assign button sends the request.
+async function confirmAssign() {
+  await userEvent.click(await screen.findByTestId('assign-confirm-btn'))
+}
+
 // A step row opens the editor with window.open, which jsdom does not have.
 // By default the popup is "blocked", so the row falls back to this tab's
 // router and the editor route shows; a test that wants the new tab says so.
@@ -78,8 +95,9 @@ const openSpy = vi.fn<(url?: string | URL, target?: string) => Window | null>(()
 
 beforeEach(() => {
   mockListProjectTasks.mockReset().mockResolvedValue(tasks)
-  mockAssignJobStep.mockReset().mockResolvedValue({ assigned: true })
+  mockAssignProjectTasks.mockReset().mockResolvedValue({ assigned: true, changed: 1 })
   mockSetStepDeadline.mockReset().mockResolvedValue({ updated: true })
+  mockListCandidates.mockReset().mockResolvedValue(CANDIDATES)
   openSpy.mockReset().mockReturnValue(null)
   vi.stubGlobal('open', openSpy)
 })
@@ -259,6 +277,25 @@ describe('ProjectTasksTab', () => {
     expect(within(done).getByTestId('deadline-pill')).toBeInTheDocument()
   })
 
+  it('a run waiting for its retry is a yellow chip whose tooltip gives the last attempt\'s error', async () => {
+    const reason = 'Machine translation failed: OpenAI is limiting requests. Wait a minute and try again.'
+    const retrying = makeJob({
+      id: 2, file_id: 10, file_name: 'guide.docx', target_language: 'fr', word_count: 120,
+      pipeline_status: 'queued', current_step: 'Retrying TM + MT pre-translation after an error', error_message: reason,
+      translated_count: 0, total_count: 21, workflow_step: activeStep(21),
+    })
+    await renderPage('/projects/42', [jobs[0], retrying, jobs[2]])
+    const row = screen.getByTestId('task-row-job:2')
+    const chip = within(row).getByTestId('task-progress-chip')
+    expect(chip).toHaveTextContent('Retrying TM + MT pre-translation after an error')
+    expect(chip).toHaveClass('animate-pulse', ...chipVariants({ color: 'yellow' }).split(' '))
+    // Still running: the retry may pass, so the row is not an error yet.
+    expect(within(row).queryByTestId('task-error-chip')).not.toBeInTheDocument()
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+    await userEvent.hover(chip)
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+  })
+
   it('a job sent back shows an icon on its row under the reopened step; the tooltip gives the reviewer\'s reason', async () => {
     // As the server leaves it: Review rejected with the reason, Translation in progress again.
     mockListProjectTasks.mockResolvedValue(tasks.map(t =>
@@ -337,7 +374,7 @@ describe('ProjectTasksTab', () => {
     // A long label ends in "…" inside the column, with the whole text on hover.
     const progress = within(row).getByTestId('task-progress-chip')
     expect(progress).toHaveTextContent('AI step (QE+APE): 3 / 8')
-    expect(progress).toHaveAttribute('title', 'AI step (QE+APE): 3 / 8')
+    await expectTooltip(progress, 'AI step (QE+APE): 3 / 8')
     expect(progress).toHaveClass('max-w-full')
     expect(within(progress).getByText('AI step (QE+APE): 3 / 8')).toHaveClass('truncate')
     const icon = within(row).getByLabelText('AI step running')
@@ -500,8 +537,185 @@ describe('ProjectTasksTab', () => {
     expect(selectedCount()).toBe('1 task selected')
     await userEvent.click(screen.getByTestId('bulk-assign-btn'))
     await userEvent.click(await menuItem('bulk-assign-user-8'))
-    await waitFor(() => expect(mockAssignJobStep).toHaveBeenCalledTimes(1))
-    expect(mockAssignJobStep).toHaveBeenCalledWith(2, 21, 8)
+    await confirmAssign()
+    await waitFor(() => expect(mockAssignProjectTasks).toHaveBeenCalledTimes(1))
+    expect(mockAssignProjectTasks).toHaveBeenCalledWith(42, [21], { user_id: 8 })
+  })
+
+  it('Assign greys out someone whose limits refuse the tasks, with the reason, and judges the selected tasks', async () => {
+    mockListCandidates.mockResolvedValue({
+      ...CANDIDATES,
+      members: [CANDIDATES.members[0], { ...CANDIDATES.members[1], qualified: false, reasons: [{ code: 'pair', text: 'no en→fr language pair' }] }],
+    })
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    const cara = await menuItem('bulk-assign-user-9')
+    expect(cara).toHaveAttribute('data-disabled')
+    expect(cara).toHaveTextContent('no en→fr language pair')
+    expect(mockListCandidates).toHaveBeenLastCalledWith([21])
+    await userEvent.click(cara)
+    expect(screen.queryByTestId('assign-confirm-who')).not.toBeInTheDocument()
+    expect(await menuItem('bulk-assign-user-8')).not.toHaveAttribute('data-disabled')
+  })
+
+  it('Assign lists members in the server order, each with how they fit the tasks', async () => {
+    // Best match first, as the server sends them; by name it would be Bob, Cara, Zed.
+    mockListCandidates.mockResolvedValue({
+      ...CANDIDATES,
+      members: [
+        { id: 12, name: 'Zed', role: 'linguist', qualified: true, reasons: [], match: ['en→fr match', 'Legal domain', 'no active jobs'] },
+        { id: 9, name: 'Cara', role: 'linguist', qualified: true, reasons: [], match: ['en→fr, other locale', '3 active jobs'] },
+        { id: 8, name: 'Bob', role: 'owner', qualified: true, reasons: [], match: ['no language pairs set', '1 active job'] },
+      ],
+    })
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-user-12')).toHaveTextContent('en→fr match · Legal domain · no active jobs')
+    expect(await menuItem('bulk-assign-user-9')).toHaveTextContent('en→fr, other locale · 3 active jobs')
+    expect(await menuItem('bulk-assign-user-8')).toHaveTextContent('no language pairs set · 1 active job')
+    const order = screen.getAllByTestId(/^bulk-assign-user-/).map(el => el.getAttribute('data-testid'))
+    expect(order).toEqual(['bulk-assign-user-12', 'bulk-assign-user-9', 'bulk-assign-user-8'])
+  })
+
+  it('Assign asks who may take the tasks only once opened, and says so when it cannot tell', async () => {
+    mockListCandidates.mockRejectedValue(new Error('boom'))
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    expect(mockListCandidates).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-error')).toHaveTextContent('Could not load who may take these tasks.')
+    expect(screen.queryByText('No members')).not.toBeInTheDocument()
+    let answer: (v: typeof CANDIDATES) => void = () => {}
+    mockListCandidates.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await userEvent.click(await menuItem('bulk-assign-retry'))
+    // While the retry runs: loading, and the old error is gone.
+    expect(await menuItem('bulk-assign-loading')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-error')).not.toBeInTheDocument()
+    answer(CANDIDATES)
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+  })
+
+  it('Assign keeps the list it had when a reload fails, and hides the error while Try again runs', async () => {
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    mockListCandidates.mockRejectedValue(new Error('boom'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-error')).toBeInTheDocument()
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+
+    let answer: (v: typeof CANDIDATES) => void = () => {}
+    mockListCandidates.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await userEvent.click(await menuItem('bulk-assign-retry'))
+    expect(await menuItem('bulk-assign-loading')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-error')).not.toBeInTheDocument()
+    // The retry's answer replaces the cached list.
+    answer({ ...CANDIDATES, members: [...CANDIDATES.members, { id: 10, name: 'Dana', role: 'linguist', qualified: true, reasons: [] }] })
+    expect(await menuItem('bulk-assign-user-10')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-loading')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-error')).not.toBeInTheDocument()
+  })
+
+  it("Assign's search matches the names, not the roles beside them", async () => {
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-user-8')).toHaveTextContent('Linguist')
+    const search = screen.getByTestId('bulk-assign-menu-search')
+    await userEvent.type(search, 'linguist')
+    expect(await menuText('No matches')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-user-8')).not.toBeInTheDocument()
+    await userEvent.clear(search)
+    await userEvent.type(search, 'car')
+    expect(await menuItem('bulk-assign-user-9')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-user-8')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-vendor-31')).not.toBeInTheDocument()
+    // A vendor's row shows its language pairs; those are not searched either.
+    await userEvent.clear(search)
+    expect(await menuItem('bulk-assign-vendor-31')).toHaveTextContent('de')
+    await userEvent.type(search, 'de')
+    expect(await menuText('No matches')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-vendor-31')).not.toBeInTheDocument()
+    await userEvent.clear(search)
+    await userEvent.type(search, 'vendor o')
+    expect(await menuItem('bulk-assign-vendor-31')).toBeInTheDocument()
+  })
+
+  it('over a list it already had, a failed reload does not stand between a typed name and Enter', async () => {
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    mockListCandidates.mockRejectedValue(new Error('boom'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-error')).toBeInTheDocument()
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+
+    // A search that matches no name leaves the error and the retry in view.
+    const search = screen.getByTestId('bulk-assign-menu-search')
+    await userEvent.type(search, 'zzz')
+    expect(await menuText('No matches')).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-assign-error')).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-assign-retry')).toBeInTheDocument()
+    // "o" is in the error's text and in Bob: Enter picks Bob, the first name.
+    await userEvent.clear(search)
+    await userEvent.type(search, 'o{Enter}')
+    expect(await screen.findByTestId('assign-confirm-who')).toHaveTextContent('Bob')
+  })
+
+  it('Assign says Loading under the search box while the names load for the first time', async () => {
+    let answer: (v: typeof CANDIDATES) => void = () => {}
+    mockListCandidates.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    expect(await menuItem('bulk-assign-loading')).toHaveTextContent('Loading…')
+    expect(screen.queryByText('No matches')).not.toBeInTheDocument()
+    answer(CANDIDATES)
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-loading')).not.toBeInTheDocument()
+  })
+
+  it('Assign keeps Loading and Try again in view whatever is typed in the search', async () => {
+    mockListCandidates.mockRejectedValue(new Error('boom'))
+    await renderPage()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    await menuItem('bulk-assign-error')
+    // With no names yet, the status says why: the menu does not call the list empty.
+    expect(screen.queryByText('No matches')).not.toBeInTheDocument()
+    await userEvent.type(screen.getByTestId('bulk-assign-menu-search'), 'bob')
+    expect(screen.getByTestId('bulk-assign-error')).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-assign-retry')).toBeInTheDocument()
+    expect(screen.queryByText('No matches')).not.toBeInTheDocument()
+
+    let answer: (v: typeof CANDIDATES) => void = () => {}
+    mockListCandidates.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await userEvent.click(screen.getByTestId('bulk-assign-retry'))
+    expect(await menuItem('bulk-assign-loading')).toBeInTheDocument()
+    expect(screen.queryByText('No matches')).not.toBeInTheDocument()
+    // The answer lands under the text already typed.
+    answer(CANDIDATES)
+    expect(await menuItem('bulk-assign-user-8')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-assign-user-9')).not.toBeInTheDocument()
+  })
+
+  it('Assign offers the vendors, and a task with a vendor shows the vendor, never a person', async () => {
+    mockListProjectTasks.mockResolvedValue(tasks.map(t => (t.id === 21 ? { ...t, assigned_to: null, assignee_name: null, vendor_org_id: 31, vendor_org_name: 'Vendor One' } : t)))
+    await renderPage()
+    expect(await within(screen.getByTestId('task-step-section-100')).findByText('Vendor One')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('task-select-job:2'))
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    await userEvent.click(await menuItem('bulk-assign-vendor-31'))
+    expect(screen.getByTestId('assign-confirm-who')).toHaveTextContent("Vendor One · Vendor's queue")
+    expect(screen.getByTestId('assign-confirm-already')).toHaveTextContent('1 task is already with Vendor One.')
+    await confirmAssign()
+    await waitFor(() => expect(mockAssignProjectTasks).toHaveBeenCalledWith(42, [21], { vendor_org_id: 31 }))
   })
 
   it('on the page, the legend and the filters go by the current task', async () => {
@@ -510,6 +724,8 @@ describe('ProjectTasksTab', () => {
     expect(screen.getByTestId('task-legend-in_progress')).toHaveTextContent('In progress 2')
     expect(screen.getByTestId('task-legend-error')).toHaveTextContent('Error 1')
     expect(screen.getByTestId('task-legend-completed')).toHaveTextContent('Completed 0')
+    // A hand-in is the vendor's own: the client is never offered it.
+    expect(screen.queryByTestId('task-legend-handed_in')).toBeNull()
 
     // Job 2's pending review is unassigned, but its current task is Ann's
     // translation: it does not show.
@@ -537,9 +753,10 @@ describe('ProjectTasksTab', () => {
     expect(within(popup).getAllByRole('button').map(b => b.textContent)).toEqual(['Status', 'File', 'Language', 'Assignee', 'Deadline'])
 
     await userEvent.click(within(popup).getByTestId('task-filter-menu-option-target'))
-    // Same popup, now the Language options — and still no chip.
+    // Same popup, now the Language options under a way back — and still no chip.
     expect(popup).toHaveTextContent('Language')
-    expect(within(popup).getAllByRole('button').map(b => b.textContent)).toEqual(['All', 'de', 'fr'])
+    expect(within(popup).getAllByRole('button').map(b => b.textContent || b.getAttribute('aria-label')))
+      .toEqual(['Back to the filter list', 'All', 'de', 'fr'])
     expect(screen.queryByTestId('task-filter-language')).not.toBeInTheDocument()
 
     await userEvent.click(within(popup).getByRole('button', { name: 'fr' }))
@@ -605,7 +822,8 @@ describe('ProjectTasksTab', () => {
     await userEvent.click(screen.getByTestId('task-filter-menu'))
     await userEvent.click(await screen.findByTestId('task-filter-menu-option-state'))
     const popup = await screen.findByTestId('task-filter-menu-popup')
-    expect(within(popup).getAllByRole('button').map(b => b.textContent)).toEqual(['All', 'In progress', 'Completed', 'Error'])
+    expect(within(popup).getAllByRole('button').map(b => b.textContent || b.getAttribute('aria-label')))
+      .toEqual(['Back to the filter list', 'All', 'In progress', 'Completed', 'Error'])
     await userEvent.keyboard('{Escape}')
 
     view.unmount()
@@ -834,6 +1052,61 @@ describe('ProjectTasksTab', () => {
     expect(cell('job:2|200')).toHaveAttribute('aria-selected', 'true')
   })
 
+  it('picking a name only opens the confirmation, which sums up who, what and when', async () => {
+    await renderExpanded()
+    // Bob's review in progress (due) and job 2's review, which waits for its translation.
+    fireEvent.click(cell('job:1|200'))
+    fireEvent.click(cell('job:2|200'), { metaKey: true })
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    await userEvent.click(await menuItem('bulk-assign-user-9'))
+
+    const summary = await screen.findByTestId('assign-confirm-summary')
+    expect(mockAssignProjectTasks).not.toHaveBeenCalled()
+    expect(screen.getByText('Assign 2 tasks to Cara?')).toBeInTheDocument()
+    expect(within(summary).getByTestId('assign-confirm-who')).toHaveTextContent('Cara · Linguist')
+    const rows = within(screen.getByTestId('assign-confirm-tasks')).getAllByRole('listitem')
+    expect(rows.map(r => r.textContent)).toEqual([
+      // The due date is the short chip text: a date with no time of day.
+      expect.stringMatching(/^deguide\.docxDue [^:]*2030$/),
+      expect.stringMatching(/^frguide\.docxNo due date$/),
+    ])
+    // The exact time is the chip's hover text.
+    await expectTooltip(within(rows[0]).getByTestId('deadline-pill'), /^Deadline .*2030.*\d:\d\d/)
+    // The one step is named once, above the list.
+    expect(within(summary).getByText('Step').nextElementSibling).toHaveTextContent(/^Review$/)
+    expect(within(summary).getByTestId('assign-confirm-takeover')).toHaveTextContent('Takes over from Bob.')
+
+    // Cancel writes nothing; the next pick asks again.
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByTestId('assign-confirm-summary')).not.toBeInTheDocument())
+    expect(mockAssignProjectTasks).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    await userEvent.click(await menuItem('bulk-assign-user-8'))
+    expect(await screen.findByTestId('assign-confirm-already')).toHaveTextContent('1 task is already with Bob.')
+    await confirmAssign()
+    await waitFor(() => expect(mockAssignProjectTasks).toHaveBeenCalledWith(42, [12, 22], { user_id: 8 }))
+    // One request carried both tasks; the toast counts the tasks.
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Assign: 2 task(s) done.'))
+  })
+
+  it('the confirmation names the step on each task only when the tasks are on different steps', async () => {
+    await renderExpanded()
+    // Job 2's translation in progress and Bob's review of job 1.
+    fireEvent.click(cell('job:2|100'))
+    fireEvent.click(cell('job:1|200'), { metaKey: true })
+    await userEvent.click(screen.getByTestId('bulk-assign-btn'))
+    await userEvent.click(await menuItem('bulk-assign-user-9'))
+
+    const summary = await screen.findByTestId('assign-confirm-summary')
+    expect(within(summary).getByText('Steps').nextElementSibling).toHaveTextContent(/^(Translate, Review|Review, Translate)$/)
+    const rows = within(screen.getByTestId('assign-confirm-tasks')).getAllByRole('listitem')
+    expect(rows.map(r => r.textContent).sort()).toEqual([
+      expect.stringMatching(/^deguide\.docxReviewDue [^:]*2030$/),
+      expect.stringMatching(/^frguide\.docxTranslateNo due date$/),
+    ])
+  })
+
   it('Escape clears the selection', async () => {
     await renderExpanded()
     fireEvent.click(cell('job:1|200'))
@@ -851,9 +1124,10 @@ describe('ProjectTasksTab', () => {
 
     await userEvent.click(screen.getByTestId('bulk-assign-btn'))
     await userEvent.click(await menuItem('bulk-assign-user-8'))
+    await confirmAssign()
 
-    await waitFor(() => expect(mockAssignJobStep).toHaveBeenCalledTimes(1))
-    expect(mockAssignJobStep).toHaveBeenCalledWith(2, 22, 8)
+    await waitFor(() => expect(mockAssignProjectTasks).toHaveBeenCalledTimes(1))
+    expect(mockAssignProjectTasks).toHaveBeenCalledWith(42, [22], { user_id: 8 })
   })
 
   it('Set deadline skips AI steps, which run by themselves and take no deadline', async () => {
@@ -891,9 +1165,10 @@ describe('ProjectTasksTab', () => {
     fireEvent.click(cell('job:2|200'), { metaKey: true })
     await userEvent.click(screen.getByTestId('bulk-assign-btn'))
     await userEvent.click(await menuItem('bulk-assign-user-8'))
+    await confirmAssign()
 
-    await waitFor(() => expect(mockAssignJobStep).toHaveBeenCalledTimes(1))
-    expect(mockAssignJobStep).toHaveBeenCalledWith(2, 22, 8)
+    await waitFor(() => expect(mockAssignProjectTasks).toHaveBeenCalledTimes(1))
+    expect(mockAssignProjectTasks).toHaveBeenCalledWith(42, [22], { user_id: 8 })
   })
 
   it('numbers the rows in the order shown, and renumbers after filtering', async () => {

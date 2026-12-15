@@ -2,6 +2,7 @@
 // other dashboards. Its name, filter row and card order are theirs alone. A
 // chart opens on its own page under its original dashboard, so an edit there
 // changes the original, for whoever may edit it.
+import { CatalogLabelNames } from '@/components/charts/label-names'
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -31,7 +32,16 @@ import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { usePageTitle } from '../hooks/usePageTitle'
 
+// Label controls and groupings are named from the metrics catalog.
 export function PinnedDashboardPage() {
+  return (
+    <CatalogLabelNames>
+      <PinnedDashboardPageContent />
+    </CatalogLabelNames>
+  )
+}
+
+function PinnedDashboardPageContent() {
   const { pinnedId } = useParams()
   const id = Number(pinnedId)
   const [filters, setFilters] = useFilterValues()
@@ -204,7 +214,7 @@ function MovePinnedChartMenu({ chartId, chartTitle, pinnedId, onMoved }: {
             variant="ghost"
             size="icon-sm"
             className={hoverActionClass('muted')}
-            title="Move to another pinned dashboard"
+            tooltip="Move to another pinned dashboard"
             aria-label={`Move ${chartTitle}`}
             data-testid="pinned-chart-move"
             disabled={moveMut.isPending}

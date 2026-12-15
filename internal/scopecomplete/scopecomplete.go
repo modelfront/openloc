@@ -37,14 +37,53 @@ func NewHandler(q db.Querier, t *translation.Service, w *workflow.Service, j *jo
 
 type request struct {
 	// JobIDs narrows the scope to the files to complete; empty is all.
-	JobIDs     []int64 `json:"job_ids"`
-	Comment    string  `json:"comment"`
-	ApproveAll bool    `json:"approve_all"`
+	JobIDs []int64 `json:"job_ids"`
+	// Comment is the comment for the next assignee of every job that
+	// Comments does not name.
+	Comment string `json:"comment"`
+	// Comments is the comment for the next assignee of single jobs (job id →
+	// comment). An empty one passes nothing on for that job.
+	Comments   map[int64]string `json:"comments"`
+	ApproveAll bool             `json:"approve_all"`
 	// Steps is the step in progress the caller saw per job (job id → step
 	// assignment id, the index header's step_id). A job whose step moved on
 	// since is left alone, so sending the same request twice never advances
 	// a job twice.
 	Steps map[int64]int64 `json:"steps"`
+	// HandIn: a vendor's admin or project manager hands the steps in, ready
+	// to deliver, instead of completing them. A vendor's linguist always
+	// hands in.
+	HandIn bool `json:"hand_in"`
+	// ShareComments: a vendor delivering the steps shares its open internal
+	// comment threads of each job with the client.
+	ShareComments bool `json:"share_comments"`
+}
+
+// commentFor is the comment for the next assignee of jobID: the job's own when
+// the request names one, else the request's.
+func (r request) commentFor(jobID int64) string {
+	if c, ok := r.Comments[jobID]; ok {
+		return c
+	}
+	return r.Comment
+}
+
+// checkComments refuses a comment for a job the request does not complete and
+// one a step cannot store, before any step is completed.
+func (r request) checkComments(jobIDs []int64) error {
+	completes := make(map[int64]bool, len(jobIDs))
+	for _, id := range jobIDs {
+		completes[id] = true
+	}
+	for id, c := range r.Comments {
+		if !completes[id] {
+			return httputil.NewClientError("comments names a job this request does not complete")
+		}
+		if _, err := workflow.CleanNote("comment", c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HandleComplete completes the step on each requested job of the scope and
@@ -65,6 +104,9 @@ func (h *Handler) HandleComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobIDs := scope.JobIDs()
+	if httputil.ServiceError(w, req.checkComments(jobIDs), "check", "comments") {
+		return
+	}
 	ctx := r.Context()
 	project, err := h.queries.GetProject(ctx, db.GetProjectParams{ID: scope.ProjectID, TenantID: scope.TenantID})
 	if httputil.ServiceError(w, err, "load", "project") {
@@ -119,9 +161,14 @@ func (h *Handler) completeOne(ctx context.Context, tenantID, jobID int64, source
 		}
 	}
 	// The step the caller saw, checked again under the job's lock.
-	adv, err := h.workflow.AdvanceExpecting(ctx, tenantID, jobID, req.Steps[jobID], actor, req.Comment)
+	adv, err := h.workflow.AdvanceExpecting(ctx, tenantID, jobID, req.Steps[jobID], actor,
+		workflow.Completion{Comment: req.commentFor(jobID), HandIn: req.HandIn, ShareComments: req.ShareComments})
 	if err != nil {
 		return fail(err)
+	}
+	if adv.HandedIn {
+		res.Outcome = OutcomeHandedIn
+		return res
 	}
 	if !adv.WorkflowCompleted {
 		res.Outcome = OutcomeAdvanced

@@ -145,7 +145,7 @@ func (s sentenceSegmenter) SentenceBlocks(original []byte) ([]SentenceBlock, err
 	if err != nil {
 		return nil, err
 	}
-	plans, err := sentencePlans(segmenterOr(s.seg), blocks)
+	plans, err := s.plans(blocks)
 	if err != nil {
 		return nil, err
 	}

@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, type ReplaceResult } from '../api'
 import { findInJobs, replaceAllInJobs, replaceOneInJob, scopeReplaceSummary, type FindReplaceJobs } from './find-replace-scope'
+import { SEGMENT_BULK_MAX } from './segment-bulk'
+
+const seg = (id: number) => ({ translation_id: id, text: `before ${id}`, rich_text: null, updated_at: '2026-11-04T10:00:00Z' })
 
 const zero = { replaced: 0, segments: 0, locked: 0, held: 0, skipped_tags: 0, conflicts: 0, rejected: 0, failed: 0 }
-const counts = (replaced: number, segments: number, taskReopened = false): ReplaceResult => ({ ...zero, replaced, segments, taskReopened })
+const counts = (replaced: number, segments: number, taskReopened = false): ReplaceResult =>
+  ({ ...zero, replaced, segments, taskReopened, changed: [], fileId: 0 })
 const locked = () => new ApiError(409, 'The task is completed', { error: { code: 'task_completed' } })
 
 // Job 1 holds translations 10 and 11, job 2 holds 20 and 21.
@@ -37,7 +41,7 @@ describe('replaceAllInJobs', () => {
   it('runs per job and adds the counts up', async () => {
     const replace = vi.fn(async (jobId: number) => (jobId === 1 ? counts(2, 1) : counts(3, 2, true)))
     const out = await replaceAllInJobs(jobs, replace)
-    expect(out.result).toEqual({ ...zero, replaced: 5, segments: 3 })
+    expect(out.result).toEqual({ ...zero, outside_part: 0, replaced: 5, segments: 3 })
     expect(out.writtenJobs).toEqual([1, 2])
     expect(out.reopenedJobs).toEqual([2])
     expect(scopeReplaceSummary(out)).toBe('Replaced 5 occurrences in 3 segments')
@@ -54,6 +58,36 @@ describe('replaceAllInJobs', () => {
     expect(out.writtenJobs).toEqual([2])
     expect(out.locked).toEqual([{ jobId: 1, err }])
     expect(scopeReplaceSummary(out)).toBe('Replaced 1 occurrence in 1 segment · 1 file you cannot edit now')
+  })
+
+  // Undo saves each file's segments back to that file.
+  it('keeps what each file\'s replace changed, joining a file\'s chunks', async () => {
+    const replace = vi.fn(async (jobId: number, ids?: number[]) =>
+      ({ ...counts(1, 1), fileId: jobId * 100, changed: (ids ?? []).map(seg) }))
+    const job1 = Array.from({ length: SEGMENT_BULK_MAX + 1 }, (_, i) => i)
+    const out = await replaceAllInJobs({ jobIds: [1, 2], jobOf: id => (id < 1000 ? 1 : 2) }, replace, [...job1, 1000])
+    expect(replace).toHaveBeenCalledTimes(3)
+    expect(out.changed).toEqual([
+      { jobId: 1, fileId: 100, segments: job1.map(seg) },
+      { jobId: 2, fileId: 200, segments: [seg(1000)] },
+    ])
+  })
+
+  // Each chunk is its own write: a later chunk's failure leaves the earlier
+  // ones written, and they stay undoable.
+  it('keeps what the chunks before a failure wrote', async () => {
+    const boom = new Error('server down')
+    const replace = vi.fn(async (_jobId: number, ids?: number[]) => {
+      if (ids && ids[0] >= SEGMENT_BULK_MAX) throw boom
+      return { ...counts(ids?.length ?? 0, ids?.length ?? 0), fileId: 100, changed: (ids ?? []).map(seg) }
+    })
+    const ids = Array.from({ length: SEGMENT_BULK_MAX + 1 }, (_, i) => i)
+    const out = await replaceAllInJobs({ jobIds: [1], jobOf: () => 1 }, replace, ids)
+    expect(out.writtenJobs).toEqual([1])
+    expect(out.failed).toEqual([boom])
+    expect(out.result.segments).toBe(SEGMENT_BULK_MAX)
+    expect(out.changed).toEqual([{ jobId: 1, fileId: 100, segments: ids.slice(0, SEGMENT_BULK_MAX).map(seg) }])
+    expect(scopeReplaceSummary(out)).toContain('1 file could not be saved, try again')
   })
 
   it('in a selection, sends each job its own selected rows', async () => {

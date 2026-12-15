@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { timeZoneOffsetLabel, timeZoneOptions } from './time-zone'
+import { runInBrowserZone } from '@/test/browser-zone'
+import { settingTimeZone, timeZoneOffsetLabel, timeZoneOptions, timeZoneShortLabel } from './time-zone'
+
+// The server's zone list may know a zone this browser does not.
+const UNKNOWN = 'Mars/Olympus_Mons'
+
+describe('a zone this browser does not know', () => {
+  runInBrowserZone('Pacific/Kiritimati')
+
+  it('labels it by its raw name instead of throwing', () => {
+    expect(timeZoneOffsetLabel(UNKNOWN)).toBe('')
+    expect(timeZoneShortLabel(UNKNOWN)).toBe(UNKNOWN)
+  })
+
+  it("as a setting, falls back to the browser's zone, like 'auto'", () => {
+    expect(settingTimeZone(UNKNOWN)).toBe('Pacific/Kiritimati')
+    expect(settingTimeZone('auto')).toBe('Pacific/Kiritimati')
+    expect(settingTimeZone('Asia/Dubai')).toBe('Asia/Dubai')
+  })
+})
 
 describe('time zones', () => {
   it('labels the offset for the given instant, following DST', () => {

@@ -11,9 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	"unicode"
 	"unicode/utf16"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,15 +38,6 @@ func NewService(q db.Querier, pool *pgxpool.Pool, storage pipeline.FileStorage) 
 
 type row = db.ListJobEditRowsByTranslationsRow
 
-// Number is a row's segment number: the import number, and the piece of a
-// split after a dot ("3", "3.1").
-func Number(position, subPosition int32) string {
-	if subPosition == 0 {
-		return fmt.Sprint(position + 1)
-	}
-	return fmt.Sprintf("%d.%d", position+1, subPosition)
-}
-
 // checkJob refuses an edit the pipeline or the job's current task does not
 // allow. It returns the task the edit is recorded under.
 func (s *Service) checkJob(ctx context.Context, job db.Job, tenantID int64) (taskedit.Decision, error) {
@@ -58,10 +47,32 @@ func (s *Service) checkJob(ctx context.Context, job db.Job, tenantID int64) (tas
 	return s.guard.Check(ctx, tenantID, taskedit.Ref{JobID: job.ID}, taskedit.Opts{NoReopen: true})
 }
 
-// checkRow refuses a row that is locked, being pre-translated or held by
-// another user.
+// markViewsChanged marks every view in progress the job is joined in as
+// having a split or joined segment (its copy no longer matches the file, so
+// it is never cancelled), and refuses a split, join or undo on a file of a
+// view being cancelled: the cancel puts each segment back from the copy,
+// and a new piece has none. The caller locked the job; the mark locks the
+// views, so a cancel that flips one waits for this edit and then refuses,
+// or this edit waits for the cancel and sees it.
+func markViewsChanged(ctx context.Context, q db.Querier, jobID int64) error {
+	views, err := q.MarkJobViewsSegmentsChanged(ctx, jobID)
+	if err != nil {
+		return fmt.Errorf("mark the job's views: %w", err)
+	}
+	for _, v := range views {
+		if v.State == "cancelling" {
+			return ErrViewCancelling
+		}
+	}
+	return nil
+}
+
+// checkRow refuses a row that is locked, being pre-translated, held by
+// another user, or outside the caller's open parts of a split task.
 func (s *Service) checkRow(ctx context.Context, tenantID, userID int64, r row) error {
 	switch {
+	case r.OutsidePart:
+		return taskedit.ErrOutsidePart
 	case r.Locked:
 		return ErrLocked
 	case r.InFlightPhase.Valid:
@@ -142,23 +153,6 @@ func utf16Offset(s string, units int) (int, bool) {
 		n += utf16.RuneLen(r)
 	}
 	return len(s), n == units
-}
-
-// targetSeparator is what joins two translations: nothing next to a script
-// written without spaces between words, or where either side already has the
-// space; else one space.
-func targetSeparator(before, after string) string {
-	last, _ := utf8.DecodeLastRuneInString(before)
-	first, _ := utf8.DecodeRuneInString(after)
-	if unicode.IsSpace(last) || unicode.IsSpace(first) || unspaced(last) || unspaced(first) {
-		return ""
-	}
-	return " "
-}
-
-func unspaced(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana,
-		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
 }
 
 func historyDetails(v map[string]any) ([]byte, error) {

@@ -1,6 +1,7 @@
 // /workflows/steps — the step-definition library. The only
 // place a workflow step is created; workflows, templates and projects pick
 // from here. Manager surface.
+import { StepScopeChip } from '@/components/workflow/StepScopeChip'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -24,7 +25,7 @@ import { EditableTitle } from '@/components/list/EditableTitle'
 import { Button } from '@/components/ui/button'
 import { CreateButton } from '@/components/ui/create-button'
 import { DeleteButton } from '@/components/ui/delete-button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, Hint } from '@/components/ui/tooltip'
 import { Pencil } from 'lucide-react'
 import { STEP_TYPE_CHIPS, HumanStepChip, type StepTypePresetKey } from '@/components/ui/chip-presets'
 import { runsAIStep } from '@/lib/workflow-steps'
@@ -117,6 +118,7 @@ export default function StepLibrary() {
                 <div className="flex min-w-0 items-center gap-2">
                   <EditableTitle name={d.name} canEdit={false} className="font-medium text-gray-900 dark:text-gray-100" />
                   <StepTypeChip />
+                  <StepScopeChip scope={d.scope} stepType={d.step_type} data-testid={`step-definition-scope-${d.id}`} />
                 </div>
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
                   {d.ai_router_name ? `${d.ai_router_name} · ` : runsAIStep(d.step_type) ? 'AI router deleted · ' : ''}
@@ -124,10 +126,10 @@ export default function StepLibrary() {
                       in the library too — not only once it is inside a
                       workflow. */}
                   {routerUnusable(d.ai_router_id) === 'disabled' && (
-                    <span className={chipTextClass('yellow')} title={ROUTER_ENGINE_PRESETS.disabled.title}>engine off · </span>
+                    <Hint label={ROUTER_ENGINE_PRESETS.disabled.title}><span className={chipTextClass('yellow')}>engine off · </span></Hint>
                   )}
                   {routerUnusable(d.ai_router_id) === 'no_key' && (
-                    <span className={chipTextClass('red')} title={ROUTER_ENGINE_PRESETS.no_key.title}>engine has no key · </span>
+                    <Hint label={ROUTER_ENGINE_PRESETS.no_key.title}><span className={chipTextClass('red')}>engine has no key · </span></Hint>
                   )}
                   {d.workflow_count === 0 ? 'Not in any workflow' : `In ${d.workflow_count} workflow${d.workflow_count === 1 ? '' : 's'}`}
                 </p>

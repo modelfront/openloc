@@ -24,6 +24,7 @@ const MT_ROUTERS_PATH = '/mt'
 const AI_ENGINES_PATH = '/ai/engines/new'
 const AI_ROUTERS_PATH = '/ai/new'
 const STEP_LIBRARY_PATH = '/workflows/steps/new'
+const TEMPLATES_PATH = '/templates/new'
 
 export function useEngineCreateActions() {
   const queryClient = useQueryClient()
@@ -35,6 +36,9 @@ export function useEngineCreateActions() {
     queryClient.invalidateQueries({ queryKey: queryKeys.mtRouters.all })
     queryClient.invalidateQueries({ queryKey: queryKeys.aiPrompts.all })
     queryClient.invalidateQueries({ queryKey: queryKeys.stepDefinitions.all })
+    queryClient.invalidateQueries({ queryKey: queryKeys.templates.all })
+    // The Portal tab's template picker lists its candidates with the settings.
+    queryClient.invalidateQueries({ queryKey: queryKeys.portal.settings })
   })
 
   const open = useCallback((path: string) => {
@@ -109,5 +113,14 @@ export function useEngineCreateActions() {
     [open],
   )
 
-  return { mtEngine, aiEngine, aiRouter, mtRouter, prompt, stepDefinition }
+  const template = useCallback(
+    (label = 'New template'): ComboboxAction => ({
+      key: 'new-template',
+      label,
+      onSelect: () => open(TEMPLATES_PATH),
+    }),
+    [open],
+  )
+
+  return { mtEngine, aiEngine, aiRouter, mtRouter, prompt, stepDefinition, template }
 }

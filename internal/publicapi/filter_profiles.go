@@ -59,7 +59,7 @@ func (h Handlers) listFilterProfiles(w http.ResponseWriter, r *http.Request) {
 	page := httputil.ParseCursor(r, listMaxLimit)
 	profiles, err := h.filterProfiles().ListPage(r.Context(), auth.TenantIDFromContext(r.Context()),
 		r.URL.Query().Get("format"), page.Cursor, page.Limit+1)
-	if httputil.ServiceError(w, err, "list", "filter profiles") {
+	if httputil.ServiceError(w, err, "list", "file configurations") {
 		return
 	}
 	writePage(w, profiles, page.Limit, func(p filterprofile.Profile) int64 { return p.ID }, filterProfileDTO)
@@ -68,7 +68,7 @@ func (h Handlers) listFilterProfiles(w http.ResponseWriter, r *http.Request) {
 func (h Handlers) filterProfileID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := httputil.ParseID(r, "filterProfileID")
 	if err != nil {
-		httputil.BadRequest(w, "invalid filter profile ID")
+		httputil.BadRequest(w, "invalid file configuration ID")
 		return 0, false
 	}
 	return id, true
@@ -80,7 +80,7 @@ func (h Handlers) getFilterProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := h.filterProfiles().Get(r.Context(), auth.TenantIDFromContext(r.Context()), id)
-	if httputil.ServiceError(w, err, "get", "filter profile") {
+	if httputil.ServiceError(w, err, "get", "file configuration") {
 		return
 	}
 	httputil.Data(w, filterProfileDTO(p))
@@ -94,7 +94,7 @@ func (h Handlers) createFilterProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	p, err := h.filterProfiles().Create(ctx, auth.TenantIDFromContext(ctx), auth.UserIDFromContext(ctx), in.service())
-	if httputil.ServiceError(w, err, "create", "filter profile") {
+	if httputil.ServiceError(w, err, "create", "file configuration") {
 		return
 	}
 	httputil.Created(w, filterProfileDTO(p))
@@ -111,7 +111,7 @@ func (h Handlers) replaceFilterProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := h.filterProfiles().Update(r.Context(), auth.TenantIDFromContext(r.Context()), id, in.service())
-	if httputil.ServiceError(w, err, "update", "filter profile") {
+	if httputil.ServiceError(w, err, "update", "file configuration") {
 		return
 	}
 	httputil.Data(w, filterProfileDTO(p))
@@ -123,7 +123,7 @@ func (h Handlers) deleteFilterProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.filterProfiles().Delete(r.Context(), auth.TenantIDFromContext(r.Context()), id)
-	if httputil.ServiceError(w, err, "delete", "filter profile") {
+	if httputil.ServiceError(w, err, "delete", "file configuration") {
 		return
 	}
 	httputil.NoContent(w)
@@ -154,7 +154,7 @@ func (h Handlers) setFilterProfileDefault(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	defaults, err := h.filterProfiles().SetDefault(ctx, auth.TenantIDFromContext(ctx), auth.UserIDFromContext(ctx), in)
-	if httputil.ServiceError(w, err, "set", "filter profile default") {
+	if httputil.ServiceError(w, err, "set", "file configuration default") {
 		return
 	}
 	httputil.Data(w, filterProfileDefaultsDTO(defaults))

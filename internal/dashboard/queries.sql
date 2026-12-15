@@ -89,7 +89,7 @@ LIMIT 1;
 -- owner_id NULL creates a shared dashboard; non-NULL a personal one. Appended
 -- to the end of ITS side, like a chart on a dashboard: left at 0 it would sort
 -- by name among the never-dragged ones, so the built-in set would come out
--- alphabetical ("AI" before "Overview") instead of in its declared order.
+-- alphabetical ("AI" before "Volume") instead of in its declared order.
 INSERT INTO dashboards (tenant_id, name, created_by, owner_id, position)
 VALUES (@tenant_id, @name, @created_by, @owner_id,
         (SELECT COALESCE(MAX(position), 0) + 1 FROM dashboards
@@ -297,3 +297,22 @@ FROM dashboards d
 WHERE c.id = @id AND c.tenant_id = @tenant_id AND d.id = c.dashboard_id
   AND c.deleted_at IS NULL AND d.deleted_at IS NULL
   AND (d.owner_id IS NULL OR d.owner_id = @user_id);
+
+-- name: ListVendorOrgsWithoutDashboards :many
+-- Internal: the approved vendor orgs that never had a dashboard, for the
+-- startup backfill of their defaults. A deleted dashboard stays as a
+-- soft-deleted row, so an org whose admin removed them is not refilled.
+SELECT t.id FROM tenants t
+WHERE t.kind = 'vendor' AND t.status = 'approved'
+  AND NOT EXISTS (SELECT 1 FROM dashboards d WHERE d.tenant_id = t.id)
+ORDER BY t.id;
+
+-- name: LockVendorOrg :one
+-- Internal: locks a vendor org's row for its dashboard backfill. A second
+-- server starting at the same time waits here, then TenantHasDashboards (its
+-- own statement, so it sees what the first one committed) finds them.
+SELECT id FROM tenants WHERE id = @tenant_id AND kind = 'vendor' FOR UPDATE;
+
+-- name: TenantHasDashboards :one
+-- Internal: whether an org ever had a dashboard, deleted ones included.
+SELECT EXISTS (SELECT 1 FROM dashboards WHERE tenant_id = @tenant_id);

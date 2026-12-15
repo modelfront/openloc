@@ -6,6 +6,7 @@ import (
 
 	"openloc/internal/ai"
 	"openloc/internal/httputil"
+	"openloc/internal/tmsearch"
 )
 
 // VendorOutageError is a vendor that failed to answer: unreachable, or an
@@ -46,14 +47,19 @@ func (e *ExtensionFailure) ErrorCode() string { return "extension_failed" }
 // never the extension's own text, which can quote the vendor's body.
 func (e *ExtensionFailure) LogMessage() string {
 	if e.Err == nil {
-		return "extension " + e.Provider + " failed"
+		return "integration " + e.Provider + " failed"
 	}
-	return "extension " + e.Provider + " failed: " + e.Err.Error()
+	return "integration " + e.Provider + " failed: " + e.Err.Error()
 }
 
-// ReportedFailureMessage returns the user's text of a vendor outage or an
-// extension failure: failures worded for the user that still count as ours.
+// ReportedFailureMessage returns the user's text of a vendor outage, an
+// extension failure or a TM search that could not run: failures worded for
+// the user that still count as ours.
 func ReportedFailureMessage(err error) (string, bool) {
+	var unavailable *tmsearch.UnavailableError
+	if errors.As(err, &unavailable) {
+		return unavailable.Error(), true
+	}
 	var outage *VendorOutageError
 	if errors.As(err, &outage) {
 		return outage.Message, true
@@ -67,14 +73,20 @@ func ReportedFailureMessage(err error) (string, bool) {
 
 // vendorFailure turns a vendor's failure into what the user sees, worded by
 // message: a ClientError when the user fixes it (key, quota, rate limit), a
-// VendorOutageError otherwise. ok is false when err is not a vendor's failure.
+// VendorOutageError otherwise. A rejected key and an empty account are
+// Permanent, so a queued run fails on its first attempt and the user reads
+// the reason at once. ok is false when err is not a vendor's failure.
 func vendorFailure(err error, message func(*ai.ProviderError) string) (_ error, ok bool) {
 	var pe *ai.ProviderError
 	if !errors.As(err, &pe) {
 		return err, false
 	}
 	if pe.UserFixable() {
-		return httputil.NewClientError(message(pe)), true
+		cerr := httputil.NewClientError(message(pe))
+		if pe.OutlastsRetry() {
+			return Permanent(cerr), true
+		}
+		return cerr, true
 	}
 	return &VendorOutageError{Message: message(pe), Err: pe}, true
 }

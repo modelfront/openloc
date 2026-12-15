@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
@@ -69,6 +70,11 @@ type xmlContent struct {
 	// inlines lists the inline elements in document order. Chip id N refers to
 	// inlines[N-1].
 	inlines []*xmlNode
+	// cdata reports whether any of the text came from a CDATA section.
+	cdata bool
+	// sections[i] is the source range of the CDATA section, markers
+	// included, that plain byte i came from; the zero range outside one.
+	sections []TextRange
 }
 
 // buildXMLContent renders src[rng.Start:rng.End] as segment content, treating
@@ -85,13 +91,22 @@ func buildXMLContent(src string, rng TextRange, node *xmlNode, refs referenceInd
 		if start >= end {
 			return
 		}
-		decoded, offsets := xmlUnescape(src[start:end])
+		decoded, offsets, sections := xmlDecodeText(src[start:end])
 		plain.WriteString(decoded)
 		rich.WriteString(decoded)
 		for i := 0; i < len(decoded); i++ {
 			c.offsets = append(c.offsets, start+offsets[i])
-			c.breakable = append(c.breakable, owner == nil)
+			// No sentence break inside a CDATA section: its markers have to
+			// stay in one segment.
+			inCDATA := sections[i].End > 0
+			c.breakable = append(c.breakable, owner == nil && !inCDATA)
 			c.owners = append(c.owners, owner)
+			if inCDATA {
+				c.cdata = true
+				c.sections = append(c.sections, TextRange{Start: start + sections[i].Start, End: start + sections[i].End})
+			} else {
+				c.sections = append(c.sections, TextRange{})
+			}
 		}
 	}
 
@@ -104,6 +119,7 @@ func buildXMLContent(src string, rng TextRange, node *xmlNode, refs referenceInd
 			c.offsets = append(c.offsets, owner.outerStart)
 			c.breakable = append(c.breakable, false)
 			c.owners = append(c.owners, owner)
+			c.sections = append(c.sections, TextRange{})
 		}
 	}
 
@@ -134,6 +150,14 @@ func buildXMLContent(src string, rng TextRange, node *xmlNode, refs referenceInd
 			childOwner := owner
 			if childOwner == nil {
 				childOwner = child
+			}
+			// A new line (an SVG <tspan> at another y) is a word break even
+			// when the line before ends without a space. The space is in the
+			// tagged text too, which must read as the plain text; an export
+			// leaves it out (xmlChipsToMarkup).
+			if child.lineStart && plain.Len() > 0 && lineNeedsSpace(plain.String(), src, child) {
+				emitSynthetic(" ", childOwner)
+				rich.WriteString(" ")
 			}
 
 			// Carry the element's attributes forward so the editor can show
@@ -184,16 +208,22 @@ func (c xmlContent) canBreakAt() func(int) bool {
 }
 
 // sourceRange converts a plain-text range into a source byte range, widening
-// it to whole inline elements at either edge.
+// it to whole inline elements and whole CDATA sections at either edge.
 //
 // Without the widening, a sentence beginning inside a chip
 // ("<meta-ref>Eco</meta-ref>: q [l/min] = …") would map to an offset after the
 // element's start tag, and rebuilding that range would drop both the tag and
 // the text inside it.
+//
+// A sentence never breaks inside a CDATA section, but one can still begin
+// inside it, past the section's leading whitespace; the whole section, markers
+// included, belongs to that sentence.
 func (c xmlContent) sourceRange(r TextRange) TextRange {
 	start := c.offsets[r.Start]
 	if r.Start < len(c.owners) && c.owners[r.Start] != nil {
 		start = c.owners[r.Start].outerStart
+	} else if sec := c.section(r.Start); sec.End > 0 {
+		start = sec.Start
 	}
 
 	end := c.offsets[r.End]
@@ -203,8 +233,20 @@ func (c xmlContent) sourceRange(r TextRange) TextRange {
 		// The next sentence opens with an inline element: its start tag
 		// belongs to that sentence.
 		end = c.owners[r.End].outerStart
+	} else if sec := c.section(r.End - 1); r.End > r.Start && sec.End > 0 {
+		end = sec.End
+	} else if sec := c.section(r.End); sec.End > 0 {
+		end = sec.Start
 	}
 	return TextRange{Start: start, End: end}
+}
+
+// section returns the CDATA section plain byte i came from, or the zero range.
+func (c xmlContent) section(i int) TextRange {
+	if i < 0 || i >= len(c.sections) {
+		return TextRange{}
+	}
+	return c.sections[i]
 }
 
 // refContentFunc yields the text to place inside a cross-reference on export:
@@ -218,12 +260,26 @@ type refContentFunc func(n *xmlNode) (string, bool)
 // translator deleted simply leaves its tag out (the missing-tags QA check
 // flags that). Unknown ids degrade to their inner text rather than emitting
 // a broken tag.
-func xmlChipsToMarkup(text string, inlines []*xmlNode, src string, refContent refContentFunc) string {
+//
+// Text goes back the way the source wrote it: escaped, or, when the source
+// range holds a CDATA section, inside CDATA sections.
+func xmlChipsToMarkup(text string, c xmlContent, src string, refContent refContentFunc) string {
+	inlines := c.inlines
+	escape := xmlEscapeText
+	if c.cdata {
+		escape = xmlCDATAText
+	}
 	if !strings.Contains(text, "<g ") && !strings.Contains(text, "<x ") {
-		return xmlEscapeText(text)
+		return escape(text)
 	}
 
-	var out strings.Builder
+	var out bytes.Buffer
+	// Text since the last chip, written through escape as one run.
+	var run strings.Builder
+	flush := func() {
+		out.WriteString(escape(run.String()))
+		run.Reset()
+	}
 	// Stack of end tags owed to still-open <g> chips.
 	var open []string
 
@@ -232,21 +288,22 @@ func xmlChipsToMarkup(text string, inlines []*xmlNode, src string, refContent re
 		if text[i] != '<' {
 			j := strings.IndexByte(text[i:], '<')
 			if j < 0 {
-				out.WriteString(xmlEscapeText(text[i:]))
+				run.WriteString(text[i:])
 				break
 			}
-			out.WriteString(xmlEscapeText(text[i : i+j]))
+			run.WriteString(text[i : i+j])
 			i += j
 			continue
 		}
 
 		tag, next, ok := scanChipTag(text, i)
 		if !ok {
-			// Not a chip — a stray '<' in the translation. Escape it.
-			out.WriteString("&lt;")
+			// Not a chip — a stray '<' in the translation, written as text.
+			run.WriteByte('<')
 			i++
 			continue
 		}
+		flush()
 
 		switch {
 		case tag.closing:
@@ -256,6 +313,7 @@ func xmlChipsToMarkup(text string, inlines []*xmlNode, src string, refContent re
 			}
 		case tag.name == "x":
 			if n := chipNode(inlines, tag.id); n != nil {
+				dropAddedSpace(&out, n, src)
 				// A cross-reference gets the DEFINING segment's translation
 				// written into it. A delivered ST4 translation carries the
 				// translated term inside the reference
@@ -276,11 +334,13 @@ func xmlChipsToMarkup(text string, inlines []*xmlNode, src string, refContent re
 		case tag.selfClosing:
 			// <g id="N"/> with no content — degenerate but well-formed.
 			if n := chipNode(inlines, tag.id); n != nil {
+				dropAddedSpace(&out, n, src)
 				out.WriteString(n.startTag(src))
 				out.WriteString(n.endTag(src))
 			}
 		default: // opening <g>
 			if n := chipNode(inlines, tag.id); n != nil {
+				dropAddedSpace(&out, n, src)
 				out.WriteString(n.startTag(src))
 				open = append(open, n.endTag(src))
 			} else {
@@ -291,6 +351,7 @@ func xmlChipsToMarkup(text string, inlines []*xmlNode, src string, refContent re
 		i = next
 	}
 
+	flush()
 	// Close anything the translation left open.
 	for k := len(open) - 1; k >= 0; k-- {
 		out.WriteString(open[k])
@@ -377,4 +438,16 @@ func chipAttr(attrs, name string) string {
 		k = j + len(key)
 	}
 	return ""
+}
+
+// dropAddedSpace removes the whitespace written just before n when n starts
+// a new line and the source has none there: the parser added it, and
+// written out it would move a centered or right-aligned line.
+func dropAddedSpace(out *bytes.Buffer, n *xmlNode, src string) {
+	if !n.lineStart || (n.outerStart > 0 && isTagSpace(src[n.outerStart-1])) {
+		return
+	}
+	// Truncate keeps this proportional to the space removed, not to the
+	// text written so far: a drawing can have many thousands of lines.
+	out.Truncate(len(bytes.TrimRight(out.Bytes(), " \t\r\n")))
 }

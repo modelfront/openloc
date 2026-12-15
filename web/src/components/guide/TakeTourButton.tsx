@@ -35,7 +35,7 @@ export function TakeTourButton({
         className={className}
         onClick={() => start(pb.name)}
         data-testid={`take-tour-${playbook}`}
-        title={pb.description}
+        tooltip={pb.description}
       >
         <Compass className="h-4 w-4" />
         {label ?? 'Take the tour'}

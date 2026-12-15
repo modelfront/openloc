@@ -43,6 +43,16 @@ func (pb playbook) offered(issueReports bool) bool {
 	return pb.Requires == "" || issueReports
 }
 
+// vendorPlaybook is the one playbook a vendor org's assistant offers: a
+// vendor org has no tours or setup of its own to walk through.
+const vendorPlaybook = reportPlaybookName
+
+// offeredIn reports whether the playbook is offered on this deployment, in a
+// vendor org or not.
+func (pb playbook) offeredIn(issueReports, vendor bool) bool {
+	return pb.offered(issueReports) && (!vendor || pb.Name == vendorPlaybook)
+}
+
 type playbookTourStep struct {
 	Anchor string `yaml:"anchor"`
 	Title  string `yaml:"title"`
@@ -132,9 +142,14 @@ func findPlaybook(name string) (playbook, bool) {
 // playbooksLine lists the playbooks a role may use on this deployment, for the
 // system prompt.
 func playbooksLine(role string, issueReports bool) string {
+	return playbooksLineFor(role, issueReports, false)
+}
+
+// playbooksLineFor is playbooksLine in a vendor org or not.
+func playbooksLineFor(role string, issueReports, vendor bool) string {
 	var items []string
 	for _, pb := range playbooks {
-		if slices.Contains(pb.Roles, role) && pb.offered(issueReports) {
+		if slices.Contains(pb.Roles, role) && pb.offeredIn(issueReports, vendor) {
 			items = append(items, fmt.Sprintf("%s (%s)", pb.Name, pb.Description))
 		}
 	}
@@ -145,9 +160,14 @@ func playbooksLine(role string, issueReports bool) string {
 }
 
 func getPlaybookToolDef(issueReports bool) ToolDef {
+	return getPlaybookToolDefFor(issueReports, false)
+}
+
+// getPlaybookToolDefFor is getPlaybookToolDef in a vendor org or not.
+func getPlaybookToolDefFor(issueReports, vendor bool) ToolDef {
 	names := make([]string, 0, len(playbooks))
 	for _, pb := range playbooks {
-		if pb.offered(issueReports) {
+		if pb.offeredIn(issueReports, vendor) {
 			names = append(names, pb.Name)
 		}
 	}
@@ -175,7 +195,7 @@ func executeGetPlaybook(args json.RawMessage, opts RunOptions) (content string, 
 		return fmt.Sprintf("invalid arguments: %v", err), true
 	}
 	pb, ok := findPlaybook(in.Name)
-	if !ok || !pb.offered(opts.IssueReports) {
+	if !ok || !pb.offeredIn(opts.IssueReports, opts.Vendor) {
 		return fmt.Sprintf("unknown playbook %q", in.Name), true
 	}
 	body := "# " + pb.Title + "\n\n" + pb.Body

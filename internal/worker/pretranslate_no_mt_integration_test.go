@@ -27,7 +27,7 @@ func TestIntegrationPretranslateWithoutMTEngine(t *testing.T) {
 
 	newHandler := func(outcome pipeline.TranslateOutcome) *worker.Handler {
 		svc := workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil).WithAIStep(&recordingEnqueuer{})
-		return worker.NewHandler(&fakePipeline{outcome: outcome}, q).WithWorkflow(svc)
+		return worker.NewHandler(&fakePipeline{outcome: outcome}, q).WithWorkflow(svc, pool)
 	}
 	seedJob := func(t *testing.T, name string) (db.Project, db.Job) {
 		t.Helper()

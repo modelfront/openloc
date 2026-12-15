@@ -1,7 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { listTemplates, deleteTemplate, duplicateTemplate } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { formatDate } from '../utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { useCRUDList } from '../hooks/use-crud-list'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -10,13 +10,11 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { LoadFailed } from '@/components/layout/LoadFailed'
-import { hoverActionClass } from '@/components/list/hover-action'
 import { EditableTitle } from '@/components/list/EditableTitle'
-import { Button } from '@/components/ui/button'
+import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { CreateButton } from '@/components/ui/create-button'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Copy } from 'lucide-react'
 import { Chip } from '@/components/ui/chip'
 import { listCardClass } from '@/components/list/list-row'
 import { cn } from '@/lib/utils'
@@ -66,26 +64,22 @@ export default function TemplateList() {
                     <Chip color="blue">Pre-translate</Chip>
                   )}
                 </div>
-                <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">Created {formatDate(t.created_at)}</p>
+                <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">Created {formatRecent(t.created_at)}</p>
               </div>
               <div className="flex items-center gap-1">
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <Button variant="ghost" size="icon"
-                        aria-label="Duplicate"
+                      <DuplicateButton
                         onClick={e => {
                           e.preventDefault()
                           duplicateMut.mutate(t.id)
                         }}
                         disabled={duplicateMut.isPending}
-                        className={hoverActionClass('muted')}
                         data-testid={`duplicate-template-${t.id}`}
                       />
                     }
-                  >
-                    <Copy />
-                  </TooltipTrigger>
+                  />
                   <TooltipContent>Duplicate template</TooltipContent>
                 </Tooltip>
                 <Tooltip>

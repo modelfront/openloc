@@ -42,6 +42,10 @@ type ToolCall struct {
 	ID   string
 	Name string
 	Args json.RawMessage
+	// Extra is provider data that must go back with the call, verbatim, when
+	// the history is sent again: Gemini 3 puts each call's thought signature
+	// in `extra_content` and refuses a later request that drops it.
+	Extra json.RawMessage
 }
 
 // ToolResult carries one executed call's outcome back to the model.

@@ -1,17 +1,22 @@
 import { errorText } from '@/lib/error-text'
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { useState, useRef, useCallback, useEffect, useEffectEvent, useMemo } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
-import { runSpellcheck, type SpellError } from '../lib/spellcheck-run'
+import { Undo2 } from 'lucide-react'
+import { replaceFindings, runSpellcheck, type SpellError } from '../lib/spellcheck-run'
 import {
   resolveRunScope, scopeIncludesLocked, allowedRunScope, DEFAULT_RUN_SCOPE,
   type SpellRunScope, type SpellFixActions,
 } from '../lib/spellcheck-scope'
 import { count } from '../lib/plural'
+import { shiftFindingsAfterFix } from '../lib/spellcheck-apply'
 import SpellFixFields from './SpellFixFields'
 import type { SpellcheckJobResult } from '../api/spellcheck'
+import type { SpellLanguageNote } from '../lib/spellcheck-language'
+import { useLatestRef } from '../hooks/useLatestRef'
+import { RadioOption } from '@/components/ui/radio-option'
 
 /**
  * Spell check review dialog — walk each finding, one at a time.
@@ -72,18 +77,28 @@ export interface SpellCheckDialogProps {
   /** Apply one correction; `includeLocked` lets it write a locked segment.
    *  Resolves false if it couldn't be applied. */
   onApply: (error: SpellError, replacement: string, includeLocked: boolean) => Promise<boolean>
-  /** Apply every listed correction at once. Resolves the number applied. */
+  /** Apply every listed correction at once, and report the result: its toast
+   *  is the caller's, with the Undo. Resolves the number applied. */
   onApplyAll: (errors: SpellError[], replacement: string, includeLocked: boolean) => Promise<number>
+  /**
+   * The Undo of the last Change all (or of the fix menu's last wide scope):
+   * how many segments it can put back, the call that does it, and the
+   * translations the last Undo put back — a new array after each Undo,
+   * whether this dialog's button ran it or the toast's.
+   */
+  undo?: { count: number; run: () => Promise<void>; reverted: readonly number[] }
   /** Review only: the task cannot be edited, so the findings offer no fix. */
   readOnly?: boolean
+  /** What the editor says about the spell check language (useSpellLanguageNote). */
+  languageNote?: SpellLanguageNote
 }
 
 export default function SpellCheckDialog(props: SpellCheckDialogProps) {
   const {
     open, onClose, check, spellFixActions, segmentIds, filteredIndices,
     translationBySegment, filterActive, beforeRun,
-    onNavigate, onApply, onApplyAll, readOnly = false,
-    selectedIds = EMPTY_SELECTION, initialScope = DEFAULT_RUN_SCOPE,
+    onNavigate, onApply, onApplyAll, undo, readOnly = false,
+    selectedIds = EMPTY_SELECTION, initialScope = DEFAULT_RUN_SCOPE, languageNote,
   } = props
 
   const canWriteLocked = spellFixActions?.canWriteLocked ?? false
@@ -96,7 +111,10 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
     [segmentIds, translationBySegment],
   )
   const [progress, setProgress] = useState({ done: 0, total: 0 })
+  // How far the check of the segments an Undo put back is; null when none runs.
+  const [recheck, setRecheck] = useState<{ done: number; total: number } | null>(null)
   const [errors, setErrors] = useState<SpellError[]>([])
+  const errorsRef = useLatestRef(errors)
   const [index, setIndex] = useState(0)
   const [failed, setFailed] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -113,6 +131,7 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
     setPhase('scope')
     setScope(allowedRunScope(initialScope, canWriteLocked))
     setProgress({ done: 0, total: 0 })
+    setRecheck(null)
     setErrors([])
     setIndex(0)
     setFailed(0)
@@ -128,6 +147,22 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
     abortRef.current?.abort()
     onClose()
   }
+
+  // Where each translation's segment is in the document.
+  const segmentOf = useMemo(() => {
+    const index = new Map<number, number>()
+    const id = new Map<number, number>()
+    segmentIds.forEach((segmentId, i) => {
+      const t = translationBySegment.get(segmentId)
+      if (!t) return
+      index.set(t.id, i)
+      id.set(t.id, segmentId)
+    })
+    return {
+      segmentIdFor: (translationId: number) => id.get(translationId) ?? 0,
+      segmentIndexFor: (translationId: number) => index.get(translationId) ?? -1,
+    }
+  }, [segmentIds, translationBySegment])
 
   const start = async () => {
     // Any unsaved editor draft has to land first, or we'd check stale text and
@@ -145,22 +180,12 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
     setPhase('running')
     setProgress({ done: 0, total: ids.length })
 
-    const segmentIndexByTranslation = new Map<number, number>()
-    const segmentIdByTranslation = new Map<number, number>()
-    segmentIds.forEach((segmentId, i) => {
-      const t = translationBySegment.get(segmentId)
-      if (!t) return
-      segmentIndexByTranslation.set(t.id, i)
-      segmentIdByTranslation.set(t.id, segmentId)
-    })
-
     try {
       const result = await runSpellcheck({
         translationIds: ids,
         ignoredWords: ignoredWords.current,
         check: (chunkIds, signal) => check(chunkIds, signal, { includeLocked }),
-        segmentIdFor: id => segmentIdByTranslation.get(id) ?? 0,
-        segmentIndexFor: id => segmentIndexByTranslation.get(id) ?? -1,
+        ...segmentOf,
         signal: controller.signal,
         onProgress: (done, total) => setProgress({ done, total }),
       })
@@ -176,8 +201,10 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
       setPhase(result.errors.length > 0 ? 'review' : 'done')
       if (result.errors.length > 0) onNavigate(result.errors[0].translationId)
     } catch (err) {
-      // Surface the failure; a silent failure reads as a broken feature.
       setPhase('scope')
+      // An aborted request fails too; the user asked for that.
+      if (controller.signal.aborted) return
+      // Surface the failure; a silent failure reads as a broken feature.
       toast.error(errorText(err, 'Spell check failed'))
     }
   }
@@ -199,9 +226,17 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
     onNavigate(remaining[next].translationId)
   }, [onNavigate])
 
-  const dropErrors = (predicate: (e: SpellError) => boolean, from: number) => {
+  /** Drop the findings `predicate` matches. After a fix, `fixed` (written
+   *  with `replacement`) moves the same segments' other findings to the
+   *  corrected text, so their next fix lands on their word. */
+  const dropErrors = (
+    predicate: (e: SpellError) => boolean,
+    from: number,
+    fix?: { fixed: SpellError[]; replacement: string },
+  ) => {
     setErrors(prev => {
-      const remaining = prev.filter(e => !predicate(e))
+      const kept = prev.filter(e => !predicate(e))
+      const remaining = fix ? shiftFindingsAfterFix(kept, fix.fixed, fix.replacement) : kept
       advance(from, remaining)
       return remaining
     })
@@ -235,7 +270,7 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
         toast.error('Could not apply that correction to this segment')
         return
       }
-      dropErrors(e => e === current, index)
+      dropErrors(e => e === current, index, { fixed: [current], replacement })
     } finally {
       setBusy(false)
     }
@@ -248,12 +283,76 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
     setBusy(true)
     try {
       const applied = await onApplyAll(matching, replacement, includeLocked)
-      toast.success(`Replaced ${applied} of ${matching.length} occurrence${matching.length === 1 ? '' : 's'}`)
-      dropErrors(e => e.word === word, index)
+      // When only some segments took the fix, their findings may move wrongly;
+      // the write then refuses them as changed since the check.
+      dropErrors(e => e.word === word, index, applied > 0 ? { fixed: matching, replacement } : undefined)
     } finally {
       setBusy(false)
     }
   }
+
+  /**
+   * The segments an Undo put back hold their misspellings again, so a review
+   * checks them once more and goes to the first finding in them. The running
+   * view shows how far the check is; Cancel, or closing the dialog, aborts it
+   * and leaves the list as it was.
+   */
+  const recheckReverted = useEffectEvent(async (ids: readonly number[]) => {
+    if (!open || (phase !== 'review' && phase !== 'done')) return
+    const controller = new AbortController()
+    abortRef.current = controller
+    setRecheck({ done: 0, total: ids.length })
+    try {
+      const result = await runSpellcheck({
+        translationIds: [...ids],
+        ignoredWords: ignoredWords.current,
+        check: (chunkIds, signal) => check(chunkIds, signal, { includeLocked }),
+        ...segmentOf,
+        signal: controller.signal,
+        onProgress: (done, total) => setRecheck({ done, total }),
+      })
+      if (result.aborted) return
+      // The list as it is now: a fix can land while the check runs.
+      const merged = replaceFindings(errorsRef.current, ids, result.errors)
+      setErrors(merged)
+      setFailed(n => n + result.failed)
+      const reverted = new Set(ids)
+      const first = merged.findIndex(e => reverted.has(e.translationId))
+      if (first < 0) {
+        // Nothing to show in them, and their old findings are gone: the
+        // review goes on from where it was, inside the shorter list.
+        if (phase === 'review') advance(index, merged)
+        return
+      }
+      setIndex(first)
+      setPhase('review')
+      onNavigate(merged[first].translationId)
+    } catch (err) {
+      if (!controller.signal.aborted) toast.error(errorText(err, 'Spell check failed'))
+    } finally {
+      setRecheck(null)
+    }
+  })
+  const reverted = undo?.reverted
+  const seenReverted = useRef(reverted)
+  useEffect(() => {
+    if (!reverted || reverted === seenReverted.current) return
+    seenReverted.current = reverted
+    void recheckReverted(reverted)
+  }, [reverted])
+
+  const undoButton = (className?: string) => !readOnly && undo && undo.count > 0 && (
+    <Button
+      variant="outline" size="sm" className={className} startIcon={<Undo2 />} disabled={busy}
+      onClick={() => void undo.run()} data-testid="spellcheck-undo-change-all"
+    >
+      Undo last Change all ({count(undo.count, 'segment')})
+    </Button>
+  )
+
+  // The check after an Undo takes the dialog over, like a run.
+  const shown: Phase = recheck ? 'running' : phase
+  const shownProgress = recheck ?? progress
 
   const occurrences = current ? errors.filter(e => e.word === current.word).length : 0
   const fix = replacement.trim()
@@ -264,22 +363,28 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
         <DialogHeader>
           <DialogTitle>Spell check</DialogTitle>
           <DialogDescription>
-            {phase === 'scope' && 'Choose which segments to check.'}
-            {phase === 'running' && 'Checking segments…'}
-            {phase === 'review' && `Error ${index + 1} of ${errors.length}`}
-            {phase === 'done' && 'Nothing left to review.'}
+            {shown === 'scope' && 'Choose which segments to check.'}
+            {shown === 'running' && 'Checking segments…'}
+            {shown === 'review' && `Error ${index + 1} of ${errors.length}`}
+            {shown === 'done' && 'Nothing left to review.'}
           </DialogDescription>
         </DialogHeader>
 
-        {phase === 'scope' && (
+        {languageNote && (
+          <p className="text-xs text-muted-foreground" data-testid="spellcheck-language-note">{languageNote.text}</p>
+        )}
+
+        {shown === 'scope' && (
           <div className="space-y-3">
             <div className="space-y-2" role="radiogroup" aria-label="Check scope">
-              <ScopeOption
+              <RadioOption
+                name="spellcheck-scope"
                 value="nonlocked" current={scope} onChange={setScope}
                 label="Non-locked segments"
                 hint={count(segmentIds.length - lockedCount, 'segment')}
               />
-              <ScopeOption
+              <RadioOption
+                name="spellcheck-scope"
                 value="all" current={scope} onChange={setScope}
                 label="All segments (includes locked)"
                 hint={canWriteLocked
@@ -287,7 +392,8 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
                   : 'Owners and admins only'}
                 disabled={!canWriteLocked}
               />
-              <ScopeOption
+              <RadioOption
+                name="spellcheck-scope"
                 value="filtered" current={scope} onChange={setScope}
                 label="Matches current filter"
                 hint={filterActive
@@ -295,7 +401,8 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
                   : 'No filter active'}
                 disabled={!filterActive}
               />
-              <ScopeOption
+              <RadioOption
+                name="spellcheck-scope"
                 value="selected" current={scope} onChange={setScope}
                 label="Selected segments"
                 hint={selectedIds.size > 0
@@ -304,22 +411,25 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
                 disabled={selectedIds.size === 0}
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={handleClose}>Cancel</Button>
-              <Button size="sm" onClick={start} data-testid="spellcheck-start">Check spelling</Button>
+            <div className="flex items-center gap-2 pt-2">
+              {undoButton()}
+              <div className="ml-auto flex gap-2">
+                <Button variant="outline" size="sm" onClick={handleClose}>Cancel</Button>
+                <Button size="sm" onClick={start} data-testid="spellcheck-start">Check spelling</Button>
+              </div>
             </div>
           </div>
         )}
 
-        {phase === 'running' && (
+        {shown === 'running' && (
           <div className="space-y-3">
             <Progress
-              value={progress.total ? (progress.done / progress.total) * 100 : 0}
+              value={shownProgress.total ? (shownProgress.done / shownProgress.total) * 100 : 0}
               aria-label="Spell check progress"
-              aria-valuetext={`${progress.done} of ${progress.total} segments`}
+              aria-valuetext={`${shownProgress.done} of ${shownProgress.total} segments`}
             />
             <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-              {progress.done} of {progress.total} segments
+              {shownProgress.done} of {shownProgress.total} segments
             </p>
             <div className="flex justify-end">
               <Button variant="outline" size="sm" onClick={() => abortRef.current?.abort()}>
@@ -329,7 +439,7 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
           </div>
         )}
 
-        {phase === 'review' && current && (
+        {shown === 'review' && current && (
           <div className="space-y-3">
             <SpellFixFields
               sourceText={current.sourceText}
@@ -368,23 +478,25 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
                   Change all{occurrences > 1 ? ` (${occurrences})` : ''}
                 </Button>
               )}
+              {undoButton('col-span-2')}
             </div>
 
             <FootNotes failed={failed} />
           </div>
         )}
 
-        {phase === 'done' && (
+        {shown === 'done' && (
           <div className="space-y-3">
-            <p className="text-sm text-gray-600 dark:text-gray-400">
-              {errors.length === 0 && progress.total > 0
-                ? `No spelling issues found in ${progress.total} segment${progress.total === 1 ? '' : 's'}.`
-                : 'All findings reviewed.'}
+            <p className="text-sm text-gray-600 dark:text-gray-400" data-testid="spellcheck-done-summary">
+              {doneSummary(errors.length, progress.total, languageNote)}
             </p>
             <FootNotes failed={failed} />
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" size="sm" onClick={() => setPhase('scope')}>Check again</Button>
-              <Button size="sm" onClick={handleClose}>Done</Button>
+            <div className="flex items-center gap-2">
+              {undoButton()}
+              <div className="ml-auto flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => setPhase('scope')}>Check again</Button>
+                <Button size="sm" onClick={handleClose}>Done</Button>
+              </div>
             </div>
           </div>
         )}
@@ -393,6 +505,13 @@ export default function SpellCheckDialog(props: SpellCheckDialogProps) {
   )
 }
 
+
+/** The done phase's line; a run in a language without spell check never reads as clean. */
+function doneSummary(found: number, checked: number, languageNote: SpellLanguageNote | undefined): string {
+  if (found > 0 || checked === 0) return 'All findings reviewed.'
+  if (languageNote?.unsupported) return 'No segments were checked.'
+  return `No spelling issues found in ${checked} segment${checked === 1 ? '' : 's'}.`
+}
 
 /**
  * Unchecked segments are reported so a partial run never reads as clean.
@@ -403,37 +522,5 @@ function FootNotes({ failed }: { failed: number }) {
     <div className="text-xs text-amber-700 dark:text-amber-400 space-y-0.5" data-testid="spellcheck-notes">
       <p>{failed} segment{failed === 1 ? '' : 's'} could not be checked.</p>
     </div>
-  )
-}
-
-function ScopeOption({
-  value, current, onChange, label, hint, disabled,
-}: {
-  value: SpellRunScope
-  current: SpellRunScope
-  onChange: (v: SpellRunScope) => void
-  label: string
-  hint: string
-  disabled?: boolean
-}) {
-  return (
-    <label
-      className={`flex items-start gap-2 rounded border px-3 py-2 cursor-pointer ${
-        current === value
-          ? 'border-primary bg-primary/10'
-          : 'border-gray-200 dark:border-gray-700'
-      } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-    >
-      <input
-        type="radio" name="spellcheck-scope" value={value}
-        checked={current === value} disabled={disabled}
-        onChange={() => onChange(value)}
-        className="mt-0.5 accent-primary"
-      />
-      <span>
-        <span className="block text-sm">{label}</span>
-        <span className="block text-xs text-gray-500 dark:text-gray-400">{hint}</span>
-      </span>
-    </label>
   )
 }

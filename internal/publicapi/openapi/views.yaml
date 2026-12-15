@@ -1,0 +1,512 @@
+paths:
+  /projects/{projectID}/views:
+    parameters:
+    - $ref: '#/components/parameters/ProjectID'
+    get:
+      operationId: listViews
+      summary: List a project's views
+      description: Newest first, without each task's segment counts.
+      tags:
+      - Views
+      x-roles: &managers
+      - owner
+      - admin
+      - project_manager
+      responses:
+        '200':
+          description: Every view of the project, on one page.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/PageInfo'
+                - type: object
+                  required:
+                  - data
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/View'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createView
+      summary: Create a view
+      description: |
+        Joins tasks of one workflow step (several jobs of the project in one
+        target language) and shares their segments out as new tasks, in the
+        order given: `repetitions` takes every occurrence of a source text
+        that is repeated among the joined jobs, `tm_match` the segments whose
+        TM match is from `min_match` to `max_match` percent (0 to 101). A
+        segment that matches several tasks goes to the first. A `rest` task
+        takes the segments left, and exists only when some are left. A task
+        that would hold no segment is refused. The joined tasks lose their
+        assignee and open read-only for linguists until the view is
+        cancelled or done. Refused for a completed, automated or vendor
+        task, a task split into parts and a task already in a view, and with
+        409 `project_archived` while the project is archived.
+
+        The view is created in the `creating` state and its segments are
+        matched in the background: read the view until `state` is `ready`
+        (its tasks can then be worked) or `failed` (`failure_reason` says
+        why, for example a task that would hold no segment; cancel it).
+      tags:
+      - Views
+      x-roles: *managers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - task_ids
+              - tasks
+              properties:
+                task_ids:
+                  type: array
+                  description: The tasks to join (step assignment ids), 1 to 500.
+                  items:
+                    type: integer
+                    format: int64
+                tasks:
+                  type: array
+                  description: The tasks to create, 1 to 20, in order.
+                  items:
+                    $ref: '#/components/schemas/ViewTaskInput'
+                rest:
+                  $ref: '#/components/schemas/ViewHolderInput'
+      responses:
+        '201':
+          description: The view as created; segment counts come once it is ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/View'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /views/{viewID}:
+    parameters:
+    - $ref: '#/components/parameters/ViewID'
+    get:
+      operationId: getView
+      summary: Get a view
+      description: |
+        A linguist reads a view they hold a task of, or one with a task of
+        theirs on one of its jobs at any step. `progress=1` adds each task's
+        segment counts.
+      tags:
+      - Views
+      x-roles: &members
+      - owner
+      - admin
+      - project_manager
+      - linguist
+      parameters:
+      - name: progress
+        in: query
+        schema:
+          type: string
+          enum:
+          - '1'
+      responses:
+        '200':
+          description: The view.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/View'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /views/{viewID}/rollback:
+    parameters:
+    - $ref: '#/components/parameters/ViewID'
+    post:
+      operationId: rollBackView
+      summary: Cancel a view
+      description: |
+        Cancels the view in the background and answers at once with the
+        view, whose `state` is `cancelling`; its tasks take no more work.
+        Every segment of its files then goes back to how it was when the view
+        began (the work done in the view is dropped), the view and its tasks
+        are removed, and the joined tasks are normal tasks again, with nobody
+        on them: read the view until it answers 404. Refused with 400 once
+        the view's files have moved on to their next step, even when a send
+        back reopened them, and when a segment of its files was split or
+        joined after the view began; with 409 `project_archived` while the
+        project is archived. While the view is `cancelling`, a split, a join
+        or the undo of a join on its files is refused with 409.
+      tags:
+      - Views
+      x-roles: *managers
+      responses:
+        '200':
+          description: The view, cancelling.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/View'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /views/{viewID}/tasks/{taskID}:
+    parameters:
+    - $ref: '#/components/parameters/ViewID'
+    - $ref: '#/components/parameters/ViewTaskID'
+    patch:
+      operationId: updateViewTask
+      summary: Change a view task's linguist or due date
+      description: Send both fields; null clears one. A completed task keeps its linguist. The new linguist is told. Refused with 409 while the view is not `ready` and while the project is archived (`project_archived`).
+      tags:
+      - Views
+      x-roles: *managers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ViewHolderInput'
+      responses:
+        '200':
+          description: The view.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/View'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /views/{viewID}/tasks/{taskID}/complete:
+    parameters:
+    - $ref: '#/components/parameters/ViewID'
+    - $ref: '#/components/parameters/ViewTaskID'
+    post:
+      operationId: completeViewTask
+      summary: Complete a view task
+      description: |
+        The task's linguist or a manager, on a `ready` view. Refused while a
+        job the task holds segments of is still at an earlier step, and with
+        409 `project_archived` while the project is archived. Once every task
+        of the view is completed, all its joined jobs move on to their next
+        step together, in the background, and a job whose workflow that
+        finishes is completed. Completing a completed task again retries the
+        jobs that did not move on.
+      tags:
+      - Views
+      x-roles: *members
+      responses:
+        '200':
+          description: The task is completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - completed
+                    properties:
+                      completed:
+                        type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /views/{viewID}/tasks/{taskID}/reopen:
+    parameters:
+    - $ref: '#/components/parameters/ViewID'
+    - $ref: '#/components/parameters/ViewTaskID'
+    post:
+      operationId: reopenViewTask
+      summary: Reopen a view task
+      description: Refused when every job the task holds segments of has moved on to its next step, and with 409 `project_archived` while the project is archived.
+      tags:
+      - Views
+      x-roles: *managers
+      responses:
+        '200':
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - reopened
+                    properties:
+                      reopened:
+                        type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+components:
+  parameters:
+    ViewID:
+      name: viewID
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    ViewTaskID:
+      name: taskID
+      in: path
+      required: true
+      description: A task the view created.
+      schema:
+        type: integer
+        format: int64
+  schemas:
+    ViewHolderInput:
+      type: object
+      properties:
+        assigned_to:
+          type: integer
+          format: int64
+          nullable: true
+          description: The member who works the task.
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+    ViewTaskInput:
+      type: object
+      required:
+      - kind
+      properties:
+        kind:
+          type: string
+          enum:
+          - repetitions
+          - tm_match
+        min_match:
+          type: integer
+          nullable: true
+          description: For `tm_match`, the lowest TM match percent.
+        max_match:
+          type: integer
+          nullable: true
+          description: For `tm_match`, the highest TM match percent (101 is a context match).
+        assigned_to:
+          type: integer
+          format: int64
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+    View:
+      type: object
+      required:
+      - id
+      - project_id
+      - target_language
+      - workflow_step_id
+      - step_name
+      - state
+      - failure_reason
+      - done_at
+      - created_at
+      - members
+      - tasks
+      properties:
+        id:
+          type: integer
+          format: int64
+        project_id:
+          type: integer
+          format: int64
+        target_language:
+          type: string
+        workflow_step_id:
+          type: integer
+          format: int64
+        step_name:
+          type: string
+        state:
+          type: string
+          description: creating (the segments are being matched), ready, failed, or cancelling (the segments are being put back, then the view is removed).
+        failure_reason:
+          type: string
+          nullable: true
+          description: Why the creation failed; null otherwise.
+        done_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the view's files began to move on to their next step, every task it created being completed. A done view cannot be cancelled.
+        created_at:
+          type: string
+          format: date-time
+        members:
+          type: array
+          description: The joined tasks, by file name.
+          items:
+            $ref: '#/components/schemas/ViewMember'
+        tasks:
+          type: array
+          description: The tasks the view created, in order.
+          items:
+            $ref: '#/components/schemas/ViewTask'
+    ViewMember:
+      type: object
+      required:
+      - task_id
+      - job_id
+      - file_id
+      - file_name
+      - status
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        job_id:
+          type: integer
+          format: int64
+        file_id:
+          type: integer
+          format: int64
+        file_name:
+          type: string
+        status:
+          type: string
+          description: pending, in_progress or completed.
+    ViewTask:
+      type: object
+      required:
+      - id
+      - order
+      - kind
+      - min_match
+      - max_match
+      - assigned_to
+      - assignee_name
+      - assignee_email
+      - deadline
+      - status
+      - completed_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        order:
+          type: integer
+        kind:
+          type: string
+          description: repetitions, tm_match or rest.
+        min_match:
+          type: integer
+          nullable: true
+        max_match:
+          type: integer
+          nullable: true
+        assigned_to:
+          type: integer
+          format: int64
+          nullable: true
+        assignee_name:
+          type: string
+          nullable: true
+        assignee_email:
+          type: string
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        status:
+          type: string
+          description: open or completed.
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        segments:
+          type: integer
+          description: Sent only with `progress=1`, like `words` and `confirmed`.
+        words:
+          type: integer
+        confirmed:
+          type: integer
+          description: Segments approved, by a person or by quality prediction.

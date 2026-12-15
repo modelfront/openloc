@@ -12,7 +12,11 @@ import {
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { Button } from '@/components/ui/button'
-import { DeleteButton } from '@/components/ui/delete-button'
+import type { Table } from '@tanstack/react-table'
+import { DataTable, tableMeta, type ColumnDef } from '@/components/ui/data-table'
+import { RowActionSlot, RowDeleteAction } from '@/components/list/RowAction'
+import { listTableClass } from '@/components/list/list-row'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import { SlimCollapsibleSection } from '@/components/layout/SlimCollapsibleSection'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { LoadFailed } from '@/components/layout/LoadFailed'
@@ -24,9 +28,13 @@ import { Chip } from '@/components/ui/chip'
 import { Alert } from '@/components/ui/alert'
 import { CopyLinkButton } from '@/components/ui/copy-link-button'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
+import { siteLink, useAppConfig } from '@/pages/docs/DocsHost'
+import { TextLink } from '@/components/ui/text-link'
+import { formatDate } from '@/lib/datetime-format'
+import { AccessChip, ListDate } from './list-cells'
 
 // Personal access keys — the credential Claude Code / Claude Desktop
-// and headless agents use. Lives on the AI settings page
+// and headless agents use. Lives on the API page
 // next to the provider API keys, since both answer "what can talk to this org's
 // AI surface". Unlike those keys it is PER-USER and open to every role, which
 // is why the page itself is not admin-gated.
@@ -52,11 +60,24 @@ const EXPIRY_OPTIONS = [
   { days: 365, label: '1 year' },
 ]
 
-export function APITokensSection() {
+/**
+ * `portal` fits the section to someone who uses the translation portal only:
+ * open, read-and-write by default (a portal request writes), a script as the
+ * example name, and a link to the portal's API guide instead of MCP.
+ * `defaultOpen` and `title` fit it to the API page.
+ */
+export function APITokensSection({ portal = false, defaultOpen = false, title = 'Access keys' }: {
+  portal?: boolean
+  defaultOpen?: boolean
+  /** The section's title; the API page names it for what it lists. */
+  title?: string
+} = {}) {
+  const { data: config } = useAppConfig()
   const [name, setName] = useState('')
   const [expiryDays, setExpiryDays] = useState(90)
-  const [capability, setCapability] = useState<TokenCapability>('read')
+  const [capability, setCapability] = useState<TokenCapability>(portal ? 'write' : 'read')
   const [revealed, setRevealed] = useState<CreatedAPIToken | null>(null)
+  const [revokeTarget, setRevokeTarget] = useState<APIToken | null>(null)
 
   const { data: tokens, isLoading, isError, error, refetch } = useQuery({
     queryKey: queryKeys.apiTokens.mine,
@@ -86,6 +107,8 @@ export function APITokensSection() {
     invalidateKeys,
   })
 
+  const tokenMeta: TokenTableMeta = { busy: revokeMut.isPending, onRevoke: setRevokeTarget }
+
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return
@@ -94,15 +117,20 @@ export function APITokensSection() {
 
   return (
     <SlimCollapsibleSection
-      title="Access keys"
-      // Closed by default: connecting an agent is a once-in-a-while task, while
-      // the provider grid above it is what people come to this page for.
+      title={title}
+      defaultOpen={defaultOpen || portal}
       data-testid="api-tokens-section"
-      info={
+      description={portal ? <>
+        An access key lets your own scripts send translations to the portal.{' '}
+        <TextLink href={siteLink(config, '/api-docs/guides/translation-portal')} newTab data-testid="api-tokens-portal-guide">
+          How to use the portal API
+        </TextLink>
+      </> : undefined}
+      info={portal ? undefined : (
         <SectionInfo label="About access">
           For tools that cannot sign in, and for your own scripts: an access key connects them to OpenLoc via MCP or the API.
         </SectionInfo>
-      }
+      )}
     >
       {revealed && <RevealedToken created={revealed} onDismiss={() => setRevealed(null)} />}
 
@@ -112,7 +140,7 @@ export function APITokensSection() {
             <Input
               value={name}
               onChange={e => setName(e.target.value)}
-              placeholder="e.g. Claude Code"
+              placeholder={portal ? 'e.g. Intranet script' : 'e.g. Claude Code'}
               maxLength={100}
               data-testid="token-name-input"
             />
@@ -150,19 +178,27 @@ export function APITokensSection() {
       ) : isError && !tokens ? (
         <LoadFailed what="access keys" error={error} onRetry={() => refetch()} />
       ) : !tokens?.length ? (
-        <EmptyState message="No MCP/API access keys created yet." />
+        <EmptyState message={portal ? 'No access keys yet.' : 'No MCP/API access keys created yet.'} />
       ) : (
-        <ul className="divide-y divide-gray-200 dark:divide-gray-800">
-          {tokens.map(token => (
-            <TokenRow
-              key={token.id}
-              token={token}
-              onRevoke={() => revokeMut.mutate(token.id)}
-              revoking={revokeMut.isPending}
-            />
-          ))}
-        </ul>
+        <div className={listTableClass}>
+          <DataTable columns={TOKEN_COLUMNS} data={tokens} meta={tokenMeta}
+            rowTestId={t => `token-row-${t.id}`} />
+        </div>
       )}
+
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        onOpenChange={open => { if (!open) setRevokeTarget(null) }}
+        title={`Revoke ${revokeTarget?.name ?? 'this access key'}?`}
+        description="Tools and scripts that use this key stop working at once. This cannot be undone."
+        actionLabel="Revoke"
+        variant="destructive"
+        onConfirm={() => {
+          if (revokeTarget) revokeMut.mutate(revokeTarget.id)
+          setRevokeTarget(null)
+        }}
+        testId="revoke-token-confirm"
+      />
     </SlimCollapsibleSection>
   )
 }
@@ -202,54 +238,60 @@ function RevealedToken({ created, onDismiss }: { created: CreatedAPIToken; onDis
   )
 }
 
-function TokenRow({
-  token,
-  onRevoke,
-  revoking,
-}: {
-  token: APIToken
-  onRevoke: () => void
-  revoking: boolean
-}) {
+interface TokenTableMeta extends Record<string, unknown> {
+  busy: boolean
+  onRevoke: (token: APIToken) => void
+}
+
+const metaOf = (table: Table<APIToken>) => tableMeta<TokenTableMeta, APIToken>(table)
+
+/** The key's state, and the date it changed or will change. */
+function TokenStatus({ token }: { token: APIToken }) {
   const revoked = token.revoked_at !== null
   const expired = !revoked && new Date(token.expires_at) < new Date()
-
   return (
-    <li className="flex items-center justify-between gap-4 py-3" data-testid={`token-row-${token.id}`}>
-      <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="font-medium text-sm text-gray-900 dark:text-gray-100 truncate">{token.name}</span>
-          {revoked ? (
-            <Chip>Revoked</Chip>
-          ) : expired ? (
-            <Chip color="yellow">Expired</Chip>
-          ) : (
-            <Chip color="green">Active</Chip>
-          )}
-          <Chip>{token.capability === 'write' ? 'Read/write' : 'Read only'}</Chip>
-        </div>
-        <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
-          <code>{token.prefix}…</code>
-          {token.user_email ? <> · {token.user_email}</> : null}
-          {' · '}
-          {token.last_used_at ? `last used ${formatDate(token.last_used_at)}` : 'never used'}
-          {' · '}
-          {revoked ? `revoked ${formatDate(token.revoked_at!)}` : `expires ${formatDate(token.expires_at)}`}
-        </p>
-      </div>
-      {!revoked && (
-        <DeleteButton
-          onClick={onRevoke}
-          disabled={revoking}
-          data-testid={`revoke-token-${token.id}`}
-          aria-label={`Revoke ${token.name}`}
-        />
-      )}
-    </li>
+    <span className="flex flex-col items-start gap-0.5">
+      {revoked ? <Chip size="small">Revoked</Chip>
+        : expired ? <Chip color="yellow" size="small">Expired</Chip>
+          : <Chip color="green" size="small">Active</Chip>}
+      <span className="text-xs text-muted-foreground" data-testid={`token-status-date-${token.id}`}>
+        {revoked ? 'Revoked' : expired ? 'Expired' : 'Expires'} {formatDate(token.revoked_at ?? token.expires_at)}
+      </span>
+    </span>
   )
 }
 
-function formatDate(iso: string) {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString()
-}
+const TOKEN_COLUMNS: ColumnDef<APIToken>[] = [
+  {
+    id: 'name',
+    header: 'Name',
+    cell: ({ row: { original: t } }) => (
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate font-medium">{t.name}</span>
+        <span className="truncate text-xs text-muted-foreground">
+          <code>{t.prefix}…</code>{t.user_email ? <> · {t.user_email}</> : null}
+        </span>
+      </div>
+    ),
+  },
+  { id: 'access', header: 'Access', size: 150, cell: ({ row: { original: t } }) => <AccessChip write={t.capability === 'write'} /> },
+  { id: 'status', header: 'Status', size: 150, cell: ({ row: { original: t } }) => <TokenStatus token={t} /> },
+  { id: 'last_used', header: 'Last used', size: 120, cell: ({ row: { original: t } }) => <ListDate value={t.last_used_at} /> },
+  {
+    id: 'actions',
+    header: '',
+    size: 56,
+    cell: ({ row: { original: t }, table }) => {
+      const m = metaOf(table)
+      return (
+        <div className="flex justify-end">
+          {/* A revoked key keeps the slot empty, so the column stays put. */}
+          {t.revoked_at !== null ? <RowActionSlot /> : (
+            <RowDeleteAction label={`Revoke ${t.name}`} tooltip="Revoke" disabled={m.busy}
+              testId={`revoke-token-${t.id}`} onClick={() => m.onRevoke(t)} />
+          )}
+        </div>
+      )
+    },
+  },
+]

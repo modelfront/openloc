@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationSetTMAssignments_AtomicRollback pins that a failing row rolls
@@ -20,7 +21,7 @@ func TestIntegrationSetTMAssignments_AtomicRollback(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AtomicCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "atomic@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Atomic Project", "en", []string{"fr"})
@@ -78,7 +79,7 @@ func TestIntegrationSetTermAssignments_AtomicRollback(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AtomicCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "atomic@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Atomic Project", "en", []string{"fr"})
@@ -125,7 +126,7 @@ func TestIntegrationSetTermAssignments_AtomicRollback(t *testing.T) {
 func TestIntegrationTermAssignmentDefaultsToReadWrite(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DefaultModeCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "mode@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Mode Project", "en", []string{"fr"})

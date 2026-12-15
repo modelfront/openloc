@@ -41,3 +41,4 @@ describe('TooltipContent', () => {
     expect(onContentClick).toHaveBeenCalledTimes(1)
   })
 })
+

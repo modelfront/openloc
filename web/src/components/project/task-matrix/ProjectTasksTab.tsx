@@ -1,32 +1,27 @@
-// Project page → Tasks tab. On the page: a collapsible section per workflow
-// step holding each job's current task (TaskStepSections). Expand opens the
-// full matrix — every task — in a full-screen modal. Both share the toolbar
-// state and the selection bar.
+// Project page → Tasks tab: the project's tasks (TaskMatrixView) with the
+// bulk actions bar on the picks.
 //
 // Access: managers, like the rest of the project page (the route and GET
 // /api/projects/{id}/tasks are both manager-gated).
 
-import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { listProjectTasks, type Job } from '@/api'
+import { listProjectPartWords, listProjectTasks, type Job } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
-import {
-  buildTaskMatrix,
-  currentTaskMatrix,
-  stepTones,
-  parseTaskMatrixFilters,
-  selectedTasks,
-} from '@/lib/task-matrix'
-import { BulkJobActionsBar, type StepTarget } from '@/components/project/BulkJobActionsBar'
-import { EmptyState } from '@/components/layout/EmptyState'
+import { withPartWords } from '@/lib/split-part-rows'
+import { taskRowViewPoll, type ViewPoll } from '@/lib/filtered-view'
+import { useViewsSettled } from '@/hooks/useViewsSettled'
+import { useViewPoll } from '@/hooks/useViewPoll'
+import { BulkJobActionsBar } from '@/components/project/BulkJobActionsBar'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { TaskMatrix } from './TaskMatrix'
-import { TaskStepSections } from './TaskStepSections'
-import { TaskMatrixToolbar, type TaskMatrixFile } from './TaskMatrixToolbar'
+import { TaskMatrixView } from './TaskMatrixView'
+import type { MatrixTask } from '@/lib/task-matrix'
+import type { StepTarget } from '@/components/project/bulk-job-actions-eligibility'
+import { DeadlineVerdictContext, VendorDeadlineVerdict } from './VendorDeadlineVerdict'
+import { ViewManagerContext } from './task-cell-view'
+import { viewStaleKeys } from './view-actions'
 
 interface Props {
   projectId: number
@@ -37,16 +32,23 @@ interface Props {
 }
 
 export function ProjectTasksTab({ projectId, jobs, jobsUpdatedAt, isManager }: Props) {
-  const [params] = useSearchParams()
-  const filters = useMemo(() => parseTaskMatrixFilters(params), [params])
-  const [selected, setSelected] = useState<Set<number>>(() => new Set())
-  const [fullScreen, setFullScreen] = useState(false)
-
+  const poll = useViewPoll()
   const tasksQuery = useQuery({
     queryKey: queryKeys.jobs.tasks(projectId),
     queryFn: () => listProjectTasks(projectId),
+    // A filtered view being created, cancelled or moving its files on
+    // changes in the background: read the tasks again until it has.
+    refetchInterval: q => poll((q.state.data ?? []).map(taskRowViewPoll).filter((p): p is ViewPoll => p != null)),
   })
   const { data: tasks, refetch, isFetching, dataUpdatedAt, errorUpdatedAt } = tasksQuery
+
+  // A view done being created, cancelled or moving its files on has changed
+  // its jobs, its tasks and the Views list: read them all again.
+  const queryClient = useQueryClient()
+  useViewsSettled(
+    (tasks ?? []).flatMap(t => taskRowViewPoll(t)?.id ?? []),
+    () => { for (const queryKey of viewStaleKeys(projectId)) void queryClient.invalidateQueries({ queryKey }) },
+  )
 
   // Step states move with the pipeline — an AI step completes itself, a
   // failure lands on the job — and it is the jobs list that polls while a
@@ -55,107 +57,56 @@ export function ProjectTasksTab({ projectId, jobs, jobsUpdatedAt, isManager }: P
     if (jobsUpdatedAt > Math.max(dataUpdatedAt, errorUpdatedAt) && !isFetching) void refetch()
   }, [jobsUpdatedAt, dataUpdatedAt, errorUpdatedAt, isFetching, refetch])
 
-  const matrix = useMemo(
-    () => buildTaskMatrix(jobs, tasks ?? [], filters),
-    [jobs, tasks, filters],
-  )
-  // The page shows one task per job, so its legend, its rows and what the
-  // bar acts on all come from this; the modal works on the whole matrix.
-  const pageMatrix = useMemo(() => currentTaskMatrix(matrix), [matrix])
-  // From every task, not the current ones: a step every job is past is done.
-  const tones = useMemo(() => stepTones(matrix), [matrix])
-  const shown = fullScreen ? matrix : pageMatrix
-  const targets = useMemo(() => [...new Set(jobs.map(j => j.target_language))].sort(), [jobs])
-  const files = useMemo<TaskMatrixFile[]>(
-    () => [...new Map(jobs.map(j => [j.file_id, { id: j.file_id, name: j.file_name, uploadedAt: j.file_created_at }])).values()]
-      .sort((a, b) => a.name.localeCompare(b.name) || b.uploadedAt.localeCompare(a.uploadedAt)),
-    [jobs],
-  )
-
-  const picked = useMemo(() => selectedTasks(shown, selected), [shown, selected])
-  const stepTargets = useMemo<StepTarget[]>(
-    () => picked.map(t => ({ job: t.job, assignmentId: t.task.id, status: t.task.status, stepType: t.task.step_type, state: t.state })),
-    [picked],
-  )
-  const pickedJobs = useMemo(() => [...new Map(picked.map(t => [t.job.id, t.job])).values()], [picked])
-  const clearSelection = () => setSelected(new Set())
+  // Each part's words, for the part rows: a request of their own, so the
+  // refetches above never sum the split files again. The key names every
+  // split and its borders, so a split changed elsewhere (another manager)
+  // loads them again when the tasks show it.
+  const splits = (tasks ?? []).filter(t => (t.part_starts?.length ?? 0) > 0)
+    .map(t => `${t.id}:${t.part_starts!.join(',')}`).join(';')
+  const partWordsQuery = useQuery({
+    queryKey: queryKeys.jobs.partWords(projectId, splits),
+    queryFn: () => listProjectPartWords(projectId),
+    enabled: splits !== '',
+  })
+  const shownTasks = useMemo(() => withPartWords(tasks ?? [], partWordsQuery.data), [tasks, partWordsQuery.data])
 
   if (tasksQuery.isLoading) return <LoadingPlaceholder />
   if (tasksQuery.error && !tasks) return <LoadFailed what="tasks" error={tasksQuery.error} onRetry={() => void refetch()} />
 
-  const view = (inModal: boolean) => (
-    <div className={inModal ? 'flex min-h-0 flex-1 flex-col gap-3' : 'flex flex-col gap-3'}>
-      <TaskMatrixToolbar
-        matrix={inModal ? matrix : pageMatrix}
-        tasks={tasks ?? []}
-        targets={targets}
-        files={files}
-        onExpand={inModal ? undefined : () => setFullScreen(true)}
-        fullScreen={inModal}
-      />
-      {/* The bar of the view on screen only: the page stays mounted under
-          the modal, and a second bar there would act on the same picks. */}
-      {picked.length > 0 && inModal === fullScreen && (
-        <BulkJobActionsBar
-          projectId={projectId}
-          selectedJobs={pickedJobs}
-          stepTargets={stepTargets}
-          isManager={isManager}
-          onClear={clearSelection}
-        />
-      )}
-      {(inModal ? matrix : pageMatrix).rows.length === 0 ? (
-        <EmptyState
-          message={jobs.length === 0
-            ? 'No files yet. Upload files on the Files tab to create tasks.'
-            : 'No tasks match the current filters.'}
-        />
-      ) : inModal ? (
-        <TaskMatrix
-          projectId={projectId}
-          matrix={matrix}
-          selected={selected}
-          onSelectedChange={setSelected}
-          className="min-h-0 flex-1"
-        />
-      ) : (
-        <TaskStepSections
-          projectId={projectId}
-          matrix={pageMatrix}
-          selected={selected}
-          onSelectedChange={setSelected}
-          tones={tones}
-        />
-      )}
-    </div>
-  )
-
   return (
-    <>
-      {view(false)}
-      <Dialog
-        open={fullScreen}
-        onOpenChange={(open, details) => {
-          // Escape clears a selection first, wherever focus is; it closes the
-          // modal only once nothing is selected.
-          if (!open && details.reason === 'escape-key' && picked.length > 0) {
-            details.cancel()
-            clearSelection()
-            return
-          }
-          setFullScreen(open)
-        }}
-      >
-        <DialogContent
-          className="flex h-[calc(100vh-2rem)] flex-col sm:max-w-[calc(100vw-2rem)]"
-          data-testid="task-matrix-modal"
-        >
-          <DialogHeader>
-            <DialogTitle>Tasks</DialogTitle>
-          </DialogHeader>
-          {fullScreen && view(true)}
-        </DialogContent>
-      </Dialog>
-    </>
+    <DeadlineVerdictContext.Provider value={isManager ? projectId : null}>
+      <ViewManagerContext.Provider value={isManager ? projectId : null}>
+        <TaskMatrixView
+          projectId={projectId}
+          jobs={jobs}
+          tasks={shownTasks}
+          noJobsMessage="No files yet. Upload files on the Files tab to create tasks."
+          renderBar={(picked, clear) => (
+            <BulkJobActionsBar
+              projectId={projectId}
+              selectedJobs={[...new Map(picked.map(t => [t.job.id, t.job])).values()]}
+              stepTargets={picked.map(toStepTarget)}
+              isManager={isManager}
+              onClear={clear}
+              extraActions={<VendorDeadlineVerdict projectId={projectId} tasks={picked.map(t => t.task)} onDone={clear} />}
+            />
+          )}
+        />
+      </ViewManagerContext.Provider>
+    </DeadlineVerdictContext.Provider>
   )
+}
+
+/** A picked matrix cell as a target of the bar's step actions. */
+function toStepTarget({ task, job, state }: MatrixTask): StepTarget {
+  return {
+    job, state, assignmentId: task.id, status: task.status, stepType: task.step_type,
+    stepName: task.step_name, deadline: task.deadline,
+    assignedTo: task.assigned_to, vendorOrgId: task.vendor_org_id ?? null,
+    holderName: task.vendor_org_name ?? task.assignee_name,
+    split: (task.part_assignee_ids?.length ?? 0) > 0,
+    workflowStepId: task.workflow_step_id,
+    viewId: task.task_view_id ? task.task_view_id : null,
+    viewDone: !!task.task_view_moved_on,
+  }
 }

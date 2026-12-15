@@ -1,3 +1,4 @@
+import { Hint } from "@/components/ui/tooltip"
 // CreatorLabel — read-only display of who created an asset (project, TM, term
 // base). Sibling of CustomerLabel, with one deliberate difference: the name
 // arrives denormalized on the row (`created_by_name`, resolved by a LEFT JOIN
@@ -13,19 +14,24 @@ interface Props {
   className?: string
   /** Override the unknown-creator placeholder. */
   emptyText?: string
+  /** Override the placeholder's hover text, for a person other than the creator. */
+  emptyTitle?: string
 }
 
-export function CreatorLabel({ name, className = '', emptyText = '—' }: Props) {
+const NO_CREATOR_TITLE = 'No creator recorded (created before creator tracking, or the user was removed)'
+
+export function CreatorLabel({ name, className = '', emptyText = '—', emptyTitle = NO_CREATOR_TITLE }: Props) {
   const trimmed = name?.trim()
   if (!trimmed) {
     return (
-      <span
-        className={`italic text-gray-400 dark:text-gray-500 ${className}`}
-        title="No creator recorded (created before creator tracking, or the user was removed)"
-        data-testid="creator-label-empty"
-      >
-        {emptyText}
-      </span>
+      <Hint label={emptyTitle}>
+        <span
+          className={`italic text-gray-400 dark:text-gray-500 ${className}`}
+          data-testid="creator-label-empty"
+        >
+          {emptyText}
+        </span>
+      </Hint>
     )
   }
   return (

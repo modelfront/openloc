@@ -7,7 +7,12 @@ vi.mock('./request', () => ({
   BASE: '/api',
 }))
 
-import { listTMEntries } from './tms'
+const mockDownloadFrom = vi.fn()
+vi.mock('./download', () => ({
+  downloadFrom: (...a: unknown[]) => mockDownloadFrom(...a),
+}))
+
+import { exportTMX, listTMEntries, listTMEditors } from './tms'
 
 const BASE = { searchSource: true, searchTarget: true, caseSensitive: false, useRegex: false, exactMatch: false }
 const query = () => new URLSearchParams(String(mockRequest.mock.calls[0][0]).split('?')[1])
@@ -38,5 +43,43 @@ describe('listTMEntries search options', () => {
   it('ignores the options when there is no search text', async () => {
     await listTMEntries(1, { searchOptions: { ...BASE, useRegex: true } })
     expect(mockRequest.mock.calls[0][0]).toBe('/tms/1/entries')
+  })
+})
+
+describe('exportTMX scope', () => {
+  beforeEach(() => mockDownloadFrom.mockReset().mockResolvedValue(undefined))
+
+  it.each([
+    ['confirmed', '/tms/7/export', 'Marketing.tmx'],
+    ['pending', '/tms/7/export?status=pending', 'Marketing (pending).tmx'],
+    ['all', '/tms/7/export?status=all', 'Marketing (all).tmx'],
+  ] as const)('%s downloads from %s', async (scope, path, name) => {
+    await exportTMX(7, 'Marketing', scope)
+    expect(mockDownloadFrom).toHaveBeenCalledWith(path, name)
+  })
+
+  it('exports the confirmed entries by default', async () => {
+    await exportTMX(7, 'Marketing')
+    expect(mockDownloadFrom).toHaveBeenCalledWith('/tms/7/export', 'Marketing.tmx')
+  })
+})
+
+describe('listTMEntries editor filter', () => {
+  it('sends the last editor as updated_by', async () => {
+    await listTMEntries(1, { updatedBy: 'Ana <ana@test.com>' })
+    expect(query().get('updated_by')).toBe('Ana <ana@test.com>')
+  })
+
+  it('sends no updated_by when no editor is picked', async () => {
+    await listTMEntries(1, {})
+    expect(mockRequest.mock.calls[0][0]).toBe('/tms/1/entries')
+  })
+})
+
+describe('listTMEditors', () => {
+  it('reads the TM editors list', async () => {
+    mockRequest.mockResolvedValue({ data: ['Ana <ana@test.com>'] })
+    await expect(listTMEditors(1)).resolves.toEqual(['Ana <ana@test.com>'])
+    expect(mockRequest.mock.calls[0][0]).toBe('/tms/1/editors')
   })
 })

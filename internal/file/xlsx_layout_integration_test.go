@@ -32,7 +32,7 @@ func layoutWorkbookBytes(t *testing.T) []byte {
 	}
 	must(f.SetSheetName("Sheet1", "Products"))
 	for cell, v := range map[string]any{
-		"A1": "ID", "B1": "English", "A2": "P-1", "B2": "Blue chair", "C2": "Bestseller", "A3": "P-2", "B3": "Red table",
+		"A1": "ID", "B1": "English", "A2": "P-1", "B2": "Blue chair", "C2": "Bestseller", "F2": 12, "A3": "P-2", "B3": "Red table",
 	} {
 		must(f.SetCellValue("Products", cell, v))
 	}
@@ -100,9 +100,9 @@ func (f draftUploadFixture) publish(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusOK)
 }
 
-// approveAndExport approves every segment of the file's lang job with
-// "<lang>:<source>" and returns the exported workbook.
-func (f draftUploadFixture) approveAndExport(t *testing.T, fileID int64, lang string) *excelize.File {
+// exportApproved approves every segment of the file's lang job with
+// "<lang>:<source>" and returns the exported file.
+func (f draftUploadFixture) exportApproved(t *testing.T, fileID int64, lang string) []byte {
 	t.Helper()
 	ctx := context.Background()
 	job, err := f.q.GetJobByFileAndLang(ctx, db.GetJobByFileAndLangParams{FileID: fileID, TargetLanguage: lang})
@@ -116,7 +116,13 @@ func (f draftUploadFixture) approveAndExport(t *testing.T, fileID int64, lang st
 	}
 	rec := testutil.DoRequestWithRole(t, f.router, "GET", fmt.Sprintf("/api/jobs/%d/export", job.ID), nil, f.pm.ID, f.tenant.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-	out, err := excelize.OpenReader(bytes.NewReader(rec.Body.Bytes()))
+	return rec.Body.Bytes()
+}
+
+// approveAndExport is exportApproved for a workbook, opened.
+func (f draftUploadFixture) approveAndExport(t *testing.T, fileID int64, lang string) *excelize.File {
+	t.Helper()
+	out, err := excelize.OpenReader(bytes.NewReader(f.exportApproved(t, fileID, lang)))
 	if err != nil {
 		t.Fatalf("open export: %v", err)
 	}

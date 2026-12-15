@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/analysisbands"
+	"openloc/internal/attachbatch"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
 	"openloc/internal/job"
@@ -34,6 +36,8 @@ type ProjectOpsServices struct {
 	Jobs     *job.Handler
 	// Exports writes a file's translation, for an export returned as content.
 	Exports *pipeline.Service
+	// AttachBatches adds several attached files in the background.
+	AttachBatches *attachbatch.Service
 }
 
 // WireProjectOps hands the services to a backend built by
@@ -72,9 +76,11 @@ func (b *directBackend) GetProjectSettings(ctx context.Context, in ProjectRef) (
 		FuzzyThreshold:          s.FuzzyThreshold,
 		SublanguagePenaltyPct:   s.SublanguagePenaltyPct,
 		NearExactPenaltyPct:     s.NearExactPenaltyPct,
+		ReversePenaltyPct:       s.ReversePenaltyPct,
 		TMOnUpload:              s.TmOnUpload,
 		MTOnUpload:              s.MtOnUpload,
 		AutoComplete:            s.AutoComplete,
+		TMSaveAutoApproved:      s.TMSaveAutoApproved,
 		FilterProfiles:          s.FilterProfiles,
 		LinguistTerms:           s.LinguistTerms,
 		QAProfileID:             s.QaProfileID,
@@ -91,6 +97,9 @@ func (b *directBackend) GetProjectSettings(ctx context.Context, in ProjectRef) (
 	}
 	if l := detail.TMProfile; l != nil {
 		out.TMProfile = &TMProfileOut{ID: l.ID, Name: l.Name, UsageCount: l.UsageCount}
+	}
+	if out.AnalysisBands, err = analysisbands.ParseOwn(s.AnalysisBands); err != nil {
+		return ProjectSettingsOut{}, err
 	}
 	return out, nil
 }
@@ -129,7 +138,7 @@ func workflowStepsOut(rows []db.WorkflowStep) []WorkflowStepOut {
 		out = append(out, WorkflowStepOut{
 			ID: r.ID, Position: r.StepOrder, Name: r.Name, StepType: r.StepType, RoleRequired: r.RoleRequired,
 			StepDefinitionID: r.StepDefinitionID, DefaultAssignee: r.DefaultAssignee, AIRouterID: r.AiRouterID,
-			Deadline: tsString(r.Deadline),
+			DefaultVendorID: r.DefaultVendorTenantID, Deadline: tsString(r.Deadline),
 		})
 	}
 	return out
@@ -161,7 +170,7 @@ func (b *directBackend) ListProjectEvents(ctx context.Context, in ListProjectEve
 			if err := json.Unmarshal(e.Details, &item.Details); err != nil {
 				return ProjectEventsOut{}, fmt.Errorf("decode event %d details: %w", e.ID, err)
 			}
-			item.Details = eventDetails(item.Details)
+			item.Details = projectevents.PublicDetails(item.Details)
 		}
 		out.Events = append(out.Events, item)
 	}
@@ -175,6 +184,31 @@ func (b *directBackend) UpdateProject(ctx context.Context, in UpdateProjectIn) (
 	})
 	if err != nil {
 		return ProjectDetail{}, serviceErr(err, "update project")
+	}
+	return b.projectDetail(ctx, p)
+}
+
+func (b *directBackend) ArchiveProject(ctx context.Context, in ProjectRef) (ProjectDetail, error) {
+	return b.setProjectArchived(ctx, in.ProjectID, true)
+}
+
+func (b *directBackend) UnarchiveProject(ctx context.Context, in ProjectRef) (ProjectDetail, error) {
+	return b.setProjectArchived(ctx, in.ProjectID, false)
+}
+
+func (b *directBackend) setProjectArchived(ctx context.Context, id int64, archive bool) (ProjectDetail, error) {
+	ph, err := b.projects()
+	if err != nil {
+		return ProjectDetail{}, err
+	}
+	set, what := ph.Unarchive, "unarchive project"
+	if archive {
+		set, what = ph.Archive, "archive project"
+	}
+	tenantID, _ := scope(ctx)
+	p, err := set(ctx, tenantID, id)
+	if err != nil {
+		return ProjectDetail{}, serviceErr(err, what)
 	}
 	return b.projectDetail(ctx, p)
 }
@@ -201,19 +235,26 @@ func (b *directBackend) UpdateProjectSettings(ctx context.Context, in UpdateProj
 	if err != nil {
 		return ProjectSettingsOut{}, serviceErr(err, "update project settings")
 	}
+	bands, err := analysisBandsPatch(in.AnalysisBands, in.AnalysisBandsFollow)
+	if err != nil {
+		return ProjectSettingsOut{}, err
+	}
 	if _, err := ph.UpdateSettings(ctx, tenantID, in.ProjectID, project.SettingsPatch{
 		FuzzyThreshold:        in.FuzzyThreshold,
 		MtOnUpload:            in.MTOnUpload,
 		TmOnUpload:            in.TMOnUpload,
 		SublanguagePenaltyPct: in.SublanguagePenaltyPct,
 		NearExactPenaltyPct:   in.NearExactPenaltyPct,
+		ReversePenaltyPct:     in.ReversePenaltyPct,
 		AutoComplete:          in.AutoComplete,
+		TMSaveAutoApproved:    in.TMSaveAutoApproved,
 		FilterProfileIDs:      filters,
 		LinguistTerms:         in.LinguistTerms,
 		QAProfileID:           in.QAProfileID,
 		MTRouterID:            in.MTRouterID,
 		TMProfileID:           in.TMProfileID,
 		SegmentationProfileID: in.SegmentationProfileID,
+		AnalysisBands:         bands,
 	}); err != nil {
 		return ProjectSettingsOut{}, serviceErr(err, "update project settings")
 	}
@@ -258,19 +299,33 @@ func (b *directBackend) SetProjectTermBases(ctx context.Context, in SetProjectTe
 }
 
 // stepInputs maps the tool's steps onto the settings input. A step that
-// leaves language_deadlines out keeps the dates of the step it stands for:
-// the one it names by existing_step_id, or the current step at its position
-// when both come from the same library step.
+// leaves language_deadlines or language_scope out keeps those of the step it
+// stands for: the one it names by existing_step_id, or the current step at
+// its position when both come from the same library step.
 func (b *directBackend) stepInputs(ctx context.Context, p db.Project, existing []db.WorkflowStep, steps []WorkflowStepIn) ([]settings.StepInput, error) {
 	current, err := settings.LoadStepDeadlines(ctx, b.q, p.SettingsProfileID)
 	if err != nil {
 		return nil, fmt.Errorf("load step deadlines: %w", err)
 	}
+	byID := make(map[int64]db.WorkflowStep, len(existing))
+	for _, e := range existing {
+		byID[e.ID] = e
+	}
 	out := make([]settings.StepInput, 0, len(steps))
 	for i, s := range steps {
 		in := settings.StepInput{
 			StepDefinitionID: s.StepDefinitionID, ExistingStepID: s.ExistingStepID,
-			DefaultAssignee: s.DefaultAssignee, Deadline: s.Deadline, AIRouterID: s.AIRouterID,
+			DefaultAssignee: s.DefaultAssignee, DefaultVendorID: s.DefaultVendorID, Deadline: s.Deadline, AIRouterID: s.AIRouterID,
+		}
+		// The current step this one stands for, when there is one.
+		var kept *db.WorkflowStep
+		switch {
+		case s.ExistingStepID != nil:
+			if e, ok := byID[*s.ExistingStepID]; ok {
+				kept = &e
+			}
+		case i < len(existing) && s.StepDefinitionID != nil && existing[i].StepDefinitionID != nil && *existing[i].StepDefinitionID == *s.StepDefinitionID:
+			kept = &existing[i]
 		}
 		switch {
 		case s.LanguageDeadlines != nil:
@@ -278,10 +333,14 @@ func (b *directBackend) stepInputs(ctx context.Context, p db.Project, existing [
 				d := ld.Deadline
 				in.LanguageDeadlines = append(in.LanguageDeadlines, settings.LanguageDeadlineInput{TargetLanguage: ld.TargetLanguage, Deadline: &d})
 			}
-		case s.ExistingStepID != nil:
-			in.LanguageDeadlines = keptLanguageDeadlines(current, *s.ExistingStepID)
-		case i < len(existing) && s.StepDefinitionID != nil && existing[i].StepDefinitionID != nil && *existing[i].StepDefinitionID == *s.StepDefinitionID:
-			in.LanguageDeadlines = keptLanguageDeadlines(current, existing[i].ID)
+		case kept != nil:
+			in.LanguageDeadlines = keptLanguageDeadlines(current, kept.ID)
+		}
+		switch {
+		case s.LanguageScope != nil:
+			in.LanguageScope, in.ScopeLanguages = *s.LanguageScope, s.ScopeLanguages
+		case kept != nil:
+			in.LanguageScope, in.ScopeLanguages = kept.LanguageScope, kept.ScopeLanguages
 		}
 		out = append(out, in)
 	}

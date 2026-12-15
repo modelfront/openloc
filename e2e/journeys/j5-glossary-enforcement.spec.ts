@@ -3,6 +3,9 @@ import {
   login,
   segmentEditor,
   assertCompletionPersistedToTM,
+  advanceToFinalStepViaAPI,
+  getJobTranslationsViaAPI,
+  updateHumanTranslationViaAPI,
   uploadFileViaAPI,
   pretranslateFileViaAPI,
   createTermBaseViaAPI,
@@ -260,15 +263,21 @@ test.describe.serial("J5 — Term base Enforcement", () => {
 
   test("D0: complete the job — TM write-back lands confirmed translation", async ({ page }) => {
     // C2-C4 confirmed seg 3 ("Check your account") with the pre-translated MT
-    // output. Mock engine prefixes with `[<UPPER_LOCALE>] ` (see internal/mt/mock.go),
-    // so target = "[DE-AT] Check your account". Completion should persist that
-    // pair to the project's read_write TM. Audit M-3: tightened from
-    // `expect(status).toBeLessThan(500)` to a full round-trip check.
+    // output in the first step: a pending entry only this project uses. Mock
+    // engine prefixes with `[<UPPER_LOCALE>] ` (see internal/mt/mock.go), so
+    // target = "[DE-AT] Check your account". Completion writes the final
+    // step's confirmations as confirmed entries, and a step advance takes the
+    // earlier step's approvals away, so the reviewer confirms it again in the
+    // final step; completion then persists the pair as confirmed.
     await login(page);
+    await advanceToFinalStepViaAPI(page, jobId);
+    const rows = await getJobTranslationsViaAPI(page, jobId);
+    await updateHumanTranslationViaAPI(page, fileId, rows[2].id, "[DE-AT] Check your account");
     await assertCompletionPersistedToTM(page, jobId, {
       tmId,
       sourceText: "Check your account",
       targetText: "[DE-AT] Check your account",
+      status: "confirmed",
     });
   });
 

@@ -5,9 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Org } from '../api'
 
 const ORGS: Org[] = [
-  { tenant_id: 1, tenant_name: 'Example Org', tenant_slug: 'example-org', role: 'owner', tenant_kind: 'customer', client_org_name: null, disabled_at: null },
-  { tenant_id: 2, tenant_name: 'Acme Vendors', tenant_slug: 'acme-vendors', role: 'admin', tenant_kind: 'vendor', client_org_name: 'Example Org', disabled_at: null },
-  { tenant_id: 3, tenant_name: 'Quiet Vendors', tenant_slug: 'quiet-vendors', role: 'linguist', tenant_kind: 'vendor', client_org_name: 'Example Org', disabled_at: '2026-10-01T00:00:00Z' },
+  { tenant_id: 1, tenant_name: 'Example Org', tenant_slug: 'example-org', role: 'owner', tenant_kind: 'customer', client_org_name: null, disabled_at: null, disabled_reason: null },
+  { tenant_id: 2, tenant_name: 'Acme Vendors', tenant_slug: 'acme-vendors', role: 'admin', tenant_kind: 'vendor', client_org_name: 'Example Org', disabled_at: null, disabled_reason: null },
+  { tenant_id: 3, tenant_name: 'Quiet Vendors', tenant_slug: 'quiet-vendors', role: 'linguist', tenant_kind: 'vendor', client_org_name: 'Example Org', disabled_at: '2026-10-01T00:00:00Z', disabled_reason: 'inactive' },
+  { tenant_id: 4, tenant_name: 'Moved Org', tenant_slug: 'moved-org', role: 'admin', tenant_kind: 'customer', client_org_name: null, disabled_at: '2026-11-01T00:00:00Z', disabled_reason: 'email_changed' },
 ]
 
 vi.mock('../api', async () => {
@@ -53,5 +54,29 @@ describe('OrgPicker', () => {
     expect(card).toHaveTextContent('Disabled')
     expect(screen.getByTestId('org-vendor-for-2').closest('button')).toBeEnabled()
     expect(screen.queryByTestId('org-disabled-2')).toBeNull()
+  })
+
+  it('says why each disabled org is closed, by the reason', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><MemoryRouter><OrgPicker /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByTestId('org-disabled-3')).toHaveTextContent('Not used for 90 days.')
+    expect(screen.getByTestId('org-disabled-4')).toHaveTextContent('Ask an owner or admin to enable your access.')
+    expect(screen.getByTestId('org-disabled-4').closest('button')).toBeDisabled()
+    expect(screen.getByTestId('org-disabled-4').closest('button')).toContainElement(screen.getByTestId('member-email-changed'))
+  })
+
+  it('shows the email with Change sign-in email, and after a change no extra notice', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><MemoryRouter initialEntries={['/select-org?email_changed=1']}><OrgPicker /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByTestId('org-picker-email')).toHaveTextContent('me@example.com')
+    expect(screen.getByTestId('org-picker-change-email')).toHaveTextContent('Change sign-in email')
+    expect(screen.getAllByText('Ask an owner or admin to enable your access.')).toHaveLength(1)
+    expect(document.querySelector('[data-slot="alert"]')).toBeNull()
+  })
+
+  it('says why a Google or Microsoft email change was refused', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><MemoryRouter initialEntries={['/select-org?email_change_error=email_change_blocked']}><OrgPicker /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByTestId('email-change-error')).toHaveTextContent('Someone else in each of your organizations must be able to enable you first.')
   })
 })

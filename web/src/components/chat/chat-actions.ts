@@ -3,7 +3,7 @@
 // Paths and anchors come from the server-side page registry; the path check
 // here is belt-and-braces.
 import type { QueryClient } from '@tanstack/react-query'
-import type { ClientActionPayload } from '../../api'
+import type { ChatModelOption, ClientActionPayload } from '../../api'
 import { attachReplies, runGuide } from '../../lib/guide'
 import { runSavedTour } from '../../lib/playbooks'
 import type { DisplayMessage } from './ChatMessageBubble'
@@ -20,6 +20,8 @@ export interface ClientActionContext {
   send: (text: string) => void
   /** Shows reply buttons above the message box. */
   showReplies: (replies: string[]) => void
+  /** Shows model buttons above the message box. */
+  showModelOffer: (models: ChatModelOption[]) => void
 }
 
 /** Same-app relative paths only, never anything origin-shaped. */
@@ -70,6 +72,9 @@ export function handleClientAction(action: string, payload: ClientActionPayload,
       if (!inCard) ctx.showReplies(labels)
       return
     }
+    case 'suggest_models':
+      if (payload.models?.length) ctx.showModelOffer(payload.models)
+      return
     case 'ask_screenshot':
     case 'ask_repeat': {
       const ask = askFromAction(action, payload.reason)

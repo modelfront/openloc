@@ -33,14 +33,14 @@ func TestSerializeBilingualXLIFF_HappyPath(t *testing.T) {
 	}
 
 	// Trans-unit with key as id.
-	if !strings.Contains(got, `<trans-unit id="line:1">`) {
-		t.Error("trans-unit id should equal segment key")
+	if !strings.Contains(got, `<trans-unit id="line:1" openloc:approval="human">`) {
+		t.Error("trans-unit id should equal segment key, with the approval type")
 	}
 	if !strings.Contains(got, `<source>Hello world</source>`) {
 		t.Error("source content missing")
 	}
-	if !strings.Contains(got, `<target state="final">Hola mundo</target>`) {
-		t.Error("target content + state missing — approved should map to final")
+	if !strings.Contains(got, `<target state="translated">Hola mundo</target>`) {
+		t.Error("target content + state missing — approved should map to translated")
 	}
 }
 
@@ -57,21 +57,30 @@ func TestSerializeBilingualXLIFF_EmptyTargetGetsNeedsTranslationState(t *testing
 	}
 }
 
-func TestSerializeBilingualXLIFF_LockedOverridesStatus(t *testing.T) {
-	// Locked segments emit state="signed-off" regardless of internal status.
-	// The signed-off signal is XLIFF's standard "do not modify" marker, so
-	// importing CAT tools honor our locks.
+func TestSerializeBilingualXLIFF_LockedState(t *testing.T) {
+	// A locked confirmed segment emits state="signed-off", XLIFF's standard
+	// "do not modify" marker. A locked unconfirmed one keeps its status'
+	// state, so no tool reads it as signed off. Both carry openloc:locked.
 	segments := []BilingualSegment{
 		{Key: "k", SourceText: "src", TargetText: "tgt", Status: "approved", Locked: true},
-		{Key: "k2", SourceText: "src2", TargetText: "tgt2", Status: "untranslated", Locked: true},
+		{Key: "k2", SourceText: "src2", TargetText: "tgt2", Status: "needs_review", Locked: true},
 	}
 	out, _ := SerializeBilingualXLIFF("doc.txt", "en", "es", segments)
 	got := string(out)
-	if strings.Count(got, `state="signed-off"`) != 2 {
-		t.Errorf("expected 2 signed-off targets (locked overrides status), got: %s", got)
+	if strings.Count(got, `state="signed-off"`) != 1 || strings.Contains(got, `state="final"`) {
+		t.Errorf("locked approved should emit signed-off, got: %s", got)
 	}
-	if strings.Contains(got, `state="final"`) {
-		t.Error("locked-approved should NOT emit state=final — locked overrides")
+	if !strings.Contains(got, `<target state="needs-review-translation">tgt2</target>`) {
+		t.Errorf("locked needs_review should keep needs-review-translation, got: %s", got)
+	}
+	if strings.Count(got, `openloc:locked="yes"`) != 2 {
+		t.Errorf("both locked units should carry openloc:locked, got: %s", got)
+	}
+	if !strings.Contains(got, `<trans-unit id="k" openloc:approval="human" openloc:locked="yes">`) {
+		t.Errorf("locked approved keeps its approval type, got: %s", got)
+	}
+	if strings.Contains(got, `<trans-unit id="k2" openloc:approval`) {
+		t.Errorf("a status that is not an approval gets no approval type, got: %s", got)
 	}
 }
 
@@ -87,8 +96,8 @@ func TestSerializeBilingualXLIFF_StatusToStateMap(t *testing.T) {
 		{"untranslated", "needs-translation"},
 		{"pre_translated", "needs-translation"},
 		{"needs_review", "needs-review-translation"},
-		{"approved", "final"},
-		{"auto_approved", "final"},
+		{"approved", "translated"},
+		{"auto_approved", "translated"},
 		{"some_unknown_future_value", "needs-translation"}, // defensive default
 	}
 	for _, tc := range cases {
@@ -97,6 +106,32 @@ func TestSerializeBilingualXLIFF_StatusToStateMap(t *testing.T) {
 		needle := `state="` + tc.want + `"`
 		if !strings.Contains(string(out), needle) {
 			t.Errorf("status=%q: expected %q, got: %s", tc.status, needle, string(out))
+		}
+	}
+}
+
+func TestSerializeBilingualXLIFF_ApprovalType(t *testing.T) {
+	// openloc:approval keeps Approved and Auto-approved apart, since both
+	// export as state="translated". Other statuses carry no approval type.
+	cases := []struct {
+		status       string
+		confirmedVia string
+		want         string
+	}{
+		{"approved", "user", ` openloc:approval="human"`},
+		{"approved", "assistant", ` openloc:approval="assistant"`},
+		{"auto_approved", "", ` openloc:approval="auto"`},
+		{"needs_review", "", ""},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		segments := []BilingualSegment{{Key: "k", SourceText: "s", TargetText: "t", Status: tc.status, ConfirmedVia: tc.confirmedVia}}
+		out, err := SerializeBilingualXLIFF("doc.txt", "en", "es", segments)
+		if err != nil {
+			t.Fatalf("serialize: %v", err)
+		}
+		if want := `<trans-unit id="k"` + tc.want + `>`; !strings.Contains(string(out), want) {
+			t.Errorf("status=%q confirmed_via=%q: want %s, got: %s", tc.status, tc.confirmedVia, want, out)
 		}
 	}
 }
@@ -325,13 +360,13 @@ func TestSerializeBilingualXLIFF_AltTransSurvivesSelfParse(t *testing.T) {
 //   Diagnostic:  "expected error for empty segment key (would break re-import round-trip)"
 //   Proven:      2026-05-06.
 //
-// Proof 2 — locked segments emit signed-off, not the underlying status.
-//   Mutation:    xliff_serialize.go::mapStatusToXLIFFState — remove the
-//                `if locked { return signed-off }` branch.
-//   Test:        TestSerializeBilingualXLIFF_LockedOverridesStatus
-//   Diagnostic:  "expected 2 signed-off targets (locked overrides status)"
-//                followed by a doc with `state="final"` instead.
-//   Proven:      2026-05-06.
+// Proof 2 — a locked approved segment emits signed-off, a locked unconfirmed
+//            one does not.
+//   Mutation:    xliff_serialize.go::mapStatusToXLIFFState — return
+//                signed-off for every locked segment.
+//   Test:        TestSerializeBilingualXLIFF_LockedState
+//   Diagnostic:  "locked needs_review should keep needs-review-translation".
+//   Proven:      2026-11-06.
 //
 // Proof 3 — rich text is emitted verbatim, not double-escaped.
 //   Mutation:    xliff_serialize.go::writeXLIFFContent — replace the

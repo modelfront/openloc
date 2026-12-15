@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { APITokensSection } from './APITokensSection'
 import type { APIToken, CreatedAPIToken } from '../../api/tokens'
+import { formatDate } from '@/lib/datetime-format'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -15,6 +16,7 @@ vi.mock('../../api', () => ({
   listAPITokens: (...args: unknown[]) => listAPITokens(...(args as [])),
   createAPIToken: (...args: unknown[]) => createAPIToken(...(args as [])),
   revokeAPIToken: (id: number) => revokeAPIToken(id),
+  getAppConfig: () => Promise.resolve({}),
 }))
 
 function token(overrides: Partial<APIToken> = {}): APIToken {
@@ -32,9 +34,9 @@ function token(overrides: Partial<APIToken> = {}): APIToken {
 }
 
 // The section is collapsed by default, so every test opens it first — these
-// cover the body, not the collapsed state (AISettingsPage.test.tsx asserts that
-// it starts closed). Clicking the real header rather than forcing a prop keeps
-// the tests honest about how the body is reached.
+// cover the body (APIPage.test.tsx covers the page opening it). Clicking
+// the real header rather than forcing a prop keeps the tests honest about how
+// the body is reached.
 async function renderSection() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const result = render(
@@ -45,6 +47,13 @@ async function renderSection() {
   await userEvent.click(screen.getByRole('button', { name: /^Access keys About access/ }))
   return result
 }
+
+// A fixed today, so the fixtures' dates stay in the future or the past they were written for.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-11T12:00:00Z'))
+})
+afterEach(() => { vi.useRealTimers() })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -67,6 +76,7 @@ describe('APITokensSection', () => {
     // a global getByText would match both.
     const row = screen.getByTestId('token-row-1')
     expect(within(row).getByText('Active')).toBeInTheDocument()
+    expect(screen.getByTestId('token-status-date-1')).toHaveTextContent(`Expires ${formatDate('2027-01-01T00:00:00Z')}`)
     expect(within(row).getByText('Read only')).toBeInTheDocument()
     // Only the display fragment appears — the listing endpoint has no secret to
     // leak, and this pins that the UI never expects one.
@@ -128,13 +138,33 @@ describe('APITokensSection', () => {
     expect(createAPIToken).not.toHaveBeenCalled()
   })
 
-  it('revokes a token', async () => {
+  // Revoking cannot be undone, so the trash button asks first: Cancel keeps
+  // the key, and only the dialog's Revoke revokes it.
+  it('asks before revoking, and revokes only on confirm', async () => {
     const user = userEvent.setup()
     listAPITokens.mockResolvedValue([token({ id: 7 })])
     await renderSection()
 
     await user.click(await screen.findByTestId('revoke-token-7'))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Claude Desktop?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(revokeAPIToken).not.toHaveBeenCalled()
+
+    await user.click(screen.getByTestId('revoke-token-7'))
+    await user.click(await screen.findByTestId('revoke-token-confirm'))
     await waitFor(() => expect(revokeAPIToken).toHaveBeenCalledWith(7))
+  })
+
+  it('names the access in the same words as the connected AI tools', async () => {
+    listAPITokens.mockResolvedValue([
+      token({ id: 1, capability: 'write' }),
+      token({ id: 2, name: 'Reader', capability: 'read' }),
+    ])
+    await renderSection()
+
+    expect(await screen.findByTestId('token-row-1')).toHaveTextContent('Read and write')
+    expect(screen.getByTestId('token-row-2')).toHaveTextContent('Read only')
   })
 
   it('marks revoked and expired tokens distinctly and hides their revoke action', async () => {
@@ -148,8 +178,13 @@ describe('APITokensSection', () => {
     // An expired token is materially different from a revoked one — it can't be
     // used either, but nobody cut it off, so the distinction is worth showing.
     expect(screen.getByText('Expired')).toBeInTheDocument()
-    // Revoking a revoked token is meaningless, so the action is absent.
+    // Each says when: the revoke date, not the expiry a revoked key never reaches.
+    expect(screen.getByTestId('token-status-date-1')).toHaveTextContent(`Revoked ${formatDate('2026-08-03T00:00:00Z')}`)
+    expect(screen.getByTestId('token-status-date-2')).toHaveTextContent(`Expired ${formatDate('2026-01-01T00:00:00Z')}`)
+    // Revoking a revoked token is meaningless, so the action is absent; its
+    // slot stays, so the action column does not move.
     expect(screen.queryByTestId('revoke-token-1')).not.toBeInTheDocument()
+    expect(screen.getByTestId('token-row-1').querySelector('span.size-8[aria-hidden]')).not.toBeNull()
     expect(screen.getByTestId('revoke-token-2')).toBeInTheDocument()
   })
 })
@@ -167,5 +202,28 @@ describe('APITokensSection when loading fails', () => {
     expect(screen.queryByText('No MCP/API access keys created yet.')).not.toBeInTheDocument()
     await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('token-row-1')).toBeInTheDocument()
+  })
+})
+
+// A customer's section: open at once, read and write by default (a portal
+// request writes), and a link to the portal's API guide instead of MCP.
+describe('APITokensSection for the portal', () => {
+  it('creates a read-and-write key by default and links the portal API guide', async () => {
+    const user = userEvent.setup()
+    createAPIToken.mockResolvedValue({ token: 'eltm_pat_x', api_token: token() })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <APITokensSection portal />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('No access keys yet.')).toBeInTheDocument()
+    expect(screen.getByTestId('api-tokens-portal-guide')).toHaveAttribute('href', expect.stringContaining('/api-docs/guides/translation-portal'))
+    const name = screen.getByTestId('token-name-input')
+    expect(name).toHaveAttribute('placeholder', 'e.g. Intranet script')
+    await user.type(name, 'Intranet script')
+    await user.click(screen.getByTestId('create-token-btn'))
+    await waitFor(() => expect(createAPIToken).toHaveBeenCalled())
+    expect(createAPIToken).toHaveBeenCalledWith(expect.objectContaining({ capability: 'write' }))
   })
 })

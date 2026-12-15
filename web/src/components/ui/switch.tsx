@@ -42,7 +42,9 @@ export function Switch({
         'bg-gray-300 dark:bg-gray-700',
         'data-[checked]:bg-primary dark:data-[checked]:bg-primary',
         'outline-hidden focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-        'disabled:cursor-not-allowed disabled:opacity-50',
+        // The root is a <span>, so `disabled:` never matches; Base UI marks it
+        // with data-disabled instead.
+        'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50',
         className,
       )}
     >

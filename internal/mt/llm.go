@@ -29,6 +29,16 @@ func (e LLMEngine) Name() string { return e.EngineName }
 // and zh-tw reach the model unchanged.
 func (LLMEngine) takesAnyLanguage() {}
 
+// ParallelEngine is an engine whose batches are independent provider
+// requests, so a caller may send several at once. Only engines in this
+// package implement it.
+type ParallelEngine interface {
+	Engine
+	parallelBatches()
+}
+
+func (LLMEngine) parallelBatches() {}
+
 func (e LLMEngine) Translate(ctx context.Context, req TranslateRequest) ([]TranslateResult, error) {
 	return e.Fn(ctx, req)
 }

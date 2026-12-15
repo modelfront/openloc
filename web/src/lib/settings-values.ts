@@ -9,6 +9,10 @@ import { choicesToMap } from '../hooks/useFilterProfiles'
 // sublanguage penalty also means "auto-confirm locale variants".
 export const DEFAULT_PENALTY_PCT = 1
 
+// Mirrors the settings_profiles.reverse_penalty_pct column default: what a
+// match from a TM used in the reverse language pair is docked.
+export const DEFAULT_REVERSE_PENALTY_PCT = 5
+
 // Mirrors the settings_profiles.auto_complete column default.
 // Falling back to false would read as "auto-complete disabled" for any payload
 // that predates the column — the opposite of the shipped default.
@@ -53,10 +57,13 @@ export function projectSettingsToValues(
     fuzzyThreshold: project?.fuzzy_threshold ?? 0.75,
     sublanguagePenaltyPct: project?.sublanguage_penalty_pct ?? DEFAULT_PENALTY_PCT,
     nearExactPenaltyPct: project?.near_exact_penalty_pct ?? DEFAULT_PENALTY_PCT,
+    reversePenaltyPct: project?.reverse_penalty_pct ?? DEFAULT_REVERSE_PENALTY_PCT,
     tmLookupOrder: toTMLookupOrder(project?.tm_lookup_order),
     mtOnUpload: project?.mt_on_upload ?? false,
     tmOnUpload: project?.tm_on_upload ?? false,
     autoComplete: project?.auto_complete ?? DEFAULT_AUTO_COMPLETE,
+    tmSaveAutoApproved: project?.tm_save_auto_approved ?? false,
+    analysisBands: project?.analysis_bands ?? null,
     filterProfileIds: choicesToMap(project?.filter_profiles),
     linguistTerms: toLinguistTerms(project?.linguist_terms),
     qaProfileId: project?.qa_profile_id ?? null,

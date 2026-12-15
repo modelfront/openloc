@@ -3,9 +3,6 @@ package pipeline_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,9 +12,11 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/llmdebug"
 	"openloc/internal/metrics"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/pkg/extsdk"
 )
 
 // Token counts the fake provider reports for every call.
@@ -26,45 +25,34 @@ const (
 	stubCompletionTokens = 30
 )
 
-// usageStub is an OpenAI-shaped provider that answers each batched segment with
-// verdict(id) and reports a fixed usage block, so the test can follow tokens
-// from the provider reply to ai_usage_events.
-func usageStub(t *testing.T, verdict func(id string) string) *httptest.Server {
+// usageStub is an AI integration double that answers each batched segment
+// with verdict(id), id as the raw JSON the core sent, and reports a fixed
+// usage block, so the test can follow tokens from the reply to
+// ai_usage_events.
+func usageStub(t *testing.T, verdict func(id string) string) *testutil.FakeEngines {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req struct {
-			Messages []struct{ Role, Content string } `json:"messages"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Errorf("decode provider request: %v", err)
-		}
+	return &testutil.FakeEngines{Reply: func(_ string, in extsdk.CompleteRequest) (extsdk.CompleteResponse, error) {
 		var segs []struct {
 			ID json.RawMessage `json:"id"`
 		}
-		for _, m := range req.Messages {
-			if m.Role == "user" {
-				if err := json.Unmarshal([]byte(m.Content), &segs); err != nil {
-					t.Errorf("user message is not a segment array: %v", err)
-				}
-			}
+		if err := json.Unmarshal([]byte(in.User), &segs); err != nil {
+			t.Errorf("user message is not a segment array: %v", err)
 		}
 		objects := make([]string, len(segs))
 		for i, s := range segs {
 			objects[i] = `{"id":` + string(s.ID) + `,` + verdict(string(s.ID)) + `}`
 		}
-		content := `{"results":[` + strings.Join(objects, ",") + `]}`
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]string{"content": content}}},
-			"usage":   map[string]int{"prompt_tokens": stubPromptTokens, "completion_tokens": stubCompletionTokens},
-		})
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+		return extsdk.CompleteResponse{
+			Text:   `{"results":[` + strings.Join(objects, ",") + `]}`,
+			Finish: extsdk.FinishStop,
+			Usage:  extsdk.Usage{Input: stubPromptTokens, Output: stubCompletionTokens},
+		}, nil
+	}}
 }
 
-// aiUsageEnv is one tenant with an OpenAI connection pointing at a stub and a
-// service wired the way production wires it (ConfigureAI).
+// aiUsageEnv is one tenant with an OpenAI key and a service wired the way
+// production wires it (ConfigureAI), on an integrations double. It has no
+// fuzzy TM index: a test that assigns a TM wires one (newTMContextEnv).
 type aiUsageEnv struct {
 	pool    *pgxpool.Pool
 	q       db.Querier
@@ -74,15 +62,16 @@ type aiUsageEnv struct {
 	file    db.File
 	tr      db.Translation
 	tokenID int64
+	engines *testutil.FakeEngines // the AI calls the service made
 }
 
-func newAIUsageEnv(t *testing.T, srvURL string) *aiUsageEnv {
+func newAIUsageEnv(t *testing.T, engines *testutil.FakeEngines) *aiUsageEnv {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
-	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, nil); err != nil {
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
+	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(pool, engines)); err != nil {
 		t.Fatalf("ConfigureAI: %v", err)
 	}
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
@@ -99,9 +88,9 @@ func newAIUsageEnv(t *testing.T, srvURL string) *aiUsageEnv {
 	file := testutil.SeedFile(t, q, project.ID, "usage.txt", db.FileFormatTxt)
 	seg := testutil.SeedSegment(t, q, file.ID, "Hello world", 0)
 	tr := testutil.SeedTranslation(t, q, seg.ID, "fr", db.TranslationStatusNeedsReview)
-	tok := testutil.SeedAIVendorTokenBase(t, q, tenant.ID, "openai", "Stub", key, srvURL)
+	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "Stub", key)
 
-	return &aiUsageEnv{pool: pool, q: q, svc: svc, tenant: tenant, project: project, file: file, tr: tr, tokenID: tok.ID}
+	return &aiUsageEnv{pool: pool, q: q, svc: svc, tenant: tenant, project: project, file: file, tr: tr, tokenID: tok.ID, engines: engines}
 }
 
 // engine creates an AI engine of the given purpose whose only row routes en→fr
@@ -216,8 +205,8 @@ func assertUsage(t *testing.T, got []usageRow, engine db.AiEngine, projectID int
 // measure reads it back for that tenant only. The job rides the debug meta, as
 // the worker sets it before TranslateFile.
 func TestIntegrationAIUsage_RecordedForAIMT(t *testing.T) {
-	srv := usageStub(t, func(string) string { return `"target":"Bonjour le monde"` })
-	e := newAIUsageEnv(t, srv.URL)
+	engines := usageStub(t, func(string) string { return `"target":"Bonjour le monde"` })
+	e := newAIUsageEnv(t, engines)
 	engine := e.engine(t, "GPT translator", "mt", false)
 	testutil.SeedMTRouterForProfile(t, e.q, e.tenant.ID, e.project.SettingsProfileID, nil, &engine.ID)
 	job := testutil.SeedJob(t, e.q, e.file.ID, "fr")
@@ -242,8 +231,8 @@ func TestIntegrationAIUsage_RecordedForAIMT(t *testing.T) {
 // engine and job. A segment the engine approved as it was counts in
 // ai_engine_usage, like one it post-edited: both were sent to it.
 func TestIntegrationAIUsage_RecordedForQEStep(t *testing.T) {
-	srv := usageStub(t, func(string) string { return `"approved":true,"score":95` })
-	e := newAIUsageEnv(t, srv.URL)
+	engines := usageStub(t, func(string) string { return `"approved":true,"score":95` })
+	e := newAIUsageEnv(t, engines)
 	ctx := context.Background()
 	if _, err := e.pool.Exec(ctx,
 		`UPDATE translations SET active_text = 'Bonjour le monde', origin = 'mt' WHERE id = $1`, e.tr.ID); err != nil {

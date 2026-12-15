@@ -8,6 +8,7 @@ import (
 	"math"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/ptr"
 )
 
 // runPageSize is how many rows a job run checks and writes per batch.
@@ -35,13 +36,13 @@ func (l dbLookups) concepts(ctx context.Context, source string) []ConceptForQA {
 		SettingsProfileID: l.sc.settingsProfileID,
 		SourceLanguage:    l.sc.sourceLanguage,
 		TargetLanguage:    l.sc.targetLanguage,
-		SourceText:        source,
+		SourceText:        termLookupText(source),
 		ProjectDomain:     l.sc.projectDomain,
 	})
 	if err != nil {
 		return nil
 	}
-	return ConceptsFromLookupRows(rows)
+	return ConceptsFromLookupRows(rows, l.sc.matchDomain)
 }
 
 func (l dbLookups) otherTargets(ctx context.Context, translationID int64, source string) []string {
@@ -90,11 +91,13 @@ type qaRow struct {
 	id                     int64
 	source, target         string
 	sourceRich, targetRich string
+	// maxLength is the segment's limit from the file; 0 when it has none.
+	maxLength int
 }
 
 // loadRunTerms loads the glossary once for a run, when a rule needs it.
 func (s *Service) loadRunTerms(ctx context.Context, js jobScope) (*termIndex, error) {
-	if !js.rs.enabled("terminology") && !js.rs.enabled("forbidden_terms") {
+	if !js.rs.usesTerms() {
 		return nil, nil
 	}
 	rows, err := s.queries.ListSettingsTermsForQA(ctx, db.ListSettingsTermsForQAParams{
@@ -106,18 +109,22 @@ func (s *Service) loadRunTerms(ctx context.Context, js jobScope) (*termIndex, er
 	if err != nil {
 		return nil, fmt.Errorf("load terms: %w", err)
 	}
-	return newTermIndex(rows), nil
+	return newTermIndex(rows, js.sc.matchDomain), nil
 }
 
-// runJobPages checks every row of the job, one page at a time, with the
-// run's terms (loadRunTerms).
+// runJobPages checks every row of the job inside js.scope, one page at a
+// time, with the run's terms (loadRunTerms). A run kept to view tasks checks
+// a page's rows they hold; the next page starts after the page's last row,
+// held or not, so a page holding none never ends the run.
 func (s *Service) runJobPages(ctx context.Context, job db.Job, js jobScope, terms *termIndex) (JobRunResult, error) {
 	var result JobRunResult
+	scope := js.scope.JSON()
 	afterPos, afterSub, afterSeg := int32(math.MinInt32), int32(0), int64(0)
 	for {
 		page, err := s.queries.ListTranslationsForQAPage(ctx, db.ListTranslationsForQAPageParams{
 			FileID: job.FileID, TargetLanguage: job.TargetLanguage,
 			AfterPosition: afterPos, AfterSubPosition: afterSub, AfterSegmentID: afterSeg, PageSize: runPageSize,
+			Scope: scope, ViewTaskIds: js.viewTasks,
 		})
 		if err != nil {
 			return result, fmt.Errorf("list translations: %w", err)
@@ -125,15 +132,19 @@ func (s *Service) runJobPages(ctx context.Context, job db.Job, js jobScope, term
 		if len(page) == 0 {
 			return result, nil
 		}
-		rows := make([]qaRow, len(page))
-		for i, p := range page {
-			rows[i] = qaRow{id: p.TranslationID, source: p.SourceText, target: p.TargetText,
-				sourceRich: p.SourceRichText, targetRich: p.TargetRichText}
+		rows := make([]qaRow, 0, len(page))
+		for _, p := range page {
+			if p.Held {
+				rows = append(rows, qaRow{id: p.TranslationID, source: p.SourceText, target: p.TargetText,
+					sourceRich: p.SourceRichText, targetRich: p.TargetRichText, maxLength: int(ptr.Deref(p.MaxLength))})
+			}
 		}
-		n, err := s.runRows(ctx, js, terms, rows)
-		result.Findings += n
-		if err != nil {
-			return result, err
+		if len(rows) > 0 {
+			n, err := s.runRows(ctx, js, terms, rows)
+			result.Findings += n
+			if err != nil {
+				return result, err
+			}
 		}
 		last := page[len(page)-1]
 		afterPos, afterSub, afterSeg = last.Position, last.SubPosition, last.SegmentID
@@ -172,7 +183,7 @@ func (s *Service) runRows(ctx context.Context, js jobScope, terms *termIndex, ro
 	var w issueWrite
 	findings := 0
 	for _, r := range rows {
-		issues := s.checkSegment(ctx, js.rs, js.sc, lk, r.id, r.source, r.target, r.sourceRich, r.targetRich)
+		issues := s.checkSegment(ctx, js.rs, js.sc, lk, r)
 		if len(issues) == 0 && !hadFindings[r.id] {
 			continue
 		}

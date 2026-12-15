@@ -13,12 +13,13 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationJobCarriesFileInlineHTML(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "JobInlineHTML")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@job-inline.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Inline HTML jobs", "en", []string{"fr"})

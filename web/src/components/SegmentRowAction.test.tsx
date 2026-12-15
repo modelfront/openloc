@@ -13,7 +13,7 @@ describe('SegmentRowAction', () => {
   it('says why it is disabled, and does nothing on a click', async () => {
     const onClick = vi.fn()
     render(
-      <SegmentRowAction onClick={onClick} disabled disabledReason="First click in the source text." title="Split">
+      <SegmentRowAction onClick={onClick} disabled disabledReason="First click in the source text." tooltip="Split">
         ✂ Split
       </SegmentRowAction>,
     )

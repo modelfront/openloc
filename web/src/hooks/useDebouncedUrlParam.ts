@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
+/** How long after the last keystroke the URL is written, unless a caller says otherwise. */
+export const URL_PARAM_DEBOUNCE_MS = 300
+
 /**
  * A text input backed by one URL query param, written `delay` ms after the last
  * keystroke — the search box of a URL-backed list. Returns `[value, setValue]`
@@ -20,7 +23,7 @@ import { useSearchParams } from 'react-router-dom'
  * and `prev` can be a stale snapshot, so a no-op write on mount pulls back a
  * page that another component (a guided tour) just left.
  */
-export function useDebouncedUrlParam(key: string, delay = 300, resetKeys: readonly string[] = []) {
+export function useDebouncedUrlParam(key: string, delay = URL_PARAM_DEBOUNCE_MS, resetKeys: readonly string[] = []) {
   const [params, setParams] = useSearchParams()
   const urlValue = params.get(key) ?? ''
   const [value, setValue] = useState(urlValue)

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"openloc/internal/auth"
+	"openloc/internal/pipeline"
 )
 
 func TestDecide(t *testing.T) {
@@ -22,6 +23,10 @@ func TestDecide(t *testing.T) {
 		{name: "no workflow", st: State{}, role: auth.RoleLinguist, want: allow},
 		{name: "in progress, linguist", st: inProgress, role: auth.RoleLinguist, want: allow},
 		{name: "in progress, manager", st: inProgress, role: auth.RoleProjectManager, want: allow},
+		{name: "a customer waits while the team works the task", st: inProgress, role: auth.RoleCustomer, wantErr: CodeTaskWithTeam},
+		{name: "a customer edits the task their edit reopened",
+			st:   with(inProgress, func(s *State) { s.JobCurrentStep = pipeline.ReopenedStepLabel }),
+			role: auth.RoleCustomer, want: allow},
 		{name: "pre-translation running on a hybrid step stays editable",
 			st:   with(inProgress, func(s *State) { s.ActiveIsAIStep = true; s.JobCurrentStep = "Running TM lookup + MT" }),
 			role: auth.RoleLinguist, want: allow},

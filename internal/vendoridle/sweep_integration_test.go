@@ -81,7 +81,7 @@ func TestIntegrationSweep(t *testing.T) {
 	age(t, pool, client.ID, clientOwner.ID, 400, -1)
 
 	outbox := notification.NewOutbox(100)
-	sweeper := vendoridle.New(q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com")
+	sweeper := vendoridle.New(pool, q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com")
 	if err := sweeper.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestIntegrationSweep_FailedWarningRetries(t *testing.T) {
 	ling := testutil.SeedUserWithRole(t, q, vendor.ID, "ling@acme.test", "pw", "linguist")
 	age(t, pool, vendor.ID, ling.ID, 100, -1)
 
-	if err := vendoridle.New(q, failingSender{}, "https://app.example.com").Sweep(ctx); err != nil {
+	if err := vendoridle.New(pool, q, failingSender{}, "https://app.example.com").Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
 	if got := stateOf(t, pool, vendor.ID, ling.ID); got != (state{}) {
@@ -148,7 +148,7 @@ func TestIntegrationSweep_FailedWarningRetries(t *testing.T) {
 	}
 
 	outbox := notification.NewOutbox(10)
-	if err := vendoridle.New(q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com").Sweep(ctx); err != nil {
+	if err := vendoridle.New(pool, q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com").Sweep(ctx); err != nil {
 		t.Fatalf("second Sweep: %v", err)
 	}
 	if n := len(outbox.For(ling.Email)); n != 1 {
@@ -186,7 +186,7 @@ func TestIntegrationSweep_FailingBatchStops(t *testing.T) {
 	}
 
 	sender := &countingSender{}
-	sweeper := vendoridle.New(q, sender, "https://app.example.com")
+	sweeper := vendoridle.New(pool, q, sender, "https://app.example.com")
 	sweeper.SetBatch(2)
 	if err := sweeper.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
@@ -235,7 +235,7 @@ func TestIntegrationSweep_CancelledMidBatch(t *testing.T) {
 	}
 
 	sender := &cancellingSender{cancel: cancel}
-	if err := vendoridle.New(q, sender, "https://app.example.com").Sweep(ctx); !errors.Is(err, context.Canceled) {
+	if err := vendoridle.New(pool, q, sender, "https://app.example.com").Sweep(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Sweep = %v, want the cancellation", err)
 	}
 	if len(sender.sent) != 1 {
@@ -267,7 +267,7 @@ func TestIntegrationSweep_SkipsInactiveClient(t *testing.T) {
 	}
 
 	outbox := notification.NewOutbox(10)
-	sweeper := vendoridle.New(q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com")
+	sweeper := vendoridle.New(pool, q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com")
 	if err := sweeper.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
@@ -315,7 +315,7 @@ func TestIntegrationSweep_SkipsSuspendedVendor(t *testing.T) {
 	if _, err := q.SetTenantStatus(ctx, db.SetTenantStatusParams{ID: vendor.ID, Status: "suspended"}); err != nil {
 		t.Fatalf("suspend vendor: %v", err)
 	}
-	if err := vendoridle.New(q, &notification.ConsoleSender{}, "https://app.example.com").Sweep(ctx); err != nil {
+	if err := vendoridle.New(pool, q, &notification.ConsoleSender{}, "https://app.example.com").Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
 	if got := stateOf(t, pool, vendor.ID, late.ID); got != (state{}) {
@@ -350,7 +350,7 @@ func TestIntegrationSweep_UnsentClaimExpires(t *testing.T) {
 	claim(fresh, 5*time.Minute)  // another sweep is sending it right now
 
 	outbox := notification.NewOutbox(10)
-	if err := vendoridle.New(q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com").Sweep(ctx); err != nil {
+	if err := vendoridle.New(pool, q, &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}, "https://app.example.com").Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
 	if got := stateOf(t, pool, vendor.ID, stale.ID); got != (state{warned: true}) {
@@ -393,7 +393,7 @@ func TestIntegrationSweep_UseDuringSendWithdraws(t *testing.T) {
 	age(t, pool, vendor.ID, ling.ID, 85, -1)
 
 	sender := usingSender{q: q, tenantID: vendor.ID, userID: ling.ID}
-	if err := vendoridle.New(q, sender, "https://app.example.com").Sweep(ctx); err != nil {
+	if err := vendoridle.New(pool, q, sender, "https://app.example.com").Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
 	if got := stateOf(t, pool, vendor.ID, ling.ID); got != (state{}) {
@@ -427,7 +427,7 @@ func TestIntegrationSweep_FailedMarkReleasesRest(t *testing.T) {
 
 	outbox := notification.NewOutbox(10)
 	sender := &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: outbox}
-	if err := vendoridle.New(failingMark{q}, sender, "https://app.example.com").Sweep(ctx); err == nil {
+	if err := vendoridle.New(pool, failingMark{q}, sender, "https://app.example.com").Sweep(ctx); err == nil {
 		t.Fatal("Sweep = nil, want the mark failure")
 	}
 	emailed := 0
@@ -447,25 +447,34 @@ func TestIntegrationSweep_FailedMarkReleasesRest(t *testing.T) {
 }
 
 // The disable step checks on its own that the vendor org and its client are
-// approved, whatever ran before it: a member past the warning of a suspended
-// vendor org, or of a suspended client's vendor, is not disabled.
+// approved and on, whatever ran before it: a member past the warning of a
+// suspended vendor org, of a suspended client's vendor, or of a vendor org
+// its client turned off, is not disabled.
 func TestIntegrationDisableSkipsUnapproved(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	for _, suspend := range []string{"vendor", "client"} {
+	for _, suspend := range []string{"vendor", "client", "turned off"} {
 		t.Run(suspend, func(t *testing.T) {
 			client := testutil.SeedTenant(t, q, "Client of "+suspend)
 			vendor := testutil.SeedVendorTenant(t, q, client.ID, "Vendors of "+suspend)
 			late := testutil.SeedUserWithRole(t, q, vendor.ID, "late-"+suspend+"@acme.test", "pw", "linguist")
 			age(t, pool, vendor.ID, late.ID, 95, 8)
-			target := vendor.ID
-			if suspend == "client" {
-				target = client.ID
-			}
-			if _, err := q.SetTenantStatus(ctx, db.SetTenantStatusParams{ID: target, Status: "suspended"}); err != nil {
-				t.Fatalf("suspend: %v", err)
+			switch suspend {
+			case "turned off":
+				// The client turned the vendor org off (offboarding).
+				if _, err := pool.Exec(ctx, `UPDATE tenants SET vendor_disabled_at = now() WHERE id = $1`, vendor.ID); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				target := vendor.ID
+				if suspend == "client" {
+					target = client.ID
+				}
+				if _, err := q.SetTenantStatus(ctx, db.SetTenantStatusParams{ID: target, Status: "suspended"}); err != nil {
+					t.Fatalf("suspend: %v", err)
+				}
 			}
 			n, err := q.DisableInactiveVendorMemberships(ctx, db.DisableInactiveVendorMembershipsParams{
 				UnusedSince:  pgtype.Timestamptz{Time: time.Now().Add(-vendoridle.InactiveAfter), Valid: true},
@@ -475,8 +484,8 @@ func TestIntegrationDisableSkipsUnapproved(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DisableInactiveVendorMemberships: %v", err)
 			}
-			if n != 0 {
-				t.Errorf("disabled %d memberships, want none", n)
+			if len(n) != 0 {
+				t.Errorf("disabled %d memberships, want none", len(n))
 			}
 			if got := stateOf(t, pool, vendor.ID, late.ID); got != (state{warned: true}) {
 				t.Errorf("late: %+v, want still warned, not disabled", got)

@@ -105,6 +105,7 @@ export default function TMProfileDetail() {
               fuzzyThreshold: profile.fuzzy_threshold,
               sublanguagePenaltyPct: profile.sublanguage_penalty_pct,
               nearExactPenaltyPct: profile.near_exact_penalty_pct,
+              reversePenaltyPct: profile.reverse_penalty_pct,
             }}
             isCreate={false}
             onCommit={u => patch(u, describeScoringSave(u) ?? 'Saved', SCORING_SAVED_TOAST_ID)}

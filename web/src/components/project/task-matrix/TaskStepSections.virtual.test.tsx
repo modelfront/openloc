@@ -9,6 +9,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 import { ProjectTasksTab } from './ProjectTasksTab'
 import { makeJob } from '@/test/fixtures/job'
+import { mockVirtualViewport } from '@/test/virtual-viewport'
 
 vi.mock('@/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api')>(),
@@ -22,11 +23,8 @@ afterEach(() => {
 })
 
 function renderJobs(count: number) {
-  // jsdom has no layout: give every box (the page's scroller among them) a
-  // 600px viewport.
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
-    { top: 0, left: 0, right: 1000, bottom: 600, width: 1000, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect)
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600)
+  // Every box, the page's scroller among them, gets a 600px viewport.
+  mockVirtualViewport(1000, 600)
   const jobs = Array.from({ length: count }, (_, i) =>
     makeJob({ id: i + 1, file_id: i + 1, file_name: `file-${i + 1}.txt`, target_language: 'de', workflow_step: undefined }))
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

@@ -178,7 +178,7 @@ func TestIntegrationTMPhase_EmitsHistoryAndUpdatesLineage_Fuzzy(t *testing.T) {
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetTMSearch(tmSearchForPipeline(t, pool))
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseTM: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestIntegrationTMPhase_FuzzyPercentMatchesScorerNotPgTrgm(t *testing.T) {
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetTMSearch(tmSearchForPipeline(t, pool))
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseTM: true}); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}

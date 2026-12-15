@@ -49,6 +49,19 @@ export interface ClientActionPayload {
   playbook?: string;
   /** ask_screenshot, ask_repeat: why the assistant asks, shown by the button. */
   reason?: string;
+  /** suggest_models: the models offered for filing an issue report. */
+  models?: ChatModelOption[];
+}
+
+/**
+ * One button of a model offer: a click sends `reply` on model `id`. `keep`
+ * is the button that stays on the current model.
+ */
+export interface ChatModelOption {
+  id: string;
+  label: string;
+  reply: string;
+  keep?: boolean;
 }
 
 export interface TourStep {
@@ -159,7 +172,8 @@ export const confirmChatAction = (body: {
 export interface ChatStreamHandlers {
   onText: (delta: string) => void;
   onToolStart: (tool: string) => void;
-  onToolEnd: (tool: string, ok: boolean) => void;
+  /** `wrote`: the tool changed data (an MCP write that succeeded). */
+  onToolEnd: (tool: string, ok: boolean, wrote: boolean) => void;
   /** The stream opened in this conversation, which already holds the message. */
   onStart?: (info: { conversation_id: number }) => void;
   onDone: (info: { conversation_id: number }) => void;
@@ -212,11 +226,16 @@ function responseError(res: Response, body: unknown): ApiError {
   return new ApiError(res.status, errorMessageFromBody(body, 'The server could not answer. Try again.'), body);
 }
 
-/** Thrown on HTTP 412: no API key is connected for the chat model's provider. */
+/**
+ * Thrown on HTTP 412: no API key is connected for the chat model's provider.
+ * notice is set when the trial AI credit was on and is used up or ended.
+ */
 export class NoClaudeKeyError extends Error {
-  constructor() {
+  readonly notice?: string;
+  constructor(notice?: string) {
     super('no Claude API key configured');
     this.name = 'NoClaudeKeyError';
+    this.notice = notice;
   }
 }
 
@@ -268,7 +287,11 @@ export async function sendChatMessage(
     return;
   }
 
-  if (res.status === 412) throw new NoClaudeKeyError();
+  if (res.status === 412) {
+    const body = await res.json().catch(() => ({}));
+    const trialCredit = String((body as { error?: { code?: string } })?.error?.code ?? '').startsWith('trial_ai_credit');
+    throw new NoClaudeKeyError(trialCredit ? errorMessageFromBody(body, '') : undefined);
+  }
   if (!res.ok) throw responseError(res, await res.json().catch(() => ({})));
   if (!res.body) throw new Error('streaming not supported');
 
@@ -340,7 +363,7 @@ export function dispatchFrame(frame: string, handlers: ChatStreamHandlers): void
       handlers.onToolStart((payload.tool as string) ?? '');
       break;
     case 'tool_end':
-      handlers.onToolEnd((payload.tool as string) ?? '', Boolean(payload.ok));
+      handlers.onToolEnd((payload.tool as string) ?? '', Boolean(payload.ok), Boolean(payload.write));
       break;
     case 'start':
       handlers.onStart?.({ conversation_id: Number(payload.conversation_id) });
@@ -366,6 +389,7 @@ export function dispatchFrame(frame: string, handlers: ChatStreamHandlers): void
         replies: payload.replies as string[] | undefined,
         playbook: payload.playbook as string | undefined,
         reason: payload.reason as string | undefined,
+        models: payload.models as ChatModelOption[] | undefined,
       });
       break;
   }
@@ -407,3 +431,14 @@ export interface ChatModelInfo {
 
 export const listChatModels = () =>
   request<{ data: ChatModelInfo[] }>('/chat/models').then(r => r.data);
+
+export interface AssistantStatus {
+  /** The organization's assistant has a key of its own, or runs on the trial AI credit. */
+  assistant_ready: boolean;
+  /** Every Assistant provider, in picker order, and whether the organization holds a key for it.
+   *  Missing from an older server's answer during a deploy. */
+  providers?: { provider: string; has_key: boolean }[];
+}
+
+export const getAssistantStatus = () =>
+  request<{ data: AssistantStatus }>('/chat/ready').then(r => r.data);

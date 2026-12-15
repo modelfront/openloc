@@ -12,7 +12,7 @@ export function UploadFilterProfileRows({ picks }: { picks: UploadFilterPick[] }
   if (picks.length === 0) return null
   return (
     <div className="space-y-1.5" data-testid="upload-filter-profiles">
-      <h3 className="text-sm font-medium">Filter profile</h3>
+      <h3 className="text-sm font-medium">File configuration</h3>
       {/* A big batch scrolls here, so the dialog's buttons stay on screen. */}
       <TooltipProvider delay={200}>
         <div className="max-h-[30vh] space-y-1.5 overflow-y-auto">
@@ -26,7 +26,7 @@ export function UploadFilterProfileRows({ picks }: { picks: UploadFilterPick[] }
                 placeholder="Loading…"
                 disabled={p.profiles.length === 0}
                 className="w-48 shrink-0"
-                aria-label={`${FILTER_FORMAT_LABELS[p.format]} filter profile of ${p.file.name}`}
+                aria-label={`${FILTER_FORMAT_LABELS[p.format]} file configuration of ${p.file.name}`}
                 data-testid={`upload-filter-${p.file.name}`}
               />
             </div>

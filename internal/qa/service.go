@@ -9,7 +9,9 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
+	"openloc/internal/parser"
 	"openloc/internal/ptr"
+	"openloc/internal/termdomain"
 )
 
 // Service exposes QA computation to other packages without leaking the
@@ -100,20 +102,14 @@ func (r CheckResult) HasErrors() bool {
 
 // ConceptsFromLookupRows groups flat terminology lookup rows (each carrying
 // concept_id + the target term's status) into per-concept QA units — the one
-// place flat rows become concepts.
-func ConceptsFromLookupRows(rows []db.LookupSettingsTermsRow) []ConceptForQA {
+// place flat rows become concepts. matchDomain applies the terminology rule's
+// Match term domain option (scopeTermRows).
+func ConceptsFromLookupRows(rows []db.LookupSettingsTermsRow, matchDomain bool) []ConceptForQA {
 	trs := make([]TermRow, len(rows))
 	for i, r := range rows {
-		trs[i] = TermRow{
-			ConceptID:    r.ConceptID,
-			Domain:       r.Domain,
-			SourceTerm:   r.SourceTerm,
-			TargetTerm:   r.TargetTerm,
-			Status:       r.Status,
-			SourceStatus: r.SourceStatus,
-		}
+		trs[i] = termRowFromLookup(r)
 	}
-	return GroupConcepts(trs)
+	return GroupConcepts(scopeTermRows(trs, matchDomain))
 }
 
 // ruleSet is the enabled subset of a QA profile for one target language:
@@ -125,6 +121,8 @@ type ruleSet struct {
 	regex    []regexRule
 	// numberFormat is the number_format rule's parsed config, when the rule is on.
 	numberFormat NumberFormatConfig
+	// matchDomain is the terminology rule's Match term domain option.
+	matchDomain bool
 }
 
 func (rs ruleSet) empty() bool { return len(rs.severity) == 0 && len(rs.regex) == 0 }
@@ -152,6 +150,9 @@ func (s *Service) loadRules(ctx context.Context, qaProfileID int64, targetLangua
 				logging.Warn(ctx, err, "number_format config malformed; using defaults", "qa-number-format-config-malformed", logging.QAProfileID(qaProfileID))
 			}
 		}
+		if rule.CheckType == termdomain.CheckType {
+			rs.matchDomain = termdomain.ParseConfig(ctx, rule.Config).MatchDomain
+		}
 		if rule.CheckType == RegexCheckType {
 			rr, err := compileRegexRule(rule)
 			if err != nil {
@@ -178,15 +179,20 @@ type segmentScope struct {
 	settingsProfileID int64
 	sourceLanguage    string
 	targetLanguage    string
-	projectDomain     string
+	// projectDomain is the project's Domain label value; matchDomain is the
+	// terminology rule's Match term domain option.
+	projectDomain string
+	matchDomain   bool
 }
 
-// checkSegment runs the pure checks for one segment. The glossary concepts
-// (when terminology or forbidden_terms is enabled — either rule needs them)
-// and the sibling targets for the consistency check come from lk.
-func (s *Service) checkSegment(ctx context.Context, rs ruleSet, sc segmentScope, lk segmentLookups, translationID int64, source, target, sourceRich, targetRich string) []Issue {
+// checkSegment runs the pure checks for one segment: r's target against its
+// source and its limit from the file. The glossary concepts (when terminology
+// or forbidden_terms is enabled — either rule needs them) and the sibling
+// targets for the consistency check come from lk.
+func (s *Service) checkSegment(ctx context.Context, rs ruleSet, sc segmentScope, lk segmentLookups, r qaRow) []Issue {
+	translationID, source, target, sourceRich, targetRich := r.id, r.source, r.target, r.sourceRich, r.targetRich
 	var concepts []ConceptForQA
-	if rs.enabled("terminology") || rs.enabled("forbidden_terms") {
+	if rs.usesTerms() {
 		concepts = lk.concepts(ctx, source)
 	}
 
@@ -201,7 +207,13 @@ func (s *Service) checkSegment(ctx context.Context, rs ruleSet, sc segmentScope,
 		SourceLanguage: sc.sourceLanguage,
 		TargetLanguage: sc.targetLanguage,
 		NumberFormat:   rs.numberFormat,
+		ProjectDomain:  sc.projectDomain,
+		MaxLength:      r.maxLength,
 	})
+	// A tag-only segment has no text for consistency or regex rules to read.
+	if parser.TagOnly(source, sourceRich) {
+		return issues
+	}
 
 	if sev, ok := rs.severity["consistency"]; ok {
 		if issue := CheckConsistency(target, lk.otherTargets(ctx, translationID, source), sev); issue != nil {
@@ -302,14 +314,23 @@ func (s *Service) CheckTranslationProposal(ctx context.Context, params CheckProp
 	// this transactional moment). Source comes from the segment record
 	// (server-trusted) so a client can't fabricate a "clean source"
 	// that hides errors.
+	domain, err := s.termProjectDomain(ctx, rs, params.TenantID, project.ID)
+	if err != nil {
+		return CheckResult{}, err
+	}
 	sc := segmentScope{
 		fileID:            file.ID,
 		settingsProfileID: project.SettingsProfileID,
 		sourceLanguage:    project.SourceLanguage,
 		targetLanguage:    tr.TargetLanguage,
-		projectDomain:     ptr.Deref(project.Domain),
+		projectDomain:     domain,
+		matchDomain:       rs.matchDomain,
 	}
-	issues := s.checkSegment(ctx, rs, sc, dbLookups{s: s, sc: sc}, tr.ID, seg.SourceText, params.ProposedText, ptr.Deref(seg.SourceRichText), params.ProposedRichText)
+	issues := s.checkSegment(ctx, rs, sc, dbLookups{s: s, sc: sc}, qaRow{
+		id: tr.ID, source: seg.SourceText, target: params.ProposedText,
+		sourceRich: ptr.Deref(seg.SourceRichText), targetRich: params.ProposedRichText,
+		maxLength: int(ptr.Deref(seg.MaxLength)),
+	})
 
 	// Step 5: carry over ignore state from the stored findings.
 	stored, err := s.queries.ListQAResultsForTranslation(ctx, tr.ID)
@@ -387,19 +408,22 @@ func (s *Service) RunAndPersistTranslation(ctx context.Context, translationID, t
 type JobRunResult struct {
 	// Findings is the number of qa_results rows written, ignored ones included.
 	Findings int
+	// Excluded is the number of rows the run's scope left out.
+	Excluded int
 	// NoRules is true when the QA profile has no enabled rule; the run then
-	// clears every finding of the job and writes nothing.
+	// clears every finding of the rows in scope and writes nothing.
 	NoRules bool
 }
 
-// RunAndPersistJob runs every enabled check on every segment of a job and
+// RunAndPersistJob runs every enabled check on every segment of a job inside
+// the run's scope — override for a one-off run, else the QA profile's — and
 // persists the findings. Shared by POST /api/jobs/{id}/run-qa and the MCP
 // openloc_run_qa tool.
 //
 // Tenant isolation: GetJobTenant is the guard; the follow-up reads run on ids
 // it returned, never on the caller's job id directly. Returns ErrNoQAProfile
 // when the project has no QA profile.
-func (s *Service) RunAndPersistJob(ctx context.Context, jobID, tenantID int64) (JobRunResult, error) {
+func (s *Service) RunAndPersistJob(ctx context.Context, jobID, tenantID int64, override *Scope) (JobRunResult, error) {
 	job, err := s.queries.GetJobTenant(ctx, db.GetJobTenantParams{ID: jobID, TenantID: tenantID})
 	if err != nil {
 		return JobRunResult{}, fmt.Errorf("get job: %w", err)
@@ -412,24 +436,5 @@ func (s *Service) RunAndPersistJob(ctx context.Context, jobID, tenantID int64) (
 	if !js.profileAssigned {
 		return JobRunResult{}, ErrNoQAProfile
 	}
-	rs := js.rs
-
-	// With no enabled rules there are no findings to keep, so a full clear is
-	// the honest state — otherwise the previous run's issues would outlive the
-	// rules that produced them.
-	if rs.empty() {
-		if err := s.queries.DeleteQAResultsForJob(ctx, db.DeleteQAResultsForJobParams{
-			FileID:         job.FileID,
-			TargetLanguage: job.TargetLanguage,
-		}); err != nil {
-			return JobRunResult{}, fmt.Errorf("clear QA results: %w", err)
-		}
-		return JobRunResult{NoRules: true}, nil
-	}
-
-	terms, err := s.loadRunTerms(ctx, js)
-	if err != nil {
-		return JobRunResult{}, err
-	}
-	return s.runJobPages(ctx, job, js, terms)
+	return s.runWholeJob(ctx, job, js, override, func() (*termIndex, error) { return s.loadRunTerms(ctx, js) })
 }

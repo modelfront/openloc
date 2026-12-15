@@ -11,6 +11,7 @@ import (
 
 	"openloc/internal/auth"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // When the database cannot answer, a signed-in request gets 503, never the 401
@@ -32,7 +33,7 @@ func TestIntegrationAuthDatabaseFailureIsNotUnauthorized(t *testing.T) {
 	}
 	session := testutil.TestJWT(user.ID, tenant.ID)
 
-	live := testutil.NewTestRouter(pool)
+	live := apptest.NewTestRouter(pool)
 	if code := get(live, "/api/projects", session); code != http.StatusOK {
 		t.Fatalf("session on a live database: %d", code)
 	}
@@ -47,7 +48,7 @@ func TestIntegrationAuthDatabaseFailureIsNotUnauthorized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broken := testutil.NewTestRouter(down)
+	broken := apptest.NewTestRouter(down)
 	down.Close()
 	if code := get(broken, "/api/projects", session); code != http.StatusServiceUnavailable {
 		t.Errorf("session while the database is down: %d, want 503", code)

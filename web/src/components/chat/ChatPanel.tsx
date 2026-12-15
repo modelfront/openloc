@@ -3,21 +3,25 @@
 // → React elements, no raw HTML pass-through — the no-dangerouslySetInnerHTML
 // rule holds by construction).
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { X, Send, Square, Plus, Minus } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Minus, Send, Square, SquarePen, Maximize2, Minimize2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import {
   sendChatMessage,
   NoClaudeKeyError,
   attachmentNote,
+  type ChatModelOption,
   type ChatUpload,
 } from '../../api'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ModelPicker, ProviderLogo, useStoredModel } from './ModelPicker'
+import { ModelPicker, useStoredModel } from './ModelPicker'
 import { useStoredState } from '@/hooks/useStoredState'
-import { listChatModels, listChatMessages } from '../../api'
+import { getMe, listChatModels, listChatMessages } from '../../api'
+import { trialCreditEndedNotice, trialCreditOffer } from '@/api/trial-ai-credit'
 import { queryKeys } from '../../lib/query-keys'
+import { useAssistantStatus } from '@/hooks/useAssistantStatus'
+import { isAdminRole, isVendorOrg } from '../../lib/roles'
 import { CHAT_CLOSE_EVENT, CHAT_OPEN_EVENT, CHAT_PROMPT_EVENT, type ChatPromptDetail } from '../../lib/chat-bus'
 import type { ConfirmState } from './ConfirmAction'
 import { MessageBubble, type DisplayMessage } from './ChatMessageBubble'
@@ -26,7 +30,9 @@ import { ModePicker } from './ModePicker'
 import { ChatAttachButton, ChatAttachmentChips, MAX_CHAT_ATTACHMENTS, useChatUploads } from './ChatAttachments'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { refreshTrialAICreditAfterTurn, useTrialAICredit } from '@/hooks/useTrialAICredit'
 import { FileDropOverlay } from '@/components/ui/file-drop-overlay'
+import { VerticalDivider } from '@/components/ui/vertical-divider'
 import { useChatPanelSize } from './useChatPanelSize'
 import { loadActiveConversation, saveActiveConversation, toDisplayMessages } from './chat-history'
 import { ApiError } from '../../api/request'
@@ -37,18 +43,25 @@ import { reportSendFailure } from './chat-send-failure'
 import { siteLink, useAppConfig } from '@/pages/docs/DocsHost'
 import { ChatReplies } from './ChatReplies'
 import { ChatEmptyState } from './ChatEmptyState'
-import { ChatLauncher, ChatModeBadge, chatWindowClassName } from './ChatLauncher'
-import { TextLink } from '@/components/ui/text-link'
+import { ChatLauncher, ChatTitleBar, chatWindowClassName } from './ChatLauncher'
+import { drivesChat, vendorName } from '@/components/ai/vendor-catalog'
+import { assistantRowId, TRIAL_CREDIT_PATH } from '@/lib/integrations'
+import { withArticle } from '@/lib/plural'
+import { isComposingKey } from '@/lib/ime'
+import { Hint } from '@/components/ui/tooltip'
 
 
 
+
+const PROVIDER_STORAGE_KEY = 'openloc-chat-provider'
 
 export function ChatPanel() {
-  // Three states: closed unmounts the window (history discarded — × means
-  // "done with this"); minimized keeps it MOUNTED but hidden, so history,
-  // the conversation thread, and even an in-flight stream all survive and
-  // the user can pop back into the same conversation.
+  // Three states. minimized (the X button) keeps the window MOUNTED but
+  // hidden, so history, the conversation thread and even an in-flight stream
+  // survive and the user pops back into the same conversation. closed
+  // unmounts it; only the no-key message's Integrations link does that.
   const [state, setState] = useState<'closed' | 'open' | 'minimized'>('closed')
+  const queryClient = useQueryClient()
   // Model selection lives HERE, not in the window: the launcher must show the
   // current provider's logo even while the window is minimized or closed.
   const [model, setModel] = useStoredModel()
@@ -58,8 +71,16 @@ export function ChatPanel() {
     staleTime: 5 * 60_000,
   })
   const current = models?.find(m => m.id === model) ?? models?.find(m => m.default)
-  const provider = current?.provider ?? 'claude'
-  const anySelectable = models?.some(m => m.selectable) ?? true
+  // The provider of the last model the menu showed, so the no-key message
+  // names it once no key lists a model.
+  const [lastProvider, setLastProvider] = useStoredState<string>(PROVIDER_STORAGE_KEY, stored => (stored && drivesChat(stored) ? stored : ''), { raw: true })
+  useEffect(() => {
+    if (current?.provider) setLastProvider(current.provider)
+  }, [current?.provider, setLastProvider])
+  const provider = current?.provider ?? (lastProvider || 'claude')
+  // The server's answer, not the model rows: a key that lists no models still answers.
+  const ready = useAssistantStatus().data?.assistant_ready
+  const keyless = ready === false
   // Prompt cards (chat-bus): open the window with the prompt prefilled. The
   // seq makes consecutive clicks of the SAME card re-apply the prefill.
   const [pendingPrompt, setPendingPrompt] = useState<{ text?: string; hint?: string; seq: number } | null>(null)
@@ -83,14 +104,18 @@ export function ChatPanel() {
       window.removeEventListener(CHAT_CLOSE_EVENT, onClose)
     }
   }, [])
+  // However the window opens (button, prompt card, tour): a key added
+  // elsewhere since the answer came in shows, so ask again.
+  useEffect(() => {
+    if (state === 'open' && keyless) void queryClient.invalidateQueries({ queryKey: queryKeys.chat.ready })
+  }, [state, keyless, queryClient])
 
   return (
     <>
       {/* Launcher — fixed so it survives page scrolling and route changes. */}
       {state !== 'open' && (
         <ChatLauncher
-          provider={provider}
-          muted={!anySelectable}
+          provider={keyless ? undefined : provider}
           title={state === 'minimized' ? 'Continue the conversation' : 'Ask the assistant'}
           onOpen={() => setState('open')}
         />
@@ -102,7 +127,7 @@ export function ChatPanel() {
           model={model}
           onSelectModel={setModel}
           provider={provider}
-          modelLabel={current?.label ?? 'Assistant'}
+          keyless={keyless}
           onMinimize={() => setState('minimized')}
           onClose={() => setState('closed')}
         />
@@ -118,7 +143,7 @@ const STALL_TIMEOUT_MS = 60_000
 // conversation, so this short message is enough for the assistant to answer it.
 const RETRY_REPLY = 'Try again'
 
-function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, modelLabel, onMinimize, onClose }: { hidden: boolean; pendingPrompt: { text?: string; hint?: string; seq: number } | null; model: string; onSelectModel: (m: string) => void; provider: string; modelLabel: string; onMinimize: () => void; onClose: () => void }) {
+function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, keyless, onMinimize, onClose }: { hidden: boolean; pendingPrompt: { text?: string; hint?: string; seq: number } | null; model: string; onSelectModel: (m: string) => void; provider: string; keyless: boolean; onMinimize: () => void; onClose: () => void }) {
   const [messages, setMessages] = useState<DisplayMessage[]>([])
   const [input, setInput] = useState('')
   // A phone keyboard has no Shift+Enter, so on a touch screen Enter adds a
@@ -126,17 +151,29 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
   const touchScreen = useMediaQuery('(pointer: coarse)')
   const [attachments, setAttachments] = useState<ChatUpload[]>([])
   const addAttachment = useCallback((u: ChatUpload) => setAttachments(prev => [...prev, u]), [])
-  const uploads = useChatUploads(attachments.length, addAttachment)
+  const uploads = useChatUploads(attachments, addAttachment)
   const uploading = uploads.progress !== null
   // suggest_replies buttons shown above the input when no highlight card
   // is showing them.
   const [replies, setReplies] = useState<string[]>([])
+  // suggest_models buttons: a smarter model for an issue report.
+  const [modelOffer, setModelOffer] = useState<ChatModelOption[]>([])
   const [streaming, setStreaming] = useState(false)
-  const [noKey, setNoKey] = useState(false)
+  // No key: none connected (the model list), or the server said so on send.
+  const [keyRefused, setKeyRefused] = useState(false)
+  const noKey = keyless || keyRefused
+  // Why there is no key to use: the trial AI credit is used up or ended.
+  const [keyNotice, setKeyNotice] = useState<string>()
+  const credit = useTrialAICredit(keyless)
+  const notice = keyNotice ?? (keyless ? trialCreditEndedNotice(credit.data) : undefined)
+  // The trial AI credit is offered and off: turning it on is the way in.
+  const offer = !notice && keyless ? trialCreditOffer(credit.data) : undefined
+  // The provider logo once a key answers, else the assistant's own stars.
+  const mark = noKey ? undefined : provider
   // Seconds since the turn started; drives the "Working… Ns" indicator shown
   // when a multi-tool answer runs long.
   const [elapsed, setElapsed] = useState(0)
-  const { size, onResizeStart } = useChatPanelSize()
+  const { size, onResizeStart, enlarged, toggleEnlarged } = useChatPanelSize()
   // Write mode: per-message consent, default read-only. Persisted so
   // a user who works in write mode isn't re-opted-out on every panel open.
   // Stored as a bare `write` / `read`.
@@ -229,9 +266,10 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
   }, [streaming, patchLast, offerRetry])
 
   // text overrides the input box (an example question from the empty state,
-  // the answer to an ask); a screenshot the user approved goes with it.
+  // the answer to an ask); a screenshot the user approved goes with it, and
+  // a model picked with the message runs it without waiting for the state.
   // Resolves to whether the assistant answered.
-  const send = useCallback(async (text?: string, extra?: { screenshotUploadId?: string }): Promise<boolean> => {
+  const send = useCallback(async (text?: string, extra?: { screenshotUploadId?: string; model?: string }): Promise<boolean> => {
     const typed = (text ?? input).trim()
     // While files upload the message box waits, so a batch never splits across
     // two messages; a button's answer goes now and leaves the files for later.
@@ -243,6 +281,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
     setInput('')
     if (!uploading) setAttachments([])
     setReplies([])
+    setModelOffer([])
     retryRef.current = { safe: true, screenshotUploadId: extra?.screenshotUploadId }
     setStreaming(true)
     setMessages(prev => [
@@ -253,10 +292,11 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
 
     const controller = new AbortController()
     abortRef.current = controller
+    let wrote = false
     try {
       await sendChatMessage(
         {
-          conversation_id: conversationIdRef.current, message, model: model || undefined, allow_writes: allowWrites || undefined,
+          conversation_id: conversationIdRef.current, message, model: extra?.model ?? (model || undefined), allow_writes: allowWrites || undefined,
           page_path: pathRef.current, visible_anchors: visibleAnchors(), screenshot_upload_id: extra?.screenshotUploadId,
         },
         {
@@ -265,18 +305,13 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
             if (allowWrites) retryRef.current.safe = false
             patchLast(m => ({ ...m, runningTool: tool }))
           },
-          onToolEnd: (tool, ok) => {
+          onToolEnd: (tool, ok, toolWrote) => {
             patchLast(m => ({
               ...m,
               runningTool: undefined,
               toolCalls: [...m.toolCalls, { name: tool, ok }],
             }))
-            // A successful create_chart changed the dashboards world: refresh
-            // lists, detail grids AND the prompt-card suggestions, so the
-            // cards advance to the next unused prompt without a page hop.
-            if (ok && tool === 'openloc_create_chart') {
-              void queryClient.invalidateQueries({ queryKey: queryKeys.dashboards.all })
-            }
+            if (toolWrote) wrote = true
           },
           onDone: info => {
             answered = true
@@ -302,13 +337,18 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
               patchLast,
               send: text => void sendRef.current(text),
               showReplies: setReplies,
+              showModelOffer: setModelOffer,
             }),
         },
         controller.signal,
       )
     } catch (err) {
       if (err instanceof NoClaudeKeyError) {
-        setNoKey(true)
+        setKeyRefused(true)
+        setKeyNotice(err.notice)
+        // The model list said a key was there: read it, and the bar's answer, again.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.chat.models })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.chat.ready })
         // Drop the placeholder pair — nothing was answered.
         setMessages(prev => prev.slice(0, -2))
       } else if ((err as Error)?.name !== 'AbortError') {
@@ -318,6 +358,9 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
     } finally {
       setStreaming(false)
       abortRef.current = null
+      // A write tool can change any entity; refetch what is on screen.
+      if (wrote) void queryClient.invalidateQueries()
+      else refreshTrialAICreditAfterTurn(queryClient)
     }
     return answered
   }, [input, attachments, streaming, uploading, model, allowWrites, navigate, patchLast, onMinimize, setConversation, queryClient, appConfig, offerRetry])
@@ -328,6 +371,19 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
   sendRef.current = send
 
   const stop = useCallback(() => abortRef.current?.abort(), [])
+
+  // A model button switches the chat's model like the picker does, and sends
+  // the choice on that model; Keep sends it on the model the chat runs on.
+  const pickModel = (label: string) => {
+    const option = modelOffer.find(o => o.label === label)
+    if (!option) return
+    if (option.keep) {
+      void send(option.reply)
+      return
+    }
+    onSelectModel(option.id)
+    void send(option.reply, { model: option.id })
+  }
 
   const getConversationId = useCallback(() => conversationIdRef.current, [])
   const setConfirmState = useCallback((msgIndex: number, confirmIndex: number, state: ConfirmState) => {
@@ -375,13 +431,11 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
     if (saved !== undefined) void openConversation(saved)
   }, [openConversation])
 
-  const close = useCallback(() => {
-    clearHeldRecording()
-    setConversation(undefined)
-    onClose()
-  }, [setConversation, onClose])
-
-  const drop = useFileDrop(files => void uploads.add(files), streaming || noKey)
+  // A vendor org has no import tools, so nothing to attach; a screenshot
+  // for an issue report comes through its own request card.
+  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
+  const vendor = isVendorOrg(me)
+  const drop = useFileDrop(files => void uploads.add(files), streaming || noKey || vendor)
   const canSend = (input.trim() !== '' || attachments.length > 0) && !uploading
   // Only the newest ask takes an answer: an older card would send its
   // screenshot as the answer to a question the assistant no longer asks.
@@ -390,6 +444,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
   return (
     <div
       data-testid="chat-panel"
+      data-chat-window
       // Minimized: display:none INLINE, not a class — an inline style can't
       // lose a specificity fight with the `flex` class, and jsdom (which loads
       // no Tailwind CSS) can still see it in tests.
@@ -403,45 +458,61 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
     >
       <FileDropOverlay show={drop.dragging} label="Drop files to attach" hint={`Up to ${MAX_CHAT_ATTACHMENTS} files per message`} />
       {/* Resize grip — top-left corner, the only corner not pinned to the
-          viewport edge. Generous hit area, visible affordance on hover. */}
-      <div
-        data-testid="chat-resize-handle"
-        onPointerDown={onResizeStart}
-        title="Drag to resize"
-        className="group absolute left-0 top-0 z-10 h-4 w-4 cursor-nwse-resize"
-      >
-        <svg viewBox="0 0 8 8" className="h-2.5 w-2.5 translate-x-0.5 translate-y-0.5 text-gray-300 group-hover:text-gray-500 dark:text-gray-600 dark:group-hover:text-gray-400">
-          <path d="M0 0 L8 0 L0 8 Z" fill="currentColor" />
-        </svg>
-      </div>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-gray-200 px-3 dark:border-gray-800">
-        <ProviderLogo provider={provider} className="h-4 w-4" />
-        <span data-testid="chat-header-model" className="text-sm font-medium text-gray-900 dark:text-gray-100">{modelLabel}</span>
-        <ChatModeBadge allowWrites={allowWrites} />
-        <div className="ml-auto flex items-center gap-0.5">
-          <Button variant="ghost" size="icon-xs" onClick={onMinimize} title="Minimize — keeps the conversation" data-testid="chat-minimize">
-            <Minus className="h-4 w-4" />
-          </Button>
-          <ChatHistoryMenu activeId={conversationId} onOpen={id => void openConversation(id)} />
-          <Button variant="ghost" size="icon-xs" onClick={reset} title="New conversation" data-testid="chat-new">
-            <Plus className="h-4 w-4" />
-          </Button>
-          <Button variant="ghost" size="icon-xs" onClick={close} title="Close" data-testid="chat-close">
-            <X className="h-4 w-4" />
-          </Button>
+          viewport edge. A 16px hit area around a 14px triangle that starts at
+          the corner, so the panel's rounding trims its outer edge along the
+          curve; drawn inset, it would lose its tip to that curve. */}
+      <Hint label="Drag to resize">
+        <div
+          data-testid="chat-resize-handle"
+          onPointerDown={onResizeStart}
+          className="group absolute left-0 top-0 z-10 h-4 w-4 cursor-nwse-resize"
+        >
+          <svg viewBox="0 0 16 16" className="block h-3.5 w-3.5 text-gray-400 group-hover:text-gray-600 dark:text-gray-700 dark:group-hover:text-gray-500">
+            <path d="M0 0 L16 0 L0 16 Z" fill="currentColor" />
+          </svg>
         </div>
-      </header>
+      </Hint>
+      {/* Chat actions, then the window's own buttons. Minimize only hides the
+          window: the conversation stays, and New chat starts a fresh one. */}
+      <ChatTitleBar provider={mark}>
+        <ChatHistoryMenu
+          activeId={conversationId}
+          onOpen={id => void openConversation(id)}
+          // Deleting the open conversation leaves it, like New chat.
+          onDeleted={id => { if (id === conversationId) reset() }}
+        />
+        <Button variant="ghost" size="icon-xs" onClick={reset} tooltip="New chat" data-testid="chat-new">
+          <SquarePen className="h-4 w-4" />
+        </Button>
+        <VerticalDivider className="mx-1" />
+        <Button variant="ghost" size="icon-xs" onClick={toggleEnlarged} tooltip={enlarged ? 'Restore size' : 'Expand'} data-testid="chat-enlarge">
+          {enlarged ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        </Button>
+        <Button variant="ghost" size="icon-xs" onClick={onMinimize} tooltip="Minimize" data-testid="chat-minimize">
+          <Minus className="h-4 w-4" />
+        </Button>
+      </ChatTitleBar>
 
       <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3" data-testid="chat-messages" data-guide="chat.messages">
         {noKey ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-gray-500 dark:text-gray-400">
-            <p>No AI provider is connected for your organization.</p>
-            <TextLink to="/ai-settings" onClick={onClose}>
-              Connect one in AI settings → Providers.
-            </TextLink>
+            {/* Only an owner or admin can add a key, so only they get the link. */}
+            {isAdminRole(me?.role) ? (
+              <>
+                <p>{offer || notice || `You haven't added ${withArticle(vendorName(provider))} key.`}</p>
+                <Button variant="outline" size="sm" nativeButton={false} render={<Link to={offer ? TRIAL_CREDIT_PATH : `/integrations/${assistantRowId(provider)}`} />} onClick={onClose}>
+                  {offer ? 'Set up the assistant' : notice ? 'Add your own key' : 'Add a key'}
+                </Button>
+              </>
+            ) : (
+              <>
+                <p>{notice || `Your organization has no ${vendorName(provider)} key.`}</p>
+                <p>{offer ? 'Ask an owner or admin to turn on the trial AI credit or add a key.' : 'Ask an owner or admin to add one.'}</p>
+              </>
+            )}
           </div>
         ) : messages.length === 0 ? (
-          <ChatEmptyState provider={provider} onAsk={text => void send(text)} />
+          <ChatEmptyState provider={mark} onAsk={text => void send(text)} />
         ) : (
           messages.map((m, i) => (
             <MessageBubble
@@ -459,7 +530,9 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
       </div>
 
       <footer className="shrink-0 border-t border-gray-200 p-2 dark:border-gray-800">
-        {!streaming && <ChatReplies replies={replies} onPick={r => void send(r, r === RETRY_REPLY ? { screenshotUploadId: retryRef.current.screenshotUploadId } : undefined)} />}
+        {!streaming && (modelOffer.length > 0
+          ? <ChatReplies replies={modelOffer.map(o => o.label)} onPick={pickModel} />
+          : <ChatReplies replies={replies} onPick={r => void send(r, r === RETRY_REPLY ? { screenshotUploadId: retryRef.current.screenshotUploadId } : undefined)} />)}
         <ChatAttachmentChips
           attachments={attachments}
           onRemove={id => setAttachments(prev => prev.filter(a => a.id !== id))}
@@ -470,10 +543,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
           value={input}
           onChange={e => setInput(e.target.value)}
           onKeyDown={e => {
-            // Safari ends an input method's composition before the Enter that
-            // confirms the word, so only keyCode 229 marks that Enter.
-            const composing = e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
-            if (e.key === 'Enter' && !e.shiftKey && !touchScreen && !composing) {
+            if (e.key === 'Enter' && !e.shiftKey && !touchScreen && !isComposingKey(e)) {
               e.preventDefault()
               void send()
             }
@@ -485,20 +555,18 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
           inputClassName="min-h-5 max-h-28 resize-none px-1"
           action={
             <>
-              {/* Model first, then mode — mirroring the header (logo+model, then
-                  the mode badge) so the two rows read in the same order. */}
-              <ChatAttachButton
-                onPick={files => void uploads.add(files)}
-                progress={uploads.progress}
-                full={attachments.length >= MAX_CHAT_ATTACHMENTS}
-                disabled={streaming || noKey}
-              />
-              <ModelPicker model={model} onSelect={onSelectModel} disabled={streaming} />
-              <ModePicker allowWrites={allowWrites} onChange={setMode} disabled={streaming} />
+              {!vendor && (
+                <ChatAttachButton
+                  onPick={files => void uploads.add(files)}
+                  progress={uploads.progress}
+                  full={attachments.length >= MAX_CHAT_ATTACHMENTS}
+                  disabled={streaming || noKey}
+                />
+              )}
               {streaming ? (
                 <Button variant="ghost" size="icon-sm" color="muted" hoverColor="muted"
                   onClick={stop}
-                  title="Stop"
+                  tooltip="Stop"
                   data-testid="chat-stop"
                 >
                   <Square className="size-3.5" />
@@ -514,7 +582,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
                   onClick={() => void send()}
                   disabled={noKey}
                   aria-disabled={!canSend || noKey}
-                  title={uploading ? 'Wait until the files are uploaded' : canSend ? 'Send' : 'Type a message to send'}
+                  tooltip={uploading ? 'Wait until the files are uploaded' : canSend ? 'Send' : 'Type a message to send'}
                   data-testid="chat-send"
                 >
                   <Send className="size-3.5" />
@@ -523,6 +591,11 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, mod
             </>
           }
         />
+        {/* Conversation settings under the message box: model, then mode. */}
+        <div className="mt-1 flex min-w-0 items-center justify-end gap-1">
+          <ModelPicker model={model} onSelect={onSelectModel} disabled={streaming} onAddKey={onClose} />
+          <ModePicker allowWrites={allowWrites} onChange={setMode} disabled={streaming} />
+        </div>
       </footer>
     </div>
   )

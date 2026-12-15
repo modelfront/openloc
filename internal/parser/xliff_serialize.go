@@ -40,13 +40,17 @@ type BilingualSegment struct {
 	// Status is the translation lifecycle marker: needs_review / approved /
 	// auto_approved, or empty for untranslated — the export builder
 	// leaves Status blank when there's no target text. Mapped to XLIFF 1.2
-	// `<target state="...">` per the table in mapStatusToXLIFFState.
+	// `<target state="...">` per the table in mapStatusToXLIFFState, and for
+	// approvals to openloc:approval per ApprovalType.
 	Status string
+	// ConfirmedVia is who confirmed an approved segment: "user" or
+	// "assistant". The assistant's approval exports as its own approval type,
+	// so it comes back kept out of TM.
+	ConfirmedVia string
 
-	// Locked overrides Status when true: locked segments emit
-	// state="signed-off" so importing CAT tools honor the lock as a
-	// finalization signal. Without this, a re-imported locked
-	// segment from another tool could clobber the protected state.
+	// Locked is written as openloc:locked="yes"; a locked confirmed segment
+	// also emits state="signed-off", so importing CAT tools honor it as
+	// final. A locked unconfirmed segment keeps its status' state.
 	Locked bool
 
 	// Origin is where the pre-translation came from: "tm", "mt", "ape",
@@ -58,6 +62,9 @@ type BilingualSegment struct {
 	MatchPercent *int
 	// Match is the TM unit a TM pre-translation used; nil when unknown.
 	Match *TMMatch
+	// OriginEdited: a person changed the text after its TM or MT fill. The
+	// SDLXLIFF writes such a segment as an edit of that fill.
+	OriginEdited bool
 }
 
 // TMMatch is the TM unit behind a TM pre-translation, written as an
@@ -69,15 +76,25 @@ type TMMatch struct {
 
 // xliffExtNamespace holds the attributes XLIFF 1.2 has no standard place
 // for. memoQ reads a match rate only from a named <trans-unit> attribute,
-// so the TM score is also written as openloc:match-percent.
+// so the TM score is also written as openloc:match-percent. Approved and
+// Auto-approved share one `state`, so openloc:approval tells them apart, and
+// a lock is openloc:locked="yes".
 const xliffExtNamespace = "urn:openloc:xliff"
+
+// openloc:approval values: a person's approval, the AI assistant's on a
+// user's request, or the machine's.
+const (
+	xliffApprovalHuman     = "human"
+	xliffApprovalAssistant = "assistant"
+	xliffApprovalAuto      = "auto"
+)
 
 // XLIFF 1.2 standard `state` values, which CAT tools read without
 // extensions.
 const (
 	xliffStateNeedsTranslation       = "needs-translation"
 	xliffStateNeedsReviewTranslation = "needs-review-translation"
-	xliffStateFinal                  = "final"
+	xliffStateTranslated             = "translated"
 	xliffStateSignedOff              = "signed-off"
 )
 
@@ -86,20 +103,43 @@ const (
 //
 //   - "" (no target text)  → needs-translation
 //   - needs_review         → needs-review-translation
-//   - approved, auto_approved → final
-//   - locked=true          → signed-off, whatever the status
+//   - approved, auto_approved → translated
+//   - approved or auto_approved and locked → signed-off
+//
+// `translated` is the lowest confirmed level, which CAT tools read as a
+// translator's confirmation and leave editable; `signed-off` is a review
+// level they may lock on import, so only a locked confirmed segment uses it.
+// A locked segment that is not confirmed keeps its status' state; the lock
+// itself is written as openloc:locked.
 func mapStatusToXLIFFState(status string, locked bool) string {
-	if locked {
-		return xliffStateSignedOff
-	}
 	switch status {
 	case "approved", "auto_approved":
-		return xliffStateFinal
+		if locked {
+			return xliffStateSignedOff
+		}
+		return xliffStateTranslated
 	case "needs_review":
 		return xliffStateNeedsReviewTranslation
 	default:
 		// Untranslated, or a status this mapping does not know yet.
 		return xliffStateNeedsTranslation
+	}
+}
+
+// ApprovalType is the openloc:approval value for a translation status: "human" for
+// approved ("assistant" when the assistant confirmed it), "auto" for
+// auto_approved, "" for anything else.
+func ApprovalType(status, confirmedVia string) string {
+	switch status {
+	case "approved":
+		if confirmedVia == "assistant" {
+			return xliffApprovalAssistant
+		}
+		return xliffApprovalHuman
+	case "auto_approved":
+		return xliffApprovalAuto
+	default:
+		return ""
 	}
 }
 
@@ -136,7 +176,7 @@ func mapOriginToStateQualifier(origin string, percent *int) string {
 //	<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:openloc="urn:openloc:xliff">
 //	  <file original="report.docx" source-language="en" target-language="es" datatype="plaintext">
 //	    <body>
-//	      <trans-unit id="seg_key" openloc:match-percent="74">
+//	      <trans-unit id="seg_key" openloc:match-percent="74" openloc:approval="human">
 //	        <source>...</source>
 //	        <target state="..." state-qualifier="fuzzy-match">...</target>
 //	        <alt-trans match-quality="74" origin="tm">
@@ -203,6 +243,12 @@ func SerializeBilingualXLIFF(original, sourceLang, targetLang string, segments [
 		fmt.Fprintf(&buf, `      <trans-unit id=%s`, quoteXMLAttr(seg.Key))
 		if percent != nil {
 			fmt.Fprintf(&buf, ` openloc:match-percent="%d"`, *percent)
+		}
+		if approval := ApprovalType(seg.Status, seg.ConfirmedVia); approval != "" {
+			fmt.Fprintf(&buf, ` openloc:approval="%s"`, approval)
+		}
+		if seg.Locked {
+			buf.WriteString(` openloc:locked="yes"`)
 		}
 		buf.WriteString(">\n")
 

@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationVendorOrgFields: the profile, the org picker and the invite
@@ -21,7 +22,7 @@ func TestIntegrationVendorOrgFields(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	owner := testutil.SeedUser(t, q, client.ID, "owner@client.test", "pass123")

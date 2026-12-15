@@ -120,20 +120,20 @@ describe('ProjectCreateWorkflowCard — mode toggle', () => {
     expect(screen.queryByTestId('raw-mt-pane')).not.toBeInTheDocument()
   })
 
-  it('choosing Raw MT picks the built-in workflow, handing over its detail', async () => {
+  it('choosing Raw MT/AI picks the built-in workflow, handing over its detail', async () => {
     const { onPickWorkflow } = renderCard(undefined, { workflows: library, workflowId: '3' })
     fireEvent.click(await modeOption('raw_mt'))
     await waitFor(() => expect(onPickWorkflow).toHaveBeenCalledWith('77', builtIn))
   })
 
-  it('reads Raw MT for the Pre-translation step: no dropdown, the router on the pane', () => {
+  it('reads Raw MT/AI for the Pre-translation step: no dropdown, the router on the pane', () => {
     renderCard(undefined, { workflows: library, workflowId: '77', steps: preSteps, mtRouterName: 'Default MT router' })
     expect(screen.getByTestId('workflow-mode-raw_mt')).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByTestId('workflow-picker')).not.toBeInTheDocument()
     expect(screen.getByTestId('raw-mt-router')).toHaveTextContent('Default MT router')
   })
 
-  it('choosing Workflow goes back to the workflow left for Raw MT', async () => {
+  it('choosing Workflow goes back to the workflow left for Raw MT/AI', async () => {
     const { onPickWorkflow, rerender } = renderCard(undefined, { workflows: library, workflowId: '4' })
     fireEvent.click(await modeOption('raw_mt'))
     await waitFor(() => expect(onPickWorkflow).toHaveBeenCalledWith('77', builtIn))
@@ -149,7 +149,7 @@ describe('ProjectCreateWorkflowCard — mode toggle', () => {
     expect(onPickWorkflow).toHaveBeenCalledTimes(1)
   })
 
-  it('with an empty library, Workflow still clears Raw MT', async () => {
+  it('with an empty library, Workflow still clears Raw MT/AI', async () => {
     const { onPickWorkflow } = renderCard(undefined, { workflows: [], workflowId: '77', steps: preSteps })
     fireEvent.click(await modeOption('workflow'))
     await waitFor(() => expect(onPickWorkflow).toHaveBeenCalledWith(''))

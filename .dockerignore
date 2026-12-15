@@ -6,6 +6,7 @@
 bin/
 web/dist/
 web/node_modules/
+internal/wordseg/rust/target/
 
 # Dev tooling
 .claude/

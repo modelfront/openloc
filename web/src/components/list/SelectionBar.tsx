@@ -44,7 +44,7 @@ export function SelectionBar({ label, onClear, busy = false, testIdPrefix = 'bul
         <Button variant="ghost" size="icon-xs"
           onClick={onClear}
           disabled={busy}
-          title="Clear selection"
+          tooltip="Clear selection"
           aria-label="Clear selection"
           className="text-primary hover:text-primary"
           data-testid={`${testIdPrefix}-clear-selection`}

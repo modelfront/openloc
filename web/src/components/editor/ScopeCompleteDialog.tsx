@@ -1,6 +1,7 @@
 // The multi-file editor's Complete step: every open file the caller may
 // complete, what each would leave unapproved, one hand-off note, and
-// "Approve all and complete". The server completes each file on its own and
+// "Approve all and complete". A vendor delivering handed-in files writes that
+// note itself: the linguists' hand-in comments stay in the vendor organization. The server completes each file on its own and
 // answers per file; the dialog then lists the files that did not complete
 // and why, and keeps them open for another try.
 
@@ -8,10 +9,11 @@ import { useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import type { ScopeCompleteResult, ScopeFile } from '@/api'
 import { OutcomeBlocked, OutcomeFailed } from '@/types/scopecomplete'
-import { unapprovedSentence, type UnapprovedCounts } from '@/lib/step-completion'
+import { sumUnapproved, unapprovedSentence, unapprovedTotal, type UnapprovedCounts } from '@/lib/step-completion'
 import { Alert } from '@/components/ui/alert'
-import { CompleteStepButtons, HandOffComment } from '@/components/CompleteStepDialog'
+import { CompleteStepButtons, HandOffComment, VendorDeliveryNote, deliversOnly, handOffCopy, vendorHandsIn, type VendorCompletion, type VendorDelivery } from '@/components/CompleteStepDialog'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ShareCommentsChoice } from '@/components/vendor-org/ShareCommentsChoice'
 
 export interface ScopeCompleteDialogProps {
   open: boolean
@@ -23,7 +25,9 @@ export interface ScopeCompleteDialogProps {
   pending: boolean
   /** The results of the last try that left some file open; null when none. */
   failures: ScopeCompleteResult[] | null
-  onConfirm: (comment: string, approveAll: boolean) => void
+  /** Set in a vendor organization: who completes, for the hand-in choice. */
+  vendor?: VendorCompletion
+  onConfirm: (comment: string, approveAll: boolean, handIn: boolean, shareComments: boolean) => void
 }
 
 export function ScopeCompleteDialog({ open, onOpenChange, ...props }: ScopeCompleteDialogProps) {
@@ -37,26 +41,37 @@ export function ScopeCompleteDialog({ open, onOpenChange, ...props }: ScopeCompl
   )
 }
 
-function ScopeCompleteForm({ files, unapproved, pending, failures, onConfirm }: Omit<ScopeCompleteDialogProps, 'open' | 'onOpenChange'>) {
+function ScopeCompleteForm({ files, unapproved, pending, failures, vendor, onConfirm }: Omit<ScopeCompleteDialogProps, 'open' | 'onOpenChange'>) {
   const [comment, setComment] = useState('')
-  const total: UnapprovedCounts = {
-    drafts: unapproved.reduce((n, u) => n + u.drafts, 0),
-    untranslated: unapproved.reduce((n, u) => n + u.untranslated, 0),
-  }
+  const [delivery, setDelivery] = useState<VendorDelivery>('deliver')
+  const handIn = vendorHandsIn(vendor, delivery)
+  const [shareComments, setShareComments] = useState(false)
+  // A vendor's delivery may share its internal comment threads; a hand-in never does.
+  const delivers = !!vendor && !handIn
+  const share = delivers && shareComments
+  const total = sumUnapproved(unapproved)
   const names = new Map(files.map(f => [f.job_id, f.file_name]))
   const note = comment.trim()
+  const copy = handOffCopy(vendor, handIn)
+  const hint = deliversOnly(vendor)
+    ? `Comments from your linguists are not passed on. Only this comment goes to ${vendor?.clientName}.`
+    : copy.hint
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Complete step for {files.length} {files.length === 1 ? 'file' : 'files'}</DialogTitle>
+        <DialogTitle>{deliversOnly(vendor) ? 'Deliver' : 'Complete step for'} {files.length} {files.length === 1 ? 'file' : 'files'}</DialogTitle>
         <DialogDescription>
-          Each file's current step is completed on its own. A file on its last step is completed, and its approved segments are saved to Translation memory.
+          {handIn
+            ? "Each file's current step waits for delivery."
+            : "Each file's current step is completed on its own. A file on its last step is completed, and its approved segments are saved to Translation memory."}
         </DialogDescription>
       </DialogHeader>
 
+      {vendor && <VendorDeliveryNote vendor={vendor} delivery={delivery} onChange={setDelivery} />}
+
       <ul className="max-h-48 overflow-y-auto text-sm divide-y divide-gray-100 dark:divide-gray-800" data-testid="scope-complete-files">
         {files.map((f, i) => {
-          const left = unapproved[i].drafts + unapproved[i].untranslated
+          const left = unapprovedTotal(unapproved[i])
           return (
             <li key={f.job_id} className="flex items-center justify-between gap-3 py-1">
               <span className="truncate">{f.file_name}</span>
@@ -68,7 +83,7 @@ function ScopeCompleteForm({ files, unapproved, pending, failures, onConfirm }: 
         })}
       </ul>
 
-      {total.drafts + total.untranslated > 0 && (
+      {unapprovedTotal(total) > 0 && (
         <Alert tone="warning" icon={<TriangleAlert />} data-testid="scope-complete-unapproved">
           {unapprovedSentence(total)}
         </Alert>
@@ -87,15 +102,20 @@ function ScopeCompleteForm({ files, unapproved, pending, failures, onConfirm }: 
         </Alert>
       )}
 
-      <HandOffComment value={comment} onChange={setComment} />
+      <HandOffComment value={comment} onChange={setComment} label={copy.label} hint={hint} />
+
+      {delivers && (
+        <ShareCommentsChoice jobIds={files.map(f => f.job_id)} clientName={vendor.clientName} checked={shareComments} onChange={setShareComments} />
+      )}
 
       <CompleteStepButtons
         pending={pending}
         offerApproveAll={total.drafts > 0}
         tone="success"
-        completeLabel="Complete step"
-        onComplete={() => onConfirm(note, false)}
-        onApproveAll={() => onConfirm(note, true)}
+        completeLabel={deliversOnly(vendor) ? 'Deliver' : 'Complete step'}
+        deliver={deliversOnly(vendor)}
+        onComplete={() => onConfirm(note, false, handIn, share)}
+        onApproveAll={() => onConfirm(note, true, handIn, share)}
       />
     </>
   )

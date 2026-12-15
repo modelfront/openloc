@@ -9,10 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/parser"
 	"openloc/internal/ptr"
+	"openloc/internal/segnum"
 	"openloc/internal/taskedit"
 	"openloc/internal/wordcount"
 )
@@ -27,7 +29,7 @@ func (s *Service) Split(ctx context.Context, job db.Job, tenantID, userID int64,
 		return Result{}, err
 	}
 	rows, err := s.q.ListJobEditRowsByTranslations(ctx, db.ListJobEditRowsByTranslationsParams{
-		FileID: job.FileID, TargetLanguage: job.TargetLanguage, TenantID: tenantID,
+		FileID: job.FileID, TargetLanguage: job.TargetLanguage, TenantID: tenantID, PartActor: auth.PartActor(ctx),
 		TranslationIds: []int64{req.TranslationID},
 	})
 	if err != nil {
@@ -41,11 +43,11 @@ func (s *Service) Split(ctx context.Context, job db.Job, tenantID, userID int64,
 		return Result{}, err
 	}
 	key := exportKey(r)
-	plural, err := s.isPluralForm(ctx, job, tenantID, r)
+	f, err := s.q.GetFileTenant(ctx, db.GetFileTenantParams{ID: job.FileID, TenantID: tenantID})
 	if err != nil {
 		return Result{}, err
 	}
-	if key == "" || plural {
+	if key == "" || isPluralForm(f, r) {
 		return Result{}, ErrSplitUnsupported
 	}
 	off, ok := utf16Offset(r.SourceText, req.Offset)
@@ -67,16 +69,19 @@ func (s *Service) Split(ctx context.Context, job db.Job, tenantID, userID int64,
 	pieces[1].ChipBase += int(r.ChipBase)
 	pieces[0].Gap = ptr.Deref(r.GapBefore)
 
-	label := Number(r.Position, r.SubPosition)
+	label := segnum.Label(r.Position, r.SubPosition)
 	var second db.Translation
 	err = database.InJobsTx(ctx, s.pool, tenantID, []int64{job.ID}, func(tx pgx.Tx, q db.Querier) error {
 		task, err := s.guard.ApplyInTx(ctx, tx, tenantID, decision)
 		if err != nil {
 			return err
 		}
+		if err := markViewsChanged(ctx, q, job.ID); err != nil {
+			return err
+		}
 		var segs [2]db.Segment
 		for i, p := range pieces {
-			segs[i], err = q.CreateLanguageSegment(ctx, languageSegment(job, r, key, p))
+			segs[i], err = q.CreateLanguageSegment(ctx, languageSegment(job, f, r, key, p))
 			if err != nil {
 				return err
 			}
@@ -113,6 +118,7 @@ func (s *Service) Split(ctx context.Context, job db.Job, tenantID, userID int64,
 				TranslationID: t.ID, Kind: db.TranslationHistoryKindSplit,
 				Text: t.ActiveText, RichText: t.ActiveRichText,
 				CreatedBy: &userID, JobStepAssignmentID: activeStep(task), Details: details,
+				VendorTenantID: auth.ActingVendorID(ctx),
 			}); err != nil {
 				return err
 			}
@@ -125,26 +131,21 @@ func (s *Service) Split(ctx context.Context, job db.Job, tenantID, userID int64,
 	return Result{TranslationIDs: []int64{r.TranslationID, second.ID}}, nil
 }
 
-// isPluralForm reports whether r is one plural form of a PO entry ("#n" on
-// its key), which is translated as a set and never split.
-func (s *Service) isPluralForm(ctx context.Context, job db.Job, tenantID int64, r row) (bool, error) {
-	if !strings.Contains(exportKey(r), "#") {
-		return false, nil
-	}
-	f, err := s.q.GetFileTenant(ctx, db.GetFileTenantParams{ID: job.FileID, TenantID: tenantID})
-	if err != nil {
-		return false, err
-	}
-	return f.Format == db.FileFormatPo, nil
+// isPluralForm reports whether r, a row of file f, is one plural form of a PO
+// entry ("#n" on its key), which is translated as a set and never split.
+func isPluralForm(f db.File, r row) bool {
+	return f.Format == db.FileFormatPo && strings.Contains(exportKey(r), "#")
 }
 
-// languageSegment is the language row for piece p of r, at r's place.
-func languageSegment(job db.Job, r row, key string, p parser.Piece) db.CreateLanguageSegmentParams {
+// languageSegment is the language row for piece p of r, at r's place, its
+// words counted the way the file f was.
+func languageSegment(job db.Job, f db.File, r row, key string, p parser.Piece) db.CreateLanguageSegmentParams {
 	return db.CreateLanguageSegmentParams{
 		FileID: job.FileID, TargetLanguage: job.TargetLanguage,
 		SourceText: p.Text, SourceRichText: ptr.NilIfZero(p.Rich),
 		ExportKey: key, Position: r.Position, SubPosition: r.SubPosition,
-		Context: r.Context, WordCount: int32(wordcount.CountWords(p.Text)),
+		Context: r.Context, StringID: r.StringID, Notes: r.Notes, FileNotes: r.FileNotes, MaxLength: r.MaxLength,
+		WordCount: int32(wordcount.CountWords(p.Text, wordcount.FileOptions(f.CountNumbersAsWords))),
 		GapBefore: ptr.NilIfZero(p.Gap), ChipBase: int32(p.ChipBase),
 	}
 }

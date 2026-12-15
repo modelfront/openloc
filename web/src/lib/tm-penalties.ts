@@ -25,6 +25,7 @@ const LABELS: Record<string, string> = {
   target_variant: 'Target language variant',
   near_exact: 'Differs only in punctuation, case or spacing',
   tm: 'Penalty set on this TM',
+  reversed: 'TM in the reverse language pair',
 }
 
 /** A kind this client doesn't know yet still shows its deduction. */

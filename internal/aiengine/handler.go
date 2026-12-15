@@ -1,6 +1,6 @@
 // Package aiengine is the HTTP handler for AI engines. An
 // engine is a name, a purpose and one wildcard row carrying its token, model,
-// settings and (for LLMs) system prompt + bad-output action. Tenant-scoped;
+// settings and (for LLMs) system prompt. Tenant-scoped;
 // manager-read, owner/admin-write (wired in api.go).
 // The row drives execution: AI-as-MT (pipeline.resolveAIMTEngine) and QE+APE
 // workflow steps (pipeline.RunAIStep, which reaches the engine through the
@@ -21,9 +21,9 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/enginehealth"
-	"openloc/internal/extension"
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
+	"openloc/internal/logging"
 )
 
 // Engine purposes: an engine is used EITHER as an MT engine
@@ -79,8 +79,6 @@ func NewHandler(q db.Querier, pool *pgxpool.Pool, catalog *ai.Catalog) *Handler 
 	return &Handler{queries: q, pool: pool, catalog: catalog}
 }
 
-var validBadOutput = map[string]bool{"reject": true, "comment": true, "ignore": true}
-
 // engineInput is the write shape: a name, a purpose and the full set of rows
 // (replace-all). Purpose is set at creation and immutable afterwards.
 type engineInput struct {
@@ -95,10 +93,9 @@ type engineInput struct {
 type rowInput struct {
 	SourceLang  string   `json:"source_lang"`
 	TargetLangs []string `json:"target_langs"`
-	// SystemPromptID nil ⇒ an extension row (no LLM prompt, no
-	// bad-output action). Otherwise both are required.
-	SystemPromptID  *int64  `json:"system_prompt_id"`
-	BadOutputAction *string `json:"bad_output_action"`
+	// SystemPromptID nil ⇒ an extension row (no LLM prompt); otherwise
+	// required.
+	SystemPromptID *int64 `json:"system_prompt_id"`
 	// The row's own vendor connection: the token, model and
 	// model settings it runs with.
 	TokenID  *int64         `json:"token_id"`
@@ -108,14 +105,13 @@ type rowInput struct {
 
 // engineRow is the read shape for a row.
 type engineRow struct {
-	ID              int64           `json:"id"`
-	SourceLang      string          `json:"source_lang"`
-	TargetLangs     []string        `json:"target_langs"`
-	SystemPromptID  *int64          `json:"system_prompt_id"`
-	BadOutputAction *string         `json:"bad_output_action"`
-	TokenID         *int64          `json:"token_id"`
-	Model           string          `json:"model"`
-	Settings        json.RawMessage `json:"settings"`
+	ID             int64           `json:"id"`
+	SourceLang     string          `json:"source_lang"`
+	TargetLangs    []string        `json:"target_langs"`
+	SystemPromptID *int64          `json:"system_prompt_id"`
+	TokenID        *int64          `json:"token_id"`
+	Model          string          `json:"model"`
+	Settings       json.RawMessage `json:"settings"`
 }
 
 // engineResponse is an engine with its rows nested. `enabled` rides along on
@@ -132,7 +128,7 @@ type engineResponse struct {
 // health reports whether an AI engine can translate.
 //
 // A row's token is required at save (`validateRow`), so a null one means the
-// key was DELETED from AI settings — the engine kept its prompts, model and
+// key was DELETED from Integrations — the engine kept its prompts, model and
 // routes, and this is what says it can no longer run.
 func health(engine db.AiEngine, rows []engineRow) enginehealth.Reason {
 	hasKey := len(rows) > 0
@@ -160,40 +156,42 @@ func toEngineRow(r db.AiEngineRow) engineRow {
 		settings = json.RawMessage("{}")
 	}
 	return engineRow{
-		ID:              r.ID,
-		SourceLang:      r.SourceLang,
-		TargetLangs:     r.TargetLangs,
-		SystemPromptID:  r.SystemPromptID,
-		BadOutputAction: r.BadOutputAction,
-		TokenID:         r.TokenID,
-		Model:           r.Model,
-		Settings:        settings,
+		ID:             r.ID,
+		SourceLang:     r.SourceLang,
+		TargetLangs:    r.TargetLangs,
+		SystemPromptID: r.SystemPromptID,
+		TokenID:        r.TokenID,
+		Model:          r.Model,
+		Settings:       settings,
 	}
 }
 
 // validate normalizes the input and checks every row against the engine's
 // purpose. Returns a client-safe message (empty = valid). Also
 // verifies referenced prompts belong to the tenant (cross-tenant guard).
-func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput, purpose string) string {
+func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput, purpose string) (string, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
-		return "name is required"
+		return "name is required", nil
 	}
 	// An AI engine is exactly one row = a provider (+ prompt for LLMs).
 	// No language routing — the row is a catch-all (langcode.Wildcard), so it
 	// applies to whatever language pair the workflow step / MT assignment supplies.
 	if len(in.Rows) != 1 {
-		return "an AI engine needs exactly one provider"
+		return "an AI engine needs exactly one provider", nil
 	}
 	row := &in.Rows[0]
 	row.SourceLang = langcode.Wildcard
 	row.TargetLangs = []string{langcode.Wildcard}
 	if row.TokenID == nil {
-		return "select a model"
+		return "select a model", nil
 	}
 	// The token's vendor decides extension vs LLM, and gates which
 	// models + settings are legal.
-	vendor, msg := ValidateModelSelection(ctx, h.queries, h.catalog, tenantID, *row.TokenID, row.Model, row.Settings)
+	vendor, reviewer, msg, err := ValidateModelSelection(ctx, h.queries, h.catalog, tenantID, *row.TokenID, row.Model, row.Settings)
+	if err != nil {
+		return "", err
+	}
 	// Checked ahead of `msg`: an MT vendor has no registered models, so the
 	// generic "invalid model for provider deepl" would win and name the wrong
 	// problem. `vendor` is empty only when the token lookup failed, and that is
@@ -205,51 +203,41 @@ func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput,
 	// which is what the translate pipeline reads — so they
 	// belong to NEITHER purpose, not just to the QE+APE one.
 	if ai.IsMTEngineProvider(vendor) {
-		return fmt.Sprintf("%s is a translation vendor, not an AI model — it is configured as an MT engine, not an AI engine", vendor)
+		return fmt.Sprintf("%s is a translation vendor, not an AI model — it is configured as an MT engine, not an AI engine", vendor), nil
 	}
 	if msg != "" {
-		return msg
+		return msg, nil
 	}
 	row.Model = strings.TrimSpace(row.Model)
 
-	if _, isExt := extension.IDFromProvider(vendor); isExt {
-		// An extension reviews with its own predict — no system/segment prompt
-		// or bad-output action. It can't machine-translate, so an MT engine
-		// can't select it.
+	if reviewer {
+		// A reviewer runs its own predict — no system/segment prompt. It
+		// can't machine-translate, so an MT engine can't select it.
 		if purpose == PurposeMT {
-			return "a custom provider can't machine-translate — pick an LLM model for an MT engine"
+			return "a custom provider can't machine-translate — pick an LLM model for an MT engine", nil
 		}
 		row.SystemPromptID = nil
-		row.BadOutputAction = nil
-		return ""
+		return "", nil
 	}
 
-	// LLM provider — a mode-compatible system prompt and a bad-output action
-	// are both required. The per-segment context lives on the prompt.
+	// A language model — a mode-compatible system prompt is required. The
+	// per-segment context lives on the prompt.
 	if row.SystemPromptID == nil {
-		return "select a system prompt"
+		return "select a system prompt", nil
 	}
 	prompt, err := h.queries.GetAIPrompt(ctx, db.GetAIPromptParams{ID: *row.SystemPromptID, TenantID: tenantID})
 	if err != nil {
-		return fmt.Sprintf("system prompt %d not found", *row.SystemPromptID)
+		return fmt.Sprintf("system prompt %d not found", *row.SystemPromptID), nil
 	}
 	// Prompt-mode ↔ purpose compatibility.
 	mode := aiprompt.Mode(prompt)
 	if purpose == PurposeMT && mode != "mt" {
-		return fmt.Sprintf("prompt %q is a %s prompt — an MT engine needs an MT prompt", prompt.Name, modeLabel(mode))
+		return fmt.Sprintf("prompt %q is a %s prompt — an MT engine needs an MT prompt", prompt.Name, modeLabel(mode)), nil
 	}
 	if purpose == PurposeQEAPE && mode == "mt" {
-		return fmt.Sprintf("prompt %q is an MT prompt — a QE+APE engine needs a QE, APE, QE+APE or Comment only prompt", prompt.Name)
+		return fmt.Sprintf("prompt %q is an MT prompt — a QE+APE engine needs a QE, APE, QE+APE or Comment only prompt", prompt.Name), nil
 	}
-	if row.BadOutputAction == nil || strings.TrimSpace(*row.BadOutputAction) == "" {
-		return "select a bad-output action"
-	}
-	a := strings.TrimSpace(*row.BadOutputAction)
-	if !validBadOutput[a] {
-		return "bad_output_action must be one of: reject, comment, ignore"
-	}
-	row.BadOutputAction = &a
-	return ""
+	return "", nil
 }
 
 // insertRows writes the rows for an engine in order, returning the created rows.
@@ -261,15 +249,14 @@ func insertRows(ctx context.Context, qtx *db.Queries, engineID int64, rows []row
 			return nil, err
 		}
 		created, err := qtx.CreateAIEngineRow(ctx, db.CreateAIEngineRowParams{
-			EngineID:        engineID,
-			SourceLang:      row.SourceLang,
-			TargetLangs:     row.TargetLangs,
-			SystemPromptID:  row.SystemPromptID,
-			BadOutputAction: row.BadOutputAction,
-			SortOrder:       int32(i),
-			TokenID:         row.TokenID,
-			Model:           row.Model,
-			Settings:        settings,
+			EngineID:       engineID,
+			SourceLang:     row.SourceLang,
+			TargetLangs:    row.TargetLangs,
+			SystemPromptID: row.SystemPromptID,
+			SortOrder:      int32(i),
+			TokenID:        row.TokenID,
+			Model:          row.Model,
+			Settings:       settings,
 		})
 		if err != nil {
 			return nil, err
@@ -330,7 +317,11 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "purpose must be one of: mt, qe_ape")
 		return
 	}
-	if msg := h.validate(r.Context(), tenantID, &in, in.Purpose); msg != "" {
+	if msg, err := h.validate(r.Context(), tenantID, &in, in.Purpose); err != nil {
+		logging.Error(r.Context(), err, "checking an AI engine's settings failed", "ai-engine-settings-check-failed")
+		httputil.ServerError(w, "check", "AI engine settings")
+		return
+	} else if msg != "" {
 		httputil.BadRequest(w, msg)
 		return
 	}

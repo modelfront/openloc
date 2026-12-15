@@ -14,7 +14,7 @@ import (
 // CreateProfileLike creates a new settings profile carrying every scalar of
 // src: the insert-time fields, the penalties, auto_complete and linguist_terms
 // (which CreateSettingsProfile deliberately leaves at the column defaults),
-// the segmentation profile, the filter profiles and the TM profile link. Shared by save-as-template
+// the analysis bands, the segmentation profile, the filter profiles and the TM profile link. Shared by save-as-template
 // and template duplication so a snapshot can't drift from its source one
 // column at a time. Must run inside the caller's transaction.
 func CreateProfileLike(ctx context.Context, q db.Querier, tenantID int64, src db.SettingsProfile) (db.SettingsProfile, error) {
@@ -38,12 +38,21 @@ func CreateProfileLike(ctx context.Context, q db.Querier, tenantID int64, src db
 		QaProfileID:           created.QaProfileID,
 		SublanguagePenaltyPct: &src.SublanguagePenaltyPct,
 		NearExactPenaltyPct:   &src.NearExactPenaltyPct,
+		ReversePenaltyPct:     &src.ReversePenaltyPct,
 		AutoComplete:          &src.AutoComplete,
+		TmSaveAutoApproved:    &src.TmSaveAutoApproved,
 		LinguistTerms:         &src.LinguistTerms,
 		TmLookupOrder:         &src.TmLookupOrder,
 	})
 	if err != nil {
 		return db.SettingsProfile{}, fmt.Errorf("copy penalties: %w", err)
+	}
+	copied, err := CopyAnalysisBands(ctx, q, created.ID, src)
+	if err != nil {
+		return db.SettingsProfile{}, err
+	}
+	if copied != nil {
+		created = *copied
 	}
 	if src.SegmentationProfileID != nil {
 		// A profile deleted since the source was read is not copied: the copy

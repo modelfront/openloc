@@ -4,24 +4,30 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
   acceptInvite,
+  ApiError,
+  apiErrorCode,
   getAuthConfig,
+  joinInvite,
+  liveSessionEmail,
   lookupInvite,
-  saveLoginResult,
   type AuthConfig,
   type InviteLookup,
 } from '../api'
 import { GoogleSignInButton, MicrosoftSignInButton } from '@/components/auth/SsoButtons'
 import { usePageTitle } from '../hooks/usePageTitle'
+import { landPasswordSignIn, SWITCH_ACCOUNT_LOGIN_PATH } from '../lib/sign-in-landing'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { errorText } from '@/lib/error-text'
 
-// Accepting an invite: the token is validated server-side on load,
-// then the user picks a method — Google/Microsoft SSO (token rides the OAuth
-// state) or, for a brand-new identity, setting a password. An existing account
-// is pointed at normal sign-in instead: any sign-in materializes the invite,
-// and the accept endpoint deliberately never touches existing accounts.
+// Accepting an invite: the token is validated server-side on load. Someone
+// already signed in with the invited address joins at once, with no second
+// sign-in. Otherwise the user picks a method — Google/Microsoft SSO (token
+// rides the OAuth state) or, for a brand-new identity, setting a password. An
+// existing account is pointed at normal sign-in instead: any sign-in
+// materializes the invite, and the accept endpoint deliberately never touches
+// existing accounts.
 export default function AcceptInvite() {
   usePageTitle('Join organization')
   const { token } = useParams<{ token: string }>()
@@ -35,10 +41,19 @@ export default function AcceptInvite() {
   const [confirm, setConfirm] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
+  // The address this browser is signed in with: undefined while asking, null
+  // when signed out.
+  const [signedInAs, setSignedInAs] = useState<string | null | undefined>(undefined)
+  const [joinRefused, setJoinRefused] = useState(false)
+  // The server said the invite is for another address than the session's.
+  const [joinMismatch, setJoinMismatch] = useState(false)
 
   // The OAuth callback bounces back here when the signed-in account doesn't
   // match the invited address.
   const mismatch = searchParams.get('error') === 'email_mismatch'
+  const sameAddress = !!invite && !!signedInAs && signedInAs.toLowerCase() === invite.email.toLowerCase()
+  const signedInAsInvitee = sameAddress && !mismatch && !joinRefused
+  const signedInAsOther = !!invite && !!signedInAs && (!sameAddress || joinMismatch)
 
   useEffect(() => {
     getAuthConfig()
@@ -51,7 +66,24 @@ export default function AcceptInvite() {
     lookupInvite(token)
       .then(setInvite)
       .catch(() => setInvalid(true))
+    liveSessionEmail().then(setSignedInAs)
   }, [token])
+
+  useEffect(() => {
+    if (!signedInAsInvitee || !token) return
+    joinInvite(token)
+      // Full reload so every cached query refetches under the new org's token.
+      .then(() => { window.location.href = '/' })
+      .catch((err) => {
+        setJoinRefused(true)
+        if (apiErrorCode(err) === 'email_mismatch') {
+          setJoinMismatch(true)
+          return
+        }
+        if (err instanceof ApiError && err.status === 404) setInvalid(true)
+        else setFormError(errorText(err, 'Could not join the organization'))
+      })
+  }, [signedInAsInvitee, token])
 
   const handleAccept = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -63,8 +95,7 @@ export default function AcceptInvite() {
     setSubmitting(true)
     try {
       const result = await acceptInvite(token!, password, name.trim())
-      saveLoginResult(result)
-      navigate(result.needs_org_selection ? '/select-org' : '/')
+      landPasswordSignIn(result, navigate)
     } catch (err) {
       setFormError(errorText(err, 'Could not accept the invitation'))
     } finally {
@@ -72,7 +103,7 @@ export default function AcceptInvite() {
     }
   }
 
-  const loading = config === null || (invite === null && !invalid)
+  const loading = config === null || signedInAs === undefined || (invite === null && !invalid) || (signedInAsInvitee && !invalid)
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
@@ -103,18 +134,26 @@ export default function AcceptInvite() {
                 This invitation link is invalid or has expired.
               </p>
               <p className="text-sm text-gray-500 dark:text-gray-400">
-                Ask your administrator for a new invite. If you already have an account,{' '}
-                <TextLink to="/login">sign in</TextLink> instead.
+                Ask your administrator for a new invite.
+              </p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Already joined? <TextLink to="/">Open the app</TextLink>
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-              {mismatch && (
+              {mismatch ? (
                 <Alert tone="error">
                   This invitation is for {invite!.email}, but you signed in with a different account.
                   Sign in with the invited address to accept.
                 </Alert>
+              ) : signedInAsOther && (
+                <Alert tone="warning" data-testid="invite-other-account">
+                  You're signed in as {signedInAs}. This invitation is for {invite!.email}.{' '}
+                  <TextLink to={SWITCH_ACCOUNT_LOGIN_PATH}>Sign in as {invite!.email}</TextLink>
+                </Alert>
               )}
+              {formError && invite!.user_exists && <Alert tone="error">{formError}</Alert>}
 
               {config?.google_enabled && <GoogleSignInButton inviteToken={token} />}
               {config?.microsoft_enabled && <MicrosoftSignInButton inviteToken={token} />}
@@ -122,7 +161,7 @@ export default function AcceptInvite() {
               {invite!.user_exists ? (
                 <p className="text-sm text-gray-500 dark:text-gray-400 text-center pt-2 border-t border-gray-100 dark:border-gray-800">
                   You already have an account.{' '}
-                  <TextLink to="/login">Sign in</TextLink>{' '}
+                  <TextLink to={SWITCH_ACCOUNT_LOGIN_PATH}>Sign in</TextLink>{' '}
                   {invite!.has_password ? 'with your password or SSO' : 'with SSO, or use the buttons above'} — the
                   invitation is accepted automatically.
                 </p>

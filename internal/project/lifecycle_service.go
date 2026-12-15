@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/parser"
 	"openloc/internal/pipeline"
 	"openloc/internal/projectevents"
 	"openloc/internal/settings"
@@ -62,6 +63,11 @@ func (h *Handler) Publish(ctx context.Context, tenantID, userID, id int64, analy
 			// A file the user can fix (its segmentation rules take too long,
 			// say) answers with its own message.
 			if _, ok := httputil.AsClientError(err); ok {
+				return db.Project{}, err
+			}
+			// A busy server is a load condition: the publish can be tried
+			// again, and the caller answers 503 or "try again".
+			if errors.Is(err, parser.ErrBusy) {
 				return db.Project{}, err
 			}
 			logging.Error(ctx, err, "publish could not create jobs for the draft's files", "project-publish-materialize-failed",

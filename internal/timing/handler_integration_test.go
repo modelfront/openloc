@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/timing"
 )
 
@@ -74,7 +75,7 @@ func getTimings(t *testing.T, router http.Handler, projectID int64, userID, tena
 func TestIntegrationProjectTimings_AggregatesAcrossJobs(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := t.Context()
 
 	userID, tenantID := testutil.RegisterUser(t, q, "timing-panel")
@@ -204,7 +205,7 @@ func TestIntegrationProjectTimings_AggregatesAcrossJobs(t *testing.T) {
 func TestIntegrationProjectTimings_TenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := t.Context()
 
 	_, ownerTenant := testutil.RegisterUser(t, q, "timing-owner")
@@ -232,7 +233,7 @@ func TestIntegrationProjectTimings_TenantIsolation(t *testing.T) {
 func TestIntegrationProjectTimings_EmptyProject(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := testutil.RegisterUser(t, q, "timing-empty")
 	project := testutil.SeedProject(t, q, tenantID, "Empty", "en", []string{"fr"})

@@ -18,7 +18,7 @@ func loadSpec(t *testing.T) *Spec {
 	return spec
 }
 
-var validRoles = map[string]bool{"owner": true, "admin": true, "project_manager": true, "linguist": true}
+var validRoles = map[string]bool{"owner": true, "admin": true, "project_manager": true, "linguist": true, "customer": true}
 
 // operations lists every (path, method, operation) in the spec, sorted.
 func operations(doc *openapi3.T) []struct {

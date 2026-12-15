@@ -1,0 +1,6 @@
+# The Rust release that built the committed ../wordseg.wasm. Another release
+# compiles different bytes; change it only together with a rebuilt file.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

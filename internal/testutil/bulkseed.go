@@ -11,6 +11,12 @@ import (
 // each with a translation into lang in status needs_review carrying text as
 // its active text, in two statements. Scale tests use it to grow a file
 // without n round trips. It returns the new translation ids.
+//
+// It ends with an ANALYZE of both tables. The wipe between tests deletes rows
+// and keeps the pages, so an autovacuum ANALYZE that lands on the emptied
+// tables records "0 rows in N pages"; the planner then takes each table for
+// one row however many are loaded here, and a per-row trigger that joins them
+// (translation_history's) reads every segment for every row a test writes.
 func SeedSegmentsBulk(t testing.TB, pool *pgxpool.Pool, fileID int64, lang string, from, n int, text string) []int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -40,6 +46,10 @@ func SeedSegmentsBulk(t testing.TB, pool *pgxpool.Pool, fileID int64, lang strin
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("SeedSegmentsBulk rows: %v", err)
+	}
+	rows.Close()
+	if _, err := pool.Exec(ctx, `ANALYZE segments, translations`); err != nil {
+		t.Fatalf("SeedSegmentsBulk analyze: %v", err)
 	}
 	return ids
 }

@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -85,6 +86,24 @@ func assertVendorOrgAccepted(t *testing.T, pool *pgxpool.Pool, q db.Querier, inv
 	if err != nil || !got.AcceptedAt.Valid {
 		t.Fatalf("invite not marked accepted: %+v, %v", got, err)
 	}
+	// It starts with the vendor's default dashboard, about its own people.
+	var names []string
+	rows, err := pool.Query(ctx, `SELECT name FROM dashboards
+		WHERE tenant_id = $1 AND owner_id IS NULL AND deleted_at IS NULL ORDER BY name`, vendor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, n)
+	}
+	if want := []string{"Productivity"}; !slices.Equal(names, want) {
+		t.Errorf("vendor org dashboards = %v, want %v", names, want)
+	}
 	return vendor
 }
 
@@ -134,8 +153,8 @@ func TestVendorOrgAccept_Concurrent(t *testing.T) {
 }
 
 // TestVendorOrgAccept_EmailAtSignIn: an existing account picks up a pending
-// vendor-org invite for its email at password sign-in, without the link, and
-// the new org is in its org list.
+// vendor-org invite for its email at password sign-in, without the link; the
+// sign-in opens the new org, which is in its org list.
 func TestVendorOrgAccept_EmailAtSignIn(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -149,10 +168,14 @@ func TestVendorOrgAccept_EmailAtSignIn(t *testing.T) {
 	status, body := do(t, router, "POST", "/api/auth/login", "", map[string]string{
 		"email": "boss@vendor.test", "password": "their-pw-123",
 	})
-	if status != http.StatusOK || body["needs_org_selection"] != true {
-		t.Fatalf("login = %d %v; want the org picker (two orgs)", status, body)
+	if status != http.StatusOK || body["needs_org_selection"] != false {
+		t.Fatalf("login = %d %v; want a direct landing in the new vendor org", status, body)
 	}
 	vendor := assertVendorOrgAccepted(t, pool, q, inv, user.ID)
+	token, _ := body["token"].(string)
+	if claims, err := auth.ValidateToken(token, testutil.TestJWTSecret); err != nil || claims.TenantID != vendor.ID {
+		t.Fatalf("login token is not for the new vendor org %d: %v", vendor.ID, err)
+	}
 
 	rec := testutil.DoRequest(t, router, "GET", "/api/auth/orgs", nil, user.ID, other.ID)
 	testutil.AssertStatus(t, rec, http.StatusOK)

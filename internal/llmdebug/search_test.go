@@ -45,11 +45,12 @@ func TestFilter_Match(t *testing.T) {
 		"file":              {Filter{FileID: 20}, []uint64{4}},
 		"file set skips 0":  {Filter{FileIDs: map[int64]bool{10: true}}, []uint64{6, 3, 2, 1}},
 		"empty file set":    {Filter{FileIDs: map[int64]bool{}}, nil},
-		"kind":              {Filter{Kind: KindQE}, []uint64{6, 2}},
+		"kind":              {Filter{Kinds: []string{KindQE}}, []uint64{6, 2}},
 		"from is inclusive": {Filter{From: t0.Add(5 * time.Second)}, []uint64{6, 5}},
 		"to is exclusive":   {Filter{To: t0.Add(2 * time.Second)}, []uint64{1}},
 		"before the cursor": {Filter{Before: 4}, []uint64{3, 2, 1}},
-		"filters add up":    {Filter{JobID: 100, Kind: KindQE, Before: 6}, []uint64{2}},
+		"filters add up":    {Filter{JobID: 100, Kinds: []string{KindQE}, Before: 6}, []uint64{2}},
+		"several kinds":     {Filter{Kinds: []string{KindAPE, KindExtension}}, []uint64{5, 3}},
 	} {
 		var got []uint64
 		for _, e := range log {
@@ -134,8 +135,8 @@ func TestReader_SnapshotIsNotCappedLikeAPoll(t *testing.T) {
 	for i := range maxPerPoll + 50 {
 		es = append(es, Entry{Time: at(i), JobID: 1})
 	}
-	store.put(key("a", 1), es...)
-	r := NewReader(store, "")
+	store.add(1, "a", 1, es...)
+	r := NewReader(store, "", 0)
 
 	snap, complete := r.Snapshot(context.Background())
 	if !complete {
@@ -157,10 +158,10 @@ func TestReader_SnapshotIsNotCappedLikeAPoll(t *testing.T) {
 // missing object on a later call instead of caching it as empty.
 func TestReader_SnapshotStopsAtTheCallersDeadline(t *testing.T) {
 	store := newFakeReaderStore()
-	store.put(key("a", 2), Entry{Time: at(2), JobID: 2})
-	store.put(key("a", 1), Entry{Time: at(1), JobID: 1})
-	store.block[key("a", 1)] = true
-	r := NewReader(store, "")
+	store.add(1, "a", 2, Entry{Time: at(2), JobID: 2})
+	slow := store.add(1, "a", 1, Entry{Time: at(1), JobID: 1})
+	store.block[slow] = true
+	r := NewReader(store, "", 0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -174,7 +175,7 @@ func TestReader_SnapshotStopsAtTheCallersDeadline(t *testing.T) {
 	}
 
 	store.mu.Lock()
-	store.block[key("a", 1)] = false
+	store.block[slow] = false
 	store.mu.Unlock()
 	if snap, complete := r.Snapshot(context.Background()); !complete || len(snap) != 2 {
 		t.Errorf("after the store recovered: %d entries, complete %v", len(snap), complete)

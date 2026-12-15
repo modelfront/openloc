@@ -14,6 +14,7 @@ import (
 	"openloc/internal/parser"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // =============================================================================
@@ -105,7 +106,7 @@ func seedSegmentWithKey(t *testing.T, q db.Querier, fileID int64, key, source st
 //   - the result is parseable XLIFF (self-round-trip via parser.XLIFF)
 //   - source-language + target-language attributes are populated
 //   - segment_key is preserved as trans-unit id
-//   - approved segments emit state=final, untranslated emit
+//   - approved segments emit state=translated, untranslated emit
 //     state=needs-translation
 func TestIntegration_BilingualExport_HappyPath(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
@@ -151,14 +152,14 @@ func TestIntegration_BilingualExport_HappyPath(t *testing.T) {
 	if !strings.Contains(body, `target-language="es"`) {
 		t.Error("missing target-language attribute")
 	}
-	if !strings.Contains(body, `<trans-unit id="line:1">`) {
+	if !strings.Contains(body, `<trans-unit id="line:1" openloc:approval="human">`) {
 		t.Error("trans-unit id MUST equal segment_key (line:1) — round-trip contract")
 	}
 	if !strings.Contains(body, `<source>Hello {name}</source>`) {
 		t.Error("approved segment's source missing")
 	}
-	if !strings.Contains(body, `<target state="final">Hola {name}</target>`) {
-		t.Errorf("approved segment should emit state=final + target text, got body: %s", body)
+	if !strings.Contains(body, `<target state="translated">Hola {name}</target>`) {
+		t.Errorf("approved segment should emit state=translated + target text, got body: %s", body)
 	}
 	// seg2 has no text → maps to needs-translation.
 	if !strings.Contains(body, `<source>Goodbye</source>`) {
@@ -189,20 +190,24 @@ func TestIntegration_BilingualExport_EmitsAllLifecycleStates(t *testing.T) {
 
 	fx := setupBilingualExportFixture(t, q, "states", "en", []string{"de"})
 
+	// Approved and Auto-approved export at the lowest confirmed level, which
+	// CAT tools leave editable; openloc:approval tells them apart.
 	cases := []struct {
-		key       string
-		source    string
-		target    string
-		status    db.TranslationStatus
-		locked    bool
-		wantState string
+		key          string
+		source       string
+		target       string
+		status       db.TranslationStatus
+		locked       bool
+		wantState    string
+		wantApproval string // "" = no openloc:approval attribute
 	}{
-		{"line:1", "Approved hello", "Genehmigt hallo", db.TranslationStatusApproved, false, "final"},
-		{"line:2", "Auto-approved", "Auto", db.TranslationStatusAutoApproved, false, "final"},
-		{"line:3", "Pre-translated", "MT-Bonjour", db.TranslationStatusNeedsReview, false, "needs-review-translation"},
-		{"line:4", "Needs review", "Bedarf Review", db.TranslationStatusNeedsReview, false, "needs-review-translation"},
-		{"line:5", "Untranslated", "", db.TranslationStatusNeedsReview, false, "needs-translation"},
-		{"line:6", "Locked approved", "Gesperrt", db.TranslationStatusApproved, true, "signed-off"},
+		{"line:1", "Approved hello", "Genehmigt hallo", db.TranslationStatusApproved, false, "translated", "human"},
+		{"line:2", "Auto-approved", "Auto", db.TranslationStatusAutoApproved, false, "translated", "auto"},
+		{"line:3", "Pre-translated", "MT-Bonjour", db.TranslationStatusNeedsReview, false, "needs-review-translation", ""},
+		{"line:4", "Needs review", "Bedarf Review", db.TranslationStatusNeedsReview, false, "needs-review-translation", ""},
+		{"line:5", "Untranslated", "", db.TranslationStatusNeedsReview, false, "needs-translation", ""},
+		{"line:6", "Locked approved", "Gesperrt", db.TranslationStatusApproved, true, "signed-off", "human"},
+		{"line:7", "Locked auto", "Gesperrt auto", db.TranslationStatusAutoApproved, true, "signed-off", "auto"},
 	}
 
 	for i, c := range cases {
@@ -241,11 +246,19 @@ func TestIntegration_BilingualExport_EmitsAllLifecycleStates(t *testing.T) {
 
 	for _, c := range cases {
 		// Look for the specific trans-unit and verify its state attribute.
-		marker := fmt.Sprintf(`<trans-unit id="%s">`, c.key)
+		marker := fmt.Sprintf(`<trans-unit id="%s"`, c.key)
 		idx := strings.Index(body, marker)
 		if idx < 0 {
 			t.Errorf("trans-unit id=%q missing from output", c.key)
 			continue
+		}
+		openTag := body[idx : idx+strings.Index(body[idx:], ">")+1]
+		if c.wantApproval == "" {
+			if strings.Contains(openTag, "openloc:approval") {
+				t.Errorf("trans-unit %s: want no openloc:approval, got %s", c.key, openTag)
+			}
+		} else if want := fmt.Sprintf(`openloc:approval="%s"`, c.wantApproval); !strings.Contains(openTag, want) {
+			t.Errorf("trans-unit %s: want %s, got %s", c.key, want, openTag)
 		}
 		// Search forward from this trans-unit start for the next state= attribute.
 		// (it's the target's state). Window-bound to the next </trans-unit>.
@@ -419,7 +432,7 @@ func TestIntegration_BilingualExport_HTTPRoundTrip(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Seed an owner + tenant — re-import requires auth.RequireRole("owner","admin").
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "rt")
@@ -495,7 +508,7 @@ func TestIntegration_BilingualExport_HTTPRoundTrip(t *testing.T) {
 	// Replace ONLY the first to test partial round-trip.
 	editedXML := strings.Replace(exportedXML,
 		`<target state="needs-translation"></target>`,
-		`<target state="final">Bonjour</target>`, 1)
+		`<target state="translated">Bonjour</target>`, 1)
 	if editedXML == exportedXML {
 		t.Fatal("translator-edit simulation failed — empty target placeholder not found")
 	}
@@ -510,19 +523,21 @@ func TestIntegration_BilingualExport_HTTPRoundTrip(t *testing.T) {
 	// re-import would have dropped the change as "extra in upload" with
 	// zero updates. The reimported edit lands in active_text.
 	var activeText *string
-	var status string
+	var status, via string
 	if err := pool.QueryRow(ctx,
-		`SELECT t.active_text, t.status::text
+		`SELECT t.active_text, t.status::text, t.confirmed_via
 		 FROM translations t JOIN segments s ON s.id = t.segment_id
 		 WHERE s.segment_key = 'line:1' AND s.file_id = $1 AND t.target_language = 'fr'`,
 		fileID,
-	).Scan(&activeText, &status); err != nil {
+	).Scan(&activeText, &status, &via); err != nil {
 		t.Fatalf("DB readback: %v", err)
 	}
 	if activeText == nil || *activeText != "Bonjour" {
 		t.Errorf("round-trip lost the translator's edit: active_text=%v, want %q", activeText, "Bonjour")
 	}
-	if status != "needs_review" {
-		t.Errorf("re-import should set status=needs_review, got %q", status)
+	// The translator confirmed it (state="translated"), so it comes back
+	// Approved, as a file confirmation that stays out of TM.
+	if status != "approved" || via != "file_import" {
+		t.Errorf("re-import of a translated target: status=%q confirmed_via=%q, want approved file_import", status, via)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Saving the New project form as a template must carry the TM match penalties
@@ -19,7 +20,7 @@ func TestIntegrationTemplateFromForm_CarriesPenaltiesAndTMProfile(t *testing.T) 
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SnapCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "snap@test.com", "pass")
 	tp := testutil.SeedTMProfile(t, q, tenant.ID, "Shared", 0.6)
@@ -27,7 +28,7 @@ func TestIntegrationTemplateFromForm_CarriesPenaltiesAndTMProfile(t *testing.T) 
 	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
 		"workflow_id": testutil.LibraryWorkflow(t, q, tenant.ID),
 		"name":        "Snapshot",
-		"settings":    map[string]any{"sublanguage_penalty_pct": 9, "near_exact_penalty_pct": 4, "tm_profile_id": tp.ID},
+		"settings":    map[string]any{"sublanguage_penalty_pct": 9, "near_exact_penalty_pct": 4, "reverse_penalty_pct": 13, "tm_profile_id": tp.ID},
 	}, user.ID, tenant.ID)
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var resp struct {
@@ -41,8 +42,9 @@ func TestIntegrationTemplateFromForm_CarriesPenaltiesAndTMProfile(t *testing.T) 
 	if err != nil {
 		t.Fatalf("GetSettingsProfile: %v", err)
 	}
-	if tmplProfile.SublanguagePenaltyPct != 9 || tmplProfile.NearExactPenaltyPct != 4 {
-		t.Errorf("template penalties = %d/%d, want 9/4 (the project's)", tmplProfile.SublanguagePenaltyPct, tmplProfile.NearExactPenaltyPct)
+	if tmplProfile.SublanguagePenaltyPct != 9 || tmplProfile.NearExactPenaltyPct != 4 || tmplProfile.ReversePenaltyPct != 13 {
+		t.Errorf("template penalties = %d/%d/%d, want 9/4/13 (the project's)",
+			tmplProfile.SublanguagePenaltyPct, tmplProfile.NearExactPenaltyPct, tmplProfile.ReversePenaltyPct)
 	}
 	if tmplProfile.TmProfileID == nil || *tmplProfile.TmProfileID != tp.ID {
 		t.Errorf("template tm_profile_id = %v, want %d (the project's link)", tmplProfile.TmProfileID, tp.ID)
@@ -56,7 +58,7 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LinkCorp")
 	other := testutil.SeedTenant(t, q, "OtherCorp")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@test.com", "pass", "project_manager")
@@ -78,6 +80,9 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("assign profile TM: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE settings_profiles SET reverse_penalty_pct = 17 WHERE id = $1`, tp.SettingsProfileID); err != nil {
+		t.Fatalf("set profile reverse penalty: %v", err)
+	}
 	foreign := testutil.SeedTMProfile(t, q, other.ID, "Foreign", 0.5)
 
 	type settingsResp struct {
@@ -85,6 +90,7 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 			Project struct {
 				FuzzyThreshold        float32 `json:"fuzzy_threshold"`
 				SublanguagePenaltyPct int32   `json:"sublanguage_penalty_pct"`
+				ReversePenaltyPct     int32   `json:"reverse_penalty_pct"`
 			} `json:"project"`
 			TMAssignments []struct {
 				TmID       int64 `json:"tm_id"`
@@ -131,8 +137,8 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 	if s.Data.TMProfile.UsageCount != 1 {
 		t.Errorf("usage_count = %d, want 1 (this project is the only follower)", s.Data.TMProfile.UsageCount)
 	}
-	if s.Data.Project.FuzzyThreshold != 0.6 {
-		t.Errorf("linked threshold = %v, want the profile's 0.6", s.Data.Project.FuzzyThreshold)
+	if s.Data.Project.FuzzyThreshold != 0.6 || s.Data.Project.ReversePenaltyPct != 17 {
+		t.Errorf("linked threshold/reverse = %v/%d, want the profile's 0.6/17", s.Data.Project.FuzzyThreshold, s.Data.Project.ReversePenaltyPct)
 	}
 	if len(s.Data.TMAssignments) != 1 || s.Data.TMAssignments[0].TmID != profTM.ID || s.Data.TMAssignments[0].PenaltyPct != 8 {
 		t.Errorf("linked rows = %+v, want the profile's TM with penalty 8", s.Data.TMAssignments)
@@ -153,6 +159,10 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 	if conflict.Error.Code != "tm_profile_linked" {
 		t.Errorf("409 code = %q, want tm_profile_linked", conflict.Error.Code)
 	}
+	testutil.AssertStatus(t, do("PATCH", settingsPath, map[string]any{"reverse_penalty_pct": 2}), http.StatusConflict)
+	if own, err := q.GetSettingsProfile(ctx, project.SettingsProfileID); err != nil || own.ReversePenaltyPct == 2 {
+		t.Errorf("a refused reverse_penalty_pct PATCH must not apply: %d err=%v", own.ReversePenaltyPct, err)
+	}
 	testutil.AssertStatus(t, do("PUT", tmsPath, map[string]any{"assignments": []map[string]any{{"tm_id": ownTM.ID, "mode": "read", "priority": 1}}}), http.StatusConflict)
 	// Non-TM settings still editable while linked.
 	testutil.AssertStatus(t, do("PATCH", settingsPath, map[string]any{"mt_on_upload": true}), http.StatusOK)
@@ -166,6 +176,9 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 	}
 	if s.Data.Project.FuzzyThreshold != 0.6 || len(s.Data.TMAssignments) != 1 || s.Data.TMAssignments[0].TmID != profTM.ID {
 		t.Errorf("detach must copy scoring + rows: %+v", s.Data)
+	}
+	if own, err := q.GetSettingsProfile(ctx, project.SettingsProfileID); err != nil || own.ReversePenaltyPct != 17 {
+		t.Errorf("detach must copy the profile's reverse penalty: own row has %d, want 17 (err=%v)", own.ReversePenaltyPct, err)
 	}
 	testutil.AssertStatus(t, do("PATCH", settingsPath, map[string]any{"fuzzy_threshold": 0.8}), http.StatusOK)
 	testutil.AssertStatus(t, do("POST", fmt.Sprintf("/api/projects/%d/tms/detach", project.ID), nil), http.StatusBadRequest)
@@ -188,6 +201,9 @@ func TestIntegrationProjectTMProfile_LinkDetachSaveAs(t *testing.T) {
 	s = getSettings()
 	if s.Data.TMProfile == nil || s.Data.TMProfile.ID != saved.Data.TMProfile.ID || s.Data.Project.FuzzyThreshold != 0.8 {
 		t.Errorf("after save+link: %+v (threshold %v, want 0.8 carried into the new profile)", s.Data.TMProfile, s.Data.Project.FuzzyThreshold)
+	}
+	if s.Data.Project.ReversePenaltyPct != 17 {
+		t.Errorf("after save+link: reverse penalty %d, want 17 carried into the new profile", s.Data.Project.ReversePenaltyPct)
 	}
 	newRows, err := q.ListSettingsTMAssignments(ctx, mustProfileSettings(t, q, saved.Data.TMProfile.ID, tenant.ID))
 	if err != nil || len(newRows) != 1 || newRows[0].TmID != profTM.ID {
@@ -213,7 +229,7 @@ func TestIntegrationProjectCreate_TMProfile(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "WizardCorp")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@test.com", "pass", "project_manager")
 	tm := testutil.SeedTM(t, q, tenant.ID, "TM")

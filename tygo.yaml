@@ -75,6 +75,11 @@ packages:
       "time.Time": "string"
     include_files:
       - "llmdebug.go"
+  # The About page's info (GET /api/about).
+  - path: "openloc/internal/about"
+    output_path: "web/src/types/about.ts"
+    include_files:
+      - "types.go"
   # In-app user documentation (GET /api/docs → /docs page). Only the wire
   # shapes in types.go are exported; the index, parser and handler stay Go-only.
   - path: "openloc/internal/productdocs"
@@ -116,6 +121,11 @@ packages:
       "time.Time": "string"
     include_files:
       - "types.go"
+  # An organization's analysis bands and their weights (/api/org/settings).
+  - path: "openloc/internal/analysisbands"
+    output_path: "web/src/types/analysisbands.ts"
+    include_files:
+      - "setup.go"
   # Segmentation profiles (/api/segmentation-profiles). Allowlisted files: the engine's
   # wire types, and the API's DTOs, which refer to them.
   - path: "openloc/internal/segmentation"
@@ -139,9 +149,12 @@ packages:
       "time.Time": "string"
       "parser.HTMLOptions": "HTMLOptions"
       "parser.XMLOptions": "XMLOptions"
+      "parser.SVGOptions": "SVGOptions"
       "parser.XLSXTargetColumn": "XLSXTargetColumn"
-    # The HTML and XML filter options and the Excel target column
-    # (internal/parser/html_options.go, xml_options.go, xlsx_targets.go),
+      "parser.TagPattern": "TagPattern"
+    # The HTML, XML and SVG filter options, the Excel target column and the
+    # tag pattern (internal/parser/html_options.go, xml_options.go, xml_limit.go,
+    # svg_options.go, xlsx_targets.go, tag_patterns.go),
     # written here: the parser package is not exported.
     frontmatter: |
       export interface HTMLOptions {
@@ -159,10 +172,24 @@ packages:
         ref_elements: string[];
         ref_attributes: string[];
         skip_elements: string[];
+        limit?: XMLLimit;
+      }
+      export interface XMLLimit {
+        kind: string;
+        name: string;
+      }
+      export interface SVGOptions {
+        skip_elements: string[];
+        no_translate: XMLAttrValue[];
+        title_and_desc: boolean;
       }
       export interface XLSXTargetColumn {
         language: string;
         column: string;
+      }
+      export interface TagPattern {
+        name: string;
+        pattern: string;
       }
     include_files:
       - "options.go"

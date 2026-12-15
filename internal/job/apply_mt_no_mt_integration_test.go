@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A Raw MT job whose language the router did not cover reads "No MT" with its
@@ -19,7 +20,7 @@ func TestIntegrationApplyMT_ClearsNoMTAndCompletesPretranslation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "ApplyNoMTCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@applynomt.test", "pass", "owner")

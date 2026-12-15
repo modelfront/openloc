@@ -10,7 +10,9 @@ vi.mock('./request', () => ({
   BASE: '/api',
 }))
 
-import { checkJobSpelling, batchDraftTranslations } from './spellcheck'
+import { renderHook } from '@testing-library/react'
+import { checkJobSpelling, checkSpelling, batchDraftTranslations } from './spellcheck'
+import { useSpellLanguage } from '../lib/spellcheck-language'
 
 const body = () => JSON.parse(String(mockRequest.mock.calls[0][1].body))
 
@@ -30,6 +32,22 @@ describe('checkJobSpelling', () => {
   it('asks for locked segments only when told to', async () => {
     await checkJobSpelling(7, [1, 2], undefined, { includeLocked: true })
     expect(body()).toEqual({ translation_ids: [1, 2], include_locked: true })
+  })
+})
+
+// The editor's spell check note reads what the last check said about its
+// language, so both checks must keep it.
+describe('the checked language', () => {
+  it('is kept from a live check', async () => {
+    mockRequest.mockResolvedValue({ matches: [], language: { requested: 'es-us', used: 'es', status: 'fallback' } })
+    await checkSpelling('Hola', 'es-us', 7)
+    expect(renderHook(() => useSpellLanguage('es-us')).result.current).toEqual({ requested: 'es-us', used: 'es', status: 'fallback' })
+  })
+
+  it('is kept from a job check', async () => {
+    mockRequest.mockResolvedValue({ data: { results: [], failed: 0, language: { requested: 'tr', used: '', status: 'unsupported' } } })
+    await checkJobSpelling(7, [1])
+    expect(renderHook(() => useSpellLanguage('tr')).result.current?.status).toBe('unsupported')
   })
 })
 

@@ -1,6 +1,7 @@
 import type { UnusableReason } from './ai-engines'
 import { request } from './request'
 import type { AiRouter } from '../types/generated'
+import type { RouterEngine } from './mt-routers'
 
 // ─── AI routers ───
 //
@@ -23,6 +24,8 @@ export interface AIRouter extends AiRouter {
    */
   unusable: UnusableReason
   rules: AIRouterRule[]
+  /** The providers of its switched-on engines, once each, for their logos. */
+  engines?: RouterEngine[]
 }
 
 export interface AIRouterInput {

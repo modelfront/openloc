@@ -8,6 +8,7 @@ import (
 
 	"openloc/internal/auth"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type facets struct {
@@ -23,7 +24,7 @@ func joined(s []string) string { return strings.Join(s, ",") }
 func TestIntegrationMemberFacets(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	org := testutil.SeedTenant(t, q, "Facet Org")
 	owner := testutil.SeedUserWithRole(t, q, org.ID, "owner@facet.test", "pw", auth.RoleOwner)
@@ -73,7 +74,7 @@ func TestIntegrationMemberFacets(t *testing.T) {
 func TestIntegrationVendorOrgFacets(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	client := testutil.SeedTenant(t, q, "Facet Client")
 	owner := testutil.SeedUser(t, q, client.ID, "owner@facetclient.test", "pw")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
@@ -31,11 +32,14 @@ type Setup struct {
 	// nil keeps the stored value (on by default, or
 	// whatever the applied template carries).
 	AutoComplete *bool `json:"auto_complete"`
+	// TMSaveAutoApproved: whether Save to TM also writes machine approvals; nil keeps stored.
+	TMSaveAutoApproved *bool `json:"tm_save_auto_approved"`
 	// LinguistTerms: whether linguists may add terms from the editor, and their status ("off", "pending", "approved"); nil keeps stored.
 	LinguistTerms *string `json:"linguist_terms"`
 	// TM match penalties; nil keeps the stored value.
 	SublanguagePenaltyPct *int32 `json:"sublanguage_penalty_pct"`
 	NearExactPenaltyPct   *int32 `json:"near_exact_penalty_pct"`
+	ReversePenaltyPct     *int32 `json:"reverse_penalty_pct"`
 	// TM lookup order; nil keeps the stored value.
 	TMLookupOrder *string `json:"tm_lookup_order"`
 	// QA profile is tri-state like PATCH /settings: QaProfileID set
@@ -62,6 +66,10 @@ type Setup struct {
 	// keeps the stored one while it fits Language, else takes the suggested
 	// profile for Language, so a project or template always has one.
 	SegmentationProfileID *int64 `json:"segmentation_profile_id"`
+	// AnalysisBands sets own analysis bands with their weights
+	// (analysisbands), or follows the organization's again; unset keeps the
+	// stored value (following the organization, or the applied template's).
+	AnalysisBands analysisbands.Patch `json:"-"`
 	// FilterProfileIDs picks the filter profile per file format
 	// (filterprofile.Formats); a null id goes back to the format's Default and
 	// a format left out keeps its choice.
@@ -75,8 +83,8 @@ type Setup struct {
 func (c Setup) HasSettings() bool {
 	return c.FuzzyThreshold != nil || c.MtOnUpload != nil || c.TmOnUpload != nil ||
 		c.QaProfileID != nil || c.ClearQAProfile || c.AutoComplete != nil || c.LinguistTerms != nil ||
-		c.SublanguagePenaltyPct != nil || c.NearExactPenaltyPct != nil ||
-		c.TMLookupOrder != nil
+		c.SublanguagePenaltyPct != nil || c.NearExactPenaltyPct != nil || c.ReversePenaltyPct != nil ||
+		c.TMLookupOrder != nil || c.TMSaveAutoApproved != nil
 }
 
 // HasWorkflow reports whether the setup decides the workflow steps itself.
@@ -91,6 +99,11 @@ func ValidateSetup(ctx context.Context, q db.Querier, tenantID int64, cfg Setup)
 	}
 	if err := ValidateLinguistTerms(cfg.LinguistTerms); err != nil {
 		return err
+	}
+	if cfg.AnalysisBands.Setup != nil {
+		if err := cfg.AnalysisBands.Setup.Validate(); err != nil {
+			return err
+		}
 	}
 	if cfg.TMProfileID != nil {
 		if cfg.TMAssignments != nil {
@@ -143,7 +156,7 @@ func ValidateSetup(ctx context.Context, q db.Querier, tenantID int64, cfg Setup)
 }
 
 // ApplySetup writes the setup onto an existing settings profile: scalars,
-// the segmentation profile, TM list or TM profile link, MT router, term
+// the analysis bands, the segmentation profile, TM list or TM profile link, MT router, term
 // list, then the workflow (library copy first, explicit steps on top). Each
 // assignment replace is individually transactional via the shared helpers.
 func ApplySetup(ctx context.Context, pool database.TxBeginner, q db.Querier, tenantID, profileID int64, cfg Setup) error {
@@ -192,15 +205,22 @@ func ApplySetup(ctx context.Context, pool database.TxBeginner, q db.Querier, ten
 			// nil-keeps-stored, so an absent field leaves the template's (or
 			// column's) value rather than silently switching it off.
 			AutoComplete:          cfg.AutoComplete,
+			TmSaveAutoApproved:    cfg.TMSaveAutoApproved,
 			LinguistTerms:         cfg.LinguistTerms,
 			SublanguagePenaltyPct: ClampPctPtr(cfg.SublanguagePenaltyPct),
 			NearExactPenaltyPct:   ClampPctPtr(cfg.NearExactPenaltyPct),
+			ReversePenaltyPct:     ClampPctPtr(cfg.ReversePenaltyPct),
 			TmLookupOrder:         cfg.TMLookupOrder,
 		}); err != nil {
 			return fmt.Errorf("apply settings: %w", err)
 		}
 	}
 
+	if cfg.AnalysisBands.Set {
+		if _, err := SetAnalysisBands(ctx, q, profileID, cfg.AnalysisBands.Setup); err != nil {
+			return err
+		}
+	}
 	if cfg.TMAssignments != nil {
 		if _, err := ApplyTMAssignmentsTx(ctx, pool, tenantID, profileID, cfg.TMAssignments); err != nil {
 			return fmt.Errorf("apply TM assignments: %w", err)

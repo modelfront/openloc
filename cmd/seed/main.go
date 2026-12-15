@@ -23,6 +23,7 @@ import (
 	"openloc/internal/ptr"
 	"openloc/internal/secrets"
 	"openloc/internal/seedid"
+	"openloc/internal/segmentprompt"
 	"openloc/internal/settings"
 	"openloc/internal/strdist"
 	"openloc/internal/terminology"
@@ -55,10 +56,12 @@ func main() {
 	tenantID, userID := seedCoreData(ctx, q)
 
 	// Second org so the Slack-style org picker is exercised in dev: the owner
-	// is an admin (not owner) here, so dev-login lands on the picker with 2 orgs.
+	// is an admin (not owner) here, so dev-login shows the picker until an org
+	// is entered, then opens the org entered last.
 	acmeID := seedSecondOrg(ctx, q, userID)
-	operatorID := seedOperator(ctx, q, acmeID)
-	seedVendorOrg(ctx, q, tenantID)
+	seedOperator(ctx, q, acmeID)
+	vendorID := seedVendorOrg(ctx, q, tenantID)
+	seedVendorExamples(ctx, q, tenantID)
 
 	healTenantFields(ctx, pool, tenantID)
 
@@ -66,13 +69,17 @@ func main() {
 
 	// AI engines can only reference a *connected* provider, so demo QA needs one seeded.
 	healAIRegistry(ctx, q, tenantID, cfg.AISecretsKey)
+	healDemoExtensions(ctx, q, tenantID, cfg.AISecretsKey)
 
 	healTMEntries(ctx, q, tenantID, userID)
+	healTMImport(ctx, q, tenantID)
+	healTMConflicts(ctx, q, tenantID)
 	healTMProfile(ctx, q, tenantID, userID)
 
 	healTerminology(ctx, q, tenantID, userID)
 
 	healQAProfile(ctx, q, tenantID)
+	healScopedQAProfile(ctx, q, tenantID)
 
 	healSegmentationProfile(ctx, q, pool, tenantID)
 
@@ -81,6 +88,7 @@ func main() {
 	healTemplateAndProject(ctx, q, tenantID, userID)
 
 	healDemoFile(ctx, q, pool, tenantID)
+	healPendingTMDemo(ctx, q, pool, tenantID)
 
 	// Workflow steps first: the step / workflow libraries link to them
 	healWorkflowSteps(ctx, q, pool, tenantID)
@@ -88,7 +96,8 @@ func main() {
 
 	// Vendor user + one assigned job for the Tasks/Vendors demo.
 	healLinguist(ctx, q, pool, tenantID)
-	seedDemoIssues(ctx, q, tenantID, userID, operatorID)
+	healPortal(ctx, q, pool, tenantID, userID)
+	healPlatformProjects(ctx, q, pool, cfg, tenantID)
 
 	healNotifications(ctx, q, pool, tenantID)
 
@@ -107,6 +116,41 @@ func main() {
 	healPlainTextDemo(ctx, q, pool, userID)
 	// One project per deadline band, for the project list's Deadline filter.
 	healDeadlineDemo(ctx, q, pool, userID)
+	// Real uploads (HTML, Markdown, Excel) for the editor's document preview.
+	healPreviewDemo(ctx, q, pool, cfg, userID)
+	seedProjectManager(ctx, q, tenantID)
+	seedDisabledLinguist(ctx, q, tenantID)
+	// After the projects exist: the vendor org gets two of their tasks.
+	seedVendorWork(ctx, q, pool, tenantID, vendorID)
+	seedVendorAnswers(ctx, q, pool, tenantID, vendorID)
+	// Its dashboards, and work of its people to show on them.
+	seedVendorDashboards(ctx, q, pool, tenantID, vendorID)
+	// An XLIFF file with keys, notes and character limits for the editor's
+	// Context section. After the other projects, so their ids stay put.
+	healFileContextDemo(ctx, q, pool, userID)
+	// Arabic and Hebrew translations, for the editor's right-to-left text.
+	healRTLDemo(ctx, q, pool, userID)
+	// One source term in two domains, and a project in one of them, for the
+	// terminology check's Match term domain option.
+	healTermDomainDemo(ctx, q, pool, tenantID, userID)
+	// Japanese, Chinese and Thai terms in text without spaces, for whole-word
+	// term matching in those scripts.
+	healWordsegDemo(ctx, q, pool, tenantID, userID)
+	healReverseTMDemo(ctx, q, pool, userID)
+	// People › Team, Vendors and Customers past one page each, with every
+	// role, status and invitation state; then portal setups of each kind and
+	// projects in every state. After the other demo projects, so their ids
+	// stay put.
+	seedPeopleDemo(ctx, q, pool, tenantID, userID)
+	seedVendorListDemo(ctx, q, pool, tenantID, userID, vendorID)
+	healPortalSetupsDemo(ctx, q, pool, tenantID)
+	healRequestsDemo(ctx, q, pool, cfg, tenantID)
+	// An archived project, for the project list's Status: Archived. After the
+	// other demo projects, so their ids stay put.
+	healArchiveDemo(ctx, q, pool, userID)
+	// After every demo project: the in-house linguist takes their pairs.
+	seedAssignmentLimits(ctx, q, pool, tenantID)
+	seedUsageDemo(ctx, pool, tenantID)
 
 	// After every step that writes or backdates history: seeded rows get the
 	// origin event pre-translation writes, and no translation is newer than its
@@ -122,15 +166,19 @@ func main() {
 	log.Println("=== Seed complete ===")
 	log.Println("Sign in with the Dev Login button (or Google). No passwords.")
 	log.Printf("  Identity: %s — owner of %s, admin of Acme Localization", seedid.OwnerEmail, seedid.OrgName)
-	log.Println("            → dev-login lands on the org picker (2 orgs)")
+	log.Println("            → dev-login shows the org picker (2 orgs) until one is entered, then opens the last one")
 	log.Printf("  Linguist: %s — in-house linguist in %s", seedid.LinguistEmail, seedid.OrgName)
+	log.Printf("  Project manager: %s — in-house project manager in %s", seedid.ProjectManagerEmail, seedid.OrgName)
 	log.Printf("  Vendor org: %s, vendor of %s — %s (admin), %s (project manager), %s (linguist)",
 		seedid.VendorOrgName, seedid.OrgName, seedid.VendorAdminEmail, seedid.VendorPMEmail, seedid.VendorLinguistEmail)
 }
 
 // seededOrgSlugs are the organizations the seed creates (the demo org repairs
 // its own data when it is built).
-var seededOrgSlugs = []string{seedid.OrgSlug, "acme"}
+var seededOrgSlugs = []string{seedid.OrgSlug, secondOrgSlug}
+
+// secondOrgSlug is the second seed org, "Acme Localization".
+const secondOrgSlug = "acme"
 
 // repairSeededHistory runs demodata.HealOriginHistory and
 // demodata.AlignTranslationDates for the seed's own organizations only, so a
@@ -314,13 +362,15 @@ func seedCoreData(ctx context.Context, q *db.Queries) (int64, int64) {
 }
 
 // seedSecondOrg creates a second tenant ("Acme Localization") and makes the
-// owner identity an ADMIN there. Purpose: exercise the org picker in dev —
-// with 2 memberships, dev-login shows the Slack-style workspace list instead of
-// dropping straight into the app. Returns its id, 0 when it could not be made.
+// owner identity an ADMIN there, with a sign-in rule for its customers. Purpose:
+// exercise the org picker and the sign-in rules in dev —
+// with 2 memberships and none entered yet, dev-login shows the Slack-style
+// workspace list instead of dropping straight into the app. Returns its id, 0
+// when it could not be made.
 func seedSecondOrg(ctx context.Context, q *db.Queries, userID int64) int64 {
-	tenant, err := q.GetTenantBySlug(ctx, "acme")
+	tenant, err := q.GetTenantBySlug(ctx, secondOrgSlug)
 	if err != nil {
-		tenant, err = q.CreateTenant(ctx, db.CreateTenantParams{Name: "Acme Localization", Slug: "acme"})
+		tenant, err = q.CreateTenant(ctx, db.CreateTenantParams{Name: "Acme Localization", Slug: secondOrgSlug})
 		if err != nil {
 			log.Printf("⚠ Failed to create second org: %v", err)
 			return 0
@@ -337,6 +387,13 @@ func seedSecondOrg(ctx context.Context, q *db.Queries, userID int64) int64 {
 		return tenant.ID
 	}
 	log.Printf("✓ Membership: %s → Acme Localization (admin)", seedid.OwnerEmail)
+	// Acme's customers must use two-step sign-in: the Sign-in card shows a
+	// rule, and the seeded team still enters Acme with a dev sign-in.
+	if _, err := q.UpsertSignInRule(ctx, db.UpsertSignInRuleParams{TenantID: tenant.ID, Scope: auth.SignInScopeCustomers, Requirement: auth.RequireTwoStep}); err != nil {
+		log.Printf("⚠ Failed to create Acme's sign-in rule: %v", err)
+	} else {
+		log.Printf("✓ Sign-in rule: Acme Localization's customers need two-step sign-in")
+	}
 	return tenant.ID
 }
 
@@ -435,8 +492,9 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 	for _, t := range tokens {
 		hasToken[t.Provider] = true
 	}
+	seeded := []string{ai.ProviderOpenAI, ai.ProviderClaude, ai.ProviderAzure, ai.ProviderGemini, ai.ProviderLangdock, ai.ProviderDeepL}
 	// Every vendor row exists.
-	for _, prov := range []string{"openai", "claude", ai.ProviderDeepL} {
+	for _, prov := range seeded {
 		if _, err := q.UpsertAIVendor(ctx, db.UpsertAIVendorParams{TenantID: tenantID, Provider: prov}); err != nil {
 			log.Printf("⚠ Could not seed AI vendor %s: %v", prov, err)
 			return
@@ -445,10 +503,10 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 	// Demo: give every vendor a Default token (placeholder key) so the demo
 	// engines have a key to point at.
 	//
-	// DeepL is here so the MT half of the AI settings grid has a configured
+	// DeepL is here so the MT half of the Integrations list has a configured
 	// vendor to look at — a key entered through the UI is verified live, so a
 	// dummy one can only come from the seed.
-	for _, prov := range []string{"openai", "claude", ai.ProviderDeepL} {
+	for _, prov := range seeded {
 		if hasToken[prov] {
 			log.Printf("✓ AI Vendor: %s (has token)", prov)
 			continue
@@ -473,7 +531,7 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 		}
 		if connID == 0 {
 			conn, err := q.CreateAIConnection(ctx, db.CreateAIConnectionParams{
-				VendorID: vendor.ID, Name: ai.DisplayName(prov), BaseUrl: "",
+				VendorID: vendor.ID, Name: ai.DisplayName(prov), BaseUrl: demoBaseURL(prov),
 			})
 			if err != nil {
 				log.Printf("⚠ Could not seed connection %s: %v", prov, err)
@@ -481,13 +539,32 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 			}
 			connID = conn.ID
 		}
+		if prov == ai.ProviderAzure {
+			if err := seedAzureDeployments(ctx, q, tenantID, connID); err != nil {
+				log.Printf("⚠ Could not seed Azure deployments: %v", err)
+				return
+			}
+		}
 		tok, err := q.CreateVendorToken(ctx, db.CreateVendorTokenParams{
+			Purpose:  ai.PurposeEngine,
 			VendorID: vendor.ID, Name: ai.DefaultTokenName, ApiKeyEncrypted: placeholder,
 			ConnectionID: connID, KeyLast4: demoKey[len(demoKey)-4:],
 		})
 		if err != nil {
 			log.Printf("⚠ Could not seed vendor token %s: %v", prov, err)
 			return
+		}
+		// The assistant has keys of its own; seed one next to the engine key
+		// so the chat works in a fresh database.
+		if ai.HasAssistant(prov) {
+			if _, err := q.CreateVendorToken(ctx, db.CreateVendorTokenParams{
+				Purpose:  ai.PurposeAssistant,
+				VendorID: vendor.ID, Name: ai.DefaultTokenName, ApiKeyEncrypted: placeholder,
+				ConnectionID: connID, KeyLast4: demoKey[len(demoKey)-4:],
+			}); err != nil {
+				log.Printf("⚠ Could not seed assistant key %s: %v", prov, err)
+				return
+			}
 		}
 		// A key does nothing on its own — an MT engine is what a router routes
 		// to, and what the pipeline reads. Give each MT vendor one, so manual QA
@@ -551,8 +628,13 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 		p, err := q.CreateAIPrompt(ctx, db.CreateAIPromptParams{
 			TenantID:   tenantID,
 			Name:       "Demo MT translator",
-			PromptText: "You are a professional translator. Translate faithfully and idiomatically.",
+			PromptText: "You are a professional <source_lang>→<target_lang> translator. Translate the file <file_name> of the project <project_name> into <target_lang> faithfully and idiomatically.",
 			OutText:    true,
+			// Shows the document-context options in QA: the segments around each
+			// batch, and up to three TM matches per segment.
+			SegmentContext:  []string{segmentprompt.KeyTMMatch},
+			DocumentContext: ptr.To(segmentprompt.DocumentNeighbors),
+			TmMatchLimit:    ptr.To(int32(3)),
 		})
 		if err != nil {
 			log.Printf("⚠ Could not seed AI MT prompt: %v", err)
@@ -583,7 +665,6 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 	for _, e := range engines {
 		haveByName[e.Name] = true
 	}
-	comment := "comment"
 	seedEngine := func(name, purpose string, rows []db.CreateAIEngineRowParams) {
 		if haveByName[name] {
 			log.Printf("✓ AI Engine: %s", name)
@@ -612,11 +693,11 @@ func healAIRegistry(ctx context.Context, q *db.Queries, tenantID int64, secretsK
 	}
 	openaiTokID := openaiTok.ID
 	seedEngine("OpenAI review", "qe_ape", []db.CreateAIEngineRowParams{
-		{SourceLang: langcode.Wildcard, TargetLangs: []string{langcode.Wildcard}, SystemPromptID: &promptID, BadOutputAction: &comment, SortOrder: 0,
+		{SourceLang: langcode.Wildcard, TargetLangs: []string{langcode.Wildcard}, SystemPromptID: &promptID, SortOrder: 0,
 			TokenID: &openaiTokID, Model: openaiModel, Settings: []byte("{}")},
 	})
 	seedEngine("OpenAI translation", "mt", []db.CreateAIEngineRowParams{
-		{SourceLang: langcode.Wildcard, TargetLangs: []string{langcode.Wildcard}, SystemPromptID: &mtPromptID, BadOutputAction: &comment, SortOrder: 0,
+		{SourceLang: langcode.Wildcard, TargetLangs: []string{langcode.Wildcard}, SystemPromptID: &mtPromptID, SortOrder: 0,
 			TokenID: &openaiTokID, Model: openaiModel, Settings: []byte("{}")},
 	})
 }
@@ -1008,9 +1089,9 @@ func healProjectAssignments(ctx context.Context, q *db.Queries, project db.Proje
 	qaProfileID := profile.QaProfileID
 	if qaProfileID == nil {
 		qaProfiles, _ := q.ListQAProfiles(ctx, tenantID)
-		if len(qaProfiles) > 0 {
-			qaProfileID = &qaProfiles[0].ID
-			log.Printf("  ✓ Project QA profile assigned: %s (ID: %d)", qaProfiles[0].Name, qaProfiles[0].ID)
+		if p, ok := standardQAProfile(qaProfiles); ok {
+			qaProfileID = &p.ID
+			log.Printf("  ✓ Project QA profile assigned: %s (ID: %d)", p.Name, p.ID)
 		}
 	}
 	needsUpdate := !profile.MtOnUpload || !profile.TmOnUpload || qaProfileID != profile.QaProfileID
@@ -1131,6 +1212,60 @@ func seedTMEntries(ctx context.Context, q *db.Queries, tmID int64) {
 	log.Printf("✓ TM entries: %d entries seeded (en→es/fr/de, exact + fuzzy)", len(entries))
 }
 
+// standardQAProfile picks the profile seeded projects and templates use:
+// "Standard QA", which checks every segment, else the first one. The list is
+// sorted by name, so the first may be a profile with a QA scope.
+func standardQAProfile(profiles []db.QaProfile) (db.QaProfile, bool) {
+	for _, p := range profiles {
+		if p.Name == "Standard QA" {
+			return p, true
+		}
+	}
+	if len(profiles) == 0 {
+		return db.QaProfile{}, false
+	}
+	return profiles[0], true
+}
+
+// healScopedQAProfile ensures a "Review QA" profile exists whose scope leaves
+// out locked segments, ICE matches and untranslated segments: seed data for a
+// non-default QA scope.
+func healScopedQAProfile(ctx context.Context, q *db.Queries, tenantID int64) {
+	const name = "Review QA"
+	profiles, err := q.ListQAProfiles(ctx, tenantID)
+	if err != nil {
+		log.Printf("⚠ Could not check QA profiles: %v", err)
+		return
+	}
+	for _, p := range profiles {
+		if p.Name == name {
+			log.Printf("✓ QA Profile: %s (ID: %d)", p.Name, p.ID)
+			return
+		}
+	}
+	profile, err := q.CreateQAProfile(ctx, db.CreateQAProfileParams{
+		TenantID:    tenantID,
+		Name:        name,
+		Description: "Skips locked segments, ICE matches and untranslated segments",
+		Scope:       []byte(`{"exclude_locked":true,"exclude_origins":["ice"],"exclude_statuses":["untranslated"]}`),
+	})
+	if err != nil {
+		log.Printf("⚠ Failed to create QA profile %s: %v", name, err)
+		return
+	}
+	for _, c := range []struct{ checkType, severity string }{
+		{"tag_checks", "error"}, {"number_consistency", "error"}, {"empty_target", "error"},
+		{"terminology", "warning"}, {"consistency", "warning"}, {"punctuation", "warning"},
+	} {
+		if _, err := q.UpsertQARule(ctx, db.UpsertQARuleParams{
+			ProfileID: profile.ID, CheckType: c.checkType, Enabled: true, Severity: c.severity, Config: []byte("{}"),
+		}); err != nil {
+			log.Printf("  ⚠ Failed to create QA rule %s: %v", c.checkType, err)
+		}
+	}
+	log.Printf("✓ QA Profile: %s (ID: %d, with a QA scope)", profile.Name, profile.ID)
+}
+
 // healQAProfile ensures a "Standard QA" profile exists with all checks enabled.
 func healQAProfile(ctx context.Context, q *db.Queries, tenantID int64) {
 	profiles, err := q.ListQAProfiles(ctx, tenantID)
@@ -1168,7 +1303,9 @@ func healQAProfile(ctx context.Context, q *db.Queries, tenantID int64) {
 		{"terminology", "warning", "{}"},
 		{"forbidden_terms", "error", "{}"},
 		{"consistency", "warning", "{}"},
+		{"length_limit", "warning", "{}"},
 		{"punctuation", "warning", "{}"},
+		{"whitespace", "warning", `{"multiple_spaces":true,"leading_trailing":true,"before_punctuation":true}`},
 	}
 	for _, c := range checks {
 		_, err := q.UpsertQARule(ctx, db.UpsertQARuleParams{
@@ -1208,7 +1345,8 @@ func healTemplateQAProfile(ctx context.Context, q *db.Queries, tmpl db.Template,
 	}
 
 	profiles, _ := q.ListQAProfiles(ctx, tenantID)
-	if len(profiles) == 0 {
+	picked, ok := standardQAProfile(profiles)
+	if !ok {
 		return
 	}
 
@@ -1217,13 +1355,13 @@ func healTemplateQAProfile(ctx context.Context, q *db.Queries, tmpl db.Template,
 		FuzzyThreshold: sp.FuzzyThreshold,
 		MtOnUpload:     sp.MtOnUpload,
 		TmOnUpload:     sp.TmOnUpload,
-		QaProfileID:    &profiles[0].ID,
+		QaProfileID:    &picked.ID,
 	})
 	if err != nil {
 		log.Printf("  ⚠ Failed to assign QA profile to template: %v", err)
 		return
 	}
-	log.Printf("  ✓ Template QA profile assigned: %s", profiles[0].Name)
+	log.Printf("  ✓ Template QA profile assigned: %s", picked.Name)
 }
 
 // --- Demo file seeding ---
@@ -1302,7 +1440,6 @@ type seedTranslation struct {
 	lang     string
 	text     string // plain text (no XLIFF tags)
 	richText string // XLIFF-tagged text (empty if no tags)
-	engine   string
 	score    *float32
 	origin   string
 	status   string
@@ -1313,75 +1450,75 @@ var f32 = ptr.To[float32]
 // tmTranslations maps source_text → per-language translations (TM matches + MT fallbacks).
 var tmTranslations = map[string][]seedTranslation{
 	"We thank you for your patience.": {
-		{lang: "es", text: "Le agradecemos su paciencia.", engine: "tm", score: f32(1.0), origin: "tm", status: "approved"},
-		{lang: "fr", text: "Nous vous remercions de votre patience.", engine: "tm", score: f32(1.0), origin: "tm", status: "approved"},
-		{lang: "de", text: "Wir danken Ihnen für Ihre Geduld.", engine: "tm", score: f32(1.0), origin: "tm", status: "approved"},
+		{lang: "es", text: "Le agradecemos su paciencia.", score: f32(1.0), origin: "tm", status: "approved"},
+		{lang: "fr", text: "Nous vous remercions de votre patience.", score: f32(1.0), origin: "tm", status: "approved"},
+		{lang: "de", text: "Wir danken Ihnen für Ihre Geduld.", score: f32(1.0), origin: "tm", status: "approved"},
 	},
 	// Demo: 101% in-context exact match. score 1.01 → tm_match_percent
 	// 101 (the score→percent scaler rounds 1.01*100 to 101). The matching
 	// context is stamped onto this entry's TM rows in healDemoFile, so the
 	// chip is a genuine context match (re-running pre-translate reproduces 101).
 	"Reset your password.": {
-		{lang: "es", text: "Restablezca su contraseña.", engine: "tm", score: f32(1.01), origin: "tm", status: "approved"},
-		{lang: "fr", text: "Réinitialisez votre mot de passe.", engine: "tm", score: f32(1.01), origin: "tm", status: "approved"},
-		{lang: "de", text: "Setzen Sie Ihr Passwort zurück.", engine: "tm", score: f32(1.01), origin: "tm", status: "approved"},
+		{lang: "es", text: "Restablezca su contraseña.", score: f32(1.01), origin: "tm", status: "approved"},
+		{lang: "fr", text: "Réinitialisez votre mot de passe.", score: f32(1.01), origin: "tm", status: "approved"},
+		{lang: "de", text: "Setzen Sie Ihr Passwort zurück.", score: f32(1.01), origin: "tm", status: "approved"},
 	},
 	"We have been looking into this activity.": {
-		{lang: "es", text: "Hemos estado investigando este asunto.", engine: "tm", score: f32(0.66), origin: "tm", status: "needs_review"},
-		{lang: "fr", text: "Nous avons examiné cette activité.", engine: "tm", score: f32(0.66), origin: "tm", status: "needs_review"},
-		{lang: "de", text: "Wir haben diese Aktivität untersucht.", engine: "tm", score: f32(0.66), origin: "tm", status: "needs_review"},
+		{lang: "es", text: "Hemos estado investigando este asunto.", score: f32(0.66), origin: "tm", status: "needs_review"},
+		{lang: "fr", text: "Nous avons examiné cette activité.", score: f32(0.66), origin: "tm", status: "needs_review"},
+		{lang: "de", text: "Wir haben diese Aktivität untersucht.", score: f32(0.66), origin: "tm", status: "needs_review"},
 	},
 	"In response to.": {
-		{lang: "es", text: "En respuesta a esto.", engine: "tm", score: f32(0.79), origin: "tm", status: "needs_review"},
-		{lang: "fr", text: "En réponse à cela.", engine: "tm", score: f32(0.79), origin: "tm", status: "needs_review"},
-		{lang: "de", text: "Als Reaktion darauf.", engine: "tm", score: f32(0.79), origin: "tm", status: "needs_review"},
+		{lang: "es", text: "En respuesta a esto.", score: f32(0.79), origin: "tm", status: "needs_review"},
+		{lang: "fr", text: "En réponse à cela.", score: f32(0.79), origin: "tm", status: "needs_review"},
+		{lang: "de", text: "Als Reaktion darauf.", score: f32(0.79), origin: "tm", status: "needs_review"},
 	},
 	"We have taken immediate steps.": {
-		{lang: "es", text: "Hemos tomado las medidas inmediatas.", engine: "tm", score: f32(0.91), origin: "tm", status: "needs_review"},
-		{lang: "fr", text: "Nous avons pris des mesures immédiates.", engine: "tm", score: f32(0.91), origin: "tm", status: "needs_review"},
-		{lang: "de", text: "Wir haben die sofortigen Maßnahmen ergriffen.", engine: "tm", score: f32(0.91), origin: "tm", status: "needs_review"},
+		{lang: "es", text: "Hemos tomado las medidas inmediatas.", score: f32(0.91), origin: "tm", status: "needs_review"},
+		{lang: "fr", text: "Nous avons pris des mesures immédiates.", score: f32(0.91), origin: "tm", status: "needs_review"},
+		{lang: "de", text: "Wir haben die sofortigen Maßnahmen ergriffen.", score: f32(0.91), origin: "tm", status: "needs_review"},
 	},
 	"Following actions.": {
-		{lang: "es", text: "Acciones siguientes tomadas.", engine: "tm", score: f32(0.75), origin: "tm", status: "needs_review"},
-		{lang: "fr", text: "Actions suivantes prises.", engine: "tm", score: f32(0.75), origin: "tm", status: "needs_review"},
-		{lang: "de", text: "Folgende Maßnahmen ergriffen.", engine: "tm", score: f32(0.75), origin: "tm", status: "needs_review"},
+		{lang: "es", text: "Acciones siguientes tomadas.", score: f32(0.75), origin: "tm", status: "needs_review"},
+		{lang: "fr", text: "Actions suivantes prises.", score: f32(0.75), origin: "tm", status: "needs_review"},
+		{lang: "de", text: "Folgende Maßnahmen ergriffen.", score: f32(0.75), origin: "tm", status: "needs_review"},
 	},
 	"To protect you and your data.": {
-		{lang: "es", text: "Para protegerle a usted y sus datos.", engine: "tm", score: f32(0.89), origin: "tm", status: "needs_review"},
-		{lang: "fr", text: "Pour vous protéger et protéger vos données.", engine: "tm", score: f32(0.89), origin: "tm", status: "needs_review"},
-		{lang: "de", text: "Um Sie und Ihre Daten zu schützen.", engine: "tm", score: f32(0.89), origin: "tm", status: "needs_review"},
+		{lang: "es", text: "Para protegerle a usted y sus datos.", score: f32(0.89), origin: "tm", status: "needs_review"},
+		{lang: "fr", text: "Pour vous protéger et protéger vos données.", score: f32(0.89), origin: "tm", status: "needs_review"},
+		{lang: "de", text: "Um Sie und Ihre Daten zu schützen.", score: f32(0.89), origin: "tm", status: "needs_review"},
 	},
 	"We kindly ask.": {
-		{lang: "es", text: "Le pedimos amablemente.", engine: "tm", score: f32(0.78), origin: "tm", status: "needs_review"},
-		{lang: "fr", text: "Nous vous prions de bien vouloir.", engine: "tm", score: f32(0.78), origin: "tm", status: "needs_review"},
-		{lang: "de", text: "Wir bitten Sie freundlich.", engine: "tm", score: f32(0.78), origin: "tm", status: "needs_review"},
+		{lang: "es", text: "Le pedimos amablemente.", score: f32(0.78), origin: "tm", status: "needs_review"},
+		{lang: "fr", text: "Nous vous prions de bien vouloir.", score: f32(0.78), origin: "tm", status: "needs_review"},
+		{lang: "de", text: "Wir bitten Sie freundlich.", score: f32(0.78), origin: "tm", status: "needs_review"},
 	},
 	"• Click the 'Forgotten your password?' link": {
-		{lang: "es", text: "• Haga clic en el enlace '¿Olvidó su contraseña?'", engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "fr", text: "• Cliquez sur le lien 'Mot de passe oublié ?'", engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "de", text: "• Klicken Sie auf den Link 'Passwort vergessen?'", engine: "libretranslate", origin: "mt", status: "needs_review"},
+		{lang: "es", text: "• Haga clic en el enlace '¿Olvidó su contraseña?'", origin: "mt", status: "needs_review"},
+		{lang: "fr", text: "• Cliquez sur le lien 'Mot de passe oublié ?'", origin: "mt", status: "needs_review"},
+		{lang: "de", text: "• Klicken Sie auf den Link 'Passwort vergessen?'", origin: "mt", status: "needs_review"},
 	},
 	"• Enter your email address and follow the instructions": {
-		{lang: "es", text: "• Ingrese su dirección de correo electrónico y siga las instrucciones", engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "fr", text: "• Entrez votre adresse e-mail et suivez les instructions", engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "de", text: "• Geben Sie Ihre E-Mail-Adresse ein und folgen Sie den Anweisungen", engine: "libretranslate", origin: "mt", status: "needs_review"},
+		{lang: "es", text: "• Ingrese su dirección de correo electrónico y siga las instrucciones", origin: "mt", status: "needs_review"},
+		{lang: "fr", text: "• Entrez votre adresse e-mail et suivez les instructions", origin: "mt", status: "needs_review"},
+		{lang: "de", text: "• Geben Sie Ihre E-Mail-Adresse ein und folgen Sie den Anweisungen", origin: "mt", status: "needs_review"},
 	},
 	// XLIFF tag test segments — MT translations with inline tags preserved.
 	// text = plain text (for display/search), richText = XLIFF-tagged (for round-trip/chips).
 	"Click here to continue.": {
-		{lang: "es", text: "Haga clic aquí para continuar.", richText: `Haga clic <bpt id="1">&lt;b&gt;</bpt>aquí<ept id="1">&lt;/b&gt;</ept> para continuar.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "fr", text: "Cliquez ici pour continuer.", richText: `Cliquez <bpt id="1">&lt;b&gt;</bpt>ici<ept id="1">&lt;/b&gt;</ept> pour continuer.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "de", text: "Klicken Sie hier um fortzufahren.", richText: `Klicken Sie <bpt id="1">&lt;b&gt;</bpt>hier<ept id="1">&lt;/b&gt;</ept> um fortzufahren.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
+		{lang: "es", text: "Haga clic aquí para continuar.", richText: `Haga clic <bpt id="1">&lt;b&gt;</bpt>aquí<ept id="1">&lt;/b&gt;</ept> para continuar.`, origin: "mt", status: "needs_review"},
+		{lang: "fr", text: "Cliquez ici pour continuer.", richText: `Cliquez <bpt id="1">&lt;b&gt;</bpt>ici<ept id="1">&lt;/b&gt;</ept> pour continuer.`, origin: "mt", status: "needs_review"},
+		{lang: "de", text: "Klicken Sie hier um fortzufahren.", richText: `Klicken Sie <bpt id="1">&lt;b&gt;</bpt>hier<ept id="1">&lt;/b&gt;</ept> um fortzufahren.`, origin: "mt", status: "needs_review"},
 	},
 	"Your order number is {orderNumber}.": {
-		{lang: "es", text: "Su número de pedido es {orderNumber}.", richText: `Su número de pedido es <ph id="2">{orderNumber}</ph>.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "fr", text: "Votre numéro de commande est {orderNumber}.", richText: `Votre numéro de commande est <ph id="2">{orderNumber}</ph>.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "de", text: "Ihre Bestellnummer ist {orderNumber}.", richText: `Ihre Bestellnummer ist <ph id="2">{orderNumber}</ph>.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
+		{lang: "es", text: "Su número de pedido es {orderNumber}.", richText: `Su número de pedido es <ph id="2">{orderNumber}</ph>.`, origin: "mt", status: "needs_review"},
+		{lang: "fr", text: "Votre numéro de commande est {orderNumber}.", richText: `Votre numéro de commande est <ph id="2">{orderNumber}</ph>.`, origin: "mt", status: "needs_review"},
+		{lang: "de", text: "Ihre Bestellnummer ist {orderNumber}.", richText: `Ihre Bestellnummer ist <ph id="2">{orderNumber}</ph>.`, origin: "mt", status: "needs_review"},
 	},
 	"Press the Submit button.": {
-		{lang: "es", text: "Presione el botón Enviar.", richText: `Presione el botón <bpt id="3">&lt;i&gt;</bpt>Enviar<ept id="3">&lt;/i&gt;</ept>.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "fr", text: "Appuyez sur le bouton Soumettre.", richText: `Appuyez sur le bouton <bpt id="3">&lt;i&gt;</bpt>Soumettre<ept id="3">&lt;/i&gt;</ept>.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
-		{lang: "de", text: "Drücken Sie die Taste Senden.", richText: `Drücken Sie die Taste <bpt id="3">&lt;i&gt;</bpt>Senden<ept id="3">&lt;/i&gt;</ept>.`, engine: "libretranslate", origin: "mt", status: "needs_review"},
+		{lang: "es", text: "Presione el botón Enviar.", richText: `Presione el botón <bpt id="3">&lt;i&gt;</bpt>Enviar<ept id="3">&lt;/i&gt;</ept>.`, origin: "mt", status: "needs_review"},
+		{lang: "fr", text: "Appuyez sur le bouton Soumettre.", richText: `Appuyez sur le bouton <bpt id="3">&lt;i&gt;</bpt>Soumettre<ept id="3">&lt;/i&gt;</ept>.`, origin: "mt", status: "needs_review"},
+		{lang: "de", text: "Drücken Sie die Taste Senden.", richText: `Drücken Sie die Taste <bpt id="3">&lt;i&gt;</bpt>Senden<ept id="3">&lt;/i&gt;</ept>.`, origin: "mt", status: "needs_review"},
 	},
 }
 
@@ -1441,7 +1578,7 @@ func healDemoFile(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, tenant
 
 	totalWords := 0
 	for pos, text := range demoSegments {
-		wc := wordcount.CountWords(text)
+		wc := wordcount.CountWords(text, wordcount.Options{})
 		totalWords += wc
 
 		var segID int64
@@ -2118,4 +2255,39 @@ func healTMProfile(ctx context.Context, q *db.Queries, tenantID, userID int64) {
 		}
 		log.Printf("✓ TM profile created: %s (ID: %d)", tp.Name, tp.ID)
 	}
+}
+
+// demoBaseURL is the demo connection's endpoint: the public API, except for
+// Azure, which has none and gets a placeholder resource.
+func demoBaseURL(provider string) string {
+	switch provider {
+	case ai.ProviderAzure:
+		return "https://acme.openai.azure.com/openai"
+	case ai.ProviderLangdock:
+		// Langdock has no default endpoint: a connection names its region.
+		return ai.LangdockEndpoint("eu")
+	}
+	return ""
+}
+
+// seedAzureDeployments lists two demo deployments on an Azure connection that
+// has none, so its key has models to pick in the AI engine form and the chat.
+func seedAzureDeployments(ctx context.Context, q db.Querier, tenantID, connID int64) error {
+	existing, err := q.ListAIDeployments(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	for _, d := range existing {
+		if d.ConnectionID == connID {
+			return nil
+		}
+	}
+	for i, d := range []ai.Deployment{{Name: "prod-gpt-5", BaseModel: "gpt-5"}, {Name: "fast-4o-mini", BaseModel: "gpt-4o-mini"}} {
+		if err := q.InsertAIDeployment(ctx, db.InsertAIDeploymentParams{
+			ConnectionID: connID, Name: d.Name, BaseModel: d.BaseModel, SortOrder: int32(i),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

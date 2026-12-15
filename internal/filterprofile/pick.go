@@ -15,7 +15,7 @@ import (
 
 // ErrProfileNotFound refuses a profile id that is not a live profile of the
 // tenant or a built-in, including one deleted while a save was on its way.
-var ErrProfileNotFound = httputil.NewClientError("Filter profile not found.")
+var ErrProfileNotFound = httputil.NewClientError("File configuration not found.")
 
 // Check refuses an id that is not a live profile of the tenant (or a
 // built-in) of format, with a client error.
@@ -28,7 +28,7 @@ func Check(ctx context.Context, q db.Querier, tenantID, id int64, format string)
 		return err
 	}
 	if p.Format != format {
-		return httputil.NewClientError(fmt.Sprintf("The filter profile %q is for %s files, not %s.", p.Name, p.Format, format))
+		return httputil.NewClientError(fmt.Sprintf("The file configuration %q is for %s files, not %s.", p.Name, p.Format, format))
 	}
 	return nil
 }
@@ -44,7 +44,7 @@ func SetChoices(ctx context.Context, q db.Querier, tenantID, settingsProfileID i
 	sort.Strings(formats) // a stable lock order
 	for _, format := range formats {
 		if !slices.Contains(Formats, format) {
-			return httputil.NewClientError(fmt.Sprintf("%q has no filter profiles.", format))
+			return httputil.NewClientError(fmt.Sprintf("%q has no file configurations.", format))
 		}
 		id := choices[format]
 		if id == nil {
@@ -71,7 +71,7 @@ func SetChoices(ctx context.Context, q db.Querier, tenantID, settingsProfileID i
 func ValidateChoices(ctx context.Context, q db.Querier, tenantID int64, choices map[string]*int64) error {
 	for format, id := range choices {
 		if !slices.Contains(Formats, format) {
-			return httputil.NewClientError(fmt.Sprintf("%q has no filter profiles.", format))
+			return httputil.NewClientError(fmt.Sprintf("%q has no file configurations.", format))
 		}
 		if id != nil {
 			if err := Check(ctx, q, tenantID, *id, format); err != nil {
@@ -119,7 +119,7 @@ func Resolve(ctx context.Context, q db.Querier, tenantID, settingsProfileID int6
 			return nil, Check(ctx, q, tenantID, *override, FormatXML)
 		}
 		if override != nil {
-			return nil, httputil.NewClientError(fmt.Sprintf("%s files have no filter profiles.", fileFormat))
+			return nil, httputil.NewClientError(fmt.Sprintf("%s files have no file configurations.", fileFormat))
 		}
 		return nil, nil
 	}

@@ -63,12 +63,12 @@ export function EditPanel({
           {onDelete && !readOnly && (
             <DeleteButton
               type="button"
-              onClick={onDelete} aria-label="Delete" title="Delete"
+              onClick={onDelete} aria-label="Delete" tooltip="Delete"
             />
           )}
           <Button variant="ghost" size="icon"
             type="button" className="bg-muted/60"
-            onClick={onCancel} aria-label="Cancel" title="Cancel"
+            onClick={onCancel} aria-label="Cancel" tooltip="Cancel"
           >
             <X />
           </Button>

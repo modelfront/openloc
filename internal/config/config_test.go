@@ -5,7 +5,10 @@
 package config
 
 import (
+	"encoding/base64"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -161,7 +164,7 @@ func TestLoad_AISecretsKeyDevFallback(t *testing.T) {
 // *_PORT values), so a bare ./server reaches `make dev`'s services and no two
 // services share a port.
 func TestLoad_LocalDefaultsUseTheDevStackPorts(t *testing.T) {
-	for _, k := range []string{"DATABASE_URL", "REDIS_ADDR", "S3_ENDPOINT", "BASE_URL", "PARSER_SIDECAR_URL", "SPELLCHECK_LT_URL"} {
+	for _, k := range []string{"DATABASE_URL", "REDIS_ADDR", "S3_ENDPOINT", "BASE_URL", "PARSER_SIDECAR_URL", "SPELLCHECK_LT_URL", "ELASTICSEARCH_URL"} {
 		t.Setenv(k, "")
 	}
 	cfg := Load()
@@ -172,6 +175,7 @@ func TestLoad_LocalDefaultsUseTheDevStackPorts(t *testing.T) {
 		"S3_ENDPOINT":        {cfg.S3Endpoint, "9004"},
 		"PARSER_SIDECAR_URL": {cfg.ParserSidecarURL, "9007"},
 		"SPELLCHECK_LT_URL":  {cfg.SpellcheckLTURL, "9008"},
+		"ELASTICSEARCH_URL":  {cfg.ElasticsearchURL, "9010"},
 	}
 	seen := map[string]string{}
 	for name, w := range want {
@@ -186,6 +190,23 @@ func TestLoad_LocalDefaultsUseTheDevStackPorts(t *testing.T) {
 			t.Errorf("%s and %s both default to port %s", name, other, u.Port())
 		}
 		seen[u.Port()] = name
+	}
+}
+
+// The TM search index name defaults to the one alias every stack shares; a
+// test or a second deployment on the same cluster sets its own.
+func TestLoad_ElasticsearchSettings(t *testing.T) {
+	t.Setenv("ELASTICSEARCH_INDEX", "")
+	t.Setenv("ELASTICSEARCH_PASSWORD", "")
+	cfg := Load()
+	if cfg.ElasticsearchIndex != "openloc-tm" || cfg.ElasticsearchPassword != "" {
+		t.Errorf("defaults: index %q password %q, want openloc-tm and none", cfg.ElasticsearchIndex, cfg.ElasticsearchPassword)
+	}
+	t.Setenv("ELASTICSEARCH_INDEX", "acme-tm")
+	t.Setenv("ELASTICSEARCH_PASSWORD", "s3cret")
+	cfg = Load()
+	if cfg.ElasticsearchIndex != "acme-tm" || cfg.ElasticsearchPassword != "s3cret" {
+		t.Errorf("set: index %q password %q", cfg.ElasticsearchIndex, cfg.ElasticsearchPassword)
 	}
 }
 
@@ -224,6 +245,56 @@ func TestLoad_TrustedProxyHops(t *testing.T) {
 	t.Setenv("TRUSTED_PROXY_HOPS", "-1")
 	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXY_HOPS") {
 		t.Errorf("Validate with -1 = %v, want a TRUSTED_PROXY_HOPS error", err)
+	}
+}
+
+// EXTENSION_UPDATES is "on" unless set to "off"; any other value is refused
+// rather than read as one of the two.
+func TestLoad_ExtensionUpdates(t *testing.T) {
+	t.Setenv("ENV", "development")
+	for _, c := range []struct{ raw, want string }{{"", "on"}, {"on", "on"}, {"off", "off"}} {
+		t.Setenv("EXTENSION_UPDATES", c.raw)
+		cfg := Load()
+		if cfg.ExtensionUpdates != c.want || cfg.Validate() != nil {
+			t.Errorf("EXTENSION_UPDATES=%q: got %q (%v), want %q", c.raw, cfg.ExtensionUpdates, cfg.Validate(), c.want)
+		}
+	}
+	t.Setenv("EXTENSION_UPDATES", "false")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "EXTENSION_UPDATES") {
+		t.Errorf("Validate with false = %v, want an EXTENSION_UPDATES error", err)
+	}
+}
+
+// DELETE_MACHINE_ONLY_PROJECTS is off unless set to true.
+func TestLoad_DeleteMachineOnlyProjects(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{{"", false}, {"true", true}, {"false", false}, {"yes", false}} {
+		t.Setenv("DELETE_MACHINE_ONLY_PROJECTS", c.raw)
+		if got := Load().DeleteMachineOnlyProjects; got != c.want {
+			t.Errorf("DELETE_MACHINE_ONLY_PROJECTS=%q: got %t, want %t", c.raw, got, c.want)
+		}
+	}
+}
+
+// EXTENSION_DEV_MODE is off unless set to "on"; only "on" and "off" are
+// accepted.
+func TestLoad_ExtensionDevMode(t *testing.T) {
+	t.Setenv("ENV", "development")
+	t.Setenv("EXTENSION_DEV_MODE", "")
+	cfg := Load()
+	if cfg.ExtensionDevMode != "off" || cfg.Validate() != nil {
+		t.Fatalf("default = %q (%v); want off", cfg.ExtensionDevMode, cfg.Validate())
+	}
+	t.Setenv("EXTENSION_DEV_MODE", "on")
+	cfg = Load()
+	if cfg.ExtensionDevMode != "on" || cfg.Validate() != nil {
+		t.Fatalf("set = %q (%v); want on", cfg.ExtensionDevMode, cfg.Validate())
+	}
+	t.Setenv("EXTENSION_DEV_MODE", "true")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "EXTENSION_DEV_MODE") {
+		t.Errorf("Validate with true = %v, want an EXTENSION_DEV_MODE error", err)
 	}
 }
 
@@ -266,27 +337,216 @@ func TestValidate_DevelopmentAllowsDefaultJWTSecret(t *testing.T) {
 
 const strongJWTSecret = "0123456789abcdef0123456789abcdef" // gitleaks:allow
 
-// Slack needs both the token and the channel: one alone would post nowhere,
-// silently.
-func TestValidate_SlackNeedsTokenAndChannel(t *testing.T) {
+// TRACKER_URL: unset is the default tracker, empty is none, and a remote
+// origin must be https so the instance key never travels in clear.
+func TestLoad_TrackerURL(t *testing.T) {
 	t.Setenv("ENV", "development")
+	t.Setenv("TRACKER_URL", "") // restored after the test
+	if err := os.Unsetenv("TRACKER_URL"); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load().TrackerURL; got != DefaultTrackerURL {
+		t.Errorf("TrackerURL default = %q, want %q", got, DefaultTrackerURL)
+	}
 	for _, c := range []struct {
-		token, channel string
-		ok             bool
+		value, want string
+		ok          bool
 	}{
 		{"", "", true},
-		{"xoxb-test", "C0ISSUES", true},
-		{"xoxb-test", "", false},
-		{"", "C0ISSUES", false},
+		{"https://tracker.example.com/", "https://tracker.example.com", true},
+		{"http://localhost:9054", "http://localhost:9054", true},
+		{"http://tracker.example.com", "http://tracker.example.com", false},
+		{"http://localhost.example.com", "http://localhost.example.com", false},
 	} {
-		t.Setenv("SLACK_BOT_TOKEN", c.token)
-		t.Setenv("ISSUE_SLACK_CHANNEL", c.channel)
-		err := Load().Validate()
-		if c.ok != (err == nil) {
-			t.Errorf("token=%q channel=%q: Validate() = %v, want ok=%v", c.token, c.channel, err, c.ok)
+		t.Setenv("TRACKER_URL", c.value)
+		cfg := Load()
+		if cfg.TrackerURL != c.want {
+			t.Errorf("TRACKER_URL=%q: TrackerURL = %q, want %q", c.value, cfg.TrackerURL, c.want)
 		}
-		if err != nil && !strings.Contains(err.Error(), "ISSUE_SLACK_CHANNEL") {
-			t.Errorf("Validate() = %v, want it to name ISSUE_SLACK_CHANNEL", err)
+		if err := cfg.Validate(); c.ok != (err == nil) {
+			t.Errorf("TRACKER_URL=%q: Validate() = %v, want ok=%v", c.value, err, c.ok)
 		}
+	}
+}
+
+// The metrics listener defaults to its own port on every interface, so
+// Prometheus reaches it on the pod's address; METRICS_ADDR moves it.
+func TestLoad_MetricsAddr(t *testing.T) {
+	t.Setenv("METRICS_ADDR", "")
+	if got := Load().MetricsAddr; got != ":9091" {
+		t.Errorf("MetricsAddr default = %q, want :9091", got)
+	}
+	t.Setenv("METRICS_ADDR", "127.0.0.1:9049")
+	if got := Load().MetricsAddr; got != "127.0.0.1:9049" {
+		t.Errorf("MetricsAddr = %q, want METRICS_ADDR's value", got)
+	}
+}
+
+// A malformed EXTENSION_TRUSTED_KEYS stops the server rather than trusting
+// nothing without a word.
+func TestValidate_ExtensionTrustedKeys(t *testing.T) {
+	t.Setenv("ENV", "")
+	t.Setenv("EXTENSION_TRUSTED_KEYS", "mp1:not-a-key")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "EXTENSION_TRUSTED_KEYS") {
+		t.Errorf("Validate() = %v, want an EXTENSION_TRUSTED_KEYS error", err)
+	}
+	t.Setenv("EXTENSION_TRUSTED_KEYS", "mp1:"+base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err := Load().Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a valid key", err)
+	}
+}
+
+func TestValidate_AppStore(t *testing.T) {
+	t.Setenv("ENV", "")
+	if err := Load().Validate(); err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+	t.Setenv("APP_STORE_INSTANCE_ID", "iid")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "APP_STORE_INSTANCE_SECRET") {
+		t.Errorf("an id without a secret: %v, want an error", err)
+	}
+	t.Setenv("APP_STORE_INSTANCE_SECRET", "secret")
+	// The daily report names an admin email, which a server whose access comes
+	// from its deployment takes from the platform admins.
+	t.Setenv("PLATFORM_ADMIN_EMAILS", "")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "PLATFORM_ADMIN_EMAILS") {
+		t.Errorf("instance credentials without platform admins: %v, want an error", err)
+	}
+	t.Setenv("PLATFORM_ADMIN_EMAILS", "ops@example.com")
+	if err := Load().Validate(); err != nil {
+		t.Errorf("both: %v", err)
+	}
+	t.Setenv("APP_STORE_URL", "http://store.example.com")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "APP_STORE_URL") {
+		t.Errorf("plain http: %v, want an error", err)
+	}
+	t.Setenv("APP_STORE_URL", "http://localhost:8090/")
+	if c := Load(); c.Validate() != nil || c.AppStoreURL != "http://localhost:8090" {
+		t.Errorf("local store: %q %v", c.AppStoreURL, c.Validate())
+	}
+}
+
+func TestLoad_DatabaseMaxConns(t *testing.T) {
+	t.Setenv("DATABASE_MAX_CONNS", "")
+	if got := Load().DatabaseMaxConns; got != 20 {
+		t.Errorf("default DatabaseMaxConns = %d, want 20", got)
+	}
+	t.Setenv("DATABASE_MAX_CONNS", "25")
+	if got := Load().DatabaseMaxConns; got != 25 {
+		t.Errorf("DatabaseMaxConns = %d, want 25", got)
+	}
+}
+
+func TestValidate_DatabaseMaxConnsMustBePositive(t *testing.T) {
+	t.Setenv("ENV", "development")
+	t.Setenv("DATABASE_MAX_CONNS", "0")
+	err := Load().Validate()
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_MAX_CONNS") {
+		t.Fatalf("Validate() = %v, want a DATABASE_MAX_CONNS error", err)
+	}
+}
+
+// HOST_NAME and RELEASE_VERSION are trimmed; blank means unset, which the
+// About page shows as self-hosted and as the commit hash alone.
+func TestLoad_HostNameAndReleaseVersion(t *testing.T) {
+	for _, c := range []struct{ env, want string }{
+		{"", ""},
+		{"   ", ""},
+		{" Acme ", "Acme"},
+	} {
+		t.Run(c.env, func(t *testing.T) {
+			t.Setenv("HOST_NAME", c.env)
+			t.Setenv("RELEASE_VERSION", c.env)
+			cfg := Load()
+			if cfg.HostName != c.want || cfg.ReleaseVersion != c.want {
+				t.Errorf("env %q: HostName = %q, ReleaseVersion = %q, want %q", c.env, cfg.HostName, cfg.ReleaseVersion, c.want)
+			}
+		})
+	}
+}
+
+// HOST_URL becomes a link on the About page, so only an http(s) URL starts.
+func TestValidate_HostURL(t *testing.T) {
+	for _, c := range []struct {
+		url string
+		ok  bool
+	}{
+		{"", true},
+		{"https://example.com", true},
+		{"http://example.com/about", true},
+		{"javascript:alert(1)", false},
+		{"example.com", false},
+		{"https://", false},
+	} {
+		t.Run(c.url, func(t *testing.T) {
+			t.Setenv("ENV", "")
+			t.Setenv("AI_SECRETS_KEY", "")
+			t.Setenv("HOST_URL", c.url)
+			err := Load().Validate()
+			if (err == nil) != c.ok {
+				t.Errorf("HOST_URL=%q: Validate() = %v, want ok=%v", c.url, err, c.ok)
+			}
+		})
+	}
+}
+
+// HOSTING_REGION names the instance on the sign-in page, so a typo stops the
+// start instead of showing a wrong or missing label.
+func TestHostingRegion(t *testing.T) {
+	for _, c := range []struct {
+		env, want string
+		ok        bool
+	}{
+		{"", "", true},
+		{"  ", "", true},
+		{"us", "us", true},
+		{" EU ", "eu", true},
+		{"apac-2", "apac-2", true},
+		{"e", "e", false},
+		{"e u", "e u", false},
+		{"eu/us", "eu/us", false},
+		{"thirteen-long", "thirteen-long", false},
+	} {
+		t.Run(c.env, func(t *testing.T) {
+			t.Setenv("ENV", "")
+			t.Setenv("AI_SECRETS_KEY", "")
+			t.Setenv("HOSTING_REGION", c.env)
+			cfg := Load()
+			if cfg.HostingRegion != c.want {
+				t.Errorf("HOSTING_REGION=%q: HostingRegion = %q, want %q", c.env, cfg.HostingRegion, c.want)
+			}
+			if err := cfg.Validate(); (err == nil) != c.ok {
+				t.Errorf("HOSTING_REGION=%q: Validate() = %v, want ok=%v", c.env, err, c.ok)
+			}
+		})
+	}
+}
+
+// An old name of the API docs' host answers 301 to it, so naming the host
+// itself would send it to itself forever.
+func TestValidate_DeveloperHostAliases(t *testing.T) {
+	for _, c := range []struct {
+		host, aliases string
+		ok            bool
+		want          []string
+	}{
+		{"developers.example.com", "", true, nil},
+		{"developers.example.com", " Developer.example.com , old.example.com,", true, []string{"developer.example.com", "old.example.com"}},
+		{"developers.example.com", "developer.example.com,DEVELOPERS.example.com", false, nil},
+	} {
+		t.Run(c.aliases, func(t *testing.T) {
+			t.Setenv("ENV", "")
+			t.Setenv("AI_SECRETS_KEY", "")
+			t.Setenv("DEVELOPER_HOST", c.host)
+			t.Setenv("DEVELOPER_HOST_ALIASES", c.aliases)
+			cfg := Load()
+			err := cfg.Validate()
+			if (err == nil) != c.ok {
+				t.Fatalf("DEVELOPER_HOST_ALIASES=%q: Validate() = %v, want ok=%v", c.aliases, err, c.ok)
+			}
+			if c.ok && !slices.Equal(cfg.DeveloperHostAliases, c.want) {
+				t.Errorf("DeveloperHostAliases = %q, want %q", cfg.DeveloperHostAliases, c.want)
+			}
+		})
 	}
 }

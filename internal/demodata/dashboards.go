@@ -8,8 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/metrics"
 )
 
 // Dashboard names.
@@ -20,6 +22,9 @@ const (
 
 // ChartSpec is one chart: its title, definition and viz JSON.
 type ChartSpec struct{ Title, Definition, Viz string }
+
+// domainDim stands for the Domain label's dimension key in a ChartSpec.
+const domainDim = "{domain}"
 
 // OperationsCharts are the charts on the shared "Operations" dashboard.
 var OperationsCharts = []ChartSpec{
@@ -56,6 +61,13 @@ var OperationsCharts = []ChartSpec{
 		"QA issues for Nordwind Travel, by severity",
 		`{"measure":"qa_issues","dimensions":["severity"],"filters":{"customer":"` + customerNordwind + `"},"last_days":90}`,
 		`{"type":"pie","x_key":"severity","series":["issues"]}`,
+	},
+	{
+		// A project label as the grouping: label ids are per organization, so the
+		// key is filled in when the chart is created.
+		"Source words by domain",
+		`{"measure":"source_volume","dimensions":["` + domainDim + `"],"last_days":90}`,
+		`{"type":"pie","x_key":"` + domainDim + `","series":["words"]}`,
 	},
 	{
 		"AI tokens by model",
@@ -136,6 +148,11 @@ func ensureCharts(ctx context.Context, q db.Querier, tenantID, dashboardID int64
 	for _, c := range existing {
 		have[c.Title] = true
 	}
+	domain, err := domainKey(ctx, q, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	fill := strings.NewReplacer(domainDim, domain)
 	added := 0
 	for _, c := range specs {
 		if have[c.Title] {
@@ -143,7 +160,7 @@ func ensureCharts(ctx context.Context, q db.Querier, tenantID, dashboardID int64
 		}
 		if _, err := q.CreateDashboardChart(ctx, db.CreateDashboardChartParams{
 			TenantID: tenantID, DashboardID: dashboardID, Title: c.Title,
-			Definition: []byte(c.Definition), Viz: []byte(c.Viz), CreatedBy: createdBy,
+			Definition: []byte(fill.Replace(c.Definition)), Viz: []byte(fill.Replace(c.Viz)), CreatedBy: createdBy,
 		}); err != nil {
 			return added, fmt.Errorf("create chart %q: %w", c.Title, err)
 		}
@@ -178,4 +195,18 @@ func ensureControls(ctx context.Context, q db.Querier, tenantID, dashboardID int
 		return fmt.Errorf("set dashboard filters: %w", err)
 	}
 	return nil
+}
+
+// domainKey is the dimension key of the organization's Domain label.
+func domainKey(ctx context.Context, q db.Querier, tenantID int64) (string, error) {
+	defs, err := q.ListLabelDefinitions(ctx, tenantID)
+	if err != nil {
+		return "", fmt.Errorf("list labels: %w", err)
+	}
+	for _, d := range defs {
+		if d.SystemKey != nil && *d.SystemKey == "domain" {
+			return metrics.LabelDimKey(d.ID), nil
+		}
+	}
+	return "", fmt.Errorf("organization %d has no Domain label", tenantID)
 }

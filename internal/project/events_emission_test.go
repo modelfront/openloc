@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type emissionPage struct {
@@ -68,7 +69,7 @@ func TestIntegrationProjectCreateAtomicEvent(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AtomicCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@atomic.test", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Atomic TM")
@@ -157,7 +158,7 @@ func TestIntegrationProjectEventEmission(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EmitCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@emit.test", "pass")
 

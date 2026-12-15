@@ -1,0 +1,529 @@
+paths:
+  /portal/config:
+    get:
+      operationId: getPortalConfig
+      summary: Get the portal's configuration
+      description: |
+        Whether the translation portal is set up (`ready`), your last portal setup, and the limits of one request. A linguist's key
+        is refused; a customer's key reaches only the portal.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      responses:
+        "200":
+          description: The configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PortalConfig" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/setups:
+    get:
+      operationId: listPortalSetups
+      summary: List the portal setups you may use
+      description: |
+        The organization's portal setups, in the order your admin set. Pass a
+        portal setup's `id` as `setup_id` when you create a request. A
+        portal setup whose template has languages takes only those; one without takes any language.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      responses:
+        "200":
+          description: The portal setups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/PortalSetup" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/translate:
+    post:
+      operationId: translatePortalText
+      summary: Translate text
+      description: |
+        Machine-translates a text into each target language with a portal
+        setup's TMs, term bases and engines, and returns the translations in the
+        response. No request or project is made; a usage count is recorded.
+        A language that fails comes back with `status` `failed` and an `error`;
+        the others still translate. Only a portal setup whose `text` is true
+        translates text. Without `setup_id`, your last such portal setup is
+        used, else the organization's default, else the first one. Longer text
+        goes as a file.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text, source, targets]
+              properties:
+                text: { type: string, maxLength: 10000 }
+                source: { type: string, description: "The source language; the portal setup's own when its template has one." }
+                targets:
+                  type: array
+                  items: { type: string }
+                  description: "Target languages, at most 20; only the portal setup's own when its template lists target languages."
+                setup_id: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The translations, one per target language.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PortalText" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/requests:
+    get:
+      operationId: listPortalRequests
+      summary: List your requests
+      description: Your own requests, newest first.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of requests.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageInfo"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/PortalRequest" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      operationId: createPortalRequest
+      summary: Translate files
+      description: |
+        Translates the files sent together, as one request, with a portal
+        setup's engines, TMs, term bases and steps. Send each file as its own `file`
+        part, at most `max_files`, `max_send_bytes` in all. Every file is checked first: one the
+        portal cannot take refuses the whole request (`400`, naming each such
+        file). A file that fails only when it is stored is left out and named in
+        `not_sent`; the others go on.
+        The translation runs in the background: read the request until its
+        `status` is `done`, then download the files. With a `human` portal
+        setup a person works a step first, so it stays `running` until they
+        finish. Without `setup_id`, your last portal setup is used, else the
+        organization's default. PDF files are
+        refused: they cannot be given back as PDF. For text, use
+        `POST /portal/translate`. With `draft=true` and no `targets`, the
+        files are stored as a draft that runs once it is sent
+        (`POST /portal/requests/{requestID}/send`).
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: array
+                  description: The files, one part each, in the order they are listed.
+                  items: { type: string, format: binary }
+                source: { type: string, description: "The source language; the portal setup's own when its template has one." }
+                targets:
+                  type: string
+                  description: "Target languages, at most 20, comma-separated or the field repeated; only the portal setup's own when its template lists target languages."
+                setup_id: { type: integer, format: int64 }
+                draft: { type: boolean, description: "With no targets: store the files as a draft instead of refusing the request." }
+      responses:
+        "201":
+          description: The request, still running, or the draft.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PortalRequest"
+                      - type: object
+                        properties:
+                          not_sent:
+                            type: array
+                            description: Files left out because they could not be stored; absent when every file was taken.
+                            items:
+                              type: object
+                              required: [name, error]
+                              properties:
+                                name: { type: string }
+                                error: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/requests/archive:
+    get:
+      operationId: downloadPortalRequestsArchive
+      summary: Download all translations as a zip
+      description: >-
+        Every finished language of every file of the listed requests in one
+        zip, one entry per file and language; two entries with the same name
+        get a number. Languages still running or failed are left out; `409`
+        (`not_ready`) when none is ready to download yet, `413` (`archive_too_large`)
+        when the translations pass 200 MB.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: 1 to 20 of your request IDs, separated by commas.
+          schema: { type: string, example: "12,13" }
+      responses:
+        "200":
+          description: The zip.
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/requests/{requestID}:
+    parameters:
+      - $ref: "#/components/parameters/RequestID"
+    get:
+      operationId: getPortalRequest
+      summary: Get a request
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      responses:
+        "200":
+          description: The request, its files and the state of each language.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PortalRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    patch:
+      operationId: renamePortalRequest
+      summary: Rename a request
+      description: Gives your request a new name.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, description: The new name; not empty. }
+      responses:
+        "200":
+          description: The renamed request.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PortalRequest" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      operationId: deletePortalRequest
+      summary: Delete a request
+      description: Removes your request and its files.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      responses:
+        "204":
+          description: Deleted.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/draft:
+    get:
+      operationId: getPortalDraft
+      summary: Get your draft
+      description: Your latest draft, whose files wait for their languages; `data` is null when you have none.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      responses:
+        "200":
+          description: The draft, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PortalRequest"
+                    nullable: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/requests/{requestID}/files:
+    parameters:
+      - $ref: "#/components/parameters/RequestID"
+    post:
+      operationId: addPortalRequestFiles
+      summary: Add files to a request
+      description: |
+        Adds files to one of your requests, checked like a new request's. On a
+        sent request each new file runs in its languages; the files already in it
+        do not run again, and a finished request runs again. On a draft the files
+        wait until it is sent. A request holds at most `max_files` files. A
+        request on hold, or one whose portal setup is no longer offered,
+        takes no files.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: array
+                  description: The files, one part each.
+                  items: { type: string, format: binary }
+      responses:
+        "201":
+          description: The request with its new files.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PortalRequest"
+                      - type: object
+                        properties:
+                          not_sent:
+                            type: array
+                            description: Files left out because they could not be stored; absent when every file was taken.
+                            items:
+                              type: object
+                              required: [name, error]
+                              properties:
+                                name: { type: string }
+                                error: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/requests/{requestID}/send:
+    parameters:
+      - $ref: "#/components/parameters/RequestID"
+    post:
+      operationId: sendPortalDraft
+      summary: Send a draft
+      description: Starts a draft with its languages, checked like a new request's. The draft keeps the portal setup it was made with.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, targets]
+              properties:
+                source: { type: string }
+                targets: { type: array, items: { type: string } }
+                setup_id: { type: integer, format: int64, description: "Optional; when given, it must be the draft's own portal setup." }
+      responses:
+        "200":
+          description: The request, now running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PortalRequest" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /portal/requests/{requestID}/download:
+    parameters:
+      - $ref: "#/components/parameters/RequestID"
+    get:
+      operationId: downloadPortalRequest
+      summary: Download a translation
+      description: One translated file in its own format. `409` (`not_ready`) while the language is running or failed.
+      tags: [Portal]
+      x-roles: [owner, admin, project_manager, customer]
+      parameters:
+        - name: file
+          in: query
+          description: The ID of one of the request's files; optional when it has only one.
+          schema: { type: integer, format: int64 }
+        - $ref: "#/components/parameters/PortalLang"
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+components:
+  parameters:
+    RequestID:
+      name: requestID
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    PortalLang:
+      name: lang
+      in: query
+      description: One of the request's target languages; optional when it has only one.
+      schema: { type: string }
+  schemas:
+    PortalConfig:
+      type: object
+      required: [ready, max_text_chars, max_file_bytes, max_targets, max_files, max_send_bytes]
+      properties:
+        ready: { type: boolean, description: "False until an admin has published a portal setup; until then a text or a new request answers 409 portal_not_set_up." }
+        max_text_chars: { type: integer, description: "The longest text POST /portal/translate takes." }
+        max_file_bytes: { type: integer, format: int64 }
+        max_targets: { type: integer }
+        max_files: { type: integer, description: "The most files one request holds, sent together or added later." }
+        max_send_bytes: { type: integer, format: int64, description: "The most bytes all the files of one request may hold together." }
+        last_setup_id: { type: integer, format: int64, nullable: true }
+    PortalSetup:
+      type: object
+      required: [id, name, is_default, kind, automated, text, engines, source_language, target_languages]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        is_default: { type: boolean }
+        kind: { type: string, enum: [ai, human], description: "ai: every step of its workflow is automated, so a request finishes on its own. human: a person works a step. A customer gets human portal setups only when an owner or admin allows them." }
+        automated: { type: boolean, description: "A step of its workflow runs on its own, with AI or machine translation. Always true for ai; true for human when AI or machine translation runs before or after the person." }
+        text: { type: boolean, description: "It also translates text on the spot (POST /portal/translate): a workflow that is Pre-translation alone." }
+        engines:
+          type: array
+          description: The engines this portal setup may use, one per provider.
+          items:
+            type: object
+            required: [provider, name]
+            properties:
+              provider: { type: string, description: "The engine's vendor or type, such as deepl, google, openai or claude." }
+              name: { type: string }
+        source_language: { type: string, description: "The only source language this portal setup takes; empty when it takes any." }
+        target_languages:
+          type: array
+          items: { type: string }
+          description: The only target languages this portal setup takes; empty when it takes any.
+    PortalRequest:
+      type: object
+      required: [id, name, created_at, source_language, target_languages, status, progress, word_count, files]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, description: "The files' names, as many as fit in about 60 characters, then how many more (\"a.docx, b.docx + 2 more\"); you can rename it." }
+        renamed: { type: boolean, description: "true once someone gave the request a name of its own; false while the name lists its files." }
+        created_at: { type: string, format: date-time }
+        setup_id: { type: integer, format: int64, nullable: true }
+        source_language: { type: string }
+        target_languages: { type: array, items: { type: string } }
+        status: { type: string, enum: [draft, running, done, editing, failed], description: "draft: its files are stored and nothing runs until it is sent. editing: the customer who sent it reopened a language in the CAT editor; it downloads with their edits and goes back to done when they complete it." }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        word_count: { type: integer, description: The words of all its files. }
+        tm_words: { type: integer, description: "The words filled from translation memory, over every target language. 0 while the request is running and in a list of requests." }
+        tm_percent: { type: integer, minimum: 0, maximum: 100, description: "tm_words as a share of all the words to translate (word_count times the target languages). 0 while the request is running and in a list of requests." }
+        files:
+          type: array
+          description: The files, in the order they were sent.
+          items:
+            type: object
+            required: [id, name, word_count, languages]
+            properties:
+              id: { type: integer, format: int64, description: "Names the file to download." }
+              name: { type: string }
+              word_count: { type: integer }
+              tm_words: { type: integer, description: "The words of this file filled from translation memory, over every target language." }
+              tm_percent: { type: integer, minimum: 0, maximum: 100 }
+              languages:
+                type: array
+                items:
+                  type: object
+                  required: [language, status, job_id]
+                  properties:
+                    language: { type: string }
+                    status: { type: string, enum: [running, done, editing, failed] }
+                    error: { type: string }
+                    job_id: { type: integer, format: int64, description: "The file's job in this language, which the app's CAT editor opens." }
+    PortalText:
+      type: object
+      required: [source_language, setup_id, word_count, translations]
+      properties:
+        source_language: { type: string }
+        setup_id: { type: integer, format: int64 }
+        word_count: { type: integer }
+        translations:
+          type: array
+          items:
+            type: object
+            required: [language, status]
+            properties:
+              language: { type: string }
+              status: { type: string, enum: [done, failed] }
+              text: { type: string, description: "The translation, when done." }
+              error: { type: string, description: Why the language failed. }

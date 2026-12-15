@@ -8,7 +8,7 @@
 // both projects stay visible after searching → this test goes RED.
 
 import { test, expect } from '@playwright/test'
-import { login, standardWorkflowId } from './helpers'
+import { deleteProjectForGood, login, standardWorkflowId } from './helpers'
 
 const TS = Date.now()
 const NAME_MATCH = `SearchZebra ${TS}`
@@ -33,8 +33,8 @@ test.describe('project name search', () => {
   })
 
   test.afterEach(async ({ page }) => {
-    if (idMatch != null) await page.request.delete(`/api/projects/${idMatch}`)
-    if (idOther != null) await page.request.delete(`/api/projects/${idOther}`)
+    if (idMatch != null) await deleteProjectForGood(page.request, idMatch)
+    if (idOther != null) await deleteProjectForGood(page.request, idOther)
     idMatch = idOther = null
   })
 

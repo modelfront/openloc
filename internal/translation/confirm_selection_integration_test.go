@@ -15,6 +15,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/segmentbulk"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // confirmFixture: an es job whose project has a QA profile with an
@@ -38,7 +39,7 @@ func newConfirmFixture(t *testing.T) *confirmFixture {
 	ctx := context.Background()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	f := &confirmFixture{pool: pool, q: q, router: router}
 
 	// setupQABlockProject: tag_checks at error severity on the project.
@@ -99,8 +100,15 @@ func (f *confirmFixture) setText(t *testing.T, id int64, text string) {
 	f.exec(t, "UPDATE translations SET active_text = $2 WHERE id = $1", id, text)
 }
 
+// confirm sends the request as the fixture's user holding role: the
+// membership changes to it first, since the server reads the live role.
 func (f *confirmFixture) confirm(t *testing.T, ids []int64, role string) *httptest.ResponseRecorder {
 	t.Helper()
+	if err := f.q.UpdateMembershipRole(context.Background(), db.UpdateMembershipRoleParams{
+		UserID: f.userID, TenantID: f.tenantID, Role: role,
+	}); err != nil {
+		t.Fatalf("set role %s: %v", role, err)
+	}
 	return testutil.DoRequestWithRole(t, f.router, "POST",
 		fmt.Sprintf("/api/jobs/%d/translations/confirm", f.job.ID),
 		map[string]any{"translation_ids": ids}, f.userID, f.tenantID, role)
@@ -188,7 +196,7 @@ func TestIntegrationConfirmSelection_SkipsAndWrites(t *testing.T) {
 
 	// The confirmed row gets the history row a single confirm writes (text
 	// unchanged since the last history row, so `approved`).
-	hist, err := f.q.ListTranslationHistory(context.Background(), f.draft)
+	hist, err := f.q.ListTranslationHistory(context.Background(), db.ListTranslationHistoryParams{TranslationID: f.draft})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import {
-  DEFAULT_HTML_ATTRIBUTES, DEFAULT_XML, columnNumber, filterProfileSchema, optionsOf, optionsSummary, sortFilterProfiles, targetColumnsProblem,
-  valuesOf, xlsxRulesEmpty,
+  DEFAULT_HTML_ATTRIBUTES, DEFAULT_SVG, DEFAULT_XML, columnNumber, filterProfileSchema, optionsOf, optionsSummary, sortFilterProfiles, targetColumnsProblem,
+  valuesOf, xlsxRulesEmpty, contextColumnProblem, limitColumnProblem, xmlLimitProblem, TAG_PATTERN_PRESETS,
 } from './filter-options'
 import type { XLSXTargetColumn } from '@/api'
 
-const rules = (sheets: string[], header_row: boolean, columns: string[], target_columns: XLSXTargetColumn[] = []) =>
-  ({ sheets, header_row, columns, target_columns })
+const rules = (
+  sheets: string[], header_row: boolean, columns: string[], target_columns: XLSXTargetColumn[] = [], context_column = '', limit_column = '',
+) => ({ sheets, header_row, columns, target_columns, context_column, limit_column })
 
 describe('columnNumber', () => {
   it('numbers letters up to XFD and refuses anything else', () => {
@@ -27,7 +28,8 @@ describe('optionsOf', () => {
   it('keeps only the format\'s own fields', () => {
     expect(Object.keys(optionsOf('html', values))).toEqual(['html'])
     expect(Object.keys(optionsOf('xml', values))).toEqual(['xml'])
-    expect(optionsOf('po', values)).toEqual({ inline_html: false })
+    expect(optionsOf('po', values)).toEqual({ inline_html: false, tag_patterns: [] })
+    expect(optionsOf('markdown', values)).toEqual({ tag_patterns: [] })
   })
 
   it('starts a new HTML or XML profile from the parser defaults', () => {
@@ -51,12 +53,12 @@ describe('optionsOf', () => {
   })
 
   it('trims and de-duplicates the Excel lists, upper-casing the columns', () => {
-    expect(optionsOf('xlsx', values)).toEqual({ inline_html: false, xlsx: rules(['Main'], true, ['B', 'C']) })
+    expect(optionsOf('xlsx', values)).toEqual({ inline_html: false, tag_patterns: [], xlsx: rules(['Main'], true, ['B', 'C']) })
   })
 
   it('round-trips stored options, with inline HTML on when a format has none stored', () => {
     expect(valuesOf(undefined)).toMatchObject({ inlineHTML: true, sheets: [], headerRow: false, columns: [] })
-    const stored = { inline_html: true, xlsx: rules(['S1'], false, ['D']) }
+    const stored = { inline_html: true, tag_patterns: [], xlsx: rules(['S1'], false, ['D']) }
     expect(optionsOf('xlsx', valuesOf(stored))).toEqual(stored)
     const html = { html: { attributes: { a: ['title'], button: ['aria-label'] }, meta_description: false, skip_pre: false } }
     expect(optionsOf('html', valuesOf(html))).toEqual(html)
@@ -159,7 +161,7 @@ describe('Excel target columns', () => {
   it('stores trimmed rows with upper-case columns and drops empty ones', () => {
     const v = { ...valuesOf(undefined), columns: ['B'], targetColumns: [{ language: 'fr', column: ' c ' }, { language: '', column: '' }] }
     expect(optionsOf('xlsx', v).xlsx?.target_columns).toEqual([fr])
-    const stored = { inline_html: true, xlsx: rules([], true, ['B'], [fr, { language: 'de', column: 'D' }]) }
+    const stored = { inline_html: true, tag_patterns: [], xlsx: rules([], true, ['B'], [fr, { language: 'de', column: 'D' }]) }
     expect(optionsOf('xlsx', valuesOf(stored))).toEqual(stored)
   })
 
@@ -187,5 +189,182 @@ describe('Excel target columns', () => {
     })
     expect(r.success ? [] : r.error.issues.map(i => `${i.path.join('.')}: ${i.message}`))
       .toEqual(['options.targetColumns: Column C holds the source text, so fr cannot be written into it.'])
+  })
+})
+
+describe('Excel context column', () => {
+  it('round-trips, upper-cased, and counts as a rule of its own', () => {
+    const v = { ...valuesOf({ inline_html: true, xlsx: rules([], false, ['B']) }), contextColumn: ' d ' }
+    expect(optionsOf('xlsx', v).xlsx?.context_column).toBe('D')
+    expect(valuesOf({ xlsx: rules([], false, [], [], 'D') }).contextColumn).toBe('D')
+    expect(xlsxRulesEmpty(rules([], false, [], [], 'D'))).toBe(false)
+    expect(optionsSummary('xlsx', { inline_html: false, xlsx: rules([], false, ['B'], [], 'D') }))
+      .toBe('Column B · context in D · Plain text strings')
+  })
+
+  it('words its problems as the server does', () => {
+    expect(contextColumnProblem('', ['B'], [])).toBeNull()
+    expect(contextColumnProblem('d', ['B'], [])).toBeNull()
+    expect(contextColumnProblem('D1', ['B'], [])).toBe('"D1" is not a column, such as D.')
+    expect(contextColumnProblem('b', ['B'], [])).toBe('Column B is both translated and context. Choose one.')
+    expect(contextColumnProblem('C', ['B'], [{ language: 'fr', column: 'C' }])).toBe('Column C is both a target and context. Choose one.')
+  })
+
+  it('stops the form on a context column that is also translated', () => {
+    const form = { name: 'Sheets', format: 'xlsx', options: { ...valuesOf(undefined), columns: ['B'], contextColumn: 'B' } }
+    const result = filterProfileSchema.safeParse(form)
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map(i => i.path.join('.'))).toContain('options.contextColumn')
+  })
+})
+
+describe('Excel character limit column', () => {
+  it('round-trips, upper-cased, and counts as a rule of its own', () => {
+    const v = { ...valuesOf({ inline_html: true, xlsx: rules([], false, ['B']) }), limitColumn: ' e ' }
+    expect(optionsOf('xlsx', v).xlsx?.limit_column).toBe('E')
+    expect(valuesOf({ xlsx: rules([], false, [], [], '', 'E') }).limitColumn).toBe('E')
+    expect(valuesOf(undefined).limitColumn).toBe('')
+    expect(xlsxRulesEmpty(rules([], false, [], [], '', 'E'))).toBe(false)
+    expect(optionsSummary('xlsx', { inline_html: false, xlsx: rules([], false, ['B'], [], '', 'E') }))
+      .toBe('Column B · limit in E · Plain text strings')
+    expect(optionsSummary('xlsx', { inline_html: false, xlsx: rules([], true, ['B'], [], 'D', 'E') }))
+      .toBe('Column B · context in D · limit in E · header row · Plain text strings')
+    const stored = { inline_html: true, tag_patterns: [], xlsx: rules([], true, ['B'], [], 'D', 'E') }
+    expect(optionsOf('xlsx', valuesOf(stored))).toEqual(stored)
+  })
+
+  it('words its problems as the server does', () => {
+    expect(limitColumnProblem('', '', ['B'], [])).toBeNull()
+    expect(limitColumnProblem('e', 'D', ['B'], [])).toBeNull()
+    expect(limitColumnProblem('E1', '', ['B'], [])).toBe('"E1" is not a column, such as E.')
+    expect(limitColumnProblem('b', '', ['B'], [])).toBe('Column B is both translated and the character limit. Choose one.')
+    expect(limitColumnProblem('C', '', ['B'], [{ language: 'fr', column: 'C' }])).toBe('Column C is both a target and the character limit. Choose one.')
+    expect(limitColumnProblem(' d ', 'D', ['B'], [])).toBe('Column D is both context and the character limit. Choose one.')
+    expect(limitColumnProblem('D', ' d ', ['B'], [])).toBe('Column D is both context and the character limit. Choose one.')
+    // The server checks the columns to translate first, then the targets, then the context column.
+    expect(limitColumnProblem('B', 'B', ['B'], [{ language: 'fr', column: 'B' }])).toBe('Column B is both translated and the character limit. Choose one.')
+    expect(limitColumnProblem('C', 'C', ['B'], [{ language: 'fr', column: 'C' }])).toBe('Column C is both a target and the character limit. Choose one.')
+  })
+
+  it('stops the form on a limit column that is also translated', () => {
+    const form = { name: 'Sheets', format: 'xlsx', options: { ...valuesOf(undefined), columns: ['B'], limitColumn: 'B' } }
+    const result = filterProfileSchema.safeParse(form)
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map(i => `${i.path.join('.')}: ${i.message}`))
+      .toEqual(['options.limitColumn: Column B is both translated and the character limit. Choose one.'])
+  })
+
+  it('stops the form on a limit column that is also the context column', () => {
+    const form = { name: 'Sheets', format: 'xlsx', options: { ...valuesOf(undefined), columns: ['B'], contextColumn: 'D', limitColumn: 'D' } }
+    const result = filterProfileSchema.safeParse(form)
+    expect(result.error?.issues.map(i => `${i.path.join('.')}: ${i.message}`))
+      .toEqual(['options.limitColumn: Column D is both context and the character limit. Choose one.'])
+  })
+})
+
+describe('tag patterns', () => {
+  it('stores trimmed names and drops empty and repeated patterns, keeping spaces in a pattern', () => {
+    const v = { ...valuesOf(undefined), tagPatterns: [
+      { name: ' Liquid ', pattern: '\\{%.*?%\\}' }, { name: '', pattern: '' }, { name: 'again', pattern: '\\{%.*?%\\}' }, { name: '', pattern: ' x ' },
+    ] }
+    expect(optionsOf('txt', v).tag_patterns).toEqual([{ name: 'Liquid', pattern: '\\{%.*?%\\}' }, { name: '', pattern: ' x ' }])
+    expect(optionsOf('html', v).tag_patterns).toBeUndefined()
+  })
+
+  it('round-trips stored patterns', () => {
+    const stored = { tag_patterns: [{ name: 'Output', pattern: '\\{\\{.*?\\}\\}' }] }
+    expect(optionsOf('markdown', valuesOf(stored))).toEqual(stored)
+  })
+
+  it('counts the patterns in the summary', () => {
+    expect(optionsSummary('markdown', { tag_patterns: [] })).toBe('Default reading')
+    expect(optionsSummary('markdown', { tag_patterns: [{ name: '', pattern: 'a' }, { name: '', pattern: 'b' }] })).toBe('2 tag patterns')
+    expect(optionsSummary('txt', { inline_html: false, tag_patterns: [{ name: '', pattern: 'a' }] })).toBe('Plain text strings · 1 tag pattern')
+  })
+
+  it('refuses too many, too long, and a name with no pattern', () => {
+    const check = (tagPatterns: { name: string; pattern: string }[]) => {
+      const r = filterProfileSchema.safeParse({ name: 'P', format: 'txt', options: { ...valuesOf(undefined), tagPatterns } })
+      return r.success ? [] : r.error.issues.map(i => i.message)
+    }
+    expect(check([{ name: 'a', pattern: 'a' }])).toEqual([])
+    expect(check(Array.from({ length: 21 }, (_, i) => ({ name: '', pattern: `p${i}` })))).toEqual(['A file configuration can have at most 20 tag patterns.'])
+    expect(check([{ name: '', pattern: 'a'.repeat(201) }])).toEqual(['Tag pattern 1 is too long: at most 200 characters.'])
+    expect(check([{ name: 'x', pattern: 'a' }, { name: 'Named', pattern: '' }])).toEqual(['Tag pattern 2 has a name but no pattern.'])
+  })
+
+  it('has presets that compile and protect their example', () => {
+    for (const p of TAG_PATTERN_PRESETS) {
+      expect(new RegExp(p.pattern).test(p.example), p.name).toBe(true)
+    }
+  })
+})
+
+describe('SVG options', () => {
+  it('start from the parser defaults and keep only the format\'s own fields', () => {
+    expect(optionsOf('svg', valuesOf(undefined))).toEqual({ svg: DEFAULT_SVG, tag_patterns: [] })
+    expect(Object.keys(optionsOf('xml', valuesOf(undefined)))).toEqual(['xml'])
+  })
+
+  it('round-trip stored options, lists trimmed and de-duplicated', () => {
+    const stored = { svg: { skip_elements: ['g'], no_translate: [{ name: 'class', value: 'brand' }], title_and_desc: false }, tag_patterns: [] }
+    expect(optionsOf('svg', valuesOf(stored))).toEqual(stored)
+    const v = { ...valuesOf(stored), svgSkip: [' g ', 'g', 'clipPath'], svgNoTranslate: ['class=brand', 'class=brand'] }
+    expect(optionsOf('svg', v).svg).toEqual({ skip_elements: ['g', 'clipPath'], no_translate: [{ name: 'class', value: 'brand' }], title_and_desc: false })
+  })
+
+  it('are summed up in one line', () => {
+    expect(optionsSummary('svg', { svg: DEFAULT_SVG })).toBe('Title and description · translate=no')
+    expect(optionsSummary('svg', { svg: { skip_elements: ['g'], no_translate: [], title_and_desc: false }, tag_patterns: [{ name: '', pattern: 'x' }] }))
+      .toBe('No title or description · skips g · 1 tag pattern')
+  })
+
+  it('refuse bad names and markers', () => {
+    const messages = (options: object) => {
+      const r = filterProfileSchema.safeParse({ name: 'x', format: 'svg', options: { ...valuesOf(undefined), ...options } })
+      return r.success ? [] : r.error.issues.map(i => i.message)
+    }
+    expect(messages({ svgSkip: ['1g'] })).toEqual(['"1g" is not an element name.'])
+    expect(messages({ svgNoTranslate: ['class'] })).toEqual(['"class" is not a marker: write attribute=value, such as translate=no.'])
+    expect(messages({ svgSkip: ['g', 'tspan'] })).toEqual(['tspan is a line or a link inside a text: it cannot be skipped. Skip the text or the group around it.'])
+  })
+})
+
+describe('the XML character limit', () => {
+  it('is none for a new profile and is not sent', () => {
+    const v = valuesOf(undefined)
+    expect([v.xmlLimitKind, v.xmlLimitName]).toEqual(['', ''])
+    expect(optionsOf('xml', v).xml).not.toHaveProperty('limit')
+  })
+
+  it('round-trips a stored limit and names it in the summary', () => {
+    const stored = { xml: { ...DEFAULT_XML, limit: { kind: 'tag', name: 'maxlen' } } }
+    expect(valuesOf(stored)).toMatchObject({ xmlLimitKind: 'tag', xmlLimitName: 'maxlen' })
+    expect(optionsOf('xml', valuesOf(stored))).toEqual(stored)
+    expect(optionsSummary('xml', stored)).toContain('character limit in the maxlen tag')
+  })
+
+  it('trims the name, drops its namespace prefix, and drops the name of no limit', () => {
+    expect(optionsOf('xml', { ...valuesOf(undefined), xmlLimitKind: 'attribute', xmlLimitName: ' ui:maxlen ' }).xml?.limit)
+      .toEqual({ kind: 'attribute', name: 'maxlen' })
+    expect(optionsOf('xml', { ...valuesOf(undefined), xmlLimitKind: '', xmlLimitName: 'maxlen' }).xml).not.toHaveProperty('limit')
+  })
+
+  it('needs a name that is a name', () => {
+    expect(xmlLimitProblem('', '')).toBeNull()
+    expect(xmlLimitProblem('', 'not a name')).toBeNull()
+    expect(xmlLimitProblem('attribute', 'ui:maxlen')).toBeNull()
+    expect(xmlLimitProblem('attribute', ' ')).toBe('Name the attribute that holds the character limit.')
+    expect(xmlLimitProblem('tag', '')).toBe('Name the tag that holds the character limit.')
+    expect(xmlLimitProblem('attribute', 'max len')).toBe('"max len" is not an attribute name.')
+    expect(xmlLimitProblem('tag', '1max')).toBe('"1max" is not an element name.')
+  })
+
+  it('shows the problem under the limit field', () => {
+    const form = { name: 'Strings', format: 'xml', options: { ...valuesOf(undefined), xmlLimitKind: 'tag', xmlLimitName: '' } }
+    const result = filterProfileSchema.safeParse(form)
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map(i => `${i.path.join('.')}: ${i.message}`))
+      .toEqual(['options.xmlLimitName: Name the tag that holds the character limit.'])
   })
 })

@@ -8,27 +8,23 @@
 // `WorkflowStepsWithDeadlines` hangs a `StepDeadlineColumn` off the right end
 // of each step's row, so every date belonging to a step lines up under the
 // step's own. The open state lives in the list, because a row cannot call a
-// hook per item.
+// hook per item. The rows of a language's own date are in
+// `StepLanguageOverrides.tsx`.
 
-import { useRef, useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { listLanguages } from '@/api'
-import { queryKeys } from '@/lib/query-keys'
+import { useState, type ReactNode } from 'react'
 import { DeadlinePicker } from '@/components/ui/deadline-picker'
 import { Globe } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { LanguageCode } from '@/components/ui/language-code'
 import { deadlineChipProps } from '@/lib/deadline'
-import { AddItemButton } from '@/components/list'
-import { MultiCombobox } from '@/components/ui/combobox'
-import { DeleteButton } from '@/components/ui/delete-button'
-import { langPickerProps, toLangOptions } from '@/components/lang-options'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { cn } from '@/lib/utils'
 import type { WorkflowStep } from '@/components/WorkflowStepsEditor'
-import { WorkflowStepChips, type ChipStep } from './WorkflowStepChips'
-import { isAutomatedStep } from '@/lib/workflow-steps'
+import { WorkflowStepChips, type ChipStep, type StepNames } from './WorkflowStepChips'
+import { isAutomatedStep, stepRunsFor, stepsVaryByLanguage } from '@/lib/workflow-steps'
+import { StepLanguageSwitch } from './StepLanguageSwitch'
+import { StepDateChip, StepLanguageOverrides, isoOrEmpty, ownDatesId } from './StepLanguageOverrides'
+import { DATE_CELL } from './step-row-layout'
 
 /** Everything one step's deadline controls need. `index` is the position in
  *  the FULL step list, so a write lands on the right row even though AI steps
@@ -40,10 +36,6 @@ interface StepDeadlineProps {
   onChange: (steps: WorkflowStep[]) => void
   disabled?: boolean
 }
-
-/** A date's cell at the right of a row. w-30 (7.5rem) fits the longest chip
- *  ("Due Sep 30, 2027") and no more, or the slack shows as a gap before it. */
-const DATE_CELL = 'flex w-30 shrink-0 justify-end'
 
 /** A step carries a deadline unless it runs itself. */
 function isDatable(step: Pick<WorkflowStep, 'step_type'>): boolean {
@@ -72,6 +64,10 @@ export function useStepLanguageDisclosure() {
 interface ColumnProps extends StepDeadlineProps {
   open: boolean
   onToggle: () => void
+  /** The caller shows the open languages itself, under the step's row (the
+   *  step editor's `StepOwnDateLines`); the column is then the date and the
+   *  globe alone. */
+  ownDatesBelow?: boolean
 }
 
 /**
@@ -86,14 +82,14 @@ interface ColumnProps extends StepDeadlineProps {
  * per-language dates; it is tinted while any language carries one, so a
  * collapsed step still says so.
  */
-export function StepDeadlineColumn({ open, onToggle, ...p }: ColumnProps) {
+export function StepDeadlineColumn({ open, onToggle, ownDatesBelow = false, ...p }: ColumnProps) {
   const step = p.steps[p.index]
   if (!isDatable(step)) return null
 
   const setCount = languagesSet(step, p.targetLanguages)
   const hasLanguages = p.targetLanguages.length > 0
   const row = 'flex items-center justify-end gap-2'
-  const sectionId = `workflow-deadline-langs-${p.index}`
+  const sectionId = ownDatesId(p.index)
   const langsHint = setCount > 0
     ? `Deadline override per language (${setCount} ${setCount === 1 ? 'language' : 'languages'} set)`
     : 'Deadline override per language'
@@ -145,7 +141,7 @@ export function StepDeadlineColumn({ open, onToggle, ...p }: ColumnProps) {
           </TooltipProvider>
         )}
       </div>
-      {hasLanguages && open && (
+      {hasLanguages && open && !ownDatesBelow && (
         <div id={sectionId}>
           <StepLanguageOverrides
             // Remounts each time the section opens, which is deliberate: the
@@ -165,211 +161,41 @@ export function StepDeadlineColumn({ open, onToggle, ...p }: ColumnProps) {
   )
 }
 
-/** One override: a set of target languages that share a deadline. */
-interface OverrideRow {
-  key: number
-  langs: string[]
-  deadline: string | null
-}
-
-/** Saved overrides → rows, grouping the languages that share a date. Two rows
- *  the user kept apart but gave the same date come back as one; they mean the
- *  same thing, and the grouping is what the stored shape can express. */
-function rowsFromOverrides(overrides: Record<string, string>, targetLanguages: string[]): OverrideRow[] {
-  const byDeadline = new Map<string, string[]>()
-  for (const lang of targetLanguages) {
-    const deadline = overrides[lang]
-    if (!deadline) continue
-    byDeadline.set(deadline, [...(byDeadline.get(deadline) ?? []), lang])
-  }
-  return [...byDeadline].map(([deadline, langs], i) => ({ key: i, langs, deadline }))
-}
-
-/** Rows → the stored shape. A row still being filled in (no language yet, or
- *  no date) simply contributes nothing. */
-function overridesFromRows(rows: OverrideRow[]): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const r of rows) {
-    if (!r.deadline) continue
-    for (const lang of r.langs) out[lang] = r.deadline
-  }
-  return out
-}
-
-interface OverridesProps {
-  stepName: string
-  index: number
-  overrides: Record<string, string>
-  targetLanguages: string[]
-  onChange: (overrides: Record<string, string>) => void
-  disabled?: boolean
-  rowClassName: string
-}
-
 /**
- * The per-language overrides of one step: a row per group of languages that
- * share a date, and a button that adds another. A language belongs to at most
- * one row, so each row's picker offers only what the others have not taken —
- * which also means the button disables itself once every language is spoken
- * for.
+ * One step's date, read-only; its chip opens the dates of the languages that
+ * have their own. With `language`, the date that language's jobs get, named
+ * by its code when it is the language's own.
  */
-function StepLanguageOverrides({
-  stepName, index, overrides, targetLanguages, onChange, disabled, rowClassName,
-}: OverridesProps) {
-  // A step with no overrides yet opens on an empty row rather than on a lone
-  // button: the section exists to add one, so the first click should be into
-  // the language picker. Seeding state does not call onChange, so merely
-  // opening the section leaves the draft clean.
-  const [rows, setRows] = useState<OverrideRow[]>(() => {
-    const saved = rowsFromOverrides(overrides, targetLanguages)
-    return saved.length > 0 ? saved : [{ key: 0, langs: [], deadline: null }]
-  })
-  const nextKey = useRef(rows.length)
-  const { data: languages } = useQuery({ queryKey: queryKeys.languages.all, queryFn: listLanguages })
-
-  const commit = (next: OverrideRow[]) => {
-    setRows(next)
-    onChange(overridesFromRows(next))
-  }
-  const update = (key: number, change: Partial<OverrideRow>) =>
-    commit(rows.map(r => (r.key === key ? { ...r, ...change } : r)))
-
-  // A language the OTHER rows have taken is not on offer here — one override
-  // per language is the rule the stored shape enforces anyway.
-  const taken = (exceptKey: number) =>
-    new Set(rows.filter(r => r.key !== exceptKey).flatMap(r => r.langs))
-  const named = (code: string) => languages?.find(l => l.code === code)?.name ?? code
-  const optionsFor = (key: number) => {
-    const used = taken(key)
-    return toLangOptions(
-      targetLanguages.filter(c => !used.has(c)).map(code => ({ code, name: named(code) })),
-    )
-  }
-  const allTaken = taken(-1).size >= targetLanguages.length
-  // An override needs both halves to mean anything, so one unfinished row is
-  // as many as there is any use for — a second would just be another blank.
-  const hasUnfinished = rows.some(r => r.langs.length === 0 || !r.deadline)
-
-  return (
-    <div className="mt-1.5 space-y-1.5">
-      {rows.map(r => (
-        <div
-          key={r.key}
-          // 23.5rem is how much room the languages get once the chip and the
-          // delete are placed: three language chips before they collapse into "+N".
-          className={cn(rowClassName, 'w-[23.5rem] max-w-full text-sm')}
-          data-testid={`workflow-deadline-override-${index}-${r.key}`}
-        >
-          {/* Flexes into everything the chip and the delete do not use, so no
-              dead space opens up between the languages and the date. */}
-          <span className="min-w-0 flex-1">
-            <MultiCombobox
-              options={optionsFor(r.key)}
-              value={r.langs}
-              onChange={langs => update(r.key, { langs })}
-              placeholder="Languages"
-              className="w-full"
-              disabled={disabled}
-              aria-label={`Languages for this ${stepName} deadline override`}
-              {...langPickerProps}
-            />
-          </span>
-          <span className="shrink-0">
-            <DeadlinePicker
-              value={r.deadline}
-              onChange={deadline => update(r.key, { deadline })}
-              disabled={disabled}
-              aria-label={`Override deadline for ${stepName}`}
-              data-testid={`workflow-deadline-override-input-${index}-${r.key}`}
-            />
-          </span>
-          <DeleteButton
-            size="icon-xs"
-            className="shrink-0"
-            onClick={() => commit(rows.filter(x => x.key !== r.key))}
-            disabled={disabled}
-            aria-label="Remove this override"
-            data-testid={`workflow-deadline-override-remove-${index}-${r.key}`}
-          />
-        </div>
-      ))}
-      {/* The standard add-a-row affordance, spanning the whole block — the
-          languages, the date and the delete column — so it reads as "another
-          one of these" rather than a control beside them. `min-h-input` keeps
-          it the height of the fields, as the router dialog's does. */}
-      <AddItemButton
-        label="Add override per language"
-        onClick={() => {
-          const key = nextKey.current++
-          commit([...rows, { key, langs: [], deadline: null }])
-        }}
-        disabled={disabled || allTaken || hasUnfinished}
-        className="min-h-input"
-        testId={`workflow-deadline-override-add-${index}`}
-      />
-    </div>
-  )
-}
-
-/** The `data-value` the pickers carry, for tests: the instant as ISO, or empty. */
-const isoOrEmpty = (d: string | null | undefined) => (d ? new Date(d).toISOString() : '')
-
-/**
- * One step's deadlines, read-only: the column above without its controls. The
- * globe is there only when some language has a date of its own, and lists them.
- */
-function StepDeadlineView({ step, index, targetLanguages, open, onToggle }: {
+function StepDeadlineView({ step, index, targetLanguages, language }: {
   step: WorkflowStep
   index: number
   targetLanguages: string[]
-  open: boolean
-  onToggle: () => void
+  language?: string | null
 }) {
   if (!isDatable(step)) return null
-  const groups = rowsFromOverrides(step.language_deadlines ?? {}, targetLanguages)
-  const row = 'flex items-center justify-end gap-2'
-  const hint = `Deadline per language (${groups.reduce((n, g) => n + g.langs.length, 0)} set), ${step.name}`
-  const sectionId = `workflow-deadline-langs-${index}`
-
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className={row}>
+  if (language != null) {
+    const own = step.language_deadlines?.[language]
+    const date = own || step.deadline
+    return (
+      <div className="flex items-center justify-end gap-2">
+        {own && <LanguageCode code={language} className="text-gray-500 dark:text-gray-400" data-testid={`workflow-deadline-own-${index}`} />}
         <span className={DATE_CELL}>
-          <Chip {...deadlineChipProps(step.deadline)} data-testid={`workflow-deadline-${index}`} data-value={isoOrEmpty(step.deadline)} />
+          <Chip {...deadlineChipProps(date)} data-testid={`workflow-deadline-${index}`} data-value={isoOrEmpty(date)} />
         </span>
-        {/* The empty slot keeps every date on the right edge the globes end on. */}
-        {groups.length > 0 ? (
-          <Button
-            variant="outline"
-            size="icon-xs"
-            color="primary"
-            onClick={onToggle}
-            aria-expanded={open}
-            aria-controls={sectionId}
-            aria-label={hint}
-            title={hint}
-            className="shrink-0"
-            data-testid={`workflow-deadline-langs-toggle-${index}`}
-          >
-            <Globe aria-hidden />
-          </Button>
-        ) : targetLanguages.length > 0 && <span className="size-6 shrink-0" aria-hidden />}
       </div>
-      {open && (
-        <div id={sectionId} className="flex flex-col gap-1.5">
-          {groups.map(g => (
-            <div key={g.key} className={cn(row, 'pr-8')} data-testid={`workflow-deadline-override-${index}-${g.key}`}>
-              <span className="flex flex-wrap justify-end gap-1">
-                {g.langs.map(l => <LanguageCode key={l} code={l} />)}
-              </span>
-              <span className={DATE_CELL}>
-                <Chip {...deadlineChipProps(g.deadline)} data-testid={`workflow-deadline-override-value-${index}-${g.key}`} data-value={isoOrEmpty(g.deadline)} />
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    )
+  }
+  return (
+    <span className={DATE_CELL}>
+      <StepDateChip
+        index={index}
+        stepName={step.name}
+        deadline={step.deadline}
+        overrides={step.language_deadlines ?? {}}
+        // A language the step does not run for has no task to date.
+        targetLanguages={targetLanguages.filter(l => stepRunsFor(step, l))}
+      />
+    </span>
   )
 }
 
@@ -381,23 +207,42 @@ interface ListProps {
   disabled?: boolean
   /** Heads the rail with the Pre-translation row (see WorkflowStepChips). */
   pretranslation?: ReactNode
+  /** Names from the project settings; see WorkflowStepChips. */
+  names?: StepNames
+  /** The language "Show steps for" shows, held by the caller (null = all
+   *  steps), so the choice outlives this list. Absent: the list holds it. */
+  language?: string | null
+  onLanguageChange?: (language: string | null) => void
   'data-testid'?: string
 }
 
 /**
  * The read-only step list with each step's deadline column on the same row.
  * One list, not two: a step and when it is due are the same thought. Without
- * `onChange` the deadlines are read-only too.
+ * `onChange` the deadlines are read-only too: a step's date chip opens the
+ * dates of the languages that have their own, and a list whose steps differ per
+ * target language (any list with several, when the caller holds the choice)
+ * gets the "Show steps for" choice above it.
  */
 export function WorkflowStepsWithDeadlines({
-  steps, targetLanguages, onChange, disabled, pretranslation, 'data-testid': testId,
+  steps, targetLanguages, onChange, disabled, pretranslation, names, language: heldLanguage, onLanguageChange, 'data-testid': testId,
 }: ListProps) {
   const langs = useStepLanguageDisclosure()
+  const [ownPick, setOwnPick] = useState<string | null>(null)
+  const picked = onLanguageChange ? heldLanguage ?? null : ownPick
+  const setPicked = onLanguageChange ?? setOwnPick
+  // A caller that holds the choice shares it with an editor, which offers it
+  // on every project with several languages; this list offers it there too.
+  const canPickLanguage = !onChange && targetLanguages.length > 1 && (onLanguageChange != null || stepsVaryByLanguage(steps))
+  // A language taken off the project while it was picked shows all again.
+  const language = canPickLanguage && picked != null && targetLanguages.includes(picked) ? picked : null
 
-  return (
+  const list = (
     <WorkflowStepChips
       steps={steps as ChipStep[]}
       pretranslation={pretranslation}
+      names={names}
+      forLanguage={language ?? undefined}
       data-testid={testId}
       trailing={i => onChange ? (
         <StepDeadlineColumn
@@ -410,8 +255,15 @@ export function WorkflowStepsWithDeadlines({
           onToggle={() => langs.toggle(i)}
         />
       ) : (
-        <StepDeadlineView step={steps[i]} index={i} targetLanguages={targetLanguages} open={langs.isOpen(i)} onToggle={() => langs.toggle(i)} />
+        <StepDeadlineView step={steps[i]} index={i} targetLanguages={targetLanguages} language={language} />
       )}
     />
+  )
+  if (!canPickLanguage) return list
+  return (
+    <div className="space-y-3">
+      <StepLanguageSwitch targetLanguages={targetLanguages} value={language} onChange={setPicked} />
+      {list}
+    </div>
   )
 }

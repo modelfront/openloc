@@ -13,8 +13,12 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/job"
 	"openloc/internal/logging"
+	"openloc/internal/metrics"
+	"openloc/internal/parser"
 	"openloc/internal/pipeline"
+	"openloc/internal/planlimit"
 	"openloc/internal/project"
+	"openloc/internal/projectarchive"
 	"openloc/internal/settings"
 	"openloc/internal/taskedit"
 	"openloc/internal/translation"
@@ -23,8 +27,8 @@ import (
 // serviceErr maps an error from a service shared with REST onto the MCP error
 // kinds: not-found stays opaque, the typed client messages (a held segment
 // names its holder) are written for users and safe to show the model, a
-// concurrent edit is errConflict, and anything else is internal (logged,
-// reduced to a generic message).
+// concurrent edit is errConflict, a busy server is errLimited, and anything
+// else is internal (logged, reduced to a generic message).
 func serviceErr(err error, what string) error {
 	if err == nil {
 		return nil
@@ -35,6 +39,8 @@ func serviceErr(err error, what string) error {
 	switch {
 	case errors.As(err, &locked):
 		return invalidf("%s", locked.Message)
+	case errors.Is(err, projectarchive.ErrArchived):
+		return invalidf("%s", projectarchive.Message)
 	case errors.As(err, &held):
 		// The holder is a member of the caller's own organization.
 		return invalidf("%s", held.Error())
@@ -58,31 +64,39 @@ func serviceErr(err error, what string) error {
 			return invalidf("QA errors block confirming this segment: %s. Remove the tag; this check cannot be ignored.", strings.Join(msgs, "; "))
 		}
 		return invalidf("QA errors block confirming this segment: %s. Fix the text, or ignore a false positive with openloc_ignore_qa_finding.", strings.Join(msgs, "; "))
+	case errors.Is(err, translation.ErrEmptyTarget):
+		return invalidf("this segment has no translation to confirm; pass text")
 	case errors.Is(err, translation.ErrLocked):
 		return invalidf("segment is locked — it must be unlocked first")
 	case errors.Is(err, translation.ErrPastClearStep), errors.Is(err, job.ErrRunInterrupted):
 		return invalidf("%s", err.Error())
 	case errors.Is(err, translation.ErrConflict):
 		return errConflict
+	case errors.Is(err, parser.ErrBusy):
+		// A load condition, not a failure: the call can be made again.
+		return errLimited{parser.ErrBusy.Error()}
+	case errors.Is(err, metrics.ErrBusy):
+		return errLimited{metrics.BusyMessage}
 	}
-	for _, as := range []func(error) (string, bool){httputil.AsClientError, httputil.AsConflictError, httputil.AsForbiddenError} {
+	for _, as := range []func(error) (string, bool){httputil.AsClientError, httputil.AsConflictError, httputil.AsForbiddenError, planlimit.Message} {
 		if msg, ok := as(err); ok {
 			return invalidf("%s", msg)
 		}
 	}
-	// A vendor outage or an extension failure is worded for the user too; the
-	// REST answer is a 502. The tool call logs it (logReportedFailure).
+	// A vendor outage, an extension failure or a TM search that could not run
+	// is worded for the user too; the REST answer is a 502 or a 503. The tool
+	// call logs it (logReportedFailure).
 	if msg, ok := pipeline.ReportedFailureMessage(err); ok {
 		return errInvalid{msg: msg, cause: err}
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
 
-// logReportedFailure logs a vendor outage or an extension failure that a
-// tool answers with its worded message: the REST twin answers 502 and is
-// reported, so the MCP path must leave a trace too.
+// logReportedFailure logs a vendor outage, an extension failure or an
+// unavailable TM search that a tool answers with its worded message: the REST
+// twin answers 5xx and is reported, so the MCP path must leave a trace too.
 func logReportedFailure(ctx context.Context, err error, tool string) {
 	if _, ok := pipeline.ReportedFailureMessage(err); ok {
-		logging.Error(ctx, err, "MCP tool hit a vendor or extension failure", "mcp-tool-vendor-failed", logging.Label("tool", tool))
+		logging.Error(ctx, err, "MCP tool hit a vendor or integration failure", "mcp-tool-vendor-failed", logging.Label("tool", tool))
 	}
 }

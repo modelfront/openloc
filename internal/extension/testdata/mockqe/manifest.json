@@ -7,7 +7,8 @@
   "capabilities": ["qe", "ape"],
   "settings": [
     { "key": "token", "label": "API token", "secret": true },
-    { "key": "base_url", "label": "Endpoint" }
+    { "key": "base_url", "label": "Endpoint" },
+    { "key": "license_key", "label": "License key", "secret": true }
   ],
   "allowed_hosts": ["{settings.base_url}"],
   "limits": { "batch_size": 2 },

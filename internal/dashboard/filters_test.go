@@ -8,6 +8,9 @@ import (
 	"openloc/internal/metrics"
 )
 
+// client is an organization reading its own projects.
+var client = metrics.Scope{TenantID: 1}
+
 func TestFilterConfigValidate(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -23,6 +26,8 @@ func TestFilterConfigValidate(t *testing.T) {
 		{"narrow dimension rejected", []string{"severity"}, true},
 		{"kind rejected", []string{"kind"}, true},
 		{"duplicate", []string{"customer", "customer"}, true},
+		{"labels", []string{"label:1", "label:2", "label:3", "label:4", "label:5", "label:6", "customer"}, false},
+		{"malformed label", []string{"label:x"}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -59,7 +64,7 @@ func TestParseOverrides(t *testing.T) {
 }
 
 func TestApplyOverridesLastDays(t *testing.T) {
-	def, _ := overridesFrom(t, "last_days=7").apply(
+	def, _ := overridesFrom(t, "last_days=7").apply(client,
 		ChartDefinition{Measure: "words_processed", LastDays: 90}, ChartViz{})
 	if def.LastDays != 7 {
 		t.Errorf("LastDays = %d, want 7", def.LastDays)
@@ -67,7 +72,7 @@ func TestApplyOverridesLastDays(t *testing.T) {
 }
 
 func TestApplyOverridesGrainSwapsDimensionAndAxis(t *testing.T) {
-	def, viz := overridesFrom(t, "grain=month").apply(
+	def, viz := overridesFrom(t, "grain=month").apply(client,
 		ChartDefinition{Measure: "words_processed", Dimensions: []string{"day"}},
 		ChartViz{Type: "line", XKey: "day", Series: []string{"words"}},
 	)
@@ -82,7 +87,7 @@ func TestApplyOverridesGrainSwapsDimensionAndAxis(t *testing.T) {
 // The x axis follows the grain only when it was pointing AT the grain. A chart
 // plotting engines on x with a month series must keep its axis.
 func TestApplyOverridesGrainLeavesForeignAxisAlone(t *testing.T) {
-	def, viz := overridesFrom(t, "grain=month").apply(
+	def, viz := overridesFrom(t, "grain=month").apply(client,
 		ChartDefinition{Measure: "mt_engine_usage", Dimensions: []string{"mt_engine", "week"}},
 		ChartViz{Type: "bar", XKey: "mt_engine", Series: []string{"segments"}},
 	)
@@ -97,7 +102,7 @@ func TestApplyOverridesGrainLeavesForeignAxisAlone(t *testing.T) {
 // A chart with no time dimension has nothing to swap — the control is a no-op
 // for it rather than an error.
 func TestApplyOverridesGrainNoopWithoutTimeDimension(t *testing.T) {
-	def, viz := overridesFrom(t, "grain=month").apply(
+	def, viz := overridesFrom(t, "grain=month").apply(client,
 		ChartDefinition{Measure: "words_processed", Dimensions: []string{"customer"}},
 		ChartViz{Type: "bar", XKey: "customer", Series: []string{"words"}},
 	)
@@ -115,12 +120,12 @@ func TestApplyOverridesGrainNoopWithoutTimeDimension(t *testing.T) {
 func TestApplyOverridesDropsUnsupportedFilter(t *testing.T) {
 	o := overridesFrom(t, "user=Anna&target_language=de")
 
-	supported, _ := o.apply(ChartDefinition{Measure: "words_processed"}, ChartViz{})
+	supported, _ := o.apply(client, ChartDefinition{Measure: "words_processed"}, ChartViz{})
 	if supported.Filters["user"] != "Anna" || supported.Filters["target_language"] != "de" {
 		t.Errorf("words_processed filters = %v, want both applied", supported.Filters)
 	}
 
-	dropped, _ := o.apply(ChartDefinition{Measure: "qa_issues"}, ChartViz{})
+	dropped, _ := o.apply(client, ChartDefinition{Measure: "qa_issues"}, ChartViz{})
 	if _, ok := dropped.Filters["user"]; ok {
 		t.Errorf("qa_issues kept unsupported filter %q: %v", "user", dropped.Filters)
 	}
@@ -130,7 +135,7 @@ func TestApplyOverridesDropsUnsupportedFilter(t *testing.T) {
 }
 
 func TestApplyOverridesDashboardWinsOverChartFilter(t *testing.T) {
-	def, _ := overridesFrom(t, "customer=Acme").apply(
+	def, _ := overridesFrom(t, "customer=Acme").apply(client,
 		ChartDefinition{Measure: "words_processed", Filters: map[string]string{"customer": "Globex"}},
 		ChartViz{},
 	)
@@ -147,7 +152,7 @@ func TestApplyOverridesDoesNotMutateInput(t *testing.T) {
 	filters := map[string]string{"customer": "Globex"}
 	in := ChartDefinition{Measure: "words_processed", Dimensions: dims, Filters: filters}
 
-	overridesFrom(t, "grain=month&customer=Acme").apply(in, ChartViz{XKey: "day"})
+	overridesFrom(t, "grain=month&customer=Acme").apply(client, in, ChartViz{XKey: "day"})
 
 	if dims[0] != "day" {
 		t.Errorf("input dimensions mutated: %v", dims)
@@ -161,7 +166,7 @@ func TestApplyOverridesEmptyIsPassthrough(t *testing.T) {
 	in := ChartDefinition{Measure: "words_processed", Dimensions: []string{"week"}, LastDays: 90}
 	inViz := ChartViz{Type: "line", XKey: "week", Series: []string{"words"}}
 
-	def, viz := overridesFrom(t, "").apply(in, inViz)
+	def, viz := overridesFrom(t, "").apply(client, in, inViz)
 	if def.LastDays != 90 || !slices.Equal(def.Dimensions, []string{"week"}) || viz.XKey != "week" {
 		t.Errorf("passthrough changed the chart: %+v %+v", def, viz)
 	}
@@ -207,7 +212,7 @@ func TestOverriddenFilters(t *testing.T) {
 // a dimension that measure has never heard of.
 func TestOptionsMeasureDeclaresTheDimensionItSupplies(t *testing.T) {
 	for _, dim := range filterableDims {
-		measure := optionsMeasureFor(dim)
+		measure := optionsMeasureFor(client, dim)
 		if !slices.Contains(metrics.DimensionsFor(measure), dim) {
 			t.Errorf("control %q takes its options from %q, which does not declare it", dim, measure)
 		}
@@ -221,21 +226,21 @@ func TestBakeControl(t *testing.T) {
 	baseViz := ChartViz{Type: "area", XKey: "week", Series: []string{"words"}}
 
 	t.Run("date range becomes the stored window", func(t *testing.T) {
-		def, _, ok := bakeControl(base, baseViz, ControlDateRange, "30")
+		def, _, ok := bakeControl(client, base, baseViz, ControlDateRange, "30")
 		if !ok || def.LastDays != 30 {
 			t.Errorf("last_days = %d (ok=%v), want 30", def.LastDays, ok)
 		}
 	})
 
 	t.Run("granularity swaps the dimension and the axis with it", func(t *testing.T) {
-		def, viz, ok := bakeControl(base, baseViz, ControlGranularity, "month")
+		def, viz, ok := bakeControl(client, base, baseViz, ControlGranularity, "month")
 		if !ok || !slices.Equal(def.Dimensions, []string{"month"}) || viz.XKey != "month" {
 			t.Errorf("dims=%v x_key=%q ok=%v", def.Dimensions, viz.XKey, ok)
 		}
 	})
 
 	t.Run("unit freezes into the series, not the query", func(t *testing.T) {
-		def, viz, ok := bakeControl(base, baseViz, ControlUnit, "characters")
+		def, viz, ok := bakeControl(client, base, baseViz, ControlUnit, "characters")
 		if !ok || !slices.Equal(viz.Series, []string{"characters"}) {
 			t.Errorf("series = %v, ok=%v", viz.Series, ok)
 		}
@@ -245,7 +250,7 @@ func TestBakeControl(t *testing.T) {
 	})
 
 	t.Run("a dimension becomes a pinned filter", func(t *testing.T) {
-		def, _, ok := bakeControl(base, baseViz, "customer", "Acme")
+		def, _, ok := bakeControl(client, base, baseViz, "customer", "Acme")
 		if !ok || def.Filters["customer"] != "Acme" {
 			t.Errorf("filters = %v, ok=%v", def.Filters, ok)
 		}
@@ -265,7 +270,7 @@ func TestBakeControl(t *testing.T) {
 				if tc.name == "no time dimension to swap" {
 					def = ChartDefinition{Measure: "words_processed", Dimensions: []string{"customer"}, LastDays: 90}
 				}
-				if _, _, ok := bakeControl(def, baseViz, tc.control, tc.value); ok {
+				if _, _, ok := bakeControl(client, def, baseViz, tc.control, tc.value); ok {
 					t.Error("reported a change where there was nothing to freeze")
 				}
 			})
@@ -278,8 +283,8 @@ func TestBakeControl(t *testing.T) {
 		dims := []string{"week"}
 		filters := map[string]string{"customer": "Globex"}
 		in := ChartDefinition{Measure: "words_processed", Dimensions: dims, Filters: filters, LastDays: 90}
-		bakeControl(in, baseViz, ControlGranularity, "month")
-		bakeControl(in, baseViz, "customer", "Acme")
+		bakeControl(client, in, baseViz, ControlGranularity, "month")
+		bakeControl(client, in, baseViz, "customer", "Acme")
 		if dims[0] != "week" || filters["customer"] != "Globex" {
 			t.Errorf("input mutated: dims=%v filters=%v", dims, filters)
 		}
@@ -291,7 +296,7 @@ func TestBakeControl(t *testing.T) {
 // believe the chart responded to it.
 func TestAvailableControls(t *testing.T) {
 	t.Run("a time chart offers granularity", func(t *testing.T) {
-		got := AvailableControls(ChartDefinition{Measure: "words_processed", Dimensions: []string{"week"}})
+		got := AvailableControls(client, ChartDefinition{Measure: "words_processed", Dimensions: []string{"week"}})
 		if !slices.Contains(got, ControlGranularity) {
 			t.Errorf("got %v, want granularity", got)
 		}
@@ -299,7 +304,7 @@ func TestAvailableControls(t *testing.T) {
 
 	// Nothing to re-bucket, so the control would be a no-op.
 	t.Run("a chart with no time dimension does not", func(t *testing.T) {
-		got := AvailableControls(ChartDefinition{Measure: "words_processed", Dimensions: []string{"customer"}})
+		got := AvailableControls(client, ChartDefinition{Measure: "words_processed", Dimensions: []string{"customer"}})
 		if slices.Contains(got, ControlGranularity) {
 			t.Errorf("got %v, want no granularity", got)
 		}
@@ -307,8 +312,8 @@ func TestAvailableControls(t *testing.T) {
 
 	// qa_issues returns only `issues` — there is no second unit to switch to.
 	t.Run("unit is offered only where there is a choice", func(t *testing.T) {
-		volume := AvailableControls(ChartDefinition{Measure: "words_processed"})
-		qa := AvailableControls(ChartDefinition{Measure: "qa_issues"})
+		volume := AvailableControls(client, ChartDefinition{Measure: "words_processed"})
+		qa := AvailableControls(client, ChartDefinition{Measure: "qa_issues"})
 		if !slices.Contains(volume, ControlUnit) {
 			t.Errorf("volume measure = %v, want unit", volume)
 		}
@@ -318,7 +323,7 @@ func TestAvailableControls(t *testing.T) {
 	})
 
 	t.Run("only dimensions the measure declares", func(t *testing.T) {
-		got := AvailableControls(ChartDefinition{Measure: "qa_issues"})
+		got := AvailableControls(client, ChartDefinition{Measure: "qa_issues"})
 		if slices.Contains(got, "user") {
 			t.Errorf("qa_issues has no user dimension, but %v offers it", got)
 		}
@@ -329,7 +334,7 @@ func TestAvailableControls(t *testing.T) {
 
 	// mt_engine is a real dimension but not a dashboard control; ai_engine is.
 	t.Run("only dimensions that are controls at all", func(t *testing.T) {
-		got := AvailableControls(ChartDefinition{Measure: "mt_engine_usage"})
+		got := AvailableControls(client, ChartDefinition{Measure: "mt_engine_usage"})
 		if slices.Contains(got, "mt_engine") {
 			t.Errorf("mt_engine is not a filterable control, but %v offers it", got)
 		}
@@ -337,7 +342,7 @@ func TestAvailableControls(t *testing.T) {
 
 	t.Run("date range is always available", func(t *testing.T) {
 		for _, m := range []string{"words_processed", "qa_issues", "ai_token_usage"} {
-			if !slices.Contains(AvailableControls(ChartDefinition{Measure: m}), ControlDateRange) {
+			if !slices.Contains(AvailableControls(client, ChartDefinition{Measure: m}), ControlDateRange) {
 				t.Errorf("%s does not offer date_range", m)
 			}
 		}
@@ -352,7 +357,7 @@ func TestAvailableForCharts(t *testing.T) {
 		{Measure: "qa_issues", Dimensions: []string{"severity"}},               // no user, no unit
 		{Measure: "words_processed", Dimensions: []string{"week", "customer"}}, // has both
 	}
-	got := AvailableForCharts(defs)
+	got := AvailableForCharts(client, defs)
 	for _, want := range []string{ControlDateRange, ControlUnit, ControlGranularity, "user", "customer"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("got %v, want it to include %q from at least one chart", got, want)
@@ -375,11 +380,11 @@ func TestAvailableForCharts(t *testing.T) {
 // serialize as [] — a null reaches the browser as a missing array, and the
 // filter menu reads its length.
 func TestAvailableForChartsIsEmptyNotNil(t *testing.T) {
-	got := AvailableForCharts(nil)
+	got := AvailableForCharts(client, nil)
 	if got == nil {
-		t.Fatal("AvailableForCharts(nil) is nil; it must be an empty slice")
+		t.Fatal("AvailableForCharts(client, nil) is nil; it must be an empty slice")
 	}
 	if len(got) != 0 {
-		t.Fatalf("AvailableForCharts(nil) = %v, want empty", got)
+		t.Fatalf("AvailableForCharts(client, nil) = %v, want empty", got)
 	}
 }

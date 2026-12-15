@@ -46,12 +46,12 @@ DELETE FROM ai_engine_rows WHERE engine_id = $1;
 -- provider is copied from the key's vendor here, so every insert keeps it.
 INSERT INTO ai_engine_rows (
     engine_id, source_lang, target_langs, system_prompt_id,
-    bad_output_action, sort_order, token_id, model, settings, provider
+    sort_order, token_id, model, settings, provider
 )
 -- settings is jsonb NOT NULL; COALESCE so a caller that leaves it nil gets the
 -- empty object rather than a not-null violation.
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE(sqlc.narg(settings)::jsonb, '{}'::jsonb),
-    (SELECT v.provider FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id WHERE t.id = $7))
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(sqlc.narg(settings)::jsonb, '{}'::jsonb),
+    (SELECT v.provider FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id WHERE t.id = $6))
 RETURNING *;
 
 -- name: CountAIRouterRefsForAIEngine :one

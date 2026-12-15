@@ -1,5 +1,17 @@
-import { describe, expect, it } from 'vitest'
-import { dropUploadRef, insertUploadRefs, uploadRef } from './attachments'
+import { describe, expect, it, vi } from 'vitest'
+import { addAttachments, dropUploadRef, insertUploadRefs, uploadRef } from './attachments'
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
+
+const sized = (name: string, bytes: number) => new File([new Uint8Array(bytes)], name)
+
+describe('addAttachments', () => {
+  it('leaves out a file that would pass the total size', () => {
+    const limits = { max: 5, maxBytes: 10, maxTotalBytes: 15 }
+    const kept = addAttachments([sized('a', 8)], [sized('b', 8), sized('c', 7)], limits)
+    expect(kept.map(f => f.name)).toEqual(['a', 'c'])
+  })
+})
 
 describe('inline image references', () => {
   it('puts the references at the cursor, each on its own line', () => {

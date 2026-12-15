@@ -9,6 +9,7 @@ import (
 
 	"openloc/internal/parser/pptxtest"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // An uploaded deck stores one segment per sentence, in reading order, each
@@ -16,7 +17,7 @@ import (
 func TestIntegrationUploadPPTX_StoresSegments(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "DeckCorp")
@@ -92,7 +93,7 @@ func cfbFile(stream string) []byte {
 func TestIntegrationUpload_OOXMLErrorsSayHowToFix(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "FixCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "fix@test.com", "pass123")

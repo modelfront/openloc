@@ -4,6 +4,7 @@ import (
 	"hash/fnv"
 	"math"
 
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
 )
 
@@ -54,7 +55,14 @@ var languages = map[string]leverage{
 var (
 	weights          = [nBands]float64{0, 0.10, 0.40, 0.70, 1}
 	repetitionWeight = 0.10
-	repetitionAA     = 0.35
+	// The same weights as the analysis's bands, in percent. QE approved words
+	// in New count as New here, so QE weighs like New.
+	seedBands = analysisbands.Setup{
+		Repetitions: 10, TM101: 0, TM100: 10,
+		Fuzzy: []analysisbands.FuzzyWeight{{Min: 85, WeightPct: 40}, {Min: 65, WeightPct: 70}},
+		New:   100, QE: 100,
+	}
+	repetitionAA = 0.35
 	// English averages about 5.9 characters a word, counting the space.
 	charsPerWord = 5.9
 )

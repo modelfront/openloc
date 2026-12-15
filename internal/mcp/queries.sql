@@ -5,15 +5,19 @@
 -- args_digest is a SHA-256 of the canonical arguments, never the arguments
 -- themselves: tool args can carry source text, and this table must not become a
 -- second copy of customer content.
+--
+-- vendor_tenant_id names the vendor org a vendor member's call on the client's
+-- job worked for; tenant_id is then the client's.
 INSERT INTO mcp_tool_calls (
-    tenant_id, user_id, token_id, tool, args_digest, outcome, error_code, duration_ms
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+    tenant_id, user_id, token_id, tool, args_digest, outcome, error_code, duration_ms,
+    vendor_tenant_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: ListMCPToolCalls :many
 -- Tenant-scoped audit read for the org settings UI and for support ("what did
 -- the agent actually call?"). Cursor-paginated on descending id.
 SELECT c.id, c.tenant_id, c.user_id, c.token_id, c.tool, c.args_digest,
-       c.outcome, c.error_code, c.duration_ms, c.created_at,
+       c.outcome, c.error_code, c.duration_ms, c.created_at, c.vendor_tenant_id,
        u.email AS user_email,
        t.name  AS token_name
 FROM mcp_tool_calls c
@@ -58,7 +62,11 @@ SELECT
     -- conflated — an earlier version of this query exposed only the project
     -- deadline and the tool reported it as the job's, which is worse than
     -- reporting nothing.
-    jsa.deadline      AS step_deadline
+    jsa.deadline      AS step_deadline,
+    -- The vendor's own due date of a vendor's task, shown per viewer
+    -- (workflow.DueDateViewer).
+    jsa.vendor_deadline AS step_vendor_deadline,
+    jsa.vendor_tenant_id AS step_vendor_tenant_id
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
@@ -172,7 +180,8 @@ ORDER BY rr.router_id, rr.sort_order, rr.id;
 -- name: ListMCPUpcomingSteps :many
 -- The caller's steps that have not started: assigned to them, still pending,
 -- on a job that is not completed, with the job's active step they wait for (empty when none is
--- active). Scoped by tenant AND user; soonest deadline first.
+-- active). An archived project's steps wait for its unarchive, so they are
+-- left out. Scoped by tenant AND user; soonest deadline first.
 SELECT j.id AS job_id, p.name AS project_name, f.name AS file_name,
        j.target_language, ws.name AS step_name, jsa.deadline,
        COALESCE(cws.name, '')::text AS current_step
@@ -184,6 +193,7 @@ JOIN projects p ON p.id = f.project_id
 LEFT JOIN job_step_assignments cur ON cur.id = j.current_step_id
 LEFT JOIN workflow_steps cws ON cws.id = cur.workflow_step_id
 WHERE p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND p.archived_at IS NULL
   AND jsa.assigned_to = sqlc.arg(user_id)::bigint
   AND jsa.status = 'pending'
   -- A completed job has no work left, whatever its step rows say.
@@ -194,14 +204,20 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListMCPJobSteps :many
 -- Every workflow step of a page of jobs, with its assignee, in step order.
 -- Scoped structurally through projects.tenant_id.
+-- A vendor's task shows as the vendor org; its people stay private.
 SELECT jsa.job_id, ws.name, ws.step_order, ws.step_type, jsa.status,
-       jsa.assigned_to, u.name AS assignee_name, jsa.deadline
+       u.id AS assigned_to, u.name AS assignee_name, jsa.deadline, jsa.vendor_deadline,
+       jsa.vendor_tenant_id AS vendor_org_id, vt.name AS vendor_org_name,
+       jsa.vendor_answer, jsa.vendor_sent_at, jsa.vendor_proposed_deadline, jsa.vendor_decline_reason,
+       dv.name AS declined_by_vendor_name
 FROM job_step_assignments jsa
 JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
 JOIN jobs j ON j.id = jsa.job_id
 JOIN files f ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
-LEFT JOIN users u ON u.id = jsa.assigned_to
+LEFT JOIN users u ON u.id = jsa.assigned_to AND jsa.vendor_tenant_id IS NULL
+LEFT JOIN tenants vt ON vt.id = jsa.vendor_tenant_id
+LEFT JOIN tenants dv ON dv.id = jsa.vendor_declined_by
 WHERE p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
   AND jsa.job_id = ANY(sqlc.arg(job_ids)::bigint[])
 ORDER BY jsa.job_id, ws.step_order, jsa.id;
@@ -216,7 +232,9 @@ ORDER BY jsa.job_id, ws.step_order, jsa.id;
 -- language_pairs are 'source→target' strings (the arrow never appears in a
 -- locale code, unlike '-'). active_jobs counts jobs whose CURRENT step is
 -- assigned to the user and in progress — "working right now", not "ever
--- assigned". Both aggregates are tenant-scoped: pairs by ulp.tenant_id (a
+-- assigned". A task a vendor org holds is left out: it would say who the
+-- vendor chose, which the client never learns. Both aggregates are
+-- tenant-scoped: pairs by ulp.tenant_id (a
 -- user's pairs in org B must not leak into org A's listing), assignments
 -- structurally through projects.
 SELECT
@@ -224,7 +242,8 @@ SELECT
     u.name AS name,
     m.role AS role,
     COALESCE(lp.pairs, '{}'::text[])::text[] AS language_pairs,
-    COALESCE(aj.active_jobs, 0)::bigint AS active_jobs
+    COALESCE(aj.active_jobs, 0)::bigint AS active_jobs,
+    (m.disabled_at IS NOT NULL)::bool AS disabled
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 LEFT JOIN LATERAL (
@@ -241,6 +260,7 @@ LEFT JOIN LATERAL (
     JOIN projects p ON p.id = f.project_id
     WHERE jsa.assigned_to = u.id
       AND jsa.status = 'in_progress'
+      AND jsa.vendor_tenant_id IS NULL
       AND p.tenant_id = m.tenant_id AND p.deleted_at IS NULL
 ) aj ON true
 WHERE m.tenant_id = sqlc.arg(tenant_id)::bigint
@@ -272,14 +292,35 @@ WHERE file_id = ANY(@file_ids::bigint[])
 GROUP BY file_id;
 
 -- name: ListTenantFileIDsIn :many
--- The ids among @ids whose file belongs to the tenant: the LLM call log
--- carries file ids but no tenant, so this decides which calls an org may read.
+-- The ids among @ids whose file belongs to the tenant and a live project: an
+-- org's LLM calls of a deleted project stay hidden.
 SELECT f.id
 FROM files f
 JOIN projects p ON p.id = f.project_id
 WHERE f.id = ANY(sqlc.arg(ids)::bigint[])
   AND p.tenant_id = sqlc.arg(tenant_id)
   AND p.deleted_at IS NULL;
+
+-- name: GetLLMLogTargetTenant :one
+-- Internal: the support team's LLM call search. The org of the job, file or
+-- project the search names (the first id that is not 0), so the search reads
+-- that org's calls. Each branch is a primary-key lookup.
+SELECT p.tenant_id FROM jobs j JOIN files f ON f.id = j.file_id JOIN projects p ON p.id = f.project_id
+WHERE j.id = sqlc.arg(job_id)::bigint
+UNION ALL
+SELECT p.tenant_id FROM files f JOIN projects p ON p.id = f.project_id
+WHERE f.id = sqlc.arg(file_id)::bigint
+UNION ALL
+SELECT p.tenant_id FROM projects p
+WHERE p.id = sqlc.arg(project_id)::bigint
+LIMIT 1;
+
+-- name: ListLiveTenantIDsIn :many
+-- Internal: the LLM call log prune. The ids among @ids of orgs that exist and
+-- are not being deleted; the folders of the others are deleted.
+SELECT id FROM tenants
+WHERE id = ANY(sqlc.arg(ids)::bigint[])
+  AND status <> 'deleting';
 
 -- name: ListProjectFileIDs :many
 -- Internal: every file id of a project, for the LLM call log's project filter.

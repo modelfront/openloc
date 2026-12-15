@@ -80,7 +80,7 @@ function MintShareLink({ chartId, onShare, search, className }: {
         variant="ghost"
         size="icon"
         className={className}
-        title="Share…"
+        tooltip="Share…"
         aria-label="Share this chart"
         data-testid="chart-share"
         onClick={() => { setOpen(true); shareMut.mutate() }}

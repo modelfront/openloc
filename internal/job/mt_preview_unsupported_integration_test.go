@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // MTPreview refuses a pair the engine's catalog does not list, and the refusal
@@ -28,11 +30,11 @@ func TestIntegrationMTPreview_UnsupportedPairIsAClientError(t *testing.T) {
 
 	// An engine that publishes en↔de and nothing else.
 	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]},{"code":"de","name":"German","targets":["en"]}]`)
+		fmt.Fprint(w, `{"sources":["en","de"],"targets":["en","de"]}`)
 	}))
 	defer catalog.Close()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithMTIntegrations(pool, mttest.Published{})
 	tenant := testutil.SeedTenant(t, q, "MTPreviewUnsupportedCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@mtpreview-unsupported.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Thai Project", "en", []string{"th"})
@@ -43,7 +45,7 @@ func TestIntegrationMTPreview_UnsupportedPairIsAClientError(t *testing.T) {
 
 	url := catalog.URL
 	engine, err := q.CreateMTEngine(ctx, db.CreateMTEngineParams{
-		Name: "Catalog engine", EngineType: "libretranslate", ApiUrl: &url,
+		Name: "Catalog engine", EngineType: "ext:catalog", ApiUrl: &url,
 		Enabled: true, TenantID: tenant.ID,
 	})
 	if err != nil {

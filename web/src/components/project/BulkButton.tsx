@@ -2,7 +2,10 @@ import type { ReactNode } from 'react'
 import { Button } from '../ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 
-/** A selection-bar action: disabled with a reason when nothing selected is eligible. */
+/**
+ * A selection-bar action: disabled with a reason when nothing selected is
+ * eligible. While `pending`, the button's spinner takes the icon's place.
+ */
 export interface BulkButtonProps {
   label: string
   pending: boolean
@@ -29,10 +32,13 @@ export function BulkButton({
             size="xs"
             onClick={onClick}
             disabled={disabled || eligibleCount === 0}
+            // Off with a reason: hoverable, so the hint says why.
+            focusableWhenDisabled={eligibleCount === 0 && !!ineligibleTooltip}
+            loading={pending}
+            startIcon={icon}
             data-testid={testid}
           >
-            {icon}
-            {pending ? `${label}…` : label}
+            {label}
           </Button>
         }
       />

@@ -12,6 +12,7 @@ import (
 
 	"openloc/internal/qa/numeric"
 	"openloc/internal/textspan"
+	"openloc/internal/wordseg"
 )
 
 // priority decides which of two overlapping placeables is kept: the lower.
@@ -206,10 +207,10 @@ func gluedToLetter(s string, start, end int) bool {
 // IsWordLetter reports a letter that makes a number or code next to it part of
 // a word. Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese write a
 // number right against its word ("500円", "5개", "500บาท"), so their letters
-// never do.
+// never do: the scripts written without spaces (wordseg.IsNoSpace), and
+// Hangul.
 func IsWordLetter(r rune) bool {
-	return unicode.IsLetter(r) && !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul,
-		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+	return unicode.IsLetter(r) && !wordseg.IsNoSpace(r) && !unicode.Is(unicode.Hangul, r)
 }
 
 // Count counts the occurrences of p's text in s that are that placeable. A
@@ -221,31 +222,40 @@ func IsWordLetter(r rune) bool {
 // in "15", but "$5" is in "PLUS$5". web/src/lib/
 // placeables.ts `countOccurrences` draws the same lines.
 func Count(s string, p Placeable) int {
-	switch {
-	case p.Text == "":
-		return 0
-	case p.Kind == KindVariable || p.Kind == KindURL || p.Kind == KindEmail:
-		return strings.Count(s, p.Text)
+	return len(occurrences(s, p))
+}
+
+// occurrences returns the byte offsets in s where p's text is that
+// placeable, by Count's rules, without overlaps.
+func occurrences(s string, p Placeable) []int {
+	if p.Text == "" {
+		return nil
 	}
-	runsOn := codeRunsOn
-	if p.Kind != KindCode {
-		runsOn = wordRunsOn
+	whole := func(string, int) bool { return true }
+	if p.Kind != KindVariable && p.Kind != KindURL && p.Kind != KindEmail {
+		runsOn := codeRunsOn
+		if p.Kind != KindCode {
+			runsOn = wordRunsOn
+		}
+		whole = func(s string, start int) bool {
+			end := start + len(p.Text)
+			return !(edgeIsWord(p.Text, true) && runsOn(s[:start], true)) && !(edgeIsWord(p.Text, false) && runsOn(s[end:], false))
+		}
 	}
-	n := 0
+	var at []int
 	for i := 0; i <= len(s)-len(p.Text); {
 		j := strings.Index(s[i:], p.Text)
 		if j < 0 {
 			break
 		}
-		start, end := i+j, i+j+len(p.Text)
-		if !(edgeIsWord(p.Text, true) && runsOn(s[:start], true)) && !(edgeIsWord(p.Text, false) && runsOn(s[end:], false)) {
-			n++
-			i = end
-			continue
+		if start := i + j; whole(s, start) {
+			at = append(at, start)
+			i = start + len(p.Text)
+		} else {
+			i = start + 1
 		}
-		i = start + 1
 	}
-	return n
+	return at
 }
 
 // edgeIsWord reports a word letter or digit at the first (or last) character

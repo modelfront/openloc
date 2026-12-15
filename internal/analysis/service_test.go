@@ -140,21 +140,22 @@ func TestAnalysisWorker_BandBoundariesAndAutoApprovedSubset(t *testing.T) {
 		t.Errorf("tm_100 auto_approved: want 1 seg/5 words, got %d/%d", row.Tm100SegmentsAutoApproved, row.Tm100WordsAutoApproved)
 	}
 
-	// tm_85_99: 2 segments (specs 2 + 3 at 99 and 85)
-	if row.Tm8599Segments != 2 {
-		t.Errorf("tm_85_99: want 2 segs, got %d", row.Tm8599Segments)
+	// The organization's default bands, 85–99% and 65–84%, stored on the row.
+	fuzzy := storedFuzzyBands(t, row)
+	if len(fuzzy) != 2 || fuzzy[0].Min != 85 || fuzzy[0].Max != 99 || fuzzy[1].Min != 65 || fuzzy[1].Max != 84 {
+		t.Fatalf("fuzzy bands: want 85–99%% and 65–84%%, got %+v", fuzzy)
 	}
-	// auto_approved subset: 1 (spec 2)
-	if row.Tm8599SegmentsAutoApproved != 1 {
-		t.Errorf("tm_85_99 auto_approved: want 1, got %d", row.Tm8599SegmentsAutoApproved)
+	// 85–99%: 2 segments (specs 2 + 3 at 99 and 85), auto_approved subset 1 (spec 2)
+	if fuzzy[0].Segments != 2 || fuzzy[0].SegmentsAutoApproved != 1 {
+		t.Errorf("85–99%%: want 2 segs / 1 aa, got %d / %d", fuzzy[0].Segments, fuzzy[0].SegmentsAutoApproved)
 	}
-
-	// tm_65_84: 2 segments (specs 4 + 5 at 84 and 65)
-	if row.Tm6584Segments != 2 {
-		t.Errorf("tm_65_84: want 2 segs, got %d", row.Tm6584Segments)
+	// 65–84%: 2 segments (specs 4 + 5 at 84 and 65)
+	if fuzzy[1].Segments != 2 || fuzzy[1].SegmentsAutoApproved != 0 {
+		t.Errorf("65–84%%: want 2 segs / 0 aa, got %d / %d", fuzzy[1].Segments, fuzzy[1].SegmentsAutoApproved)
 	}
-	if row.Tm6584SegmentsAutoApproved != 0 {
-		t.Errorf("tm_65_84 auto_approved: want 0, got %d", row.Tm6584SegmentsAutoApproved)
+	// The fixed tm_85_99 and tm_65_84 columns stay zero.
+	if row.Tm8599Segments != 0 || row.Tm6584Segments != 0 {
+		t.Errorf("fixed fuzzy columns: want 0, got %d / %d", row.Tm8599Segments, row.Tm6584Segments)
 	}
 
 	// new: 2 segments (spec 6 at 64% which fell below threshold, spec 7 with NO translation row)
@@ -180,7 +181,7 @@ func TestAnalysisWorker_BandBoundariesAndAutoApprovedSubset(t *testing.T) {
 	}
 
 	// Mutual exclusion invariant: bands sum to total segments (9).
-	totalSegs := row.Tm101Segments + row.Tm100Segments + row.Tm8599Segments + row.Tm6584Segments + row.NewSegments + row.RepetitionsSegments
+	totalSegs := row.Tm101Segments + row.Tm100Segments + fuzzy[0].Segments + fuzzy[1].Segments + row.NewSegments + row.RepetitionsSegments
 	if totalSegs != 9 {
 		t.Errorf("band sum: want 9 segments (mutual exclusion), got %d", totalSegs)
 	}

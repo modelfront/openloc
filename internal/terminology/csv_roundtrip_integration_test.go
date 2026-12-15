@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func createCSVBase(t *testing.T, router chi.Router, name string, userID, tenantID int64) int64 {
@@ -61,7 +62,7 @@ func exportCSV(t *testing.T, router chi.Router, baseID, userID, tenantID int64) 
 func TestIntegrationCSVExportImportRoundTrip(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CSVRound")
 	user := testutil.SeedUser(t, q, tenant.ID, "csv-round@test.com", "pass")
 

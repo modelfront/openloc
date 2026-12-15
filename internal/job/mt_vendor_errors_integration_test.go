@@ -11,20 +11,38 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
 	"openloc/internal/errtrack/errtracktest"
+	"openloc/internal/extension"
+	"openloc/internal/mt"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
+	"openloc/pkg/extsdk"
 )
 
-// An MT vendor that rejects the user's key, plan or rate is the user's to
-// fix: MT preview and Apply MT answer 400 with a message that says so, and
-// Honeybadger hears nothing. A vendor that is down may be our integration:
-// 502, and the request is reported. So is any refusal from LibreTranslate,
-// whose key the server provides, not the user.
+// failingMT is every MT integration failing a translation with err, while
+// it lists en and de.
+type failingMT struct{ err error }
+
+func (f failingMT) MTIntegration(context.Context, int64, string, string, string, map[string]any) (mt.Integration, error) {
+	return f, nil
+}
+func (failingMT) TagsXML() bool    { return false }
+func (failingMT) Endpoint() string { return "https://mt.example.com" }
+func (f failingMT) Translate(context.Context, string, string, string, []string) ([]string, error) {
+	return nil, f.err
+}
+func (failingMT) Languages(context.Context) (extsdk.LanguagesResponse, error) {
+	return extsdk.LanguagesResponse{Sources: []string{"en", "de"}, Targets: []string{"en", "de"}}, nil
+}
+
+// An MT integration whose vendor rejects the user's key, plan or rate is the
+// user's to fix: MT preview and Apply MT answer 400 with a message that says
+// so, and Honeybadger hears nothing. A vendor that is down may be our
+// integration: 502, and the request is reported.
 func TestIntegrationMTVendorErrors(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {
 		t.Fatalf("encryptor: %v", err)
@@ -37,33 +55,20 @@ func TestIntegrationMTVendorErrors(t *testing.T) {
 	cases := []struct {
 		name       string
 		engineType string
-		vendor     int
+		err        *extension.CallError
 		wantStatus int
 		wantText   string
 		wantNotice bool
 	}{
-		{"key rejected", "deepl", http.StatusForbidden, http.StatusBadRequest, "DeepL rejected the API key", false},
-		{"quota used up", "deepl", 456, http.StatusBadRequest, "has no credit left", false},
-		{"rate limited", "deepl", http.StatusTooManyRequests, http.StatusBadRequest, "is limiting requests", false},
-		{"vendor down", "deepl", http.StatusServiceUnavailable, http.StatusBadGateway, "is having a problem right now", true},
-		{"server-provided vendor refused", "libretranslate", http.StatusForbidden, http.StatusBadGateway, "tell your administrator", true},
+		{"key rejected", "deepl", &extension.CallError{Kind: extsdk.ErrorAuth, VendorStatus: http.StatusForbidden}, http.StatusBadRequest, "DeepL rejected the API key", false},
+		{"quota used up", "deepl", &extension.CallError{Kind: extsdk.ErrorQuota, VendorStatus: 456}, http.StatusBadRequest, "has no credit left", false},
+		{"rate limited", "deepl", &extension.CallError{Kind: extsdk.ErrorRateLimit, VendorStatus: http.StatusTooManyRequests}, http.StatusBadRequest, "is limiting requests", false},
+		{"vendor down", "deepl", &extension.CallError{Kind: extsdk.ErrorProvider, VendorStatus: http.StatusServiceUnavailable}, http.StatusBadGateway, "is having a problem right now", true},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/languages": // LibreTranslate
-					fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]},{"code":"de","name":"German","targets":["en"]}]`)
-					return
-				case "/v2/languages": // DeepL
-					fmt.Fprint(w, `[{"language":"EN","name":"English"},{"language":"DE","name":"German"}]`)
-					return
-				}
-				w.WriteHeader(c.vendor)
-				fmt.Fprint(w, `{"error":"vendor says no"}`)
-			}))
-			defer vendor.Close()
-
+			c.err.Msg = "vendor says no"
+			router := apptest.NewTestRouterWithMTIntegrations(pool, failingMT{err: c.err})
 			tenant := testutil.SeedTenant(t, q, fmt.Sprintf("MTVendorErrCo%d", i))
 			owner := testutil.SeedUserWithRole(t, q, tenant.ID, fmt.Sprintf("owner%d@mtvendorerr.test", i), "pass", "owner")
 			project := testutil.SeedProject(t, q, tenant.ID, "Vendor errors", "en", []string{"de"})
@@ -72,13 +77,8 @@ func TestIntegrationMTVendorErrors(t *testing.T) {
 			testutil.SeedTranslation(t, q, seg.ID, "de", db.TranslationStatusNeedsReview)
 			job := testutil.SeedJob(t, q, file.ID, "de")
 			params := db.CreateMTEngineParams{Name: "Vendor", EngineType: c.engineType, Enabled: true, TenantID: tenant.ID}
-			if c.engineType == "deepl" {
-				tok := testutil.SeedAIVendorTokenBase(t, q, tenant.ID, "deepl", "DeepL key", sealed, vendor.URL)
-				params.TokenID = &tok.ID
-			} else {
-				url := vendor.URL
-				params.ApiUrl = &url
-			}
+			tok := testutil.SeedAIVendorTokenBase(t, q, tenant.ID, "deepl", "DeepL key", sealed, "https://api.deepl.com")
+			params.TokenID = &tok.ID
 			engine, err := q.CreateMTEngine(ctx, params)
 			if err != nil {
 				t.Fatalf("create engine: %v", err)

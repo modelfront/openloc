@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationJobDelete_RollsBackOnDeleteFailure pins the transactional
@@ -30,7 +31,7 @@ func TestIntegrationJobDelete_RollsBackOnDeleteFailure(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "JobDelRollbackCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "jobdel@test.com", "pass", "admin")
 

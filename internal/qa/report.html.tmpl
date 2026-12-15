@@ -1,0 +1,133 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="color-scheme" content="light">
+<title>QA report · {{.ProjectName}} · {{.TargetLanguage}}</title>
+<style>
+  :root {
+    --text: #1f2328; --muted: #656d76; --line: #d8dee4; --soft: #f6f8fa;
+    --error: #b42318; --error-bg: #fef3f2; --warning: #9a6700; --warning-bg: #fff8e5;
+    --info: #0b5cad; --info-bg: #eef6ff; --ignored: #6e7781; --ignored-bg: #f3f4f6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 32px 0 4px; word-break: break-word; }
+  dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 24px; }
+  dl.meta dt { color: var(--muted); }
+  dl.meta dd { margin: 0; word-break: break-word; }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; min-width: 104px; }
+  .stat span { display: block; font-size: 22px; font-weight: 600; }
+  .stat.error span { color: var(--error); } .stat.warning span { color: var(--warning); }
+  .stat.info span { color: var(--info); } .stat.ignored span { color: var(--ignored); }
+  .checked { color: var(--muted); margin: 0 0 8px; }
+  .clean { padding: 12px 14px; background: var(--soft); border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 8px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); background: var(--soft); }
+  th.num, td.num { width: 56px; color: var(--muted); }
+  th.text { width: 28%; }
+  td.text { white-space: pre-wrap; word-break: break-word; }
+  tr { break-inside: avoid; }
+  ul.findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  li.finding { display: grid; grid-template-columns: max-content 1fr max-content; gap: 8px; align-items: start; }
+  .sev, .status { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  .sev.error { color: var(--error); background: var(--error-bg); }
+  .sev.warning { color: var(--warning); background: var(--warning-bg); }
+  .sev.info { color: var(--info); background: var(--info-bg); }
+  .status.active { color: var(--text); border: 1px solid var(--text); }
+  .status.ignored { color: var(--ignored); border: 1px dashed var(--ignored); }
+  li.is-ignored .msg { color: var(--ignored); }
+  li.is-ignored .sev { color: var(--ignored); background: var(--ignored-bg); }
+  footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
+  @media print { main { padding: 0; } h2 { break-after: avoid; } }
+  @media (max-width: 720px) {
+    table, tbody, tr, td { display: block; width: 100%; }
+    thead { display: none; }
+    td { border: 0; padding: 4px 0; }
+    tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+    li.finding { grid-template-columns: max-content 1fr; }
+  }
+</style>
+</head>
+<body>
+<main>
+<h1>QA report</h1>
+<dl class="meta">
+  <dt>Project</dt><dd>{{.ProjectName}}</dd>
+  {{- if eq (len .Files) 1}}
+  <dt>File</dt><dd>{{(index .Files 0).Name}}</dd>
+  {{- else}}
+  <dt>Files</dt><dd>{{len .Files}}</dd>
+  {{- end}}
+  <dt>Languages</dt><dd>{{lang .SourceLanguage}} → {{lang .TargetLanguage}}</dd>
+  <dt>QA profile</dt><dd>{{or .QAProfile "—"}}</dd>
+  <dt>Scope</dt><dd data-scope>{{.Scope}}</dd>
+  <dt>Checked</dt><dd>{{.CheckedAt}}</dd>
+</dl>
+<div class="stats">
+  <div class="stat error"><span data-stat="error">{{.Total.Errors}}</span>Errors</div>
+  <div class="stat warning"><span data-stat="warning">{{.Total.Warnings}}</span>Warnings</div>
+  <div class="stat info"><span data-stat="info">{{.Total.Infos}}</span>Info</div>
+  <div class="stat ignored"><span data-stat="ignored">{{.Total.Ignored}}</span>Ignored</div>
+</div>
+<p class="checked">{{count .Total.Segments "segment"}} checked, {{template "excluded" (excluded .Total.Excluded .ScopeExcludes)}}{{.Total.Clean}} with no open issues. Errors, warnings and info count active findings only; a finding marked as ignored was reviewed and accepted.</p>
+{{end}}
+
+{{define "excluded"}}{{if .N}}<span data-excluded="{{.N}}">{{.N}} excluded by scope{{with .Label}} ({{.}}){{end}}</span>, {{end}}{{end}}
+
+{{define "file-start"}}
+<section data-file="{{.File.Name}}">
+{{- if .Many}}
+<h2>{{.File.Name}}</h2>
+<p class="checked">{{count .File.Counts.Segments "segment"}} checked, {{template "excluded" (excluded .File.Counts.Excluded .File.ScopeExcludes)}}{{.File.Counts.Clean}} with no open issues · {{count .File.Counts.Errors "error"}}, {{count .File.Counts.Warnings "warning"}}, {{.File.Counts.Infos}} info, {{.File.Counts.Ignored}} ignored</p>
+{{- end}}
+{{- if .File.Counts.Findings}}
+<table>
+<thead><tr><th class="num">#</th><th class="text">Source</th><th class="text">Target</th><th>Findings</th></tr></thead>
+<tbody>
+{{- else}}
+<p class="clean">No findings.</p>
+{{- end}}
+{{end}}
+
+{{define "segment"}}
+<tr data-segment="{{.Number}}">
+  <td class="num">{{.Number}}</td>
+  <td class="text" dir="auto">{{.Source}}</td>
+  <td class="text" dir="auto">{{.Target}}</td>
+  <td><ul class="findings">
+  {{- range .Findings}}
+    <li class="finding{{if .Ignored}} is-ignored{{end}}" data-check="{{.CheckType}}" data-status="{{if .Ignored}}ignored{{else}}active{{end}}">
+      <span class="sev {{.Severity}}">{{.SeverityLabel}}</span>
+      <span class="msg">{{.Message}}</span>
+      {{- if .Ignored}}
+      <span class="status ignored">Ignored</span>
+      {{- else}}
+      <span class="status active">Active</span>
+      {{- end}}
+    </li>
+  {{- end}}
+  </ul></td>
+</tr>
+{{- end}}
+
+{{define "file-end"}}
+{{- if .Counts.Findings}}
+</tbody>
+</table>
+{{- end}}
+</section>
+{{end}}
+
+{{define "foot"}}
+<footer>QA report generated {{.CheckedAt}}.</footer>
+</main>
+</body>
+</html>
+{{end}}

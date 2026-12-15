@@ -74,7 +74,7 @@ func NewResolver(q db.Querier) func(ctx context.Context, token string) (*auth.Cl
 			_ = q.TouchOAuthToken(ctx, row.ID)
 		}
 
-		claims := &auth.Claims{TenantID: row.TenantID, UserID: row.UserID, Role: m.Role}
+		claims := &auth.Claims{TenantID: row.TenantID, UserID: row.UserID, Role: auth.NormalizeRole(m.Role)}
 		info := &auth.PATInfo{
 			Capability: row.Scope, // "read" | "write" — same vocabulary as PATs
 			UserEmail:  u.Email,

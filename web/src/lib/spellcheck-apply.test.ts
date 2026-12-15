@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest'
 import {
-  buildSpellFixes, replaceOccurrenceInRich, countOccurrences, richOccurrences,
+  buildSpellFixes, replaceOccurrenceInRich, countOccurrences, richOccurrences, shiftFindingsAfterFix,
   type TranslationTextRow,
 } from './spellcheck-apply'
 import type { SpellError } from './spellcheck-run'
@@ -207,6 +207,66 @@ describe('buildSpellFixes', () => {
       rows({ 1: { active_text: 'die adresse' } }),
     )
     expect(fixes[0].expected_updated_at).toBeNull()
+  })
+
+  // The row is read fresh before the write, so a finding whose offset no
+  // longer points at its word must be refused, never written somewhere else.
+  it('refuses a finding whose word is no longer at its offset', () => {
+    const { fixes, unfixable } = buildSpellFixes(
+      [err({ translationId: 1, offset: 11, length: 5, word: 'borwn' })],
+      'brown',
+      rows({ 1: { active_text: 'The quick borwn fox' } }),
+    )
+    expect(fixes).toEqual([])
+    expect(unfixable.map(e => e.word)).toEqual(['borwn'])
+  })
+})
+
+describe('shiftFindingsAfterFix', () => {
+  const checked = 'Thhe quick borwn fox'
+  const finding = (offset: number, word: string): SpellError => ({
+    ...err({ translationId: 1, offset, length: word.length, word }),
+    targetText: checked,
+  })
+
+  // Fixing the first finding of a segment shortens the text; the second must
+  // follow, or the next fix writes into the wrong characters.
+  it('lets two findings of one segment be fixed one by one', () => {
+    const first = finding(0, 'Thhe')
+    const second = finding(11, 'borwn')
+    let text = checked
+    const write = (e: SpellError, replacement: string) => {
+      const { fixes, unfixable } = buildSpellFixes([e], replacement, rows({ 1: { active_text: text } }))
+      expect(unfixable).toEqual([])
+      text = fixes[0].human_text
+    }
+
+    write(first, 'The')
+    const [shifted] = shiftFindingsAfterFix([second], [first], 'The')
+    expect(shifted).toMatchObject({ offset: 10, word: 'borwn', targetText: 'The quick borwn fox' })
+    write(shifted, 'brown')
+    expect(text).toBe('The quick brown fox')
+  })
+
+  it('leaves earlier findings and other segments alone', () => {
+    const fixed = finding(11, 'borwn')
+    const earlier = finding(0, 'Thhe')
+    const other = { ...finding(11, 'borwn'), translationId: 2 }
+    const [a, b] = shiftFindingsAfterFix([earlier, other], [fixed], 'brown')
+    expect(a).toMatchObject({ offset: 0, targetText: 'Thhe quick brown fox' })
+    expect(b).toBe(other)
+  })
+
+  // "Change all" fixes several findings of one segment at once.
+  it('adds up the shift of every fixed finding before it', () => {
+    const text = 'teh cat teh dog wrod'
+    const f = (offset: number, word: string) => ({
+      ...err({ translationId: 1, offset, length: word.length, word }), targetText: text,
+    })
+    const [shifted] = shiftFindingsAfterFix([f(16, 'wrod')], [f(0, 'teh'), f(8, 'teh')], 'the cat')
+    expect(shifted.offset).toBe(24)
+    expect(shifted.targetText).toBe('the cat cat the cat dog wrod')
+    expect(shifted.targetText.slice(shifted.offset, shifted.offset + 4)).toBe('wrod')
   })
 })
 

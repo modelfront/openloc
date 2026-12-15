@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { buildTokens, resolvePalette, palettesForMode, BUILTIN_PALETTES, DEFAULT_DARK_ID } from './palettes'
+import {
+  applyAppearance, autoEvent, buildTokens, eventOnDay, formatEventDays, resolvePalette, palettesForMode,
+  shownEventPalette, BUILTIN_PALETTES, DEFAULT_DARK_ID, DEFAULT_LIGHT_ID, EVENT_PALETTES,
+} from './palettes'
 
 const trueBlack = BUILTIN_PALETTES.find(p => p.id === 'black-true')!
 const red = (h: string) => parseInt(h.slice(1, 3), 16)
@@ -18,6 +21,22 @@ describe('buildTokens', () => {
     expect(t['--border']).toBe('#262626')
     // Blue accent is dark → readable text on it is white.
     expect(t['--primary-foreground']).toBe('#ffffff')
+  })
+
+  // A popover over a card must read as lifted. In the dark there is no shadow
+  // to do that, so the popover is halfway between the card and the elevated
+  // surface; in the light it keeps the card's colour.
+  it('lifts the popover halfway to the elevated surface in the dark', () => {
+    const t = buildTokens(trueBlack)
+    // surface #0a0a0a, elevated #171717 → halfway, rounded: #111111.
+    expect(t['--popover']).toBe('#111111')
+    expect(t['--popover']).not.toBe(t['--card'])
+  })
+
+  it('keeps the popover on the card colour in the light', () => {
+    const paper = BUILTIN_PALETTES.find(p => p.id === 'paper')!
+    const t = buildTokens(paper)
+    expect(t['--popover']).toBe(t['--card'])
   })
 
   it('interpolates a monotonic ramp between anchor stops', () => {
@@ -84,6 +103,11 @@ describe('resolvePalette', () => {
     expect(resolvePalette('light-default', 'dark', []).id).toBe(DEFAULT_DARK_ID)
   })
 
+  it('never returns an event theme as the light or dark palette', () => {
+    expect(resolvePalette('halloween', 'dark', []).id).toBe(DEFAULT_DARK_ID)
+    expect(resolvePalette('eltiemeso', 'light', []).id).toBe(DEFAULT_LIGHT_ID)
+  })
+
   it('resolves a matching custom palette', () => {
     const custom = { id: 'custom-x', name: 'X', mode: 'dark' as const, anchors: trueBlack.anchors }
     expect(resolvePalette('custom-x', 'dark', [custom]).name).toBe('X')
@@ -97,5 +121,84 @@ describe('palettesForMode', () => {
     expect(light.map(p => p.id)).toContain('light-default')
     expect(light.map(p => p.id)).toContain('custom-x')
     expect(light.some(p => p.mode === 'dark')).toBe(false)
+  })
+})
+
+const shownBackground = () => document.documentElement.style.getPropertyValue('--background')
+const paletteBackground = (id: string) => buildTokens(BUILTIN_PALETTES.find(p => p.id === id)!)['--background']
+
+describe('event themes', () => {
+  it('are a list of their own, left out of the light and dark lists', () => {
+    expect(EVENT_PALETTES.map(p => p.id)).toEqual(['eltiemeso', 'new-year', 'halloween'])
+    const modeIds = [...palettesForMode('light', []), ...palettesForMode('dark', [])].map(p => p.id)
+    for (const e of EVENT_PALETTES) expect(modeIds).not.toContain(e.id)
+  })
+
+  it('show in place of the mode palette while one is picked, in either mode', () => {
+    const appearance = { light_palette: 'mist', dark_palette: 'graphite', event_palette: 'new-year', event_auto: false, custom_palettes: [] }
+    applyAppearance(appearance, 'light')
+    expect(shownBackground()).toBe(paletteBackground('new-year'))
+    applyAppearance({ ...appearance, event_palette: '' }, 'light')
+    expect(shownBackground()).toBe(paletteBackground('mist'))
+  })
+
+  it('ignore an unknown event id', () => {
+    applyAppearance({ light_palette: 'mist', dark_palette: 'graphite', event_palette: 'paper', event_auto: false, custom_palettes: [] }, 'dark')
+    expect(shownBackground()).toBe(paletteBackground('graphite'))
+  })
+})
+
+// Local dates: month is 1-based here for reading.
+const on = (y: number, m: number, d: number) => new Date(y, m - 1, d, 12)
+
+describe('event themes on their days', () => {
+  it.each([
+    [on(2026, 10, 19), 'eltiemeso:2026'],
+    [on(2026, 10, 29), 'halloween:2026'],
+    [on(2026, 10, 31), 'halloween:2026'],
+    [on(2026, 12, 25), 'new-year:2026'],
+    [on(2026, 12, 31), 'new-year:2026'],
+    // Early January belongs to the occurrence that started in December.
+    [on(2027, 1, 1), 'new-year:2026'],
+    [on(2027, 1, 2), 'new-year:2026'],
+  ])('%s is %s', (day, occurrence) => {
+    expect(eventOnDay(day)?.occurrence).toBe(occurrence)
+  })
+
+  it.each([on(2026, 10, 18), on(2026, 10, 20), on(2026, 10, 28), on(2026, 11, 1), on(2026, 12, 24), on(2027, 1, 3), on(2026, 6, 15)])(
+    '%s has none',
+    day => { expect(eventOnDay(day)).toBeNull() },
+  )
+
+  const nothingPicked = { event_palette: '', event_auto: true, event_auto_off: '' }
+
+  it('shows the event of the day when nothing is picked', () => {
+    expect(shownEventPalette(nothingPicked, on(2026, 10, 30))?.id).toBe('halloween')
+  })
+
+  it('a theme picked by hand wins over the one of the day', () => {
+    expect(shownEventPalette({ ...nothingPicked, event_palette: 'eltiemeso' }, on(2026, 10, 30))?.id).toBe('eltiemeso')
+  })
+
+  it('shows none when the person turned automatic off', () => {
+    expect(shownEventPalette({ ...nothingPicked, event_auto: false }, on(2026, 10, 30))).toBeNull()
+  })
+
+  it('an occurrence turned off stays off for its days and comes back the next year', () => {
+    const turnedOff = { ...nothingPicked, event_auto_off: 'new-year:2026' }
+    expect(autoEvent(turnedOff, on(2026, 12, 28))).toBeNull()
+    expect(autoEvent(turnedOff, on(2027, 1, 2))).toBeNull()
+    expect(autoEvent(turnedOff, on(2027, 12, 25))?.occurrence).toBe('new-year:2027')
+  })
+
+  it('an appearance saved by an older build, with no automatic settings, gets the event of the day', () => {
+    expect(shownEventPalette({ event_palette: '' }, on(2026, 10, 19))?.id).toBe('eltiemeso')
+  })
+
+  it('names the days for people', () => {
+    const byId = (id: string) => EVENT_PALETTES.find(p => p.id === id)!
+    expect(formatEventDays(byId('halloween'))).toMatch(/^Oct 29 – 31$/)
+    expect(formatEventDays(byId('new-year'))).toMatch(/^Dec 25 – Jan 2$/)
+    expect(formatEventDays(byId('eltiemeso'))).toMatch(/^Oct 19$/)
   })
 })

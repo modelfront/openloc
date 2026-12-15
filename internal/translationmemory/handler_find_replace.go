@@ -24,9 +24,10 @@ import (
 // are searched. Optional source_language + target_language filters narrow to
 // a specific pair (e.g., only en→es entries).
 //
-// Tenant + permission gating: route uses RequireTMOwnership + RequireRole
-// ("owner", "admin"). Bulk mutations are admin-only — a member who can only
-// read/inline-edit shouldn't be able to rewrite swaths of TM at once.
+// Tenant + permission gating: route uses RequireTMOwnership + RequireManager.
+// Project managers edit TM content (import, edit, find and replace); a
+// linguist cannot rewrite the TM in bulk. Deleting the whole TM stays
+// owner/admin.
 //
 // Optimistic locking is intentionally NOT enforced for bulk: we don't want
 // the entire batch to 409 because one row was edited concurrently. The

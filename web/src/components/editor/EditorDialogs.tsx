@@ -25,7 +25,7 @@ interface EditorDialogsProps {
   /** The open row may not be written: locked, or held by someone else. */
   activeRowReadOnly: boolean
   /** The spell check dialog's job data. */
-  spellCheck: Pick<SpellCheckProps, 'spellFixActions' | 'segmentIds' | 'filteredIndices' | 'translationBySegment' | 'filterActive' | 'selectedIds' | 'onApply' | 'onApplyAll'>
+  spellCheck: Pick<SpellCheckProps, 'spellFixActions' | 'segmentIds' | 'filteredIndices' | 'translationBySegment' | 'filterActive' | 'selectedIds' | 'onApply' | 'onApplyAll' | 'undo'>
   scrollToRow: (segIdx: number) => Promise<boolean>
   scrollToTranslation: (translationId: number, opts?: { activate?: boolean }) => Promise<void>
 }
@@ -110,8 +110,10 @@ export function EditorDialogs({
         canApproveAll={canEdit}
         approveBlocked={approveBlocked}
         pending={advanceMut.isPending || approveAllMut.isPending}
-        onConfirm={comment => advanceMut.mutate(comment)}
-        onApproveAll={comment => { setApproveBlocked(null); approveAllMut.mutate(comment) }}
+        vendor={completion.vendor}
+        jobId={jid}
+        onConfirm={(comment, handIn, shareComments) => advanceMut.mutate({ comment, handIn, shareComments })}
+        onApproveAll={(comment, handIn, shareComments) => { setApproveBlocked(null); approveAllMut.mutate({ comment, handIn, shareComments }) }}
       />
 
       {jobSteps && currentStepIndex >= 0 && (

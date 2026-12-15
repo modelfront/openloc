@@ -18,7 +18,8 @@ INSERT INTO analyses (
     source_language,
     job_ids,
     created_by,
-    settings_snapshot
+    settings_snapshot,
+    vendor_tenant_id
 ) VALUES (
     @tenant_id,
     @project_id,
@@ -26,7 +27,8 @@ INSERT INTO analyses (
     @source_language,
     @job_ids,
     sqlc.narg('created_by')::bigint,
-    @settings_snapshot
+    @settings_snapshot,
+    sqlc.narg('vendor_tenant_id')::bigint
 )
 RETURNING *;
 
@@ -85,24 +87,41 @@ WHERE f.project_id = @project_id;
 -- name: ListAnalysesByProject :many
 -- Project Analyses tab. Tenant-scoped. Most recent first. No breakdown rows
 -- returned here — the list view shows summary (name, status, created_at,
--- total words derived from a separate aggregate query when needed).
-SELECT *
-FROM analyses
-WHERE project_id = @project_id
-  AND tenant_id  = @tenant_id
-  AND deleted_at IS NULL
-ORDER BY created_at DESC;
+-- total words derived from a separate aggregate query when needed). A vendor
+-- org's analysis is listed too, with the vendor's name (vendor_name).
+SELECT a.id, a.tenant_id, a.project_id, a.name, a.status, a.error_message, a.source_language, a.job_ids,
+       a.created_by, a.created_at, a.completed_at, a.settings_snapshot, a.is_auto, a.deleted_at, a.vendor_tenant_id,
+       v.name AS vendor_name
+FROM analyses a
+LEFT JOIN tenants v ON v.id = a.vendor_tenant_id
+WHERE a.project_id = @project_id
+  AND a.tenant_id  = @tenant_id
+  AND a.deleted_at IS NULL
+ORDER BY a.created_at DESC;
 
 
 -- name: GetAnalysis :one
 -- Tenant-scoped detail fetch. Pair with ListJobAnalysisByAnalysis for the
--- breakdown rows.
+-- breakdown rows. @vendor_tenant_id NULL is the client, who reads every
+-- analysis of its projects, a vendor's too; a vendor id reads only that
+-- vendor's own.
 SELECT *
 FROM analyses a
 WHERE a.id        = @id
   AND a.tenant_id = @tenant_id
+  AND (sqlc.narg('vendor_tenant_id')::bigint IS NULL OR a.vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint)
   AND a.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM projects p WHERE p.id = a.project_id AND p.deleted_at IS NULL);
+
+
+-- name: GetAnalysisToRun :one
+-- Internal: the worker's read of an analysis it was queued for, whoever owns
+-- it. Tenant-scoped.
+SELECT *
+FROM analyses a
+WHERE a.id        = @id
+  AND a.tenant_id = @tenant_id
+  AND a.deleted_at IS NULL;
 
 
 -- name: SetAnalysisJobIDs :exec
@@ -128,11 +147,13 @@ WHERE id     = @id
 
 
 -- name: UpdateAnalysisCompleted :exec
--- Worker transition on success. completed_at must be set (CHECK constraint
--- on the table enforces this). Idempotent via the status guard.
+-- Worker transition on success, with the bands and weights the run used.
+-- completed_at must be set (CHECK constraint on the table enforces this).
+-- Idempotent via the status guard.
 UPDATE analyses
-SET status       = 'completed',
-    completed_at = NOW()
+SET status         = 'completed',
+    completed_at   = NOW(),
+    analysis_bands = @analysis_bands::jsonb
 WHERE id     = @id
   AND status = 'running';
 
@@ -153,10 +174,12 @@ WHERE id     = @id
 -- name: DeleteAnalysis :execrows
 -- Soft delete. The job_analysis breakdown rows stay with
 -- the tombstoned analysis. Returns 0 when there is no live analysis to delete.
+-- Scoped like GetAnalysis: the client deletes any, a vendor its own.
 UPDATE analyses
 SET deleted_at = NOW()
 WHERE id        = @id
   AND tenant_id = @tenant_id
+  AND (sqlc.narg('vendor_tenant_id')::bigint IS NULL OR vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint)
   AND deleted_at IS NULL;
 
 
@@ -187,7 +210,9 @@ INSERT INTO job_analysis (
     new_segments_auto_approved,            new_words_auto_approved,            new_characters_auto_approved,            new_weighted_words_auto_approved,
 
     repetitions_segments,                  repetitions_words,                  repetitions_characters,                  repetitions_weighted_words,
-    repetitions_segments_auto_approved,    repetitions_words_auto_approved,    repetitions_characters_auto_approved,    repetitions_weighted_words_auto_approved
+    repetitions_segments_auto_approved,    repetitions_words_auto_approved,    repetitions_characters_auto_approved,    repetitions_weighted_words_auto_approved,
+
+    fuzzy_bands
 ) VALUES (
     @analysis_id,
     sqlc.narg('job_id')::bigint,
@@ -210,9 +235,47 @@ INSERT INTO job_analysis (
     @new_segments_auto_approved,           @new_words_auto_approved,           @new_characters_auto_approved,           @new_weighted_words_auto_approved,
 
     @repetitions_segments,                 @repetitions_words,                 @repetitions_characters,                 @repetitions_weighted_words,
-    @repetitions_segments_auto_approved,   @repetitions_words_auto_approved,   @repetitions_characters_auto_approved,   @repetitions_weighted_words_auto_approved
+    @repetitions_segments_auto_approved,   @repetitions_words_auto_approved,   @repetitions_characters_auto_approved,   @repetitions_weighted_words_auto_approved,
+
+    -- Left out (nil), the row has no stored fuzzy bands: its fixed tm_85_99
+    -- and tm_65_84 columns are read instead (analysisbands.Of).
+    COALESCE(sqlc.narg('fuzzy_bands')::jsonb, '[]'::jsonb)
 );
 
+
+-- name: SetJobAnalysisAIStepWords :exec
+-- Internal: the worker's own row, just inserted for a tenant-checked job.
+UPDATE job_analysis SET ai_step_words = @ai_step_words::jsonb
+WHERE analysis_id = @analysis_id AND job_id = @job_id;
+
+-- name: GetJobAIStepWords :many
+-- Internal: caller checked the job's tenant (GetJobForAnalysis). For each AI or
+-- hybrid step of the job's workflow, the source words of the job's segments
+-- the step would send to the AI as they stand now: with text, waiting for
+-- review (or confirmed, when the scope's "confirmed" is score or rewrite),
+-- unlocked, and of a type the step's scope keeps.
+SELECT ws.id AS workflow_step_id, ws.name, ws.step_order,
+       (SELECT COALESCE(sum(s.word_count), 0)
+        FROM segments s
+        JOIN translations t ON t.segment_id = s.id AND t.target_language = j.target_language
+        WHERE s.file_id = j.file_id
+          AND s.source_text <> ''
+          AND t.active_text IS NOT NULL
+          AND (t.status = 'needs_review' OR COALESCE(ws.scope ->> 'confirmed', '') IN ('score', 'rewrite'))
+          AND NOT t.locked
+          AND NOT COALESCE(ws.scope -> 'exclude_types'
+                           ? step_scope_type(t.origin::text, t.tm_match_percent, t.origin_edited, t.edited_by, t.active_text, t.match_from_file), false)
+       )::bigint AS words
+FROM jobs j
+JOIN files f ON f.id = j.file_id
+JOIN projects p ON p.id = f.project_id
+JOIN workflow_steps ws ON ws.settings_profile_id = p.settings_profile_id AND ws.step_type IN ('ai', 'hybrid')
+WHERE j.id = @job_id
+  -- The job's steps are the ones it has a task for (a step can run for some
+  -- target languages only); a job with no tasks yet counts every step.
+  AND (EXISTS (SELECT 1 FROM job_step_assignments jsa WHERE jsa.job_id = j.id AND jsa.workflow_step_id = ws.id)
+       OR NOT EXISTS (SELECT 1 FROM job_step_assignments jsa WHERE jsa.job_id = j.id))
+ORDER BY ws.step_order;
 
 -- name: ListJobAnalysisByAnalysis :many
 -- All breakdown rows for an analysis, deterministic order so the detail
@@ -228,16 +291,17 @@ ORDER BY target_language ASC, job_id ASC NULLS LAST;
 -- Worker query: aggregates the per-(band, auto_approved) counts for ONE
 -- (job, target_language) by reading stored `translations.tm_match_percent`
 -- + `translations.status`. The worker pivots these rows into the wide
--- job_analysis row (5 bands × 2 auto-approved states = up to 10 rows per
--- call; the worker fills any unrepresented bucket with zeros).
+-- job_analysis row (one row per band and auto-approved state; the caller
+-- fills any unrepresented bucket with zeros).
 --
 -- Bands:
 --   tm_101    — t.origin='tm' AND tm_match_percent=101 (101% in-context exact,
 --               written when source + both document neighbors match)
 --   tm_100    — t.origin='tm' AND tm_match_percent=100
---   tm_85_99  — t.origin='tm' AND tm_match_percent BETWEEN 85 AND 99
---   tm_65_84  — t.origin='tm' AND tm_match_percent BETWEEN 65 AND 84
---   new       — anything else (MT-filled, no-match, below-65 fuzzy)
+--   fuzzy     — t.origin='tm' AND tm_match_percent from the lowest of
+--               @fuzzy_cuts to 99; fuzzy_min names the band (the highest cut
+--               at or below the match percent)
+--   new       — anything else (MT-filled, no-match, fuzzy below the lowest cut)
 --
 -- Repetitions are NOT computed here (behavior deferred; see planning doc).
 --
@@ -250,10 +314,12 @@ SELECT
     CASE
         WHEN t.origin = 'tm' AND t.tm_match_percent = 101 THEN 'tm_101'
         WHEN t.origin = 'tm' AND t.tm_match_percent = 100 THEN 'tm_100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN 'tm_85_99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 65  THEN 'tm_65_84'
+        WHEN t.origin = 'tm' AND t.tm_match_percent >= (SELECT min(c) FROM unnest(@fuzzy_cuts::int[]) c) THEN 'fuzzy'
         ELSE 'new'
     END AS band,
+    -- The cut the fuzzy band starts at; 0 outside the fuzzy bands.
+    COALESCE(CASE WHEN t.origin = 'tm' AND t.tm_match_percent < 100 THEN
+        (SELECT max(c) FROM unnest(@fuzzy_cuts::int[]) c WHERE c <= t.tm_match_percent) END, 0)::int AS fuzzy_min,
     COALESCE(t.status = 'auto_approved', FALSE)::bool AS is_auto_approved,
     COUNT(*)::int AS segments,
     COALESCE(SUM(s.word_count), 0)::int AS words,
@@ -264,7 +330,7 @@ JOIN translations t
     ON t.segment_id = s.id
    AND t.target_language = j.target_language
 WHERE j.id = @job_id
-GROUP BY band, is_auto_approved;
+GROUP BY band, fuzzy_min, is_auto_approved;
 
 
 -- name: GetSavedAnalysisRepetitionBands :many
@@ -291,13 +357,16 @@ WITH scoped AS (
         CASE
             WHEN t.origin = 'tm' AND t.tm_match_percent = 101 THEN 'tm_101'
             WHEN t.origin = 'tm' AND t.tm_match_percent = 100 THEN 'tm_100'
-            WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN 'tm_85_99'
-            WHEN t.origin = 'tm' AND t.tm_match_percent >= 65  THEN 'tm_65_84'
+            WHEN t.origin = 'tm' AND t.tm_match_percent >= (SELECT min(c) FROM unnest(@fuzzy_cuts::int[]) c) THEN 'fuzzy'
             ELSE 'new'
         END AS band,
+        -- The cut the fuzzy band starts at; 0 outside the fuzzy bands.
+        COALESCE(CASE WHEN t.origin = 'tm' AND t.tm_match_percent < 100 THEN
+            (SELECT max(c) FROM unnest(@fuzzy_cuts::int[]) c WHERE c <= t.tm_match_percent) END, 0)::int AS fuzzy_min,
         COALESCE(t.status = 'auto_approved', FALSE)::bool AS is_auto_approved,
         (ROW_NUMBER() OVER (
-            PARTITION BY j.target_language, s.source_text
+            PARTITION BY j.target_language, s.source_text,
+                         CASE WHEN s.source_text = '' THEN s.id END
             ORDER BY j.file_id, s.position, s.sub_position
         ) > 1) AS is_repetition,
         s.word_count AS words,
@@ -312,13 +381,14 @@ WITH scoped AS (
 SELECT
     job_id,
     band,
+    fuzzy_min,
     is_auto_approved,
     is_repetition,
     COUNT(*)::int AS segments,
     COALESCE(SUM(words), 0)::int AS words,
     COALESCE(SUM(characters), 0)::int AS characters
 FROM scoped
-GROUP BY job_id, band, is_auto_approved, is_repetition;
+GROUP BY job_id, band, fuzzy_min, is_auto_approved, is_repetition;
 
 
 -- name: ListJobsByIDsForProject :many
@@ -348,10 +418,12 @@ SELECT
     CASE
         WHEN t.origin = 'tm' AND t.tm_match_percent = 101 THEN 'tm_101'
         WHEN t.origin = 'tm' AND t.tm_match_percent = 100 THEN 'tm_100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN 'tm_85_99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 65  THEN 'tm_65_84'
+        WHEN t.origin = 'tm' AND t.tm_match_percent >= (SELECT min(c) FROM unnest(@fuzzy_cuts::int[]) c) THEN 'fuzzy'
         ELSE 'new'
     END AS band,
+    -- The cut the fuzzy band starts at; 0 outside the fuzzy bands.
+    COALESCE(CASE WHEN t.origin = 'tm' AND t.tm_match_percent < 100 THEN
+        (SELECT max(c) FROM unnest(@fuzzy_cuts::int[]) c WHERE c <= t.tm_match_percent) END, 0)::int AS fuzzy_min,
     COUNT(*)::int AS segments,
     COALESCE(SUM(s.word_count), 0)::int AS words,
     COALESCE(SUM(length(s.source_text)), 0)::int AS characters
@@ -362,7 +434,7 @@ JOIN translations t
    AND t.target_language = j.target_language
 WHERE j.id = @job_id
   AND t.status = 'needs_review'
-GROUP BY band;
+GROUP BY band, fuzzy_min;
 
 
 -- name: GetJobForAnalysis :one
@@ -380,3 +452,27 @@ FROM jobs j
 JOIN files f    ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
 WHERE j.id = @job_id AND p.deleted_at IS NULL;
+
+
+-- name: GetProjectAnalysisSetup :one
+-- What a project's analysis bands come from: its own bands with their
+-- weights (NULL follows the organization) and its organization's.
+SELECT sp.analysis_bands AS own_bands, t.analysis_bands AS org_bands
+FROM projects p
+JOIN tenants t ON t.id = p.tenant_id
+JOIN settings_profiles sp ON sp.id = p.settings_profile_id
+WHERE p.id = @project_id AND p.tenant_id = @tenant_id;
+
+-- name: GetLatestCompletedAnalysisID :one
+-- The newest completed analysis of a tenant's project, a vendor's included;
+-- with @job_id, the newest one that counts that job.
+SELECT a.id
+FROM analyses a
+WHERE a.project_id = @project_id
+  AND a.tenant_id  = @tenant_id
+  AND a.status     = 'completed'
+  AND a.deleted_at IS NULL
+  AND (sqlc.narg('job_id')::bigint IS NULL OR EXISTS (
+        SELECT 1 FROM job_analysis ja WHERE ja.analysis_id = a.id AND ja.job_id = sqlc.narg('job_id')::bigint))
+ORDER BY a.completed_at DESC, a.id DESC
+LIMIT 1;

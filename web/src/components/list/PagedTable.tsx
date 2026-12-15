@@ -20,7 +20,7 @@ export function PagedTable<T>({ paged, what, emptyMessage, columns, onRowClick, 
   columns: ColumnDef<T>[]
   onRowClick?: (row: T) => void
   rowTestId: (row: T) => string
-  rowClassName?: string
+  rowClassName?: string | ((row: T) => string)
   /** The page numbers' test id. */
   testId: string
 }) {

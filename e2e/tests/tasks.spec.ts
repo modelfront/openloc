@@ -1,5 +1,5 @@
 // /tasks — one card per job assigned on its current workflow step, with a
-// filter bar (search, Step, Deadline). The seed login is an owner, so the list
+// filter bar (search, Step, Deadline) and a Sort chip. The seed login is an owner, so the list
 // holds every assignee's tasks; each test scopes itself with a unique search.
 import { test, expect, type Page } from "@playwright/test";
 import {
@@ -9,6 +9,7 @@ import {
   deleteProjectViaAPI,
   expectSelectionBarPins,
   uploadFileViaAPI,
+  deleteProjectForGood
 } from "./helpers";
 
 interface ProjectTask {
@@ -18,9 +19,9 @@ interface ProjectTask {
 }
 
 // Uploads one file per name into the project and assigns each file's job to
-// the signed-in user. Returns the job ids in file order. Call it inside the
-// try whose finally deletes the project, so a failed upload or assign still
-// cleans up.
+// the signed-in user. Returns the job ids in file order. Call it once the
+// project is set up for deletion (a finally or an afterEach), so a failed
+// upload or assign still cleans up.
 async function assignMeTasks(page: Page, projectId: number, fileNames: string[]) {
   const headers = await authHeaders(page);
   const me = await (await page.request.get(`/api/auth/me`, { headers })).json();
@@ -144,5 +145,43 @@ test.describe("Tasks", () => {
     } finally {
       await deleteProjectViaAPI(page, projectId);
     }
+  });
+
+  test.describe("Sort", () => {
+    // Deleted best-effort in afterEach, which has its own timeout budget.
+    let projectId: number | undefined;
+    let headers: Record<string, string> = {};
+
+    test.afterEach(async ({ request }) => {
+      if (projectId === undefined) return;
+      await deleteProjectForGood(request, projectId, headers);
+      projectId = undefined;
+    });
+
+    test("Sort orders the list by the picked key, and the reverse button flips it", async ({ page }) => {
+      const run = `tsort${Date.now()}`;
+      headers = await authHeaders(page);
+      projectId = await createProjectViaAPI(page, `Tasks sort ${run}`);
+
+      const [firstJob, secondJob] = await assignMeTasks(page, projectId, [`${run}-a.txt`, `${run}-b.txt`]);
+      await page.goto(`/tasks?q=${run}`);
+      const rows = page.locator('[data-testid^="task-row-"]');
+      await expect(rows).toHaveCount(2);
+
+      const newest = tasksResponse(page, "sort=-job");
+      await page.getByTestId("task-sort").click();
+      await page.getByRole("button", { name: "Created", exact: true }).click();
+      expect((await newest).ok()).toBe(true);
+      await expect(page.getByTestId("task-sort")).toContainText("Created, newest first");
+      await expect(rows.nth(0)).toHaveAttribute("data-testid", `task-row-${secondJob}`);
+      await expect(rows.nth(1)).toHaveAttribute("data-testid", `task-row-${firstJob}`);
+
+      const oldest = tasksResponse(page, "sort=job");
+      await page.getByTestId("task-sort-reverse").click();
+      expect((await oldest).ok()).toBe(true);
+      await expect(rows.nth(0)).toHaveAttribute("data-testid", `task-row-${firstJob}`);
+      await expect(rows.nth(1)).toHaveAttribute("data-testid", `task-row-${secondJob}`);
+      await expect(page).toHaveURL(/[?&]sort=job(&|$)/);
+    });
   });
 });

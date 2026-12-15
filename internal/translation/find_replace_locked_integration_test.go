@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // frLockedJob is a job with two unlocked segments and one locked segment, all
@@ -56,7 +57,7 @@ type frLockedResp struct {
 func TestIntegrationFindReplace_IncludeLocked(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	ownerID, tenantID := registerUser(t, q, "fr-locked")
 	projectID := createProject(t, q, router, "FR Locked Project", ownerID, tenantID)
@@ -112,8 +113,8 @@ func TestIntegrationFindReplace_IncludeLocked(t *testing.T) {
 		}
 	})
 
-	// A replaced segment is a draft, and a locked segment is always approved,
-	// so the replace unlocks it.
+	// A replaced segment is a draft, and a draft is never locked, so the
+	// replace unlocks it.
 	t.Run("replace with include_locked writes and unlocks locked segments for owner/admin", func(t *testing.T) {
 		j := seedFRLockedJob(t, q, projectID, "replace-owner")
 		r := call(t, ownerID, "owner", j.jobID, map[string]any{"find": "Hello", "replace": "Hola", "mode": "replace_all", "include_locked": true})

@@ -91,7 +91,10 @@ test.describe("Pinned dashboards", () => {
       );
       await card.getByRole("button", { name: `Pin ${src.name}` }).click();
       await pinned;
+      // The click leaves focus on the pin, and focus inside the card shows its
+      // actions as hover does; move both away.
       await page.mouse.move(0, 0);
+      await card.getByRole("button", { name: `Unpin ${src.name}` }).blur();
       await expect(card.getByRole("button", { name: `Unpin ${src.name}` })).toHaveCSS("opacity", "1");
       await expect(actions).toHaveCSS("opacity", "0");
 

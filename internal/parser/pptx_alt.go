@@ -45,6 +45,7 @@ func (c *pptxCollector) altText(part string, doc *xmlDoc, nv *xmlNode) {
 		key:     part + xmlNodePath(cNvPr) + "@descr",
 		context: c.context("alt"),
 		alt:     alt,
+		shapeID: cNvPr.attr("id"),
 	})
 }
 

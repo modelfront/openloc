@@ -9,6 +9,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"openloc/internal/ai"
+	"openloc/internal/enginehealth"
 	"openloc/internal/errtrack/errtracktest"
 	"openloc/internal/httputil"
 	"openloc/internal/pipeline"
@@ -28,6 +29,8 @@ func TestErrorHandler_UserFacingFailuresSendNoNotice(t *testing.T) {
 	}{
 		{"missing configuration", final(httputil.NewClientError("No TM configured for en → es-mx — add one in project settings")), false},
 		{"engine cannot run", final(fmt.Errorf("Machine translation failed: %w", &pipeline.EngineUnusableError{EngineName: "DeepL"})), false},
+		{"integration not installed on the server", final(fmt.Errorf("Machine translation failed: %w", &pipeline.EngineUnusableError{EngineName: "DeepL", Reason: enginehealth.NotInstalled})), true},
+		{"provider with no integration", final(fmt.Errorf("Machine translation failed: %w", &pipeline.EngineUnusableError{EngineName: "Old engine", Reason: enginehealth.NoIntegration})), false},
 		{"vendor rejected the key", fmt.Errorf("translate: %w", &ai.ProviderError{Provider: ai.ProviderDeepL, Status: 403, Kind: ai.ProviderErrAuth}), false},
 		{"vendor quota", fmt.Errorf("translate: %w", &ai.ProviderError{Provider: ai.ProviderDeepL, Status: 456, Kind: ai.ProviderErrQuota}), false},
 		{"vendor down", fmt.Errorf("translate: %w", &pipeline.VendorOutageError{Message: "Machine translation failed: DeepL is having a problem right now.", Err: &ai.ProviderError{Provider: ai.ProviderDeepL, Status: 503, Kind: ai.ProviderErrProvider}}), true},

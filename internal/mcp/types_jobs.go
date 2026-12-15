@@ -62,7 +62,10 @@ type ListMyTasksIn struct {
 
 type AddCommentIn struct {
 	TranslationID int64  `json:"translation_id" jsonschema:"the segment's translation_id, from openloc_list_segments"`
-	Content       string `json:"content" jsonschema:"the comment text"`
+	Content       string `json:"content" jsonschema:"the comment text, 1 to 5000 characters. Mention a member who works on the segment as @[user:<id>], with an id from openloc_list_members; they are notified"`
+	ReplyTo       *int64 `json:"reply_to,omitempty" jsonschema:"a comment_id from openloc_list_comments to reply to; omit to start a new thread. A reply to a resolved thread reopens it"`
+	// Vendor organizations only; a client member's thread is never internal.
+	ShareWithClient bool `json:"share_with_client,omitempty" jsonschema:"vendor organizations only: a new thread a vendor's member starts is internal (only the vendor's people read it, and it may mention only the vendor) unless this is true, which shares it with the client from the start. Sharing cannot be undone. Only the vendor's admins and project managers may set it, and its linguists when the client allows them; from anyone else it is refused. A reply follows its thread, except that a reply from a vendor's linguist the client does not allow stays internal to the vendor"`
 }
 
 type LockSegmentIn struct {
@@ -75,6 +78,7 @@ type LockSegmentIn struct {
 type SaveDraftIn struct {
 	TranslationID int64  `json:"translation_id" jsonschema:"the segment's translation_id, from openloc_list_segments"`
 	Text          string `json:"text" jsonschema:"the translated text to save"`
+	RichText      string `json:"rich_text,omitempty" jsonschema:"only for a segment made only of tags (empty source_text): its target's tags, sent with text \"\"; any other segment takes text"`
 	// Optimistic locking. Passing this is strongly encouraged: without it, a
 	// concurrent human edit is silently overwritten instead of reported.
 	ExpectedUpdatedAt string `json:"expected_updated_at,omitempty" jsonschema:"pass back the segment's updated_at value from openloc_list_segments VERBATIM. If it no longer matches, the write is refused as a conflict instead of overwriting a concurrent edit."`
@@ -120,7 +124,29 @@ type JobStepBrief struct {
 	Status       string `json:"status"`
 	AssigneeID   *int64 `json:"assignee_id"`
 	AssigneeName string `json:"assignee_name"`
-	Deadline     string `json:"deadline"`
+	// VendorOrgID / VendorOrgName: the vendor organization the step is with;
+	// its people are not shown.
+	VendorOrgID   *int64 `json:"vendor_org_id,omitempty"`
+	VendorOrgName string `json:"vendor_org_name,omitempty"`
+	// Deadline is the client's; a vendor's member other than its admins and
+	// project managers reads the date they work to. VendorDeadline is the
+	// vendor's own due date, for the vendor's admins and project managers.
+	Deadline       string `json:"deadline"`
+	VendorDeadline string `json:"vendor_deadline,omitempty"`
+	VendorAnswerView
+}
+
+// VendorAnswerView is where a step sent to a vendor organization stands:
+// waiting for its answer (since VendorSentAt), proposed (a new deadline the
+// client approves or rejects with openloc_answer_vendor_deadline), accepted,
+// or declined (back with the client, with the vendor's name and reason).
+// Empty on a step never sent to a vendor.
+type VendorAnswerView struct {
+	VendorAnswer           string `json:"vendor_answer,omitempty"`
+	VendorSentAt           string `json:"vendor_sent_at,omitempty"`
+	VendorProposedDeadline string `json:"vendor_proposed_deadline,omitempty"`
+	DeclinedByVendorName   string `json:"declined_by_vendor_name,omitempty"`
+	VendorDeclineReason    string `json:"vendor_decline_reason,omitempty"`
 }
 
 type JobDetail struct {
@@ -164,9 +190,15 @@ type Segment struct {
 	Number      string `json:"number"`
 	SourceText  string `json:"source_text"`
 	TargetText  string `json:"target_text"`
-	Status      string `json:"status"`
-	Origin      string `json:"origin"`
-	TMMatch     *int16 `json:"tm_match_percent"`
+	// SourceRichText and TargetRichText are the texts with their inline tags,
+	// "" when they have none. A segment whose source_text is "" is made only
+	// of tags; HasTarget tells its target of tags alone ("" text) from none.
+	SourceRichText string `json:"source_rich_text,omitempty"`
+	TargetRichText string `json:"target_rich_text,omitempty"`
+	HasTarget      bool   `json:"has_target"`
+	Status         string `json:"status"`
+	Origin         string `json:"origin"`
+	TMMatch        *int16 `json:"tm_match_percent"`
 	// UpdatedAt is the optimistic-locking version. It MUST be returned here:
 	// without it a caller has no way to populate expected_updated_at on a write,
 	// which silently turns concurrency protection off and reintroduces lost
@@ -256,7 +288,10 @@ type QAReport struct {
 }
 
 type CommentResult struct {
-	CommentID     int64  `json:"comment_id"`
+	CommentID int64 `json:"comment_id"`
+	// ThreadID is the first comment of the thread a reply joined; 0 when the
+	// comment starts a thread.
+	ThreadID      int64  `json:"thread_id,omitempty"`
 	TranslationID int64  `json:"translation_id"`
 	CreatedAt     string `json:"created_at"`
 }
@@ -292,4 +327,10 @@ type TaskSummary struct {
 	TranslatedCount int32  `json:"translated_count"`
 	TotalCount      int32  `json:"total_count"`
 	Deadline        string `json:"deadline"`
+	// A task a filtered view created (JobID 0): the view, the task and the
+	// jobs it spans. openloc_complete_view_task completes it.
+	FilteredViewID     int64   `json:"view_id,omitempty"`
+	FilteredViewTaskID int64   `json:"view_task_id,omitempty"`
+	FilteredViewKind   string  `json:"view_kind,omitempty"`
+	FilteredViewJobIDs []int64 `json:"view_job_ids,omitempty"`
 }

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"openloc/internal/docseo"
@@ -14,17 +15,18 @@ import (
 // docSite is one public documentation site: the pages the app serves under
 // prefix, moved to the root of their own host.
 type docSite struct {
-	host   string   // e.g. docs.openloc.com; empty = the site stays at prefix
-	prefix string   // the pages' path on the app, e.g. /docs
-	api    []string // the API paths the site's pages read
+	host    string   // e.g. docs.openloc.com; empty = the site stays at prefix
+	aliases []string // old names of host; each answers 301 to the same path on host
+	prefix  string   // the pages' path on the app, e.g. /docs
+	api     []string // the API paths the site's pages read
 }
 
 // docSites lists the two documentation sites: the user help (DOCS_HOST) and
-// the API docs (DEVELOPER_HOST).
-func docSites(docsHost, developerHost string) []docSite {
+// the API docs (DEVELOPER_HOST, with its old names DEVELOPER_HOST_ALIASES).
+func docSites(docsHost, developerHost string, developerAliases []string) []docSite {
 	return []docSite{
 		{host: strings.ToLower(docsHost), prefix: "/docs", api: []string{"/api/docs"}},
-		{host: strings.ToLower(developerHost), prefix: "/api-docs", api: []string{"/api/api-docs"}},
+		{host: strings.ToLower(developerHost), aliases: developerAliases, prefix: "/api-docs", api: []string{"/api/api-docs"}},
 	}
 }
 
@@ -32,6 +34,8 @@ func docSites(docsHost, developerHost string) []docSite {
 // host:
 //   - On any other host, a page under the site's prefix moves there for
 //     good, without the prefix: /docs/guides/x → <docs origin>/guides/x.
+//   - On an old name of the site's host, every path moves there for good,
+//     unchanged: developer.example.com/x → <developer origin>/x.
 //   - On the site's host, every page path is the SPA, which shows the site at
 //     the root. The site's API, /api/config and the error-notice proxy are
 //     served; any other API path, /mcp and /oauth are a 404.
@@ -55,15 +59,17 @@ func docSitesOnly(baseURL string, sites []docSite) func(http.Handler) http.Handl
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			host := RequestHost(r)
 			for _, s := range active {
+				if slices.Contains(s.aliases, host) {
+					movedTo(w, r, s.origin+r.URL.Path)
+					return
+				}
+			}
+			for _, s := range active {
 				page, ok := underPrefix(r.URL.Path, s.prefix)
 				if !ok || host == s.host {
 					continue
 				}
-				target := s.origin + page
-				if r.URL.RawQuery != "" {
-					target += "?" + r.URL.RawQuery
-				}
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
+				movedTo(w, r, s.origin+page)
 				return
 			}
 			for _, s := range active {
@@ -75,6 +81,14 @@ func docSitesOnly(baseURL string, sites []docSite) func(http.Handler) http.Handl
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// movedTo answers 301 to target, keeping the request's query.
+func movedTo(w http.ResponseWriter, r *http.Request, target string) {
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusMovedPermanently)
 }
 
 // HostOrigin is BASE_URL's scheme and port on host. Empty when there is no
@@ -141,7 +155,7 @@ func onHost(r *http.Request, host string) bool {
 // JavaScript. The labels and home headings match the app's
 // (web/src/pages/docs/docs-set.ts). A site without its index is left out.
 func DocPages(baseURL, docsHost, developerHost string, docs, apiDocs *productdocs.Index, spec *publicapi.Spec) *docseo.Sites {
-	sites := docSites(docsHost, developerHost)
+	sites := docSites(docsHost, developerHost, nil)
 	var out []*docseo.Site
 	add := func(s docSite, label string, home docseo.Home, idx *productdocs.Index, spec *publicapi.Spec) {
 		if idx == nil {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import SegmentHistorySection from './SegmentHistorySection'
 import type { SegmentHistoryEvent } from '../api'
@@ -22,13 +22,22 @@ const event = (over: Partial<SegmentHistoryEvent> = {}): SegmentHistoryEvent => 
   ...over,
 })
 
-function setup(opts: { open?: boolean; translationId?: number | null } = {}) {
+function setup(opts: {
+  open?: boolean; translationId?: number | null
+  onRestore?: (text: string) => void; currentText?: string | null; currentRichText?: string | null; plainText?: boolean
+  onUndoJoin?: () => void
+} = {}) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <SegmentHistorySection
         translationId={opts.translationId === undefined ? 10 : opts.translationId}
         open={opts.open ?? true}
         onOpenChange={vi.fn()}
+        onRestore={opts.onRestore}
+        currentText={opts.currentText}
+        currentRichText={opts.currentRichText}
+        plainText={opts.plainText}
+        onUndoJoin={opts.onUndoJoin}
       />
     </QueryClientProvider>,
   )
@@ -313,6 +322,83 @@ describe('SegmentHistorySection grouping', () => {
   })
 })
 
+// Update from XLIFF records a status under the importer's name, so without its
+// label the row reads as that person's Confirm.
+describe('SegmentHistorySection Update from XLIFF', () => {
+  const imported = (lock: { locked?: boolean; unlocked?: boolean } = {}) => event({
+    id: 2, kind: 'approved', text: null, edit_distance: null,
+    details: { source: 'xliff_reimport', locked: false, unlocked: false, ...lock },
+  })
+
+  it('names Update from XLIFF on a status it set', async () => {
+    mockList.mockResolvedValue([imported()])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByText('Update from XLIFF')).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ unlocked: true }, 'Update from XLIFF · Unlocked'],
+    [{ locked: true }, 'Update from XLIFF · Locked'],
+  ])('says when the import changed the lock (%o)', async (lock, line) => {
+    mockList.mockResolvedValue([imported(lock)])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByText(line)).toBeInTheDocument()
+  })
+
+  // An import that changed only the lock writes a row of the status it kept.
+  // The chip names the lock, so an unlocked Draft never reads as Unapproved.
+  it.each(['approved', 'unconfirmed'])('names the lock, not the %s status, when only the lock changed', async (kind) => {
+    mockList.mockResolvedValue([event({
+      kind, text: null, edit_distance: null,
+      details: { source: 'xliff_reimport', locked: false, unlocked: true, lock_only: true },
+    })])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByText('Unlocked')).toBeInTheDocument()
+    expect(screen.getByText('Update from XLIFF')).toBeInTheDocument()
+    expect(screen.queryByText(/Approved|Unapproved/)).not.toBeInTheDocument()
+  })
+
+  it('says a new text from the import was locked', async () => {
+    mockList.mockResolvedValue([event({
+      kind: 'file_import', text: 'Verrou neuf',
+      details: { source: 'xliff_reimport', locked: true, unlocked: false },
+    })])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByText('Verrou neuf')).toBeInTheDocument()
+    expect(screen.getByText('Update from XLIFF · Locked')).toBeInTheDocument()
+  })
+
+  // Folded into the importer's own edit, the import would lose its label.
+  it('keeps an import apart from the importer’s own edit', async () => {
+    mockList.mockResolvedValue([imported(), event({ id: 1, kind: 'human', text: 'primera version' })])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[0]).toHaveTextContent('Update from XLIFF')
+  })
+
+  // An import that lowers the status leaves the text as it was, so no later
+  // edit explains the lost approval: its row stays.
+  it('keeps an older Unapproved row the import wrote', async () => {
+    mockList.mockResolvedValue([
+      event({ id: 3, kind: 'human', text: 'segunda version' }),
+      event({ id: 2, kind: 'unconfirmed', text: null, details: { source: 'xliff_reimport' } }),
+    ])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[1]).toHaveAttribute('data-kind', 'unconfirmed')
+  })
+})
+
 // Each row is compared with the row before it: what the deleted words were,
 // struck through, and what replaced them, highlighted.
 describe('SegmentHistorySection track changes', () => {
@@ -365,5 +451,128 @@ describe('SegmentHistorySection track changes', () => {
     expect(screen.getByText('Joined')).toBeInTheDocument()
     expect(screen.getByText('Segments 1 + 1.1')).toBeInTheDocument()
     expect(screen.getAllByTestId('history-from-segment').map(c => c.textContent)).toEqual(['From segment 1.1'])
+  })
+})
+
+describe('SegmentHistorySection restore', () => {
+  const versions = () => [
+    event({ id: 2, kind: 'human', text: 'Bienvenido' }),
+    event({ id: 1, kind: 'tm', text: 'Hola {1}casa', rich_text: 'Hola <ph id="1">{1}</ph>casa', created_by: null, created_by_name: null, created_by_email: null }),
+  ]
+
+  it('puts an older version back with its tags, and offers nothing on the current one', async () => {
+    const onRestore = vi.fn()
+    mockList.mockResolvedValue(versions())
+    setup({ onRestore, currentText: 'Bienvenido' })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+
+    const buttons = screen.getAllByTestId('segment-history-restore')
+    expect(buttons).toHaveLength(1)
+    expect(rows()[1]).toContainElement(buttons[0])
+    fireEvent.click(buttons[0])
+    expect(onRestore).toHaveBeenCalledWith('Hola <ph id="1">{1}</ph>casa')
+  })
+
+  it('puts back the plain text in a plain-text file', async () => {
+    const onRestore = vi.fn()
+    mockList.mockResolvedValue(versions())
+    setup({ onRestore, currentText: 'Bienvenido', plainText: true })
+    fireEvent.click(await screen.findByTestId('segment-history-restore'))
+    expect(onRestore).toHaveBeenCalledWith('Hola {1}casa')
+  })
+
+  // The saved version is compared with its tags: the same words with other
+  // tags are another version, the same tags are this one.
+  it('compares the saved tagged form, so only the version with other tags is offered', async () => {
+    const onRestore = vi.fn()
+    mockList.mockResolvedValue([
+      event({ id: 2, kind: 'human', text: 'Click Save', rich_text: 'Click <g id="1">Save</g>' }),
+      event({ id: 1, kind: 'tm', text: 'Click Save', rich_text: 'Click <g id="2">Save</g>', created_by: null, created_by_name: null, created_by_email: null }),
+    ])
+    setup({ onRestore, currentText: 'Click Save', currentRichText: 'Click <g id="1">Save</g>' })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+
+    const buttons = screen.getAllByTestId('segment-history-restore')
+    expect(buttons).toHaveLength(1)
+    expect(rows()[1]).toContainElement(buttons[0])
+  })
+
+  // A read-only task, a locked row and a row someone else holds pass no
+  // onRestore.
+  it('offers no Restore when the segment cannot be edited', async () => {
+    mockList.mockResolvedValue(versions())
+    setup({ currentText: 'Bienvenido' })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.queryByTestId('segment-history-restore')).toBeNull()
+  })
+})
+
+// A review file's import is the reviewer's work, not the importer's: the row
+// names the review file and the reviewer the import gave.
+describe('SegmentHistorySection review file import', () => {
+  const reviewed = (details: Record<string, unknown>) => event({
+    kind: 'file_import', text: 'Texte relu',
+    details: { source: 'review_docx', locked: false, unlocked: false, ...details },
+  })
+
+  it('names the review file and its reviewer', async () => {
+    mockList.mockResolvedValue([reviewed({ reviewer: 'Anna Client' })])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByText('Update from review file (Anna Client)')).toBeInTheDocument()
+    expect(screen.queryByText(/Update from XLIFF/)).not.toBeInTheDocument()
+  })
+
+  it('names the review file alone when the import gave no reviewer', async () => {
+    mockList.mockResolvedValue([reviewed({})])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByText('Update from review file')).toBeInTheDocument()
+  })
+
+  it('keeps a review file import apart from the importer’s own edit', async () => {
+    mockList.mockResolvedValue([reviewed({}), event({ id: 1, kind: 'human', text: 'primera version' })])
+    setup()
+
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[0]).toHaveTextContent('Update from review file')
+  })
+})
+
+describe('SegmentHistorySection undo join', () => {
+  const joined = (id: number, undoable = true) => event({ id, kind: 'joined', details: { joined_segments: ['2', '3'] }, undoable })
+
+  it('offers Undo join on the newest row when it is a join, and runs it', async () => {
+    const onUndoJoin = vi.fn()
+    mockList.mockResolvedValue([joined(2), event({ id: 1, kind: 'human' })])
+    setup({ onUndoJoin })
+    const buttons = await screen.findAllByTestId('segment-history-undo-join')
+    expect(buttons).toHaveLength(1)
+    expect(rows()[0]).toContainElement(buttons[0])
+    fireEvent.click(buttons[0])
+    expect(onUndoJoin).toHaveBeenCalledOnce()
+  })
+
+  it('offers nothing once a later change follows the join', async () => {
+    mockList.mockResolvedValue([event({ id: 3, kind: 'human', text: 'später' }), joined(2)])
+    setup({ onUndoJoin: vi.fn() })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.queryByTestId('segment-history-undo-join')).toBeNull()
+  })
+
+  it('offers nothing for a join the server can no longer undo', async () => {
+    mockList.mockResolvedValue([joined(2, false)])
+    setup({ onUndoJoin: vi.fn() })
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.queryByTestId('segment-history-undo-join')).toBeNull()
+  })
+
+  it('offers nothing when the segment cannot be edited', async () => {
+    mockList.mockResolvedValue([joined(2)])
+    setup()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.queryByTestId('segment-history-undo-join')).toBeNull()
   })
 })

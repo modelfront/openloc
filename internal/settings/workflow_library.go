@@ -59,7 +59,7 @@ func CreateDefaultWorkflowSteps(ctx context.Context, q db.Querier, tenantID, pro
 		}
 		if _, err := q.CreateSettingsWorkflowStep(ctx, db.CreateSettingsWorkflowStepParams{
 			SettingsProfileID: profileID, Name: def.Name, StepOrder: int32(i), RoleRequired: def.RoleRequired,
-			AiRouterID: def.AiRouterID, StepType: def.StepType, StepDefinitionID: &def.ID,
+			AiRouterID: def.AiRouterID, StepType: def.StepType, StepDefinitionID: &def.ID, Scope: def.Scope,
 		}); err != nil {
 			return fmt.Errorf("create default workflow step %q: %w", name, err)
 		}

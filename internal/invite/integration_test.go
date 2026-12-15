@@ -17,6 +17,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/emaillayout"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // seedInvite stores an invite directly, expiring in an hour. Tests use it for
@@ -60,7 +61,7 @@ func inviteExists(t *testing.T, q db.Querier, tenantID, id int64) bool {
 func TestIntegrationInviteManagerScope(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ScopeCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 	admin := testutil.SeedUserWithRole(t, q, tenant.ID, "admin@test.com", "pass", "admin")
@@ -174,7 +175,7 @@ func getInvite(t *testing.T, q db.Querier, tenantID, id int64) db.Invite {
 func TestIntegrationInviteLinguistRole(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "VendorInviteCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 
@@ -201,6 +202,68 @@ func TestIntegrationInviteLinguistRole(t *testing.T) {
 			"email": "x@test.com", "role": role,
 		}, owner.ID, tenant.ID, "owner")
 		testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	}
+}
+
+// The invite email names the role as the app shows it: a customer invite,
+// stored as "requester", says "customer".
+func TestIntegrationInviteEmailNamesCustomerRole(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	fake := &fakeSender{}
+	router := api.NewRouter(api.Deps{
+		Queries:     db.New(pool),
+		DB:          pool,
+		JWTSecret:   testutil.TestJWTSecret,
+		BaseURL:     "http://localhost:5173",
+		EmailSender: fake,
+	})
+	tenant := testutil.SeedTenant(t, q, "EmailCorp")
+	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
+
+	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/invites", map[string]string{
+		"email": "c@test.com", "role": "customer",
+	}, owner.ID, tenant.ID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusCreated)
+
+	if !strings.Contains(fake.lastBody, "as a customer") || strings.Contains(fake.lastBody, "requester") {
+		t.Fatalf("email body = %q, want the role named customer", fake.lastBody)
+	}
+}
+
+// The invite email says who invites the person, to which organization, and
+// the role in plain words with the right article ("an admin", "a project
+// manager"), never a role value.
+func TestIntegrationInviteEmailNamesOrgInviterAndRole(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	fake := &fakeSender{}
+	router := api.NewRouter(api.Deps{
+		Queries:     db.New(pool),
+		DB:          pool,
+		JWTSecret:   testutil.TestJWTSecret,
+		BaseURL:     "http://localhost:5173",
+		EmailSender: fake,
+	})
+	tenant := testutil.SeedTenant(t, q, "EmailCorp")
+	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
+
+	for role, want := range map[string]string{"admin": "as an admin", "project_manager": "as a project manager", "linguist": "as a linguist"} {
+		rec := testutil.DoRequestWithRole(t, router, "POST", "/api/invites", map[string]string{
+			"email": role + "@test.com", "role": role,
+		}, owner.ID, tenant.ID, "owner")
+		testutil.AssertStatus(t, rec, http.StatusCreated)
+		for _, part := range []string{want, "EmailCorp", "owner@test.com"} {
+			if !strings.Contains(fake.lastBody, part) {
+				t.Errorf("%s invite: body = %q, want %q in it", role, fake.lastBody, part)
+			}
+		}
+		if strings.Contains(fake.lastBody, "project_manager") || strings.Contains(fake.lastBody, "as a admin") {
+			t.Errorf("%s invite: body = %q names a role value or says \"a admin\"", role, fake.lastBody)
+		}
+		if !strings.Contains(fake.lastSubject, "EmailCorp") {
+			t.Errorf("%s invite: subject = %q, want the organization in it", role, fake.lastSubject)
+		}
 	}
 }
 
@@ -239,11 +302,50 @@ func TestIntegrationInviteSendsEmail(t *testing.T) {
 	}
 }
 
+// The member invite email's exact wording: the org in the subject, the
+// heading, and the sender's name and email, the org's team and the role in
+// the body.
+func TestIntegrationInviteEmailWording(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	fake := &fakeSender{}
+	router := api.NewRouter(api.Deps{
+		Queries:     db.New(pool),
+		DB:          pool,
+		JWTSecret:   testutil.TestJWTSecret,
+		BaseURL:     "http://localhost:5173",
+		EmailSender: fake,
+	})
+	tenant := testutil.SeedTenant(t, q, "Acme")
+	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
+	if _, err := pool.Exec(context.Background(), `UPDATE users SET name = 'Ada Admin' WHERE id = $1`, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/invites", map[string]string{
+		"email": "pm@test.com", "role": "project_manager",
+	}, owner.ID, tenant.ID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusCreated)
+
+	if want := "Invite to Acme on OpenLoc"; fake.lastSubject != want {
+		t.Errorf("subject = %q, want %q", fake.lastSubject, want)
+	}
+	for _, want := range []string{
+		">Join your team<",
+		"Ada Admin (owner@test.com) invited you to join the",
+		">Acme</strong> team on OpenLoc as a project manager.",
+	} {
+		if !strings.Contains(fake.lastBody, want) {
+			t.Errorf("body misses %q:\n%s", want, fake.lastBody)
+		}
+	}
+}
+
 func TestIntegrationInviteCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 	member := testutil.SeedUserWithRole(t, q, tenant.ID, "member@test.com", "pass", "linguist")
@@ -298,7 +400,7 @@ func TestIntegrationInviteCRUD(t *testing.T) {
 func TestIntegrationInviteResponsesCarryNoToken(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NoTokenCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 
@@ -326,7 +428,7 @@ func TestIntegrationMembersEndpoint(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 	testutil.SeedUserWithRole(t, q, tenant.ID, "member@test.com", "pass", "linguist")

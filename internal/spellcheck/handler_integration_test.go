@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // LanguageTool is stubbed throughout. Its real output depends on the deployed
@@ -89,8 +90,8 @@ type spellcheckJobResponse struct {
 	} `json:"data"`
 }
 
-// scenario wires a tenant → project → file → job with one German translation
-// whose text is `text`, and returns everything a test needs to call the API.
+// scenario wires a tenant → project → file → job with one translation whose
+// text is `text`, and returns everything a test needs to call the API.
 type scenario struct {
 	router      http.Handler
 	q           db.Querier
@@ -105,16 +106,21 @@ type scenario struct {
 
 func setupScenario(t *testing.T, ltURL, text string) scenario {
 	t.Helper()
+	return setupScenarioLang(t, ltURL, text, "de")
+}
+
+func setupScenarioLang(t *testing.T, ltURL, text, target string) scenario {
+	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 
-	router := testutil.NewTestRouterWithSpellcheck(pool, nil, ltURL)
+	router := apptest.NewTestRouterWithSpellcheck(pool, nil, ltURL)
 	userID, tenantID := testutil.RegisterUser(t, q, "spellcheck")
-	project := testutil.SeedProject(t, q, tenantID, "Spellcheck Project", "en", []string{"de"})
+	project := testutil.SeedProject(t, q, tenantID, "Spellcheck Project", "en", []string{target})
 	file := testutil.SeedFile(t, q, project.ID, "doc.docx", db.FileFormatDocx)
 	segment := testutil.SeedSegment(t, q, file.ID, "Send it to the address below.", 1)
-	tr := testutil.SeedTranslation(t, q, segment.ID, "de", db.TranslationStatusNeedsReview)
-	job := testutil.SeedJob(t, q, file.ID, "de")
+	tr := testutil.SeedTranslation(t, q, segment.ID, target, db.TranslationStatusNeedsReview)
+	job := testutil.SeedJob(t, q, file.ID, target)
 
 	updated, err := q.SaveTranslationDraft(testutil.Ctx(), db.SaveTranslationDraftParams{
 		ID:        tr.ID,
@@ -255,7 +261,7 @@ func TestIntegrationSpellcheckJob_ReportsUpstreamFailures(t *testing.T) {
 func TestIntegrationSpellcheck_RequiresAuth(t *testing.T) {
 	pool, _, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouterWithSpellcheck(pool, nil, "http://unused.invalid")
+	router := apptest.NewTestRouterWithSpellcheck(pool, nil, "http://unused.invalid")
 
 	body := strings.NewReader(url.Values{}.Encode())
 	req := httptest.NewRequest(http.MethodPost, "/api/spellcheck", body)
@@ -301,8 +307,9 @@ func TestIntegrationSpellcheckDictionary_DeleteRequiresAdmin(t *testing.T) {
 	// A project manager passes the project group's manager gate, so this
 	// 403 comes from the route's own owner/admin gate.
 	path := fmt.Sprintf("/api/projects/%d/spellcheck-dictionary/%d", s.projectID, created.Data.ID)
+	pm := testutil.SeedUserWithRole(t, s.q, s.tenantID, "pm@spellcheck.test", "pw", "project_manager")
 	if rec := testutil.DoRequestWithRole(t, s.router, http.MethodDelete, path, nil,
-		s.userID, s.tenantID, "project_manager"); rec.Code != http.StatusForbidden {
+		pm.ID, s.tenantID, "project_manager"); rec.Code != http.StatusForbidden {
 		t.Errorf("project manager delete: want 403, got %d", rec.Code)
 	}
 	if !hasWord() {

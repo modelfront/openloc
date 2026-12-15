@@ -195,6 +195,7 @@ func (h *Handler) HandleUpdateConcept(w http.ResponseWriter, r *http.Request) {
 	userID := auth.UserIDFromContext(r.Context())
 	if err := h.queries.UpdateTermConcept(r.Context(), db.UpdateTermConceptParams{
 		ID: conceptID, Definition: req.Definition, Domain: req.Domain, UpdatedBy: &userID,
+		VendorTenantID: auth.ActingVendorID(r.Context()),
 	}); err != nil {
 		httputil.ServerError(w, "update", "concept")
 		return
@@ -263,6 +264,7 @@ func (h *Handler) HandleAddTerm(w http.ResponseWriter, r *http.Request) {
 	created, err := h.queries.CreateTerm(r.Context(), db.CreateTermParams{
 		ConceptID: conceptID, Language: t.Language, Text: t.Text, Status: t.Status,
 		PartOfSpeech: t.PartOfSpeech, Notes: t.Notes, CreatedBy: &userID, UpdatedBy: &userID,
+		VendorTenantID: auth.ActingVendorID(r.Context()),
 	})
 	if err != nil {
 		httputil.ServerError(w, "create", "term")
@@ -299,6 +301,7 @@ func (h *Handler) HandleUpdateTerm(w http.ResponseWriter, r *http.Request) {
 	if err := h.queries.UpdateTermFull(r.Context(), db.UpdateTermFullParams{
 		ID: termID, Text: t.Text, Status: t.Status, PartOfSpeech: t.PartOfSpeech,
 		Notes: t.Notes, UpdatedBy: &userID,
+		VendorTenantID: auth.ActingVendorID(r.Context()),
 	}); err != nil {
 		httputil.ServerError(w, "update", "term")
 		return

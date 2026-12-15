@@ -12,6 +12,7 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/parser"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type profileResp struct {
@@ -63,7 +64,7 @@ func TestIntegrationFilterBuiltins(t *testing.T) {
 func TestIntegrationFilterHTTP_OtherTenantGets404Everywhere(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	a := testutil.SeedTenant(t, q, "FilterHTTPA")
 	b := testutil.SeedTenant(t, q, "FilterHTTPB")
 	ownerA := testutil.SeedUser(t, q, a.ID, "a@filter-http.test", "pass")
@@ -109,7 +110,7 @@ func TestIntegrationFilterHTTP_OtherTenantGets404Everywhere(t *testing.T) {
 func TestIntegrationFilterHTTP_WritesAndErrors(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterWrites")
 	owner := testutil.SeedUser(t, q, tenant.ID, "o@filter-writes.test", "pass")
 	do := func(method, path string, body any) *profileResp {

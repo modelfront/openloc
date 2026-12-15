@@ -17,3 +17,24 @@ func TestFuzzyThreshold(t *testing.T) {
 		}
 	}
 }
+
+// A hit from a TM in the reverse language pair is never exact, even with a
+// byte-identical source and no penalty, so the panel never approves it on
+// insert and never scores it 101%. The same hit read forward is exact.
+func TestIsExactHit_NeverReversed(t *testing.T) {
+	hash := "h"
+	hit := Candidate{}
+	hit.SourceText = "Reimposta la password."
+	hit.PrevSourceHash, hit.NextSourceHash = &hash, &hash
+	segment := &NeighborContext{Prev: hash, Next: hash}
+	if !IsExactHit(hit.SourceText, hit, 1) || HitPercent(hit.SourceText, hit, 1, segment) != 101 {
+		t.Fatalf("forward hit: exact %v, percent %d; want exact at 101", IsExactHit(hit.SourceText, hit, 1), HitPercent(hit.SourceText, hit, 1, segment))
+	}
+	hit.Reversed = true
+	if IsExactHit(hit.SourceText, hit, 1) {
+		t.Error("reversed hit with no penalty is exact, want never")
+	}
+	if got := HitPercent(hit.SourceText, hit, 1, segment); got != 100 {
+		t.Errorf("reversed hit percent = %d, want 100 (not in context)", got)
+	}
+}

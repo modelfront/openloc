@@ -1,5 +1,6 @@
 // One live chart on a dashboard grid. The card fetches its own data endpoint,
 // so one broken chart degrades to an error card instead of blanking the page.
+import { useDimensionLabel } from '@/components/charts/label-names'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -11,6 +12,7 @@ import { ChartResultNote } from './ChartResultNote'
 import { useChartFilters } from './DashboardFilters'
 import { ChartFilterBar } from './ChartFilterBar'
 import { ChartArea } from './ChartArea'
+import { Hint } from '@/components/ui/tooltip'
 
 export function ChartCard({ chart, href, filters, options, alignFilterRow, pin, actions, source }: {
   chart: DashboardChart
@@ -34,6 +36,7 @@ export function ChartCard({ chart, href, filters, options, alignFilterRow, pin, 
   // request stays flat — the namespacing exists only in the browser URL.
   const controls = chart.controls?.controls ?? []
   const [effective, own, setOwn] = useChartFilters(chart.id, controls, filters)
+  const name = useDimensionLabel()
   const query = chartDataQuery(effective)
   // The cache key carries the same string the request does, so changing a
   // dropdown can never leave the card showing a cached answer to another
@@ -61,14 +64,15 @@ export function ChartCard({ chart, href, filters, options, alignFilterRow, pin, 
               whenever the card is hovered, so it reads as the way in. */}
           <span className="inline-flex items-center gap-1.5">
             {pin}
-            <Link
-              to={href}
-              className="text-sm font-medium underline-offset-2 group-hover:underline"
-              title={data?.definition || undefined}
-              data-testid="chart-open-link"
-            >
-              {chart.title}
-            </Link>
+            <Hint label={data?.definition || undefined}>
+              <Link
+                to={href}
+                className="text-sm font-medium underline-offset-2 group-hover:underline"
+                data-testid="chart-open-link"
+              >
+                {chart.title}
+              </Link>
+            </Hint>
             <ChartResultNote
               truncated={data?.truncated}
               grain={data?.grain}
@@ -88,6 +92,7 @@ export function ChartCard({ chart, href, filters, options, alignFilterRow, pin, 
               { ...effective, last_days: effective.last_days ?? chart.definition.last_days },
               chart.available_controls,
               chart.definition.filters,
+              name,
             )}
           />
           {actions}

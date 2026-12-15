@@ -1,93 +1,44 @@
 /**
- * CMS connector catalogue for the Integrations page.
- *
- * Static catalogue; no backend yet — there is no `cms_connectors` table, no
- * handler and no sync. The shape is close to what a catalogue endpoint would
- * return (`GET /api/integrations/cms`), so a backend swaps the data source
- * rather than rewriting the page.
- *
- * The entries are a judgement call, not a researched market ranking.
- *
- * Brand marks live in the page (IntegrationsPage), not here: five come from
- * `simple-icons`, and Adobe's is inlined because that registry no longer
- * carries it.
- *
- * Deliberately no credential fields: real auth here is mostly OAuth redirect
- * flows (Adobe IMS for AEM/Commerce/Marketo, OAuth2 for Sitecore XM Cloud and
- * Drupal), not API-key forms, so inventing field lists would encode something
- * false. Connection setup is left for when the backend defines it.
+ * What the content connectors in the Store call their parts. A connector is
+ * an extension with the `cms_connector` capability, added from the Store or
+ * as a zip; one this list does not name has sources and opens its delivery
+ * in its own name.
  */
-
-export type ConnectorCategory =
-  | 'Enterprise DXP'
-  | 'Headless CMS'
-  | 'Traditional CMS'
-  | 'Commerce'
-  | 'Marketing'
-  | 'Code & docs'
-
-export type ConnectorStatus = 'connected' | 'disconnected'
 
 export interface CmsConnector {
   id: string
   name: string
-  category: ConnectorCategory
-  status: ConnectorStatus
+  /** What one configured use of it is called, singular and plural. */
+  instance?: readonly [string, string]
+  /** The text of the link a delivery returns; default "Open in <name>". */
+  deliveryLink?: string
 }
 
 export const CMS_CONNECTORS: CmsConnector[] = [
-  {
-    id: 'aem',
-    name: 'Adobe Experience Manager',
-    category: 'Enterprise DXP',
-    status: 'disconnected',
-  },
-  {
-    id: 'adobe-commerce',
-    name: 'Adobe Commerce',
-    category: 'Commerce',
-    status: 'disconnected',
-  },
-  {
-    id: 'marketo',
-    name: 'Adobe Marketo Engage',
-    category: 'Marketing',
-    status: 'disconnected',
-  },
-  {
-    id: 'wordpress',
-    name: 'WordPress',
-    category: 'Traditional CMS',
-    status: 'disconnected',
-  },
-  {
-    id: 'contentful',
-    name: 'Contentful',
-    category: 'Headless CMS',
-    status: 'disconnected',
-  },
-  {
-    id: 'contentstack',
-    name: 'Contentstack',
-    category: 'Headless CMS',
-    status: 'disconnected',
-  },
-  {
-    id: 'sitecore',
-    name: 'Sitecore',
-    category: 'Enterprise DXP',
-    status: 'disconnected',
-  },
-  {
-    id: 'drupal',
-    name: 'Drupal',
-    category: 'Traditional CMS',
-    status: 'disconnected',
-  },
-  {
-    id: 'github',
-    name: 'GitHub',
-    category: 'Code & docs',
-    status: 'disconnected',
-  },
+  { id: 'contentful', name: 'Contentful', instance: ['space', 'spaces'] },
+  { id: 'github', name: 'GitHub', instance: ['repo', 'repos'], deliveryLink: 'Open pull request' },
+  { id: 'zendesk', name: 'Zendesk', instance: ['account', 'accounts'] },
+  { id: 'figma', name: 'Figma' },
 ]
+
+const SOURCE = ['source', 'sources'] as const
+
+/** What a connector's configured uses are called: GitHub has repos, an unknown one has sources. */
+export function instanceNoun(connectorId: string): readonly [string, string] {
+  return CMS_CONNECTORS.find(c => c.id === connectorId)?.instance ?? SOURCE
+}
+
+/** The text of a delivery's link: GitHub's pull request, else where the content system shows it. */
+export function deliveryLinkLabel(connectorId: string): string {
+  const c = CMS_CONNECTORS.find(c => c.id === connectorId)
+  return c?.deliveryLink ?? (c ? `Open in ${c.name}` : 'Open delivery')
+}
+
+/** What removing an integration does: a connector's repos or sources stop; a provider's keys go. */
+export function removeConsequence(connectorId: string, instances: number, provider = false): string {
+  if (provider) return 'Its API keys are deleted. Engines that use them stop until you choose a new key for them.'
+  if (instances === 0) return 'You can add it again at any time.'
+  const [one, many] = instanceNoun(connectorId)
+  const which = instances === 1 ? `Its ${one} stops` : `Its ${instances} ${many} stop`
+  return `${which} syncing and sending translations until you add it again. Settings and history are kept.`
+}

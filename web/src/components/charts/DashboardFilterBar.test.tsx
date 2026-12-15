@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { DashboardFilterBar, describeFilters, seriesForUnit } from './DashboardFilterBar'
+import { LabelNamesProvider } from './label-names'
 
 describe('seriesForUnit', () => {
   it('plots the chosen unit when the measure returns that column', () => {
@@ -13,6 +14,15 @@ describe('seriesForUnit', () => {
   // column that isn't in the rows.
   it("keeps the chart's own series when the measure has no such column", () => {
     expect(seriesForUnit('words', ['severity', 'issues'], ['issues'])).toEqual(['issues'])
+  })
+
+  // "Words per hour" also returns a words column, but it plots a rate, not a
+  // volume: the unit (which defaults to words) must not replace the rate.
+  it("keeps a series that is not a unit, even when the rows carry the unit's column", () => {
+    expect(seriesForUnit('words', ['user', 'words', 'minutes', 'words_per_hour'], ['words_per_hour']))
+      .toEqual(['words_per_hour'])
+    expect(seriesForUnit('words', ['user', 'avg_hours', 'on_time', 'late', 'words'], ['on_time', 'late']))
+      .toEqual(['on_time', 'late'])
   })
 
   it('falls back when no unit is chosen', () => {
@@ -115,5 +125,46 @@ describe('describeFilters', () => {
 
   it('lists values frozen into the chart itself', () => {
     expect(describeFilters({}, [], { customer: 'Acme' })).toEqual([['Customer', 'Acme (fixed on this chart)']])
+  })
+})
+
+describe('DashboardFilterBar with a label control', () => {
+  it("names the control after the organization's label and lists its values", () => {
+    render(
+      <LabelNamesProvider names={{ 'label:12': 'Domain' }}>
+        <DashboardFilterBar
+          controls={['customer', 'label:12']}
+          values={{ 'label:12': 'Legal' }}
+          options={{ 'label:12': ['Legal', 'Medical'] }}
+          onChange={vi.fn()}
+        />
+      </LabelNamesProvider>,
+    )
+    expect(screen.getByText('Domain')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-filter-label-12')).toHaveTextContent('Legal')
+  })
+
+  it('names a label filter in the export description', () => {
+    const name = (key: string) => (key === 'label:12' ? 'Domain' : key)
+    expect(describeFilters({ 'label:12': 'Legal' }, ['label:12'], {}, name)).toEqual([['Domain', 'Legal']])
+  })
+})
+
+describe('DashboardFilterBar with a value the window has no data for', () => {
+  // A link can carry a value with no activity in the current window; the
+  // control still says what it filters by, not "Select…".
+  it('shows the selected value even when it is not among the options', () => {
+    render(
+      <LabelNamesProvider names={{ 'label:12': 'Domain' }}>
+        <DashboardFilterBar
+          controls={['customer', 'label:12']}
+          values={{ customer: 'Acme', 'label:12': 'Legal' }}
+          options={{ customer: [], 'label:12': [] }}
+          onChange={vi.fn()}
+        />
+      </LabelNamesProvider>,
+    )
+    expect(screen.getByTestId('dashboard-filter-label-12')).toHaveTextContent('Legal')
+    expect(screen.getByTestId('dashboard-filter-customer')).toHaveTextContent('Acme')
   })
 })

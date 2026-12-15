@@ -14,7 +14,9 @@ import (
 
 // jobExportedEvent is the job.exported history event for one delivered export
 // of file in targetLang: format "source" is the final file, "xliff" the
-// bilingual hand-off. jobID is nil when the file has no job for the language.
+// bilingual hand-off, "sdlxliff" the SDLXLIFF for Trados, "review_docx" and
+// "review_xlsx" the Word and Excel review files. jobID is nil when the file
+// has no job for the language.
 // The caller sets the actor.
 func jobExportedEvent(tenantID int64, file db.File, jobID *int64, targetLang, format string) projectevents.Event {
 	fileID := file.ID

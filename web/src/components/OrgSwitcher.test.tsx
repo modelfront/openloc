@@ -129,3 +129,33 @@ describe('OrgSwitcher inside the Playground', () => {
     expect(within(trigger).queryByTestId('org-kind-vendor')).toBeNull()
   })
 })
+
+describe('OrgSwitcher test organizations', () => {
+  // The test organization is switched in the account menu, not here.
+  it('lists organizations only, with no test rows', async () => {
+    api.listOrgs.mockResolvedValue([
+      { tenant_id: 1, tenant_name: 'Acme', role: 'admin', tenant_kind: 'customer' },
+      { tenant_id: 3, tenant_name: 'Acme Vendors', role: 'admin', tenant_kind: 'vendor' },
+    ])
+    const trigger = await renderSwitcher()
+    fireEvent.mouseMove(trigger)
+    await screen.findByRole('menu')
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Acme', 'Acme VendorsVendor', 'Playground'])
+  })
+
+  it('reads "<org> test" in a test organization, with no chip, and checks its organization', async () => {
+    api.getMe.mockResolvedValue({ tenant_id: 7, tenant_name: 'Acme', test_of: 1 })
+    api.listOrgs.mockResolvedValue([
+      { tenant_id: 1, tenant_name: 'Acme', role: 'admin', tenant_kind: 'customer' },
+      { tenant_id: 2, tenant_name: 'Example', role: 'owner', tenant_kind: 'customer' },
+    ])
+    const trigger = await renderSwitcher()
+    expect(trigger).toHaveAccessibleName('Acme test — switch organization')
+    expect(trigger).toHaveTextContent(/^Acme\s*test$/)
+    expect(within(trigger).queryByTestId('org-kind-test')).toBeNull()
+    fireEvent.mouseMove(trigger)
+    const [acme, example] = await screen.findAllByRole('menuitem')
+    expect(acme.querySelector('svg.lucide-check')).not.toBeNull()
+    expect(example.querySelector('svg.lucide-check')).toBeNull()
+  })
+})

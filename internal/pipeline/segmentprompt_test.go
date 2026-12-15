@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sync"
 	"testing"
 
 	"openloc/internal/ai"
@@ -27,7 +28,7 @@ func llmStepFixture(t *testing.T, context ...string) *mockQuerier {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai")
 	mq.setSegmentContext(context...)
 
 	mt := "Hallo"
@@ -93,8 +94,8 @@ func TestRunAIStep_BodyAlwaysCarriesSourceAndTranslation(t *testing.T) {
 func TestRunAIStep_ResolvesTMMatch(t *testing.T) {
 	mq := llmStepFixture(t, segmentprompt.KeyTMMatch)
 	mq.settingsTMs[langKey(10, "en", "de")] = []db.LookupSettingsTMsRow{{TmID: 7, Mode: "read_write", Priority: 0}}
-	mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.FuzzyLookupTMRow{
-		{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de", SourceText: "Hello A", TargetText: "Hallo A (aus TM)", Score: 0.95},
+	mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.GetTMEntriesByIDsRow{
+		{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de", SourceText: "Hello A", TargetText: "Hallo A (aus TM)"},
 	}
 
 	bodies := runStep(t, mq)
@@ -132,9 +133,9 @@ func TestRunAIStep_TMMatchAlwaysSendsBothHalves(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mq := llmStepFixture(t, segmentprompt.KeyTMMatch)
 			mq.settingsTMs[langKey(10, "en", "de")] = []db.LookupSettingsTMsRow{{TmID: 7, Mode: "read_write", Priority: 0}}
-			mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.FuzzyLookupTMRow{
+			mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.GetTMEntriesByIDsRow{
 				{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de",
-					SourceText: "Hello A", TargetText: tc.tmTarget, Score: 0.95},
+					SourceText: "Hello A", TargetText: tc.tmTarget},
 			}
 
 			bodies := runStep(t, mq)
@@ -156,8 +157,8 @@ func TestRunAIStep_TMMatchAlwaysSendsBothHalves(t *testing.T) {
 func TestRunAIStep_TMMatchScoreIsAfterPenalties(t *testing.T) {
 	mq := llmStepFixture(t, segmentprompt.KeyTMMatch)
 	mq.settingsTMs[langKey(10, "en", "de")] = []db.LookupSettingsTMsRow{{TmID: 7, Mode: "read_write", Priority: 0, PenaltyPct: 10}}
-	mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.FuzzyLookupTMRow{
-		{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de", SourceText: "Hello A", TargetText: "Hallo A", Score: 0.95},
+	mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.GetTMEntriesByIDsRow{
+		{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de", SourceText: "Hello A", TargetText: "Hallo A"},
 	}
 
 	bodies := runStep(t, mq)
@@ -176,8 +177,8 @@ func TestRunAIStep_TMMatchLooksUpPlainSourceOfTaggedSegment(t *testing.T) {
 	mq.preTranslated[1][0].SourceText = "Save now"
 	mq.preTranslated[1][0].SourceRichText = &rich
 	mq.settingsTMs[langKey(10, "en", "de")] = []db.LookupSettingsTMsRow{{TmID: 7, Mode: "read_write", Priority: 0}}
-	mq.fuzzyTMEntries["7:en:de:Save now"] = []db.FuzzyLookupTMRow{
-		{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de", SourceText: "Save now", TargetText: "Jetzt speichern", Score: 1},
+	mq.fuzzyTMEntries["7:en:de:Save now"] = []db.GetTMEntriesByIDsRow{
+		{ID: 1, TmID: 7, SourceLanguage: "en", TargetLanguage: "de", SourceText: "Save now", TargetText: "Jetzt speichern"},
 	}
 
 	bodies := runStep(t, mq)
@@ -248,7 +249,7 @@ func TestRunAIStep_TermsCarrySenseInfo(t *testing.T) {
 }
 
 // One query for the whole batch, not one per segment — the per-segment lookup
-// the CAT sidebar uses would be llmBatchSize queries per request.
+// the CAT sidebar uses would be the batch size queries per request.
 func TestRunAIStep_BatchesTermQueries(t *testing.T) {
 	mq := llmStepFixture(t, segmentprompt.KeyTerms)
 	mq.settingsTerms[langKey(10, "en", "de")] = []db.LookupSettingsTermsByTokensRow{
@@ -284,7 +285,7 @@ func TestRunAIStep_NoTermQueryWhenTermsAreOff(t *testing.T) {
 // the default.
 func TestResolveTMMatchConfig_Threshold(t *testing.T) {
 	mq := newMockQuerier()
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	for _, c := range []struct {
 		name      string
 		threshold float32
@@ -296,12 +297,168 @@ func TestResolveTMMatchConfig_Threshold(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mq.settingsProfiles[7] = db.SettingsProfile{ID: 7, FuzzyThreshold: c.threshold}
-			if got := svc.resolveTMMatchConfig(context.Background(), 7, "en", "es", nil).fuzzyThreshold; got != c.want {
+			if got := svc.resolveTMMatchConfig(context.Background(), 1, 7, "en", "es", nil).fuzzyThreshold; got != c.want {
 				t.Errorf("threshold %v read as %v, want %v", c.threshold, got, c.want)
 			}
 		})
 	}
-	if got := svc.resolveTMMatchConfig(context.Background(), 404, "en", "es", nil).fuzzyThreshold; got != translationmemory.DefaultFuzzyThreshold {
+	if got := svc.resolveTMMatchConfig(context.Background(), 1, 404, "en", "es", nil).fuzzyThreshold; got != translationmemory.DefaultFuzzyThreshold {
 		t.Errorf("unreadable profile: threshold %v, want the default", got)
+	}
+}
+
+// Rows without a segment identity (a text translated without a project)
+// each get the terms of their own source text, not the last row's.
+func TestRenderBatch_TermsPerRowWithoutIDs(t *testing.T) {
+	mq := newMockQuerier()
+	mq.settingsTerms[langKey(10, "en", "de")] = []db.LookupSettingsTermsByTokensRow{
+		{SourceTerm: "Hello", TargetTerm: "Hallo", Status: "approved"},
+		{SourceTerm: "world", TargetTerm: "Welt", Status: "approved"},
+	}
+	r := &segPromptRenderer{
+		svc:        &Service{queries: mq},
+		fields:     segmentprompt.FieldsFor(segmentprompt.ModeMT, []string{segmentprompt.KeyTerms}),
+		sourceLang: "en", targetLang: "de", settingsProfileID: 10,
+	}
+	bodies, err := r.RenderBatch(context.Background(), []segPromptRow{{SourceText: "Hello there"}, {SourceText: "The world"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"Hallo", "Welt"} {
+		terms, _ := decodeBody(t, bodies[i])["terms"].([]any)
+		if len(terms) != 1 || terms[0].(map[string]any)["target"] != want {
+			t.Errorf("row %d terms = %v, want only %s", i, terms, want)
+		}
+	}
+}
+
+// fakeQAFindings is the QA checks behind qa: it records what it was
+// asked to check and finds a dropped number in every row.
+type fakeQAFindings struct {
+	mu   sync.Mutex
+	jobs []int64
+	segs []segmentprompt.QASegment
+}
+
+func (f *fakeQAFindings) PromptFindings(_ context.Context, jobID, _ int64) (segmentprompt.QAFindingsFunc, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobs = append(f.jobs, jobID)
+	return func(_ context.Context, segs []segmentprompt.QASegment) (map[int64][]segmentprompt.QAFinding, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.segs = append(f.segs, segs...)
+		out := map[int64][]segmentprompt.QAFinding{}
+		for _, s := range segs {
+			if s.TranslationID == 100 {
+				out[s.TranslationID] = []segmentprompt.QAFinding{{Check: "number_consistency", Severity: "error", Message: "Number 42 missing"}}
+			}
+		}
+		return out, nil
+	}, nil
+}
+
+// qa sends each segment the QA findings on its stored translation,
+// checked on the stored texts and length limit; a clean segment carries no key.
+func TestRunAIStep_ResolvesQAFindings(t *testing.T) {
+	mq := llmStepFixture(t, segmentprompt.KeyQA)
+	rich := "<b>Hallo</b>"
+	mq.preTranslated[1][0].ActiveRichText = &rich
+	limit := int32(30)
+	mq.preTranslated[1][0].MaxLength = &limit
+	fq := &fakeQAFindings{}
+	fp := &fakePredictor{results: map[string]ai.PredictResult{"1": {Approved: true}, "2": {Approved: true}}}
+	if _, err := newLLMAIStepService(mq, fp).SetQAFindings(fq).RunAIStep(context.Background(), 1, 5, nil); err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+
+	if !reflect.DeepEqual(fq.jobs, []int64{5}) {
+		t.Errorf("QA checker built for jobs %v, want once for job 5", fq.jobs)
+	}
+	want := []segmentprompt.QASegment{
+		{TranslationID: 100, Source: "Hello A", Target: "Hallo", TargetRich: rich, MaxLength: 30},
+		{TranslationID: 101, Source: "Hello B", Target: "Hallo"},
+	}
+	if !reflect.DeepEqual(fq.segs, want) {
+		t.Errorf("checked %+v, want the stored texts and limits %+v", fq.segs, want)
+	}
+	got := decodeBody(t, fp.gotInputs[0][0].Content)["qa"]
+	wantFindings := []any{map[string]any{"check": "number_consistency", "severity": "error", "message": "Number 42 missing"}}
+	if !reflect.DeepEqual(got, wantFindings) {
+		t.Errorf("qa = %v, want %v", got, wantFindings)
+	}
+	if _, present := decodeBody(t, fp.gotInputs[0][1].Content)["qa"]; present {
+		t.Errorf("a clean segment must carry no qa: %s", fp.gotInputs[0][1].Content)
+	}
+}
+
+// An AI step prepares its QA check once, before its first batch, not once per
+// batch: the rules and the glossary load once per step.
+func TestRunAIStep_QACheckerBuiltOncePerStep(t *testing.T) {
+	mq := llmStepFixture(t, segmentprompt.KeyQA)
+	n := llmPredictBatchSize + 5
+	seedStepRows(mq, n)
+	fq := &fakeQAFindings{}
+	fp := &fakePredictor{}
+	if _, err := newLLMAIStepService(mq, fp).SetQAFindings(fq).RunAIStep(context.Background(), 1, 5, nil); err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	if len(fp.gotInputs) != 2 {
+		t.Fatalf("fixture: %d batches, want 2", len(fp.gotInputs))
+	}
+	if !reflect.DeepEqual(fq.jobs, []int64{5}) {
+		t.Errorf("QA checker built for jobs %v over 2 batches, want once for job 5", fq.jobs)
+	}
+	if len(fq.segs) != n {
+		t.Errorf("checked %d segments, want every row of both batches (%d)", len(fq.segs), n)
+	}
+}
+
+// A prompt without qa runs no QA check.
+func TestRunAIStep_NoQACheckWhenQAFindingsAreOff(t *testing.T) {
+	mq := llmStepFixture(t)
+	fq := &fakeQAFindings{}
+	fp := &fakePredictor{results: map[string]ai.PredictResult{"1": {Approved: true}, "2": {Approved: true}}}
+	if _, err := newLLMAIStepService(mq, fp).SetQAFindings(fq).RunAIStep(context.Background(), 1, 5, nil); err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	if len(fq.jobs) != 0 || len(fq.segs) != 0 {
+		t.Errorf("qa is off, yet the QA checks ran: jobs %v, segs %v", fq.jobs, fq.segs)
+	}
+}
+
+// A QA check that cannot run fails the batch rather than sending bodies that
+// silently lack the findings.
+func TestRenderBatch_QAFindingsUnavailableIsAnError(t *testing.T) {
+	r := &segPromptRenderer{
+		svc:    &Service{},
+		fields: segmentprompt.FieldsFor("qe", []string{segmentprompt.KeyQA}),
+		jobID:  5,
+	}
+	_, err := r.RenderBatch(context.Background(), []segPromptRow{{SourceText: "a", TargetText: "b", stored: segmentprompt.QASegment{TranslationID: 1}}})
+	if err == nil {
+		t.Fatal("want an error when the QA checks are not available")
+	}
+}
+
+// A TM in the reverse language pair feeds tm_match too: its stored de→en
+// entry is sent the job's way round (the English source matched, the German
+// side as the target), docked by the reversed TM penalty.
+func TestRunAIStep_TMMatchReadsAReversedTM(t *testing.T) {
+	mq := llmStepFixture(t, segmentprompt.KeyTMMatch)
+	profile := mq.settingsProfiles[10]
+	profile.ReversePenaltyPct = 5
+	mq.settingsProfiles[10] = profile
+	mq.settingsTMs[langKey(10, "en", "de")] = []db.LookupSettingsTMsRow{{TmID: 7, Mode: "read", Priority: 0, Reversed: true}}
+	mq.fuzzyTMEntries["7:en:de:Hello A"] = []db.GetTMEntriesByIDsRow{
+		{ID: 1, TmID: 7, SourceLanguage: "de", TargetLanguage: "en", SourceText: "Hallo A (aus TM)", TargetText: "Hello A"},
+	}
+
+	match := onlyTMMatch(t, runStep(t, mq)[0])
+	if match["source"] != "Hello A" || match["target"] != "Hallo A (aus TM)" {
+		t.Errorf("tm_matches[0] = %v, want the reversed entry in the job's direction", match)
+	}
+	if match["score"] != float64(95) {
+		t.Errorf("tm_matches[0].score = %v, want 95 (identical text, 5%% reversed TM penalty)", match["score"])
 	}
 }

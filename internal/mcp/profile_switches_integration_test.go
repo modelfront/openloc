@@ -38,7 +38,7 @@ func TestIntegrationMCPProfileSwitches(t *testing.T) {
 			t.Run("project_settings", func(t *testing.T) {
 				pid := c.projectA.ID
 				var out map[string]any
-				if isErr, text := callTool(t, c.asManager, "openloc_update_project_settings", map[string]any{
+				if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
 					"project_id": pid, sw.key: sw.off,
 				}, &out); isErr {
 					t.Fatalf("update_project_settings: %s", text)
@@ -50,13 +50,13 @@ func TestIntegrationMCPProfileSwitches(t *testing.T) {
 					t.Errorf("update returned %s = %v, want %v", sw.key, v, sw.off)
 				}
 				// Omitted keeps the stored value.
-				if isErr, text := callTool(t, c.asManager, "openloc_update_project_settings", map[string]any{
+				if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
 					"project_id": pid, "mt_on_upload": true,
 				}, nil); isErr {
 					t.Fatalf("update_project_settings: %s", text)
 				}
 				out = nil
-				if isErr, text := callTool(t, c.asManager, "openloc_get_project_settings", map[string]any{"project_id": pid}, &out); isErr {
+				if isErr, text := callTool(t, c.asManager(t), "openloc_get_project_settings", map[string]any{"project_id": pid}, &out); isErr {
 					t.Fatalf("get_project_settings: %s", text)
 				}
 				if v := out[sw.key]; v != sw.off {
@@ -67,7 +67,7 @@ func TestIntegrationMCPProfileSwitches(t *testing.T) {
 			t.Run("templates", func(t *testing.T) {
 				c.refresh(t)
 				var created map[string]any
-				if isErr, text := callTool(t, c.asManager, "openloc_create_template", map[string]any{
+				if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", map[string]any{
 					"name": "Switched off", sw.key: sw.off, "workflow_id": testutil.LibraryWorkflow(t, c.q, c.tenantA.ID),
 				}, &created); isErr {
 					t.Fatalf("create_template: %s", text)
@@ -83,7 +83,7 @@ func TestIntegrationMCPProfileSwitches(t *testing.T) {
 				if v := stored(t, tmpl.SettingsProfileID); v != sw.off {
 					t.Errorf("create_template stored %s = %v, want %v", sw.key, v, sw.off)
 				}
-				if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", map[string]any{
+				if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", map[string]any{
 					"template_id": id, sw.key: sw.on,
 				}, nil); isErr {
 					t.Fatalf("update_template: %s", text)
@@ -92,7 +92,7 @@ func TestIntegrationMCPProfileSwitches(t *testing.T) {
 					t.Errorf("update_template stored %s = %v, want %v", sw.key, v, sw.on)
 				}
 				var got map[string]any
-				if isErr, text := callTool(t, c.asManager, "openloc_get_template", map[string]any{"template_id": id}, &got); isErr {
+				if isErr, text := callTool(t, c.asManager(t), "openloc_get_template", map[string]any{"template_id": id}, &got); isErr {
 					t.Fatalf("get_template: %s", text)
 				}
 				if v := got[sw.key]; v != sw.on {

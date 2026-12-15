@@ -215,7 +215,18 @@ func chartOwns(raw []byte, control string) bool {
 // freezeInto writes a control's value into one chart's stored definition.
 // Returns false when there was nothing to freeze, in which case the row is left
 // untouched rather than rewritten identically.
+// A deleted label's value is never frozen: it would match no row, and the
+// chart would read empty with no control left to clear it.
 func freezeInto(ctx context.Context, q db.Querier, claims *auth.Claims, chartID int64, defRaw, vizRaw []byte, control, value string) (bool, error) {
+	if value != "" {
+		dead, err := deadLabels(ctx, q, claims.TenantID, []string{control})
+		if err != nil {
+			return false, err
+		}
+		if dead[control] {
+			return false, nil
+		}
+	}
 	var def ChartDefinition
 	if err := json.Unmarshal(defRaw, &def); err != nil {
 		return false, fmt.Errorf("decode definition: %w", err)
@@ -224,7 +235,7 @@ func freezeInto(ctx context.Context, q db.Querier, claims *auth.Claims, chartID 
 	if err := json.Unmarshal(vizRaw, &viz); err != nil {
 		return false, fmt.Errorf("decode viz: %w", err)
 	}
-	def, viz, changed := bakeControl(def, viz, control, value)
+	def, viz, changed := bakeControl(readScope(ctx), def, viz, control, value)
 	if !changed {
 		return false, nil
 	}

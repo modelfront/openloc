@@ -2,6 +2,8 @@ import {
   type APIRequestContext, type Browser, type BrowserContext, type Locator, type Page, type Response,
   expect, request, test as base,
 } from "@playwright/test";
+import { firstPageHeading } from "../warm-up";
+import { SEED_ORG_SLUG } from "../seed-identity";
 
 /**
  * The browser contexts a test opened with `sessionAs` or `freshContext`, by
@@ -38,6 +40,10 @@ const API_BASE = "";
 export const segmentEditor = (page: Page): Locator =>
   page.locator('[data-testid="segment-editor"] .ProseMirror');
 
+/** The CAT editor grid row at an index position of the job's segments. */
+export const segmentRow = (page: Page, idx: number): Locator =>
+  page.locator(`[data-segment-idx="${idx}"]`);
+
 /**
  * The CAT editor's reads of its segment index and its pages of rows: what it
  * loads on open and refetches after a save invalidates them. For page.route.
@@ -56,6 +62,19 @@ export async function fillEditorExactly(editor: Locator, text: string): Promise<
     await editor.fill(text);
     await expect(editor).toHaveText(text, { timeout: 500 });
   }).toPass({ timeout: 5000 });
+}
+
+/**
+ * Opens the CAT editor's Find and replace strip (closed by default) and
+ * returns its Find field, which is also the grid's text search. Enter or
+ * blur in it commits the search.
+ */
+export async function openFindStrip(page: Page): Promise<Locator> {
+  const find = page.getByTestId("segment-search");
+  await expect(find).toBeHidden();
+  await page.getByTestId("find-strip-toggle").click();
+  await expect(find).toBeVisible();
+  return find;
 }
 
 /**
@@ -99,18 +118,20 @@ export async function waitForSegmentGridToSettle(page: Page): Promise<void> {
  */
 export async function login(page: Page) {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: /projects/i })).toBeVisible();
+  await expect(firstPageHeading(page)).toBeVisible();
 }
 
 /**
  * Store `token` as the signed-in identity. Dev auto-login fires when /login
  * mounts and would overwrite the token (DEV_AUTO_LOGIN is on in the test env),
- * so it is blocked for the rest of the test before /login is opened. Navigate
- * afterwards to load the app as that identity.
+ * so it is blocked for the rest of the test. The page opened is the sign-in
+ * form for another account: plain /login goes on into the app when the
+ * context already holds a session. Navigate afterwards to load the app as
+ * that identity.
  */
 export async function signInWithToken(page: Page, token: string) {
   await page.route("**/api/auth/dev-login", (route) => route.abort());
-  await page.goto("/login");
+  await page.goto("/login?switch=1");
   await page.evaluate((t) => localStorage.setItem("token", t), token);
 }
 
@@ -252,7 +273,7 @@ export async function uploadFileViaAPI(
   page: Page,
   projectId: number,
   filename: string,
-  content: string,
+  content: string | Buffer,
   contentType = "text/plain"
 ) {
   const response = await page.request.post(
@@ -366,6 +387,18 @@ export async function withResizeStripsHidden<T>(page: Page, measure: () => Promi
   }
 }
 
+/**
+ * Waits for Inter. It loads with `font-display: swap`, so text first renders in
+ * the fallback font, a few px narrower: call this before reading any position
+ * or width that depends on text.
+ */
+export async function waitForAppFont(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await document.fonts.load('14px "Inter Variable"');
+    await document.fonts.ready;
+  });
+}
+
 /** A name with no spaces or hyphens — nothing for the browser to break on. */
 export const UNBREAKABLE_NAME = "Supercalifragilisticexpialidocious".repeat(4);
 
@@ -429,6 +462,21 @@ export async function pickComboboxValue(page: Page, triggerTestId: string, value
 }
 
 /**
+ * Pick one option of a filter chip (components/list/FilterChip.tsx): open the
+ * chip and click the option with `data-testid={optionTestId}`. The same
+ * popover-count sync as the combobox helpers, so a chip that is still closing
+ * cannot take the click meant for the next one.
+ */
+export async function pickFilterChipOption(page: Page, chipTestId: string, optionTestId: string) {
+  const popover = page.locator('[data-slot="popover-content"]');
+  await expect(popover).toHaveCount(0, { timeout: 3000 });
+  await page.getByTestId(chipTestId).click();
+  await expect(popover).toHaveCount(1, { timeout: 3000 });
+  await popover.getByTestId(optionTestId).click();
+  await expect(popover).toHaveCount(0, { timeout: 3000 });
+}
+
+/**
  * Run a pinned combobox action — the "+ Create new…" rows under the search
  * field. The trigger has `data-testid={triggerTestId}` and each action
  * `data-testid={`${triggerTestId}-action-${key}`}`.
@@ -439,6 +487,26 @@ export async function clickComboboxAction(page: Page, triggerTestId: string, key
   await page.getByTestId(triggerTestId).click();
   await expect(popover).toHaveCount(1, { timeout: 3000 });
   await popover.getByTestId(`${triggerTestId}-action-${key}`).click();
+  await expect(popover).toHaveCount(0, { timeout: 3000 });
+}
+
+/**
+ * Pick several values in a MultiCombobox (components/ui/combobox.tsx). Its
+ * popover stays open between picks, so this opens it once, waits for each
+ * option to show as checked, then Escape-closes it.
+ */
+export async function pickMultiComboboxValues(page: Page, triggerTestId: string, values: string[]) {
+  const popover = page.locator('[data-slot="popover-content"]');
+  await expect(popover).toHaveCount(0, { timeout: 3000 });
+  await page.getByTestId(triggerTestId).click();
+  await expect(popover).toHaveCount(1, { timeout: 3000 });
+  for (const value of values) {
+    const option = popover.getByTestId(`${triggerTestId}-option-${value}`);
+    await expect(option).toBeVisible({ timeout: 10_000 });
+    await option.click();
+    await expect(option).toHaveAttribute('data-checked', 'true', { timeout: 2000 });
+  }
+  await page.keyboard.press('Escape');
   await expect(popover).toHaveCount(0, { timeout: 3000 });
 }
 
@@ -596,9 +664,15 @@ export async function assertProjectAssignments(
   }
 }
 
-/** Bearer header for `page.request` calls, from the logged-in page's token. */
+/**
+ * Bearer header for `page.request` calls, from the logged-in page's token. A
+ * page that has loaded nothing yet reads its context's stored state, so a
+ * test that only calls the API as the seed owner needs no page load.
+ */
 export async function authHeaders(page: Page): Promise<Record<string, string>> {
-  const token = sessionTokens.get(page) ?? await page.evaluate(() => localStorage.getItem("token"));
+  const token = sessionTokens.get(page) ?? (page.url() === "about:blank"
+    ? (await page.context().storageState()).origins.flatMap((o) => o.localStorage).find((e) => e.name === "token")?.value
+    : await page.evaluate(() => localStorage.getItem("token")));
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -627,6 +701,33 @@ export async function inviteMember(
   } finally {
     await joinContext.dispose();
   }
+}
+
+/**
+ * Open a member's page from the Team list. With `email`, it first loads the
+ * list searched for them (the list is paged); without, it clicks the row on
+ * the list already open. Returns the member page.
+ */
+export async function openMemberPage(page: Page, userId: number, email?: string): Promise<Locator> {
+  if (email !== undefined) await page.goto(`/org/people/team?q=${encodeURIComponent(email)}`);
+  await page.getByTestId(`member-row-${userId}`).click();
+  await expect(page).toHaveURL(new RegExp(`/org/people/team/${userId}(\\?|$)`));
+  const memberPage = page.getByTestId("member-page");
+  await expect(memberPage).toBeVisible();
+  return memberPage;
+}
+
+/**
+ * Open a vendor org's page from the People page's Vendors list, searched for
+ * its `name` (the list is paged). Returns the vendor page.
+ */
+export async function openVendorPage(page: Page, vendorId: number, name: string): Promise<Locator> {
+  await page.goto(`/org/people?vq=${encodeURIComponent(name)}`);
+  await page.getByTestId(`vendor-org-row-${vendorId}`).click();
+  await expect(page).toHaveURL(new RegExp(`/org/people/vendors/${vendorId}(\\?|$)`));
+  const vendorPage = page.getByTestId("vendor-org-page");
+  await expect(vendorPage).toBeVisible();
+  return vendorPage;
 }
 
 /**
@@ -675,18 +776,46 @@ export async function createTMViaAPI(
   return id;
 }
 
-/** Import a TMX file into a TM; fails the test unless the upload is accepted. */
+/**
+ * Import a TMX file into a TM; fails the test unless the upload is accepted.
+ * `onConflict` is what a unit with the source of an entry and another target
+ * does; the server's default, `newest`, when left out.
+ */
 export async function importTMXViaAPI(
   page: Page,
   tmId: number,
   tmxContent: string,
   filename = "import.tmx",
+  onConflict?: "newest" | "existing" | "both" | "review",
 ): Promise<void> {
   const res = await page.request.post(`${API_BASE}/api/tms/${tmId}/import`, {
     headers: await authHeaders(page),
-    multipart: { file: { name: filename, mimeType: "application/xml", buffer: Buffer.from(tmxContent) } },
+    multipart: {
+      ...(onConflict ? { on_conflict: onConflict } : {}),
+      file: { name: filename, mimeType: "application/xml", buffer: Buffer.from(tmxContent) },
+    },
   });
   expect(res.ok(), `TMX import into TM ${tmId}: ${res.status()}`).toBe(true);
+  await waitForTMIndex(page);
+}
+
+/**
+ * Wait until the fuzzy TM search index holds every TM change queued so far.
+ * It takes a change within seconds; a pre-translation waits for it by
+ * itself, and the editor's TM panel catches up on a few changes but not on a
+ * whole import.
+ */
+async function waitForTMIndex(page: Page): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get(`${API_BASE}/health/complete`);
+        if (!res.ok()) return -1;
+        return (await res.json()).elasticsearch?.outbox_pending ?? -1;
+      },
+      { timeout: 30000, message: "the TM search index did not take the queued TM changes" },
+    )
+    .toBe(0);
 }
 
 /**
@@ -759,12 +888,27 @@ export async function getSeedTemplateMTRouter(
 }
 
 /**
+ * The Engines-tab row of the seeded keyless engine, named "Mock". By id:
+ * every engine of the mock type shows the word "Mock" on its row.
+ */
+export async function seededMockEngineRow(page: Page): Promise<Locator> {
+  const res = await page.request.get(`${API_BASE}/api/mt-engines`, { headers: await authHeaders(page) });
+  expect(res.ok(), `list engines: ${res.status()}`).toBe(true);
+  const engines = (await res.json()).data as { id: number; name: string; engine_type: string }[];
+  const seeded = engines.filter((e) => e.name === "Mock" && e.engine_type === "mock");
+  expect(seeded, 'exactly one seeded "Mock" engine — run `make seed`').toHaveLength(1);
+  return page.getByTestId(`mt-engine-row-${seeded[0].id}`);
+}
+
+/**
  * Open every workflow-step section on the project page's Tasks tab. They
  * start closed; each holds the jobs whose current task is at that step.
  */
 export async function openTaskSteps(page: Page): Promise<void> {
   await expect(page.getByTestId("task-step-sections")).toBeVisible();
-  const closed = page.locator('[data-testid^="task-step-section-"] [aria-expanded="false"]');
+  // The header is the section's own child: a menu chip inside a task row
+  // carries aria-expanded too.
+  const closed = page.locator('[data-testid^="task-step-section-"] > [aria-expanded="false"]');
   while ((await closed.count()) > 0) await closed.first().click();
 }
 
@@ -801,6 +945,12 @@ export async function openJob(page: Page, { lang, fileName }: { lang?: string; f
   const projectId = new URL(page.url()).pathname.match(/\/projects\/(\d+)/)?.[1];
   expect(jobId && projectId, "openJob: row has no job, or not on a project page").toBeTruthy();
   await page.goto(`/projects/${projectId}/jobs/${jobId}/edit`);
+  // The grid measures its rows as they load and moves for a few frames; a
+  // click on a segment in that window can press on one row and release on
+  // another. Wait for the rows, then for the grid at rest.
+  await expect(page.locator("[data-segment-idx]").first()).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId("segment-row-loading")).toHaveCount(0);
+  await waitForSegmentGridToSettle(page);
 }
 
 /**
@@ -855,7 +1005,7 @@ export async function openBulkPretranslate(page: Page, which: "tm" | "mt"): Prom
 export async function deleteRowViaHover(page: Page, rowText: string): Promise<void> {
   const row = page.locator("a").filter({ hasText: rowText }).first();
   await row.hover();
-  const deleteBtn = row.locator('button[title*="Delete"]').or(
+  const deleteBtn = row.getByRole("button", { name: /delete/i }).or(
     row.locator("button").last(),
   );
   await expect(deleteBtn).toBeVisible({ timeout: 2000 });
@@ -864,6 +1014,25 @@ export async function deleteRowViaHover(page: Page, rowText: string): Promise<vo
   await expect(confirmBtn).toBeVisible({ timeout: 2000 });
   await confirmBtn.click();
   await expect(page.getByText(rowText)).not.toBeVisible({ timeout: 3000 });
+}
+
+/**
+ * Hovers `target` (again, until it shows) and expects an open app tooltip to read `text` (a string
+ * matches the whole text). Hover hints are the app's own tooltip, never a
+ * native `title`, so this is how a spec checks one. `[data-open]`: the
+ * previous tooltip lingers in the DOM while it fades out; another one (a
+ * focused card's) may be open at the same time, so the text picks ours.
+ */
+export async function expectHint(target: Locator, text: string | RegExp): Promise<void> {
+  const page = target.page();
+  const open = page.locator('[data-slot="tooltip-content"][data-open]');
+  // A row redrawn just after the hover (a save landing) replaces the element
+  // under a still pointer, which then never hears it: leave and hover again.
+  await expect(async () => {
+    await page.mouse.move(0, 0);
+    await target.hover();
+    await expect(open.getByText(text, { exact: true })).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 5_000 });
 }
 
 /**
@@ -894,9 +1063,30 @@ export async function deleteDraftFromURL(page: Page): Promise<void> {
   });
 }
 
-/** Delete a project; fails the test unless it is deleted or already gone. */
+/**
+ * Delete a project for good; fails the test unless it is gone. A deleted
+ * project that is not a draft waits in Trash, where it still holds the TMs,
+ * routers, profiles and labels it uses, so Delete forever follows (404: a
+ * draft, already purged).
+ */
 export async function deleteProjectViaAPI(page: Page, projectId: number): Promise<void> {
   await deleteViaAPI(page, `/api/projects/${projectId}`, `project ${projectId}`);
+  await deleteViaAPI(page, `/api/projects/trash/${projectId}`, `project ${projectId} from Trash`);
+}
+
+/**
+ * Cleanup: delete a project for good, as deleteProjectViaAPI does, ignoring
+ * errors. For hooks that hold an APIRequestContext; `base` is the API address
+ * for a spec that does not use the default.
+ */
+export async function deleteProjectForGood(
+  request: APIRequestContext,
+  projectId: number | string,
+  headers?: Record<string, string>,
+  base = "",
+): Promise<void> {
+  await request.delete(`${base}/api/projects/${projectId}`, { headers }).catch(() => {});
+  await request.delete(`${base}/api/projects/trash/${projectId}`, { headers }).catch(() => {});
 }
 
 /**
@@ -969,8 +1159,9 @@ export async function createIsolatedCATJob(
   opts: {
     /** Filename of the uploaded source file. Should be unique per run. */
     fileName: string;
-    /** Source file contents. */
-    content: string;
+    /** Source file contents: text, or the bytes of a binary file (then
+     *  `navigateToEditor` needs its first-line pattern). */
+    content: string | Buffer;
     /** MIME type. Default "text/plain". */
     contentType?: string;
     /** Target languages. Default ["es"]. */
@@ -1085,18 +1276,19 @@ export async function createIsolatedCATJob(
       // Most callers verify the source file's first line is visible to
       // assert the editor mounted. Default to the first line of `content`
       // (up to 30 chars), but caller can override.
+      if (!firstLineText && typeof opts.content !== "string") throw new Error("navigateToEditor needs a first-line pattern for a binary file");
       const expected = firstLineText ?? new RegExp(
-        opts.content.split("\n")[0].slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        String(opts.content).split("\n")[0].slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
       );
       await expect(page.getByText(expected).first()).toBeVisible({ timeout: 10000 });
     },
     cleanup: async () => {
-      // Cascade-delete via DELETE /api/projects/{id}. Don't assert: the test
-      // may have failed before reaching us (after a timeout the page is
-      // already closed), and an error here would hide that failure.
+      // Delete the project for good (it would wait in Trash, still holding
+      // the TMs the test assigned). Don't assert: the test may have failed
+      // before reaching us (after a timeout the page is already closed), and
+      // an error here would hide that failure.
       if (page.isClosed()) return;
-      await page.request.delete(`${API_BASE}/api/projects/${projectId}`, { headers: await authHeaders(page) })
-        .catch(() => {});
+      await deleteProjectForGood(page.request, projectId, await authHeaders(page));
     },
   };
 }
@@ -1210,6 +1402,9 @@ export interface StepSpec {
   default_assignee?: number | null;
   deadline?: string | null;
   step_type?: "human" | "hybrid" | "ai";
+  /** A project's step that runs for some target languages only. */
+  language_scope?: "all" | "only" | "except";
+  scope_languages?: string[];
 }
 
 /** Resolve a library step definition by name (case-insensitive), creating it
@@ -1242,6 +1437,7 @@ export async function libraryStepsPayload(page: Page, steps: StepSpec[]) {
       step_definition_id: await ensureStepDefinitionViaAPI(page, s),
       default_assignee: s.default_assignee ?? null,
       deadline: s.deadline ?? null,
+      ...(s.language_scope && { language_scope: s.language_scope, scope_languages: s.scope_languages ?? [] }),
     });
   }
   return out;
@@ -1317,7 +1513,7 @@ export async function deleteStepDefinitionViaAPI(page: Page, id: number) {
 }
 
 /**
- * Settings' File configurations card: open the "Filter profiles" list, which
+ * Settings' File configurations card: open the "File import settings" list, which
  * starts closed, so the per-format pickers render.
  */
 export async function openFilterProfiles(page: Page) {
@@ -1463,7 +1659,7 @@ export async function lockTranslationViaAPI(page: Page, job: { fileId: number },
  * `prefix` is "member-invite" or "vendor-invite". Waits until the popup has
  * put the cursor in its first field, so typing lands where the test means.
  */
-export async function openInviteDialog(page: Page, prefix: "member-invite" | "vendor-invite"): Promise<void> {
+export async function openInviteDialog(page: Page, prefix: "member-invite" | "vendor-invite" | "customer-invite"): Promise<void> {
   await page.getByTestId(`${prefix}-open`).click();
   const dialog = page.getByTestId(`${prefix}-dialog`);
   await expect(dialog).toBeVisible();
@@ -1507,4 +1703,21 @@ export async function expectSelectionBarPins(page: Page, bar: Locator): Promise<
   expect(await radius("borderBottomLeftRadius")).not.toBe("0px");
   const under = await bar.evaluate(el => getComputedStyle(el.parentElement!).backgroundColor);
   expect(under).not.toMatch(/rgba\(.*,\s*0(\.\d+)?\)$|transparent/);
+}
+
+/**
+ * A token for the seed org from a dev-login answer's token. The seed identity
+ * belongs to two orgs and a sign-in opens the one entered last, so the seed
+ * org is always selected by slug.
+ */
+export async function seedOrgToken(api: APIRequestContext, token: string): Promise<string> {
+  const auth = { Authorization: `Bearer ${token}` };
+  const list = await api.get("/api/auth/orgs", { headers: auth });
+  expect(list.ok(), `list orgs: ${list.status()}`).toBe(true);
+  const orgs: Array<{ tenant_id: number; tenant_slug: string }> = (await list.json()).data;
+  const org = orgs.find((o) => o.tenant_slug === SEED_ORG_SLUG);
+  expect(org, `seed org '${SEED_ORG_SLUG}' in the org list`).toBeTruthy();
+  const sel = await api.post(`/api/auth/orgs/${org!.tenant_id}/select`, { headers: auth });
+  expect(sel.ok(), `select org: ${sel.status()}`).toBe(true);
+  return (await sel.json()).token;
 }

@@ -3,12 +3,11 @@
 // here; this panel shows an example conversation instead, with the same
 // launcher, frame and message bubbles, so guided tours can point at them.
 import { useEffect, useState } from 'react'
-import { X } from 'lucide-react'
+import { Minus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CHAT_CLOSE_EVENT, CHAT_OPEN_EVENT, CHAT_PROMPT_EVENT } from '../../lib/chat-bus'
-import { ChatLauncher, ChatModeBadge, chatWindowClassName } from './ChatLauncher'
+import { ChatLauncher, ChatTitleBar, chatWindowClassName } from './ChatLauncher'
 import { MessageBubble, type DisplayMessage } from './ChatMessageBubble'
-import { ProviderLogo } from './ModelPicker'
 import { DEFAULT_SIZE } from './useChatPanelSize'
 import { TextLink } from '@/components/ui/text-link'
 
@@ -122,16 +121,11 @@ export function ChatDemoPanel() {
   }
   return (
     <div role="dialog" aria-label="Assistant example" data-testid="chat-demo-panel" style={{ width: DEFAULT_SIZE.w, height: DEFAULT_SIZE.h }} className={chatWindowClassName}>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-gray-200 px-3 dark:border-gray-800">
-        <ProviderLogo provider="claude" className="h-4 w-4" />
-        <span className="text-sm font-medium text-gray-900 dark:text-gray-100">Assistant</span>
-        <ChatModeBadge allowWrites={false} />
-        <div className="ml-auto flex items-center gap-0.5">
-          <Button variant="ghost" size="icon-xs" onClick={() => setOpen(false)} title="Close" data-testid="chat-close">
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-      </header>
+      <ChatTitleBar provider="claude">
+        <Button variant="ghost" size="icon-xs" onClick={() => setOpen(false)} tooltip="Minimize" data-testid="chat-minimize">
+          <Minus className="h-4 w-4" />
+        </Button>
+      </ChatTitleBar>
       <div className="flex-1 space-y-3 overflow-y-auto p-3" data-testid="chat-messages" data-guide="chat.messages">
         {DEMO_EXCHANGES.map(x => (
           <div key={x.anchor} data-guide={x.anchor} className="space-y-3">

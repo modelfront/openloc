@@ -11,17 +11,26 @@
 #   third-party-notices.sh go               the Go standard library, the CLDR data
 #                                           in internal/langcode, the data a VENDORED
 #                                           file declares (data_records) and the
-#                                           modules linked into ./cmd/server; run in
+#                                           modules linked into ./cmd/server and the
+#                                           pre-installed integrations; run in
 #                                           the module root, honours
 #                                           GOOS/GOARCH/CGO_ENABLED
 #   third-party-notices.sh npm              production npm packages of the app in
 #                                           the current directory (after npm ci);
 #                                           ./licenses/<package>/ supplies the texts
-#                                           of a package that ships none
+#                                           of a package that ships none, and a
+#                                           VENDORED file under ./licenses declares
+#                                           code copied into the app (data_records)
 #   third-party-notices.sh py               Python packages installed in python3
+#   third-party-notices.sh rust             the Rust standard library and crates
+#                                           compiled into internal/wordseg/wordseg.wasm,
+#                                           from the records and texts committed in
+#                                           internal/wordseg/licenses/ (the wasm
+#                                           build writes them; no Rust needed here);
+#                                           run in the module root
 #
 # For scripts/check-licenses.sh and its test:
-#   third-party-notices.sh section <go|npm|py>   that ecosystem's `## ` heading
+#   third-party-notices.sh section <go|npm|py|rust>   that ecosystem's `## ` heading
 #   third-party-notices.sh label <file>...       the License: label those files get
 #   third-party-notices.sh render                entries for the records on stdin
 set -eu
@@ -49,10 +58,11 @@ EOF
 
 section() {
   case "${1:-}" in
-    go)  printf '## Server: Go modules linked into `cmd/server`\n\n' ;;
+    go)  printf '## Server: Go modules linked into `cmd/server` and the pre-installed integrations\n\n' ;;
     npm) printf '## Frontend: npm packages bundled into the web app\n\n' ;;
     py)  printf '## Document parser: Python packages in the docparser image\n\n' ;;
-    *)   die "usage: third-party-notices.sh section go|npm|py" ;;
+    rust) printf '## Word segmenter: Rust crates compiled into `wordseg.wasm`\n\n' ;;
+    *)   die "usage: third-party-notices.sh section go|npm|py|rust" ;;
   esac
 }
 
@@ -205,8 +215,12 @@ render() {
 }
 
 go_records() {
-  list="$(go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/server)"
-  list="$(printf '%s\n' "$list" | sed '/^$/d' | sort -u)"
+  fmt='{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}'
+  list="$(go list -deps -f "$fmt" ./cmd/server)"
+  # The pre-installed integrations the image ships are WASM modules built on
+  # pkg/extsdk, which links the standard library and the guest SDK into them.
+  wasm="$(GOOS=wasip1 GOARCH=wasm go list -deps -f "$fmt" ./pkg/extsdk)"
+  list="$(printf '%s\n%s\n' "$list" "$wasm" | sed '/^$/d' | sort -u)"
   [ -n "$list" ] || die "go list found no modules; run this in the module root"
   # The standard library and runtime are linked into the binary too.
   goroot="$(go env GOROOT)"
@@ -218,18 +232,19 @@ go_records() {
   cldr="internal/langcode/cldr_table.go"
   [ -f "$cldr" ] || die "$cldr not found; run this in the module root"
   record "Unicode CLDR locale data (internal/langcode)" "$(sed -n 's/^const CLDRVersion = "\(.*\)"$/\1/p' "$cldr")" Unicode-3.0 - "internal/langcode/LICENSE-CLDR"
-  data_records
+  data_records cmd internal pkg
   printf '%s\n' "$list" | while read -r path version dir; do
     [ -d "$dir" ] || die "module $path $version is not in the module cache"
     record "$path" "$version" - - "$(license_files "$dir")"
   done
 }
 
-# data_records: data files copied into OpenLoc's own Go packages and
-# embedded in the binary. A file named VENDORED in the data's directory holds
-# "<name><TAB><version>"; the license files next to it are the data's.
+# data_records <dir>...: data or code copied into OpenLoc's own tree (the Go
+# packages, or the web app through web/licenses). A file named VENDORED in a
+# directory under <dir> holds "<name><TAB><version>"; the license files next
+# to it are the copied work's.
 data_records() {
-  for d in cmd internal pkg; do
+  for d in "$@"; do
     [ ! -d "$d" ] || find "$d" -type f -name VENDORED
   done | sort | while IFS= read -r f; do
     IFS="$tab" read -r name version < "$f" || [ -n "${name:-}" ] || die "$f: want <name><TAB><version>"
@@ -274,6 +289,21 @@ entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 for (const e of entries) process.stdout.write([e.name, e.version, e.lic, e.origin, ...e.files].join("\t") + "\n");'
 }
 
+# rust_records: the records internal/wordseg/crates.sh committed, once every
+# license file they name is there and not empty.
+rust_records() {
+  list="internal/wordseg/licenses/crates.tsv"
+  [ -s "$list" ] || die "$list not found or empty; run this in the module root"
+  while IFS="$tab" read -r name version label origin files; do
+    [ -n "$name" ] || continue
+    [ -n "$files" ] || die "$list: $name $version names no license file"
+    old_ifs="$IFS"; IFS="$tab"; set -f
+    for f in $files; do [ -s "$f" ] || die "$list: $name $version: $f is missing or empty"; done
+    IFS="$old_ifs"; set +f
+  done < "$list"
+  cat "$list"
+}
+
 py_records() {
   python3 - <<'PY'
 import importlib.metadata as md, re
@@ -306,7 +336,10 @@ case "$cmd" in
   # The records are collected first so a failure in them fails the build;
   # a pipeline would only report the renderer's status.
   go)      records="$(go_records)";  section go;  printf '%s\n' "$records" | render ;;
-  npm)     records="$(npm_records)"; section npm; printf '%s\n' "$records" | render ;;
+  npm)     records="$(npm_records)"; vendored="$(data_records licenses)"
+           [ -z "$vendored" ] || records="$records$nl$vendored"
+           section npm; printf '%s\n' "$records" | render ;;
   py)      records="$(py_records)";  section py;  printf '%s\n' "$records" | render ;;
-  *)       die "usage: third-party-notices.sh header <image> | go | npm | py | section <eco> | label <file>... | render" ;;
+  rust)    records="$(rust_records)"; section rust; printf '%s\n' "$records" | render ;;
+  *)       die "usage: third-party-notices.sh header <image> | go | npm | py | rust | section <eco> | label <file>... | render" ;;
 esac

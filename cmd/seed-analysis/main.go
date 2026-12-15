@@ -14,6 +14,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -110,10 +111,14 @@ func seedAnalysis(ctx context.Context, pool *pgxpool.Pool, tenantID, projectID i
 			return 0, 0, fmt.Errorf("insert breakdown %s/%s: %w", j.file, j.lang, err)
 		}
 	}
+	bands, err := json.Marshal(seedBands)
+	if err != nil {
+		return 0, 0, err
+	}
 	created := time.Now().Add(-2 * time.Hour)
 	if _, err := tx.Exec(ctx,
-		`UPDATE analyses SET status = 'completed', created_at = $2, completed_at = $3 WHERE id = $1`,
-		a.ID, created, created.Add(47*time.Second)); err != nil {
+		`UPDATE analyses SET status = 'completed', created_at = $2, completed_at = $3, analysis_bands = $4 WHERE id = $1`,
+		a.ID, created, created.Add(47*time.Second), bands); err != nil {
 		return 0, 0, fmt.Errorf("complete analysis: %w", err)
 	}
 	return a.ID, len(jobs), tx.Commit(ctx)

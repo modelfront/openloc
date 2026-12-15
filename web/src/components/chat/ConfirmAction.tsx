@@ -10,7 +10,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import ConfirmDialog from '@/components/ConfirmDialog'
-import { confirmChatAction, recordChatIssueReported, type ChatConfirmRequest, type Issue } from '../../api'
+import { confirmChatAction, recordChatIssueReported, type ChatConfirmRequest, type ReportedIssue } from '../../api'
+import { ApiError } from '../../api/request'
 import { ReportIssueDialog } from '@/components/issues/ReportIssueDialog'
 import { issueDefaultsFromToolArgs } from '@/lib/issue-labels'
 import { ChatCard, ChatCardText } from './ChatCard'
@@ -41,6 +42,27 @@ const STATE_COLOR = {
 // The tool whose preview opens the report form instead of a confirm dialog.
 const REPORT_ISSUE_TOOL = 'openloc_report_issue'
 
+// Waits before each retry of the conversation's note of a sent report.
+const RECORD_RETRY_DELAYS_MS = [300, 1000]
+
+// Records a sent report in the conversation, retrying a network error or a
+// server error; a refusal (4xx) cannot succeed later. The server keeps one
+// note per issue, so a retry after a lost answer adds nothing. The note ends
+// the assistant's report flow; without it the flow ends only when the report
+// leaves the assistant's history. The report itself is already sent.
+async function recordReported(conversationId: number, issueId: number) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await recordChatIssueReported(conversationId, issueId)
+      return
+    } catch (err) {
+      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500
+      if (refused || attempt >= RECORD_RETRY_DELAYS_MS.length) return
+      await new Promise(resolve => setTimeout(resolve, RECORD_RETRY_DELAYS_MS[attempt]))
+    }
+  }
+}
+
 // Destructive tools are the deletes; edits to shared settings confirm with a
 // neutral button.
 const isDelete = (tool: string) => /^openloc_(delete|remove|revoke|clear)_/.test(tool)
@@ -63,13 +85,11 @@ export function ConfirmAction({
   // browser details and files; the form sends it.
   const isReport = request.tool === REPORT_ISSUE_TOOL
   const [reviewing, setReviewing] = useState(false)
-  const onReported = (issue: Issue) => {
+  const onReported = (issue: ReportedIssue) => {
     onStateChange('done')
     const conversationId = getConversationId()
     if (conversationId !== undefined) {
-      recordChatIssueReported(conversationId, issue.id).catch(() => {
-        // The report is saved; only the assistant's note of it is lost.
-      })
+      void recordReported(conversationId, issue.id)
     }
   }
 

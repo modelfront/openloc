@@ -21,6 +21,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type draftFixture struct {
@@ -34,7 +35,7 @@ type draftFixture struct {
 func newDraftFixture(t *testing.T, name string) (draftFixture, func()) {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, name)
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@"+name+".test", "pass", "project_manager")
 	return draftFixture{pool: pool, router: router, q: q, tenant: tenant, user: user}, cleanup
@@ -47,7 +48,6 @@ type projectResp struct {
 		Status          string   `json:"status"`
 		SourceLanguage  string   `json:"source_language"`
 		TargetLanguages []string `json:"target_languages"`
-		Domain          *string  `json:"domain"`
 		TemplateID      *int64   `json:"template_id"`
 	} `json:"data"`
 }
@@ -128,7 +128,6 @@ func TestIntegrationDraftSaveReplacesFormAndRefusesLiveProjects(t *testing.T) {
 	id := f.createDraft(t, map[string]any{"name": "First"})
 	rec := f.saveDraft(t, id, map[string]any{
 		"name": "  Second  ", "source_language": "EN", "target_languages": []string{"fr", "de"},
-		"domain":         "legal",
 		"settings":       map[string]any{"fuzzy_threshold": 0.9, "mt_on_upload": false},
 		"tm_assignments": []map[string]any{{"tm_id": tm.ID, "mode": "read_write", "priority": 1}},
 	})
@@ -140,9 +139,6 @@ func TestIntegrationDraftSaveReplacesFormAndRefusesLiveProjects(t *testing.T) {
 	}
 	if resp.Data.Status != "draft" {
 		t.Errorf("status after save = %q, want draft", resp.Data.Status)
-	}
-	if resp.Data.Domain == nil || *resp.Data.Domain != "legal" {
-		t.Errorf("domain = %v, want legal", resp.Data.Domain)
 	}
 	p := f.project(t, id)
 	profile, err := f.q.GetSettingsProfile(context.Background(), p.SettingsProfileID)
@@ -321,7 +317,7 @@ func TestIntegrationDraftPublishEmitsSingleCreatedEvent(t *testing.T) {
 func TestIntegrationDraftCheckConstraintBacksTheHandler(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DraftCheck")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@draftcheck.test", "pass", "project_manager")
 	f := draftFixture{router: router, q: q, tenant: tenant, user: user}
@@ -474,10 +470,10 @@ func TestIntegrationProjectPatchRefusesPublishingADraft(t *testing.T) {
 	// The rest of the PATCH surface still reaches a draft — only the status is
 	// off limits.
 	rec := testutil.DoRequestWithRole(t, f.router, "PATCH", fmt.Sprintf("/api/projects/%d", id),
-		map[string]any{"domain": "legal"}, f.user.ID, f.tenant.ID, "project_manager")
+		map[string]any{"description": "Legal texts"}, f.user.ID, f.tenant.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-	if p := f.project(t, id); p.Status != db.ProjectStatusDraft || p.Domain == nil || *p.Domain != "legal" {
-		t.Errorf("after a domain PATCH: status %s domain %v, want draft / legal", p.Status, p.Domain)
+	if p := f.project(t, id); p.Status != db.ProjectStatusDraft || p.Description != "Legal texts" {
+		t.Errorf("after a description PATCH: status %s description %q, want draft / Legal texts", p.Status, p.Description)
 	}
 
 	// And publish still takes it live.

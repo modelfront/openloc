@@ -5,6 +5,7 @@ export const SETTING_SWITCHES = [
   { key: 'mt_on_upload', field: 'mtOnUpload', on: 'MT on upload enabled', off: 'MT on upload disabled' },
   { key: 'tm_on_upload', field: 'tmOnUpload', on: 'Apply TM on upload enabled', off: 'Apply TM on upload disabled' },
   { key: 'auto_complete', field: 'autoComplete', on: 'Auto-complete enabled', off: 'Auto-complete disabled' },
+  { key: 'tm_save_auto_approved', field: 'tmSaveAutoApproved', on: 'Save to TM now includes AI-approved segments', off: 'Save to TM now leaves out AI-approved segments' },
 ] as const
 
 type SettingSwitch = (typeof SETTING_SWITCHES)[number]

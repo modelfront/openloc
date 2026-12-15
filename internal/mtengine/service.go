@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/mtdefaults"
 )
 
 // Transport-free create, update and delete, shared by the REST handler and the
@@ -20,7 +21,7 @@ type CreateInput struct {
 	Name       string
 	EngineType string
 	Enabled    *bool
-	// TokenID is the AI settings key the engine spends. Required for a provider
+	// TokenID is the provider key the engine spends. Required for a provider
 	// type, refused for a deployment-supplied one.
 	TokenID  *int64
 	Settings map[string]any
@@ -28,31 +29,30 @@ type CreateInput struct {
 
 // Create validates and inserts an engine.
 //
-// The endpoint is never an input. A key-backed type reaches its provider
-// through the key's connection, so its own column stays nil. A
-// deployment-supplied type takes the endpoint this deployment supplies, and a
-// type the deployment does not supply cannot be built at all.
+// The type must be an installed MT integration, and its manifest decides the
+// rest: whether a key is needed and which options are valid. The endpoint is
+// never an input. A key-backed type reaches its provider through the key's
+// connection, so its own column stays nil. A deployment-supplied type takes
+// the endpoint this deployment supplies, and a type the deployment does not
+// supply cannot be built at all.
 func Create(ctx context.Context, q db.Querier, tenantID int64, in CreateInput) (db.MtEngine, error) {
 	name := strings.TrimSpace(in.Name)
 	engineType := strings.TrimSpace(in.EngineType)
 	if name == "" || engineType == "" {
 		return db.MtEngine{}, httputil.NewClientError("name and engine_type are required")
 	}
-	if !ValidType(engineType) {
-		return db.MtEngine{}, httputil.NewClientError("engine_type must be one of: mock, libretranslate, deepl, google")
+	types, err := LoadTypes(ctx, q, tenantID)
+	if err != nil {
+		return db.MtEngine{}, err
 	}
-	var apiURL *string
-	if !NeedsToken(engineType) {
-		supplied, isSupplied := suppliedURL(engineType)
-		if !isSupplied {
-			return db.MtEngine{}, httputil.NewClientError(DisplayType(engineType) + " is not available on this deployment")
-		}
-		apiURL = supplied
-	}
-	if msg := checkToken(ctx, q, tenantID, engineType, in.TokenID); msg != "" {
+	typ, msg := types.buildable(engineType)
+	if msg != "" {
 		return db.MtEngine{}, httputil.NewClientError(msg)
 	}
-	if msg := ValidateSettings(engineType, in.Settings); msg != "" {
+	if msg := checkToken(ctx, q, tenantID, types, typ, in.TokenID); msg != "" {
+		return db.MtEngine{}, httputil.NewClientError(msg)
+	}
+	if msg := typ.validateSettings(in.Settings); msg != "" {
 		return db.MtEngine{}, httputil.NewClientError(msg)
 	}
 	settings, err := encodeSettings(in.Settings)
@@ -69,7 +69,7 @@ func Create(ctx context.Context, q db.Querier, tenantID int64, in CreateInput) (
 		Name:       name,
 		EngineType: engineType,
 		ApiKey:     nil,
-		ApiUrl:     apiURL,
+		ApiUrl:     typ.url,
 		Enabled:    enabled,
 		TenantID:   tenantID,
 		TokenID:    in.TokenID,
@@ -121,41 +121,52 @@ func PrepareUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Upd
 		}
 		name = trimmed
 	}
-	engineType := current.EngineType
-	if in.EngineType != nil {
-		if !ValidType(*in.EngineType) {
-			return fail("engine_type must be one of: mock, libretranslate, deepl, google")
-		}
-		engineType = *in.EngineType
+	types, err := LoadTypes(ctx, q, tenantID)
+	if err != nil {
+		return db.UpdateMTEngineParams{}, err
 	}
-
 	// A row keeps the endpoint it was created with while its type stands, so a
-	// later LIBRETRANSLATE_URL neither heals nor moves it.
+	// later change of the deployment's address neither heals nor moves it. A new type must be
+	// one a user may build now, and takes its endpoint.
+	typ, msg := types.installed(current.EngineType)
 	apiURL := current.ApiUrl
-	if engineType != current.EngineType {
-		apiURL = nil
-		if !NeedsToken(engineType) {
-			supplied, isSupplied := suppliedURL(engineType)
-			if !isSupplied {
-				return fail(DisplayType(engineType) + " is not available on this deployment")
-			}
-			apiURL = supplied
-		}
+	changesType := in.EngineType != nil && *in.EngineType != current.EngineType
+	if changesType {
+		typ, msg = types.buildable(*in.EngineType)
+		apiURL = typ.url
+	}
+	// A type with no integration in OpenLoc cannot run, and off is the state
+	// its routers warn about. Checked first, so the editor's whole form gets
+	// this answer too.
+	switchesOn := in.Enabled != nil && *in.Enabled && !current.Enabled
+	if switchesOn && !changesType && mtdefaults.NoIntegration(current.EngineType) {
+		return fail("OpenLoc has no integration for this engine's provider, so it cannot be switched on. Choose another engine in the MT routers that use it.")
+	}
+	// An engine whose integration is gone can still be renamed or switched
+	// off; its key and options need the integration's manifest.
+	keepsRest := !changesType && in.TokenID == nil && in.Settings == nil
+	if msg != "" && !keepsRest {
+		return fail(msg)
+	}
+	if msg != "" {
+		typ.EngineType = current.EngineType
 	}
 
 	tokenID := current.TokenID
 	if in.TokenID != nil {
 		tokenID = in.TokenID
 	}
-	if msg := checkToken(ctx, q, tenantID, engineType, tokenID); msg != "" {
-		return fail(msg)
-	}
 	settingsMap := DecodeSettings(current.Settings)
 	if in.Settings != nil {
 		settingsMap = in.Settings
 	}
-	if msg := ValidateSettings(engineType, settingsMap); msg != "" {
-		return fail(msg)
+	if msg == "" {
+		if msg := checkToken(ctx, q, tenantID, types, typ, tokenID); msg != "" {
+			return fail(msg)
+		}
+		if msg := typ.validateSettings(settingsMap); msg != "" {
+			return fail(msg)
+		}
 	}
 	settings, err := encodeSettings(settingsMap)
 	if err != nil {
@@ -169,7 +180,7 @@ func PrepareUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Upd
 	return db.UpdateMTEngineParams{
 		ID:         id,
 		Name:       name,
-		EngineType: engineType,
+		EngineType: typ.EngineType,
 		ApiKey:     current.ApiKey,
 		ApiUrl:     apiURL,
 		Enabled:    enabled,
@@ -210,22 +221,22 @@ func Delete(ctx context.Context, q db.Querier, tenantID, id int64) error {
 // provider the engine calls. A key from the wrong provider would pass every
 // other check and then fail every translation. Returns a client-safe message,
 // "" when fine.
-func checkToken(ctx context.Context, q db.Querier, tenantID int64, engineType string, tokenID *int64) string {
-	if !NeedsToken(engineType) {
+func checkToken(ctx context.Context, q db.Querier, tenantID int64, types Types, typ Type, tokenID *int64) string {
+	if !typ.NeedsToken {
 		if tokenID != nil {
-			return DisplayType(engineType) + " is provided by this deployment and takes no key"
+			return typ.Name + " is provided by this deployment and takes no key"
 		}
 		return ""
 	}
 	if tokenID == nil {
-		return "choose the " + DisplayType(engineType) + " key this engine should use"
+		return "choose the " + typ.Name + " key this engine should use"
 	}
-	tok, err := q.GetVendorToken(ctx, db.GetVendorTokenParams{ID: *tokenID, TenantID: tenantID})
+	tok, err := q.GetEngineVendorToken(ctx, db.GetEngineVendorTokenParams{ID: *tokenID, TenantID: tenantID})
 	if err != nil {
 		return "that key does not exist"
 	}
-	if tok.Provider != engineType {
-		return "that key is for " + DisplayType(tok.Provider) + ", not " + DisplayType(engineType)
+	if tok.Provider != typ.EngineType {
+		return "that key is for " + types.Name(tok.Provider) + ", not " + typ.Name
 	}
 	return ""
 }

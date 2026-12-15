@@ -27,10 +27,12 @@ run() {
   set -e
   [ "$got" = "$want" ] || { echo "  FAIL  exit $got, wanted $want:"; printf '%s\n' "$out" | sed 's/^/        /'; failures=$((failures + 1)); }
 }
-has()   { if printf '%s\n' "$out" | grep -qF -- "$1"; then echo "  ok    $2"; else echo "  FAIL  $2 (output lacks: $1)"; failures=$((failures + 1)); fi; }
-lacks() { if printf '%s\n' "$out" | grep -qF -- "$1"; then echo "  FAIL  $2 (output has: $1)"; failures=$((failures + 1)); else echo "  ok    $2"; fi; }
+# The helpers read $out from a here-string: piped, a large output would meet
+# grep -q exiting early, and pipefail would report the writer's SIGPIPE.
+has()   { if grep -qF -- "$1" <<< "$out"; then echo "  ok    $2"; else echo "  FAIL  $2 (output lacks: $1)"; failures=$((failures + 1)); fi; }
+lacks() { if grep -qF -- "$1" <<< "$out"; then echo "  FAIL  $2 (output has: $1)"; failures=$((failures + 1)); else echo "  ok    $2"; fi; }
 same()  { if [ "$1" = "$2" ]; then echo "  ok    $3"; else echo "  FAIL  $3 (got '$1', wanted '$2')"; failures=$((failures + 1)); fi; }
-has_line() { if printf '%s\n' "$out" | grep -q -- "$1"; then echo "  ok    $2"; else echo "  FAIL  $2 (no line matching: $1)"; failures=$((failures + 1)); fi; }
+has_line() { if grep -q -- "$1" <<< "$out"; then echo "  ok    $2"; else echo "  FAIL  $2 (no line matching: $1)"; failures=$((failures + 1)); fi; }
 
 # Fixtures go through the generator itself: entry renders one record, section
 # prints the heading, so the test reads exactly what an image would print.
@@ -65,6 +67,9 @@ awk '{ printf "%s \r\n", $0 }' "$T/tricky-LICENSE" > "$T/tricky-crlf-LICENSE"
   entry pillow 12.3.0 "MIT-CMU"
   entry pytesseract 0.3.13 "Apache Software License"
   entry pypdfium2 5.13.0 "BSD-3-Clause, Apache-2.0, dependency licenses"
+  section rust
+  entry "Rust standard library (core, alloc, std)" 1.99.1 "(Apache-2.0 OR MIT) AND Unicode-3.0"
+  entry dlmalloc 0.2.14 "MIT/Apache-2.0"
 } > "$T/good.md"
 
 {
@@ -80,18 +85,21 @@ awk '{ printf "%s \r\n", $0 }' "$T/tricky-LICENSE" > "$T/tricky-crlf-LICENSE"
   entry a-choice 1.0.0 "MIT OR GPL-2.0"
   section py
   entry classified 1.0 "MIT License / GNU General Public License v3 (GPLv3)"
+  section rust
+  entry icu_segmenter 2.4.0 "Unicode-3.0"
+  entry copyleft-crate 1.0.0 "LGPL-2.1-or-later"
 } > "$T/bad.md"
 
 echo "permissive notices pass, including a text that tries to end its fence"
 exception "$T/pypdfium2.toml" py:pypdfium2 "BSD-3-Clause, Apache-2.0, dependency licenses" "$future"
 run 0 "$T/pypdfium2.toml" "$T/good.md"
-has "14 packages (6 go, 3 npm, 5 py), 1 accepted" "counts every entry once, none inside a fence"
+has "16 packages (6 go, 3 npm, 5 py, 2 rust), 1 accepted" "counts every entry once, none inside a fence"
 lacks "smuggled" "a fence is closed only by the run of backticks that opened it"
 same "$(grep -c '^`````$' "$T/good.md")" 4 "the generator picks a longer fence for such texts, CRLF or not"
 
 echo "copyleft, unknown and blank licenses fail, naming the packages"
 run 1 - "$T/bad.md"
-has "7 of 9 packages (6 go, 2 npm, 1 py)" "flags seven"
+has "8 of 11 packages (6 go, 2 npm, 1 py, 2 rust)" "flags eight"
 has "go:github.com/copyleft/mod v1.0.0  License: GPL-3.0" "GPL"
 has "go:github.com/unknown/mod v1.0.0  License: see text" "a license the generator could not name"
 has "go:github.com/nofile/mod v1.0.0  License: none found" "a package without a license file"
@@ -99,6 +107,8 @@ has_line '^  go:github.com/blank/mod v1.0.0  License: $' "a blank label"
 has "go:github.com/parens/mod v1.0.0  License: ()" "a label with no license name"
 has "npm:both-apply 1.0.0  License: MIT AND GPL-2.0" "AND needs every part"
 has "py:classified 1.0  License: MIT License / GNU General Public License v3 (GPLv3)" "a classifier list needs every part"
+has "rust:copyleft-crate 1.0.0  License: LGPL-2.1-or-later" "a Rust crate is judged like the others"
+lacks "rust:icu_segmenter" "an allowed Rust crate is not named"
 lacks "npm:a-choice" "OR needs one part"
 lacks "go:github.com/good/mod" "an allowed package is not named"
 has "with the license as printed above, a reason and an expiry date" "says what to do"
@@ -116,7 +126,7 @@ has "names npm:not-shipped, which no image ships" "an unused entry warns"
 echo "an expired entry fails on its own, from its expiry date on"
 exception "$T/expired.toml" py:pypdfium2 "BSD-3-Clause, Apache-2.0, dependency licenses" "$future"
 exception "$T/expired.toml" go:github.com/good/mod "MIT" 2020-01-01
-run 1 "$T/expired.toml" "$T/good.md"; has "1 of 14 packages" "only the expired entry fails"
+run 1 "$T/expired.toml" "$T/good.md"; has "1 of 16 packages" "only the expired entry fails"
 has "go:github.com/good/mod  exception expired on 2020-01-01" "a past date"
 exception "$T/today.toml" py:pypdfium2 "BSD-3-Clause, Apache-2.0, dependency licenses" "$future"
 exception "$T/today.toml" go:github.com/good/mod "MIT" "$today"
@@ -127,11 +137,12 @@ run 0 "$T/unused.toml" "$T/good.md"; has "names npm:not-shipped, which no image 
 
 echo "exceptions make a clean run"
 for p in "go:github.com/copyleft/mod:GPL-3.0" "go:github.com/unknown/mod:see text" "go:github.com/nofile/mod:none found" \
-         "npm:both-apply:MIT AND GPL-2.0" "py:classified:MIT License / GNU General Public License v3 (GPLv3)"; do
+         "npm:both-apply:MIT AND GPL-2.0" "py:classified:MIT License / GNU General Public License v3 (GPLv3)" \
+         "rust:copyleft-crate:LGPL-2.1-or-later"; do
   exception "$T/exc2.toml" "${p%%:*}:$(printf '%s' "${p#*:}" | cut -d: -f1)" "${p##*:}" "$future"
 done
 grep -v -e blank -e parens "$T/bad.md" > "$T/bad2.md"
-run 0 "$T/exc2.toml" "$T/bad2.md"; has "5 accepted by $T/exc2.toml, the rest on the allowlist" "says what was accepted"
+run 0 "$T/exc2.toml" "$T/bad2.md"; has "6 accepted by $T/exc2.toml, the rest on the allowlist" "says what was accepted"
 
 echo "a bad exceptions file fails"
 printf '[[Exceptions]]\npackage = "npm:a"\nreason = "r"\nexpires = %s\n' "$future" > "$T/exc3.toml"
@@ -139,7 +150,7 @@ run 1 "$T/exc3.toml" "$T/good.md"; has "entry 1 needs package, license, reason a
 printf '[[Exceptions]]\npackage = "npm:a"\nlicense = "X"\nreason = "r"\nexpires = 2030-1-1\n' > "$T/exc3.toml"
 run 1 "$T/exc3.toml" "$T/good.md"; has "expires must be YYYY-MM-DD" "a bad date"
 printf '[[Exceptions]]\npackage = "a"\nlicense = "X"\nreason = "r"\nexpires = %s\n' "$future" > "$T/exc3.toml"
-run 1 "$T/exc3.toml" "$T/good.md"; has "package must be go:<name>, npm:<name> or py:<name>" "a package without its ecosystem"
+run 1 "$T/exc3.toml" "$T/good.md"; has "package must be go:<name>, npm:<name>, py:<name> or rust:<name>" "a package without its ecosystem"
 printf 'garbage\n' > "$T/exc3.toml"
 run 1 "$T/exc3.toml" "$T/good.md"; has "line 1: unexpected line: garbage" "a line that is not an entry"
 awk '{ printf "%s\r\n", $0 }' "$T/pypdfium2.toml" > "$T/crlf.toml"
@@ -150,6 +161,8 @@ echo "a missing or empty ecosystem section fails instead of passing"
 run 1 - "$T/nopy.md"; has "the notices list no py packages" "a missing section"
 { section go; entry github.com/good/mod v1.0.0 "MIT"; section npm; section py; } > "$T/emptynpm.md"
 run 1 - "$T/emptynpm.md"; has "the notices list no npm packages" "an empty section"
+grep -v -e '^## Word segmenter' -e '^### Rust standard library' -e '^### dlmalloc' "$T/good.md" > "$T/norust.md"
+run 1 - "$T/norust.md"; has "the notices list no rust packages" "a missing Rust section"
 { cat "$T/good.md"; printf '### headless 1.0\n\nNo license line here.\n\n'; } > "$T/headless.md"
 run 1 - "$T/headless.md"; has "package headings but" "a heading without its License: line is malformed, not skipped"
 run 1 - "$T/missing.md"; has "no such notices file" "a missing file"
@@ -228,6 +241,85 @@ set -e
 same "$got" 1 "a module missing from the cache fails the generator"
 lacks "### Go standard library" "and prints no partial section"
 
+echo "code vendored into the web app is listed in the npm section with its license"
+mkdir -p "$T/web/node_modules/dep" "$T/web/licenses/some-icons"
+printf '{"name":"dep","version":"1.0.0","license":"MIT"}\n' > "$T/web/node_modules/dep/package.json"
+printf 'MIT License\nPermission is hereby granted, free of charge\n' > "$T/web/node_modules/dep/LICENSE"
+cat > "$T/bin/npm" <<'SH'
+#!/bin/sh
+[ "$1" = ls ] || exit 1
+printf '%s\n' "$PWD" "$PWD/node_modules/dep"
+SH
+chmod +x "$T/bin/npm"
+printf 'Some icons\tv3\n' > "$T/web/licenses/some-icons/VENDORED"
+printf 'MIT License\nPermission is hereby granted, free of charge\n' > "$T/web/licenses/some-icons/LICENSE"
+set +e
+out="$(cd "$T/web" && PATH="$T/bin:$PATH" "$gen" npm 2>&1)"; got=$?
+set -e
+same "$got" 0 "an npm section with vendored code renders"
+has "### dep 1.0.0" "the package keeps its entry"
+has_line '^### Some icons v3$' "the vendored code gets an entry"
+same "$(printf '%s\n' "$out" | grep -c '^License: MIT$')" 2 "both labelled MIT"
+rm "$T/web/licenses/some-icons/LICENSE"
+set +e
+out="$(cd "$T/web" && PATH="$T/bin:$PATH" "$gen" npm 2>&1)"; got=$?
+set -e
+same "$got" 1 "vendored code without a license file fails the generator"
+has "no license file next to it" "and says why"
+
+echo "the Rust section prints the committed records, and fails on a missing text"
+set +e
+out="$(cd "$root" && "$gen" rust 2>&1)"; got=$?
+set -e
+same "$got" 0 "the committed Rust records render"
+has_line '^## Word segmenter: Rust crates compiled into `wordseg.wasm`$' "under their heading"
+has_line '^### Rust standard library (core, alloc, std) [0-9][0-9.]*$' "the standard library comes first"
+has_line '^### icu_segmenter [0-9][0-9.]*$' "then the crates"
+same "$(printf '%s\n' "$out" | grep -c '^### ')" "$(grep -c . "$root/internal/wordseg/licenses/crates.tsv")" "one entry per record"
+# ICU's word-break dictionaries ship inside icu_segmenter_data: its entry keeps
+# the crate's Unicode-3.0 label and carries their notices from ICU's LICENSE.
+icu_data="$(awk '/^### icu_segmenter_data /{on=1; print; next} on && /^### /{exit} on' <<< "$out")"
+out="$icu_data"
+has_line '^License: Unicode-3.0$' "icu_segmenter_data keeps its Unicode-3.0 label"
+for notice in "Copyright (C) 2006-2008, Google Inc." "Copyright (c) 1999 TaBE Project." \
+              "Copyright 2000, 2001, 2002, 2003 Nara Institute of Science" \
+              "Copyright (C) 2013 Brian Eugene Wilson, Robert Martin Campbell." \
+              "Copyright (c) 2013, LeRoy Benjamin Sharon" \
+              "Copyright (c) 2006-2015 International Business Machines Corporation," \
+              "Copyright (c) 2011-2015 International Business Machines Corporation"; do
+  has "$notice" "its entry carries: $notice"
+done
+# Each section whole: the ends of the TaBE and IPADIC texts (IPADIC asks that
+# its NO WARRANTY paragraphs travel with every copy) and the Burmese one, last.
+has "COPYING.libtabe-----END" "the Chinese/Japanese notices end with the TaBE text"
+has_line '^ #  NO WARRANTY$' "the IPADIC terms keep their NO WARRANTY section"
+has "COPYING.ipadic-----END" "and end whole"
+has_line '^ #  SUCH DAMAGE\.$' "the Burmese notice ends whole"
+mkdir -p "$T/rs/internal/wordseg/licenses/a-1.0"
+printf 'MIT License\nPermission is hereby granted, free of charge\n' > "$T/rs/internal/wordseg/licenses/a-1.0/LICENSE"
+printf 'a\t1.0\tMIT\tCargo.toml\tinternal/wordseg/licenses/a-1.0/LICENSE\n' > "$T/rs/internal/wordseg/licenses/crates.tsv"
+set +e
+out="$(cd "$T/rs" && "$gen" rust 2>&1)"; got=$?
+set -e
+same "$got" 0 "a record with its text renders"
+has_line '^License: MIT$' "with its declared label"
+printf 'b\t2.0\tMIT\tCargo.toml\tinternal/wordseg/licenses/b-2.0/LICENSE\n' >> "$T/rs/internal/wordseg/licenses/crates.tsv"
+set +e
+out="$(cd "$T/rs" && "$gen" rust 2>&1)"; got=$?
+set -e
+same "$got" 1 "a record whose text is missing fails the generator"
+has "b 2.0: internal/wordseg/licenses/b-2.0/LICENSE is missing or empty" "and names it"
+lacks "### a 1.0" "and prints no partial section"
+printf 'c\t3.0\tMIT\tCargo.toml\n' > "$T/rs/internal/wordseg/licenses/crates.tsv"
+set +e
+out="$(cd "$T/rs" && "$gen" rust 2>&1)"; got=$?
+set -e
+same "$got" 1 "a record without a license file fails the generator"
+set +e
+out="$(cd "$T" && "$gen" rust 2>&1)"; got=$?
+set -e
+same "$got" 1 "no committed records fail the generator"
+
 echo "the Docker path reads both images as the runtime user"
 mkdir -p "$T/images"
 cat > "$T/bin/docker" <<'SH'
@@ -239,7 +331,7 @@ case "$1" in
 esac
 SH
 chmod +x "$T/bin/docker"
-{ section go; entry github.com/good/mod v1.0.0 "MIT"; section npm; entry a 1.0.0 "MIT"; } > "$T/images/openloc:check-licenses.md"
+{ section go; entry github.com/good/mod v1.0.0 "MIT"; section rust; entry dlmalloc 0.2.14 "MIT/Apache-2.0"; section npm; entry a 1.0.0 "MIT"; } > "$T/images/openloc:check-licenses.md"
 { section py; entry pypdfium2 5.13.0 "BSD-3-Clause, Apache-2.0, dependency licenses"; } > "$T/images/openloc-docparser:check-licenses.md"
 set +e
 out="$(cd "$root" && PATH="$T/bin:$PATH" FAKE_DOCKER_DIR="$T/images" "$check" 2>&1)"; got=$?
@@ -251,6 +343,11 @@ out="$(cd "$root" && PATH="$T/bin:$PATH" FAKE_DOCKER_DIR="$T/images" FAKE_DOCKER
 set -e
 same "$got" 1 "an image without readable LICENSE or notices fails"
 has "missing or unreadable for the runtime user" "and says so"
+
+# The pre-installed integrations are WASM modules built on pkg/extsdk's guest
+# side; the modules only that side links ship in the image too.
+out="$(cd "$root" && "$gen" go 2>&1)"
+has_line '^### github.com/extism/go-pdk ' "the Go notices cover the integrations' guest modules"
 
 if [ "$failures" -gt 0 ]; then echo "check-licenses-test: $failures failure(s)"; exit 1; fi
 echo "check-licenses-test: all passed"

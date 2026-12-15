@@ -36,6 +36,8 @@ export interface SegmentHistoryEvent {
   /** The workflow step assignment the event happened in. Set on a person's
    *  saves and on AI-step results; null on pre-translation and imports. */
   job_step_assignment_id: number | null;
+  /** A join its undo can still take back, while it is the newest event. */
+  undoable?: boolean;
 }
 
 /** Newest first, capped at 100 events. */

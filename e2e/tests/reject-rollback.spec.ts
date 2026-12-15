@@ -38,6 +38,7 @@ test.describe("Reject step", () => {
       await job.navigateToEditor(/Hello rollback world/);
       await page.getByTestId("task-reject-btn").click();
       const dialog = page.getByRole("dialog");
+      await expect(dialog.getByText(/send the job back/i)).toBeVisible();
       await expect(dialog.getByTestId("workflow-step-option-0")).toContainText(first.step_name);
       await expect(dialog.getByTestId("workflow-step-option-0")).toContainText("Completed");
       await expect(dialog.getByTestId("workflow-step-option-1")).toContainText("In progress");
@@ -46,7 +47,35 @@ test.describe("Reject step", () => {
       // A human step has no AI to run again.
       await expect(dialog.getByTestId("reject-rerun-ai")).toHaveCount(0);
 
-      await dialog.getByLabel(/rejection reason/i).fill("Please check the terms");
+      const reason = dialog.getByLabel(/rejection reason/i);
+      await expect(dialog.getByPlaceholder(/terminology/i)).toBeVisible();
+      await reason.fill("Please check the terms");
+
+      // A server refusal keeps the dialog open with the typed reason. Routed
+      // once; the real submit below reaches the server.
+      await page.route(
+        (url) => url.pathname.endsWith("/workflow/reject"),
+        (route) =>
+          route.fulfill({
+            status: 400,
+            contentType: "application/json",
+            body: JSON.stringify({
+              error: { code: "Bad Request", message: "The reason is too long: at most 4000 characters." },
+            }),
+          }),
+        { times: 1 },
+      );
+      const [refusal] = await Promise.all([
+        page.waitForResponse(r => r.url().endsWith(`/jobs/${job.jobId}/workflow/reject`) && r.request().method() === "POST"),
+        dialog.getByTestId("reject-confirm").click(),
+      ]);
+      expect(refusal.status()).toBe(400);
+      await expect(page.getByText(/at most 4000 characters/i)).toBeVisible();
+      // `data-open`, not visibility: a closing popup stays visible through
+      // its exit animation.
+      await expect(dialog).toHaveAttribute("data-open", "");
+      await expect(reason).toHaveValue("Please check the terms");
+
       const rejected = page.waitForResponse(r => r.url().endsWith(`/jobs/${job.jobId}/workflow/reject`) && r.request().method() === "POST");
       await dialog.getByTestId("reject-confirm").click();
       const res = await rejected;

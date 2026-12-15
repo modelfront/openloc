@@ -127,6 +127,7 @@ func insertEvent(p DraftParams) pipeline.AutomationEmitOpts {
 	if c.Kind == suggestion.KindTM {
 		opts.Kind, opts.Origin = db.TranslationHistoryKindTm, db.TranslationOriginTm
 		opts.TmID, opts.TmEntryID, opts.TmMatchPercent = &c.TMID, &c.TMEntryID, &c.Percent
+		opts.PlaceablesReplaced = c.PlaceablesReplaced
 		return opts
 	}
 	opts.Kind, opts.Origin = db.TranslationHistoryKindMt, db.TranslationOriginMt

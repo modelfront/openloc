@@ -14,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/tenantdelete"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // taskRecorder is the router's enqueuer, recording the long tasks it is
@@ -73,7 +74,7 @@ func TestIntegrationDeleteTenant_RequestClosesTheOrgAndQueuesTheDelete(t *testin
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	rec := &taskRecorder{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, rec)
+	router := apptest.NewTestRouterWithEnqueuer(pool, rec)
 	tenantID, ownerID := seedOrg(t, pool, q, "closing", 2, 100, 10)
 	before := orgRows(t, pool, tenantID)
 
@@ -128,7 +129,7 @@ func TestIntegrationDeleteTenant_WorkerDeletesInBoundedSteps(t *testing.T) {
 	}
 
 	countPool, log := testutil.CountingPool(t)
-	if err := tenantdelete.New(countPool, nil).Delete(ctx, tenantID); err != nil {
+	if err := tenantdelete.New(countPool, nil, nil).Delete(ctx, tenantID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
@@ -160,10 +161,13 @@ func TestIntegrationDeleteTenant_OnlyAClosedTenantIsDeleted(t *testing.T) {
 	defer cleanup()
 	tenantID, _ := seedOrg(t, pool, q, "live", 1, 10, 10)
 	before := orgRows(t, pool, tenantID)
-	if err := tenantdelete.New(pool, nil).Delete(context.Background(), tenantID); err != nil {
+	if err := tenantdelete.New(pool, nil, nil).Delete(context.Background(), tenantID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if after := orgRows(t, pool, tenantID); after != before {
 		t.Errorf("a live organization lost %d rows", before-after)
+	}
+	if n := listedPeople(t, pool); n != 0 {
+		t.Errorf("%d people of a live organization are listed to erase", n)
 	}
 }

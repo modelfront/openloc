@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type projectTask struct {
@@ -59,7 +60,7 @@ func TestIntegrationListProjectTasks(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MatrixCo")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@matrix.test", "pw", "project_manager")
 	translator := testutil.SeedUserWithRole(t, q, tenant.ID, "tr@matrix.test", "pw", "linguist")

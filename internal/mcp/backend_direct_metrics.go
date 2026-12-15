@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,8 +20,9 @@ import (
 
 // QueryMetrics runs one semantic-layer aggregate.
 //
-// Tenant scoping happens inside metrics.Run — the compiler pins tenant_id as
-// $1 on the frozen join graph, so unlike the entity tools there is no
+// Scoping happens inside the read scope's Run — the compiler pins tenant_id
+// as $1 on the frozen join graph (and, in a vendor org, the vendor's own
+// rows of its client's projects), so unlike the entity tools there is no
 // per-resource ownership pre-check to do here: the vocabulary cannot name a
 // foreign resource, only filter values that simply won't match.
 func (b *directBackend) QueryMetrics(ctx context.Context, in QueryMetricsIn) (metrics.Result, error) {
@@ -28,8 +30,6 @@ func (b *directBackend) QueryMetrics(ctx context.Context, in QueryMetricsIn) (me
 	if err := b.needPool("querying metrics"); err != nil {
 		return metrics.Result{}, err
 	}
-	tenantID, _ := scope(ctx)
-
 	from, err := time.Parse("2006-01-02", in.From)
 	if err != nil {
 		return metrics.Result{}, invalidf("'from' must be YYYY-MM-DD")
@@ -39,7 +39,7 @@ func (b *directBackend) QueryMetrics(ctx context.Context, in QueryMetricsIn) (me
 		return metrics.Result{}, invalidf("'to' must be YYYY-MM-DD")
 	}
 
-	res, err := metrics.Run(ctx, b.pool, tenantID, metrics.Request{
+	res, err := dashboard.ReadScope(ctx).Run(ctx, b.pool, metrics.Request{
 		Measure:    in.Measure,
 		Dimensions: in.Dimensions,
 		Filters:    in.Filters,
@@ -50,7 +50,7 @@ func (b *directBackend) QueryMetrics(ctx context.Context, in QueryMetricsIn) (me
 		if errors.Is(err, metrics.ErrValidation) {
 			return metrics.Result{}, invalidf("%s", trimMetricsValidation(err))
 		}
-		return metrics.Result{}, fmt.Errorf("query metrics: %w", err)
+		return metrics.Result{}, serviceErr(err, "query metrics")
 	}
 	return *res, nil
 }
@@ -115,10 +115,13 @@ func (b *directBackend) CreateChart(ctx context.Context, in CreateChartIn) (Crea
 	if err != nil {
 		return CreateChartResult{}, invalidf("%s", trimMetricsValidation(err))
 	}
-	if err := metrics.Validate(metrics.Request{
+	if err := dashboard.ReadScope(ctx).Validate(metrics.Request{
 		Measure: in.Measure, Dimensions: in.Dimensions, Filters: in.Filters, From: from, To: to,
 	}); err != nil {
 		return CreateChartResult{}, invalidf("%s", trimMetricsValidation(err))
+	}
+	if err := dashboard.CheckLabelKeys(ctx, b.q, tenantID, nil, slices.Concat(in.Dimensions, slices.Collect(maps.Keys(in.Filters)))...); err != nil {
+		return CreateChartResult{}, dashboardErr(err)
 	}
 
 	// Publishing to the org is owner/admin, same as every other write to a
@@ -242,8 +245,9 @@ func (b *directBackend) SetDashboardFilters(ctx context.Context, in SetDashboard
 		controls = []string{}
 	}
 	cfg := dashboard.FilterConfig{Controls: controls}
-	if err := cfg.Validate(); err != nil {
-		return SetDashboardFiltersResult{}, invalidf("%s", err.Error())
+	cfg, err := cfg.ValidateFor(ctx, b.q, tenantID)
+	if err != nil {
+		return SetDashboardFiltersResult{}, dashboardErr(err)
 	}
 
 	d, err := b.q.FindDashboardByName(ctx, db.FindDashboardByNameParams{
@@ -272,7 +276,7 @@ func (b *directBackend) SetDashboardFilters(ctx context.Context, in SetDashboard
 	}); err != nil {
 		return SetDashboardFiltersResult{}, fmt.Errorf("update dashboard filters: %w", err)
 	}
-	return SetDashboardFiltersResult{DashboardID: d.ID, DashboardName: d.Name, Controls: controls}, nil
+	return SetDashboardFiltersResult{DashboardID: d.ID, DashboardName: d.Name, Controls: cfg.Controls}, nil
 }
 
 // SetChartFilters configures one chart's OWN control row.
@@ -294,8 +298,9 @@ func (b *directBackend) SetChartFilters(ctx context.Context, in SetChartFiltersI
 		controls = []string{}
 	}
 	cfg := dashboard.FilterConfig{Controls: controls}
-	if err := cfg.Validate(); err != nil {
-		return SetChartFiltersResult{}, invalidf("%s", err.Error())
+	cfg, err := cfg.ValidateFor(ctx, b.q, tenantID)
+	if err != nil {
+		return SetChartFiltersResult{}, dashboardErr(err)
 	}
 
 	d, err := b.q.FindDashboardByName(ctx, db.FindDashboardByNameParams{
@@ -335,6 +340,6 @@ func (b *directBackend) SetChartFilters(ctx context.Context, in SetChartFiltersI
 		return SetChartFiltersResult{}, fmt.Errorf("update chart controls: %w", err)
 	}
 	return SetChartFiltersResult{
-		ChartID: c.ID, ChartTitle: c.Title, DashboardName: d.Name, Controls: controls,
+		ChartID: c.ID, ChartTitle: c.Title, DashboardName: d.Name, Controls: cfg.Controls,
 	}, nil
 }

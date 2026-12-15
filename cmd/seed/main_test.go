@@ -147,7 +147,7 @@ func TestHealTemplateAndProject_RecreatesDeletedDemoProject(t *testing.T) {
 	tenant := testutil.SeedTenant(t, q, seedid.OrgName)
 
 	// Prerequisites for template creation (heal returns early without them).
-	testutil.SeedMTEngine(t, q, tenant.ID, "LibreTranslate", "libretranslate")
+	testutil.SeedMTEngine(t, q, tenant.ID, "Mock", "mock")
 	testutil.SeedTM(t, q, tenant.ID, "Default TM")
 
 	// An unrelated project exists, but Demo Project does not.

@@ -11,7 +11,7 @@
 -- ListTMCollections: users.name, then email, then blank).
 SELECT tp.id, tp.tenant_id, tp.settings_profile_id, tp.name, tp.description,
        tp.created_by, tp.created_at, tp.updated_at,
-       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.tm_lookup_order,
+       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order,
        (SELECT count(*) FROM settings_tm_assignments sta WHERE sta.settings_profile_id = tp.settings_profile_id)::int AS tm_count,
        (SELECT count(*) FROM settings_profiles l WHERE l.tm_profile_id = tp.id
           AND settings_profile_live(l.id))::int AS usage_count,
@@ -43,13 +43,15 @@ SET deleted_at = now(), updated_at = now()
 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL;
 
 -- name: CountTMProfileUsage :one
--- How many projects and templates follow this profile. The delete handler
--- refuses (409) while either count is non-zero; the FK is ON DELETE RESTRICT
--- as a backstop. Tenant-scoped through settings_profiles.tenant_id.
+-- How many projects and templates follow this profile, a project in Trash
+-- included. The delete handler refuses (409) while either count is non-zero;
+-- the FK is ON DELETE RESTRICT as a backstop. Tenant-scoped through
+-- settings_profiles.tenant_id.
 SELECT count(p.id)::int AS project_count,
        count(t.id)::int AS template_count
 FROM settings_profiles sp
-LEFT JOIN projects p ON p.settings_profile_id = sp.id AND p.deleted_at IS NULL
+LEFT JOIN projects p ON p.settings_profile_id = sp.id
+    AND (p.deleted_at IS NULL OR p.purge_after > now())
 LEFT JOIN templates t ON t.settings_profile_id = sp.id
 WHERE sp.tm_profile_id = $1 AND sp.tenant_id = $2;
 
@@ -72,7 +74,7 @@ WHERE sp.tm_profile_id = $1 AND sp.tenant_id = $2;
 -- Detail-page shape: the same columns as ListTMProfiles for one profile.
 SELECT tp.id, tp.tenant_id, tp.settings_profile_id, tp.name, tp.description,
        tp.created_by, tp.created_at, tp.updated_at,
-       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.tm_lookup_order,
+       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order,
        (SELECT count(*) FROM settings_tm_assignments sta WHERE sta.settings_profile_id = tp.settings_profile_id)::int AS tm_count,
        (SELECT count(*) FROM settings_profiles l WHERE l.tm_profile_id = tp.id
           AND settings_profile_live(l.id))::int AS usage_count,

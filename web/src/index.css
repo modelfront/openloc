@@ -54,7 +54,8 @@ html, body { overflow-x: hidden; }
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
+  /* One step lighter than a card: a popover reads as lifted above it. */
+  --popover: oklch(0.235 0 0);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.623 0.214 259.815);
   --primary-foreground: oklch(1 0 0);
@@ -183,10 +184,8 @@ html, body { overflow-x: hidden; }
 .segment-cell {
   padding-block: var(--seg-cell-pad-y);
 }
-/* A segment's line breaks are its own, as in the editor; other whitespace
-   runs fold as usual. */
-.segment-source-box,
-.segment-target-box {
+/* The source keeps its line breaks; other whitespace runs fold as usual. */
+.segment-source-box {
   white-space: pre-line;
 }
 /* Row number and checkbox: on the first line of the source text, which the
@@ -209,6 +208,15 @@ html, body { overflow-x: hidden; }
 .dark ::highlight(term-source-selection) {
   background-color: color-mix(in oklab, var(--primary) 35%, transparent);
 }
+/* The words a comment thread points at, while the thread is hovered or
+   focused in the sidebar (components/editor/comment-anchor-dom.ts). Yellow,
+   the "look here" colour. */
+::highlight(comment-anchor) {
+  background-color: color-mix(in oklab, var(--color-amber-200) 80%, transparent);
+}
+.dark ::highlight(comment-anchor) {
+  background-color: color-mix(in oklab, var(--color-yellow-500) 40%, transparent);
+}
 /* Wraps the editor. No top pull when a banner or the missing-tags bar sits
    above it, so it can't cover them. */
 .segment-editor-frame {
@@ -230,6 +238,9 @@ html, body { overflow-x: hidden; }
   /* Invisible, but it keeps the text where the box geometry puts it. */
   border: 1px solid transparent;
   border-radius: 0.25rem;
+  /* Every space and line break takes its room, trailing ones too: the
+     editor's own rule, so a translation does not move when its row opens. */
+  white-space: break-spaces;
 }
 .segment-editor .ProseMirror p {
   margin: 0;
@@ -239,10 +250,22 @@ html, body { overflow-x: hidden; }
    .ws-dot  = regular/unicode spaces (·)
    .ws-tab  = tab character (→)
    .ws-nbsp = non-breaking space (°)
-   .ws-zw   = zero-width/invisible characters (◆)
-   .ws-shy  = soft hyphen (¬) */
-.ws-dot, .ws-tab, .ws-nbsp, .ws-zw, .ws-shy {
+   .ws-zw   = zero-width/invisible characters (a thin grey bar)
+   .ws-shy  = soft hyphen (¬)
+   .ws-tint = a light tint behind a character that looks like a common one
+              (a thin space, a non-breaking hyphen)
+   The character list is lib/whitespace-markers.ts. */
+.ws-dot, .ws-tab, .ws-nbsp, .ws-zw, .ws-shy, .ws-tint {
   position: relative;
+}
+.ws-tint::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0.15;
+  border-radius: 1px;
+  pointer-events: none;
 }
 .ws-dot::after {
   content: '·';
@@ -293,29 +316,29 @@ html, body { overflow-x: hidden; }
 }
 
 /* Dark mode: higher opacity since text is already lighter */
-.dark .ws-dot::after, .dark .ws-tab::after, .dark .ws-nbsp::after, .dark .ws-zw::after, .dark .ws-shy::after { opacity: 0.9; }
+.dark .ws-dot::after, .dark .ws-tab::after, .dark .ws-nbsp::after, .dark .ws-shy::after { opacity: 0.9; }
 
-.ws-zw {
-  display: inline-block;
-  width: 0.4em;
-  background: currentColor;
-  opacity: 0.15;
-  border-radius: 1px;
-  vertical-align: baseline;
-}
 .ws-zw::after {
-  content: '◆';
+  /* Drawn out of flow beside the character, never as a box around it: an
+     inline-block would cut a direction mark out of the bidi run and a joiner
+     out of its letters' shaping. */
+  content: '';
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  color: currentColor;
-  opacity: 0.8;
-  font-size: 0.5em;
+  left: -0.075em;
+  top: 0;
+  bottom: 0;
+  width: 0.15em;
+  background: currentColor;
+  opacity: 0.35;
+  border-radius: 1px;
   pointer-events: none;
 }
 .ws-shy {
-  position: relative;
+  /* A soft hyphen has no width of its own: the mark gives it one. */
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  vertical-align: -0.15em;
 }
 .ws-shy::after {
   content: '¬';
@@ -333,7 +356,8 @@ html, body { overflow-x: hidden; }
   content: attr(data-placeholder);
   color: #9ca3af;
   pointer-events: none;
-  float: left;
+  /* At the right edge in a right-to-left editor, where typing starts. */
+  float: inline-start;
   height: 0;
 }
 /* Light mode */
@@ -382,6 +406,10 @@ html, body { overflow-x: hidden; }
   user-select: none;
   cursor: default;
   vertical-align: baseline;
+  /* A tag's label is markup, read left to right in any text: in Arabic text
+     `</1>` would otherwise show as `<1/>`. */
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .xliff-tag[data-tag-type="bpt"] { background: #dbeafe; border-color: #93c5fd; }
 .xliff-tag[data-tag-type="ept"] { background: #dbeafe; border-color: #93c5fd; }
@@ -402,8 +430,9 @@ html, body { overflow-x: hidden; }
   text-underline-offset: 2px;
   cursor: help;
 }
-/* Token text field (components/ai/TokenTextField.tsx) — the system-prompt
-   instruction editor. ProseMirror needs real CSS for two things Tailwind
+/* Token text field (components/ai/TokenTextField.tsx, the system-prompt
+   instruction editor) and the comment box built like it
+   (components/comments/MentionTextField.tsx). ProseMirror needs real CSS for two things Tailwind
    cannot reach: the placeholder, which is a ::before on a node the editor
    owns, and the paragraph margin the browser adds by default. Scoped like
    .segment-editor above rather than global, so the CAT editor keeps its own. */
@@ -569,9 +598,37 @@ html, body { overflow-x: hidden; }
 [data-attention] {
   animation: attention-pulse var(--attention-pulse-ms, 700ms) ease-out var(--attention-pulses, 3);
 }
+/* A held ring (drawAttention's hold) stays, steady, once the pulses end. */
+[data-attention="hold"] {
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-primary) 60%, transparent);
+}
 @media (prefers-reduced-motion: reduce) {
   [data-attention] {
     animation: none;
     box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-primary) 60%, transparent);
+  }
+}
+
+/* Event-theme header decorations (components/layout/HeaderDecorations.tsx):
+   snow falling through the header, ghosts bobbing, and spiders dropping and
+   climbing their threads. All run only under motion-safe. Falling snow animates `top`, so a flake with
+   motion reduced stays where its inline `top` puts it. */
+@theme {
+  --animate-snow-fall: snow-fall 6s linear infinite;
+  --animate-dangle: dangle 3.2s ease-in-out infinite;
+  --animate-spider-drop: spider-drop 3.2s ease-in-out infinite;
+  @keyframes snow-fall {
+    from { top: -6px; }
+    to { top: 52px; }
+  }
+  @keyframes dangle {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(5px); }
+  }
+  /* The spider's thread starts 12px above the header, so a drop of up to
+     12px never shows its top end. */
+  @keyframes spider-drop {
+    0%, 100% { transform: translateY(0) rotate(-2deg); }
+    50% { transform: translateY(11px) rotate(2deg); }
   }
 }

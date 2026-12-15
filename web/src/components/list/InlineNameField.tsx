@@ -62,7 +62,7 @@ export function InlineNameField({
           variant="ghost"
           size="icon-xs"
           onClick={() => setEditing(true)}
-          title="Rename"
+          tooltip="Rename"
           aria-label="Rename"
           className="shrink-0 text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
         >

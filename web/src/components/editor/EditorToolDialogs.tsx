@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react'
 import ConcordanceModal from '@/components/ConcordanceModal'
 import { QuickAddTermDialog } from '@/components/QuickAddTermDialog'
 import SpellCheckDialog from '@/components/SpellCheckDialog'
+import { useSpellLanguageNote } from '@/hooks/useSpellLanguageNote'
 import type { ActiveSegment } from './useActiveSegment'
 import type { EditorDialogs } from './useEditorDialogs'
 
@@ -22,7 +23,7 @@ interface Props {
   activeRowReadOnly: boolean
   /** The spell check's rows, its server check and whether it may write. */
   spellCheck: Pick<SpellCheckProps, 'check' | 'readOnly' | 'spellFixActions' | 'segmentIds' | 'filteredIndices'
-    | 'translationBySegment' | 'filterActive' | 'selectedIds' | 'onApply' | 'onApplyAll'>
+    | 'translationBySegment' | 'filterActive' | 'selectedIds' | 'onApply' | 'onApplyAll' | 'undo'>
   /** Scrolls a row into view behind the spell check without opening it. */
   onNavigate: (translationId: number) => void
 }
@@ -35,12 +36,14 @@ export function EditorToolDialogs({
   dialogs, active, projectId, sourceLanguage, targetLanguage, isManager, termJobId, plainText,
   activeRowReadOnly, spellCheck, onNavigate,
 }: Props) {
+  const languageNote = useSpellLanguageNote(targetLanguage)
   return (
     <>
       <SpellCheckDialog
         open={dialogs.spellCheckOpen}
         onClose={() => dialogs.setSpellCheckOpen(false)}
         {...spellCheck}
+        languageNote={languageNote}
         initialScope={dialogs.spellCheckScope}
         // Flushes the open segment's draft and closes it, so the batch writes
         // can't race an editor autosave.

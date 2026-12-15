@@ -15,5 +15,7 @@ export function useProjectRefreshOnReturn(projectId: number): () => void {
     queryClient.invalidateQueries({ queryKey: queryKeys.jobs.byProject(projectId) })
     queryClient.invalidateQueries({ queryKey: queryKeys.files.byProject(projectId) })
     invalidateProjectStatus(queryClient, projectId)
+    // The same matrix on a vendor's project page reads this.
+    queryClient.invalidateQueries({ queryKey: queryKeys.vendorWork.project(projectId) })
   })
 }

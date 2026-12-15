@@ -73,7 +73,7 @@ describe('SegmentRow — Cmd+Enter with cached QA findings', () => {
 
     await waitFor(() => expect(mockUpdateHuman).toHaveBeenCalledTimes(1))
     expect(mockUpdateHuman.mock.calls[0].slice(0, 3)).toEqual([11, 99, 'Hallo Welt'])
-    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('next'))
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('next-to-confirm'))
     expect(toast.error).not.toHaveBeenCalled()
   })
 

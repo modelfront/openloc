@@ -58,6 +58,9 @@ func timestampStr(ts pgtype.Timestamptz) string {
 // HandleCreateAPIToken mints a personal access token for the caller in the
 // current org. The plaintext is returned exactly once.
 func (h *Handler) HandleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
+	if RefuseAsUser(w, r) {
+		return
+	}
 	// Only a signed-in person creates keys: a key that mints keys would outlive
 	// its own expiry and revocation.
 	if PATInfoFromContext(r.Context()) != nil {

@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/planlimit"
 	"openloc/internal/timing"
 )
 
@@ -41,7 +42,7 @@ var errHalted = errors.New("qe/ape: batch not sent")
 // predictConcurrently starts runPredict on every batchSize slice of pending,
 // at most limit at a time. Collect the answers in order with wait; stop
 // cancels the batches still running and waits for them.
-func predictConcurrently(ctx context.Context, runPredict aiPredictRunner, pending []db.ListPreTranslatedByFileRow, batchSize, limit int, stage string, meta []timing.Option) *predictions {
+func predictConcurrently(ctx context.Context, runPredict aiPredictRunner, pending []db.ListPreTranslatedByFileRow, day planlimit.DayWords, batchSize, limit int, stage string, meta []timing.Option) *predictions {
 	total := (len(pending) + batchSize - 1) / batchSize
 	p := &predictions{outs: make([]chan batchPrediction, total)}
 	for i := range p.outs {
@@ -60,12 +61,26 @@ func predictConcurrently(ctx context.Context, runPredict aiPredictRunner, pendin
 				return
 			}
 			batch := pending[i*batchSize : min((i+1)*batchSize, len(pending))]
+			// The batch's words are counted before it is sent; one that is
+			// not sent, or fails, gives them back. When the day's allowance
+			// is used, this batch answers that and no later one is sent;
+			// the batches before it go on.
+			words := preTranslatedWords(batch)
+			if ok, err := planlimit.Take(p.ctx, day, words); err != nil || !ok {
+				if err == nil {
+					err = planlimit.ErrWaits
+				}
+				p.outs[i] <- batchPrediction{err: err}
+				return
+			}
 			g.Go(func() error {
 				if err := p.ctx.Err(); err != nil {
+					giveBack(p.ctx, day, words)
 					p.outs[i] <- batchPrediction{err: err}
 					return nil
 				}
 				if p.halted.Load() {
+					giveBack(p.ctx, day, words)
 					p.outs[i] <- batchPrediction{err: errHalted}
 					return nil
 				}
@@ -73,6 +88,9 @@ func predictConcurrently(ctx context.Context, runPredict aiPredictRunner, pendin
 				predictCtx, done := timing.Start(p.ctx, stage, meta...)
 				results, err := runPredict(predictCtx, batch, i, total)
 				done(err)
+				if err != nil {
+					giveBack(p.ctx, day, words)
+				}
 				p.outs[i] <- batchPrediction{results: results, err: err}
 				return nil
 			})

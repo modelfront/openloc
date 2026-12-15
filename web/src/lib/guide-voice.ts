@@ -37,7 +37,7 @@ export const setAutoPlayOn = (on: boolean) => {
   writePref(AUTO_KEY, on)
 }
 
-// Re-checked after a minute, so a key added in AI settings shows up without a
+// Re-checked after a minute, so a key added on Integrations shows up without a
 // reload.
 const STATUS_TTL_MS = 60_000
 // Set when a clip cannot be made (a refused key, the provider down): tours go

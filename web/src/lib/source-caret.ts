@@ -3,9 +3,10 @@ import type { TextCaret } from './entry-caret'
 /**
  * Where a point in the rendered source text falls in the segment's plain
  * source, in UTF-16 code units (what a split cuts at). The rendering draws
- * things that are not source text: tag chips and diff ghosts are skipped, a
- * line break counts as "\n" and its ¶ mark does not, and a whitespace marker
- * that hides its character counts the character it names in data-plain.
+ * things that are not source text: diff ghosts and ¶ marks are skipped, a
+ * line break counts as "\n", and a tag chip or a whitespace marker counts the
+ * plain text in its data-plain (a line-break tag's "\n", chipPlainText), or
+ * nothing.
  * Null when the point is outside `box`.
  */
 export function sourceOffsetAt(box: HTMLElement, node: Node, offset: number): number | null {
@@ -78,9 +79,9 @@ function plainLength(root: Node, chip: number): number {
 }
 
 /**
- * The plain source text rendered under `root` (a node or a cloned range): tag
- * chips, ¶ marks and diff ghosts left out, a line break as "\n", a whitespace
- * marker as the character it names.
+ * The plain source text rendered under `root` (a node or a cloned range): ¶
+ * marks and diff ghosts left out, a line break as "\n", a tag chip or a
+ * whitespace marker as its data-plain (a chip without one left out).
  */
 export function plainTextOf(root: Node): string {
   return renderedText(root, '')
@@ -102,7 +103,8 @@ function renderedText(root: Node, chip: string): string {
     }
     if (!(child instanceof Element) || child.matches(NOT_TEXT)) return
     if (child.matches(CHIP)) {
-      s += chip
+      // A line-break tag can be a line break in the plain source (chipPlainText).
+      s += chip || (child.getAttribute('data-plain') ?? '')
       return
     }
     if (child.tagName === 'BR') {
@@ -130,7 +132,8 @@ export function sourcePointAt(box: HTMLElement, offset: number): { node: Node; o
         left -= len
         continue
       }
-      if (!(child instanceof Element) || child.matches(CHIP) || child.matches(NOT_TEXT)) continue
+      if (!(child instanceof Element) || child.matches(NOT_TEXT)) continue
+      if (child.matches(CHIP) && !child.hasAttribute('data-plain')) continue
       const plain = child.tagName === 'BR' ? '\n' : child.getAttribute('data-plain')
       if (plain === null) {
         const inside = walk(child)
@@ -144,4 +147,15 @@ export function sourcePointAt(box: HTMLElement, offset: number): { node: Node; o
     return null
   }
   return walk(box) ?? (left === 0 ? { node: box, offset: box.childNodes.length } : null)
+}
+
+/**
+ * True when `node` sits in an editable element that does not hold focus. A
+ * script selection there moves focus into it, and only a redraw collapses a
+ * selection there: a click would focus it.
+ */
+export function inUnfocusedEditable(node: Node | null): boolean {
+  const at = node instanceof Element ? node : node?.parentElement
+  const host = at?.closest('[contenteditable]:not([contenteditable="false"])')
+  return !!host && !host.contains(document.activeElement)
 }

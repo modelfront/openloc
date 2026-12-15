@@ -9,6 +9,7 @@ export interface TMScoringValues {
   fuzzyThreshold: number
   sublanguagePenaltyPct: number
   nearExactPenaltyPct: number
+  reversePenaltyPct: number
 }
 
 /** A partial PATCH body for the match-scoring values, including the TM lookup
@@ -17,6 +18,7 @@ export interface TMScoringUpdate {
   fuzzy_threshold?: number
   sublanguage_penalty_pct?: number
   near_exact_penalty_pct?: number
+  reverse_penalty_pct?: number
   tm_lookup_order?: TMLookupOrder
 }
 
@@ -31,6 +33,7 @@ export function describeScoringSave(u: TMScoringUpdate): string | null {
   if (u.fuzzy_threshold !== undefined) return `Fuzzy threshold set to ${Math.round(u.fuzzy_threshold * 100)}%`
   if (u.sublanguage_penalty_pct !== undefined) return `Language-variant mismatch penalty set to ${u.sublanguage_penalty_pct}%`
   if (u.near_exact_penalty_pct !== undefined) return `Near-exact penalty set to ${u.near_exact_penalty_pct}%`
+  if (u.reverse_penalty_pct !== undefined) return `Reversed TM penalty set to ${u.reverse_penalty_pct}%`
   if (u.tm_lookup_order !== undefined) return `TM lookup order set to “${TM_LOOKUP_ORDER_LABELS[u.tm_lookup_order]}”`
   return null
 }
@@ -55,10 +58,10 @@ interface Props {
 
 /**
  * Match scoring: the fuzzy threshold that decides what is offered at all, then
- * the two penalties that dock what is. No box or heading of its own; it sits
+ * the penalties that dock what is. No box or heading of its own; it sits
  * straight on the translation memory card. Used by the project/template
  * settings editor and by the TM profile page, so both surfaces show the same
- * three fields in the same order.
+ * fields in the same order.
  */
 export function TMScoringFields({ values, isCreate, disabled = false, readOnly = false, onCommit }: Props) {
   const locked = disabled || readOnly
@@ -92,6 +95,15 @@ export function TMScoringFields({ values, isCreate, disabled = false, readOnly =
           disabled={locked}
           instant={isCreate}
           onSave={pct => onCommit({ near_exact_penalty_pct: pct })}
+        />
+        <PercentField
+          id="reverse-penalty"
+          label="Reversed TM penalty"
+          help="Docks a match from a translation memory used the other way round (an English→Italian TM on an Italian→English project). Such a match is never confirmed automatically."
+          stored={String(values.reversePenaltyPct)}
+          disabled={locked}
+          instant={isCreate}
+          onSave={pct => onCommit({ reverse_penalty_pct: pct })}
         />
       </div>
     </div>

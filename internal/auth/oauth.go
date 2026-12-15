@@ -16,12 +16,14 @@ import (
 	"golang.org/x/oauth2/google"
 	"golang.org/x/oauth2/microsoft"
 
+	"openloc/internal/config"
 	"openloc/internal/dashboarddefaults"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/mtdefaults"
 	"openloc/internal/seedid"
+	"openloc/pkg/storeapi"
 )
 
 const oauthStateCookie = "__oauth_state"
@@ -81,31 +83,49 @@ func MicrosoftOAuthConfig(clientID, clientSecret, redirectBaseURL string) *oauth
 }
 
 // HandleGoogleLogin redirects to Google's OAuth consent page.
-func (h *Handler) HandleGoogleLogin(cfg *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
+func (h *Handler) HandleGoogleLogin(cfg func() *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
 	return h.oauthLogin(cfg, relay, "Google OAuth")
 }
 
 // HandleMicrosoftLogin redirects to Microsoft's Entra ID consent page.
-func (h *Handler) HandleMicrosoftLogin(cfg *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
+func (h *Handler) HandleMicrosoftLogin(cfg func() *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
 	return h.oauthLogin(cfg, relay, "Microsoft OAuth")
 }
 
+// oauthProvider is what differs between the Google and Microsoft callbacks:
+// where the provider returns, its name in errors, the sign-in method the
+// session records (which a provider-only sign-in rule trusts), and how the
+// signed-in account is read.
+type oauthProvider struct {
+	callbackPath string
+	name         string
+	method       string
+	fetch        userInfoFetcher
+}
+
+var (
+	googleProvider    = oauthProvider{googleCallbackPath, "Google OAuth", SignInGoogle, fetchGoogleUserInfo}
+	microsoftProvider = oauthProvider{microsoftCallbackPath, "Microsoft OAuth", SignInMicrosoft, fetchMicrosoftUserInfo}
+)
+
 // HandleGoogleCallback handles the OAuth callback from Google.
-func (h *Handler) HandleGoogleCallback(cfg *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
-	return h.oauthCallback(cfg, relay, googleCallbackPath, "Google OAuth", fetchGoogleUserInfo)
+func (h *Handler) HandleGoogleCallback(cfg func() *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
+	return h.oauthCallback(cfg, relay, googleProvider)
 }
 
 // HandleMicrosoftCallback handles the OAuth callback from Microsoft Entra ID.
-func (h *Handler) HandleMicrosoftCallback(cfg *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
-	return h.oauthCallback(cfg, relay, microsoftCallbackPath, "Microsoft OAuth", fetchMicrosoftUserInfo)
+func (h *Handler) HandleMicrosoftCallback(cfg func() *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
+	return h.oauthCallback(cfg, relay, microsoftProvider)
 }
 
 // oauthLogin is the provider-agnostic sign-in redirect: generate CSRF state
 // (optionally carrying an invite token, and this deployment's host when the
 // redirect URI belongs to another one), stash it in an HttpOnly cookie, and
 // bounce to the provider's consent page. 404s if the provider isn't configured.
-func (h *Handler) oauthLogin(cfg *oauth2.Config, relay OAuthRelay, providerName string) http.HandlerFunc {
+// source is read on each request: the setup page can add a provider.
+func (h *Handler) oauthLogin(source func() *oauth2.Config, relay OAuthRelay, providerName string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		cfg := source()
 		if cfg == nil {
 			httputil.NotFound(w, providerName)
 			return
@@ -118,8 +138,19 @@ func (h *Handler) oauthLogin(cfg *oauth2.Config, relay OAuthRelay, providerName 
 		}
 		state := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(stateBytes)
 
-		// If an invite token is present, encode it in the state
-		if inviteToken := r.URL.Query().Get("invite"); inviteToken != "" {
+		// An email change carries its purpose and user instead of an invite,
+		// and always lets the person pick the account.
+		var opts []oauth2.AuthCodeOption
+		if r.URL.Query().Get("purpose") == "email_change" {
+			prefix, refusal := h.emailChangeStateFor(r)
+			if refusal != "" {
+				http.Redirect(w, r, h.baseURL+refusal, http.StatusTemporaryRedirect)
+				return
+			}
+			state = prefix + state
+			opts = append(opts, oauth2.SetAuthURLParam("prompt", "select_account"))
+		} else if inviteToken := r.URL.Query().Get("invite"); inviteToken != "" {
+			// If an invite token is present, encode it in the state
 			state = state + ":" + inviteToken
 		}
 
@@ -130,16 +161,10 @@ func (h *Handler) oauthLogin(cfg *oauth2.Config, relay OAuthRelay, providerName 
 			state = stampStateHost(state, relay.selfHost())
 		}
 
-		http.SetCookie(w, &http.Cookie{
-			Name:     oauthStateCookie,
-			Value:    state,
-			Path:     "/",
-			MaxAge:   600, // 10 minutes
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-		})
+		h.setStateCookie(w, r, state, 600) // 10 minutes
+		h.rememberNext(w, r)
 
-		http.Redirect(w, r, cfg.AuthCodeURL(state), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, cfg.AuthCodeURL(state, opts...), http.StatusTemporaryRedirect)
 	}
 }
 
@@ -148,8 +173,10 @@ func (h *Handler) oauthLogin(cfg *oauth2.Config, relay OAuthRelay, providerName 
 // exchange the code, fetch the identity via the provider's fetcher, then run
 // the shared find-or-create-identity → materialize-memberships → land flow.
 // Only `fetch` differs between Google and Microsoft.
-func (h *Handler) oauthCallback(cfg *oauth2.Config, relay OAuthRelay, callbackPath, providerName string, fetch userInfoFetcher) http.HandlerFunc {
+func (h *Handler) oauthCallback(source func() *oauth2.Config, relay OAuthRelay, p oauthProvider) http.HandlerFunc {
+	callbackPath, providerName, method, fetch := p.callbackPath, p.name, p.method, p.fetch
 	return func(w http.ResponseWriter, r *http.Request) {
+		cfg := source()
 		if cfg == nil {
 			httputil.NotFound(w, providerName)
 			return
@@ -166,7 +193,7 @@ func (h *Handler) oauthCallback(cfg *oauth2.Config, relay OAuthRelay, callbackPa
 			if !ok {
 				logging.Warn(r.Context(), nil, "refused to relay OAuth callback to an unrecognized host", "oauth-relay-refused",
 					slog.String("oauth.relay_host", stateHost))
-				http.Redirect(w, r, h.baseURL+"/login?error=invalid_state", http.StatusTemporaryRedirect)
+				h.failSignIn(w, r, "invalid_state")
 				return
 			}
 			logging.Info(r.Context(), "relaying OAuth callback to the host that started the flow", "oauth-relay-forward",
@@ -178,21 +205,16 @@ func (h *Handler) oauthCallback(cfg *oauth2.Config, relay OAuthRelay, callbackPa
 		// Validate state
 		stateCookie, err := r.Cookie(oauthStateCookie)
 		if err != nil || stateCookie.Value == "" {
-			http.Redirect(w, r, h.baseURL+"/login?error=invalid_state", http.StatusTemporaryRedirect)
+			h.failSignIn(w, r, "invalid_state")
 			return
 		}
 		if stateParam != stateCookie.Value {
-			http.Redirect(w, r, h.baseURL+"/login?error=invalid_state", http.StatusTemporaryRedirect)
+			h.failSignIn(w, r, "invalid_state")
 			return
 		}
 
 		// Clear state cookie
-		http.SetCookie(w, &http.Cookie{
-			Name:   oauthStateCookie,
-			Value:  "",
-			Path:   "/",
-			MaxAge: -1,
-		})
+		h.setStateCookie(w, r, "", -1)
 
 		// Extract optional invite token from state
 		var inviteToken string
@@ -204,19 +226,30 @@ func (h *Handler) oauthCallback(cfg *oauth2.Config, relay OAuthRelay, callbackPa
 		code := r.URL.Query().Get("code")
 		oauthToken, err := cfg.Exchange(r.Context(), code)
 		if err != nil {
-			http.Redirect(w, r, h.baseURL+"/login?error=oauth_failed", http.StatusTemporaryRedirect)
+			h.failSignIn(w, r, "oauth_failed")
 			return
 		}
 
 		// Fetch user info from the provider
 		providerUser, err := fetch(r.Context(), cfg, oauthToken)
 		if err != nil {
-			http.Redirect(w, r, h.baseURL+"/login?error=oauth_failed", http.StatusTemporaryRedirect)
+			h.failSignIn(w, r, "oauth_failed")
 			return
 		}
 		// Normalize the email the provider returned — they typically lowercase
 		// already, but be defensive (and consistent with form-based login).
 		providerUser.Email = normalizeEmail(providerUser.Email)
+
+		if ec, ok := parseEmailChangeState(stateBody); ok {
+			h.finishEmailChangeOAuth(w, r, ec, providerUser.Email)
+			return
+		}
+
+		// First-run setup with this provider: the verified person becomes the
+		// owner of the first organization.
+		if h.finishSetupOAuth(w, r, method, providerUser) {
+			return
+		}
 
 		// An explicit invite link must be redeemed by the invited address: a
 		// forwarded or leaked link must never attach an org to a different
@@ -251,32 +284,33 @@ func (h *Handler) oauthCallback(cfg *oauth2.Config, relay OAuthRelay, callbackPa
 				Name:         name,
 			})
 			if cErr != nil {
-				http.Redirect(w, r, h.baseURL+"/login?error=create_failed", http.StatusTemporaryRedirect)
+				h.failSignIn(w, r, "create_failed")
 				return
 			}
 			userID = newUser.ID
 		default:
-			http.Redirect(w, r, h.baseURL+"/login?error=server_error", http.StatusTemporaryRedirect)
+			h.failSignIn(w, r, "server_error")
 			return
 		}
 
 		// Grant any org access the identity is entitled to (invites + domain).
-		h.materializeMemberships(r.Context(), userID, providerUser.Email, inviteToken)
+		h.signInMemberships(r.Context(), userID, providerUser.Email, inviteToken)
 
 		// Branch on how many orgs the identity can now enter.
-		token, redirect, err := h.tokenForLanding(r.Context(), userID)
+		token, redirect, err := h.tokenForLanding(r.Context(), userID, method)
 		if err != nil {
-			http.Redirect(w, r, h.baseURL+"/login?error=token_failed", http.StatusTemporaryRedirect)
+			h.failSignIn(w, r, "token_failed")
 			return
 		}
-		setTokenCookie(w, token)
-		http.Redirect(w, r, h.baseURL+redirect, http.StatusTemporaryRedirect)
+		h.setTokenCookie(w, r, token)
+		http.Redirect(w, r, h.baseURL+h.takeNext(w, r, redirect), http.StatusTemporaryRedirect)
 	}
 }
 
 // HandleDevLogin provides a one-click dev login, then runs the same
-// org-resolution as Google: 1 org → tenant token, else identity token + the
-// org list for the picker. DEV-ONLY (404 in prod).
+// org-resolution as Google: the org landingOrg names (the only one, or the one
+// entered last) → tenant token, else identity token + the org list for the
+// picker. DEV-ONLY (404 in prod).
 //
 // Optional JSON body (dev/test tooling):
 //   - {"email": "someone@x"} — dev-login AS an existing seeded identity (e.g. a
@@ -328,8 +362,8 @@ func (h *Handler) HandleDevLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		user = created
 	}
-	h.materializeMemberships(r.Context(), user.ID, user.Email, "")
-	h.respondLoggedIn(w, r.Context(), user)
+	h.signInMemberships(r.Context(), user.ID, user.Email, "")
+	h.respondLoggedIn(w, r, user, SignInPassword)
 }
 
 // devProvisionTenant creates a fresh tenant + owner identity (dev/test only)
@@ -380,7 +414,7 @@ func (h *Handler) devProvisionTenant(w http.ResponseWriter, r *http.Request, ema
 		return
 	}
 
-	token, err := GenerateToken(user.ID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
+	token, err := GenerateTokenSince(NewSession(SignInPassword), user.ID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
@@ -389,7 +423,7 @@ func (h *Handler) devProvisionTenant(w http.ResponseWriter, r *http.Request, ema
 		httputil.ServerError(w, "update", "user")
 		return
 	}
-	setTokenCookie(w, token)
+	h.setTokenCookie(w, r, token)
 	httputil.JSON(w, http.StatusOK, map[string]any{
 		"token":               token,
 		"needs_org_selection": false,
@@ -404,16 +438,50 @@ func (h *Handler) devProvisionTenant(w http.ResponseWriter, r *http.Request, ema
 }
 
 // HandleAuthConfig returns which auth methods are available (public endpoint).
-func (h *Handler) HandleAuthConfig(googleEnabled, microsoftEnabled bool) http.HandlerFunc {
+func (h *Handler) HandleAuthConfig() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		httputil.JSON(w, http.StatusOK, map[string]any{
-			"google_enabled":    googleEnabled,
-			"microsoft_enabled": microsoftEnabled,
+		papers, err := h.signupPapers(r.Context())
+		var coded httputil.CodedError
+		if errors.As(err, &coded) {
+			// A shared server waits for its list: no tick yet.
+			papers, err = nil, nil
+		}
+		if err != nil {
+			logging.Error(r.Context(), err, "papers check failed", "auth-config-papers-failed")
+			httputil.ServerError(w, "load", "sign-in options")
+			return
+		}
+		if papers == nil {
+			papers = []storeapi.Paper{}
+		}
+		setUp, err := h.queries.SetupDone(r.Context())
+		if err != nil {
+			logging.Error(r.Context(), err, "setup check failed", "auth-config-setup-check-failed")
+			httputil.ServerError(w, "load", "sign-in options")
+			return
+		}
+		resp := map[string]any{
+			"google_enabled":    h.oauth.Enabled(SignInGoogle),
+			"microsoft_enabled": h.oauth.Enabled(SignInMicrosoft),
 			"dev_login_enabled": h.devAutoLogin,
 			// Email+password login. Always on: password accounts are
 			// created via invites, which exist regardless of OAuth config.
 			"password_enabled": true,
-		})
+			// On a server we host and share, creating an organization ticks
+			// these papers; empty on any other server.
+			"papers": papers,
+			// The server is not set up yet: the sign-in page sends the
+			// visitor to the first-run setup page.
+			"setup_needed": !setUp,
+			// The region code of this hosted instance; "" on any other server.
+			"hosting_region": h.hostingRegion,
+			// The other hosted instances the sign-in page links to.
+			"hosting_instances": append([]config.HostingInstance{}, h.hostingOthers...),
+		}
+		if !setUp {
+			resp["setup_providers"] = h.setupProvidersView(r)
+		}
+		httputil.JSON(w, http.StatusOK, resp)
 	}
 }
 

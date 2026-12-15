@@ -21,6 +21,11 @@ export const OutcomeBlocked = "blocked";
  */
 export const OutcomeFailed = "failed";
 /**
+ * OutcomeHandedIn: a vendor's member handed the step in; it waits for
+ * the vendor's managers to deliver it.
+ */
+export const OutcomeHandedIn = "handed_in";
+/**
  * JobResult is what happened to one job.
  */
 export interface JobResult {

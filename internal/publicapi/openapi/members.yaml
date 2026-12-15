@@ -209,6 +209,146 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /members/{userID}/limits:
+    parameters:
+    - $ref: '#/components/parameters/UserID'
+    put:
+      operationId: setMemberLimits
+      summary: Set a member's steps and domains
+      description: |
+        Replaces the workflow steps and the Domain values a member may take
+        tasks in. An empty list means any. A task is refused to a member whose
+        list does not hold its step, or its project's Domain (a project with no
+        Domain fails any list that is not empty). Owners, admins and Project
+        managers are held to these limits too.
+      tags:
+      - Members
+      x-roles: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssigneeLimitsInput'
+      responses:
+        '200':
+          description: The member's limits as stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AssigneeLimits'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /vendor-orgs/{vendorID}/limits:
+    parameters:
+    - $ref: '#/components/parameters/VendorID'
+    put:
+      operationId: setVendorOrgLimits
+      summary: Set a vendor organization's steps and domains
+      description: |
+        Replaces the workflow steps and the Domain values one of your vendor
+        organizations may take tasks in. An empty list means any. Its admins
+        give their people only steps and domains you allow here.
+      tags:
+      - Members
+      x-roles: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssigneeLimitsInput'
+      responses:
+        '200':
+          description: The vendor organization's limits as stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AssigneeLimits'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /assign-candidates:
+    get:
+      operationId: listAssignCandidates
+      summary: List who may take tasks
+      description: |
+        Your members and vendor organizations, each with whether they may take
+        every one of the tasks and the reasons when not: no language pair for
+        the job (owners, admins and Project managers need none), a step not in
+        their steps, a Domain not in their domains. A vendor organization's
+        reasons may also note that none of its people has a task's pair
+        (`nobody_for_pair`); that note does not refuse it. Give `task_ids`, or
+        `step_definition_id` to judge a step's default on the steps alone.
+
+        With `task_ids`, the members come best match first: whoever may take
+        the tasks, then the better language pair fit, then a Domain in their
+        own domains, then Linguists, then whoever works on fewer jobs, then by
+        name. Whoever may not take the tasks comes last. Each member carries
+        the `signals` behind the order and the same as short notes in `match`.
+        Customers take no tasks and are not listed.
+      tags:
+      - Members
+      x-roles: *id002
+      parameters:
+      - name: task_ids
+        in: query
+        description: Up to 200 task ids (job step ids), comma-separated.
+        schema:
+          type: string
+      - name: step_definition_id
+        in: query
+        description: A step of the step library, instead of task_ids.
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Everyone a task may go to.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AssignCandidates'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 components:
   schemas:
     Member:
@@ -279,3 +419,157 @@ components:
         created_at:
           type: string
           format: date-time
+    LimitValue:
+      type: object
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: A step definition id, or a value id of the Domain label.
+        name:
+          type: string
+    AssigneeLimits:
+      type: object
+      required:
+      - steps
+      - domains
+      properties:
+        steps:
+          type: array
+          description: The allowed steps. Empty means any step.
+          items:
+            $ref: '#/components/schemas/LimitValue'
+        domains:
+          type: array
+          description: The allowed Domain values. Empty means any domain.
+          items:
+            $ref: '#/components/schemas/LimitValue'
+    AssigneeLimitsInput:
+      type: object
+      properties:
+        step_definition_ids:
+          type: array
+          description: Steps of your step library that a person works. Empty or left out means any step.
+          items:
+            type: integer
+            format: int64
+        domain_value_ids:
+          type: array
+          description: Values of your Domain label. Empty or left out means any domain.
+          items:
+            type: integer
+            format: int64
+    LimitReason:
+      type: object
+      required:
+      - code
+      - text
+      properties:
+        code:
+          type: string
+          enum:
+          - pair
+          - step
+          - domain
+          - nobody_for_pair
+        text:
+          type: string
+          description: Why, in words, such as "no en→de language pair".
+    AssignCandidate:
+      type: object
+      required:
+      - id
+      - name
+      - qualified
+      - reasons
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        language_pairs:
+          type: array
+          description: On a vendor organization, the pairs its people cover.
+          items:
+            type: object
+            required:
+            - source_lang
+            - target_lang
+            properties:
+              source_lang:
+                type: string
+              target_lang:
+                type: string
+        qualified:
+          type: boolean
+          description: Whether they may take every one of the tasks.
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/LimitReason'
+        signals:
+          $ref: '#/components/schemas/AssignSignals'
+        match:
+          type: array
+          description: |
+            The signals as short notes, for a member judged on tasks.
+          items:
+            type: string
+          example:
+          - en→de match
+          - 3 active jobs
+    AssignSignals:
+      type: object
+      description: |
+        How well a member fits the tasks. Sent for a member judged on tasks,
+        not on a step alone. With several tasks, `pair` and `domain` are the
+        weakest value across them.
+      required:
+      - pair
+      - domain
+      - active_jobs
+      properties:
+        pair:
+          type: string
+          description: |
+            `exact`: they have the job's language pair. `sublanguage`: they
+            have its languages in another locale (en→es for an en→es-ar job).
+            `unknown`: they have no language pairs. `none`: they have pairs,
+            none in the job's languages.
+          enum:
+          - exact
+          - sublanguage
+          - unknown
+          - none
+        domain:
+          type: string
+          description: |
+            `match`: their own domains hold the project's Domain. `unknown`:
+            they take any domain. `none`: their domains leave it out.
+          enum:
+          - match
+          - unknown
+          - none
+        active_jobs:
+          type: integer
+          description: Jobs whose current step is theirs and in progress.
+    AssignCandidates:
+      type: object
+      required:
+      - members
+      - vendor_orgs
+      properties:
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssignCandidate'
+        vendor_orgs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssignCandidate'

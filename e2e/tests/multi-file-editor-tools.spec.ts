@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { test, expect, type Page } from "@playwright/test";
 import { authHeaders, createIsolatedCATJob, login, seedDrafts, uploadFileViaAPI } from "./helpers";
 
@@ -13,6 +14,7 @@ interface Scope {
   projectId: number;
   jobA: number;
   jobB: number;
+  fileA: number;
   fileB: number;
   rowsA: Row[];
   rowsB: Row[];
@@ -40,7 +42,7 @@ async function openScope(page: Page, draftsA: string[], draftsB: string[]): Prom
     texts.length > 0 ? seedDrafts(page, job, texts, headers) : rows(page, job.jobId);
   const rowsA = await seed(a, draftsA);
   const rowsB = await seed({ jobId: b.id, fileId: b.file_id }, draftsB);
-  return { projectId: a.projectId, jobA: a.jobId, jobB: b.id, fileB: b.file_id, rowsA, rowsB };
+  return { projectId: a.projectId, jobA: a.jobId, jobB: b.id, fileA: a.fileId, fileB: b.file_id, rowsA, rowsB };
 }
 
 async function gotoScope(page: Page, s: Scope) {
@@ -82,7 +84,7 @@ test.describe("Multi-file editor tools", () => {
     profileId = null;
   });
 
-  test("Replace all changes both files", async ({ page }) => {
+  test("Replace all changes both files, and its Undo puts both back", async ({ page }) => {
     const s = await openScope(page, ["42 Artikel bestellen", "Datei speichern"], ["Knopf drücken", "Datei jetzt speichern"]);
     await gotoScope(page, s);
 
@@ -96,13 +98,28 @@ test.describe("Multi-file editor tools", () => {
 
     expect((await rows(page, s.jobA))[1].active_text).toBe("Akte speichern");
     expect((await rows(page, s.jobB))[1].active_text).toBe("Akte jetzt speichern");
+    // The Find text is also the grid's search, so the replaced rows no longer
+    // match it: clear it to see them.
+    await page.getByTestId("segment-filter-clear").click();
     await expect(rowCell(page, 3)).toContainText("Akte jetzt speichern");
+
+    // Each file's segments go back to that file.
+    const savedBack = (fileId: number) =>
+      page.waitForResponse(r => r.url().endsWith(`/files/${fileId}/translations/batch-draft`) && r.request().method() === "PUT");
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Replaced 2 occurrences in 2 segments" });
+    const [a, b] = await Promise.all([savedBack(s.fileA), savedBack(s.fileB), toast.getByRole("button", { name: "Undo" }).click()]);
+    expect(a.ok() && b.ok(), `batch draft: ${a.status()} ${b.status()}`).toBe(true);
+    await expect(page.getByText("Reverted 2 segments.")).toBeVisible();
+
+    expect((await rows(page, s.jobA))[1].active_text).toBe("Datei speichern");
+    expect((await rows(page, s.jobB))[1].active_text).toBe("Datei jetzt speichern");
+    await expect(rowCell(page, 3)).toContainText("Datei jetzt speichern");
   });
 
-  test("Run QA shows findings in both files", async ({ page }) => {
+  /** Two files with one number finding each: A's first row drops the 42, B's
+   *  first row adds a 3; a profile with the number check only. */
+  async function openScopeWithNumberFindings(page: Page): Promise<Scope> {
     const s = await openScope(page, ["Artikel bestellen", "Datei speichern"], ["Knopf 3 drücken", "Datei jetzt speichern"]);
-    // A profile with the number check only: A's first row drops the 42, B's
-    // first row adds a 3.
     const created = await page.request.post(`/api/qa-profiles`, { headers, data: { name: `mft-qa-${Date.now()}` } });
     expect(created.ok()).toBe(true);
     profileId = (await created.json()).data.id;
@@ -111,19 +128,47 @@ test.describe("Multi-file editor tools", () => {
     })).ok()).toBe(true);
     expect((await page.request.patch(`/api/projects/${s.projectId}/settings`, { headers, data: { qa_profile_id: profileId } })).ok()).toBe(true);
     await gotoScope(page, s);
+    return s;
+  }
+
+  test("Run QA shows findings in both files", async ({ page }) => {
+    const s = await openScopeWithNumberFindings(page);
 
     const run = page.waitForResponse(r => r.url().includes(`/api/projects/${s.projectId}/editor/run-qa`) && r.request().method() === "POST");
     await page.getByTestId("run-qa-btn").click();
-    const outcomes = ((await (await run).json()).data as { job_id: number; outcome: string; issues: number }[]);
+    const outcomes = ((await (await run).json()).data as { job_id: number; outcome: string; issues: number; excluded: number }[]);
     expect(outcomes).toEqual([
-      { job_id: s.jobA, outcome: "done", issues: 1 },
-      { job_id: s.jobB, outcome: "done", issues: 1 },
+      { job_id: s.jobA, outcome: "done", issues: 1, excluded: 0 },
+      { job_id: s.jobB, outcome: "done", issues: 1, excluded: 0 },
     ]);
     await expect(page.getByTestId("run-qa-btn")).toHaveText("QA (2)");
     // A dot on the first row of each file.
     await expect(page.locator('[data-segment-idx="0"] [data-testid="qa-issue-badge"]')).toBeVisible();
     await expect(page.locator('[data-segment-idx="2"] [data-testid="qa-issue-badge"]')).toBeVisible();
     await expect(page.locator('[data-segment-idx="1"] [data-testid="qa-issue-badge"]')).toHaveCount(0);
+  });
+
+  test("QA report runs QA, then downloads one page with both files", async ({ page }) => {
+    const s = await openScopeWithNumberFindings(page);
+
+    // The export sits behind the Run QA split button's chevron.
+    await page.getByTestId("qa-menu-btn").click();
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("export-qa-report-item").click()]);
+    expect(download.suggestedFilename()).toMatch(/^QA report - .+ - de\.html$/);
+    const html = await readFile(await download.path(), "utf8");
+    // Both files' sections, in editor order, each with its finding.
+    const a = html.indexOf(`data-file="mft-a-`), b = html.indexOf(`data-file="mft-b-`);
+    expect(a).toBeGreaterThan(-1);
+    expect(b).toBeGreaterThan(a);
+    for (const section of [html.slice(a, b), html.slice(b)]) {
+      expect(section).toMatch(/data-check="number_\w+" data-status="active"/);
+    }
+    expect(html).toContain(`data-stat="error">1<`); // the dropped 42
+    expect(html).toContain(`data-stat="warning">1<`); // the added 3
+    expect(html).toContain("4 segments checked, 2 with no open issues");
+    // The run behind the report also refreshed the editor's findings.
+    await expect(page.getByTestId("run-qa-btn")).toHaveText("QA (2)");
+    await expect(page.getByText("QA report downloaded.")).toBeVisible();
   });
 
   test("spell check fixes a word in the second file", async ({ page }) => {

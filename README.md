@@ -19,34 +19,31 @@ OpenLoc is a TMS for localization teams that work with AI. It holds your project
 - **Frontend:** React + Vite + TypeScript + Tailwind CSS
 - **File storage:** S3-compatible (SeaweedFS for dev)
 - **Background jobs:** asynq (Redis-based)
-- **MT engines:** Pluggable — DeepL, Google Translate, LibreTranslate
+- **MT engines:** Pluggable — DeepL, Google Translate
 - **Quality:** AI quality checks and post-editing through your own prompts
 - **Document parsing:** Python sidecar (FastAPI) for DOCX/PDF — all other formats parsed natively in Go
 
 ## Quick start with Docker
 
 Everything runs in containers on one machine: the app, Postgres, Redis, file
-storage (SeaweedFS) and the DOCX/PDF parser. In short:
+storage (SeaweedFS) and the DOCX/PDF parser. In short, for a release:
 
 ```bash
-cd deploy
-cp env.example .env              # fill in every CHANGE_ME
-docker compose up -d --build
-read -rs OWNER_PASSWORD && export OWNER_PASSWORD
-docker compose run --rm -e OWNER_PASSWORD app \
-  ./server create-org --name "Acme" --owner-email you@example.com
+git clone https://github.com/modelfront/openloc.git && cd openloc
+git checkout vX.Y.Z              # the release you want
+make selfhost
 ```
 
-Replace `JWT_SECRET` before the first start (`openssl rand -hex 32`): with the
-`CHANGE_ME` default the app refuses to start and keeps restarting.
-
-Then sign in at http://localhost:8080. The full guide, with published images,
-optional services, upgrades, backups and troubleshooting, is
-[deploy/README.md](deploy/README.md).
+`make selfhost` creates `deploy/.env` with new secrets, starts the release's
+published images and prints the command that creates your organization and its
+owner. On a checkout that is not a release tag, it builds the images from the
+code instead. Then sign in at http://localhost:8080. The full guide, with the
+steps by hand, optional services, email, upgrades, backups and troubleshooting,
+is [deploy/README.md](deploy/README.md).
 
 ## Development
 
-To run OpenLoc from source, see [docs/development.md](docs/development.md): prerequisites, setup, the parser sidecar, useful commands and environment variables.
+To work on OpenLoc's code, see [docs/development.md](docs/development.md): prerequisites, setup, the parser sidecar, useful commands and environment variables.
 
 ## Organizations
 
@@ -60,7 +57,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, the project
 ## Docs
 
 - [docs.openloc.com](https://docs.openloc.com) — the user guide: every feature, step by step
-- [developer.openloc.com](https://developer.openloc.com) — the API reference and guides for the customer API (`/api/v1`)
+- [developers.openloc.com](https://developers.openloc.com) — the API reference and guides for the customer API (`/api/v1`)
 - [`docs/development.md`](docs/development.md) — running OpenLoc from source: setup, commands, environment variables
 - [`docs/architecture.md`](docs/architecture.md) — Mermaid diagrams: system overview, pipeline, ER diagram, pages
 - [`docs/testing.md`](docs/testing.md) — how the test suites are organized and how to run them

@@ -122,7 +122,7 @@ func TestIntegrationTourSpeechNeedsTheTenantsOpenAIKey(t *testing.T) {
 	}
 
 	// Tenant B's OpenAI key does not give tenant A a voice.
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantB.ID, "openai", "Default", f.cipher, srv.URL)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantB.ID, "openai", "Default", f.cipher, srv.URL)
 	if speechAvailable(t, f, f.tenantA.ID) {
 		t.Fatal("tenant A got a voice from tenant B's key")
 	}
@@ -131,7 +131,7 @@ func TestIntegrationTourSpeechNeedsTheTenantsOpenAIKey(t *testing.T) {
 	}
 
 	// Azure serves speech on a per-deployment path this call does not build.
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantA.ID, "openai", "Azure", f.cipher, "https://acme.openai.azure.com")
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "openai", "Azure", f.cipher, "https://acme.openai.azure.com")
 	if speechAvailable(t, f, f.tenantA.ID) {
 		t.Fatal("voice offered on an Azure endpoint")
 	}
@@ -147,7 +147,7 @@ func TestIntegrationTourSpeechCachesOnlySavedSteps(t *testing.T) {
 	fake := &fakeSpeech{}
 	srv := fake.serve(t)
 	f.handler.SetTrustedSpeechBase(srv.URL)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, srv.URL)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, srv.URL)
 	// A job to open, so the editor tour's steps are not left out.
 	testutil.SeedJob(t, f.q, testutil.SeedFile(t, f.q, f.project.ID, "doc.docx", db.FileFormatDocx).ID, "de")
 
@@ -184,7 +184,7 @@ func TestIntegrationTourSpeechRejectsBadInputAndReportsProviderErrors(t *testing
 	f := newChatFixture(t, nil)
 	fake := &fakeSpeech{}
 	srv := fake.serve(t)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, srv.URL)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, srv.URL)
 
 	long := make([]byte, 401)
 	for i := range long {
@@ -245,8 +245,8 @@ func TestIntegrationTourSpeechSharedCacheIgnoresCustomEndpoints(t *testing.T) {
 	openai, openaiCalls := fakeSpeechSaying(t, "OPENAI")
 	own, _ := fakeSpeechSaying(t, "PLANTED")
 	f.handler.SetTrustedSpeechBase(openai.URL)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, openai.URL)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantB.ID, "openai", "Default", f.cipher, own.URL)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, openai.URL)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantB.ID, "openai", "Default", f.cipher, own.URL)
 
 	body, say := savedStepWithSay(t, f)
 	rec := f.do(t, "POST", "/api/chat/speech", speechBody(body, say), f.ownerB, f.tenantB.ID)
@@ -268,7 +268,7 @@ func TestIntegrationTourSpeechInTheDemoUsesTheVisitorsOrgKey(t *testing.T) {
 	f := newChatFixture(t, nil)
 	fake := &fakeSpeech{}
 	srv := fake.serve(t)
-	testutil.SeedAIVendorTokenBase(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, srv.URL)
+	testutil.SeedAIAssistantToken(t, f.q, f.tenantA.ID, "openai", "Default", f.cipher, srv.URL)
 	visit := func(realTenantID int64, method, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/chat/speech", strings.NewReader(body))
 		req = req.WithContext(auth.WithClaims(req.Context(), &auth.Claims{

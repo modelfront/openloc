@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -29,7 +30,7 @@ func TestIntegrationMTPhase_EmitsHistoryAndUpdatesLineage(t *testing.T) {
 	// entries (so TM phase skips and MT actually fires).
 	tenantID, fileID, _ := seedTranslateContext(t, q, []string{"Hello world"})
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("TranslateFile (MT-only): %v", err)
 	}

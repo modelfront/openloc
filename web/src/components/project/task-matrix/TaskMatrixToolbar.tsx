@@ -7,9 +7,10 @@
 // right away, and clearing a value — its ×, or "All" — takes the chip off.
 // The expanded view shows every chip, always, with neither icon nor ×.
 
+import { useTaskStateView } from './task-state-display'
 import { useMemo, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Maximize2, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 
 import type { ProjectTask } from '@/api'
 import { cn } from '@/lib/utils'
@@ -18,18 +19,19 @@ import {
   DUE_FILTERS,
   DUE_FILTER_LABELS,
   TASK_FILTERS,
-  TASK_STATES,
-  TASK_STATE_DISPLAY,
   parseTaskMatrixFilters,
+  taskAssigneeKey,
+  taskAssigneeName,
+  type AssigneeKey,
   type TaskFilterKey,
   type TaskMatrix,
   type TaskState,
 } from '@/lib/task-matrix'
 import { AddFilterMenu, FilterChip, FilterOption } from '@/components/list'
 import { useUrlParamSetters } from '@/hooks/useUrlParamSetters'
-import { Button } from '@/components/ui/button'
+import { ExpandButton } from '@/components/ui/expand-button'
 import { Input } from '@/components/ui/input'
-import { formatDate } from '@/utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { TaskStateChip } from './TaskStateChip'
 
 export interface TaskMatrixFile {
@@ -59,13 +61,16 @@ export function TaskMatrixToolbar({ matrix, tasks, targets, files, onExpand, ful
   const filters = useMemo(() => parseTaskMatrixFilters(params), [params])
 
   const assignees = useMemo(() => {
-    const byId = new Map<number, string>()
-    for (const t of tasks) if (t.assigned_to != null) byId.set(t.assigned_to, t.assignee_name ?? `User ${t.assigned_to}`)
-    return [...byId].sort((a, b) => a[1].localeCompare(b[1]))
+    const byKey = new Map<AssigneeKey, string>()
+    for (const t of tasks) {
+      const key = taskAssigneeKey(t)
+      if (key != null) byKey.set(key, taskAssigneeName(t))
+    }
+    return [...byKey].sort((a, b) => a[1].localeCompare(b[1]))
   }, [tasks])
 
   const stateCounts = useMemo(() => {
-    const counts: Record<TaskState, number> = { not_started: 0, in_progress: 0, completed: 0, error: 0 }
+    const counts: Record<TaskState, number> = { not_started: 0, in_progress: 0, handed_in: 0, completed: 0, error: 0 }
     for (const r of matrix.rows) for (const c of Object.values(r.cells)) for (const t of c?.tasks ?? []) counts[t.state]++
     return counts
   }, [matrix])
@@ -94,7 +99,8 @@ export function TaskMatrixToolbar({ matrix, tasks, targets, files, onExpand, ful
   const shown = fullScreen ? available : available.filter(isSet)
   // The states the legend and the Status filter offer: the page leaves Not
   // started out, the expanded view has every state.
-  const states = fullScreen ? TASK_STATES : TASK_STATES.filter(s => s !== 'not_started')
+  const { display, states: offered } = useTaskStateView()
+  const states = fullScreen ? offered : offered.filter(s => s !== 'not_started')
   // A legend chip toggles the Status filter to its state; set, it is what
   // puts the Status chip on the page's bar.
   const toggleState = (state: TaskState) => setParam('task_status', filters.state === state ? null : state)
@@ -110,11 +116,11 @@ export function TaskMatrixToolbar({ matrix, tasks, targets, files, onExpand, ful
     state: {
       testId: 'task-filter-status',
       searchable: false,
-      value: filters.state ? TASK_STATE_DISPLAY[filters.state].label : null,
+      value: filters.state ? display[filters.state].label : null,
       options: close => (
         <>
           {option(!filters.state, 'task_status', null, close, 'All')}
-          {states.map(s => option(filters.state === s, 'task_status', s, close, TASK_STATE_DISPLAY[s].label, s))}
+          {states.map(s => option(filters.state === s, 'task_status', s, close, display[s].label, s))}
         </>
       ),
     },
@@ -128,7 +134,7 @@ export function TaskMatrixToolbar({ matrix, tasks, targets, files, onExpand, ful
             <span className="flex min-w-0 items-baseline justify-between gap-3">
               <span className="truncate">{f.name}</span>
               {/* Names repeat across uploads; the date tells them apart. */}
-              <span className="shrink-0 text-xs text-gray-400 dark:text-gray-500">{formatDate(f.uploadedAt)}</span>
+              <span className="shrink-0 text-xs text-gray-400 dark:text-gray-500">{formatRecent(f.uploadedAt)}</span>
             </span>
           ), f.id, f.name))}
         </>
@@ -191,16 +197,7 @@ export function TaskMatrixToolbar({ matrix, tasks, targets, files, onExpand, ful
     </>
   )
   const expandButton = onExpand && (
-    <Button
-      variant="outline"
-      size="sm"
-      className="ml-auto"
-      onClick={onExpand}
-      startIcon={<Maximize2 className="size-3.5" />}
-      data-testid="task-matrix-expand"
-    >
-      Expand
-    </Button>
+    <ExpandButton className="ml-auto" onClick={onExpand} data-testid="task-matrix-expand" />
   )
 
   return (

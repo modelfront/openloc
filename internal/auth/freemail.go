@@ -37,6 +37,16 @@ var freeEmailDomains = map[string]bool{
 	"fastmail.com":    true,
 	"hey.com":         true,
 	"tutanota.com":    true,
+	"gmx.de":          true,
+	"web.de":          true,
+	"t-online.de":     true,
+	"hotmail.de":      true,
+	"hotmail.fr":      true,
+	"outlook.de":      true,
+	"outlook.fr":      true,
+	"yahoo.de":        true,
+	"yahoo.fr":        true,
+	"mail.ru":         true,
 }
 
 // IsFreeEmailDomain reports whether a domain belongs to a public/personal email

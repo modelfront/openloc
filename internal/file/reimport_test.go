@@ -16,6 +16,7 @@ import (
 	"openloc/internal/file"
 	"openloc/internal/parser"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // reimportFixtureRow is a one-line spec for a (segment, translation) pair to
@@ -40,6 +41,16 @@ type reimportFixture struct {
 	TargetTag         string
 	// SegmentKey → translation_id, so tests can assert per-key state cheaply.
 	TranslationByKey map[string]int64
+}
+
+// request is a re-import by the fixture's admin into its primary target,
+// with the audit fields an applied run needs; tests set what they vary.
+func (fx reimportFixture) request(incoming ...parser.Segment) file.ReimportRequest {
+	return file.ReimportRequest{
+		FileID: fx.FileID, TargetLanguage: fx.TargetTag, IncomingSegments: incoming,
+		EditedBy: fx.AdminID, ProjectID: fx.ProjectID, TenantID: fx.TenantID,
+		FileName: "test.xliff", ActorName: "admin@test.com",
+	}
 }
 
 // seedReimportFixture builds a tenant + admin user + member user + project +
@@ -164,6 +175,20 @@ func loadTranslation(t *testing.T, pool *pgxpool.Pool, id int64) translationStat
 	return s
 }
 
+// reimportEvent reads the file's file.reimported project event: it decodes the
+// details into details and returns the actor and the raw details.
+func reimportEvent(t *testing.T, pool *pgxpool.Pool, fileID int64, details any) (actorID *int64, raw []byte) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(),
+		`SELECT actor_id, details FROM project_events WHERE file_id = $1 AND event_type = 'file.reimported'`, fileID).Scan(&actorID, &raw); err != nil {
+		t.Fatalf("read event: %v", err)
+	}
+	if err := json.Unmarshal(raw, details); err != nil {
+		t.Fatalf("decode event details: %v", err)
+	}
+	return actorID, raw
+}
+
 // reimportPath returns the route URL for a fixture's file + lang.
 func reimportPath(fileID int64, lang, dryRun, force string) string {
 	q := "?lang=" + lang
@@ -217,7 +242,7 @@ func TestIntegrationReimportXLIFF_HappyPath_AdminApply(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportHappy", "FrJob", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -266,7 +291,7 @@ func TestIntegrationReimportXLIFF_DryRun_DoesNotWrite(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	fx := seedReimportFixture(t, pool, q, "ReimportDryRun", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
 	})
@@ -300,7 +325,7 @@ func TestIntegrationReimportXLIFF_DryRun_DoesNotWrite(t *testing.T) {
 func TestIntegrationReimportXLIFF_LockedSkipped(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportLocked", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", ActiveText: "OldValue", Status: db.TranslationStatusNeedsReview, Locked: true},
@@ -340,7 +365,7 @@ func TestIntegrationReimportXLIFF_LockedSkipped(t *testing.T) {
 func TestIntegrationReimportXLIFF_ApprovedRequiresForce(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportApproved", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", ActiveText: "Bonjour", Status: db.TranslationStatusApproved},
@@ -385,7 +410,7 @@ func TestIntegrationReimportXLIFF_EmptyTargetIsNoop(t *testing.T) {
 	// R4: empty <target/> in the upload must NOT wipe the row.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportEmpty", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", ActiveText: "Bonjour", Status: db.TranslationStatusApproved},
@@ -409,7 +434,7 @@ func TestIntegrationReimportXLIFF_EmptyTargetIsNoop(t *testing.T) {
 func TestIntegrationReimportXLIFF_ExtraAndMissing(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportEM", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -434,7 +459,7 @@ func TestIntegrationReimportXLIFF_ExtraAndMissing(t *testing.T) {
 func TestIntegrationReimportXLIFF_CrossTenant_NotFound(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A owns the file.
 	fxA := seedReimportFixture(t, pool, q, "ReimportTA", "PA", []string{"fr"}, "fr", []reimportFixtureRow{
@@ -462,7 +487,7 @@ func TestIntegrationReimportXLIFF_CrossTenant_NotFound(t *testing.T) {
 func TestIntegrationReimportXLIFF_RoleAccess(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	cases := []struct {
 		name       string
@@ -509,7 +534,7 @@ func TestIntegrationReimportXLIFF_RoleAccess(t *testing.T) {
 func TestIntegrationReimportXLIFF_NonXLIFFFormat_BadRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportFmt", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -523,7 +548,7 @@ func TestIntegrationReimportXLIFF_NonXLIFFFormat_BadRequest(t *testing.T) {
 func TestIntegrationReimportXLIFF_LangNotInProject_BadRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportLang", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -538,7 +563,7 @@ func TestIntegrationReimportXLIFF_LangNotInProject_BadRequest(t *testing.T) {
 func TestIntegrationReimportXLIFF_MissingLangParam_BadRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportNoLang", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -556,7 +581,7 @@ func TestIntegrationReimportXLIFF_LangParamIsCaseInsensitive(t *testing.T) {
 	// normalized "fr" entry, not 400 with "not in target_languages."
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportLangCase", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -579,7 +604,7 @@ func TestIntegrationReimportXLIFF_DuplicateKeys_BadRequest(t *testing.T) {
 	// occurrence — the worst possible failure for round-trip. Reject with 400.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportDup", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -607,7 +632,7 @@ func TestIntegrationReimportXLIFF_LangParamTooLong_BadRequest(t *testing.T) {
 	// echoing the raw input in either response or log.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportLangTooLong", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -631,7 +656,7 @@ func TestIntegrationReimportXLIFF_XLIFFTargetLanguageMismatch_BadRequest(t *test
 	// in the French translations. Architecture spec §E required a cross-check.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportLangMismatch", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -656,7 +681,7 @@ func TestIntegrationReimportXLIFF_RichTextRoundTrip(t *testing.T) {
 	// plain one.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportRich", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello world", Status: db.TranslationStatusNeedsReview},
@@ -698,7 +723,7 @@ func TestIntegrationReimportXLIFF_RevisionLock_MatchingPasses(t *testing.T) {
 	// false-positive when nothing has changed.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportRevOK", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -725,7 +750,7 @@ func TestIntegrationReimportXLIFF_RevisionLock_MismatchReturns409(t *testing.T) 
 	// C: stale `?revision=` returns 409 with current revision in body.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportRev409", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -755,7 +780,7 @@ func TestIntegrationReimportXLIFF_RevisionLock_MismatchReturns409(t *testing.T) 
 func TestIntegrationReimportXLIFF_RevisionLock_BadFormatReturns400(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	fx := seedReimportFixture(t, pool, q, "ReimportRevBad", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
 	})
@@ -767,10 +792,11 @@ func TestIntegrationReimportXLIFF_RevisionLock_BadFormatReturns400(t *testing.T)
 
 func TestIntegrationReimportXLIFF_RenumberedIDsDoNotMatch(t *testing.T) {
 	// Segments match by trans-unit id only: an XLIFF whose ids an external
-	// tool renumbered writes nothing, even though every source is unchanged.
+	// tool renumbered matches nothing, even though every source is unchanged,
+	// so it is refused with the reason instead of reporting 0 updates.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportSrc", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "old-1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -783,10 +809,9 @@ func TestIntegrationReimportXLIFF_RenumberedIDsDoNotMatch(t *testing.T) {
 
 	rec := testutil.DoFileUploadWithRole(t, router, reimportPath(fx.FileID, fx.TargetTag, "", ""),
 		"reimport.xliff", xliff, fx.AdminID, fx.TenantID, "admin")
-	testutil.AssertStatus(t, rec, http.StatusOK)
-	res := decodeReimportResult(t, rec.Body.Bytes())
-	if res.Data.Updated != 0 || res.Data.MissingFromUpload != 2 || res.Data.ExtraInUpload != 2 {
-		t.Fatalf("want 0/2/2 updated/missing/extra, got %+v", res.Data)
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "None of the segments in the file are in") {
+		t.Errorf("want the no-match reason, got %s", body)
 	}
 	if st := loadTranslation(t, pool, fx.TranslationByKey["old-1"]); st.ActiveText == "Bonjour" {
 		t.Error("old-1 took the renumbered unit's target")
@@ -813,13 +838,13 @@ func TestIntegrationReimportXLIFF_TxAtomicity_FKViolationRollsBackAll(t *testing
 	// a deliberately-invalid EditedBy. (The handler always uses a real JWT
 	// user ID, so this path can't be exercised end-to-end.)
 	const phantomUserID = int64(9_999_999)
-	_, err := file.ReimportXLIFF(context.Background(), pool, file.ReimportXLIFFRequest{
+	_, err := file.Reimport(context.Background(), pool, file.ReimportRequest{
 		FileID:         fx.FileID,
 		TargetLanguage: "fr",
 		IncomingSegments: []parser.Segment{
-			{Key: "u1", Target: "Bonjour"},
-			{Key: "u2", Target: "Au revoir"},
-			{Key: "u3", Target: "Monde"},
+			{Key: "u1", Text: "Hello", Target: "Bonjour"},
+			{Key: "u2", Text: "Goodbye", Target: "Au revoir"},
+			{Key: "u3", Text: "World", Target: "Monde"},
 		},
 		EditedBy: phantomUserID,
 		DryRun:   false,
@@ -859,7 +884,7 @@ func TestIntegrationReimportXLIFF_HardCap_TooManySegments(t *testing.T) {
 	// DB work.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportCap", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -899,7 +924,7 @@ func TestIntegrationReimportXLIFF_KeysTruncatedAt100(t *testing.T) {
 	}
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Seed 150 approved rows. Re-import with 150 different targets. Without
 	// force, all 150 are skipped_approved; the keys list should be capped at
@@ -951,7 +976,7 @@ func TestIntegrationReimportXLIFF_ProjectEventOnApply(t *testing.T) {
 	// with the admin who ran it and the report counts.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportEvent", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -966,15 +991,7 @@ func TestIntegrationReimportXLIFF_ProjectEventOnApply(t *testing.T) {
 		"reimport.xliff", xliff, fx.AdminID, fx.TenantID, "admin")
 	testutil.AssertStatus(t, rec, http.StatusOK)
 
-	var (
-		count   int
-		actorID *int64
-		details struct {
-			TargetLanguage string `json:"target_language"`
-			Updated        int    `json:"updated"`
-		}
-		raw []byte
-	)
+	var count int
 	if err := pool.QueryRow(context.Background(),
 		`SELECT count(*) FROM project_events WHERE file_id = $1 AND event_type = 'file.reimported'`, fx.FileID).Scan(&count); err != nil {
 		t.Fatalf("count events: %v", err)
@@ -982,13 +999,11 @@ func TestIntegrationReimportXLIFF_ProjectEventOnApply(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("want 1 file.reimported event, got %d", count)
 	}
-	if err := pool.QueryRow(context.Background(),
-		`SELECT actor_id, details FROM project_events WHERE file_id = $1 AND event_type = 'file.reimported'`, fx.FileID).Scan(&actorID, &raw); err != nil {
-		t.Fatalf("read event: %v", err)
+	var details struct {
+		TargetLanguage string `json:"target_language"`
+		Updated        int    `json:"updated"`
 	}
-	if err := json.Unmarshal(raw, &details); err != nil {
-		t.Fatalf("decode details: %v", err)
-	}
+	actorID, _ := reimportEvent(t, pool, fx.FileID, &details)
 	if actorID == nil || *actorID != fx.AdminID {
 		t.Errorf("actor_id: want admin %d, got %v", fx.AdminID, actorID)
 	}
@@ -1001,7 +1016,7 @@ func TestIntegrationReimportXLIFF_NoProjectEventOnDryRun(t *testing.T) {
 	// A preview changes nothing, so it records nothing.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportEventDry", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -1028,7 +1043,7 @@ func TestIntegrationReimportXLIFF_Idempotent_SecondRunIsAllNoop(t *testing.T) {
 	// no-change detection.
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportIdem", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -1071,7 +1086,7 @@ func TestIntegrationReimportXLIFF_DropsStaleQAFindings(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportQA", "FrJob", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", Status: db.TranslationStatusNeedsReview},
@@ -1101,7 +1116,7 @@ func TestIntegrationReimportXLIFF_DropsStaleQAFindings(t *testing.T) {
 func TestIntegrationReimportXLIFF_HeldSkipped(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	fx := seedReimportFixture(t, pool, q, "ReimportHeld", "P", []string{"fr"}, "fr", []reimportFixtureRow{
 		{Key: "u1", SourceText: "Hello", ActiveText: "OldValue", Status: db.TranslationStatusNeedsReview},
@@ -1154,19 +1169,16 @@ func TestIntegrationReimportXLIFF_HoldTakenDuringImportSkipsTheRow(t *testing.T)
 	})
 	job := testutil.SeedJob(t, q, fx.FileID, "fr")
 	seedQAFinding(t, q, fx, "u1", "u2")
-	res, err := file.ReimportXLIFF(ctx, pool, file.ReimportXLIFFRequest{
-		FileID: fx.FileID, TargetLanguage: "fr", EditedBy: fx.AdminID,
-		ProjectID: fx.ProjectID, TenantID: fx.TenantID, FileName: "test.xliff", ActorEmail: "admin@test.com",
-		IncomingSegments: []parser.Segment{
-			{Key: "u1", Text: "Hello", Target: "NewValue"},
-			{Key: "u2", Text: "Goodbye", Target: "Au revoir"},
-		},
-		// Commits on its own connection, after the diff and before the writes.
-		BeforeWrite: func(context.Context, pgx.Tx) error {
-			holdRow(t, q, fx, job.ID, "u1", fx.MemberID)
-			return nil
-		},
-	})
+	req := fx.request(
+		parser.Segment{Key: "u1", Text: "Hello", Target: "NewValue"},
+		parser.Segment{Key: "u2", Text: "Goodbye", Target: "Au revoir"},
+	)
+	// Commits on its own connection, after the diff and before the writes.
+	req.BeforeWrite = func(context.Context, pgx.Tx) error {
+		holdRow(t, q, fx, job.ID, "u1", fx.MemberID)
+		return nil
+	}
+	res, err := file.Reimport(ctx, pool, req)
 	if err != nil {
 		t.Fatal(err)
 	}

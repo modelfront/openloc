@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { getSeedTemplateMTRouter, login, openJob } from "./helpers";
+import { getSeedTemplateMTRouter, login, openJob, seededMockEngineRow } from "./helpers";
 
 test.describe("Main Navigation", () => {
   test.beforeEach(async ({ page }) => {
@@ -29,7 +29,7 @@ test.describe("Main Navigation", () => {
     await expect(page.getByTestId(`mt-router-${seedRouter.id}`)).toContainText(seedRouter.name);
     await page.getByRole("link", { name: /^Engines$/ }).click();
     await expect(page).toHaveURL(/\/mt\/engines$/);
-    await expect(page.getByText(/libretranslate/i).first()).toBeVisible();
+    await expect(await seededMockEngineRow(page)).toBeVisible();
   });
 
   test("left nav rail collapses from its brand row on any page and stays collapsed across pages", async ({ page }) => {
@@ -85,31 +85,13 @@ test.describe("Main Navigation", () => {
     }
   });
 
-  test("account dropdown shows Settings, Organization settings, Sign out", async ({
-    page,
-  }) => {
-    // Open Account dropdown
+  test("account dropdown lists its items and navigates to Settings page", async ({ page }) => {
     await page.getByRole("button", { name: /account/i }).click();
-
-    // All menu items should be visible. The account menu is a DropdownMenu, so
-    // its entries are `menuitem` roles (not buttons) — the "Account" trigger
-    // itself stays a button.
-    await expect(
-      page.getByRole("menuitem", { name: /^settings$/i })
-    ).toBeVisible();
-    await expect(
-      page.getByRole("menuitem", { name: /organization settings/i })
-    ).toBeVisible();
-    await expect(
-      page.getByRole("menuitem", { name: /ai settings/i })
-    ).toBeVisible();
-    await expect(
-      page.getByRole("menuitem", { name: /sign out/i })
-    ).toBeVisible();
-  });
-
-  test("account dropdown navigates to Settings page", async ({ page }) => {
-    await page.getByRole("button", { name: /account/i }).click();
+    // The account menu is a DropdownMenu: its entries are `menuitem` roles.
+    await expect(page.getByRole("menuitem", { name: /^settings$/i })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /organization settings/i })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /mcp settings/i })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /sign out/i })).toBeVisible();
     await page.getByRole("menuitem", { name: /^settings$/i }).click();
     await expect(page).toHaveURL(/\/settings/);
     await expect(
@@ -117,44 +99,37 @@ test.describe("Main Navigation", () => {
     ).toBeVisible();
   });
 
-  test("account dropdown navigates to Organization settings", async ({
-    page,
-  }) => {
+  // MCP settings holds only the AI tool tiles and Connections: provider keys live on
+  // Integrations, personal access keys on the API page.
+  test("account dropdown navigates to MCP settings", async ({ page }) => {
     await page.getByRole("button", { name: /account/i }).click();
-    await page.getByRole("menuitem", { name: /organization settings/i }).click();
-    await expect(page).toHaveURL(/\/org/);
+    await page.getByRole("menuitem", { name: /mcp settings/i }).click();
+    await expect(page).toHaveURL(/\/mcp-settings$/);
     await expect(
-      page.getByRole("heading", { name: /organization/i })
+      page.getByRole("heading", { name: /^mcp settings$/i })
     ).toBeVisible();
-  });
-
-  // AI settings is its own admin page. The dropdown entry is the only nav
-  // route to it, so it's the thing worth asserting.
-  test("account dropdown navigates to AI settings", async ({ page }) => {
-    await page.getByRole("button", { name: /account/i }).click();
-    await page.getByRole("menuitem", { name: /ai settings/i }).click();
-    await expect(page).toHaveURL(/\/ai-settings/);
-    await expect(
-      page.getByRole("heading", { name: /^ai settings$/i })
-    ).toBeVisible();
-    // Both credential surfaces render expanded: the org's vendor connections +
-    // API keys (admin-only) and the signed-in user's own MCP tokens.
-    // Connections render as one grid, so the anchor is the
-    // grid rather than a vendor card.
-    await expect(page.getByTestId("ai-connections")).toBeVisible();
-    await expect(page.getByTestId("api-tokens-section")).toBeVisible();
-  });
-
-  // API tokens live on AI settings, not personal Settings.
-  test("personal Settings has no API tokens section", async ({ page }) => {
-    await page.goto("/settings");
-    await expect(page.getByRole("heading", { name: /settings/i })).toBeVisible();
+    await expect(page.getByTestId("connect-ai-tools-section")).toBeVisible();
+    await expect(page.getByTestId("connected-apps")).toBeVisible();
+    // No AI tool is chosen at first; a tile shows its steps, a second click hides them.
+    await expect(page.getByTestId("mcp-server-url")).toHaveCount(0);
+    await page.getByTestId("connect-tool-chatgpt").click();
+    await expect(page.getByTestId("connect-chatgpt")).toContainText("Add custom MCP server");
+    await page.getByTestId("connect-tool-chatgpt").click();
+    await expect(page.getByTestId("connect-chatgpt")).toHaveCount(0);
+    await expect(page.getByTestId("ai-connections")).toHaveCount(0);
     await expect(page.getByTestId("api-tokens-section")).toHaveCount(0);
   });
 
-  test("AI page has no Providers section", async ({ page }) => {
-    await page.goto("/ai");
-    await expect(page.getByRole("heading", { name: /^AI$/ })).toBeVisible();
-    await expect(page.getByTestId("ai-connections")).toHaveCount(0);
+  test("left nav opens the API page with the access keys", async ({ page }) => {
+    await page.getByTestId("nav-rail").getByRole("link", { name: "API", exact: true }).click();
+    await expect(page).toHaveURL(/\/api$/);
+    await expect(page.getByRole("heading", { name: "API", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByTestId("api-tokens-section")).toBeVisible();
+    await expect(page.getByTestId("api-page-docs")).toContainText("Developer docs");
+
+    // An old link to the Access keys page lands on the API page.
+    await page.goto("/access-keys");
+    await expect(page).toHaveURL(/\/api$/);
+    await expect(page.getByTestId("api-tokens-section")).toBeVisible();
   });
 });

@@ -19,6 +19,11 @@ export interface SplitRequest {
  */
 export interface JoinRequest {
   rows: JoinRow[];
+  /**
+   * DryRun runs every check a join makes and writes nothing: the answer
+   * says whether the join would go, and why not.
+   */
+  dry_run?: boolean;
 }
 /**
  * JoinRow is one row of a join and the version the editor read.

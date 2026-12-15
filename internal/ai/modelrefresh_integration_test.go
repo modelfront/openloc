@@ -10,64 +10,15 @@ package ai_test
 
 import (
 	"context"
-	"errors"
-	"sync"
 	"testing"
 	"time"
 
 	"openloc/internal/ai"
-	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/extension"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/pkg/extsdk"
 )
-
-// recordingLister answers with a fixed list and remembers which key each call
-// carried, so a test can assert WHICH credential a tenant's catalog came from.
-//
-// The mutex is load-bearing: the catalog fetches concurrently, so an unguarded
-// map write is a hard runtime panic rather than a test failure.
-type recordingLister struct {
-	mu           sync.Mutex
-	keysByTenant map[string]string
-	models       map[string][]ai.RemoteModel
-	// reject names the keys answered with a 401, so a test can leave a dead
-	// token beside a working one.
-	reject map[string]bool
-}
-
-func (l *recordingLister) List(_ context.Context, provider, apiKey, _ string) ([]ai.RemoteModel, error) {
-	l.mu.Lock()
-	l.keysByTenant[provider+"|"+apiKey] = apiKey
-	reject := l.reject[apiKey]
-	models := l.models[provider]
-	l.mu.Unlock()
-	if reject {
-		return nil, errors.New("invalid API key (status 401)")
-	}
-	return models, nil
-}
-
-// calls returns a snapshot of the recorded calls.
-func (l *recordingLister) calls() map[string]string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := make(map[string]string, len(l.keysByTenant))
-	for k, v := range l.keysByTenant {
-		out[k] = v
-	}
-	return out
-}
-
-func newRecordingLister() *recordingLister {
-	return &recordingLister{
-		keysByTenant: map[string]string{},
-		reject:       map[string]bool{},
-		models: map[string][]ai.RemoteModel{
-			ai.ProviderOpenAI: {{ID: "gpt-5"}, {ID: "gpt-4o"}, {ID: "dall-e-3"}},
-			ai.ProviderClaude: {{ID: "claude-opus-5", DisplayName: "Claude Opus 5"}},
-		},
-	}
-}
 
 func newEncryptor(t *testing.T) *secrets.Encryptor {
 	t.Helper()
@@ -103,11 +54,10 @@ func TestIntegrationCatalogFetchesPerTenant(t *testing.T) {
 	// catalog must not try to fetch one.
 	testutil.SeedAIVendorToken(t, q, tenantB.ID, "deepl", "prod", encryptKey(t, enc, "dl-key"))
 
-	lister := newRecordingLister()
-	catalog := ai.NewCatalog(lister, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
+	engines := newModelEngines(nil)
+	catalog := ai.NewCatalog(engines, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
 	ctx := context.Background()
 
-	// Non-text models are filtered before anything is cached.
 	gotA := modelIDs(catalog.Models(ctx, tenantA.ID, ai.ProviderOpenAI))
 	if len(gotA) != 2 || gotA[0] != "gpt-5" || gotA[1] != "gpt-4o" {
 		t.Errorf("tenant A openai models = %v, want [gpt-5 gpt-4o]", gotA)
@@ -119,7 +69,7 @@ func TestIntegrationCatalogFetchesPerTenant(t *testing.T) {
 	catalog.Models(ctx, tenantB.ID, ai.ProviderDeepL)
 	catalog.Models(ctx, tenantC.ID, ai.ProviderOpenAI)
 
-	calls := lister.calls()
+	calls := engines.calls()
 	// Each tenant's catalog is fetched with that tenant's own key.
 	if _, ok := calls["openai|sk-a-openai"]; !ok {
 		t.Error("tenant A's OpenAI catalog was not fetched with tenant A's key")
@@ -142,28 +92,23 @@ func TestIntegrationCatalogFetchesPerTenant(t *testing.T) {
 	}
 }
 
-// A tenant can hold several keys for one vendor. The catalog must prefer the one
-// the runtime actually spends — the token marked use_for_chat — or the picker
-// offers models the chosen key can't reach.
-func TestIntegrationCatalogPrefersTheChatKey(t *testing.T) {
+// A tenant can hold engine and assistant keys for one vendor. The shared
+// catalog asks with an engine key first, even when an assistant key is older:
+// engines are validated against it.
+func TestIntegrationCatalogPrefersEngineKeys(t *testing.T) {
 	_, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
 	enc := newEncryptor(t)
 	tenant := testutil.SeedTenant(t, q, "ChatKey")
-	testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "first", encryptKey(t, enc, "sk-oldest"))
-	second := testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "second", encryptKey(t, enc, "sk-chosen"))
-	if err := q.SetChatVendorToken(context.Background(), db.SetChatVendorTokenParams{
-		ID: second.ID, VendorID: second.VendorID,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SeedAIAssistantToken(t, q, tenant.ID, "openai", "first", encryptKey(t, enc, "sk-assistant"), "")
+	testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "second", encryptKey(t, enc, "sk-chosen"))
 
-	lister := newRecordingLister()
-	catalog := ai.NewCatalog(lister, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
+	engines := newModelEngines(nil)
+	catalog := ai.NewCatalog(engines, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
 	catalog.Models(context.Background(), tenant.ID, ai.ProviderOpenAI)
 
-	calls := lister.calls()
+	calls := engines.calls()
 	if _, ok := calls["openai|sk-chosen"]; !ok {
 		t.Errorf("catalog fetched with the wrong key; calls: %v", calls)
 	}
@@ -188,15 +133,14 @@ func TestIntegrationCatalogFallsBackPastAStaleKey(t *testing.T) {
 	testutil.SeedAIVendorToken(t, q, tenant.ID, "claude", "Default", encryptKey(t, enc, "sk-placeholder"))
 	testutil.SeedAIVendorToken(t, q, tenant.ID, "claude", "CLD", encryptKey(t, enc, "sk-real"))
 
-	lister := newRecordingLister()
-	lister.reject["sk-placeholder"] = true
-	catalog := ai.NewCatalog(lister, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
+	engines := newModelEngines(func(k extension.EngineKey) bool { return k.Token == "sk-placeholder" })
+	catalog := ai.NewCatalog(engines, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
 
 	got := modelIDs(catalog.Models(context.Background(), tenant.ID, ai.ProviderClaude))
 	if len(got) != 1 || got[0] != "claude-opus-5" {
-		t.Fatalf("the working key was never tried; models = %v, calls = %v", got, lister.calls())
+		t.Fatalf("the working key was never tried; models = %v, calls = %v", got, engines.calls())
 	}
-	calls := lister.calls()
+	calls := engines.calls()
 	if _, ok := calls["claude|sk-placeholder"]; !ok {
 		t.Error("the preferred key should be tried first")
 	}
@@ -219,18 +163,15 @@ func TestIntegrationRefreshRenewsWarmEntries(t *testing.T) {
 	tenant := testutil.SeedTenant(t, q, "Warm")
 	testutil.SeedAIVendorToken(t, q, tenant.ID, "claude", "prod", encryptKey(t, enc, "sk-warm"))
 
-	lister := newRecordingLister()
-	catalog := ai.NewCatalog(lister, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
+	engines := newModelEngines(nil)
+	catalog := ai.NewCatalog(engines, ai.NewDBKeyLoader(q, enc), ai.DefaultModelLimit)
 	ctx := context.Background()
 	if got := catalog.Models(ctx, tenant.ID, ai.ProviderClaude); len(got) != 1 {
 		t.Fatalf("setup: got %v", modelIDs(got))
 	}
 
 	// The vendor ships a model.
-	lister.mu.Lock()
-	lister.models[ai.ProviderClaude] = append(lister.models[ai.ProviderClaude],
-		ai.RemoteModel{ID: "claude-opus-6", DisplayName: "Claude Opus 6"})
-	lister.mu.Unlock()
+	engines.add(ai.ProviderClaude, extsdk.Model{ID: "claude-opus-6", Label: "Claude Opus 6"})
 
 	ai.NewRefresher(catalog, time.Hour, time.Hour).RefreshAll(ctx)
 

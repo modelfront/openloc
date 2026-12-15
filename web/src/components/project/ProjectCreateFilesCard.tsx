@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { Columns3 } from 'lucide-react'
+import { Columns3, Ruler } from 'lucide-react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { deleteFile, listFiles } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
@@ -7,7 +7,7 @@ import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { toast } from 'sonner'
 import { errorText } from '@/lib/error-text'
 import { useUploadQueue } from '../../hooks/useUploadQueue'
-import { useFilterProfiles } from '../../hooks/useFilterProfiles'
+import { filterProfilesQuery, profilesByFormat, useFilterProfiles } from '../../hooks/useFilterProfiles'
 import { Button } from '@/components/ui/button'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { DeleteButton } from '@/components/ui/delete-button'
@@ -15,9 +15,11 @@ import { VirtualDataTable } from '@/components/ui/virtual-data-table'
 import type { ColumnDef } from '@/components/ui/data-table'
 import { SOURCE_FILE_ACCEPT } from '@/lib/source-file-formats'
 import type { FileRecord, FilterProfileChoice } from '@/api'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { EditXLSXColumnsDialog } from './files/EditXLSXColumnsDialog'
+import { EditXMLLimitDialog } from './files/EditXMLLimitDialog'
 import { UploadLayoutQuestion } from './files/XLSXLayoutDialog'
+import { UploadXMLLimitQuestion } from './files/XMLLimitDialog'
 import { UploadFilterProfilesDialog, asksFilterProfile } from './files/UploadFilterProfilesDialog'
 
 const FILES_PAGE = 100
@@ -48,9 +50,11 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const [columnsTarget, setColumnsTarget] = useState<FileRecord | null>(null)
+  const [limitTarget, setLimitTarget] = useState<FileRecord | null>(null)
   // Files waiting for their filter profiles, with the draft they go to.
   const [awaitingFilters, setAwaitingFilters] = useState<{ draftId: number; files: File[] } | null>(null)
-  const { byFormat } = useFilterProfiles()
+  // Starts loading the org's profiles; a drop waits for them (addFiles).
+  useFilterProfiles()
 
   // The server sends the files a page at a time; the list loads the next page
   // as it is scrolled to its end.
@@ -64,7 +68,7 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
   const files = useMemo(() => filePages?.pages.flatMap(p => p.data) ?? [], [filePages])
   const total = filePages?.pages[0]?.total ?? 0
 
-  const { progress, uploading, start, layoutQuestion, answerLayout } = useUploadQueue(projectId => {
+  const { progress, uploading, start, layoutQuestion, answerLayout, limitQuestion, answerLimit } = useUploadQueue(projectId => {
     queryClient.invalidateQueries({ queryKey: queryKeys.files.byProject(projectId) })
   })
 
@@ -76,7 +80,9 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
       return null
     })
     if (id == null) return
-    if (asksFilterProfile(picked, byFormat)) setAwaitingFilters({ draftId: id, files: picked })
+    // A file dropped before the profiles load must still ask, so wait for them.
+    const profiles = await queryClient.ensureQueryData(filterProfilesQuery()).catch(() => [])
+    if (asksFilterProfile(picked, profilesByFormat(profiles))) setAwaitingFilters({ draftId: id, files: picked })
     else start(id, picked)
   }
 
@@ -105,24 +111,32 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
       cell: ({ row: { original: f } }) => (
         <span className="flex items-center justify-end gap-0.5">
           {f.format === 'xlsx' && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={uploading}
-                    onClick={() => setColumnsTarget(f)}
-                    aria-label={`Excel columns of ${f.name}`}
-                    data-testid={`create-file-xlsx-columns-${f.id}`}
-                  >
-                    <Columns3 />
-                  </Button>
-                }
-              />
-              <TooltipContent>Excel columns</TooltipContent>
-            </Tooltip>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={uploading}
+              onClick={() => setColumnsTarget(f)}
+              tooltip="Excel columns"
+              aria-label={`Excel columns of ${f.name}`}
+              data-testid={`create-file-xlsx-columns-${f.id}`}
+            >
+              <Columns3 />
+            </Button>
+          )}
+          {f.format === 'xml' && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={uploading}
+              onClick={() => setLimitTarget(f)}
+              tooltip="Character limit"
+              aria-label={`Character limit of ${f.name}`}
+              data-testid={`create-file-xml-limit-${f.id}`}
+            >
+              <Ruler />
+            </Button>
           )}
           <DeleteButton
             size="icon-xs"
@@ -208,12 +222,21 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
         }}
       />
       <UploadLayoutQuestion question={layoutQuestion} onAnswer={answerLayout} />
+      <UploadXMLLimitQuestion question={limitQuestion} onAnswer={answerLimit} />
       {columnsTarget && draftId != null && (
         <EditXLSXColumnsDialog
           projectId={draftId}
           fileId={columnsTarget.id}
           fileName={columnsTarget.name}
           onClose={() => setColumnsTarget(null)}
+        />
+      )}
+      {limitTarget && draftId != null && (
+        <EditXMLLimitDialog
+          projectId={draftId}
+          fileId={limitTarget.id}
+          fileName={limitTarget.name}
+          onClose={() => setLimitTarget(null)}
         />
       )}
 

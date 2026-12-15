@@ -17,7 +17,7 @@ describe('PaletteProvider', () => {
   })
 
   it('keeps the colors saved in this browser while the appearance loads', () => {
-    cacheAppearance({ light_palette: 'mist', dark_palette: 'dim', custom_palettes: [] })
+    cacheAppearance({ light_palette: 'mist', dark_palette: 'dim', event_auto: false, custom_palettes: [] })
     render(
       <QueryClientProvider client={new QueryClient()}>
         <PaletteProvider />

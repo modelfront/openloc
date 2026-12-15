@@ -318,6 +318,8 @@ func TestIntegrationMCPTermToolsCrossTenant(t *testing.T) {
 		{"openloc_update_term", updateTerm(ownBase.ID, ownConcept.ID)},
 		{"openloc_rename_term_base", map[string]any{"term_base_id": base.ID, "name": "Pwned"}},
 		{"openloc_import_terms", map[string]any{"term_base_id": base.ID, "upload_id": upload, "target_language": "de"}},
+		{"openloc_import_terms", map[string]any{"term_base_id": base.ID, "upload_id": upload, "mapping": sheetMappingArg("")}},
+		{"openloc_preview_terms_file", map[string]any{"term_base_id": base.ID, "upload_id": upload}},
 		{"openloc_export_terms", map[string]any{"term_base_id": base.ID}},
 		{"openloc_delete_term_base", map[string]any{"term_base_id": base.ID}},
 		{"openloc_delete_concept", map[string]any{"term_base_id": ownBase.ID, "concept_id": c.ConceptID}},

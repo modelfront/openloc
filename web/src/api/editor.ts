@@ -1,11 +1,11 @@
 import { request } from './request'
 import type { Segment, Translation } from './projects'
-import type { FuzzyMatch, Index, Ref, SearchResult, WordCandidate } from '../types/editor'
+import type { Edits, FuzzyMatch, Index, Ref, SearchResult, WordCandidate } from '../types/editor'
 import type { JobResult } from '../types/scopecomplete'
 import type { Placeable } from '../types/placeable'
 import { editorApiPath, type EditorId } from '../lib/editor-scope'
 
-export type { Index as EditorIndex, Ref as EditorRef, WordCandidate, FuzzyMatch, ScopeFile, EditBlock } from '../types/editor'
+export type { Editor as EditorEditor, Index as EditorIndex, Ref as EditorRef, WordCandidate, FuzzyMatch, ScopeFile, EditBlock } from '../types/editor'
 export type { JobResult as ScopeCompleteResult } from '../types/scopecomplete'
 
 /** One segment with its translation in the job's language, if any. */
@@ -30,6 +30,40 @@ export const getEditorIndex = (id: EditorId) =>
 export const getEditorRows = (id: EditorId, segmentIds: readonly number[]) =>
   request<{ data: EditorRow[] }>(editorApiPath(id, 'rows', `segment_ids=${segmentIds.join(',')}`)).then(r => r.data)
 
+/** The text a document preview shows in each segment's place. */
+export type PreviewSide = 'target' | 'source'
+
+/** File formats with a document preview. Mirrors preview.Supports. */
+export const PREVIEW_FORMATS: readonly string[] = ['html', 'markdown', 'mdx', 'txt', 'docx', 'xlsx', 'pptx', 'idml', 'svg']
+
+/** What the preview pane says for a file format without a preview. */
+export const PREVIEW_NOT_SUPPORTED = 'Preview is not supported for this file type.'
+
+/**
+ * A job's file rendered for the editor's preview pane. `html` and the Word
+ * file in `docx` carry each segment's text between marks (lib/preview-marks);
+ * a workbook's cells carry `data-seg` instead.
+ */
+export interface DocumentPreview {
+  kind: 'html' | 'docx' | 'unavailable'
+  /** Why an unavailable preview is unavailable, when it is not the file type. */
+  reason?: string
+  html?: string
+  /** The marked Word file, base64. */
+  docx?: string
+  /** A workbook's visible sheets, and the one rendered. */
+  sheets?: string[]
+  sheet?: string
+  /** The sheet has more rows or columns than the preview shows. */
+  truncated?: boolean
+}
+
+export const getDocumentPreview = (jobId: number, side: PreviewSide, sheet: string, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ side })
+  if (sheet) params.set('sheet', sheet)
+  return request<{ data: DocumentPreview }>(`/jobs/${jobId}/preview?${params}`, { signal }).then(r => r.data)
+}
+
 export interface EditorSearch {
   text: string
   source: boolean
@@ -50,6 +84,10 @@ export const searchEditor = (id: EditorId, s: EditorSearch, signal?: AbortSignal
   return request<{ data: SearchResult }>(editorApiPath(id, 'search', params), { signal })
     .then(r => r.data.segment_ids)
 }
+
+/** Who last edited each row by hand, and when; only rows a person edited. */
+export const getEditorEdits = (id: EditorId) =>
+  request<{ data: Edits }>(editorApiPath(id, 'edits')).then(r => r.data)
 
 export const getEditorRefs = (id: EditorId) =>
   request<{ data: Ref[] }>(editorApiPath(id, 'refs')).then(r => r.data)
@@ -75,8 +113,17 @@ export const getEditorCommentCounts = (id: EditorId) =>
  */
 export const completeEditorScope = (id: EditorId, body: {
   comment: string
+  /** The comment for the next assignee of single jobs (job id → comment),
+   *  each instead of `comment`; an empty one passes nothing on. */
+  comments?: Record<number, string>
   approve_all: boolean
   job_ids?: number[]
   steps?: Record<number, number>
+  /** A vendor's admin or project manager hands the steps in, ready to
+   *  deliver, instead of delivering them. A vendor's linguist always does. */
+  hand_in?: boolean
+  /** A vendor's delivery shares its open internal comment threads of each
+   *  job with the client. */
+  share_comments?: boolean
 }) =>
   request<{ data: JobResult[] }>(editorApiPath(id, 'complete'), { method: 'POST', body: JSON.stringify(body) }).then(r => r.data)

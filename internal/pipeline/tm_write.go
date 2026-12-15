@@ -24,8 +24,8 @@ const (
 )
 
 // SaveSegmentToTM writes a single source/target pair to all write-mode TMs
-// for the given project and language pair. This is the core TM-write logic
-// shared by both auto-save (on segment confirm) and the bulk write on completion.
+// of the given project and language pair as a confirmed entry linked to the
+// project, with no document context.
 //
 // `sourceRichText` / `targetRichText` carry the inline-tag-bearing form of
 // the text when present. Pass "" if the segment/translation has no inline
@@ -62,19 +62,26 @@ func (s *Service) SaveSegmentToTM(ctx context.Context, tenantID int64, sourceTex
 	// exact match; it degrades to plain 100%. Callers that know the
 	// segment's neighbors (CAT confirm, completion TM write-back) use
 	// saveSegmentToTM.
-	return s.saveSegmentToTM(ctx, tenantID, sourceText, targetText, sourceLang, targetLang, sourceRichText, targetRichText, projectID, changedByUserID, changeReason, "", "")
+	w := tmEntryWrite{source: sourceText, target: targetText, sourceRich: sourceRichText, targetRich: targetRichText}
+	return s.saveSegmentToTM(ctx, tenantID, sourceLang, targetLang, w, tmEntryOwner{projectID: projectID, status: db.TmEntryStatusConfirmed}, changedByUserID, changeReason)
 }
 
-// saveSegmentToTM is the core write path, carrying the neighbor-context
+// saveSegmentToTM is the core write path. w carries the neighbor-context
 // hashes (md5 of the segment's previous/next source text; "" = no context →
 // stored as NULL). Last-write-wins via UpsertTMPipelineEntry. A TM whose
 // upsert fails is logged and left out of the returned IDs.
-func (s *Service) saveSegmentToTM(ctx context.Context, tenantID int64, sourceText, targetText, sourceLang, targetLang, sourceRichText, targetRichText string, projectID int64, changedByUserID *int64, changeReason, prevSourceHash, nextSourceHash string) ([]int64, error) {
-	saved, failed, err := s.writeSegmentToTMs(ctx, tenantID, sourceText, targetText, sourceLang, targetLang, sourceRichText, targetRichText, projectID, changedByUserID, changeReason, prevSourceHash, nextSourceHash)
+func (s *Service) saveSegmentToTM(ctx context.Context, tenantID int64, sourceLang, targetLang string, w tmEntryWrite, owner tmEntryOwner, changedByUserID *int64, changeReason string) ([]int64, error) {
+	saved, failed, err := s.writeSegmentToTMs(ctx, tenantID, sourceLang, targetLang, w, owner, changedByUserID, changeReason)
 	for _, f := range failed {
 		logging.Error(ctx, f.err, "failed to upsert TM entry", "tm-write-upsert-failed", logging.TMID(f.tmID))
 	}
 	return saved, err
+}
+
+// tmPair reports whether a segment may become a TM entry: text for text. A
+// tag-only segment (no source text) or a tags-only target never does.
+func tmPair(sourceText, targetText string) bool {
+	return strings.TrimSpace(sourceText) != "" && strings.TrimSpace(targetText) != ""
 }
 
 // tmUpsertFailure is one write TM that refused a segment.
@@ -85,8 +92,11 @@ type tmUpsertFailure struct {
 
 // writeSegmentToTMs is saveSegmentToTM returning the refused upserts instead
 // of logging them, for a caller that tells one kind of failure from another.
-func (s *Service) writeSegmentToTMs(ctx context.Context, tenantID int64, sourceText, targetText, sourceLang, targetLang, sourceRichText, targetRichText string, projectID int64, changedByUserID *int64, changeReason, prevSourceHash, nextSourceHash string) ([]int64, []tmUpsertFailure, error) {
-	project, err := s.queries.GetProject(ctx, db.GetProjectParams{ID: projectID, TenantID: tenantID})
+func (s *Service) writeSegmentToTMs(ctx context.Context, tenantID int64, sourceLang, targetLang string, w tmEntryWrite, owner tmEntryOwner, changedByUserID *int64, changeReason string) ([]int64, []tmUpsertFailure, error) {
+	if !tmPair(w.source, w.target) {
+		return nil, nil, nil
+	}
+	project, err := s.queries.GetProject(ctx, db.GetProjectParams{ID: owner.projectID, TenantID: tenantID})
 	if err != nil {
 		return nil, nil, fmt.Errorf("get project for TM write: %w", err)
 	}
@@ -100,18 +110,19 @@ func (s *Service) writeSegmentToTMs(ctx context.Context, tenantID int64, sourceT
 	}
 	if len(writeTMs) == 0 {
 		logging.Warn(ctx, nil, "no write TM for the language pair; segment not saved to TM", "tm-write-segment-no-write-tm",
-			append(logging.Langs(sourceLang, targetLang), logging.ProjectID(projectID))...)
+			append(logging.Langs(sourceLang, targetLang), logging.ProjectID(owner.projectID))...)
 		return nil, nil, nil
 	}
 
-	// Stamp the triggering user's "Name <email>" label into updated_by
-	// (falls back to "human" for system/asynq writes with no user in scope).
-	updatedBy := s.updatedByLabel(ctx, changedByUserID)
+	// Stamp the triggering user's "Name <email>" label into updated_by, and
+	// created_by of a new entry ("" for system/asynq writes with no user in
+	// scope).
+	m := tmWriteMeta{tmEntryOwner: owner, updatedBy: s.updatedByLabel(ctx, changedByUserID), changedBy: changedByUserID, reason: changeReason}
 
 	saved := make([]int64, 0, len(writeTMs))
 	var failed []tmUpsertFailure
 	for _, tmID := range writeTMs {
-		if err := s.upsertTMWithHistory(ctx, tmID, sourceLang, targetLang, sourceText, targetText, sourceRichText, targetRichText, updatedBy, changedByUserID, changeReason, prevSourceHash, nextSourceHash); err != nil {
+		if err := s.upsertTMWithHistory(ctx, tmID, sourceLang, targetLang, w, m); err != nil {
 			failed = append(failed, tmUpsertFailure{tmID: tmID, err: err})
 			continue
 		}
@@ -156,22 +167,22 @@ func unstorableInTM(err error) bool {
 // TestIntegrationFeedbackHistoryReason,
 // TestIntegrationTMWriteBack_ConcurrentDifferentTargetsArchiveLoser) using
 // a real Postgres via testutil.SetupTestDB.
-func (s *Service) upsertTMWithHistory(ctx context.Context, tmID int64, sourceLang, targetLang, sourceText, targetText, sourceRichText, targetRichText, updatedBy string, changedByUserID *int64, changeReason, prevSourceHash, nextSourceHash string) error {
+func (s *Service) upsertTMWithHistory(ctx context.Context, tmID int64, sourceLang, targetLang string, w tmEntryWrite, m tmWriteMeta) error {
 	return s.txr.InTx(ctx, func(q db.Querier) error {
-		return upsertTMEntryInTx(ctx, q, tmID, sourceLang, targetLang, sourceText, targetText, sourceRichText, targetRichText, updatedBy, changedByUserID, changeReason, prevSourceHash, nextSourceHash)
+		return upsertTMEntryInTx(ctx, q, tmID, sourceLang, targetLang, w, m)
 	})
 }
 
 // upsertTMEntryInTx is upsertTMWithHistory's body, run on a querier that is
 // bound to a transaction (the advisory lock lasts until it ends).
-func upsertTMEntryInTx(ctx context.Context, q db.Querier, tmID int64, sourceLang, targetLang, sourceText, targetText, sourceRichText, targetRichText, updatedBy string, changedByUserID *int64, changeReason, prevSourceHash, nextSourceHash string) error {
+func upsertTMEntryInTx(ctx context.Context, q db.Querier, tmID int64, sourceLang, targetLang string, w tmEntryWrite, m tmWriteMeta) error {
 	// Serialize concurrent saves for the same source so prev resolution
 	// in the CTE below sees a consistent committed view.
 	if err := q.AcquireTMSourceLock(ctx, db.AcquireTMSourceLockParams{
 		TmID:           tmID,
 		SourceLanguage: sourceLang,
 		TargetLanguage: targetLang,
-		SourceText:     sourceText,
+		SourceText:     w.source,
 	}); err != nil {
 		return fmt.Errorf("acquire TM source lock: %w", err)
 	}
@@ -180,13 +191,15 @@ func upsertTMEntryInTx(ctx context.Context, q db.Querier, tmID int64, sourceLang
 		TmID:           tmID,
 		SourceLanguage: sourceLang,
 		TargetLanguage: targetLang,
-		SourceText:     sourceText,
-		TargetText:     targetText,
-		UpdatedBy:      updatedBy,
-		SourceRichText: sourceRichText,
-		TargetRichText: targetRichText,
-		PrevSourceHash: prevSourceHash,
-		NextSourceHash: nextSourceHash,
+		SourceText:     w.source,
+		TargetText:     w.target,
+		UpdatedBy:      m.updatedBy,
+		SourceRichText: w.sourceRich,
+		TargetRichText: w.targetRich,
+		PrevSourceHash: w.prevHash,
+		NextSourceHash: w.nextHash,
+		Status:         m.status,
+		ProjectID:      &m.projectID,
 	})
 	if err != nil {
 		return fmt.Errorf("upsert TM entry: %w", err)
@@ -203,15 +216,15 @@ func upsertTMEntryInTx(ctx context.Context, q db.Querier, tmID int64, sourceLang
 		// Skip history when the target didn't actually change.
 		// Translators re-confirming an unchanged segment shouldn't
 		// pollute the audit trail. usage_count still bumps via the upsert.
-		if prevTarget != targetText {
+		if prevTarget != w.target {
 			if err := q.InsertTMHistory(ctx, db.InsertTMHistoryParams{
 				EntryID:         *out.PrevEntryID,
-				SourceText:      sourceText, // hash-equal to prev source on the dedupe key
+				SourceText:      w.source, // hash-equal to prev source on the dedupe key
 				TargetText:      prevTarget,
 				SourceRichText:  out.PrevSourceRichText,
 				TargetRichText:  out.PrevTargetRichText,
-				ChangedByUserID: changedByUserID,
-				ChangeReason:    changeReason,
+				ChangedByUserID: m.changedBy,
+				ChangeReason:    m.reason,
 			}); err != nil {
 				return fmt.Errorf("insert TM history: %w", err)
 			}
@@ -220,8 +233,10 @@ func upsertTMEntryInTx(ctx context.Context, q db.Querier, tmID int64, sourceLang
 	return nil
 }
 
-// SaveToTM resolves the full chain from a translation ID and writes to TM.
-// Used for auto-save when a human confirms a segment in the CAT editor.
+// SaveToTM resolves the full chain from a translation ID and writes it to the
+// project's write TMs as a pending entry: leveraged only inside this project
+// until job completion confirms it (SaveApprovedToTM). Used when a person
+// confirms or locks a segment in any workflow step.
 // Best-effort: logs errors but does not fail the caller.
 //
 // Returns the list of TM IDs that successfully received the write so the
@@ -254,9 +269,11 @@ func (s *Service) SaveToTM(ctx context.Context, tenantID, translationID int64) (
 	if tr.Status != db.TranslationStatusApproved {
 		return nil, nil
 	}
-	// Same invariant for an assistant confirm: no human decided this text, so
-	// it must not become leverage. A later human confirm resets confirmed_via.
-	if tr.ConfirmedVia == "assistant" {
+	// Same invariant for an assistant confirm, a confirmation imported from a
+	// bilingual file and a step's approval at start: no person in OpenLoc
+	// decided this text, so it must not become leverage. A later human confirm
+	// resets confirmed_via.
+	if tr.ConfirmedVia != "user" {
 		return nil, nil
 	}
 	if tr.ActiveText == nil {
@@ -294,7 +311,12 @@ func (s *Service) SaveToTM(ctx context.Context, tenantID, translationID int64) (
 	// Record the segment's document neighbors so a future
 	// pretranslate of the same context can leverage this entry as 101%.
 	prevHash, nextHash := s.resolveContextHashes(ctx, tr.SegmentID, tr.TargetLanguage)
-	tmIDs, err := s.saveSegmentToTM(ctx, tenantID, seg.SourceText, *tr.ActiveText, project.SourceLanguage, tr.TargetLanguage, srcRich, tgtRich, project.ID, userIDFromCtx(ctx), TMReasonCATConfirm, prevHash, nextHash)
+	w := tmEntryWrite{source: seg.SourceText, target: *tr.ActiveText, sourceRich: srcRich, targetRich: tgtRich, prevHash: prevHash, nextHash: nextHash}
+	status, err := s.confirmStatus(ctx, seg.FileID, tr.TargetLanguage)
+	if err != nil {
+		return nil, err
+	}
+	tmIDs, err := s.saveSegmentToTM(ctx, tenantID, project.SourceLanguage, tr.TargetLanguage, w, tmEntryOwner{projectID: project.ID, status: status}, userIDFromCtx(ctx), TMReasonCATConfirm)
 	if err != nil {
 		return nil, err
 	}
@@ -316,6 +338,11 @@ func (s *Service) SaveToTM(ctx context.Context, tenantID, translationID int64) (
 // from pipeline code paths that may run without auth claims — the latter
 // panics on missing claims.
 func userIDFromCtx(ctx context.Context) *int64 {
+	// A vendor member's write is the vendor's: the client's memory never
+	// names one of the vendor's people (updatedByLabel names the vendor).
+	if _, acting := auth.ActingVendorFromContext(ctx); acting {
+		return nil
+	}
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims == nil || claims.UserID == 0 {
 		return nil
@@ -325,17 +352,21 @@ func userIDFromCtx(ctx context.Context) *int64 {
 }
 
 // updatedByLabel resolves the free-text updated_by label for a TM write from
-// the acting user's id. Returns auth.NoUserLabel for system-driven writes
-// (nil userID, asynq workers, background jobs) or when the user can't be
-// loaded. Otherwise returns auth.UserLabel("Name <email>").
+// the acting user's id. Returns "" (no person) for system-driven writes (nil
+// userID, asynq workers, background jobs) or when the user can't be loaded,
+// and the vendor org's name for a vendor member's write. Otherwise returns
+// auth.UserLabel("Name <email>").
 func (s *Service) updatedByLabel(ctx context.Context, userID *int64) string {
+	if a, acting := auth.ActingVendorFromContext(ctx); acting {
+		return a.VendorName
+	}
 	if userID == nil {
-		return auth.NoUserLabel
+		return ""
 	}
 	u, err := s.queries.GetUser(ctx, *userID)
 	if err != nil {
-		logging.Warn(ctx, err, "could not resolve user for updated_by label; using 'human'", "tm-write-user-label-failed", logging.UserID(*userID))
-		return auth.NoUserLabel
+		logging.Warn(ctx, err, "could not resolve user for updated_by label; naming no one", "tm-write-user-label-failed", logging.UserID(*userID))
+		return ""
 	}
 	return auth.UserLabel(u.Name, u.Email)
 }

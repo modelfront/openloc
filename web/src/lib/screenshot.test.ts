@@ -32,11 +32,10 @@ describe('capturePage', () => {
     expect(keptInCapture(document.createElement('div'))).toBe(true)
   })
 
-  // The support team's pages show other organizations' reports.
-  it('refuses on the support team’s pages, without rendering anything', async () => {
-    vi.mocked(toJpeg).mockClear()
+  // The user sees the image before sending it, so every page may be captured.
+  it('takes a screenshot on the support team’s pages too', async () => {
+    vi.mocked(toJpeg).mockResolvedValueOnce('data:image/jpeg;base64,/9j/')
     window.history.replaceState({}, '', '/platform/issues/12')
-    await expect(capturePage()).rejects.toThrow('Screenshots are not taken on the support team’s pages.')
-    expect(toJpeg).not.toHaveBeenCalled()
+    await expect(capturePage()).resolves.toBeInstanceOf(File)
   })
 })

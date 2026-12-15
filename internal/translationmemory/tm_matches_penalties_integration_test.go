@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The Resources panel explains a docked match from the penalties the server
@@ -19,7 +20,7 @@ import (
 func TestIntegrationTMMatch_ListsPenalties(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 
 	tenant := testutil.SeedTenant(t, q, "TM-Penalty-Breakdown")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@breakdown.test", "pass")
@@ -96,7 +97,7 @@ func TestIntegrationTMMatch_ListsPenalties(t *testing.T) {
 func TestIntegrationTMMatch_MarksExact(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 
 	tenant := testutil.SeedTenant(t, q, "TM-Exact-Flag")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@exact.test", "pass")

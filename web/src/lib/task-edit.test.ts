@@ -40,6 +40,7 @@ describe('taskLockCode / isTaskLockedError', () => {
     ['ai_step_running', 409],
     ['task_not_started', 409],
     ['task_completed', 403],
+    ['project_archived', 409],
   ])('recognises %s', (code, status) => {
     const err = lockError(status, code)
     expect(taskLockCode(err)).toBe(code)
@@ -119,6 +120,20 @@ describe('taskLockFailure', () => {
     failure.onError(err)
     expect(toastError).toHaveBeenCalledExactlyOnceWith('This task has an error.')
     expect(stale(keys.jobDetail)).toBe(true)
+  })
+
+  // Someone archived the project while the editor was open: the reload brings
+  // the job's project_archived flag, which turns the editor read-only.
+  it('a write refused because the project is archived shows the server message and reloads the task', () => {
+    const { qc, keys, stale } = seededClient()
+    const failure = taskLockFailure(qc, 42, 7)
+    const err = lockError(409, 'project_archived', 'This project is archived. Unarchive it to make changes.')
+
+    expect(failure.errorToast(err)).toBe(false)
+    failure.onError(err)
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('This project is archived. Unarchive it to make changes.')
+    expect(stale(keys.jobDetail)).toBe(true)
+    expect(stale(keys.jobSteps)).toBe(true)
   })
 
   it('any other error is left to the generic toast and reloads nothing', () => {

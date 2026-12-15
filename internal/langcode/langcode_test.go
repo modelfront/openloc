@@ -178,3 +178,27 @@ func TestNormalize_Consistency(t *testing.T) {
 		}
 	}
 }
+
+func TestNames(t *testing.T) {
+	for _, tc := range []struct {
+		file, lang string
+		targets    []string
+		want       bool
+	}{
+		{"de", "de", nil, true},
+		{"DE", "de", nil, true},
+		{"de-DE", "de", nil, true},
+		{"zh-Hant", "zh", nil, true},
+		{"de-DE", "de-AT", nil, false},
+		{"de", "de-DE", nil, false},
+		{"fr", "de", nil, false},
+		// A regional form that is a target of its own names only itself.
+		{"de-AT", "de", []string{"de", "de-at"}, false},
+		{"de-AT", "de-at", []string{"de", "de-at"}, true},
+		{"de-DE", "de", []string{"de", "de-at"}, true},
+	} {
+		if got := Names(tc.file, tc.lang, tc.targets); got != tc.want {
+			t.Errorf("Names(%q, %q, %v) = %v, want %v", tc.file, tc.lang, tc.targets, got, tc.want)
+		}
+	}
+}

@@ -38,6 +38,7 @@ func (b *directBackend) CreateProject(ctx context.Context, in CreateProjectIn) (
 		SourceLanguage:  in.SourceLanguage,
 		TargetLanguages: in.TargetLanguages,
 		Deadline:        in.Deadline,
+		CreatedVia:      project.CreatedViaMCP,
 	}
 	if in.CustomerID != 0 {
 		// Written in the create's transaction: a failed pick leaves no

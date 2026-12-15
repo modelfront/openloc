@@ -9,7 +9,7 @@ import (
 
 // chineseScripts lists the codes that name each Chinese script: the script
 // subtag first, then the regions that write it, then the vendor code for it
-// ("zt" is LibreTranslate's Traditional Chinese).
+// ("zt" is the code some vendor catalogs use for Traditional Chinese).
 var chineseScripts = []struct {
 	codes       []string
 	traditional bool
@@ -65,28 +65,9 @@ func codeSet(langs []LanguageInfo) map[string]bool {
 	return out
 }
 
-// targetSet indexes the targets one source language reaches: the catalog's
-// target list, unless the engine publishes a list of its own for that source.
-// nil when the source is not in the catalog at all.
+// targetSet indexes the targets a source language reaches: the catalog's
+// target list, or nil when the source is not in the catalog at all.
 func targetSet(cat Catalog, source string) map[string]bool {
-	if cat.PerSource != nil {
-		targets, ok := cat.PerSource[source]
-		if !ok {
-			return nil
-		}
-		out := make(map[string]bool, len(targets))
-		for _, t := range targets {
-			out[t] = true
-		}
-		// A per-source list still gets base-code fallback, the same as a
-		// regional code in the catalog-wide list.
-		for t := range out {
-			if base := baseCode(t); base != "" {
-				out[base] = true
-			}
-		}
-		return out
-	}
 	if !codeSet(cat.Sources)[source] {
 		return nil
 	}
@@ -95,9 +76,8 @@ func targetSet(cat Catalog, source string) map[string]bool {
 
 // ResolveLocale maps a target locale onto the closest one an engine writes.
 //
-// Prefer ResolveLocalePair when both sides are known: it resolves the target
-// against the targets the resolved SOURCE reaches, which is stricter for an
-// engine that publishes per-source lists.
+// Prefer ResolveLocalePair when both sides are known: it resolves each side
+// against its own list.
 func ResolveLocale(ctx context.Context, targetLang string, engine Engine) string {
 	if _, ok := engine.(anyLanguage); ok {
 		return targetLang
@@ -131,8 +111,7 @@ func logResolved(ctx context.Context, engine Engine, want string, got string, ok
 
 // ResolveLocalePair maps a job's source and target locales onto codes the
 // engine accepts, each against its own side of the catalog: the source against
-// the engine's source languages, the target against the targets that source
-// reaches.
+// the engine's source languages, the target against its target languages.
 //
 // The two sides are resolved separately because a catalog can be asymmetric.
 // DeepL is the case in hand: it lists EN and PT as sources, and EN-GB, EN-US,

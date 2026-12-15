@@ -1,24 +1,44 @@
 import { toast } from 'sonner'
+import { formatFileSize } from '@/lib/file-size'
 
 /** What the server accepts on one report or one reply. */
 export const MAX_ATTACHMENTS = 10
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
+/** How many files a form takes, how large each may be, and optionally how
+ *  large all of them may be together. */
+export interface AttachmentLimits {
+  max: number
+  maxBytes: number
+  maxTotalBytes?: number
+  /** Says why a file was left out; a toast by default. */
+  onReject?: (message: string) => void
+}
+const ISSUE_LIMITS: AttachmentLimits = { max: MAX_ATTACHMENTS, maxBytes: MAX_ATTACHMENT_BYTES }
+
 /**
- * The files of `current` plus those of `added` that fit the limits. A file
- * that does not fit is left out with a toast saying why.
+ * The files of `current` plus those of `added` that fit the limits (an
+ * issue's by default). A file that does not fit is left out, and
+ * `limits.onReject` (a toast by default) says why.
  */
-export function addAttachments(current: File[], added: File[]): File[] {
+export function addAttachments(current: File[], added: File[], limits: AttachmentLimits = ISSUE_LIMITS): File[] {
+  const reject = limits.onReject ?? ((message: string) => { toast.error(message) })
   const out = [...current]
+  let total = out.reduce((n, f) => n + f.size, 0)
   for (const f of added) {
-    if (out.length >= MAX_ATTACHMENTS) {
-      toast.error(`Attach at most ${MAX_ATTACHMENTS} files.`)
+    if (out.length >= limits.max) {
+      reject(`Attach at most ${limits.max} files.`)
       break
     }
-    if (f.size > MAX_ATTACHMENT_BYTES) {
-      toast.error(`${f.name} is too large (max 25 MB).`)
+    if (f.size > limits.maxBytes) {
+      reject(`${f.name} is too large (max ${formatFileSize(limits.maxBytes)}).`)
       continue
     }
+    if (limits.maxTotalBytes != null && total + f.size > limits.maxTotalBytes) {
+      reject(`${f.name} does not fit: the files may be ${formatFileSize(limits.maxTotalBytes)} in all.`)
+      continue
+    }
+    total += f.size
     out.push(f)
   }
   return out
@@ -26,11 +46,10 @@ export function addAttachments(current: File[], added: File[]): File[] {
 
 /**
  * Images shown inside the text. The text keeps `![name](upload:N)` where an
- * image goes, N being the image's place in the form's files; the server
- * stores the files and turns each into `![name](attachment:ID)`.
+ * image goes, N being the image's place in the form's files; the tracker
+ * stores the files and shows each in its place.
  */
 const UPLOAD_REF = /!\[([^\]\n]{0,255})\]\(upload:(\d{1,3})\)/g
-export const ATTACHMENT_REF = /!\[([^\]\n]{0,255})\]\(attachment:(\d{1,19})\)/g
 
 /** The types the server shows as images; any other file stays in the list. */
 const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])

@@ -15,6 +15,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 const taggedJSON = `{"bold": "Use <b>bold</b> here"}`
@@ -70,7 +71,7 @@ func uploadID(t *testing.T, rec *httptest.ResponseRecorder) int64 {
 func TestIntegrationUploadFollowsInlineHTMLSetting(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "InlineHTMLUpload")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@inline-html.test", "pass")
 
@@ -113,7 +114,7 @@ func TestIntegrationUploadFollowsInlineHTMLSetting(t *testing.T) {
 func TestIntegrationUploadOtherFormatIgnoresInlineHTMLSetting(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "InlineHTMLOther")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@inline-html-other.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "P html", "en", []string{"fr"})
@@ -160,7 +161,7 @@ func TestIntegrationDraftPublishKeepsFileInlineHTML(t *testing.T) {
 func TestIntegrationUploadXLSXTargetsFollowInlineHTML(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 	tenant := testutil.SeedTenant(t, q, "InlineHTMLXLSX")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@inline-xlsx.test", "pass")

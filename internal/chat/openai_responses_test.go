@@ -56,6 +56,32 @@ func TestResponsesAPIEndpointChoice(t *testing.T) {
 	}
 }
 
+// Langdock serves OpenAI's models on its OpenAI route under OpenAI's rules: a
+// reasoning GPT refuses function tools on Chat Completions with a 400. Its GPT
+// models take /v1/responses; its other models keep Chat Completions.
+func TestLangdockChat_GPTUsesResponsesAPI(t *testing.T) {
+	cases := map[string]string{
+		"gpt-6-astra":       "/openai/eu/v1/responses",
+		"mistral-large-4-0": "/openai/eu/v1/chat/completions",
+	}
+	for model, wantPath := range cases {
+		path := ""
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path = r.URL.Path
+			w.WriteHeader(http.StatusTeapot)
+		}))
+		llm := defaultLLMFactory(ai.ProviderLangdock, "ld-x", srv.URL+"/openai/eu", langdockModelPrefix+model)
+		_, _ = llm.Stream(context.Background(), Request{
+			Messages: []Message{{Role: "user", Text: "hi"}},
+			Tools:    []ToolDef{{Name: "openloc_list_jobs", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		}, func(string) {})
+		srv.Close()
+		if path != wantPath {
+			t.Errorf("%s: request went to %q, want %q", model, path, wantPath)
+		}
+	}
+}
+
 func TestResponsesStream_TextToolCallsAndUsage(t *testing.T) {
 	srv, path, body := responsesServer(t, http.StatusOK, []string{
 		`{"type":"response.output_text.delta","delta":"Let me "}`,

@@ -3,9 +3,10 @@
 // tokens; each token's key is verified with a live connection test, then stored
 // encrypted at rest (AES-256-GCM via internal/secrets).
 //
-// Hard rule: API keys are NEVER returned to the client. The list endpoint emits
-// only token metadata (id, name, connection_id, base_url, key_last4,
-// use_for_chat, created_at). Write endpoints are
+// Hard rule: API keys and license keys are NEVER returned to the client. The
+// list endpoint emits only token metadata (id, name, connection_id, base_url,
+// key_last4, purpose, has_license_key, created_at, and rejected_at /
+// rejected_reason when the vendor refused the key). Write endpoints are
 // owner/admin-only (wired in api.go).
 package ai
 
@@ -17,29 +18,42 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"openloc/internal/auth"
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/extension"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/secrets"
 	"openloc/internal/sliceutil"
+	"openloc/internal/storeterms"
+	"openloc/pkg/extsdk"
 )
 
 type Handler struct {
 	queries db.Querier
+	pool    database.TxBeginner
 	enc     *secrets.Encryptor
 	tester  ConnectionTester
 	catalog *Catalog
 	ext     Extensions // nil = no extensions
+	terms   *storeterms.Service
 }
 
-func NewHandler(q db.Querier, enc *secrets.Encryptor, tester ConnectionTester, catalog *Catalog) *Handler {
-	return &Handler{queries: q, enc: enc, tester: tester, catalog: catalog}
+// WithStoreTerms asks for the Store Terms with a first key. Returns h.
+func (h *Handler) WithStoreTerms(t *storeterms.Service) *Handler {
+	h.terms = t
+	return h
+}
+
+func NewHandler(q db.Querier, pool database.TxBeginner, enc *secrets.Encryptor, tester ConnectionTester, catalog *Catalog) *Handler {
+	return &Handler{queries: q, pool: pool, enc: enc, tester: tester, catalog: catalog}
 }
 
 // vendorStatus is the ONLY shape returned to the client — no secrets, ever. A
-// vendor is "connected" when it has at least one token. Models is the vendor's
+// vendor is "connected" when it has an engine key (hasEngineKey). Models is the vendor's
 // selectable catalog (empty for an extension); each entry carries its own tunable
 // parameters, because those differ per model within a vendor
 type vendorStatus struct {
@@ -48,8 +62,12 @@ type vendorStatus struct {
 	DisplayName string `json:"display_name"`
 	// Extension is set for a vendor backed by an installed extension.
 	Extension *extensionInfo `json:"extension,omitempty"`
-	Connected bool           `json:"connected"`
-	Tokens    []tokenStatus  `json:"tokens"`
+	// Settings are the fields of the vendor's key and endpoint forms, from
+	// its integration's manifest; empty when the integration is not
+	// installed.
+	Settings  []extsdk.Setting `json:"settings"`
+	Connected bool             `json:"connected"`
+	Tokens    []tokenStatus    `json:"tokens"`
 	// Connections this vendor can be reached through. Sent
 	// alongside the tokens so the settings page renders both lists from one GET
 	// and a token's endpoint is resolvable client-side.
@@ -71,10 +89,26 @@ type tokenStatus struct {
 	ConnectionID int64  `json:"connection_id"`
 	BaseURL      string `json:"base_url,omitempty"`
 	KeyLast4     string `json:"key_last4"`
-	// The key the built-in chat spends for this vendor. At most one token per
-	// vendor carries it; nobody choosing means chat falls back to the oldest.
-	UseForChat bool   `json:"use_for_chat"`
-	CreatedAt  string `json:"created_at"`
+	// Purpose: "engine" (runs engines) or "assistant" (serves the built-in
+	// chat). Set on create, never changed.
+	Purpose string `json:"purpose"`
+	// HasLicenseKey: an extension's license key is saved on this token. The
+	// key itself is write-only.
+	HasLicenseKey bool   `json:"has_license_key"`
+	CreatedAt     string `json:"created_at"`
+	// RejectedAt is when the vendor last refused this key (401/403); absent
+	// while the key works. RejectedReason is client-safe: it never quotes the
+	// vendor's response.
+	RejectedAt     string `json:"rejected_at,omitempty"`
+	RejectedReason string `json:"rejected_reason,omitempty"`
+}
+
+// rejectedAt formats a key's rejection time, "" when it has none.
+func rejectedAt(t pgtype.Timestamptz) string {
+	if !t.Valid {
+		return ""
+	}
+	return t.Time.Format(time.RFC3339)
 }
 
 // keyHint returns the last 4 characters of an API key — a non-secret hint shown
@@ -102,6 +136,18 @@ func maskKey(apiKey string) string {
 // HandleList returns every known vendor with its tokens for the caller's tenant.
 func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDFromContext(r.Context())
+	// Models first: a fetch records what the vendor said about each key it
+	// tried, and the tokens read below must carry that.
+	type catalogView struct {
+		models []Model
+		err    string
+	}
+	catalogs := make(map[string]catalogView, len(KnownProviders))
+	for _, p := range KnownProviders {
+		if providerOpen(r.Context(), p) {
+			catalogs[p] = catalogView{h.catalog.Models(r.Context(), tenantID, p), h.catalog.FailureReason(tenantID, p)}
+		}
+	}
 	tokens, err := h.queries.ListVendorTokens(r.Context(), tenantID)
 	if err != nil {
 		httputil.ServerError(w, "list", "ai vendors")
@@ -111,47 +157,81 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tokens {
 		// NOTE: tokenStatus is built here and in the create/update handlers
 		// below. A field added to only some of them half-lands silently, so
-		// keep all three in step. All three carry UseForChat.
+		// keep all three in step.
 		byProvider[t.Provider] = append(byProvider[t.Provider], tokenStatus{
 			ID: t.ID, Name: t.Name, ConnectionID: t.ConnectionID, BaseURL: t.BaseUrl,
-			KeyLast4: t.KeyLast4, UseForChat: t.UseForChat,
-			CreatedAt: t.CreatedAt.Time.Format(time.RFC3339),
+			KeyLast4: t.KeyLast4, Purpose: t.Purpose, HasLicenseKey: t.HasLicenseKey,
+			CreatedAt:  t.CreatedAt.Time.Format(time.RFC3339),
+			RejectedAt: rejectedAt(t.RejectedAt), RejectedReason: t.RejectedReason,
 		})
 	}
-	conns, err := h.queries.ListAIConnections(r.Context(), tenantID)
+	conns, err := h.connectionStatuses(r.Context(), tenantID)
 	if err != nil {
 		httputil.ServerError(w, "list", "connections")
 		return
 	}
 	connByProvider := make(map[string][]connectionStatus)
 	for _, c := range conns {
-		connByProvider[c.Provider] = append(connByProvider[c.Provider], connectionStatusFrom(c))
+		connByProvider[c.Provider] = append(connByProvider[c.Provider], c)
+	}
+	settings, err := h.serverSettings(r.Context())
+	if err != nil {
+		logging.Error(r.Context(), err, "Pre-installed integration settings failed", "ai-vendor-settings-failed")
+		httputil.ServerError(w, "list", "integrations")
+		return
 	}
 	out := make([]vendorStatus, 0, len(KnownProviders))
 	for _, p := range KnownProviders {
+		if !providerOpen(r.Context(), p) {
+			continue
+		}
 		// Emit an empty slice, never nil — a JSON `null` would break the FE's
 		// token iteration.
 		toks := sliceutil.NonNil(byProvider[p])
 		cs := sliceutil.NonNil(connByProvider[p])
 		out = append(out, vendorStatus{
-			Provider: p, DisplayName: DisplayName(p), Connected: len(toks) > 0, Tokens: toks, Connections: cs,
-			Models:      h.catalog.Models(r.Context(), tenantID, p),
-			ModelsError: h.catalog.FailureReason(tenantID, p),
+			Provider: p, DisplayName: DisplayName(p), Settings: sliceutil.NonNil(settings[p]),
+			Connected: hasEngineKey(toks), Tokens: toks, Connections: cs,
+			Models:      catalogs[p].models,
+			ModelsError: catalogs[p].err,
 		})
 	}
-	if h.ext != nil {
+	if _, vendor := auth.VendorOrgFromContext(r.Context()); h.ext != nil && !vendor {
 		exts, err := h.ext.List(r.Context(), tenantID)
 		if err != nil {
 			httputil.ServerError(w, "list", "custom providers")
 			return
 		}
+		stopped, read := "", false
 		for _, e := range exts {
+			if !extension.IsAIVendor(e.Manifest) {
+				continue
+			}
+			info := extensionInfoOf(e)
+			if e.Store {
+				if !read {
+					if stopped, err = h.ext.StoreRefusal(r.Context(), tenantID); err != nil {
+						logging.Error(r.Context(), err, "store access read failed", "ai-vendor-store-access-failed")
+						httputil.ServerError(w, "list", "custom providers")
+						return
+					}
+					read = true
+				}
+				info.Stopped = stopped
+			}
 			p := e.Provider()
 			toks := sliceutil.NonNil(byProvider[p])
 			cs := sliceutil.NonNil(connByProvider[p])
+			// An own language model lists its models like a pre-installed
+			// one; a reviewer has none.
+			models, modelsErr := []Model{}, ""
+			if extension.HasCapability(e.Manifest, extsdk.CapabilityAI) {
+				models = sliceutil.NonNil(h.catalog.Models(r.Context(), tenantID, p))
+				modelsErr = h.catalog.FailureReason(tenantID, p)
+			}
 			out = append(out, vendorStatus{
-				Provider: p, DisplayName: e.Manifest.Name, Extension: extensionInfoOf(e),
-				Connected: len(toks) > 0, Tokens: toks, Connections: cs, Models: []Model{},
+				Provider: p, DisplayName: e.Manifest.Name, Extension: info, Settings: sliceutil.NonNil(e.Manifest.Settings),
+				Connected: hasEngineKey(toks), Tokens: toks, Connections: cs, Models: models, ModelsError: modelsErr,
 			})
 		}
 	}
@@ -170,14 +250,25 @@ func logKeyTestFailure(ctx context.Context, err error, provider, apiKey, baseURL
 }
 
 // keyCheckFailed logs a failed key check and answers 400 with the
-// plain-language reason, tagged as the API key field's error.
+// plain-language reason, tagged as the API key field's error unless the key
+// is not at fault (keyCheckField).
 func (h *Handler) keyCheckFailed(w http.ResponseWriter, r *http.Request, err error, provider, apiKey, baseURL string, connID int64) {
 	logKeyTestFailure(r.Context(), err, provider, apiKey, baseURL, connID)
 	reason := keyCheckReason(provider, err)
 	if inst, ok, _ := h.installedExtension(r, provider); ok {
 		reason = extensionKeyReason(inst.Manifest.Name, err)
 	}
-	httputil.FieldError(w, http.StatusBadRequest, "api_key", reason)
+	httputil.FieldError(w, http.StatusBadRequest, keyCheckField(err), reason)
+}
+
+// keyCheckField is the field a failed key check belongs to: the API key,
+// or none when the server refused to run the integration at all (Store
+// access stopped, a newer SDK needed), which no other key fixes.
+func keyCheckField(err error) string {
+	if _, ok := extension.Refusal(err); ok {
+		return ""
+	}
+	return "api_key"
 }
 
 // duplicateKeyName is the Name field's error when the vendor already has a key
@@ -200,8 +291,13 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		// Which connection this key authenticates. Required: a token has no
 		// endpoint of its own.
 		ConnectionID int64 `json:"connection_id"`
-		// Make this the key the built-in chat spends for the vendor.
-		UseForChat bool `json:"use_for_chat"`
+		// "engine" (the default) or "assistant", for a provider with an
+		// Assistant integration.
+		Purpose string `json:"purpose"`
+		// Only for an extension whose manifest declares license_key.
+		LicenseKey *string `json:"license_key"`
+		// The yes to the Store Terms (storeterms.Service.CheckKey).
+		AcceptStoreTerms bool `json:"accept_store_terms"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "api_key is required")
@@ -216,14 +312,47 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "api_key is required")
 		return
 	}
+	purpose := req.Purpose
+	// A vendor org runs no engines: its keys serve the assistant.
+	_, vendorOrg := auth.VendorOrgFromContext(r.Context())
+	switch {
+	case vendorOrg && purpose == PurposeEngine:
+		httputil.FieldError(w, http.StatusBadRequest, "purpose", "A vendor organization’s keys serve the assistant only.")
+		return
+	case purpose == "" && vendorOrg:
+		purpose = PurposeAssistant
+	case purpose == "":
+		purpose = PurposeEngine
+	case purpose == PurposeAssistant && !HasAssistant(provider):
+		httputil.FieldError(w, http.StatusBadRequest, "purpose", h.displayName(r, provider)+" has no assistant integration.")
+		return
+	case purpose != PurposeEngine && purpose != PurposeAssistant:
+		httputil.FieldError(w, http.StatusBadRequest, "purpose", `purpose must be "engine" or "assistant"`)
+		return
+	}
 	tenantID := auth.TenantIDFromContext(r.Context())
+	// Every purpose: an Assistant key runs the integration's check_key and models too.
+	acceptTerms, ok := h.terms.CheckKey(w, r, provider, req.AcceptStoreTerms)
+	if !ok {
+		return
+	}
 	conn, err := h.connectionFor(r, tenantID, req.ConnectionID, provider)
 	if err != nil {
 		httputil.BadRequest(w, err.Error())
 		return
 	}
+	license, licenseEnc, _, refusal, err := h.licenseKey(r, provider, req.LicenseKey, nil)
+	if err != nil {
+		logging.Error(r.Context(), err, "save license key", "ai-token-license-failed", logging.Provider(provider))
+		httputil.ServerError(w, "save", "license key")
+		return
+	}
+	if refusal != "" {
+		httputil.FieldError(w, http.StatusBadRequest, "license_key", refusal)
+		return
+	}
 	// Test against the CONNECTION's endpoint — the same URL the runtime will use.
-	if err := h.testKey(r, provider, apiKey, conn.BaseUrl); err != nil {
+	if err := h.testKey(r, provider, apiKey, license, conn.BaseUrl); err != nil {
 		h.keyCheckFailed(w, r, err, provider, apiKey, conn.BaseUrl, conn.ID)
 		return
 	}
@@ -232,8 +361,13 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "encrypt", "api key")
 		return
 	}
-	tok, err := h.queries.CreateVendorToken(r.Context(), db.CreateVendorTokenParams{
-		VendorID: conn.VendorID, Name: name, ApiKeyEncrypted: encrypted, ConnectionID: conn.ID, KeyLast4: keyHint(apiKey),
+	var tok db.AiVendorToken
+	err = h.terms.Save(r.Context(), h.queries, acceptTerms, tenantID, auth.UserIDFromContext(r.Context()), func(q db.Querier) (err error) {
+		tok, err = q.CreateVendorToken(r.Context(), db.CreateVendorTokenParams{
+			VendorID: conn.VendorID, Name: name, ApiKeyEncrypted: encrypted, ConnectionID: conn.ID, KeyLast4: keyHint(apiKey),
+			LicenseKeyEncrypted: licenseEnc, Purpose: purpose,
+		})
+		return err
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -243,28 +377,18 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "save", "token")
 		return
 	}
-	if req.UseForChat {
-		if err := h.queries.SetChatVendorToken(r.Context(), db.SetChatVendorTokenParams{
-			ID: tok.ID, VendorID: conn.VendorID,
-		}); err != nil {
-			httputil.ServerError(w, "save", "chat token")
-			return
-		}
-	}
 	h.catalog.Forget(tenantID, provider)
-	// req.UseForChat, not tok.UseForChat: the row was inserted before the flag
-	// was applied, so the returned row still reads false.
 	httputil.Created(w, tokenStatus{
 		ID: tok.ID, Name: tok.Name, ConnectionID: tok.ConnectionID, BaseURL: conn.BaseUrl,
-		KeyLast4: tok.KeyLast4, UseForChat: req.UseForChat,
+		KeyLast4: tok.KeyLast4, Purpose: tok.Purpose, HasLicenseKey: tok.LicenseKeyEncrypted != nil,
 		CreatedAt: tok.CreatedAt.Time.Format(time.RFC3339),
 	})
 }
 
-// HandleUpdateToken edits a token's name, connection and chat flag, and
-// optionally rotates the key.
+// HandleUpdateToken edits a token's name and connection, and optionally
+// rotates the key or the license key. Its purpose never changes.
 // Body: { name, api_key (optional — blank keeps the stored key), connection_id,
-// use_for_chat }.
+// license_key (optional — absent keeps it, "" clears it) }.
 func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
 	if !h.requireProvider(w, r, provider) {
@@ -289,11 +413,8 @@ func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
 		// is, while an explicit id moves it. An edit that doesn't resend the
 		// field must not silently repoint the token.
 		ConnectionID *int64 `json:"connection_id"`
-		// Pointer for the same reason: absent leaves the chat choice alone.
-		// Setting it true moves the flag off whichever token held it; there is
-		// no way to set it FALSE directly, because a vendor with keys always has
-		// a chat key — you change it by choosing another.
-		UseForChat *bool `json:"use_for_chat"`
+		// Pointer: absent keeps the saved license key, "" clears it.
+		LicenseKey *string `json:"license_key"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "invalid request body")
@@ -312,14 +433,52 @@ func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, err.Error())
 		return
 	}
+	// An Azure engine names a deployment of its key's connection, so the key
+	// moves only to a connection that lists every deployment its engines run.
+	if provider == ProviderAzure && conn.ID != cur.ConnectionID {
+		missing, err := h.engineDeploymentMissingOn(r.Context(), tenantID, tokenID, conn.ID)
+		if err != nil {
+			logging.Error(r.Context(), err, "checking a key's engine deployments failed", "ai-token-move-check-failed", logging.Provider(provider))
+			httputil.ServerError(w, "check", "engine deployments")
+			return
+		}
+		if missing != "" {
+			httputil.FieldError(w, http.StatusConflict, "connection_id",
+				fmt.Sprintf("An AI engine on this key runs deployment %q, which %s does not list. Add it there first.", missing, conn.Name))
+			return
+		}
+	}
 	baseURL := conn.BaseUrl
 	encrypted := cur.ApiKeyEncrypted
 	last4 := cur.KeyLast4
-	if apiKey := strings.TrimSpace(req.APIKey); apiKey != "" {
-		if err := h.testKey(r, provider, apiKey, baseURL); err != nil {
-			h.keyCheckFailed(w, r, err, provider, apiKey, baseURL, conn.ID)
+	license, licenseEnc, licenseChanged, refusal, err := h.licenseKey(r, provider, req.LicenseKey, cur.LicenseKeyEncrypted)
+	if err != nil {
+		logging.Error(r.Context(), err, "save license key", "ai-token-license-failed", logging.Provider(provider))
+		httputil.ServerError(w, "save", "license key")
+		return
+	}
+	if refusal != "" {
+		httputil.FieldError(w, http.StatusBadRequest, "license_key", refusal)
+		return
+	}
+	apiKey := strings.TrimSpace(req.APIKey)
+	// A new key or license key is checked live, the other one as saved.
+	keyChecked := apiKey != "" || licenseChanged && license != ""
+	if keyChecked {
+		testKey := apiKey
+		if testKey == "" {
+			if testKey, err = h.enc.Decrypt(cur.ApiKeyEncrypted); err != nil {
+				logging.Error(r.Context(), err, "decrypt api key", "ai-token-decrypt-failed", logging.Provider(provider))
+				httputil.ServerError(w, "decrypt", "api key")
+				return
+			}
+		}
+		if err := h.testKey(r, provider, testKey, license, baseURL); err != nil {
+			h.keyCheckFailed(w, r, err, provider, testKey, baseURL, conn.ID)
 			return
 		}
+	}
+	if apiKey != "" {
 		if encrypted, err = h.enc.Encrypt(apiKey); err != nil {
 			httputil.ServerError(w, "encrypt", "api key")
 			return
@@ -328,6 +487,9 @@ func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, err := h.queries.UpdateVendorToken(r.Context(), db.UpdateVendorTokenParams{
 		ID: tokenID, VendorID: cur.VendorID, Name: name, ApiKeyEncrypted: encrypted, ConnectionID: conn.ID, KeyLast4: last4,
+		// A key moved to another connection meets another endpoint, so the
+		// last verdict is stale, as on an endpoint change.
+		LicenseKeyEncrypted: licenseEnc, KeyChecked: keyChecked || conn.ID != cur.ConnectionID,
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -337,25 +499,12 @@ func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "update", "token")
 		return
 	}
-	if req.UseForChat != nil && *req.UseForChat {
-		if err := h.queries.SetChatVendorToken(r.Context(), db.SetChatVendorTokenParams{
-			ID: tok.ID, VendorID: cur.VendorID,
-		}); err != nil {
-			httputil.ServerError(w, "update", "chat token")
-			return
-		}
-	}
 	h.catalog.Forget(tenantID, provider)
-	// Same reason as create: report what was APPLIED, not what the update
-	// statement returned before the flag was moved.
-	useForChat := cur.UseForChat
-	if req.UseForChat != nil {
-		useForChat = *req.UseForChat
-	}
 	httputil.Data(w, tokenStatus{
 		ID: tok.ID, Name: tok.Name, ConnectionID: tok.ConnectionID, BaseURL: baseURL,
-		KeyLast4: tok.KeyLast4, UseForChat: useForChat,
-		CreatedAt: tok.CreatedAt.Time.Format(time.RFC3339),
+		KeyLast4: tok.KeyLast4, Purpose: tok.Purpose, HasLicenseKey: tok.LicenseKeyEncrypted != nil,
+		CreatedAt:  tok.CreatedAt.Time.Format(time.RFC3339),
+		RejectedAt: rejectedAt(tok.RejectedAt), RejectedReason: tok.RejectedReason,
 	})
 }
 
@@ -383,4 +532,15 @@ func (h *Handler) HandleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	}
 	h.catalog.Forget(tenantID, chi.URLParam(r, "provider"))
 	httputil.NoContent(w)
+}
+
+// hasEngineKey reports whether a provider can run engines: it has an engine
+// key. Its assistant keys serve only the built-in chat.
+func hasEngineKey(toks []tokenStatus) bool {
+	for _, t := range toks {
+		if t.Purpose == PurposeEngine {
+			return true
+		}
+	}
+	return false
 }

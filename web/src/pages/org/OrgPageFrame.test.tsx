@@ -10,11 +10,11 @@ vi.mock('@/api', () => ({ getMe: () => getMe() }))
 
 import { OrgPageFrame } from './OrgPageFrame'
 
-function renderFrame() {
+function renderFrame(url = '/org/settings') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/org/settings']}>
+      <MemoryRouter initialEntries={[url]}>
         <OrgPageFrame><p>tab body</p></OrgPageFrame>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -25,7 +25,7 @@ function renderFrame() {
 beforeEach(() => getMe.mockReset())
 
 describe('OrgPageFrame', () => {
-  it('shows the Members and Settings tabs, the current one marked', async () => {
+  it('shows the People, Settings and Usage tabs, the current one marked', async () => {
     getMe.mockResolvedValue({ tenant_kind: 'customer' } satisfies Partial<UserProfile>)
     const qc = renderFrame()
     // The frame decides on the tabs from the profile: assert once it loaded.
@@ -34,11 +34,19 @@ describe('OrgPageFrame', () => {
     expect(screen.getByText('tab body')).toBeInTheDocument()
     const tabs = screen.getByRole('navigation', { name: 'Section' })
     expect([...tabs.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Members', '/org'],
+      ['People', '/org/people'],
       ['Settings', '/org/settings'],
+      ['Usage', '/org/usage'],
     ])
     expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByText(/Vendor for/)).toBeNull()
+  })
+
+  it.each(['/org/people', '/org/people/customers', '/org/people/team/7'])('marks People on %s, with one tab row', async url => {
+    getMe.mockResolvedValue({ tenant_kind: 'customer' } satisfies Partial<UserProfile>)
+    renderFrame(url)
+    expect(await screen.findByRole('link', { name: 'People' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getAllByRole('navigation', { name: 'Section' })).toHaveLength(1)
   })
 
   it('in a vendor org, names the client and shows no tab row', async () => {
@@ -49,3 +57,4 @@ describe('OrgPageFrame', () => {
     expect(screen.getByText('tab body')).toBeInTheDocument()
   })
 })
+

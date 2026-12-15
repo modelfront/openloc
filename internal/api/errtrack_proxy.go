@@ -22,25 +22,25 @@ import (
 // response; the frontend only needs to know whether to turn its SDK on.
 func handleAppConfig(deps Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		httputil.JSON(w, http.StatusOK, map[string]any{
+		httputil.JSON(w, http.StatusOK, withDocSiteConfig(r, deps.BaseURL, deps.DocsHost, deps.DeveloperHost, map[string]any{
 			"version":         deps.Revision,
+			"release_version": deps.ReleaseVersion,
 			"environment":     deps.Environment,
 			"error_reporting": deps.HoneybadgerAPIKey != "",
-			// The app's own address, for links from the documentation hosts.
-			"app_url": deps.BaseURL,
-			// Each documentation site's one address (empty when it stays at
-			// /docs or /api-docs), and whether this request came in on it.
-			// BASE_URL need not match the address the app is served on, so
-			// the frontend never compares addresses itself.
-			"docs_url":       HostOrigin(deps.BaseURL, deps.DocsHost),
-			"docs_host":      onHost(r, deps.DocsHost),
-			"developer_url":  HostOrigin(deps.BaseURL, deps.DeveloperHost),
-			"developer_host": onHost(r, deps.DeveloperHost),
 			// The Playground is on: the UI offers it and its saved tours.
 			"playground": deps.DemoOrg,
-			// Users may report issues: the deployment has operators to read them.
-			"issues": len(deps.PlatformAdminEmails) > 0,
-		})
+			// Users may report issues and open their issue pages: the server
+			// names a tracker and has Store access to reach it.
+			"issues": deps.Tracker.Configured() && deps.Tracker.Enabled(r.Context()),
+			// The tracker's own pages, where the support team works; without
+			// issues_team, /platform/issues sends a platform admin there.
+			"tracker_url": deps.Tracker.URL(),
+			// The server offers its platform admins the support team's view
+			// of Reported issues, at /platform/issues.
+			"issues_team": deps.Tracker.TeamView(),
+			// The server keeps an LLM call log: the AI and MT pages show a Logs tab.
+			"llm_log": deps.LLMDebugRing != nil || deps.LLMDebugReader != nil,
+		}))
 	}
 }
 
@@ -129,8 +129,14 @@ func (p *errtrackProxy) applyServerIdentity(r *http.Request, notice map[string]a
 		delete(ctxMap, k)
 	}
 
-	claims, err := auth.SessionClaims(r, p.jwtSecret)
-	if err != nil || claims == nil || claims.UserID == 0 {
+	// The identity comes only from a session that still passes the sign-in
+	// check. When the check cannot run (the database failed) the notice keeps
+	// the token's ids: they only label it, and an outage is when it matters.
+	if p.queries == nil {
+		return
+	}
+	claims, err := auth.SessionClaims(r, p.jwtSecret, auth.SessionUserLookup(p.queries))
+	if (err != nil && !errors.Is(err, auth.ErrSessionCheckFailed)) || claims == nil || claims.UserID == 0 {
 		return
 	}
 	ctxMap["user_id"] = strconv.FormatInt(claims.UserID, 10)
@@ -143,18 +149,20 @@ func (p *errtrackProxy) applyServerIdentity(r *http.Request, notice map[string]a
 	if claims.Impersonated {
 		ctxMap[errtrack.ContextImpersonating] = true
 	}
-	if p.queries == nil {
-		return
-	}
 	// Best-effort enrichment: a failed lookup costs the notice a name, never
 	// the notice itself.
+	var email, shown string
 	if u, uErr := p.queries.GetActiveUser(r.Context(), claims.UserID); uErr == nil {
-		ctxMap[errtrack.ContextUserEmail] = u.Email
+		email = u.Email
 	}
-	if claims.Impersonated && claims.TenantID != 0 {
-		if owner, oErr := p.queries.GetTenantOwner(r.Context(), claims.TenantID); oErr == nil {
-			ctxMap[errtrack.ContextImpersonatingUserEmail] = owner.Email
-		}
+	if claims.Impersonated {
+		email, shown = impersonationEmails(r.Context(), p.queries, claims, email)
+	}
+	if email != "" {
+		ctxMap[errtrack.ContextUserEmail] = email
+	}
+	if shown != "" {
+		ctxMap[errtrack.ContextImpersonatingUserEmail] = shown
 	}
 }
 

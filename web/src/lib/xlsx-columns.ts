@@ -3,7 +3,7 @@
 // (internal/parser/xlsx_layout.go).
 
 import { ApiError, type XLSXColumnInfo, type XLSXInspection, type XLSXLayout, type XLSXSheetInfo, type XLSXTargetColumn } from '@/api'
-import { targetColumnLabel, targetColumnsProblem } from './filter-options'
+import { contextColumnProblem, limitColumnProblem, targetColumnLabel, targetColumnsProblem } from './filter-options'
 
 /**
  * Whether an inspection failed because the server refused the workbook (a 4xx:
@@ -58,6 +58,10 @@ export interface SheetChoice {
   header_row: boolean
   columns: string[]
   target_columns: XLSXTargetColumn[]
+  /** The column whose cell is its row's context; '' for none. */
+  context_column: string
+  /** The column whose cell is the most characters its row's translation may have; '' for none. */
+  limit_column: string
   included: boolean
 }
 
@@ -74,7 +78,7 @@ export function sheetChoices(inspection: XLSXInspection, initial: XLSXLayout): S
     if (!base) continue
     out.push({
       name, header_row: base.header_row ?? false, columns: base.columns ?? [], target_columns: base.target_columns ?? [],
-      included: chosen.has(name),
+      context_column: base.context_column ?? '', limit_column: base.limit_column ?? '', included: chosen.has(name),
     })
   }
   return out
@@ -88,12 +92,15 @@ function sortColumns(columns: string[]): string[] {
 /** A collapsed sheet's one-line summary; `offered` is the sheet's column count. */
 export function sheetSummary(c: SheetChoice, offered: number): string {
   if (!c.included) return 'Not translated'
-  if (c.columns.length === 0) return 'Whole sheet'
+  const context = c.context_column ? ` · context in ${c.context_column}` : ''
+  const limit = c.limit_column ? ` · limit in ${c.limit_column}` : ''
+  const info = `${context}${limit}`
+  if (c.columns.length === 0) return `Whole sheet${info}`
   const targets = c.target_columns.length
     ? ` · translations in ${c.target_columns.map(t => targetColumnLabel(t)).join(', ')}`
     : ''
-  if (offered > 1 && c.columns.length >= offered) return `All columns${targets}`
-  return `${c.columns.length === 1 ? 'Column' : 'Columns'} ${sortColumns(c.columns).join(', ')}${targets}`
+  if (offered > 1 && c.columns.length >= offered) return `All columns${targets}${info}`
+  return `${c.columns.length === 1 ? 'Column' : 'Columns'} ${sortColumns(c.columns).join(', ')}${targets}${info}`
 }
 
 /** layoutProblem's answer when no sheet is included. */
@@ -103,7 +110,11 @@ export const NO_SHEET = 'Choose at least one sheet to translate.'
 export function layoutProblem(choices: SheetChoice[]): string | null {
   if (!choices.some(c => c.included)) return NO_SHEET
   for (const c of choices) {
-    const problem = c.included ? targetColumnsProblem(c.columns, c.target_columns) : null
+    const problem = c.included
+      ? targetColumnsProblem(c.columns, c.target_columns)
+        ?? contextColumnProblem(c.context_column, c.columns, c.target_columns)
+        ?? limitColumnProblem(c.limit_column, c.context_column, c.columns, c.target_columns)
+      : null
     if (problem) return `Sheet ${c.name}: ${problem}`
   }
   return null
@@ -112,10 +123,12 @@ export function layoutProblem(choices: SheetChoice[]): string | null {
 /** The layout the choices make, columns in sheet order. */
 export function choicesToLayout(choices: SheetChoice[]): XLSXLayout {
   return {
-    sheets: choices.filter(c => c.included).map(({ name, header_row, columns, target_columns }) => ({
+    sheets: choices.filter(c => c.included).map(({ name, header_row, columns, target_columns, context_column, limit_column }) => ({
       name, header_row,
       ...(columns.length > 0 && { columns: sortColumns(columns) }),
       ...(target_columns.length > 0 && { target_columns }),
+      ...(context_column && { context_column }),
+      ...(limit_column && { limit_column }),
     })),
   }
 }

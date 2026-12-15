@@ -2,8 +2,9 @@
 // one draft.
 //
 // Pinned:
-//   - The steps and their deadlines (per language behind the globe) are shown
-//     read-only; Edit steps opens the editor and shuts the workflow picker.
+//   - The steps and their deadlines are shown read-only (a date chip with a
+//     count opens the languages that have their own date); Edit steps opens
+//     the editor and shuts the workflow picker.
 //   - Nothing saves on its own: a step, an assignee or a deadline waits for
 //     Save changes, which asks for the preview; only the confirmation saves.
 //   - Discard puts the saved steps back and leaves the editor.
@@ -29,7 +30,7 @@ afterEach(() => { vi.useRealTimers(); cleanup(); vi.clearAllMocks() })
 
 const def = (id: number, name: string): StepDefinitionRow => ({
   id, tenant_id: 1, name, step_type: 'human', role_required: 'linguist', ai_router_id: undefined,
-  created_at: '2026-01-01', updated_at: '2026-01-01', deleted_at: '', ai_router_name: null, workflow_count: 0,
+  created_at: '2026-01-01', updated_at: '2026-01-01', deleted_at: '', ai_router_name: null, workflow_count: 0, scope: {},
 })
 const pm: Member = { id: 3, email: 'pm@t', name: 'Pat (manager)', role: 'project_manager', created_at: '2026-01-01' }
 
@@ -93,14 +94,28 @@ describe('ProjectWorkflowSteps', () => {
     expect(screen.getByTestId('workflow-steps-save'), 'Save changes with nothing changed').toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('lists the per-language deadlines behind the globe in the read-only view', () => {
+  it('lists the per-language deadlines behind the date chip in the read-only view', () => {
     setup({ steps: saved.map((s, i) => (i === 1 ? { ...s, language_deadlines: { de: '2030-03-01T09:00:00Z' } } : s)) })
-    expect(screen.queryByTestId('workflow-deadline-langs-toggle-0'), 'a globe on a step with no language dates').not.toBeInTheDocument()
+    expect(screen.queryByTestId('workflow-deadline-own-count-0'), 'a count on a step with no language dates').not.toBeInTheDocument()
+    expect(screen.getByTestId('workflow-deadline-own-count-1')).toHaveTextContent('1')
+    click('workflow-deadline-1')
+    expect(screen.getByTestId('workflow-own-dates-1')).toHaveTextContent('de')
+    expect(screen.getByTestId('workflow-deadline-override-value-1-de')).toHaveAttribute('data-value', '2030-03-01T09:00:00.000Z')
+  })
+
+  it('opens a step\'s own dates as lines under its row in the editor', () => {
+    setup({ steps: saved.map((s, i) => (i === 1 ? { ...s, language_deadlines: { de: '2030-03-01T09:00:00Z' } } : s)) })
+    edit()
+    expect(screen.queryByTestId('workflow-own-dates-1')).not.toBeInTheDocument()
     click('workflow-deadline-langs-toggle-1')
-    const controlled = document.getElementById(screen.getByTestId('workflow-deadline-langs-toggle-1').getAttribute('aria-controls') ?? '')
-    expect(controlled, 'the globe does not point at the dates it opens').toContainElement(screen.getByTestId('workflow-deadline-override-1-0'))
-    expect(screen.getByTestId('workflow-deadline-override-1-0')).toHaveTextContent('de')
-    expect(screen.getByTestId('workflow-deadline-override-value-1-0')).toHaveAttribute('data-value', '2030-03-01T09:00:00.000Z')
+    const lines = screen.getByTestId('workflow-own-dates-1')
+    expect(document.getElementById(screen.getByTestId('workflow-deadline-langs-toggle-1').getAttribute('aria-controls') ?? ''), 'the globe does not point at the lines it opens').toBe(lines)
+    // The lines sit under the step's own line, as its sibling in the row:
+    // not inside the deadline column, which would narrow that line.
+    expect(lines.parentElement).toBe(screen.getByTestId('workflow-step-row-1'))
+    expect(screen.getByTestId('workflow-deadline-override-input-1-0')).toHaveAttribute('data-value', '2030-03-01T09:00:00.000Z')
+    click('workflow-deadline-langs-toggle-1')
+    expect(screen.queryByTestId('workflow-own-dates-1')).not.toBeInTheDocument()
   })
 
   it('a step change writes nothing until Save changes', async () => {
@@ -232,6 +247,6 @@ describe('previewSummary', () => {
     expect(previewSummary(p(1, 0, 0))).toBe('This save adds 1 step.')
     expect(previewSummary(p(2, 1, 0))).toBe('This save adds 2 steps and changes 1 step.')
     expect(previewSummary(p(0, 1, 2))).toBe('This save changes 1 step and removes 2 steps.')
-    expect(previewSummary(p(0, 0, 0))).toBe('This save changes assignees and deadlines only.')
+    expect(previewSummary(p(0, 0, 0))).toBe('This save changes assignees, deadlines and languages only.')
   })
 })

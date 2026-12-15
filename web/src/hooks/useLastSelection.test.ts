@@ -52,6 +52,28 @@ describe('nextSelectionValue', () => {
     expect(nextSelectionValue('password', fakeSelection('', inner), container)).toBe('')
   })
 
+  // A late answer draws the open row's editable source again while focus is
+  // in a dialog: the selection collapses there, but nobody clicked.
+  it('KEEPS it when the selection collapses in an editable element that has no focus', () => {
+    const editable = document.createElement('div')
+    editable.setAttribute('contenteditable', 'true')
+    const word = editable.appendChild(document.createTextNode('boxes'))
+    container.appendChild(editable)
+    expect(nextSelectionValue('boxes', fakeSelection('', word), container)).toBe('boxes')
+  })
+
+  // A click there focuses it.
+  it('DROPS it when the selection collapses in an editable element that has focus', () => {
+    const area = document.body.appendChild(document.createElement('div'))
+    const editable = area.appendChild(document.createElement('div'))
+    editable.setAttribute('contenteditable', 'true')
+    editable.tabIndex = -1 // jsdom focuses only what has a tabindex
+    const word = editable.appendChild(document.createTextNode('boxes'))
+    editable.focus()
+    expect(nextSelectionValue('boxes', fakeSelection('', word), area)).toBe('')
+    area.remove()
+  })
+
   it('is a no-op when there is no Selection object at all', () => {
     expect(nextSelectionValue('password', null, container)).toBe('password')
   })

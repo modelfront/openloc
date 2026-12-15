@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // failingEnqueuer is the worker's enqueuer when Redis refuses the task: it
@@ -41,7 +42,7 @@ func TestIntegrationProjectPretranslate_SelectionChecks(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 	tenant := testutil.SeedTenant(t, q, "PretranslateChecksCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@pretranslatechecks.test", "pass")
 
@@ -134,7 +135,7 @@ func TestIntegrationProjectPretranslate_SelectionChecks(t *testing.T) {
 		project, job, _ := newJob(t, "Refused", 0, "in_progress")
 		exec(t, "UPDATE jobs SET status = 'failed', current_step = 'Failed', error_message = 'MT engine rejected the key', translated_count = 120, total_count = 404 WHERE id = $1", job.ID)
 		refuser := &failingEnqueuer{q: q}
-		refusing := testutil.NewTestRouterWithEnqueuer(pool, refuser)
+		refusing := apptest.NewTestRouterWithEnqueuer(pool, refuser)
 		if res := post(t, refusing, project, job); res.Queued != 0 || res.Skipped != 1 {
 			t.Errorf("got %+v, want 0 queued, 1 skipped", res)
 		}
@@ -154,7 +155,7 @@ func TestIntegrationProjectPretranslate_SelectionChecks(t *testing.T) {
 		project, job, assignments := newJob(t, "ReopenRefused", 0, "completed")
 		exec(t, "UPDATE jobs SET status = 'completed', current_step = 'Translation complete' WHERE id = $1", job.ID)
 		refuser := &failingEnqueuer{q: q}
-		refusing := testutil.NewTestRouterWithEnqueuer(pool, refuser)
+		refusing := apptest.NewTestRouterWithEnqueuer(pool, refuser)
 		if res := post(t, refusing, project, job); res.Queued != 0 || res.Skipped != 1 {
 			t.Errorf("got %+v, want 0 queued, 1 skipped", res)
 		}

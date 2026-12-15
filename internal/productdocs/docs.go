@@ -46,7 +46,8 @@ var apiContentFS embed.FS
 func API() (*Index, error) { return New(apiContentFS, "apicontent") }
 
 // ValidRoles is the closed set a page's `roles:` may name. Kept in sync with
-// internal/auth/roles.go by construction (the constants are reused).
+// internal/auth/roles.go by construction (the constants are reused). A
+// customer is never named: they read every page (see visible).
 var ValidRoles = map[string]bool{
 	auth.RoleOwner:          true,
 	auth.RoleAdmin:          true,
@@ -54,7 +55,8 @@ var ValidRoles = map[string]bool{
 	auth.RoleLinguist:       true,
 }
 
-// AllRoles lists every role, in the order the docs treat as canonical.
+// AllRoles lists the roles a page's `roles:` may name, in the order the docs
+// treat as canonical. A page every one of them may read is public.
 var AllRoles = []string{auth.RoleOwner, auth.RoleAdmin, auth.RoleProjectManager, auth.RoleLinguist}
 
 // slugRe is the shape of a section slug and of a page's file stem.
@@ -313,8 +315,12 @@ const RoleAnonymous = ""
 
 // visible reports whether a role may read the page. An anonymous reader sees
 // only pages every role may read, so narrowing a page's roles also takes it
-// off the public site.
+// off the public site. A customer reads every page: the CAT editor they
+// work in links pages across the whole set.
 func (p *Page) visible(role string) bool {
+	if role == auth.RoleCustomer {
+		return true
+	}
 	if role == RoleAnonymous {
 		for _, r := range AllRoles {
 			if !slices.Contains(p.Roles, r) {

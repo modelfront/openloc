@@ -1,39 +1,22 @@
 import { Bug, Lightbulb, Sparkles, type LucideIcon } from 'lucide-react'
 import type { ChipColor } from '@/components/ui/chip'
-import type {
-  Issue, IssueArea, IssueCheck, IssueKind, IssuePriority, IssueScope, IssueSeverity, IssueStatus, IssueVerification,
-} from '@/api'
+import type { IssueArea, IssueCheck, IssueKind, IssuePriority, IssueSeverity, IssueVerification } from '@/api'
 
-/** Status names users see, and the colour of each status chip. */
-export const ISSUE_STATUS: Record<IssueStatus, { label: string; color: ChipColor }> = {
-  open: { label: 'Open', color: 'grey' },
-  in_progress: { label: 'In progress', color: 'blue' },
-  needs_info: { label: 'Needs info', color: 'yellow' },
-  resolved: { label: 'Resolved', color: 'green' },
-  wont_fix: { label: "Won't fix", color: 'grey' },
-  duplicate: { label: 'Duplicate', color: 'grey' },
-}
-
-/** The order operators pick a status in. */
-export const ISSUE_STATUS_ORDER: IssueStatus[] = ['open', 'in_progress', 'needs_info', 'resolved', 'wont_fix', 'duplicate']
-
-/** The statuses that still need work, the operators' default filter. */
-export const ACTIVE_ISSUE_STATUSES: IssueStatus[] = ['open', 'in_progress', 'needs_info']
-
+/** Kind names users see. */
 export const ISSUE_KIND_LABELS: Record<IssueKind, string> = {
   bug: 'Bug',
   enhancement: 'Enhancement',
   feature_request: 'Feature request',
 }
 
-/** The icon of each kind, in the report form and before a title in the lists. */
+/** The icon of each kind, in the report form. */
 export const ISSUE_KIND_ICONS: Record<IssueKind, LucideIcon> = {
   bug: Bug,
   enhancement: Sparkles,
   feature_request: Lightbulb,
 }
 
-/** Bug severities, mildest first, and the colour of each chip. */
+/** Bug severities, mildest first. */
 export const ISSUE_SEVERITY: Record<IssueSeverity, { label: string; color: ChipColor }> = {
   minor: { label: 'Minor', color: 'grey' },
   major: { label: 'Major', color: 'yellow' },
@@ -42,64 +25,38 @@ export const ISSUE_SEVERITY: Record<IssueSeverity, { label: string; color: ChipC
 }
 export const ISSUE_SEVERITY_ORDER: IssueSeverity[] = ['minor', 'major', 'critical', 'blocker']
 
-/** The support team's priorities, lowest first, and the colour of each chip. */
-export const ISSUE_PRIORITY: Record<IssuePriority, { label: string; color: ChipColor }> = {
-  low: { label: 'Low', color: 'grey' },
-  medium: { label: 'Medium', color: 'yellow' },
-  high: { label: 'High', color: 'red' },
+/** Report priorities, lowest first, with what each one means. */
+export const ISSUE_PRIORITY: Record<IssuePriority, { label: string; caption: string }> = {
+  low: { label: 'Low', caption: 'It can wait' },
+  medium: { label: 'Medium', caption: 'It matters, work goes on' },
+  high: { label: 'High', caption: 'It blocks work' },
 }
 export const ISSUE_PRIORITY_ORDER: IssuePriority[] = ['low', 'medium', 'high']
 
-/** The assistant's check of a report it wrote, and the colour of each chip. The support team's alone. */
-export const ISSUE_VERIFICATION: Record<IssueVerification, { label: string; color: ChipColor }> = {
-  verified: { label: 'Verified', color: 'green' },
-  not_reproduced: { label: 'Not reproduced', color: 'yellow' },
-  unverified: { label: 'Unverified', color: 'grey' },
-}
-export const ISSUE_VERIFICATION_ORDER: IssueVerification[] = ['verified', 'not_reproduced', 'unverified']
+/** The results of the assistant's check, as its report tool names them. */
+const ISSUE_VERIFICATIONS: Record<IssueVerification, true> = { verified: true, not_reproduced: true, unverified: true }
 
-/** Who has to act next on an issue that still needs work. */
-export type IssueWaitingOn = 'support' | 'reporter'
-
-/**
- * Who has to act next: the reporter's org on a question (needs info), the
- * support team on an issue in progress, and on an open issue the side that
- * did not act last; nobody once it is closed.
- */
-export function issueWaitingOn(issue: Pick<Issue, 'status' | 'last_activity_by'>): IssueWaitingOn | null {
-  switch (issue.status) {
-    case 'needs_info': return 'reporter'
-    case 'in_progress': return 'support'
-    case 'open': return issue.last_activity_by === 'operator' ? 'reporter' : 'support'
-    default: return null
-  }
-}
-
-/**
- * The waiting-on label for a viewer: members read their own side as "Your
- * organization", the support team reads it as "Reporter's org".
- */
-export function waitingOnLabel(on: IssueWaitingOn, scope: IssueScope): string {
-  if (on === 'support') return 'Support team'
-  return scope === 'mine' ? 'Your organization' : "Reporter's org"
-}
 export const DEFAULT_ISSUE_SEVERITY: IssueSeverity = 'major'
 
 /** The part of OpenLoc an issue is about, in the order the picker lists them. */
 export const ISSUE_AREA_LABELS: Record<IssueArea, string> = {
   editor: 'Editor',
-  projects: 'Projects',
+  projects: 'Projects and templates',
   tasks: 'Tasks',
   tm: 'Translation memory',
   terminology: 'Terminology',
-  mt: 'Machine translation',
-  ai_engines: 'AI engines',
+  mt: 'Machine translation and AI',
   chat: 'AI assistant (chat)',
   qa: 'Quality assurance',
   workflow: 'Workflow',
-  project_settings: 'Project settings',
+  file_filters: 'File configurations and filters',
+  portals: 'Portals',
+  vendors: 'Vendor management',
+  labels: 'Labels',
+  organization: 'Organization',
   general_settings: 'General settings',
   dashboards: 'Dashboards & reporting',
+  issue_tracker: 'Issue tracker',
   integrations: 'Integrations',
   api: 'API',
   mcp: 'MCP server',
@@ -133,7 +90,7 @@ const pick = <V extends string>(labels: Record<V, unknown>, v: unknown): V | und
  */
 export function issueDefaultsFromToolArgs(args: Record<string, unknown>, verificationToken?: string) {
   const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
-  const result = pick(ISSUE_VERIFICATION, args.verification)
+  const result = pick(ISSUE_VERIFICATIONS, args.verification)
   const note = text(args.verification_note)
   const verification: IssueCheck | undefined = result && note && verificationToken
     ? { result, note, token: verificationToken } : undefined
@@ -142,7 +99,9 @@ export function issueDefaultsFromToolArgs(args: Record<string, unknown>, verific
   return {
     kind: pick(ISSUE_KIND_LABELS, args.kind),
     severity: pick(ISSUE_SEVERITY, args.severity),
-    area: pick(ISSUE_AREA_LABELS, args.area),
+    priority: pick(ISSUE_PRIORITY, args.priority),
+    areas: Array.isArray(args.areas)
+      ? args.areas.map(a => pick(ISSUE_AREA_LABELS, a)).filter((a): a is IssueArea => a !== undefined) : undefined,
     title: text(args.title),
     description: text(args.description),
     verification,
@@ -151,12 +110,17 @@ export function issueDefaultsFromToolArgs(args: Record<string, unknown>, verific
 }
 
 /** Picker options for each list above, in their display order. */
-export const ISSUE_STATUS_OPTIONS = ISSUE_STATUS_ORDER.map(s => ({ value: s, label: ISSUE_STATUS[s].label }))
-export const ISSUE_KIND_OPTIONS = (Object.keys(ISSUE_KIND_LABELS) as IssueKind[]).map(k => ({ value: k, label: ISSUE_KIND_LABELS[k] }))
 export const ISSUE_SEVERITY_OPTIONS = ISSUE_SEVERITY_ORDER.map(s => ({ value: s, label: ISSUE_SEVERITY[s].label }))
-export const ISSUE_AREA_OPTIONS = (Object.keys(ISSUE_AREA_LABELS) as IssueArea[]).map(a => ({ value: a, label: ISSUE_AREA_LABELS[a] }))
 export const ISSUE_PRIORITY_OPTIONS = ISSUE_PRIORITY_ORDER.map(p => ({ value: p, label: ISSUE_PRIORITY[p].label }))
-export const ISSUE_VERIFICATION_OPTIONS = ISSUE_VERIFICATION_ORDER.map(v => ({ value: v, label: ISSUE_VERIFICATION[v].label }))
+/** Other words the area picker matches for an area, such as the names of the areas it covers. */
+const ISSUE_AREA_KEYWORDS: Partial<Record<IssueArea, string>> = {
+  projects: 'project settings',
+  mt: 'AI engines prompts LLM providers',
+  file_filters: 'file types formats filter profiles',
+  organization: 'members users roles',
+}
+export const ISSUE_AREA_OPTIONS = (Object.keys(ISSUE_AREA_LABELS) as IssueArea[])
+  .map(a => ({ value: a, label: ISSUE_AREA_LABELS[a], keywords: ISSUE_AREA_KEYWORDS[a] }))
 
-/** Where a scope's issue list lives in the app. */
-export const issueListPath = (scope: IssueScope) => (scope === 'mine' ? '/issues' : '/platform/issues')
+/** What the issue text fields take, said under each of them. */
+export const ISSUE_MARKDOWN_HINT = 'Markdown works: **bold**, lists, links, `code`.'

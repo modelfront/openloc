@@ -116,10 +116,22 @@ func DoFileUploadWithRole(t testing.TB, router http.Handler, path, filename, con
 	return DoMultipartUpload(t, router, path, filename, []byte(content), nil, userID, tenantID, role)
 }
 
+// UploadFile is one `file` part of a multipart upload.
+type UploadFile struct {
+	Name    string
+	Content []byte
+}
+
 // MultipartBody builds a multipart body: content as the `file` field, after
 // any extra form fields. The bytes are written as they are, so a binary file
 // such as an XLSX stays intact. It returns the body and its Content-Type.
 func MultipartBody(t testing.TB, filename string, content []byte, fields map[string]string) (*bytes.Buffer, string) {
+	t.Helper()
+	return MultipartFilesBody(t, []UploadFile{{Name: filename, Content: content}}, fields)
+}
+
+// MultipartFilesBody is MultipartBody with several `file` parts, in order.
+func MultipartFilesBody(t testing.TB, files []UploadFile, fields map[string]string) (*bytes.Buffer, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
@@ -128,12 +140,14 @@ func MultipartBody(t testing.TB, filename string, content []byte, fields map[str
 			t.Fatalf("MultipartBody: write field %s: %v", k, err)
 		}
 	}
-	part, err := writer.CreateFormFile("file", filename)
-	if err != nil {
-		t.Fatalf("MultipartBody: create form file: %v", err)
-	}
-	if _, err := part.Write(content); err != nil {
-		t.Fatalf("MultipartBody: write file: %v", err)
+	for _, f := range files {
+		part, err := writer.CreateFormFile("file", f.Name)
+		if err != nil {
+			t.Fatalf("MultipartBody: create form file: %v", err)
+		}
+		if _, err := part.Write(f.Content); err != nil {
+			t.Fatalf("MultipartBody: write file: %v", err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatalf("MultipartBody: close: %v", err)
@@ -145,7 +159,13 @@ func MultipartBody(t testing.TB, filename string, content []byte, fields map[str
 // userID 0 for no token).
 func DoMultipartUpload(t testing.TB, router http.Handler, path, filename string, content []byte, fields map[string]string, userID, tenantID int64, role string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, contentType := MultipartBody(t, filename, content, fields)
+	return DoMultipartUploadFiles(t, router, path, []UploadFile{{Name: filename, Content: content}}, fields, userID, tenantID, role)
+}
+
+// DoMultipartUploadFiles is DoMultipartUpload with several `file` parts.
+func DoMultipartUploadFiles(t testing.TB, router http.Handler, path string, files []UploadFile, fields map[string]string, userID, tenantID int64, role string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, contentType := MultipartFilesBody(t, files, fields)
 	req := httptest.NewRequest("POST", path, body)
 	req.Header.Set("Content-Type", contentType)
 	switch {

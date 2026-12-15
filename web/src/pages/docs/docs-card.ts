@@ -14,6 +14,6 @@ export const docsNavLinkClassName = (active: boolean) =>
 /** A section heading in a docs sidebar. */
 export const docsNavSectionClassName = (active: boolean) =>
   cn(
-    'mb-1 block px-2 text-xs font-medium uppercase tracking-wide text-gray-400 hover:text-gray-700 dark:text-gray-500 dark:hover:text-gray-300',
+    'mb-1 block px-2 text-xs font-semibold uppercase tracking-wide text-gray-700 hover:text-gray-900 dark:text-gray-300 dark:hover:text-gray-100',
     active && 'text-gray-900 dark:text-gray-100',
   )

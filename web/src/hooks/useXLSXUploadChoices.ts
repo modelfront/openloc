@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import { useQueries, useQueryClient } from '@tanstack/react-query'
 
 import { inspectXLSX, type XLSXInspection } from '@/api'
 import type { LayoutAnswer } from '@/hooks/useUploadQueue'
 import { useOnChange } from '@/hooks/useOnChange'
+import { useUploadInspections } from '@/hooks/useUploadInspections'
 import { queryKeys } from '@/lib/query-keys'
-import { NO_SHEET, choicesToLayout, inspectRefused, isXLSXFile, layoutProblem, sheetChoices, type SheetChoice } from '@/lib/xlsx-columns'
+import { NO_SHEET, choicesToLayout, isXLSXFile, layoutProblem, sheetChoices, type SheetChoice } from '@/lib/xlsx-columns'
 
 export interface XLSXUploadEntry {
   file: File
@@ -24,12 +24,13 @@ export interface XLSXUploadEntry {
 }
 
 /**
- * The Excel part of an upload dialog: reads each .xlsx of the batch, one at a
- * time, and holds what to translate in it, starting from the suggestion.
- * `answers` is what the upload queue takes as `layouts`. A workbook the
- * server refuses asks nothing: its upload reports the problem. Any other
- * failed read holds the upload until a retry succeeds. `filterProfileOf`
- * names the filter profile the uploader picked for a workbook, if any.
+ * The Excel part of an upload dialog: reads each .xlsx of the batch and holds
+ * what to translate in it, starting from the suggestion. `answers` is what
+ * the upload queue takes as `layouts`. A workbook the server refuses asks
+ * nothing: its upload reports the problem. Any other failed read holds the
+ * upload until a retry succeeds. `filterProfileOf` names the filter profile
+ * the uploader picked for a workbook, if any: the suggestion comes from that
+ * profile's Excel rules.
  */
 export function useXLSXUploadChoices(
   projectId: number,
@@ -37,48 +38,20 @@ export function useXLSXUploadChoices(
   enabled: boolean,
   filterProfileOf: (file: File) => number | undefined = () => undefined,
 ) {
-  const queryClient = useQueryClient()
-  const xlsx = files.filter(isXLSXFile)
-  const keys = xlsx.map((f, i) => `${i}-${f.name}-${f.size}-${f.lastModified}`)
-  const profiles = xlsx.map(filterProfileOf)
-  // A workbook is read again for each filter profile it is picked with: the
-  // suggestion comes from that profile's Excel rules.
-  const readKeys = keys.map((k, i) => (profiles[i] === undefined ? k : `${k}@${profiles[i]}`))
-  const settled = (key: string) => {
-    const status = queryClient.getQueryState(queryKeys.xlsxInspect.byFile(projectId, key))?.status
-    return status === 'success' || status === 'error'
-  }
-  const queries = useQueries({
-    queries: xlsx.map((file, i) => ({
-      queryKey: queryKeys.xlsxInspect.byFile(projectId, readKeys[i]),
-      queryFn: () => inspectXLSX(projectId, file, profiles[i]),
-      // Each workbook goes up whole: one at a time keeps a batch of large
-      // files from landing on the server together.
-      enabled: enabled && readKeys.slice(0, i).every(settled),
-      staleTime: Infinity,
-      retry: false,
-    })),
-  })
+  const { inspections, batch } = useUploadInspections(
+    projectId, files.filter(isXLSXFile), enabled, filterProfileOf, queryKeys.xlsxInspect.byFile, inspectXLSX,
+  )
   const [edits, setEdits] = useState<Record<string, SheetChoice[]>>({})
   // Each opening starts from the suggestions. Keyed on the files' names, not
   // the array: a closed dialog passes a fresh empty one on every render.
-  useOnChange([keys.join('|'), enabled], () => setEdits({}))
+  useOnChange([batch, enabled], () => setEdits({}))
 
-  const entries: XLSXUploadEntry[] = xlsx.map((file, i) => {
-    const key = keys[i]
-    // Edits belong to one reading: a new profile starts from its suggestion.
-    const readKey = readKeys[i]
-    const query = queries[i]
-    const inspection = query.data
+  const entries: XLSXUploadEntry[] = inspections.map(({ data: inspection, readKey, ...read }) => {
     const suggested = inspection && !inspection.bilingual ? inspection.suggested_layout : undefined
     return {
-      file,
-      key,
-      pending: enabled && query.status === 'pending',
-      failed: query.status === 'error' && !inspectRefused(query.error),
-      error: query.error,
-      retry: () => { void query.refetch() },
+      ...read,
       inspection,
+      // Edits belong to one reading: a new profile starts from its suggestion.
       choices: suggested ? edits[readKey] ?? sheetChoices(inspection!, suggested) : null,
       setChoices: choices => setEdits(prev => ({ ...prev, [readKey]: choices })),
     }

@@ -95,11 +95,11 @@ func scrubNotice(n *honeybadger.Notice) error {
 var urlWithQueryRE = regexp.MustCompile(`(https?://[^\s?#"']+)[?#][^\s"']*`)
 
 // tokenPathPrefixes are the path prefixes whose next segment is a live
-// credential: the invite, password-reset and chart-share links, and the public
-// invite lookup API. Twin: TOKEN_PATH_PREFIXES in web/src/lib/errtrack.ts.
+// credential: the invite, password-reset, email-change and chart-share links,
+// the public invite lookup API and the invite join API. Twin: TOKEN_PATH_PREFIXES in web/src/lib/errtrack.ts.
 // Guard tests keep both lists in step with the token routes in App.tsx and the
 // API router, and both scrubbers run testdata/redaction_cases.json.
-var tokenPathPrefixes = []string{"invite", "invites/lookup", "reset-password", "shared/charts"}
+var tokenPathPrefixes = []string{"invite", "invites/lookup", "auth/invites", "reset-password", "confirm-email", "shared/charts"}
 
 // tokenPathRE matches a prefix and its token segment; group 1 is the prefix.
 // Case-insensitive, because React Router matches routes that way, and every

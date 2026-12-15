@@ -16,6 +16,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/settings"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationTMLookupOrder_Surfaces(t *testing.T) {
@@ -23,7 +24,7 @@ func TestIntegrationTMLookupOrder_Surfaces(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LookupOrderCorp")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "test@test.com", "pass", "project_manager")
 	do := func(method, path string, body any) *httptest.ResponseRecorder {

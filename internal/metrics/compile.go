@@ -22,19 +22,21 @@ type compiled struct {
 }
 
 // dimSel is one resolved GROUP BY dimension. key doubles as the output
-// alias — safe as SQL text because keys only ever come from the whitelist.
+// alias — safe as SQL text because keys come from the whitelist or are a
+// label key ParseLabelDim checked is digits only.
 type dimSel struct {
 	key    string
 	expr   string
 	isTime bool
 }
 
-// compile validates a Request against the whitelist and builds the query.
-// tenantID is bound as $1 and comes from auth claims — never from the request.
-func compile(tenantID int64, req Request) (*compiled, error) {
-	m, ok := measures[req.Measure]
+// compile validates a Request against the scope's whitelist and builds the
+// query. The scope's tenant is bound as $1 and comes from auth claims — never
+// from the request; a vendor scope binds the vendor as $4.
+func compile(scope Scope, req Request) (*compiled, error) {
+	m, ok := scope.measure(req.Measure)
 	if !ok {
-		return nil, invalidf("unknown measure %q; available: %s", req.Measure, strings.Join(measureNames(), ", "))
+		return nil, invalidf("unknown measure %q; available: %s", req.Measure, strings.Join(scope.Measures(), ", "))
 	}
 
 	if req.From.IsZero() || req.To.IsZero() {
@@ -51,11 +53,16 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 		return nil, invalidf("at most %d dimensions per query", maxDims)
 	}
 
-	args := []any{tenantID, req.From, req.To}
+	args := []any{scope.TenantID, req.From, req.To}
 	bind := func(v any) string {
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
+	if scope.vendor() {
+		bind(scope.VendorID) // $4, read by baseWhere
+	}
+
+	labels := newLabelJoins(bind)
 
 	// Dimensions: resolve each requested key to (constant expr, alias=key).
 	var dims []dimSel
@@ -70,6 +77,18 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 			// key is one of the three grain constants; it reaches SQL only
 			// through this branch, so the date_trunc unit is constant text.
 			dims = append(dims, dimSel{key: key, expr: fmt.Sprintf("date_trunc('%s', %s)::date", key, m.timeExpr), isTime: true})
+		case strings.HasPrefix(key, LabelDimPrefix):
+			if scope.vendor() {
+				return nil, invalidf("labels are not available to a vendor organization")
+			}
+			id, ok := ParseLabelDim(key)
+			if !ok {
+				return nil, invalidf("dimension %q is not a label id (label:<id>)", key)
+			}
+			if m.tenantCol != "" {
+				return nil, invalidf("measure %q has no project, so no labels", req.Measure)
+			}
+			dims = append(dims, dimSel{key: key, expr: labels.expr(id)})
 		default:
 			d, ok := m.dimSource[key]
 			if !ok || !contains(m.dims, key) {
@@ -90,6 +109,20 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 		if len(val) > 200 {
 			return nil, invalidf("filter %q value too long", key)
 		}
+		if strings.HasPrefix(key, LabelDimPrefix) {
+			if scope.vendor() {
+				return nil, invalidf("labels are not available to a vendor organization")
+			}
+			id, ok := ParseLabelDim(key)
+			if !ok {
+				return nil, invalidf("filter %q is not a label id (label:<id>)", key)
+			}
+			if m.tenantCol != "" {
+				return nil, invalidf("measure %q has no project, so no labels", req.Measure)
+			}
+			filterSQL = append(filterSQL, fmt.Sprintf("LOWER(%s) = LOWER(%s)", labels.expr(id), bind(val)))
+			continue
+		}
 		d, ok := m.dimSource[key]
 		if !ok || !contains(m.dims, key) {
 			return nil, invalidf("measure %q has no filter %q; filterable: %s",
@@ -109,23 +142,9 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 		}
 	}
 
-	// WHERE shared by both shapes: tenant pin first (the project's, plus the
-	// fact table's own tenant column where it has one, which its time index
-	// leads), then live projects only, then range, then the measure's fixed
-	// predicates, then filters.
-	where := []string{"p.tenant_id = $1"}
-	if pin, ok := graphTenantPins[m.from]; ok {
-		where = append(where, pin+" = $1")
-	}
-	where = append(where,
-		"p.deleted_at IS NULL",
-		fmt.Sprintf("%s >= $2", m.timeExpr),
-		fmt.Sprintf("%s < $3", m.timeExpr),
-	)
-	if m.where != "" {
-		where = append(where, m.where)
-	}
-	where = append(where, filterSQL...)
+	// WHERE shared by both shapes: the measure's base predicates, then filters.
+	where := append(baseWhere(m), filterSQL...)
+	from := labels.from(m.from)
 
 	var b strings.Builder
 	var columns []string
@@ -155,6 +174,11 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 			key = append(key, d.expr)
 			inner = append(inner, fmt.Sprintf("%s AS %s", d.expr, quoteIdent(d.key)))
 		}
+		// Window sums run before DISTINCT ON, so the kept row carries the
+		// total of every event of its unit in the group.
+		for _, s := range m.windowSums {
+			inner = append(inner, fmt.Sprintf("SUM(%s) OVER (PARTITION BY %s) AS %s", s.expr, strings.Join(key, ", "), s.name))
+		}
 		b.WriteString("SELECT ")
 		for _, d := range dims {
 			b.WriteString(quoteIdent(d.key) + ", ")
@@ -163,7 +187,7 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 		b.WriteString("\nFROM (\n  SELECT DISTINCT ON (" + strings.Join(key, ", ") + ") ")
 		b.WriteString(strings.Join(inner, ", "))
 		b.WriteString("\n  FROM ")
-		b.WriteString(m.from)
+		b.WriteString(from)
 		b.WriteString("\n  WHERE ")
 		b.WriteString(strings.Join(where, " AND "))
 		b.WriteString("\n  ORDER BY " + strings.Join(key, ", ") + ", " + m.timeExpr)
@@ -179,7 +203,7 @@ func compile(tenantID int64, req Request) (*compiled, error) {
 		}
 		b.WriteString(strings.Join(valueParts, ", "))
 		b.WriteString("\nFROM ")
-		b.WriteString(m.from)
+		b.WriteString(from)
 		b.WriteString("\nWHERE ")
 		b.WriteString(strings.Join(where, " AND "))
 		if len(dims) > 0 {
@@ -239,15 +263,6 @@ func joinDimExprs(dims []dimSel) string {
 		exprs[i] = d.expr
 	}
 	return strings.Join(exprs, ", ")
-}
-
-func measureNames() []string {
-	names := make([]string, 0, len(measures))
-	for n := range measures {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -368,7 +383,36 @@ ORDER BY 2 DESC`,
 // quoteIdent quotes a dimension alias. Some keys are reserved words — unquoted,
 // `user` reads as CURRENT_USER, the database role — so every alias the
 // compiler writes as an identifier goes through here. Keys come from the
-// registry, never from the request, but quoting escapes them anyway.
+// registry or are a digits-only label key, but quoting escapes them anyway.
 func quoteIdent(key string) string {
 	return `"` + strings.ReplaceAll(key, `"`, `""`) + `"`
+}
+
+// baseWhere is every query's WHERE for a measure, with the tenant bound as $1
+// and the range as $2 and $3: tenant pin first (the project's, plus the fact
+// table's own tenant column where it has one, which its time index leads), the
+// vendor pin ($4) on a vendor's measure, then live projects only, then range,
+// then the measure's fixed predicates.
+func baseWhere(m measure) []string {
+	var where []string
+	if m.tenantCol != "" {
+		where = []string{m.tenantCol + " = $1"}
+	} else {
+		where = []string{"p.tenant_id = $1"}
+		if pin, ok := graphTenantPins[m.from]; ok {
+			where = append(where, pin+" = $1")
+		}
+		where = append(where, "p.deleted_at IS NULL")
+	}
+	if m.vendorPin != "" {
+		where = append(where, m.vendorPin+" = $4")
+	}
+	where = append(where,
+		fmt.Sprintf("%s >= $2", m.timeExpr),
+		fmt.Sprintf("%s < $3", m.timeExpr),
+	)
+	if m.where != "" {
+		where = append(where, m.where)
+	}
+	return where
 }

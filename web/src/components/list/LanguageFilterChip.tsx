@@ -19,13 +19,7 @@ export function LanguageFilterChip({ label, value, onChange, testId, size = 'md'
   size?: 'sm' | 'md'
   codes?: string[]
 }) {
-  const { data: allLanguages } = useQuery({ queryKey: queryKeys.languages.all, queryFn: listLanguages })
-  const languages = useMemo(() => {
-    if (!codes) return allLanguages
-    const wanted = new Set(value ? [...codes, value] : codes)
-    const names = new Map((allLanguages ?? []).map(l => [l.code, l.name]))
-    return [...wanted].sort().map(code => ({ code, name: names.get(code) ?? code }))
-  }, [allLanguages, codes, value])
+  const languages = useLanguageOptions(codes, value)
   return (
     <FilterChip
       size={size}
@@ -35,6 +29,21 @@ export function LanguageFilterChip({ label, value, onChange, testId, size = 'md'
       render={(close) => languageOptionRows(languages, value, code => { onChange(code); close() })}
     />
   )
+}
+
+/**
+ * The languages a language filter offers, with their names: every language the
+ * org knows, or only `codes` when given, sorted, plus the current pick so it
+ * can be seen and cleared.
+ */
+export function useLanguageOptions(codes: string[] | undefined, value: string | null | undefined): { code: string; name: string }[] | undefined {
+  const { data: allLanguages } = useQuery({ queryKey: queryKeys.languages.all, queryFn: listLanguages })
+  return useMemo(() => {
+    if (!codes) return allLanguages
+    const wanted = new Set(value ? [...codes, value] : codes)
+    const names = new Map((allLanguages ?? []).map(l => [l.code, l.name]))
+    return [...wanted].sort().map(code => ({ code, name: names.get(code) ?? code }))
+  }, [allLanguages, codes, value])
 }
 
 /**

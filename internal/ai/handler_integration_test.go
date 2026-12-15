@@ -1,12 +1,13 @@
 // AI vendor registry: list/status with tokens, tenant isolation, role
-// gating, and the hard "never return the API key" rule. The add-token live-test
-// path is covered by connect_test.go (tester) + secrets_test.go (encryption);
-// here we seed tokens directly so no external calls are made.
+// gating, and the hard "never return the API key" rule. The add-token live
+// check is covered by the Gemini, Langdock and key-log tests; here we seed
+// tokens directly.
 package ai_test
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,18 +15,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/extension"
 	"openloc/internal/mtdefaults"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationAIVendors(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
 	tenantB := testutil.SeedTenant(t, q, "TenantB")
 	ownerA := testutil.SeedUserWithRole(t, q, tenantA.ID, "ownerA@test.com", "pass", "owner")
@@ -113,7 +118,7 @@ func TestIntegrationAIVendors(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusForbidden)
 
 	// Unknown vendor → 400 (validated before the tester is called).
-	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/vendors/gemini/tokens",
+	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/vendors/mistral/tokens",
 		map[string]string{"api_key": "sk-x"}, ownerA.ID, tenantA.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 
@@ -191,20 +196,12 @@ func TestIntegrationAIVendorsReportsWhyModelsAreEmpty(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	// A real vendor rejecting a real key: the production lister against a server
-	// that 401s. A hand-rolled error double can't produce the classification —
-	// that is derived from the HTTP status — so it would assert nothing.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key","org":"acme-corp"}}`))
-	}))
-	defer srv.Close()
-
-	router := testutil.NewTestRouterWithCatalog(pool, nil, "",
-		testutil.TestAICatalogWith(pool, ai.NewHTTPModelLister()))
+	// The integration reports the vendor refusing every key.
+	router := apptest.NewTestRouterWithCatalog(pool, nil, "",
+		testutil.TestAICatalogWith(pool, newModelEngines(func(extension.EngineKey) bool { return true })))
 	tenant := testutil.SeedTenant(t, q, "BadKey")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner-badkey@test.com", "pass", "owner")
-	testutil.SeedAIVendorTokenBase(t, q, tenant.ID, "claude", "prod", "ENC(whatever)", srv.URL)
+	testutil.SeedAIVendorToken(t, q, tenant.ID, "claude", "prod", "ENC(whatever)")
 
 	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/ai/vendors", nil, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
@@ -252,7 +249,7 @@ func TestIntegrationAIVendorTokenBaseURL(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AzureTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@azure.test", "pass", "owner")
 
@@ -379,7 +376,7 @@ func TestIntegrationAIConnectionTokenCount(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CountTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@count.test", "pass", "owner")
 
@@ -427,7 +424,7 @@ func TestIntegrationAIConnectionUpdateReportsTokenCount(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PatchCountTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@patchcount.test", "pass", "owner")
 	testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "prod", "ENC(key)")
@@ -470,7 +467,7 @@ func TestIntegrationMTTokenMakesNoEngine(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NoProjectionTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@noproj.test", "pass", "owner")
 
@@ -514,7 +511,7 @@ func TestIntegrationTokenDeleteLeavesTheEngineUnusable(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "KeyInUseTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@keyinuse.test", "pass", "owner")
 	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "deepl", "EU", "ENC(dk-eu)")
@@ -565,16 +562,18 @@ func TestIntegrationProvisionedEngineIsTheOrgsToEditAndDelete(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
-	tenant := testutil.SeedTenant(t, q, "LibreTenant")
-	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@libre.test", "pass", "owner")
-	t.Setenv("LIBRETRANSLATE_URL", "http://libretranslate.internal:5000")
+	router := apptest.NewTestRouter(pool)
+	tenant := testutil.SeedTenant(t, q, "ProvisionedTenant")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@provisioned.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "mock")
 	t.Setenv("ENV", "development")
+	t.Setenv("PORT", "18080")
+	const url = "http://localhost:18080" + mtdefaults.MockVendorPath
 	if err := mtdefaults.EnsureForTenant(context.Background(), q, tenant.ID); err != nil {
 		t.Fatalf("provision engines: %v", err)
 	}
 	all := listEngines(t, q, tenant.ID)
-	engine := engineOfType(t, all, mtdefaults.TypeLibreTranslate)
+	engine := engineOfType(t, all, mtdefaults.TypeMock)
 
 	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/mt-engines", nil, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
@@ -599,7 +598,7 @@ func TestIntegrationProvisionedEngineIsTheOrgsToEditAndDelete(t *testing.T) {
 	id := strconv.FormatInt(engine.ID, 10)
 	// Renaming and switching off both work — it is an ordinary engine.
 	rec = testutil.DoRequestWithRole(t, router, "PATCH", "/api/mt-engines/"+id,
-		map[string]any{"name": "Our LibreTranslate"}, owner.ID, tenant.ID, "owner")
+		map[string]any{"name": "Our mock"}, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	rec = testutil.DoRequestWithRole(t, router, "PATCH", "/api/mt-engines/"+id,
 		map[string]any{"enabled": false}, owner.ID, tenant.ID, "owner")
@@ -611,8 +610,11 @@ func TestIntegrationProvisionedEngineIsTheOrgsToEditAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload engine: %v", err)
 	}
-	if after.ApiUrl == nil || *after.ApiUrl != "http://libretranslate.internal:5000" {
-		t.Errorf("api_url = %v after a rename, want the provisioned endpoint intact", after.ApiUrl)
+	if after.ApiUrl == nil || *after.ApiUrl != url {
+		t.Errorf("api_url = %v after a rename, want the provisioned endpoint %q intact", after.ApiUrl, url)
+	}
+	if after.Name != "Our mock" || after.Enabled {
+		t.Errorf("name = %q, enabled = %v, want the rename and the switch-off stored", after.Name, after.Enabled)
 	}
 
 	// ...and it deletes, for good. What makes the delete stick is that
@@ -625,7 +627,7 @@ func TestIntegrationProvisionedEngineIsTheOrgsToEditAndDelete(t *testing.T) {
 
 	all = listEngines(t, q, tenant.ID)
 	for _, e := range all {
-		if e.EngineType == mtdefaults.TypeLibreTranslate {
+		if e.EngineType == mtdefaults.TypeMock {
 			t.Error("the engine survived its delete")
 		}
 	}
@@ -637,7 +639,7 @@ func TestIntegrationMTEngineListNeverReturnsKey(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NoLeakTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@noleak.test", "pass", "owner")
 
@@ -675,10 +677,10 @@ func TestIntegrationDeploymentEngineProvisioning(t *testing.T) {
 		t.Fatalf("a fresh tenant should start with no engines, got %d", len(engines))
 	}
 
-	// Production: no LibreTranslate URL and no mock. An engine that invents
-	// translations must never be one click from live work.
-	t.Setenv("LIBRETRANSLATE_URL", "")
+	// Production supplies nothing: an engine that invents translations must
+	// never be one click from live work.
 	t.Setenv("ENV", "production")
+	t.Setenv("PORT", "18080")
 	if err := mtdefaults.EnsureForTenant(ctx, q, tenant.ID); err != nil {
 		t.Fatalf("provision in production: %v", err)
 	}
@@ -687,7 +689,9 @@ func TestIntegrationDeploymentEngineProvisioning(t *testing.T) {
 		t.Fatalf("production provisioned %d engine(s), want 0", len(engines))
 	}
 
-	// Outside production the mock appears even with no LibreTranslate.
+	// Outside production the tenant gets the mock, switched on, at this
+	// server's own address.
+	const url = "http://localhost:18080" + mtdefaults.MockVendorPath
 	t.Setenv("ENV", "development")
 	if err := mtdefaults.EnsureForTenant(ctx, q, tenant.ID); err != nil {
 		t.Fatalf("provision: %v", err)
@@ -696,22 +700,15 @@ func TestIntegrationDeploymentEngineProvisioning(t *testing.T) {
 	if len(engines) != 1 || engines[0].EngineType != mtdefaults.TypeMock {
 		t.Fatalf("expected exactly the mock engine, got %+v", engines)
 	}
-
-	const url = "http://libretranslate.internal:5000"
-	t.Setenv("LIBRETRANSLATE_URL", url)
-	if err := mtdefaults.EnsureForTenant(ctx, q, tenant.ID); err != nil {
-		t.Fatalf("provision with a URL: %v", err)
+	mock := engines[0]
+	if mock.ApiUrl == nil || *mock.ApiUrl != url {
+		t.Errorf("api_url = %v, want %q", mock.ApiUrl, url)
 	}
-	engines = listEngines(t, q, tenant.ID)
-	if len(engines) != 2 {
-		t.Fatalf("expected mock + LibreTranslate, got %d", len(engines))
-	}
-	lt := engineOfType(t, engines, mtdefaults.TypeLibreTranslate)
-	if lt.ApiUrl == nil || *lt.ApiUrl != url {
-		t.Errorf("api_url = %v, want %q", lt.ApiUrl, url)
-	}
-	if !lt.Enabled {
+	if !mock.Enabled {
 		t.Error("provisioned engine is disabled — nothing would translate through it")
+	}
+	if !mock.DeploymentManaged {
+		t.Error("provisioned engine is not marked as the deployment's")
 	}
 
 	// Idempotent, so a retried signup cannot double up.
@@ -719,20 +716,23 @@ func TestIntegrationDeploymentEngineProvisioning(t *testing.T) {
 		t.Fatalf("second provision: %v", err)
 	}
 	engines = listEngines(t, q, tenant.ID)
-	if len(engines) != 2 {
-		t.Fatalf("re-running provisioning made %d engines, want 2", len(engines))
+	if len(engines) != 1 {
+		t.Fatalf("re-running provisioning made %d engines, want 1", len(engines))
 	}
 
-	// A moved host is NOT healed: the row belongs to the org now, and silently
+	// A moved address is NOT healed: the row belongs to the org now, and silently
 	// rewriting a field they can see is worse than leaving it for them to change.
-	t.Setenv("LIBRETRANSLATE_URL", "http://libretranslate.internal:5001")
+	t.Setenv("PORT", "18081")
 	if err := mtdefaults.EnsureForTenant(ctx, q, tenant.ID); err != nil {
 		t.Fatalf("provision after move: %v", err)
 	}
 	engines = listEngines(t, q, tenant.ID)
-	lt = engineOfType(t, engines, mtdefaults.TypeLibreTranslate)
-	if lt.ApiUrl == nil || *lt.ApiUrl != url {
-		t.Errorf("api_url = %v after the host moved, want the original %q left alone", lt.ApiUrl, url)
+	if len(engines) != 1 {
+		t.Fatalf("provisioning after the move made %d engines, want 1", len(engines))
+	}
+	mock = engineOfType(t, engines, mtdefaults.TypeMock)
+	if mock.ApiUrl == nil || *mock.ApiUrl != url {
+		t.Errorf("api_url = %v after the address moved, want the original %q left alone", mock.ApiUrl, url)
 	}
 }
 
@@ -763,9 +763,10 @@ func TestIntegrationHandMadeBuiltInTypeReadsAsTheUsers(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "HandMadeTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@handmade.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "mock")
 
 	// Same engine_type the deployment provisions, but made by hand.
 	mine := testutil.SeedMTEngine(t, q, tenant.ID, "My own mock", "mock")
@@ -797,19 +798,18 @@ func TestIntegrationHandMadeBuiltInTypeReadsAsTheUsers(t *testing.T) {
 
 // Provisioning must not duplicate an engine a tenant already has, however that
 // row was made. The seed and the server both provision, so a disagreement
-// about ownership would give every seeded tenant a SECOND LibreTranslate row on
-// the next boot.
+// about ownership would give every seeded tenant a SECOND mock row on the next
+// boot.
 func TestIntegrationProvisioningNeverDuplicates(t *testing.T) {
 	_, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
 	ctx := context.Background()
 	tenant := testutil.SeedTenant(t, q, "DupTenant")
-	t.Setenv("LIBRETRANSLATE_URL", "http://libretranslate.internal:5000")
 	t.Setenv("ENV", "development")
 
-	// A pre-existing hand-made row of a type the deployment also supplies.
-	testutil.SeedMTEngine(t, q, tenant.ID, "Someone's own LibreTranslate", mtdefaults.TypeLibreTranslate)
+	// A pre-existing hand-made row of the type the deployment also supplies.
+	mine := testutil.SeedMTEngine(t, q, tenant.ID, "Someone's own mock", mtdefaults.TypeMock)
 
 	for i := 0; i < 3; i++ {
 		if err := mtdefaults.EnsureForTenant(ctx, q, tenant.ID); err != nil {
@@ -818,100 +818,101 @@ func TestIntegrationProvisioningNeverDuplicates(t *testing.T) {
 	}
 
 	engines := listEngines(t, q, tenant.ID)
-	byType := map[string]int{}
-	for _, e := range engines {
-		byType[e.EngineType]++
-	}
-	if byType[mtdefaults.TypeLibreTranslate] != 1 {
-		t.Errorf("%d LibreTranslate engines, want 1 — the hand-made row already covered it",
-			byType[mtdefaults.TypeLibreTranslate])
-	}
-	if byType[mtdefaults.TypeMock] != 1 {
-		t.Errorf("%d mock engines, want exactly 1", byType[mtdefaults.TypeMock])
+	if len(engines) != 1 {
+		t.Fatalf("%d engines, want 1 — the hand-made row already covered the mock: %+v", len(engines), engines)
 	}
 	// The hand-made row stays the user's: provisioning must not adopt it.
-	lt := engineOfType(t, engines, mtdefaults.TypeLibreTranslate)
-	if lt.DeploymentManaged {
-		t.Error("provisioning adopted a hand-made engine — it would become undeletable")
+	only := engines[0]
+	if only.ID != mine.ID || only.EngineType != mtdefaults.TypeMock {
+		t.Fatalf("the engine left is %+v, want the hand-made row %d", only, mine.ID)
 	}
-	if lt.Name != "Someone's own LibreTranslate" {
-		t.Errorf("name = %q, want the user's own name left alone", lt.Name)
+	if only.DeploymentManaged {
+		t.Error("provisioning adopted a hand-made engine — it would read as the deployment's")
+	}
+	if only.Name != "Someone's own mock" {
+		t.Errorf("name = %q, want the user's own name left alone", only.Name)
+	}
+	if only.ApiUrl != nil {
+		t.Errorf("api_url = %v, want the hand-made row's endpoint left alone", *only.ApiUrl)
 	}
 }
 
-// Pins that chat spends the token marked use_for_chat, and falls back to the
-// oldest only when none is marked — so a tenant holding a cheap key and an
-// expensive one chooses which one chat costs them.
-func TestIntegrationChatTokenIsChosenNotOldest(t *testing.T) {
+// The assistant spends only assistant keys: an engine key never serves the
+// chat, and a key's purpose is set on create, refused where the provider has
+// no assistant.
+func TestIntegrationAssistantKeysAreSeparate(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ChatTokenTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@chattoken.test", "pass", "owner")
 
-	oldest := testutil.SeedAIVendorToken(t, q, tenant.ID, "claude", "first", "ENC(old)")
-	vendor, err := q.GetAIVendor(context.Background(), db.GetAIVendorParams{TenantID: tenant.ID, Provider: "claude"})
-	if err != nil {
-		t.Fatalf("get vendor: %v", err)
-	}
-	newer, err := q.CreateVendorToken(context.Background(), db.CreateVendorTokenParams{
-		VendorID: vendor.ID, Name: "second", ApiKeyEncrypted: "ENC(new)",
-		ConnectionID: oldest.ConnectionID, KeyLast4: "beef",
-	})
-	if err != nil {
-		t.Fatalf("create second token: %v", err)
-	}
-
-	chatToken := func(t *testing.T) int64 {
+	engine := testutil.SeedAIVendorToken(t, q, tenant.ID, "claude", "first", "ENC(old)")
+	chatToken := func(t *testing.T) (int64, error) {
 		t.Helper()
 		tok, err := q.GetChatVendorToken(context.Background(), db.GetChatVendorTokenParams{
 			TenantID: tenant.ID, Provider: "claude",
 		})
-		if err != nil {
-			t.Fatalf("resolve chat token: %v", err)
-		}
-		return tok.ID
+		return tok.ID, err
+	}
+	if _, err := chatToken(t); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("with only an engine key, the assistant must find none: %v", err)
 	}
 
-	// Nobody has chosen: the historical fallback still applies, so an existing
-	// tenant's chat does not change key under them.
-	if got := chatToken(t); got != oldest.ID {
-		t.Errorf("with no choice made, chat token = %d, want the oldest (%d)", got, oldest.ID)
+	assistant := testutil.SeedAIAssistantToken(t, q, tenant.ID, "claude", "first", "ENC(assistant)", "")
+	if got, err := chatToken(t); err != nil || got != assistant.ID {
+		t.Fatalf("assistant key = %d (%v), want %d", got, err, assistant.ID)
 	}
-
-	// Choose the newer one through the API.
-	rec := testutil.DoRequestWithRole(t, router,
-		"PATCH", "/api/ai/vendors/claude/tokens/"+strconv.FormatInt(newer.ID, 10),
-		map[string]any{"name": "second", "use_for_chat": true}, owner.ID, tenant.ID, "owner")
+	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/ai/vendors", nil, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	if got := chatToken(t); got != newer.ID {
-		t.Errorf("chat token = %d after choosing, want %d", got, newer.ID)
+	if !strings.Contains(rec.Body.String(), `"purpose":"assistant"`) || !strings.Contains(rec.Body.String(), `"purpose":"engine"`) {
+		t.Fatalf("the list must name each key's purpose: %s", rec.Body.String())
 	}
 
-	// Choosing the other one MOVES the flag — two winners would make the
-	// resolution order-dependent again.
-	rec = testutil.DoRequestWithRole(t, router,
-		"PATCH", "/api/ai/vendors/claude/tokens/"+strconv.FormatInt(oldest.ID, 10),
-		map[string]any{"name": "first", "use_for_chat": true}, owner.ID, tenant.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	tokens, err := q.ListVendorTokens(context.Background(), tenant.ID)
-	if err != nil {
-		t.Fatalf("list tokens: %v", err)
+	// A provider whose only key is an assistant key runs no engine, so it does
+	// not read as connected.
+	testutil.SeedAIAssistantToken(t, q, tenant.ID, "openai", "Chat", "ENC(openai)", "")
+	rec = testutil.DoRequestWithRole(t, router, "GET", "/api/ai/vendors", nil, owner.ID, tenant.ID, "owner")
+	var vendors struct {
+		Data []struct {
+			Provider  string `json:"provider"`
+			Connected bool   `json:"connected"`
+		} `json:"data"`
 	}
-	chosen := 0
-	for _, tk := range tokens {
-		if tk.UseForChat {
-			chosen++
+	testutil.DecodeJSON(t, rec, &vendors)
+	for _, v := range vendors.Data {
+		if want := v.Provider == "claude"; v.Provider != "deepl" && v.Connected != want {
+			t.Errorf("%s connected = %v, want %v", v.Provider, v.Connected, want)
 		}
 	}
-	if chosen != 1 {
-		t.Errorf("%d tokens marked for chat, want exactly 1", chosen)
+	// The same name is fine across purposes; the engine key keeps engines.
+	if _, err := q.GetEngineVendorToken(context.Background(), db.GetEngineVendorTokenParams{ID: assistant.ID, TenantID: tenant.ID}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("an engine lookup found the assistant key: %v", err)
 	}
-	if got := chatToken(t); got != oldest.ID {
-		t.Errorf("chat token = %d after re-choosing, want %d", got, oldest.ID)
+	if _, err := q.GetEngineVendorToken(context.Background(), db.GetEngineVendorTokenParams{ID: engine.ID, TenantID: tenant.ID}); err != nil {
+		t.Fatalf("engine key lost: %v", err)
+	}
+
+	// Each refused for its purpose, on a connection of its own provider.
+	deepl := testutil.SeedAIVendorToken(t, q, tenant.ID, "deepl", "DeepL", "ENC(deepl)")
+	for _, tc := range []struct {
+		provider, purpose string
+		conn              int64
+	}{{"deepl", "assistant", deepl.ConnectionID}, {"claude", "chat", engine.ConnectionID}} {
+		rec := testutil.DoRequestWithRole(t, router, "POST", "/api/ai/vendors/"+tc.provider+"/tokens",
+			map[string]any{"name": "x", "api_key": "k", "connection_id": tc.conn, "purpose": tc.purpose},
+			owner.ID, tenant.ID, "owner")
+		testutil.AssertStatus(t, rec, http.StatusBadRequest)
+		var body struct {
+			Error struct {
+				Field string `json:"field"`
+			} `json:"error"`
+		}
+		testutil.DecodeJSON(t, rec, &body)
+		if body.Error.Field != "purpose" {
+			t.Errorf("%s with purpose %q: refused on %q, want purpose: %s", tc.provider, tc.purpose, body.Error.Field, rec.Body.String())
+		}
 	}
 }
 
@@ -923,7 +924,7 @@ func TestIntegrationMTVendorTakesSeveralKeys(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MultiKeyTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@multikey.test", "pass", "owner")
 

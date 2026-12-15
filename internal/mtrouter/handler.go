@@ -9,6 +9,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/enginehealth"
+	"openloc/internal/engineproviders"
 	"openloc/internal/httputil"
 	"openloc/internal/mtengine"
 )
@@ -16,13 +17,13 @@ import (
 type Handler struct {
 	queries db.Querier
 	pool    *pgxpool.Pool
-	// dec resolves a vendor token's key, which Validate needs to read a
-	// provider engine's catalog.
-	dec mtengine.Decryptor
+	// langs reads an engine's language list, which Validate checks a rule's
+	// target against.
+	langs mtengine.Languages
 }
 
-func NewHandler(q db.Querier, pool *pgxpool.Pool, dec mtengine.Decryptor) *Handler {
-	return &Handler{queries: q, pool: pool, dec: dec}
+func NewHandler(q db.Querier, pool *pgxpool.Pool, langs mtengine.Languages) *Handler {
+	return &Handler{queries: q, pool: pool, langs: langs}
 }
 
 // Rule is one target language → engine mapping as the API returns it.
@@ -41,47 +42,66 @@ type Response struct {
 	// picker that offers a router — a project's settings, a template's — shows
 	// the warning without fetching the engine lists to work it out.
 	Unusable string `json:"unusable"`
+	// The providers of the engines it routes to, once each, for their logos.
+	Engines []engineproviders.Engine `json:"engines"`
 }
 
-func response(r db.MtRouter, rules []db.MtRouterRule, health enginehealth.Lookup) Response {
+// engineFacts is what a router's response says about its engines: whether
+// they can run, and whose they are.
+type engineFacts struct {
+	health    enginehealth.Lookup
+	providers engineproviders.Index
+}
+
+func response(r db.MtRouter, rules []db.MtRouterRule, facts engineFacts) Response {
+	health := facts.health
 	out := Response{MtRouter: r, Rules: make([]Rule, 0, len(rules))}
+	var mtIDs, aiIDs []int64
 	reasons := make([]enginehealth.Reason, 0, len(rules)+1)
 	// The DEFAULT engine counts: it is what every unlisted language uses, so a
 	// broken default is the widest breakage a router can have.
 	if r.DefaultMtEngineID != nil {
 		reasons = append(reasons, health.MT(*r.DefaultMtEngineID))
+		mtIDs = append(mtIDs, *r.DefaultMtEngineID)
 	}
 	if r.DefaultAiEngineID != nil {
 		reasons = append(reasons, health.AI(*r.DefaultAiEngineID))
+		aiIDs = append(aiIDs, *r.DefaultAiEngineID)
 	}
 	for _, rr := range rules {
 		out.Rules = append(out.Rules, Rule{ID: rr.ID, TargetLang: rr.TargetLang, EngineRef: EngineRef{MTEngineID: rr.MtEngineID, AIEngineID: rr.AiEngineID}})
 		if rr.MtEngineID != nil {
 			reasons = append(reasons, health.MT(*rr.MtEngineID))
+			mtIDs = append(mtIDs, *rr.MtEngineID)
 		}
 		if rr.AiEngineID != nil {
 			reasons = append(reasons, health.AI(*rr.AiEngineID))
+			aiIDs = append(aiIDs, *rr.AiEngineID)
 		}
 	}
 	out.Unusable = string(enginehealth.Worst(reasons...))
+	out.Engines = facts.providers.Of(mtIDs, aiIDs)
 	return out
 }
 
 // engineHealth loads the tenant's engines once, for stamping routers.
-func (h *Handler) engineHealth(ctx context.Context, tenantID int64) (enginehealth.Lookup, error) {
+func (h *Handler) engineHealth(ctx context.Context, tenantID int64) (engineFacts, error) {
 	mtEngines, err := h.queries.ListMTEngines(ctx, tenantID)
 	if err != nil {
-		return enginehealth.Lookup{}, err
+		return engineFacts{}, err
 	}
 	aiEngines, err := h.queries.ListAIEngines(ctx, tenantID)
 	if err != nil {
-		return enginehealth.Lookup{}, err
+		return engineFacts{}, err
 	}
 	aiRows, err := h.queries.ListAIEngineRowsForTenant(ctx, tenantID)
 	if err != nil {
-		return enginehealth.Lookup{}, err
+		return engineFacts{}, err
 	}
-	return enginehealth.NewLookup(mtEngines, aiEngines, aiRows, mtengine.NeedsToken).Shown(auth.IsDemo(ctx)), nil
+	return engineFacts{
+		health:    enginehealth.NewLookup(mtEngines, aiEngines, aiRows, mtengine.NeedsKey).Shown(auth.IsDemo(ctx)),
+		providers: engineproviders.New(mtEngines, aiEngines, aiRows),
+	}, nil
 }
 
 // HandleList returns the tenant's live routers with their rules.
@@ -147,7 +167,7 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenantID := auth.TenantIDFromContext(r.Context())
-	if msg := Validate(r.Context(), h.queries, h.dec, tenantID, &in); msg != "" {
+	if msg := Validate(r.Context(), h.queries, h.langs, tenantID, &in); msg != "" {
 		httputil.BadRequest(w, msg)
 		return
 	}
@@ -193,7 +213,7 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenantID := auth.TenantIDFromContext(r.Context())
-	rt, rules, err := Update(r.Context(), h.queries, h.pool, h.dec, tenantID, id, in)
+	rt, rules, err := Update(r.Context(), h.queries, h.pool, h.langs, tenantID, id, in)
 	if err != nil {
 		httputil.ServiceError(w, err, "update", "MT router")
 		return

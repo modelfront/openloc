@@ -9,7 +9,7 @@ import { SEGMENT_GRID_COLS } from '../components/SegmentRow'
 
 // Round numbers keep the arithmetic readable: 5px per chip char.
 const w: ExtrasTextWidths = { chip: t => t.length * 5 }
-const none: SegmentExtras = { locked: false, qeLabel: null, hasQA: false, commentCount: 0 }
+const none: SegmentExtras = { locked: false, qeLabel: null, hasQA: false, commentCount: 0, hasNotes: false }
 
 describe('extrasContentWidth', () => {
   it('is 0 for a row with nothing to show', () => {
@@ -20,8 +20,12 @@ describe('extrasContentWidth', () => {
     expect(LOCK_SLOT_WIDTH).toBe(24)
     expect(extrasContentWidth({ ...none, locked: true, hasQA: true }, w)).toBe(24 + 4 + 8)
     // "QE 0.9" = 6 chars → 30 + 16 padding; "3" → 5 + 22 chip extras.
-    expect(extrasContentWidth({ locked: true, qeLabel: 'QE 0.9', hasQA: true, commentCount: 3 }, w))
+    expect(extrasContentWidth({ locked: true, qeLabel: 'QE 0.9', hasQA: true, commentCount: 3, hasNotes: false }, w))
       .toBe(24 + 46 + 8 + 27 + 3 * 4)
+  })
+  it('counts the note chip: its 12px icon and 4px padding each side', () => {
+    expect(extrasContentWidth({ ...none, hasNotes: true }, w)).toBe(20)
+    expect(extrasContentWidth({ ...none, commentCount: 3, hasNotes: true }, w)).toBe(27 + 4 + 20)
   })
   it('measures the comment count in tabular digits, each as wide as the widest', () => {
     // As in the real font, "1" is narrower than the other digits; the chip
@@ -43,7 +47,7 @@ describe('extrasColumnWidth', () => {
     expect(extrasColumnWidth([none, dotOnly, lockAndDot], w)).toBe(36 + 16 + 1)
   })
   it('never grows past the cap — a crowded row wraps instead', () => {
-    const crowded: SegmentExtras = { locked: true, qeLabel: 'QE 0.95', hasQA: true, commentCount: 128 }
+    const crowded: SegmentExtras = { locked: true, qeLabel: 'QE 0.95', hasQA: true, commentCount: 128, hasNotes: true }
     expect(extrasColumnWidth([crowded], w)).toBe(EXTRAS_MAX_WIDTH)
   })
 })

@@ -125,6 +125,29 @@ describe('automation and assignment detail rendering', () => {
     expect(text).toBe('finished QE+APE for manual.docx (de) (12 auto-approved, 3 need review)')
   })
 
+  it('an AI step run says what it sent and why it left the rest out', () => {
+    const text = sentenceText(makeEvent('job.pipeline_completed', {
+      phase: 'QE+APE', file_name: 'manual.docx', target_language: 'de',
+      auto_approved: 0, needs_review: 0, sent: 0,
+      skipped: [
+        { reason: 'empty', type: 'untranslated', count: 23 },
+        { reason: 'approved', type: 'file_import', count: 88 },
+        { reason: 'out_of_scope', type: 'human', count: 1 },
+      ],
+    }))
+    expect(text).toBe(
+      'finished QE+APE for manual.docx (de) (Nothing sent: 88 approved (File import), 23 empty, 1 out of scope (Human))',
+    )
+  })
+
+  it('a manual AI step run carries the same summary', () => {
+    const text = sentenceText(makeEvent('job.ai_apply_started', {
+      file_name: 'manual.docx', target_language: 'de', auto_approved: 2, needs_review: 1, commented: 0,
+      sent: 3, skipped: [],
+    }))
+    expect(text).toBe('ran the AI step on manual.docx (de) (3 sent; 2 auto-approved, 1 need review)')
+  })
+
   it('a comment-only run shows how many segments got a comment', () => {
     const text = sentenceText(makeEvent('job.pipeline_completed', {
       phase: 'AI comment review', file_name: 'manual.docx', target_language: 'de',
@@ -139,6 +162,14 @@ describe('automation and assignment detail rendering', () => {
       auto_approved: 12, needs_review: 3, commented: 2,
     }))
     expect(text).toBe('finished QE+APE for manual.docx (de) (12 auto-approved, 3 need review, 2 commented)')
+  })
+
+  it('a run that scored confirmed segments counts them', () => {
+    const text = sentenceText(makeEvent('job.pipeline_completed', {
+      phase: 'QE+APE', file_name: 'manual.docx', target_language: 'de',
+      auto_approved: 1, needs_review: 0, commented: 2, scored: 9,
+    }))
+    expect(text).toBe('finished QE+APE for manual.docx (de) (1 auto-approved, 0 need review, 2 commented, 9 scored)')
   })
 
   it('pre-translation completion notes skipped phases', () => {
@@ -235,6 +266,17 @@ describe('project.workflow_steps_set changes', () => {
       [step('translation'), step('review')],
       [step('review'), step('translation')],
     )).toEqual([{ label: 'Steps', entries: [{ from: 'translation, review', to: 'review, translation' }] }])
+  })
+
+  it('a changed language scope renders in words; a step without one runs for all', () => {
+    expect(changesFor(
+      [step('extra review')],
+      [step('extra review', { language_scope: 'only', scope_languages: ['fr', 'de'] })],
+    )).toEqual([{ label: '“extra review”', entries: [{ field: 'languages', from: 'all languages', to: 'only FR, DE' }] }])
+    expect(changesFor(
+      [step('extra review', { language_scope: 'only', scope_languages: ['fr'] })],
+      [step('extra review', { language_scope: 'except', scope_languages: ['fr'] })],
+    )).toEqual([{ label: '“extra review”', entries: [{ field: 'languages', from: 'only FR', to: 'all except FR' }] }])
   })
 
   it('deadline edit renders a per-step group (raw ISO; formatChangeValue formats it)', () => {
@@ -362,12 +404,12 @@ describe('project.workflow_steps_set changes', () => {
 // 2026 → Aug 30, 2026".
 describe('formatChangeValue timestamps', () => {
   it('formats a full ISO timestamp as a date with time (UTC)', () => {
-    expect(formatChangeValue('2026-09-03T17:00:00Z')).toBe('Sep 3, 2026, 05:00 PM')
+    expect(formatChangeValue('2026-09-03T17:00:00Z')).toBe('Sep 3, 2026, 5:00 PM')
   })
 
   it('formats offset and fractional-second variants', () => {
-    expect(formatChangeValue('2026-09-03T17:00:00+02:00')).toBe('Sep 3, 2026, 03:00 PM')
-    expect(formatChangeValue('2026-09-03T17:00:00.000Z')).toBe('Sep 3, 2026, 05:00 PM')
+    expect(formatChangeValue('2026-09-03T17:00:00+02:00')).toBe('Sep 3, 2026, 3:00 PM')
+    expect(formatChangeValue('2026-09-03T17:00:00.000Z')).toBe('Sep 3, 2026, 5:00 PM')
   })
 
   it('leaves ordinary and date-prefixed strings alone', () => {
@@ -382,8 +424,9 @@ describe('formatChangeValue timestamps', () => {
   })
 })
 
-// job.exported carries details.format ("source" | "xliff") — the two export
-// buttons must render as distinct history sentences.
+// job.exported carries details.format ("source" | "xliff" | "sdlxliff" |
+// "review_docx" | "review_xlsx"); each download kind renders as its own
+// history sentence.
 describe('job.exported rendering', () => {
   it('renders the final-file export', () => {
     const text = sentenceText(
@@ -397,6 +440,20 @@ describe('job.exported rendering', () => {
       makeEvent('job.exported', { format: 'xliff', file_name: 'manual.docx', target_language: 'de' }),
     )
     expect(text).toBe('exported a bilingual XLIFF for manual.docx (de)')
+  })
+
+  it('renders the bilingual SDLXLIFF export', () => {
+    const text = sentenceText(
+      makeEvent('job.exported', { format: 'sdlxliff', file_name: 'manual.docx', target_language: 'de' }),
+    )
+    expect(text).toBe('exported a bilingual SDLXLIFF for manual.docx (de)')
+  })
+
+  it('names the review file’s format', () => {
+    const word = sentenceText(makeEvent('job.exported', { format: 'review_docx', file_name: 'manual.docx', target_language: 'de' }))
+    const excel = sentenceText(makeEvent('job.exported', { format: 'review_xlsx', file_name: 'manual.docx', target_language: 'de' }))
+    expect(word).toBe('exported a Word review file for manual.docx (de)')
+    expect(excel).toBe('exported an Excel review file for manual.docx (de)')
   })
 })
 
@@ -413,5 +470,35 @@ describe('file.downloaded rendering', () => {
 describe('project.published rendering', () => {
   it('says the project was published', () => {
     expect(sentenceText(makeEvent('project.published', {}))).toBe('published the project')
+  })
+})
+
+describe('project archive rendering', () => {
+  it('says the project was archived or unarchived', () => {
+    expect(sentenceText(makeEvent('project.archived', {}))).toBe('archived the project')
+    expect(sentenceText(makeEvent('project.unarchived', {}))).toBe('unarchived the project')
+  })
+})
+
+describe('file.reimported rendering', () => {
+  it('counts new texts, segments that took the file status, and locks', () => {
+    const text = sentenceText(makeEvent('file.reimported', {
+      file_name: 'manual.docx', target_language: 'de', updated: 3, status_changed: 2, locked: 1, unlocked: 2,
+    }))
+    expect(text).toMatch(/: 3 segments updated, 2 more took the file's status, 1 locked, 2 unlocked$/)
+  })
+
+  it('names only the updated count when the file changed no status', () => {
+    const text = sentenceText(makeEvent('file.reimported', { file_name: 'manual.docx', updated: 1 }))
+    expect(text).toMatch(/: 1 segment updated$/)
+  })
+
+  it('calls a Word or an Excel review file a review file', () => {
+    for (const format of ['review_docx', 'review_xlsx']) {
+      const text = sentenceText(makeEvent('file.reimported', { file_name: 'manual.docx', format, updated: 1 }))
+      expect(text).toContain('from a review file:')
+    }
+    const xliff = sentenceText(makeEvent('file.reimported', { file_name: 'manual.docx', format: 'xliff', updated: 1 }))
+    expect(xliff).toContain('from an XLIFF:')
   })
 })

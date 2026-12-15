@@ -2,6 +2,34 @@ import { test, expect, Page } from "@playwright/test";
 import { login, authHeaders, createTMViaAPI, importTMXViaAPI, selectLanguage, selectTargetLanguages } from "./helpers";
 import path from "path";
 
+// exportTMX opens the TM page's Export TMX menu, picks a scope and returns
+// the export response.
+// The result of the import that just finished: the dialog opens by itself.
+// Returns the open import's row, for the caller's assertions, after checking
+// it completed.
+async function importResult(page: Page) {
+  const dialog = page.getByTestId("tm-import-history");
+  await expect(dialog).toBeVisible({ timeout: 15000 });
+  const row = dialog.getByTestId("tm-import-row").filter({ has: page.getByTestId("tm-import-breakdown") });
+  await expect(row.getByTestId("tm-import-status")).toHaveText("Completed");
+  return { dialog, row };
+}
+
+async function closeImportResult(page: Page) {
+  const dialog = page.getByTestId("tm-import-history");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+async function exportTMX(page: Page, scope: "all" | "confirmed" | "pending") {
+  await page.getByTestId("tm-export-btn").click();
+  const responsePromise = page.waitForResponse(
+    (r) => r.url().includes("/export") && r.status() === 200
+  );
+  await page.getByTestId(`tm-export-${scope}`).click();
+  return responsePromise;
+}
+
 test.describe("Translation memory", () => {
   // TMs the running test created. They are deleted in afterEach, not in the
   // test's finally: the hook has its own time budget, so a slow step reports
@@ -25,56 +53,28 @@ test.describe("Translation memory", () => {
     tmIds = [];
   });
 
-  test("TM list shows Default TM", async ({ page }) => {
-    await page.getByRole("link", { name: /translation memor/i }).click();
-    await expect(page).toHaveURL(/\/memories/);
-    await expect(
-      page.getByRole("heading", { name: /translation memories/i })
-    ).toBeVisible();
-    await expect(page.getByText(/default tm/i)).toBeVisible();
-  });
-
-  test("TM browser shows entries with language pairs", async ({ page }) => {
+  test("TM browser shows entries with language pairs, and the pair filter narrows the entry count", async ({ page }) => {
     await page.getByRole("link", { name: /translation memor/i }).click();
 
-    // Click on Default TM to open browser. The link's accessible name on the
-    // list page is `Default TM N entries` — match by role+name so we don't
-    // also match orphan TM cards from prior failed runs (Bulk FR Test ...)
-    // that contain "TM" in their text.
+    // The link's accessible name on the list page is `Default TM N entries`:
+    // match by role+name so orphan TMs from failed runs whose names hold "TM"
+    // do not match too.
     await page.getByRole("link", { name: /^default tm/i }).click();
     await expect(page).toHaveURL(/\/memories\/\d+/);
-    // Wait for the detail-view breadcrumb to render — this proves we left
-    // the list page. Without this, the `getByText(/entries/i)` below strict-
-    // mode-collides with list-page TM cards that haven't unmounted yet
-    // (URL changes synchronously, the new view paints when its react-query
-    // resolves — small race window but enough under parallel load).
+    // The breadcrumb proves the list page is gone: until it unmounts, its TM
+    // cards also match the "entries" text below.
     await expect(page.getByRole("navigation", { name: /breadcrumb/i })).toContainText(/default tm/i, { timeout: 5000 });
-
-    // Should show entry count
     await expect(page.getByText(/entries/i)).toBeVisible();
-
-    // Should show language pair filter buttons
     await expect(page.getByText(/all/i).first()).toBeVisible();
-
-    // Should show actual TM entries from seed data
-    // Seed has entries like "We thank you for your patience"
-    await expect(
-      page.getByText(/patience|verification code|wallet/i).first()
-    ).toBeVisible();
-
-    // Per-row language columns: SL (entry's own source locale — can differ
-    // from the TM's declared one) and TL.
+    // Seed entries, e.g. "We thank you for your patience".
+    await expect(page.getByText(/patience|verification code|wallet/i).first()).toBeVisible();
+    // Per-row language columns: SL (the entry's own source locale, which can
+    // differ from the TM's) and TL.
     await expect(page.getByRole("columnheader", { name: "SL" })).toBeVisible();
     await expect(page.getByRole("columnheader", { name: "TL" })).toBeVisible();
-  });
 
-  test("TM browser language pair filter narrows the entry count", async ({ page }) => {
-    // Hard-assert the filter button exists, click it, and assert the count
-    // actually narrows: "entries" text alone shows whatever the filter does.
-    await page.getByRole("link", { name: /translation memor/i }).click();
-    await page.getByText(/default tm/i).click();
-
-    // Wait for the unfiltered count label to render. Default TM seed has
+    // The filter must narrow the count: "entries" text alone shows whatever
+    // the filter does. Wait for the unfiltered count label to render. Default TM seed has
     // 23 entries per pair × 3 pairs (en→es/fr/de) = 69 total.
     // We don't hard-pin "23 of 69" because seed entries can grow over time —
     // we capture the current totals dynamically and assert that filtering
@@ -171,7 +171,22 @@ test.describe("Translation memory", () => {
     await res;
     await expect(page.getByText("1 of 1 matching entries")).toBeVisible();
     await expect(page.getByText("Servidor", { exact: true })).toBeVisible();
+    res = searched("server");
     await page.getByRole("checkbox", { name: "Exact", exact: true }).uncheck();
+    await res;
+    await expect(page.getByText("3 of 3 matching entries")).toBeVisible();
+
+    // Whole words: "server" as a word of its own, not inside "servers".
+    res = page.waitForResponse(r => r.url().includes(`/api/tms/${tmId}/entries`) && new URL(r.url()).searchParams.get("whole_word") === "true");
+    await page.getByRole("checkbox", { name: "Whole words", exact: true }).check();
+    await res;
+    await expect(page.getByText("2 of 2 matching entries")).toBeVisible();
+    await expect(page.getByText("Restart the servers")).toBeHidden();
+    await expect(page.locator('span[class~="bg-yellow-200/60"]')).toHaveCount(2);
+    res = searched("server");
+    await page.getByRole("checkbox", { name: "Whole words", exact: true }).uncheck();
+    await res;
+    await expect(page.getByText("3 of 3 matching entries")).toBeVisible();
 
     // Regex word boundary: "servers" no longer matches.
     await page.getByRole("checkbox", { name: "Regex", exact: true }).check();
@@ -228,7 +243,7 @@ test.describe("Translation memory", () => {
     // Delete it
     const deleteTarget = page.locator("a").filter({ hasText: tmName }).first();
     await deleteTarget.hover();
-    const deleteBtn = deleteTarget.locator('button[title*="Delete"]').or(
+    const deleteBtn = deleteTarget.getByRole("button", { name: /delete/i }).or(
       deleteTarget.locator("button").last()
     );
     await expect(deleteBtn).toBeVisible({ timeout: 2000 });
@@ -251,46 +266,111 @@ test.describe("Translation memory", () => {
     await page.getByText(tmName).first().click();
     await expect(page).toHaveURL(/\/memories\/\d+/);
 
-    // Wait for Import TMX button to be visible
-    await expect(
-      page.getByRole("button", { name: /import tmx/i })
-    ).toBeVisible();
+    // The Import menu offers the file import.
+    await page.getByTestId("tm-import-btn").click();
+    await expect(page.getByTestId("tm-import-file")).toBeVisible();
+    await page.keyboard.press("Escape");
 
     // Import TMX file via the hidden file input
-    const fileInput = page.locator('input[type="file"][accept=".tmx"]');
+    const fileInput = page.getByTestId("tm-import-input");
     const tmxPath = path.resolve(__dirname, "fixtures/sample.tmx");
     await fileInput.setInputFiles(tmxPath);
+    // A TMX asks what a conflict does, Keep newest by default.
+    await expect(page.getByTestId("tm-import-on-conflict-newest")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("tm-file-import-confirm").click();
 
-    // Wait for entries to appear (import processes async, entries refresh after)
-    await expect(page.getByText(/hello world/i).first()).toBeVisible({
-      timeout: 15000,
-    });
+    // The import runs in the background; its result opens when it ends, and
+    // every unit of the file is accounted for.
+    const { row } = await importResult(page);
+    const total = Number((await row.getByTestId("tm-import-total").innerText()).replace(/\D/g, ""));
+    const imported = Number((await row.getByTestId("tm-import-imported").innerText()).replace(/\D/g, ""));
+    expect(total).toBeGreaterThan(0);
+    expect(imported).toBe(total);
+    await expect(row.getByTestId("tm-import-skipped")).toHaveText("0");
+    await closeImportResult(page);
+
+    await expect(page.getByText(/hello world/i).first()).toBeVisible();
     await expect(page.getByText(/hola mundo/i).first()).toBeVisible();
   });
 
-  test("TMX export: export button available for Default TM", async ({
+  test("XLIFF import: the units the user picks reach the server and become entries", async ({
     page,
   }) => {
-    await page.getByRole("link", { name: /translation memor/i }).click();
-    await page.getByText(/default tm/i).click();
+    const tmName = `XLIFF Import Test ${Date.now()}`;
+    await createTM(page, tmName);
+    await page.getByText(tmName).first().click();
     await expect(page).toHaveURL(/\/memories\/\d+/);
 
-    // Wait for entries to load (non-zero count)
-    await expect(page.getByText(/\d+ of \d+ entries|\d+ entries/i).first()).toBeVisible();
-    await expect(page.getByText(/patience|verification code|wallet/i).first()).toBeVisible();
-
-    // Export button should be enabled (not disabled) since there are entries
-    const exportBtn = page.getByRole("button", { name: /export tmx/i });
-    await expect(exportBtn).toBeVisible();
-    await expect(exportBtn).toBeEnabled();
-
-    // Click export and verify the API call succeeds (check via network)
-    const responsePromise = page.waitForResponse(
-      (r) => r.url().includes("/export") && r.status() === 200
+    // The fixture holds one confirmed unit, one draft, one locked unit, one
+    // unit without a translation and a repeat of the confirmed one. All takes
+    // the draft; the locked unit goes in only because its box is ticked.
+    await page.getByTestId("tm-import-input").setInputFiles({
+      name: "done.xlf",
+      mimeType: "application/xml",
+      buffer: Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="a.txt" source-language="en" target-language="de" datatype="plaintext"><body>
+    <trans-unit id="1"><source>Confirmed sentence</source><target state="final">Bestaetigter Satz</target></trans-unit>
+    <trans-unit id="2"><source>Draft sentence</source><target state="new">Entwurfssatz</target></trans-unit>
+    <trans-unit id="3" translate="no"><source>Locked sentence</source><target state="final">Gesperrter Satz</target></trans-unit>
+    <trans-unit id="4"><source>Untranslated sentence</source></trans-unit>
+    <trans-unit id="5"><source>Confirmed sentence</source><target state="final">Bestaetigter Satz</target></trans-unit>
+  </body></file>
+</xliff>`),
+    });
+    await expect(page.getByTestId("tm-xliff-units-confirmed")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("tm-xliff-units-all").click();
+    // The dialog counts the file's locked units, and leaves them out by default.
+    const includeLocked = page.getByTestId("tm-xliff-include-locked");
+    await expect(includeLocked).not.toBeChecked();
+    await expect(page.getByText(/1 of the file's 5 units is locked/)).toBeVisible();
+    await includeLocked.check();
+    const started = page.waitForResponse(
+      (r) => r.url().match(/\/api\/tms\/\d+\/import$/) !== null && r.request().method() === "POST"
     );
-    await exportBtn.click();
-    const response = await responsePromise;
-    expect(response.headers()["content-type"]).toContain("application/xml");
+    await page.getByTestId("tm-file-import-confirm").click();
+    expect((await started).status()).toBe(202);
+
+    // The result says what became of each unit, and why two were left out.
+    const { row } = await importResult(page);
+    await expect(row.getByTestId("tm-import-total")).toHaveText("5");
+    await expect(row.getByTestId("tm-import-imported")).toHaveText("3");
+    await expect(row.getByTestId("tm-import-skipped")).toContainText("2");
+    await expect(row.getByTestId("tm-import-reason-duplicate_in_file")).toContainText("1 Duplicate within the file");
+    await expect(row.getByTestId("tm-import-reason-no_translation")).toContainText("1 No translation");
+    await expect(row.getByTestId("tm-import-reason-locked")).toHaveCount(0);
+
+    // The skipped units download as a CSV that names each one with its reason,
+    // or as a TMX file that holds them.
+    const skippedUnits = async (format: "csv" | "tmx") => {
+      const download = page.waitForEvent("download");
+      await row.getByTestId(`tm-import-report-${format}`).click();
+      const file = await download;
+      expect(file.suggestedFilename()).toBe(`done - units not imported.${format}`);
+      const chunks: Buffer[] = [];
+      for await (const chunk of await file.createReadStream()) chunks.push(chunk as Buffer);
+      return Buffer.concat(chunks).toString("utf8");
+    };
+    const csv = await skippedUnits("csv");
+    expect(csv).toContain("4,4,No translation,,Untranslated sentence,");
+    expect(csv).toContain("5,5,Duplicate within the file,,Confirmed sentence,Bestaetigter Satz");
+    const tmx = await skippedUnits("tmx");
+    expect(tmx).toContain('<prop type="x-skip-reason">Duplicate within the file</prop>');
+    expect(tmx).toMatch(/<tuv xml:lang="de">\s*<seg>Bestaetigter Satz<\/seg>/);
+    await closeImportResult(page);
+
+    // The server leaves the draft out unless the request said units=all, and
+    // the locked unit unless it said include_locked.
+    await expect(page.getByText("Bestaetigter Satz")).toHaveCount(1);
+    await expect(page.getByText("Entwurfssatz").first()).toBeVisible();
+    await expect(page.getByText("Gesperrter Satz").first()).toBeVisible();
+
+    // The result stays in the import history.
+    // The Import menu names it and opens it.
+    await page.getByTestId("tm-import-btn").click();
+    await expect(page.getByTestId("tm-import-history-item")).toContainText("Last: done.xlf, 3 of 5 units imported");
+    await page.getByTestId("tm-import-history-item").click();
+    await expect(page.getByTestId("tm-import-history").getByTestId("tm-import-imported")).toHaveText("3");
   });
 
   test("TMX round-trip: import preserves multiple translations and metadata, export includes them", async ({
@@ -305,13 +385,21 @@ test.describe("Translation memory", () => {
     await page.getByText(tmName).first().click();
     await expect(page).toHaveURL(/\/memories\/\d+/);
 
-    // Import the roundtrip.tmx fixture (4 entries: 2 with same source, different targets)
-    const fileInput = page.locator('input[type="file"][accept=".tmx"]');
+    // Import the roundtrip.tmx fixture (4 units: 2 with the same source and
+    // different targets, and one exact repeat)
+    const fileInput = page.getByTestId("tm-import-input");
     const tmxPath = path.resolve(__dirname, "fixtures/roundtrip.tmx");
     await fileInput.setInputFiles(tmxPath);
+    await page.getByTestId("tm-import-on-conflict-both").click();
+    await page.getByTestId("tm-file-import-confirm").click();
 
-    // Wait for import to complete — should show 4 entries (no deduplication)
-    await expect(page.getByText(/4 entries|4 of 4/i).first()).toBeVisible({ timeout: 15000 });
+    // Keep both: the same source with another target is its own entry; tu-004 repeats
+    // tu-001's source and target, so it is left out as a duplicate.
+    const { row } = await importResult(page);
+    await expect(row.getByTestId("tm-import-imported")).toHaveText("3");
+    await expect(row.getByTestId("tm-import-reason-duplicate_in_file")).toContainText("1 Duplicate within the file");
+    await closeImportResult(page);
+    await expect(page.getByText(/3 entries|3 of 3/i).first()).toBeVisible();
 
     // Verify both translations for "Hello world" exist
     const holaEntries = page.getByText("Hola mundo");
@@ -323,11 +411,7 @@ test.describe("Translation memory", () => {
     await expect(page.getByText("Adiós").first()).toBeVisible();
 
     // Export and verify metadata in the TMX output
-    const responsePromise = page.waitForResponse(
-      (r) => r.url().includes("/export") && r.status() === 200
-    );
-    await page.getByRole("button", { name: /export tmx/i }).click();
-    const response = await responsePromise;
+    const response = await exportTMX(page, "all");
     const tmxContent = await response.text();
 
     // Metadata should be present in exported TMX

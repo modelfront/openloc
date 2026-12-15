@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -21,8 +22,12 @@ import (
 	"openloc/internal/ai"
 	"openloc/internal/analysis"
 	"openloc/internal/api"
+	"openloc/internal/appstore"
+	"openloc/internal/attachbatch"
 	"openloc/internal/chat"
+	"openloc/internal/cms"
 	"openloc/internal/config"
+	"openloc/internal/dashboarddefaults"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/demoorg"
@@ -31,21 +36,29 @@ import (
 	"openloc/internal/extension"
 	"openloc/internal/file"
 	"openloc/internal/hold"
-	"openloc/internal/issues"
+	"openloc/internal/job"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
+	"openloc/internal/machineonly"
+	"openloc/internal/mt"
 	notif "openloc/internal/notification"
 	"openloc/internal/parser"
 	"openloc/internal/pglisten"
 	"openloc/internal/pipeline"
-	"openloc/internal/productdocs"
+	"openloc/internal/portal"
 	"openloc/internal/projectdelete"
-	"openloc/internal/publicapi"
+	"openloc/internal/promexport"
+	"openloc/internal/qa"
 	"openloc/internal/secrets"
-	"openloc/internal/slack"
+	"openloc/internal/storeterms"
 	"openloc/internal/tenantdelete"
+	"openloc/internal/testorg"
+	"openloc/internal/tracker"
 	"openloc/internal/translationmemory"
+	"openloc/internal/trialcredit"
+	"openloc/internal/vendoraccess"
 	"openloc/internal/vendoridle"
+	"openloc/internal/wordseg"
 	"openloc/internal/worker"
 	"openloc/internal/workflow"
 )
@@ -77,6 +90,8 @@ func main() {
 	}
 
 	cfg := config.Load()
+	extension.ConfigureSandboxes(cfg.ExtensionSandboxesPerOrg, cfg.ExtensionMaxSandboxes)
+	extension.ConfigureCustom(extension.CustomSettings{DevMode: cfg.ExtensionDevMode == "on"})
 
 	// Observability first, so every later failure — including the ones that
 	// abort startup below — is structured and reported.
@@ -99,6 +114,16 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		fatal(ctx, err, "invalid configuration", "startup-config-invalid")
 	}
+	hostingInstances, err := cfg.HostingInstances()
+	if err != nil {
+		fatal(ctx, err, "invalid configuration", "startup-config-invalid")
+	}
+
+	// QA and the glossary lookup need the word segmenter for Chinese, Japanese
+	// and Thai text; a server without a working one would match terms wrongly.
+	if err := wordseg.Init(); err != nil {
+		fatal(ctx, err, "word segmenter failed its self-test", "startup-wordseg-failed")
+	}
 
 	// One honest line on which piece is missing when reporting is off.
 	switch {
@@ -110,7 +135,7 @@ func main() {
 		logging.Info(ctx, "Honeybadger error reporting disabled (HONEYBADGER_API_KEY is not set)", "startup-errtrack-off")
 	}
 
-	pool, err := database.New(ctx, cfg.DatabaseURL)
+	pool, err := database.NewWithMaxConns(ctx, cfg.DatabaseURL, int32(cfg.DatabaseMaxConns))
 	if err != nil {
 		fatal(ctx, err, "failed to connect to database", "startup-db-connect")
 	}
@@ -130,6 +155,42 @@ func main() {
 
 	queries := db.New(pool)
 
+	// The integrations the image pins must be installed: `server migrate`
+	// installs them before the rollout.
+	preinstalled := extension.NewService(queries, nil, nil, nil)
+	if err := preinstalled.CheckPreinstalled(ctx, cfg.ExtensionPreinstalledDir); err != nil {
+		fatal(ctx, err, "a pre-installed integration this image pins is not installed", "startup-preinstalled-missing")
+	}
+	// AI translation and review run on the pre-installed integrations; an
+	// engine whose integration is missing fails every call, so say so here.
+	for _, p := range ai.KnownProviders {
+		if !ai.IsLLMProvider(p) {
+			continue
+		}
+		if _, err := preinstalled.GetServerExtension(ctx, p); err != nil {
+			logging.Error(ctx, err, "an AI integration is not installed; its engines fail", "startup-ai-integration-missing", logging.Provider(p))
+		}
+	}
+	// Not fatal: one organization's engine row must not stop the server for
+	// every organization. Its jobs fail with the reason and send a notice
+	// (worker.userFacing); `server migrate` refuses the deploy.
+	if err := checkEngineIntegrations(ctx, queries); err != nil {
+		logging.Error(ctx, err, "an MT engine's integration is not installed", "startup-engine-integration-missing")
+	}
+	// The Store Terms the lock pins must be the file beside it, byte for byte.
+	storeTerms, err := storeterms.Load(cfg.ExtensionPreinstalledDir)
+	if err != nil {
+		fatal(ctx, err, "the Store Terms this image pins are missing or changed", "startup-store-terms-invalid")
+	}
+
+	// Vendor orgs made before vendor orgs had dashboards get their defaults.
+	// Not fatal: the server serves without them, and the next start retries.
+	if n, err := dashboarddefaults.BackfillVendorOrgs(ctx, pool, queries); err != nil {
+		logging.Error(ctx, err, "installing vendor dashboards failed", "startup-vendor-dashboards-failed")
+	} else if n > 0 {
+		logging.Info(ctx, "installed default dashboards in vendor orgs", "startup-vendor-dashboards", logging.Count(n))
+	}
+
 	storage := file.NewStorage(cfg.S3Endpoint, cfg.S3AccessKey, cfg.S3SecretKey, cfg.S3Bucket)
 	if err := storage.EnsureBucket(ctx); err != nil {
 		log.Printf("Warning: could not ensure S3 bucket: %v", err)
@@ -145,20 +206,15 @@ func main() {
 	defer asynqClient.Close()
 
 	enqueuer := worker.NewEnqueuer(asynqClient, queries, cfg.AsynqQueue)
+	// A run started from a request hands its rest to this queue when the
+	// plan's allowance of the day is used.
+	var _ job.NextDayRunner = enqueuer
+	tmSearch, tmIndex := newTMSearch(ctx, cfg, pool, enqueuer)
 
-	// Dev-only LLM/extension request-response recorder (DEV_AUTO_LOGIN gate —
-	// same as dev-login). Kept as a concrete *Ring; only assigned into
-	// interface fields when non-nil. Feeds GET /api/debug/llm/calls.
-	var llmDebugRing *llmdebug.Ring
-	if cfg.DevAutoLogin {
-		llmDebugRing = llmdebug.NewRing(200)
-	}
-
-	// Persisted LLM debug log — prod-only, gated on its own
-	// env rather than DevAutoLogin. Deliberately NOT wired into the HTTP route:
-	// Entry has no tenant_id, so /api/debug/llm/calls stays keyed on the dev
-	// ring and stays 404 here. Both replicas write to the one shared bucket;
-	// the pod name in each object key keeps them from overwriting each other.
+	// Persisted LLM call log: on in production when LLM_DEBUG_PERSIST is set,
+	// and by default on a DEV_AUTO_LOGIN server. Both replicas write to the one
+	// shared bucket; the pod name in each object key keeps them from
+	// overwriting each other. Each org keeps its last LLM_DEBUG_KEEP_CALLS calls.
 	var llmDebugStore *llmdebug.Store
 	var llmDebugPruner *llmdebug.Pruner
 	var llmDebugReader llmdebug.Log
@@ -166,14 +222,22 @@ func main() {
 		llmDebugStore = llmdebug.NewStore(storage, llmdebug.StoreOpts{
 			FlushInterval: time.Duration(cfg.LLMDebugFlushSeconds) * time.Second,
 		})
-		// Reads those objects back for /debug/llm. Platform-owner gated in
-		// api.go; nothing tenant-scoped can reach it.
-		llmDebugReader = llmdebug.NewReader(storage, llmdebug.DefaultKeyPrefix)
+		llmDebugReader = llmdebug.NewReader(storage, llmdebug.DefaultKeyPrefix, cfg.LLMDebugKeepCalls)
 		llmDebugPruner = llmdebug.NewPruner(storage, llmdebug.PrunerOpts{
-			RetainDays: cfg.LLMDebugRetainDays,
+			Keep: cfg.LLMDebugKeepCalls,
+			Live: queries.ListLiveTenantIDsIn,
 		})
-		log.Printf("LLM debug log persistence ON (prefix %s/, flush every %ds, retain %d day(s) before today)",
-			llmdebug.DefaultKeyPrefix, cfg.LLMDebugFlushSeconds, cfg.LLMDebugRetainDays)
+		logging.Info(ctx, "llm call log persistence on", "llm-debug-persist-on",
+			logging.Label("prefix", llmdebug.DefaultKeyPrefix),
+			logging.Debugf("flush_seconds", cfg.LLMDebugFlushSeconds),
+			logging.Debugf("keep_calls", cfg.LLMDebugKeepCalls))
+	}
+
+	// Dev server without persistence: an in-memory ring, lost on restart.
+	// Kept as a concrete *Ring; only assigned into interface fields when non-nil.
+	var llmDebugRing *llmdebug.Ring
+	if cfg.DevAutoLogin && !cfg.LLMDebugPersist {
+		llmDebugRing = llmdebug.NewRing(200)
 	}
 
 	// One Recorder for the capture sites. Multi handles the nil cases (a typed
@@ -183,30 +247,101 @@ func main() {
 	llmDebugRecorder := llmdebug.Multi(llmDebugRing, llmDebugStore)
 
 	// Pipeline service used by both the worker and synchronous handlers
-	pipelineSvc := pipeline.NewService(queries, pipeline.NewPgxTxRunner(pool), storage)
+	pipelineSvc := pipeline.NewService(queries, pipeline.NewPgxTxRunner(pool), storage).SetTMSearch(tmSearch, tmIndex).
+		SetQAFindings(qa.NewService(queries))
 	// AI-as-MT: the worker runs Apply MT jobs, so its pipeline needs
 	// the LLM translator + secret decryptor to resolve AI engines of type 'mt'.
 	//
-	// ConfigureAI is shared with the HTTP router (internal/api), so both
-	// pipelines record to the same llmdebug recorder. The
-	// log line says whether capture is wired on the worker, which runs QE+APE.
+	// ConfigureAI is shared with the HTTP router (internal/api). The log line
+	// says whether capture is wired on the worker's integrations runtime,
+	// which runs QE+APE.
 	log.Printf("[worker] pipeline llm debug capture: %v", llmDebugRecorder != nil)
-	if enc, err := pipelineSvc.ConfigureAI(cfg.AISecretsKey, llmDebugRecorder); err != nil {
+	// The worker runs AI translation, QE+APE, MT and content connector
+	// syncs, which call integrations; nil when the AI secrets key is unusable,
+	// which leaves AI and MT engines unable to translate.
+	//
+	// Per-tenant LLM model catalog. Fills on demand and is kept fresh by a
+	// ticker (started below) that only re-reads what is actually being used.
+	// An unreadable AI_SECRETS_KEY means no stored key can be decrypted at
+	// all, so the catalog stays empty rather than the process failing to
+	// start.
+	var extSvc *extension.Service
+	var extEnc *secrets.Encryptor
+	extRuntime := extension.NewRuntime(nil, llmDebugRecorder)
+	var aiEngines ai.Engines
+	aiCatalog := ai.NewCatalog(nil, nil, cfg.AIModelListLimit)
+	enc, aiKeyErr := secrets.NewEncryptor(cfg.AISecretsKey)
+	if aiKeyErr == nil {
+		extEnc = enc
+		extSvc = extension.NewService(queries, storage, enc, extRuntime)
+		aiEngines = extSvc
+		aiCatalog = ai.NewCatalog(extSvc, ai.NewDBKeyLoader(queries, enc), cfg.AIModelListLimit).
+			WithKeyStatus(queries)
+	}
+	if _, err := pipelineSvc.ConfigureAI(cfg.AISecretsKey, aiEngines, aiCatalog); err != nil {
 		log.Printf("AI-as-MT disabled: %v", err)
 	} else {
-		// The worker runs QE+APE, which calls extensions.
-		pipelineSvc.SetExtensions(extension.NewService(queries, storage, enc, extension.NewRuntime(nil, llmDebugRecorder)))
+		pipelineSvc.SetExtensions(extSvc).SetMTIntegrations(mt.FromExtensions(extSvc))
 	}
+
+	extTrustedKeys, err := extension.TrustedKeys(cfg.ExtensionTrustedKeys)
+	if err != nil {
+		fatal(ctx, err, "EXTENSION_TRUSTED_KEYS is invalid", "startup-config-invalid")
+	}
+	// The Store connection: its daily report renews the instance key and
+	// brings the current versions of pre-installed integrations.
+	appStoreCfg := appStoreConfig(cfg)
+	appStoreCfg.StoreKeys = extTrustedKeys
+	appStore := appstore.NewService(queries, extEnc, appStoreCfg)
+	appStore.Announce(ctx)
+	appStore.SetTaskQueue(enqueuer, pool)
+	// A trial past its delete date closes like any organization delete:
+	// with its people's accounts, platform admins' aside.
+	appStore.SetOrgCloser(tenantdelete.NewCloser(pool, cfg.PlatformAdminEmails))
+	// Past its processed words a plan's machine pre-translation and AI steps
+	// run on an allowance of words a day.
+	pipelineSvc.SetAllowance(appStore)
+	extRuntime.WithStoreGate(appStore.StoreGate)
+	if cfg.ExtensionUpdates == "on" {
+		appStore.WithPreinstalledUpdates(extension.NewService(queries, storage, nil, nil).WithTrustedKeys(extTrustedKeys),
+			cfg.ExtensionPreinstalledDir)
+	}
+	// Decides the undecided Store marks from the zips, at start and every
+	// hour: install decides the mark, so a pass usually reads nothing.
+	go func() {
+		defer errtrack.Monitor(ctx, "startup", "extension-store-mark")
+		marks := extension.NewService(queries, storage, nil, nil).WithTrustedKeys(extTrustedKeys)
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			if _, err := marks.MarkStoreSigned(ctx); err != nil {
+				logging.Error(ctx, err, "Marking integrations from the Store failed", "extension-store-mark-failed")
+				errtrack.Capture(ctx, err, errtrack.CaptureOptions{
+					Class: errtrack.ClassStateWriteFailed, Message: "Marking integrations from the Store failed",
+					Subsystem: "extension", Event: "extension-store-mark-failed",
+				})
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	// The issue tracker, reached with the Store's instance key.
+	trackerSvc := tracker.NewService(queries, appStore, cfg.TrackerURL, cfg.BaseURL,
+		tracker.DeriveVerificationKey([]byte(cfg.JWTSecret))).WithTeamView(cfg.TrackerTeamView)
 
 	// Consume ONLY this deployment's queue. Producer and consumer both go
 	// through worker.QueueOrDefault so they cannot disagree — publishing to a
 	// queue nobody consumes would be a silent backlog.
 	taskQueue := worker.QueueOrDefault(cfg.AsynqQueue)
-	// Two pools: pipeline and QE+APE tasks on their own queue and workers,
-	// everything else on the deployment's queue (+ "default" at low priority,
-	// so tasks from un-namespaced producers are not orphaned at "queued").
+	// Three pools (worker.ServerSpecs): long tasks, content-connector
+	// deliveries, and everything else on the deployment's queue (+ "default"
+	// at low priority, so tasks from un-namespaced producers are not orphaned
+	// at "queued").
 	var asynqServers []*asynq.Server
-	for _, spec := range worker.ServerSpecs(taskQueue, cfg.WorkerConcurrency, cfg.WorkerLongConcurrency) {
+	for _, spec := range worker.ServerSpecs(taskQueue, cfg.WorkerConcurrency, cfg.WorkerLongConcurrency, cfg.WorkerConnectorConcurrency) {
 		logging.Info(ctx, "asynq pool configured", "startup-asynq-pool",
 			logging.Label("pool", spec.Name), logging.Label("queues", fmt.Sprint(spec.Queues)), logging.Count(spec.Concurrency))
 		asynqServers = append(asynqServers, asynq.NewServer(redisOpt, asynq.Config{
@@ -261,7 +396,11 @@ func main() {
 	notifBroker := notif.NewPGBroker(pool)
 	pgListener := pglisten.New()
 	notifBroker.ListenOn(pgListener)
+	startTMSearch(ctx, tmIndex, enqueuer, pgListener)
 	notifService := notif.NewServiceWithBroker(queries, emailSender, notifBroker, cfg.BaseURL)
+	// Tells a portal request's customer once it is finished: from the worker,
+	// and from the sweep of sends that never closed.
+	portalNotifier := portal.NewNotifier(queries, notifService.Send)
 
 	// Saved analyses worker. Attached to
 	// the asynq worker handler so TaskAnalysis tasks (enqueued by the POST
@@ -272,23 +411,32 @@ func main() {
 	// enqueue.
 	// WithWorkflow: an `ai` step completes itself after its
 	// QE+APE run and hands the job to the next step.
+	// The workflow service also builds filtered views and moves their files
+	// on (closing those it finishes, through the job service).
+	workerWorkflow := workflow.NewService(queries, pipeline.NewPgxTxRunner(pool), workflow.AsyncNotifier(notifService.Send)).WithAIStep(enqueuer)
+	workerWorkflow.WithViews(enqueuer, job.NewViewCloser(queries, pool, pipelineSvc, portalNotifier))
 	workerHandler := worker.NewHandler(pipelineSvc, queries).
 		WithAnalysisService(analysisSvc).
 		WithAIStepEnqueuer(enqueuer).
 		WithAnalysisEnqueuer(enqueuer).
 		WithFailureNotifier(notifService).
-		WithWorkflow(workflow.NewService(queries, pipeline.NewPgxTxRunner(pool), workflow.AsyncNotifier(notifService.Send)).WithAIStep(enqueuer))
+		WithSettledNotifier(portalNotifier).
+		WithWorkflow(workerWorkflow, pool)
 	scheduledHandler := notif.NewScheduledHandler(queries, notifService)
 	mux := asynq.NewServeMux()
+	mux.Use(worker.FailureSeries)
 	workerHandler.RegisterHandlers(mux)
+	workerWorkflow.RegisterViewHandlers(mux)
+	tmIndex.RegisterHandlers(mux)
 	// Notification-scheduled tasks: hourly deadline scan.
 	// Producer is the asynq.Scheduler started below (env-gated).
 	scheduledHandler.RegisterHandlers(mux)
-	// Daily retention sweep for the persisted LLM debug log. Only registered
+	// Hourly retention sweep for the persisted LLM call log. Only registered
 	// when persistence is on; the producer below is scheduler-gated.
 	if llmDebugPruner != nil {
 		llmDebugPruner.RegisterHandlers(mux)
 	}
+	appStore.RegisterHandlers(mux)
 	// The shared demo organization: built or refreshed now,
 	// in the background so a slow build never holds up serving, and daily from
 	// the scheduler below. A failure is logged and waits for the next run.
@@ -309,38 +457,57 @@ func main() {
 	uploadPurger := chat.NewUploadPurger(queries, storage)
 	uploadPurger.RegisterHandlers(mux)
 
-	// Hourly purge of the files of deleted issue attachments.
-	issues.NewAttachmentPurger(queries, storage).RegisterHandlers(mux)
-	// The emails to an issue's assignee, queued by the API.
-	issues.NewOperatorMailer(queries, emailSender, cfg.BaseURL, cfg.PlatformAdminEmails).RegisterHandlers(mux)
-	// The Slack posts about new issues and replies, queued by the API.
-	var issueSlack issues.SlackPoster
-	if cfg.SlackBotToken != "" {
-		issueSlack = slack.New(cfg.SlackBotToken)
-	}
-	issues.NewSlackNotifier(queries, issueSlack, cfg.IssueSlackChannel, cfg.BaseURL).RegisterHandlers(mux)
-	// The cards of issues an org or account delete removed, blanked hourly.
-	if issueSlack != nil {
-		issues.NewSlackBlankSweeper(queries, issueSlack).RegisterHandlers(mux)
-	}
+	// The issue tracker's sync: membership changes out, reporter events in.
+	tracker.NewSyncer(trackerSvc, notifService, tracker.NewPoolLocker(pool)).RegisterHandlers(mux)
+	promexport.Register(tracker.NewCollector(queries))
+	worker.RegisterRetired(mux)
 
+	// Documents the worker adds to projects: a file whose tasks enter a
+	// vendor's queue tells the vendor.
+	workerFiles := file.NewWiredHandler(queries, pool, storage, enqueuer, workflow.AsyncNotifier(notifService.Send))
+	workerFiles.SetPlanLimits(appStore)
+	// Content connectors: syncs, deliveries and their sweep.
+	if extSvc != nil {
+		cms.New(cms.Deps{
+			Queries: queries, Pool: pool, Encryptor: extEnc, Extensions: extSvc,
+			Files:  workerFiles,
+			Limits: appStore,
+			Export: pipelineSvc,
+			Queue:  enqueuer, BaseURL: cfg.BaseURL,
+		}).RegisterHandlers(mux)
+	}
 	// Sweep of expired segment holds.
 	hold.NewSweeper(queries).RegisterHandlers(mux)
+	worker.NewWaitSweeper(pool, queries, appStore, enqueuer).RegisterHandlers(mux)
 	// Sweep of TMX imports whose process died.
 	translationmemory.NewImportSweeper(queries).RegisterHandlers(mux)
+	// Sweep of portal sends whose process died, so their requests still notify.
+	portal.NewSendSweeper(queries, portalNotifier).RegisterHandlers(mux)
+	translationmemory.NewPendingSweeper(queries).RegisterHandlers(mux)
 	// Background deletes of closed organizations, and their sweep.
-	tenantdelete.New(pool, enqueuer).RegisterHandlers(mux)
+	tenantdelete.New(pool, enqueuer, cfg.PlatformAdminEmails).WithStore(storage).RegisterHandlers(mux)
 	// Background purges of deleted projects, and their sweep.
-	projectdelete.New(pool, enqueuer).RegisterHandlers(mux)
+	projectdelete.New(pool, enqueuer).WithStore(storage).RegisterHandlers(mux)
+	// Batches of assistant attachments added to a project, and their sweep.
+	attachbatch.New(pool, workerFiles, storage, enqueuer).RegisterHandlers(mux)
 	// Vendor org memberships nobody uses: warned, then disabled. A server that
 	// cannot email the warning disables nobody.
 	var idleSender vendoridle.EmailSender
 	if notif.Delivers(emailSender) {
 		idleSender = emailSender
+		// Trial and delete emails to the organizations of a server we host
+		// and share; without them no organization is deleted.
+		appStore.SetMailer(emailSender)
 	} else {
 		logging.Info(ctx, "no email sender: vendor members are not warned or disabled for disuse", "startup-vendor-idle-off")
 	}
-	vendoridle.New(queries, idleSender, cfg.BaseURL).RegisterHandlers(mux)
+	vendoridle.New(pool, queries, idleSender, cfg.BaseURL).RegisterHandlers(mux)
+	testorg.New(queries).RegisterHandlers(mux)
+	if cfg.DeleteMachineOnlyProjects {
+		machineonly.New(queries).RegisterHandlers(mux)
+	}
+	// Vendor orgs and vendor members whose hold has ended are disabled.
+	vendoraccess.NewHoldSweeper(pool, queries).RegisterHandlers(mux)
 
 	for _, srv := range asynqServers {
 		go func() {
@@ -395,21 +562,47 @@ func main() {
 		}
 	}
 
-	// Daily LLM-debug retention sweep — registered whenever
-	// persistence is on, INDEPENDENT of RUN_SCHEDULER. Unique for the day so
+	// Hourly LLM call log retention sweep — registered whenever
+	// persistence is on, INDEPENDENT of RUN_SCHEDULER. Hourly so a busy org's
+	// folder never grows far past its kept calls. Unique for the hour so
 	// multiple replicas (or a restart) can't fire two sweeps; harmless if they
-	// did, since deleting an already-deleted key is a no-op, but it keeps the
-	// log honest about how often retention actually ran.
+	// did, since deleting an already-deleted key is a no-op.
 	if llmDebugPruner != nil {
 		if _, err := asynqScheduler.Register(
-			"@daily",
+			"@hourly",
 			llmdebug.NewPruneTask(),
 			asynq.Queue(taskQueue),
-			asynq.Unique(24*time.Hour),
+			asynq.Unique(time.Hour),
 		); err != nil {
 			fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 		}
-		log.Println("LLM debug retention sweep scheduled (@daily)")
+		logging.Info(ctx, "llm call log retention sweep scheduled hourly", "llm-debug-prune-scheduled")
+	}
+
+	// Daily Store report — independent of RUN_SCHEDULER. It runs at 01:00
+	// UTC (SchedulerOpts.Location is unset, so the cron is UTC): the report
+	// counts a day only once it has been over for an hour. Unique for the
+	// day; a second report would only renew the key again. Ten retries on the
+	// 1, 2, 4 ... minute delays try a failed report for about 17 hours; the
+	// next day's task takes over after that.
+	if _, err := asynqScheduler.Register("0 1 * * *", appstore.NewHeartbeatTask(),
+		asynq.Queue(taskQueue), asynq.Unique(24*time.Hour), asynq.MaxRetry(10)); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+	// Sign-ups that could not reach the Store ask again every 15 minutes, so
+	// a short Store outage does not leave a new organization waiting.
+	// Unique for the window, so several replicas enqueue one run; no retries,
+	// the next run takes over.
+	if _, err := asynqScheduler.Register("@every 15m", appstore.NewRetrySignupsTask(),
+		asynq.Queue(taskQueue), asynq.Unique(15*time.Minute), asynq.MaxRetry(0)); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+	// A server we host reports once at start, so it has a key from day one.
+	if cfg.AppStoreInstanceID != "" {
+		if err := enqueuer.EnqueueTask(appstore.NewHeartbeatTask(), asynq.Unique(time.Hour)); err != nil &&
+			!errors.Is(err, asynq.ErrDuplicateTask) {
+			logging.Warn(ctx, err, "Store first report not queued", "app-store-report-failed")
+		}
 	}
 
 	// Daily demo organization refresh — independent of RUN_SCHEDULER, like the
@@ -438,6 +631,19 @@ func main() {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
 
+	// Content connectors: due scheduled syncs and finished jobs to push back.
+	// Unique for the minute, so several replicas enqueue one sweep.
+	if extSvc != nil {
+		if _, err := asynqScheduler.Register(
+			"@every 1m",
+			cms.NewSweepTask(),
+			asynq.Queue(taskQueue),
+			asynq.Unique(time.Minute),
+		); err != nil {
+			fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+		}
+	}
+
 	// Expired segment holds already block nothing; the sweep keeps the table
 	// small. Unique for the window, so several replicas enqueue one sweep.
 	if _, err := asynqScheduler.Register(
@@ -449,11 +655,52 @@ func main() {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
 
+	// A run that waits for its plan's allowance goes back to the queue when
+	// the plan has room: within 5 minutes of the new UTC day. Unique for the
+	// window, so several replicas enqueue one sweep; no retries, the next run
+	// is the retry.
+	if _, err := asynqScheduler.Register(
+		"@every 5m",
+		worker.NewWaitSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(5*time.Minute),
+		asynq.MaxRetry(0),
+		asynq.Timeout(4*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	registerTMSearchSweep(ctx, asynqScheduler, taskQueue)
+
 	// A TMX import runs in the process that received the file; one a restart or
 	// a crash ended is marked failed. Unique for the window, like the hold sweep.
 	if _, err := asynqScheduler.Register(
 		"@every 15m",
 		translationmemory.NewImportSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(15*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	// A portal send runs in the process that received the files; one a
+	// restart or a crash ended is closed, so its request can notify. Unique
+	// for the window, like the import sweep.
+	if _, err := asynqScheduler.Register(
+		"@every 15m",
+		portal.NewSendSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(15*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	// Completed projects' pending TM entries that completion did not delete
+	// (a large project, or a failed cleanup). Unique for the window, like the
+	// import sweep.
+	if _, err := asynqScheduler.Register(
+		"@every 15m",
+		translationmemory.NewPendingSweepTask(),
 		asynq.Queue(taskQueue),
 		asynq.Unique(15*time.Minute),
 	); err != nil {
@@ -470,6 +717,47 @@ func main() {
 		asynq.Unique(time.Hour),
 	); err != nil {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	// A hold that has ended disables its vendor org or member. Every 5
+	// minutes, so it lands within 5 minutes of the time set; unique for the
+	// window, so several replicas enqueue one sweep. No retries and a timeout
+	// under the window: the next run is the retry, and a failed run is
+	// reported at once.
+	if _, err := asynqScheduler.Register(
+		"@every 5m",
+		vendoraccess.NewHoldSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(5*time.Minute),
+		asynq.MaxRetry(0),
+		asynq.Timeout(4*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	// The projects of test organizations go 60 days after their last change.
+	// Daily, unique for the day, so several replicas enqueue one sweep.
+	if _, err := asynqScheduler.Register(
+		"@daily",
+		testorg.NewSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(24*time.Hour),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	// Machine-only projects go 30 days after their last change, only when
+	// DELETE_MACHINE_ONLY_PROJECTS is on. Daily, unique for the day, so
+	// several replicas enqueue one sweep.
+	if cfg.DeleteMachineOnlyProjects {
+		if _, err := asynqScheduler.Register(
+			"@daily",
+			machineonly.NewSweepTask(),
+			asynq.Queue(taskQueue),
+			asynq.Unique(24*time.Hour),
+		); err != nil {
+			fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+		}
 	}
 
 	// An organization delete whose task was lost or failed for good is queued
@@ -493,28 +781,40 @@ func main() {
 	); err != nil {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
-
-	// A deleted org's issue attachments leave their files queued; the hourly
-	// sweep deletes them.
+	// Attach batches whose run was lost are queued again; old ones are removed.
 	if _, err := asynqScheduler.Register(
-		"@hourly",
-		issues.NewAttachmentPurgeTask(),
+		"@every 15m",
+		attachbatch.NewSweepTask(),
 		asynq.Queue(taskQueue),
-		asynq.Unique(time.Hour),
+		asynq.Unique(15*time.Minute),
 	); err != nil {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
-	// A deleted org's issue cards stay queued in Slack; the hourly sweep
-	// blanks them.
-	if issueSlack != nil {
-		if _, err := asynqScheduler.Register(
-			"@hourly",
-			issues.NewSlackBlankSweepTask(),
-			asynq.Queue(taskQueue),
-			asynq.Unique(time.Hour),
-		); err != nil {
-			fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
-		}
+	// Filtered views whose build was lost are marked failed, for their
+	// managers to cancel; lost cancels and copy drops are queued again.
+	if _, err := asynqScheduler.Register(
+		"@every 15m",
+		workflow.NewViewSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(15*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
+	// The issue tracker hears of membership changes and tells this server's
+	// users of the team's answers within a minute; with no tracker the run
+	// only drops the role changes the triggers write. Unique for the window, so
+	// several replicas enqueue one run; no retries and a timeout under the
+	// minute, so runs never pile up: the next minute's run is the retry.
+	if _, err := asynqScheduler.Register(
+		"@every 1m",
+		tracker.NewSyncTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(time.Minute),
+		asynq.MaxRetry(0),
+		asynq.Timeout(50*time.Second),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
 
 	// Use Start() (non-blocking) — NOT Run(), which installs its own
@@ -542,14 +842,16 @@ func main() {
 	if len(cfg.PlatformAdminEmails) > 0 {
 		log.Printf("Platform operators configured: %d", len(cfg.PlatformAdminEmails))
 	}
-	logging.Info(ctx, "issue notifications to the operators configured", "startup-issue-notifications",
-		logging.Label("issue.slack", strconv.FormatBool(issueSlack != nil)))
+	logging.Info(ctx, "issue tracker configured", "startup-issue-tracker",
+		logging.Label("tracker.on", strconv.FormatBool(trackerSvc.Configured())))
 	if cfg.DevAutoLogin {
 		log.Println("Dev auto-login enabled (DEV_AUTO_LOGIN=true)")
 	}
 
-	// Inspector for cancelling active asynq tasks on job delete
+	// Inspector for cancelling active asynq tasks on job delete, and for the
+	// queue sizes on /metrics.
 	asynqInspector := asynq.NewInspector(redisOpt)
+	startMetrics(ctx, cfg.MetricsAddr, pool, queries, asynqClient, asynqInspector, storage)
 
 	// draining is closed at the top of the shutdown sequence so long-lived SSE
 	// handlers can end their streams. See the shutdown block at the end of main.
@@ -560,15 +862,10 @@ func main() {
 	holdFeed := hold.NewFeed()
 	holdFeed.ListenOn(pgListener)
 
-	// Per-tenant LLM model catalog. Fills on demand and is
-	// kept fresh by a ticker that only re-reads what is actually being used. An
-	// unreadable AI_SECRETS_KEY means no stored key can be decrypted at all, so
-	// the catalog stays empty rather than the process failing to start.
-	aiCatalog := ai.NewCatalog(nil, nil, cfg.AIModelListLimit)
-	if aiEnc, err := secrets.NewEncryptor(cfg.AISecretsKey); err != nil {
-		logging.Warn(ctx, err, "AI model catalog disabled", "startup-ai-catalog-disabled")
+	// The model catalog's refresher.
+	if aiKeyErr != nil {
+		logging.Warn(ctx, aiKeyErr, "AI model catalog disabled", "startup-ai-catalog-disabled")
 	} else {
-		aiCatalog = ai.NewCatalog(ai.NewHTTPModelLister(), ai.NewDBKeyLoader(queries, aiEnc), cfg.AIModelListLimit)
 		refresher := ai.NewRefresher(aiCatalog,
 			time.Duration(cfg.AIModelRefreshMinutes)*time.Minute, ai.DefaultIdleTTL)
 		go func() {
@@ -585,35 +882,26 @@ func main() {
 		pgListener.Run(ctx, pool.Config().ConnConfig)
 	}()
 
-	// User documentation is embedded and parsed once. A malformed page is a
+	// The documentation is embedded and parsed once. A malformed page is a
 	// build-time mistake, so it fails startup rather than a user's request.
-	docsIndex, err := productdocs.Default()
+	docSet, action, err := loadDocs(cfg)
 	if err != nil {
-		fatal(ctx, err, "user documentation failed to parse", "startup-docs-invalid")
+		fatal(ctx, err, "documentation failed to load", action)
 	}
 	// Not fatal: the server has to run for `make docs-screenshots` to take
 	// them. The productdocs unit test is strict, so this never ships.
-	if missing := docsIndex.MissingScreenshots(); len(missing) > 0 {
+	if missing := docSet.docs.MissingScreenshots(); len(missing) > 0 {
 		logging.Warn(ctx, nil, "user documentation references screenshots that are not in content/assets/ — run make docs-screenshots",
 			"startup-docs-missing-screenshots", slog.Int("count", len(missing)), slog.Any("missing", missing))
 	}
 
-	apiDocsIndex, err := productdocs.API()
-	if err != nil {
-		fatal(ctx, err, "API guides failed to parse", "startup-api-docs-invalid")
-	}
-
-	apiSpec, err := publicapi.LoadSpec()
-	if err != nil {
-		fatal(ctx, err, "API specification failed to load", "startup-api-spec-invalid")
-	}
-	docPages := api.DocPages(cfg.BaseURL, cfg.DocsHost, cfg.DeveloperHost, docsIndex, apiDocsIndex, apiSpec)
-
 	router := api.NewRouter(api.Deps{
-		Docs:                         docsIndex,
-		APIDocs:                      apiDocsIndex,
-		APISpec:                      apiSpec,
-		DocPages:                     docPages,
+		TMSearch:                     tmSearch, // never nil: newTMSearch stops the start otherwise
+		TMIndex:                      tmIndex,
+		Docs:                         docSet.docs,
+		APIDocs:                      docSet.apiDocs,
+		APISpec:                      docSet.spec,
+		DocPages:                     docSet.pages,
 		Draining:                     draining,
 		Queries:                      queries,
 		DB:                           pool,
@@ -625,17 +913,19 @@ func main() {
 		GoogleClientSecret:           cfg.GoogleClientSecret,
 		MicrosoftClientID:            cfg.MicrosoftClientID,
 		MicrosoftClientSecret:        cfg.MicrosoftClientSecret,
+		SetupEnvFile:                 cfg.SetupEnvFile,
 		BaseURL:                      cfg.BaseURL,
 		DocsHost:                     cfg.DocsHost,
 		DeveloperHost:                cfg.DeveloperHost,
+		DeveloperHostAliases:         cfg.DeveloperHostAliases,
 		DevAutoLogin:                 cfg.DevAutoLogin,
 		OAuthRedirectBaseURL:         cfg.OAuthRedirectBaseURL,
 		OAuthRelayDomain:             cfg.OAuthRelayDomain,
 		OpenAIAppsChallenge:          cfg.OpenAIAppsChallenge,
 		PlatformAdminEmails:          cfg.PlatformAdminEmails,
-		IssueSlack:                   issueSlack,
-		IssueSlackChannel:            cfg.IssueSlackChannel,
+		Tracker:                      trackerSvc,
 		DemoOrg:                      cfg.DemoOrg,
+		PrebuildMCP:                  true,
 		TrustedProxyHops:             cfg.TrustedProxyHops,
 		NotificationService:          notifService,
 		NotificationScheduledHandler: scheduledHandler,
@@ -644,6 +934,10 @@ func main() {
 		EmailSender:                  emailSender,
 		DevOutbox:                    devOutbox,
 		AISecretsKey:                 cfg.AISecretsKey,
+		ExtensionTrustedKeys:         extTrustedKeys,
+		AppStore:                     appStore,
+		TrialCredit:                  trialcredit.New(ctx, queries, cfg.TrialAICredit, appStore.Shared),
+		StoreTerms:                   storeTerms,
 		AICatalog:                    aiCatalog,
 		SpellcheckLTURL:              cfg.SpellcheckLTURL,
 		LLMDebugRing:                 llmDebugRing,
@@ -653,13 +947,18 @@ func main() {
 		Environment:                  cfg.Environment,
 		Revision:                     cfg.Revision,
 		HoneybadgerAPIKey:            cfg.HoneybadgerAPIKey,
+		HostName:                     cfg.HostName,
+		HostURL:                      cfg.HostURL,
+		HostingRegion:                cfg.HostingRegion,
+		HostingInstances:             hostingInstances,
+		ReleaseVersion:               cfg.ReleaseVersion,
 	})
 
 	// Serve React SPA from STATIC_DIR in production (replaces Vite dev proxy).
 	// API routes (/api/*, /health, /auth/*) take priority — this is a fallback.
 	if cfg.StaticDir != "" {
 		log.Printf("Serving static files from %s", cfg.StaticDir)
-		addSPAHandler(router, cfg.StaticDir, docPages)
+		addSPAHandler(router, cfg.StaticDir, docSet.pages)
 	}
 
 	srv := &http.Server{
@@ -845,4 +1144,20 @@ func statsSource(s *llmdebug.Store) llmdebug.StatsSource {
 		return nil
 	}
 	return s
+}
+
+// appStoreConfig is the deployment's Store settings: the server's own
+// credentials when it is a server we host.
+func appStoreConfig(cfg config.Config) appstore.Config {
+	var hosted *appstore.HostedCredentials
+	if cfg.AppStoreInstanceID != "" {
+		adminEmail := ""
+		if len(cfg.PlatformAdminEmails) > 0 {
+			adminEmail = cfg.PlatformAdminEmails[0]
+		}
+		hosted = &appstore.HostedCredentials{InstanceID: cfg.AppStoreInstanceID, Secret: cfg.AppStoreInstanceSecret,
+			Company: cfg.AppStoreCompany, AdminEmail: adminEmail}
+	}
+	return appstore.Config{StoreURL: cfg.AppStoreURL, BaseURL: cfg.BaseURL, Revision: cfg.Revision, Hosted: hosted,
+		PlatformAdmins: len(cfg.PlatformAdminEmails) > 0}
 }

@@ -1,0 +1,19 @@
+{
+  "id": "mockcms",
+  "name": "Mock CMS",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "Test content connector.",
+  "capabilities": ["cms_connector"],
+  "settings": [
+    { "key": "token", "label": "Access token", "secret": true },
+    { "key": "base_url", "label": "Endpoint" },
+    { "key": "license_key", "label": "License key", "secret": true }
+  ],
+  "allowed_hosts": ["{settings.base_url}"],
+  "entry": "extension.wasm",
+  "config": [
+    { "key": "space", "label": "Space", "type": "string", "required": true },
+    { "key": "path_prefix", "label": "Path prefix", "type": "string", "default": "en/" }
+  ]
+}

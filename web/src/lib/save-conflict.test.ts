@@ -32,7 +32,7 @@ describe('isSaveConflictError', () => {
 
   // A task-edit guard refusal is a 409 too, but there is no newer row to put
   // in the conflict banner. Treating it as a conflict swallowed it silently.
-  it.each(['task_errored', 'ai_step_running', 'task_not_started'])(
+  it.each(['task_errored', 'ai_step_running', 'task_not_started', 'project_archived'])(
     'returns false for a task-lock 409 (%s)',
     (code) => {
       expect(isSaveConflictError(new ApiError(409, 'locked', { error: { code, message: 'locked' } }))).toBe(false)

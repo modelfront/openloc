@@ -111,3 +111,33 @@ func TestIntegrationDashboardDeletesOnSharedRefuseAManager(t *testing.T) {
 		})
 	}
 }
+
+// A project manager cannot reconfigure a shared dashboard, move a chart off
+// it, or take it private. Each gate is dashboard.mayWrite in its handler.
+func TestIntegrationDashboardSharedWritesRefuseAManager(t *testing.T) {
+	f := newFixture(t)
+	manager := f.otherA
+	mine, err := f.q.CreateDashboard(context.Background(), db.CreateDashboardParams{
+		TenantID: f.tenantA.ID, Name: "Manager's own", OwnerID: &manager.ID,
+	})
+	if err != nil {
+		t.Fatalf("seed manager's dashboard: %v", err)
+	}
+	for _, tc := range []struct{ name, path, body string }{
+		{"filters", "/api/dashboards/" + itoa(f.dashID) + "/filters", `{"controls":["customer"]}`},
+		{"move chart off", "/api/dashboards/charts/" + itoa(f.chartID) + "/dashboard",
+			fmt.Sprintf(`{"dashboard_id":%d,"confirm_override":true}`, mine.ID)},
+		{"make private", "/api/dashboards/" + itoa(f.dashID) + "/visibility", `{"personal":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := f.snapshot(t)
+			rec := f.doBodyAsRole(t, http.MethodPut, tc.path, f.tenantA.ID, manager.ID, "project_manager", tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("project_manager %s = %d, want 403 (%s)", tc.name, rec.Code, rec.Body.String())
+			}
+			if after := f.snapshot(t); after != before {
+				t.Errorf("project_manager %s changed the rows:\n before %s\n after  %s", tc.name, before, after)
+			}
+		})
+	}
+}

@@ -15,6 +15,11 @@ jobs:
   go:
     runs-on: ubuntu-24.04
     steps:
+      # The test binaries and one Postgres container per package fill the
+      # runner's default free disk; this removes toolchains the job never uses.
+      - uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          large-packages: false
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
@@ -32,7 +37,19 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: make ci-web
+      - run: make ci-web-build
       - run: make ci-lint
+
+  # The committed internal/wordseg/wordseg.wasm must be what its Rust source
+  # builds: a rebuild with the pinned Rust gives the same bytes. The bytes
+  # depend on the build platform; the committed ones come from this image on
+  # linux/arm64, hence the Arm runner.
+  wordseg:
+    runs-on: ubuntu-24.04-arm
+    container: public.ecr.aws/docker/library/rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
+    steps:
+      - uses: actions/checkout@v7
+      - run: make ci-wordseg
 
   images:
     runs-on: ubuntu-24.04

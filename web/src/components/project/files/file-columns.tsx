@@ -6,22 +6,31 @@ import type { Table } from '@tanstack/react-table'
 import { SelectAllCheckbox } from '@/components/list/SelectAllCheckbox'
 
 import type { FileSummary } from '@/lib/file-readiness'
-import { formatDate } from '@/utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { DownloadMenu } from '@/components/project/DownloadMenu'
 import { CountMeta } from '@/components/ui/count-meta'
 import type { ColumnDef, DataTableColumnMeta } from '@/components/ui/data-table'
+import { Button } from '@/components/ui/button'
 import { DeleteButton } from '@/components/ui/delete-button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Database } from 'lucide-react'
 import { DotSeparator } from '@/components/ui/dot-separator'
 import { FileReadiness } from './FileReadiness'
+import { OpenFileInEditor } from './OpenFileInEditor'
 
 export interface FilesTableMeta {
   projectId: number
   isAdmin: boolean
+  /** Owner, admin or project manager: may save a file to the TMs. */
+  isManager: boolean
+  /** Rows open their languages in the CAT editor (a viewer with no Tasks tab). */
+  openInEditor: boolean
   selected: ReadonlySet<number>
   visibleIds: number[]
   onToggle: (ids: number[], on: boolean) => void
   onDelete: (file: FileSummary) => void
+  onSaveToTM: (file: FileSummary) => void
 }
 
 const metaOf = (table: Table<FileSummary>) => table.options.meta as unknown as FilesTableMeta
@@ -80,7 +89,7 @@ export const FILE_COLUMNS: ColumnDef<FileSummary>[] = [
           <DotSeparator />
           <CountMeta items={[{ count: row.original.segments, noun: 'segment' }, { count: row.original.words, noun: 'word' }]} />
           <DotSeparator />
-          {formatDate(row.original.uploadedAt)}
+          {formatRecent(row.original.uploadedAt)}
         </span>
       </div>
     ),
@@ -88,14 +97,33 @@ export const FILE_COLUMNS: ColumnDef<FileSummary>[] = [
   { id: 'readiness', header: 'Status', size: 200, cell: ({ row }) => <FileReadiness file={row.original} /> },
   {
     id: 'actions',
-    size: 112,
+    size: 140,
     cell: ({ row, table }) => {
-      const { projectId, isAdmin, onDelete } = metaOf(table)
+      const { projectId, isAdmin, isManager, openInEditor, onDelete, onSaveToTM } = metaOf(table)
       const f = row.original
       return (
         // Actions act on the file; they must not also open its tasks.
         <div className="flex items-center justify-end gap-0.5" onClick={e => e.stopPropagation()}>
+          {openInEditor && <OpenFileInEditor projectId={projectId} fileId={f.fileId} jobs={f.jobs} />}
           <DownloadMenu projectId={projectId} jobs={f.jobs} fileIds={[f.fileId]} variant="ghost" color="muted" hoverColor="muted" iconOnly testidPrefix={`file-download-${f.fileId}`} />
+          {isManager && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => onSaveToTM(f)}
+                    aria-label={`Save ${f.name} to translation memory`}
+                    data-testid={`save-file-to-tm-${f.fileId}`}
+                  />
+                }
+              >
+                <Database />
+              </TooltipTrigger>
+              <TooltipContent>Save to TM</TooltipContent>
+            </Tooltip>
+          )}
           {isAdmin && (
             <DeleteButton
               size="icon-xs"

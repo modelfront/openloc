@@ -216,3 +216,71 @@ func TestXLIFFParse_AltTransDoesNotReplaceSourceOrTarget(t *testing.T) {
 		t.Errorf("target = %q, want the trans-unit's own target", segs[0].Target)
 	}
 }
+
+// memoQ stores a pre-translation's TM match inside the trans-unit as
+// <mq:insertedmatch>, with its own <source> and <target>. Only the unit's
+// own <source> and <target> (its direct children) are the segment.
+func TestXLIFFParse_MemoQInsertedMatchDoesNotReplaceSourceOrTarget(t *testing.T) {
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:mq="MQXliff">
+  <file original="doc.xlsx" source-language="en-US" target-language="es-US" datatype="plaintext">
+    <body>
+      <trans-unit id="67" mq:status="ManuallyConfirmed" mq:percent="99">
+        <source xml:space="preserve">outdoor lamp 4k</source>
+        <target xml:space="preserve">lámpara exterior 4k</target>
+        <mq:originalsource edited="false" />
+        <mq:insertedmatch matchtype="0" source="Example TM" matchrate="99">
+          <source xml:space="preserve">outdoor lamp 2k</source>
+          <target xml:space="preserve">lámpara exterior 2k</target>
+        </mq:insertedmatch>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>`
+	segs, err := XLIFF{}.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(segs) != 1 {
+		t.Fatalf("expected 1 segment, got %d", len(segs))
+	}
+	if segs[0].Text != "outdoor lamp 4k" {
+		t.Errorf("source = %q, want the trans-unit's own source, not the inserted match's", segs[0].Text)
+	}
+	if segs[0].Target != "lámpara exterior 4k" {
+		t.Errorf("target = %q, want the trans-unit's own target", segs[0].Target)
+	}
+}
+
+// Export writes the unit's own <target>, never the one inside memoQ's
+// <mq:insertedmatch>, also when the unit has no target yet.
+func TestXLIFFReconstruct_MemoQInsertedMatchTargetUntouched(t *testing.T) {
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:mq="MQXliff">
+  <file original="doc.xlsx" source-language="en-US" target-language="es-US" datatype="plaintext">
+    <body>
+      <trans-unit id="67">
+        <source xml:space="preserve">outdoor lamp 4k</source>
+        <mq:insertedmatch matchtype="0" matchrate="99">
+          <source xml:space="preserve">outdoor lamp 2k</source>
+          <target xml:space="preserve">lámpara exterior 2k</target>
+        </mq:insertedmatch>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>`
+	out, err := XLIFF{}.Reconstruct([]byte(doc), map[string]string{"67": "lámpara exterior 4k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `<target xml:space="preserve">lámpara exterior 2k</target>`) {
+		t.Errorf("the inserted match's target changed:\n%s", out)
+	}
+	segs, err := XLIFF{}.Parse(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 1 || segs[0].Target != "lámpara exterior 4k" {
+		t.Errorf("segments = %+v, want the unit's own target filled", segs)
+	}
+}

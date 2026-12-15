@@ -177,7 +177,7 @@ func TestCheckBatchJoinsRequests(t *testing.T) {
 	items[5].Text = "Prüfung fünf ist sauber."
 	items[12].Text = "Prüfung zwölf ist sauber."
 
-	results := client.CheckBatch(context.Background(), items, "de")
+	results, _ := client.CheckBatch(context.Background(), items, "de")
 
 	// 20 short segments → two full joined requests (minGroupSegments floor).
 	if got := requests.Load(); got > 2 {
@@ -227,7 +227,7 @@ func TestCheckBatchIsolatesGroupFailures(t *testing.T) {
 	}
 	items[3].Text = "Dieses Segment sagt kaboom."
 
-	results := client.CheckBatch(context.Background(), items, "de")
+	results, _ := client.CheckBatch(context.Background(), items, "de")
 
 	var failed, succeeded int
 	for _, res := range results {
@@ -261,7 +261,7 @@ func TestCheckBatchSkipsEmptySegments(t *testing.T) {
 		{ID: 2, Text: "   "},
 		{ID: 3, Text: ""},
 	}
-	results := client.CheckBatch(context.Background(), items, "de")
+	results, _ := client.CheckBatch(context.Background(), items, "de")
 
 	if results[0].Err != nil || len(results[0].Matches) != 1 {
 		t.Errorf("item 0: %+v, want one match", results[0])
@@ -284,7 +284,7 @@ func TestDoCheckDisablesSuppressedCategories(t *testing.T) {
 	defer lt.Close()
 
 	client := NewClient(lt.URL)
-	if _, err := client.Check(context.Background(), "text", "de"); err != nil {
+	if _, _, err := client.Check(context.Background(), "text", "de"); err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	if gotParam != "TYPOGRAPHY,WHITESPACE" {

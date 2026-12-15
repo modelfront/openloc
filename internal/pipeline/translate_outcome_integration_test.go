@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/settings"
 	"openloc/internal/testutil"
@@ -47,7 +48,7 @@ func TestIntegrationTranslateFile_OutcomeCountsWhatEachPhaseFilled(t *testing.T)
 	router := testutil.SeedMTRouter(t, q, tenantID, "Acme router", &engine.ID, nil)
 	testutil.SetProfileMTRouter(t, q, settingsProfileIDForFile(t, q, tenantID, fileID), &router)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 	outcome, err := svc.TranslateFile(ctx, tenantID, fileID, "en-us", "fr-fr", nil, pipeline.FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -99,7 +100,7 @@ func TestIntegrationTranslateFile_OutcomeNamesEveryMemoryInPriorityOrder(t *test
 				testutil.SeedTMEntry(t, q, e.tmID, "en-us", "fr-fr", e.src, e.tgt)
 			}
 
-			svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+			svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 			outcome, err := svc.TranslateFile(ctx, tenantID, fileID, "en-us", "fr-fr", nil, pipeline.TranslatePhases{UseTM: true})
 			if err != nil {
 				t.Fatalf("TranslateFile: %v", err)
@@ -114,8 +115,8 @@ func TestIntegrationTranslateFile_OutcomeNamesEveryMemoryInPriorityOrder(t *test
 
 // An LLM translation engine is named the same way: the AI engine's own name.
 func TestIntegrationTranslateFile_OutcomeNamesTheAIEngine(t *testing.T) {
-	srv := usageStub(t, func(string) string { return `"target":"Bonjour le monde"` })
-	e := newAIUsageEnv(t, srv.URL)
+	engines := usageStub(t, func(string) string { return `"target":"Bonjour le monde"` })
+	e := newAIUsageEnv(t, engines)
 	engine := e.engine(t, "GPT translator", "mt", false)
 	testutil.SeedMTRouterForProfile(t, e.q, e.tenant.ID, e.project.SettingsProfileID, nil, &engine.ID)
 

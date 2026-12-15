@@ -28,6 +28,7 @@ const SAMPLE_ENTRY: TMEntry = {
   updated_at: '2026-04-20T10:00:00Z',
   created_by: 'tester',
   updated_by: 'editor@test.com',
+  status: 'confirmed',
 }
 
 function renderDialog(props: Partial<React.ComponentProps<typeof TMEntryHistoryDialog>> = {}) {
@@ -70,7 +71,7 @@ describe('TMEntryHistoryDialog', () => {
     expect(screen.getByText('Edit history')).toBeInTheDocument()
     expect(screen.getByText(/Past edits to this TM entry, newest first/i)).toBeInTheDocument()
     // Current section attributions
-    expect(screen.getByText(/last edited by editor@test.com/i)).toBeInTheDocument()
+    expect(screen.getByText(/last changed by editor@test.com/i)).toBeInTheDocument()
     // Source + target text rendered
     expect(screen.getByText('Hello world')).toBeInTheDocument()
     expect(screen.getByText('Hola mundo')).toBeInTheDocument()

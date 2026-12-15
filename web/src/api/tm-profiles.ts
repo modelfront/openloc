@@ -23,6 +23,7 @@ export interface TMProfile {
   fuzzy_threshold: number;
   sublanguage_penalty_pct: number;
   near_exact_penalty_pct: number;
+  reverse_penalty_pct: number;
   tm_lookup_order: string;
   /** TMs bundled in the profile. */
   tm_count: number;
@@ -40,6 +41,7 @@ export interface TMProfileScoring {
   fuzzy_threshold?: number;
   sublanguage_penalty_pct?: number;
   near_exact_penalty_pct?: number;
+  reverse_penalty_pct?: number;
   tm_lookup_order?: TMLookupOrder;
 }
 

@@ -24,7 +24,7 @@ import (
 
 // The tag grammar, mirroring the FE tokenizer's four name lists.
 const (
-	xliffTags     = `bpt|ept|ph|it|x|g|hi`
+	xliffTags     = `bpt|ept|ph|it|x|bx|ex|g|hi`
 	htmlPaired    = `i|b|u|a|span`
 	htmlSelfClose = `br|hr|img`
 )

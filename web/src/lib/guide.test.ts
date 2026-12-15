@@ -254,6 +254,27 @@ describe('runGuide', () => {
   })
 })
 
+describe('an interactive highlight', () => {
+  it('leaves the marked element usable, and a click on it ends the highlight', async () => {
+    const clicked = vi.fn()
+    document.body.innerHTML = '<button data-guide="integrations.new">New integration</button>'
+    document.querySelector('button')!.addEventListener('click', clicked)
+    runGuide([{ anchor: 'integrations.new', title: 'Install', body: 'Here.' }], vi.fn(), undefined, { interactive: true })
+    const button = document.querySelector<HTMLButtonElement>('button')!
+    await vi.waitFor(() => expect(button.classList.contains('driver-active-element')).toBe(true))
+    expect(button.classList.contains('driver-no-interaction')).toBe(false)
+    button.click()
+    expect(clicked).toHaveBeenCalled()
+    await vi.waitFor(() => expect(document.querySelector('.driver-popover')).toBeNull())
+  })
+
+  it('is not the default: a plain highlight blocks the element', async () => {
+    document.body.innerHTML = '<button data-guide="integrations.new">New integration</button>'
+    runGuide([{ anchor: 'integrations.new', title: 'Install', body: 'Here.' }], vi.fn())
+    await vi.waitFor(() => expect(document.querySelector('button')!.classList.contains('driver-no-interaction')).toBe(true))
+  })
+})
+
 describe('attachReplies', () => {
   const popover = () =>
     vi.waitFor(() => {

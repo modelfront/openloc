@@ -24,8 +24,8 @@ All test types used in OpenLoc, what they cover, and how to run them.
 backend, `workers: 1`.
 
 `make journeys-parallel` (optionally `SHARDS=N`, default 3) runs them as N
-isolated stacks in parallel (~3.5 min). Each shard gets its own postgres/redis/seaweedfs/backend/vite;
-libretranslate, languagetool and the parser sidecar are stateless and shared
+isolated stacks in parallel (~3.5 min). Each shard gets its own postgres/redis/seaweedfs/backend/frontend;
+languagetool and the parser sidecar are stateless and shared
 from the dev instance, so the extra cost is modest. Per-shard logs land in
 `e2e/check-results/shards/`. `ARGS=--on-dev` runs shard 1 on the dev instance
 itself (reset + reseeded) to save one stack.
@@ -91,14 +91,22 @@ make e2e-headed     # opens visible Chromium window
 
 ### Go integration tests
 Each test function calls `testutil.SetupTestDB(t)` which:
-1. Starts a PostgreSQL container with testcontainers the first time a test in the package needs it (Docker must be running), and runs all migrations on it
-2. Truncates every table, so each test starts from an empty database
-3. Returns a connection pool + queries + cleanup function
-4. The cleanup function truncates again when the test finishes
+1. Gives the package a database of its own the first time a test needs it. With `TEST_DATABASE_URL` set (a superuser URL on a server used for one run and then thrown away; each package leaves its database behind; CI starts that server, and so does `scripts/test-all.sh` for its Go suite, removing it when the suite ends), it clones the database from a template that holds every migration; the first package builds the template and the others wait for it. Without it, the package starts a PostgreSQL container with testcontainers (Docker must be running) and runs all migrations on it
+2. Empties every application table, so each test starts from an empty database
+3. Returns the package's one connection pool + queries + a cleanup function that does nothing. Every test of the package shares that pool, so a new connection's first query (which loads the catalog of every table, some 25 ms) is paid once per connection, not once per test
+4. When the test ends, waits until no connection of the pool is in use, so the database work the test started on a connection (a request handler, a goroutine) has ended. Work that has not taken a connection yet (a detached goroutine) is not waited for: a row it writes later references the test's deleted rows, whose ids are never reused, and fails on the foreign key; only a table without one keeps it. A test that starts such work and counts rows waits for it itself
 
-Each test starts from empty tables, so no test sees another test's rows. The container is shared by the tests of one package, so those tests must not call `t.Parallel()`; packages run in parallel, each with its own container.
+Never close the shared pool. A test that changes session state on a connection (`SET`, a session advisory lock) takes it with `testutil.SessionConn(t, pool)`, which closes that connection when the test ends; a test that needs other pool settings (a smaller pool, a tracer) opens a pool of its own from `pool.Config()` and closes that one.
+
+The migration tests in `internal/database` start from an empty database instead, with no migrations, and each runs the migrations itself: with `TEST_DATABASE_URL` set, `testutil.EmptySharedDB` creates a new database on that server for each test (from `template0`) and drops it at the end, and the tests run in parallel; without it, each test starts its own container, and the tests run one at a time.
+
+Each test starts from empty tables, so no test sees another test's rows. With `SetupTestDB`, the database is shared by the tests of one package, so those tests must not call `t.Parallel()`; packages run in parallel, each with its own database.
+
+A test that reaches a fuzzy TM lookup also needs the search index: `apptest.SetupTMSearch(t, pool)` gives the test an index of its own on a shared Elasticsearch, filled from its database and deleted afterwards. `scripts/test-all.sh` and CI point every package at one instance (`TEST_ELASTICSEARCH_URL`, the dev stack's locally); a bare `go test` starts a container per package (512 MB heap each). Wire it with `pipeline.Service.SetTMSearch(ts.ForPipeline())` or `apptest.NewTestRouterWithTMSearch`.
 
 The test sends real HTTP requests through the real Chi router using `testutil.DoRequest()`, which injects auth headers (JWT with user/tenant IDs).
+
+The helpers live in two packages. `internal/testutil` holds the database setup, seeds, auth tokens and small helpers; it never imports `internal/api`. `internal/testutil/apptest` builds the full router (`apptest.NewTestRouter` and its variants) and holds the helpers that need it (integrations, the TM search index, the Store). Keep that line: a package whose own tests are in-package is compiled again for its test binary, and so is every package in that binary that imports it. A low-level package (`database`, `pglisten`) whose tests import only `testutil` does not pull the router, so its test binary does not rebuild the whole app.
 
 ### Go flow tests (`internal/flowtest/flow_test.go`)
 Same infrastructure as integration tests, but each test function walks a complete user story:
@@ -110,7 +118,7 @@ Same infrastructure as integration tests, but each test function walks a complet
 ### Playwright browser tests
 `make e2e` and `make journeys` connect to the **already running** dev servers (backend :9001, frontend :9000, or the ports in `instance.conf`) and use the dev database, so run `make fresh` (or `make watch`) and `make seed` first.
 
-`scripts/test-all.sh` is different: locally it boots a throwaway stack per suite (postgres, redis, seaweedfs, backend and Vite built from the source on disk, on ports 10780 and up), seeds it, runs the suite there and tears it down. Only the dev compose services need to be up (`make dev`) — the sidecars are shared. `--on-dev` makes the gate use the dev instance instead, resetting and reseeding its database; that is the default in CI.
+`scripts/test-all.sh` is different: locally it boots a throwaway stack per suite (postgres, redis, seaweedfs, backend and frontend built from the source on disk, on ports 10780 and up), seeds it, runs the suite there and tears it down. The frontend is a production build (`vite build`, served by `vite preview` with the same `/api` proxy), which loads several times faster than the dev server in a fresh browser context; `E2E_FRONTEND=dev` serves the Vite dev server instead, for a spec that needs dev-only behaviour. `scripts/e2e-frontend.sh` holds both modes, and `make ci-e2e`, `make ci-journeys` and CircleCI use it too. Only the dev compose services need to be up (`make dev`) — the sidecars are shared. `--on-dev` makes the gate use the dev instance instead, resetting and reseeding its database; that is the default in CI.
 
 Throwaway stacks wait their turn. At most `STACK_MAX_CONCURRENT` (default 2) run at once for each user on the machine, counting every checkout and worktree. A gate that finds no free slot prints `waiting for a gate slot: 2 of 2 in use (pids …)` and starts when a slot frees, first come, first served. `make journeys-parallel` and `--parallel-journeys` take one slot per stack, or every slot when there are more shards than slots. A slot left by a killed run is freed by the next gate. Set `STACK_SLOT_WAIT=<seconds>` to give up instead of waiting. CI never waits; `--on-dev` waits only for the throwaway shards of a parallel journeys run. The queue has its own test, `scripts/lib/stack-slots.test.sh`, which the gate runs in its `scripts` suite.
 

@@ -8,6 +8,7 @@ import (
 
 	"openloc/internal/parser"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A workbook headed with bare base codes (fr, de) feeds a project whose target
@@ -16,7 +17,7 @@ import (
 func TestIntegrationUploadXLSX_BaseCodeColumnFeedsRegionalTarget(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "XLSXBaseCorp")
@@ -73,7 +74,7 @@ func importedTargets(t *testing.T, header []string, row []string, targets []stri
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "XLSXImportCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "xlsx-import@test.com", "pass123")
 	project := testutil.SeedProject(t, q, tenant.ID, "XLSXImport", "en", targets)

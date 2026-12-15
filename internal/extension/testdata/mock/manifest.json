@@ -1,0 +1,14 @@
+{
+  "id": "mock",
+  "name": "Mock",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "Test machine translation engine: the server's own mock vendor prefixes each text with the target language.",
+  "capabilities": ["mt_engine"],
+  "settings": [
+    { "key": "base_url", "label": "Address", "source": "deployment" }
+  ],
+  "allowed_hosts": ["{settings.base_url}"],
+  "limits": { "batch_size": 100 },
+  "entry": "extension.wasm"
+}

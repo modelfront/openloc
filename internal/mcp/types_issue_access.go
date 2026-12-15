@@ -4,7 +4,7 @@ package mcp
 // project manager sees every issue of the organization, anyone else the ones
 // they reported.
 type ListIssuesIn struct {
-	Statuses   []string `json:"statuses,omitempty" jsonschema:"only issues in one of these statuses: open, in_progress, needs_info (the support team asked a question), resolved, wont_fix, duplicate. Omit for every status."`
+	Statuses   []string `json:"statuses,omitempty" jsonschema:"only issues in one of these statuses: open, in_progress, needs_info (the support team asked a question), qa (fixed, waiting for the reporter to test it), resolved, wont_fix, duplicate. Omit for every status."`
 	Kinds      []string `json:"kinds,omitempty" jsonschema:"only these kinds: bug, enhancement, feature_request. Omit for every kind."`
 	Areas      []string `json:"areas,omitempty" jsonschema:"only these areas, the part of OpenLoc an issue is about (the same values as openloc_report_issue takes). Omit for every area."`
 	Severities []string `json:"severities,omitempty" jsonschema:"only bugs of these severities: minor, major, critical, blocker. Omit for every severity."`
@@ -29,9 +29,12 @@ type IssueSummary struct {
 	ID       int64   `json:"id"`
 	Kind     string  `json:"kind"`
 	Severity *string `json:"severity,omitempty"`
-	Area     string  `json:"area"`
-	Title    string  `json:"title"`
-	Status   string  `json:"status"`
+	// Priority is the reporter's priority: low, medium or high; absent on an
+	// issue reported before priorities.
+	Priority *string  `json:"priority,omitempty"`
+	Areas    []string `json:"areas"`
+	Title    string   `json:"title"`
+	Status   string   `json:"status"`
 	// LastActivityBy is who acted last: reporter (the organization) or
 	// operator (the support team).
 	LastActivityBy string  `json:"last_activity_by"`
@@ -76,14 +79,16 @@ type IssueThread struct {
 
 // IssueFile is a file on an issue or a reply; it is opened in the app.
 type IssueFile struct {
+	ID        int64  `json:"id"`
 	Filename  string `json:"filename"`
 	SizeBytes int64  `json:"size_bytes"`
 	IsImage   bool   `json:"is_image"`
 }
 
 // IssueEntry is one entry of the conversation: a reply, a status change, a
-// change of another field, or a mix.
+// change of another field, an edit of the title and description, or a mix.
 type IssueEntry struct {
+	ID int64 `json:"id"`
 	// AuthorSide is reporter (someone in the organization) or operator (the
 	// support team).
 	AuthorSide string  `json:"author_side"`
@@ -94,8 +99,49 @@ type IssueEntry struct {
 	// organization never sees; only the support tools return such entries.
 	Internal  bool         `json:"internal,omitempty"`
 	Change    *IssueChange `json:"change,omitempty"`
+	Edit      *IssueEdit   `json:"edit,omitempty"`
 	Files     []IssueFile  `json:"files,omitempty"`
 	CreatedAt string       `json:"created_at"`
+	// Questions is what the support team asks with answer options, and the
+	// answers once sent. AnswersTo, on the entry the answers came with, is
+	// the id of the entry that asked.
+	Questions *IssueQuestions `json:"questions,omitempty"`
+	AnswersTo *int64          `json:"answers_to,omitempty"`
+}
+
+// IssueQuestions is a set of questions with answer options. Open is true
+// until someone answers; a set is answered once, all questions together.
+type IssueQuestions struct {
+	Open         bool            `json:"open"`
+	Intro        string          `json:"intro,omitempty"`
+	Items        []IssueQuestion `json:"items"`
+	AnsweredBy   string          `json:"answered_by,omitempty"`
+	AnsweredSide string          `json:"answered_side,omitempty"`
+	AnsweredAt   *string         `json:"answered_at,omitempty"`
+	Extra        string          `json:"extra,omitempty"`
+}
+
+// IssueQuestion is one question, its options and, once sent, its answer;
+// AnswerIsOther marks an answer in the answerer's own words.
+type IssueQuestion struct {
+	Text          string   `json:"text"`
+	Options       []string `json:"options"`
+	Answer        string   `json:"answer,omitempty"`
+	AnswerIsOther bool     `json:"answer_is_other,omitempty"`
+}
+
+// AnswerIssueQuestionsIn answers every question of one entry.
+type AnswerIssueQuestionsIn struct {
+	IssueID int64                 `json:"issue_id" jsonschema:"the issue's id, from openloc_list_issues."`
+	EntryID int64                 `json:"entry_id" jsonschema:"the id of the entry that asks, from openloc_get_issue: the one whose questions are open."`
+	Answers []IssueQuestionAnswer `json:"answers" jsonschema:"one answer per question, in the questions' order."`
+	Extra   string                `json:"extra,omitempty" jsonschema:"an optional note for the whole set, in the user's words; at most 1,000 characters."`
+}
+
+// IssueQuestionAnswer is the answer to one question: an option or own text.
+type IssueQuestionAnswer struct {
+	Option string `json:"option,omitempty" jsonschema:"the exact text of the option the user picked. Give this or other."`
+	Other  string `json:"other,omitempty" jsonschema:"the user's own answer when no option fits: one line, at most 1,000 characters. Give this or option."`
 }
 
 // IssueChange is the field an entry changed, besides the status.
@@ -105,15 +151,32 @@ type IssueChange struct {
 	To    *string `json:"to,omitempty"`
 }
 
+// IssueEdit is what an edit changed: the title, the description or both, each
+// as the text before and after; no text once the support team removed them.
+type IssueEdit struct {
+	TitleEdited       bool    `json:"title_edited"`
+	DescriptionEdited bool    `json:"description_edited"`
+	TitleFrom         *string `json:"title_from,omitempty"`
+	TitleTo           *string `json:"title_to,omitempty"`
+	DescriptionFrom   *string `json:"description_from,omitempty"`
+	DescriptionTo     *string `json:"description_to,omitempty"`
+	TextsRemoved      bool    `json:"texts_removed,omitempty"`
+}
+
 // ReplyToIssueIn is a reply from the caller's organization.
 type ReplyToIssueIn struct {
 	IssueID int64  `json:"issue_id" jsonschema:"the issue's id, from openloc_list_issues."`
 	Text    string `json:"text" jsonschema:"the reply, in the user's words; at most 10,000 characters."`
 }
 
-// ChangeIssueKindIn is a new kind for an issue.
-type ChangeIssueKindIn struct {
-	IssueID  int64  `json:"issue_id" jsonschema:"the issue's id, from openloc_list_issues."`
-	Kind     string `json:"kind" jsonschema:"one of: bug, enhancement, feature_request."`
-	Severity string `json:"severity,omitempty" jsonschema:"bugs only, and required for a bug: minor, major, critical or blocker. Leave empty for any other kind."`
+// UpdateIssueIn is a change from the caller's organization. A field left
+// empty stays as it is.
+type UpdateIssueIn struct {
+	IssueID     int64    `json:"issue_id" jsonschema:"the issue's id, from openloc_list_issues."`
+	Kind        string   `json:"kind,omitempty" jsonschema:"a new kind: bug, enhancement or feature_request. A bug takes the severity given with it, Major when none; any other kind has none."`
+	Severity    string   `json:"severity,omitempty" jsonschema:"a new severity for a bug: minor, major, critical or blocker."`
+	Priority    string   `json:"priority,omitempty" jsonschema:"a new priority: low, medium or high."`
+	Areas       []string `json:"areas,omitempty" jsonschema:"the issue's areas, replacing the current ones (the same values as openloc_report_issue takes); an empty list leaves other. Omit to leave them."`
+	Title       string   `json:"title,omitempty" jsonschema:"a new title, at most 200 characters. The reporter only."`
+	Description string   `json:"description,omitempty" jsonschema:"the whole new description, at most 10,000 characters; Markdown shows formatted. The reporter only."`
 }

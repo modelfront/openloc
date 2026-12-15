@@ -31,11 +31,11 @@ const analysis = (status: Analysis['status']): Analysis => ({
   deleted_at: null,
 } as unknown as Analysis)
 
-function renderMenu(a: Analysis) {
+function renderMenu(a: Analysis, variant?: 'row' | 'button') {
   const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
-      <AnalysisExportMenu analysis={a} />
+      <AnalysisExportMenu analysis={a} variant={variant} />
     </QueryClientProvider>,
   )
 }
@@ -72,5 +72,19 @@ describe('AnalysisExportMenu', () => {
   it('names the analysis for screen readers', () => {
     renderMenu(analysis('completed'))
     expect(screen.getByTestId('analysis-export-7')).toHaveAccessibleName('Download Quote batch')
+  })
+
+  it('the button variant shows the word Download, and downloads like the row icon', async () => {
+    renderMenu(analysis('completed'), 'button')
+    const button = screen.getByTestId('analysis-export-7')
+    expect(button).toHaveTextContent('Download')
+    await userEvent.click(button)
+    await userEvent.click(await menuItem('analysis-export-7-xlsx'))
+    await waitFor(() => expect(exportAnalysis).toHaveBeenCalledWith(7, 'xlsx'))
+  })
+
+  it('the row variant shows no text, only the icon', () => {
+    renderMenu(analysis('completed'))
+    expect(screen.getByTestId('analysis-export-7')).toHaveTextContent('')
   })
 })

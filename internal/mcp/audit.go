@@ -66,6 +66,14 @@ func recordDurable(ctx context.Context, w auditWriter, tool string, args any, ou
 	if !ok {
 		return fmt.Errorf("no claims in context")
 	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return w.InsertMCPToolCall(writeCtx, toolCallRow(ctx, claims, tool, args, outcome, errCode, started))
+}
+
+// toolCallRow is the audit row of one tool call. On a vendor member's call on
+// the client's job, claims are the client's and the row names the vendor.
+func toolCallRow(ctx context.Context, claims *auth.Claims, tool string, args any, outcome string, errCode string, started time.Time) db.InsertMCPToolCallParams {
 	// token_id references api_tokens, so it is set ONLY for a PAT. An OAuth
 	// grant has no api_tokens row — leaving this nil
 	// inserts NULL instead of a 0 that would violate the FK and drop the row.
@@ -79,18 +87,17 @@ func recordDurable(ctx context.Context, w auditWriter, tool string, args any, ou
 		codePtr = &errCode
 	}
 	userID := claims.UserID
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return w.InsertMCPToolCall(writeCtx, db.InsertMCPToolCallParams{
-		TenantID:   claims.TenantID,
-		UserID:     &userID,
-		TokenID:    tokenID,
-		Tool:       tool,
-		ArgsDigest: argsDigest(args),
-		Outcome:    outcome,
-		ErrorCode:  codePtr,
-		DurationMs: int32(time.Since(started).Milliseconds()),
-	})
+	return db.InsertMCPToolCallParams{
+		TenantID:       claims.TenantID,
+		UserID:         &userID,
+		TokenID:        tokenID,
+		Tool:           tool,
+		ArgsDigest:     argsDigest(args),
+		Outcome:        outcome,
+		ErrorCode:      codePtr,
+		DurationMs:     int32(time.Since(started).Milliseconds()),
+		VendorTenantID: auth.ActingVendorID(ctx),
+	}
 }
 
 // record writes one audit row for a read or for a call that changed nothing
@@ -118,31 +125,7 @@ func record(ctx context.Context, w auditWriter, tool string, args any, outcome s
 		return
 	}
 
-	// token_id references api_tokens, so it is set ONLY for a PAT. An OAuth
-	// grant has no api_tokens row — leaving this nil
-	// inserts NULL instead of a 0 that would violate the FK and drop the row.
-	var tokenID *int64
-	if info := auth.PATInfoFromContext(ctx); info != nil && info.Kind == auth.CredentialPAT && info.TokenID != 0 {
-		id := info.TokenID
-		tokenID = &id
-	}
-	var codePtr *string
-	if errCode != "" {
-		codePtr = &errCode
-	}
-	userID := claims.UserID
-	durationMs := time.Since(started).Milliseconds()
-
-	params := db.InsertMCPToolCallParams{
-		TenantID:   claims.TenantID,
-		UserID:     &userID,
-		TokenID:    tokenID,
-		Tool:       tool,
-		ArgsDigest: argsDigest(args),
-		Outcome:    outcome,
-		ErrorCode:  codePtr,
-		DurationMs: int32(durationMs),
-	}
+	params := toolCallRow(ctx, claims, tool, args, outcome, errCode, started)
 
 	bgCtx := context.WithoutCancel(ctx)
 	go func() {

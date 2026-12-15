@@ -5,6 +5,7 @@ import type { TermLookupResult } from '../api'
 import { TM_DIFF_TINT } from '../lib/tm-diff'
 import { HIGHLIGHT_TINT, SEARCH_HIT_TINT } from '../lib/text-highlight'
 import { markTexts } from '../test/text-marks'
+import { wholeWordRegex } from '../lib/regex'
 
 // SegmentText is the single read-only text renderer used by TM Browser,
 // Concordance modal, and any future segment-shaped read-only surface.
@@ -13,9 +14,10 @@ import { markTexts } from '../test/text-marks'
 // silently change the priority and break a downstream surface.
 //
 // Paths 1 and 4 are the ones the TM browser + Concordance
-// rely on (rich text for tag chips, find-highlight for search yellow). The
-// other paths are exercised by the editor and pinned here too, so every
-// surface can share this one component.
+// rely on (rich text for tag chips, find-highlight for search yellow); the
+// find highlight also rides path 1, over the chips. The other paths are
+// exercised by the editor and pinned here too, so every surface can share
+// this one component.
 
 describe('SegmentText (read-only renderer)', () => {
   it('plain text path: renders text as-is when no rich/highlight/terms/whitespace', () => {
@@ -65,18 +67,6 @@ describe('SegmentText (read-only renderer)', () => {
     expect(marks[0].textContent).toBe('password')
   })
 
-  it('priority: rich text wins over find highlight (chips don\'t mix with mid-text decorations)', () => {
-    // Per the docstring: once tags are atomic chips, mid-text yellow marks
-    // can't render across tag boundaries. The rich path takes precedence and
-    // the find highlight is silently dropped.
-    const rich = `<ph id="1" displaytext="[X]"/>some text`
-    const { container } = render(
-      <SegmentText text="some text" richText={rich} highlightTerm="text" />
-    )
-    expect(container.querySelector('.xliff-tag')).not.toBeNull()
-    expect(container.querySelector('mark')).toBeNull() // highlight skipped
-  })
-
   it('whitespace path: renders ¶/dot/zw markers when showWhitespace', () => {
     const { container } = render(<SegmentText text="a b" showWhitespace />)
     // WhitespaceText puts each whitespace char in a span with a ws-* class.
@@ -94,6 +84,62 @@ describe('SegmentText (read-only renderer)', () => {
     const { container } = render(<SegmentText text="Enter your password" terms={terms} />)
     // HighlightedSource wraps matches in span.underline
     expect(container.querySelector('span.underline')).not.toBeNull()
+  })
+})
+
+// The Find / Concordance term on a tagged entry: the chips render and the hit
+// is marked over the text the reader sees, so a hit split by a chip is marked
+// on both sides. On this path the mark is a range-painted <span>, not <mark>.
+describe('find highlight on tagged rich text', () => {
+  const FOUND = `span.${HIGHLIGHT_TINT}`
+
+  it('keeps the chips and marks the hit', () => {
+    const rich = `<ph id="1" displaytext="[X]"/>Reset your password now`
+    const { container } = render(
+      <SegmentText text="Reset your password now" richText={rich} highlightTerm="password" />,
+    )
+    expect(container.querySelectorAll('.xliff-tag').length).toBe(1)
+    expect(markTexts(container, FOUND)).toEqual(['password'])
+    expect(container.textContent).toContain('Reset your password now')
+  })
+
+  it('marks a lower-case hit for an upper-case query', () => {
+    const rich = `Click <bpt id="1" ctype="bold" displaytext="[B]"/>save settings<ept id="1" displaytext="[/B]"/> to finish`
+    const { container } = render(
+      <SegmentText text="Click save settings to finish" richText={rich} highlightTerm="SAVE SETTINGS" />,
+    )
+    expect(container.querySelectorAll('.xliff-tag').length).toBe(2)
+    expect(markTexts(container, FOUND)).toEqual(['save settings'])
+  })
+
+  it('marks both halves of a hit that a chip splits', () => {
+    const rich = `Enter the pass<ph id="1" displaytext="[X]"/>word here`
+    const { container } = render(
+      <SegmentText text="Enter the password here" richText={rich} highlightTerm="password" />,
+    )
+    expect(container.querySelectorAll('.xliff-tag').length).toBe(1)
+    expect(markTexts(container, FOUND)).toEqual(['pass', 'word'])
+  })
+
+  it('paints the hit like the hit on an entry without tags', () => {
+    const plain = render(<SegmentText text="Reset your password now" highlightTerm="password" />)
+    const tagged = render(
+      <SegmentText text="Reset your password now" richText={`<ph id="1" displaytext="[X]"/>Reset your password now`} highlightTerm="password" />,
+    )
+    const plainHit = plain.container.querySelector('mark')!
+    const taggedHit = tagged.container.querySelector(FOUND)!
+    expect(taggedHit.className).toBe(plainHit.className)
+    // A <mark> has dark text by default; the span needs the class to match it.
+    expect(taggedHit.className).toContain('text-black')
+  })
+
+  it('marks only whole words for a whole-word term', () => {
+    const rich = `Keep your chin up <ph id="1" displaytext="[X]"/>while watching`
+    const { container } = render(
+      <SegmentText text="Keep your chin up while watching" richText={rich} highlightTerm={wholeWordRegex('chin')} />,
+    )
+    expect(container.querySelectorAll('.xliff-tag').length).toBe(1)
+    expect(markTexts(container, FOUND)).toEqual(['chin'])
   })
 })
 
@@ -367,12 +413,14 @@ describe('track-changes highlight', () => {
   // Text between tag chips is drawn node by node. A deletion sitting on a
   // node boundary must land in exactly one node, or it is drawn twice — or
   // not at all.
-  it('draws each deletion once on tagged text, next to chips and line breaks', () => {
+  it('draws each deletion once on tagged text, next to chips and a line-break tag', () => {
     const rich = 'Click <bpt id="1" ctype="bold" displaytext="[B]"/>Save<ept id="1" displaytext="[/B]"/><x id="2" ctype="lb"/>Done'
     const { container } = render(
       <SegmentText text="Click Save Done" richText={rich} changesFrom={'Click the Save now\nAll done'} />,
     )
-    expect(container.querySelectorAll('span.xliff-tag').length).toBe(2)
+    // The bold pair, and the line-break tag as a chip on the same line.
+    expect(container.querySelectorAll('span.xliff-tag').length).toBe(3)
+    expect(container.querySelector('br')).toBeNull()
     const deleted = markTexts(container, DEL)
     expect(deleted.sort()).toEqual(['All done', 'now', 'the'])
     // The spaces those runs removed are still drawn, just outside the tint.

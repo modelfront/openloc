@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/job"
+	"openloc/internal/pipeline"
 )
 
 // jobOpsTools is the Backend slice for the job actions, workflow steps, segments tools.
@@ -16,8 +18,11 @@ type jobOpsTools interface {
 	ApplyTM(ctx context.Context, in GetJobIn) (PhaseRunResult, error)
 	ApplyMT(ctx context.Context, in GetJobIn) (PhaseRunResult, error)
 	AssignJob(ctx context.Context, in AssignJobIn) (AssignResult, error)
+	SaveJobToTM(ctx context.Context, in SaveJobToTMIn) (pipeline.TMSaveSummary, error)
+	SaveFileToTM(ctx context.Context, in SaveFileToTMIn) (pipeline.TMSaveSummary, error)
 	AssignStep(ctx context.Context, in AssignStepIn) (AssignResult, error)
 	SetStepDeadline(ctx context.Context, in SetStepDeadlineIn) (StepDeadlineResult, error)
+	AnswerVendorDeadline(ctx context.Context, in AnswerVendorDeadlineIn) (VendorDeadlineAnswer, error)
 	AdvanceStep(ctx context.Context, in AdvanceStepIn) (AdvanceStepResult, error)
 	RejectStep(ctx context.Context, in RejectStepIn) (RejectStepResult, error)
 	RerunAIStep(ctx context.Context, in GetJobIn) (AIStepRunResult, error)
@@ -36,6 +41,7 @@ type jobOpsTools interface {
 	ClearSegment(ctx context.Context, in ClearSegmentIn) (SegmentWriteResult, error)
 	PreviewDeleteComment(ctx context.Context, in DeleteCommentIn) (Preview, error)
 	DeleteComment(ctx context.Context, in DeleteCommentIn) (DeleteCommentResult, error)
+	ResolveComment(ctx context.Context, in ResolveCommentIn) (ResolveCommentResult, error)
 	PreviewConfirmTranslation(ctx context.Context, in ConfirmTranslationIn) (Preview, error)
 	ConfirmTranslation(ctx context.Context, in ConfirmTranslationIn) (SegmentWriteResult, error)
 }
@@ -55,14 +61,27 @@ type SegmentSourceIn struct {
 }
 
 type AssignJobIn struct {
-	JobID  int64 `json:"job_id" jsonschema:"the job to assign, from openloc_list_jobs"`
-	UserID int64 `json:"user_id" jsonschema:"the member to assign, from openloc_list_members"`
+	JobID       int64 `json:"job_id" jsonschema:"the job to assign, from openloc_list_jobs"`
+	UserID      int64 `json:"user_id,omitempty" jsonschema:"the member to assign, from openloc_list_members; or give vendor_org_id"`
+	VendorOrgID int64 `json:"vendor_org_id,omitempty" jsonschema:"a vendor organization of this org, whose admins hand the task to their people; from openloc_list_vendor_orgs. Give it or user_id, not both"`
+}
+
+type SaveJobToTMIn struct {
+	JobID              int64 `json:"job_id" jsonschema:"the job, from openloc_list_jobs"`
+	IncludeUnconfirmed bool  `json:"include_unconfirmed,omitempty" jsonschema:"also write segments that are translated but not confirmed"`
+}
+
+type SaveFileToTMIn struct {
+	FileID             int64    `json:"file_id" jsonschema:"the file, from openloc_list_files or a job's file_id"`
+	IncludeUnconfirmed bool     `json:"include_unconfirmed,omitempty" jsonschema:"also write segments that are translated but not confirmed"`
+	TargetLanguages    []string `json:"target_languages,omitempty" jsonschema:"save only these target languages of the file; each must have a job in the file. Omit to save every language"`
 }
 
 type AssignStepIn struct {
 	JobID            int64 `json:"job_id" jsonschema:"the job, from openloc_list_jobs"`
 	StepAssignmentID int64 `json:"step_assignment_id" jsonschema:"the step, from openloc_list_job_steps"`
-	UserID           int64 `json:"user_id" jsonschema:"the member to assign, from openloc_list_members"`
+	UserID           int64 `json:"user_id,omitempty" jsonschema:"the member to assign, from openloc_list_members; or give vendor_org_id"`
+	VendorOrgID      int64 `json:"vendor_org_id,omitempty" jsonschema:"a vendor organization of this org, whose admins hand the task to their people; from openloc_list_vendor_orgs. Give it or user_id, not both"`
 }
 
 type SetStepDeadlineIn struct {
@@ -71,11 +90,24 @@ type SetStepDeadlineIn struct {
 	Deadline         string `json:"deadline,omitempty" jsonschema:"the new deadline as an RFC3339 timestamp like 2026-10-01T17:00:00Z. Empty clears the deadline."`
 }
 
+type AnswerVendorDeadlineIn struct {
+	JobID            int64 `json:"job_id" jsonschema:"the job, from openloc_list_jobs"`
+	StepAssignmentID int64 `json:"step_assignment_id" jsonschema:"the step whose vendor proposed a deadline (vendor_answer proposed in openloc_list_job_steps)"`
+	Approve          bool  `json:"approve" jsonschema:"true makes the proposed deadline the step's deadline and accepts the task; false keeps the deadline and asks the vendor to answer again"`
+}
+
+type VendorDeadlineAnswer struct {
+	StepAssignmentID int64 `json:"step_assignment_id"`
+	Approved         bool  `json:"approved"`
+}
+
 type AdvanceStepIn struct {
 	JobID int64 `json:"job_id" jsonschema:"the job whose current workflow step to complete"`
 	// Mirrors the editor's completion dialog: warn, and allow an override.
 	AllowUnconfirmed bool   `json:"allow_unconfirmed,omitempty" jsonschema:"set true only after the user agreed to complete the step although some segments are not confirmed. Without it the call is refused when unconfirmed segments remain, and the refusal says how many."`
 	Comment          string `json:"comment,omitempty" jsonschema:"an optional note for whoever works the next step, shown to them in the editor and sent with their assignment notification; at most 4000 characters. Without it the next step gets no note."`
+	HandIn           bool   `json:"hand_in,omitempty" jsonschema:"vendor organizations only: an admin or project manager hands the task in, ready to deliver, instead of delivering it to the client. A vendor linguist always hands in."`
+	ShareComments    bool   `json:"share_comments,omitempty" jsonschema:"vendor organizations only: on a delivery, share the vendor's open internal comment threads of the job with the client. Without it they stay internal. Sharing cannot be undone, so ask the user first."`
 }
 
 type RejectStepIn struct {
@@ -96,7 +128,7 @@ type FindReplaceJobIn struct {
 
 type ExportJobIn struct {
 	JobID  int64  `json:"job_id" jsonschema:"the job to export"`
-	Format string `json:"format,omitempty" jsonschema:"source (default): the translated document in its original format; xliff: bilingual XLIFF 1.2 for another CAT tool"`
+	Format string `json:"format,omitempty" jsonschema:"source (default): the translated document in its original format; xliff: bilingual XLIFF 1.2 for another CAT tool; sdlxliff: an SDLXLIFF to translate in Trados, imported back with openloc_reimport_xliff; review_docx: a Word table (source, target, comment, match, status) for a reviewer without a CAT tool, imported back with openloc_reimport_xliff; review_xlsx: the same review table as an Excel workbook"`
 }
 
 type ClearJobTranslationsIn struct {
@@ -108,6 +140,7 @@ type ClearJobTranslationsIn struct {
 type DraftIn struct {
 	TranslationID     int64  `json:"translation_id" jsonschema:"the segment's translation_id, from openloc_list_segments"`
 	Text              string `json:"text" jsonschema:"the translated text to save"`
+	RichText          string `json:"rich_text,omitempty" jsonschema:"only for a segment made only of tags (empty source_text): its target's tags, sent with text \"\"; any other segment takes text"`
 	ExpectedUpdatedAt string `json:"expected_updated_at,omitempty" jsonschema:"the segment's updated_at from openloc_list_segments, verbatim. A mismatch is reported as a conflict instead of overwriting a concurrent edit."`
 }
 
@@ -144,10 +177,19 @@ type JobStep struct {
 	Status           string `json:"status"`
 	AssignedTo       *int64 `json:"assigned_to"`
 	AssigneeName     string `json:"assignee_name"`
-	Deadline         string `json:"deadline"`
-	RejectionReason  string `json:"rejection_reason,omitempty"`
+	// VendorOrgID / VendorOrgName: the vendor organization the step is with;
+	// its people are not shown.
+	VendorOrgID     *int64 `json:"vendor_org_id,omitempty"`
+	VendorOrgName   string `json:"vendor_org_name,omitempty"`
+	Deadline        string `json:"deadline"`
+	RejectionReason string `json:"rejection_reason,omitempty"`
+	// SentBackNote is the comment on a vendor organization's task that a
+	// later step sent back: what its member reads about why. A vendor's
+	// linguist gets no RejectionReason.
+	SentBackNote string `json:"sent_back_note,omitempty"`
 	// HandoffNote is the comment the previous step left for this one.
 	HandoffNote string `json:"handoff_note,omitempty"`
+	VendorAnswerView
 }
 
 type JobStepList struct {
@@ -155,9 +197,16 @@ type JobStepList struct {
 	Steps []JobStep `json:"steps"`
 }
 
+// JobAnalysis is a job's row in the newest completed saved analysis that
+// counts it. Any member who may open the job reads it, so it carries nothing
+// else of the analysis.
 type JobAnalysis struct {
-	JobID    int64                 `json:"job_id"`
-	Analysis job.AnalysisBreakdown `json:"analysis"`
+	JobID int64 `json:"job_id"`
+	// AnalysisID is 0 and Breakdown null when no saved analysis counts the job.
+	AnalysisID  int64                   `json:"analysis_id"`
+	CompletedAt string                  `json:"completed_at,omitempty"`
+	Weights     *analysisbands.Setup    `json:"weights,omitempty"`
+	Breakdown   *SavedAnalysisBreakdown `json:"breakdown"`
 }
 
 type MTPreview struct {
@@ -176,6 +225,15 @@ type TMMatch struct {
 	TargetText string `json:"target_text"`
 	TMName     string `json:"tm_name"`
 	TMID       int64  `json:"tm_id"`
+	// Pending: confirmed in this project but not final yet.
+	Pending bool `json:"pending"`
+	// Reversed: the entry is from a TM used in the reverse language pair,
+	// shown in the job's direction; never confirmed automatically.
+	Reversed bool `json:"reversed"`
+	// PlaceablesReplaced: how many numbers, codes, addresses, variables or
+	// termbase terms TargetText took from the segment's source, which differs
+	// from the entry's only in them.
+	PlaceablesReplaced int `json:"placeables_replaced,omitempty"`
 }
 
 type TMMatchList struct {
@@ -185,16 +243,20 @@ type TMMatchList struct {
 }
 
 type PhaseRunResult struct {
-	JobID      int64  `json:"job_id"`
-	Stopped    bool   `json:"stopped"`
+	JobID   int64 `json:"job_id"`
+	Stopped bool  `json:"stopped"`
+	// Waiting: today's allowance of the plan is used; the rest runs by
+	// itself the next day (UTC).
+	Waiting    bool   `json:"waiting,omitempty"`
 	SkipReason string `json:"skip_reason,omitempty"`
 	// Held: segments another user has open, skipped.
 	Held int `json:"held"`
 }
 
 type AssignResult struct {
-	JobID  int64 `json:"job_id"`
-	UserID int64 `json:"user_id"`
+	JobID       int64 `json:"job_id"`
+	UserID      int64 `json:"user_id,omitempty"`
+	VendorOrgID int64 `json:"vendor_org_id,omitempty"`
 }
 
 type StepDeadlineResult struct {
@@ -204,8 +266,9 @@ type StepDeadlineResult struct {
 
 type AdvanceStepResult struct {
 	JobID int64 `json:"job_id"`
-	// Status is "advanced" (the next step is now active) or
-	// "workflow_completed" (that was the last step).
+	// Status is "advanced" (the next step is now active),
+	// "workflow_completed" (that was the last step) or "handed_in" (a vendor
+	// task handed in; the vendor's admins and project managers deliver it).
 	Status               string `json:"status"`
 	NextStepAssignmentID int64  `json:"next_step_assignment_id,omitempty"`
 	NextStepName         string `json:"next_step_name,omitempty"`
@@ -225,13 +288,21 @@ type RejectStepResult struct {
 }
 
 type AIStepRunResult struct {
-	JobID        int64  `json:"job_id"`
-	Stopped      bool   `json:"stopped"`
-	Total        int    `json:"total"`
-	AutoApproved int    `json:"auto_approved"`
-	NeedsReview  int    `json:"needs_review"`
-	Commented    int    `json:"commented"`
-	SkipReason   string `json:"skip_reason,omitempty"`
+	JobID   int64 `json:"job_id"`
+	Stopped bool  `json:"stopped"`
+	// Waiting: as PhaseRunResult.Waiting.
+	Waiting      bool `json:"waiting,omitempty"`
+	Total        int  `json:"total"`
+	AutoApproved int  `json:"auto_approved"`
+	NeedsReview  int  `json:"needs_review"`
+	Commented    int  `json:"commented"`
+	// Scored: the confirmed segments a scope that scores them scored
+	// without changing them.
+	Scored     int    `json:"scored"`
+	SkipReason string `json:"skip_reason,omitempty"`
+	// Skipped: the segments the run left out, per reason and segment type;
+	// Total is the number it sent.
+	Skipped []pipeline.AIStepSkip `json:"skipped,omitempty"`
 }
 
 type FindReplaceResult struct {
@@ -271,12 +342,33 @@ type SegmentHistory struct {
 }
 
 type Comment struct {
-	CommentID int64  `json:"comment_id"`
-	Content   string `json:"content"`
-	// AuthorName is empty for an AI-authored comment.
-	AuthorName string `json:"author_name"`
-	IsAI       bool   `json:"is_ai"`
-	CreatedAt  string `json:"created_at"`
+	CommentID int64 `json:"comment_id"`
+	// ThreadID is the first comment of the thread, on a reply; 0 on the
+	// first comment itself.
+	ThreadID int64  `json:"thread_id,omitempty"`
+	Content  string `json:"content"`
+	// AuthorName is empty for an AI-authored comment and a deleted one. For
+	// a comment from an imported review file it is the member who imported
+	// it, and ExternalAuthor names the reviewer who wrote it.
+	AuthorName     string `json:"author_name"`
+	ExternalAuthor string `json:"external_author,omitempty"`
+	IsAI           bool   `json:"is_ai"`
+	CreatedAt      string `json:"created_at"`
+	// Deleted marks the deleted first comment of a thread that still has
+	// replies: it has no content.
+	Deleted bool `json:"deleted,omitempty"`
+	// Resolved and ResolvedAt are set on the first comment of a resolved
+	// thread.
+	Resolved   bool   `json:"resolved,omitempty"`
+	ResolvedAt string `json:"resolved_at,omitempty"`
+	// Internal marks a comment only the caller's vendor organization reads:
+	// one in a thread the client does not see until it is shared, or a
+	// linguist's reply that stays with the vendor in a thread the client reads.
+	Internal bool `json:"internal,omitempty"`
+	// OnSource / OnTarget are the words of the segment the thread points at,
+	// when it points at some.
+	OnSource string `json:"on_source,omitempty"`
+	OnTarget string `json:"on_target,omitempty"`
 }
 
 type CommentList struct {
@@ -291,6 +383,17 @@ type DraftBatchResult struct {
 	// Held: another user has the segment open in the editor; try it later.
 	Held     []int64 `json:"held"`
 	Rejected []int64 `json:"rejected"`
+}
+
+type ResolveCommentIn struct {
+	TranslationID int64 `json:"translation_id" jsonschema:"the segment the thread is on"`
+	CommentID     int64 `json:"comment_id" jsonschema:"the first comment of the thread (thread_id empty), from openloc_list_comments"`
+	Reopen        bool  `json:"reopen,omitempty" jsonschema:"true reopens a resolved thread; omit to resolve"`
+}
+
+type ResolveCommentResult struct {
+	CommentID int64 `json:"comment_id"`
+	Resolved  bool  `json:"resolved"`
 }
 
 type DeleteCommentResult struct {

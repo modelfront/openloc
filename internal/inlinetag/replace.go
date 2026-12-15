@@ -65,14 +65,25 @@ func foldMatchAt(text string, i int, find string) (int, bool) {
 // content — survives byte for byte. A match that crosses a tag is not
 // replaced, so its count can be lower than ReplaceText on the plain form.
 func ReplaceInRich(rich, find, replace string, caseSensitive bool) (int, string) {
+	count := 0
+	out := MapText(rich, func(text string) string {
+		n, out := ReplaceText(text, find, replace, caseSensitive)
+		count += n
+		return out
+	})
+	return count, out
+}
+
+// MapText rewrites each text run of rich text, the text between two tags,
+// with f; every tag and a placeholder's own content stay byte for byte.
+func MapText(rich string, f func(text string) string) string {
 	var b strings.Builder
 	b.Grow(len(rich))
-	count := 0
-	var run strings.Builder // consecutive text tokens, matched as one string
+	var run strings.Builder // consecutive text tokens, rewritten as one string
 	flush := func() {
-		n, out := ReplaceText(run.String(), find, replace, caseSensitive)
-		count += n
-		b.WriteString(out)
+		if run.Len() > 0 {
+			b.WriteString(f(run.String()))
+		}
 		run.Reset()
 	}
 	for _, t := range tokenize(rich) {
@@ -84,5 +95,5 @@ func ReplaceInRich(rich, find, replace string, caseSensitive bool) (int, string)
 		b.WriteString(t.raw)
 	}
 	flush()
-	return count, b.String()
+	return b.String()
 }

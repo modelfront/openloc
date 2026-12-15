@@ -82,12 +82,12 @@ const liveProgressSQL = `
 	    p.id, p.name, t.target_language,
 	    count(*)::bigint,
 	    COALESCE(sum(s.word_count), 0)::bigint,
-	    count(*) FILTER (WHERE t.status = 'needs_review' AND COALESCE(t.active_text, '') = '')::bigint,
-	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'needs_review' AND COALESCE(t.active_text, '') = ''), 0)::bigint,
-	    count(*) FILTER (WHERE t.status = 'needs_review' AND COALESCE(t.active_text, '') <> '' AND t.edited_by IS NULL)::bigint,
-	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'needs_review' AND COALESCE(t.active_text, '') <> '' AND t.edited_by IS NULL), 0)::bigint,
-	    count(*) FILTER (WHERE t.status = 'needs_review' AND COALESCE(t.active_text, '') <> '' AND t.edited_by IS NOT NULL)::bigint,
-	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'needs_review' AND COALESCE(t.active_text, '') <> '' AND t.edited_by IS NOT NULL), 0)::bigint,
+	    count(*) FILTER (WHERE t.status = 'needs_review' AND t.active_text IS NULL)::bigint,
+	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'needs_review' AND t.active_text IS NULL), 0)::bigint,
+	    count(*) FILTER (WHERE t.status = 'needs_review' AND t.active_text IS NOT NULL AND t.edited_by IS NULL)::bigint,
+	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'needs_review' AND t.active_text IS NOT NULL AND t.edited_by IS NULL), 0)::bigint,
+	    count(*) FILTER (WHERE t.status = 'needs_review' AND t.active_text IS NOT NULL AND t.edited_by IS NOT NULL)::bigint,
+	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'needs_review' AND t.active_text IS NOT NULL AND t.edited_by IS NOT NULL), 0)::bigint,
 	    count(*) FILTER (WHERE t.status = 'auto_approved')::bigint,
 	    COALESCE(sum(s.word_count) FILTER (WHERE t.status = 'auto_approved'), 0)::bigint,
 	    count(*) FILTER (WHERE t.status = 'approved')::bigint,
@@ -335,7 +335,7 @@ func TestIntegrationJobTranslationStats_MatchesLiveRecount(t *testing.T) {
 	f.exec(t, `UPDATE translations SET active_text = NULL WHERE id IN (
 		SELECT t.id FROM translations t JOIN segments s ON s.id = t.segment_id
 		WHERE s.file_id = $1 AND t.target_language = 'fr' AND s.position > 25)`, fileA.ID)
-	f.exec(t, `UPDATE translations SET active_text = '' WHERE id IN (
+	f.exec(t, `UPDATE translations SET active_text = '', active_rich_text = '<x id="1"></x>' WHERE id IN (
 		SELECT t.id FROM translations t JOIN segments s ON s.id = t.segment_id
 		WHERE s.file_id = $1 AND t.target_language = 'fr' AND s.position = 25)`, fileA.ID)
 	f.exec(t, `UPDATE segments SET word_count = position % 7 + 1 WHERE file_id = $1`, fileA.ID)
@@ -524,7 +524,7 @@ func TestIntegrationJobTranslationStats_MatchesLiveRecount(t *testing.T) {
 	f.exec(t, `DELETE FROM job_translation_stats WHERE file_id = $1 AND status = 'needs_review'`, fileA.ID)
 	f.exec(t, `SELECT job_translation_stats_correct(ARRAY[$1::bigint], ARRAY['fr'])`, fileA.ID)
 	f.check(t, "repair one job")
-	f.exec(t, `TRUNCATE job_translation_stats`)
+	f.exec(t, `DELETE FROM job_translation_stats`)
 	f.exec(t, `CALL job_translation_stats_correct_all()`)
 	f.check(t, "repair all")
 }
@@ -551,7 +551,7 @@ func TestIntegrationJobTranslationStats_RepairAllAcrossBatches(t *testing.T) {
 		`CALL job_translation_stats_correct_all(100, 1)`,
 		`CALL job_translation_stats_correct_all(100, 4)`,
 	} {
-		f.exec(t, `TRUNCATE job_translation_stats`)
+		f.exec(t, `DELETE FROM job_translation_stats`)
 		f.exec(t, call)
 		f.check(t, call)
 	}
@@ -583,7 +583,7 @@ func TestIntegrationJobTranslationStats_RepairAllSplitsALargeFileByLanguage(t *t
 	f.exec(t, `INSERT INTO translations (segment_id, target_language, status, active_text)
 		SELECT s.id, l, 'needs_review', 'Texte' FROM segments s, unnest(ARRAY['fr', 'it']) l WHERE s.file_id = $1`, file.ID)
 	f.exec(t, `UPDATE files SET segment_count = 20 WHERE id = $1`, file.ID)
-	f.exec(t, `TRUNCATE job_translation_stats`)
+	f.exec(t, `DELETE FROM job_translation_stats`)
 
 	// A step change on the Italian job holds its recount locks.
 	holder, err := pool.Begin(ctx)
@@ -599,12 +599,8 @@ func TestIntegrationJobTranslationStats_RepairAllSplitsALargeFileByLanguage(t *t
 		t.Fatal(err)
 	}
 
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `SET lock_timeout = '1s'`); err != nil {
+	conn := testutil.SessionConn(t, pool)
+	if _, err := conn.Exec(ctx, `SET lock_timeout = '100ms'`); err != nil {
 		t.Fatal(err)
 	}
 	_, err = conn.Exec(ctx, `CALL job_translation_stats_correct_all(100, 10)`)

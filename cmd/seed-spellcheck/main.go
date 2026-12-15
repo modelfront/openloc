@@ -241,7 +241,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool) (summary, error) {
 	}
 
 	for pos, seg := range qaSegments {
-		wc := wordcount.CountWords(seg.src)
+		wc := wordcount.CountWords(seg.src, wordcount.Options{})
 		s.words += wc
 
 		var segID int64
@@ -257,7 +257,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool) (summary, error) {
 		if status == "" {
 			status = "needs_review"
 		}
-		// A locked segment is always approved: locking approves it.
+		// Locking approves a segment.
 		if seg.locked {
 			status = "approved"
 		}

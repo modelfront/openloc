@@ -74,7 +74,7 @@ func newGmailSender(ctx context.Context, cfg *jwt.Config, tokenTimeout time.Dura
 	return &GmailSender{
 		ts:     cfg.TokenSource(ctx),
 		from:   cfg.Subject,
-		server: smtpServer{host: gmailHost, port: gmailPort, tls: TLSModeTLS},
+		server: smtpServer{host: gmailHost, port: gmailPort, tls: TLSModeTLS, backoff: &serverBackoff{}},
 	}
 }
 

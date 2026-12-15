@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // =============================================================================
@@ -56,7 +57,7 @@ func TestIntegrationProjectPretranslate_QueuesAllEligibleJobs(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PretranslateCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Pretranslate Test", "en", []string{"es", "fr"})
@@ -109,7 +110,7 @@ func TestIntegrationProjectPretranslate_SkipsRunningAndCompleted(t *testing.T) {
 	ctx := context.Background()
 
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 	tenant := testutil.SeedTenant(t, q, "SkipCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "skip@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Skip Test", "en", []string{"es"})
@@ -173,7 +174,7 @@ func TestIntegrationProjectPretranslate_CrossTenantReturns404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
 	userA := testutil.SeedUser(t, q, tenantA.ID, "a@test.com", "pass")
@@ -200,7 +201,7 @@ func TestIntegrationProjectPretranslate_EmptyProject(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EmptyCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "empty@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Empty Project", "en", []string{"es"})

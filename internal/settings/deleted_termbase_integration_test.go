@@ -7,6 +7,7 @@ import (
 
 	"openloc/internal/settings"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A deleted term base is soft-deleted, so its assignment rows stay. Settings
@@ -16,7 +17,7 @@ func TestIntegrationDeletedTermBase_LeavesNoAssignment(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "GhostCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "ghost@test.com", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Ghost Project", "en", []string{"fr"})

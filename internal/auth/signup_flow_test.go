@@ -126,8 +126,7 @@ func TestCreateOrg_HappyPath(t *testing.T) {
 		got[e.EngineType] = e
 	}
 	// What the org receives is exactly what the deployment supplies — asked,
-	// not assumed. Hardcoding "mock only" passes locally and fails in the gate,
-	// where LIBRETRANSLATE_URL is set: the invariant is the MATCH, not the list.
+	// not assumed: the invariant is the MATCH, not the list.
 	want := mtdefaults.Available()
 	if len(want) == 0 {
 		t.Fatal("this deployment supplies no engines, so the test proves nothing")

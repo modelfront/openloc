@@ -6,7 +6,7 @@
 // on a timer — the autosave is debounced, so a sleep would be a guess.
 
 import { test, expect } from '@playwright/test'
-import { authHeaders, login, pickProjectWorkflow, selectTargetLanguages, standardWorkflow, startFromScratch, startFromTemplate, submitProjectWizard } from './helpers'
+import { authHeaders, login, pickProjectWorkflow, selectTargetLanguages, standardWorkflow, startFromScratch, startFromTemplate, submitProjectWizard, deleteProjectForGood } from './helpers'
 
 const TS = Date.now()
 
@@ -28,7 +28,7 @@ test.describe('Draft projects', () => {
   const createdRouters: number[] = []
   test.afterEach(async ({ page }) => {
     while (createdProjects.length) {
-      await page.request.delete(`/api/projects/${createdProjects.pop()}`)
+      await deleteProjectForGood(page.request, createdProjects.pop()!)
     }
     while (createdTemplates.length) await page.request.delete(`/api/templates/${createdTemplates.pop()}`, { headers }).catch(() => {})
     while (createdRouters.length) await page.request.delete(`/api/mt-routers/${createdRouters.pop()}`, { headers }).catch(() => {})
@@ -311,7 +311,7 @@ test.describe('Draft projects', () => {
     expect(await routerOf(), 'the cleared router is gone from the draft').toBeNull()
   })
 
-  test('Discard deletes the draft and the wizard begins again clean', async ({ page }) => {
+  test('Cancel on Discard keeps the draft; Discard deletes it and the wizard begins again clean', async ({ page }) => {
     const name = `E2E Start Over ${TS}`
     await page.goto('/projects/new')
     await startFromScratch(page)
@@ -341,11 +341,23 @@ test.describe('Draft projects', () => {
         buffer: Buffer.from('{"greeting":"Hello world"}'),
       }),
     ])
+    const deletes: string[] = []
+    page.on('request', r => {
+      if (r.url().endsWith(`/api/projects/${draftId}`) && r.method() === 'DELETE') deletes.push(r.url())
+    })
     await page.getByTestId('discard').click()
     const oneFile = page.getByRole('alertdialog')
+    await expect(oneFile).toBeVisible()
     await expect(oneFile).toContainText('the file you have uploaded into it')
     await oneFile.getByRole('button', { name: 'Cancel' }).click()
     await expect(oneFile).toHaveCount(0)
+
+    // Cancel throws nothing away: same draft, same form, still on the form screen.
+    expect(deletes, 'cancelling must not delete the draft').toHaveLength(0)
+    await expect(nameInput).toHaveValue(name)
+    await expect(page).toHaveURL(new RegExp(`/projects/new\\?draft=${draftId}$`))
+    const still = await page.request.get(`/api/projects/${draftId}`)
+    expect(still.status()).toBe(200)
 
     await Promise.all([
       page.waitForResponse(r => r.url().endsWith(`/api/projects/${draftId}/files`) && r.request().method() === 'POST'),
@@ -385,59 +397,6 @@ test.describe('Draft projects', () => {
     const secondId: number = (await secondResp.json()).data.id
     createdProjects.push(secondId)
     expect(secondId).not.toBe(draftId)
-  })
-
-  test('Cancelling Discard keeps the draft and the form', async ({ page }) => {
-    const name = `E2E Start Over Cancel ${TS}`
-    await page.goto('/projects/new')
-    await startFromScratch(page)
-
-    const nameInput = page.getByPlaceholder('Project name')
-    const [createResp] = await Promise.all([
-      page.waitForResponse(r => r.url().endsWith('/api/projects') && r.request().method() === 'POST'),
-      (async () => {
-        await nameInput.fill(name)
-        await nameInput.blur()
-      })(),
-    ])
-    const draftId: number = (await createResp.json()).data.id
-    createdProjects.push(draftId)
-
-    const deletes: string[] = []
-    page.on('request', r => {
-      if (r.url().endsWith(`/api/projects/${draftId}`) && r.method() === 'DELETE') deletes.push(r.url())
-    })
-
-    await page.getByTestId('discard').click()
-    const confirm = page.getByRole('alertdialog')
-    await expect(confirm).toBeVisible()
-    await confirm.getByRole('button', { name: 'Cancel' }).click()
-    await expect(confirm).toHaveCount(0)
-
-    // Nothing was thrown away: same draft, same form, still on the form screen.
-    expect(deletes, 'cancelling must not delete the draft').toHaveLength(0)
-    await expect(nameInput).toHaveValue(name)
-    await expect(page).toHaveURL(new RegExp(`/projects/new\\?draft=${draftId}$`))
-    const still = await page.request.get(`/api/projects/${draftId}`)
-    expect(still.status()).toBe(200)
-  })
-
-  // Discard and the Draft chip both mean "there is a saved draft". Neither is
-  // offered on a form that has not saved one — there is nothing to remove.
-  test('Discard and the Draft chip appear only once a draft exists', async ({ page }) => {
-    await page.goto('/projects/new')
-    await startFromScratch(page)
-    await expect(page.getByTestId('discard')).toHaveCount(0)
-    await expect(page.getByTestId('project-status-badge-draft')).toHaveCount(0)
-
-    const nameInput = page.getByPlaceholder('Project name')
-    const [createResp] = await Promise.all([
-      page.waitForResponse(r => r.url().endsWith('/api/projects') && r.request().method() === 'POST'),
-      (async () => { await nameInput.fill(`E2E Discard Gate ${TS}`); await nameInput.blur() })(),
-    ])
-    createdProjects.push((await createResp.json()).data.id)
-    await expect(page.getByTestId('discard')).toBeVisible()
-    await expect(page.getByTestId('project-status-badge-draft')).toBeVisible()
   })
 
   test('Create project on a draft without a name is refused and the draft stays a draft', async ({ page }) => {

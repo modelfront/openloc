@@ -45,8 +45,16 @@ SELECT * FROM translations WHERE segment_id = $1 AND target_language = $2;
 -- Tenant scope is required even though callers already pre-checked via
 -- GetTranslationTenant — every user-data query carries its own scope
 -- (CONTRIBUTING.md, "Tenant isolation").
+-- An editor who is not a member of the tenant is a vendor's member: they show
+-- as their vendor org, never by name.
 SELECT t.id, t.active_text, t.active_rich_text, t.updated_at,
-       t.edited_by, COALESCE(u.name, '') AS edited_by_name
+       t.edited_by,
+       COALESCE(CASE WHEN EXISTS (SELECT 1 FROM memberships cm WHERE cm.user_id = t.edited_by AND cm.tenant_id = p.tenant_id)
+                     THEN u.name
+                     ELSE (SELECT v.name FROM memberships vm
+                           JOIN tenants v ON v.id = vm.tenant_id AND v.kind = 'vendor'
+                           WHERE vm.user_id = t.edited_by AND v.client_tenant_id = p.tenant_id
+                           ORDER BY v.id LIMIT 1) END, '')::text AS edited_by_name
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 JOIN files f ON f.id = s.file_id
@@ -56,11 +64,13 @@ WHERE t.id = $1 AND p.tenant_id = $2 AND p.deleted_at IS NULL;
 
 -- name: ListTranslationsByFile :many
 -- Internal: every translation of a file in one language, for server-side work
--- over the whole file. The UNIQUE(segment_id, target_language) constraint
+-- over the whole file; @view_task_ids, when set, keeps the rows those filtered
+-- view tasks hold. The UNIQUE(segment_id, target_language) constraint
 -- provides a composite index for this query pattern.
 SELECT t.* FROM translations t
 JOIN segments s ON s.id = t.segment_id
-WHERE s.file_id = $1 AND t.target_language = $2
+WHERE s.file_id = @file_id AND t.target_language = @target_language
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = t.target_language) = ANY(sqlc.narg('view_task_ids')::bigint[]))
 ORDER BY s.position, s.sub_position;
 
 -- name: ListTranslationsByFileTenant :many
@@ -106,8 +116,8 @@ RETURNING *;
 -- translation_history kind='ape'); predict_outcome carries the verdict.
 --
 -- SQL-level race guard. ListPreTranslatedByFile filters to
--- `status='needs_review' AND origin IS NOT NULL AND edited_by IS NULL AND
--- predict_outcome IS NULL`. Mirror that here so a linguist confirming a
+-- `status='needs_review' AND predict_outcome IS NULL` and, by default, rows no
+-- person touched. Mirror that here so a linguist confirming a
 -- pre-translated segment mid-predict-batch isn't clobbered. Returns
 -- pgx.ErrNoRows when the row is no longer eligible; PredictFile logs +
 -- continues to the next row.
@@ -118,17 +128,55 @@ RETURNING *;
 -- untouched; the caller passes the row's current value there and the decoded
 -- postedit on the outcomes that rewrite it.
 -- @review_all mirrors ListPreTranslatedByFile: people's text is fair game,
--- a locked row never is.
+-- a locked row never is, also one a bilingual file imported locked but
+-- unconfirmed.
+-- A scope whose "confirmed" is score or rewrite (@resend_scored) also writes a
+-- row waiting for review that another task's AI step gave a verdict, and
+-- @rewrite_confirmed (rewrite) a confirmed row, both only when @assignment_id
+-- (the step's task) has not sent it yet. ai_sent_step_id records the task.
+-- @listed_status, @listed_text and @listed_rich_text are the row as the list
+-- read it, tags included: a row a person confirmed or changed since is not
+-- written. The AI run always passes them; NULL @listed_status skips the check.
 UPDATE translations
 SET predict_outcome = @predict_outcome,
     active_text = @active_text,
     active_rich_text = COALESCE(sqlc.narg('active_rich_text')::text, active_rich_text),
-    status = @status, qe_note = @qe_note, updated_at = now()
+    status = @status, qe_note = @qe_note, ai_sent_step_id = @assignment_id, updated_at = now()
 WHERE id = @id
-  AND status = 'needs_review'
-  AND (edited_by IS NULL OR (@review_all::bool AND NOT locked))
-  AND predict_outcome IS NULL
+  AND NOT locked
+  AND ((edited_by IS NULL AND NOT origin_edited) OR @review_all::bool OR @scope_takes_human::bool)
+  AND (sqlc.narg('listed_status')::translation_status IS NULL
+       OR (status = sqlc.narg('listed_status')::translation_status
+           AND active_text IS NOT DISTINCT FROM sqlc.narg('listed_text')::text
+           AND active_rich_text IS NOT DISTINCT FROM sqlc.narg('listed_rich_text')::text))
+  AND ((status = 'needs_review' AND predict_outcome IS NULL)
+       OR (ai_sent_step_id IS DISTINCT FROM @assignment_id
+           AND ((status = 'needs_review' AND @resend_scored::bool)
+                OR (status <> 'needs_review' AND @rewrite_confirmed::bool))))
 RETURNING *;
+
+-- name: UpdateTranslationAIScore :one
+-- Internal: the AI step pipeline, on a row it listed from a file of a
+-- tenant-checked job. A verdict that leaves the row as it is: a score-only
+-- verdict on a confirmed row, or an APE-only prompt with nothing to fix on a
+-- row another step already judged. Writes the score (none keeps the one the
+-- row has) and marks the row sent; text, status and verdict stay. Writes
+-- nothing when the row is neither confirmed nor judged, its status, text or
+-- tags changed since the list read it (@listed_status, @listed_text,
+-- @listed_rich_text), it is locked, or @assignment_id (the step's task)
+-- already sent it. The guard on people's text is UpdateTranslationPredict's.
+UPDATE translations
+SET qe_note = COALESCE(sqlc.narg('qe_note')::text, qe_note),
+    ai_sent_step_id = @assignment_id, updated_at = now()
+WHERE id = @id
+  AND (status <> 'needs_review' OR predict_outcome IS NOT NULL)
+  AND status = @listed_status
+  AND NOT locked
+  AND ((edited_by IS NULL AND NOT origin_edited) OR @scope_takes_human::bool)
+  AND active_text IS NOT DISTINCT FROM sqlc.narg('listed_text')::text
+  AND active_rich_text IS NOT DISTINCT FROM sqlc.narg('listed_rich_text')::text
+  AND ai_sent_step_id IS DISTINCT FROM @assignment_id
+RETURNING id;
 
 -- name: UpdateTranslationHuman :one
 -- Optimistic locking: if @expected_updated_at is non-null, the row only
@@ -144,6 +192,9 @@ RETURNING *;
 -- confirmed_via: NULL means a person confirmed ('user'); the assistant's
 -- confirm passes 'assistant', which keeps the row out of TM write-back.
 --
+-- @lock also locks the row: pre-translation's clean exact match whose type
+-- the job's step locks. Every other caller passes false.
+--
 -- A row another user holds (a live translation_holds row) is not written:
 -- zero rows, like a version mismatch. The writer is @actor_id, else
 -- @edited_by: the TM exact-match confirm records no editor but passes the
@@ -151,9 +202,11 @@ RETURNING *;
 -- blocked by any live hold.
 UPDATE translations
 SET step_edited = step_edited OR active_text IS DISTINCT FROM @human_text,
+    origin_edited = origin_edited OR (origin IS NOT NULL AND active_text IS DISTINCT FROM @human_text),
     qe_note     = CASE WHEN active_text IS DISTINCT FROM @human_text THEN NULL ELSE qe_note END,
     active_text = @human_text, active_rich_text = @human_rich_text,
     status = 'approved',
+    locked = locked OR @lock::bool,
     confirmed_via = COALESCE(sqlc.narg('confirmed_via')::text, 'user'),
     editing_time_ms = editing_time_ms + @delta_editing_time_ms,
     edit_distance = @edit_distance,
@@ -185,11 +238,12 @@ RETURNING *;
 -- nothing, whatever the lock or version.
 UPDATE translations
 SET step_edited = step_edited OR active_text IS DISTINCT FROM @human_text,
+    origin_edited = origin_edited OR (origin IS NOT NULL AND active_text IS DISTINCT FROM @human_text),
     qe_note     = CASE WHEN active_text IS DISTINCT FROM @human_text THEN NULL ELSE qe_note END,
     active_text = @human_text, active_rich_text = @human_rich_text,
     status = 'needs_review',
-    -- A draft is never locked: a locked segment is always approved. Only
-    -- find and replace with "Include locked" (owner/admin) drafts one.
+    -- A person's draft is never locked. Only find and replace with "Include
+    -- locked" (owner/admin) drafts a locked segment, and that unlocks it.
     locked = false,
     editing_time_ms = editing_time_ms + @delta_editing_time_ms,
     edited_by = @edited_by,
@@ -206,9 +260,36 @@ RETURNING *;
 -- approves the segment.
 UPDATE translations SET locked = TRUE, updated_at = now() WHERE id = $1;
 
+-- name: GetPretranslateStepScope :one
+-- Internal: the caller resolved @file_id tenant-scoped. The scope (stepdef.Scope)
+-- pre-translation of a file + target language follows: the job's current
+-- step's, else the job's first step's (its steps are its tasks: a step can run
+-- for some target languages only), else the first step of the project's
+-- workflow (a job with no tasks yet), else the default first-step scope.
+SELECT COALESCE(
+    (SELECT ws.scope FROM jobs j
+     JOIN job_step_assignments jsa ON jsa.job_id = j.id AND jsa.status = 'in_progress'
+     JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
+     WHERE j.file_id = @file_id AND j.target_language = @target_language
+     LIMIT 1),
+    (SELECT ws.scope FROM jobs j
+     JOIN job_step_assignments jsa ON jsa.job_id = j.id
+     JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
+     WHERE j.file_id = @file_id AND j.target_language = @target_language
+     ORDER BY ws.step_order
+     LIMIT 1),
+    (SELECT ws.scope FROM files f
+     JOIN projects p ON p.id = f.project_id
+     JOIN workflow_steps ws ON ws.settings_profile_id = p.settings_profile_id
+     WHERE f.id = @file_id
+     ORDER BY ws.step_order
+     LIMIT 1),
+    step_scope_default('human', true))::jsonb AS scope;
+
 -- name: UnlockTranslation :exec
 -- Internal: bypasses tenant isolation. Callers MUST verify ownership first
--- (GetTranslationInFileTenant in HandleUnlock). Unlocking keeps the status.
+-- (GetTranslationInFileTenant in HandleUnlock), and unlock through
+-- translation.Service.UnlockOne, which marks the job. Unlocking keeps the status.
 UPDATE translations SET locked = FALSE, updated_at = now() WHERE id = $1;
 
 -- name: ListJobTranslationsByIDs :many
@@ -218,11 +299,13 @@ UPDATE translations SET locked = FALSE, updated_at = now() WHERE id = $1;
 -- simply not returned. held_by_other: a user other than @actor_id holds the
 -- row now (any holder when the actor is NULL). machine_approved: the text is
 -- the one an AI verdict approved and no person has touched it (an earlier
--- step's auto-approval that the step advance took back).
+-- step's auto-approval that the step advance took back). outside_part: the
+-- row is in no open part of @part_actor on a split task (NULL: no limit).
 SELECT t.id, t.locked, t.status, t.active_text, t.active_rich_text, t.updated_at,
-       s.source_text, s.source_rich_text,
+       s.source_text, s.source_rich_text, s.max_length,
        translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint) AS held_by_other,
-       COALESCE(t.edited_by IS NULL AND t.predict_outcome IN ('approved', 'ape_approved'), false)::bool AS machine_approved
+       COALESCE(t.edited_by IS NULL AND t.predict_outcome IN ('approved', 'ape_approved'), false)::bool AS machine_approved,
+       translation_outside_part(t.id, sqlc.narg('part_actor')::bigint)::bool AS outside_part
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 WHERE s.file_id = @file_id
@@ -243,6 +326,19 @@ WHERE t.id = i.id
   AND NOT t.locked
 RETURNING t.id;
 
+-- name: MarkJobsPersonWrite :exec
+-- Internal: the caller resolved @translation_ids tenant-scoped. Marks the jobs
+-- of the rows as written by a person, for a write that leaves no other mark on
+-- them (a lock, an unlock, a bulk confirm of machine-approved rows): the
+-- machine-only sweep keeps the project of a marked job.
+UPDATE jobs j
+SET person_write_at = now()
+FROM translations t
+JOIN segments s ON s.id = t.segment_id
+WHERE t.id = ANY(@translation_ids::bigint[])
+  AND j.file_id = s.file_id
+  AND j.target_language = t.target_language;
+
 -- name: UnlockJobTranslations :many
 -- Unlocks the rows of @ids in the job's file + target language (tenant scope
 -- as in ListJobTranslationsByIDs). Rows already unlocked are left alone and
@@ -258,7 +354,8 @@ RETURNING id;
 -- name: ListJobUnconfirmedTranslationIDs :many
 -- The job's segments that have a translation and are not approved or
 -- auto-approved, in file order: what "Approve all" in the Complete step
--- dialog confirms. Locked rows are always approved, so none come back. The
+-- dialog confirms. Locked rows are left out: a bilingual file can import one
+-- locked but unconfirmed, and it stays as it is until someone unlocks it. The
 -- caller resolved @file_id tenant-scoped.
 SELECT t.id
 FROM translations t
@@ -266,13 +363,13 @@ JOIN segments s ON s.id = t.segment_id
 WHERE s.file_id = @file_id
   AND t.target_language = @target_language
   AND t.status = 'needs_review'
-  AND coalesce(t.active_text, '') <> ''
+  AND t.active_text IS NOT NULL
   AND NOT t.locked
 ORDER BY s.position, s.sub_position;
 
 -- name: LockApproveTranslations :many
 -- Locks the rows of @ids in the file + target language and approves them:
--- a locked segment is always Approved or Auto-approved. The caller resolved
+-- a segment a person locks is Approved or Auto-approved. The caller resolved
 -- @file_id tenant-scoped. Empty and already-locked rows are left alone and
 -- not returned.
 -- Auto-approved keeps its status and confirmed_via, and a machine-approved row
@@ -300,7 +397,7 @@ FROM (
       AND t2.target_language = @target_language
       AND t2.id = ANY(@ids::bigint[])
       AND NOT t2.locked
-      AND coalesce(t2.active_text, '') <> ''
+      AND t2.active_text IS NOT NULL
       AND (NOT @skip_held::bool OR NOT translation_held_by_other(t2.id, sqlc.narg('actor_id')::bigint))
     FOR UPDATE OF t2
 ) p
@@ -324,7 +421,7 @@ INSERT INTO translation_history (
     text, rich_text,
     created_by, tm_id, tm_entry_id, mt_engine_id, ai_engine_id,
     tm_match_percent, edit_distance, editing_time_ms, job_step_assignment_id,
-    details
+    vendor_tenant_id, details
 ) VALUES (
     @translation_id, @kind,
     sqlc.narg('text')::text,
@@ -338,23 +435,24 @@ INSERT INTO translation_history (
     sqlc.narg('edit_distance')::int,
     sqlc.narg('editing_time_ms')::bigint,
     sqlc.narg('job_step_assignment_id')::bigint,
+    sqlc.narg('vendor_tenant_id')::bigint,
     COALESCE(sqlc.narg('details')::jsonb, '{}'::jsonb)
 ) RETURNING *;
 
 -- name: InsertClearedHistoryBatch :exec
 -- One text-less `cleared` event per id, the same row a single-segment clear
 -- writes. Internal: the caller resolved @translation_ids tenant-scoped.
-INSERT INTO translation_history (translation_id, kind, created_by, details)
-SELECT unnest(@translation_ids::bigint[]), 'cleared', @created_by::bigint, '{}'::jsonb;
+INSERT INTO translation_history (translation_id, kind, created_by, vendor_tenant_id, details)
+SELECT unnest(@translation_ids::bigint[]), 'cleared', @created_by::bigint, sqlc.narg('vendor_tenant_id')::bigint, '{}'::jsonb;
 
 -- name: InsertPropagationHistoryBatch :exec
 -- One `propagation` event per sibling a propagation wrote, all with the same
 -- text and the same source translation in @details. Internal: the ids are
 -- rows PropagateTranslation just returned for a tenant-scoped scope.
-INSERT INTO translation_history (translation_id, kind, text, rich_text, created_by, details)
+INSERT INTO translation_history (translation_id, kind, text, rich_text, created_by, vendor_tenant_id, details)
 SELECT unnest(@translation_ids::bigint[]), 'propagation',
        sqlc.narg('text')::text, sqlc.narg('rich_text')::text, sqlc.narg('created_by')::bigint,
-       @details::jsonb;
+       sqlc.narg('vendor_tenant_id')::bigint, @details::jsonb;
 
 -- name: ListTranslationHistory :many
 -- Internal: translation_history has no tenant_id (it hangs off translations),
@@ -366,14 +464,49 @@ SELECT unnest(@translation_ids::bigint[]), 'propagation',
 -- timestamp. LEFT joins throughout — every provenance FK is ON DELETE SET
 -- NULL, so an INNER join would drop whole events.
 SELECT th.id, th.kind, th.text, th.rich_text, th.created_at,
-       th.tm_match_percent, th.edit_distance, th.details,
-       th.created_by, u.name AS created_by_name, u.email AS created_by_email,
+       th.tm_match_percent, th.edit_distance,
+       -- An email only with @show_emails and only for a member of @tenant_id
+       -- (ue). A row written for a vendor names the vendor org
+       -- (created_by_vendor_name) and never the person, except to that
+       -- vendor's own people (@viewer_vendor_id); the reviewer a vendor
+       -- member's review-file import names is dropped from details likewise.
+       -- A join's `undo` (the rows it changed, for its undo) is never sent.
+       ((CASE WHEN th.vendor_tenant_id IS NULL OR th.vendor_tenant_id = sqlc.narg('viewer_vendor_id')::bigint
+            THEN th.details ELSE th.details - 'reviewer' END) - 'undo')::jsonb AS details,
+       th.created_by, u.name AS created_by_name, ue.email AS created_by_email,
+       hv.name AS created_by_vendor_name,
        e.name AS mt_engine_name,
        tc.name AS tm_name,
        th.job_step_assignment_id,
-       ws.name AS step_name
+       ws.name AS step_name,
+       -- A join its undo can still take back, by the rules of GetJoinUndo:
+       -- the row has not changed since, the job's step in progress is the
+       -- one of the join, no step round started or ended on the row after
+       -- it, and it is under 30 days old (the newest-event rule is the
+       -- caller's, which sees the order).
+       (th.kind = 'joined'
+        AND EXISTS (SELECT 1 FROM translations jt
+               WHERE jt.id = th.translation_id
+                 AND jt.updated_at = (th.details->'undo'->>'version')::timestamptz
+                 AND th.created_at > now() - interval '30 days'
+                 AND th.job_step_assignment_id IS NOT DISTINCT FROM (
+                     SELECT jsa.id FROM job_step_assignments jsa
+                     JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
+                     JOIN jobs j ON j.id = jsa.job_id
+                     JOIN segments js ON js.file_id = j.file_id
+                     WHERE js.id = jt.segment_id AND j.target_language = jt.target_language
+                       AND jsa.status = 'in_progress'
+                     ORDER BY ws.step_order LIMIT 1)
+                 AND NOT EXISTS (SELECT 1 FROM translation_step_statuses ss
+                                 WHERE ss.translation_id = th.translation_id
+                                   AND GREATEST(ss.started_at, ss.ended_at) > th.created_at)))::bool AS undoable
 FROM translation_history th
 LEFT JOIN users u                  ON u.id   = th.created_by
+  AND (th.vendor_tenant_id IS NULL OR th.vendor_tenant_id = sqlc.narg('viewer_vendor_id')::bigint)
+LEFT JOIN users ue                 ON ue.id  = th.created_by AND @show_emails::bool AND th.vendor_tenant_id IS NULL
+  AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = th.created_by AND m.tenant_id = @tenant_id)
+LEFT JOIN tenants hv               ON hv.id  = th.vendor_tenant_id
+  AND th.vendor_tenant_id IS DISTINCT FROM sqlc.narg('viewer_vendor_id')::bigint
 LEFT JOIN mt_engines e             ON e.id   = th.mt_engine_id AND e.deleted_at IS NULL
 LEFT JOIN tm_collections tc        ON tc.id  = th.tm_id
 LEFT JOIN job_step_assignments jsa ON jsa.id = th.job_step_assignment_id
@@ -392,19 +525,24 @@ LIMIT 100;
 --
 -- Newest first, skipping `cleared` (text IS NULL). For a first human edit this
 -- is the machine output, which is what post-edit effort means; for a reviewer's
--- edit it is the translator's version.
+-- edit it is the translator's version. History a join moved in from another
+-- row (`details.translation_id` names that row) is that row's text, never
+-- this one's.
 SELECT text FROM translation_history
 WHERE translation_id = @translation_id AND text IS NOT NULL
+  AND COALESCE((details->>'translation_id')::bigint, translation_id) = translation_id
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
 
 -- name: ListLatestHistoryTexts :many
 -- Internal: the caller resolved @ids tenant-scoped (a job's rows).
 -- GetLatestHistoryTextForTranslation for many rows: each row's newest history
--- text, skipping `cleared`. A row with no history text is not returned.
+-- text, skipping `cleared` and history moved in from another row. A row with
+-- no history text is not returned.
 SELECT DISTINCT ON (translation_id) translation_id, text::text AS text
 FROM translation_history
 WHERE translation_id = ANY(@ids::bigint[]) AND text IS NOT NULL
+  AND COALESCE((details->>'translation_id')::bigint, translation_id) = translation_id
 ORDER BY translation_id, created_at DESC, id DESC;
 
 -- name: ConfirmTranslationsHuman :many
@@ -415,6 +553,7 @@ ORDER BY translation_id, created_at DESC, id DESC;
 -- rich text.
 UPDATE translations t
 SET step_edited      = t.step_edited OR t.active_text IS DISTINCT FROM i.text,
+    origin_edited    = t.origin_edited OR (t.origin IS NOT NULL AND t.active_text IS DISTINCT FROM i.text),
     qe_note          = CASE WHEN t.active_text IS DISTINCT FROM i.text THEN NULL ELSE t.qe_note END,
     active_text      = i.text,
     active_rich_text = CASE WHEN i.has_rich THEN i.rich_text END,
@@ -442,13 +581,15 @@ RETURNING t.id;
 -- its rich text and edit distance, or `approved` with none of them when the
 -- confirm left the text as it was. No editing time is recorded (0).
 INSERT INTO translation_history (translation_id, kind, text, rich_text, created_by,
-                                 edit_distance, editing_time_ms, job_step_assignment_id, details)
+                                 edit_distance, editing_time_ms, job_step_assignment_id,
+                                 vendor_tenant_id, details)
 SELECT i.id, i.kind::translation_history_kind,
        CASE WHEN i.kind = 'human' THEN i.text END,
        CASE WHEN i.kind = 'human' AND i.has_rich THEN i.rich_text END,
        @created_by::bigint,
        CASE WHEN i.kind = 'human' THEN i.edit_distance END,
-       0, sqlc.narg('job_step_assignment_id')::bigint, '{}'::jsonb
+       0, sqlc.narg('job_step_assignment_id')::bigint,
+       sqlc.narg('vendor_tenant_id')::bigint, '{}'::jsonb
 FROM (
     SELECT unnest(@ids::bigint[])         AS id,
            unnest(@kinds::text[])         AS kind,
@@ -469,6 +610,9 @@ FROM (
 UPDATE translations
 SET origin           = @origin,
     tm_match_percent = sqlc.narg('tm_match_percent')::smallint,
+    tm_placeables_replaced = sqlc.narg('tm_placeables_replaced')::smallint,
+    match_from_file  = false,
+    origin_edited    = false,
     updated_at       = now()
 WHERE id = @id;
 
@@ -481,8 +625,12 @@ SET status = 'needs_review',
     active_rich_text = NULL,
     origin = NULL,
     tm_match_percent = NULL,
+    tm_placeables_replaced = NULL,
+    match_from_file = false,
+    origin_edited = false,
     in_flight_phase = NULL,
     predict_outcome = NULL,
+    ai_sent_step_id = NULL,
     qe_note = NULL,
     editing_time_ms = 0,
     edit_distance = 0,
@@ -509,8 +657,12 @@ SET status = 'needs_review',
     active_rich_text = NULL,
     origin = NULL,
     tm_match_percent = NULL,
+    tm_placeables_replaced = NULL,
+    match_from_file = false,
+    origin_edited = false,
     in_flight_phase = NULL,
     predict_outcome = NULL,
+    ai_sent_step_id = NULL,
     qe_note = NULL,
     editing_time_ms = 0,
     edit_distance = 0,
@@ -552,8 +704,12 @@ SET status = 'needs_review',
     active_rich_text = NULL,
     origin = NULL,
     tm_match_percent = NULL,
+    tm_placeables_replaced = NULL,
+    match_from_file = false,
+    origin_edited = false,
     in_flight_phase = NULL,
     predict_outcome = NULL,
+    ai_sent_step_id = NULL,
     qe_note = NULL,
     editing_time_ms = 0,
     edit_distance = 0,
@@ -613,6 +769,7 @@ SET active_text = $2,
 WHERE id = $1
   AND status = 'needs_review'
   AND edited_by IS NULL
+  AND NOT origin_edited
   AND predict_outcome IS NULL
   AND locked = false
   AND NOT translation_held_by_other(translations.id, sqlc.narg('actor_id')::bigint)
@@ -630,12 +787,14 @@ RETURNING *;
 -- patch each sibling in its cache, so a sibling activated right after starts
 -- from the fresh updated_at instead of a stale one that 409s on save.
 --
--- A sibling a user other than @actor_id holds is skipped, like a locked one.
+-- A sibling a user other than @actor_id holds is skipped, like a locked one,
+-- and so is one outside the open parts of @part_actor on a split task.
 -- The siblings are locked in id order, the order a counts recount locks them.
 -- The md5 test lets idx_segments_file_source_md5 find them; the plain
 -- equality keeps the match exact.
 UPDATE translations
 SET step_edited      = step_edited OR active_text IS DISTINCT FROM @human_text,
+    origin_edited    = origin_edited OR (origin IS NOT NULL AND active_text IS DISTINCT FROM @human_text),
     qe_note          = CASE WHEN active_text IS DISTINCT FROM @human_text THEN NULL ELSE qe_note END,
     active_text      = @human_text,
     active_rich_text = @human_rich_text,
@@ -643,6 +802,7 @@ SET step_edited      = step_edited OR active_text IS DISTINCT FROM @human_text,
     updated_at       = now()
 WHERE locked = false
   AND NOT translation_held_by_other(translations.id, sqlc.narg('actor_id')::bigint)
+  AND NOT translation_outside_part(translations.id, sqlc.narg('part_actor')::bigint)
   AND id IN (
     SELECT t.id FROM translations t
     JOIN segments s ON s.id = t.segment_id
@@ -660,7 +820,7 @@ RETURNING *;
 -- name: CountPropagationTargets :one
 -- The unlocked same-source siblings PropagateTranslation sees: `targets` it
 -- would write, and `held` it skips because a user other than @actor_id holds
--- them.
+-- them. Siblings outside the open parts of @part_actor are not counted.
 SELECT count(*) FILTER (WHERE NOT translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint))::int AS targets,
        count(*) FILTER (WHERE translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint))::int     AS held
 FROM translations t
@@ -670,22 +830,62 @@ WHERE s.file_id = ANY(@file_ids::bigint[])
   AND s.source_text = @source_text::text
   AND t.target_language = @target_language
   AND t.id != @exclude_id
-  AND t.locked = false;
+  AND t.locked = false
+  AND NOT translation_outside_part(t.id, sqlc.narg('part_actor')::bigint);
 
 -- name: ListUntranslatedByFile :many
 -- 'untranslated' is the derived state `active_text IS NULL`: an untranslated
 -- row sits at the needs_review default with no text written. Locked rows are
--- never pre-translated. @ids narrows it to a selection; NULL = every row.
+-- never pre-translated, nor a tag-only segment (source_text ''), which has
+-- nothing to translate. @ids narrows it to a selection; NULL = every row.
 -- held_by_other: a user other than @actor_id (the user who ran the phase;
 -- NULL = any user) has the row open; the phase skips and counts it.
+-- @max_rows: at most that many rows; NULL = all of them.
 SELECT t.id, t.segment_id, t.target_language, s.source_text, s.source_rich_text,
-       translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint) AS held_by_other
+       translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint) AS held_by_other,
+       s.word_count
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 WHERE s.file_id = @file_id AND t.target_language = @target_language
   AND t.active_text IS NULL AND t.locked = false
+  AND s.source_text <> ''
   AND (sqlc.narg('ids')::bigint[] IS NULL OR t.id = ANY(sqlc.narg('ids')::bigint[]))
-ORDER BY s.position, s.sub_position;
+ORDER BY s.position, s.sub_position
+LIMIT sqlc.narg('max_rows')::int;
+
+-- name: CopyTagOnlyTargets :execrows
+-- A tag-only segment (source_text '', inline tags in source_rich_text) has
+-- no text to translate: its target is its source tags. Every untranslated,
+-- unlocked tag-only row of one job (file + language) gets them, as a draft
+-- with origin file_import and a file_import history row; the upload and
+-- pre-translation both call it (pipeline.CopyTagOnlyTargets). @ids narrows
+-- it to a selection; NULL = every row. A row a user other than @actor_id
+-- holds is left alone. @locked_segment_ids: the segments whose row the
+-- uploaded file locks. Internal: the caller resolved @file_id tenant-scoped.
+WITH stamped AS (
+    UPDATE translations t
+    SET active_text      = '',
+        active_rich_text = s.source_rich_text,
+        status           = 'needs_review',
+        origin           = 'file_import',
+        tm_match_percent = NULL,
+        tm_placeables_replaced = NULL,
+        match_from_file  = false,
+        origin_edited    = false,
+        locked           = coalesce(s.id = ANY(@locked_segment_ids::bigint[]), false),
+        updated_at       = now()
+    FROM segments s
+    WHERE s.id = t.segment_id
+      AND s.file_id = @file_id AND t.target_language = @target_language
+      AND s.source_text = '' AND coalesce(s.source_rich_text, '') <> ''
+      AND t.active_text IS NULL AND NOT t.locked
+      AND (sqlc.narg('ids')::bigint[] IS NULL OR t.id = ANY(sqlc.narg('ids')::bigint[]))
+      AND NOT translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint)
+    RETURNING t.id, t.active_rich_text
+)
+INSERT INTO translation_history (translation_id, kind, text, rich_text, created_by)
+SELECT stamped.id, 'file_import', '', stamped.active_rich_text, sqlc.narg('created_by')::bigint
+FROM stamped;
 
 -- name: ListSegmentSourcesByFile :many
 -- Every source text of one job (file + language), in document order. The TM
@@ -697,6 +897,31 @@ SELECT s.id, s."position", s.source_text
 FROM segments s
 JOIN translations t ON t.segment_id = s.id AND t.target_language = @target_language
 WHERE s.file_id = @file_id
+ORDER BY s."position", s.sub_position;
+
+-- name: ListJobDocumentContext :many
+-- One job (file + language) in document order, for an LLM prompt's document
+-- context: each segment's source, its current translation, and where that
+-- translation came from. text_from_origin is whether the text is still what the
+-- latest pre-translation (TM, MT, APE or import) wrote: origin stays as it was
+-- through human edits, so only then does it describe the text. A row marked
+-- origin_edited (a translator changed it after that fill, here or in the CAT
+-- tool that wrote an imported file) never has it. Loaded once per
+-- run, so a whole-file context costs one query however many batches it has.
+SELECT t.id AS translation_id, s."position", s.source_text, t.active_text,
+       t.origin, t.tm_match_percent, t.status, t.locked,
+       (t.active_text IS NOT NULL AND NOT t.origin_edited AND t.active_text IS NOT DISTINCT FROM (
+           SELECT th.text FROM translation_history th
+           WHERE th.translation_id = t.id
+             AND th.kind IN ('tm', 'mt', 'ape', 'file_import')
+           ORDER BY th.created_at DESC, th.id DESC
+           LIMIT 1
+       ))::boolean AS text_from_origin
+FROM segments s
+JOIN translations t ON t.segment_id = s.id AND t.target_language = @target_language
+JOIN files f ON f.id = s.file_id
+JOIN projects p ON p.id = f.project_id
+WHERE s.file_id = @file_id AND p.tenant_id = @tenant_id
 ORDER BY s."position", s.sub_position;
 
 -- name: GetSegmentNeighborSources :one
@@ -737,6 +962,7 @@ WHERE s.id = @segment_id;
 --   - predict-rejected needs_review — predict_outcome IS NOT NULL; excluded.
 --   - human-edited needs_review — edited_by IS NOT NULL; excluded.
 --   - locked — never pre-translated; excluded.
+--   - tag-only (source_text '') — nothing to match; excluded.
 -- @ids narrows it to a selection; NULL = every row. held_by_other as in
 -- ListUntranslatedByFile.
 SELECT t.id, t.segment_id, t.target_language, s.source_text, s.source_rich_text,
@@ -748,17 +974,19 @@ WHERE s.file_id = @file_id
   AND t.status = 'needs_review'
   AND t.predict_outcome IS NULL
   AND t.edited_by IS NULL
+  AND NOT t.origin_edited
   AND t.locked = false
+  AND s.source_text <> ''
   AND (sqlc.narg('ids')::bigint[] IS NULL OR t.id = ANY(sqlc.narg('ids')::bigint[]))
 ORDER BY s.position, s.sub_position;
 
 -- name: ListPreTranslatedByFile :many
--- Rows of one target language the Predict phase should score: MT/TM-filled,
--- with text, not yet predicted, not human-edited. Returns active_text.
--- 'pre_translated' is the derived state
--- `status='needs_review' AND origin IS NOT NULL AND edited_by IS NULL AND
--- predict_outcome IS NULL` — automation filled the text, predict hasn't run,
--- no human touched it.
+-- Rows of one target language an AI step should score, the ones
+-- ai_step_skip_reason keeps: with text, waiting for review, not yet predicted,
+-- not locked (a bilingual file can import a locked unconfirmed row), and of a
+-- type the step's @scope keeps (step_scope_type not in its exclude_types). A NULL scope is the default AI
+-- scope, which leaves out people's text: written, edited or confirmed by a
+-- person, or with no automation origin.
 -- source_rich_text + active_rich_text ride along so QE/APE can show the model
 -- the inline tags, and so the outcomes that leave the target alone can write
 -- the row's existing rich text back unchanged.
@@ -766,51 +994,86 @@ ORDER BY s.position, s.sub_position;
 -- uses to identify a segment to the model, so the number
 -- the model reads is the one the editor shows.
 -- @review_all (a step round that re-runs its AI after a rollback) takes every
--- unconfirmed, unlocked segment with text, people's text included.
+-- unconfirmed, unlocked segment with text, people's text included, whatever
+-- the scope.
 -- @every_translation (a comment-only review, which changes nothing) takes
--- every segment with text, whatever its status or lock.
+-- every segment with text, whatever its status, lock or scope. A tag-only
+-- segment (source_text '') never goes to an AI step.
+-- A scope whose "confirmed" is score or rewrite also takes the confirmed
+-- (approved or auto-approved) rows @assignment_id (the step's task) has not
+-- sent yet, whatever an earlier step's verdict.
+-- @max_rows: at most that many rows; NULL = all of them.
 SELECT t.id, t.segment_id, t.target_language, s.source_text, s.source_rich_text,
-       t.active_text, t.active_rich_text, s.position, t.origin
+       t.active_text, t.active_rich_text, s.position, t.origin, s.max_length, s.word_count, t.status,
+       (t.predict_outcome IS NOT NULL)::bool AS judged
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 WHERE s.file_id = @file_id
   AND t.target_language = @target_language
-  AND t.active_text IS NOT NULL
-  AND (
-    (@every_translation::bool AND t.active_text <> '')
-    OR (
-      t.status = 'needs_review'
-      AND t.predict_outcome IS NULL
-      AND (
-        (t.origin IS NOT NULL AND t.edited_by IS NULL)
-        OR (@review_all::bool AND NOT t.locked AND coalesce(t.active_text, '') <> '')
-      )
-    )
-  )
-ORDER BY s.position, s.sub_position;
+  AND ai_step_skip_reason(s.source_text, t.active_text, t.status::text, t.predict_outcome IS NOT NULL, t.locked,
+        step_scope_type(t.origin::text, t.tm_match_percent, t.origin_edited, t.edited_by, t.active_text, t.match_from_file),
+        sqlc.narg('scope')::jsonb, @review_all::bool, @every_translation::bool,
+        COALESCE(t.ai_sent_step_id = sqlc.narg('assignment_id')::bigint, false)) IS NULL
+ORDER BY s.position, s.sub_position
+LIMIT sqlc.narg('max_rows')::int;
+
+-- name: CountAIStepSkipsByFile :many
+-- Internal: caller resolved the file from a tenant-checked job. The rows of one
+-- target language an AI step run leaves out, per reason (ai_step_skip_reason)
+-- and scope type; the same arguments as ListPreTranslatedByFile.
+SELECT r.reason::text AS reason, r.scope_type::text AS scope_type, count(*)::int AS count
+FROM (
+    SELECT ai_step_skip_reason(s.source_text, t.active_text, t.status::text, t.predict_outcome IS NOT NULL, t.locked,
+               x.scope_type, sqlc.narg('scope')::jsonb, @review_all::bool, @every_translation::bool,
+               COALESCE(t.ai_sent_step_id = sqlc.narg('assignment_id')::bigint, false)) AS reason,
+           x.scope_type
+    FROM translations t
+    JOIN segments s ON s.id = t.segment_id
+    CROSS JOIN LATERAL (SELECT step_scope_type(t.origin::text, t.tm_match_percent, t.origin_edited, t.edited_by,
+                                               t.active_text, t.match_from_file) AS scope_type) x
+    WHERE s.file_id = @file_id
+      AND t.target_language = @target_language
+) r
+WHERE r.reason IS NOT NULL
+GROUP BY 1, 2
+ORDER BY 1, 2;
 
 -- name: ListApprovedForExport :many
 -- Every row of one job, in document order. The pieces of a split carry the
 -- original key they rebuild (export_key), with their gap and chip base.
+-- status_from_file: a bilingual import read the file's own status for this
+-- row, so an export may write it back in full. origin_edited: a person
+-- changed the text after its TM or MT fill. confirmed_via says who approved
+-- it, for the approval marker an XLIFF export writes. origin and
+-- tm_match_percent are the fill, which an SDLXLIFF export writes unless
+-- match_from_file says the file recorded it. match_from_file is also true
+-- when the row's latest fill event (file_import, tm, mt, ape) is the file
+-- import.
 SELECT t.id, t.segment_id, t.target_language, s.source_text, s.segment_key,
        t.active_text, t.active_rich_text, t.status, s.source_rich_text,
-       s.export_key, s.gap_before, s.chip_base
+       s.export_key, s.gap_before, s.chip_base, t.locked, t.status_from_file,
+       t.origin_edited, t.confirmed_via, t.origin, t.tm_match_percent,
+       (t.match_from_file OR COALESCE((
+           SELECT h.kind = 'file_import' FROM translation_history h
+           WHERE h.translation_id = t.id AND h.kind IN ('file_import', 'tm', 'mt', 'ape')
+           ORDER BY h.created_at DESC, h.id DESC LIMIT 1), false))::boolean AS match_from_file
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 WHERE s.file_id = $1 AND t.target_language = $2
 ORDER BY s.position, s.sub_position;
 
 -- name: ListAllForBilingualExport :many
--- Bilingual XLIFF export: every row of the job (file + language), untranslated
--- ones too, with its source rich text, the translation, its lock and status, and its pre-translation
--- lineage (origin + TM score).
+-- Bilingual XLIFF and review-file export: every row of the job (file + language), untranslated
+-- ones too, with its source rich text, the translation, its lock, status and
+-- who confirmed it, and its pre-translation lineage (origin, TM score, and
+-- whether the text was edited since).
 -- For a TM pre-translation, match_* is the TM unit that was matched, taken
 -- from the latest `tm` history event. It is NULL when that unit or its
 -- collection is gone, or the collection belongs to another tenant.
 -- The caller checks file ownership (GetFileTenant) first.
-SELECT s.id AS segment_id, s.segment_key, s.source_text, s.source_rich_text, s.position,
-       t.active_text, t.active_rich_text,
-       t.status, t.locked, t.origin, t.tm_match_percent,
+SELECT s.id AS segment_id, s.segment_key, s.source_text, s.source_rich_text, s.position, s.sub_position,
+       t.id AS translation_id, t.active_text, t.active_rich_text,
+       t.status, t.locked, t.confirmed_via, t.origin, t.tm_match_percent, t.origin_edited,
        mtu.source_text AS match_source_text, mtu.target_text AS match_target_text
 FROM segments s
 JOIN translations t ON t.segment_id = s.id AND t.target_language = @target_language
@@ -835,8 +1098,9 @@ ORDER BY s.position, s.sub_position;
 -- inline tag chips on the TM side.
 -- The status='approved' filter guarantees a human-confirmed target, so
 -- `active_text IS NOT NULL` is the only text check needed.
--- Assistant-confirmed rows (confirmed_via = 'assistant') are excluded: they
--- never reach TM.
+-- Rows confirmed by the assistant or imported as confirmed from a bilingual
+-- file (confirmed_via other than 'user') are excluded: they never reach TM,
+-- and so are tag-only segments (source_text ''): a TM entry needs a source.
 SELECT t.id, t.segment_id, t.target_language, s.source_text, s.source_rich_text,
        t.active_text, t.active_rich_text
 FROM translations t
@@ -844,12 +1108,14 @@ JOIN segments s ON s.id = t.segment_id
 WHERE s.file_id = $1 AND t.target_language = $2
   AND t.status = 'approved' AND t.active_text IS NOT NULL
   AND t.confirmed_via = 'user'
+  AND s.source_text <> ''
 ORDER BY s.position, s.sub_position;
 
 -- name: ListApprovedForTMByIDs :many
 -- The listed translations of the tenant that may go to the TM, with what the
 -- write needs: human-approved (status='approved', confirmed by a user, never
--- auto_approved or assistant-confirmed) and with text. Others are left out.
+-- auto_approved or assistant-confirmed), with text, and not tag-only (source_text
+-- ''). Others are left out.
 SELECT t.id, t.segment_id, t.target_language, s.file_id, s.source_text, s.source_rich_text,
        t.active_text, t.active_rich_text,
        p.id AS project_id, p.source_language AS project_source_language, p.settings_profile_id
@@ -860,136 +1126,20 @@ JOIN projects p ON p.id = f.project_id
 WHERE t.id = ANY(@ids::bigint[]) AND p.tenant_id = @tenant_id AND p.deleted_at IS NULL
   AND t.status = 'approved' AND t.active_text IS NOT NULL
   AND t.confirmed_via = 'user'
+  AND s.source_text <> ''
 ORDER BY s.file_id, t.target_language, s.position, s.sub_position;
 
--- name: GetJobAnalysis :many
--- Bands compute from the new `origin` column (sticky
--- automation lineage) + `tm_match_percent` (integer 0..101). The 101 slot
--- is reserved for ICE (in-context exact) and currently rolls
--- into the '100' band — a distinct ICE band ships with the ICE feature.
-SELECT
-    COALESCE(t.origin::text, 'unknown') AS origin,
-    COALESCE(t.predict_outcome::text, 'none') AS predict_outcome,
-    CASE
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN '100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 95  THEN '95-99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN '85-94'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 75  THEN '75-84'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 50  THEN '50-74'
-        WHEN t.origin = 'tm' AND t.tm_match_percent IS NOT NULL AND t.tm_match_percent < 50 THEN 'below-50'
-        ELSE 'no-match'
-    END AS match_band,
-    COUNT(*)::int AS segment_count,
-    COALESCE(SUM(s.word_count), 0)::int AS word_count,
-    COALESCE(SUM(length(s.source_text)), 0)::int AS char_count
-FROM translations t
-JOIN segments s ON s.id = t.segment_id
-WHERE s.file_id = $1 AND t.target_language = $2
-GROUP BY t.origin, t.predict_outcome,
-    CASE
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN '100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 95  THEN '95-99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN '85-94'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 75  THEN '75-84'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 50  THEN '50-74'
-        WHEN t.origin = 'tm' AND t.tm_match_percent IS NOT NULL AND t.tm_match_percent < 50 THEN 'below-50'
-        ELSE 'no-match'
-    END;
-
--- name: GetProjectAnalysis :many
--- Same band logic as GetJobAnalysis, project-scoped.
-SELECT
-    t.target_language,
-    COALESCE(t.origin::text, 'unknown') AS origin,
-    COALESCE(t.predict_outcome::text, 'none') AS predict_outcome,
-    CASE
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN '100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 95  THEN '95-99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN '85-94'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 75  THEN '75-84'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 50  THEN '50-74'
-        WHEN t.origin = 'tm' AND t.tm_match_percent IS NOT NULL AND t.tm_match_percent < 50 THEN 'below-50'
-        ELSE 'no-match'
-    END AS match_band,
-    COUNT(*)::int AS segment_count,
-    COALESCE(SUM(s.word_count), 0)::int AS word_count,
-    COALESCE(SUM(length(s.source_text)), 0)::int AS char_count
-FROM translations t
-JOIN segments s ON s.id = t.segment_id
-JOIN files f ON f.id = s.file_id
-WHERE f.project_id = $1
-GROUP BY t.target_language, t.origin, t.predict_outcome,
-    CASE
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN '100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 95  THEN '95-99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN '85-94'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 75  THEN '75-84'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 50  THEN '50-74'
-        WHEN t.origin = 'tm' AND t.tm_match_percent IS NOT NULL AND t.tm_match_percent < 50 THEN 'below-50'
-        ELSE 'no-match'
-    END;
-
--- name: GetProjectAnalysisByFile :many
--- Same band logic, per-file breakdown for the V2 surface.
-SELECT
-    s.file_id,
-    f.name AS file_name,
-    t.target_language,
-    COALESCE(t.origin::text, 'unknown') AS origin,
-    COALESCE(t.predict_outcome::text, 'none') AS predict_outcome,
-    CASE
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN '100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 95  THEN '95-99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN '85-94'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 75  THEN '75-84'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 50  THEN '50-74'
-        WHEN t.origin = 'tm' AND t.tm_match_percent IS NOT NULL AND t.tm_match_percent < 50 THEN 'below-50'
-        ELSE 'no-match'
-    END AS match_band,
-    COUNT(*)::int AS segment_count,
-    COALESCE(SUM(s.word_count), 0)::int AS word_count,
-    COALESCE(SUM(length(s.source_text)), 0)::int AS char_count
-FROM translations t
-JOIN segments s ON s.id = t.segment_id
-JOIN files f ON f.id = s.file_id
-WHERE f.project_id = $1
-GROUP BY s.file_id, f.name, t.target_language, t.origin, t.predict_outcome,
-    CASE
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN '100'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 95  THEN '95-99'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 85  THEN '85-94'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 75  THEN '75-84'
-        WHEN t.origin = 'tm' AND t.tm_match_percent >= 50  THEN '50-74'
-        WHEN t.origin = 'tm' AND t.tm_match_percent IS NOT NULL AND t.tm_match_percent < 50 THEN 'below-50'
-        ELSE 'no-match'
-    END;
-
--- name: GetProjectRepetitions :many
-WITH numbered AS (
-    SELECT
-        s.file_id,
-        t.target_language,
-        s.source_text,
-        s.word_count AS words,
-        length(s.source_text) AS chars,
-        ROW_NUMBER() OVER (
-            PARTITION BY t.target_language, s.source_text
-            ORDER BY s.file_id, s.position, s.sub_position
-        ) AS rn
-    FROM translations t
-    JOIN segments s ON s.id = t.segment_id
-    JOIN files f ON f.id = s.file_id
-    WHERE f.project_id = $1
-)
-SELECT
-    file_id,
-    target_language,
-    COUNT(*)::int AS segment_count,
-    COALESCE(SUM(words), 0)::int AS word_count,
-    COALESCE(SUM(chars), 0)::int AS char_count
-FROM numbered
-WHERE rn > 1
-GROUP BY file_id, target_language;
+-- name: ListTranslationsForTMSave :many
+-- Internal: callers pass a file they read with its tenant. The job's rows of a
+-- file + language (the segments that own a translation in that language, so
+-- another language's split rows are left out) with what the on-demand Save to
+-- TM sorts them by: status, who confirmed it, text.
+SELECT t.id, s.id AS segment_id, s.source_text, s.source_rich_text,
+       t.active_text, t.active_rich_text, t.status, t.confirmed_via
+FROM segments s
+JOIN translations t ON t.segment_id = s.id AND t.target_language = @target_language
+WHERE s.file_id = @file_id
+ORDER BY s.position, s.sub_position;
 
 -- name: GetTranslationFileID :one
 -- Vendor access gate: the file that owns a translation (via its segment). Used
@@ -1005,17 +1155,19 @@ WHERE t.id = @translation_id;
 -- must keep saying what it actually was.
 INSERT INTO ai_usage_events (
     tenant_id, ai_engine_id, ai_engine_name, purpose, provider, model,
-    project_id, job_id, input_tokens, output_tokens
+    project_id, job_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
 ) VALUES (
     @tenant_id, sqlc.narg('ai_engine_id')::bigint, @ai_engine_name, @purpose, @provider, @model,
-    sqlc.narg('project_id')::bigint, sqlc.narg('job_id')::bigint, @input_tokens, @output_tokens
+    sqlc.narg('project_id')::bigint, sqlc.narg('job_id')::bigint, @input_tokens, @output_tokens,
+    @cache_read_tokens, @cache_write_tokens
 );
 
 -- name: ListJobSegmentsPage :many
 -- Source + target for one job, filtered and cursor-paginated.
 --
 -- Serves the MCP segment tool and the customer API's segment list; the CAT
--- editor loads segments and translations separately. Tenant scoping is
+-- editor loads segments and translations separately. The rich text columns
+-- carry the inline tags, the only content of a tag-only segment. Tenant scoping is
 -- structural via files→projects.
 --
 -- Empty-string filters mean "no filter"; enums are compared as ::text so an
@@ -1037,7 +1189,9 @@ SELECT
     s.position       AS position,
     s.sub_position   AS sub_position,
     s.source_text    AS source_text,
+    s.source_rich_text AS source_rich_text,
     t.active_text    AS target_text,
+    t.active_rich_text AS target_rich_text,
     t.status         AS status,
     t.origin         AS origin,
     t.tm_match_percent AS tm_match_percent,
@@ -1148,3 +1302,17 @@ JOIN translation_step_statuses tss
 WHERE j.id = @job_id
   AND p.tenant_id = @tenant_id AND p.deleted_at IS NULL
   AND tss.start_predict_outcome IS NOT NULL;
+
+-- name: TranslationOutsidePart :one
+-- Internal: the caller resolved the translation tenant-scoped. Whether
+-- @part_actor may not write it: it is in none of their open parts of a task
+-- split into parts.
+SELECT translation_outside_part(@translation_id::bigint, sqlc.narg('part_actor')::bigint)::bool;
+
+-- name: ListTranslationsOutsidePart :many
+-- Internal: the caller resolves each id tenant-scoped on its own. The ids
+-- among @ids that @part_actor may not write: in none of their open parts of
+-- a task split into parts. One round trip for a whole batch.
+SELECT u.id::bigint AS id
+FROM unnest(@ids::bigint[]) AS u(id)
+WHERE translation_outside_part(u.id, sqlc.narg('part_actor')::bigint);

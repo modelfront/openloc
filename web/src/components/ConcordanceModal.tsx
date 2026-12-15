@@ -1,9 +1,11 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { concordanceSearch, type ConcordanceResult, type TermConcordanceResult } from '../api'
 import { highlightText } from '../lib/text-highlight'
+import { wholeWordRegex, type HighlightTerm } from '../lib/regex'
 import { TERM_STATUS_COLOR, termStatusLabel } from '../lib/term-status'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
+import { TMPendingChip, TMReversedChip } from '@/components/ui/chip-presets'
 import { Input } from '@/components/ui/input'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -35,6 +37,9 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
   // Always opens on TM; Terminology is a click away inside the modal.
   const [tab, setTab] = useState<ConcordanceTab>('tm')
   const [keepOpen, setKeepOpen] = useState(false)
+  // Off by default (substring search). The modal stays mounted between opens,
+  // so the choice holds for the editor session.
+  const [wholeWord, setWholeWord] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   // Single search path for both triggers: auto-search on open, and Search / Enter.
@@ -43,7 +48,9 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
   // response must not land last and overwrite what the user is now looking at.
   const searchSeq = useRef(0)
 
-  const runSearch = useCallback(async (raw: string) => {
+  // `whole` is passed explicitly when the toggle changes, before the new state
+  // reaches this callback.
+  const runSearch = useCallback(async (raw: string, whole: boolean = wholeWord) => {
     const term = raw.trim()
     if (!term) return
     // Say so rather than returning silently: without project context there is
@@ -58,7 +65,7 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
     setError(null)
     setLoading(true)
     try {
-      const data = await concordanceSearch(projectId, sourceLanguage, targetLanguage, term)
+      const data = await concordanceSearch(projectId, sourceLanguage, targetLanguage, term, { wholeWord: whole })
       if (seq !== searchSeq.current) return
       setTmResults(data.tm_matches ?? [])
       setTermResults(data.term_matches ?? [])
@@ -74,7 +81,7 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
     } finally {
       if (seq === searchSeq.current) setLoading(false)
     }
-  }, [projectId, sourceLanguage, targetLanguage])
+  }, [projectId, sourceLanguage, targetLanguage, wholeWord])
 
   // Latest-ref so the reset effect below can call runSearch without listing it
   // as a dependency: runSearch changes identity whenever projectId or a language
@@ -128,8 +135,17 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
     if (!keepOpen) onClose()
   }, [readOnly, onInsert, onClose, keepOpen])
 
-  // Same <mark> styling as the F&R inline highlights.
-  const highlightMatch = (text: string) => highlightText(text, query)
+  const handleWholeWordChange = (checked: boolean) => {
+    setWholeWord(checked)
+    // While a search is in flight, re-running bumps `searchSeq`, so the reply
+    // made with the other setting is dropped.
+    if (searched || loading) runSearch(query, checked)
+  }
+
+  // Same <mark> styling as the F&R inline highlights; in whole-word mode only
+  // the hits that made a row match are marked. Trimmed, as the search is.
+  const highlight: HighlightTerm = useMemo(() => (wholeWord ? wholeWordRegex(query.trim()) ?? '' : query), [wholeWord, query])
+  const highlightMatch = (text: string) => highlightText(text, highlight)
 
   const tmCount = tmResults.length
   const termCount = termResults.length
@@ -150,6 +166,7 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
             autoFocus
             className="flex-1"
           />
+          <CheckboxField size="compact" className="shrink-0" label="Whole words" checked={wholeWord} onChange={handleWholeWordChange} />
           <Button onClick={handleSearch} disabled={loading || !query.trim()}>
             {loading ? 'Searching...' : 'Search'}
           </Button>
@@ -199,17 +216,21 @@ export default function ConcordanceModal({ open, onClose, projectId, sourceLangu
                         <div>
                           <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5 uppercase">Source</p>
                           <p className="text-sm text-gray-700 dark:text-gray-300 wrap-anywhere">
-                            <SegmentText text={r.source_text} richText={r.source_rich_text} highlightTerm={query} />
+                            <SegmentText text={r.source_text} richText={r.source_rich_text} highlightTerm={highlight} />
                           </p>
                         </div>
                         <div>
                           <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5 uppercase">Target {!readOnly && <span className="text-primary opacity-0 group-hover:opacity-100 transition-opacity ml-1">click to insert</span>}{readOnly && <span className="text-gray-400 ml-1">🔒</span>}</p>
                           <p className="text-sm text-gray-700 dark:text-gray-300 select-text wrap-anywhere" onMouseDown={e => e.stopPropagation()}>
-                            <SegmentText text={r.target_text} richText={r.target_rich_text} highlightTerm={query} />
+                            <SegmentText text={r.target_text} richText={r.target_rich_text} highlightTerm={highlight} />
                           </p>
                         </div>
                       </div>
-                      <p className="text-[10px] text-gray-400 dark:text-gray-600 mt-1 wrap-anywhere">TM: {r.tm_name}</p>
+                      <p className="flex items-center gap-1.5 text-[10px] text-gray-400 dark:text-gray-600 mt-1 wrap-anywhere">
+                        TM: {r.tm_name}
+                        {r.status === 'pending' && <TMPendingChip />}
+                        {r.reversed && <TMReversedChip />}
+                      </p>
                     </div>
                   ))}
                 </div>
