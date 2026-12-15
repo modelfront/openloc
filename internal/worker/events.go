@@ -15,7 +15,7 @@ import (
 
 // emitJobPipelineEvent records a pipeline outcome for a job as a SYSTEM event
 // (nil actor — the human trigger was already recorded when the run was
-// requested; the triggering user's email rides in details for display).
+// requested; the triggering user's id, name and email ride in details).
 // Best-effort throughout, on a fresh short-lived context: failure paths often
 // run on an already-cancelled task context.
 //
@@ -44,6 +44,8 @@ func (h *Handler) emitJobPipelineEvent(taskCtx context.Context, tenantID, jobID 
 	details["file_name"] = file.Name
 	details["target_language"] = job.TargetLanguage
 	if triggeredBy != nil {
+		// The id names the user where a reader drops the name and email.
+		details["triggered_by_id"] = *triggeredBy
 		// GetUser is unscoped by design here: triggeredBy comes from a
 		// server-generated task payload (never a client), and the lookup only
 		// snapshots a name and email for display. The job/file lookups above are the

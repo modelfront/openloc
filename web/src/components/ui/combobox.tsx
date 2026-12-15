@@ -1,12 +1,15 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Plus, X } from 'lucide-react'
 import { useOnChange } from '@/hooks/useOnChange'
+import { useFitCount } from '@/hooks/useFitCount'
 
 import { Badge } from '@/components/ui/badge'
+import { TruncatedText } from '@/components/ui/truncated-text'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '@/components/ui/command'
 import { cn } from '@/lib/utils'
 import { controlBoxClasses, controlDisabledSelfClasses, controlFocusVisibleClasses, controlHeightClass, controlInvalidSelfClasses } from '@/components/ui/control-box'
+import { Hint } from '@/components/ui/tooltip'
 
 // Combobox — the one searchable select in the app, plus
 // MultiCombobox, its multi-select counterpart (chips in the field, toggle
@@ -41,6 +44,14 @@ export interface ComboboxOption {
    * short: it shares the field with the label.
    */
   chip?: ReactNode
+  /** What the trigger shows for this option instead of `chip`, when the full chip is too busy for a closed field. */
+  triggerChip?: ReactNode
+  /**
+   * A small grey line under the label, for a list whose rows need a few
+   * words each (how well a person fits a task). The row only: the closed
+   * field shows the label and the chip.
+   */
+  description?: string
   /** Extra text the search matches, on top of `label` (codes, aliases). */
   keywords?: string
   /**
@@ -56,6 +67,11 @@ export interface ComboboxOption {
    * the full name for the list.
    */
   shortLabel?: string
+}
+
+/** The text a search matches an option on, lower-cased: its label, then its keywords. */
+export function optionSearchText(option: Pick<ComboboxOption, 'label' | 'keywords'>): string {
+  return `${option.label} ${option.keywords ?? ''}`.toLowerCase()
 }
 
 /**
@@ -153,6 +169,12 @@ type MultiProps = BaseProps & {
    * the default keeps a fixed-height row for dense forms and tables.
    */
   wrap?: boolean
+  /**
+   * An "Any …" option that stands alone ("Any language", "Any step"): an
+   * empty value means any and shows it, picking it clears the picks, and
+   * picking a value clears it. The caller stores the empty list.
+   */
+  anyLabel?: string
 }
 
 export type ComboboxProps = Omit<SingleProps, 'multiple'>
@@ -214,7 +236,7 @@ function ComboboxBase(props: SingleProps | MultiProps) {
   // though options exist. Actions always survive the filter.
   const anythingBelowCreateRow =
     (actions?.length ?? 0) > 0 ||
-    options.some((o) => `${o.label} ${o.keywords ?? ''}`.toLowerCase().includes(search.toLowerCase()))
+    options.some((o) => optionSearchText(o).includes(search.toLowerCase()))
 
   // Row order is snapshotted on open: in multi-select, toggling a value must not
   // re-sort the list under the pointer.
@@ -257,6 +279,7 @@ function ComboboxBase(props: SingleProps | MultiProps) {
   // with neither there is nothing to draw, and an empty field says less than the
   // label or the placeholder it replaced.
   const chipOnly = triggerDisplay === 'chip' && !!first?.chip
+  const selectedChip = first?.triggerChip ?? first?.chip
 
   const multi = props.multiple === true
   const wrap = props.multiple === true && props.wrap === true
@@ -275,47 +298,15 @@ function ComboboxBase(props: SingleProps | MultiProps) {
   // the field grows — no measuring.
   const rowRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)
-  const [visibleCount, setVisibleCount] = useState(selectedOpts.length)
   const chipCount = selectedOpts.length
   // Re-measure when the labels change, not just the count: swapping one
-  // selection for a longer one changes how many fit.
+  // selection for a longer one changes how many fit. Wrapping shows every
+  // chip, so there is nothing to measure.
   const chipLabels = selectedOpts.map((o) => o.shortLabel ?? o.label).join(' ')
-  useLayoutEffect(() => {
-    // Wrapping shows every chip regardless of visibleCount, so there is
-    // nothing to measure.
-    if (wrap) return
-    const row = rowRef.current
-    const measure = measureRef.current
-    if (!row || !measure) return
-
-    const compute = () => {
-      const avail = row.clientWidth
-      // Unmeasurable (not laid out yet, or the field is hidden) — collapsing
-      // every chip there would render an empty-looking control.
-      if (!avail) {
-        setVisibleCount(chipCount)
-        return
-      }
-      const GAP = 4
-      const BADGE_W = 40 // reserved width for the "+N" badge (+ gap)
-      let used = 0
-      let count = 0
-      const chips = Array.from(measure.children) as HTMLElement[]
-      for (let i = 0; i < chips.length; i++) {
-        const w = chips[i].offsetWidth + GAP
-        const reserve = i < chips.length - 1 ? BADGE_W : 0 // room for "+N" if more remain
-        if (used + w + reserve > avail) break
-        used += w
-        count++
-      }
-      setVisibleCount(count)
-    }
-
-    compute()
-    const ro = new ResizeObserver(compute)
-    ro.observe(row)
-    return () => ro.disconnect()
-  }, [chipCount, chipLabels, wrap])
+  const visibleCount = useFitCount({
+    row: rowRef, measure: measureRef, count: chipCount, key: chipLabels,
+    gap: 4, reserve: 40, enabled: !wrap,
+  })
 
   const visibleChips = wrap ? selectedOpts : selectedOpts.slice(0, visibleCount)
   const hiddenCount = chipCount - visibleChips.length
@@ -385,7 +376,14 @@ function ComboboxBase(props: SingleProps | MultiProps) {
           `ml-auto` on the chip: CommandItem always renders its check with
           `ml-auto` too, and two auto margins SPLIT the free space — a short label
           would park the chip mid-row. */}
-      <span className="min-w-0 flex-1 truncate">{o.label}</span>
+      {o.description ? (
+        <span className="flex min-w-0 flex-1 flex-col" data-slot="combobox-two-lines">
+          <TruncatedText>{o.label}</TruncatedText>
+          <TruncatedText className="text-xs text-muted-foreground">{o.description}</TruncatedText>
+        </span>
+      ) : (
+        <TruncatedText className="min-w-0 flex-1">{o.label}</TruncatedText>
+      )}
       {o.chip && (
         <span className={cn('shrink-0 pl-2', CHIP_CAP)} data-slot="combobox-chip">
           {renderChip(o.chip)}
@@ -428,9 +426,11 @@ function ComboboxBase(props: SingleProps | MultiProps) {
               <>
                 {visibleChips.map(renderChipLabel)}
                 {hiddenCount > 0 && (
-                  <Badge variant="secondary" className="shrink-0" data-slot="combobox-overflow" title={`${hiddenCount} more`}>
-                    +{hiddenCount}
-                  </Badge>
+                  <Hint label={`${hiddenCount} more`}>
+                    <Badge variant="secondary" className="shrink-0" data-slot="combobox-overflow">
+                      +{hiddenCount}
+                    </Badge>
+                  </Hint>
                 )}
               </>
             )}
@@ -443,16 +443,16 @@ function ComboboxBase(props: SingleProps | MultiProps) {
               // would: left wall, not right-aligned. No CHIP_CAP here — capping
               // the stand-in label would leave half the field empty.
               <span className="min-w-0 truncate" data-slot="combobox-selected-chip">
-                {renderChip(first!.chip)}
+                {renderChip(selectedChip)}
               </span>
             ) : (
               <>
                 <span className="min-w-0 flex-1 truncate">{first ? first.label : placeholder}</span>
                 {/* Right-aligned like the rows, so the chip sits in the same
                     place open and closed. */}
-                {first?.chip && (
+                {selectedChip && (
                   <span className={cn('shrink-0', CHIP_CAP)} data-slot="combobox-selected-chip">
-                    {renderChip(first.chip)}
+                    {renderChip(selectedChip)}
                   </span>
                 )}
               </>
@@ -480,9 +480,13 @@ function ComboboxBase(props: SingleProps | MultiProps) {
         )}
         <ChevronDown className="h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
         {multi && !wrap && (
-          // Hidden mirror of the chips — measured to decide how many fit.
-          <div ref={measureRef} aria-hidden className="pointer-events-none invisible absolute top-0 left-0 flex items-center gap-1">
-            {selectedOpts.map(renderChipLabel)}
+          // Hidden mirror of the chips — measured to decide how many fit. It
+          // keeps its full width inside a box clipped to the field, so a long
+          // selection never makes the page or a dialog scroll sideways.
+          <div aria-hidden className="pointer-events-none invisible absolute inset-0 overflow-hidden">
+            <div ref={measureRef} className="flex w-max items-center gap-1">
+              {selectedOpts.map(renderChipLabel)}
+            </div>
           </div>
         )}
       </PopoverTrigger>
@@ -507,11 +511,10 @@ function ComboboxBase(props: SingleProps | MultiProps) {
             if (val.startsWith(ACTION_PREFIX)) return 1
             const opt = options.find((o) => o.value === (val === EMPTY_VALUE ? '' : val))
             if (!opt) return 0
-            const haystack = `${opt.label} ${opt.keywords ?? ''}`.toLowerCase()
-            return haystack.includes(search.toLowerCase()) ? 1 : 0
+            return optionSearchText(opt).includes(search.toLowerCase()) ? 1 : 0
           }}
         >
-          {searchable && <CommandInput placeholder={searchPlaceholder} autoFocus value={search} onValueChange={setSearch} />}
+          {searchable && <CommandInput placeholder={searchPlaceholder} value={search} onValueChange={setSearch} />}
           {canCreateTyped && (
             <>
               <CommandGroup>
@@ -623,8 +626,36 @@ export function Combobox(props: ComboboxProps) {
  * Multi-select picker. Rows toggle and the panel stays open; the selection sits
  * as removable chips inside the field, overflow collapsing into "+N".
  */
-export function MultiCombobox(props: MultiComboboxProps) {
-  return <ComboboxBase {...props} multiple />
+/** The value of the `anyLabel` option; never stored. */
+export const ANY_OPTION = 'any'
+
+/**
+ * The next value after a change in a picker with an Any option: picking Any
+ * clears the values, picking a value clears Any. An empty list means any.
+ */
+export function nextAnyValues(shown: string[], picked: string[]): string[] {
+  const anyJustPicked = picked.includes(ANY_OPTION) && !shown.includes(ANY_OPTION)
+  return anyJustPicked ? [] : picked.filter(v => v !== ANY_OPTION)
+}
+
+export function MultiCombobox({ anyLabel, ...props }: MultiComboboxProps) {
+  const { options, value, onChange, placeholder } = props
+  const withAny = useMemo(
+    () => (anyLabel ? [{ value: ANY_OPTION, label: anyLabel }, ...options] : options),
+    [anyLabel, options],
+  )
+  if (!anyLabel) return <ComboboxBase {...props} multiple />
+  const shown = value.length === 0 ? [ANY_OPTION] : value
+  return (
+    <ComboboxBase
+      {...props}
+      multiple
+      options={withAny}
+      value={shown}
+      placeholder={placeholder ?? anyLabel}
+      onChange={picked => onChange(nextAnyValues(shown, picked))}
+    />
+  )
 }
 
 /**

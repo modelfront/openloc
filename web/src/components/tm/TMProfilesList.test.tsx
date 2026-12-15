@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -15,10 +15,11 @@ vi.mock('../../api', () => ({
   deleteTMProfile: vi.fn(),
 }))
 
-// The page owns the search text; this stands in for it.
+// The page owns the search text and the Regex option; this stands in for it.
 function Page({ initialSearch }: { initialSearch: string }) {
   const [search, setSearch] = useState(initialSearch)
-  return <TMProfilesList search={search} onSearchChange={setSearch} canDelete={false} createOpen={false} onCreateClose={vi.fn()} />
+  const [regex, setRegex] = useState(false)
+  return <TMProfilesList search={search} onSearchChange={setSearch} regex={regex} onRegexChange={setRegex} canDelete={false} createOpen={false} onCreateClose={vi.fn()} />
 }
 
 function renderList(initialSearch = '') {
@@ -72,6 +73,23 @@ describe('TMProfilesList name search', () => {
     fireEvent.change(screen.getByTestId('tm-profile-list-search'), { target: { value: 'legal' } })
 
     expect(shownIds()).toEqual(['tm-profile-row-1'])
+  })
+
+  it('with Regex ticked, the search is a pattern', async () => {
+    const user = userEvent.setup()
+    renderList()
+    await screen.findByText('Marketing')
+
+    fireEvent.change(screen.getByTestId('tm-profile-list-search'), { target: { value: '^(legal|marketing)$' } })
+    expect(shownIds()).toEqual([])
+
+    await user.click(screen.getByTestId('tm-profile-filter-regex'))
+    await waitFor(() => expect(shownIds()).toEqual(['tm-profile-row-2']))
+    expect(screen.queryByTestId('tm-profile-filter-regex-error')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('tm-profile-list-search'), { target: { value: '(legal' } })
+    expect(screen.getByTestId('tm-profile-filter-regex-error')).toHaveTextContent('Invalid regular expression')
+    expect(shownIds()).toEqual([])
   })
 
   it('a search with no match says so instead of "no profiles yet"', async () => {

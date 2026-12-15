@@ -10,10 +10,12 @@ import (
 	"github.com/hibiken/asynq"
 	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/enginehealth"
 	"openloc/internal/errtrack"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
+	"openloc/internal/promexport"
 )
 
 // ErrorHandler returns the asynq.ErrorHandler wired into the server in
@@ -41,18 +43,32 @@ func ErrorHandler(q db.Querier) asynq.ErrorHandler {
 	})
 }
 
-func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error) {
-	retried, _ := asynq.GetRetryCount(ctx)
-	maxRetry, _ := asynq.GetMaxRetry(ctx)
-	isPanic := asynq.IsPanicError(err)
-	terminal := terminalFailure(retried, maxRetry, err)
+// tasksFailed counts the tasks that failed for good through our own fault,
+// the ones that also send a notice. The dead-task alert reads it: asynq trims
+// its archived set, so that set's size cannot tell a new failure apart.
+var tasksFailed = promexport.NewCounterVec("tasks_failed_total",
+	"Background tasks that failed for good through our own fault, by task type.", "task")
 
-	// Tasks run on their own goroutines from a background context, so there is
-	// no request scope to inherit — create one here so the task's identity
-	// lands on both the log lines and the notice.
+// FailureSeries is asynq middleware that makes a task type's tasks_failed
+// series exist at 0 from its first run on this replica. Prometheus reads a
+// series born at 1 as no increase, so without it the first failure of a type
+// after a restart would not alert. Any failure for good of a type before the
+// first scrape after that type's first run on this replica is still missed;
+// its notice is not.
+func FailureSeries(next asynq.Handler) asynq.Handler {
+	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+		tasksFailed.WithLabelValues(t.Type())
+		return next.ProcessTask(ctx, t)
+	})
+}
+
+// withTaskScope gives ctx a scope carrying the task's identity. Tasks run on
+// their own goroutines from a background context, so there is no request
+// scope to inherit; this one puts the identity on the log lines and the
+// notice. Zero ids are left out.
+func withTaskScope(ctx context.Context, taskType string, tenantID, triggeredBy int64) (context.Context, *logging.Scope) {
 	ctx, scope := logging.WithScope(ctx)
-	scope.Set(logging.TaskType(t.Type()))
-	tenantID, triggeredBy := identityFromPayload(t.Payload())
+	scope.Set(logging.TaskType(taskType))
 	if tenantID != 0 {
 		scope.Set(logging.TenantID(tenantID))
 	}
@@ -62,6 +78,17 @@ func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error
 	if id, ok := asynq.GetTaskID(ctx); ok {
 		scope.Set(logging.Label("task_id", id))
 	}
+	return ctx, scope
+}
+
+func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error) {
+	retried, _ := asynq.GetRetryCount(ctx)
+	maxRetry, _ := asynq.GetMaxRetry(ctx)
+	isPanic := asynq.IsPanicError(err)
+	terminal := terminalFailure(retried, maxRetry, err)
+
+	tenantID, triggeredBy := identityFromPayload(t.Payload())
+	ctx, scope := withTaskScope(ctx, t.Type(), tenantID, triggeredBy)
 
 	if !terminal {
 		logging.Warn(ctx, err, "task failed, will retry", "worker-task-retry",
@@ -73,6 +100,13 @@ func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error
 	// notice is for our own faults.
 	if !isPanic && userFacing(err) {
 		logging.Warn(ctx, err, fmt.Sprintf("task %s failed for a reason the user fixes", t.Type()), "worker-task-failed-user")
+		return
+	}
+
+	// A recovered panic was logged and reported, with its backtrace, where it
+	// was recovered; it still counts for the dead-task alert.
+	if errors.As(err, new(recoveredPanic)) {
+		tasksFailed.WithLabelValues(t.Type()).Inc()
 		return
 	}
 
@@ -88,6 +122,8 @@ func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error
 			scope.SetUserEmail(u.Email)
 		}
 	}
+
+	tasksFailed.WithLabelValues(t.Type()).Inc()
 
 	action := "worker-task-failed"
 	message := fmt.Sprintf("task %s failed permanently after %d retries", t.Type(), retried)
@@ -108,7 +144,8 @@ func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error
 // userFacing reports whether err is the user's to fix: a message for them
 // (missing configuration, an unsupported pair), an engine that cannot run, or
 // a vendor refusing their key, plan or request rate. A vendor outage is not:
-// it may be our integration.
+// it may be our integration. Neither is an engine whose integration this
+// server has not installed: only its administrator fixes that.
 func userFacing(err error) bool {
 	if _, ok := httputil.AsClientError(err); ok {
 		return true
@@ -121,7 +158,7 @@ func userFacing(err error) bool {
 	}
 	var unusable *pipeline.EngineUnusableError
 	if errors.As(err, &unusable) {
-		return true
+		return unusable.Reason != enginehealth.NotInstalled
 	}
 	var pe *ai.ProviderError
 	return errors.As(err, &pe) && pe.UserFixable()

@@ -127,7 +127,7 @@ func PlanUpdateChart(ctx context.Context, q db.Querier, v Viewer, id int64, spec
 	if err != nil {
 		return Chart{}, BuiltChart{}, err
 	}
-	built, err := BuildChart(spec, cur.Definition.Filters)
+	built, err := BuildChart(ctx, q, v.TenantID, readScope(ctx), spec, cur.Definition)
 	if err != nil {
 		return Chart{}, BuiltChart{}, err
 	}

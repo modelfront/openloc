@@ -15,6 +15,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // rerunFixture is a German job with one segment whose first task is in
@@ -81,7 +82,7 @@ func (f rerunFixture) rerun(t *testing.T, router http.Handler, userID, tenantID 
 func TestIntegrationRerun_AIStep(t *testing.T) {
 	f := newRerunFixture(t, "rerun-ai", "ai")
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(f.pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(f.pool, enq)
 	ctx := context.Background()
 	f.fail(t, "AI step (QE): 3 / 9", "provider 503")
 
@@ -126,7 +127,7 @@ func TestIntegrationRerun_AIStep(t *testing.T) {
 func TestIntegrationRerun_PretranslationByAssignedLinguist(t *testing.T) {
 	f := newRerunFixture(t, "rerun-pre", "")
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(f.pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(f.pool, enq)
 	f.fail(t, "MT: 5 / 10 segments", "MT provider 500")
 
 	if code := f.rerun(t, router, f.linguist, f.tenantID, "linguist"); code != http.StatusAccepted {
@@ -145,7 +146,7 @@ func TestIntegrationRerun_Refusals(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("not failed", func(t *testing.T) {
-		router := testutil.NewTestRouterWithEnqueuer(f.pool, &testutil.RecordingEnqueuer{})
+		router := apptest.NewTestRouterWithEnqueuer(f.pool, &testutil.RecordingEnqueuer{})
 		if code := f.rerun(t, router, f.ownerID, f.tenantID, "owner"); code != http.StatusConflict {
 			t.Errorf("status %d, want 409", code)
 		}
@@ -155,14 +156,14 @@ func TestIntegrationRerun_Refusals(t *testing.T) {
 
 	t.Run("another tenant", func(t *testing.T) {
 		otherID, otherTenant := testutil.RegisterUser(t, f.q, "rerun-other")
-		router := testutil.NewTestRouterWithEnqueuer(f.pool, &testutil.RecordingEnqueuer{})
+		router := apptest.NewTestRouterWithEnqueuer(f.pool, &testutil.RecordingEnqueuer{})
 		if code := f.rerun(t, router, otherID, otherTenant, "owner"); code != http.StatusNotFound {
 			t.Errorf("status %d, want 404", code)
 		}
 	})
 
 	t.Run("no background processing", func(t *testing.T) {
-		router := testutil.NewTestRouter(f.pool)
+		router := apptest.NewTestRouter(f.pool)
 		if code := f.rerun(t, router, f.ownerID, f.tenantID, "owner"); code != http.StatusServiceUnavailable {
 			t.Errorf("status %d, want 503", code)
 		}
@@ -172,7 +173,7 @@ func TestIntegrationRerun_Refusals(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, "UPDATE jobs SET translated_count = 120, total_count = 404 WHERE id = $1", f.jobID); err != nil {
 			t.Fatal(err)
 		}
-		router := testutil.NewTestRouterWithEnqueuer(f.pool, &testutil.RecordingEnqueuer{Err: errors.New("redis down")})
+		router := apptest.NewTestRouterWithEnqueuer(f.pool, &testutil.RecordingEnqueuer{Err: errors.New("redis down")})
 		if code := f.rerun(t, router, f.ownerID, f.tenantID, "owner"); code != http.StatusInternalServerError {
 			t.Errorf("status %d, want 500", code)
 		}
@@ -193,7 +194,7 @@ func TestIntegrationRerun_Refusals(t *testing.T) {
 // both job endpoints carry it, and only on a failed job.
 func TestIntegrationJobResponse_CarriesFailedPhase(t *testing.T) {
 	f := newRerunFixture(t, "failed-phase", "")
-	router := testutil.NewTestRouter(f.pool)
+	router := apptest.NewTestRouter(f.pool)
 	phases := func(t *testing.T) (get, list any) {
 		t.Helper()
 		var one struct {
@@ -253,7 +254,7 @@ func TestIntegrationRerun_PretranslationPastTheFirstStep(t *testing.T) {
 	}
 	f.fail(t, "MT: 5 / 10 segments", "MT provider 500")
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(f.pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(f.pool, enq)
 
 	if code := f.rerun(t, router, f.ownerID, f.tenantID, "owner"); code != http.StatusForbidden {
 		t.Fatalf("re-running pre-translation in the second step: status %d, want 403", code)

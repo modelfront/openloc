@@ -17,10 +17,10 @@ package llmdebug_test
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,8 +54,9 @@ func envOrDefault(k, def string) string {
 }
 
 // TestIntegration_S3StoreWritesAndPrunes walks the whole lifecycle against a
-// live S3 store: write batches under two different date prefixes, read one back,
-// then prune and confirm only the aged prefix went.
+// live S3 store: write batches into two orgs' folders, read one back by its id,
+// then prune and confirm each org keeps its newest calls and a call link to a
+// pruned object answers not found.
 func TestIntegration_S3StoreWritesAndPrunes(t *testing.T) {
 	st := s3Storage(t)
 	ctx := context.Background()
@@ -76,11 +77,10 @@ func TestIntegration_S3StoreWritesAndPrunes(t *testing.T) {
 		}
 	})
 
-	today := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
-	old := today.AddDate(0, 0, -5)
+	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
 
-	// Two writers on the same bucket, distinct pods — the prod shape.
-	writeBatch := func(host string, when time.Time, entries ...llmdebug.Entry) {
+	// Writers on the same bucket, distinct pods — the prod shape.
+	writeBatch := func(host string, tenant int64, when time.Time, entries ...llmdebug.Entry) {
 		s := llmdebug.NewStore(st, llmdebug.StoreOpts{
 			KeyPrefix: prefix,
 			BatchSize: len(entries),
@@ -90,8 +90,10 @@ func TestIntegration_S3StoreWritesAndPrunes(t *testing.T) {
 			Host:          host,
 			Now:           func() time.Time { return when },
 		})
+		tctx := llmdebug.WithMeta(ctx, llmdebug.Meta{TenantID: tenant})
 		for _, e := range entries {
-			s.Record(ctx, e)
+			e.Time = when
+			s.Record(tctx, e)
 		}
 		closeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
@@ -103,102 +105,87 @@ func TestIntegration_S3StoreWritesAndPrunes(t *testing.T) {
 		}
 	}
 
-	// Today: two pods, one batch each.
-	writeBatch("pod-a", today,
+	// Org 1: the oldest batch holds two calls; quotes and newlines must
+	// survive S3 byte-identical.
+	writeBatch("pod-a", 1, start,
 		llmdebug.Entry{Kind: llmdebug.KindMT, Provider: "claude", Status: 200,
-			// Quotes and newlines are the whole point — these must survive S3
-			// and come back byte-identical.
 			RequestBody: "{\"segments\":[{\"id\":\"1\",\"content\":\"He said \\\"stop\\\".\"}]}",
 			User:        "line one\nline two",
 		},
 		llmdebug.Entry{Kind: llmdebug.KindExtension, Provider: "ext:mockqe", Status: 500, Error: "boom"},
 	)
-	writeBatch("pod-b", today,
-		llmdebug.Entry{Kind: llmdebug.KindAPE, Provider: "claude", Status: 200},
-	)
-	// Five days ago: the prune target.
-	writeBatch("pod-a", old, llmdebug.Entry{Kind: llmdebug.KindMT, Provider: "openai", Status: 200})
+	writeBatch("pod-b", 1, start.Add(time.Minute), llmdebug.Entry{Kind: llmdebug.KindAPE, Provider: "claude", Status: 200})
+	writeBatch("pod-a", 1, start.Add(2*time.Minute), llmdebug.Entry{Kind: llmdebug.KindQE, Provider: "claude", Status: 200})
+	// Org 2: one quiet call, older than all of org 1's.
+	writeBatch("pod-a", 2, start.Add(-time.Hour), llmdebug.Entry{Kind: llmdebug.KindMT, Provider: "openai", Status: 200})
+	// An object of the date-prefixed layout.
+	legacy := prefix + "/2026-08-20/pod-a-1-1.ndjson"
+	if err := st.Put(ctx, legacy, strings.NewReader("{}\n")); err != nil {
+		t.Fatalf("put legacy object: %v", err)
+	}
 
 	keys, err := st.ListKeys(ctx, prefix+"/")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if len(keys) != 3 {
-		t.Fatalf("want 3 objects (2 pods today + 1 old), got %d: %v", len(keys), keys)
+	if len(keys) != 9 {
+		t.Fatalf("want 9 objects (3 of org 1, 1 of org 2, a feed marker each, 1 legacy), got %d: %v", len(keys), keys)
 	}
 
-	// Both pods wrote under today's prefix without overwriting each other.
-	todayPrefix := prefix + "/" + today.Format("2006-01-02") + "/"
-	var todayKeys []string
-	for _, k := range keys {
-		if strings.HasPrefix(k, todayPrefix) {
-			todayKeys = append(todayKeys, k)
+	// Org 1 reads its own four calls; the round trip is exact.
+	reader := llmdebug.NewReader(st, prefix, 10)
+	own, complete := reader.TenantSnapshot(ctx, 1)
+	if !complete || len(own) != 4 {
+		t.Fatalf("org 1 reads %d calls (complete %v), want 4", len(own), complete)
+	}
+	oldest := own[len(own)-1]
+	byID, err := llmdebug.NewReader(st, prefix, 10).Call(ctx, oldest.ID)
+	if err != nil {
+		t.Fatalf("call by id on a cold reader: %v", err)
+	}
+	if byID.Kind != oldest.Kind || byID.TenantID != 1 {
+		t.Errorf("call by id = %+v, want %+v", byID, oldest)
+	}
+	var first llmdebug.Entry
+	for _, e := range own {
+		if e.Kind == llmdebug.KindMT {
+			first = e
 		}
 	}
-	if len(todayKeys) != 2 {
-		t.Errorf("want 2 objects under %s, got %d: %v", todayPrefix, len(todayKeys), todayKeys)
+	if want := "{\"segments\":[{\"id\":\"1\",\"content\":\"He said \\\"stop\\\".\"}]}"; first.RequestBody != want {
+		t.Errorf("request body round-trip:\n got %q\nwant %q", first.RequestBody, want)
 	}
-
-	// Read the two-entry batch back and check it round-tripped exactly.
-	var found bool
-	for _, k := range todayKeys {
-		rc, err := st.Download(ctx, k)
-		if err != nil {
-			t.Fatalf("download %s: %v", k, err)
-		}
-		raw, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			t.Fatalf("read %s: %v", k, err)
-		}
-		lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
-		if len(lines) != 2 {
-			continue
-		}
-		found = true
-		var first llmdebug.Entry
-		if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
-			t.Fatalf("line 1 of %s is not JSON: %v", k, err)
-		}
-		if want := "{\"segments\":[{\"id\":\"1\",\"content\":\"He said \\\"stop\\\".\"}]}"; first.RequestBody != want {
-			t.Errorf("request body round-trip:\n got %q\nwant %q", first.RequestBody, want)
-		}
-		if first.User != "line one\nline two" {
-			t.Errorf("embedded newline did not survive: %q", first.User)
-		}
-		if first.Time.IsZero() {
-			t.Error("Time was not stamped")
-		}
-	}
-	if !found {
-		t.Error("no object held the 2-entry batch — batching or NDJSON framing is wrong")
+	if first.User != "line one\nline two" {
+		t.Errorf("embedded newline did not survive: %q", first.User)
 	}
 
-	// Prune with a clock 5 days after `old`: only the aged prefix goes.
-	pruner := llmdebug.NewPruner(st, llmdebug.PrunerOpts{
-		KeyPrefix:  prefix,
-		RetainDays: llmdebug.DefaultRetainDays,
-		Now:        func() time.Time { return today },
-	})
+	// Keep 2: org 1's oldest batch goes, org 2's only call and the newer
+	// batches stay, the legacy object goes.
+	pruner := llmdebug.NewPruner(st, llmdebug.PrunerOpts{KeyPrefix: prefix, Keep: 2, Now: func() time.Time { return start.Add(time.Hour) }})
 	deleted, err := pruner.Prune(ctx)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if deleted != 1 {
-		t.Errorf("pruned %d objects, want 1 (only the 5-day-old prefix)", deleted)
+	if deleted != 3 {
+		t.Errorf("pruned %d objects, want 3 (org 1's oldest batch, its feed marker and the legacy object)", deleted)
 	}
-
 	after, err := st.ListKeys(ctx, prefix+"/")
 	if err != nil {
 		t.Fatalf("list after prune: %v", err)
 	}
-	if len(after) != 2 {
-		t.Errorf("after prune: %d objects remain, want 2: %v", len(after), after)
+	if len(after) != 6 {
+		t.Errorf("after prune: %d objects remain, want 6 (3 objects and their markers): %v", len(after), after)
 	}
-	for _, k := range after {
-		if !strings.HasPrefix(k, todayPrefix) {
-			t.Errorf("survivor %q is not under today's prefix", k)
-		}
+	if feed, _ := llmdebug.NewReader(st, prefix, 10).Snapshot(ctx); len(feed) != 3 {
+		t.Errorf("the cross-org feed reads %d calls after the prune, want the 3 kept", len(feed))
+	}
+	if got, _ := llmdebug.NewReader(st, prefix, 10).TenantSnapshot(ctx, 2); len(got) != 1 {
+		t.Errorf("org 2 keeps %d calls, want its 1", len(got))
+	}
+
+	// The link to a pruned call answers not found, not a storage error.
+	if _, err := llmdebug.NewReader(st, prefix, 10).Call(ctx, oldest.ID); !errors.Is(err, llmdebug.ErrCallNotFound) {
+		t.Errorf("pruned call by id: err %v, want ErrCallNotFound", err)
 	}
 
 	// A second prune is a no-op rather than an error.
@@ -227,9 +214,17 @@ func TestIntegration_S3ReaderServesWhatTheStoreWrote(t *testing.T) {
 
 	when := time.Date(2026, 8, 21, 9, 0, 0, 0, time.UTC)
 	write := func(host string, entries ...llmdebug.Entry) {
+		// The store's clock is the newest call's time, so a later batch's key
+		// sorts after an earlier one's.
+		at := when
+		for _, e := range entries {
+			if e.Time.After(at) {
+				at = e.Time
+			}
+		}
 		s := llmdebug.NewStore(st, llmdebug.StoreOpts{
 			KeyPrefix: prefix, BatchSize: len(entries), FlushInterval: time.Hour,
-			Host: host, Now: func() time.Time { return when },
+			Host: host, Now: func() time.Time { return at },
 		})
 		for _, e := range entries {
 			s.Record(ctx, e)
@@ -251,7 +246,7 @@ func TestIntegration_S3ReaderServesWhatTheStoreWrote(t *testing.T) {
 			RequestBody: "{\"rows\":[{\"original\":\"He said \\\"stop\\\".\"}]}"},
 	)
 
-	reader := llmdebug.NewReader(st, prefix)
+	reader := llmdebug.NewReader(st, prefix, 0)
 	got, cursor := reader.Since(0)
 	if len(got) != 3 {
 		t.Fatalf("reader returned %d entries, want 3", len(got))
@@ -277,14 +272,24 @@ func TestIntegration_S3ReaderServesWhatTheStoreWrote(t *testing.T) {
 
 	// ...and a brand-new Reader (i.e. the other replica) agrees on the cursor,
 	// which is the property that makes a pod-local sequence unusable.
-	if fresh, _ := llmdebug.NewReader(st, prefix).Since(cursor); len(fresh) != 0 {
+	if fresh, _ := llmdebug.NewReader(st, prefix, 0).Since(cursor); len(fresh) != 0 {
 		t.Errorf("a second replica re-served %d entries for the same cursor", len(fresh))
 	}
 
-	// A later call shows up for both.
+	// A later call shows up for both; the same reader finds it through a
+	// start-after listing of the real store.
+	markers, err := st.ListKeys(ctx, prefix+"/feed/")
+	if err != nil || len(markers) != 2 {
+		t.Fatalf("feed markers before the new batch: %v, %v", markers, err)
+	}
 	write("pod-a", llmdebug.Entry{Kind: llmdebug.KindAPE, Time: when.Add(30 * time.Second)})
 	fresh, _ := reader.Since(cursor)
 	if len(fresh) != 1 || fresh[0].Kind != llmdebug.KindAPE {
 		t.Errorf("after a new batch got %+v, want just the APE entry", fresh)
+	}
+	slices.Sort(markers)
+	after, err := st.ListKeysAfter(ctx, prefix+"/feed/", markers[len(markers)-1])
+	if err != nil || len(after) != 1 || slices.Contains(markers, after[0]) {
+		t.Errorf("ListKeysAfter the newest old marker = %v, %v; want just the new marker", after, err)
 	}
 }

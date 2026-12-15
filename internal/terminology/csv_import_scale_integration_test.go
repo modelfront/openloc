@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A large CSV imports in a bounded number of transactions, not one per row,
@@ -33,7 +34,7 @@ func TestIntegrationImportCSV_BatchesRowsAndSkipsBadOnes(t *testing.T) {
 	}
 
 	cpool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(cpool)
+	router := apptest.NewTestRouter(cpool)
 	baseID := createCSVBase(t, router, "Scale", user.ID, tenant.ID)
 
 	log.Reset()

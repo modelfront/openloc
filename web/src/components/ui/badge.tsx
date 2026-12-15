@@ -22,6 +22,9 @@ const badgeVariants = cva(
         // An unread count pinned to an icon (the notification bell): a small
         // solid circle that reads at a glance.
         count: "h-4 min-w-4 rounded-full px-1 py-0 text-[10px] font-bold bg-destructive text-white",
+        // The same circle for how many settings are on (the editor's More
+        // filters): not an alert, so the primary colour.
+        "count-primary": "h-4 min-w-4 rounded-full px-1 py-0 text-[10px] font-bold bg-primary text-primary-foreground",
       },
     },
     defaultVariants: {
@@ -30,17 +33,26 @@ const badgeVariants = cva(
   }
 )
 
+// A count on the top right corner of the control it counts for, which must be
+// `relative`. The default offset of a pinned count; a control whose click area
+// is padded sets its own through `className`.
+const PINNED = "absolute -top-1.5 -right-1.5"
+
 function Badge({
   className,
   variant = "default",
+  pinned = false,
   render,
   ...props
-}: useRender.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
+}: useRender.ComponentProps<"span"> & VariantProps<typeof badgeVariants> & {
+  /** Pins the badge to the top right corner of its `relative` parent. */
+  pinned?: boolean
+}) {
   return useRender({
     defaultTagName: "span",
     props: mergeProps<"span">(
       {
-        className: cn(badgeVariants({ variant }), className),
+        className: cn(badgeVariants({ variant }), pinned && PINNED, className),
       },
       props
     ),

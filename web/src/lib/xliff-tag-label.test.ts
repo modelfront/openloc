@@ -35,6 +35,13 @@ describe('ctypeToElementName', () => {
     expect(ctypeToElementName('x-xml-subheading')).toBe('subheading')
   })
 
+  it('strips the x-xliff2- prefix of an XLIFF 2 marker', () => {
+    expect(ctypeToElementName('x-xliff2-sm')).toBe('sm')
+    // Numbered by default, by name with the ¶ toggle; never the raw markup.
+    expect(chipLabel({ tagType: 'x', tagId: 'm2', ctype: 'x-xliff2-sm' })).toBe('{m2}')
+    expect(chipLabel({ tagType: 'x', tagId: 'm2', ctype: 'x-xliff2-sm' }, 'full')).toBe('{sm}')
+  })
+
   it('passes an unrecognized ctype through rather than inventing a name', () => {
     expect(ctypeToElementName('protected')).toBe('protected')
   })
@@ -284,5 +291,25 @@ describe('cross-reference chips', () => {
   it('leaves ordinary chips alone', () => {
     const sup: TagLabelAttrs = { tagType: 'g', tagId: '1', ctype: 'x-html-sup' }
     expect(chipLabel(sup, 'numeric', () => 'Feucht')).toBe('<1>')
+  })
+})
+
+describe('tag pattern chips', () => {
+  it('shows the code a tag pattern protected, in both modes, from the parsed rich text', () => {
+    const content = richTextToTipTapContent('Hi <x id="1" ctype="x-pattern" original_markup="{{ user.name }}"/>').content![0].content ?? []
+    const chips = content.filter(n => n.type === 'xliffTag')
+    expect(chips).toHaveLength(1)
+    const attrs = toLabelAttrs(chips[0].attrs)
+    expect(chipLabel(attrs)).toBe('{{ user.name }}')
+    expect(chipLabel(attrs, 'full')).toBe('{{ user.name }}')
+    expect(chipTitle(attrs)).toBe('{{ user.name }}')
+  })
+
+  it('shortens long code and decodes entities', () => {
+    const attrs: TagLabelAttrs = { tagType: 'x', tagId: '2', ctype: 'x-pattern', originalMarkup: '{% if a &amp;&amp; b and some long condition %}' }
+    const label = chipLabel(attrs)
+    expect(label.startsWith('{% if a && b')).toBe(true)
+    expect(label.endsWith('…')).toBe(true)
+    expect(label.length).toBeLessThanOrEqual(25)
   })
 })

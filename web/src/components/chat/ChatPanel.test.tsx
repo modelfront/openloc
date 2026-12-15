@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, createEvent, waitFor, act, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { Routes, Route, useLocation } from 'react-router-dom'
 import { menuItem, menuText } from '@/test/menu'
+import { expectTooltip } from '@/test/tooltip'
 
 function LocationProbe() {
   const location = useLocation()
@@ -14,9 +15,11 @@ function LocationProbe() {
 // sendChatMessage + NoClaudeKeyError from it.
 vi.mock('../../api', async () => {
   class NoClaudeKeyError extends Error {
-    constructor() {
+    notice?: string
+    constructor(notice?: string) {
       super('no Claude API key configured')
       this.name = 'NoClaudeKeyError'
+      this.notice = notice
     }
   }
   return {
@@ -25,8 +28,10 @@ vi.mock('../../api', async () => {
     confirmChatAction: vi.fn(),
     listChatMessages: vi.fn(),
     listChatConversations: vi.fn(),
+    deleteChatConversation: vi.fn(),
     uploadChatFile: vi.fn(),
     listPlaybooks: vi.fn(),
+    getAssistantStatus: vi.fn(),
     getMe: vi.fn(async () => ({ id: 1, email: 'a@example.com', name: 'A', needs_org_selection: false, role: 'owner' })),
     listProjectsFilteredPage: vi.fn(),
     enterDemo: vi.fn(async () => ({ token: 't' })),
@@ -37,6 +42,10 @@ vi.mock('../../api', async () => {
   }
 })
 
+vi.mock('../../api/trial-ai-credit', async () => ({
+  ...(await vi.importActual<typeof import('../../api/trial-ai-credit')>('../../api/trial-ai-credit')),
+  getTrialAICredit: vi.fn(),
+}))
 vi.mock('../../lib/guide', () => ({
   runGuide: vi.fn(),
   attachReplies: vi.fn(() => false),
@@ -55,14 +64,20 @@ import {
   confirmChatAction,
   listChatMessages,
   listChatConversations,
+  deleteChatConversation,
   uploadChatFile,
   listPlaybooks,
   listProjectsFilteredPage,
+  getMe,
+  getAssistantStatus,
   NoClaudeKeyError,
   type ChatModelInfo,
 } from '../../api'
+import { getTrialAICredit } from '../../api/trial-ai-credit'
 import { ApiError } from '../../api/request'
+import { queryKeys } from '../../lib/query-keys'
 import { ChatPanel } from './ChatPanel'
+import { assistantStatus } from '../../test/assistant-status'
 import { openChatWithPrompt, openChatWithHint } from '../../lib/chat-bus'
 import { heldRecording } from '../../lib/watch-recording'
 import { capturePage } from '../../lib/screenshot'
@@ -75,9 +90,17 @@ const guideMock = vi.mocked(runGuide)
 const attachMock = vi.mocked(attachReplies)
 const messagesMock = vi.mocked(listChatMessages)
 const conversationsMock = vi.mocked(listChatConversations)
+const deleteConversationMock = vi.mocked(deleteChatConversation)
 const uploadMock = vi.mocked(uploadChatFile)
 const playbooksMock = vi.mocked(listPlaybooks)
 const projectsMock = vi.mocked(listProjectsFilteredPage)
+const meMock = vi.mocked(getMe)
+const readyMock = vi.mocked(getAssistantStatus)
+const creditMock = vi.mocked(getTrialAICredit)
+const NO_CREDIT = { offered: false, on: false, limit_cents: 0, spent_cents: 0 }
+
+const CLIENT_ME = { id: 1, email: 'a@example.com', name: 'A', needs_org_selection: false, role: 'owner' }
+const VENDOR_ME = { ...CLIENT_ME, tenant_kind: 'vendor' as const, vendor_ai_access: { mcp: true, assistant: true, edits: true } }
 
 const MODELS: ChatModelInfo[] = [
   { provider: 'claude', id: 'claude-sonnet-5', label: 'Sonnet 5', connected: true, selectable: true, default: true },
@@ -130,6 +153,7 @@ async function clickWhenReady(testId: string) {
 
 beforeEach(() => {
   sendMock.mockReset()
+  deleteConversationMock.mockReset()
   modelsMock.mockReset()
   confirmMock.mockReset()
   guideMock.mockReset()
@@ -143,7 +167,13 @@ beforeEach(() => {
   playbooksMock.mockResolvedValue([])
   projectsMock.mockReset()
   projectsMock.mockResolvedValue({ data: [], cursor: 0, has_more: false })
+  meMock.mockReset()
+  meMock.mockResolvedValue(CLIENT_ME)
   modelsMock.mockResolvedValue(MODELS)
+  readyMock.mockReset()
+  readyMock.mockResolvedValue(assistantStatus(true))
+  creditMock.mockReset()
+  creditMock.mockResolvedValue(NO_CREDIT)
   // The resize tests persist panel size; a leaked value would make later
   // tests' panels open at whatever the previous test dragged to.
   localStorage.clear()
@@ -172,7 +202,7 @@ describe('ChatPanel', () => {
   it('streams an answer: text deltas accumulate, tool chip appears', async () => {
     sendMock.mockImplementation(async (_body, handlers) => {
       handlers.onToolStart('openloc_list_jobs')
-      handlers.onToolEnd('openloc_list_jobs', true)
+      handlers.onToolEnd('openloc_list_jobs', true, false)
       handlers.onText('Two jobs ')
       handlers.onText('are overdue.')
       handlers.onDone({ conversation_id: 7 })
@@ -334,7 +364,213 @@ describe('ChatPanel', () => {
     expect(sendMock.mock.calls[1][0].conversation_id).toBeUndefined()
   })
 
-  it('shows the settings link when the tenant has no key for the AI provider, without naming one', async () => {
+  it('says the assistant has no key as soon as it opens with no provider connected', async () => {
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText("You haven't added a Claude key.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add a key' })).toHaveAttribute('href', '/integrations/claude-assistant')
+    expect(screen.getByTestId('chat-input')).toBeDisabled()
+    expect(sendMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the chat open to messages when a key is set but lists no models', async () => {
+    modelsMock.mockResolvedValue([])
+    readyMock.mockResolvedValue(assistantStatus(true))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><MemoryRouter><ChatPanel /></MemoryRouter></QueryClientProvider>)
+    openPanel()
+    // Both answers are in before the window is read.
+    await waitFor(() => expect(qc.getQueryState(queryKeys.chat.ready)?.status).toBe('success'))
+    await waitFor(() => expect(qc.getQueryState(queryKeys.chat.models)?.status).toBe('success'))
+    expect(screen.queryByText("You haven't added a Claude key.")).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-input')).not.toBeDisabled()
+  })
+
+  it('says the trial AI credit is used up as soon as it opens', async () => {
+    modelsMock.mockResolvedValue([])
+    readyMock.mockResolvedValue(assistantStatus(false))
+    creditMock.mockResolvedValue({ offered: true, on: true, limit_cents: 1000, spent_cents: 1000 })
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText('The trial AI credit is used up.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add your own key' })).toHaveAttribute('href', '/integrations/claude-assistant')
+  })
+
+  it('offers the trial AI credit while it is offered and off', async () => {
+    readyMock.mockResolvedValue(assistantStatus(false))
+    creditMock.mockResolvedValue({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText('Turn on the US$10 trial AI credit, or add your own key.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Set up the assistant' })).toHaveAttribute('href', '/integrations/claude-assistant')
+  })
+
+  it('tells a member who cannot turn the trial AI credit on to ask an owner or admin, with no link', async () => {
+    meMock.mockResolvedValue({ ...CLIENT_ME, role: 'linguist' })
+    readyMock.mockResolvedValue(assistantStatus(false))
+    creditMock.mockResolvedValue({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText('Ask an owner or admin to turn on the trial AI credit or add a key.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Set up the assistant' })).not.toBeInTheDocument()
+  })
+
+  it('says the trial AI credit has ended as soon as it opens', async () => {
+    modelsMock.mockResolvedValue([])
+    readyMock.mockResolvedValue(assistantStatus(false))
+    creditMock.mockResolvedValue({ offered: false, on: true, limit_cents: 1000, spent_cents: 200 })
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText('The trial AI credit has ended.')).toBeInTheDocument()
+  })
+
+  it('asks again whether a key is set each time the chat opens with none', async () => {
+    readyMock.mockResolvedValueOnce(assistantStatus(false)).mockResolvedValue(assistantStatus(true))
+    renderPanel()
+    await waitFor(() => expect(within(screen.getByTestId('chat-launcher')).getByTestId('assistant-stars')).toBeInTheDocument())
+    openPanel()
+    // A key added in another browser since the page loaded: the chat takes messages.
+    await waitFor(() => expect(screen.getByTestId('chat-input')).not.toBeDisabled())
+    expect(screen.queryByText("You haven't added a Claude key.")).not.toBeInTheDocument()
+  })
+
+  it('asks again whether a key is set when a prompt card opens the chat', async () => {
+    readyMock.mockResolvedValueOnce(assistantStatus(false)).mockResolvedValue(assistantStatus(true))
+    renderPanel()
+    await waitFor(() => expect(within(screen.getByTestId('chat-launcher')).getByTestId('assistant-stars')).toBeInTheDocument())
+    act(() => openChatWithPrompt('What needs my attention today?'))
+    await waitFor(() => expect(screen.getByTestId('chat-input')).not.toBeDisabled())
+  })
+
+  it('tells a member who cannot add a key to ask an owner or admin, with no link', async () => {
+    meMock.mockResolvedValue({ ...CLIENT_ME, role: 'linguist' })
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText('Ask an owner or admin to add one.')).toBeInTheDocument()
+    expect(screen.getByText('Your organization has no Claude key.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Add/ })).not.toBeInTheDocument()
+  })
+
+  it('keeps the provider logo on the Model button when a key is set but lists no models', async () => {
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(true))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><MemoryRouter><ChatPanel /></MemoryRouter></QueryClientProvider>)
+    openPanel()
+    await waitFor(() => expect(qc.getQueryState(queryKeys.chat.ready)?.status).toBe('success'))
+    await waitFor(() => expect(qc.getQueryState(queryKeys.chat.models)?.status).toBe('success'))
+    const picker = screen.getByTestId('chat-model-picker')
+    expect(within(picker).queryByTestId('assistant-stars')).toBeNull()
+    expect(within(picker).getByTestId('integration-icon-claude')).toBeInTheDocument()
+  })
+
+  it("names the selected model's provider in the no-key link", async () => {
+    modelsMock.mockResolvedValue([
+      { provider: 'openai', id: 'gpt-5', label: 'GPT-5', connected: true, selectable: true, default: true },
+    ])
+    sendMock.mockRejectedValue(new NoClaudeKeyError())
+    renderPanel()
+    openPanel()
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    expect(await screen.findByRole('button', { name: 'Add a key' })).toHaveAttribute('href', '/integrations/openai-assistant')
+    expect(screen.getByText("You haven't added an OpenAI key.")).toBeInTheDocument()
+  })
+
+  it("names the provider of the last model the menu showed when no key is left", async () => {
+    localStorage.setItem('openloc-chat-model', 'gpt-5')
+    modelsMock.mockResolvedValueOnce([
+      { provider: 'openai', id: 'gpt-5', label: 'GPT-5', connected: true, selectable: true, default: true },
+    ])
+    const first = renderPanel()
+    await waitFor(() => expect(localStorage.getItem('openloc-chat-provider')).toBe('openai'))
+    first.unmount()
+
+    // The key is gone: no model rows, so only the remembered provider can name it.
+    modelsMock.mockResolvedValue([])
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText("You haven't added an OpenAI key.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add a key' })).toHaveAttribute('href', '/integrations/openai-assistant')
+  })
+
+  it('says the trial AI credit is used up and sends the user to add their own key', async () => {
+    sendMock.mockRejectedValue(new NoClaudeKeyError('The trial AI credit is used up.'))
+    renderPanel()
+    openPanel()
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    expect(await screen.findByText('The trial AI credit is used up.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add your own key' })).toHaveAttribute('href', '/integrations/claude-assistant')
+  })
+
+  describe('what the bar at the top reads, after a turn', () => {
+    const renderWithCredit = (on: boolean) => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      qc.setQueryData(queryKeys.trialAICredit, { offered: true, on, limit_cents: 1000, spent_cents: 990 })
+      qc.setQueryData(queryKeys.chat.ready, assistantStatus(true))
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ChatPanel />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      openPanel()
+      return qc
+    }
+    const sendHello = () => {
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+      fireEvent.click(screen.getByTestId('chat-send'))
+    }
+    const answer = () => sendMock.mockImplementationOnce(async (_body, handlers) => {
+      handlers.onText('Done.')
+      handlers.onDone({ conversation_id: 9 })
+    })
+
+    it('reads the model list and the key state again when a send finds no key', async () => {
+      sendMock.mockRejectedValue(new NoClaudeKeyError())
+      renderWithCredit(false)
+      await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(1))
+      const asked = readyMock.mock.calls.length
+      sendHello()
+      await screen.findByText("You haven't added a Claude key.")
+      await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(readyMock).toHaveBeenCalledTimes(asked + 1))
+    })
+
+    it('reads the credit and the model list again after a turn on the trial AI credit', async () => {
+      answer()
+      const qc = renderWithCredit(true)
+      await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(1))
+      const asked = readyMock.mock.calls.length
+      sendHello()
+      await screen.findByText('Done.')
+      await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(2))
+      expect(qc.getQueryState(queryKeys.trialAICredit)?.isInvalidated).toBe(true)
+      await waitFor(() => expect(readyMock).toHaveBeenCalledTimes(asked + 1))
+    })
+
+    it('reads nothing again after a turn on a key of the organization', async () => {
+      answer()
+      const qc = renderWithCredit(false)
+      await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(1))
+      const asked = readyMock.mock.calls.length
+      sendHello()
+      await screen.findByText('Done.')
+      await waitFor(() => expect(screen.getByTestId('chat-send')).toBeInTheDocument())
+      expect(modelsMock).toHaveBeenCalledTimes(1)
+      expect(qc.getQueryState(queryKeys.trialAICredit)?.isInvalidated).toBe(false)
+      expect(readyMock).toHaveBeenCalledTimes(asked)
+    })
+  })
+
+  it('sends the user to the Assistant integration when the tenant has no assistant key', async () => {
     sendMock.mockRejectedValue(new NoClaudeKeyError())
     renderPanel()
     openPanel()
@@ -342,14 +578,10 @@ describe('ChatPanel', () => {
     fireEvent.click(screen.getByTestId('chat-send'))
 
     await waitFor(() => {
-      expect(screen.getByText('Connect one in AI settings → Providers.')).toBeInTheDocument()
+      expect(screen.getByText("You haven't added a Claude key.")).toBeInTheDocument()
     })
-    // The missing key belongs to the selected model's provider, which may not be Claude.
-    expect(screen.getByText('No AI provider is connected for your organization.')).toBeInTheDocument()
-    expect(screen.queryByText(/Claude/)).not.toBeInTheDocument()
-    // Pins that the link points at /ai-settings, not only
-    // the words.
-    expect(screen.getByRole('link', { name: /AI settings/ })).toHaveAttribute('href', '/ai-settings')
+    // Pins where the link goes, not only the words.
+    expect(screen.getByRole('button', { name: 'Add a key' })).toHaveAttribute('href', '/integrations/claude-assistant')
     // The failed exchange must not linger as a half-rendered bubble.
     expect(screen.queryByText('hello')).not.toBeInTheDocument()
     // Input is disabled — nothing to chat with.
@@ -474,13 +706,12 @@ describe('ChatPanel', () => {
     expect(gpt).toHaveAttribute('aria-disabled', 'true')
     expect(gpt.textContent).toContain('no key')
 
-    // The header title is the model label, not a generic "Assistant".
-    await waitFor(() => expect(screen.getByTestId('chat-header-model').textContent).toBe('Sonnet 5'))
+    // The picker under the message box names the current model.
+    await waitFor(() => expect(picker.textContent).toContain('Sonnet 5'))
 
-    // Select Opus 5 → button label updates, selection persisted, header follows.
+    // Select Opus 5 → the picker's label updates and the selection persists.
     fireEvent.click(screen.getByTestId('chat-model-claude-opus-5'))
     await waitFor(() => expect(picker.textContent).toContain('Opus 5'))
-    expect(screen.getByTestId('chat-header-model').textContent).toBe('Opus 5')
     expect(localStorage.getItem('openloc-chat-model')).toBe('claude-opus-5')
 
     // The chosen model rides the send body.
@@ -515,7 +746,7 @@ describe('ChatPanel', () => {
     localStorage.setItem('openloc-chat-mode', 'write')
     renderPanel()
     openPanel()
-    expect(screen.getByTestId('chat-mode-badge').textContent).toBe('write')
+    expect(screen.getByTestId('chat-mode-picker')).toHaveTextContent('Allow write')
     expect(localStorage.getItem('openloc-chat-mode')).toBe('write')
   })
 
@@ -647,6 +878,23 @@ describe('ChatPanel', () => {
     )
   })
 
+  // A vendor org has no import tools, and its assistant uploads are refused
+  // unless they are a screenshot, so the panel offers no way to attach a file.
+  it('a vendor org gets no attach button and no drop target', async () => {
+    meMock.mockResolvedValue(VENDOR_ME)
+    renderPanel()
+    openPanel()
+    expect(screen.getByTestId('chat-input')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('chat-attach')).not.toBeInTheDocument())
+
+    const files = { dataTransfer: { types: ['Files'], files: [new File(['a'], 'terms.tbx')] } }
+    // fireEvent returns true when no handler called preventDefault.
+    expect(fireEvent.dragOver(screen.getByTestId('chat-panel'), files)).toBe(true)
+    expect(screen.queryByTestId('file-drop-overlay')).not.toBeInTheDocument()
+    expect(fireEvent.drop(screen.getByTestId('chat-panel'), files)).toBe(true)
+    expect(uploadMock).not.toHaveBeenCalled()
+  })
+
   it('a drag of something other than files is left to the browser', async () => {
     renderPanel()
     openPanel()
@@ -716,7 +964,7 @@ describe('ChatPanel', () => {
     fireEvent.click(screen.getByTestId('chat-send'))
     fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter' })
     expect(sendMock).not.toHaveBeenCalled()
-    expect(screen.getByTestId('chat-send')).toHaveAttribute('title', 'Wait until the files are uploaded')
+    await expectTooltip(screen.getByTestId('chat-send'), 'Wait until the files are uploaded')
 
     await act(async () => pending.shift()!())
     await waitFor(() => expect(screen.getByTestId('chat-attachments')).toHaveTextContent('two.txt'))
@@ -922,16 +1170,15 @@ describe('ChatPanel', () => {
     field.remove()
   })
 
-  it('closing the panel mid-recording stops it and sends nothing', async () => {
+  it('a new chat mid-recording stops it and sends nothing', async () => {
     sendMock.mockResolvedValue(undefined)
     askAfterSending('ask_repeat', 'Once more.')
     await clickWhenReady('chat-repeat-start')
     fireEvent.click(await screen.findByTestId('chat-launcher'))
-    fireEvent.click(screen.getByTestId('chat-close'))
+    fireEvent.click(screen.getByTestId('chat-new'))
     await waitFor(() => expect(screen.queryByTestId('chat-recording-banner')).toBeNull())
     await new Promise(r => setTimeout(r, 0))
     expect(sendMock).toHaveBeenCalledTimes(1)
-    expect(screen.queryByTestId('chat-panel')).toBeNull()
     expect(heldRecording()).toBeUndefined()
   })
 
@@ -973,7 +1220,7 @@ describe('ChatPanel', () => {
       renderPanel()
       openPanel()
       await screen.findByTestId('chat-new')
-      expect(screen.queryByTitle('Demos and guides')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /demos and guides/i })).not.toBeInTheDocument()
     })
 
     it('a saved tour the assistant starts runs in the demo organization', async () => {
@@ -1059,6 +1306,57 @@ describe('ChatPanel', () => {
       await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
       expect(sendMock.mock.calls[1][0].message).toBe('Next')
       expect(screen.queryByTestId('chat-replies')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('model offer for an issue report', () => {
+    const OFFER = [
+      { id: 'claude-opus-5', label: 'Opus 5 (recommended)', reply: 'Use Opus 5' },
+      { id: 'claude-default-not-listed', label: 'Keep Sonnet 5', reply: 'Keep Sonnet 5', keep: true },
+    ]
+
+    async function showOffer() {
+      sendMock.mockImplementationOnce(async (_body, handlers) => {
+        handlers.onText('A smarter model is better for filing a ticket.')
+        handlers.onClientAction?.('suggest_models', { models: OFFER })
+        handlers.onDone({ conversation_id: 5 })
+      })
+      renderPanel()
+      openPanel()
+      await waitFor(() => expect(screen.getByTestId('chat-model-picker').textContent).toContain('Sonnet 5'))
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'the export is broken' } })
+      fireEvent.click(screen.getByTestId('chat-send'))
+      return within(await screen.findByTestId('chat-replies'))
+    }
+
+    it('a model button switches the chat to that model and sends the choice on it', async () => {
+      const buttons = await showOffer()
+      sendMock.mockResolvedValue(undefined)
+      fireEvent.click(buttons.getByRole('button', { name: 'Opus 5 (recommended)' }))
+      await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
+      expect(sendMock.mock.calls[1][0]).toMatchObject({ message: 'Use Opus 5', model: 'claude-opus-5' })
+      expect(screen.queryByTestId('chat-replies')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('chat-model-picker').textContent).toContain('Opus 5'))
+      expect(localStorage.getItem('openloc-chat-model')).toBe('claude-opus-5')
+
+      // The chat stays on it.
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'it happens in every job' } })
+      fireEvent.click(screen.getByTestId('chat-send'))
+      await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(3))
+      expect(sendMock.mock.calls[2][0].model).toBe('claude-opus-5')
+    })
+
+    it('Keep sends the choice on the current model, with no model of its own', async () => {
+      const buttons = await showOffer()
+      sendMock.mockResolvedValue(undefined)
+      fireEvent.click(buttons.getByRole('button', { name: 'Keep Sonnet 5' }))
+      await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
+      expect(sendMock.mock.calls[1][0].message).toBe('Keep Sonnet 5')
+      // The picker's value goes, never the option's id: the server's default
+      // may be a model its list does not hold.
+      expect(sendMock.mock.calls[1][0].model).toBe('claude-sonnet-5')
+      expect(screen.queryByTestId('chat-replies')).not.toBeInTheDocument()
+      expect(screen.getByTestId('chat-model-picker').textContent).toContain('Sonnet 5')
     })
   })
 
@@ -1162,10 +1460,93 @@ describe('ChatPanel', () => {
       ])
       renderPanel()
       openPanel()
-      fireEvent.click(screen.getByTestId('chat-history'))
+      const trigger = screen.getByTestId('chat-history')
+      expect(trigger).toHaveAccessibleName('Chat history')
+      fireEvent.click(trigger)
       fireEvent.click(await menuItem('chat-history-17'))
       await waitFor(() => expect(screen.getByText('Two jobs are overdue.')).toBeInTheDocument())
       expect(messagesMock).toHaveBeenCalledWith(17)
+    })
+
+    describe('deleting a conversation from the history menu', () => {
+      const HISTORY = [
+        { id: 42, title: 'how many jobs?', created_at: '', updated_at: '2026-09-24T10:00:00Z' },
+        { id: 17, title: 'overdue work', created_at: '', updated_at: '2026-09-23T10:00:00Z' },
+      ]
+
+      async function clickDelete(id: number) {
+        fireEvent.click(screen.getByTestId('chat-history'))
+        const trash = await menuItem(`chat-history-delete-${id}`)
+        expect(trash).toHaveAccessibleName(`Delete conversation ${HISTORY.find(c => c.id === id)!.title}`)
+        fireEvent.click(trash)
+      }
+
+      it('asks first, then deletes and drops it from the list', async () => {
+        conversationsMock.mockResolvedValue(HISTORY)
+        deleteConversationMock.mockResolvedValue(undefined)
+        renderPanel()
+        openPanel()
+        await clickDelete(17)
+        expect(await screen.findByText('Delete "overdue work"?')).toBeInTheDocument()
+        expect(deleteConversationMock).not.toHaveBeenCalled()
+
+        conversationsMock.mockResolvedValue([HISTORY[0]])
+        fireEvent.click(screen.getByTestId('chat-history-delete-confirm'))
+        await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith(17))
+        fireEvent.click(screen.getByTestId('chat-history'))
+        expect(await menuItem('chat-history-42')).toBeInTheDocument()
+        expect(screen.queryByTestId('chat-history-17')).not.toBeInTheDocument()
+      })
+
+      it('Cancel deletes nothing', async () => {
+        conversationsMock.mockResolvedValue(HISTORY)
+        renderPanel()
+        openPanel()
+        await clickDelete(17)
+        fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+        await waitFor(() => expect(screen.queryByText('Delete "overdue work"?')).not.toBeInTheDocument())
+        expect(deleteConversationMock).not.toHaveBeenCalled()
+      })
+
+      it('deleting the open conversation leaves it, like New chat', async () => {
+        conversationsMock.mockResolvedValue(HISTORY)
+        deleteConversationMock.mockResolvedValue(undefined)
+        messagesMock.mockResolvedValue([
+          { id: 9, conversation_id: 17, role: 'assistant', content: 'Two jobs are overdue.', tool_calls: null, created_at: '' },
+        ])
+        renderPanel()
+        openPanel()
+        fireEvent.click(screen.getByTestId('chat-history'))
+        fireEvent.click(await menuItem('chat-history-17'))
+        await waitFor(() => expect(screen.getByText('Two jobs are overdue.')).toBeInTheDocument())
+
+        await clickDelete(17)
+        fireEvent.click(await screen.findByTestId('chat-history-delete-confirm'))
+        await waitFor(() => expect(screen.queryByText('Two jobs are overdue.')).not.toBeInTheDocument())
+        expect(screen.getByText(/Ask about your projects/)).toBeInTheDocument()
+      })
+
+      it('deleting another conversation keeps the open one', async () => {
+        conversationsMock.mockResolvedValue(HISTORY)
+        deleteConversationMock.mockResolvedValue(undefined)
+        messagesMock.mockResolvedValue([
+          { id: 9, conversation_id: 17, role: 'assistant', content: 'Two jobs are overdue.', tool_calls: null, created_at: '' },
+        ])
+        renderPanel()
+        openPanel()
+        fireEvent.click(screen.getByTestId('chat-history'))
+        fireEvent.click(await menuItem('chat-history-17'))
+        await waitFor(() => expect(screen.getByText('Two jobs are overdue.')).toBeInTheDocument())
+
+        await clickDelete(42)
+        const listCalls = conversationsMock.mock.calls.length
+        fireEvent.click(await screen.findByTestId('chat-history-delete-confirm'))
+        await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith(42))
+        // The list refetch comes from the delete's onSuccess, which is also
+        // where the panel decides whether to leave the open conversation.
+        await waitFor(() => expect(conversationsMock.mock.calls.length).toBeGreaterThan(listCalls))
+        expect(screen.getByText('Two jobs are overdue.')).toBeInTheDocument()
+      })
     })
   })
 
@@ -1218,7 +1599,7 @@ describe('ChatPanel', () => {
   it('renders an inline chart on a render_chart client_action', async () => {
     sendMock.mockImplementation(async (_body, handlers) => {
       handlers.onToolStart('openloc_query_metrics')
-      handlers.onToolEnd('openloc_query_metrics', true)
+      handlers.onToolEnd('openloc_query_metrics', true, false)
       handlers.onClientAction?.('render_chart', {
         chart: {
           title: 'MT usage (de)',
@@ -1272,7 +1653,7 @@ describe('ChatPanel', () => {
     expect(screen.getByTestId('location-probe').textContent).toBe('/tasks')
   })
 
-  it('mode picker: defaults read-only, switching to write flags the send and the badge', async () => {
+  it('mode picker: defaults read-only, switching to write flags the send and the picker', async () => {
     sendMock.mockImplementation(async (_body, handlers) => {
       handlers.onText('ok')
       handlers.onDone({ conversation_id: 1 })
@@ -1281,16 +1662,16 @@ describe('ChatPanel', () => {
     openPanel()
 
     // Default: read-only — no flag on the wire.
-    expect(screen.getByTestId('chat-mode-badge').textContent).toBe('read-only')
+    expect(screen.getByTestId('chat-mode-picker')).toHaveTextContent('Read-only')
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'q1' } })
     fireEvent.click(screen.getByTestId('chat-send'))
     await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
     expect(sendMock.mock.calls[0][0].allow_writes).toBeUndefined()
 
-    // Switch to write: badge turns, flag rides the send, choice persists.
+    // Switch to write: the picker turns, the flag rides the send, the choice persists.
     fireEvent.click(screen.getByTestId('chat-mode-picker'))
     fireEvent.click(await menuItem('chat-mode-write'))
-    expect(screen.getByTestId('chat-mode-badge').textContent).toBe('write')
+    expect(screen.getByTestId('chat-mode-picker')).toHaveTextContent('Allow write')
 
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'q2' } })
     fireEvent.click(screen.getByTestId('chat-send'))
@@ -1301,11 +1682,24 @@ describe('ChatPanel', () => {
     // And back to read-only.
     fireEvent.click(screen.getByTestId('chat-mode-picker'))
     fireEvent.click(await menuItem('chat-mode-read'))
-    expect(screen.getByTestId('chat-mode-badge').textContent).toBe('read-only')
+    expect(screen.getByTestId('chat-mode-picker')).toHaveTextContent('Read-only')
     expect(localStorage.getItem('openloc-chat-mode')).toBe('read')
   })
 
-  it('launcher shows the current provider logo while minimized (not the generic icon)', async () => {
+  it("the title bar starts with the current provider's logo, before the title", async () => {
+    // Not Claude, the fallback provider, so a fixed logo cannot pass.
+    modelsMock.mockResolvedValue([
+      { provider: 'openai', id: 'gpt-5', label: 'GPT-5', connected: true, selectable: true, default: true },
+    ])
+    renderPanel()
+    openPanel()
+    await waitFor(() => expect(screen.getByTestId('chat-model-picker').textContent).toContain('GPT-5'))
+    const header = screen.getByRole('heading', { name: 'AI assistant' }).parentElement!
+    const logo = header.firstElementChild!
+    expect(logo.querySelector('img')).toHaveAttribute('src', '/api/ai/extensions/openai/icon')
+  })
+
+  it('launcher shows the current provider logo while minimized', async () => {
     renderPanel()
     openPanel()
     await waitFor(() => expect(screen.getByTestId('chat-model-picker').textContent).toContain('Sonnet 5'))
@@ -1313,17 +1707,57 @@ describe('ChatPanel', () => {
     fireEvent.click(screen.getByTestId('chat-minimize'))
     const launcher = screen.getByTestId('chat-launcher')
     expect(launcher).toHaveAttribute('data-provider', 'claude')
-    // The provider mark is an inline SVG path.
-    expect(launcher.querySelector('svg path')).not.toBeNull()
+    // The provider's icon, from its integration.
+    expect(launcher.querySelector('img')).toHaveAttribute('src', '/api/ai/extensions/claude/icon')
+    expect(within(launcher).queryByTestId('assistant-stars')).toBeNull()
+    // The logo fills the round button, not a small square inside it.
+    expect(within(launcher).getByTestId('integration-icon-claude')).toHaveClass('size-full', 'rounded-full')
+    expect(launcher).toHaveClass('cursor-pointer')
   })
 
-  it('model picker: greyed when no provider is connected at all', async () => {
+  it('launcher shows the blue stars when no provider is connected', async () => {
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    const launcher = screen.getByTestId('chat-launcher')
+    await waitFor(() => expect(within(launcher).getByTestId('assistant-stars')).toHaveClass('text-blue-500'))
+    expect(launcher.querySelector('img')).toBeNull()
+  })
+
+  it('shows the blue stars, not a provider icon, in the window when no provider is connected', async () => {
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getAllByTestId('assistant-stars')).toHaveLength(2))
+    expect(document.querySelector('img[src^="/api/ai/extensions/"]')).toBeNull()
+  })
+
+  it('shows the provider icon in the window when a provider is connected', async () => {
+    renderPanel()
+    openPanel()
+    await waitFor(() => expect(screen.getByTestId('chat-model-picker').textContent).toContain('Sonnet 5'))
+    expect(screen.queryByTestId('assistant-stars')).toBeNull()
+    expect(document.querySelector('img[src="/api/ai/extensions/claude/icon"]')).not.toBeNull()
+  })
+
+  it('model picker: says no key is added when no provider has one', async () => {
+    modelsMock.mockResolvedValue([])
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    await waitFor(() => expect(readyMock).toHaveBeenCalled())
+    await expectTooltip(screen.getByTestId('chat-model-picker'), 'No key added')
+  })
+
+  it('model picker: a key that lists no models says there is no model to choose', async () => {
     modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
     renderPanel()
     openPanel()
-    await waitFor(() =>
-      expect(screen.getByTestId('chat-model-picker')).toHaveAttribute('title', 'No AI provider connected'),
-    )
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    await expectTooltip(screen.getByTestId('chat-model-picker'), 'No model to choose')
   })
 
   // The dropdown has three ways to hold no rows, and each has to say which one
@@ -1340,13 +1774,23 @@ describe('ChatPanel', () => {
     expect(await menuText('Loading models…')).toBeInTheDocument()
   })
 
-  it('model picker: an empty catalog says no provider is connected', async () => {
+  it('model picker: a key that lists no models says so', async () => {
     modelsMock.mockResolvedValue([])
     renderPanel()
     openPanel()
-    const picker = await screen.findByTestId('chat-model-picker')
-    fireEvent.click(picker)
-    expect(await menuText('No AI provider connected')).toBeInTheDocument()
+    await waitFor(() => expect(readyMock).toHaveBeenCalled())
+    fireEvent.click(await screen.findByTestId('chat-model-picker'))
+    expect(await menuText('No models')).toBeInTheDocument()
+  })
+
+  it('model picker: adding a key from the menu closes the chat', async () => {
+    readyMock.mockResolvedValue(assistantStatus(false))
+    modelsMock.mockResolvedValue([])
+    renderPanel()
+    openPanel()
+    fireEvent.click(await screen.findByTestId('chat-model-picker'))
+    fireEvent.click(await screen.findByTestId('chat-add-key-openai'))
+    await waitFor(() => expect(screen.queryByTestId('chat-input')).not.toBeInTheDocument())
   })
 
   it('model picker: a failed load says so instead of opening blank', async () => {
@@ -1358,7 +1802,7 @@ describe('ChatPanel', () => {
     expect(await menuText("Couldn't load models")).toBeInTheDocument()
   })
 
-  it('minimize hides the panel but preserves history and thread; close discards both', async () => {
+  it('close hides the panel but preserves history and thread; New chat starts a fresh one', async () => {
     sendMock.mockImplementation(async (_body, handlers) => {
       handlers.onText('the answer')
       handlers.onDone({ conversation_id: 7 })
@@ -1383,9 +1827,8 @@ describe('ChatPanel', () => {
     await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
     expect(sendMock.mock.calls[1][0].conversation_id).toBe(7)
 
-    // Close (×): discards local history — reopening starts fresh.
-    fireEvent.click(screen.getByTestId('chat-close'))
-    openPanel()
+    // New chat: the next send starts a fresh conversation.
+    fireEvent.click(screen.getByTestId('chat-new'))
     expect(screen.queryByText('the answer')).not.toBeInTheDocument()
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'new thread' } })
     fireEvent.click(screen.getByTestId('chat-send'))
@@ -1393,7 +1836,7 @@ describe('ChatPanel', () => {
     expect(sendMock.mock.calls[2][0].conversation_id).toBeUndefined()
   })
 
-  it('minimizing mid-stream does NOT abort the running turn', async () => {
+  it('closing mid-stream does NOT abort the running turn', async () => {
     let sawAbort = false
     let finish!: () => void
     sendMock.mockImplementation((_body, handlers, signal) => {
@@ -1489,7 +1932,7 @@ describe('ChatPanel', () => {
   })
 
   it('resizes by dragging the top-left handle and persists the size', () => {
-    renderPanel()
+    const view = renderPanel()
     openPanel()
     const panel = screen.getByTestId('chat-panel')
     const handle = screen.getByTestId('chat-resize-handle')
@@ -1506,12 +1949,70 @@ describe('ChatPanel', () => {
     expect(panel.style.width).toBe('500px')
     expect(panel.style.height).toBe('660px')
 
-    // Size survives close/reopen via localStorage.
-    fireEvent.click(screen.getByTestId('chat-close'))
+    // Size survives a page reload via localStorage.
+    view.unmount()
+    renderPanel()
     openPanel()
     const reopened = screen.getByTestId('chat-panel')
     expect(reopened.style.width).toBe('500px')
     expect(reopened.style.height).toBe('660px')
+  })
+
+  it('enlarges to double the default size and shrinks back', () => {
+    // The inline size is 800x1120 on any window; the panel's max-w/max-h
+    // classes (not loaded in jsdom) fit it to the window.
+    const view = renderPanel()
+    openPanel()
+    const panel = screen.getByTestId('chat-panel')
+    const button = screen.getByTestId('chat-enlarge')
+    expect(button).toHaveAccessibleName('Expand')
+
+    fireEvent.click(button)
+    expect(panel.style.width).toBe('800px')
+    expect(panel.style.height).toBe('1120px')
+    expect(button).toHaveAccessibleName('Restore size')
+
+    // The enlarged size survives a page reload.
+    view.unmount()
+    renderPanel()
+    openPanel()
+    expect(screen.getByTestId('chat-panel').style.width).toBe('800px')
+
+    fireEvent.click(screen.getByTestId('chat-enlarge'))
+    const shrunk = screen.getByTestId('chat-panel')
+    expect(shrunk.style.width).toBe('400px')
+    expect(shrunk.style.height).toBe('560px')
+    expect(screen.getByTestId('chat-enlarge')).toHaveAccessibleName('Expand')
+  })
+
+  it('shows Restore size for an enlarged size saved on a taller window', () => {
+    localStorage.setItem('openloc-chat-panel-size', JSON.stringify({ w: 800, h: 1120 }))
+    renderPanel()
+    openPanel()
+    expect(screen.getByTestId('chat-enlarge')).toHaveAccessibleName('Restore size')
+  })
+
+  it('drags an enlarged panel from the size it shows', () => {
+    // The enlarged height (1120) is taller than jsdom's window allows, so the
+    // panel shows innerHeight - 96. Dragging down 100 shrinks from there.
+    renderPanel()
+    openPanel()
+    fireEvent.click(screen.getByTestId('chat-enlarge'))
+    fireEvent.pointerDown(screen.getByTestId('chat-resize-handle'), { clientX: 500, clientY: 300 })
+    fireEvent.pointerMove(window, { clientX: 500, clientY: 400 })
+    fireEvent.pointerUp(window)
+    expect(screen.getByTestId('chat-panel').style.height).toBe(`${window.innerHeight - 96 - 100}px`)
+  })
+
+  it('enlarges a dragged panel instead of shrinking it', () => {
+    renderPanel()
+    openPanel()
+    fireEvent.pointerDown(screen.getByTestId('chat-resize-handle'), { clientX: 500, clientY: 300 })
+    fireEvent.pointerMove(window, { clientX: 400, clientY: 200 })
+    fireEvent.pointerUp(window)
+
+    fireEvent.click(screen.getByTestId('chat-enlarge'))
+    expect(screen.getByTestId('chat-panel').style.width).toBe('800px')
   })
 
   it('clamps resize to the minimum size', () => {
@@ -1557,10 +2058,10 @@ describe('ChatPanel', () => {
   it('collapses consecutive identical tool chips into one ×N chip', async () => {
     sendMock.mockImplementation(async (_body, handlers) => {
       handlers.onToolStart('openloc_list_projects')
-      handlers.onToolEnd('openloc_list_projects', true)
+      handlers.onToolEnd('openloc_list_projects', true, false)
       for (let i = 0; i < 39; i++) {
         handlers.onToolStart('openloc_get_project')
-        handlers.onToolEnd('openloc_get_project', true)
+        handlers.onToolEnd('openloc_get_project', true, false)
       }
       handlers.onText('done')
       handlers.onDone({ conversation_id: 1 })
@@ -1609,33 +2110,82 @@ describe('ChatPanel', () => {
     expect(sendMock).not.toHaveBeenCalled()
   })
 
-  it('successful create_chart invalidates dashboards queries; other tools do not', async () => {
-    sendMock.mockImplementation(async (_body, handlers) => {
-      handlers.onToolStart('openloc_query_metrics')
-      handlers.onToolEnd('openloc_query_metrics', true)
-      handlers.onToolStart('openloc_create_chart')
-      handlers.onToolEnd('openloc_create_chart', true)
-      handlers.onText('Saved to Operations.')
-      handlers.onDone({ conversation_id: 3 })
-    })
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <ChatPanel />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    openPanel()
-    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'save the chart' } })
-    fireEvent.click(screen.getByTestId('chat-send'))
-    await waitFor(() => expect(screen.getByText('Saved to Operations.')).toBeInTheDocument())
+  describe('refetch after the assistant writes', () => {
+    // A query on the page beside the chat, like the editor's comment counts;
+    // `fetches.count` is how many times it has asked the server.
+    const fetches = { count: 0 }
+    function PageQuery() {
+      useQuery({ queryKey: ['page-beside-chat'], queryFn: () => ++fetches.count })
+      return null
+    }
 
-    // Exactly the dashboards prefix, exactly once — the read-only
-    // query_metrics call must not have triggered one.
-    const dashboardCalls = invalidateSpy.mock.calls.filter(
-      c => JSON.stringify(c[0]?.queryKey) === JSON.stringify(['dashboards']),
-    )
-    expect(dashboardCalls).toHaveLength(1)
+    const renderWithClient = async () => {
+      fetches.count = 0
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <PageQuery />
+            <ChatPanel />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await waitFor(() => expect(fetches.count).toBe(1))
+      openPanel()
+    }
+    const sendMessage = () => {
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'resolve the comments' } })
+      fireEvent.click(screen.getByTestId('chat-send'))
+    }
+
+    it('refetches the page once when the turn ends, after several writes', async () => {
+      let duringTurn = -1
+      await renderWithClient()
+      sendMock.mockImplementation(async (_body, handlers) => {
+        for (let i = 0; i < 7; i++) {
+          handlers.onToolStart('openloc_resolve_comment')
+          handlers.onToolEnd('openloc_resolve_comment', true, true)
+        }
+        handlers.onText('Resolved 7 threads.')
+        handlers.onDone({ conversation_id: 3 })
+        duringTurn = fetches.count
+      })
+      sendMessage()
+      await waitFor(() => expect(screen.getByText('Resolved 7 threads.')).toBeInTheDocument())
+      await waitFor(() => expect(fetches.count).toBe(2))
+      // Not once per tool: nothing refetched before the turn ended.
+      expect(duringTurn).toBe(1)
+      await new Promise(r => setTimeout(r, 50))
+      expect(fetches.count).toBe(2)
+    })
+
+    it('does not refetch the page after a turn of reads only', async () => {
+      sendMock.mockImplementation(async (_body, handlers) => {
+        handlers.onToolStart('openloc_list_comments')
+        handlers.onToolEnd('openloc_list_comments', true, false)
+        handlers.onToolStart('openloc_save_draft')
+        handlers.onToolEnd('openloc_save_draft', false, false)
+        handlers.onText('Seven open threads.')
+        handlers.onDone({ conversation_id: 3 })
+      })
+      await renderWithClient()
+      sendMessage()
+      await waitFor(() => expect(screen.getByText('Seven open threads.')).toBeInTheDocument())
+      // The turn has ended: the Stop button is back to Send.
+      await waitFor(() => expect(screen.getByTestId('chat-send')).toBeInTheDocument())
+      await new Promise(r => setTimeout(r, 50))
+      expect(fetches.count).toBe(1)
+    })
+
+    it('still refetches the page once when a write is followed by an error', async () => {
+      sendMock.mockImplementation(async (_body, handlers) => {
+        handlers.onToolStart('openloc_resolve_comment')
+        handlers.onToolEnd('openloc_resolve_comment', true, true)
+        handlers.onError('Claude is rate-limiting requests — try again in a moment.')
+      })
+      await renderWithClient()
+      sendMessage()
+      await waitFor(() => expect(screen.getByText(/rate-limiting/)).toBeInTheDocument())
+      await waitFor(() => expect(fetches.count).toBe(2))
+    })
   })

@@ -12,15 +12,14 @@ import (
 // result.
 
 // schemaProps digs out the per-result property map — the part that says which
-// fields the model must return.
-func schemaProps(t *testing.T, schema map[string]any) map[string]any {
+// fields the model must return for each segment.
+func schemaProps(t *testing.T, mode string) map[string]any {
 	t.Helper()
-	results := schema["properties"].(map[string]any)["results"].(map[string]any)
-	return results["items"].(map[string]any)["properties"].(map[string]any)
+	return resultItemSchema(mode)["properties"].(map[string]any)
 }
 
 func TestResultsSchema_APEAsksForNoVerdict(t *testing.T) {
-	props := schemaProps(t, ResultsSchema(ModeAPE))
+	props := schemaProps(t, ModeAPE)
 
 	for _, want := range []string{"id", "postedit", "comment"} {
 		if _, ok := props[want]; !ok {
@@ -39,7 +38,7 @@ func TestResultsSchema_APEAsksForNoVerdict(t *testing.T) {
 
 // QE+APE is unchanged — it is the mode that judges.
 func TestResultsSchema_QEAPEStillAsksForAVerdict(t *testing.T) {
-	props := schemaProps(t, ResultsSchema(ModeQEAPE))
+	props := schemaProps(t, ModeQEAPE)
 	for _, want := range []string{"postedit", "approved", "score", "postedit_approved", "postedit_score", "comment"} {
 		if _, ok := props[want]; !ok {
 			t.Errorf("QE+APE schema is missing %q", want)
@@ -71,7 +70,7 @@ func TestParsePredictOutput_APEIgnoresAVolunteeredVerdict(t *testing.T) {
 	res := parsePredictOutput(`{"postedit": "Datei speichern.", "score": 88, "comment": null,
 		"approved": true, "postedit_approved": true, "postedit_score": 90}`, ModeAPE)
 	if res.Invalid {
-		t.Fatalf("APE output must parse, got Invalid (raw %q)", res.Raw)
+		t.Fatalf("APE output must parse, got Invalid")
 	}
 	if res.Postedit == nil || *res.Postedit != "Datei speichern." {
 		t.Errorf("postedit did not survive: %v", res.Postedit)

@@ -96,6 +96,14 @@ func Open(ctx context.Context, q db.Querier, jobID, assignmentID int64, mode Mod
 			return fmt.Errorf("clear step edits: %w", err)
 		}
 	}
+	// A step that starts (not one reopened as it was) approves and locks what
+	// its scope names. The first step of a job starts in Keep mode.
+	switch mode {
+	case Keep, Reset, Resume:
+		if err := q.ApplyStepScopeAtStart(ctx, db.ApplyStepScopeAtStartParams{JobID: jobID, AssignmentID: assignmentID}); err != nil {
+			return fmt.Errorf("apply step scope: %w", err)
+		}
+	}
 	return nil
 }
 

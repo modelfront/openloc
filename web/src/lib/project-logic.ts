@@ -64,6 +64,17 @@ export function stoppedNote(j: { pipeline_status: string; current_step?: string 
   return j.pipeline_status === 'stopped' && j.current_step ? j.current_step : null
 }
 
+/** How the backend starts the step label of a run that waits (pipeline.WaitingStepPrefix). */
+const WAITING_PREFIX = 'Waiting — '
+
+/**
+ * The run used up today's allowance of the plan: the job is stopped, so
+ * people can work in it, and the run goes on by itself the next day (UTC).
+ */
+export function isWaitingForAllowance(j: { pipeline_status: string; current_step?: string | null }): boolean {
+  return j.pipeline_status === 'stopped' && !!j.current_step?.startsWith(WAITING_PREFIX)
+}
+
 export interface PipelineBadgeInfo {
   label: string
   color: ChipColor
@@ -71,6 +82,8 @@ export interface PipelineBadgeInfo {
   pulse: boolean
   /** What the counter counts in the running phase, for the badge's hover text. */
   detail?: string
+  /** The last attempt's error, while the run waits for its next attempt. */
+  retryReason?: string
 }
 
 /**
@@ -89,8 +102,10 @@ function counterDetail(step: string | null | undefined, done: number, total: num
 /**
  * The badge to show while a job's pipeline is running, DRY across ProjectDetail
  * rows and the CAT editor header. A pending stop is yellow — it needs someone
- * to wait, not a progress reading. Everything else is blue + pulsing, because
- * both are "in progress"; only the label differs. QE+APE names its
+ * to wait, not a progress reading. A run waiting for its next attempt after
+ * an error is yellow too, under its `current_step`, with the error in
+ * `retryReason`: a running job carries an error only then. Everything else is
+ * blue + pulsing, because both are "in progress"; only the label differs. QE+APE names its
  * `current_step`; ordinary pre-translation shows the "Translating N/M" counter
  * with the phase it counts in `detail`, falling back to `current_step` when
  * counts aren't populated yet.
@@ -103,11 +118,15 @@ export function pipelineBadge(
     translated_count?: number | null
     total_count?: number | null
     stop_requested_at?: string | null
+    error_message?: string | null
   },
 ): PipelineBadgeInfo | null {
   if (!isPipelineRunning(j)) return null
   if (isStopRequested(j)) {
     return { label: 'Stopping…', color: 'yellow', pulse: true }
+  }
+  if (j.error_message) {
+    return { label: j.current_step || 'Retrying after an error', color: 'yellow', pulse: true, retryReason: j.error_message }
   }
   if (isAIStepRunning(j)) return { label: j.current_step || 'AI step', color: 'blue', pulse: true }
   if (j.translated_count != null && j.total_count != null) {
@@ -127,9 +146,10 @@ export function pipelineBadge(
 // Kept pure + structurally typed so they're unit-testable without the full
 // api `Job` shape.
 
-/** First workflow step ⇔ no workflow OR the active step has step_order 0. */
-export function jobInFirstStep(j: { workflow_step?: { step_order: number } | null }): boolean {
-  return !j.workflow_step || j.workflow_step.step_order === 0
+/** First workflow step ⇔ no workflow OR the active step is the job's first:
+ *  the first of the project's steps that runs for its language. */
+export function jobInFirstStep(j: { workflow_step?: { is_first_step: boolean } | null }): boolean {
+  return !j.workflow_step || j.workflow_step.is_first_step
 }
 
 /**
@@ -155,11 +175,12 @@ export function jobInClearWindow(
  * Apply TM / Apply MT are live only in the first step and while no pipeline
  * task is queued/running on the job (stacking runs against one job is blocked
  * per-row; the bulk bar honours the same rule by skipping ineligible jobs).
+ * Like every write below, never on a job of an archived project.
  */
 export function canApplyTMorMT(
-  j: { pipeline_status: string; current_step?: string | null; workflow_step?: { step_order: number } | null },
+  j: { pipeline_status: string; current_step?: string | null; workflow_step?: { is_first_step: boolean } | null; project_archived?: boolean },
 ): boolean {
-  return jobInFirstStep(j) && !isPipelineRunning(j)
+  return !j.project_archived && jobInFirstStep(j) && !isPipelineRunning(j)
 }
 
 /**
@@ -175,9 +196,10 @@ export function canClearJob(
     workflow_step?: { step_order: number } | null
     last_clear_step_order: number
     counts: { clearable_all: number }
+    project_archived?: boolean
   },
 ): boolean {
-  return jobInClearWindow(j) && !isPipelineRunning(j) && j.counts.clearable_all > 0
+  return !j.project_archived && jobInClearWindow(j) && !isPipelineRunning(j) && j.counts.clearable_all > 0
 }
 
 /**
@@ -190,9 +212,10 @@ export function canCompleteJob(
     pipeline_status: string
     current_step?: string | null
     workflow_step?: { step_order: number } | null
+    project_archived?: boolean
   },
 ): boolean {
-  return j.workflow_step != null && j.pipeline_status !== 'completed' && !isPipelineRunning(j)
+  return !j.project_archived && j.workflow_step != null && j.pipeline_status !== 'completed' && !isPipelineRunning(j)
 }
 
 /**

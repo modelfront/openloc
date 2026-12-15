@@ -3,8 +3,9 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"strings"
 
+	"openloc/internal/auth"
+	"openloc/internal/comments"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/translation"
@@ -66,12 +67,28 @@ func (b *directBackend) ListComments(ctx context.Context, in TranslationRefIn) (
 	}
 	out := CommentList{TranslationID: t.ID, Comments: make([]Comment, 0, len(rows))}
 	for _, c := range rows {
+		var onSource, onTarget string
+		if c.AnchorSide != nil && c.AnchorQuote != nil {
+			if *c.AnchorSide == "source" {
+				onSource = *c.AnchorQuote
+			} else {
+				onTarget = *c.AnchorQuote
+			}
+		}
 		out.Comments = append(out.Comments, Comment{
-			CommentID:  c.ID,
-			Content:    c.Content,
-			AuthorName: ptr.Deref(c.AuthorName),
-			IsAI:       c.UserID == nil,
-			CreatedAt:  tsString(c.CreatedAt),
+			OnSource:       onSource,
+			OnTarget:       onTarget,
+			CommentID:      c.ID,
+			ThreadID:       ptr.Deref(c.ParentID),
+			Content:        comments.RenderMentions(c.Content, c.Mentions),
+			AuthorName:     ptr.Deref(c.AuthorName),
+			ExternalAuthor: ptr.Deref(c.ExternalAuthor),
+			IsAI:           c.UserID == nil && !c.Deleted,
+			CreatedAt:      tsString(c.CreatedAt),
+			Deleted:        c.Deleted,
+			Resolved:       c.ResolvedAt.Valid,
+			ResolvedAt:     tsString(c.ResolvedAt),
+			Internal:       c.Internal,
 		})
 	}
 	return out, nil
@@ -102,11 +119,13 @@ func (b *directBackend) SaveDraftsBatch(ctx context.Context, in SaveDraftsBatchI
 		if err != nil {
 			return DraftBatchResult{}, err
 		}
-		text := d.Text
-		if strings.TrimSpace(text) == "" {
-			text = "" // rejected by the service, reported per row
+		// Blank text is rejected by the service per row, unless it is a
+		// tag-only segment's tags.
+		rich, err := translation.APIRichText(d.Text, ptr.NilIfZero(d.RichText), nil)
+		if err != nil {
+			return DraftBatchResult{}, invalidf("translation %d: %s", d.TranslationID, err.Error())
 		}
-		fixes[i] = translation.DraftFix{TranslationID: d.TranslationID, HumanText: text, ExpectedUpdatedAt: expected}
+		fixes[i] = translation.DraftFix{TranslationID: d.TranslationID, HumanText: d.Text, HumanRichText: rich, ExpectedUpdatedAt: expected}
 	}
 	tenantID, userID := scope(ctx)
 	res, err := s.Translations.BatchDraft(ctx, tenantID, userID, j.FileID, fixes, false)
@@ -152,7 +171,7 @@ func (b *directBackend) RunSegmentQA(ctx context.Context, in TranslationRefIn) (
 			Severity:      r.Severity,
 			Message:       r.Message,
 			Ignored:       r.Ignored,
-			IgnoredBy:     ptr.Deref(r.IgnoredByName),
+			IgnoredBy:     ptr.Deref(auth.ShownName(r.IgnoredByName, r.IgnoredByVendorName)),
 			IgnoredAt:     tsString(r.IgnoredAt),
 		})
 	}

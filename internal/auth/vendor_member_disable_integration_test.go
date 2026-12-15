@@ -11,6 +11,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type disabledFixture struct {
@@ -57,7 +58,7 @@ func TestIntegrationVendorMemberDisabled(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	f := newDisabledFixture(t, q)
 	exec := func(sql string, args ...any) error { _, err := pool.Exec(ctx, sql, args...); return err }
 

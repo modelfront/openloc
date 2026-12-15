@@ -4,6 +4,7 @@ import { listTMEntryHistory, type TMEntry } from '../api'
 import { queryKeys } from '../lib/query-keys'
 import { SegmentText } from '@/components/SegmentRow.shared'
 import { Chip } from '@/components/ui/chip'
+import { formatDate, formatDateTime } from '@/lib/datetime-format'
 
 interface Props {
   /** TM ID — needed for the URL even though the entry uniquely identifies the row. */
@@ -26,7 +27,10 @@ const CHANGE_REASON_LABELS: Record<string, string> = {
   cat_confirm: 'Confirmed in editor',
   find_replace: 'Find & replace',
   feedback_bulk: 'Job completed',
+  save_to_tm: 'Saved to TM',
   migration_dedupe: 'Deduplicated',
+  import: 'Replaced by an import',
+  import_review: 'Replaced in conflict review',
 }
 
 function changeReasonLabel(reason: string): string {
@@ -39,8 +43,8 @@ function changeReasonLabel(reason: string): string {
  *
  * Backend: `GET /api/tms/{tmID}/entries/{entryID}/history`.
  *
- * A Dialog (not a side panel or inline expand), like ConcordanceModal and
- * FindReplaceModal, because the TM table is virtualized. Clock icon in
+ * A Dialog (not a side panel or inline expand), like ConcordanceModal,
+ * because the TM table is virtualized. Clock icon in
  * TMBrowser's actions column triggers it.
  */
 export default function TMEntryHistoryDialog({ tmId, entry, onClose }: Props) {
@@ -72,8 +76,8 @@ export default function TMEntryHistoryDialog({ tmId, entry, onClose }: Props) {
                   Current
                 </span>
                 <span className="text-[10px] text-gray-400 wrap-anywhere">
-                  {entry.updated_by ? `last edited by ${entry.updated_by}` : 'imported'}
-                  {entry.updated_at && ` · ${new Date(entry.updated_at).toLocaleString()}`}
+                  last changed{entry.updated_by && ` by ${entry.updated_by}`}
+                  {entry.updated_at && ` · ${formatDateTime(entry.updated_at)}`}
                 </span>
               </div>
               <HistoryRowBody
@@ -99,8 +103,8 @@ export default function TMEntryHistoryDialog({ tmId, entry, onClose }: Props) {
                 className="text-sm text-gray-500 dark:text-gray-400 py-6 text-center wrap-anywhere"
               >
                 No past edits — this entry hasn't been changed since it was
-                {entry.created_by ? ` created by ${entry.created_by}` : ' imported'}
-                {entry.created_at && ` on ${new Date(entry.created_at).toLocaleDateString()}`}.
+                {' created'}{entry.created_by && ` by ${entry.created_by}`}
+                {entry.created_at && ` on ${formatDate(entry.created_at)}`}.
               </div>
             )}
             {!isLoading && !error && history.length > 0 && (
@@ -116,7 +120,7 @@ export default function TMEntryHistoryDialog({ tmId, entry, onClose }: Props) {
                         {h.changed_by_email || <span className="text-gray-400 italic">unknown user</span>}
                       </span>
                       <span className="text-[10px] text-gray-400">
-                        {new Date(h.created_at).toLocaleString()}
+                        {formatDateTime(h.created_at)}
                       </span>
                       {h.change_reason && (
                         <Chip className="font-normal">{changeReasonLabel(h.change_reason)}</Chip>

@@ -80,7 +80,7 @@ type DeletedConfig struct {
 type ListMTEnginesIn struct{}
 
 // MTEngine is a classic machine-translation engine. It never carries the API
-// key or the endpoint: a provider engine spends a key from AI settings (only
+// key or the endpoint: a provider engine spends a key from Integrations (only
 // its id is shown), and a deployment engine uses what the host supplies.
 type MTEngine struct {
 	MTEngineID int64  `json:"mt_engine_id"`
@@ -88,7 +88,7 @@ type MTEngine struct {
 	EngineType string `json:"engine_type"`
 	TypeName   string `json:"type_name"`
 	Enabled    bool   `json:"enabled"`
-	// KeyTokenID is the AI settings key a DeepL or Google engine spends; 0 for
+	// KeyTokenID is the provider key a DeepL or Google engine spends; 0 for
 	// a deployment engine, which needs none.
 	KeyTokenID int64          `json:"key_token_id,omitempty"`
 	Settings   map[string]any `json:"settings"`
@@ -109,7 +109,7 @@ type GetMTEngineCatalogIn struct{}
 type MTEngineType struct {
 	EngineType string `json:"engine_type"`
 	Name       string `json:"name"`
-	// NeedsKey types (DeepL, Google) are created in AI settings, not over MCP.
+	// NeedsKey types (DeepL, Google) are created on Integrations, not over MCP.
 	NeedsKey bool          `json:"needs_key"`
 	Params   []ai.ParamDef `json:"params"`
 }
@@ -131,7 +131,7 @@ type MTLanguageList struct {
 
 type CreateMTEngineIn struct {
 	Name       string         `json:"name" jsonschema:"a short name for the engine"`
-	EngineType string         `json:"engine_type" jsonschema:"an engine type from openloc_get_mt_engine_catalog whose needs_key is false. Engines that need a provider key (DeepL, Google) are created in AI settings."`
+	EngineType string         `json:"engine_type" jsonschema:"an engine type from openloc_get_mt_engine_catalog whose needs_key is false. Engines that need a provider key (DeepL, Google) are created after adding the key on Integrations."`
 	Enabled    *bool          `json:"enabled,omitempty" jsonschema:"whether routers may use it; default true"`
 	Settings   map[string]any `json:"settings,omitempty" jsonschema:"provider options keyed by the params listed in the catalog for this type"`
 }
@@ -228,13 +228,15 @@ type WorkflowDetail struct {
 }
 
 type PreviewAIPromptIn struct {
-	PromptID       int64    `json:"prompt_id,omitempty" jsonschema:"preview a stored prompt, from openloc_list_ai_prompts. Or omit it and give mode and text for a draft."`
-	Mode           string   `json:"mode,omitempty" jsonschema:"for a draft: mt, qe, ape, qe_ape or comment"`
-	Text           string   `json:"text,omitempty" jsonschema:"for a draft: the instruction text"`
-	SegmentContext []string `json:"segment_context,omitempty" jsonschema:"for a draft: tm_match and/or terms"`
-	SourceLanguage string   `json:"source_language,omitempty" jsonschema:"optional sample source language code; default a placeholder"`
-	TargetLanguage string   `json:"target_language,omitempty" jsonschema:"optional sample target language code; default a placeholder"`
-	Model          string   `json:"model,omitempty" jsonschema:"optional model id, from openloc_list_ai_connections; decides whether the reply shape is enforced by the provider"`
+	PromptID        int64    `json:"prompt_id,omitempty" jsonschema:"preview a stored prompt, from openloc_list_ai_prompts. Or omit it and give mode and text for a draft."`
+	Mode            string   `json:"mode,omitempty" jsonschema:"for a draft: mt, qe, ape, qe_ape or comment"`
+	Text            string   `json:"text,omitempty" jsonschema:"for a draft: the instruction text"`
+	SegmentContext  []string `json:"segment_context,omitempty" jsonschema:"for a draft: any of tm_match, terms, qa (not for MT)"`
+	DocumentContext string   `json:"document_context,omitempty" jsonschema:"for a draft: none, neighbors or file"`
+	SourceLanguage  string   `json:"source_language,omitempty" jsonschema:"optional sample source language code; default a placeholder"`
+	TargetLanguage  string   `json:"target_language,omitempty" jsonschema:"optional sample target language code; default a placeholder"`
+	Model           string   `json:"model,omitempty" jsonschema:"optional model id, from openloc_list_ai_connections; decides whether the reply shape is enforced by the provider"`
+	TokenID         int64    `json:"token_id,omitempty" jsonschema:"optional connection the model runs on, from openloc_list_ai_connections; needed for a Microsoft Azure deployment, whose model the connection knows"`
 }
 
 // AIPromptPreview is the system message exactly as an engine would send it.
@@ -242,22 +244,24 @@ type AIPromptPreview struct {
 	Mode string `json:"mode"`
 	// Instruction is the organization's own text; Appended is what the
 	// platform adds; SystemPrompt is both, as sent.
-	Instruction    string         `json:"instruction"`
-	Appended       string         `json:"appended"`
-	SystemPrompt   string         `json:"system_prompt"`
-	ContextPreview string         `json:"context_preview"`
-	SchemaEnforced bool           `json:"schema_enforced"`
-	OutputSchema   map[string]any `json:"output_schema,omitempty"`
+	Instruction    string `json:"instruction"`
+	Appended       string `json:"appended"`
+	SystemPrompt   string `json:"system_prompt"`
+	ContextPreview string `json:"context_preview"`
+	// DocumentPreview is a sample of the read-only document-context message
+	// sent before each batch; empty when the prompt sends none.
+	DocumentPreview string         `json:"document_preview,omitempty"`
+	SchemaEnforced  bool           `json:"schema_enforced"`
+	OutputSchema    map[string]any `json:"output_schema,omitempty"`
 }
 
 type UpdateAIEngineIn struct {
-	AIEngineID      int64   `json:"ai_engine_id" jsonschema:"the engine to change, from openloc_list_ai_engines"`
-	Name            *string `json:"name,omitempty" jsonschema:"a new name; omit to keep"`
-	Enabled         *bool   `json:"enabled,omitempty" jsonschema:"switch the engine on or off; omit to keep"`
-	TokenID         int64   `json:"token_id,omitempty" jsonschema:"another provider connection, from openloc_list_ai_connections; omit to keep"`
-	Model           string  `json:"model,omitempty" jsonschema:"another model id of that connection; omit to keep"`
-	SystemPromptID  int64   `json:"system_prompt_id,omitempty" jsonschema:"another system prompt of a matching mode; omit to keep"`
-	BadOutputAction string  `json:"bad_output_action,omitempty" jsonschema:"reject, comment or ignore; omit to keep"`
+	AIEngineID     int64   `json:"ai_engine_id" jsonschema:"the engine to change, from openloc_list_ai_engines"`
+	Name           *string `json:"name,omitempty" jsonschema:"a new name; omit to keep"`
+	Enabled        *bool   `json:"enabled,omitempty" jsonschema:"switch the engine on or off; omit to keep"`
+	TokenID        int64   `json:"token_id,omitempty" jsonschema:"another provider connection, from openloc_list_ai_connections; omit to keep"`
+	Model          string  `json:"model,omitempty" jsonschema:"another model id of that connection; omit to keep"`
+	SystemPromptID int64   `json:"system_prompt_id,omitempty" jsonschema:"another system prompt of a matching mode; omit to keep"`
 	Confirm
 }
 

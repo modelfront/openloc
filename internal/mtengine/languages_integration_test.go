@@ -10,8 +10,10 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type languagesResp struct {
@@ -27,14 +29,16 @@ type languagesResp struct {
 	} `json:"data"`
 }
 
+// deeplServer publishes DeepL's lists the way its integration returns them,
+// and only to the engine's key.
 func deeplServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("type") == "source" {
-			fmt.Fprint(w, `[{"language":"EN","name":"English"},{"language":"DE","name":"German"}]`)
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		fmt.Fprint(w, `[{"language":"EN-GB","name":"English (British)"},{"language":"EN-US","name":"English (American)"},{"language":"DE","name":"German"}]`)
+		fmt.Fprint(w, `{"sources":["EN","DE"],"targets":["EN-GB","EN-US","DE"]}`)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -43,7 +47,7 @@ func deeplServer(t *testing.T) *httptest.Server {
 func TestIntegrationEngineLanguages_DeepLReportsRegionalTargets(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithMTIntegrations(pool, mttest.Published{})
 
 	tenant := testutil.SeedTenant(t, q, "A")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@a.test", "pass", "project_manager")
@@ -92,7 +96,7 @@ func TestIntegrationEngineLanguages_DeepLReportsRegionalTargets(t *testing.T) {
 func TestIntegrationEngineLanguages_NoKeyStillAnswers(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "A")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@a.test", "pass", "project_manager")
@@ -114,7 +118,7 @@ func TestIntegrationEngineLanguages_NoKeyStillAnswers(t *testing.T) {
 func TestIntegrationEngineLanguages_TenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "A")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@a.test", "pass", "project_manager")
@@ -136,7 +140,7 @@ func TestIntegrationEngineLanguages_TenantIsolation(t *testing.T) {
 func TestIntegrationEngineLanguages_TokenBackedDeepLReportsRegionalTargets(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithMTIntegrations(pool, mttest.Published{})
 
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {

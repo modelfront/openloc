@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"unicode"
+
+	"openloc/internal/auth"
 )
 
 // fixture is a tiny valid documentation set: two sections, three pages with
@@ -389,5 +391,19 @@ func TestAnonymous_SeesOnlyPagesEveryRoleReads(t *testing.T) {
 		if hit.Slug == "guides/vendors" {
 			t.Fatal("anonymous search leaks the vendors page")
 		}
+	}
+}
+
+// A customer reads every page, the owner/admin ones included: the CAT
+// editor they work in links pages across the whole set.
+func TestCustomer_ReadsEveryPage(t *testing.T) {
+	idx := mustIndex(t)
+	for slug := range idx.Pages() {
+		if _, ok := idx.PageFor(slug, auth.RoleCustomer); !ok {
+			t.Errorf("customer cannot read %s", slug)
+		}
+	}
+	if hits := idx.Search("vendor", auth.RoleCustomer); len(hits) == 0 {
+		t.Error("customer search misses the vendors page")
 	}
 }

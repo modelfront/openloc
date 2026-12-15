@@ -19,6 +19,9 @@
  */
 export const LIST_ROW_HEIGHT = 'min-h-10'
 
+/** The bordered card a list's `DataTable` sits in (Quality, Segmentation profiles, Labels). */
+export const listTableClass = 'overflow-hidden rounded-lg border border-border bg-card text-sm'
+
 /**
  * Shell for a roomier list card — one bordered card per item, the whole card
  * clickable (Projects, Tasks, Translation memories, Terminology, Templates).

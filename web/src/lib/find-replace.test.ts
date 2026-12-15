@@ -14,7 +14,14 @@ describe('replaceSummary', () => {
 
 describe('sumReplaceCounts', () => {
   it('adds chunk results field by field', () => {
-    expect(sumReplaceCounts([{ ...zero, replaced: 2, segments: 1, locked: 1, held: 1 }, { ...zero, replaced: 3, segments: 2, skipped_tags: 1, held: 2 }]))
-      .toEqual({ ...zero, replaced: 5, segments: 3, locked: 1, held: 3, skipped_tags: 1 })
+    expect(sumReplaceCounts([{ ...zero, replaced: 2, segments: 1, locked: 1, held: 1 }, { ...zero, replaced: 3, segments: 2, skipped_tags: 1, held: 2, outside_part: 4 }]))
+      .toEqual({ ...zero, replaced: 5, segments: 3, locked: 1, held: 3, skipped_tags: 1, outside_part: 4 })
+  })
+})
+
+describe('replaceSummary on a split task', () => {
+  it("names the segments in another linguist's part", () => {
+    expect(replaceSummary({ replaced: 2, segments: 2, locked: 0, held: 0, outside_part: 3, skipped_tags: 0, conflicts: 0, rejected: 0, failed: 0 }))
+      .toBe("Replaced 2 occurrences in 2 segments · 3 in another linguist's part")
   })
 })

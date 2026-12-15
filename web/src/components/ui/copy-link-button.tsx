@@ -59,7 +59,7 @@ function CopyLinkButton({
   if (iconOnly) {
     const name = copied ? copiedLabel : label
     return (
-      <Button variant="ghost" size="icon" title={name} aria-label={name} onClick={copy} {...props}>
+      <Button variant="ghost" size="icon" tooltip={name} aria-label={name} onClick={copy} {...props}>
         {copied ? <Check /> : <Icon />}
       </Button>
     )

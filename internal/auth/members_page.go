@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/assignlimit"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 )
@@ -26,9 +27,26 @@ type MemberPageItem struct {
 	Name      string             `json:"name"`
 	Role      string             `json:"role"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	// DisabledAt is set when a vendor org disabled the membership for disuse.
-	DisabledAt    pgtype.Timestamptz `json:"disabled_at"`
-	LanguagePairs []MemberPair       `json:"language_pairs"`
+	// DisabledAt is set while the membership is disabled; DisabledReason says
+	// why: "inactive" (90 days unused), "offboarded" (an admin turned it off),
+	// "archived" (a vendor's admin archived them) or "email_changed" (the
+	// member changed their email; PreviousEmail is the address the org knew).
+	DisabledAt     pgtype.Timestamptz `json:"disabled_at"`
+	DisabledReason *string            `json:"disabled_reason"`
+	PreviousEmail  *string            `json:"previous_email"`
+	// Roles is Role and then the extra roles the member holds.
+	Roles []string `json:"roles"`
+	// PortalHuman is a customer's own portal right: workflows with a human
+	// step too (true) or without one only (false); nil follows the org's
+	// domain setting.
+	PortalHuman *bool `json:"portal_human"`
+	// JoinedVia is "invite" or "domain"; nil when nobody recorded it.
+	JoinedVia *string `json:"joined_via"`
+	// Status is the member's status, which only a vendor org sets.
+	Status        VendorStatus `json:"status"`
+	LanguagePairs []MemberPair `json:"language_pairs"`
+	// Limits is the steps and domains the member may take; empty lists mean any.
+	Limits assignlimit.View `json:"limits"`
 }
 
 // HandleListMembersPage serves the Members tab: one page of the org's active
@@ -52,6 +70,14 @@ func (h *Handler) HandleListMembersPage(w http.ResponseWriter, r *http.Request) 
 		httputil.BadRequest(w, err.Error())
 		return
 	}
+	if params.MemberGroup, err = oneOfQuery(r, "group", MemberGroupTeam, MemberGroupCustomer); err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
+	if params.JoinedVia, err = oneOfQuery(r, "joined_via", JoinedViaInvite, JoinedViaDomain); err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
 
 	rows, err := h.queries.ListMembersPage(ctx, params)
 	if httputil.ServiceError(w, err, "list", "members") {
@@ -68,17 +94,51 @@ func (h *Handler) HandleListMembersPage(w http.ResponseWriter, r *http.Request) 
 	total := httputil.PageTotal(page.Cursor, len(rows), firstTotal)
 
 	items := make([]MemberPageItem, len(rows))
-	ids := make([]int64, len(rows))
-	byID := make(map[int64]*MemberPageItem, len(rows))
 	for i, m := range rows {
-		items[i] = MemberPageItem{ID: m.ID, Email: m.Email, Name: m.Name, Role: m.Role, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, LanguagePairs: []MemberPair{}}
-		ids[i] = m.ID
-		byID[m.ID] = &items[i]
+		items[i] = MemberPageItem{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Roles: MemberRoles(m.Role, m.ExtraRoles), PortalHuman: m.PortalHuman, JoinedVia: m.JoinedVia, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, DisabledReason: m.DisabledReason, PreviousEmail: m.PreviousEmail, LanguagePairs: []MemberPair{},
+			Status: ShownStatus(m.DisabledAt, IsArchived(m.DisabledReason), m.WorkStatus, m.OnHoldUntil, m.StatusNote)}
+	}
+	if !h.fillMembers(w, r, items) {
+		return
+	}
+	httputil.Paginated(w, items, page.Cursor+int64(len(rows)), hasMore, total)
+}
+
+// HandleGetMember answers one active member of the org as the Members list
+// shows them. Owner/admin; a member of another org reads as not found.
+func (h *Handler) HandleGetMember(w http.ResponseWriter, r *http.Request) {
+	userID, err := httputil.ParseID(r, "userID")
+	if err != nil {
+		httputil.BadRequest(w, "invalid user ID")
+		return
+	}
+	m, err := h.queries.GetMemberProfile(r.Context(), db.GetMemberProfileParams{TenantID: TenantIDFromContext(r.Context()), UserID: userID})
+	if httputil.DBError(w, err, "member") {
+		return
+	}
+	items := []MemberPageItem{{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Roles: MemberRoles(m.Role, m.ExtraRoles), PortalHuman: m.PortalHuman, JoinedVia: m.JoinedVia, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, DisabledReason: m.DisabledReason, PreviousEmail: m.PreviousEmail, LanguagePairs: []MemberPair{},
+		Status: ShownStatus(m.DisabledAt, IsArchived(m.DisabledReason), m.WorkStatus, m.OnHoldUntil, m.StatusNote)}}
+	if !h.fillMembers(w, r, items) {
+		return
+	}
+	httputil.Data(w, items[0])
+}
+
+// fillMembers adds each member's language pairs and limits. It answers the
+// request and reports false when a read fails.
+func (h *Handler) fillMembers(w http.ResponseWriter, r *http.Request, items []MemberPageItem) bool {
+	ctx := r.Context()
+	tenantID := TenantIDFromContext(ctx)
+	ids := make([]int64, len(items))
+	byID := make(map[int64]*MemberPageItem, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+		byID[items[i].ID] = &items[i]
 	}
 	if len(ids) > 0 {
 		pairs, err := h.queries.ListLanguagePairsForMembers(ctx, db.ListLanguagePairsForMembersParams{TenantID: tenantID, UserIds: ids})
 		if httputil.ServiceError(w, err, "list", "language pairs") {
-			return
+			return false
 		}
 		for _, p := range pairs {
 			if m := byID[p.UserID]; m != nil {
@@ -86,5 +146,12 @@ func (h *Handler) HandleListMembersPage(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	httputil.Paginated(w, items, page.Cursor+int64(len(rows)), hasMore, total)
+	limits, err := assignlimit.LoadLimits(ctx, h.queries, tenantID, ids, tenantID, nil)
+	if httputil.ServiceError(w, err, "list", "member limits") {
+		return false
+	}
+	for i := range items {
+		items[i].Limits = limits.User(items[i].ID).View()
+	}
+	return true
 }

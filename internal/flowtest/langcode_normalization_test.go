@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationLangCodeNormalization verifies that all API endpoints normalize
@@ -19,7 +20,7 @@ func TestIntegrationLangCodeNormalization(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "NormCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "norm@test.com", "pass")
@@ -117,7 +118,7 @@ func TestIntegrationTMXImportNormalizesLanguageCodes(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "TMXCorp")
@@ -143,7 +144,7 @@ func TestIntegrationTMXImportNormalizesLanguageCodes(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusAccepted)
 
 	// Poll for async import completion
-	var entries []db.TranslationMemory
+	var entries []db.ListTMEntriesCursorRow
 	for i := 0; i < 30; i++ {
 		time.Sleep(100 * time.Millisecond)
 		entries, _ = q.ListTMEntriesCursor(ctx, db.ListTMEntriesCursorParams{
@@ -162,7 +163,8 @@ func TestIntegrationTMXImportNormalizesLanguageCodes(t *testing.T) {
 	}
 
 	// Verify language codes are normalized (lowercase, hyphens)
-	for _, e := range entries {
+	for _, row := range entries {
+		e := row.TranslationMemory
 		if e.SourceLanguage != "en-us" {
 			t.Errorf("expected source_language 'en-us', got %q", e.SourceLanguage)
 		}

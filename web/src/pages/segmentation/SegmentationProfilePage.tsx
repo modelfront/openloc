@@ -1,6 +1,6 @@
 // SegmentationProfilePage — one segmentation profile: its source language,
 // mode, ordered rules and the two abbreviation lists, with a live preview
-// split by the server's engine. A built-in is read-only (Copy makes an
+// split by the server's engine. A built-in is read-only (Duplicate makes an
 // editable org profile); /file-configurations/segmentation-profiles/new
 // creates one, from scratch or as a copy (?from=<id>). Owners, admins and
 // project managers edit; linguists never reach the page.
@@ -8,7 +8,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Download } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   ApiError, createSegmentationProfile, exportSegmentationProfileSRX, getMe, getSegmentationProfile, listLanguages,
@@ -30,6 +30,7 @@ import { SettingsCard } from '@/components/layout/SettingsCard'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { ChoiceToggle } from '@/components/ui/choice-toggle'
 import { Chip } from '@/components/ui/chip'
 import { MultiCombobox } from '@/components/ui/combobox'
@@ -210,9 +211,7 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, sample, o
                 </Button>
               )}
               {!creating && profile && canCopy && (
-                <Button variant="outline" onClick={() => navigate(`${SEGMENTATION_PROFILES_PATH}/new?from=${profile.id}`)} data-testid="segmentation-copy">
-                  <Copy /> Copy
-                </Button>
+                <DuplicateButton withText onClick={() => navigate(`${SEGMENTATION_PROFILES_PATH}/new?from=${profile.id}`)} data-testid="segmentation-copy" />
               )}
               {!readOnly && (
                 <Button onClick={save} disabled={saveMut.isPending || !dirty}
@@ -225,7 +224,7 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, sample, o
         />
         {!creating && profile?.builtin && (
           <p className="mb-4 text-sm text-muted-foreground" data-testid="segmentation-builtin-note">
-            Built-in — copy it to make changes.{profile.description && ` ${profile.description}`}
+            Built-in — duplicate it to make changes.{profile.description && ` ${profile.description}`}
           </p>
         )}
         {conflict && (

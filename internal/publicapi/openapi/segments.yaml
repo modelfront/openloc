@@ -239,7 +239,10 @@ paths:
     get:
       operationId: listComments
       summary: List a segment's comments
-      description: Oldest first.
+      description: Oldest first. A reply carries the `parent_id` of the first
+        comment of its thread. A deleted first comment is listed, with
+        `deleted` true, no content and no author, while its thread has a live
+        reply.
       tags:
       - Comments
       x-roles: *id001
@@ -270,6 +273,8 @@ paths:
     post:
       operationId: addComment
       summary: Comment on a segment
+      description: Starts a thread, or replies to one with `parent_id`. A reply
+        to a resolved thread reopens it.
       tags:
       - Comments
       x-roles: *id001
@@ -284,7 +289,18 @@ paths:
               properties:
                 content:
                   type: string
-                  description: 1 to 5000 characters.
+                  description: 1 to 5000 characters. Mention a person as
+                    `@[user:<id>]` or a vendor organization as `@[vendor:<id>]`;
+                    each must work on the segment's job, and is notified. Up
+                    to 20 mentions.
+                parent_id:
+                  type: integer
+                  format: int64
+                  nullable: true
+                  description: The comment to reply to. A reply to a reply
+                    joins the same thread.
+                anchor:
+                  $ref: '#/components/schemas/CommentAnchor'
       responses:
         '201':
           description: The new comment.
@@ -305,6 +321,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
   /jobs/{jobID}/segments/{translationID}/comments/{commentID}:
@@ -315,7 +333,8 @@ paths:
     delete:
       operationId: deleteComment
       summary: Delete a comment
-      description: Your own comment, or one an AI step wrote.
+      description: Your own comment, or one an AI step wrote. Deleting the
+        first comment of a thread keeps its replies.
       tags:
       - Comments
       x-roles: *id001
@@ -328,6 +347,59 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /jobs/{jobID}/segments/{translationID}/comments/{commentID}/resolve:
+    parameters:
+    - *id003
+    - *id004
+    - $ref: '#/components/parameters/CommentID'
+    post:
+      operationId: resolveComment
+      summary: Resolve a comment thread
+      description: '`commentID` is the first comment of the thread. Anyone who
+        may open the segment may resolve it.'
+      tags:
+      - Comments
+      x-roles: *id001
+      responses:
+        '204':
+          description: Done.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /jobs/{jobID}/segments/{translationID}/comments/{commentID}/reopen:
+    parameters:
+    - *id003
+    - *id004
+    - $ref: '#/components/parameters/CommentID'
+    post:
+      operationId: reopenComment
+      summary: Reopen a resolved comment thread
+      description: '`commentID` is the first comment of the thread.'
+      tags:
+      - Comments
+      x-roles: *id001
+      responses:
+        '204':
+          description: Done.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
 components:
@@ -352,7 +424,9 @@ components:
       - sub_position
       - number
       - source_text
+      - source_rich_text
       - target_text
+      - target_rich_text
       - status
       - origin
       - tm_match_percent
@@ -376,10 +450,22 @@ components:
             of segment 3.
         source_text:
           type: string
+          description: The source as plain text. Empty for a segment made only of inline tags (a
+            page-number field, an image), whose content is in `source_rich_text`.
+        source_rich_text:
+          type: string
+          nullable: true
+          description: The source with its inline tags (XLIFF `<x/>`, `<g>`, `<ph>`...); null when it
+            has none.
         target_text:
           type: string
           nullable: true
-          description: The translation; null when there is none yet.
+          description: The translation; null when there is none yet. Empty, not null, for the target of
+            a segment made only of tags, whose tags are in `target_rich_text`.
+        target_rich_text:
+          type: string
+          nullable: true
+          description: The translation with its inline tags; null when it has none.
         status:
           $ref: '#/components/schemas/SegmentStatus'
         origin:
@@ -464,6 +550,11 @@ components:
         text:
           type: string
           description: The translation.
+        rich_text:
+          type: string
+          description: Only for a segment made only of inline tags (empty `source_text`) - its target's
+            tags, sent with `text` set to "". Any other segment takes `text`; `rich_text` with text is
+            refused.
         expected_updated_at:
           type: string
           format: date-time
@@ -521,6 +612,7 @@ components:
       required:
       - id
       - target_text
+      - target_rich_text
       - status
       - updated_at
       properties:
@@ -530,34 +622,117 @@ components:
         target_text:
           type: string
           nullable: true
+        target_rich_text:
+          type: string
+          nullable: true
+          description: The translation with its inline tags; null when it has none.
         status:
           $ref: '#/components/schemas/SegmentStatus'
         updated_at:
           type: string
           format: date-time
           description: The new version.
+    CommentAnchor:
+      type: object
+      nullable: true
+      description: The words of the segment a thread points at, on the
+        thread's first comment; null when it is about the whole segment. A
+        reply has none. The text can change after the comment, so find the
+        words by `quote`; `start` and `end` say which copy they were.
+      required:
+      - side
+      - start
+      - end
+      - quote
+      properties:
+        side:
+          type: string
+          enum:
+          - source
+          - target
+        start:
+          type: integer
+          description: Where the words began, in UTF-16 code units of the
+            side's plain text (inline tags count as nothing).
+        end:
+          type: integer
+          description: Where they ended; `end - start` is the length of
+            `quote`, at most 1000.
+        quote:
+          type: string
     Comment:
       type: object
       required:
       - id
+      - parent_id
       - content
       - author_id
       - author_name
       - created_at
+      - deleted
+      - resolved_at
+      - resolved_by_name
+      - mentions
+      - anchor
       properties:
         id:
           type: integer
           format: int64
+        parent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: The first comment of the thread, for a reply; null for
+            the first comment.
         content:
           type: string
         author_id:
           type: integer
           format: int64
           nullable: true
-          description: Null for a comment an AI step wrote.
+          description: Null for a comment an AI step wrote, and for a deleted
+            comment.
         author_name:
           type: string
           nullable: true
         created_at:
           type: string
           format: date-time
+        deleted:
+          type: boolean
+          description: True for the deleted first comment of a thread that
+            still has replies.
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the thread was resolved; null while it is open, and
+            always null on a reply.
+        resolved_by_name:
+          type: string
+          nullable: true
+          description: Who resolved the thread; null when the system did.
+        anchor:
+          $ref: '#/components/schemas/CommentAnchor'
+        mentions:
+          type: array
+          description: The people and vendor organizations `content` mentions,
+            each written in it as `@[user:<id>]` or `@[vendor:<id>]`.
+          items:
+            type: object
+            required:
+            - kind
+            - id
+            - name
+            properties:
+              kind:
+                type: string
+                enum:
+                - user
+                - vendor
+              id:
+                type: integer
+                format: int64
+              name:
+                type: string
+                description: Empty for someone no longer in the organization.

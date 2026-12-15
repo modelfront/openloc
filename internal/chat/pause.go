@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -34,8 +35,10 @@ func pauseReasonSchema(what string) json.RawMessage {
 func screenshotToolDef() ToolDef {
 	return ToolDef{
 		Name: screenshotToolName,
-		Description: "Ask the user for one screenshot of the page they are on, when the problem they report " +
-			"is visual and on their screen now. Write one sentence asking for it, then call this tool; the " +
+		Description: "Ask the user for one screenshot of the page they are on, when the problem is about " +
+			"what a page shows (missing or wrong information, layout, labels, a wrong state) and the user is " +
+			"on that page now. Ask before you draft the report, even when the data already explains the " +
+			"cause: the support team sees the page. Write one sentence asking for it, then call this tool; the " +
 			"turn ends there. The user sees an Add screenshot button and decides: their next message brings " +
 			"the screenshot, which you see in that message only, or says they skipped it. Never ask for a " +
 			"screenshot of something that happened earlier. One screenshot per ask: when the user wants " +
@@ -56,18 +59,32 @@ func repeatToolDef() ToolDef {
 	}
 }
 
-// pauseTools are offered on a deployment that takes issue reports, but not on
-// the support team's pages: they only help write a report, and a capture
-// there would carry other organizations' data.
+// pauseTools are offered on a deployment that takes issue reports. The
+// screenshot ask works on every page: the user sees the image and decides
+// whether to send it. The recording ask is left out on the support team's
+// pages, where the browser records nothing.
 func pauseTools(opts RunOptions) []ToolDef {
-	if !opts.IssueReports || supportPage(opts.PagePath) {
+	if !opts.IssueReports {
 		return nil
+	}
+	if supportPage(opts.PagePath) {
+		return []ToolDef{screenshotToolDef()}
 	}
 	return []ToolDef{screenshotToolDef(), repeatToolDef()}
 }
 
-// supportPages show every organization's data: the reports under /platform,
-// the LLM calls under /debug/llm. The browser keeps the same list.
+func offered(defs []ToolDef, name string) bool {
+	for _, d := range defs {
+		if d.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// supportPages show every organization's data: the reports and the LLM calls
+// under /platform, and /debug/llm, which leads there. The browser keeps the
+// same list.
 var supportPages = []string{"/platform", "/debug/llm"}
 
 // supportPage reports one of the support team's pages. The app's routes match
@@ -84,6 +101,12 @@ func supportPage(pagePath string) bool {
 	}
 	return false
 }
+
+// docsPath matches the pages the browser opens in a new tab, so the user
+// stays where they are. The browser keeps the same rule (chat-actions.ts).
+var docsPath = regexp.MustCompile(`^/(api-)?docs(?:[/?#]|$)`)
+
+func opensInNewTab(path string) bool { return docsPath.MatchString(path) }
 
 func isPauseTool(name string) bool {
 	return name == screenshotToolName || name == repeatToolName

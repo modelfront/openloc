@@ -27,8 +27,9 @@ var navAnchors = []Anchor{
 	{"nav.ai", "AI in the left menu", "AI review (QE+APE) routers, engines and prompts"},
 	{"nav.integrations", "Integrations in the left menu", "CMS connectors"},
 	{"nav.quality", "QA profiles in the left menu", "QA check profiles"},
-	{"nav.file_configurations", "File configurations in the left menu", "how uploaded files are handled: the Segmentation profiles tab"},
+	{"nav.file_configurations", "File configurations in the left menu", "how uploaded files are handled: the Segmentation profiles tab and the File import settings tab (file configurations)"},
 	{"nav.dashboards", "Dashboards in the left menu", "saved metric charts"},
+	{"nav.api", "API in the left menu", "the user's own access keys for scripts and tools that cannot sign in, and a link to the developer docs"},
 	{"chat.launcher", "the assistant button", "opens the AI assistant, bottom right"},
 	{"chat.messages", "the assistant's conversation", "answers with charts, highlights on the page, tours and confirm cards"},
 	{"chat.mode", "the assistant's mode", "read-only by default; write mode may change things, and deletes ask first"},
@@ -46,7 +47,7 @@ var demoAnchors = []Anchor{
 	{"chat.example.confirm", "the example: a delete that waits for a click", "one exchange of the example conversation"},
 }
 
-var pages = []pageDef{
+var corePages = []pageDef{
 	{
 		name:     "job_editor",
 		pattern:  regexp.MustCompile(`^/projects/(\d+)/jobs/(\d+)/edit$`),
@@ -155,6 +156,12 @@ var pages = []pageDef{
 		},
 	},
 	{
+		name:     "notifications",
+		pattern:  regexp.MustCompile(`^/notifications$`),
+		describe: "their Notifications page (every notification they received in this organization, newest first; Show: Unread keeps the unread ones)",
+		path:     "/notifications",
+	},
+	{
 		name:     "learn",
 		pattern:  regexp.MustCompile(`^/learn$`),
 		describe: "the Learn page (the guided tours the user can take, and the way into the Playground)",
@@ -162,6 +169,12 @@ var pages = []pageDef{
 		anchors: []Anchor{
 			{"learn.tours", "the tour list", "one card per tour with a Start tour button; tours run in the Playground"},
 		},
+	},
+	{
+		name:     "about",
+		pattern:  regexp.MustCompile(`^/about$`),
+		describe: "the About page (what OpenLoc is and who supports it, and this instance's version, hosting, support (the issue tracker) and integrations (the Store), with whether each is connected)",
+		path:     "/about",
 	},
 	{
 		name:     "reported_issues",
@@ -205,7 +218,7 @@ var pages = []pageDef{
 		path:     "/memories/%d",
 		anchors: []Anchor{
 			{"tm.entries", "the memory's entries", "source and target pairs, searchable, editable in place"},
-			{"tm.import", "the Import TMX button", "load translation units from a TMX file"},
+			{"tm.import", "the Import button", "a menu: import a TMX or XLIFF file into the memory, or open the import history"},
 		},
 	},
 	{
@@ -226,7 +239,7 @@ var pages = []pageDef{
 		path:     "/terminology/%d",
 		anchors: []Anchor{
 			{"term_base.concepts", "the concepts", "each concept with its approved terms per language"},
-			{"term_base.import", "the Import button", "load terms from CSV or TBX"},
+			{"term_base.import", "the Import button", "load terms from an Excel, CSV or TBX file"},
 		},
 	},
 	{
@@ -253,7 +266,7 @@ var pages = []pageDef{
 		describe: "the MT engines page",
 		path:     "/mt/engines",
 		anchors: []Anchor{
-			{"mt_engines.providers", "the provider engines", "machine translation engines from a provider key in AI settings, with that provider's options"},
+			{"mt_engines.providers", "the provider engines", "machine translation engines from a provider key on Integrations, with that provider's options"},
 			{"mt_engines.llm", "the LLM engines", "engines that translate with a large language model and an MT prompt"},
 		},
 	},
@@ -264,6 +277,15 @@ var pages = []pageDef{
 		path:     "/mt/prompts",
 		anchors: []Anchor{
 			{"mt_prompts.list", "the first MT prompt in the list", "one of the instructions the LLM translation engines follow; built-ins can be duplicated"},
+		},
+	},
+	{
+		name:     "mt_calls",
+		pattern:  regexp.MustCompile(`^/mt/logs$`),
+		describe: "the MT logs page (this organization's recent AI translation requests to AI providers)",
+		path:     "/mt/logs",
+		anchors: []Anchor{
+			{"mt_calls.list", "the MT logs", "each AI translation request: the prompt, the response, status and timing; open one to read it"},
 		},
 	},
 	{
@@ -305,6 +327,24 @@ var pages = []pageDef{
 		path:     "/ai/prompts",
 		anchors: []Anchor{
 			{"ai_prompts.list", "the first review prompt in the list", "one of the instructions an AI engine follows, with the context each segment carries"},
+		},
+	},
+	{
+		name:     "ai_calls",
+		pattern:  regexp.MustCompile(`^/ai/logs$`),
+		describe: "the AI logs page (this organization's recent quality estimation, post-editing and integration requests to AI providers)",
+		path:     "/ai/logs",
+		anchors: []Anchor{
+			{"ai_calls.list", "the AI logs", "each review request: the prompt, the response, status and timing; open one to read it"},
+		},
+	},
+	{
+		name:     "llm_calls",
+		pattern:  regexp.MustCompile(`^/logs$`),
+		describe: "the Logs page (this organization's recent requests sent by its integrations to external services, every kind: machine translation, AI, quality estimation, post-editing, content connectors and other integrations)",
+		path:     "/logs",
+		anchors: []Anchor{
+			{"llm_calls.list", "the logs", "each request: the prompt, the response, status and timing; open one to read it"},
 		},
 	},
 	{
@@ -362,21 +402,23 @@ var pages = []pageDef{
 		},
 	},
 	{
+		name:     "qa_profile",
+		pattern:  regexp.MustCompile(`^/quality/(\d+)$`),
+		idParams: []string{"qa_profile_id"},
+		describe: "QA profile %s (its checks in groups: Completeness, Tags & placeables, Numbers & locale, Terminology, Consistency, Typography, Custom regex rules; Duplicate, Export, Import rules)",
+		path:     "/quality/%d",
+		anchors: []Anchor{
+			{"quality.checks", "the checks", "every check of the profile in collapsible groups, each with a severity or Disabled"},
+			{"quality.group_actions", "a group's All control", "switches every check of a group on at one severity, or off, in one click"},
+		},
+	},
+	{
 		name:     "labels",
 		pattern:  regexp.MustCompile(`^/(labels|customers)$`),
 		describe: "the labels page (customer, domain and custom project labels)",
 		path:     "/labels",
 		anchors: []Anchor{
 			{"labels.list", "the labels", "customer, domain and custom labels with their values"},
-		},
-	},
-	{
-		name:     "integrations",
-		pattern:  regexp.MustCompile(`^/integrations$`),
-		describe: "the integrations page (CMS connectors)",
-		path:     "/integrations",
-		anchors: []Anchor{
-			{"integrations.list", "the CMS connectors", "content systems that can send content in and receive translations back"},
 		},
 	},
 	{
@@ -454,22 +496,69 @@ var pages = []pageDef{
 	},
 	{
 		name:     "org",
-		pattern:  regexp.MustCompile(`^/org$`),
-		describe: "the Members tab of the Organization page (members, roles, language pairs, the vendor organizations it invited, and invites; owner/admin only)",
-		path:     "/org",
+		pattern:  regexp.MustCompile(`^/org/people(/team|/vendors|/customers)?$`),
+		describe: "the People tab of the Organization page: the Team, Vendors and Customers lists on one page (the organization's own people with their roles, language pairs, steps and domains; the vendor organizations it invited; who uses the translation portal, under a Customer defaults card; and each list's invitations; owner/admin only)",
+		path:     "/org/people",
 		anchors: []Anchor{
-			{"org.tabs", "the tabs of the Organization page", "Members and Settings"},
-			{"org.members", "the members list", "everyone in the organization, the most powerful role first, with their role and language pairs; search by name or email, filter by role or language; 10 per page, page numbers under the list"},
-			{"org.vendor_orgs", "the vendors list", "the vendor organizations this organization invited, with their admins and languages; search by name or admin email, filter by source or target language; 10 per page"},
-			{"org.invite", "the Invite member button in the members list header", "opens a window to invite a member by email with a role"},
-			{"org.vendor_invite", "the Invite vendor button in the vendors list header", "opens a window to set up a vendor organization: its name and the email of its admin"},
+			{"org.tabs", "the tabs of the Organization page", "People, Settings and Portal"},
+			{"org.members", "the Team list", "everyone on the team, the most powerful role first, with their roles and language pairs; search by name or email, filter by role or language, or show pending or accepted invitations; 10 per page; a row opens the person in a window"},
+			{"org.invite", "the Add member button in the Team list header", "opens a window to add a team member by email with a role: someone new gets an invitation, and one of your customers joins the team right away (owner or admin only)"},
+			{"org.vendor_orgs", "the Vendors list", "the vendor organizations this organization invited, with their admins, status and languages; search by name or admin email, filter by source or target language or by vendor status, or show pending or accepted invitations; 10 per page; a row opens the vendor in a window"},
+			{"org.vendor_invite", "the Invite vendor button in the Vendors list header", "opens a window to set up a vendor organization: its name and the email of its admin"},
+			{"org.customers", "the Customers list", "a Customer defaults card above the list (human translation for every customer set to Default, and who can join through the email domain) with Change defaults, which opens the domain's window; then each customer with whether they may use human translation, marked Default when they follow the default; search by name or email, or show pending or accepted invitations; a row opens the customer in a window"},
+			{"org.customer_invite", "the Invite customer button in the Customers list header", "opens a window to invite a customer by email"},
 		},
+	},
+	{
+		name:     "org_member",
+		pattern:  regexp.MustCompile(`^/org/people/team/(\d+)$`),
+		idParams: []string{"user_id"},
+		describe: "team member %s in a window over the People tab (roles, language pairs, steps and domains, and turning their access off or on; owner/admin only)",
+		path:     "/org/people/team/%d",
+	},
+	{
+		name:     "org_vendor",
+		pattern:  regexp.MustCompile(`^/org/people/vendors/(\d+)$`),
+		idParams: []string{"vendor_id"},
+		describe: "vendor organization %s in a window over the People tab (its admins, AI access, online-only, steps and domains, and its status; owner/admin only)",
+		path:     "/org/people/vendors/%d",
+	},
+	{
+		name:     "org_customer_domain",
+		pattern:  regexp.MustCompile(`^/org/people/customers/domain$`),
+		describe: "the organization's email domain in a window over the People tab (whether anyone at the domain can join as a customer, the workflows they may use, and who joined through it; owner/admin only)",
+		path:     "/org/people/customers/domain",
+	},
+	{
+		name:     "org_customer",
+		pattern:  regexp.MustCompile(`^/org/people/customers/(\d+)$`),
+		idParams: []string{"user_id"},
+		describe: "customer %s in a window over the People tab (the portal setups they may use, moving them to the team with a role, and turning their access off or on; owner/admin only)",
+		path:     "/org/people/customers/%d",
 	},
 	{
 		name:     "org_settings",
 		pattern:  regexp.MustCompile(`^/org/settings$`),
-		describe: "the Settings tab of the Organization page (registration, notification rules and analysis weights; owner/admin only)",
+		describe: "the Settings tab of the Organization page (notification rules, word count, analysis weights and the date and time format; owner/admin only)",
 		path:     "/org/settings",
+	},
+	{
+		name:     "org_usage",
+		pattern:  regexp.MustCompile(`^/org/usage$`),
+		describe: "the Usage tab of the Organization page (new human words, processed words and storage per month, the plan and its limits; owner/admin only)",
+		path:     "/org/usage",
+	},
+	{
+		name:     "portal",
+		pattern:  regexp.MustCompile(`^/portal$`),
+		describe: "the translation portal (paste text or upload a file, pick a portal setup and the languages, then copy the translation or download the file; owner, admin, project managers and customers, never linguists; a customer has their own file requests under Projects and no Tasks page)",
+		path:     "/portal",
+	},
+	{
+		name:     "portal_settings",
+		pattern:  regexp.MustCompile(`^/portal/settings$`),
+		describe: "the Settings tab of the Portal page (the setups people pick in the translation portal, one the default; each has a name and a template, and shows who works on it, AI, Human or both, its languages and the template's labels; owner/admin only)",
+		path:     "/portal/settings",
 	},
 	{
 		name:     "segmentation_profiles",
@@ -495,31 +584,39 @@ var pages = []pageDef{
 	{
 		name:     "filter_profiles",
 		pattern:  regexp.MustCompile(`^/file-configurations/filter-profiles$`),
-		describe: "the Filter profiles tab of the File configurations page (how uploaded files of one format are read: HTML, Excel, JSON, PO, plain text or XML; the built-in profiles and the organization's own; each project and template picks one per format; owners, admins and project managers)",
+		describe: "the File import settings tab of the File configurations page (file configurations: how uploaded files of one format are read: HTML, Excel, JSON, PO, plain text, Markdown or XML; other supported formats need no configuration; the built-in configurations and the organization's own; each project and template picks one per format; owners, admins and project managers)",
 		path:     "/file-configurations/filter-profiles",
 		anchors: []Anchor{
-			{"filter_profiles.list", "the profile list", "built-in and organization filter profiles with their format and a summary of their options"},
+			{"filter_profiles.list", "the file configuration list", "built-in and organization file configurations with their format and a summary of their options"},
 		},
 	},
 	{
 		name:     "filter_profile",
 		pattern:  regexp.MustCompile(`^/file-configurations/filter-profiles/(\d+)$`),
 		idParams: []string{"filter_profile_id"},
-		describe: "filter profile %s (its format and import options)",
+		describe: "file configuration %s (its format and import options)",
 		path:     "/file-configurations/filter-profiles/%d",
 		anchors: []Anchor{
 			{"filter_profiles.options", "the import options", "whether strings contain HTML, and for Excel which sheets and columns to translate and whether row 1 is a header"},
 		},
 	},
 	{
-		name:     "ai_settings",
-		pattern:  regexp.MustCompile(`^/ai-settings$`),
-		describe: "the AI settings page (AI provider keys and connections, connecting an AI tool, connected apps, personal access keys)",
-		path:     "/ai-settings",
+		name:     "mcp_settings",
+		pattern:  regexp.MustCompile(`^/mcp-settings$`),
+		describe: "the MCP settings page (a tile per AI tool, Claude, Copilot, ChatGPT or More, that shows its numbered steps and the MCP address; Connections: the AI tools the user connected); provider keys are on Integrations, personal access keys on API",
+		path:     "/mcp-settings",
 		anchors: []Anchor{
-			{"ai_settings.providers", "the AI providers", "the organization's provider keys that AI and LLM engines run with (owner/admin)"},
-			{"ai_settings.connect", "connecting an AI tool", "the MCP server address, how to connect Claude or ChatGPT by signing in, and the apps the user connected, with Disconnect"},
-			{"ai_settings.tokens", "the personal access keys", "the user's own keys for tools that cannot sign in, and for scripts"},
+			{"mcp_settings.connect", "connecting an AI tool", "a tile per AI tool (Claude, Copilot, ChatGPT, More) and its numbered steps to connect by signing in, starting with the MCP server address"},
+			{"mcp_settings.connected", "the Connections section", "the AI tools the user connected, each with a trash button to disconnect it"},
+		},
+	},
+	{
+		name:     "api",
+		pattern:  regexp.MustCompile(`^/api$`),
+		describe: "the API page (the user's own personal access keys, and a link to the developer docs)",
+		path:     "/api",
+		anchors: []Anchor{
+			{"access_keys.tokens", "the personal access keys", "the user's own keys for tools that cannot sign in, and for scripts"},
 		},
 	},
 	{
@@ -552,36 +649,63 @@ var pages = []pageDef{
 // public auth pages, redirects, create-mode aliases of a listed page, and
 // internal tools.
 var routesWithoutPage = map[string]string{
-	"/login":                 "public",
-	"/invite/:token":         "public",
-	"/forgot-password":       "public",
-	"/reset-password/:token": "public",
-	"/select-org":            "public",
-	"/awaiting-approval":     "public",
-	"/shared/charts/:token":  "public (a chart share link)",
-	"/tour/:name/:step?":     "entry address of a saved tour link; opens the step's own page",
-	"/*":                     "layout wrapper",
-	"*":                      "signed out: anything but the help redirects to /login",
-	"/engines":               "redirects to /mt/engines",
-	"/vendors":               "redirects to /org",
-	"/org/vendors":           "redirects to /org",
-	"/dashboards":            "redirects to /dashboards/pinned or /dashboards/organization",
-	"/ai/engines/new":        "create mode of ai_engines",
-	"/ai/new":                "create mode of ai_routers",
-	"/workflows/steps/new":   "create mode of workflow_steps",
-	"/file-configurations":   "redirects to /file-configurations/segmentation-profiles",
+	"/login":                    "public",
+	"/invite/:token":            "public",
+	"/forgot-password":          "public",
+	"/reset-password/:token":    "public",
+	"/confirm-email/:token":     "public (an emailed link)",
+	"/select-org":               "public",
+	"/awaiting-approval":        "public",
+	"/login/two-step":           "public (the code step of a password sign-in)",
+	"/setup":                    "public, only while the server has no organization (first-run setup)",
+	"/sign-in-required":         "shown outside the app while the org's sign-in rules refuse the session",
+	"/shared/charts/:token":     "public (a chart share link)",
+	"/tour/:name/:step?":        "entry address of a saved tour link; opens the step's own page",
+	"/*":                        "layout wrapper",
+	"*":                         "signed out: anything but the help redirects to /login",
+	"/engines":                  "redirects to /mt/engines",
+	"/vendors":                  "redirects to /org/people/vendors",
+	"/org":                      "redirects to /org/people/team",
+	"/org/vendors":              "redirects to /org/people/vendors",
+	"/org/portal":               "redirects to /portal/settings",
+	"/platform/issues":          "the support team's view of Reported issues for a platform admin, or the way to the issue tracker",
+	"/platform/issues/:issueId": "the support team's view of Reported issues for a platform admin, or the way to the issue tracker",
+	"/dashboards":               "redirects to /dashboards/pinned or /dashboards/organization",
+	"/ai/engines/new":           "create mode of ai_engines",
+	"/ai/new":                   "create mode of ai_routers",
+	"/workflows/steps/new":      "create mode of workflow_steps",
+	"/file-configurations":      "redirects to /file-configurations/segmentation-profiles",
 	"/file-configurations/segmentation-profiles/new": "create mode of segmentation_profiles",
 	"/file-configurations/filter-profiles/new":       "create mode of filter_profiles",
+	"/integrations/connections/new":                  "create mode of integration_connection, opened from Add repo (or Add source) on a content connector's integration page",
 	"/workflows/:workflowId":                         "redirects into the workflow editor",
 	"/templates/:templateId/workflow":                "tab of template",
 	"/debug/*":                                       "developer gallery",
-	"/debug/llm":                                     "developer tool",
+	"/debug/llm":                                     "redirects to /platform/logs",
+	"/llm-logs/*":                                    "redirects to /logs, keeping the rest of the address",
+	"/llm-calls":                                     "redirects to /logs",
+	"/platform/llm-logs":                             "redirects to /platform/logs",
+	"/platform/llm-calls":                            "redirects to /platform/logs",
+	"/mt/calls":                                      "redirects to /mt/logs",
+	"/ai/calls":                                      "redirects to /ai/logs",
+	"/ai-settings":                                   "redirects to /mcp-settings",
+	"/access-keys":                                   "redirects to /api",
+	"/ai-settings/store":                             "redirects to /integrations",
+	"/integrations/store":                            "redirects to /integrations",
+	"/platform/app-store":                            "redirects to /integrations-store",
+	"/integrations-store/coming-soon":                "shown by Connect to the Store while the Store is not open",
+	"/projects/:projectId/jobs/:jobId/preview":       "the CAT editor's pop-out preview window; opened from the editor, never on its own",
 }
 
 // describedPages are pages the assistant is told about but cannot open: their
-// address carries a list the model has no way to build (the multi-file
-// editor's `?jobs=`). Like platformPages they have no name and no anchors.
+// address carries a list or an id the model has no way to build (the
+// multi-file editor's `?jobs=`, an LLM call's id). Like platformPages they have
+// no name and no anchors.
 var describedPages = []pageDef{
+	{
+		pattern:  regexp.MustCompile(`^/logs/[A-Za-z0-9_-]+$`),
+		describe: "one of the requests this organization's integrations sent, opened from a copied link: its prompt, the response, status and timing",
+	},
 	{
 		pattern:  regexp.MustCompile(`^/projects/(\d+)/edit$`),
 		idParams: []string{"project_id"},

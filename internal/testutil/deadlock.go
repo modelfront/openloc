@@ -32,14 +32,14 @@ func WaitLockWait(t testing.TB, pool *pgxpool.Pool, pid uint32) {
 		`SELECT COALESCE(bool_or(wait_event_type = 'Lock'), false) FROM pg_stat_activity WHERE pid = $1`, pid)
 }
 
-// blockedQuery polls until some backend waits on a lock pid holds, and
+// WaitBlockedBy polls until some backend waits on a lock pid holds, and
 // returns the statement it waits in. pg_stat_activity reads each backend's
 // statement from a snapshot taken when the reading transaction first touches
 // the view, while pg_blocking_pids and wait_event_type are live, so one query
 // can pair a backend's previous statement with its current wait. The text is
 // read in a second statement, whose snapshot is taken after the wait was seen;
 // pid holds its locks until this returns, so the backend is still in it.
-func blockedQuery(t testing.TB, pool *pgxpool.Pool, pid uint32) string {
+func WaitBlockedBy(t testing.TB, pool *pgxpool.Pool, pid uint32) string {
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(10 * time.Second)
@@ -59,7 +59,7 @@ func blockedQuery(t testing.TB, pool *pgxpool.Pool, pid uint32) string {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("no backend ever waited on the step change (pid %d)", pid)
+	t.Fatalf("no backend ever waited on a lock pid %d holds", pid)
 	return ""
 }
 
@@ -117,7 +117,7 @@ func ExpectQueuedBehindStepChange(t testing.TB, pool *pgxpool.Pool, jobID, lastI
 	writeDone := make(chan error, 1)
 	go func() { writeDone <- write() }()
 	// The write must wait for the job lock itself, before it holds any row.
-	if q := blockedQuery(t, pool, stepPID); !strings.Contains(q, "-- name: Lock") || !strings.Contains(q, "OF j") {
+	if q := WaitBlockedBy(t, pool, stepPID); !strings.Contains(q, "-- name: Lock") || !strings.Contains(q, "OF j") {
 		t.Errorf("the write waited on the step change in %q, want a job lock", firstLine(q))
 	}
 	commitDone := make(chan error, 1)

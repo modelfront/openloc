@@ -25,7 +25,7 @@ type Member struct {
 }
 
 func memberDTO(m db.ListMembersByTenantRow) Member {
-	return Member{ID: m.ID, Name: m.Name, Email: m.Email, Role: m.Role, Active: m.IsActive, JoinedAt: timestamp(m.CreatedAt)}
+	return Member{ID: m.ID, Name: m.Name, Email: m.Email, Role: auth.NormalizeRole(m.Role), Active: m.IsActive, JoinedAt: timestamp(m.CreatedAt)}
 }
 
 // Invite is a pending, accepted or expired invitation. The join link is sent
@@ -52,7 +52,7 @@ func inviteViewDTO(i invite.View) Invite {
 		status = "expired"
 	}
 	return Invite{
-		ID: i.ID, Email: i.Email, Role: i.Role, Kind: i.Kind, VendorOrgName: i.VendorOrgName,
+		ID: i.ID, Email: i.Email, Role: auth.NormalizeRole(i.Role), Kind: i.Kind, VendorOrgName: i.VendorOrgName,
 		Status: status, ExpiresAt: timestamp(i.ExpiresAt), CreatedAt: timestamp(i.CreatedAt),
 	}
 }
@@ -83,7 +83,7 @@ func (h Handlers) changeMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, err := auth.ChangeMemberRole(ctx, h.Queries, auth.ActorFromContext(ctx), userID, req.Role); err != nil {
+	if _, err := auth.ChangeMemberRole(ctx, h.Pool, auth.ActorFromContext(ctx), userID, req.Role); err != nil {
 		auth.WriteMemberError(w, err)
 		return
 	}

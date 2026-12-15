@@ -85,7 +85,7 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.issuePair(w, r.Context(), pgtype.UUID{Bytes: uuid.New(), Valid: true}, row.ClientID, row.UserID, row.TenantID, row.Scope)
+	s.issuePair(w, r.Context(), pgtype.UUID{Bytes: uuid.New(), Valid: true}, row.ClientID, row.UserID, row.TenantID, row.Scope, row.GrantedAt)
 }
 
 func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request) {
@@ -127,17 +127,24 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rotate: revoke the presented pair, then mint a successor in the family.
-	if err := s.q.RevokeOAuthToken(r.Context(), row.ID); err != nil {
+	// A pair revoked since it was read mints nothing.
+	revoked, err := s.q.RevokeOAuthToken(r.Context(), row.ID)
+	if err != nil {
 		logging.Error(r.Context(), err, "rotation revoke failed", "oauth-rotate-revoke-failed")
 		oauthError(w, http.StatusInternalServerError, "server_error", "token refresh failed")
 		return
 	}
-	s.issuePair(w, r.Context(), row.FamilyID, row.ClientID, row.UserID, row.TenantID, row.Scope)
+	if revoked == 0 {
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is no longer valid")
+		return
+	}
+	s.issuePair(w, r.Context(), row.FamilyID, row.ClientID, row.UserID, row.TenantID, row.Scope, row.GrantedAt)
 }
 
 // issuePair mints and stores an access+refresh pair and writes the RFC 6749
-// token response.
-func (s *Server) issuePair(w http.ResponseWriter, ctx context.Context, family pgtype.UUID, clientID string, userID, tenantID int64, scope string) {
+// token response. grantedAt is when the code, or the pair being rotated, was
+// made: a grant older than the user's password mints nothing.
+func (s *Server) issuePair(w http.ResponseWriter, ctx context.Context, family pgtype.UUID, clientID string, userID, tenantID int64, scope string, grantedAt pgtype.Timestamptz) {
 	access, accessHash, err1 := GenerateAccessToken()
 	refresh, refreshHash, err2 := newSecret(RefreshTokenPrefix)
 	if err1 != nil || err2 != nil {
@@ -155,7 +162,12 @@ func (s *Server) issuePair(w http.ResponseWriter, ctx context.Context, family pg
 		RefreshTokenHash: refreshHash,
 		AccessExpiresAt:  pgtype.Timestamptz{Time: now.Add(AccessTokenTTL), Valid: true},
 		RefreshExpiresAt: pgtype.Timestamptz{Time: now.Add(RefreshTokenTTL), Valid: true},
+		GrantedAt:        grantedAt,
 	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "the password changed since this app was connected; connect it again")
+			return
+		}
 		logging.Error(ctx, err, "token insert failed", "oauth-token-insert-failed")
 		oauthError(w, http.StatusInternalServerError, "server_error", "token issuance failed")
 		return

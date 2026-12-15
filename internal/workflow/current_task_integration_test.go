@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // seedFailedTwoStepJob is a job on its first of two human steps whose
@@ -86,7 +87,7 @@ func stepEventDetails(t *testing.T, q db.Querier, projectID, tenantID int64, eve
 func TestIntegrationAdvanceDismissesJobFailure(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	const errMsg = "MT provider returned 500"
@@ -122,7 +123,7 @@ func TestIntegrationAdvanceDismissesJobFailure(t *testing.T) {
 func TestIntegrationRejectDismissesJobFailure(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	userID, tenantID := testutil.RegisterUser(t, q, "dismiss-reject")
@@ -156,7 +157,7 @@ func TestIntegrationRejectDismissesJobFailure(t *testing.T) {
 func TestIntegrationProjectJobsCurrentTaskPrefersLastCompleted(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	userID, tenantID := testutil.RegisterUser(t, q, "current-task")
 	proj := testutil.SeedProject(t, q, tenantID, "current-task project", "en", []string{"de"})

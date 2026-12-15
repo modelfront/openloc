@@ -1,6 +1,8 @@
 "use client"
 
+import type { HTMLAttributes, ReactElement, ReactNode, Ref } from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
+import { useRender } from "@base-ui/react/use-render"
 
 import { cn } from "@/lib/utils"
 
@@ -31,22 +33,26 @@ function TooltipContent({
   sideOffset = 4,
   align = "center",
   alignOffset = 0,
+  anchor,
   children,
   onClick,
   ...props
 }: TooltipPrimitive.Popup.Props &
   Pick<
     TooltipPrimitive.Positioner.Props,
-    "align" | "alignOffset" | "side" | "sideOffset"
+    "align" | "alignOffset" | "side" | "sideOffset" | "anchor"
   >) {
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner
+        anchor={anchor}
         align={align}
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="isolate z-50"
+        // A trigger scrolled out of its list (a long option in a picker) takes
+        // its tooltip out of view with it, instead of leaving it outside the list.
+        className="isolate z-50 data-[anchor-hidden]:invisible"
       >
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
@@ -71,4 +77,38 @@ function TooltipContent({
   )
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider }
+// The app's hover hint on any one element: the element itself is the trigger
+// (no wrapper in the DOM), and an empty label shows no tooltip. Use
+// it, or a component's `tooltip` prop, wherever a native `title` would go —
+// the browser's own `title` popup is never used. Props and a ref given to the
+// Hint (a parent trigger's `render`) are merged onto the element.
+function Hint({
+  label,
+  children,
+  side,
+  delay = 200,
+  ref,
+  ...props
+}: Omit<HTMLAttributes<HTMLElement>, "children"> & {
+  label?: ReactNode
+  children: ReactElement
+  side?: TooltipPrimitive.Positioner.Props["side"]
+  delay?: number
+  ref?: Ref<HTMLElement>
+}) {
+  const element = useRender({ render: children, props, ref })
+  const empty = label == null || label === false || label === ""
+  // The same tree with or without a label, so the element is never remounted
+  // (and never loses focus) when its label comes and goes.
+  return (
+    <Tooltip disabled={empty}>
+      <TooltipTrigger delay={delay} render={element} />
+      {!empty && <TooltipContent side={side}>{label}</TooltipContent>}
+    </Tooltip>
+  )
+}
+
+/** Put it on a focusable span inside `<Hint>`. */
+const hintedTextClass = 'cursor-help underline decoration-dotted decoration-muted-foreground/60 underline-offset-4'
+
+export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, Hint, hintedTextClass }

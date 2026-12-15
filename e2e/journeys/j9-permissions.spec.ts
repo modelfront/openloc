@@ -26,6 +26,7 @@ import {
   setProjectTMsViaAPI,
   deleteTMViaAPI,
   selectWordInActiveSource,
+  activeSourceRedraws,
   segmentEditor,
 } from "./helpers";
 
@@ -95,7 +96,13 @@ test.describe.serial("J9 — Permissions", () => {
     jobId = (await jobsRes.json()).data[0].id;
 
     // Assign the linguist to the job so they can work it (linguists
-    // only reach jobs assigned to them).
+    // only reach jobs assigned to them). A linguist takes only a job in a
+    // language pair they have.
+    const pairsRes = await page.request.put(`${API}/api/users/${memberUserId}/language-pairs`, {
+      headers,
+      data: { pairs: [{ source_lang: "en", target_lang: "es-mx" }] },
+    });
+    expect(pairsRes.ok(), `set the linguist's pair: ${pairsRes.status()}`).toBe(true);
     const assignRes = await page.request.post(`${API}/api/jobs/${jobId}/assign`, {
       headers,
       data: { user_id: memberUserId },
@@ -213,11 +220,14 @@ test.describe.serial("J9 — Permissions", () => {
     await expect(page.getByText(/Reset password/i).first()).toBeVisible({ timeout: 10000 });
 
     // Activate the segment whose source holds the word we want to look up.
+    const redraws = activeSourceRedraws(page);
     await page.getByText(/Reset password/i).first().click();
     await expect(page.locator('[data-testid="active-source-box"]')).toBeVisible({ timeout: 5000 });
-    // The row's editor takes focus a tick after it mounts; that focus would
-    // collapse a selection made before it.
+    // The row's editor takes focus a tick after it mounts, and the term and TM
+    // lookups redraw the source; each would collapse a selection made before.
     await expect(segmentEditor(page).first()).toBeFocused({ timeout: 5000 });
+    await redraws;
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
     await selectWordInActiveSource(page, "password");
 
     const searchDone = page.waitForResponse(

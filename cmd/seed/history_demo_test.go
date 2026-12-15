@@ -144,7 +144,7 @@ func historyFor(t *testing.T, pool *pgxpool.Pool, q *db.Queries, tenantID int64,
 		WHERE p.tenant_id = $1 AND s.source_text = $2`, tenantID, source).Scan(&trID); err != nil {
 		t.Fatalf("translation for %q: %v", source, err)
 	}
-	rows, err := q.ListTranslationHistory(ctx, trID)
+	rows, err := q.ListTranslationHistory(ctx, db.ListTranslationHistoryParams{TranslationID: trID})
 	if err != nil {
 		t.Fatalf("ListTranslationHistory(%q): %v", source, err)
 	}

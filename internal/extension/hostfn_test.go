@@ -78,3 +78,32 @@ func TestHTTP_ResponseEchoingTheTokenIsRedacted(t *testing.T) {
 		noToken(t, "response header "+k, v)
 	}
 }
+
+// A request that gets no answer clears the status of an earlier answer, so
+// an error after it is not read as that earlier refusal: a connector that
+// went on past a refused file and then lost the vendor is tried again.
+func TestHTTP_NoAnswerClearsTheLastStatus(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/refused" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close() // no answer at all
+	}))
+	defer srv.Close()
+	env := &callEnv{extID: "acme", token: "tok", hosts: map[string]bool{hostOf(t, srv.URL): true}, client: srv.Client()}
+	if resp := env.do(context.Background(), extsdk.HTTPRequest{Method: "GET", URL: srv.URL + "/refused"}); resp.Status != http.StatusNotFound {
+		t.Fatalf("first answer = %d (%s), want 404", resp.Status, resp.Error)
+	}
+	if resp := env.do(context.Background(), extsdk.HTTPRequest{Method: "GET", URL: srv.URL + "/silent"}); resp.Error == "" {
+		t.Fatalf("second request answered %d, want no answer", resp.Status)
+	}
+	if env.lastStatus != 0 || !env.unreachable {
+		t.Errorf("after no answer: lastStatus = %d, unreachable = %v; want 0 and true", env.lastStatus, env.unreachable)
+	}
+}

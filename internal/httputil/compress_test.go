@@ -90,6 +90,19 @@ func TestCompress_NegotiatesTheEncoding(t *testing.T) {
 	}
 }
 
+// The editor fetches the word segmenter's WebAssembly module, which is mostly
+// dictionary text, so it is compressed like a script.
+func TestCompress_CompressesWebAssembly(t *testing.T) {
+	body := "\x00asm\x01\x00\x00\x00" + strings.Repeat("ウィンドウ窓口หน้าต่าง", 400)
+	rec := get(compressed(t, serveBody("application/wasm", body)), "gzip, zstd")
+	if enc := rec.Header().Get("Content-Encoding"); enc != "zstd" {
+		t.Fatalf("application/wasm: Content-Encoding = %q, want zstd", enc)
+	}
+	if got := decode(t, "zstd", rec.Body.Bytes()); got != body {
+		t.Error("application/wasm: body does not round-trip")
+	}
+}
+
 func TestCompress_LeavesSmallAndBinaryBodiesAlone(t *testing.T) {
 	for name, h := range map[string]http.Handler{
 		"small json": serveBody("application/json", `{"ok":true}`),

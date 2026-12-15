@@ -7,6 +7,20 @@ import { SCOPE_JOBS_PER_REQUEST, type EditorId } from '@/lib/editor-scope'
 import { mergeScopeRuns, qaRunToast, qaSelectionToast, scopeQARunWarning } from '@/lib/qa-findings'
 import { queryKeys } from '@/lib/query-keys'
 import { mapChunks } from '@/lib/segment-bulk'
+import type { QAScope } from '@/lib/qa-scope'
+
+/** Runs QA on every job of a multi-file editor, SCOPE_JOBS_PER_REQUEST at a
+ *  time: an outcome per job, in editor order. */
+export async function runScopeQA(editorId: EditorId, jobIds: readonly number[], scope?: QAScope): Promise<ScopeRunJob[]> {
+  return (await mapChunks(jobIds, part => runEditorQA(editorId, { jobIds: part, scope }), SCOPE_JOBS_PER_REQUEST)).flat()
+}
+
+/** What a multi-file QA run checks: the selected rows (`ids`), or every row
+ *  in the QA profile's scope, or in `scope` for this run only. */
+export interface ScopeQARunInput {
+  ids?: number[]
+  scope?: QAScope
+}
 
 interface RunOutcome {
   report: QAReport
@@ -28,15 +42,18 @@ export function useScopeQARun({ editorId, jobIds, fileName, beforeRun }: {
   beforeRun: () => Promise<unknown>
 }) {
   const queryClient = useQueryClient()
-  return useMutationWithToast<RunOutcome, number[] | undefined>({
-    mutationFn: async ids => {
+  return useMutationWithToast<RunOutcome, ScopeQARunInput>({
+    mutationFn: async ({ ids, scope }) => {
       await beforeRun()
       const results = ids
         ? mergeScopeRuns(await mapChunks(ids, part => runEditorQA(editorId, { translationIds: part })))
-        : (await mapChunks(jobIds, part => runEditorQA(editorId, { jobIds: part }), SCOPE_JOBS_PER_REQUEST)).flat()
+        : await runScopeQA(editorId, jobIds, scope)
       return { report: await getEditorQAReport(editorId), results, ids }
     },
-    successMessage: ({ report, ids }) => (ids ? qaSelectionToast(report.results, ids) : qaRunToast(report.summary)),
+    successMessage: ({ report, ids, results }) => {
+      const excluded = results.reduce((n, r) => n + r.excluded, 0)
+      return ids ? qaSelectionToast(report.results, ids, excluded) : qaRunToast(report.summary, excluded)
+    },
     errorMessage: 'QA failed',
     onSuccess: ({ report, results }) => {
       queryClient.setQueryData<QAReport>(queryKeys.job.qaReport(editorId), report)

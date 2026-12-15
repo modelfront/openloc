@@ -2,16 +2,19 @@ import { useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Chip } from '@/components/ui/chip'
 import type { LLMDebugEntry } from '@/api'
-import { formatDuration, kindLabel, kindColor } from './format'
+import { cacheUsage, formatDuration, kindLabel, kindColor } from './format'
 import { LLMCallDetail } from './LLMCallDetail'
+import { formatTime } from '@/lib/datetime-format'
 
-// One captured call in the /debug/llm feed: a collapsed summary row that
-// expands to the full request/response detail.
+// One captured call: a collapsed summary row that expands to the full
+// request/response detail. `link`, when set, is the call's own page, which the
+// detail offers to copy.
 
-export function LLMCallRow({ entry }: { entry: LLMDebugEntry }) {
-  const [open, setOpen] = useState(false)
+export function LLMCallRow({ entry, link, defaultOpen = false }: { entry: LLMDebugEntry; link?: string; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen)
   const failed = entry.status === 0 || entry.status >= 400
-  const time = new Date(entry.time).toLocaleTimeString(undefined, { hour12: false })
+  const time = formatTime(entry.time, { seconds: true })
+  const cache = cacheUsage(entry.response_body)
 
   return (
     <div className="border border-gray-200 dark:border-gray-800 rounded-md bg-white dark:bg-gray-950">
@@ -45,6 +48,8 @@ export function LLMCallRow({ entry }: { entry: LLMDebugEntry }) {
           </span>
         ) : null}
         {entry.retry ? <Chip color="yellow" size="small">retry</Chip> : null}
+        {cache.read > 0 ? <Chip color="green" size="small">cache read {cache.read.toLocaleString()}</Chip> : null}
+        {cache.write > 0 ? <Chip color="grey" size="small">cache write {cache.write.toLocaleString()}</Chip> : null}
         <span className="flex items-center gap-1 min-w-0 text-xs text-gray-400 truncate">
           {entry.project ? <span className="shrink-0">{entry.project}</span> : null}
           {entry.job_id ? <span className="shrink-0">job #{entry.job_id}</span> : null}
@@ -54,7 +59,7 @@ export function LLMCallRow({ entry }: { entry: LLMDebugEntry }) {
           {entry.error ? <span className="text-rose-500 truncate">{entry.error.split('\n')[0]}</span> : null}
         </span>
       </button>
-      {open && <LLMCallDetail entry={entry} />}
+      {open && <LLMCallDetail entry={entry} link={link} />}
     </div>
   )
 }

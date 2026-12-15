@@ -3,10 +3,10 @@ import { render } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-/** Prints the current query string, so a test can assert what the URL holds. */
-export function Where() {
+/** Prints the current query string, so a test can assert what the URL holds; `path` prints the path before it. */
+export function Where({ path = false }: { path?: boolean }) {
   const loc = useLocation()
-  return <p data-testid="where">{loc.search}</p>
+  return <p data-testid="where">{path && loc.pathname}{loc.search}</p>
 }
 
 /** Renders `element` at `url`, matched by the route `path`, with a fresh query client and `<Where />` beside it. */

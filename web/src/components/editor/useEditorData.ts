@@ -9,12 +9,15 @@ import { usePipelineEditorRefresh } from '@/hooks/usePipelineEditorRefresh'
 import { useJobDetail } from '@/hooks/useJobDetail'
 import { usePageTitle } from '@/hooks/usePageTitle'
 import { useEditorIndex } from '@/hooks/useEditorRows'
-import { isAdminRole, isManagerRole } from '@/lib/roles'
+import { downloadsAllowed, editorRole, isAdminRole, isManagerRole, isCustomerRole } from '@/lib/roles'
 import { inClearWindow, isPipelineRunning, isAIStepRunning, pipelineBadge, stoppedNote } from '@/lib/project-logic'
-import { canEditTask, currentTask } from '@/lib/current-task'
+import { canEditTask, currentTask, stepBounds } from '@/lib/current-task'
+import { useMyTaskParts } from '@/hooks/useMyTaskParts'
 import { unapprovedCounts } from '@/lib/step-completion'
 import { qaRunToast, groupFindingsByTranslation } from '@/lib/qa-findings'
+import type { QAScope } from '@/lib/qa-scope'
 import { autoApprovedBeforeStep } from '@/components/step-status-labels'
+import { useQAReportExport } from './useQAReportExport'
 import { qeChipLabel } from '@/lib/qe-chip'
 import { extrasColumnWidth } from '@/lib/segment-columns'
 import { hasOverlayScrollbars } from '@/lib/scrollbar'
@@ -40,8 +43,10 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
   // see a button that 403s on click. Tri-state via me?.role: undefined
   // (loading) → assume member (safe default), 'admin'/'owner' → admin,
   // anything else → member.
-  const isAdmin = isAdminRole(me?.role)
-  const isManager = isManagerRole(me?.role)
+  const isAdmin = isAdminRole(editorRole(me))
+  const isManager = isManagerRole(editorRole(me))
+  // A customer reaches only their own portal requests (the server checks).
+  const isCustomer = isCustomerRole(editorRole(me))
 
   // Project context (id, name, source language) comes off the job response.
   // `GET /api/projects` is manager-only, so linguists can't read it.
@@ -93,16 +98,24 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
 
   // Resolves to the fresh stored report, which replaces the cached one.
   const runQAMut = useMutationWithToast({
-    mutationFn: async () => {
+    mutationFn: async (scope?: QAScope) => {
       // Save any unsaved edits in the active segment before running QA
       await flushDraftRef.current()
-      await runQA(jid)
-      return getQAReport(jid)
+      const { excluded } = await runQA(jid, { scope })
+      return { report: await getQAReport(jid), excluded }
     },
-    successMessage: report => qaRunToast(report.summary),
+    successMessage: ({ report, excluded }) => qaRunToast(report.summary, excluded),
     errorMessage: 'QA failed',
     invalidateKeys: [queryKeys.job.analysis(jid)],
-    onSuccess: report => queryClient.setQueryData<QAReport>(qaReportKey, report),
+    onSuccess: ({ report }) => queryClient.setQueryData<QAReport>(qaReportKey, report),
+  })
+
+  // Export QA report: QA runs on the server, then the page downloads.
+  const exportQAMut = useQAReportExport({
+    editorId: jid,
+    jobIds: [jid],
+    fileName: () => job?.file_name ?? String(jid),
+    beforeRun: () => flushDraftRef.current(),
   })
 
   // Workflow step data
@@ -113,7 +126,12 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
   })
   // The task the editor works on, and the ONE flag every write path checks.
   // The keyboard and sidebar handlers read it through a ref.
-  const task = currentTask(jobSteps, job, isManager)
+  // A task joined in a filtered view is worked through the view's tasks
+  // (the multi-file editor, from the Tasks list): read-only here for a
+  // linguist.
+  const inView = !!job?.workflow_step?.task_view_id && job.workflow_step.status === 'in_progress' && !(isManager || isCustomer)
+  const ownTask = currentTask(jobSteps, job, isManager || isCustomer)
+  const task = inView && ownTask.mode === 'editable' ? { ...ownTask, mode: 'read_only' as const } : ownTask
   // Which segments the previous workflow step auto-approved, and which AI
   // verdicts predate the current step.
   const { data: stepStatuses } = useQuery({
@@ -128,6 +146,8 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
   const hasPreviousStep = (stepStatuses?.previous.length ?? 0) > 0
   const previousStepName = stepStatuses?.previous[0]?.step_name
   const canEdit = canEditTask(task.mode)
+  // A task split into parts: a linguist writes only inside their own parts.
+  const myParts = useMyTaskParts(job, currentUserId, isManager || isCustomer)
   // "Strings contain HTML" off for this file: every insert goes in as plain text.
   const plainTextFile = job?.file_inline_html === false
 
@@ -142,9 +162,10 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
   // Workflow-aware toolbar state, from the current task. Per-button gating
   // (TM / MT / Predict) lives in JobPipelineActions, which is told the
   // first-step answer because the steps list is loaded here.
-  const isFinalStep = !!task.step && task.step.step_order === (jobSteps?.length ?? 1) - 1
+  const bounds = stepBounds(jobSteps ?? [])
+  const isFinalStep = !!task.step && task.step.id === bounds.last?.id
   const currentStepIndex = task.step ? (jobSteps?.findIndex(s => s.id === task.step!.id) ?? -1) : -1
-  const inFirstStep = !task.step || task.step.step_order === 0
+  const inFirstStep = !task.step || task.step.id === bounds.first?.id
   // Clear (toolbar, selection bar, segment) runs up to the first human or
   // hybrid step; Pre-translate stays first-step only.
   const taskInClearWindow = inClearWindow(task.step, job?.last_clear_step_order ?? 0)
@@ -169,6 +190,7 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
     qeLabel: qeChipLabel(r.qeNoteHead),
     hasQA: (qaResultsByTranslation.get(r.translationId!)?.length ?? 0) > 0,
     commentCount: commentCountByTranslation.get(r.translationId!) ?? 0,
+    hasNotes: r.hasNotes,
   }))), [rows, qaResultsByTranslation, commentCountByTranslation])
   // Measured once: an overlay scrollbar gets an empty gutter track at the
   // grid's right edge (OVERLAY_SCROLLBAR_GUTTER).
@@ -178,6 +200,7 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
     currentUserId,
     isAdmin,
     isManager,
+    isCustomer,
     job,
     pipelineRunning,
     aiRunning,
@@ -192,6 +215,8 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
     qaReportKey,
     qaReportFailed,
     runQAMut,
+    exportQAMut,
+    canDownload: downloadsAllowed(me),
     jobSteps,
     task,
     autoApprovedBefore,
@@ -199,6 +224,8 @@ export function useEditorData(jid: number, flushDraftRef: RefObject<() => Promis
     hasPreviousStep,
     previousStepName,
     canEdit,
+    inView,
+    myParts,
     plainTextFile,
     editorLoading,
     gridShown,

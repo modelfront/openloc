@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { InlineRenameField } from './InlineRenameField'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { TruncatedText } from '@/components/ui/truncated-text'
 import { cn } from '@/lib/utils'
 
 interface Props {
@@ -38,6 +38,8 @@ interface Props {
    * is invalid, and the button announces the full name anyway.
    */
   focusable?: boolean
+  /** How many lines the name may wrap to before it is cut short (`TruncatedText`). */
+  lines?: 1 | 2
   'data-testid'?: string
 }
 
@@ -49,7 +51,7 @@ interface Props {
  * `canEdit={false}` it is the read-only name a list row or chip shows.
  */
 export function EditableTitle({
-  name, onRename, canEdit = true, className, focusable = true, 'data-testid': testId,
+  name, onRename, canEdit = true, className, focusable = true, lines, 'data-testid': testId,
   editing: editingProp, onEditingChange,
   fieldClassName = 'text-xl font-semibold w-80', fieldLabel = 'Rename',
 }: Props) {
@@ -61,16 +63,6 @@ export function EditableTitle({
     onEditingChange?.(next)
   }
   const [value, setValue] = useState('')
-  const [clipped, setClipped] = useState(false)
-  const nameRef = useRef<HTMLSpanElement>(null)
-
-  // The tooltip only exists while the ellipsis is hiding something. Measured
-  // when the trigger is reached, not on every render — layout width depends on
-  // the container, which nothing here observes.
-  const measureClipping = () => {
-    const el = nameRef.current
-    setClipped(!!el && el.scrollWidth > el.clientWidth)
-  }
 
   // A controlled caller opens the field without going through the pencil, so
   // the draft is seeded here rather than in the click handler.
@@ -102,26 +94,7 @@ export function EditableTitle({
       {/* A runaway name truncates instead of pushing the pencil (or the row's
           actions) off the viewport; the tooltip is the way back to the full
           name. */}
-      <TooltipProvider delay={200}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                ref={nameRef}
-                // Focusable so the full name is reachable by keyboard, not just
-                // by hover (same span-trigger shape as SectionInfo).
-                tabIndex={focusable ? 0 : undefined}
-                className="truncate outline-none focus-visible:underline"
-                onMouseEnter={measureClipping}
-                onFocus={measureClipping}
-              />
-            }
-          >
-            {name}
-          </TooltipTrigger>
-          {clipped && <TooltipContent className="max-w-md break-all">{name}</TooltipContent>}
-        </Tooltip>
-      </TooltipProvider>
+      <TruncatedText focusable={focusable} lines={lines}>{name}</TruncatedText>
       {canEdit && !controlled && (
         <Button
           type="button"
@@ -129,7 +102,7 @@ export function EditableTitle({
           size="icon-xs"
           onClick={() => { setValue(name); setEditing(true) }}
           data-testid={testId}
-          title="Rename"
+          tooltip="Rename"
           className="text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
         >
           <Pencil className="w-4 h-4" />

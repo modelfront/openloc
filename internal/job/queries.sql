@@ -116,6 +116,10 @@ WHERE file_id = $1 AND target_language = $2;
 -- task sat in the queue has to be honoured at pickup).
 -- Queueing a run clears the progress counts, so a waiting job reads as queued
 -- and not as the last run's "Translating N / M".
+-- A completed job keeps no run for a later day.
+WITH ended AS (
+    DELETE FROM job_waits WHERE job_id = sqlc.arg(id) AND sqlc.arg(status)::text = 'completed'
+)
 UPDATE jobs SET status = sqlc.arg(status), current_step = sqlc.arg(current_step), error_message = NULL, stop_requested_at = NULL,
        translated_count = CASE WHEN sqlc.arg(status)::text = 'queued' THEN NULL ELSE translated_count END,
        total_count      = CASE WHEN sqlc.arg(status)::text = 'queued' THEN NULL ELSE total_count END,
@@ -124,6 +128,10 @@ WHERE id = sqlc.arg(id);
 
 -- name: UpdateJobError :exec
 -- A failed job must not keep reading "Stopping…", so the flag is cleared here too.
+-- A failure ends the job's wait: the run kept for a later day goes with it.
+WITH ended AS (
+    DELETE FROM job_waits WHERE job_id = $1
+)
 UPDATE jobs SET status = 'failed', error_message = $2, stop_requested_at = NULL, updated_at = now() WHERE id = $1;
 
 -- name: DismissJobFailure :one
@@ -260,20 +268,121 @@ FROM jobs WHERE id = $1;
 
 -- name: StartJobRun :execrows
 -- Worker-side start transition. Refuses (0 rows) when a stop was requested
--- while the task sat in the queue: the handler then marks the job stopped and
--- returns nil, so asynq does not retry it. A run starts without progress
--- counts, so the counter never shows the last run's numbers.
+-- while the task sat in the queue, or when the job's project is archived: the
+-- handler then marks the job stopped and returns nil, so asynq does not retry
+-- it. The share lock on the project waits out an archive in progress, and an
+-- archive that comes after sees this run as running. A run starts without
+-- progress counts, so the counter never shows the last run's numbers.
 UPDATE jobs SET status = 'in_progress', current_step = $2, error_message = NULL,
        translated_count = NULL, total_count = NULL, updated_at = now()
-WHERE id = $1 AND stop_requested_at IS NULL;
+WHERE jobs.id = $1 AND jobs.stop_requested_at IS NULL
+  AND (SELECT p.archived_at IS NULL FROM files f
+       JOIN projects p ON p.id = f.project_id
+       WHERE f.id = jobs.file_id
+       FOR SHARE OF p);
 
 -- name: MarkJobStopped :exec
 -- Terminal, non-running state: 'stopped' is outside IsPipelineRunning's
 -- (queued, in_progress), so Apply TM/MT can re-claim the job and resume —
 -- the pipeline is idempotent at segment level.
+-- A person's stop ends the job's wait: the run kept for a later day goes with
+-- it.
+WITH ended AS (
+    DELETE FROM job_waits WHERE job_id = $1
+)
 UPDATE jobs SET status = 'stopped', current_step = $2, stop_requested_at = NULL,
        error_message = NULL, updated_at = now()
 WHERE id = $1;
+
+-- name: StartJobWait :execrows
+-- A run that used up the day's allowance of its plan ends here: the job reads
+-- as waiting under @current_step and the rest of the run is kept, in one
+-- statement, so a job never waits with nothing kept to go on with. One wait
+-- per job: @payload takes the place of the one kept before. A job outside
+-- the tenant changes nothing.
+WITH kept AS (
+    INSERT INTO job_waits (job_id, tenant_id, task_type, payload)
+    SELECT j.id, p.tenant_id, @task_type, @payload
+    FROM jobs j
+    JOIN files f ON f.id = j.file_id
+    JOIN projects p ON p.id = f.project_id
+    WHERE j.id = @job_id AND p.tenant_id = @tenant_id
+    ON CONFLICT (job_id) DO UPDATE
+    SET task_type = EXCLUDED.task_type, payload = EXCLUDED.payload, created_at = now()
+    RETURNING job_id
+)
+UPDATE jobs SET status = 'stopped', current_step = @current_step, stop_requested_at = NULL,
+       error_message = NULL, updated_at = now()
+FROM kept
+WHERE jobs.id = kept.job_id;
+
+-- name: GetJobWait :one
+-- The run kept for a job.
+SELECT task_type, payload FROM job_waits
+WHERE job_id = @job_id AND tenant_id = @tenant_id;
+
+-- name: RestJob :execrows
+-- A run that finished ends here, in one statement. A kept run of
+-- @done_task_type had its work done by this run and goes. A job that still
+-- has a kept run reads as waiting under @waiting_step, since that run has not
+-- run; any other job rests under @step. A pending stop request is stale at
+-- the end of a run. A job outside the tenant changes nothing.
+WITH done AS (
+    DELETE FROM job_waits d
+    WHERE d.job_id = @id AND d.tenant_id = @tenant_id AND d.task_type = @done_task_type::text
+), kept AS (
+    SELECT EXISTS (
+        SELECT 1 FROM job_waits w
+        WHERE w.job_id = @id AND w.tenant_id = @tenant_id AND w.task_type <> @done_task_type::text
+    ) AS waits
+)
+UPDATE jobs SET
+    status = CASE WHEN kept.waits THEN 'stopped' ELSE 'in_progress' END,
+    current_step = CASE WHEN kept.waits THEN @waiting_step::text ELSE @step::text END,
+    error_message = NULL, stop_requested_at = NULL, updated_at = now()
+FROM kept
+WHERE jobs.id = @id
+  AND jobs.file_id IN (SELECT f.id FROM files f JOIN projects p ON p.id = f.project_id
+                       WHERE p.tenant_id = @tenant_id);
+
+-- name: ListJobWaitTenants :many
+-- Internal: every organization that has a waiting run, for the sweep that
+-- starts them again.
+SELECT DISTINCT tenant_id FROM job_waits ORDER BY tenant_id;
+
+-- name: ListJobWaits :many
+-- The jobs of one organization that wait, the longest wait first.
+SELECT job_id FROM job_waits
+WHERE tenant_id = @tenant_id
+ORDER BY created_at, job_id
+LIMIT @max_rows;
+
+-- name: TakeJobWait :one
+-- Ends a job's wait and returns the run it kept.
+DELETE FROM job_waits
+WHERE job_id = @job_id AND tenant_id = @tenant_id
+RETURNING task_type, payload, created_at;
+
+-- name: QueueWaitingJob :execrows
+-- The job of a kept run goes back to the queue: a job that waits (its step
+-- begins with @waiting). Any other job is left alone. A job of an archived or deleted
+-- project, or outside the tenant, is left alone too; the share lock on the
+-- project is StartJobRun's.
+UPDATE jobs SET status = 'queued', current_step = @current_step, updated_at = now()
+WHERE jobs.id = @id
+  AND jobs.status = 'stopped' AND starts_with(jobs.current_step, @waiting::text)
+  AND (SELECT p.archived_at IS NULL AND p.deleted_at IS NULL AND p.tenant_id = @tenant_id
+       FROM files f
+       JOIN projects p ON p.id = f.project_id
+       WHERE f.id = jobs.file_id
+       FOR SHARE OF p);
+
+-- name: EndJobWait :exec
+-- Internal: the caller has just taken the job's wait under its tenant. A job
+-- that still reads as waiting and has no kept run reads as stopped, so a
+-- person can start it again.
+UPDATE jobs SET current_step = @current_step, updated_at = now()
+WHERE id = @id AND status = 'stopped' AND starts_with(current_step, @waiting::text);
 
 -- name: RestoreJobPipelineState :exec
 -- Internal: caller must have claimed the job with the tenant-scoped
@@ -360,87 +469,70 @@ WHERE f.project_id = @project_id
 GROUP BY j.file_id, j.target_language
 HAVING SUM(st.segments) > 0;
 
--- name: ListTasksFiltered :many
--- Tasks page: jobs whose current active step is assigned to someone, scoped to
--- the caller's tenant. assigned_to NULL = every assignee (owner/admin view);
--- otherwise only that user's tasks. The handler picks assigned_to from the
--- caller's role, never from the client. Every other filter is optional.
---
--- deadline buckets are measured against now() and line up with the deadline
--- chip bands: overdue, 24h (due within a day), week (due within 7 days), none.
---
--- Sorted by deadline (no deadline last), then newest job first. Keyset paging
--- on that same pair: after=false is the first page, otherwise rows strictly
--- after (cursor_deadline, cursor_id). A missing deadline sorts as 'infinity'.
--- Caller passes limit+1 to detect has_more.
-SELECT j.id, j.target_language, j.status, j.current_step, jsa.deadline, j.word_count,
-       j.translated_count, j.total_count,
-       f.id AS file_id, f.name AS file_name,
-       p.id AS project_id, p.name AS project_name, p.source_language,
-       cv.value AS customer_name,
-       ws.name AS step_name,
-       COALESCE(NULLIF(u.name, ''), u.email, '')::text AS assignee_name
-FROM jobs j
-JOIN job_step_assignments jsa ON jsa.id = j.current_step_id
-JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
-JOIN files f ON f.id = j.file_id
-JOIN projects p ON p.id = f.project_id
--- Customer is a built-in label, so the row's customer is
--- whichever value the project picked.
-LEFT JOIN label_definitions cd ON cd.tenant_id = p.tenant_id
-                              AND cd.system_key = 'customer' AND cd.deleted_at IS NULL
-LEFT JOIN project_labels cpl ON cpl.project_id = p.id AND cpl.label_definition_id = cd.id
-LEFT JOIN label_values cv ON cv.id = cpl.label_value_id AND cv.deleted_at IS NULL
-LEFT JOIN users u ON u.id = jsa.assigned_to
-WHERE p.tenant_id = @tenant_id AND p.deleted_at IS NULL
-  AND jsa.status = 'in_progress'
-  AND jsa.assigned_to IS NOT NULL
-  AND (sqlc.narg('assigned_to')::bigint IS NULL OR jsa.assigned_to = sqlc.narg('assigned_to')::bigint)
-  AND (sqlc.narg('q')::text IS NULL
-       OR f.name ILIKE '%' || sqlc.narg('q')::text || '%'
-       OR p.name ILIKE '%' || sqlc.narg('q')::text || '%')
-  AND (sqlc.narg('step_name')::text IS NULL OR ws.name = sqlc.narg('step_name')::text)
-  AND (sqlc.narg('deadline')::text IS NULL
-       OR (sqlc.narg('deadline')::text = 'overdue' AND jsa.deadline < now())
-       OR (sqlc.narg('deadline')::text = '24h' AND jsa.deadline >= now() AND jsa.deadline < now() + interval '24 hours')
-       OR (sqlc.narg('deadline')::text = 'week' AND jsa.deadline >= now() AND jsa.deadline < now() + interval '7 days')
-       OR (sqlc.narg('deadline')::text = 'none' AND jsa.deadline IS NULL))
-  AND (NOT @after::boolean
-       OR COALESCE(jsa.deadline, 'infinity'::timestamptz) > @cursor_deadline::timestamptz
-       OR (COALESCE(jsa.deadline, 'infinity'::timestamptz) = @cursor_deadline::timestamptz
-           AND j.id < @cursor_id::bigint))
-ORDER BY COALESCE(jsa.deadline, 'infinity'::timestamptz) ASC, j.id DESC
-LIMIT @lim;
-
 -- name: ListTaskStepNames :many
 -- Distinct step names across the Tasks page's whole scope (every page, not only
 -- the loaded rows) — the option set for the page's Step filter. Same scope rule
--- as ListTasksFiltered: assigned_to NULL = every assignee.
+-- as the Tasks list (internal/tasklist): assigned_to NULL = every assignee; portal_owner holds
+-- a customer to their own portal requests.
 SELECT DISTINCT ws.name
 FROM jobs j
 JOIN job_step_assignments jsa ON jsa.id = j.current_step_id
 JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
 JOIN files f ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
-WHERE p.tenant_id = @tenant_id AND p.deleted_at IS NULL
+WHERE p.tenant_id = @tenant_id AND p.deleted_at IS NULL AND p.archived_at IS NULL
   AND jsa.status = 'in_progress'
-  AND jsa.assigned_to IS NOT NULL
-  AND (sqlc.narg('assigned_to')::bigint IS NULL OR jsa.assigned_to = sqlc.narg('assigned_to')::bigint)
+  AND (jsa.assigned_to IS NOT NULL OR jsa.vendor_tenant_id IS NOT NULL
+       OR EXISTS (SELECT 1 FROM job_step_parts sp WHERE sp.job_step_assignment_id = jsa.id AND sp.assigned_to IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM task_view_members m JOIN task_view_tasks vt ON vt.task_view_id = m.task_view_id
+                  WHERE m.job_step_assignment_id = jsa.id AND vt.assigned_to IS NOT NULL AND vt.status = 'open'))
+  AND (sqlc.narg('assigned_to')::bigint IS NULL OR jsa.id IN (
+       SELECT x.id FROM job_step_assignments x
+       WHERE x.assigned_to = sqlc.narg('assigned_to')::bigint AND x.vendor_tenant_id IS NULL AND x.status = 'in_progress'
+       UNION ALL
+       SELECT sp.job_step_assignment_id FROM job_step_parts sp
+       WHERE sp.assigned_to = sqlc.narg('assigned_to')::bigint AND sp.status = 'open'
+       UNION ALL
+       SELECT m.job_step_assignment_id FROM task_view_tasks vt
+       JOIN task_view_members m ON m.task_view_id = vt.task_view_id
+       JOIN task_views tv ON tv.id = vt.task_view_id AND tv.state = 'ready'
+       WHERE vt.assigned_to = sqlc.narg('assigned_to')::bigint AND vt.status = 'open'))
+  -- A customer's tasks are on their own portal requests only.
+  AND (sqlc.narg('portal_owner')::bigint IS NULL
+       OR (p.created_via = 'portal' AND p.created_by = sqlc.narg('portal_owner')::bigint))
 ORDER BY ws.name;
 
 -- name: IsUserAssignedToJob :one
 -- Vendor access gate: true if the user is assigned to ANY step of the job.
 SELECT EXISTS (
-    SELECT 1 FROM job_step_assignments
-    WHERE job_id = @job_id AND assigned_to = @user_id
+    SELECT 1 FROM job_step_assignments jsa
+    JOIN jobs j ON j.id = jsa.job_id
+    WHERE jsa.job_id = @job_id AND (task_held_by(jsa.id, jsa.assigned_to, @user_id) OR (sqlc.narg('vendor_tenant_id')::bigint IS NOT NULL AND @vendor_manager::bool))
+      -- An acting vendor member reaches only their vendor's open, accepted task
+      -- they have not handed in, its admin or project manager any of them (a write only the job's current
+      -- step); an in-house linguist never a vendor's.
+      AND (CASE WHEN sqlc.narg('vendor_tenant_id')::bigint IS NULL THEN jsa.vendor_tenant_id IS NULL
+                ELSE jsa.vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint
+                     AND jsa.status IN ('pending', 'in_progress') AND jsa.vendor_answer = 'accepted'
+                     AND (@vendor_manager::bool OR jsa.vendor_ready_at IS NULL)
+                     AND (NOT @vendor_write::bool OR (jsa.status = 'in_progress' AND j.current_step_id = jsa.id)) END)
 );
 
 -- name: CountJobsAssignedToUser :one
 -- Vendor access gate for a set of jobs: how many of @job_ids have a step
 -- assigned to the user. Every job is assigned when it equals their number.
 -- Internal: the caller resolved @job_ids tenant-scoped (editor.ResolveScope).
-SELECT COUNT(DISTINCT job_id)::int FROM job_step_assignments
-WHERE job_id = ANY(@job_ids::bigint[]) AND assigned_to = @user_id;
+SELECT COUNT(DISTINCT jsa.job_id)::int FROM job_step_assignments jsa
+JOIN jobs j ON j.id = jsa.job_id
+WHERE jsa.job_id = ANY(@job_ids::bigint[]) AND (task_held_by(jsa.id, jsa.assigned_to, @user_id) OR (sqlc.narg('vendor_tenant_id')::bigint IS NOT NULL AND @vendor_manager::bool))
+-- An acting vendor member reaches only their vendor's open, accepted task
+-- they have not handed in, its admin or project manager any of them (a write only the job's current
+-- step); an in-house linguist never a vendor's.
+AND (CASE WHEN sqlc.narg('vendor_tenant_id')::bigint IS NULL THEN jsa.vendor_tenant_id IS NULL
+          ELSE jsa.vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint
+               AND jsa.status IN ('pending', 'in_progress') AND jsa.vendor_answer = 'accepted'
+               AND (@vendor_manager::bool OR jsa.vendor_ready_at IS NULL)
+               AND (NOT @vendor_write::bool OR (jsa.status = 'in_progress' AND j.current_step_id = jsa.id)) END);
 
 -- name: IsUserAssignedToFile :one
 -- Vendor access gate for the file's language-neutral routes (source segments,
@@ -450,7 +542,15 @@ SELECT EXISTS (
     SELECT 1
     FROM job_step_assignments jsa
     JOIN jobs j ON j.id = jsa.job_id
-    WHERE j.file_id = @file_id AND jsa.assigned_to = @user_id
+    WHERE j.file_id = @file_id AND (task_held_by(jsa.id, jsa.assigned_to, @user_id) OR (sqlc.narg('vendor_tenant_id')::bigint IS NOT NULL AND @vendor_manager::bool))
+      -- An acting vendor member reaches only their vendor's open, accepted task
+      -- they have not handed in, its admin or project manager any of them (a write only the job's current
+      -- step); an in-house linguist never a vendor's.
+      AND (CASE WHEN sqlc.narg('vendor_tenant_id')::bigint IS NULL THEN jsa.vendor_tenant_id IS NULL
+                ELSE jsa.vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint
+                     AND jsa.status IN ('pending', 'in_progress') AND jsa.vendor_answer = 'accepted'
+                     AND (@vendor_manager::bool OR jsa.vendor_ready_at IS NULL)
+                     AND (NOT @vendor_write::bool OR (jsa.status = 'in_progress' AND j.current_step_id = jsa.id)) END)
 );
 
 -- name: IsUserAssignedToFileLanguage :one
@@ -463,7 +563,15 @@ SELECT EXISTS (
     FROM job_step_assignments jsa
     JOIN jobs j ON j.id = jsa.job_id
     WHERE j.file_id = @file_id AND j.target_language = @target_language
-      AND jsa.assigned_to = @user_id
+      AND (task_held_by(jsa.id, jsa.assigned_to, @user_id) OR (sqlc.narg('vendor_tenant_id')::bigint IS NOT NULL AND @vendor_manager::bool))
+      -- An acting vendor member reaches only their vendor's open, accepted task
+      -- they have not handed in, its admin or project manager any of them (a write only the job's current
+      -- step); an in-house linguist never a vendor's.
+      AND (CASE WHEN sqlc.narg('vendor_tenant_id')::bigint IS NULL THEN jsa.vendor_tenant_id IS NULL
+                ELSE jsa.vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint
+                     AND jsa.status IN ('pending', 'in_progress') AND jsa.vendor_answer = 'accepted'
+                     AND (@vendor_manager::bool OR jsa.vendor_ready_at IS NULL)
+                     AND (NOT @vendor_write::bool OR (jsa.status = 'in_progress' AND j.current_step_id = jsa.id)) END)
 );
 
 -- name: IsUserAssignedToTranslation :one
@@ -475,7 +583,68 @@ SELECT EXISTS (
     JOIN segments s ON s.id = t.segment_id
     JOIN jobs j ON j.file_id = s.file_id AND j.target_language = t.target_language
     JOIN job_step_assignments jsa ON jsa.job_id = j.id
-    WHERE t.id = @translation_id AND jsa.assigned_to = @user_id
+    WHERE t.id = @translation_id AND (task_held_by(jsa.id, jsa.assigned_to, @user_id) OR (sqlc.narg('vendor_tenant_id')::bigint IS NOT NULL AND @vendor_manager::bool))
+      -- An acting vendor member reaches only their vendor's open, accepted task
+      -- they have not handed in, its admin or project manager any of them (a write only the job's current
+      -- step); an in-house linguist never a vendor's.
+      AND (CASE WHEN sqlc.narg('vendor_tenant_id')::bigint IS NULL THEN jsa.vendor_tenant_id IS NULL
+                ELSE jsa.vendor_tenant_id = sqlc.narg('vendor_tenant_id')::bigint
+                     AND jsa.status IN ('pending', 'in_progress') AND jsa.vendor_answer = 'accepted'
+                     AND (@vendor_manager::bool OR jsa.vendor_ready_at IS NULL)
+                     AND (NOT @vendor_write::bool OR (jsa.status = 'in_progress' AND j.current_step_id = jsa.id)) END)
+);
+
+-- A customer's own portal request: the gates below pass a customer on the
+-- jobs, files and translations of a project they made in the portal, in the
+-- tenant, and nothing else.
+
+-- name: IsPortalRequesterOfJob :one
+SELECT EXISTS (
+    SELECT 1
+    FROM jobs j
+    JOIN files f ON f.id = j.file_id
+    JOIN projects p ON p.id = f.project_id
+    WHERE j.id = @job_id AND p.tenant_id = @tenant_id AND p.created_by = @user_id
+      AND p.created_via = 'portal' AND p.deleted_at IS NULL
+);
+
+-- name: IsPortalRequesterOfFile :one
+SELECT EXISTS (
+    SELECT 1
+    FROM files f
+    JOIN projects p ON p.id = f.project_id
+    WHERE f.id = @file_id AND p.tenant_id = @tenant_id AND p.created_by = @user_id
+      AND p.created_via = 'portal' AND p.deleted_at IS NULL
+);
+
+-- name: IsPortalRequesterOfFileLanguage :one
+SELECT EXISTS (
+    SELECT 1
+    FROM jobs j
+    JOIN files f ON f.id = j.file_id
+    JOIN projects p ON p.id = f.project_id
+    WHERE f.id = @file_id AND j.target_language = @target_language
+      AND p.tenant_id = @tenant_id AND p.created_by = @user_id
+      AND p.created_via = 'portal' AND p.deleted_at IS NULL
+);
+
+-- name: IsPortalRequesterOfTranslation :one
+SELECT EXISTS (
+    SELECT 1
+    FROM translations t
+    JOIN segments s ON s.id = t.segment_id
+    JOIN jobs j ON j.file_id = s.file_id AND j.target_language = t.target_language
+    JOIN files f ON f.id = s.file_id
+    JOIN projects p ON p.id = f.project_id
+    WHERE t.id = @translation_id AND p.tenant_id = @tenant_id AND p.created_by = @user_id
+      AND p.created_via = 'portal' AND p.deleted_at IS NULL
+);
+
+-- name: IsPortalRequesterOfProject :one
+SELECT EXISTS (
+    SELECT 1 FROM projects p
+    WHERE p.id = @project_id AND p.tenant_id = @tenant_id AND p.created_by = @user_id
+      AND p.created_via = 'portal' AND p.deleted_at IS NULL
 );
 
 -- name: GetStoredMTForTranslation :one
@@ -516,3 +685,13 @@ WHERE t.id = @translation_id
 -- Internal: worker-side, after a pre-translation run. NULL clears it.
 UPDATE jobs SET mt_skip_reason = sqlc.narg(reason), updated_at = now()
 WHERE id = sqlc.arg(id);
+
+-- name: LockJobClose :exec
+-- Serialises closing one job until the transaction ends: a second close
+-- waits, then reads the job completed. An advisory lock, not the job's row:
+-- the close writes the row on other connections.
+SELECT pg_advisory_xact_lock(hashtextextended('job-close:' || j.id::text, 0))
+FROM jobs j
+JOIN files f ON f.id = j.file_id
+JOIN projects p ON p.id = f.project_id
+WHERE j.id = @job_id AND p.tenant_id = @tenant_id;

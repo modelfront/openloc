@@ -441,7 +441,7 @@ func TestIntegrationUpdateChartRejectsIncoherentSpecs(t *testing.T) {
 }
 
 // The built-in set comes out in its declared order, not alphabetically: a
-// dashboard is appended to the end of its side, so "Overview" (declared first)
+// dashboard is appended to the end of its side, so "Volume" (declared first)
 // sorts before "AI" even though "AI" sorts first by name.
 func TestIntegrationDefaultDashboardsKeepTheirDeclaredOrder(t *testing.T) {
 	f := newFixture(t)

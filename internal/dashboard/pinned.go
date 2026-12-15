@@ -151,10 +151,19 @@ func (h *Handler) HandleGetPinned(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "list", "pinned charts")
 		return
 	}
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	offered, _, err := tenantLabels(r.Context(), h.q, claims.TenantID)
+	if err != nil {
+		logging.Error(r.Context(), err, "listing labels for a pinned dashboard failed", "pinned-labels-list-failed")
+		httputil.ServerError(w, "load", "pinned dashboard")
+		return
+	}
+	labels := labelControls(offered)
+	sc := readScope(r.Context())
 	charts := make([]pinnedChart, 0, len(rows))
 	defs := make([]ChartDefinition, 0, len(rows))
 	for i, c := range rows {
-		out, err := toChartOut(c.ID, c.Title, int32(i+1), c.Definition, c.Viz, c.Controls)
+		out, err := toChartOut(sc, c.ID, c.Title, int32(i+1), c.Definition, c.Viz, c.Controls, labels)
 		if err != nil {
 			logging.Error(r.Context(), err, "dashboard chart row is corrupt", "dashboard-chart-corrupt", logging.ChartID(c.ID))
 			continue
@@ -171,7 +180,7 @@ func (h *Handler) HandleGetPinned(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.Data(w, map[string]any{
 		"id": p.ID, "name": p.Name, "created_at": p.CreatedAt.Time, "filters": cfg,
-		"charts": charts, "available_controls": AvailableForCharts(defs),
+		"charts": charts, "available_controls": availableForCharts(sc, defs, labels),
 	})
 }
 
@@ -310,8 +319,8 @@ func (h *Handler) HandleUpdatePinnedFilters(w http.ResponseWriter, r *http.Reque
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	if err := cfg.Validate(); err != nil {
-		httputil.BadRequest(w, err.Error())
+	cfg, valid := h.validControls(w, r, cfg)
+	if !valid {
 		return
 	}
 	raw, err := json.Marshal(cfg)

@@ -5,9 +5,9 @@ paths:
     get:
       operationId: listProjectJobs
       summary: List a project's jobs
-      description: The project's jobs, one per file and target language, oldest first.
+      description: The project's jobs, one per file and target language, oldest first. A customer reads their own portal requests only.
       tags: [Jobs]
-      x-roles: [owner, admin, project_manager]
+      x-roles: [owner, admin, project_manager, customer]
       parameters:
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"
@@ -56,14 +56,20 @@ paths:
     delete:
       operationId: deleteJob
       summary: Delete a job
-      description: Deletes the job and its translations. The file stays.
+      description: |
+        Deletes the job and its translations. The file stays. A view in
+        progress the job is in is cancelled in the background; the delete is
+        refused with 400 when a segment of the view's files was split or
+        joined after the view began.
       tags: [Jobs]
       x-roles: [owner, admin, project_manager]
       responses:
         "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /jobs/{jobID}/export:
     parameters:
@@ -74,7 +80,17 @@ paths:
       description: |
         `format=source` (the default) returns the file in its original format
         with the translations filled in. `format=xliff` returns a bilingual
-        XLIFF 1.2 file for another translation tool.
+        XLIFF 1.2 file for another translation tool. `format=sdlxliff`
+        returns an SDLXLIFF to translate in Trados Studio; a file uploaded as
+        an SDLXLIFF comes back as that file. `format=review_docx`
+        returns a Word review file: one table with the segment number,
+        source, target, an empty comment column, the match (a translation
+        memory percentage, MT, APE or File) and the status, for a reviewer
+        who has no translation tool. `format=review_xlsx` returns the same
+        review file as an Excel workbook, with a column of the segment's
+        comments so far; a segment longer than an Excel cell (32,767
+        characters) answers 400. `include_locked=false` leaves locked
+        segments out of the review file.
       tags: [Jobs]
       x-roles: [owner, admin, project_manager, linguist]
       parameters:
@@ -82,8 +98,14 @@ paths:
           in: query
           schema:
             type: string
-            enum: [source, xliff]
+            enum: [source, xliff, sdlxliff, review_docx, review_xlsx]
             default: source
+        - name: include_locked
+          in: query
+          description: Only for `format=review_docx` and `format=review_xlsx`. `false` leaves locked segments out.
+          schema:
+            type: boolean
+            default: true
       responses:
         "200":
           description: The translated file.
@@ -91,6 +113,8 @@ paths:
             application/octet-stream:
               schema: { type: string, format: binary }
             application/x-xliff+xml:
+              schema: { type: string, format: binary }
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
               schema: { type: string, format: binary }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -103,7 +127,10 @@ paths:
     post:
       operationId: assignJob
       summary: Assign a job
-      description: Assigns a member to the job's current workflow step. The job then shows in their tasks.
+      description: >-
+        Assigns the job's current workflow step to a member, whose tasks then show the job,
+        or to a vendor organization of your organization, whose admins hand it to their own
+        people. Give `user_id` or `vendor_org_id`, not both.
       tags: [Jobs]
       x-roles: [owner, admin, project_manager]
       requestBody:
@@ -112,9 +139,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [user_id]
               properties:
-                user_id: { type: integer, format: int64 }
+                user_id: { type: integer, format: int64, description: "A member of your organization." }
+                vendor_org_id: { type: integer, format: int64, description: "A vendor organization of your organization." }
       responses:
         "200":
           description: The job, with its new assignee.
@@ -131,8 +158,106 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /jobs/{jobID}/vendor-deadline:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      operationId: answerVendorDeadline
+      summary: Approve or reject a vendor's deadline
+      description: >-
+        A vendor organization the job's current step was sent to may propose another deadline
+        instead of accepting (`vendor_answer` is `proposed`). Approving makes it the step's
+        deadline and the vendor starts; rejecting keeps the deadline, and the vendor answers
+        again. The vendor's admins and project managers are notified.
+      tags: [Jobs]
+      x-roles: [owner, admin, project_manager]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean, description: "`true` approves the proposed deadline, `false` rejects it." }
+      responses:
+        "200":
+          description: The job, with the step's answer and deadline.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /jobs/{jobID}/save-to-tm:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      operationId: saveJobToTM
+      summary: Save a job to translation memory
+      description: >-
+        Writes the job's approved segments to the project's write translation memories as
+        confirmed entries, in any workflow step, without completing the step. Segments approved
+        by an AI step or the assistant are written only when the project's
+        `tm_save_auto_approved` setting is on.
+      tags: [Jobs]
+      x-roles: [owner, admin, project_manager]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveToTMRequest" }
+      responses:
+        "200":
+          description: What was written and what was left out.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/TMSaveSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
   schemas:
+    SaveToTMRequest:
+      type: object
+      properties:
+        include_unconfirmed:
+          type: boolean
+          default: false
+          description: Also write segments that are translated but not confirmed.
+    TMSaveSummary:
+      type: object
+      required: [written, unchanged, tm_writes, no_write_tm_languages, skipped]
+      properties:
+        written: { type: integer, description: "Segments new to, or changed in, at least one write translation memory." }
+        unchanged: { type: integer, description: "Segments every write translation memory already held with the same target." }
+        tm_writes: { type: integer, description: "Entries written, one per segment and translation memory, unchanged ones included." }
+        no_write_tm_languages:
+          type: array
+          items: { type: string }
+          description: "Target languages with no write translation memory in the project; their segments are counted in `skipped.no_write_tm`."
+        skipped:
+          type: object
+          description: Segments left out, by reason.
+          required: [empty, unconfirmed, auto_approved, no_write_tm]
+          properties:
+            empty: { type: integer, description: "No source or no target text." }
+            unconfirmed: { type: integer, description: "Translated but not confirmed, and `include_unconfirmed` is off." }
+            auto_approved: { type: integer, description: "Approved by an AI step or the assistant, and the project's `tm_save_auto_approved` setting is off." }
+            no_write_tm: { type: integer, description: "The language pair has no write translation memory in the project." }
     JobStatus:
       type: string
       description: |
@@ -204,5 +329,19 @@ components:
           enum: [human, hybrid, ai]
         status: { type: string, description: "State of the step for this job, for example `in_progress`." }
         is_last_step: { type: boolean, description: "Whether completing this step completes the job." }
-        assignee_id: { type: integer, format: int64, nullable: true, description: "The member working on the step." }
+        assignee_id: { type: integer, format: int64, nullable: true, description: "The member working on the step. Null when the step is with a vendor organization." }
+        vendor_org_id: { type: integer, format: int64, description: "The vendor organization the step is with. Its people are not shown." }
+        vendor_org_name: { type: string, description: "The vendor organization's name." }
         deadline: { type: string, format: date-time, nullable: true }
+        vendor_answer:
+          type: string
+          enum: [waiting, proposed, accepted, declined]
+          description: >-
+            Where a step sent to a vendor organization stands: `waiting` for its answer, `proposed`
+            (it asks for `vendor_proposed_deadline`; approve or reject it with
+            `POST /jobs/{jobID}/vendor-deadline`), `accepted`, or `declined` (back with you,
+            unassigned). Absent when the step was never sent to a vendor.
+        vendor_sent_at: { type: string, format: date-time, description: "When the step was sent to the vendor organization." }
+        vendor_proposed_deadline: { type: string, format: date-time, description: "The deadline the vendor organization proposes; set while `vendor_answer` is `proposed`." }
+        declined_by_vendor_name: { type: string, description: "The vendor organization that declined the step." }
+        vendor_decline_reason: { type: string, description: "Why the vendor organization declined the step." }

@@ -14,8 +14,9 @@ import (
 //
 // It translates the text of slides — text boxes and placeholders, tables,
 // grouped shapes, SmartArt — the speaker notes, and alt text. Hidden slides
-// count like any other. Charts, slide masters and layouts, comments and
-// embedded objects are left as they are.
+// count like any other. Charts, slide masters and layouts and embedded
+// objects are left as they are. Slide comments are not translated; Parse
+// reads them into the notes of the segments they are about (pptx_comments.go).
 //
 // Each paragraph splits into sentences. Export rebuilds a paragraph only
 // when one of its sentences has a translation and copies every other part of
@@ -61,7 +62,7 @@ func (p PPTX) Parse(content []byte) (_ []Segment, err error) {
 	if err != nil {
 		return nil, err
 	}
-	units, err := collectPPTX(pkg, segmenterOr(p.Segmenter))
+	units, err := collectPPTX(pkg, segmenterOr(p.Segmenter), true)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +75,7 @@ func (p PPTX) Parse(content []byte) (_ []Segment, err error) {
 				RichText: s.rich,
 				Position: len(segments),
 				Context:  u.context,
+				Notes:    u.notes,
 			})
 		}
 	}
@@ -109,7 +111,7 @@ func (p PPTX) reconstruct(ctx context.Context, original []byte, translations map
 	if err != nil {
 		return nil, 0, err
 	}
-	units, err := collectPPTX(pkg, segmenterOr(p.Segmenter))
+	units, err := collectPPTX(pkg, segmenterOr(p.Segmenter), false)
 	if err != nil {
 		return nil, 0, err
 	}

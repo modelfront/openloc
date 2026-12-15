@@ -25,6 +25,9 @@ type WorkflowStepSpec struct {
 	DefaultAssignee *int64
 	Status          string
 	Deadline        time.Time
+	// Scope is the step's stored scope (stepdef.Scope JSON); empty takes the
+	// default for the step's type and place.
+	Scope string
 }
 
 // SeedWorkflow writes the steps onto the settings profile in order and gives
@@ -40,7 +43,7 @@ func SeedWorkflow(t testing.TB, q db.Querier, settingsProfileID, jobID int64, st
 		ws, err := q.CreateSettingsWorkflowStep(context.Background(), db.CreateSettingsWorkflowStepParams{
 			SettingsProfileID: settingsProfileID, Name: sp.Name, StepOrder: int32(i),
 			RoleRequired: "linguist", AiRouterID: sp.RouterID, StepType: sp.StepType,
-			DefaultAssignee: sp.DefaultAssignee,
+			DefaultAssignee: sp.DefaultAssignee, Scope: scopeParam(sp.Scope),
 		})
 		if err != nil {
 			t.Fatalf("SeedWorkflow create step %q: %v", sp.Name, err)
@@ -122,4 +125,12 @@ func LibraryWorkflow(t testing.TB, q db.Querier, tenantID int64) int64 {
 		t.Fatalf("create library workflow: %v", err)
 	}
 	return wf.ID
+}
+
+// scopeParam is a spec's scope as the query takes it: nil for the default.
+func scopeParam(scope string) []byte {
+	if scope == "" {
+		return nil
+	}
+	return []byte(scope)
 }

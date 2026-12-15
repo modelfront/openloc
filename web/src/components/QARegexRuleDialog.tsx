@@ -63,7 +63,7 @@ function SpecialSpaceButtons({ onInsert }: { onInsert: (char: string) => void })
   return (
     <div className="flex gap-1">
       {SPECIAL_SPACES.map(s => (
-        <Button key={s.label} type="button" variant="outline" size="xs" title={`Insert a ${s.name.toLowerCase()}`} onClick={() => onInsert(s.char)}>
+        <Button key={s.label} type="button" variant="outline" size="xs" tooltip={`Insert a ${s.name.toLowerCase()}`} onClick={() => onInsert(s.char)}>
           {s.label}
         </Button>
       ))}

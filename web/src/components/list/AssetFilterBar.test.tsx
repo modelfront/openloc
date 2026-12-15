@@ -34,6 +34,15 @@ function Page() {
 }
 
 describe('AssetFilterBar', () => {
+  it('puts the end element in the row, after the search', () => {
+    render(<AssetFilterBar total={2} search="" onSearchChange={() => {}} placeholder="Search..." searchTestId="search"
+      end={<button type="button">Expand all</button>} testId="bar" />)
+    const bar = screen.getByTestId('bar')
+    const end = screen.getByRole('button', { name: 'Expand all' })
+    expect(bar).toContainElement(end)
+    expect(screen.getByTestId('search').compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('Clear filters empties the search box and clears the other filters', () => {
     render(<Page />)
     fireEvent.click(screen.getByTestId('clear'))

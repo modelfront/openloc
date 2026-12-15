@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // scaleUnits are n units. Every third has no target, and unit 1's target
@@ -31,7 +32,7 @@ func TestIntegrationUploadXLIFF_TargetImportDoesNotGrowWithUnits(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	countPool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(countPool)
+	router := apptest.NewTestRouter(countPool)
 
 	tenant := testutil.SeedTenant(t, q, "XLIFFScaleCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "xliff-scale@test.com", "pass123")
@@ -54,9 +55,7 @@ func TestIntegrationUploadXLIFF_TargetImportDoesNotGrowWithUnits(t *testing.T) {
 
 	small, _ := upload(10)
 	large, fileID := upload(300)
-	if extra := large - small; extra > 10 {
-		t.Errorf("300 units sent %d statements, 10 units %d: %d more for 290 units, want at most 10", large, small, extra)
-	}
+	testutil.AssertBoundedGrowth(t, small, large, 10, "300 units vs 10")
 
 	// 200 of the 300 units have a target; the other 100 stay untranslated.
 	imported := testutil.CountRows(t, pool, `

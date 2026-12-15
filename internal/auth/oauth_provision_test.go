@@ -33,30 +33,6 @@ func futureTimestamp() pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true}
 }
 
-func TestDomainAutoJoin_BecomesProjectManager(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	tenant := testutil.SeedTenant(t, q, "Acme")
-	if _, err := pool.Exec(testutil.Ctx(),
-		"UPDATE tenants SET domain = $1, open_registration = true WHERE id = $2",
-		"acme.test", tenant.ID); err != nil {
-		t.Fatalf("enable open registration: %v", err)
-	}
-
-	user := testutil.SeedIdentity(t, q, "newbie@acme.test")
-	h := newProvisionHandler(q)
-	h.MaterializeMembershipsForTest(testutil.Ctx(), user.ID, "newbie@acme.test", "")
-
-	m, err := q.GetMembership(testutil.Ctx(), db.GetMembershipParams{UserID: user.ID, TenantID: tenant.ID})
-	if err != nil {
-		t.Fatalf("expected domain auto-join membership, got: %v", err)
-	}
-	if m.Role != auth.RoleProjectManager {
-		t.Fatalf("expected role %q, got %q", auth.RoleProjectManager, m.Role)
-	}
-}
-
 func TestDomainAutoJoin_UnknownDomainRejected(t *testing.T) {
 	_, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()

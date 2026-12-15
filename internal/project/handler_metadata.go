@@ -4,6 +4,7 @@ package project
 // and the filtered + paginated list.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,6 +75,13 @@ var invalidStatusMessage = func() string {
 	return "invalid status (must be " + strings.Join(names, " / ") + ")"
 }()
 
+// ListStatusArchived is the project list's ?status= for the archived projects,
+// whatever their status. Any other value, or none, lists only projects not
+// archived.
+const ListStatusArchived = "archived"
+
+var invalidListStatusMessage = strings.TrimSuffix(invalidStatusMessage, ")") + " / " + ListStatusArchived + ")"
+
 // deadlineBands are the project list's ?deadline= values, the deadline chip's
 // bands (ListProjectsFiltered says where each one starts and ends).
 var deadlineBands = []string{"overdue", "approaching", "soon", "far", "none"}
@@ -102,6 +110,7 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, err.Error())
 		return
 	}
+	ScopeToCustomer(r.Context(), &params)
 
 	rows, err := h.queries.ListProjectsFiltered(r.Context(), params)
 	if err != nil {
@@ -120,6 +129,16 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	httputil.Paginated(w, rows, nextCursor, hasMore, -1)
 }
 
+// ScopeToCustomer holds a customer's project list to their own portal
+// requests, whatever the filters asked for. Other roles keep the list as is.
+func ScopeToCustomer(ctx context.Context, params *db.ListProjectsFilteredParams) {
+	if auth.RoleFromContext(ctx) != auth.RoleCustomer {
+		return
+	}
+	user, portal := auth.UserIDFromContext(ctx), CreatedViaPortal
+	params.CreatedBy, params.CreatedVia = &user, &portal
+}
+
 // ListFilters are the project list's optional filters. Zero values filter
 // nothing.
 type ListFilters struct {
@@ -131,7 +150,26 @@ type ListFilters struct {
 	Q          string
 	// Deadline keeps the projects in any of these deadline bands.
 	Deadline []string
+	// CreatedVia keeps the projects made in one place, one of CreatedVias;
+	// "" or "all" keeps every project.
+	CreatedVia string
+	// CreatorGroup keeps the projects of the team ("team") or of the
+	// requesters ("customers").
+	CreatorGroup string
+	// Workflow keeps the AI-only projects ("ai") or the ones with a human
+	// step ("human").
+	Workflow   string
+	WorkflowID int64
+	// LabelValueIDs keeps the projects that picked every one of these label
+	// values.
+	LabelValueIDs []int64
 }
+
+// creatorGroups and workflowKinds are the values of ?creator and ?workflow.
+var (
+	creatorGroups = []string{"team", "customers"}
+	workflowKinds = []string{"ai", "human"}
+)
 
 // ListParams builds the project list query from filters, validating the status
 // and normalizing the language codes. It asks for page.Limit+1 rows so the
@@ -143,11 +181,14 @@ func ListParams(tenantID int64, page httputil.CursorParams, f ListFilters) (db.L
 		Cursor:   page.Cursor,
 		Lim:      page.Limit + 1, // +1 to detect has_more
 	}
-	if s := strings.TrimSpace(f.Status); s != "" {
-		if !validProjectStatuses[s] {
-			return params, errors.New(invalidStatusMessage)
-		}
+	switch s := strings.TrimSpace(f.Status); {
+	case s == "":
+	case s == ListStatusArchived:
+		params.Archived = true
+	case validProjectStatuses[s]:
 		params.Status = db.NullProjectStatus{ProjectStatus: db.ProjectStatus(s), Valid: true}
+	default:
+		return params, errors.New(invalidListStatusMessage)
 	}
 	if f.CustomerID != 0 {
 		params.CustomerID = &f.CustomerID
@@ -166,6 +207,30 @@ func ListParams(tenantID int64, page httputil.CursorParams, f ListFilters) (db.L
 	if qs := strings.TrimSpace(f.Q); qs != "" {
 		params.Q = &qs
 	}
+	if v := strings.TrimSpace(f.CreatedVia); v != "" && v != "all" {
+		if !slices.Contains(CreatedVias, v) {
+			return params, errors.New("invalid created_via (must be " + strings.Join(CreatedVias, " / ") + " / all)")
+		}
+		params.CreatedVia = &v
+	}
+	if v := strings.TrimSpace(f.CreatorGroup); v != "" {
+		if !slices.Contains(creatorGroups, v) {
+			return params, errors.New("invalid creator (must be team / customers)")
+		}
+		params.CreatorGroup = &v
+	}
+	if v := strings.TrimSpace(f.Workflow); v != "" {
+		if !slices.Contains(workflowKinds, v) {
+			return params, errors.New("invalid workflow (must be ai / human)")
+		}
+		params.WorkflowKind = &v
+	}
+	if f.WorkflowID != 0 {
+		params.WorkflowID = &f.WorkflowID
+	}
+	if len(f.LabelValueIDs) > 0 {
+		params.LabelValueIds = f.LabelValueIDs
+	}
 	for _, b := range f.Deadline {
 		b = strings.TrimSpace(b)
 		if !slices.Contains(deadlineBands, b) {
@@ -179,12 +244,14 @@ func ListParams(tenantID int64, page httputil.CursorParams, f ListFilters) (db.L
 }
 
 // ListFilterParams reads the project list's optional filters (status,
-// customer_id, source, target, created_by, q, and deadline as a
-// comma-separated list of bands) from the query string into ListParams. The
+// customer_id, source, target, created_by, creator, created_via, workflow,
+// workflow_id, q, labels as comma-separated label value ids, and deadline as
+// a comma-separated list of bands) from the query string into ListParams. The
 // error is a user-facing 400 message.
 func ListFilterParams(r *http.Request, tenantID int64, page httputil.CursorParams) (db.ListProjectsFilteredParams, error) {
 	q := r.URL.Query()
-	f := ListFilters{Status: q.Get("status"), Source: q.Get("source"), Target: q.Get("target"), Q: q.Get("q")}
+	f := ListFilters{Status: q.Get("status"), Source: q.Get("source"), Target: q.Get("target"), Q: q.Get("q"),
+		CreatedVia: q.Get("created_via"), CreatorGroup: q.Get("creator"), Workflow: q.Get("workflow")}
 	if d := strings.TrimSpace(q.Get("deadline")); d != "" {
 		f.Deadline = strings.Split(d, ",")
 	}
@@ -194,6 +261,20 @@ func ListFilterParams(r *http.Request, tenantID int64, page httputil.CursorParam
 	}
 	if f.CreatedBy, err = positiveID(q.Get("created_by"), "created_by"); err != nil {
 		return db.ListProjectsFilteredParams{}, err
+	}
+	if f.WorkflowID, err = positiveID(q.Get("workflow_id"), "workflow_id"); err != nil {
+		return db.ListProjectsFilteredParams{}, err
+	}
+	if l := strings.TrimSpace(q.Get("labels")); l != "" {
+		for _, raw := range strings.Split(l, ",") {
+			id, err := positiveID(raw, "labels")
+			if err != nil || id == 0 {
+				return db.ListProjectsFilteredParams{}, errors.New("invalid labels")
+			}
+			if !slices.Contains(f.LabelValueIDs, id) {
+				f.LabelValueIDs = append(f.LabelValueIDs, id)
+			}
+		}
 	}
 	return ListParams(tenantID, page, f)
 }
@@ -211,14 +292,38 @@ func positiveID(raw, name string) (int64, error) {
 	return id, nil
 }
 
-// HandleListCreators returns the distinct creators of this tenant's projects —
-// the option set for the list's "Created by" filter.
+// creatorsPageMax caps one page of creator options: a picker shows a short
+// list and the user types to narrow it.
+const creatorsPageMax = 50
+
+// HandleListCreators returns the creators of this tenant's projects — the
+// option set for the list's "Created by" filter. `q` searches name and email,
+// `limit` (at most creatorsPageMax) caps the page. The caller and `selected`
+// (the creator the filter is set to) come first whatever `q` says, so the
+// "Me" shortcut and the picked option never drop out of the list.
 //
 // Separate from /api/members on purpose: that lists everyone in the org,
 // including members who never created a project, and each of those is a filter
 // option that can only produce an empty list.
 func (h *Handler) HandleListCreators(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.queries.ListProjectCreators(r.Context(), auth.TenantIDFromContext(r.Context()))
+	query := r.URL.Query()
+	params := db.ListProjectCreatorsParams{
+		TenantID: auth.TenantIDFromContext(r.Context()),
+		Pinned:   []int64{auth.UserIDFromContext(r.Context())},
+		Lim:      httputil.ParseCursor(r, creatorsPageMax).Limit,
+	}
+	if qs := strings.TrimSpace(query.Get("q")); qs != "" {
+		params.Q = &qs
+	}
+	selected, err := positiveID(query.Get("selected"), "selected")
+	if err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
+	if selected != 0 {
+		params.Pinned = append(params.Pinned, selected)
+	}
+	rows, err := h.queries.ListProjectCreators(r.Context(), params)
 	if err != nil {
 		httputil.ServerError(w, "list", "project creators")
 		return
@@ -227,8 +332,8 @@ func (h *Handler) HandleListCreators(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleUpdateMetadata is the partial PATCH for project metadata.
-// Accepts any subset of {name, description, customer_id, status, deadline,
-// client, domain}; absent fields keep their current value. customer_id and
+// Accepts any subset of {name, description, customer_id, status, deadline};
+// absent fields keep their current value. customer_id and
 // deadline are tri-state via json.RawMessage: absent keeps, null clears, a
 // value sets. The rules live in UpdateMetadata, shared with MCP.
 func (h *Handler) HandleUpdateMetadata(w http.ResponseWriter, r *http.Request) {
@@ -262,16 +367,12 @@ func DecodeMetadataPatch(r *http.Request) (MetadataPatch, error) {
 		Status      *string         `json:"status"`
 		CustomerID  json.RawMessage `json:"customer_id"`
 		Deadline    json.RawMessage `json:"deadline"`
-		// Optional taxonomy; present-empty clears.
-		Client *string `json:"client"`
-		Domain *string `json:"domain"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		return MetadataPatch{}, errors.New("invalid request body")
 	}
 	patch := MetadataPatch{
 		Name: req.Name, Description: req.Description, Status: req.Status,
-		Client: req.Client, Domain: req.Domain,
 	}
 	if len(req.CustomerID) > 0 {
 		var n int64

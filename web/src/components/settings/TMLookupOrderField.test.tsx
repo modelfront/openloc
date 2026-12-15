@@ -9,6 +9,7 @@ vi.mock('@/components/ui/tooltip', () => ({
   TooltipTrigger: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   TooltipContent: ({ children }: { children?: ReactNode }) => children,
   TooltipProvider: ({ children }: { children?: ReactNode }) => children,
+  Hint: ({ children }: { children?: ReactNode }) => children,
 }))
 
 // The real Combobox is a cmdk popover; a native select keeps the value and

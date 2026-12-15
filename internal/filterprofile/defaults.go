@@ -33,7 +33,7 @@ func OrgDefaults(ctx context.Context, q db.Querier, tenantID int64) ([]Choice, e
 // built-in Default.
 func SetOrgDefault(ctx context.Context, q db.Querier, tenantID, userID int64, format string, id *int64) error {
 	if !slices.Contains(Formats, format) {
-		return httputil.NewClientError(fmt.Sprintf("%q has no filter profiles.", format))
+		return httputil.NewClientError(fmt.Sprintf("%q has no file configurations.", format))
 	}
 	if id == nil {
 		if err := q.ClearFilterProfileDefault(ctx, db.ClearFilterProfileDefaultParams{TenantID: tenantID, Format: format}); err != nil {

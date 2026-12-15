@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // ptFixture: an en→de job with a mock MT engine and a TM holding
@@ -31,7 +32,7 @@ func newPTFixture(t *testing.T) *ptFixture {
 	ctx := context.Background()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &ptFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool)}
+	f := &ptFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool)}
 	f.tenant = testutil.SeedTenant(t, q, "PTSelectionCo")
 	f.user = testutil.SeedUser(t, q, f.tenant.ID, "u@pt-sel.test", "pass")
 	project := testutil.SeedProject(t, q, f.tenant.ID, "PT Selection", "en", []string{"de"})

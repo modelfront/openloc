@@ -147,7 +147,7 @@ test.describe.serial("J26 — SSE notifications cross-user", () => {
     // Wait for the bell to render. This also means the page's
     // useNotificationStream hook has mounted and the EventSource is
     // connecting / connected.
-    const bellButton = memberPage.getByTitle("Notifications");
+    const bellButton = memberPage.getByRole("button", { name: "Notifications" });
     await expect(bellButton, "member's bell must mount").toBeVisible({ timeout: 10000 });
 
     // Sanity: NO unread badge yet. The badge `<span>` is conditionally
@@ -194,7 +194,7 @@ test.describe.serial("J26 — SSE notifications cross-user", () => {
     test.setTimeout(15_000);
     if (!memberPage) throw new Error("memberPage not initialised by Phase B");
 
-    const bellButton = memberPage.getByTitle("Notifications");
+    const bellButton = memberPage.getByRole("button", { name: "Notifications" });
     const badge = bellButton.locator("span");
 
     // OBSERVABLE OUTCOME — the unread badge `<span>` becomes visible.

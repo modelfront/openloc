@@ -7,10 +7,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"openloc/internal/logging"
+	"openloc/internal/parser"
+	"openloc/internal/wordseg"
 )
 
 // Issue represents a single QA check result.
@@ -52,6 +52,8 @@ type CheckAllParams struct {
 	SourceLanguage string // how the Numbers checks read numbers, dates and times
 	TargetLanguage string
 	NumberFormat   NumberFormatConfig // the number_format rule's config; used only while the rule is on
+	ProjectDomain  string             // the project's Domain label value, named in other-domain term hints
+	MaxLength      int                // the most characters the file allows the target; 0 when it gives no limit
 }
 
 // CheckAll runs all enabled checks against a source/target pair.
@@ -75,10 +77,26 @@ func CheckAll(ctx context.Context, source, target string, rules map[string]strin
 func CheckAllWithParams(ctx context.Context, p CheckAllParams) []Issue {
 	var issues []Issue
 
+	// A tag-only segment's target is its tags: it is empty only with no tags
+	// either, and the tag check is the only one with anything to read.
+	tagOnly := parser.TagOnly(p.Source, p.SourceRichText)
 	if sev, ok := p.Rules["empty_target"]; ok {
-		if issue := CheckEmpty(p.Target, sev); issue != nil {
+		if issue := CheckEmpty(p.Target, sev); issue != nil && !(tagOnly && parser.TagOnly(p.Target, p.TargetRichText)) {
 			issues = append(issues, *issue)
 		}
+	}
+	// Before the early returns: a target of tags alone still has a length when
+	// its tags are line breaks or protected code.
+	if sev, ok := p.Rules[LengthLimitCheckType]; ok {
+		if issue := checkLengthLimit(ctx, p, sev); issue != nil {
+			issues = append(issues, *issue)
+		}
+	}
+	if tagOnly {
+		if p.TargetRichText == "" && strings.TrimSpace(p.Target) == "" {
+			return issues
+		}
+		return append(issues, checkTagGroup(ctx, p)...)
 	}
 
 	// Skip remaining checks if target is empty — they'd all be noise
@@ -86,30 +104,7 @@ func CheckAllWithParams(ctx context.Context, p CheckAllParams) []Issue {
 		return issues
 	}
 
-	// For tag checks, prefer rich text (with XLIFF inline tags) over plain text
-	tagSource := p.Source
-	if p.SourceRichText != "" {
-		tagSource = p.SourceRichText
-	}
-	tagTarget := p.Target
-	if p.TargetRichText != "" {
-		tagTarget = p.TargetRichText
-	}
-
-	if sev, ok := p.Rules["tag_checks"]; ok {
-		cfg := DefaultTagChecksConfig()
-		if raw, ok := p.RuleConfigs["tag_checks"]; ok && len(raw) > 2 {
-			// Resilience: a malformed tag_checks config falls back to defaults
-			// rather than blocking the QA run. But log the failure so a tenant
-			// admin who configured a bad config can see it server-side.
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				logging.Warn(ctx, err, "tag_checks config malformed; using defaults", "qa-tag-checks-config-malformed")
-				cfg = DefaultTagChecksConfig()
-			}
-		}
-		issues = append(issues, CheckTagsDetailed(tagSource, tagTarget, sev, cfg)...)
-	}
-
+	issues = append(issues, checkTagGroup(ctx, p)...)
 	issues = append(issues, checkNumberGroup(p)...)
 
 	if sev, ok := p.Rules[PlaceablesCheckType]; ok {
@@ -117,21 +112,25 @@ func CheckAllWithParams(ctx context.Context, p CheckAllParams) []Issue {
 	}
 
 	if sev, ok := p.Rules["terminology"]; ok {
-		if issue := CheckTerminology(p.Source, p.Target, p.Concepts, sev); issue != nil {
+		if issue := CheckTerminology(ctx, p.Source, p.Target, p.Concepts, p.ProjectDomain, sev); issue != nil {
 			issues = append(issues, *issue)
 		}
 	}
 
 	if sev, ok := p.Rules["forbidden_terms"]; ok {
-		if issue := CheckForbiddenTerms(p.Target, p.Concepts, sev); issue != nil {
+		if issue := CheckForbiddenTerms(ctx, p.Target, p.Concepts, sev); issue != nil {
 			issues = append(issues, *issue)
 		}
 	}
 
 	if sev, ok := p.Rules["punctuation"]; ok {
-		if issue := CheckPunctuation(p.Source, p.Target, sev); issue != nil {
+		if issue := checkPunctuation(p, sev); issue != nil {
 			issues = append(issues, *issue)
 		}
+	}
+
+	if sev, ok := p.Rules[WhitespaceCheckType]; ok {
+		issues = append(issues, checkWhitespace(ctx, p, sev)...)
 	}
 
 	if sev, ok := p.Rules["target_identical_to_source"]; ok {
@@ -147,15 +146,22 @@ func CheckAllWithParams(ctx context.Context, p CheckAllParams) []Issue {
 // one target term of the same concept). GroupConcepts collapses these into
 // per-concept QA units. Fields line up with the lookup query's output columns.
 type TermRow struct {
-	ConceptID  int64
-	Domain     string
-	SourceTerm string
-	TargetTerm string
-	Status     string // target term's status: approved | forbidden | pending
+	ConceptID int64
+	Domain    string
+	// DomainMatch: the concept's domain matches the project's (the lookup's
+	// domain_match column).
+	DomainMatch bool
+	SourceTerm  string
+	TargetTerm  string
+	Status      string // target term's status: approved | forbidden | pending
 	// SourceStatus is the SOURCE-language term's own status. "forbidden" means a
 	// discouraged input phrasing — inert when that language is the source, so such
 	// a source term is NOT enforceable (excluded from SourceTerms in GroupConcepts).
 	SourceStatus string
+	// OffDomain: the Match term domain option puts the row out of scope
+	// (scopeTermRows). Such a row makes no concept; GroupConcepts keeps its
+	// approved target only as an OtherDomain hint.
+	OffDomain bool
 }
 
 // ConceptForQA is one terminology concept resolved for a segment: its source-
@@ -169,12 +175,17 @@ type ConceptForQA struct {
 	SourceTerms      []string
 	ApprovedTargets  []string
 	ForbiddenTargets []string
+	// OtherDomain: approved targets of other-domain concepts that share a
+	// source term with this one, named when the translation uses one.
+	OtherDomain []OtherDomainTerm
 }
 
 // GroupConcepts collapses flat concept-tagged rows into per-concept QA units.
 // Distinct source synonyms → SourceTerms; approved targets → ApprovedTargets;
-// forbidden → ForbiddenTargets; pending is dropped. First-seen order is
-// preserved so violation messages are stable. Pure (no DB dependency) — the TS
+// forbidden → ForbiddenTargets; pending is dropped. An OffDomain row makes no
+// concept: its approved target becomes an OtherDomain hint on the concepts
+// that share its source term. First-seen order is preserved so violation
+// messages are stable. Pure (no DB dependency) — the TS
 // port and the checker both rely on this grouping being deterministic.
 func GroupConcepts(rows []TermRow) []ConceptForQA {
 	order := make([]int64, 0)
@@ -182,6 +193,9 @@ func GroupConcepts(rows []TermRow) []ConceptForQA {
 	seen := make(map[int64]map[string]bool) // concept → "field:text" dedup
 
 	for _, r := range rows {
+		if r.OffDomain {
+			continue
+		}
 		c, ok := byID[r.ConceptID]
 		if !ok {
 			c = &ConceptForQA{ConceptID: r.ConceptID, Domain: r.Domain}
@@ -217,83 +231,8 @@ func GroupConcepts(rows []TermRow) []ConceptForQA {
 	for _, id := range order {
 		out = append(out, *byID[id])
 	}
+	attachOtherDomain(out, rows)
 	return out
-}
-
-// isApostrophe reports whether r is a word-gluing apostrophe: straight ('),
-// right single quote (’), or modifier letter apostrophe (ʼ). Keep in sync with
-// the TS APOSTROPHE regex in web/src/lib/term-match.ts.
-func isApostrophe(r rune) bool {
-	return r == '\'' || r == '’' || r == 'ʼ'
-}
-
-func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
-
-// isWordBoundary reports whether the [start,end) slice of s sits on word
-// boundaries — i.e. the immediately-adjacent rune on each side is the string
-// edge or a true separator. A word char is never a boundary; neither is an
-// apostrophe that GLUES the match to a word (possessive "company's", contraction
-// "don't"), so the tokenizer's bare "s"/"t" fragments don't match single-letter
-// or partial terms. Mirrors TS isWholeWordMatch.
-func isWordBoundary(s string, start, end int) bool {
-	if start > 0 {
-		r, size := utf8.DecodeLastRuneInString(s[:start])
-		if isWordRune(r) {
-			return false
-		}
-		// A gluing apostrophe (word char on its far side) is not a boundary.
-		if isApostrophe(r) {
-			if far, _ := utf8.DecodeLastRuneInString(s[:start-size]); isWordRune(far) {
-				return false
-			}
-		}
-	}
-	if end < len(s) {
-		r, size := utf8.DecodeRuneInString(s[end:])
-		if isWordRune(r) {
-			return false
-		}
-		if isApostrophe(r) {
-			if far, _ := utf8.DecodeRuneInString(s[end+size:]); isWordRune(far) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// countWordOccurrences counts case-insensitive, word-boundary-anchored,
-// non-overlapping occurrences of needle within haystack. A boundary is the
-// start/end of the string or an adjacent rune that is neither a Unicode letter
-// nor digit. This kills subword false matches — the term "table" must not match
-// inside "Tabellerkennung" — while still returning a count so callers can
-// compare source-side vs. target-side frequency (occurrence check).
-//
-// Limitation: scripts without word separators (e.g. CJK Han) treat adjacent
-// ideographs as letters, so a term flanked by such runes won't match. The
-// reported terminology bugs are Latin-script; revisit if CJK term QA is needed
-func countWordOccurrences(haystack, needle string) int {
-	if needle == "" {
-		return 0
-	}
-	h := strings.ToLower(haystack)
-	n := strings.ToLower(needle)
-	count := 0
-	for from := 0; from <= len(h); {
-		idx := strings.Index(h[from:], n)
-		if idx < 0 {
-			break
-		}
-		start := from + idx
-		end := start + len(n)
-		if isWordBoundary(h, start, end) {
-			count++
-			from = end // non-overlapping
-		} else {
-			from = start + 1 // resync past this (sub-word) hit
-		}
-	}
-	return count
 }
 
 // --- Tag checks ---
@@ -638,6 +577,34 @@ func checkTagPairing(tags []string, mismatchIDs, mismatchHTMLTags map[string]boo
 	return
 }
 
+// checkTagGroup runs the tag check on the rich text (with XLIFF inline tags)
+// where there is one, else on the plain text.
+func checkTagGroup(ctx context.Context, p CheckAllParams) []Issue {
+	sev, ok := p.Rules["tag_checks"]
+	if !ok {
+		return nil
+	}
+	tagSource := p.Source
+	if p.SourceRichText != "" {
+		tagSource = p.SourceRichText
+	}
+	tagTarget := p.Target
+	if p.TargetRichText != "" {
+		tagTarget = p.TargetRichText
+	}
+	cfg := DefaultTagChecksConfig()
+	if raw, ok := p.RuleConfigs["tag_checks"]; ok && len(raw) > 2 {
+		// Resilience: a malformed tag_checks config falls back to defaults
+		// rather than blocking the QA run. But log the failure so a tenant
+		// admin who configured a bad config can see it server-side.
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			logging.Warn(ctx, err, "tag_checks config malformed; using defaults", "qa-tag-checks-config-malformed")
+			cfg = DefaultTagChecksConfig()
+		}
+	}
+	return CheckTagsDetailed(tagSource, tagTarget, sev, cfg)
+}
+
 // --- Other checks ---
 
 // CheckEmpty flags empty or whitespace-only translations.
@@ -685,21 +652,29 @@ func CheckTargetIdenticalToSource(source, target, severity string) *Issue {
 //   - violation when the concept has approved targets, its source occurs, and
 //     tgtCount < srcCount. Extra target occurrences are fine.
 //
-// Word-boundary matching avoids subword false matches on both sides
-// ("table" ≠ inside "Tabellerkennung").
-func CheckTerminology(source, target string, concepts []ConceptForQA, severity string) *Issue {
+// Occurrences are whole words (wordseg) on both sides, so a term never counts
+// inside a longer word: "table" is not in "Tabellerkennung", 窓 is not in 窓口.
+//
+// A violation whose target uses one of the concept's OtherDomain terms says
+// so, naming that term's domain, projectDomain and the approved targets.
+func CheckTerminology(ctx context.Context, source, target string, concepts []ConceptForQA, projectDomain, severity string) *Issue {
 	if len(concepts) == 0 {
 		return nil
 	}
 
+	// Each side is folded, and segmented when it needs it, once for all concepts.
+	var src, tgt *wordseg.Text
 	var violations []string
 	for _, c := range concepts {
 		if len(c.ApprovedTargets) == 0 {
 			continue // no approved term to enforce (may still have forbidden ones)
 		}
+		if src == nil {
+			src, tgt = wordseg.Prepare(ctx, source), wordseg.Prepare(ctx, target)
+		}
 		srcCount, srcRepr := 0, ""
 		for _, st := range c.SourceTerms {
-			if n := countWordOccurrences(source, st); n > srcCount {
+			if n := src.Count(st); n > srcCount {
 				srcCount, srcRepr = n, st
 			}
 		}
@@ -708,16 +683,23 @@ func CheckTerminology(source, target string, concepts []ConceptForQA, severity s
 		}
 		tgtCount := 0
 		for _, at := range c.ApprovedTargets {
-			tgtCount += countWordOccurrences(target, at)
+			tgtCount += tgt.Count(at)
 		}
 		if tgtCount >= srcCount {
 			continue // satisfied by one or more approved alternatives
 		}
-		if tgtCount == 0 {
-			violations = append(violations, fmt.Sprintf("%q (no approved term used)", srcRepr))
-		} else {
-			violations = append(violations, fmt.Sprintf("%q (approved term used %d of %d)", srcRepr, tgtCount, srcCount))
+		detail := "no approved term used"
+		if tgtCount > 0 {
+			detail = fmt.Sprintf("approved term used %d of %d", tgtCount, srcCount)
 		}
+		if hint := otherDomainHint(c, tgt, projectDomain); hint != "" {
+			if tgtCount == 0 {
+				detail = hint
+			} else {
+				detail += "; " + hint
+			}
+		}
+		violations = append(violations, fmt.Sprintf("%q (%s)", srcRepr, detail))
 	}
 
 	if len(violations) == 0 {
@@ -736,11 +718,15 @@ func CheckTerminology(source, target string, concepts []ConceptForQA, severity s
 // case: approved synonyms are alternatives (any satisfies), but every forbidden
 // synonym independently fails if present. Not source-gated — a banned term is
 // banned regardless of what the source says.
-func CheckForbiddenTerms(target string, concepts []ConceptForQA, severity string) *Issue {
+func CheckForbiddenTerms(ctx context.Context, target string, concepts []ConceptForQA, severity string) *Issue {
+	var tgt *wordseg.Text
 	var found []string
 	for _, c := range concepts {
 		for _, ft := range c.ForbiddenTargets {
-			if countWordOccurrences(target, ft) > 0 {
+			if tgt == nil {
+				tgt = wordseg.Prepare(ctx, target)
+			}
+			if tgt.Count(ft) > 0 {
 				found = append(found, fmt.Sprintf("%q", ft))
 			}
 		}
@@ -754,47 +740,6 @@ func CheckForbiddenTerms(target string, concepts []ConceptForQA, severity string
 		CheckType: "forbidden_terms",
 		Severity:  severity,
 		Message:   fmt.Sprintf("Forbidden term(s) used: %s", strings.Join(found, ", ")),
-	}
-}
-
-// CheckPunctuation compares leading/trailing punctuation between source and target.
-func CheckPunctuation(source, target, severity string) *Issue {
-	source = strings.TrimSpace(source)
-	target = strings.TrimSpace(target)
-	if source == "" || target == "" {
-		return nil
-	}
-
-	var issues []string
-
-	srcEnd := lastPunct(source)
-	tgtEnd := lastPunct(target)
-	if srcEnd != tgtEnd {
-		if srcEnd != "" && tgtEnd == "" {
-			issues = append(issues, fmt.Sprintf("missing trailing %q", srcEnd))
-		} else if srcEnd == "" && tgtEnd != "" {
-			issues = append(issues, fmt.Sprintf("unexpected trailing %q", tgtEnd))
-		} else {
-			issues = append(issues, fmt.Sprintf("trailing punctuation: source %q vs target %q", srcEnd, tgtEnd))
-		}
-	}
-
-	srcStart := firstPunct(source)
-	tgtStart := firstPunct(target)
-	if srcStart != tgtStart {
-		if srcStart != "" && tgtStart == "" {
-			issues = append(issues, fmt.Sprintf("missing leading %q", srcStart))
-		}
-	}
-
-	if len(issues) == 0 {
-		return nil
-	}
-
-	return &Issue{
-		CheckType: "punctuation",
-		Severity:  severity,
-		Message:   fmt.Sprintf("Punctuation mismatch — %s", strings.Join(issues, "; ")),
 	}
 }
 
@@ -819,40 +764,6 @@ func CheckConsistency(target string, otherTargets []string, severity string) *Is
 }
 
 // --- Helpers ---
-
-var sentenceEndPunct = map[rune]bool{
-	'.': true, '!': true, '?': true, '…': true, ':': true, ';': true,
-	'。': true, '！': true, '？': true,
-}
-
-func lastPunct(s string) string {
-	if s == "" {
-		return ""
-	}
-	r := rune(s[len(s)-1])
-	if sentenceEndPunct[r] {
-		return string(r)
-	}
-	return ""
-}
-
-var leadingPunct = map[rune]bool{
-	'•': true, '–': true, '—': true, '-': true,
-	'¿': true, '¡': true,
-}
-
-func firstPunct(s string) string {
-	if s == "" {
-		return ""
-	}
-	for _, r := range s {
-		if leadingPunct[r] {
-			return string(r)
-		}
-		break
-	}
-	return ""
-}
 
 func truncate(s string, max int) string {
 	if len(s) <= max {

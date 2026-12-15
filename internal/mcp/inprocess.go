@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"openloc/internal/auth"
 )
 
 // ConnectInProcess opens an MCP client session against the same prebuilt
@@ -17,7 +19,7 @@ import (
 // carry auth.Claims — the same handlers that trust auth.Middleware on the
 // HTTP path will read them via auth.ClaimsFromContext. Passing a claims-less
 // context doesn't fail open: requireManager tools deny, and tenant-scoped
-// queries see tenant 0. TestInProcessClaimsPropagation pins this contract.
+// queries see tenant 0. TestInProcessContract/ClaimsPropagation pins this contract.
 //
 // The role tier deliberately reuses isManagerRole so chat and /mcp can never
 // disagree about which tools a role sees. The support team's tools are never
@@ -30,8 +32,14 @@ import (
 // Close the returned session when the conversation turn is done; it tears
 // down both ends of the pipe.
 func (s *Server) ConnectInProcess(ctx context.Context, role string) (*sdk.ClientSession, error) {
+	if !hasToolTier(role) {
+		return nil, fmt.Errorf("mcp: role %q has no tools", role)
+	}
 	ctx = context.WithValue(ctx, builtInAssistantKey{}, true)
-	srv := s.servers[tier{manager: isManagerRole(role)}]
+	// A vendor org's member gets its vendor tier, as over /mcp: ctx carries
+	// the vendor org mark the auth middleware set.
+	_, vendor := auth.VendorOrgFromContext(ctx)
+	srv := s.server(tier{manager: isManagerRole(role), vendor: vendor})
 	// Symmetric transports; server side must connect first (the client
 	// initializes the MCP session during Connect).
 	ct, st := sdk.NewInMemoryTransports()

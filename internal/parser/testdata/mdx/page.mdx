@@ -1,0 +1,86 @@
+---
+title: Acme for Armenian
+description: "Tools to check translations: fast, \"safe\""
+date: 2025-01-01
+image: /cover.png
+---
+
+import styles from './index.module.css'
+import { Card, Cards } from '../components/Card.tsx'
+// import Old from '../components/Old.tsx'
+
+# Acme for **Armenian**
+
+Acme checks [translations](/translations) between hundreds of languages.
+It runs in your `existing` setup.
+
+<style>{`
+  .row { display: flex; }
+`}</style>
+
+<section className={styles.hero}>
+  <h1 className={styles.title}>Check and fix translations</h1>
+  <div className={styles.subtitle}>
+    Join the teams that ship more words,
+    while keeping quality.
+  </div>
+  <PulseButton href="/demo" className={styles.primary}>Request demo →</PulseButton>
+</section>
+
+<Cards>
+  <Card
+    title="The travel platform scales translation"
+    description='A case study about scale'
+    href="/case-studies/travel"
+    backgroundBlur={true}
+    style={{ width: '100%', margin: '0 auto' }}
+  />
+</Cards>
+
+<img src="/diagram.svg" alt="Workflow diagram" width="200" />
+
+{/*
+## Draft section, don't translate
+*/}
+
+- [**No engineering effort**](/integrations#effort)
+- Works with your TMS
+  and your MT.
+1. First step
+
+> ### About Acme
+> Acme is **open**.
+> It has no lock-in.
+>
+> [Learn more](/acme)
+
+| Product | Kind |
+| :---- | :---- |
+| Quality check | Technology |
+
+<details>
+<summary>What can it fix?</summary>
+
+Mostly punctuation and terms.
+
+</details>
+
+<Callout emoji="🤖">
+**Quality prediction**  
+A model to confirm translations
+</Callout>
+
+```js
+const greeting = "Hello"
+```
+
+Line with a <br/> break and <a href="/x">a link</a> inside.
+
+---
+
+<FormspreeForm
+  id="contact"
+  formId="abc123"
+  subtitle="Ask your questions"
+  successMessage="Thanks! We'll reply soon."
+/>

@@ -1,15 +1,18 @@
 import { useState, useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
+import { Globe } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Wordmark } from '@/components/layout/Wordmark'
-import { devLogin, getAuthConfig, passwordLogin, saveLoginResult, type AuthConfig, type AuthResult } from '../api'
+import { devLogin, getAuthConfig, hasLiveSession, passwordLogin, type AuthConfig, type AuthResult } from '../api'
+import { landPasswordSignIn, landSignIn } from '../lib/sign-in-landing'
 import { GoogleSignInButton, MicrosoftSignInButton } from '@/components/auth/SsoButtons'
-import { isSameOriginPath } from '../lib/safe-redirect'
+import { nextFrom } from '../lib/safe-redirect'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
+import { OrDivider } from '@/components/auth/OrDivider'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { errorText } from '@/lib/error-text'
 
@@ -20,6 +23,7 @@ export default function LoginPage() {
   usePageTitle('Sign in')
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const next = nextFrom(searchParams) ?? undefined
   const [config, setConfig] = useState<AuthConfig | null>(null)
   const [serverError, setServerError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -38,33 +42,51 @@ export default function LoginPage() {
       .catch(() => setConfig({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false }))
   }, [searchParams])
 
+  // Already signed in (in another tab, say): go on to `next` instead of asking
+  // again. Checked on load, before the form shows, and whenever the tab gets
+  // focus back; not when the form is opened to sign in with another account.
+  const switchingAccount = searchParams.get('switch') === '1'
+  const [signedOut, setSignedOut] = useState(switchingAccount)
+  useEffect(() => {
+    if (switchingAccount) return
+    let done = false
+    const goOnIfSignedIn = () => {
+      hasLiveSession().then(live => {
+        if (done) return
+        if (live) {
+          done = true
+          window.location.replace(next ?? '/')
+        } else {
+          setSignedOut(true)
+        }
+      })
+    }
+    goOnIfSignedIn()
+    window.addEventListener('focus', goOnIfSignedIn)
+    return () => {
+      done = true
+      window.removeEventListener('focus', goOnIfSignedIn)
+    }
+  }, [next, switchingAccount])
+
   // Auto-login in dev mode — but NOT right after an explicit sign-out
-  // (?signedout=1), so signing out actually lands (and stays) on the login page.
+  // (?signedout=1), so signing out actually lands (and stays) on the login page,
+  // nor when the form is opened to sign in with another account.
   const [autoLoginAttempted, setAutoLoginAttempted] = useState(false)
   useEffect(() => {
     const justSignedOut = searchParams.get('signedout') === '1'
-    if (config?.dev_login_enabled && !autoLoginAttempted && !serverError && !justSignedOut) {
+    if (config?.setup_needed || !signedOut) return
+    if (config?.dev_login_enabled && !autoLoginAttempted && !serverError && !justSignedOut && !switchingAccount) {
       setAutoLoginAttempted(true)
       handleDevLogin()
     }
-  }, [config]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [config, signedOut]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Shared landing: 0 or >1 orgs → pick one; exactly 1 → the backend already
-  // minted a tenant token and we can drop straight into the app.
-  const finishLogin = (result: AuthResult) => {
-    saveLoginResult(result)
-    // OAuth consent return: ?next= carries the
-    // /oauth/authorize URL. It is a BACKEND-rendered page, so this must be a
-    // full navigation, and only ever a same-origin path (open-redirect guard).
-    // The consent page has its own org selector, so it works with an
-    // identity-scoped session too — no detour through the org picker.
-    const next = searchParams.get('next')
-    if (next && isSameOriginPath(next)) {
-      window.location.assign(next)
-      return
-    }
-    navigate(result.needs_org_selection ? '/select-org' : '/')
-  }
+  // minted a tenant token and we can drop straight into the app. With several
+  // orgs, an app page in ?next= sends the person on to the org picker, which
+  // keeps `next`; the consent page has its own org selector.
+  const finishLogin = (result: AuthResult) => landSignIn(result, navigate, next)
 
   const handleDevLogin = async (who?: Parameters<typeof devLogin>[0]) => {
     setServerError('')
@@ -83,7 +105,7 @@ export default function LoginPage() {
     setServerError('')
     setLoading(true)
     try {
-      finishLogin(await passwordLogin(email.trim(), password))
+      landPasswordSignIn(await passwordLogin(email.trim(), password), navigate, next)
     } catch (err) {
       setServerError(errorText(err, 'Sign in failed'))
     } finally {
@@ -91,13 +113,18 @@ export default function LoginPage() {
     }
   }
 
+  // No organization yet: the first visitor sets up the server.
+  if (config?.setup_needed) return <Navigate to="/setup" replace />
+
   const showGoogle = config?.google_enabled
   const showMicrosoft = config?.microsoft_enabled
   const showDevLogin = config?.dev_login_enabled
   const showPassword = config?.password_enabled
+  // A server we host and share: a new person signs up with the same buttons.
+  const shared = !!config?.papers?.length
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center">
+    <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-4">
       <div className="bg-card rounded-lg shadow-sm border border-gray-200 dark:border-gray-800 p-8 w-full max-w-sm">
         <h1 className="mb-1"><Wordmark size="large" /></h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Sign in to your account</p>
@@ -106,26 +133,23 @@ export default function LoginPage() {
           <Alert tone="error" className="mb-4">{serverError}</Alert>
         )}
 
-        {config === null ? (
+        {config === null || !signedOut ? (
           <LoadingPlaceholder size="sm" />
         ) : (
           <div className="space-y-4">
-            {showGoogle && <GoogleSignInButton />}
+            {showGoogle && <GoogleSignInButton next={next} {...(shared && { label: 'Continue with Google' })} />}
 
-            {showMicrosoft && <MicrosoftSignInButton />}
+            {showMicrosoft && <MicrosoftSignInButton next={next} {...(shared && { label: 'Continue with Microsoft' })} />}
+
+            {shared && (showGoogle || showMicrosoft) && (
+              <p className="text-xs text-gray-500 dark:text-gray-400 text-center">
+                New to OpenLoc? Continue with your work email. A trial starts when you create your organization.
+              </p>
+            )}
 
             {showPassword && (
               <form onSubmit={handlePasswordLogin} className="space-y-3">
-                {(showGoogle || showMicrosoft) && (
-                  <div className="relative py-1">
-                    <div className="absolute inset-0 flex items-center">
-                      <div className="w-full border-t border-gray-200 dark:border-gray-700" />
-                    </div>
-                    <div className="relative flex justify-center">
-                      <span className="bg-card px-2 text-xs text-gray-400 uppercase">or</span>
-                    </div>
-                  </div>
-                )}
+                {(showGoogle || showMicrosoft) && <OrDivider />}
                 <Input
                   type="email"
                   autoComplete="email"
@@ -205,6 +229,17 @@ export default function LoginPage() {
           </div>
         )}
       </div>
+      {config?.hosting_region && (
+        <div className="flex flex-col items-center gap-1 text-sm">
+          <p className="flex items-center gap-1.5 text-foreground">
+            <Globe className="size-4" aria-hidden />
+            <span>You are on the <strong className="font-semibold">{config.hosting_region.toUpperCase()} instance</strong></span>
+          </p>
+          {config.hosting_instances?.map(({ region, url }) => (
+            <TextLink key={`${region} ${url}`} href={url}>Go to the {region.toUpperCase()} instance</TextLink>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

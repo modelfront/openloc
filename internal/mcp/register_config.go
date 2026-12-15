@@ -48,16 +48,16 @@ const (
 // AI prompts, AI engines and AI routers are manager-read and
 // owner/admin-write. Edits to shared configuration and every delete are
 // guarded.
-func registerConfig(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	registerConfigMT(s, srv, managerTier, b)
-	registerConfigAI(s, srv, managerTier, b)
-	registerConfigLibrary(s, srv, managerTier, b)
-	registerConfigTemplates(s, srv, managerTier, b)
-	registerConfigQA(s, srv, managerTier, b)
+func registerConfig(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	registerConfigMT(s, srv, tr, b)
+	registerConfigAI(s, srv, tr, b)
+	registerConfigLibrary(s, srv, tr, b)
+	registerConfigTemplates(s, srv, tr, b)
+	registerConfigQA(s, srv, tr, b)
 }
 
-func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerConfigMT(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListMTEngines,
 		title: "List MT engines",
 		description: "List the organization's classic machine-translation engines with their ids, type, " +
@@ -66,7 +66,7 @@ func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListMTEngines)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetMTEngineCatalog,
 		title: "Get MT engine types",
 		description: "List the MT engine types this deployment can build, with the options each takes. " +
@@ -75,7 +75,7 @@ func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.GetMTEngineCatalog)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListMTLanguages,
 		title: "List an MT engine's languages",
 		description: "List the languages an MT engine reads (sources) and writes (targets). Use it before " +
@@ -84,7 +84,7 @@ func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		openWorld:      true,
 	}, b.ListMTLanguages)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateMTEngine,
 		title: "Create MT engine",
 		description: "Create a classic MT engine of a type this deployment supplies (needs_key=false in " +
@@ -94,7 +94,7 @@ func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateMTEngine)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateMTEngine,
 		title: "Update MT engine",
 		description: "Rename an MT engine, switch it on or off, or replace its options. The type, key " +
@@ -102,7 +102,7 @@ func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.PreviewUpdateMTEngine, b.UpdateMTEngine)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteMTEngine,
 		title: "Delete MT engine",
 		description: "Delete an MT engine. Refused while any MT router routes to it — change those " +
@@ -112,8 +112,8 @@ func registerConfigMT(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 	}, b.PreviewDeleteMTEngine, b.DeleteMTEngine)
 }
 
-func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerConfigAI(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetAIRouter,
 		title: "Get AI router",
 		description: "Read one AI router with its default engine, every language rule (with engine ids " +
@@ -122,7 +122,7 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.GetAIRouter)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetMTRouter,
 		title: "Get MT router",
 		description: "Read one MT router with its default engine, every language rule (with engine ids " +
@@ -131,25 +131,25 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.GetMTRouter)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:           toolPreviewAIPrompt,
 		title:          "Preview AI prompt",
 		description:    "Show the system message exactly as an AI engine sends it: the prompt's own instruction text plus what the platform appends (language direction, reply format, context). Give prompt_id for a stored prompt, or mode and text for a draft. Changes nothing.",
 		requireManager: true,
 	}, b.PreviewAIPrompt)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateAIEngine,
 		title: "Update AI engine",
-		description: "Change an AI engine's name, on/off state, connection, model, system prompt or " +
-			"bad-output action; omitted fields keep their value. The purpose cannot change." +
+		description: "Change an AI engine's name, on/off state, connection, model or system prompt; " +
+			"omitted fields keep their value. The purpose cannot change." +
 			configSharedConfiguration + guardedCallsNote,
 		requireManager:    true,
 		requireOwnerAdmin: true,
 		openWorld:         true,
 	}, b.PreviewUpdateAIEngine, b.UpdateAIEngine)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateAIRouter,
 		title: "Update AI router",
 		description: "Replace an AI router's name, default engine and language rules — send the full set, " +
@@ -159,7 +159,7 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireOwnerAdmin: true,
 	}, b.PreviewUpdateAIRouter, b.UpdateAIRouter)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateMTRouter,
 		title: "Update MT router",
 		description: "Replace an MT router's name, default engine and language rules — send the full set, " +
@@ -168,7 +168,7 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.PreviewUpdateMTRouter, b.UpdateMTRouter)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteAIEngine,
 		title: "Delete AI engine",
 		description: "Delete an AI engine. Refused while any AI or MT router routes to it — change those " +
@@ -178,7 +178,7 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		destructive:       true,
 	}, b.PreviewDeleteAIEngine, b.DeleteAIEngine)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteAIRouter,
 		title: "Delete AI router",
 		description: "Delete an AI router. Refused while any workflow step (library, project or " +
@@ -188,7 +188,7 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		destructive:       true,
 	}, b.PreviewDeleteAIRouter, b.DeleteAIRouter)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteMTRouter,
 		title: "Delete MT router",
 		description: "Delete an MT router. Refused while any project or template still points at it." +
@@ -198,8 +198,8 @@ func registerConfigAI(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 	}, b.PreviewDeleteMTRouter, b.DeleteMTRouter)
 }
 
-func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerConfigLibrary(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetStepDefinition,
 		title: "Get workflow step definition",
 		description: "Read one step of the step library: its name, type, AI router and the library " +
@@ -207,7 +207,7 @@ func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.GetStepDefinition)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetWorkflow,
 		title: "Get workflow",
 		description: "Read one library workflow: its ordered steps with default assignees, and how many " +
@@ -215,7 +215,7 @@ func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.GetWorkflow)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateStepDefinition,
 		title: "Update workflow step definition",
 		description: "Replace a library step's name, type and AI router, with the same rules as " +
@@ -224,7 +224,7 @@ func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.PreviewUpdateStepDefinition, b.UpdateStepDefinition)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateWorkflow,
 		title: "Update workflow",
 		description: "Rename a library workflow and replace its ordered step list (full list, with " +
@@ -232,7 +232,7 @@ func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.PreviewUpdateWorkflow, b.UpdateWorkflow)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteStepDefinition,
 		title: "Delete workflow step definition",
 		description: "Remove a step from the step library. Refused while a library workflow composes " +
@@ -241,7 +241,7 @@ func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		destructive:    true,
 	}, b.PreviewDeleteStepDefinition, b.DeleteStepDefinition)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:           toolDeleteWorkflow,
 		title:          "Delete workflow",
 		description:    "Remove a workflow from the library." + configProjectsUnaffected + guardedCallsNote,
@@ -250,8 +250,8 @@ func registerConfigLibrary(s *Server, srv *sdk.Server, managerTier bool, b Backe
 	}, b.PreviewDeleteWorkflow, b.DeleteWorkflow)
 }
 
-func registerConfigTemplates(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerConfigTemplates(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListTemplates,
 		title: "List project templates",
 		description: "List the organization's project templates, newest first, with what a project " +
@@ -259,7 +259,7 @@ func registerConfigTemplates(s *Server, srv *sdk.Server, managerTier bool, b Bac
 		requireManager: true,
 	}, b.ListTemplates)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetTemplate,
 		title: "Get project template",
 		description: "Read one template with its settings: upload automation, TM scoring, QA profile, " +
@@ -267,7 +267,7 @@ func registerConfigTemplates(s *Server, srv *sdk.Server, managerTier bool, b Bac
 		requireManager: true,
 	}, b.GetTemplate)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateTemplate,
 		title: "Create project template",
 		description: "Create a project template: the name, languages, customer and settings new " +
@@ -277,7 +277,7 @@ func registerConfigTemplates(s *Server, srv *sdk.Server, managerTier bool, b Bac
 		requireWrite:   true,
 	}, b.CreateTemplate)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolDuplicateTemplate,
 		title: "Duplicate project template",
 		description: "Copy a template with all its settings and assignments, named \"Copy of …\". " +
@@ -286,7 +286,7 @@ func registerConfigTemplates(s *Server, srv *sdk.Server, managerTier bool, b Bac
 		requireWrite:   true,
 	}, b.DuplicateTemplate)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateTemplate,
 		title: "Update project template",
 		description: "Change a template; omitted fields keep their value, and 0 clears an id field." +
@@ -295,8 +295,8 @@ func registerConfigTemplates(s *Server, srv *sdk.Server, managerTier bool, b Bac
 	}, b.PreviewUpdateTemplate, b.UpdateTemplate)
 }
 
-func registerConfigQA(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerConfigQA(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListQAProfiles,
 		title: "List QA profiles",
 		description: "List the organization's QA profiles — the sets of checks a project's QA runs. " +
@@ -304,14 +304,14 @@ func registerConfigQA(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListQAProfiles)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:           toolGetQAProfile,
 		title:          "Get QA profile",
 		description:    "Read one QA profile with every rule (check type, on/off, severity, options) and how many projects and templates use it.",
 		requireManager: true,
 	}, b.GetQAProfile)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateQAProfile,
 		title: "Create QA profile",
 		description: "Create a QA profile, optionally with its first rules. It checks nothing until a " +
@@ -320,7 +320,7 @@ func registerConfigQA(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateQAProfile)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateQAProfile,
 		title: "Update QA profile",
 		description: "Rename a QA profile or replace its description. Projects and templates point at " +
@@ -328,7 +328,7 @@ func registerConfigQA(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.PreviewUpdateQAProfile, b.UpdateQAProfile)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpsertQARules,
 		title: "Set QA profile rules",
 		description: "Create or replace rules on a QA profile: one per built-in check type, and any number of " +
@@ -338,7 +338,7 @@ func registerConfigQA(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.PreviewUpsertQARules, b.UpsertQARules)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteQARule,
 		title: "Delete QA regex rule",
 		description: "Delete one regex rule from a QA profile. A built-in rule is switched off with " +
@@ -347,7 +347,7 @@ func registerConfigQA(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		destructive:    true,
 	}, b.PreviewDeleteQARule, b.DeleteQARule)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteQAProfile,
 		title: "Delete QA profile",
 		description: "Delete a QA profile and its rules. Refused while any project or template uses it." +

@@ -65,7 +65,7 @@ Run through these when doing a QA pass. Items marked "No E2E" are the highest pr
 | 26 | **Newlines collapsed in TipTap editor** — `\n` in segment text became one long line when editing | Click a segment with newlines — editor should show multiple lines, not one long line | `cat-editor: multiline` |
 | 27 | **Sidebar flicker on segment switch** — TM matches/terms flash empty then reload | Click between segments 15→16→17 — sidebar content should not flash/flicker | No E2E — manual check |
 | 28 | **Comment textarea deselects segment** — clicking comment input triggered click-outside handler | Click comment textarea in sidebar — segment should stay active | No E2E — manual check |
-| 29 | **QA false positive on quotes** — `'` at end of quoted text flagged as "unexpected trailing punctuation" | Run QA on segment with quoted text ending in `'` — no punctuation warning | Go test: `TestCheckPunctuation` |
+| 29 | **QA false positive on quotes** — `'` at end of quoted text flagged as "unexpected trailing punctuation" | Run QA on segment with quoted text ending in `'` — no punctuation warning | Go test: `TestPunctuation_QuoteIsNotAnEndMark` |
 | 30 | **Section labels say "Assignments"** — should be just "Translation memory", "Terminology" etc. | Check Settings tab — section headings should NOT say "Assignments" | `project-crud: settings sections` |
 | 31 | **Read/Write mode labels** — should say "Search/Update" not "Read/Write" | Check TM/Terminology assignment dropdowns — labels should be Search, Update, Search/Update | No E2E — visual check |
 

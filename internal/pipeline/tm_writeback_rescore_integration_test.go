@@ -6,6 +6,7 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -29,7 +30,7 @@ func TestIntegrationTMWriteBack_OriginStaysSticky(t *testing.T) {
 	uID := user.ID
 
 	// Fill the segment via MT first (origin='mt', tm_match_percent=NULL).
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	mtCtx := pipeline.WithTriggeredBy(ctx, &uID)
 	if _, err := svc.TranslateFile(mtCtx, tenantID, fileID, "en", "fr", nil, pipeline.TranslatePhases{UseMT: true}); err != nil {
 		t.Fatalf("MT pre-fill: %v", err)

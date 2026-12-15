@@ -79,6 +79,7 @@ export function orderBySize<T>(items: T[], size: (item: T) => number, last?: (it
 const SINGULAR: Record<string, string> = {
   words: 'word', segments: 'segment', characters: 'character', minutes: 'minute',
   tokens: 'token', issues: 'issue', calls: 'call', events: 'event',
+  steps: 'step', hours: 'hour', 'words per hour': 'word per hour',
 }
 
 /** `55 words`, `1 word`; the bare number when the unit is unknown. */

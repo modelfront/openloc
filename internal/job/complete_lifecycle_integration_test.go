@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // HandleComplete's lifecycle contract: a successful call must
@@ -31,7 +32,7 @@ func TestIntegrationComplete_MarksJobCompleted(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CompleteLifecycleCo")
 	// With 0 approved segments completion writes nothing to TM but still
 	// makes the status transition, which is what we're pinning here.
@@ -93,7 +94,7 @@ func TestIntegrationComplete_AlreadyCompleted_Returns409(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CompleteAlreadyDoneCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@complete-done.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Complete Already Done", "en", []string{"de"})
@@ -135,7 +136,7 @@ func TestIntegrationTMApply_LeavesJobInProgress(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMApplyLifecycleCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@tm-life.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "TM Apply Lifecycle", "en", []string{"de"})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -43,12 +44,27 @@ type CreateParams struct {
 	CustomerID      *int64
 	Status          string
 	Deadline        string // ISO 8601; empty = none
-	Client          string
-	Domain          string
 	// LabelValueIDs are the project's label picks (at most one value per
 	// label), written in the create's transaction.
 	LabelValueIDs []int64
+	// CreatedVia is where the project is made, one of CreatedVias; "" is
+	// CreatedViaApp.
+	CreatedVia string
 }
+
+// Values of projects.created_via: the app's own Projects page, a content
+// integration, the MCP server, the public API, the customer portal.
+const (
+	CreatedViaApp         = "app"
+	CreatedViaIntegration = "integration"
+	CreatedViaMCP         = "mcp"
+	CreatedViaAPI         = "api"
+	CreatedViaPortal      = "portal"
+)
+
+// CreatedVias lists every projects.created_via value, in the list filter's
+// order.
+var CreatedVias = []string{CreatedViaApp, CreatedViaIntegration, CreatedViaMCP, CreatedViaAPI, CreatedViaPortal}
 
 // Create validates and creates a project plus its settings profile, and
 // records the project.created audit event, in one transaction. It adds no
@@ -131,11 +147,19 @@ func createCore(ctx context.Context, q db.Querier, tenantID, userID int64, p Cre
 		Status:            status,
 		CreatedBy:         auth.UserIDPtr(userID),
 		Deadline:          meta.Deadline,
-		Client:            meta.Client,
-		Domain:            meta.Domain,
 	})
 	if err != nil {
 		return db.Project{}, fmt.Errorf("create project: %w", err)
+	}
+	if p.CreatedVia != "" && p.CreatedVia != CreatedViaApp {
+		if !slices.Contains(CreatedVias, p.CreatedVia) {
+			return db.Project{}, fmt.Errorf("unknown created_via %q", p.CreatedVia)
+		}
+		if project, err = q.SetProjectCreatedVia(ctx, db.SetProjectCreatedViaParams{
+			ID: project.ID, TenantID: tenantID, CreatedVia: p.CreatedVia,
+		}); err != nil {
+			return db.Project{}, fmt.Errorf("mark project origin: %w", err)
+		}
 	}
 	// Every project names a segmentation profile: the suggested one for its
 	// language until a template or the setup picks another.
@@ -158,7 +182,6 @@ type projectMetadata struct {
 	TargetLanguages []string
 	CustomerID      *int64
 	Deadline        pgtype.Timestamptz
-	Client, Domain  *string
 }
 
 // validateMetadata normalizes and checks a project's metadata. A draft may
@@ -204,13 +227,6 @@ func validateMetadata(ctx context.Context, q db.Querier, tenantID int64, p Creat
 		return m, validationf("invalid deadline (must be ISO 8601, e.g. 2026-05-08T17:00:00Z)")
 	}
 	m.Deadline = deadline
-
-	if s := strings.TrimSpace(p.Client); s != "" {
-		m.Client = &s
-	}
-	if s := strings.TrimSpace(p.Domain); s != "" {
-		m.Domain = &s
-	}
 	return m, nil
 }
 
@@ -371,7 +387,9 @@ func ApplyTemplate(ctx context.Context, pool database.TxBeginner, q db.Querier, 
 		// the project's defaults in place.
 		SublanguagePenaltyPct: &tmplProfile.SublanguagePenaltyPct,
 		NearExactPenaltyPct:   &tmplProfile.NearExactPenaltyPct,
+		ReversePenaltyPct:     &tmplProfile.ReversePenaltyPct,
 		AutoComplete:          &tmplProfile.AutoComplete,
+		TmSaveAutoApproved:    &tmplProfile.TmSaveAutoApproved,
 		LinguistTerms:         &tmplProfile.LinguistTerms,
 		TmLookupOrder:         &tmplProfile.TmLookupOrder,
 	})
@@ -379,6 +397,11 @@ func ApplyTemplate(ctx context.Context, pool database.TxBeginner, q db.Querier, 
 		return zero, zeroProfile, fmt.Errorf("copy template settings: %w", err)
 	}
 	if err := filterprofile.CopyChoices(ctx, txq, tmpl.SettingsProfileID, project.SettingsProfileID); err != nil {
+		return zero, zeroProfile, err
+	}
+	// A template that follows the organization's analysis bands leaves the
+	// project following them too.
+	if _, err := settings.CopyAnalysisBands(ctx, txq, project.SettingsProfileID, tmplProfile); err != nil {
 		return zero, zeroProfile, err
 	}
 	// The template's segmentation profile, while it suits the project's

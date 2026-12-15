@@ -3,6 +3,7 @@ package demodata
 import (
 	"fmt"
 	"time"
+	"unicode/utf16"
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
@@ -79,7 +80,7 @@ func (b *builder) qaProfile() (int64, error) {
 		{"empty_target", "error", "{}"}, {"forbidden_terms", "error", "{}"}, {"tag_checks", "error", "{}"},
 		{"number_consistency", "error", "{}"}, {"number_format", "warning", `{"mode":"require","languages":[{"language":"de-ch","decimal":".","group":"'"}]}`},
 		{"date_consistency", "warning", "{}"}, {"time_consistency", "warning", "{}"}, {"unit_conversion", "warning", "{}"},
-		{"terminology", "warning", "{}"}, {"punctuation", "warning", "{}"}, {"consistency", "warning", "{}"},
+		{"terminology", "warning", "{}"}, {"punctuation", "warning", "{}"}, {"whitespace", "warning", "{}"}, {"consistency", "warning", "{}"}, {"length_limit", "warning", "{}"},
 	}
 	for _, r := range rules {
 		if _, err := b.q.UpsertQARule(b.ctx, db.UpsertQARuleParams{ProfileID: p.ID, CheckType: r.check, Enabled: true, Severity: r.severity, Config: []byte(r.config)}); err != nil {
@@ -98,13 +99,19 @@ func (b *builder) file(p db.Project, name string, format db.FileFormat, rows []r
 		return nil, fmt.Errorf("file %q: %w", name, err)
 	}
 	words := 0
+	contexts := fileContexts[name]
 	for pos, r := range rows {
-		wc := wordcount.CountWords(r.src)
+		wc := wordcount.CountWords(r.src, wordcount.Options{})
 		words += wc
+		c := contexts[r.src]
+		notes := c.notes
+		if notes == nil {
+			notes = []string{}
+		}
 		var segID int64
 		if err := b.tx.QueryRow(b.ctx,
-			`INSERT INTO segments (file_id, source_text, segment_key, position, word_count) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-			f.ID, r.src, fmt.Sprintf("%d", pos+1), pos, wc).Scan(&segID); err != nil {
+			`INSERT INTO segments (file_id, source_text, segment_key, position, word_count, string_id, notes) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+			f.ID, r.src, fmt.Sprintf("%d", pos+1), pos, wc, c.key, notes).Scan(&segID); err != nil {
 			return nil, fmt.Errorf("segment: %w", err)
 		}
 		for _, lang := range targets {
@@ -318,6 +325,11 @@ func (b *builder) assign(a assignment) error {
 		if err != nil {
 			return fmt.Errorf("assignment: %w", err)
 		}
+		if stStatus == "completed" {
+			if err := b.finishStep(row.ID, len(a.steps)-i, i); err != nil {
+				return err
+			}
+		}
 		if i == a.current {
 			currentAssignment = row.ID
 		}
@@ -328,28 +340,73 @@ func (b *builder) assign(a assignment) error {
 	return nil
 }
 
+// finishStep dates a completed step for the Time dashboard: done daysBack days
+// ago, after a few hours of work that vary by step. Steps of active projects
+// finish before their future deadline; the finished project's deadlines are in
+// the past, so its steps read as late.
+func (b *builder) finishStep(assignmentID int64, daysBack, stepIndex int) error {
+	done := b.daysAgo(daysBack).Add(-time.Duration(assignmentID%5) * time.Hour)
+	started := done.Add(-time.Duration(5+(stepIndex*7+int(assignmentID))%20) * time.Hour)
+	if err := b.exec(`UPDATE job_step_assignments SET started_at = $2, completed_at = $3 WHERE id = $1`,
+		assignmentID, started, done); err != nil {
+		return fmt.Errorf("date completed step: %w", err)
+	}
+	return nil
+}
+
 // runQA runs the real checker over a job and stores what it finds, the same way
 // the editor's "Run QA" button does. Findings are computed, never inserted by
 // hand, so re-running QA in the app leaves the demo picture unchanged. The
 // service runs on the transaction's querier, so it sees the uncommitted rows.
 func (b *builder) runQA(jobID int64) error {
-	if _, err := qa.NewService(b.q).RunAndPersistJob(b.ctx, jobID, b.tenantID); err != nil {
+	if _, err := qa.NewService(b.q).RunAndPersistJob(b.ctx, jobID, b.tenantID, nil); err != nil {
 		return fmt.Errorf("qa run on job %d: %w", jobID, err)
 	}
 	return nil
 }
 
-func (b *builder) comment(jobID int64, source, lang string, author int64, text string) error {
+// commentOpt shapes a seeded comment: a reply, or a thread on words.
+type commentOpt func(*db.CreateCommentParams)
+
+// replyTo makes the comment a reply in the thread rootID starts.
+func replyTo(rootID int64) commentOpt {
+	return func(p *db.CreateCommentParams) { p.ParentID = &rootID }
+}
+
+// onSource points the thread at the source words quote, which start at start.
+func onSource(start int32, quote string) commentOpt {
+	return func(p *db.CreateCommentParams) {
+		side, end := "source", start+int32(len(utf16.Encode([]rune(quote))))
+		p.AnchorSide, p.AnchorStart, p.AnchorEnd, p.AnchorQuote = &side, &start, &end, &quote
+	}
+}
+
+// comment writes a comment on the segment of jobID whose source is source,
+// and returns its id.
+func (b *builder) comment(jobID int64, source, lang string, author int64, text string, opts ...commentOpt) (int64, error) {
 	var translationID int64
 	if err := b.tx.QueryRow(b.ctx, `
 		SELECT t.id FROM translations t
 		JOIN segments sg ON sg.id = t.segment_id
 		JOIN jobs j ON j.file_id = sg.file_id
 		WHERE j.id = $1 AND sg.source_text = $2 AND t.target_language = $3`, jobID, source, lang).Scan(&translationID); err != nil {
-		return fmt.Errorf("comment target: %w", err)
+		return 0, fmt.Errorf("comment target: %w", err)
 	}
-	if _, err := b.q.CreateComment(b.ctx, db.CreateCommentParams{TranslationID: translationID, UserID: auth.UserIDPtr(author), Content: text}); err != nil {
-		return fmt.Errorf("comment: %w", err)
+	p := db.CreateCommentParams{TranslationID: translationID, UserID: auth.UserIDPtr(author), Content: text}
+	for _, o := range opts {
+		o(&p)
+	}
+	c, err := b.q.CreateComment(b.ctx, p)
+	if err != nil {
+		return 0, fmt.Errorf("comment: %w", err)
+	}
+	return c.ID, nil
+}
+
+// resolveThread marks the thread rootID starts as resolved by user.
+func (b *builder) resolveThread(rootID, user int64) error {
+	if _, err := b.tx.Exec(b.ctx, `UPDATE segment_comments SET resolved_at = now(), resolved_by = $2 WHERE id = $1`, rootID, user); err != nil {
+		return fmt.Errorf("resolve comment thread: %w", err)
 	}
 	return nil
 }

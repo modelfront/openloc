@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The user help is public: no session reads the pages every role reads. The
@@ -14,7 +15,7 @@ import (
 func TestIntegrationPublicDocs(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	anon := func(path string, hdr map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"openloc/internal/logging"
@@ -27,7 +28,11 @@ func (b *directBackend) ReadUploadedFile(ctx context.Context, in ReadUploadedFil
 		// a reader wants its every column and sheet.
 		p = parser.XLSX{AllCells: true}
 	}
-	segments, err := p.Parse(content)
+	tenantID, _ := scope(ctx)
+	segments, err := parser.ParseContext(ctx, p, content, tenantID)
+	if errors.Is(err, parser.ErrBusy) {
+		return UploadedFileTextOut{}, serviceErr(err, "read file")
+	}
 	if err != nil {
 		logging.Warn(ctx, err, "assistant upload read failed", "mcp-read-upload-parse-failed")
 		if msg, ok := parser.ImportMessage(err); ok {

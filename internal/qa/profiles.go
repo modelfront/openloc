@@ -20,10 +20,25 @@ import (
 // refusal as httputil.ConflictError, and an id outside the tenant as
 // pgx.ErrNoRows.
 
-// ProfileInput is a QA profile's writable shape (create and update).
+// ProfileInput is a QA profile's writable shape (create and update). A nil
+// Scope is the default scope on create and keeps the stored one on update.
 type ProfileInput struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Scope       *Scope `json:"scope,omitempty"`
+}
+
+// scopeJSON checks the input's scope and returns it as stored, nil when
+// there is none.
+func (in ProfileInput) scopeJSON() ([]byte, error) {
+	if in.Scope == nil {
+		return nil, nil
+	}
+	sc, err := in.Scope.normalized()
+	if err != nil {
+		return nil, err
+	}
+	return sc.JSON(), nil
 }
 
 // CheckTypes are the rules a profile can switch on.
@@ -41,6 +56,18 @@ var CheckTypes = map[string]bool{
 	"target_identical_to_source": true,
 	"forbidden_terms":            true,
 	PlaceablesCheckType:          true,
+	WhitespaceCheckType:          true,
+	LengthLimitCheckType:         true,
+}
+
+// configValidators check the config of the built-in rules that have one, and
+// return it as it is stored.
+var configValidators = map[string]func([]byte) ([]byte, error){
+	"number_format":      ValidateNumberFormatConfig,
+	PlaceablesCheckType:  ValidatePlaceablesConfig,
+	WhitespaceCheckType:  ValidateWhitespaceConfig,
+	LengthLimitCheckType: ValidateLengthLimitConfig,
+	"terminology":        ValidateTerminologyConfig,
 }
 
 // Severities are the levels a rule can report at.
@@ -61,8 +88,12 @@ func CreateProfile(ctx context.Context, q db.Querier, tenantID int64, in Profile
 	if in.Name == "" {
 		return db.QaProfile{}, httputil.NewClientError("name is required")
 	}
+	scope, err := in.scopeJSON()
+	if err != nil {
+		return db.QaProfile{}, err
+	}
 	return q.CreateQAProfile(ctx, db.CreateQAProfileParams{
-		TenantID: tenantID, Name: in.Name, Description: in.Description,
+		TenantID: tenantID, Name: in.Name, Description: in.Description, Scope: scope,
 	})
 }
 
@@ -71,6 +102,9 @@ func CreateProfile(ctx context.Context, q db.Querier, tenantID int64, in Profile
 func CreateProfileWithRules(ctx context.Context, pool *pgxpool.Pool, tenantID int64, in ProfileInput, rules []RuleInput) (db.QaProfile, []db.QaRule, error) {
 	if in.Name == "" {
 		return db.QaProfile{}, nil, httputil.NewClientError("name is required")
+	}
+	if _, err := in.scopeJSON(); err != nil {
+		return db.QaProfile{}, nil, err
 	}
 	var writes []ruleWrite
 	if len(rules) > 0 {
@@ -95,12 +129,29 @@ func CreateProfileWithRules(ctx context.Context, pool *pgxpool.Pool, tenantID in
 	return profile, out, nil
 }
 
-// UpdateProfile replaces a profile's name and description.
+// UpdateProfile replaces a profile's name and description, and its scope
+// when the input has one.
 func UpdateProfile(ctx context.Context, q db.Querier, tenantID, id int64, in ProfileInput) (db.QaProfile, error) {
 	if _, err := ValidateProfileUpdate(ctx, q, tenantID, id, in); err != nil {
 		return db.QaProfile{}, err
 	}
-	return q.UpdateQAProfile(ctx, db.UpdateQAProfileParams{ID: id, TenantID: tenantID, Name: in.Name, Description: in.Description})
+	scope, err := in.scopeJSON()
+	if err != nil {
+		return db.QaProfile{}, err
+	}
+	return q.UpdateQAProfile(ctx, db.UpdateQAProfileParams{
+		ID: id, TenantID: tenantID, Name: in.Name, Description: in.Description, Scope: scope,
+	})
+}
+
+// UpdateProfileScope replaces a profile's scope: which segments a QA run
+// checks by default.
+func UpdateProfileScope(ctx context.Context, q db.Querier, tenantID, id int64, in Scope) (db.QaProfile, error) {
+	sc, err := in.normalized()
+	if err != nil {
+		return db.QaProfile{}, err
+	}
+	return q.UpdateQAProfileScope(ctx, db.UpdateQAProfileScopeParams{ID: id, TenantID: tenantID, Scope: sc.JSON()})
 }
 
 // ValidateProfileUpdate checks an edit exactly as UpdateProfile does, without
@@ -112,6 +163,9 @@ func ValidateProfileUpdate(ctx context.Context, q db.Querier, tenantID, id int64
 	}
 	if in.Name == "" {
 		return db.QaProfile{}, httputil.NewClientError("name is required")
+	}
+	if _, err := in.scopeJSON(); err != nil {
+		return db.QaProfile{}, err
 	}
 	return profile, nil
 }
@@ -223,15 +277,9 @@ func ruleParams(ctx context.Context, profileID int64, in RuleInput) (ruleWrite, 
 		if len(config) == 0 {
 			config = []byte("{}")
 		}
-		if in.CheckType == "number_format" {
+		if validate, ok := configValidators[in.CheckType]; ok {
 			var err error
-			if config, err = ValidateNumberFormatConfig(config); err != nil {
-				return ruleWrite{}, err
-			}
-		}
-		if in.CheckType == PlaceablesCheckType {
-			var err error
-			if config, err = ValidatePlaceablesConfig(config); err != nil {
+			if config, err = validate(config); err != nil {
 				return ruleWrite{}, err
 			}
 		}

@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type profileResp struct {
@@ -23,6 +24,7 @@ type profileResp struct {
 		FuzzyThreshold        float32 `json:"fuzzy_threshold"`
 		SublanguagePenaltyPct int32   `json:"sublanguage_penalty_pct"`
 		NearExactPenaltyPct   int32   `json:"near_exact_penalty_pct"`
+		ReversePenaltyPct     int32   `json:"reverse_penalty_pct"`
 		TmCount               int32   `json:"tm_count"`
 		UsageCount            int32   `json:"usage_count"`
 		TMAssignments         []struct {
@@ -39,7 +41,7 @@ func TestIntegrationTMProfileCRUD(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ProfCorp")
 	admin := testutil.SeedUserWithRole(t, q, tenant.ID, "admin@test.com", "pass", "admin")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@test.com", "pass", "project_manager")
@@ -57,7 +59,8 @@ func TestIntegrationTMProfileCRUD(t *testing.T) {
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/tm-profiles", map[string]any{
 		"name": "  Customer X  ", "description": "Legal", "fuzzy_threshold": thr,
 		"sublanguage_penalty_pct": 3, "near_exact_penalty_pct": 250, // clamped to 100
-		"tms": []map[string]any{{"tm_id": tm.ID, "mode": "read_write", "priority": 1, "penalty_pct": 5}},
+		"reverse_penalty_pct": 30,
+		"tms":                 []map[string]any{{"tm_id": tm.ID, "mode": "read_write", "priority": 1, "penalty_pct": 5}},
 	}, pm.ID, tenant.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var created profileResp
@@ -65,8 +68,9 @@ func TestIntegrationTMProfileCRUD(t *testing.T) {
 	if created.Data.Name != "Customer X" || created.Data.Description != "Legal" {
 		t.Errorf("name/description = %q/%q", created.Data.Name, created.Data.Description)
 	}
-	if created.Data.FuzzyThreshold != thr || created.Data.SublanguagePenaltyPct != 3 || created.Data.NearExactPenaltyPct != 100 {
-		t.Errorf("scoring = %v/%d/%d, want 0.6/3/100", created.Data.FuzzyThreshold, created.Data.SublanguagePenaltyPct, created.Data.NearExactPenaltyPct)
+	if created.Data.FuzzyThreshold != thr || created.Data.SublanguagePenaltyPct != 3 || created.Data.NearExactPenaltyPct != 100 || created.Data.ReversePenaltyPct != 30 {
+		t.Errorf("scoring = %v/%d/%d/%d, want 0.6/3/100/30", created.Data.FuzzyThreshold,
+			created.Data.SublanguagePenaltyPct, created.Data.NearExactPenaltyPct, created.Data.ReversePenaltyPct)
 	}
 	if created.Data.TmCount != 1 || len(created.Data.TMAssignments) != 1 || created.Data.TMAssignments[0].PenaltyPct != 5 {
 		t.Errorf("tm rows = %+v (count %d), want one row with penalty 5", created.Data.TMAssignments, created.Data.TmCount)
@@ -103,8 +107,15 @@ func TestIntegrationTMProfileCRUD(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	var patched profileResp
 	testutil.DecodeJSON(t, rec, &patched)
-	if patched.Data.Name != "Customer Y" || patched.Data.FuzzyThreshold != 0.9 || patched.Data.SublanguagePenaltyPct != 3 {
-		t.Errorf("after patch: %q %v %d", patched.Data.Name, patched.Data.FuzzyThreshold, patched.Data.SublanguagePenaltyPct)
+	if patched.Data.Name != "Customer Y" || patched.Data.FuzzyThreshold != 0.9 || patched.Data.SublanguagePenaltyPct != 3 || patched.Data.ReversePenaltyPct != 30 {
+		t.Errorf("after patch: %q %v %d %d", patched.Data.Name, patched.Data.FuzzyThreshold, patched.Data.SublanguagePenaltyPct, patched.Data.ReversePenaltyPct)
+	}
+	// The reversed TM penalty alone is a scoring edit; out of range is clamped.
+	rec = testutil.DoRequestWithRole(t, router, "PATCH", fmt.Sprintf("/api/tm-profiles/%d", id), map[string]any{"reverse_penalty_pct": -5}, pm.ID, tenant.ID, "project_manager")
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	testutil.DecodeJSON(t, rec, &patched)
+	if patched.Data.ReversePenaltyPct != 0 {
+		t.Errorf("reverse_penalty_pct after -5 = %d, want 0", patched.Data.ReversePenaltyPct)
 	}
 	rec = testutil.DoRequestWithRole(t, router, "PATCH", fmt.Sprintf("/api/tm-profiles/%d", id), map[string]any{"fuzzy_threshold": -0.1}, pm.ID, tenant.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
@@ -182,7 +193,7 @@ func TestIntegrationTMProfileTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	a := testutil.SeedTenant(t, q, "A")
 	b := testutil.SeedTenant(t, q, "B")
 	adminA := testutil.SeedUserWithRole(t, q, a.ID, "a@test.com", "pass", "admin")
@@ -225,7 +236,7 @@ func TestIntegrationTMProfileMaxFollowersGuard(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "GuardCorp")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@test.com", "pass", "project_manager")
 	tm := testutil.SeedTM(t, q, tenant.ID, "TM")
@@ -284,7 +295,7 @@ func TestIntegrationTMProfileGuardIgnoresDrafts(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DraftGuardCo")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@draftguard.test", "pass", "project_manager")
 	tp := testutil.SeedTMProfile(t, q, tenant.ID, "FromWizard", 0.62)

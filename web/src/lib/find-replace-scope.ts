@@ -4,8 +4,9 @@
 // reported and the other files are still written.
 
 import type { ApiError, ReplaceResult } from '../api'
-import { mapChunks } from './segment-bulk'
+import { mapChunksUntilFailure } from './segment-bulk'
 import { sumReplaceCounts, replaceSummary, type ReplaceCounts } from './find-replace'
+import type { FileChanges } from './bulk-undo'
 import { groupByJob } from './editor-scope'
 import { count } from './plural'
 import { isTaskLockedError } from './task-edit'
@@ -14,6 +15,9 @@ import { isTaskLockedError } from './task-edit'
 export interface FindReplaceJobs {
   jobIds: readonly number[]
   jobOf: (translationId: number) => number | undefined
+  /** The filtered view tasks whose rows the editor lists: each job's server
+   *  keeps to their rows. None: every row of the job. */
+  viewTaskIds?: readonly number[]
 }
 
 /** What a replace did across the files. */
@@ -27,7 +31,13 @@ export interface ScopeReplaceResult {
   locked: { jobId: number; err: ApiError }[]
   /** The jobs whose write failed for another reason. */
   failed: unknown[]
+  /** What each file's write changed, for Undo. */
+  changed: FileChanges[]
 }
+
+/** The jobs a write reached and the jobs whose completed task it reopened:
+ *  what an editor refreshes after a replace or its Undo. */
+export type ReplaceWrites = Pick<ScopeReplaceResult, 'writtenJobs' | 'reopenedJobs'>
 
 /** Each job with its own rows of `ids`, or every job with no ids. */
 function perJob(jobs: FindReplaceJobs, ids: readonly number[] | undefined): [number, number[] | undefined][] {
@@ -43,22 +53,26 @@ function perJob(jobs: FindReplaceJobs, ids: readonly number[] | undefined): [num
  *  and the server is not flooded either. */
 const JOBS_AT_ONCE = 4
 
+/** One job's answers, and the error that stopped it, if one did. A job's
+ *  selected rows go in chunks, and each chunk is its own write: the answers of
+ *  the chunks before a failure are kept, since those rows were written. */
+type JobOutcome<R> = [jobId: number, results: R[], err: Error | undefined]
+
 /** Runs fn on each job, on all its rows or on its selected ones in chunks the
  *  server accepts; a few jobs at a time, results in job order. */
 async function eachJob<R>(jobs: FindReplaceJobs, ids: readonly number[] | undefined,
-  fn: (jobId: number, ids?: number[]) => Promise<R>): Promise<[number, R[] | Error][]> {
+  fn: (jobId: number, ids?: number[]) => Promise<R>): Promise<JobOutcome<R>[]> {
   const todo = perJob(jobs, ids)
-  const out: [number, R[] | Error][] = new Array(todo.length)
+  const out: JobOutcome<R>[] = new Array(todo.length)
   let next = 0
   const worker = async () => {
     while (next < todo.length) {
       const i = next++
       const [jobId, own] = todo[i]
-      try {
-        out[i] = [jobId, own ? await mapChunks(own, part => fn(jobId, part)) : [await fn(jobId)]]
-      } catch (err) {
-        out[i] = [jobId, err as Error]
-      }
+      const { results, failed, error } = own
+        ? await mapChunksUntilFailure(own, part => fn(jobId, part))
+        : await mapChunksUntilFailure([jobId], () => fn(jobId))
+      out[i] = [jobId, results, failed ? error as Error : undefined]
     }
   }
   await Promise.all(Array.from({ length: Math.min(JOBS_AT_ONCE, todo.length) }, worker))
@@ -69,25 +83,28 @@ async function eachJob<R>(jobs: FindReplaceJobs, ids: readonly number[] | undefi
 export async function findInJobs(jobs: FindReplaceJobs, find: (jobId: number, ids?: number[]) => Promise<number[]>,
   ids?: readonly number[]): Promise<number[]> {
   const found: number[] = []
-  for (const [, r] of await eachJob(jobs, ids, find)) {
-    if (r instanceof Error) throw r
+  for (const [, r, err] of await eachJob(jobs, ids, find)) {
+    if (err) throw err
     found.push(...r.flat())
   }
   return found
 }
 
-function collect(parts: [number, ReplaceResult[] | Error][]): ScopeReplaceResult {
-  const out: ScopeReplaceResult = { result: sumReplaceCounts([]), writtenJobs: [], reopenedJobs: [], locked: [], failed: [] }
+function collect(parts: JobOutcome<ReplaceResult>[]): ScopeReplaceResult {
+  const out: ScopeReplaceResult = { result: sumReplaceCounts([]), writtenJobs: [], reopenedJobs: [], locked: [], failed: [], changed: [] }
   const results: ReplaceResult[] = []
-  for (const [jobId, r] of parts) {
-    if (r instanceof Error) {
-      if (isTaskLockedError(r)) out.locked.push({ jobId, err: r })
-      else out.failed.push(r)
-      continue
+  for (const [jobId, r, err] of parts) {
+    if (err) {
+      if (isTaskLockedError(err)) out.locked.push({ jobId, err })
+      else out.failed.push(err)
     }
+    // A job stopped part-way still wrote its earlier chunks.
+    if (r.length === 0) continue
     results.push(...r)
     out.writtenJobs.push(jobId)
     if (r.some(p => p.taskReopened)) out.reopenedJobs.push(jobId)
+    const segments = r.flatMap(p => p.changed)
+    if (segments.length > 0) out.changed.push({ jobId, fileId: r[0].fileId, segments })
   }
   out.result = sumReplaceCounts(results)
   // Nothing written and nothing refused by a task: the error says why.

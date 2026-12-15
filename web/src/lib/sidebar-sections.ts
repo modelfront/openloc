@@ -7,7 +7,7 @@
  * testable without a DOM.
  */
 
-export const SIDEBAR_SECTION_IDS = ['tm', 'fuzzy', 'mt', 'terminology', 'references', 'history', 'qa', 'comments'] as const
+export const SIDEBAR_SECTION_IDS = ['tm', 'fuzzy', 'mt', 'terminology', 'references', 'context', 'history', 'qa', 'comments'] as const
 
 export type SidebarSectionId = (typeof SIDEBAR_SECTION_IDS)[number]
 
@@ -18,6 +18,7 @@ export const SIDEBAR_SECTION_LABELS: Record<SidebarSectionId, string> = {
   mt: 'MT suggestion',
   terminology: 'Terminology',
   references: 'References',
+  context: 'Context',
   history: 'History',
   qa: 'QA findings',
   comments: 'Comments',

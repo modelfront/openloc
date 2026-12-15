@@ -70,9 +70,11 @@ func TestRing_SinceCursor(t *testing.T) {
 func TestRing_TruncatesBodies(t *testing.T) {
 	r := NewRing(2)
 	big := strings.Repeat("x", maxBodyCapture+100)
-	r.Record(context.Background(), Entry{RequestBody: big, ResponseBody: big})
+	// Context is a whole-file block of up to 200,000 characters on every
+	// batch of a file; kept whole, it would outgrow the log's per-call budget.
+	r.Record(context.Background(), Entry{RequestBody: big, ResponseBody: big, Context: big})
 	entries, _ := r.Since(0)
-	for _, body := range []string{entries[0].RequestBody, entries[0].ResponseBody} {
+	for _, body := range []string{entries[0].RequestBody, entries[0].ResponseBody, entries[0].Context} {
 		if len(body) != maxBodyCapture+len("…[truncated]") {
 			t.Errorf("want truncated body of %d bytes, got %d", maxBodyCapture+len("…[truncated]"), len(body))
 		}

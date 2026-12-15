@@ -1,5 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { formatDuration, kindLabel, kindColor, matchesKindFilter, tryPretty } from './format'
+import { cacheUsage, formatDuration, kindLabel, kindColor, matchesKindFilter, tryPretty } from './format'
+
+describe('cacheUsage', () => {
+  it('reads Claude cache reads and writes', () => {
+    const body = JSON.stringify({ usage: { input_tokens: 86, cache_read_input_tokens: 1178, cache_creation_input_tokens: 0 } })
+    expect(cacheUsage(body)).toEqual({ read: 1178, write: 0 })
+    expect(cacheUsage(JSON.stringify({ usage: { cache_creation_input_tokens: 912 } }))).toEqual({ read: 0, write: 912 })
+  })
+
+  it('reads OpenAI cached prompt tokens as reads', () => {
+    const body = JSON.stringify({ usage: { prompt_tokens: 3050, prompt_tokens_details: { cached_tokens: 2048 } } })
+    expect(cacheUsage(body)).toEqual({ read: 2048, write: 0 })
+  })
+
+  // Gemini caches on its own and reports only reads, under usageMetadata.
+  it('reads Gemini cached content tokens as reads', () => {
+    const body = JSON.stringify({ usageMetadata: { promptTokenCount: 6032, cachedContentTokenCount: 4774 } })
+    expect(cacheUsage(body)).toEqual({ read: 4774, write: 0 })
+    expect(cacheUsage(JSON.stringify({ usageMetadata: { promptTokenCount: 254 } }))).toEqual({ read: 0, write: 0 })
+  })
+
+  it('is zero for a body without usage or that is not JSON', () => {
+    expect(cacheUsage('')).toEqual({ read: 0, write: 0 })
+    expect(cacheUsage('{"error":"x"}')).toEqual({ read: 0, write: 0 })
+    expect(cacheUsage('<html>')).toEqual({ read: 0, write: 0 })
+  })
+})
 
 describe('formatDuration', () => {
   it('shows milliseconds under a second', () => {
@@ -49,7 +75,7 @@ describe('kindLabel / kindColor', () => {
     expect(kindLabel('mt')).toBe('MT')
     expect(kindLabel('qe')).toBe('QE')
     expect(kindLabel('ape')).toBe('APE')
-    expect(kindLabel('extension')).toBe('Extension')
+    expect(kindLabel('extension')).toBe('Integration')
   })
 
   // The colors have to be pinned per kind, not just for the fallback: unknown

@@ -18,9 +18,10 @@ import { useRef, useCallback } from 'react'
  *      which never rejects. Caller A's failure does not leak into B's flow —
  *      B's only signal is "A is done, my turn". B's own `fn` decides whether
  *      to proceed (e.g., re-checking `dirtyRef`).
- *   3. Cleanup uses an identity check (`if (ref.current === sentinel)`) so a
- *      third caller that started while we were running doesn't have its
- *      sentinel clobbered when ours unwinds.
+ *   3. Cleanup uses an identity check (`if (ref.current === sentinel)`). A fn
+ *      that calls `guard` before its first await runs the inner call first;
+ *      the outer call then claims the slot over it, and the inner call's
+ *      cleanup must not free the outer call's slot.
  *
  * NOT a cancellation mechanism. Concurrent calls QUEUE; they don't cancel.
  * For cancel-on-supersede semantics use `AbortController` instead.
@@ -65,8 +66,8 @@ export function useInFlightGuard() {
     try {
       return await inner
     } finally {
-      // Identity check: a later caller may have started + claimed the slot
-      // while we were running. Don't clobber theirs.
+      // Free the slot only if it is still ours: an outer call that started
+      // this one from inside its fn holds it now.
       if (ref.current === sentinel) {
         ref.current = null
       }

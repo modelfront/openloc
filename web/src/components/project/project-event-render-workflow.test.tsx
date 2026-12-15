@@ -151,4 +151,25 @@ describe('job.assigned', () => {
     expect(sentence('job.assigned', { ...file, assignee_id: 7, assignee_email: 'jane@x.test' }))
       .toBe('assigned manual.docx (de) to jane@x.test')
   })
+
+  it('names the vendor org for a job given to a vendor', () => {
+    expect(sentence('job.assigned', { ...file, vendor_org_id: 3, vendor_org_name: 'Acme Vendors' }))
+      .toBe('assigned manual.docx (de) to Acme Vendors')
+    expect(sentence('job.assigned', { ...file, vendor_org_id: 3 }))
+      .toBe('assigned manual.docx (de) to a vendor')
+  })
+})
+
+describe('workflow.step_assigned', () => {
+  it('names the vendor org for a step given to a vendor', () => {
+    expect(sentence('workflow.step_assigned', { ...file, step: 'Translation', vendor_org_id: 3, vendor_org_name: 'Acme Vendors' }))
+      .toBe('assigned step “Translation” on manual.docx (de) to Acme Vendors')
+  })
+})
+
+describe('workflow.vendor_tasks_returned', () => {
+  it('names the vendor and how many tasks came back', () => {
+    expect(sentence('workflow.vendor_tasks_returned', { vendor_org_name: 'Acme Vendors', count: 3 }))
+      .toBe('disabled vendor Acme Vendors: 3 tasks came back with nobody assigned')
+  })
 })

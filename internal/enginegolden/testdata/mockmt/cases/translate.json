@@ -1,0 +1,54 @@
+{
+  "function": "translate",
+  "note": "A batch of two texts: one vendor request, the texts back in order.",
+  "input": {
+    "context": {
+      "source_lang": "en",
+      "target_lang": "de",
+      "settings": {
+        "base_url": "https://mt.example.com"
+      }
+    },
+    "format": "plain",
+    "texts": [
+      "Hello",
+      "World"
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://mt.example.com/translate",
+        "headers": {
+          "authorization": "Bearer {{secret.token}}",
+          "content-type": "application/json"
+        },
+        "body": {
+          "texts": [
+            "Hello",
+            "World"
+          ],
+          "source": "en",
+          "target": "de",
+          "format": "plain"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "texts": [
+            "Hallo",
+            "Welt"
+          ]
+        }
+      }
+    }
+  ],
+  "output": {
+    "texts": [
+      "Hallo",
+      "Welt"
+    ]
+  }
+}

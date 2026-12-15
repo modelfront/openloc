@@ -25,9 +25,23 @@ func (b *directBackend) openUpload(ctx context.Context, uploadID string) (db.Cha
 	if b.storage == nil {
 		return db.ChatUpload{}, nil, invalidf("file storage is not available on this server")
 	}
+	row, err := b.getUpload(ctx, uploadID)
+	if err != nil {
+		return db.ChatUpload{}, nil, err
+	}
+	body, err := b.storage.Download(ctx, row.StorageKey)
+	if err != nil {
+		return db.ChatUpload{}, nil, fmt.Errorf("download upload: %w", err)
+	}
+	return row, body, nil
+}
+
+// getUpload returns the row of an upload of the calling user, or errNotFound —
+// the same answer for a foreign, expired or made-up id.
+func (b *directBackend) getUpload(ctx context.Context, uploadID string) (db.ChatUpload, error) {
 	id, err := uuid.Parse(uploadID)
 	if err != nil {
-		return db.ChatUpload{}, nil, errNotFound
+		return db.ChatUpload{}, errNotFound
 	}
 	tenantID, userID := scope(ctx)
 	row, err := b.q.GetChatUpload(ctx, db.GetChatUploadParams{
@@ -35,13 +49,9 @@ func (b *directBackend) openUpload(ctx context.Context, uploadID string) (db.Cha
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return db.ChatUpload{}, nil, errNotFound
+			return db.ChatUpload{}, errNotFound
 		}
-		return db.ChatUpload{}, nil, fmt.Errorf("get upload: %w", err)
+		return db.ChatUpload{}, fmt.Errorf("get upload: %w", err)
 	}
-	body, err := b.storage.Download(ctx, row.StorageKey)
-	if err != nil {
-		return db.ChatUpload{}, nil, fmt.Errorf("download upload: %w", err)
-	}
-	return row, body, nil
+	return row, nil
 }

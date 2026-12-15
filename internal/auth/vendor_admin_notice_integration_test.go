@@ -10,6 +10,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationVendorAdminNotice: when a vendor org makes one of its people
@@ -19,7 +20,7 @@ func TestIntegrationVendorAdminNotice(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router, outbox := testutil.NewTestRouterWithIssues(pool, nil, nil)
+	router, outbox := apptest.NewTestRouterWithNotifications(pool, nil, nil)
 
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	owner := testutil.SeedUser(t, q, client.ID, "owner@client.test", "pass123")

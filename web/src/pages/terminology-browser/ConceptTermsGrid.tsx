@@ -120,7 +120,7 @@ export function ConceptTermsGrid({ concept, editApi, onOpenConcept }: { concept:
                     size="icon-xs"
                     type="button"
                     aria-label="Open in concept view"
-                    title="Open in concept view"
+                    tooltip="Open in concept view"
                     className="shrink-0 text-gray-400 hover:text-primary"
                     onClick={e => { e.stopPropagation(); onOpenConcept(concept.id, t.id) }}
                   >

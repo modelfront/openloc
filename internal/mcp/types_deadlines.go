@@ -22,6 +22,11 @@ type ProjectWorkflowStepSummary struct {
 	// own; empty when none is set. An ai step never has one.
 	Deadline          string                 `json:"deadline"`
 	LanguageDeadlines []StepLanguageDeadline `json:"language_deadlines"`
+	// LanguageScope says which target languages the step runs for: all,
+	// only the ScopeLanguages, or every one except them. A job has no task
+	// for a step that does not run for its language.
+	LanguageScope  string   `json:"language_scope"`
+	ScopeLanguages []string `json:"scope_languages"`
 	// Locked: jobs have reached this step or one after it, so a workflow
 	// edit must keep it in place. ReachedJobs counts the jobs that reached it.
 	Locked      bool `json:"locked"`

@@ -1,0 +1,4 @@
+openloc_get_doc_page read
+openloc_list_docs read
+openloc_search_docs read
+openloc_translate_text write open-world

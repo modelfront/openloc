@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
+	"openloc/internal/planlimit"
 )
 
 // runSoFar is what the earlier attempts of a retried pre-translation filled.
@@ -100,7 +101,7 @@ func (h *Handler) loadRunSoFar(ctx context.Context, p PipelinePayload) runSoFar 
 	if p.JobID == 0 || h.queries == nil || p.EnqueuedAt.IsZero() {
 		return fresh
 	}
-	if !isRetry(ctx) {
+	if !isRetry(ctx) && !p.Waited {
 		h.forgetRunSoFar(p)
 		return fresh
 	}
@@ -157,11 +158,17 @@ func (h *Handler) forgetRunSoFar(p PipelinePayload) {
 // run ends (finishStopped drops the saved outcome), an attempt asynq retries
 // saves what the run has filled, and a final failure drops it and fails the
 // job.
-func (h *Handler) translateFailed(ctx context.Context, p PipelinePayload, prior runSoFar, o pipeline.TranslateOutcome, err error) error {
+func (h *Handler) translateFailed(ctx context.Context, taskType string, p PipelinePayload, prior runSoFar, o pipeline.TranslateOutcome, err error) error {
 	phase := pipeline.PhaseNoun(p.Phases)
 	if st, ok := pipeline.StopRequested(h.queries, p.JobID, err); ok {
 		h.finishStopped(ctx, p, p.FileID, phase, st)
 		return nil
+	}
+	// The run goes on the next day as the same run: what it filled so far
+	// is kept for the History entry of the day that finishes it.
+	if errors.Is(err, planlimit.ErrWaits) {
+		h.saveRunSoFar(p, prior.after(p.Phases, o, err))
+		return h.waitForNextDay(ctx, taskType, p, p.FileID, phase)
 	}
 	if willRetry(ctx, err) {
 		h.saveRunSoFar(p, prior.after(p.Phases, o, err))

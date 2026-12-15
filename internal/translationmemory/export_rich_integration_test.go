@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/tmx"
 )
 
@@ -39,7 +40,7 @@ func TestIntegrationTMExportKeepsInlineTags(t *testing.T) {
 	req := httptest.NewRequest("GET", fmt.Sprintf("/api/tms/%d/export", tm.ID), nil)
 	req.Header.Set("Authorization", testutil.AuthHeaderWithRole(owner.ID, tenant.ID, "owner"))
 	rec := httptest.NewRecorder()
-	testutil.NewTestRouter(pool).ServeHTTP(rec, req)
+	apptest.NewTestRouter(pool).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export: %d %s", rec.Code, rec.Body.String())
 	}

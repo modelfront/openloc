@@ -46,13 +46,18 @@ func NewStorage(endpoint, accessKey, secretKey, bucket string) *Storage {
 	return &Storage{client: client, bucket: bucket}
 }
 
+// Ping reports whether the bucket exists and the store answers.
+func (s *Storage) Ping(ctx context.Context) error {
+	_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)})
+	return err
+}
+
 // EnsureBucket creates the bucket if it doesn't exist.
 func (s *Storage) EnsureBucket(ctx context.Context) error {
-	_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)})
-	if err == nil {
+	if s.Ping(ctx) == nil {
 		return nil
 	}
-	_, err = s.client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(s.bucket)})
+	_, err := s.client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(s.bucket)})
 	return err
 }
 
@@ -85,13 +90,24 @@ func (s *Storage) Put(ctx context.Context, key string, body io.Reader) error {
 // first page would silently under-report, which for a reaper means silently
 // failing to delete.
 func (s *Storage) ListKeys(ctx context.Context, prefix string) ([]string, error) {
+	return s.ListKeysAfter(ctx, prefix, "")
+}
+
+// ListKeysAfter returns every key under prefix that sorts after startAfter
+// (every key when it is empty), following pagination.
+func (s *Storage) ListKeysAfter(ctx context.Context, prefix, startAfter string) ([]string, error) {
 	var keys []string
 	var token *string
+	var after *string
+	if startAfter != "" {
+		after = aws.String(startAfter)
+	}
 	for {
 		out, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 			Bucket:            aws.String(s.bucket),
 			Prefix:            aws.String(prefix),
 			ContinuationToken: token,
+			StartAfter:        after,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("list s3 prefix %q: %w", prefix, err)
@@ -103,6 +119,34 @@ func (s *Storage) ListKeys(ctx context.Context, prefix string) ([]string, error)
 		}
 		if out.NextContinuationToken == nil {
 			return keys, nil
+		}
+		token = out.NextContinuationToken
+	}
+}
+
+// ListFolders returns the folders directly under prefix, each ending in "/",
+// following pagination: a "/" delimiter makes S3 return the common prefixes
+// instead of every key below them.
+func (s *Storage) ListFolders(ctx context.Context, prefix string) ([]string, error) {
+	var folders []string
+	var token *string
+	for {
+		out, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:            aws.String(s.bucket),
+			Prefix:            aws.String(prefix),
+			Delimiter:         aws.String("/"),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list s3 folders under %q: %w", prefix, err)
+		}
+		for _, cp := range out.CommonPrefixes {
+			if cp.Prefix != nil {
+				folders = append(folders, *cp.Prefix)
+			}
+		}
+		if out.NextContinuationToken == nil {
+			return folders, nil
 		}
 		token = out.NextContinuationToken
 	}

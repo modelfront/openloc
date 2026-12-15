@@ -11,6 +11,8 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/parser"
 	"openloc/internal/pipeline"
+	"openloc/internal/ptr"
+	"openloc/internal/workflow"
 )
 
 // JobView is a single job with derived status and translation counts.
@@ -29,6 +31,8 @@ type JobView struct {
 	SourceLanguage string `json:"source_language"`
 	FileName       string `json:"file_name"`
 	FileFormat     string `json:"file_format"`
+	// ProjectArchived: the project is archived, so the editor is read-only.
+	ProjectArchived bool `json:"project_archived"`
 	// FileInlineHTML: the file's strings are HTML (chips); false = plain text.
 	FileInlineHTML bool `json:"file_inline_html"`
 	// FileMultilingual: an Excel file with a column per target language; the
@@ -56,10 +60,13 @@ type JobView struct {
 	CreatedAt       string            `json:"created_at"`
 	UpdatedAt       string            `json:"updated_at"`
 	WorkflowStep    *WorkflowStepInfo `json:"workflow_step,omitempty"`
-	// LastClearStepOrder is the order of the workflow's first human or hybrid
-	// step (0 without one): Clear is offered while the current task's step
+	// LastClearStepOrder is the order of the job's first human or hybrid
+	// step (its first step without one): Clear is offered while the current task's step
 	// order is at or before it. Set on finished workflows too.
 	LastClearStepOrder int32 `json:"last_clear_step_order"`
+	// Resources: which resources the project sets up for the job's language
+	// pair. Set on the single-job read only.
+	Resources *JobResources `json:"resources,omitempty"`
 }
 
 type WorkflowStepInfo struct {
@@ -74,16 +81,32 @@ type WorkflowStepInfo struct {
 	StepOrder    int32  `json:"step_order"`
 	AssignedTo   *int64 `json:"assigned_to,omitempty"`
 	AssigneeName string `json:"assignee_name,omitempty"`
-	Status       string `json:"status"`
-	IsLastStep   bool   `json:"is_last_step"`
+	// VendorOrgID / VendorOrgName: the vendor organization the task is
+	// with. Its people stay private, so AssignedTo is empty then.
+	VendorOrgID   *int64 `json:"vendor_org_id,omitempty"`
+	VendorOrgName string `json:"vendor_org_name,omitempty"`
+	Status        string `json:"status"`
+	IsLastStep    bool   `json:"is_last_step"`
+	// IsFirstStep: this is the job's first step, the first of the project's
+	// steps that runs for its language. Apply TM / MT are offered only in it.
+	IsFirstStep bool `json:"is_first_step"`
 	// IsAiStep is true when the active step carries a QE+APE AI
 	// engine — gates the manager "Re-run AI step" button in the UI.
 	IsAiStep bool `json:"is_ai_step"`
 	// StepType is human / hybrid / ai; an ai step has no
 	// assignee and completes itself.
 	StepType string `json:"step_type"`
-	// Deadline lives on the active assignment. ISO 8601 or null.
+	// Deadline lives on the active assignment. ISO 8601 or null. A vendor's
+	// member reads the date they work to (workflow.DueDateViewer).
 	Deadline *string `json:"deadline"`
+	// VendorDeadline is the vendor's own due date, only for the task's
+	// vendor's admins and project managers.
+	VendorDeadline *string `json:"vendor_deadline,omitempty"`
+	// TaskViewID is the filtered view the task is an initial task of: the
+	// tasks the view created hold its segments, so it has no assignee and
+	// opens read-only for a linguist.
+	TaskViewID *int64 `json:"task_view_id,omitempty"`
+	workflow.VendorAnswerInfo
 }
 
 type SegmentCounts struct {
@@ -213,21 +236,31 @@ func (s *Service) views(ctx context.Context, tenantID int64, project db.Project,
 		logging.Warn(ctx, wfErr, "active workflow steps lookup failed; jobs listed without them", "job-list-workflow-steps-failed", logging.ProjectID(projectID))
 	}
 	wfMap := make(map[int64]*WorkflowStepInfo, len(wfSteps))
+	viewer := workflow.DueDateViewerFrom(ctx)
 	lastClear := make(map[int64]int32, len(wfSteps))
 	for _, ws := range wfSteps {
 		info := &WorkflowStepInfo{
-			ID:         ws.StepAssignmentID,
-			StepName:   ws.StepName,
-			StepOrder:  ws.StepOrder,
-			Status:     ws.Status,
-			AssignedTo: ws.AssignedTo,
-			IsLastStep: ws.IsLastStep,
-			IsAiStep:   ws.IsAiStep,
-			StepType:   ws.StepType,
-			Deadline:   formatOptionalTS(ws.Deadline),
+			ID:          ws.StepAssignmentID,
+			StepName:    ws.StepName,
+			StepOrder:   ws.StepOrder,
+			Status:      ws.Status,
+			AssignedTo:  ws.AssignedTo,
+			IsLastStep:  ws.IsLastStep,
+			IsFirstStep: ws.IsFirstStep,
+			IsAiStep:    ws.IsAiStep,
+			StepType:    ws.StepType,
+			Deadline:    formatOptionalTS(ws.Deadline),
 		}
 		if ws.AssigneeName != nil {
 			info.AssigneeName = *ws.AssigneeName
+		}
+		if ws.VendorOrgID != nil {
+			info.VendorOrgID = ws.VendorOrgID
+			info.VendorOrgName = ptr.Deref(ws.VendorOrgName)
+		}
+		if viewer.SeesVendorAnswer(ws.VendorOrgID) {
+			info.VendorAnswerInfo = workflow.NewVendorAnswerInfo(ws.VendorAnswer, ws.VendorSentAt, ws.VendorProposedDeadline,
+				ptr.Deref(ws.DeclinedByVendorName), ws.VendorDeclineReason)
 		}
 		wfMap[ws.JobID] = info
 		lastClear[ws.JobID] = ws.LastClearStepOrder
@@ -243,6 +276,7 @@ func (s *Service) views(ctx context.Context, tenantID int64, project db.Project,
 			WordCount:        j.WordCount,
 			ProjectID:        project.ID,
 			ProjectName:      project.Name,
+			ProjectArchived:  project.ArchivedAt.Valid,
 			SourceLanguage:   project.SourceLanguage,
 			FileName:         j.FileName,
 			FileFormat:       string(j.FileFormat),
@@ -313,6 +347,7 @@ func (s *Service) Detail(ctx context.Context, tenantID, jobID int64) (JobView, e
 		WordCount:        job.WordCount,
 		ProjectID:        project.ID,
 		ProjectName:      project.Name,
+		ProjectArchived:  project.ArchivedAt.Valid,
 		SourceLanguage:   project.SourceLanguage,
 		FileName:         file.Name,
 		FileFormat:       string(file.Format),
@@ -340,6 +375,12 @@ func (s *Service) Detail(ctx context.Context, tenantID, jobID int64) (JobView, e
 	}
 	view.LastClearStepOrder = lastClear
 
+	resources, err := s.jobResources(ctx, tenantID, project.SettingsProfileID, project.SourceLanguage, job.TargetLanguage)
+	if err != nil {
+		return JobView{}, fmt.Errorf("job resources: %w", err)
+	}
+	view.Resources = &resources
+
 	if job.CurrentStepID != nil {
 		step, err := s.queries.GetCurrentStepForJob(ctx, *job.CurrentStepID)
 		if err == nil {
@@ -348,18 +389,35 @@ func (s *Service) Detail(ctx context.Context, tenantID, jobID int64) (JobView, e
 			if step.AssigneeName != nil {
 				name = *step.AssigneeName
 			}
-			view.WorkflowStep = &WorkflowStepInfo{
-				ID:           step.ID,
-				StepName:     step.StepName,
-				StepOrder:    step.StepOrder,
-				AssignedTo:   step.AssignedTo,
-				AssigneeName: name,
-				Status:       step.Status,
-				IsLastStep:   errors.Is(nextErr, pgx.ErrNoRows),
-				IsAiStep:     step.IsAiStep,
-				StepType:     step.StepType,
-				Deadline:     formatOptionalTS(step.Deadline),
+			assignedTo := step.AssignedTo
+			if workflow.HideVendorPerson(ctx, step.VendorTenantID, step.AssignedTo) {
+				assignedTo, name = nil, ""
 			}
+			view.WorkflowStep = &WorkflowStepInfo{
+				ID:            step.ID,
+				StepName:      step.StepName,
+				StepOrder:     step.StepOrder,
+				AssignedTo:    assignedTo,
+				AssigneeName:  name,
+				VendorOrgID:   step.VendorTenantID,
+				VendorOrgName: step.VendorOrgName,
+				Status:        step.Status,
+				IsLastStep:    errors.Is(nextErr, pgx.ErrNoRows),
+				IsFirstStep:   step.StepOrder == step.FirstStepOrder,
+				IsAiStep:      step.IsAiStep,
+				StepType:      step.StepType,
+			}
+			if step.TaskViewID != 0 {
+				view.WorkflowStep.TaskViewID = &step.TaskViewID
+			}
+			viewer := workflow.DueDateViewerFrom(ctx)
+			if viewer.SeesVendorAnswer(step.VendorTenantID) {
+				view.WorkflowStep.VendorAnswerInfo = workflow.NewVendorAnswerInfo(step.VendorAnswer, step.VendorSentAt, step.VendorProposedDeadline,
+					step.DeclinedByVendorName, step.VendorDeclineReason)
+			}
+			deadline, vendorDeadline := viewer.DueDates(step.VendorTenantID, step.Deadline, step.VendorDeadline)
+			view.WorkflowStep.Deadline = formatOptionalTS(deadline)
+			view.WorkflowStep.VendorDeadline = formatOptionalTS(vendorDeadline)
 		}
 	}
 	return view, nil

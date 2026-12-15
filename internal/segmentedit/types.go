@@ -18,6 +18,9 @@ type SplitRequest struct {
 // order. Each row carries the version the editor read.
 type JoinRequest struct {
 	Rows []JoinRow `json:"rows"`
+	// DryRun runs every check a join makes and writes nothing: the answer
+	// says whether the join would go, and why not.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // JoinRow is one row of a join and the version the editor read.

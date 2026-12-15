@@ -3,12 +3,14 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"strings"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/langcode"
+	"openloc/internal/sheetimport"
 	"openloc/internal/sliceutil"
 	"openloc/internal/terminology"
 )
@@ -141,22 +143,66 @@ func (b *directBackend) RenameTermBase(ctx context.Context, in RenameTermBaseIn)
 	return b.termBaseSummary(ctx, updated)
 }
 
-// termImportFormat picks csv or tbx from the argument, else the file name.
+// termImportFormat picks csv, tbx or xlsx from the argument, else the file name.
 func termImportFormat(format, filename string) (string, error) {
 	switch f := strings.ToLower(strings.TrimSpace(format)); f {
-	case "csv", "tbx":
+	case "csv", "tbx", "xlsx":
 		return f, nil
 	case "":
 	default:
-		return "", invalidf("format must be csv or tbx, got %q", format)
+		return "", invalidf("format must be csv, tbx or xlsx, got %q", format)
 	}
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".csv":
 		return "csv", nil
 	case ".tbx", ".xml":
 		return "tbx", nil
+	case ".xlsx":
+		return "xlsx", nil
 	}
-	return "", invalidf("cannot tell the format of %q from its name; set format to csv or tbx", filename)
+	return "", invalidf("cannot tell the format of %q from its name; set format to csv, tbx or xlsx", filename)
+}
+
+// readSheetUpload reads an attached .xlsx or .csv of at most limit bytes
+// into memory.
+func readSheetUpload(upload db.ChatUpload, body io.Reader, limit int64) ([]byte, error) {
+	tooLarge := invalidf("the file is larger than %d MB; split it into smaller files", limit>>20)
+	if upload.SizeBytes > limit {
+		return nil, tooLarge
+	}
+	content, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read upload: %w", err)
+	}
+	if int64(len(content)) > limit {
+		return nil, tooLarge
+	}
+	return content, nil
+}
+
+func (b *directBackend) PreviewTermsFile(ctx context.Context, in PreviewTermsFileIn) (TermsFilePreview, error) {
+	base, err := b.termBase(ctx, in.TermBaseID)
+	if err != nil {
+		return TermsFilePreview{}, err
+	}
+	upload, body, err := b.openUpload(ctx, in.UploadID)
+	if err != nil {
+		return TermsFilePreview{}, err
+	}
+	defer body.Close()
+	format, ok := sheetimport.Format(upload.Filename)
+	if !ok {
+		return TermsFilePreview{}, invalidf("only .xlsx and .csv files have columns to map; import a TBX file with openloc_import_terms as it is")
+	}
+	content, err := readSheetUpload(upload, body, terminology.MaxSheetImportSize)
+	if err != nil {
+		return TermsFilePreview{}, err
+	}
+	preview, err := b.termService().PreviewSheet(ctx, base, format, content)
+	if err != nil {
+		return TermsFilePreview{}, resourceErr(err, "preview terms file")
+	}
+	return TermsFilePreview{TermBaseID: base.ID, SheetPreview: preview}, nil
 }
 
 func (b *directBackend) ImportTerms(ctx context.Context, in ImportTermsIn) (ImportTermsResult, error) {
@@ -179,8 +225,17 @@ func (b *directBackend) ImportTerms(ctx context.Context, in ImportTermsIn) (Impo
 	}
 
 	var res terminology.ImportResult
-	switch format {
-	case "csv":
+	switch {
+	case format == "xlsx" && in.Mapping == nil:
+		return ImportTermsResult{}, invalidf("an .xlsx file needs a mapping: call openloc_preview_terms_file, " +
+			"show the user what each column will become, and pass the mapping they agree to")
+	case format != "tbx" && in.Mapping != nil:
+		var content []byte
+		if content, err = readSheetUpload(upload, body, terminology.MaxSheetImportSize); err != nil {
+			return ImportTermsResult{}, err
+		}
+		res, err = b.termService().ImportSheet(ctx, base, userID, format, content, *in.Mapping)
+	case format == "csv":
 		if upload.SizeBytes > terminology.MaxCSVImportSize {
 			return ImportTermsResult{}, invalidf("the CSV file is larger than 10 MB; split it or use TBX")
 		}
@@ -191,9 +246,16 @@ func (b *directBackend) ImportTerms(ctx context.Context, in ImportTermsIn) (Impo
 	if err != nil {
 		return ImportTermsResult{}, resourceErr(err, "import terms")
 	}
+	return termImportResult(base.ID, format, res), nil
+}
+
+// termImportResult is the tool's answer for an import: the service's counts
+// and, for an import that wrote rows and then had to stop, its warning.
+func termImportResult(baseID int64, format string, res terminology.ImportResult) ImportTermsResult {
 	return ImportTermsResult{
-		TermBaseID: base.ID, Format: format, Imported: res.Imported, Terms: res.Terms, Skipped: res.Skipped,
-	}, nil
+		TermBaseID: baseID, Format: format, Imported: res.Imported, Terms: res.Terms, Skipped: res.Skipped,
+		Warning: res.Warning,
+	}
 }
 
 func (b *directBackend) ExportTerms(ctx context.Context, in ExportTermsIn) (ResourceExport, error) {

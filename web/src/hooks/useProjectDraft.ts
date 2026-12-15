@@ -158,6 +158,8 @@ export function useProjectDraft({ initialId, buildPayload }: Options) {
     url.searchParams.delete('draft')
     window.history.replaceState(window.history.state, '', url)
     queryClient.invalidateQueries({ queryKey: queryKeys.projects.paginated })
+    // Its creator may have no other project left in the "Created by" options.
+    queryClient.invalidateQueries({ queryKey: queryKeys.projects.creators })
   }, [debounced, queryClient])
 
   return { draftId, state, scheduleSave, scheduleSaveExisting, flushPending, saveNow, ensureDraft, discardDraft, endHydration }

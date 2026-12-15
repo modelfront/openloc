@@ -1,9 +1,10 @@
 import { Node, mergeAttributes, InputRule } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { Transaction, EditorState } from '@tiptap/pm/state'
-import { NodeSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { chipLabel, chipTitle, toLabelAttrs, type TagLabelMode, type RefResolver } from './xliff-tag-label'
+import { chipLabel, chipTitle, toLabelAttrs, type TagLabelAttrs, type TagLabelMode, type RefResolver } from './xliff-tag-label'
+import { chipPlainText } from './xliff-tiptap'
+import { DATA_TOOLTIP } from '@/components/ui/data-tooltip-layer'
 
 /** What the chips need in order to render: how to label, and how to resolve a
  *  cross-reference to its term. Both are display-only. */
@@ -13,6 +14,18 @@ interface ChipRenderState {
 }
 
 const tagLabelPluginKey = new PluginKey<ChipRenderState>('xliffTagLabelMode')
+
+/** A chip's element: its identity as data attributes, not editable, the tag on hover. */
+function chipDom(attrs: TagLabelAttrs): HTMLElement {
+  const dom = document.createElement('span')
+  dom.className = 'xliff-tag'
+  dom.setAttribute('data-tag-type', attrs.tagType)
+  dom.setAttribute('data-tag-id', attrs.tagId ?? '')
+  dom.setAttribute('data-ctype', attrs.ctype ?? '')
+  dom.setAttribute('contenteditable', 'false')
+  dom.setAttribute(DATA_TOOLTIP, chipTitle(attrs))
+  return dom
+}
 
 /** The render state carried by a node's decorations, else the configured default. */
 function renderStateOf(decorations: readonly Decoration[], fallback: ChipRenderState): ChipRenderState {
@@ -25,13 +38,12 @@ function renderStateOf(decorations: readonly Decoration[], fallback: ChipRenderS
 
 /**
  * Custom TipTap node for XLIFF inline tags (bpt, ept, ph, x, g, it).
- * `atom: true` — treated as a single unit; arrow keys skip over it.
+ * `atom: true` — treated as a single unit: an arrow key that reaches it
+ * selects it (ProseMirror's NodeSelection), the next press moves past it.
+ * ProseMirror picks the key's direction, right-to-left text included; a
+ * keydown handler here would have to guess the same direction, and where its
+ * guess differs the caret gets stuck on the tag.
  * `draggable: true` — allows repositioning by drag.
- *
- * Includes a keydown plugin that intercepts ArrowLeft to create a NodeSelection
- * when the cursor is about to move into an atom node. Without this, the browser
- * skips over the atom in the native selection (no visual feedback). ArrowRight
- * already triggers NodeSelection natively in ProseMirror.
  *
  * When a tag is selected (NodeSelection), the .ProseMirror-selectednode CSS
  * class provides a visible outline so the user sees which tag is selected.
@@ -82,6 +94,11 @@ export const XliffTag = Node.create({
     }
   },
 
+  // getText() and the plain-text offsets (lib/pm-offset.ts) read this.
+  renderText({ node }) {
+    return chipPlainText(node.attrs)
+  },
+
   renderHTML({ HTMLAttributes, node }) {
     const attrs = toLabelAttrs(node.attrs)
     return ['span', mergeAttributes(HTMLAttributes, {
@@ -90,7 +107,7 @@ export const XliffTag = Node.create({
       'data-tag-id': attrs.tagId ?? '',
       'data-ctype': attrs.ctype ?? '',
       ...(attrs.refKey ? { 'data-ref-key': attrs.refKey } : {}),
-      title: chipTitle(attrs),
+      [DATA_TOOLTIP]: chipTitle(attrs),
       contenteditable: 'false',
       // Static fallback for serialization / copy-paste. The node view
       // overrides this with the mode-aware label while editing.
@@ -123,13 +140,8 @@ export const XliffTag = Node.create({
       resolveRef: this.options.resolveRef,
     }
     return ({ node, HTMLAttributes, decorations }) => {
-      const dom = document.createElement('span')
       const attrs = toLabelAttrs(node.attrs)
-
-      dom.className = 'xliff-tag'
-      dom.setAttribute('data-tag-type', attrs.tagType)
-      dom.setAttribute('data-tag-id', attrs.tagId ?? '')
-      dom.setAttribute('data-ctype', attrs.ctype ?? '')
+      const dom = chipDom(attrs)
       dom.setAttribute('data-closing', String(Boolean(attrs.closing)))
       if (attrs.originalMarkup) {
         dom.setAttribute('data-original-markup', attrs.originalMarkup)
@@ -140,8 +152,6 @@ export const XliffTag = Node.create({
       if (HTMLAttributes['data-raw-xml']) {
         dom.setAttribute('data-raw-xml', String(HTMLAttributes['data-raw-xml']))
       }
-      dom.setAttribute('contenteditable', 'false')
-      dom.title = chipTitle(attrs)
 
       // The decoration carries the current mode. ProseMirror re-runs update()
       // whenever a node's decorations change, which is what makes the toggle
@@ -268,47 +278,6 @@ export const XliffTag = Node.create({
               )
             })
             return DecorationSet.create(state.doc, decorations)
-          },
-        },
-      }),
-      new Plugin({
-        props: {
-          handleDOMEvents: {
-            keydown(view, event) {
-              if (event.key !== 'ArrowLeft') return false
-
-              const { state } = view
-              const { selection } = state
-              if (!selection.empty) return false
-
-              const from = selection.from
-              const $pos = state.doc.resolve(from)
-              const nodeBefore = $pos.nodeBefore
-
-              // Direct check: node immediately before cursor is an xliffTag
-              if (nodeBefore?.type.name === 'xliffTag') {
-                event.preventDefault()
-                const nodePos = from - nodeBefore.nodeSize
-                view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, nodePos)))
-                return true
-              }
-
-              // Scan check: the browser may skip over the atom when moving left,
-              // landing in the text node before it. Check if there's an xliffTag
-              // at from-1 or from-2 (atom node size is 1 for inline atoms).
-              for (let offset = 1; offset <= 2; offset++) {
-                const checkPos = from - offset
-                if (checkPos < 1) break
-                const node = state.doc.nodeAt(checkPos)
-                if (node?.type.name === 'xliffTag') {
-                  event.preventDefault()
-                  view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, checkPos)))
-                  return true
-                }
-              }
-
-              return false
-            },
           },
         },
       }),

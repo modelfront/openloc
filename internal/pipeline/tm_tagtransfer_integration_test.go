@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/qa"
@@ -101,6 +103,24 @@ func TestIntegrationTMPhase_ExactMatchCarriesTagsToTarget(t *testing.T) {
 			t.Errorf("unexpected tag QA issue on a 100%% match: %+v", is)
 		}
 	}
+
+	// 3) The `tm` history row records the same tagged form, so restoring that
+	//    version from History puts the tags back too.
+	if got := tmHistoryRichText(t, pool, tr.ID); got == nil || *got != *tr.ActiveRichText {
+		t.Errorf("tm history rich_text: want %q (the translation's), got %v", *tr.ActiveRichText, testutil.Show(got))
+	}
+}
+
+// tmHistoryRichText reads the rich_text of the translation's `tm` history row.
+func tmHistoryRichText(t *testing.T, pool *pgxpool.Pool, translationID int64) *string {
+	t.Helper()
+	var rich *string
+	if err := pool.QueryRow(context.Background(), `
+		SELECT rich_text FROM translation_history
+		WHERE translation_id = $1 AND kind = 'tm'`, translationID).Scan(&rich); err != nil {
+		t.Fatalf("read tm history row: %v", err)
+	}
+	return rich
 }
 
 // TestIntegrationTMPhase_UntaggedSourceStaysPlain proves the fix is scoped:
@@ -143,5 +163,8 @@ func TestIntegrationTMPhase_UntaggedSourceStaysPlain(t *testing.T) {
 	}
 	if tr.ActiveRichText != nil && *tr.ActiveRichText != "" {
 		t.Errorf("tag-free segment should not gain rich text, got %q", *tr.ActiveRichText)
+	}
+	if got := tmHistoryRichText(t, pool, tr.ID); got != nil {
+		t.Errorf("tag-free segment's tm history row should have no rich text, got %q", *got)
 	}
 }

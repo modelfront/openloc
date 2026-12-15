@@ -38,6 +38,24 @@ const (
 	maxRPS           = 100
 )
 
+// reservedIDs are ids a new extension may not take: each integration has its own
+// page at /integrations/<id>, and these addresses belong to the built-in
+// providers, their Assistant integrations and the pages beside them.
+var reservedIDs = map[string]bool{
+	"connections": true, "store": true,
+	"openai": true, "openai-assistant": true,
+	"claude": true, "claude-assistant": true,
+	"azure": true, "azure-assistant": true,
+	"gemini": true, "gemini-assistant": true,
+	"langdock": true, "langdock-assistant": true,
+	"deepl": true, "google": true, "libretranslate": true, "mock": true,
+}
+
+// ReservedID reports whether a new extension may not use id. Install checks
+// it; Validate does not, so an extension stored under such an id keeps
+// loading.
+func ReservedID(id string) bool { return reservedIDs[id] }
+
 var (
 	idPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 	hostPattern = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]{1,5})?$`)
@@ -46,6 +64,17 @@ var (
 // ParseManifest decodes and validates manifest.json.
 func ParseManifest(data []byte) (extsdk.Manifest, error) {
 	var m extsdk.Manifest
+	// First only the level, loosely: a manifest for a newer SDK may have
+	// fields this server does not know, and its user needs this reason, not
+	// "not valid".
+	var head struct {
+		SDKLevel int `json:"sdk_level"`
+	}
+	if json.Unmarshal(data, &head) == nil {
+		if err := CheckLevel(head.SDKLevel); err != nil {
+			return m, err
+		}
+	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
@@ -72,6 +101,9 @@ func Validate(m *extsdk.Manifest) error {
 	if m.APIVersion != extsdk.APIVersion {
 		return fmt.Errorf("api_version %d is not supported (this server supports %d)", m.APIVersion, extsdk.APIVersion)
 	}
+	if m.SDKLevel < 0 {
+		return fmt.Errorf("sdk_level must be at least 1, or left out")
+	}
 	if len(m.Description) > 500 {
 		return fmt.Errorf("description must be at most 500 characters")
 	}
@@ -81,7 +113,16 @@ func Validate(m *extsdk.Manifest) error {
 	if err := validateSettings(m.Settings); err != nil {
 		return err
 	}
-	if err := validateHosts(m.AllowedHosts, hasSetting(*m, extsdk.SettingBaseURL)); err != nil {
+	if err := validateConfig(*m); err != nil {
+		return err
+	}
+	if err := validateHosts(m.AllowedHosts, HasSetting(*m, extsdk.SettingBaseURL)); err != nil {
+		return err
+	}
+	if err := validateAuth(*m); err != nil {
+		return err
+	}
+	if err := validateMT(*m); err != nil {
 		return err
 	}
 	if m.Limits.BatchSize == 0 {
@@ -104,11 +145,13 @@ func Validate(m *extsdk.Manifest) error {
 
 func validateCapabilities(caps []string) error {
 	if len(caps) == 0 {
-		return fmt.Errorf("capabilities must list at least one of: qe, ape")
+		return fmt.Errorf("capabilities must list at least one of: qe, ape, cms_connector, mt_engine, ai_engine")
 	}
 	seen := map[string]bool{}
 	for _, c := range caps {
-		if c != extsdk.CapabilityQE && c != extsdk.CapabilityAPE {
+		switch c {
+		case extsdk.CapabilityQE, extsdk.CapabilityAPE, extsdk.CapabilityCMS, extsdk.CapabilityMT, extsdk.CapabilityAI:
+		default:
 			return fmt.Errorf("capability %q is not supported", c)
 		}
 		if seen[c] {
@@ -116,11 +159,70 @@ func validateCapabilities(caps []string) error {
 		}
 		seen[c] = true
 	}
+	// A connector is not an AI vendor: its key and settings live on a
+	// connection, not on the AI providers page.
+	// An MT engine is an engine and nothing else; an AI engine may also
+	// review (qe or ape).
+	for _, c := range []string{extsdk.CapabilityCMS, extsdk.CapabilityMT} {
+		if seen[c] && len(seen) > 1 {
+			return fmt.Errorf("capability %q cannot be combined with another", c)
+		}
+	}
 	return nil
 }
 
-// validateSettings accepts the v1 settings: a secret token, and an optional
-// base_url with a default.
+// validateMT checks the mt section, which only an mt_engine has.
+func validateMT(m extsdk.Manifest) error {
+	if m.MT == nil {
+		return nil
+	}
+	if !HasCapability(m, extsdk.CapabilityMT) {
+		return fmt.Errorf("mt is only for the %q capability", extsdk.CapabilityMT)
+	}
+	if m.MT.Tags != "" && m.MT.Tags != extsdk.TagsXML {
+		return fmt.Errorf("mt.tags must be empty or %q", extsdk.TagsXML)
+	}
+	return validateParams("mt.options", m.MT.Options)
+}
+
+var paramKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// validateParams checks a list of parameter definitions.
+func validateParams(field string, params []extsdk.ParamDef) error {
+	seen := map[string]bool{}
+	for _, p := range params {
+		if !paramKeyPattern.MatchString(p.Key) {
+			return fmt.Errorf("%s: key %q must be 1-40 lowercase letters, digits or underscores", field, p.Key)
+		}
+		if seen[p.Key] {
+			return fmt.Errorf("%s: key %q is listed twice", field, p.Key)
+		}
+		seen[p.Key] = true
+		if strings.TrimSpace(p.Label) == "" {
+			return fmt.Errorf("%s: %q needs a label", field, p.Key)
+		}
+		switch p.Type {
+		case extsdk.ParamNumber, extsdk.ParamInteger, extsdk.ParamBoolean, extsdk.ParamString:
+			if len(p.Options) > 0 {
+				return fmt.Errorf("%s: %q has options but is not an enum", field, p.Key)
+			}
+		case extsdk.ParamEnum:
+			if len(p.Options) == 0 {
+				return fmt.Errorf("%s: enum %q needs options", field, p.Key)
+			}
+		default:
+			return fmt.Errorf("%s: %q has unknown type %q", field, p.Key, p.Type)
+		}
+		if p.Min != nil && p.Max != nil && *p.Min > *p.Max {
+			return fmt.Errorf("%s: %q has min above max", field, p.Key)
+		}
+	}
+	return nil
+}
+
+// validateSettings accepts the v1 settings: a secret token, an optional
+// base_url with a default and an optional secret license_key. A base_url
+// whose source is "deployment" has no default, and then no token is needed.
 func validateSettings(settings []extsdk.Setting) error {
 	seen := map[string]bool{}
 	for _, s := range settings {
@@ -140,16 +242,33 @@ func validateSettings(settings []extsdk.Setting) error {
 			if s.Secret {
 				return fmt.Errorf("setting %q cannot be secret", s.Key)
 			}
+			if s.Source != "" && s.Source != extsdk.SourceDeployment {
+				return fmt.Errorf("setting %q: source must be empty or %q", s.Key, extsdk.SourceDeployment)
+			}
+			if s.Source == extsdk.SourceDeployment && s.Default != "" {
+				return fmt.Errorf("setting %q: a deployment address has no default", s.Key)
+			}
 			if s.Default != "" {
-				if _, err := httpsURL(s.Default); err != nil {
+				if _, err := endpointURL(s.Default, Custom().DevMode); err != nil {
 					return fmt.Errorf("setting %q default: %w", s.Key, err)
 				}
 			}
+		case extsdk.SettingLicenseKey:
+			if !s.Secret {
+				return fmt.Errorf("setting %q must be secret", s.Key)
+			}
+			if s.Default != "" {
+				return fmt.Errorf("setting %q cannot have a default", s.Key)
+			}
 		default:
-			return fmt.Errorf("setting %q is not supported (use %q or %q)", s.Key, extsdk.SettingToken, extsdk.SettingBaseURL)
+			return fmt.Errorf("setting %q is not supported (use %q, %q or %q)", s.Key,
+				extsdk.SettingToken, extsdk.SettingBaseURL, extsdk.SettingLicenseKey)
+		}
+		if s.Source != "" && s.Key != extsdk.SettingBaseURL {
+			return fmt.Errorf("setting %q cannot have a source", s.Key)
 		}
 	}
-	if !seen[extsdk.SettingToken] {
+	if !seen[extsdk.SettingToken] && !deploymentAddress(settings) {
 		return fmt.Errorf("settings must include a secret %q", extsdk.SettingToken)
 	}
 	return nil
@@ -163,14 +282,34 @@ func validateHosts(hosts []string, hasBaseURL bool) error {
 			}
 			continue
 		}
-		if h != strings.ToLower(h) || !hostPattern.MatchString(h) || !strings.Contains(h, ".") {
+		if h != strings.ToLower(h) || !hostPattern.MatchString(h) {
 			return fmt.Errorf("allowed host %q must be a lowercase host name such as api.example.com", h)
+		}
+		// A host without a dot, such as localhost, is for a developer's own
+		// machine: dev mode only.
+		if !strings.Contains(h, ".") && !Custom().DevMode {
+			return fmt.Errorf("allowed host %q has no dot: hosts such as localhost need dev mode (EXTENSION_DEV_MODE=on), which is off on this server", h)
 		}
 	}
 	return nil
 }
 
-func hasSetting(m extsdk.Manifest, key string) bool {
+// deploymentAddress reports whether base_url is the deployment's address.
+func deploymentAddress(settings []extsdk.Setting) bool {
+	for _, s := range settings {
+		if s.Key == extsdk.SettingBaseURL && s.Source == extsdk.SourceDeployment {
+			return true
+		}
+	}
+	return false
+}
+
+// DeploymentAddress reports whether the manifest's base_url is set by the
+// server's deployment (extsdk.SourceDeployment).
+func DeploymentAddress(m extsdk.Manifest) bool { return deploymentAddress(m.Settings) }
+
+// HasSetting reports whether the manifest declares the setting key.
+func HasSetting(m extsdk.Manifest, key string) bool {
 	for _, s := range m.Settings {
 		if s.Key == key {
 			return true

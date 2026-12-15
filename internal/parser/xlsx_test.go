@@ -3,7 +3,6 @@ package parser
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -101,22 +100,21 @@ func TestXLSXParse_MultiTarget(t *testing.T) {
 		t.Errorf("seg[0].Target should be empty for multi-target, got %q", segments[0].Target)
 	}
 
-	// Context should contain metadata
-	var meta xlsxMeta
-	if err := json.Unmarshal([]byte(segments[0].Context), &meta); err != nil {
-		t.Fatalf("parse context: %v", err)
+	sourceCol, targetCols, err := detectLanguageColumns([]string{"en", "fr", "de"})
+	if err != nil {
+		t.Fatalf("detectLanguageColumns: %v", err)
 	}
-	if meta.SourceCol != 0 {
-		t.Errorf("SourceCol = %d, want 0", meta.SourceCol)
+	if sourceCol != 0 {
+		t.Errorf("sourceCol = %d, want 0", sourceCol)
 	}
-	if len(meta.TargetCols) != 2 {
-		t.Errorf("TargetCols count = %d, want 2", len(meta.TargetCols))
+	if len(targetCols) != 2 {
+		t.Errorf("targetCols count = %d, want 2", len(targetCols))
 	}
-	if meta.TargetCols["fr"] != 1 {
-		t.Errorf("TargetCols[fr] = %d, want 1", meta.TargetCols["fr"])
+	if targetCols["fr"] != 1 {
+		t.Errorf("targetCols[fr] = %d, want 1", targetCols["fr"])
 	}
-	if meta.TargetCols["de"] != 2 {
-		t.Errorf("TargetCols[de] = %d, want 2", meta.TargetCols["de"])
+	if targetCols["de"] != 2 {
+		t.Errorf("targetCols[de] = %d, want 2", targetCols["de"])
 	}
 }
 
@@ -165,13 +163,15 @@ func TestXLSXParse_BCP47Headers(t *testing.T) {
 		t.Fatalf("expected 1 segment, got %d", len(segments))
 	}
 
-	var meta xlsxMeta
-	json.Unmarshal([]byte(segments[0].Context), &meta)
-	if _, ok := meta.TargetCols["pt-br"]; !ok {
-		t.Errorf("expected pt-br in target cols, got %v", meta.TargetCols)
+	_, targetCols, err := detectLanguageColumns([]string{"EN-US", "pt-BR", "zh-Hans"})
+	if err != nil {
+		t.Fatalf("detectLanguageColumns: %v", err)
 	}
-	if _, ok := meta.TargetCols["zh-hans"]; !ok {
-		t.Errorf("expected zh-hans in target cols, got %v", meta.TargetCols)
+	if _, ok := targetCols["pt-br"]; !ok {
+		t.Errorf("expected pt-br in target cols, got %v", targetCols)
+	}
+	if _, ok := targetCols["zh-hans"]; !ok {
+		t.Errorf("expected zh-hans in target cols, got %v", targetCols)
 	}
 }
 
@@ -580,21 +580,21 @@ func TestXLSXParse_SourceTextColumn(t *testing.T) {
 	}
 
 	// Should have target columns for fr and de
-	var meta xlsxMeta
-	if err := json.Unmarshal([]byte(segments[0].Context), &meta); err != nil {
-		t.Fatalf("parse context: %v", err)
+	sourceCol, targetCols, err := detectLanguageColumns([]string{"Context", "Source text", "French (France)\nfr-FR", "German (Germany)\nde-DE"})
+	if err != nil {
+		t.Fatalf("detectLanguageColumns: %v", err)
 	}
-	if meta.SourceCol != 1 {
-		t.Errorf("SourceCol = %d, want 1 (Source text column)", meta.SourceCol)
+	if sourceCol != 1 {
+		t.Errorf("sourceCol = %d, want 1 (Source text column)", sourceCol)
 	}
-	if len(meta.TargetCols) != 2 {
-		t.Errorf("TargetCols count = %d, want 2", len(meta.TargetCols))
+	if len(targetCols) != 2 {
+		t.Errorf("targetCols count = %d, want 2", len(targetCols))
 	}
-	if _, ok := meta.TargetCols["fr-fr"]; !ok {
-		t.Errorf("expected fr-fr in target cols, got %v", meta.TargetCols)
+	if _, ok := targetCols["fr-fr"]; !ok {
+		t.Errorf("expected fr-fr in target cols, got %v", targetCols)
 	}
-	if _, ok := meta.TargetCols["de-de"]; !ok {
-		t.Errorf("expected de-de in target cols, got %v", meta.TargetCols)
+	if _, ok := targetCols["de-de"]; !ok {
+		t.Errorf("expected de-de in target cols, got %v", targetCols)
 	}
 }
 

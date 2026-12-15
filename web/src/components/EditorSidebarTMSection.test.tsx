@@ -3,14 +3,15 @@
 // own diff. Rendering is exercised against the real SegmentText, because the
 // highlight is produced there — a stub would make these tests vacuous.
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { EditorSidebarTMSection } from './EditorSidebarTMSection'
 import type { TMMatch } from '../api'
 import { TM_DIFF_TINT } from '../lib/tm-diff'
 import { markTexts } from '../test/text-marks'
-import { formatDateTime } from '../utils'
+import { formatDateTime } from '@/lib/datetime-format'
 import { tmStampText } from '../lib/tm-entry-stamps'
+import { expectTooltip } from '@/test/tooltip'
 
 const SEGMENT_SOURCE = 'Reset your password to continue.'
 
@@ -115,6 +116,51 @@ describe('EditorSidebarTMSection fuzzy-diff highlight', () => {
     renderSection()
     expect(screen.getByText('88%')).toBeTruthy()
     expect(screen.getByText('Demo TM')).toBeTruthy()
+  })
+})
+
+// A pending entry was confirmed in this project but is not final yet: its card
+// says so, and a confirmed entry's card does not.
+describe('EditorSidebarTMSection pending entries', () => {
+  it('marks a pending entry, with the reason in its tooltip and description', async () => {
+    renderSection({ matches: [match({ pending: true }), match({ target_text: 'Bestätigt', percent: 80 })] })
+    const [pendingCard, confirmedCard] = screen.getAllByTestId('tm-match-card')
+    const chip = within(pendingCard).getByTestId('tm-entry-pending')
+    expect(chip).toHaveTextContent('Pending')
+    await expectTooltip(chip, 'not final yet')
+    expect(pendingCard).toHaveAccessibleDescription(expect.stringContaining('not final yet'))
+    expect(within(confirmedCard).queryByTestId('tm-entry-pending')).toBeNull()
+  })
+})
+
+// A match from a TM in the reverse language pair is read the other way
+// round: its card says so, with the penalty that docked it in the tooltip.
+describe('EditorSidebarTMSection reversed entries', () => {
+  it('marks a reversed match, with the reason in its description', () => {
+    renderSection({ matches: [
+      match({ reversed: true, percent: 95, penalties: [{ kind: 'reversed', percent: 5 }] }),
+      match({ target_text: 'Vorwärts', percent: 80 }),
+    ] })
+    const [reversedCard, forwardCard] = screen.getAllByTestId('tm-match-card')
+    expect(within(reversedCard).getByTestId('tm-entry-reversed')).toHaveTextContent('Reversed')
+    expect(reversedCard).toHaveAccessibleDescription(expect.stringContaining('reverse language pair'))
+    expect(reversedCard).toHaveAccessibleDescription(expect.stringContaining('−5% TM in the reverse language pair'))
+    expect(within(forwardCard).queryByTestId('tm-entry-reversed')).toBeNull()
+  })
+})
+
+// A match whose placeables the server swapped for the segment's says so, with
+// the reason in its description; the others carry no such chip.
+describe('EditorSidebarTMSection placeables updated', () => {
+  it('marks a match whose target took the segment placeables', () => {
+    renderSection({ matches: [
+      match({ placeables_replaced: 2, target_text: 'Bestellen Sie 12 Kartons.' }),
+      match({ target_text: 'Unverändert', percent: 80 }),
+    ] })
+    const [updatedCard, plainCard] = screen.getAllByTestId('tm-match-card')
+    expect(within(updatedCard).getByTestId('tm-match-placeables')).toHaveTextContent('Placeables updated')
+    expect(updatedCard).toHaveAccessibleDescription(expect.stringContaining('taken from this segment'))
+    expect(within(plainCard).queryByTestId('tm-match-placeables')).toBeNull()
   })
 })
 
@@ -229,5 +275,29 @@ describe('EditorSidebarTMSection entry stamps', () => {
     const card = screen.getByTestId('tm-match-card')
     const description = document.getElementById(card.getAttribute('aria-describedby') ?? '')
     expect(description?.textContent).toBe(`Created ${tmStampText(match().created_at, match().created_by)}`)
+  })
+})
+
+describe('EditorSidebarTMSection when the lookup fails', () => {
+  const failure = new Error('Translation memory search is unavailable. Try again later.')
+
+  it('shows the server message and a Retry, never "No matches"', async () => {
+    const onRetry = vi.fn()
+    render(
+      <EditorSidebarTMSection
+        matches={[]}
+        fetching={false}
+        stale={false}
+        sourceText={SEGMENT_SOURCE}
+        error={failure}
+        onRetry={onRetry}
+        onInsertMatch={vi.fn()}
+        modKey="⌘"
+      />,
+    )
+    expect(screen.getByText(/Translation memory search is unavailable\. Try again later\./)).toBeTruthy()
+    expect(screen.queryByText('No matches')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(onRetry).toHaveBeenCalledOnce()
   })
 })

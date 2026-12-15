@@ -129,6 +129,7 @@ func (h *SSEHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ended := auth.SessionEnded(r.Context())
 	keepalive := time.NewTicker(httputil.SSEKeepalive)
 	defer keepalive.Stop()
 
@@ -137,6 +138,11 @@ func (h *SSEHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			// Client disconnected. Broker cleanup goroutine handles its
 			// side (closes `events` chan); we just return.
+			return
+
+		case <-ended:
+			// The session ended (removed member, changed password). The
+			// reconnect goes through auth.Middleware, which refuses it.
 			return
 
 		case <-h.draining:

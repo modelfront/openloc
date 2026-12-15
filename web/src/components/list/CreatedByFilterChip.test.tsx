@@ -36,10 +36,19 @@ function renderChip(props: Partial<Parameters<typeof CreatedByFilterChip>[0]> = 
 }
 
 describe('CreatedByFilterChip', () => {
-  it('offers Anyone, Me and each other creator (never the current user twice)', () => {
+  it('draws no icon on All and Me, and a person icon on each other creator', () => {
+    renderChip()
+    expect(screen.getByRole('button', { name: 'All' }).querySelector('svg')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Me' }).querySelector('svg')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ana Ruiz' }).querySelector('svg.lucide-user')).not.toBeNull()
+  })
+
+  it('offers All, Me and each other creator (never the current user twice)', () => {
     renderChip()
 
-    expect(screen.getByText('Anyone')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All' })).toBeInTheDocument()
+    // The idle chip names the no-filter option the same way.
+    expect(screen.getByTestId('filter-created-by')).toHaveTextContent('Created by:All')
     expect(screen.getByText('Me')).toBeInTheDocument()
     // The current user is covered by "Me" — their name isn't repeated.
     expect(screen.queryByText('Me Myself')).toBeNull()
@@ -63,17 +72,17 @@ describe('CreatedByFilterChip', () => {
     renderChip({ options: [{ id: 2, name: 'Ana Ruiz' }] })
 
     expect(screen.queryByText('Me')).toBeNull()
-    expect(screen.getByText('Anyone')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All' })).toBeInTheDocument()
   })
 
-  it('offers only Anyone when nothing in the list has a creator', () => {
+  it('offers only All when nothing in the list has a creator', () => {
     renderChip({ options: [] })
 
-    expect(screen.getByText('Anyone')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All' })).toBeInTheDocument()
     expect(screen.queryByText('Me')).toBeNull()
   })
 
-  it('reports the picked creator id, and null for Anyone', async () => {
+  it('reports the picked creator id, and null for All', async () => {
     const { onChange } = renderChip()
 
     await userEvent.click(screen.getByText('Ana Ruiz'))
@@ -82,7 +91,7 @@ describe('CreatedByFilterChip', () => {
     await userEvent.click(screen.getByText('Me'))
     expect(onChange).toHaveBeenLastCalledWith(ME)
 
-    await userEvent.click(screen.getByText('Anyone'))
+    await userEvent.click(screen.getByRole('button', { name: 'All' }))
     expect(onChange).toHaveBeenLastCalledWith(null)
   })
 
@@ -101,5 +110,62 @@ describe('CreatedByFilterChip', () => {
   it('falls back to #id when the filtered creator is not in the options', () => {
     renderChip({ value: 99, options: [] })
     expect(screen.getByTestId('filter-created-by')).toHaveTextContent('#99')
+  })
+
+  it('offers the groups after Me, labels the chip with the picked group, and reports a pick', async () => {
+    const onGroupChange = vi.fn()
+    renderChip({
+      groups: [{ key: 'team', label: 'Team', icon: null }, { key: 'customers', label: 'Customers', icon: null }],
+      group: 'customers',
+      onGroupChange,
+    })
+
+    expect(screen.getByTestId('filter-created-by')).toHaveTextContent('Customers')
+    const texts = screen.getAllByRole('button').map(b => b.textContent)
+    expect(texts.indexOf('Team')).toBeGreaterThan(texts.indexOf('Me'))
+    expect(texts.indexOf('Ana Ruiz')).toBeGreaterThan(texts.indexOf('Customers'))
+    // All is not shown as picked while a group is.
+    expect(screen.getByRole('button', { name: 'All' }).closest('button')).not.toHaveClass('bg-primary/10')
+
+    await userEvent.click(screen.getByTestId('filter-created-by-team'))
+    expect(onGroupChange).toHaveBeenCalledWith('team')
+  })
+  // The people come from the server's search, so they show as sent; the fixed
+  // options are filtered here, like the options of every other filter chip.
+  it('narrows the fixed options to the typed text and keeps the people the server matched', async () => {
+    const onSearchChange = vi.fn()
+    renderChip({
+      groups: [{ key: 'team', label: 'Team', icon: null }, { key: 'customers', label: 'Customers', icon: null }],
+      onGroupChange: vi.fn(),
+      onSearchChange,
+      options: [{ id: ME, name: 'Me Myself' }, { id: 2, name: 'Rita Requester' }],
+    })
+
+    await userEvent.type(screen.getByTestId('filter-created-by-search'), 'rita')
+    expect(onSearchChange).toHaveBeenLastCalledWith('rita')
+    expect(screen.queryByRole('button', { name: 'All' })).toBeNull()
+    expect(screen.queryByText('Me')).toBeNull()
+    expect(screen.queryByText('Team')).toBeNull()
+    expect(screen.queryByText('Customers')).toBeNull()
+    expect(screen.getByText('Rita Requester')).toBeInTheDocument()
+
+    await userEvent.clear(screen.getByTestId('filter-created-by-search'))
+    await userEvent.type(screen.getByTestId('filter-created-by-search'), 'cust')
+    expect(screen.getByText('Customers')).toBeInTheDocument()
+    expect(screen.queryByText('Team')).toBeNull()
+  })
+
+  it('finds "Me" by the current user\'s own name', async () => {
+    renderChip({ onSearchChange: vi.fn(), options: [{ id: ME, name: 'Me Myself' }] })
+    await userEvent.type(screen.getByTestId('filter-created-by-search'), 'myself')
+    expect(screen.getByText('Me')).toBeInTheDocument()
+    expect(screen.queryByText('No matches')).toBeNull()
+  })
+
+  it('finds "Me" by the current user\'s own email', async () => {
+    renderChip({ onSearchChange: vi.fn(), myEmail: 'me@test.com', options: [{ id: ME, name: 'Me Myself' }] })
+    await userEvent.type(screen.getByTestId('filter-created-by-search'), 'me@test')
+    expect(screen.getByText('Me')).toBeInTheDocument()
+    expect(screen.queryByText('No matches')).toBeNull()
   })
 })

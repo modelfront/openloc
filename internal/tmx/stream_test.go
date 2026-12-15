@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,42 @@ func bigTMX(units int) string {
 	}
 	b.WriteString(`</body></tmx>`)
 	return b.String()
+}
+
+// StreamUnits also gives a target variant whose <seg> is empty, as an entry
+// with no target text; StreamEntries leaves it out. A <tu> with no target
+// variant gives nothing in either.
+func TestStreamUnits_KeepsATargetWithoutText(t *testing.T) {
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4"><header srclang="en"/><body>
+  <tu tuid="1"><tuv xml:lang="en"><seg>Hello</seg></tuv><tuv xml:lang="de"><seg>Hallo</seg></tuv></tu>
+  <tu tuid="2"><tuv xml:lang="en"><seg>Empty</seg></tuv><tuv xml:lang="de"><seg></seg></tuv></tu>
+  <tu tuid="3"><tuv xml:lang="en"><seg>Alone</seg></tuv></tu>
+  <tu tuid="4"><tuv xml:lang="en"><seg>Bye</seg></tuv><tuv xml:lang="de"><seg>Tschüss</seg></tuv></tu>
+</body></tmx>`
+	read := func(stream func(io.Reader, int, func([]Entry) error) error) []string {
+		t.Helper()
+		var got []string
+		err := stream(strings.NewReader(doc), 2, func(batch []Entry) error {
+			if len(batch) > 2 {
+				t.Errorf("a batch of %d, want at most 2", len(batch))
+			}
+			for _, e := range batch {
+				got = append(got, e.TUId+":"+e.SourceText+":"+e.TargetLang+":"+e.TargetText)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got, want := read(StreamUnits), []string{"1:Hello:de:Hallo", "2:Empty:de:", "4:Bye:de:Tschüss"}; !slices.Equal(got, want) {
+		t.Errorf("StreamUnits = %q, want %q", got, want)
+	}
+	if got, want := read(StreamEntries), []string{"1:Hello:de:Hallo", "4:Bye:de:Tschüss"}; !slices.Equal(got, want) {
+		t.Errorf("StreamEntries = %q, want %q", got, want)
+	}
 }
 
 // Entries arrive in batches of at most the batch size, the first one long

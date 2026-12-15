@@ -9,53 +9,25 @@
 import React from 'react'
 import type { TermLookupResult } from '../api'
 import type { SegmentEditorHandle } from './SegmentEditor'
-import { flattenInlineNodes, flattenRichText, hasXliffTags, richTextToTipTapContent } from '../lib/xliff-tiptap'
+import { chipPlainText, flattenInlineNodes, flattenRichText, hasXliffTags, richTextToTipTapContent } from '../lib/xliff-tiptap'
 import { chipLabel, chipTitle, decodeEntities, labelModeFor, toLabelAttrs, type RefResolver } from '../lib/xliff-tag-label'
-import { highlightText, HIGHLIGHT_CLASS } from '../lib/text-highlight'
+import { highlightText, FIND_HIT_CLASS } from '../lib/text-highlight'
 import { termUnderlineClass } from '../lib/term-ranges'
 import { qeChipLabel } from '../lib/qe-chip'
 import { renderRanges, decorationRanges, hasDecorations } from '../lib/segment-decorations'
 import type { Placeable } from '../lib/placeables'
-import type { ChipColor } from '@/components/ui/chip'
-import { escapeRegExp } from '../lib/regex'
+import type { ChipColor, ChipFill } from '@/components/ui/chip'
+import { highlightRegex, type HighlightTerm } from '../lib/regex'
+import { WS_MARKERS } from '../lib/whitespace-markers'
 
 // termUnderlineClass lives in lib/term-ranges.ts with the rest of the matcher;
 // re-exported for consumers that import it from here.
 export { termUnderlineClass }
 
 /** Render text with visible whitespace markers for source/target display. */
-// Whitespace/invisible character markers for the source column (read-only).
-// Each marker preserves the original character in the DOM for correct layout,
-// and overlays a visible symbol via CSS ::after (ws-dot, ws-nbsp, ws-zw classes).
-export const WS_MARKERS: Record<string, { cls: string; keep?: string }> = {
-  ' ':      { cls: 'ws-dot', keep: ' ' },          // regular space — keep for word-wrap
-  '\t':     { cls: 'ws-tab', keep: '\t' },          // tab
-  ' ': { cls: 'ws-nbsp', keep: ' ' },     // non-breaking space
-  '​': { cls: 'ws-zw' },                        // zero-width space
-  '‌': { cls: 'ws-zw' },                        // zero-width non-joiner
-  '‍': { cls: 'ws-zw' },                        // zero-width joiner
-  ' ': { cls: 'ws-dot', keep: ' ' },       // en space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // em space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // thin space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // hair space
-  '　': { cls: 'ws-dot', keep: '　' },       // ideographic space
-  '­': { cls: 'ws-shy' },                        // soft hyphen (¬ traditional symbol)
-  '﻿': { cls: 'ws-zw' },                        // BOM / zero-width no-break space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // medium mathematical space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // figure space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // three-per-em space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // four-per-em space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // six-per-em space
-  ' ': { cls: 'ws-dot', keep: ' ' },       // punctuation space
-  ' ': { cls: 'ws-zw' },                         // line separator
-  ' ': { cls: 'ws-zw' },                         // paragraph separator
-  '᠎': { cls: 'ws-zw' },                         // Mongolian vowel separator
-  '': { cls: 'ws-zw' },                         // form feed
-}
-
 export function WhitespaceText({ text, highlightTerm, terms, target, diffAgainst, changesFrom, search, placeables }: {
   text: string
-  highlightTerm?: string | null
+  highlightTerm?: HighlightTerm | null
   /** CAT-side term underlining. The Find term (highlightTerm) is marked on
    *  top of it. */
   terms?: TermLookupResult[]
@@ -86,10 +58,10 @@ export function WhitespaceText({ text, highlightTerm, terms, target, diffAgainst
   }
   // When highlightTerm is set, we need to apply both whitespace markers AND yellow highlights.
   // Strategy: first split text by highlight matches, then apply whitespace markers within each part.
-  if (highlightTerm?.trim()) {
-    const escaped = escapeRegExp(highlightTerm)
+  const findRegex = highlightRegex(highlightTerm)
+  if (findRegex) {
     // split with capturing group: odd indices are matches, even are non-matches
-    const segments = text.split(new RegExp(`(${escaped})`, 'gi'))
+    const segments = text.split(new RegExp(`(${findRegex.source})`, findRegex.flags))
     const result: React.ReactNode[] = []
     let keyIdx = 0
     for (let si = 0; si < segments.length; si++) {
@@ -97,7 +69,7 @@ export function WhitespaceText({ text, highlightTerm, terms, target, diffAgainst
       if (si % 2 === 1) {
         // Matched text: apply whitespace markers INSIDE a <mark> wrapper
         result.push(
-          <mark key={`m${keyIdx}`} className={HIGHLIGHT_CLASS}>
+          <mark key={`m${keyIdx}`} className={FIND_HIT_CLASS}>
             {renderWhitespace(seg, keyIdx * 1000)}
           </mark>
         )
@@ -126,7 +98,7 @@ function renderWhitespace(text: string, keyOffset: number): React.ReactNode[] {
       // A marker that hides its character names it in data-plain, so the
       // source caret still counts it (lib/source-caret.ts).
       const keep = m.keep ?? ''
-      parts.push(<span key={i} className={m.cls} data-plain={keep === ch ? undefined : ch}>{keep}</span>)
+      parts.push(<span key={i} className={m.cls} data-tooltip={m.name} data-plain={keep === ch ? undefined : ch}>{keep}</span>)
     } else {
       parts.push(ch)
     }
@@ -251,16 +223,19 @@ export function qeChipInfo(t?: {
 
 /**
  * The Match column's TM chip: the percentage, yellow below 100 and green from
- * 100. A TM row without a stored percentage is an exact match.
+ * 100. A TM row without a stored percentage is an exact match. A match a
+ * person has since edited keeps its percentage in an outline chip.
  */
-export function tmMatchChipInfo(percent: number | null | undefined): { label: string; title: string; color: ChipColor } {
+export function tmMatchChipInfo(percent: number | null | undefined, edited = false): { label: string; title: string; color: ChipColor; fill: ChipFill } {
   const p = percent ?? 100
+  const title = p === 101
+    ? '101% — source and both surrounding segments match'
+    : p < 100 ? 'Fuzzy TM match' : 'Exact (100%) TM match'
   return {
     label: `${p}%`,
-    title: p === 101
-      ? '101% — source and both surrounding segments match'
-      : p < 100 ? 'Fuzzy TM match' : 'Exact (100%) TM match',
+    title: edited ? `${title}, edited since` : title,
     color: historyKindColor('tm', p),
+    fill: edited ? 'outline' : 'solid',
   }
 }
 
@@ -312,14 +287,18 @@ export function plainTargetText(editor: Pick<SegmentEditorHandle, 'getText'> | n
 }
 
 /** Serialize the TipTap editor content for saving. Returns plain/HTML text + XLIFF rich text.
- *  A plain-text file's text is always editText: its strings carry no HTML. */
+ *  A plain-text file's text is always editText: its strings carry no HTML.
+ *  On a tag-only row (no source text) editText is the stored rich text until
+ *  the editor first reports, so its plain text is read from the editor. */
 export function serializeEditor(
   editor: SegmentEditorHandle | null,
   editText: string,
   plainText = false,
+  tagOnly = false,
 ): { text: string; richText: string | undefined } {
   const html = editor?.getHTML() ?? ''
-  const text = !plainText && hasHTMLFormatting(html) ? stripOuterP(html) : editText
+  const plain = tagOnly && editor && hasXliffTags(editText) ? editor.getText() : editText
+  const text = !plainText && hasHTMLFormatting(html) ? stripOuterP(html) : plain
   const richText = editor?.getRichText() ?? undefined
   return { text, richText }
 }
@@ -332,7 +311,7 @@ export function serializeEditor(
  *  contribute a newline), then each text node paints the ranges that intersect
  *  its window. A term straddling a chip underlines both halves as ONE
  *  occurrence. This is why decoration is range-based. */
-export function RichSourceText({ richText, showWhitespace, resolveRef, terms, target, diffAgainst, changesFrom, search, placeables }: {
+export function RichSourceText({ richText, showWhitespace, resolveRef, terms, target, diffAgainst, changesFrom, search, placeables, highlightTerm }: {
   richText: string
   showWhitespace?: boolean
   /** Resolves a cross-reference chip to the term it renders. */
@@ -350,13 +329,16 @@ export function RichSourceText({ richText, showWhitespace, resolveRef, terms, ta
   search?: RegExp | null
   /** Placeables to underline, found in the flattened text. */
   placeables?: readonly Placeable[]
+  /** The Find / Concordance term, marked yellow over the flattened text, so a
+   *  hit a chip splits is marked on both sides. */
+  highlightTerm?: HighlightTerm | null
 }) {
   const doc = richTextToTipTapContent(richText)
   const nodes = doc.content?.[0]?.content || []
   // Flatten to the plain text the user reads, remembering where each node
   // starts so per-node rendering can window the shared ranges.
   const { flat, offsets: nodeOffsets } = flattenInlineNodes(nodes)
-  const ranges = decorationRanges(flat, { terms, target, diffAgainst, changesFrom, search, placeables })
+  const ranges = decorationRanges(flat, { terms, target, diffAgainst, changesFrom, search, placeables, highlightTerm })
   // Each text node is one render window; a removed-text ghost belongs to the
   // last window starting at or before it (see RangeWindow).
   const textNodes = nodes.flatMap((node, i) => (node.type === 'text' ? [i] : []))
@@ -376,15 +358,16 @@ export function RichSourceText({ richText, showWhitespace, resolveRef, terms, ta
           return <span key={i}>{node.text}</span>
         }
         if (node.type === 'hardBreak') {
-          // Line breaks (from imported <br> or saved
-          // <x ctype="lb"/> markers) parse to hardBreak nodes. Render a
-          // visible ¶ + <br/> when the whitespace toggle is on, just a
-          // <br/> otherwise — matches the editor-side behavior and the
-          // read-only WhitespaceText component's \n handling.
-          if (showWhitespace) {
-            return <span key={i}><span className="ws-pilcrow" aria-hidden="true">¶</span><br /></span>
-          }
-          return <br key={i} />
+          // A line break typed into the text renders a visible ¶ + <br/>
+          // when the whitespace toggle is on, just a <br/> otherwise —
+          // matches the editor-side behavior and the read-only
+          // WhitespaceText component's \n handling.
+          return (
+            <span key={i}>
+              {showWhitespace && <span className="ws-pilcrow" aria-hidden="true">¶</span>}
+              <br />
+            </span>
+          )
         }
         if (node.type === 'xliffTag') {
           // Labels are derived here rather than stored on the node, and the
@@ -403,7 +386,8 @@ export function RichSourceText({ richText, showWhitespace, resolveRef, terms, ta
               data-tag-type={attrs.tagType}
               data-tag-id={attrs.tagId}
               data-ctype={attrs.ctype}
-              title={chipTitle(attrs)}
+              data-plain={chipPlainText(node.attrs) || undefined}
+              data-tooltip={chipTitle(attrs)}
             >
               {chipLabel(attrs, labelModeFor(showWhitespace), resolveRef)}
             </span>
@@ -427,7 +411,7 @@ export function HighlightedSource({ text, terms, target, diffAgainst, changesFro
   search?: RegExp | null
   placeables?: readonly Placeable[]
   /** The Find term, marked along with the other decorations. */
-  highlightTerm?: string | null
+  highlightTerm?: HighlightTerm | null
 }) {
   const ranges = decorationRanges(text, { terms, target, diffAgainst, changesFrom, search, placeables, highlightTerm })
   if (!ranges.length) return <>{text}</>
@@ -454,7 +438,7 @@ export { hasXliffTags }
 //   3. terms, diffAgainst, changesFrom and/or search present → range
 //      decorations (term underlines, TM fuzzy diff, history track changes,
 //      search hits)
-//   4. highlightTerm (Find / Concordance search hit) → wrap in yellow <mark>
+//   4. highlightTerm (Find / Concordance search hit) alone → wrap in yellow <mark>
 //   5. plain text
 //
 // All five are layered so callers pick what they need:
@@ -467,17 +451,14 @@ export { hasXliffTags }
 //
 // Range decorations (lib/segment-decorations.tsx) ride every path: they are
 // offset ranges over the flattened plain text, painted per text node, so chips
-// and whitespace markers keep them.
-//
-// `highlightTerm` is the exception: its offsets are computed
-// against `text`, which is NOT what the chip renderer displays (placeholders
-// are stripped from the flattened text), so it is dropped on paths 1–2's rich
-// branch. Chips win over it. `search` is the range-based search highlight and
-// survives chips.
+// and whitespace markers keep them. `highlightTerm` joins them on path 1, and
+// on paths 2–3 when another decoration is present: matched against the
+// flattened text the reader sees, so a hit split by a chip is marked on both
+// sides, as a yellow <span>. Without chips or other decorations it is a <mark>.
 export interface SegmentTextProps {
   text: string
   richText?: string | null
-  highlightTerm?: string | null
+  highlightTerm?: HighlightTerm | null
   terms?: TermLookupResult[]
   /** Current target text — enables green/red term verdicts (editor path).
    *  Omit in read-only panes for neutral underlines. */
@@ -502,15 +483,14 @@ export interface SegmentTextProps {
 
 export function SegmentText({ text, richText, highlightTerm, terms, target, diffAgainst, changesFrom, search, placeables, showWhitespace, resolveRef }: SegmentTextProps) {
   // Path 1: rich text with actual tags wins — chips render, and term
-  // underlines, the fuzzy diff and `search` compose; `highlightTerm` is dropped
-  // here (see note above).
+  // underlines, the fuzzy diff, `search` and `highlightTerm` compose over them.
   // Chip detection is structural — only routes through
   // the chip parser when `richText` is populated. Plain text bodies are
   // never auto-promoted to chips. The
   // Go-side parsers populate `richText` at import time when they detect
   // HTML inline tags.
   if (richText && hasXliffTags(richText)) {
-    return <RichSourceText richText={richText} showWhitespace={showWhitespace} resolveRef={resolveRef} terms={terms} target={target} diffAgainst={diffAgainst} changesFrom={changesFrom} search={search} placeables={placeables} />
+    return <RichSourceText richText={richText} showWhitespace={showWhitespace} resolveRef={resolveRef} terms={terms} target={target} diffAgainst={diffAgainst} changesFrom={changesFrom} search={search} placeables={placeables} highlightTerm={highlightTerm} />
   }
   // Path 2: whitespace markers. Term underlines, the other decorations and the
   // Find term all compose with the markers via WhitespaceText.

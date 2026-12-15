@@ -12,6 +12,7 @@ import { QARegexRuleDialog } from './QARegexRuleDialog'
 import { QARuleSeverityToggle } from './QARuleSeverityToggle'
 import { Button } from '@/components/ui/button'
 import { DeleteButton } from '@/components/ui/delete-button'
+import { TruncatedText } from '@/components/ui/truncated-text'
 import { hoverActionClass } from '@/components/list/hover-action'
 
 type EditTarget = { id: number; severity: string; enabled: boolean; config: RegexRuleConfig }
@@ -60,30 +61,34 @@ export function QARegexRules({ profileId, rules }: { profileId: number; rules: Q
         {regexRules.map(rule => (
           <div
             key={rule.id}
-            className="px-4 py-3 flex items-center gap-4 cursor-pointer hover:bg-muted transition-colors"
+            className="px-4 py-3 flex items-center gap-4 max-md:flex-wrap cursor-pointer hover:bg-muted transition-colors"
             onClick={() => setDialog({ rule })}
             data-testid={`regex-rule-${rule.id}`}
           >
-            <div className="min-w-0 flex-1">
-              <div className={`text-base font-medium truncate ${rule.enabled ? 'text-gray-900 dark:text-gray-100' : 'text-gray-400 dark:text-gray-500'}`}>
+            {/* On a phone the name and pattern take their own line, the controls the next. */}
+            <div className="min-w-0 flex-1 max-md:basis-full">
+              <TruncatedText className={`block text-base font-medium ${rule.enabled ? 'text-gray-900 dark:text-gray-100' : 'text-gray-400 dark:text-gray-500'}`}>
                 {rule.config.name}
-              </div>
-              <div className="text-sm text-gray-400 dark:text-gray-500 truncate">
-                {regexModeLabel(rule.config.mode)}
-                {' · '}
-                <code className="font-mono">{rule.config.pattern}</code>
-                {' · '}
-                {rule.config.target_languages.length ? rule.config.target_languages.map(l => l.toUpperCase()).join(', ') : 'All languages'}
-              </div>
+              </TruncatedText>
+              <TruncatedText className="block text-sm text-gray-400 dark:text-gray-500">
+                {/* One span, so the tooltip shows it as one line of text. */}
+                <span>
+                  {regexModeLabel(rule.config.mode)}
+                  {' · '}
+                  <code className="font-mono">{rule.config.pattern}</code>
+                  {' · '}
+                  {rule.config.target_languages.length ? rule.config.target_languages.map(l => l.toUpperCase()).join(', ') : 'All languages'}
+                </span>
+              </TruncatedText>
             </div>
             {/* The row opens the rule; its own controls must not. */}
-            <div className="flex items-center gap-4" onClick={e => e.stopPropagation()}>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2" onClick={e => e.stopPropagation()}>
               <QARuleSeverityToggle
                 enabled={rule.enabled}
                 severity={rule.severity}
                 onChange={next => severityMut.mutate({ rule, ...next })}
               />
-              <Button variant="ghost" size="icon-xs" className={hoverActionClass('muted')} title="Edit" aria-label={`Edit ${rule.config.name}`} onClick={() => setDialog({ rule })}>
+              <Button variant="ghost" size="icon-xs" className={hoverActionClass('muted')} tooltip="Edit" aria-label={`Edit ${rule.config.name}`} onClick={() => setDialog({ rule })}>
                 <Pencil className="size-4" />
               </Button>
               <DeleteButton aria-label={`Delete ${rule.config.name}`} onClick={() => setDeleteTarget(rule)} />

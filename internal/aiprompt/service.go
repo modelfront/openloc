@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/ptr"
 	"openloc/internal/segmentprompt"
 )
 
@@ -31,6 +32,9 @@ type Input struct {
 	// LanguageAdditions is the full set, in the order the author arranged them
 	// (replace-all — see DeleteAIPromptLanguageAdditions).
 	LanguageAdditions []LanguageAddition
+	// Context is the document context and TM-match count. Zero values mean
+	// the defaults (see segmentprompt.Context.Normalize).
+	Context segmentprompt.Context
 }
 
 // LanguageAddition is extra instruction text that applies only to jobs into
@@ -60,19 +64,28 @@ func Validate(in *Input) error {
 	if !in.OutStatus && !in.OutText && !in.OutNote && !in.OutComments {
 		return invalid("at least one output format is required")
 	}
-	in.SegmentContext = normalizeSegmentContext(in.SegmentContext)
+	in.SegmentContext = normalizeSegmentContext(ModeForFlags(in.OutStatus, in.OutText, in.OutComments), in.SegmentContext)
+	ctx, err := in.Context.Normalize()
+	if err != nil {
+		return invalid(err.Error())
+	}
+	in.Context = ctx
 	return validateLanguageAdditions(in)
 }
 
-// normalizeSegmentContext keeps only recognised keys, in canonical order.
+// normalizeSegmentContext keeps only recognised keys the mode offers, in
+// canonical order.
 //
 // Dropped rather than rejected: the set is a UI convenience, and a client
 // sending a retired key should still be able to save. A key the generator does not understand would
 // reach the model as nothing at all, so storing it would only make the prompt
 // page lie about what gets sent.
-func normalizeSegmentContext(keys []string) []string {
+func normalizeSegmentContext(mode string, keys []string) []string {
 	out := make([]string, 0, len(keys))
 	for _, known := range segmentprompt.Optional {
+		if !segmentprompt.Offered(mode, known) {
+			continue
+		}
 		for _, k := range keys {
 			if strings.TrimSpace(k) == known {
 				out = append(out, known)
@@ -138,14 +151,17 @@ func Create(ctx context.Context, q db.Querier, tenantID int64, in Input) (db.AiP
 		return db.AiPrompt{}, err
 	}
 	prompt, err := q.CreateAIPrompt(ctx, db.CreateAIPromptParams{
-		TenantID:       tenantID,
-		Name:           in.Name,
-		PromptText:     in.PromptText,
-		OutStatus:      in.OutStatus,
-		OutText:        in.OutText,
-		OutNote:        in.OutNote,
-		OutComments:    in.OutComments,
-		SegmentContext: in.SegmentContext,
+		TenantID:        tenantID,
+		Name:            in.Name,
+		PromptText:      in.PromptText,
+		OutStatus:       in.OutStatus,
+		OutText:         in.OutText,
+		OutNote:         in.OutNote,
+		OutComments:     in.OutComments,
+		SegmentContext:  in.SegmentContext,
+		DocumentContext: &in.Context.Mode,
+		NeighborCount:   ptr.To(int32(in.Context.NeighborCount)),
+		TmMatchLimit:    ptr.To(int32(in.Context.TMMatchLimit)),
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -168,15 +184,18 @@ func Create(ctx context.Context, q db.Querier, tenantID int64, in Input) (db.AiP
 // text.
 func Update(ctx context.Context, q db.Querier, tenantID, id int64, in Input) (db.AiPrompt, error) {
 	prompt, err := q.UpdateAIPrompt(ctx, db.UpdateAIPromptParams{
-		ID:             id,
-		TenantID:       tenantID,
-		Name:           in.Name,
-		PromptText:     in.PromptText,
-		OutStatus:      in.OutStatus,
-		OutText:        in.OutText,
-		OutNote:        in.OutNote,
-		OutComments:    in.OutComments,
-		SegmentContext: in.SegmentContext,
+		ID:              id,
+		TenantID:        tenantID,
+		Name:            in.Name,
+		PromptText:      in.PromptText,
+		OutStatus:       in.OutStatus,
+		OutText:         in.OutText,
+		OutNote:         in.OutNote,
+		OutComments:     in.OutComments,
+		SegmentContext:  in.SegmentContext,
+		DocumentContext: in.Context.Mode,
+		NeighborCount:   int32(in.Context.NeighborCount),
+		TmMatchLimit:    int32(in.Context.TMMatchLimit),
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -273,4 +292,13 @@ func Delete(ctx context.Context, q db.Querier, tenantID, id int64) error {
 		return err
 	}
 	return q.DeleteAIPrompt(ctx, db.DeleteAIPromptParams{ID: id, TenantID: tenantID})
+}
+
+// ContextOf is a stored prompt's document-context settings.
+func ContextOf(p db.AiPrompt) segmentprompt.Context {
+	return segmentprompt.Context{
+		Mode:          p.DocumentContext,
+		NeighborCount: int(p.NeighborCount),
+		TMMatchLimit:  int(p.TmMatchLimit),
+	}
 }

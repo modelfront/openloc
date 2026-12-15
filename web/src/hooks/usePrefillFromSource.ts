@@ -6,7 +6,7 @@ import { projectSettingsToValues } from '../lib/settings-values'
 import { choicesToMap } from './useFilterProfiles'
 import { isPretranslateOnly, workflowDefinitionStepsToDrafts, workflowStepsFromApi } from '../lib/workflow-steps'
 import type { SettingsValues } from '../components/SettingsEditor'
-import { DEFAULT_AUTO_COMPLETE, DEFAULT_PENALTY_PCT, toLinguistTerms, toTMLookupOrder } from '@/lib/settings-values'
+import { DEFAULT_AUTO_COMPLETE, DEFAULT_PENALTY_PCT, DEFAULT_REVERSE_PENALTY_PCT, toLinguistTerms, toTMLookupOrder } from '@/lib/settings-values'
 import { errorText } from '@/lib/error-text'
 import { isAnyLanguageDefault } from './useSegmentationProfiles'
 
@@ -23,10 +23,10 @@ interface PrefillCallbacks {
   currentSettings: () => SettingsValues
   // source is undefined when it can't be derived unambiguously (template path).
   applyLanguages: (source: string | undefined, targets: string[]) => void
-  /** The source's project name, domain and customer. */
-  applyMetadata: (meta: { name: string; domain: string | null; customerId: number | null }) => void
+  /** The source's project name and customer. */
+  applyMetadata: (meta: { name: string; customerId: number | null }) => void
   /** A resumed draft (?draft=) also brings its metadata back — name, customer,
-   *  deadline, domain — which no other prefill touches. Called after the
+   *  deadline — which no other prefill touches. Called after the
    *  languages and settings have been applied. */
   applyDraft?: (project: Project) => void
 }
@@ -34,8 +34,8 @@ interface PrefillCallbacks {
 // "Start from" state for the New Project page: an optional template OR an
 // existing project whose settings seed the form. Mutually exclusive — picking
 // one clears the other. Deep-linkable via ?fromTemplate=ID / ?fromProject=ID
-// (the project list's Duplicate action and the project page's "Use as
-// template" button use the latter). Everything is an ephemeral prefill except
+// (the Duplicate action on the project list and the project page uses the
+// latter). Everything is an ephemeral prefill except
 // the template, whose id is sent at create time so the backend applies +
 // stamps it.
 //
@@ -114,10 +114,13 @@ export function usePrefillFromSource(cb: PrefillCallbacks) {
         fuzzyThreshold: t.fuzzy_threshold,
         sublanguagePenaltyPct: t.sublanguage_penalty_pct ?? DEFAULT_PENALTY_PCT,
         nearExactPenaltyPct: t.near_exact_penalty_pct ?? DEFAULT_PENALTY_PCT,
+        reversePenaltyPct: t.reverse_penalty_pct ?? DEFAULT_REVERSE_PENALTY_PCT,
         tmLookupOrder: toTMLookupOrder(t.tm_lookup_order),
         mtOnUpload: t.mt_on_upload,
         tmOnUpload: t.tm_on_upload,
         autoComplete: t.auto_complete ?? DEFAULT_AUTO_COMPLETE,
+        tmSaveAutoApproved: t.tm_save_auto_approved ?? false,
+        analysisBands: t.analysis_bands ?? null,
         filterProfileIds: choicesToMap(t.filter_profiles),
         linguistTerms: toLinguistTerms(t.linguist_terms),
         qaProfileId: t.qa_profile_id ?? null,
@@ -147,7 +150,7 @@ export function usePrefillFromSource(cb: PrefillCallbacks) {
         })),
         workflowSteps: workflowStepsFromApi(detail.workflow_steps ?? []),
       })
-      c.applyMetadata({ name: t.project_name ?? '', domain: t.domain ?? null, customerId: t.customer_id ?? null })
+      c.applyMetadata({ name: t.project_name ?? '', customerId: t.customer_id ?? null })
       setWorkflowId(t.workflow_id ? String(t.workflow_id) : '')
     } catch (err) {
       if (seq !== reqSeq.current) return
@@ -175,7 +178,7 @@ export function usePrefillFromSource(cb: PrefillCallbacks) {
     }
     try {
       // Copy what a template would (languages + the settings profile + the
-      // four assignment lists) plus the project's name, domain and customer.
+      // four assignment lists) plus the project's name and customer.
       // Status, deadline and files stay per-project.
       const settings = await getProjectSettings(Number(id))
       if (seq !== reqSeq.current) return
@@ -183,8 +186,12 @@ export function usePrefillFromSource(cb: PrefillCallbacks) {
       setFromProjectName(project.name)
       // Unlike templates, a project has exact languages — no derivation.
       c.applyLanguages(project.source_language, project.target_languages)
-      c.applyMetadata({ name: project.name, domain: project.domain ?? null, customerId: project.customer_id ?? null })
-      c.applySettings(projectSettingsToValues(settings, c.termBases))
+      c.applyMetadata({ name: project.name, customerId: project.customer_id ?? null })
+      const values = projectSettingsToValues(settings, c.termBases)
+      // The form has no control for the languages a step runs for, so the
+      // copy starts with every step running for all of them.
+      const workflowSteps = values.workflowSteps.map(s => ({ ...s, language_scope: undefined, scope_languages: undefined }))
+      c.applySettings({ ...values, workflowSteps })
       setWorkflowId(project.workflow_id ? String(project.workflow_id) : '')
     } catch (err) {
       if (seq !== reqSeq.current) return
@@ -240,7 +247,7 @@ export function usePrefillFromSource(cb: PrefillCallbacks) {
     }
   }
 
-  // Deep links from the Duplicate / "Use as template" actions and the draft
+  // Deep links from the Duplicate action and the draft
   // resume: apply once, as soon as the resource queries the prefill depends
   // on have loaded.
   const appliedDeepLink = useRef(false)

@@ -44,3 +44,10 @@ func TestStoppedStepLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitingStepLabel_TestOrgWaitsForTheMonth(t *testing.T) {
+	got := WaitingStepLabel(PhaseQEAPE, RunState{}, true)
+	if !strings.HasPrefix(got, WaitingStepPrefix) || !strings.Contains(got, "next month") || strings.Contains(got, "next day") {
+		t.Fatalf("label = %q; want a wait for the next month", got)
+	}
+}

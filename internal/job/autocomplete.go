@@ -26,5 +26,5 @@ func (s *Service) reevaluateAutoComplete(ctx context.Context, fileID int64) {
 	if err != nil {
 		return
 	}
-	project.Reevaluate(ctx, s.queries, tenantID, file.ProjectID)
+	project.Reevaluate(ctx, s.pool, tenantID, file.ProjectID)
 }

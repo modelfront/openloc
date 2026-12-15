@@ -255,6 +255,9 @@ components:
       - mode
       - prompt_text
       - segment_context
+      - document_context
+      - neighbor_count
+      - tm_match_limit
       - language_additions
       - built_in
       - created_at
@@ -283,6 +286,28 @@ components:
           items:
             type: string
           description: Context sent with each segment.
+        document_context: &id_doc_context
+          type: string
+          enum:
+          - none
+          - neighbors
+          - file
+          description: 'Read-only context sent with every request: none, the
+            segments around the batch (neighbors), or every segment of the file
+            (file). A file too large to send whole is sent in sections, each
+            request with the section it sits in.'
+        neighbor_count: &id_neighbor_count
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: For neighbors, how many segments before and after the
+            batch.
+        tm_match_limit: &id_tm_match_limit
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: How many TM matches each segment carries when
+            segment_context includes tm_match.
         language_additions:
           type: array
           items: &id004
@@ -322,6 +347,9 @@ components:
           type: array
           items:
             type: string
+        document_context: *id_doc_context
+        neighbor_count: *id_neighbor_count
+        tm_match_limit: *id_tm_match_limit
         language_additions:
           type: array
           items: *id004
@@ -333,7 +361,6 @@ components:
       - token_id
       - model
       - system_prompt_id
-      - bad_output_action
       properties:
         source_language:
           type: string
@@ -351,9 +378,6 @@ components:
         system_prompt_id:
           type: integer
           format: int64
-          nullable: true
-        bad_output_action:
-          type: string
           nullable: true
     AIEngine:
       type: object
@@ -414,9 +438,6 @@ components:
           type: integer
           format: int64
           description: Required for an LLM connection.
-        bad_output_action:
-          type: string
-          description: What to do when the LLM answer is unusable; required for an LLM connection.
         settings:
           type: object
           description: Provider settings, for example temperature.

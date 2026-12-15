@@ -8,19 +8,21 @@ import sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 // per user, so a linguist restyling their own UI needs no elevated role.
 // They are still requireWrite, so a read-only token can't change them and
 // the chat asks for confirmation first.
-func registerTheme(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
-		name:  toolGetAppearance,
-		title: "Get appearance settings",
+func registerTheme(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
+		name:   toolGetAppearance,
+		vendor: vendorOwn,
+		title:  "Get appearance settings",
 		description: "Read the caller's own theme: which palette is active in light and dark " +
 			"mode, their custom palettes, and every built-in palette with its colours. " +
 			"Call this FIRST when asked to change or derive a theme — the built-in " +
 			"anchors let you build on an existing look instead of guessing colours.",
 	}, b.GetAppearance)
 
-	addTool(s, srv, managerTier, toolSpec{
-		name:  toolUpsertPalette,
-		title: "Save custom color palette",
+	addTool(s, srv, tr, toolSpec{
+		name:   toolUpsertPalette,
+		vendor: vendorOwn,
+		title:  "Save custom color palette",
 		description: "Create or replace one of the caller's own custom palettes. Give all 7 " +
 			"colour roles as #rrggbb hex; reusing an existing custom id replaces that " +
 			"palette wholesale. Make text and muted clearly readable against bg, and " +
@@ -29,18 +31,20 @@ func registerTheme(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite: true,
 	}, b.UpsertCustomPalette)
 
-	addTool(s, srv, managerTier, toolSpec{
-		name:  toolSetActivePalette,
-		title: "Set active color palette",
+	addTool(s, srv, tr, toolSpec{
+		name:   toolSetActivePalette,
+		vendor: vendorOwn,
+		title:  "Set active color palette",
 		description: "Switch which palette is live for the caller, per mode. Pass light_palette, " +
 			"dark_palette, or both; omit a mode to leave it alone. The id must be a " +
-			"built-in or one of the caller's own palettes for that same mode.",
+			"built-in or one of the caller's own palettes for that same mode, not an event theme.",
 		requireWrite: true,
 	}, b.SetActivePalette)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
-		name:  toolDeleteCustomPalette,
-		title: "Delete custom color palette",
+	addGuardedTool(s, srv, tr, toolSpec{
+		name:   toolDeleteCustomPalette,
+		vendor: vendorOwn,
+		title:  "Delete custom color palette",
 		description: "Delete one of the caller's custom palettes. Built-ins cannot be deleted. " +
 			"If the palette is currently live, the mode falls back to its default. " +
 			"The colours are not recoverable. Two calls: the first returns a preview, " +

@@ -64,3 +64,14 @@ export const controlFrameClasses = [
   controlInvalidClasses,
   controlDisabledClasses,
 ].join(' ')
+
+/**
+ * `controlFrameClasses` with no focus ring: for a field the page focuses for
+ * the user (the issue reply box after Reply), where the caret shows where
+ * typing goes. Invalid and disabled stay.
+ */
+export const controlFrameNoFocusClasses = [
+  controlBoxClasses,
+  controlInvalidClasses,
+  controlDisabledClasses,
+].join(' ')

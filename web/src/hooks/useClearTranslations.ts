@@ -61,7 +61,6 @@ export function useClearProjectTranslations(projectId: number) {
       })
       queryClient.invalidateQueries({ queryKey: queryKeys.jobs.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: queryKeys.files.byProject(projectId) })
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectAnalysis.v2(projectId) })
       // The clear dropped the AI comments of every row it touched; neither
       // key starts with 'job', so the sweep above misses both.
       queryClient.invalidateQueries({ queryKey: queryKeys.comments.all })

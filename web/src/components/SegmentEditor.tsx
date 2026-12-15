@@ -1,4 +1,4 @@
-import { useEffect, useRef, forwardRef } from 'react'
+import { useEffect, useRef, useState, forwardRef } from 'react'
 import { Extension } from '@tiptap/core'
 import RichTextCellEditor, { type RichTextCellEditorHandle } from './RichTextCellEditor'
 import type { SpellFixActions } from '../lib/spellcheck-scope'
@@ -6,6 +6,10 @@ import type { RefResolver } from '../lib/xliff-tag-label'
 import type { LineCaret } from '../lib/line-caret'
 import type { EntryCaret } from '../lib/entry-caret'
 import { createLineMoves } from '../lib/tiptap-line-moves'
+import { NBSP } from '../lib/special-characters'
+import { createTermSuggest, type TermSuggestion } from '../lib/tiptap-term-suggest'
+import type { TermCandidate } from '../lib/term-suggest'
+import { TermSuggestPopup } from './editor/TermSuggestPopup'
 
 export type SegmentEditorHandle = RichTextCellEditorHandle
 
@@ -31,7 +35,7 @@ interface SegmentEditorProps {
   trackChangesFrom?: string | null
   onTextChange: (plainText: string) => void
   onSelectionChange?: (from: number, to: number) => void
-  onConfirmAndAdvance: () => void
+  onConfirmAndAdvance: (to: ConfirmTarget) => void
   /** `caret` is where the next or previous segment's caret goes: set when an
    *  arrow key leaves this segment from its last or first line. */
   onNavigate: (dir: 'next' | 'prev', caret?: LineCaret) => void
@@ -46,13 +50,26 @@ interface SegmentEditorProps {
   onInsertAllFromSource?: () => void
   // Mod-Shift-Backspace: clear the translation.
   onClearTranslation?: () => void
+  /** Target terms to complete while typing; empty turns the suggestions off. */
+  termSuggestions?: readonly TermCandidate[]
+  /** The source term beside each suggestion runs in this language. */
+  sourceLanguage?: string
 }
 
-// CAT-only keyboard shortcuts: Mod-Enter, Tab/Shift-Tab, Mod-Shift-s,
-// Escape, F8 (next source tag, placeable or term), Alt-F8 (all of them), and plain Enter as
-// a no-op. Up/Down are createLineMoves'.
+const NO_TERM_SUGGESTIONS: readonly TermCandidate[] = []
+
+/** Where a confirm moves to: the next segment that awaits a confirm (Mod-Enter),
+ *  or the next one whatever its status (Mod-Alt-Enter). */
+export type ConfirmTarget = 'next-to-confirm' | 'next'
+
+// CAT-only keyboard shortcuts: Mod-Enter, Mod-Alt-Enter, Tab/Shift-Tab, Mod-Shift-s,
+// Escape, F8 (next source tag, placeable or term), Alt-F8 (all of them),
+// Mod-Shift-Space (a non-breaking space), and plain Enter as a no-op. Up/Down
+// are createLineMoves'.
+// An open term suggestion (createTermSuggest) takes Tab, Enter, Escape and
+// Up/Down first.
 function createSegmentKeymap(props: {
-  onConfirmAndAdvance: () => void
+  onConfirmAndAdvance: (to: ConfirmTarget) => void
   onNavigate: (dir: 'next' | 'prev', caret?: LineCaret) => void
   onDeactivate: () => void
   onCopySource: () => void
@@ -66,7 +83,11 @@ function createSegmentKeymap(props: {
     addKeyboardShortcuts() {
       return {
         'Mod-Enter': () => {
-          if (!props.readOnly) props.onConfirmAndAdvance()
+          if (!props.readOnly) props.onConfirmAndAdvance('next-to-confirm')
+          return true
+        },
+        'Mod-Alt-Enter': () => {
+          if (!props.readOnly) props.onConfirmAndAdvance('next')
           return true
         },
         // A segment is one paragraph: plain Enter
@@ -100,6 +121,10 @@ function createSegmentKeymap(props: {
           props.onClearTranslation()
           return true
         },
+        'Mod-Shift-Space': () => {
+          if (!props.readOnly) this.editor.commands.insertContent({ type: 'text', text: NBSP })
+          return true
+        },
       }
     },
   })
@@ -130,6 +155,8 @@ const SegmentEditor = forwardRef<SegmentEditorHandle, SegmentEditorProps>(functi
     onInsertNextFromSource,
     onInsertAllFromSource,
     onClearTranslation,
+    termSuggestions = NO_TERM_SUGGESTIONS,
+    sourceLanguage = '',
   } = props
 
   // Refs keep the keymap closure pointing at the latest callbacks without
@@ -151,12 +178,14 @@ const SegmentEditor = forwardRef<SegmentEditorHandle, SegmentEditorProps>(functi
   useEffect(() => { onInsertAllRef.current = onInsertAllFromSource }, [onInsertAllFromSource])
   useEffect(() => { onClearRef.current = onClearTranslation }, [onClearTranslation])
   useEffect(() => { readOnlyRef.current = readOnly }, [readOnly])
+  const termSuggestionsRef = useRef(termSuggestions)
+  useEffect(() => { termSuggestionsRef.current = termSuggestions }, [termSuggestions])
   const initialCaretRef = useRef(initialCaret)
   useEffect(() => { initialCaretRef.current = initialCaret }, [initialCaret])
 
   const keymapExt = useRef(
     createSegmentKeymap({
-      onConfirmAndAdvance: () => onConfirmRef.current(),
+      onConfirmAndAdvance: to => onConfirmRef.current(to),
       onNavigate: (dir, caret) => onNavRef.current(dir, caret),
       onDeactivate: () => onDeactivateRef.current(),
       onCopySource: () => onCopySourceRef.current(),
@@ -173,29 +202,46 @@ const SegmentEditor = forwardRef<SegmentEditorHandle, SegmentEditorProps>(functi
     })
   )
 
+  const [suggestion, setSuggestion] = useState<TermSuggestion | null>(null)
+  const [termSuggest] = useState(() => createTermSuggest({
+    getCandidates: () => termSuggestionsRef.current,
+    readOnly: () => readOnlyRef.current,
+    onChange: setSuggestion,
+  }))
+
   return (
-    <RichTextCellEditor
-      ref={ref}
-      initialText={initialText}
-      readOnly={readOnly}
-      placeholder={placeholder}
-      className={`segment-editor ${className}`}
-      dataTestId="segment-editor"
-      innerTestId="segment-editor-inner"
-      language={language}
-      spellCheck={spellCheck}
-      spellJobId={spellJobId}
-      spellFixActions={spellFixActions}
-      spellSourceText={spellSourceText}
-      showWhitespace={showWhitespace}
-      resolveRef={resolveRef}
-      plainText={plainText}
-      trackChangesFrom={trackChangesFrom}
-      extraExtensions={[keymapExt.current, lineMovesExt.current]}
-      initialCaret={initialCaret}
-      onTextChange={onTextChange}
-      onSelectionChange={onSelectionChange}
-    />
+    <>
+      <RichTextCellEditor
+        ref={ref}
+        initialText={initialText}
+        readOnly={readOnly}
+        placeholder={placeholder}
+        className={`segment-editor ${className}`}
+        dataTestId="segment-editor"
+        innerTestId="segment-editor-inner"
+        language={language}
+        spellCheck={spellCheck}
+        spellJobId={spellJobId}
+        spellFixActions={spellFixActions}
+        spellSourceText={spellSourceText}
+        showWhitespace={showWhitespace}
+        resolveRef={resolveRef}
+        plainText={plainText}
+        trackChangesFrom={trackChangesFrom}
+        extraExtensions={[termSuggest.extension, keymapExt.current, lineMovesExt.current]}
+        initialCaret={initialCaret}
+        onTextChange={onTextChange}
+        onSelectionChange={onSelectionChange}
+      />
+      <TermSuggestPopup
+        suggestion={suggestion}
+        anchorRect={termSuggest.anchorRect}
+        targetLanguage={language ?? ''}
+        sourceLanguage={sourceLanguage}
+        onPick={termSuggest.accept}
+        onClose={termSuggest.close}
+      />
+    </>
   )
 })
 

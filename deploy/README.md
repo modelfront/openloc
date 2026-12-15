@@ -1,14 +1,59 @@
 # Self-host OpenLoc with Docker
 
 This folder runs OpenLoc and everything it needs on one machine: the app, its
-database (Postgres), Redis, file storage (SeaweedFS) and the DOCX/PDF parser.
+database (Postgres), Redis, Elasticsearch (fuzzy translation memory search),
+file storage (SeaweedFS) and the DOCX/PDF parser.
 
 ## What you need
 
 - Docker with Compose v2 (`docker compose version`).
+- For `make selfhost`: `git`, `make` and `openssl`.
 - Port 8080 free, or another port set as `APP_PORT`.
+- A way to send email: an SMTP server (your mail provider, a sending service
+  or your own mail server) or a Google Workspace mailbox. An email account
+  alone is not enough: the server needs the sending settings in `.env` (see
+  [Send email](#send-email)). Without them nobody can join your organization,
+  because invitations go only by email.
+- For the [OpenLoc Integration Store](#6-connect-to-the-openloc-integration-store):
+  outgoing HTTPS from the server to `store.openloc.com`. Nothing needs to
+  reach your server from outside.
 - To build the images yourself: at least 6 GB of memory for Docker. The
   frontend build is killed at 2 GB. On Docker Desktop: Settings → Resources.
+- For the database, memory and disk that grow with your translation
+  memories: 1 GB of memory and 10 GB of disk were enough for 1.1 million TM
+  entries in a test with nothing else running. For 5 million entries, plan for about 4 GB and 20 GB.
+- About 2 GB more memory for Elasticsearch.
+- On a Linux host: `vm.max_map_count` at 262144 or more. Elasticsearch starts
+  without it in this single-node setup, but recommends it. Set it now and at
+  every boot:
+
+  ```bash
+  sudo sysctl -w vm.max_map_count=262144
+  echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-elasticsearch.conf
+  ```
+
+## The short way: `make selfhost`
+
+From the repo root, on the release you want:
+
+```bash
+git clone https://github.com/modelfront/openloc.git
+cd openloc
+git checkout vX.Y.Z
+make selfhost
+```
+
+It does steps 1 to 3 below: when `.env` is missing, it creates it with a new
+random value for every `CHANGE_ME` (an existing `.env` is never changed, and a
+`CHANGE_ME` left in it stops the command). It starts the stack and waits until
+it is healthy. On a release tag with no changed files it runs that release's
+published images; on anything else (a branch such as `main`, changed files) it
+builds the images from the checkout. Images set in
+`.env` or in the environment (`OPENLOC_IMAGE` and `OPENLOC_PARSER_IMAGE`) win.
+Settings come from `.env` only: variables of the same name in your shell are
+ignored. Then go on with step 4. Run it again after you change `.env`.
+
+## By hand
 
 Every command below runs from this folder:
 
@@ -19,10 +64,7 @@ cd openloc/deploy
 
 ## 1. Choose where the images come from
 
-**Build them from this repository** (simplest). Add `--build` to the
-`up` command in step 3. Nothing else to set.
-
-**Or use the published images.** Each release publishes
+**Use the published images** of a release. Each release publishes
 `ghcr.io/modelfront/openloc` and `ghcr.io/modelfront/openloc-parser`, for
 amd64 and arm64. The tags are the version (`0.1.0`), the minor version (`0.1`)
 and `latest`; from 1.0 on, the major version too (`1`). Set both in `.env`
@@ -36,6 +78,10 @@ OPENLOC_PARSER_IMAGE=ghcr.io/modelfront/openloc-parser:0.1.0
 Then start with `docker compose up -d --no-build` in step 3. Without
 `--no-build`, a failed pull falls back to building the images from this
 repository.
+
+**Or build them from this repository**, to run code that is not a release.
+Add `--build` to the `up` command in step 3, and leave the two image lines in
+`.env` commented.
 
 ## 2. Configure
 
@@ -80,14 +126,51 @@ First, the `migrate` service sets up the database and exits. Then the app
 starts. Check that it is up:
 
 ```bash
-docker compose ps                # app shows "healthy"
-docker compose logs migrate      # ends with "schema is up to date"
+docker compose ps                # app shows "healthy" (after an upgrade with large TMs, once the search index is filled)
+docker compose logs migrate      # says "schema is up to date"
 ```
 
 ## 4. Create your organization and its owner
 
-The password is read from `OWNER_PASSWORD` (8 to 72 characters), so it never
-shows up in your shell history.
+Open `BASE_URL` (by default http://localhost:8080). A server with no
+organization shows **Set up OpenLoc**, in three steps:
+
+1. The organization name.
+2. How you sign in: **Password**, **Google** or **Microsoft**.
+3. With Password: your name, your email and a password (8 to 72 characters).
+   With Google or Microsoft: the page shows the redirect address to register
+   in the provider's console, then asks for the client ID and secret. It saves
+   them in `deploy/.env` and sends you to the provider's sign-in. You sign in
+   with the provider only, with no password.
+
+You are the owner, and you are signed in. After that the page is gone, and
+everyone sees the sign-in page.
+
+The first visitor becomes the owner, and so the admin of the whole server. Do
+this right after the first start, before anyone else can reach the address.
+
+The app writes `deploy/.env` through a mount. On Docker Desktop (Mac,
+Windows) it can do that as is. On Linux the file belongs to you with mode 600,
+so the setup page turns Google and Microsoft off and says why; to use them,
+let the app's user write the file:
+
+```bash
+sudo setfacl -m u:$(docker compose run --rm --no-deps --entrypoint id app -u):rw .env
+```
+
+Keys already set in `.env` are used as they are and never overwritten. To
+change them later, edit `.env` and run `docker compose up -d`: a
+`docker compose restart` does not read `.env` again. If the keys stop working,
+nobody can sign in with that provider until you fix them there.
+
+If you edit `.env` by hand after the first start and before the setup, run
+`docker compose up -d --force-recreate app` before you open the setup page.
+Many editors save a new file in place of the old one, and the running app
+keeps writing to the old one: the keys it saves would then be lost at the
+next restart.
+
+Or create the organization from the command line. The password is read from
+`OWNER_PASSWORD`, so it never shows up in your shell history:
 
 ```bash
 read -rs OWNER_PASSWORD && export OWNER_PASSWORD
@@ -100,23 +183,65 @@ it again with another name and email for each further organization.
 
 ## 5. Sign in
 
-Open `BASE_URL` (by default http://localhost:8080) and sign in with that email
-and password.
+Open `BASE_URL` and sign in with that email and password, or with Google or
+Microsoft. Before you invite anyone, set up [email](#send-email): an
+invitation is only sent by email.
+
+## 6. Connect to the OpenLoc Integration Store
+
+The Store lists integrations made for OpenLoc, such as content connectors
+and quality estimation providers. The engines that come with OpenLoc (DeepL,
+Google, OpenAI, Claude and others) and integrations you upload as a zip work
+without it. To add integrations from the Store, connect this server once:
+
+1. Sign in as the owner from step 4 (or, with `PLATFORM_ADMIN_EMAILS` set, as
+   one of those platform admins). The **Get started** card on **Projects**
+   has a step for it, or open the account menu → **OpenLoc Integration
+   Store** and click **Connect**.
+2. The Store opens. Sign in with your work email (the Store sends a code)
+   or with the Google account of your work.
+3. Type your company name, accept the Store Terms and say how you use
+   OpenLoc:
+   - **Our own business**: you translate only what your own company or
+     group owns or publishes. Free, with no end date.
+   - **Education or research**: free, with no end date.
+   - **Localization vendor**: you translate for other companies, or offer
+     them translation software or hosting. It needs a license, and starts
+     with a 14-day trial; each company gets one trial. For a license, write
+     to licensing@modelfront.com.
+4. You come back to OpenLoc, connected. Add integrations on
+   **Integrations**.
+
+Once a day the server sends the Store a report: the company and admin
+email, the name and usage numbers of each organization on the server, the
+OpenLoc version and the added integrations. It never includes users' email
+addresses, file names or translation content. The **OpenLoc Integration
+Store** page lists what it sends. The report renews the server's key. A change we make on our side,
+such as a license after your trial, reaches the server with its next daily
+report; click **Sync now** on that page to get it at once.
+
+While the server's Store access has stopped (an ended trial or license),
+integrations added from the Store do not run, and **Integrations** marks them
+**Stopped**. Everything else keeps working.
+
+**Disconnect** on the same page tells the Store, so you can connect the
+server again right away. Connect again with the same Store account, at the
+same server address, to keep your plan.
 
 ## Optional services
 
 - **Spell check:** add `--profile spellcheck` to `up`.
-- **A free machine translation engine:** add `--profile mt` to `up`, and set
-  `LIBRETRANSLATE_URL=http://libretranslate:5000` in `.env`. `LT_LOAD_ONLY`
-  lists the languages it downloads on its first start, which takes a while.
 
-Use the same profiles on every later `up`.
+Use the same profile on every later `up`.
 
 ## Send email
 
-Invitations, password resets and notifications are sent by email. Without an
-email setup no email is sent, so only the owner from `create-org` can sign in:
-nobody can accept an invitation or reset a password.
+You need this before you invite anyone. Invitations, password resets and
+notifications are sent by email, and OpenLoc has no other way to deliver an
+invitation. Without an email setup no email is sent, so only the owner from the
+setup page or `create-org` can sign in: nobody can accept an invitation or
+reset a password. There is no screen for this in the app: the settings below go
+in `.env`.
 
 The app sends through one of two senders: **any SMTP server** (your mail
 provider, a sending service, or your own mail server) or **a Google Workspace
@@ -203,15 +328,79 @@ account.
    `gmail: obtain OAuth2 token: …` means: check the client ID, the scope from
    the Google Workspace steps, and that the mailbox exists.
 
+## Upgrade
+
+Every version's [release notes](https://github.com/modelfront/openloc/releases)
+end with **Upgrade notes**. You can skip versions: the migrations of every
+version in between run in order. The one exception is v0.3.0: from an older
+version, upgrade to v0.3.0 first, then to a later one. Read the Upgrade notes
+of each version you skip, not only the newest.
+
+1. **Read the Upgrade notes** and do what they ask before the upgrade: a new
+   setting in `.env`, a new service's password, data to back up first. Coming
+   from v0.2.0, also read "Upgrading from v0.2.0" in
+   [Good to know](#good-to-know).
+2. **Back up** the database and the files (`pgdata` and `seaweedfsdata`):
+
+   ```bash
+   docker compose exec -T postgres pg_dump -U openloc openloc > backup.sql
+   ```
+
+   and copy the `seaweedfsdata` volume the way you back up Docker volumes.
+3. **Get the new version.**
+   Below, `X.Y.Z` stands for the version you upgrade to. Image tags use it
+   as is (`0.3.0`); the git tag and `RELEASE_VERSION` start with `v`
+   (`v0.3.0`).
+   - Published images: get the new version's `docker-compose.yml` too, as a
+     version can add or remove services. In a checkout of this repository:
+
+     ```bash
+     git fetch --tags
+     git checkout vX.Y.Z
+     ```
+
+     Without a checkout, replace your `docker-compose.yml` with the one from
+     the version's `deploy/` folder. Your `.env` stays as it is. Set the new
+     version in it, then pull:
+
+     ```bash
+     OPENLOC_IMAGE=ghcr.io/modelfront/openloc:X.Y.Z
+     OPENLOC_PARSER_IMAGE=ghcr.io/modelfront/openloc-parser:X.Y.Z
+     ```
+
+     ```bash
+     docker compose pull
+     docker compose up -d --no-build
+     ```
+
+   - Built from this repository: check out the version's tag, set
+     `RELEASE_VERSION` in `.env` to it, then build:
+
+     ```bash
+     git fetch --tags
+     git checkout vX.Y.Z
+     docker compose up -d --build
+     ```
+
+4. **Check it.** The `migrate` service runs the migrations, installs the
+   integrations the version comes with, and exits; `app` starts only when it
+   succeeds. `docker compose logs migrate` shows both, and names a migration
+   or integration that failed. **About** (account menu) shows the version
+   you run.
+
+To go back, restore both backups and start the older version. Starting an
+older image does not undo migrations.
+
 ## Everyday tasks
 
 | Task | Command |
 |---|---|
-| Upgrade (built images) | `git pull`, then `docker compose up -d --build` |
-| Upgrade (published images) | change the tags in `.env`, then `docker compose pull` and `docker compose up -d --no-build` |
+| Upgrade | see [Upgrade](#upgrade) |
 | App log | `docker compose logs -f app` |
 | Stop (data is kept) | `docker compose down` |
 | Back up the database | `docker compose exec -T postgres pg_dump -U openloc openloc > backup.sql` |
+| Check the search index against the database | `docker compose exec app ./server tm-index-check`; add `--repair` to queue the differences for indexing |
+| Rebuild the search index | `docker compose exec app ./server tm-reindex`: builds a new index beside the live one, then swaps it in |
 
 An upgrade runs `migrate` again before the app starts. **`docker compose down -v`
 deletes all data**: the database, the files and Redis.
@@ -232,28 +421,87 @@ uploaded and translated files).
 - **Managing several organizations:** list your email in
   `PLATFORM_ADMIN_EMAILS` and run `up -d` again. The operator console is then
   available to you.
-- **Issue reports:** the same `PLATFORM_ADMIN_EMAILS` people receive the bugs,
-  enhancements and feature requests users report from the app under
-  **Reported issues**, and answer them there. The person an issue is assigned
-  to gets an email when someone else replies, comments, adds a note, changes
-  the status or edits it; nobody gets an email for a new issue. With the
-  variable empty, the app offers no issue reporting.
-- **Issue reports in Slack:** set `SLACK_BOT_TOKEN` and `ISSUE_SLACK_CHANNEL`
-  (see `env.example`), and each new issue is also posted to that channel, with
-  every reply and internal note in its thread. The post shows the issue's current
-  status and assignee, and changes with them. The bot must be in the channel.
+- **Issue reports:** users report bugs, enhancements and feature requests from
+  the app and follow them under **Reported issues**. The reports go to the
+  OpenLoc support team's issue tracker (`TRACKER_URL`), reached with the
+  Store connection: a server without it offers no issue reporting. The
+  tracker receives each report (its text, files, screenshots and recorded
+  steps) and, on every report and every visit to **Reported issues**, the
+  member's name, email and role and the organization's name; membership
+  changes and organization deletes are sent to it too. Set `TRACKER_URL=`
+  (empty) to turn reporting off.
+- **Upgrading from a version with the built-in issue tracker:** issue reports
+  now go to the OpenLoc support team's tracker by default, on a server with an
+  Store connection. The upgrade deletes the issues already in your
+  database, with their files: to keep them, back up the `issue*` tables and
+  the `issues/` files in your bucket first. `PLATFORM_ADMIN_EMAILS` no longer
+  decides whether users may report. To keep reports in house, set
+  `TRACKER_URL=` before you upgrade: the app then offers no issue reporting.
+- **Upgrading from a version with LibreTranslate:** OpenLoc has no
+  LibreTranslate engine any more, and the stack has no `mt` profile. Before
+  you upgrade, give every MT router that uses a LibreTranslate engine another
+  engine (**MT** → **Routers**). The upgrade deletes the LibreTranslate
+  engines no router uses and switches off the ones still in use; a
+  translation run on those fails and names the engine. After the upgrade,
+  remove the old container with `docker compose up -d --remove-orphans`,
+  remove its volume (`docker volume ls` shows the one ending in `ltdata`),
+  and delete `LIBRETRANSLATE_URL` and `LT_LOAD_ONLY` from `.env`. If you
+  go back to the older version, switch those engines on again yourself
+  (**MT** → **Engines**).
+- **Upgrading from v0.2.0:**
+  - Stop the app first, before you change any file:
+    `docker compose stop app`. A v0.2.0 app that keeps running while
+    `migrate` runs writes the placeholder user `human` on the TM entries it
+    confirms, and those entries then show `human` as their creator.
+  - Set `ELASTICSEARCH_PASSWORD` in `.env` (`openssl rand -hex 32`). With the
+    new `docker-compose.yml`, every `docker compose` command fails until it
+    is set.
+  - After the upgrade, an owner or admin of each existing organization signs
+    in and accepts the OpenLoc Integration Store Terms. Until then nobody can
+    use that organization, and its API and MCP calls return `403` with the
+    code `store_terms_required`. Vendor organizations are not asked.
+- **The About page** (account menu → **About**) shows the release and commit
+  of the image you run, and who runs the server: set `HOST_NAME` and, for a
+  link, `HOST_URL` in `.env`. Unset, it says "Self-hosted". An image you
+  build yourself (`up -d --build`) takes its release from `RELEASE_VERSION`
+  in `.env`.
 - **The Playground and guided tours** are on: `DEMO_ORG=true` in `.env`. The
   app builds the Playground, a shared read-only organization with sample
   data, at start and refreshes it daily. To turn it off, set `DEMO_ORG=` and
   run `up -d` again; the app then offers no tours.
 - **AI and machine translation providers must be public.** The app refuses to
   call a provider address on a private network (10.x, 172.16–31.x,
-  192.168.x, localhost) and does not use `HTTPS_PROXY`. The built-in
-  LibreTranslate is the exception.
-- **Microsoft sign-in** (`MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`):
-  in the Entra app registration, open Token configuration and add the
+  192.168.x, localhost) and does not use `HTTPS_PROXY`.
+- **Google and Microsoft sign-in** (`GOOGLE_CLIENT_ID` and
+  `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`
+  in `.env`; the setup page can write them). Register the redirect address
+  `BASE_URL/api/auth/google/callback` (or `/microsoft/callback`). For
+  Microsoft, in the Entra app registration, open Token configuration and add the
   optional ID-token claims `email` and `xms_edov`. Without them every
   Microsoft sign-in is refused.
+- **Elasticsearch** runs unmodified from Elastic's official image, under the
+  Elastic License 2.0. For a self-hoster, the only limit that matters: don't
+  offer Elasticsearch itself as a service to others.
+- **Elasticsearch fills itself.** On the first start (and after an upgrade
+  that brings it) the app copies every TM entry into the index; until that is
+  done, fuzzy TM matches answer "Translation memory search is unavailable"
+  (minutes for a million entries). Exact matches work throughout.
+- **Elasticsearch needs no backup.** Its index is a copy of the translation
+  memories in Postgres. After you restore Postgres from a backup, rebuild it:
+
+  ```bash
+  docker compose exec app ./server tm-reindex
+  ```
+
+- **Monitoring:** the app serves Prometheus metrics at
+  `http://app:9091/metrics` inside the stack (`METRICS_ADDR` moves it): stuck
+  jobs, background queues, failed tasks, server errors, and whether the
+  database, Redis and file storage answer. The port is not published, so the
+  internet never reaches it. Scrape it from a Prometheus in the same Docker
+  network, or publish it to this machine only by adding
+  `"127.0.0.1:9091:9091"` under the app's `ports`. The numbers hold no
+  customer data. The list is in
+  [the architecture guide](../docs/architecture.md#monitoring).
 - **One copy of each service.** There is no failover.
 
 ## Troubleshooting
@@ -265,8 +513,11 @@ uploaded and translated files).
 | `JWT_SECRET must be at least 32 characters` or `still the CHANGE_ME placeholder` | Set `JWT_SECRET` in `.env` to the output of `openssl rand -hex 32`. Everyone signs in again. |
 | Microsoft sign-in fails and returns to the login page | Add the `email` and `xms_edov` ID-token claims in the Entra app registration (see "Good to know"). |
 | The build stops with `killed` or exit code 137 | Give Docker more memory (see "What you need"). |
+| The build stops with `JavaScript heap out of memory` (exit code 134) | The frontend build has a fixed Node heap. Raise it, with that much memory free for Docker: `docker compose build --build-arg WEB_BUILD_HEAP_MB=2500 app`, then start with `docker compose up -d` (without `--build`, which builds again with the default). |
 | `denied` or `not found` when pulling `ghcr.io/…` | Check that the tag in `.env` exists on `ghcr.io/modelfront/openloc`, or build with `--build`. |
 | The app doesn't start | `docker compose logs migrate` and `docker compose logs app`. |
+| `elasticsearch` keeps restarting, or `make selfhost` says `dependency elasticsearch failed to start` | Docker is short of memory: Elasticsearch needs about 2 GB free at start. `docker stats` shows what uses it; stop other stacks or give Docker more memory, then start again. |
+| `port is already allocated` | Another program or stack uses `APP_PORT`. Set another `APP_PORT` in `.env`; for a second stack on the same machine, also give it its own name: `docker compose -p <name> …` on every command. |
 | `create-org` prints nothing | Older Compose versions need `run -T` when the output isn't a terminal. |
 | `an account for this email already exists` | Sign in with that account, or pick another owner email. |
 | Invitations arrive nowhere | See [Send email](#send-email): the log says whether email is set up. |

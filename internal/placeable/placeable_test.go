@@ -83,6 +83,10 @@ func TestCount(t *testing.T) {
 		{"es sind 5.", Placeable{Kind: KindNumber, Text: "5"}, 1},
 		{"PLUS$5 Angebot", Placeable{Kind: KindCurrency, Text: "$5"}, 1},
 		{"価格は500円です", Placeable{Kind: KindNumber, Text: "500"}, 1},
+		{"5개", Placeable{Kind: KindNumber, Text: "5"}, 1},
+		{"รอ5นาที", Placeable{Kind: KindNumber, Text: "5"}, 1},
+		// ー is part of a katakana word, so a number after it stands alone.
+		{"サーバー2台", Placeable{Kind: KindNumber, Text: "2"}, 1},
 		{"x²5", Placeable{Kind: KindNumber, Text: "5"}, 1},
 		{"رقمXJ500 جاهز", Placeable{Kind: KindCode, Text: "XJ500"}, 1},
 	}

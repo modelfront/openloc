@@ -72,7 +72,7 @@ func TestAccountEmailsUseSharedLayout(t *testing.T) {
 				t.Errorf("logo does not load from the app's origin:\n%s", body)
 			}
 			if tc.button == "" {
-				if strings.Contains(body, `bgcolor="#155dfc"`) {
+				if strings.Contains(body, `bgcolor="#000000"`) {
 					t.Errorf("unexpected button:\n%s", body)
 				}
 			} else if !strings.Contains(body, `<a href="`+tc.button+`" style="display: inline-block;`) {

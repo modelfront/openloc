@@ -1,12 +1,14 @@
 package chat
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
 	"openloc/internal/auth"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/tracker"
 )
 
 // playbookView is a playbook as the UI lists it. Steps are the saved tour,
@@ -38,7 +40,7 @@ func (h *Handler) HandleListPlaybooks(w http.ResponseWriter, r *http.Request) {
 	out := make([]playbookView, 0, len(playbooks))
 	for _, pb := range playbooks {
 		// A saved tour runs only in the Playground; with it off, its playbook is not offered.
-		if !slices.Contains(pb.Roles, claims.Role) || !pb.offered(h.issueReports) || (len(pb.Tour) > 0 && !h.playground) {
+		if !slices.Contains(pb.Roles, claims.Role) || !pb.offered(h.issueReports(r.Context())) || (len(pb.Tour) > 0 && !h.playground) {
 			continue
 		}
 		v := playbookView{Name: pb.Name, Title: pb.Title, Description: pb.Description, Steps: []TourStep{}, HasTour: len(pb.Tour) > 0}
@@ -68,9 +70,14 @@ func (h *Handler) SetPlayground(on bool) {
 	h.playground = on
 }
 
-// SetIssueReports tells the assistant the deployment takes issue reports, so
-// the read-only prompt names reporting as the one thing it may still do, and
-// the playbook that writes a report is offered.
-func (h *Handler) SetIssueReports(on bool) {
-	h.issueReports = on
+// SetTracker gives the assistant the issue tracker. While the server has
+// tracker access, the read-only prompt names reporting as the one thing it
+// may still do, and the playbook that writes a report is offered.
+func (h *Handler) SetTracker(t *tracker.Service) {
+	h.tracker = t
+}
+
+// issueReports reports whether the server takes issue reports now.
+func (h *Handler) issueReports(ctx context.Context) bool {
+	return h.tracker.Configured() && h.tracker.Enabled(ctx)
 }

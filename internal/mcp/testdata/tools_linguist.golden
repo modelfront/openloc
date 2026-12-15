@@ -4,6 +4,7 @@ openloc_apply_mt write open-world
 openloc_apply_tm write
 openloc_clear_job_translations destructive
 openloc_clear_segment destructive
+openloc_complete_view_task write
 openloc_confirm_translation write
 openloc_delete_comment destructive
 openloc_delete_custom_palette destructive
@@ -41,6 +42,7 @@ openloc_preview_segmentation read
 openloc_read_uploaded_file read
 openloc_reimport_xliff write
 openloc_reject_step write open-world
+openloc_resolve_comment write
 openloc_run_qa write
 openloc_run_segment_qa write
 openloc_save_draft write

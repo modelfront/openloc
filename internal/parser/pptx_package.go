@@ -1,34 +1,26 @@
 package parser
 
 import (
-	"archive/zip"
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"path"
 	"strings"
 )
 
-// pptxPackage is an opened .pptx: the zip entries, the parts read so far and
-// the relationships between them. Part names follow OPC rules: they compare
+// pptxPackage is an opened .pptx: the zip of parts and the relationships
+// between them. Part names follow OPC rules: they compare
 // case-insensitively, and a relationship target is percent-decoded and
 // resolved against the directory of the part that names it.
 type pptxPackage struct {
-	content []byte
-	zr      *zip.Reader
-	// files maps a lowercased entry name to its entry.
-	files  map[string]*zip.File
-	budget *unzipBudget
-	docs   map[string]*xmlDoc
-	// nodesLeft and attrsLeft are how many DOM nodes the parts still to
-	// read may build, and how many attributes those nodes may keep.
-	nodesLeft int
-	attrsLeft int
-	rels      map[string][]pptxRel
+	*xmlZip
+	rels map[string][]pptxRel
 	// relByID indexes each part's relationships by id.
 	relByID map[string]map[string]pptxRel
+	// relByType holds relatedOfType's answers, by part, type and strictness:
+	// a crafted deck can name one slide, with thousands of relationships, many
+	// times.
+	relByType map[string][]string
 }
 
 // pptxRel is one relationship of a part. target is the entry name it
@@ -56,33 +48,15 @@ func openPPTX(content []byte) (*pptxPackage, error) {
 	if bytes.HasPrefix(content, cfbSignature) && cfbHasStream(content, "PowerPoint Document") {
 		return nil, ErrPPTXLegacy
 	}
-	zr, err := openOOXMLZip(content, pptxErrors)
+	z, err := openXMLZip(content, pptxLimits, parsePPTXPart)
 	if err != nil {
 		return nil, err
 	}
-	files := make(map[string]*zip.File, len(zr.File))
-	for _, f := range zr.File {
-		key := strings.ToLower(f.Name)
-		if _, dup := files[key]; dup {
-			return nil, fmt.Errorf("%w: duplicate part %s", ErrPPTXMalformed, f.Name)
-		}
-		// Export copies every entry raw, so one whose local header is broken
-		// is refused here rather than failing every download later.
-		if _, err := f.OpenRaw(); err != nil {
-			return nil, fmt.Errorf("%w: part %s: %v", ErrPPTXMalformed, f.Name, err)
-		}
-		files[key] = f
-	}
 	return &pptxPackage{
-		content:   content,
-		zr:        zr,
-		files:     files,
-		budget:    newUnzipBudget(maxPPTXUnzipped, ErrPPTXTooLarge),
-		nodesLeft: maxPPTXElements,
-		attrsLeft: maxPPTXAttrs,
-		docs:      map[string]*xmlDoc{},
+		xmlZip:    z,
 		rels:      map[string][]pptxRel{},
 		relByID:   map[string]map[string]pptxRel{},
+		relByType: map[string][]string{},
 	}, nil
 }
 
@@ -103,6 +77,10 @@ const (
 	// decks keep about one per node, so this matches the node budget's
 	// headroom; tags just under maxPPTXTagBytes cannot add up past it.
 	maxPPTXAttrs = 1_000_000
+	// maxPPTXPartName caps a relationship's id and the part it names. Real
+	// ones are under 100 bytes; each is hashed again whenever it is looked
+	// up, and a deck can look one up for every slide.
+	maxPPTXPartName = 1 << 10
 )
 
 // pptxSkip are elements whose content the parser never reads: shape
@@ -110,56 +88,19 @@ const (
 // elements.
 var pptxSkip = map[string]bool{"spPr": true, "grpSpPr": true, "style": true, "blipFill": true}
 
+var pptxLimits = xmlZipLimits{
+	errs:     pptxErrors,
+	name:     "pptx",
+	unzipped: maxPPTXUnzipped,
+	elements: maxPPTXElements,
+	attrs:    maxPPTXAttrs,
+	tagBytes: maxPPTXTagBytes,
+	skip:     pptxSkip,
+}
+
 // parsePPTXPart parses one XML part. Tests replace it with a parser that
 // panics, to prove every entry point recovers.
 var parsePPTXPart = parseXMLDocWith
-
-// entry returns the zip entry for a part name, matched case-insensitively.
-func (p *pptxPackage) entry(name string) (*zip.File, bool) {
-	f, ok := p.files[strings.ToLower(strings.TrimPrefix(name, "/"))]
-	return f, ok
-}
-
-// doc reads and parses a part once. The part's declared size is taken from
-// the budget before anything is decompressed.
-func (p *pptxPackage) doc(name string) (*xmlDoc, error) {
-	f, ok := p.entry(name)
-	if !ok {
-		return nil, fmt.Errorf("%w: missing part %s", ErrPPTXMalformed, name)
-	}
-	if d, ok := p.docs[f.Name]; ok {
-		return d, nil
-	}
-	if err := p.budget.reserve(f); err != nil {
-		return nil, err
-	}
-	rc, err := f.Open()
-	if err != nil {
-		return nil, fmt.Errorf("%w: part %s: %v", ErrPPTXMalformed, f.Name, err)
-	}
-	b, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		return nil, fmt.Errorf("%w: part %s: %v", ErrPPTXMalformed, f.Name, err)
-	}
-	if p.nodesLeft <= 0 || p.attrsLeft <= 0 {
-		return nil, fmt.Errorf("%w: more than %d elements or %d attributes", ErrPPTXTooLarge, maxPPTXElements, maxPPTXAttrs)
-	}
-	if !startTagsWithin(b, maxPPTXTagBytes) {
-		return nil, fmt.Errorf("%w: part %s has a start tag over %d bytes", ErrPPTXTooLarge, f.Name, maxPPTXTagBytes)
-	}
-	d, err := parsePPTXPart(b, xmlParseOptions{skip: pptxSkip, maxNodes: p.nodesLeft, maxAttrs: p.attrsLeft})
-	if errors.Is(err, errTooManyElements) {
-		return nil, fmt.Errorf("%w: more than %d elements or %d attributes", ErrPPTXTooLarge, maxPPTXElements, maxPPTXAttrs)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: part %s: %v", ErrPPTXMalformed, f.Name, err)
-	}
-	p.nodesLeft -= d.nodes
-	p.attrsLeft -= d.attrs
-	p.docs[f.Name] = d
-	return d, nil
-}
 
 // relsOf returns the relationships of a part, in the order its .rels part
 // lists them; "" names the package itself. A part without a .rels part has
@@ -186,6 +127,9 @@ func (p *pptxPackage) relsOf(part string) ([]pptxRel, error) {
 			rel := pptxRel{id: n.attr("Id"), typ: n.attr("Type")}
 			if n.attr("TargetMode") != "External" {
 				rel.target = resolvePartName(part, n.attr("Target"))
+			}
+			if len(rel.id) > maxPPTXPartName || len(rel.target) > maxPPTXPartName {
+				return nil, fmt.Errorf("%w: %s names a part or id over %d bytes", ErrPPTXMalformed, relsPart, maxPPTXPartName)
 			}
 			rels = append(rels, rel)
 			if _, dup := byID[rel.id]; !dup {
@@ -230,8 +174,26 @@ func (p *pptxPackage) related(part, id, typ string) (string, error) {
 }
 
 // relatedByType returns the entry names of every relationship of part whose
-// type ends in typ, in .rels order.
+// type ends in typ, in .rels order. A target that is missing is malformed.
+// Callers only read the slice.
 func (p *pptxPackage) relatedByType(part, typ string) ([]string, error) {
+	return p.relatedOfType(part, typ, true)
+}
+
+// existingRelated is relatedByType for optional parts: a missing target is
+// left out.
+func (p *pptxPackage) existingRelated(part, typ string) ([]string, error) {
+	return p.relatedOfType(part, typ, false)
+}
+
+func (p *pptxPackage) relatedOfType(part, typ string, strict bool) ([]string, error) {
+	key := part + "\x00" + typ
+	if !strict {
+		key += "\x00optional"
+	}
+	if names, ok := p.relByType[key]; ok {
+		return names, nil
+	}
 	rels, err := p.relsOf(part)
 	if err != nil {
 		return nil, err
@@ -243,10 +205,15 @@ func (p *pptxPackage) relatedByType(part, typ string) ([]string, error) {
 		}
 		f, ok := p.entry(r.target)
 		if !ok {
+			if !strict {
+				continue
+			}
 			return nil, fmt.Errorf("%w: %s points at missing part %s", ErrPPTXMalformed, part, r.target)
 		}
 		names = append(names, f.Name)
 	}
+	names = names[:len(names):len(names)]
+	p.relByType[key] = names
 	return names, nil
 }
 
@@ -285,80 +252,4 @@ func (p *pptxPackage) slideParts() ([]string, error) {
 	// The walk never reads the presentation part again; drop its DOM.
 	delete(p.docs, pres)
 	return slides, nil
-}
-
-// rewrite returns the package with the changed parts replaced. Every other
-// entry is copied raw, so media is never decompressed and the bytes stay as
-// they were. With nothing changed the original comes back as it is.
-func (p *pptxPackage) rewrite(changed map[string][]byte) ([]byte, error) {
-	if len(changed) == 0 {
-		return p.content, nil
-	}
-	var buf bytes.Buffer
-	buf.Grow(len(p.content))
-	w := zip.NewWriter(&buf)
-	for _, f := range p.zr.File {
-		data, ok := changed[f.Name]
-		if !ok {
-			if err := w.Copy(f); err != nil {
-				return nil, fmt.Errorf("%w: copy %s: %v", ErrPPTXMalformed, f.Name, err)
-			}
-			continue
-		}
-		fw, err := w.CreateHeader(&zip.FileHeader{
-			Name:          f.Name,
-			Comment:       f.Comment,
-			Method:        zip.Deflate,
-			Modified:      f.Modified,
-			ModifiedTime:  f.ModifiedTime,
-			ModifiedDate:  f.ModifiedDate,
-			ExternalAttrs: f.ExternalAttrs,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("pptx: write %s: %w", f.Name, err)
-		}
-		if _, err := fw.Write(data); err != nil {
-			return nil, fmt.Errorf("pptx: write %s: %w", f.Name, err)
-		}
-	}
-	if err := w.SetComment(p.zr.Comment); err != nil {
-		return nil, fmt.Errorf("pptx: zip comment: %w", err)
-	}
-	if err := w.Close(); err != nil {
-		return nil, fmt.Errorf("pptx: close zip: %w", err)
-	}
-	return buf.Bytes(), nil
-}
-
-// xmlChild returns n's first child element with the given local name.
-func xmlChild(n *xmlNode, name string) *xmlNode {
-	if n == nil {
-		return nil
-	}
-	for _, c := range n.children {
-		if c.name == name {
-			return c
-		}
-	}
-	return nil
-}
-
-// xmlPath follows a chain of first children by local name.
-func xmlPath(n *xmlNode, names ...string) *xmlNode {
-	for _, name := range names {
-		n = xmlChild(n, name)
-	}
-	return n
-}
-
-// relAttr returns the namespaced (r:) attribute with the given local name.
-// Several OOXML elements carry both a plain id and an r:id, so the namespace
-// is what picks the relationship id.
-func relAttr(n *xmlNode, local string) string {
-	for _, a := range n.attrs {
-		if a.Name.Local == local && a.Name.Space != "" {
-			return a.Value
-		}
-	}
-	return ""
 }

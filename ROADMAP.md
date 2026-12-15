@@ -1,60 +1,52 @@
 # Roadmap
 
-Updated: 2026-11-03
+Updated: 2026-12-15
 
 This page shows what we work on now and what comes next. It is not a commitment: there are no dates, and the order can change. We build first what our Early Access Program participants need most.
 
-What connects today: AI assistants over MCP (Claude, ChatGPT, Claude Code, Codex), the customer API, ModelFront, OpenAI and Claude for AI steps, DeepL and Google Translate for machine translation, and Google and Microsoft sign-in. What does not connect yet: content systems. The CMS integrations shown in the app and on openloc.com are placeholders. That work starts after launch, and a connector is listed as available here only after it has run in production with a team that uses that system.
+What connects today: AI assistants over MCP (Claude, ChatGPT, Claude Code, Codex, Copilot Studio), the customer API, OpenAI, Azure, Claude, Gemini and Langdock for AI steps, DeepL and Google Translate for machine translation, and Google and Microsoft sign-in. The OpenLoc Integration Store adds more, such as ModelFront and content connectors for GitHub, Zendesk, Contentful and Figma. The connectors listed below are not available yet.
 
 ## Features
 
 Each line carries the area it belongs to.
 
 - `editor` Progress per job and workflow step: approved, edited and remaining words, with a CSV download
-- `editor` More segment filters and sort orders
-- `editor` Bring back an old version of a segment from History, and undo a Replace All
-- `editor` Document preview: see the active segment in the file's real layout
-- `editor` Comment threads: replies, resolve, @mentions and comments on part of a segment
-- `editor` Comments from the source file shown next to the segment
-- `editor` File context next to the segment: string key, developer notes, maximum length
-- `editor` Join segments across paragraphs, for line breaks left by OCR
-- `files` Protect text that follows a pattern, such as `{name}` or `[1]`, as a tag
-- `files` Read segment status and match % from XLIFF and SDLXLIFF files
-- `files` Re-importing a bilingual file updates its matches and segment status
-- `files` Choose the segmentation profile per file
+- `editor` More segment filters and sort orders, such as segments with tags
+- `editor` Unconfirm a segment
+- `editor` Search only the source or only the target in concordance
+- `editor` Create a view from the open file with the current filter
+- `files` Choose the file configuration and segmentation profile per file
+- `files` Reference files on a project
+- `files` Match segments by string ID
 - `files` PowerPoint: chart text and slide masters
 - `files` Markdown: formatting and links protected as tags
-- `memory` Filters on the translation memory and term base lists
-- `memory` Use a memory or term base in the reverse language direction
-- `qa` Report double spaces in the target
-- `qa` Numbers written as words and as digits count as the same number
-- `qa` Optional domain matching for terms, in QA and in the editor
-- `qa` Export QA results as one HTML report
-- `workflow` Vendor management: onboarding, vendor and LSP profiles, smart assignment
-- `workflow` A different workflow per target language in one project
+- `memory` Select, label and filter translation memory entries, and delete several at once
+- `terminology` Term base matches for plural and other inflected forms
+- `terminology` Import memoQ term base exports
+- `workflow` Workflow steps that do not block the next one
 - `workflow` Default assignee per workflow step and target language
 - `analytics` Full analysis breakdown by segments, words and characters, with totals
 - `analytics` Projects delivered on time versus overdue
-- `analytics` Metrics for every label, not only the built-in ones
 - `analytics` Linguist quality from reviewer edits
 - `analytics` Dashboards in Power BI, Tableau, Looker and Snowflake
 - `ai` Copilot as an AI provider
+- `ai` Estimated token use and cost of AI steps
 - `ai` OpenLoc apps in the Claude, ChatGPT and Copilot app directories
-- `ai` AI steps see more of the document: nearby segments, file and project details, more memory matches
-- `platform` A customer portal where customers pre-translate with MT themselves
+- `ai` AI steps see more context: developer notes, file and project details, more memory matches
 - `platform` An access role for people in your organization outside the localization team
-- `platform` Choose the date format, not only mm/dd/yyyy
+- `platform` SAML single sign-on
+- `platform` Custom roles and permissions
+- `platform` Webhooks for job and project events
 - `platform` The OpenLoc interface in more languages
-- `connector` Adobe Experience Manager, Sitecore, Contentful and SharePoint
+- `connector` Adobe Experience Manager, Sitecore, Iterable and SharePoint
 - `connector` Salesforce Knowledge
-- `connector` GitHub
 - `connector` Contentstack, Drupal, WordPress and Confluence
-- `connector` ServiceNow and Zendesk
+- `connector` ServiceNow
 - `connector` Paligo and MadCap Flare
-- `connector` GitLab and Figma
+- `connector` GitLab
 - `connector` Adobe Commerce and Adobe Marketo Engage
 - `connector` Jira and Slack
-- `connector` More: Sanity, OpenText, Document360, Intercom, Freshdesk, HubSpot, Tridion, IXIA CCMS, Bitbucket, Adobe InDesign, Salesforce Marketing Cloud, Akeneo, Plytix, n8n, Adobe Workfront, monday.com, MultiTerm, Quickterm, TermWeb, Trados Studio
+- `connector` More: Sanity, OpenText, Document360, Intercom, Freshdesk, HubSpot, Tridion, IXIA CCMS, Bitbucket, Salesforce Marketing Cloud, Akeneo, Plytix, n8n, Adobe Workfront, monday.com, MultiTerm, Quickterm, TermWeb, Trados Studio
 - …
 
 The list grows as we go. Items are added as teams ask for them and move up as we start on them.
@@ -63,9 +55,8 @@ The list grows as we go. Items are added as teams ask for them and move up as we
 
 The ones worth knowing about before you plan around them. Each is real, reproducible and on our list.
 
-- `files` Bilingual XLIFF export writes auto-approved segments as final, and statuses from files made in other tools are not kept on import.
-- `memory` Japanese and Chinese terms are found only when they are separated by spaces.
-- `qa` The punctuation QA check reports a missing full stop on correct Chinese, Japanese and Korean translations.
+- `terminology` Term base matching misses plural forms, such as "devices" for "device".
+- `editor` Track changes marks nothing in a segment with bold, italic, superscript or subscript text.
 - `workflow` The Read box on a term base assignment has no effect.
 - `workflow` Project history and deadline reminder emails show deadlines in UTC or server time, not in your time zone.
 

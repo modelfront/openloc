@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // "Linguists can add terms" (linguist_terms: off, pending or approved)
@@ -15,7 +16,7 @@ import (
 func TestIntegrationLinguistTermsSetting(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TermAddSetting")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@term-add.test", "pass")
 

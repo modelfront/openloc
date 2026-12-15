@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // GET /api/files/{fileID}/download — the source-file option in the Download
@@ -35,7 +36,7 @@ func seedDownloadableFile(t *testing.T, q db.Querier, tenantID int64, projectNam
 func TestIntegrationDownloadSourceCrossTenantBlocked(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	owner := testutil.SeedTenant(t, q, "OwnerCorp")
 	_, file := seedDownloadableFile(t, q, owner.ID, "OwnerProject")
@@ -56,7 +57,7 @@ func TestIntegrationDownloadSourceCrossTenantBlocked(t *testing.T) {
 func TestIntegrationDownloadSourceLinguistGate(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "LingCorp")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@test.com", "pass", "linguist")
@@ -89,7 +90,7 @@ func TestIntegrationDownloadSourceLinguistGate(t *testing.T) {
 func TestIntegrationDownloadSourceManagerReachesHandler(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "MgrCorp")
 	admin := testutil.SeedUserWithRole(t, q, tenant.ID, "admin@test.com", "pass", "admin")

@@ -13,6 +13,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type stepRow struct {
@@ -97,7 +98,7 @@ func names(rows []stepRow) []string {
 func TestIntegrationProjectWorkflowLibrary(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "WfLib")
@@ -466,7 +467,7 @@ func TestIntegrationProjectWorkflowLibrary(t *testing.T) {
 func TestIntegrationTemplateWorkflowLibrary(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	tenant := testutil.SeedTenant(t, q, "TplLib")
@@ -574,7 +575,7 @@ func TestIntegrationTemplateWorkflowLibrary(t *testing.T) {
 func TestIntegrationProjectCreateNeedsAWorkflow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 	tenant := testutil.SeedTenant(t, q, "NeedsWorkflow")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@needs.test", "pass", "project_manager")

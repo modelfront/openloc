@@ -23,6 +23,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // completeJob drives the real Complete endpoint.
@@ -86,7 +87,7 @@ func newAutoCompleteFixture(t *testing.T, name string, fileCount int) (autoCompl
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 
-	f := autoCompleteFixture{router: testutil.NewTestRouter(pool), q: q}
+	f := autoCompleteFixture{router: apptest.NewTestRouter(pool), q: q}
 	f.tenant = testutil.SeedTenant(t, q, name+"Co")
 	f.user = testutil.SeedUserWithRole(t, q, f.tenant.ID, "owner@"+name+".test", "pass", "owner")
 	f.project = testutil.SeedProject(t, q, f.tenant.ID, name, "en", []string{"de"})
@@ -177,7 +178,7 @@ func TestIntegrationAutoComplete_JobDeleteCompletesProject(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "JobDeleteCo")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@jobdelete.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "JobDelete", "en", []string{"de", "fr"})

@@ -62,7 +62,7 @@ describe('WorkflowTab mode toggle', () => {
     expect(screen.getByTestId('workflow-mode-raw_mt')).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('keeps the picker of a Raw MT project locked, with no toggle, and lists Pre-translation once', () => {
+  it('keeps the picker of a Raw MT/AI project locked, with no toggle, and lists Pre-translation once', () => {
     renderTab({ steps: [pretranslateStep], workflowId: 99, workflowName: 'Pre-translation', sourceLang: 'en', targetLangs: ['de'], mtOnUpload: true, mtRouterName: 'Default MT router' }, library)
     expect(screen.queryByTestId('workflow-mode')).not.toBeInTheDocument()
     expect(screen.getByTestId('use-workflow-select')).toBeDisabled()
@@ -99,7 +99,7 @@ describe('WorkflowTab mode toggle', () => {
     expect(screen.queryByTestId('workflow-pretranslation')).not.toBeInTheDocument()
   })
 
-  it('on a template, Raw MT and back each ask first, and Workflow returns to the workflow left', async () => {
+  it('on a template, Raw MT/AI and back each ask first, and Workflow returns to the workflow left', async () => {
     vi.useRealTimers()
     const onApplyWorkflow = vi.fn().mockResolvedValue(undefined)
     // Start on 8, not library[0]: falling back to the first library workflow
@@ -108,7 +108,7 @@ describe('WorkflowTab mode toggle', () => {
 
     fireEvent.click(screen.getByTestId('workflow-mode-raw_mt'))
     expect(onApplyWorkflow).not.toHaveBeenCalled()
-    fireEvent.click(await screen.findByRole('button', { name: 'Use Raw MT' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Raw MT/AI' }))
     await act(async () => {})
     expect(onApplyWorkflow).toHaveBeenLastCalledWith(99)
 
@@ -120,11 +120,29 @@ describe('WorkflowTab mode toggle', () => {
     expect(onApplyWorkflow).toHaveBeenLastCalledWith(8)
   })
 
-  it('shows a Raw MT template the Pre-translation row instead of the dropdown', () => {
+  it('shows a Raw MT/AI template the Pre-translation row instead of the dropdown', () => {
     renderTab({ steps: [pretranslateStep], workflowId: 99, workflowName: 'Pre-translation', mtRouterName: 'Default MT router' }, library)
     expect(screen.getByTestId('workflow-mode-raw_mt')).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByTestId('use-workflow-select')).not.toBeInTheDocument()
     expect(screen.getByTestId('raw-mt-router-link')).toHaveTextContent('Default MT router')
+  })
+})
+
+describe('WorkflowTab read only on a template', () => {
+  const library = [{ id: 7, name: 'Standard', steps: [{ step_definition_id: 1, name: 'Translation', step_type: 'human' }] }]
+
+  it('shows the mode with the other one unavailable, and the steps', () => {
+    renderTab({ readOnly: true, onApplyWorkflow: undefined }, library)
+    expect(screen.getByTestId('workflow-mode-workflow')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('workflow-mode-raw_mt')).toBeDisabled()
+    expect(screen.getAllByText('Translation').length).toBeGreaterThan(0)
+  })
+
+  it('shows a Raw MT/AI template its router as plain text, with no picker', () => {
+    renderTab({ readOnly: true, onApplyWorkflow: undefined, steps: [pretranslateStep], workflowId: 99, workflowName: 'Pre-translation', mtRouterName: 'Default MT router' }, library)
+    expect(screen.getByTestId('workflow-mode-workflow')).toBeDisabled()
+    expect(screen.queryByTestId('raw-mt-router-link')).toBeNull()
+    expect(screen.getByTestId('raw-mt-router-name')).toHaveTextContent('Default MT router')
   })
 })
 

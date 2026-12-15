@@ -16,23 +16,21 @@ package llmdebug
 //     overflow. The object store runs replicas=1, so it is a single point of failure; a
 //     stall there must not add a millisecond to a translation job, let alone
 //     fail one.
-//   - **One object per flush batch**, not one per day. S3 has no append, so a
-//     day-object would mean read-modify-rewrite of a growing blob on every
-//     flush (O(n²) bytes/day) and a lost-update race between the two pods.
-//     Small immutable objects under a shared date prefix need no coordination.
+//   - **One object per org per flush batch**, never a growing one. S3 has no
+//     append, so a growing object would mean read-modify-rewrite on every
+//     flush and a lost-update race between the two pods. Small immutable
+//     objects need no coordination.
 //   - **The key carries the pod.** A shared bucket means a shared key namespace
 //     and PutObject replaces whole objects, so without a per-pod component the
 //     two replicas would overwrite each other.
 //
-// Retention is by date prefix — see prune.go. Store only writes; the
-// persisted feed is read back by Reader, which api.go mounts behind
-// RequirePlatformAdmin because an Entry has no tenant_id.
+// Keys are laid out per organization (keys.go) and retention keeps each org's
+// last calls (prune.go). Store only writes; Reader reads the objects back.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -49,13 +47,8 @@ type objectStore interface {
 	Put(ctx context.Context, key string, body io.Reader) error
 }
 
-// DefaultKeyPrefix is the bucket prefix every debug object lives under. The
-// prune deletes whole date sub-prefixes below it.
+// DefaultKeyPrefix is the bucket prefix every debug object lives under.
 const DefaultKeyPrefix = "llm-debug"
-
-// dateLayout is the date form used in object keys AND parsed by the prune. One
-// constant so the writer and the reaper cannot disagree.
-const dateLayout = "2006-01-02"
 
 const (
 	// defaultBatchSize / defaultFlushInterval trade object count against
@@ -66,7 +59,7 @@ const (
 	defaultBatchSize     = 100
 	defaultFlushInterval = 60 * time.Second
 
-	// defaultBufferSize is the hand-off queue depth. 2048 × ~64 KiB worst case
+	// defaultBufferSize is the hand-off queue depth. 2048 × ~96 KiB worst case
 	// is a bounded ceiling, and in practice the flusher drains far faster than
 	// the pipeline records (llmConcurrency=5).
 	defaultBufferSize = 2048
@@ -101,6 +94,9 @@ type StoreStats struct {
 	Entries int64 // entries inside those objects
 	Dropped int64 // entries discarded because the buffer was full
 	Failed  int64 // batches lost to a Put error
+	// MarkersFailed counts objects written without a feed marker: the org's
+	// pages show their calls, the cross-org feed does not.
+	MarkersFailed int64
 }
 
 // Store implements Recorder by batching entries into NDJSON objects.
@@ -113,7 +109,7 @@ type Store struct {
 	once   sync.Once
 	closed atomic.Bool
 
-	written, entries, dropped, failed atomic.Int64
+	written, entries, dropped, failed, markersFailed atomic.Int64
 }
 
 // batchSeq is PACKAGE level, not per-Store, so two Stores in one process (same
@@ -194,6 +190,8 @@ func (s *Store) Stats() StoreStats {
 		Entries: s.entries.Load(),
 		Dropped: s.dropped.Load(),
 		Failed:  s.failed.Load(),
+
+		MarkersFailed: s.markersFailed.Load(),
 	}
 }
 
@@ -274,13 +272,29 @@ func (s *Store) run() {
 	}
 }
 
-// flush writes one batch as a single NDJSON object.
+// flush writes one batch as one NDJSON object per organization, so each org's
+// folder holds only its own calls.
 func (s *Store) flush(batch []Entry) {
+	var order []int64
+	byTenant := map[int64][]Entry{}
+	for _, e := range batch {
+		if _, ok := byTenant[e.TenantID]; !ok {
+			order = append(order, e.TenantID)
+		}
+		byTenant[e.TenantID] = append(byTenant[e.TenantID], e)
+	}
+	for _, tenantID := range order {
+		s.put(tenantID, byTenant[tenantID])
+	}
+}
+
+// put writes one org's share of a batch.
+func (s *Store) put(tenantID int64, entries []Entry) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf) // Encode appends '\n' — NDJSON for free
 	written := 0
-	for i := range batch {
-		if err := enc.Encode(batch[i]); err != nil {
+	for i := range entries {
+		if err := enc.Encode(entries[i]); err != nil {
 			// An Entry is plain strings and ints, so this is unreachable today;
 			// skipping one line beats losing the batch if that ever changes.
 			continue
@@ -291,7 +305,7 @@ func (s *Store) flush(batch []Entry) {
 		return
 	}
 
-	key := s.key()
+	key := objectKey(s.opts.KeyPrefix, tenantID, s.opts.Now().UTC(), batchSeq.Add(1), written, s.opts.Host)
 	ctx, cancel := context.WithTimeout(context.Background(), putTimeout)
 	defer cancel()
 
@@ -307,20 +321,50 @@ func (s *Store) flush(batch []Entry) {
 	}
 	s.written.Add(1)
 	s.entries.Add(int64(written))
+	s.putMarker(key)
 }
 
-// key is <prefix>/<UTC date>/<host>-<unix-ms>-<n>.ndjson. UTC so the prune's
-// date arithmetic can't shift under a pod's local zone; <n> so two batches from
-// one pod inside the same millisecond can't collide.
-func (s *Store) key() string {
-	now := s.opts.Now().UTC()
-	return fmt.Sprintf("%s/%s/%s-%d-%d.ndjson",
-		s.opts.KeyPrefix,
-		now.Format(dateLayout),
-		s.opts.Host,
-		now.UnixMilli(),
-		batchSeq.Add(1),
-	)
+// markerTries, markerBackoff and markerDeadline bound the marker's retries: a
+// short storage blip must not hide an object from the cross-org feed, and
+// nothing writes a marker later, but the retries share one short deadline so a
+// stalled store never holds up the next batch, and none run once the store is
+// closing.
+const (
+	markerTries    = 3
+	markerBackoff  = 200 * time.Millisecond
+	markerDeadline = 5 * time.Second
+)
+
+// putMarker writes the feed marker of the object at key. The org's own pages
+// do not need it, so the batch counts as written either way; a marker that
+// never lands is counted in MarkersFailed.
+func (s *Store) putMarker(key string) {
+	o, _ := parseKey(s.opts.KeyPrefix, key)
+	marker := feedKey(s.opts.KeyPrefix, o)
+	ctx, cancel := context.WithTimeout(context.Background(), markerDeadline)
+	defer cancel()
+	var err error
+	for try := range markerTries {
+		if try > 0 {
+			if s.closed.Load() {
+				break
+			}
+			select {
+			case <-time.After(markerBackoff << (2 * (try - 1))):
+			case <-ctx.Done():
+			case <-s.stop:
+			}
+			if ctx.Err() != nil || s.closed.Load() {
+				break
+			}
+		}
+		if err = s.os.Put(ctx, marker, bytes.NewReader(nil)); err == nil {
+			return
+		}
+	}
+	s.markersFailed.Add(1)
+	logging.Warn(context.Background(), err, "persist llm debug feed marker", "llm-debug-marker-put-failed",
+		logging.Label("key", key))
 }
 
 func hostname() string {

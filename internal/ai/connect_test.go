@@ -2,66 +2,23 @@ package ai
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-// newProviderStub answers GET .../models with 200 when accept says the request
-// carries the good key in the vendor's own auth style, and 401 otherwise.
-func newProviderStub(accept func(*http.Request) bool) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/models") {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		if accept(r) {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-}
-
 // testExtProvider is the vendor of an installed extension.
 const testExtProvider = "ext:mockqe"
 
-// Each LLM vendor accepts the key only in its own auth style: OpenAI as a
-// Bearer token, Anthropic as x-api-key with an anthropic-version header. A
-// check that sent the key the other vendor's way would be rejected as a bad key.
-func TestHTTPTester(t *testing.T) {
-	for _, tc := range []struct {
-		provider string
-		accept   func(*http.Request) bool
-	}{
-		{ProviderOpenAI, func(r *http.Request) bool {
-			return r.Header.Get("Authorization") == "Bearer good"
-		}},
-		{ProviderClaude, func(r *http.Request) bool {
-			return r.Header.Get("x-api-key") == "good" &&
-				r.Header.Get("anthropic-version") == anthropicVersion
-		}},
-	} {
-		t.Run(tc.provider, func(t *testing.T) {
-			srv := newProviderStub(tc.accept)
-			defer srv.Close()
-
-			tester := NewHTTPTester()
-			if err := tester.Test(context.Background(), tc.provider, "good", srv.URL); err != nil {
-				t.Errorf("good key: got err=%v, want nil", err)
-			}
-			if err := tester.Test(context.Background(), tc.provider, "bad", srv.URL); err == nil {
-				t.Error("bad key: got nil, want an error")
-			}
-		})
-	}
-}
-
-func TestHTTPTesterUnknownProvider(t *testing.T) {
-	if err := NewHTTPTester().Test(context.Background(), "deepl", "k", ""); err == nil {
-		t.Error("unknown provider must error")
+// The tester checks only the MT vendors' keys; an AI vendor's key goes
+// through its integration (Catalog.CheckKey), so the tester refuses it
+// without a request.
+func TestHTTPTesterRefusesAIVendors(t *testing.T) {
+	for _, p := range []string{ProviderOpenAI, ProviderClaude, ProviderAzure, ProviderGemini, ProviderLangdock, "mistral"} {
+		if err := NewHTTPTester().Test(context.Background(), p, "k", "http://127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "unknown provider") {
+			t.Errorf("%s: err = %v, want an unknown-provider refusal", p, err)
+		}
 	}
 }
 
@@ -171,34 +128,13 @@ func TestIsAzureEndpoint(t *testing.T) {
 		"https://evil.com/?x=.openai.azure.com",
 		"https://evil.com/.openai.azure.com",
 		"https://notopenai.azure.com.evil.com",
+		// Not an Azure host: an OpenAI key on it stays on the OpenAI path.
+		"https://res.cognitiveservices.azure.com/openai",
 	}
 	for _, u := range notAzure {
 		if IsAzureEndpoint(u) {
 			t.Errorf("IsAzureEndpoint(%q) = true, want false", u)
 		}
-	}
-}
-
-// The connection test and the translation call must authenticate identically —
-// otherwise a token can verify as "connected" and then fail every translation.
-func TestSetOpenAIAuth(t *testing.T) {
-	const key = "sk-secret"
-	azureReq, _ := http.NewRequest(http.MethodGet, "https://x.openai.azure.com/openai/v1/models", nil)
-	SetOpenAIAuth(azureReq, key, "https://x.openai.azure.com/openai")
-	if got := azureReq.Header.Get("Authorization"); got != "Bearer "+key {
-		t.Errorf("azure Authorization = %q, want bearer", got)
-	}
-	if got := azureReq.Header.Get("api-key"); got != key {
-		t.Errorf("azure api-key = %q, want the key (Azure documents both shapes)", got)
-	}
-
-	openaiReq, _ := http.NewRequest(http.MethodGet, "https://api.openai.com/v1/models", nil)
-	SetOpenAIAuth(openaiReq, key, "https://api.openai.com")
-	if got := openaiReq.Header.Get("Authorization"); got != "Bearer "+key {
-		t.Errorf("openai Authorization = %q, want bearer", got)
-	}
-	if openaiReq.Header.Get("api-key") != "" {
-		t.Error("openai proper must not receive the azure api-key header")
 	}
 }
 
@@ -208,7 +144,7 @@ func TestValidProvider(t *testing.T) {
 			t.Errorf("%q should be valid", p)
 		}
 	}
-	if ValidProvider("gemini") {
+	if ValidProvider("mistral") {
 		t.Error("unknown provider should be invalid")
 	}
 }
@@ -306,7 +242,7 @@ func TestKeyCheckTransportErrorOmitsKey(t *testing.T) {
 func TestMTVendorsCannotBackAnAIEngine(t *testing.T) {
 	for _, p := range []string{ProviderDeepL, ProviderGoogle} {
 		if !ValidProvider(p) {
-			t.Errorf("ValidProvider(%q) = false — it must be configurable in AI settings", p)
+			t.Errorf("ValidProvider(%q) = false — it must be configurable on Integrations", p)
 		}
 		if CanMachineTranslate(p) {
 			t.Errorf("CanMachineTranslate(%q) = true — reachable only as an MT engine", p)
@@ -317,52 +253,5 @@ func TestMTVendorsCannotBackAnAIEngine(t *testing.T) {
 		if HasModelList(p) {
 			t.Errorf("HasModelList(%q) = true — these vendors publish no model list", p)
 		}
-	}
-}
-
-// redirectTransport sends every request to srv, whatever host it names, so a
-// real Azure hostname can reach a test server.
-type redirectTransport struct{ srv *httptest.Server }
-
-func (t redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.URL.Scheme = "http"
-	r.URL.Host = strings.TrimPrefix(t.srv.URL, "http://")
-	return http.DefaultTransport.RoundTrip(r)
-}
-
-// Azure is checked with a one-line chat call to the fixed gpt-5 deployment,
-// never with /models: that list is region-wide, slow, and says nothing about
-// what the resource has deployed.
-func TestHTTPTesterAzureUsesChatCompletion(t *testing.T) {
-	var gotPath, gotModel string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.Method + " " + r.URL.Path
-		var body struct {
-			Model string `json:"model"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		gotModel = body.Model
-		if r.Header.Get("api-key") != "good" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	tester := &httpTester{client: &http.Client{Transport: redirectTransport{srv}}}
-	const base = "https://acme.openai.azure.com/openai"
-	if err := tester.Test(context.Background(), ProviderOpenAI, "good", base); err != nil {
-		t.Fatalf("good Azure key: %v", err)
-	}
-	if gotPath != "POST /openai/v1/chat/completions" || gotModel != "gpt-5" {
-		t.Errorf("Azure check sent %q model=%q, want POST /openai/v1/chat/completions model=gpt-5", gotPath, gotModel)
-	}
-	if err := tester.Test(context.Background(), ProviderOpenAI, "bad", base); err == nil {
-		t.Error("bad Azure key must fail")
 	}
 }

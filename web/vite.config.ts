@@ -1,6 +1,6 @@
 /// <reference types="vitest/config" />
 import path from 'path'
-import { defineConfig } from 'vite'
+import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import honeybadgerRollupPlugin from '@honeybadger-io/rollup-plugin'
@@ -98,12 +98,23 @@ export default defineConfig({
     // loudly instead of silently drifting onto another port.
     port: Number(process.env.FRONTEND_PORT ?? 9000),
     strictPort: true,
+    // The word segmenter (lib/wordseg-wasm.ts) imports the WASM file the Go
+    // server embeds, outside web/; the dev server and vitest may read only
+    // that folder beyond the workspace.
+    fs: {
+      allow: [searchForWorkspaceRoot(process.cwd()), path.resolve(__dirname, '../internal/wordseg')],
+    },
     // Dev server only — no effect on `vite build` output. Pre-transforms the app
     // entry at boot so the first page load doesn't pay for the whole module
     // graph, which otherwise exceeds the 10s E2E per-test timeout.
     warmup: {
       clientFiles: ['./src/main.tsx', './src/App.tsx'],
     },
+    // The Go server answers cross-origin requests, as in production: the
+    // customer API takes calls from other pages (a Figma plugin), the app's
+    // routes only from the app. Vite's own CORS would answer the preflight
+    // first and refuse them.
+    cors: false,
     proxy: {
       // A regex so /api-docs (an SPA route) is not proxied with /api/*.
       '^/api/': {
@@ -119,7 +130,9 @@ export default defineConfig({
         cookieDomainRewrite: 'localhost',
       },
       '/.well-known': `http://localhost:${process.env.BACKEND_PORT ?? 9001}`,
-      '/mcp': `http://localhost:${process.env.BACKEND_PORT ?? 9001}`,
+      // A regex, as for /api/: a plain '/mcp' key is a prefix and would send
+      // the /mcp-settings page to Go.
+      '^/mcp(?:[/?]|$)': `http://localhost:${process.env.BACKEND_PORT ?? 9001}`,
     },
   },
   test: {

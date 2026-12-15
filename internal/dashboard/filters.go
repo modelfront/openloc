@@ -47,13 +47,19 @@ const DefaultLastDays = 90
 // and the options mean the same thing on every card.
 const optionsMeasure = "segments_by_origin"
 
+// vendorOptionsMeasure supplies a vendor org's dropdowns: segments_by_origin
+// is not one of its measures, and post-editing volume is the widest that is.
+const vendorOptionsMeasure = "words_processed"
+
 // optionsMeasureFor picks which measure supplies a dimension's dropdown values.
 // Most come from segments_by_origin, whose predicate is the widest. A dimension
 // that measure does not declare needs its own source, or the options query 422s
 // on a key the compiler has never heard of for it.
-func optionsMeasureFor(dim string) string {
-	switch dim {
-	case "ai_engine":
+func optionsMeasureFor(sc metrics.Scope, dim string) string {
+	switch {
+	case sc.VendorID != 0:
+		return vendorOptionsMeasure
+	case dim == "ai_engine":
 		return "ai_engine_usage"
 	default:
 		return optionsMeasure
@@ -100,7 +106,7 @@ func (c FilterConfig) Validate() error {
 		switch name {
 		case ControlDateRange, ControlUnit, ControlGranularity:
 		default:
-			if !slices.Contains(filterableDims, name) {
+			if !isDimControl(name) {
 				return fmt.Errorf("unknown control %q", name)
 			}
 		}
@@ -114,9 +120,15 @@ func (c FilterConfig) Validate() error {
 //
 // NULL dimensions (a project with no customer) normalize to "" upstream and are
 // dropped here: "" is a valid chart key but not something to pick from a list.
-func dimensionOptions(ctx context.Context, pool *pgxpool.Pool, tenantID int64, dim string, from, to time.Time) ([]string, error) {
-	res, err := metrics.Run(ctx, pool, tenantID, metrics.Request{
-		Measure:    optionsMeasureFor(dim),
+//
+// A dimension the scope cannot read (a vendor's customer) has no options.
+func dimensionOptions(ctx context.Context, pool *pgxpool.Pool, sc metrics.Scope, dim string, from, to time.Time) ([]string, error) {
+	measure := optionsMeasureFor(sc, dim)
+	if !sc.Supports(measure, dim) {
+		return []string{}, nil
+	}
+	res, err := sc.Run(ctx, pool, metrics.Request{
+		Measure:    measure,
 		Dimensions: []string{dim},
 		From:       from,
 		To:         to,
@@ -160,8 +172,8 @@ func parseOverrides(r *http.Request) overrides {
 	if g := q.Get("grain"); metrics.IsTimeGrain(g) {
 		o.grain = g
 	}
-	for _, key := range filterableDims {
-		if v := q.Get(key); v != "" {
+	for key := range q {
+		if v := q.Get(key); v != "" && isDimControl(key) {
 			o.dims[key] = v
 		}
 	}
@@ -179,11 +191,10 @@ func (o overrides) empty() bool {
 // dashboard mixing measures, a language filter must narrow the volume cards and
 // leave "QA issues by severity" alone — and the compiler 422s on a filter key a
 // measure doesn't declare, so the drop has to happen here.
-func (o overrides) apply(def ChartDefinition, viz ChartViz) (ChartDefinition, ChartViz) {
+func (o overrides) apply(sc metrics.Scope, def ChartDefinition, viz ChartViz) (ChartDefinition, ChartViz) {
 	if o.empty() {
 		return def, viz
 	}
-	supported := metrics.DimensionsFor(def.Measure)
 
 	// Copy the reference types: ChartDefinition is passed by value, but its
 	// slice and map still alias the caller's, and this function must not edit
@@ -214,7 +225,7 @@ func (o overrides) apply(def ChartDefinition, viz ChartViz) (ChartDefinition, Ch
 	}
 
 	for key, val := range o.dims {
-		if metrics.IsTimeGrain(key) || !slices.Contains(supported, key) {
+		if metrics.IsTimeGrain(key) || !sc.Supports(def.Measure, key) {
 			continue
 		}
 		if def.Filters == nil {
@@ -258,7 +269,7 @@ func OverriddenFilters(chartFilters map[string]string, controls []string) []stri
 // Reports false when there was nothing to freeze: an empty value ("All
 // customers"), or a measure that never took this filter in the first place. A
 // chart the control never reached must not be edited on its way out.
-func bakeControl(def ChartDefinition, viz ChartViz, control, value string) (ChartDefinition, ChartViz, bool) {
+func bakeControl(sc metrics.Scope, def ChartDefinition, viz ChartViz, control, value string) (ChartDefinition, ChartViz, bool) {
 	if value == "" {
 		return def, viz, false
 	}
@@ -295,12 +306,21 @@ func bakeControl(def ChartDefinition, viz ChartViz, control, value string) (Char
 
 	case ControlUnit:
 		// Unit never reached SQL — it chose which returned column to plot — so
-		// it freezes into the viz, not the query.
+		// it freezes into the viz, not the query. It reached only a chart that
+		// plots units, on a measure that returns the chosen one; the same test
+		// the dashboard applies when it draws (seriesForUnit).
+		plotsAUnit := len(viz.Series) > 0 && !slices.ContainsFunc(viz.Series, func(s string) bool {
+			return !slices.Contains(unitColumns, s)
+		})
+		if !plotsAUnit || !slices.Contains(unitColumns, value) ||
+			!slices.Contains(metrics.ValueColumnsFor(def.Measure), value) {
+			return def, viz, false
+		}
 		viz.Series = []string{value}
 		return def, viz, true
 
 	default:
-		if !slices.Contains(metrics.DimensionsFor(def.Measure), control) {
+		if !sc.Supports(def.Measure, control) {
 			return def, viz, false // this measure never took the filter
 		}
 		if def.Filters == nil {
@@ -326,7 +346,7 @@ var unitColumns = []string{"words", "segments", "characters"}
 //   - granularity only with a time dimension to swap.
 //   - unit        only where the measure returns more than one unit column.
 //   - dimensions  those the measure declares AND that are filterable at all.
-func AvailableControls(def ChartDefinition) []string {
+func AvailableControls(sc metrics.Scope, def ChartDefinition) []string {
 	out := []string{ControlDateRange}
 
 	if slices.ContainsFunc(def.Dimensions, metrics.IsTimeGrain) {
@@ -343,7 +363,7 @@ func AvailableControls(def ChartDefinition) []string {
 	}
 	// filterableDims order, not the measure's, so every chart offers the same
 	// dimensions in the same sequence.
-	dims := metrics.DimensionsFor(def.Measure)
+	dims := sc.DimensionsFor(def.Measure)
 	for _, d := range filterableDims {
 		if slices.Contains(dims, d) {
 			out = append(out, d)
@@ -357,7 +377,7 @@ func AvailableControls(def ChartDefinition) []string {
 // the established behaviour — `apply` drops what a measure cannot take — so the
 // alternative, offering only what every chart shares, would hide most controls
 // on any mixed dashboard.
-func AvailableForCharts(defs []ChartDefinition) []string {
+func AvailableForCharts(sc metrics.Scope, defs []ChartDefinition) []string {
 	seen := map[string]bool{}
 	// Never nil: an empty dashboard has no charts to take a union over, and a
 	// JSON null reaches the browser as a missing array rather than an empty one.
@@ -365,7 +385,7 @@ func AvailableForCharts(defs []ChartDefinition) []string {
 	for _, order := range [][]string{{ControlDateRange, ControlUnit, ControlGranularity}, filterableDims} {
 		for _, name := range order {
 			for _, def := range defs {
-				if !seen[name] && slices.Contains(AvailableControls(def), name) {
+				if !seen[name] && slices.Contains(AvailableControls(sc, def), name) {
 					seen[name] = true
 					out = append(out, name)
 				}

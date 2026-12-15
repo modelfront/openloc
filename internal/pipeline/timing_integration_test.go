@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 	"openloc/internal/timing"
@@ -46,7 +47,7 @@ func TestIntegrationTranslateFile_RecordsStageTimings(t *testing.T) {
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 
 	ctx, rec := timing.WithRecorder(context.Background())
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline); err != nil {

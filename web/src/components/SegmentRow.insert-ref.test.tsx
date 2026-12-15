@@ -28,6 +28,7 @@ describe('SegmentRow — shortcut handlers follow the open row', () => {
     expect(r.insertRef.current.confirm).toBeUndefined()
     expect(r.insertRef.current.copySource).toBeUndefined()
     expect(r.insertRef.current.replaceAll).toBeUndefined()
+    expect(r.insertRef.current.restore).toBeUndefined()
   })
 
   it('drops its handlers when it unmounts', async () => {

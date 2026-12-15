@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:openloc="urn:openloc:xliff">
+  <file original="guide.docx" source-language="en" target-language="es" datatype="plaintext">
+    <body>
+      <trans-unit id="k1" openloc:match-percent="100">
+        <source>Save the file.</source>
+        <target state="translated" state-qualifier="exact-match">Guarde el archivo.</target>
+        <alt-trans match-quality="100" origin="tm">
+          <source>Save the file.</source>
+          <target>Guarde el archivo.</target>
+        </alt-trans>
+      </trans-unit>
+      <trans-unit id="k2" openloc:match-percent="83">
+        <source>Save the files now.</source>
+        <target state="needs-review-translation" state-qualifier="fuzzy-match">Guarde el archivo ahora.</target>
+        <alt-trans match-quality="83" origin="tm">
+          <source>Save the file now.</source>
+          <target>Guarde el archivo ahora.</target>
+        </alt-trans>
+      </trans-unit>
+      <trans-unit id="k3">
+        <source>Close the window.</source>
+        <target state="reviewed" state-qualifier="leveraged-mt">Cierre la ventana.</target>
+      </trans-unit>
+      <trans-unit id="k4" openloc:match-percent="101">
+        <source>Open the menu.</source>
+        <target state="x-reviewed" state-qualifier="exact-match">Abra el menú.</target>
+      </trans-unit>
+      <trans-unit id="k5">
+        <source>Print the page.</source>
+        <target state="final">Imprima la página.</target>
+      </trans-unit>
+      <trans-unit id="k6" approved="yes">
+        <source>Exit</source>
+        <target>Salir</target>
+      </trans-unit>
+      <trans-unit id="k7">
+        <source>Rename the folder.</source>
+        <target>Cambie el nombre de la carpeta.</target>
+        <alt-trans match-quality="74%" origin="tm">
+          <source>Rename the file.</source>
+          <target>Cambie el nombre del archivo.</target>
+        </alt-trans>
+        <alt-trans match-quality="91%" origin="tm">
+          <source>Rename the folders.</source>
+          <target>Cambie el nombre de las carpetas.</target>
+        </alt-trans>
+      </trans-unit>
+      <trans-unit id="k8">
+        <source>Help</source>
+        <target>Ayuda</target>
+      </trans-unit>
+      <trans-unit id="k9">
+        <source>Undo</source>
+        <target state="new">Deshacer</target>
+      </trans-unit>
+      <trans-unit id="k10" openloc:locked="yes" openloc:match-percent="100">
+        <source>Redo</source>
+        <target state="needs-review-translation" state-qualifier="exact-match">Rehacer</target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

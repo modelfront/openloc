@@ -37,6 +37,10 @@ export function useTMMatches(jobId: number, sourceText: string, translationId: n
    *  (staleTime expiry) shows correct rows and must stay usable. */
   stale: boolean
   debouncedSource: string
+  /** The lookup failed (the TM search could not run). Never shown as an
+   *  empty list. */
+  error: Error | null
+  refetch: () => void
 } {
   // Source and translation id are debounced as a pair: they change together
   // on a segment switch.
@@ -46,7 +50,7 @@ export function useTMMatches(jobId: number, sourceText: string, translationId: n
   // A source under 3 chars isn't worth a TM fuzzy search.
   const enabled = debouncedSource.length > 2
 
-  const { data, isFetching, isPlaceholderData } = useQuery({
+  const { data, isFetching, isPlaceholderData, error, refetch } = useQuery({
     queryKey: queryKeys.tmMatches.byJob(jobId, debouncedSource, debounced.translationId),
     queryFn: () => getTMMatches(jobId, debouncedSource, debounced.translationId),
     enabled,
@@ -67,5 +71,7 @@ export function useTMMatches(jobId: number, sourceText: string, translationId: n
     isFetching,
     stale,
     debouncedSource,
+    error: enabled ? error : null,
+    refetch: () => { void refetch() },
   }
 }

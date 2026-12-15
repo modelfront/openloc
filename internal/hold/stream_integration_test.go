@@ -12,6 +12,7 @@ import (
 	"openloc/internal/hold"
 	"openloc/internal/httputil/ssetest"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // streamServer serves the API with a listening hold feed.
@@ -24,7 +25,7 @@ func drainableStreamServer(t *testing.T, f *holdFixture, draining <-chan struct{
 	t.Helper()
 	feed := startListening(t, hold.NewFeed(), f.pool.Config().ConnConfig)
 	subscribe(t, feed, f.job.ID)
-	srv := httptest.NewServer(testutil.NewTestRouterWithHoldFeed(f.pool, feed, draining))
+	srv := httptest.NewServer(apptest.NewTestRouterWithHoldFeed(f.pool, feed, draining))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -126,7 +127,7 @@ func TestIntegrationHoldStream_IsScopedLikeTheList(t *testing.T) {
 func TestIntegrationHoldStream_RefusedWhileTheFeedIsNotListening(t *testing.T) {
 	f, cleanup := newHoldFixture(t)
 	defer cleanup()
-	srv := httptest.NewServer(testutil.NewTestRouterWithHoldFeed(f.pool, hold.NewFeed(), nil))
+	srv := httptest.NewServer(apptest.NewTestRouterWithHoldFeed(f.pool, hold.NewFeed(), nil))
 	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), testutil.Within)

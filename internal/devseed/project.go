@@ -187,7 +187,7 @@ func seedFile(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, projectID 
 	words := 0
 	segs := make([]segment, len(f.Segments))
 	for pos, src := range f.Segments {
-		wc := wordcount.CountWords(src)
+		wc := wordcount.CountWords(src, wordcount.Options{})
 		words += wc
 		if err := pool.QueryRow(ctx,
 			`INSERT INTO segments (file_id, source_text, segment_key, position, word_count) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
@@ -268,8 +268,9 @@ func seedJob(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, fileID int6
 }
 
 // seedTranslations writes one row per segment from the plan. Machine text is
-// the source tagged with the language, like the dev mock engine's output; a
-// person's confirm stamps edited_by, as UpdateTranslationHuman does.
+// the source tagged with the language, like the dev mock engine's output, with
+// its mt history event; a person's confirm stamps edited_by, as
+// UpdateTranslationHuman does.
 func seedTranslations(ctx context.Context, pool *pgxpool.Pool, segs []segment, lang string, plan TextPlan, owner int64) error {
 	for i, s := range segs {
 		status := db.TranslationStatusNeedsReview
@@ -287,11 +288,21 @@ func seedTranslations(ctx context.Context, pool *pgxpool.Pool, segs []segment, l
 		case i < plan.Approved+plan.AutoApproved:
 			status = db.TranslationStatusAutoApproved
 		}
-		if _, err := pool.Exec(ctx,
+		var id int64
+		if err := pool.QueryRow(ctx,
 			`INSERT INTO translations (segment_id, target_language, status, active_text, origin, edited_by)
-			 VALUES ($1, $2, $3, $4, $5, $6)`,
-			s.id, lang, status, text, origin, editedBy); err != nil {
+			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+			s.id, lang, status, text, origin, editedBy).Scan(&id); err != nil {
 			return fmt.Errorf("segment %d: %w", s.id, err)
+		}
+		// The machine event the pipeline records beside its text, so the row
+		// reads as machine output wherever history is consulted.
+		if text != nil {
+			if _, err := pool.Exec(ctx,
+				`INSERT INTO translation_history (translation_id, kind, text) VALUES ($1, 'mt', $2)`,
+				id, text); err != nil {
+				return fmt.Errorf("segment %d history: %w", s.id, err)
+			}
 		}
 	}
 	return nil

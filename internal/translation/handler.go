@@ -221,10 +221,6 @@ func (h *Handler) HandleUpdateHuman(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	if req.HumanText == "" {
-		httputil.BadRequest(w, "human_text is required")
-		return
-	}
 
 	tenantID := auth.TenantIDFromContext(r.Context())
 	res, err := h.Confirm(r.Context(), ConfirmParams{
@@ -264,6 +260,8 @@ func (h *Handler) WriteSegmentWriteError(ctx context.Context, w http.ResponseWri
 	case httputil.WriteCodedError(w, err):
 	case errors.Is(err, pgx.ErrNoRows):
 		httputil.NotFound(w, "translation")
+	case errors.Is(err, ErrEmptyTarget):
+		httputil.BadRequest(w, err.Error())
 	case errors.Is(err, ErrLocked):
 		httputil.Error(w, http.StatusConflict, "segment is locked — "+lockedHint)
 	case errors.Is(err, ErrConflict):
@@ -299,10 +297,16 @@ func (h *Handler) HandleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	if req.HumanText == "" {
-		httputil.BadRequest(w, "human_text is required")
+	text, err := h.CheckTarget(r.Context(), existing, req.HumanText, req.HumanRichText)
+	if errors.Is(err, ErrEmptyTarget) {
+		httputil.BadRequest(w, err.Error())
 		return
 	}
+	if err != nil {
+		httputil.ServiceError(w, err, "save", "translation")
+		return
+	}
+	req.HumanText = text
 
 	tenantID := auth.TenantIDFromContext(r.Context())
 	if existing.Locked {
@@ -392,13 +396,18 @@ func (h *Handler) HandleLock(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleUnlock unlocks one segment so it can be edited; the status stays.
-// Any member who may edit the file. Tenant guard as in HandleLock.
+// Any member who may edit the file; on a task split into parts, a linguist
+// only inside their open parts. Tenant guard as in HandleLock.
 func (h *Handler) HandleUnlock(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.routeTranslation(w, r)
 	if !ok {
 		return
 	}
-	if err := h.queries.UnlockTranslation(r.Context(), t.ID); err != nil {
+	if err := taskedit.CheckPart(r.Context(), h.queries, t.ID); httputil.ServiceError(w, err, "unlock", "translation") {
+		return
+	}
+	if err := h.UnlockOne(r.Context(), t.ID); err != nil {
+		logging.Error(r.Context(), err, "unlock failed", "translation-unlock-failed", logging.TranslationID(t.ID))
 		httputil.ServerError(w, "unlock", "translation")
 		return
 	}

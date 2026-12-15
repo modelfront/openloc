@@ -44,31 +44,33 @@ func (h *Handler) verifyPayloadJob(ctx context.Context, p PipelinePayload) error
 }
 
 // startRun is the worker's in_progress transition. It returns false when a
-// stop was requested while the task sat in the queue (or the job is gone): the
-// job is then closed out as stopped and the handler must return nil so asynq
-// records success instead of retrying. phase names the run for the history
-// event and the stop label.
-func (h *Handler) startRun(ctx context.Context, p PipelinePayload, step, phase string) bool {
+// stop was requested while the task sat in the queue, the job's project was
+// archived meanwhile, or the job is gone: the job is then closed out as
+// stopped and the handler returns nil so asynq records success instead of
+// retrying. phase names the run for the history event and the stop label.
+// A failed write also returns false, with the error the handler hands back to
+// asynq: the write is the archive check, so the run never starts unchecked.
+func (h *Handler) startRun(ctx context.Context, p PipelinePayload, step, phase string) (bool, error) {
 	if p.JobID == 0 || h.queries == nil {
-		return true
+		return true, nil
 	}
 	dbCtx, cancel := freshDBContext()
 	defer cancel()
 	n, err := h.queries.StartJobRun(dbCtx, db.StartJobRunParams{ID: p.JobID, CurrentStep: step})
+	if err == nil && n > 0 {
+		return true, nil
+	}
+	fileID := p.FileID
+	if fileID == 0 {
+		fileID = h.jobFileID(p.JobID)
+	}
 	if err != nil {
 		logging.Warn(dbCtx, err, "failed to mark job run as started", "job-run-start-failed", logging.JobID(p.JobID))
-		return true
+		return false, h.failRun(ctx, p, fileID, phase, fmt.Errorf("start job run: %w", err))
 	}
-	if n == 0 {
-		logging.Info(dbCtx, "job run stopped before it started", "job-run-stopped-queued", logging.JobID(p.JobID))
-		fileID := p.FileID
-		if fileID == 0 {
-			fileID = h.jobFileID(p.JobID)
-		}
-		h.finishStopped(ctx, p, fileID, phase, pipeline.RunState{})
-		return false
-	}
-	return true
+	logging.Info(dbCtx, "job run stopped before it started", "job-run-stopped-queued", logging.JobID(p.JobID))
+	h.finishStopped(ctx, p, fileID, phase, pipeline.RunState{})
+	return false, nil
 }
 
 // finishStopped closes a run the user stopped: terminal 'stopped' status with a
@@ -91,6 +93,7 @@ func (h *Handler) finishStoppedAs(ctx context.Context, p PipelinePayload, fileID
 	}
 	h.emitJobPipelineEvent(ctx, p.TenantID, p.JobID, projectevents.TypeJobPipelineStopped, p.TriggeredBy, details)
 	h.maybeAutoAnalyzeProject(ctx, fileID, p.TenantID)
+	h.jobSettled(ctx, p)
 }
 
 // failRun is the shared failure tail of the pipeline handlers; it returns the
@@ -117,6 +120,7 @@ func (h *Handler) failRunAs(ctx context.Context, p PipelinePayload, fileID int64
 		map[string]any{"phase": eventPhase, "error": projectevents.ShortMessage(err.Error())})
 	h.promoteAfterFailure(fileID, p.TenantID)
 	h.notifyFailure(ctx, p, err)
+	h.jobSettled(ctx, p)
 	if pipeline.IsPermanent(err) {
 		return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
 	}

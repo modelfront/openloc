@@ -1,0 +1,14 @@
+{
+  "id": "mockai",
+  "name": "Mock AI",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "Test extension for a language model.",
+  "capabilities": ["ai_engine"],
+  "settings": [
+    { "key": "token", "label": "API token", "secret": true },
+    { "key": "base_url", "label": "Endpoint" }
+  ],
+  "allowed_hosts": ["{settings.base_url}"],
+  "entry": "extension.wasm"
+}

@@ -19,6 +19,11 @@ describe('ChoiceToggle', () => {
     expect(screen.getByTestId('start-scratch')).toHaveTextContent('From scratch')
   })
 
+  it('shows the pointer on every option, the checked one too, like a button or a tab', () => {
+    render(<ChoiceToggle<Mode> aria-label="Start from" value="template" onChange={() => {}} options={[...options]} />)
+    for (const r of screen.getAllByRole('radio')) expect(r).toHaveClass('cursor-pointer')
+  })
+
   it('checks exactly the current value', () => {
     render(<ChoiceToggle<Mode> aria-label="Start from" value="template" onChange={() => {}} options={[...options]} />)
     expect(screen.getByRole('radio', { name: 'From template' })).toHaveAttribute('aria-checked', 'true')
@@ -55,11 +60,11 @@ describe('ChoiceToggle checked segment', () => {
         aria-label="Workflow mode"
         value="a"
         onChange={() => {}}
-        options={[{ value: 'a', label: 'Workflow' }, { value: 'b', label: 'Raw MT' }]}
+        options={[{ value: 'a', label: 'Workflow' }, { value: 'b', label: 'Raw MT/AI' }]}
       />,
     )
     const checked = screen.getByRole('radio', { name: 'Workflow' })
-    const unchecked = screen.getByRole('radio', { name: 'Raw MT' })
+    const unchecked = screen.getByRole('radio', { name: 'Raw MT/AI' })
     expect(checked).toHaveAttribute('aria-checked', 'true')
     expect(checked.className).toMatch(/(^|\s)border-border(\s|$)/)
     expect(checked.className).toMatch(/(^|\s)shadow-sm(\s|$)/)
@@ -74,11 +79,11 @@ describe('ChoiceToggle caption', () => {
         aria-label="Workflow mode"
         value="a"
         onChange={() => {}}
-        options={[{ value: 'a', label: 'Workflow', caption: 'Human and AI steps' }, { value: 'b', label: 'Raw MT', caption: 'Pre-translation' }]}
+        options={[{ value: 'a', label: 'Workflow', caption: 'Human and AI steps' }, { value: 'b', label: 'Raw MT/AI', caption: 'Pre-translation' }]}
       />,
     )
     expect(screen.getByRole('radio', { name: 'Workflow Human and AI steps' })).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('radio', { name: 'Raw MT Pre-translation' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('radio', { name: 'Raw MT/AI Pre-translation' })).toHaveAttribute('aria-checked', 'false')
   })
 })
 
@@ -90,13 +95,13 @@ describe('ChoiceToggle primary tone', () => {
         tone="primary"
         value="a"
         onChange={() => {}}
-        options={[{ value: 'a', label: 'Workflow' }, { value: 'b', label: 'Raw MT' }]}
+        options={[{ value: 'a', label: 'Workflow' }, { value: 'b', label: 'Raw MT/AI' }]}
       />,
     )
     const checked = screen.getByRole('radio', { name: 'Workflow' })
     expect(checked.className).toMatch(/(^|\s)border-primary(\s|$)/)
     expect(checked.className).toMatch(/(^|\s)text-primary-ink(\s|$)/)
     expect(checked.className).not.toMatch(/(^|\s)bg-primary(\s|$)/)
-    expect(screen.getByRole('radio', { name: 'Raw MT' }).className).not.toMatch(/(^|\s)border-primary(\s|$)/)
+    expect(screen.getByRole('radio', { name: 'Raw MT/AI' }).className).not.toMatch(/(^|\s)border-primary(\s|$)/)
   })
 })

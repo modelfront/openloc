@@ -64,3 +64,47 @@ func TestIntegrationDeleteTenantCascadesThroughInUseGuards(t *testing.T) {
 		t.Errorf("the other tenant is gone: %v", err)
 	}
 }
+
+// A tenant that owns a library workflow (workflow_definition_steps
+// referencing step_definitions) hard-deletes cleanly, which holds only because
+// the composition foreign key cascades.
+func TestIntegrationDeleteTenantCascadesWorkflowLibrary(t *testing.T) {
+	pool, _, cleanup := testutil.SetupTestDB(t)
+	t.Cleanup(cleanup)
+	ctx := context.Background()
+
+	scanID := func(q string, args ...any) int64 {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(ctx, q, args...).Scan(&id); err != nil {
+			t.Fatalf("scan id: %s: %v", q, err)
+		}
+		return id
+	}
+
+	tenantID := scanID(`INSERT INTO tenants (name, slug) VALUES ('DelCo','delco') RETURNING id`)
+	defID := scanID(`INSERT INTO step_definitions (tenant_id, name, step_type, role_required) VALUES ($1,'Translation','human','linguist') RETURNING id`, tenantID)
+	wfID := scanID(`INSERT INTO workflows (tenant_id, name) VALUES ($1,'Translate and Review') RETURNING id`, tenantID)
+	if _, err := pool.Exec(ctx, `INSERT INTO workflow_definition_steps (workflow_id, step_definition_id, step_order) VALUES ($1,$2,0)`, wfID, defID); err != nil {
+		t.Fatalf("compose workflow: %v", err)
+	}
+
+	// The cascade must not be blocked by the composition foreign key.
+	if _, err := pool.Exec(ctx, `DELETE FROM tenants WHERE id = $1`, tenantID); err != nil {
+		t.Fatalf("hard-delete tenant with a library workflow: %v", err)
+	}
+
+	assertGone := func(table, col string, id int64) {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE `+col+` = $1`, id).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if n != 0 {
+			t.Errorf("%s still has %d rows of the deleted tenant", table, n)
+		}
+	}
+	assertGone("step_definitions", "tenant_id", tenantID)
+	assertGone("workflows", "tenant_id", tenantID)
+	assertGone("workflow_definition_steps", "workflow_id", wfID)
+}

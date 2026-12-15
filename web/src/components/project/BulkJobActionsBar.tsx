@@ -10,37 +10,33 @@
 // Two kinds of action. The step actions — Assign, Set deadline, Complete
 // step — act on the exact steps picked (`stepTargets`), so a later Review
 // step can be assigned before it starts. The job actions — Download,
-// Import XLIFF, Pre-translate, Stop, Re-run, Skip AI step, Clear, Delete —
-// run on the jobs those tasks belong to; Import XLIFF takes exactly one.
+// Update from file, Pre-translate, Stop, Re-run, Skip AI step, Clear, Delete —
+// run on the jobs those tasks belong to; Update from file takes exactly one.
 //
-// Eligibility is computed the same way the CAT editor buttons gate themselves
-// (see lib/project-logic and lib/current-task): Apply TM/MT need first-step +
-// no running pipeline, Stop needs a running pipeline with no stop pending,
-// Re-run needs a selected task in error, Skip AI step a selected Hybrid task
-// whose AI run failed, Clear needs something clearable,
-// Complete counts a task only when it is its job's active step, Assign skips
-// finished steps, and Assign and Set deadline skip AI steps. Ineligible
+// Which tasks each action takes is bulk-job-actions-eligibility. Ineligible
 // selections are skipped and reported in the summary toast, never acted on.
+//
+// On an archived project only Open in editor, Download and Stop stay on: the
+// eligibility predicates refuse every write, and Pre-translate says why.
 //
 // Permission gating mirrors the routes (internal/api/api.go): Assign, Set
 // deadline, Clear, Delete and Skip AI step are manager-only; Re-run of an
 // AI-step error is manager-only, Re-run of a pre-translation error is open; Apply*, Stop and
-// Complete are open (the backend re-checks assignee/role). Import XLIFF is
+// Complete are open (the backend re-checks assignee/role). Update from file is
 // open to everyone (the backend checks a linguist holds the task).
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Upload } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
 
 import {
   advanceJobStep,
   pretranslateProject,
-  assignJobStep,
+  assignProjectTasks,
+  MAX_ASSIGN_TASKS,
   clearJobTranslations,
   completeJob,
   deleteJob,
-  listMembers,
   rerunJob,
   skipJobAIStep,
   setStepDeadline,
@@ -49,18 +45,10 @@ import {
   type Job,
 } from '../../api'
 import { useBulkJobActions } from '../../hooks/useBulkJobActions'
-import { queryKeys } from '../../lib/query-keys'
-import { roleLabel } from '../../lib/roles'
+import { BulkAssignMenu } from './BulkAssignMenu'
+import { AssignConfirmDialog, type AssignPick } from './AssignConfirmDialog'
 import { BULK_COMPLETE_CLAUSE } from '../../lib/completion-copy'
 import { warnHeldSkipped } from '../../lib/segment-bulk'
-import { canRerunTask, canSkipAIStep } from '../../lib/current-task'
-import type { TaskState } from '../../lib/task-matrix'
-import {
-  canApplyTMorMT,
-  canClearJob,
-  canCompleteJob,
-  canStopJob,
-} from '../../lib/project-logic'
 import { Button } from '../ui/button'
 import {
   DropdownMenu,
@@ -72,24 +60,20 @@ import ClearTranslationsDialog from '../ClearTranslationsDialog'
 import ConfirmDialog from '../ConfirmDialog'
 import { DownloadMenu } from './DownloadMenu'
 import { BulkButton } from './BulkButton'
-import { ImportXLIFFAction } from './ImportXLIFFAction'
+import { ImportFileAction } from './ImportFileAction'
 import { BulkDeadlineButton } from './BulkDeadlineButton'
+import { BulkSplitButton } from './BulkSplitButton'
+import { assignSkipReason, bulkJobEligibility, type StepTarget } from './bulk-job-actions-eligibility'
+import { BulkFilteredViewButton } from './BulkFilteredViewButton'
+import { BulkCancelViewButton } from './BulkCancelViewButton'
+import { ARCHIVED_HINT } from '@/lib/task-edit'
 import { SelectionBar, SelectionBarDivider } from '@/components/list/SelectionBar'
-import { isAutomatedStep } from '@/lib/workflow-steps'
 import { editorScopePath, openEditorTab } from '@/lib/editor-link'
 import { openTogetherBlock } from '@/lib/editor-scope'
+import { UPDATE_FROM_FILE, updateFromFileHint } from '@/lib/file-update'
+import { useProjectMTRouter } from '@/hooks/useProjectMTRouter'
+import { chunk } from '@/lib/utils'
 
-/** One job's assignment for one workflow step, as a target of the step actions. */
-export interface StepTarget {
-  job: Job
-  /** job_step_assignments.id */
-  assignmentId: number
-  status: string
-  /** An `ai` step runs by itself: nobody is assigned to it, and it has no deadline. */
-  stepType: string
-  /** The task's matrix state — `error` is the job's failure painted on its current task. */
-  state: TaskState
-}
 
 interface Props {
   projectId: number
@@ -99,54 +83,33 @@ interface Props {
   stepTargets: StepTarget[]
   isManager: boolean
   onClear: () => void
+  /** More manager actions on the picked tasks, at the end of the bar. */
+  extraActions?: ReactNode
 }
 
-export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isManager, onClear }: Props) {
+export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isManager, onClear, extraActions }: Props) {
   const { run, runQueued, runningAction } = useBulkJobActions(projectId)
+  const mtRouter = useProjectMTRouter(projectId, true)
   const navigate = useNavigate()
   const [clearOpen, setClearOpen] = useState(false)
   const [completeOpen, setCompleteOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
-
-  const { data: members } = useQuery({
-    queryKey: queryKeys.members.all,
-    queryFn: listMembers,
-    enabled: isManager,
-  })
+  const [assignPick, setAssignPick] = useState<AssignPick | null>(null)
 
   const total = selectedJobs.length
   const targetTotal = stepTargets.length
+  // The files of a filtered view are picked on their own (the box on the
+  // view's group row): the bar then offers the view's actions only.
+  const viewOnly = targetTotal > 0 && stepTargets.every(t => t.viewId != null)
+  // One project's jobs: all archived or none.
+  const archived = selectedJobs.some(j => j.project_archived)
 
-  // Eligible subsets per action, using the lib/project-logic predicates.
-  const tmMtEligible = selectedJobs.filter(canApplyTMorMT)
-  // A finished step has nobody left to hand it to.
-  // An automated step runs by itself: it takes neither a person nor a deadline.
-  const assignEligible = stepTargets.filter(t => t.status !== 'completed' && !isAutomatedStep(t.stepType))
-  const deadlineEligible = stepTargets.filter(t => !isAutomatedStep(t.stepType))
-  const clearEligible = selectedJobs.filter(canClearJob)
-  // Complete advances a job's active step, so a task counts only when it is
-  // that step.
-  const completeEligible = [
-    ...new Map(stepTargets.filter(t => t.assignmentId === t.job.workflow_step?.id).map(t => [t.job.id, t.job])).values(),
-  ].filter(canCompleteJob)
-  const stopEligible = selectedJobs.filter(canStopJob)
+  const {
+    tmMtEligible, assignEligible, assignOpensSplit, assignBlocked, deadlineEligible, clearEligible,
+    completeEligible, stopEligible, rerunEligible, skipAIEligible, clearCounts,
+  } = bulkJobEligibility(selectedJobs, stepTargets, isManager)
+  const [splitOpen, setSplitOpen] = useState(false)
   const openBlock = openTogetherBlock(selectedJobs)
-  // Re-run repeats a failed job's automation, so it counts each job once,
-  // from a selected task in error.
-  const rerunEligible = [
-    ...new Map(stepTargets.filter(t => t.state === 'error').map(t => [t.job.id, t.job])).values(),
-  ].filter(j => canRerunTask(j, isManager))
-  // Skip AI step clears a hybrid step's AI error, from a selected task in error.
-  const skipAIEligible = [
-    ...new Map(stepTargets
-      .filter(t => t.state === 'error' && canSkipAIStep(t.job, { status: t.status, step_type: t.stepType }, isManager))
-      .map(t => [t.job.id, t.job])).values(),
-  ]
-  // Summed upper-bound counts for the clear dialog (server skips locked rows).
-  const clearCounts = {
-    non_confirmed: clearEligible.reduce((n, j) => n + j.counts.clearable_non_confirmed, 0),
-    all: clearEligible.reduce((n, j) => n + j.counts.clearable_all, 0),
-  }
 
   const busy = runningAction !== null
 
@@ -186,14 +149,17 @@ export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isMana
       serverSkipReason: 'running or not in first step',
     })
 
-  const runAssign = (userId: number) =>
+  // One request per MAX_ASSIGN_TASKS, so the person hears about the tasks
+  // once rather than once per task.
+  const runAssign = ({ to }: AssignPick) =>
     run({
       actionKey: 'assign',
       label: 'Assign',
       unit: 'task',
-      items: assignEligible,
-      worker: async (t) => { await assignJobStep(t.job.id, t.assignmentId, userId) },
-      skipped: { count: targetTotal - assignEligible.length, reason: 'are completed or AI steps' },
+      items: chunk(assignEligible.map(t => t.assignmentId), MAX_ASSIGN_TASKS),
+      size: ids => ids.length,
+      worker: async (ids) => { await assignProjectTasks(projectId, ids, to) },
+      skipped: { count: targetTotal - assignEligible.length, reason: 'are completed, AI steps, split into parts or in a view' },
     })
 
   const runClear = (scope: ClearScope) =>
@@ -211,7 +177,7 @@ export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isMana
         const data = await advanceJobStep(j.id)
         if (data.status === 'workflow_completed') await completeJob(j.id)
       },
-      skipped: { count: total - completeEligible.length, reason: 'no active step / already done' },
+      skipped: { count: total - completeEligible.length, reason: 'no active step / already done / in a view' },
     })
 
   const runDelete = () =>
@@ -251,189 +217,208 @@ export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isMana
         testid="bulk-open-editor-btn"
       />
 
-      {/* Download leads the file actions: it's the action users hunt for,
-          and unlike the rest it needs no eligibility from the workflow — any
-          selection has something to download. */}
-      <DownloadMenu
-        projectId={projectId}
-        jobs={selectedJobs}
-        fileIds={selectedJobs.map(j => j.file_id)}
-        testidPrefix="bulk-download"
-      />
-      <ImportXLIFFAction projectId={projectId} job={total === 1 ? selectedJobs[0] : null}>
-        {(pick, pending) => (
-          <BulkButton
-            label="Import XLIFF"
-            icon={<Upload />}
-            pending={pending}
-            eligibleCount={total === 1 ? 1 : 0}
-            disabled={busy || pending}
-            tooltip="Bring back this task's bilingual XLIFF after editing it in another CAT tool"
-            ineligibleTooltip="Select one task to import its XLIFF"
-            onClick={pick}
-            testid="bulk-reimport-btn"
+      {/* Not offered for a filtered view's files: they are worked through
+          the view's own tasks. */}
+      {!viewOnly && (
+        <>
+          {/* Download leads the file actions: it's the action users hunt for,
+              and unlike the rest it needs no eligibility from the workflow — any
+              selection has something to download. */}
+          <DownloadMenu
+            projectId={projectId}
+            jobs={selectedJobs}
+            fileIds={selectedJobs.map(j => j.file_id)}
+            testidPrefix="bulk-download"
           />
-        )}
-      </ImportXLIFFAction>
-
-      <SelectionBarDivider />
-
-      {/* Apply TM + Apply MT are one menu, not two buttons: they're the same
-          decision (which pre-translation source), they share one eligibility
-          rule, and eight top-level buttons wrapped the bar onto a second row.
-          The trigger keeps the running label so the spinner stays visible
-          without opening the menu. */}
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={busy || tmMtEligible.length === 0}
-              title={tmMtEligible.length === 0
-                ? 'No selected jobs are in their first step / all are still running'
-                : `Pre-translate ${tmMtEligible.length} eligible job(s) from TM or MT`}
-              data-testid="bulk-pretranslate-btn"
-            >
-              {runningAction === 'tm' ? 'Apply TM…' : runningAction === 'mt' ? 'Apply MT…' : 'Pre-translate'}
-            </Button>
-          }
-        />
-        <DropdownMenuContent className="min-w-64">
-          <DropdownMenuItem
-            onClick={() => runPretranslate('tm', 'Apply TM')}
-            data-testid="bulk-apply-tm-btn"
-            className="items-start"
-          >
-            <span className="flex flex-col">
-              <span>Apply TM{tmMtEligible.length > 1 ? ` (${tmMtEligible.length})` : ''}</span>
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                Fill TM matches into untranslated and MT-filled segments
-              </span>
-            </span>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => runPretranslate('mt', 'Apply MT')}
-            data-testid="bulk-apply-mt-btn"
-            className="items-start"
-          >
-            <span className="flex flex-col">
-              <span>Apply MT{tmMtEligible.length > 1 ? ` (${tmMtEligible.length})` : ''}</span>
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                Translate empty segments with the configured MT engine
-              </span>
-            </span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-
-      {/* Stop only appears when something in the selection is actually
-          running — it's a no-op for idle jobs and would otherwise sit greyed
-          out in every idle selection. No confirm: the stop is cooperative and
-          keeps what's translated so far. */}
-      {stopEligible.length > 0 && (
-        <BulkButton
-          label="Stop"
-          pending={runningAction === 'stop'}
-          eligibleCount={stopEligible.length}
-          disabled={busy}
-          tooltip="Stop the running pipeline after its current chunk; translated segments are kept and Pre-translate resumes from there"
-          onClick={() => runApply('stop', 'Stop', stopEligible, stopJob, 'not running / already stopping')}
-          testid="bulk-stop-btn"
-          variant="warning-outline"
-        />
+          <ImportFileAction projectId={projectId} job={total === 1 ? selectedJobs[0] : null}>
+            {(pick, pending) => (
+              <BulkButton
+                label={UPDATE_FROM_FILE}
+                icon={<Upload />}
+                pending={pending}
+                eligibleCount={total === 1 && !archived ? 1 : 0}
+                disabled={busy || pending}
+                tooltip={total === 1 ? updateFromFileHint(selectedJobs[0].target_language) : ''}
+                ineligibleTooltip="Select one task to update it from its XLIFF or review file"
+                onClick={pick}
+                testid="bulk-reimport-btn"
+              />
+            )}
+          </ImportFileAction>
+        </>
       )}
 
-      {/* Like Stop, Re-run appears only when the selection holds a task it can
-          act on. */}
-      {rerunEligible.length > 0 && (
-        <BulkButton
-          label="Re-run"
-          pending={runningAction === 'rerun'}
-          eligibleCount={rerunEligible.length}
-          disabled={busy}
-          tooltip="Run the failed AI step or pre-translation again"
-          onClick={() => run({
-            actionKey: 'rerun',
-            label: 'Re-run',
-            items: rerunEligible,
-            worker: async (j) => { await rerunJob(j.id) },
-            skipped: { count: total - rerunEligible.length, reason: 'have no error you can re-run' },
-            outcome: 'queued',
-          })}
-          testid="bulk-rerun-btn"
-        />
-      )}
-
-      {skipAIEligible.length > 0 && (
-        <BulkButton
-          label="Skip AI step"
-          pending={runningAction === 'skip-ai'}
-          eligibleCount={skipAIEligible.length}
-          disabled={busy}
-          tooltip="Clear the AI error on these Hybrid steps and work them without the AI pass"
-          onClick={() => run({
-            actionKey: 'skip-ai',
-            label: 'Skip AI step',
-            items: skipAIEligible,
-            worker: async (j) => { await skipJobAIStep(j.id) },
-            skipped: { count: total - skipAIEligible.length, reason: 'have no Hybrid step AI error you can skip' },
-          })}
-          testid="bulk-skip-ai-btn"
-        />
-      )}
-
-      <SelectionBarDivider />
-
-      <BulkButton
-        label="Complete step"
-        pending={runningAction === 'complete'}
-        eligibleCount={completeEligible.length}
-        disabled={busy}
-        tooltip={`Complete the current workflow step across the selected jobs (on the final step, ${BULK_COMPLETE_CLAUSE})`}
-        onClick={() => setCompleteOpen(true)}
-        testid="bulk-complete-btn"
-        variant="success-outline"
-      />
-
-      {isManager && (
+      {/* Pre-translation and the step actions belong to the view's own
+          tasks, never to its joined files. */}
+      {!viewOnly && (
         <>
           <SelectionBarDivider />
+
+          {/* Apply TM + Apply MT are one menu, not two buttons: they're the same
+              decision (which pre-translation source), they share one eligibility
+              rule, and eight top-level buttons wrapped the bar onto a second row.
+              The trigger keeps the running label so the spinner stays visible
+              without opening the menu. */}
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
                 <Button
                   variant="outline"
                   size="xs"
-                  disabled={busy || assignEligible.length === 0}
-                  data-testid="bulk-assign-btn"
+                  disabled={busy || tmMtEligible.length === 0}
+                  tooltip={tmMtEligible.length === 0
+                    ? archived ? ARCHIVED_HINT : 'No selected jobs are in their first step / all are still running'
+                    : `Pre-translate ${tmMtEligible.length} eligible job(s) from TM or MT`}
+                  data-testid="bulk-pretranslate-btn"
                 >
-                  {runningAction === 'assign' ? 'Assigning…' : 'Assign'}
+                  {runningAction === 'tm' ? 'Apply TM…' : runningAction === 'mt' ? 'Apply MT…' : 'Pre-translate'}
                 </Button>
               }
             />
-            <DropdownMenuContent>
-              {(members ?? []).map(m => (
-                <DropdownMenuItem
-                  key={m.id}
-                  onClick={() => runAssign(m.id)}
-                  data-testid={`bulk-assign-user-${m.id}`}
-                >
-                  <span className="truncate">{m.name}</span>
-                  <span className="ml-auto text-xs text-gray-400">{roleLabel(m.role)}</span>
-                </DropdownMenuItem>
-              ))}
-              {(members ?? []).length === 0 && (
-                <DropdownMenuItem disabled>No members</DropdownMenuItem>
-              )}
+            <DropdownMenuContent className="min-w-64">
+              <DropdownMenuItem
+                onClick={() => runPretranslate('tm', 'Apply TM')}
+                data-testid="bulk-apply-tm-btn"
+                className="items-start"
+              >
+                <span className="flex flex-col">
+                  <span>Apply TM{tmMtEligible.length > 1 ? ` (${tmMtEligible.length})` : ''}</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                    Fill TM matches into untranslated and MT-filled segments
+                  </span>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => runPretranslate('mt', 'Apply MT')}
+                disabled={mtRouter.noRouter}
+                data-testid="bulk-apply-mt-btn"
+                className="items-start"
+              >
+                <span className="flex flex-col">
+                  <span>Apply MT{tmMtEligible.length > 1 ? ` (${tmMtEligible.length})` : ''}</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                    {mtRouter.noRouter ? mtRouter.noRouterMessage : `Translate empty segments with ${mtRouter.using}`}
+                  </span>
+                </span>
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <BulkDeadlineButton
-            onApply={onPickDeadline}
-            pending={runningAction === 'deadline'}
-            disabled={busy || deadlineEligible.length === 0}
+          {/* Stop only appears when something in the selection is actually
+              running — it's a no-op for idle jobs and would otherwise sit greyed
+              out in every idle selection. No confirm: the stop is cooperative and
+              keeps what's translated so far. */}
+          {stopEligible.length > 0 && (
+            <BulkButton
+              label="Stop"
+              pending={runningAction === 'stop'}
+              eligibleCount={stopEligible.length}
+              disabled={busy}
+              tooltip="Stop the running pipeline after its current chunk; translated segments are kept and Pre-translate resumes from there"
+              onClick={() => runApply('stop', 'Stop', stopEligible, stopJob, 'not running / already stopping')}
+              testid="bulk-stop-btn"
+              variant="warning-outline"
+            />
+          )}
+
+          {/* Like Stop, Re-run appears only when the selection holds a task it can
+              act on. */}
+          {rerunEligible.length > 0 && (
+            <BulkButton
+              label="Re-run"
+              pending={runningAction === 'rerun'}
+              eligibleCount={rerunEligible.length}
+              disabled={busy}
+              tooltip="Run the failed AI step or pre-translation again"
+              onClick={() => run({
+                actionKey: 'rerun',
+                label: 'Re-run',
+                items: rerunEligible,
+                worker: async (j) => { await rerunJob(j.id) },
+                skipped: { count: total - rerunEligible.length, reason: 'have no error you can re-run' },
+                outcome: 'queued',
+              })}
+              testid="bulk-rerun-btn"
+            />
+          )}
+
+          {skipAIEligible.length > 0 && (
+            <BulkButton
+              label="Skip AI step"
+              pending={runningAction === 'skip-ai'}
+              eligibleCount={skipAIEligible.length}
+              disabled={busy}
+              tooltip="Clear the AI error on these Hybrid steps and work them without the AI pass"
+              onClick={() => run({
+                actionKey: 'skip-ai',
+                label: 'Skip AI step',
+                items: skipAIEligible,
+                worker: async (j) => { await skipJobAIStep(j.id) },
+                skipped: { count: total - skipAIEligible.length, reason: 'have no Hybrid step AI error you can skip' },
+              })}
+              testid="bulk-skip-ai-btn"
+            />
+          )}
+
+          <SelectionBarDivider />
+
+          <BulkButton
+            label="Complete step"
+            pending={runningAction === 'complete'}
+            eligibleCount={completeEligible.length}
+            disabled={busy}
+            tooltip={`Complete the current workflow step across the selected jobs (on the final step, ${BULK_COMPLETE_CLAUSE})`}
+            onClick={() => setCompleteOpen(true)}
+            testid="bulk-complete-btn"
+            variant="success-outline"
           />
+        </>
+      )}
+
+      {isManager && (
+        <>
+          <SelectionBarDivider />
+          {viewOnly ? (
+            <BulkCancelViewButton
+              projectId={projectId}
+              viewIds={[...new Set(stepTargets.map(t => t.viewId!))]}
+              disabled={busy}
+              archived={archived}
+              done={stepTargets.some(t => t.viewDone)}
+              onDone={onClear}
+            />
+          ) : (
+            <>
+              {assignOpensSplit ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setSplitOpen(true)}
+                  disabled={busy}
+                  tooltip="This task is split into parts. Pick a linguist for each part."
+                  data-testid="bulk-assign-btn"
+                >
+                  Assign
+                </Button>
+              ) : (
+                <BulkAssignMenu
+                  taskIds={assignEligible.map(t => t.assignmentId)}
+                  disabled={busy || assignEligible.length === 0}
+                  disabledReason={assignBlocked}
+                  pending={runningAction === 'assign'}
+                  onAssign={setAssignPick}
+                />
+              )}
+
+              <BulkDeadlineButton
+                onApply={onPickDeadline}
+                pending={runningAction === 'deadline'}
+                disabled={busy || deadlineEligible.length === 0}
+              />
+              <BulkSplitButton projectId={projectId} targets={stepTargets} disabled={busy} open={splitOpen} onOpenChange={setSplitOpen} />
+              <BulkFilteredViewButton projectId={projectId} targets={stepTargets} disabled={busy} archived={archived} onCreated={onClear} />
+            </>
+          )}
 
           <SelectionBarDivider />
 
@@ -460,6 +445,7 @@ export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isMana
         </>
       )}
 
+      {isManager && extraActions}
       <ClearTranslationsDialog
         open={clearOpen}
         onOpenChange={setClearOpen}
@@ -477,11 +463,19 @@ export function BulkJobActionsBar({ projectId, selectedJobs, stepTargets, isMana
         variant="default"
         onConfirm={() => runComplete()}
       />
+      <AssignConfirmDialog
+        pick={assignPick}
+        targets={assignEligible}
+        skippedCount={targetTotal - assignEligible.length}
+        skippedReason={assignSkipReason(stepTargets.filter(t => !assignEligible.includes(t)))}
+        onCancel={() => setAssignPick(null)}
+        onConfirm={pick => { setAssignPick(null); void runAssign(pick) }}
+      />
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title={`Delete ${total} job(s)?`}
-        description="This removes all translations for the selected jobs. Segments and other language jobs are not affected. This cannot be undone."
+        description={`This removes all translations for the selected jobs. Segments and other language jobs are not affected.${stepTargets.some(t => t.viewId != null && t.status !== 'completed') ? ' Their view is cancelled first: every segment of its other files goes back to how it was when the view began.' : ''} This cannot be undone.`}
         actionLabel="Delete"
         onConfirm={() => runDelete()}
       />

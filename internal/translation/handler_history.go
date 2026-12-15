@@ -43,6 +43,9 @@ type HistoryEvent struct {
 	// results carry one, pre-translation and imports don't. The panel groups a
 	// person's saves by it, since two adjacent steps can share a name.
 	JobStepAssignmentID *int64 `json:"job_step_assignment_id"`
+	// Undoable: a join whose undo can still take it back, while it is the
+	// newest event (POST /api/jobs/{id}/segments/unjoin decides).
+	Undoable bool `json:"undoable"`
 }
 
 // HandleHistory serves GET /api/translations/{translationID}/history — every
@@ -78,7 +81,10 @@ func (s *Service) History(ctx context.Context, tenantID, id int64) ([]HistoryEve
 	}); err != nil {
 		return nil, err
 	}
-	rows, err := s.queries.ListTranslationHistory(ctx, id)
+	rows, err := s.queries.ListTranslationHistory(ctx, db.ListTranslationHistoryParams{
+		TranslationID: id, TenantID: tenantID, ShowEmails: auth.ShowsEmails(ctx),
+		ViewerVendorID: auth.ActingVendorID(ctx),
+	})
 	if err != nil {
 		logging.Error(ctx, err, "segment history read failed", "segment-history-list-failed",
 			logging.TranslationID(id))
@@ -96,12 +102,13 @@ func (s *Service) History(ctx context.Context, tenantID, id int64) ([]HistoryEve
 			EditDistance:        row.EditDistance,
 			Details:             json.RawMessage(row.Details),
 			CreatedBy:           row.CreatedBy,
-			CreatedByName:       row.CreatedByName,
+			CreatedByName:       auth.ShownName(row.CreatedByName, row.CreatedByVendorName),
 			CreatedByEmail:      row.CreatedByEmail,
 			MTEngineName:        row.MtEngineName,
 			TMName:              row.TmName,
 			StepName:            row.StepName,
 			JobStepAssignmentID: row.JobStepAssignmentID,
+			Undoable:            row.Undoable,
 		})
 	}
 	return events, nil

@@ -20,11 +20,13 @@ tags:
   - name: Glossaries
   - name: Templates
   - name: Workflows
+  - name: Views
   - name: Labels
   - name: Members
   - name: AI
   - name: Segmentation
   - name: Filter profiles
+  - name: Portal
   - name: Spec
 paths:
   /openapi.json:
@@ -50,7 +52,7 @@ components:
     accessKey:
       type: http
       scheme: bearer
-      description: An access key from **AI settings → Access keys**.
+      description: An access key from the **API** page.
   parameters:
     Cursor:
       name: cursor
@@ -133,6 +135,11 @@ components:
       in: path
       required: true
       schema: { type: integer, format: int64 }
+    VendorID:
+      name: vendorID
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
     InviteID:
       name: inviteID
       in: path
@@ -195,7 +202,7 @@ components:
           type: boolean
     Role:
       type: string
-      enum: [owner, admin, project_manager, linguist]
+      enum: [owner, admin, project_manager, linguist, customer]
   responses:
     BadRequest:
       description: The request is wrong; `message` says what to fix.
@@ -224,6 +231,11 @@ components:
           schema: { $ref: "#/components/schemas/QABlocked" }
     Conflict:
       description: The item changed since you read it, or its state does not allow the action.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: The response would be too large (`archive_too_large`); ask for less at a time.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

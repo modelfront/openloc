@@ -8,9 +8,9 @@ import (
 )
 
 // StepLocks says which positions of a profile's workflow jobs have reached.
-// Jobs walk the steps in order, so the reached steps form a prefix: every
-// position up to LockedThrough keeps its step, and only the positions after
-// it may be swapped, reordered or removed.
+// A job walks its steps in order, so every position up to the furthest one
+// any job reached (LockedThrough) keeps its step, and only the positions
+// after it may be swapped, reordered or removed.
 type StepLocks struct {
 	// ReachedJobs counts, per workflow step id, the jobs that reached it.
 	ReachedJobs map[int64]int

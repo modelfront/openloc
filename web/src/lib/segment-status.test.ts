@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { deriveDisplayStatus, deriveMatchChip, isAssistantConfirmed } from './segment-status'
+import { deriveDisplayStatus, deriveMatchChip, hasTarget, isAssistantConfirmed, isTagOnly } from './segment-status'
 import type { Translation } from '../api'
 
 // Builds a Translation with sensible defaults; override only what each case
@@ -30,7 +30,11 @@ describe('deriveDisplayStatus', () => {
 
   it('returns untranslated for needs_review with no active_text', () => {
     expect(deriveDisplayStatus(tr({ status: 'needs_review', active_text: null }))).toBe('untranslated')
-    expect(deriveDisplayStatus(tr({ status: 'needs_review', active_text: '' }))).toBe('untranslated')
+  })
+
+  it("counts a tag-only segment's tags as its target", () => {
+    expect(deriveDisplayStatus(tr({ status: 'needs_review', active_text: '', active_rich_text: '<x id="1"></x>' }))).toBe('pre_translated')
+    expect(deriveDisplayStatus(tr({ status: 'approved', active_text: '', active_rich_text: '<x id="1"></x>' }))).toBe('approved')
   })
 
   it('returns pre_translated for text nobody edited in this step, with no AI verdict', () => {
@@ -105,9 +109,14 @@ describe('deriveMatchChip (Match column — one exclusive chip per row)', () => 
     expect(deriveMatchChip({ isRepetitionSource: true, origin: 'ape' })).toBe('repetition_source')
     expect(deriveMatchChip({ isRepetitionSource: true, origin: 'mt' })).toBe('repetition_source')
     expect(deriveMatchChip({ isRepetitionSource: true, origin: 'file_import' })).toBe('repetition_source')
-    expect(deriveMatchChip({ isRepetition: true, origin: 'tm' })).toBe('repetition')
     expect(deriveMatchChip({ isRepetition: true, origin: 'mt' })).toBe('repetition')
     expect(deriveMatchChip({ isRepetition: true, origin: 'file_import' })).toBe('repetition')
+  })
+
+  it('a repetition filled from a TM shows its match, whoever found it', () => {
+    expect(deriveMatchChip({ isRepetition: true, origin: 'tm' })).toBe('tm_repetition')
+    expect(deriveMatchChip({ isRepetition: true, origin: '' })).toBe('repetition')
+    expect(deriveMatchChip({ origin: 'tm' })).toBe('tm')
   })
 
   it('repetition source beats repetition target when both are (incorrectly) set', () => {
@@ -128,5 +137,24 @@ describe('isAssistantConfirmed', () => {
   it('is false once the row is no longer approved (a later draft)', () => {
     expect(isAssistantConfirmed(tr({ status: 'needs_review', active_text: 'x', confirmed_via: 'assistant' }))).toBe(false)
     expect(isAssistantConfirmed(null)).toBe(false)
+  })
+})
+
+describe('hasTarget', () => {
+  it('is false only with no target at all', () => {
+    expect(hasTarget(null)).toBe(false)
+    expect(hasTarget(tr({ active_text: null }))).toBe(false)
+    expect(hasTarget(tr({ active_text: '', active_rich_text: '<x id="1"></x>' }))).toBe(true)
+    expect(hasTarget(tr({ active_text: 'x' }))).toBe(true)
+  })
+})
+
+describe('isTagOnly', () => {
+  it('needs tags and no text', () => {
+    expect(isTagOnly('', '<x id="1"></x>')).toBe(true)
+    expect(isTagOnly(' ', '<g id="1"> </g>')).toBe(true)
+    expect(isTagOnly('', '')).toBe(false)
+    expect(isTagOnly('', null)).toBe(false)
+    expect(isTagOnly('Page', 'Page <x id="1"></x>')).toBe(false)
   })
 })

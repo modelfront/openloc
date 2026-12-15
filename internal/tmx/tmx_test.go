@@ -218,6 +218,33 @@ func TestExportRoundTrip(t *testing.T) {
 	}
 }
 
+// A unit's props are written inside its <tu>, escaped, and a reader of the
+// file still gets the unit.
+func TestExportWritesProps(t *testing.T) {
+	var buf bytes.Buffer
+	err := Export(&buf, "en", []Entry{{
+		SourceLang: "en", TargetLang: "es", SourceText: "Hello", TargetText: "Hola", TUId: "7",
+		Props: []Prop{{Type: "x-skip-reason", Value: "Not confirmed"}, {Type: "x-file-status", Value: "Edited & <saved>"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `    <tu tuid="7">
+      <prop type="x-skip-reason">Not confirmed</prop>
+      <prop type="x-file-status">Edited &amp; &lt;saved&gt;</prop>
+      <tuv xml:lang="en">`
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("export lacks the props:\n%s", buf.String())
+	}
+	entries, err := ParseEntries(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].SourceText != "Hello" || entries[0].TargetText != "Hola" || entries[0].TUId != "7" {
+		t.Errorf("entries read back = %+v, want the one unit", entries)
+	}
+}
+
 func TestExportInlineMarkup(t *testing.T) {
 	entries := []Entry{
 		{
@@ -722,5 +749,21 @@ func TestParseEntriesSourceVariantPairing(t *testing.T) {
 	// TU 3 has an exact srclang match alongside a variant — exact wins.
 	if got := bySource["Save"].SourceLang; got != "en" {
 		t.Errorf("TU 3 SourceLang = %q, want %q (exact srclang match preferred)", got, "en")
+	}
+}
+
+// XLIFF 1.2 begin/end markers are inline tags: dropped from the plain text,
+// and their presence keeps the rich form.
+func TestStripInlineTags_BxEx(t *testing.T) {
+	for in, want := range map[string]string{
+		`<bx id="1"/>Text<ex id="2"/>`:       "Text",
+		`<bx id="1" rid="1"/>A <x id="3"/>B`: "A B",
+	} {
+		if got := stripInlineTags(in); got != want {
+			t.Errorf("stripInlineTags(%q) = %q, want %q", in, got, want)
+		}
+		if !hasInlineTags(in) {
+			t.Errorf("hasInlineTags(%q) = false", in)
+		}
 	}
 }

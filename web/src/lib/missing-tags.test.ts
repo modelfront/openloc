@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getMissingTags } from './missing-tags'
+import { chipOffsets, getMissingTags, missingTagContent } from './missing-tags'
 
 // Tags-from-source that the target is missing — the diff behind the "missing
 // tags" indicator and what `F8` / `Alt+F8` insert. Pure function: input rich-text strings, output ordered
@@ -148,5 +148,87 @@ describe('getMissingTags', () => {
     const target = 'Pulsa <1>aquí</1>.'
     const missing = getMissingTags(source, target)
     expect(missing).toHaveLength(2) // bpt + ept, NOT zero
+  })
+})
+
+// A source line break (`<x ctype="lb"/>`, from `<br />` and the like) is a tag
+// like any other: the editor holds it as a chip on its line, a target that lost
+// it misses a tag, and inserting it puts back the source's tag, not a new line.
+describe('getMissingTags — line-break tags', () => {
+  const source = 'Line one<x id="2" ctype="lb"/>Line two'
+
+  it('reports a source line break the target lost', () => {
+    const missing = getMissingTags(source, 'Zeile eins Zeile zwei')
+    expect(missing).toHaveLength(1)
+    expect(missing[0]).toMatchObject({ tagType: 'x', tagId: '2', ctype: 'lb' })
+  })
+
+  it('matches the target break by id, whatever its original_tag', () => {
+    expect(getMissingTags(source, 'Zeile eins<x id="2" ctype="lb" original_tag="br"/>Zeile zwei')).toEqual([])
+  })
+
+  it('does not count a break with another id', () => {
+    expect(getMissingTags(source, 'Zeile eins<x id="9" ctype="lb"/>Zeile zwei')).toHaveLength(1)
+  })
+
+  it('inserts as a tag, not a new line, keeping the source tag', () => {
+    const [tag] = getMissingTags('a<x id="4" ctype="lb" original_tag="hr"/>b', 'ab')
+    expect(missingTagContent(tag)).toMatchObject({ type: 'xliffTag', attrs: { tagType: 'x', tagId: '4', ctype: 'lb', rawXml: '<x id="4" ctype="lb" original_tag="hr"/>' } })
+  })
+
+  it('inserts any other tag as a chip', () => {
+    const [tag] = getMissingTags('a<x id="1" ctype="x-xml-meta-ref"/>b', 'ab')
+    expect(missingTagContent(tag)).toMatchObject({ type: 'xliffTag', attrs: { tagType: 'x', tagId: '1', ctype: 'x-xml-meta-ref' } })
+  })
+
+  it('places it where the source has it, for F8 order', () => {
+    expect(chipOffsets(source).get('x|2|lb|open')).toEqual(['Line one'.length])
+  })
+})
+
+// The bar labels each chip like the source does and, on hover, shows the
+// source words around it — the only thing that tells a run of identical line
+// breaks apart.
+describe('getMissingTags — what each tag is', () => {
+  it('gives each missing tag the words around it in the source', () => {
+    const source = 'Price<x id="1" ctype="lb"/>Total sum due<x id="2" ctype="lb"/>Thanks'
+    const missing = getMissingTags(source, 'Precio Total Gracias')
+    expect(missing.map((t) => t.context)).toEqual([
+      { before: 'Price ', after: ' Total sum due…' },
+      { before: '…Total sum due ', after: ' Thanks' },
+    ])
+  })
+
+  it('shortens long context to a few words and marks other line breaks', () => {
+    const source = 'one two three four<x id="1" ctype="lb"/><x id="2" ctype="lb"/>five six seven eight'
+    const [, second] = getMissingTags(source, 'x')
+    expect(second.context).toEqual({ before: '…three four ⏎ ', after: ' five six seven…' })
+  })
+
+  it('tells apart the later copy of a tag the target has once', () => {
+    const source = 'A<x id="1" ctype="lb"/>B<x id="1" ctype="lb"/>C'
+    const [missing] = getMissingTags(source, 'A<x id="1" ctype="lb"/>B C')
+    expect(missing.context).toEqual({ before: 'A ⏎ B ', after: ' C' })
+  })
+
+  it('counts a line-break tag held as a chip as a break', () => {
+    const source = 'Price<x id="1" ctype="lb"></x>Total<x id="2" ctype="lb"></x>Thanks'
+    expect(getMissingTags(source, 'x').map((t) => t.context)).toEqual([
+      { before: 'Price ', after: ' Total ⏎ Thanks' },
+      { before: 'Price ⏎ Total ', after: ' Thanks' },
+    ])
+  })
+
+  it('keeps the source spacing next to a tag, so punctuation stays tight', () => {
+    const [missing] = getMissingTags('Your order number is <ph id="2">{orderNumber}</ph>.', 'x')
+    expect(missing.context).toEqual({ before: '…order number is ', after: '.' })
+  })
+
+  it('keeps the source element markup and cross-reference so labels match the source', () => {
+    const source = 'See <g id="1" ctype="x-html-a" original_markup="&lt;a href=&quot;example.com&quot;&gt;">here</g> and <x id="2" ctype="x-xml-meta-ref" ref_key="k1"/>'
+    const missing = getMissingTags(source, 'Mira aquí y')
+    expect(missing[0]).toMatchObject({ tagType: 'g', originalMarkup: '&lt;a href=&quot;example.com&quot;&gt;' })
+    expect(missing[2]).toMatchObject({ tagType: 'x', refKey: 'k1' })
+    expect(missingTagContent(missing[2]).attrs).toMatchObject({ refKey: 'k1' })
   })
 })

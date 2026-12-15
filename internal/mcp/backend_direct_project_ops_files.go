@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,8 +16,8 @@ import (
 	"openloc/internal/file"
 	"openloc/internal/label"
 	"openloc/internal/langcode"
-	"openloc/internal/logging"
 	"openloc/internal/pipeline"
+	"openloc/internal/reviewdoc"
 	"openloc/internal/sliceutil"
 )
 
@@ -104,7 +103,7 @@ func (b *directBackend) AttachUploadedFile(ctx context.Context, in AttachUploade
 	if err != nil {
 		return AttachedFileOut{}, err
 	}
-	return b.attachUpload(ctx, fh, p, in.UploadID, file.IngestOptions{Analyze: in.Analyze, XLSXLayout: in.XLSXLayout})
+	return b.attachUpload(ctx, fh, p, in.UploadID, file.IngestOptions{Analyze: in.Analyze, XLSXLayout: in.XLSXLayout, XMLLimit: in.XMLLimit})
 }
 
 func (b *directBackend) attachUpload(ctx context.Context, fh *file.Handler, p db.Project, uploadID string, opts file.IngestOptions) (AttachedFileOut, error) {
@@ -113,77 +112,6 @@ func (b *directBackend) attachUpload(ctx context.Context, fh *file.Handler, p db
 		return AttachedFileOut{}, err
 	}
 	return ingestIntoProject(ctx, fh, p, upload.Filename, content, opts)
-}
-
-// attachBatchBudget is how long a batch keeps starting new files. The chat
-// gives a whole turn 120 s, model calls included, so a batch that stops here
-// still returns its rows in time; the files it did not start say so.
-var attachBatchBudget = 60 * time.Second
-
-// AttachUploadedFiles adds each upload on its own, as the project page does
-// with several files: a file that fails gets its reason in its row and the
-// others are still added. Only when every file fails is the call an error.
-func (b *directBackend) AttachUploadedFiles(ctx context.Context, in AttachUploadedFilesIn) (AttachedFilesOut, error) {
-	if len(in.Files) == 0 || len(in.Files) > MaxAttachFiles {
-		return AttachedFilesOut{}, invalidf("files takes 1 to %d attached files", MaxAttachFiles)
-	}
-	seen := make(map[string]bool, len(in.Files))
-	for _, f := range in.Files {
-		if seen[f.UploadID] {
-			return AttachedFilesOut{}, invalidf("upload_id %s is listed twice", f.UploadID)
-		}
-		seen[f.UploadID] = true
-	}
-	fh, err := b.files()
-	if err != nil {
-		return AttachedFilesOut{}, err
-	}
-	p, err := b.project(ctx, in.ProjectID)
-	if err != nil {
-		return AttachedFilesOut{}, err
-	}
-	out := AttachedFilesOut{Files: make([]AttachedFileResult, 0, len(in.Files)), Draft: p.Status == db.ProjectStatusDraft}
-	var reasons []string
-	started := time.Now()
-	for i, f := range in.Files {
-		row := AttachedFileResult{UploadID: f.UploadID, Warnings: []string{}}
-		if i > 0 && time.Since(started) > attachBatchBudget {
-			row.NotStarted = true
-			row.Error = "not started: this call ran out of time; ask the user to send this file again in a new message"
-			reasons = append(reasons, f.UploadID+": "+row.Error)
-			out.Files = append(out.Files, row)
-			continue
-		}
-		res, err := b.attachUpload(ctx, fh, p, f.UploadID, file.IngestOptions{Analyze: in.Analyze, XLSXLayout: f.XLSXLayout})
-		if err != nil {
-			row.Error = attachErrorText(ctx, err)
-			reasons = append(reasons, f.UploadID+": "+row.Error)
-		} else {
-			row.File, row.Warnings = &res.File, res.Warnings
-			out.Added++
-		}
-		out.Files = append(out.Files, row)
-	}
-	if out.Added == 0 {
-		return AttachedFilesOut{}, invalidf("no file was added:\n%s", strings.Join(reasons, "\n"))
-	}
-	return out, nil
-}
-
-// attachErrorText is the text one row of a batch shows, reduced as a whole
-// tool error is: not-found stays opaque, a caller mistake keeps its own
-// message, and anything else is logged and stays generic.
-func attachErrorText(ctx context.Context, err error) string {
-	var inv errInvalid
-	switch {
-	case errors.Is(err, errNotFound):
-		return notFoundText
-	case errors.As(err, &inv):
-		return inv.msg
-	default:
-		logging.Error(ctx, err, "MCP attach of one upload failed", "mcp-attach-upload-failed")
-		return "the file could not be added; the error has been logged"
-	}
 }
 
 // ingestIntoProject adds a document to a project as an upload on the project
@@ -197,8 +125,10 @@ func ingestIntoProject(ctx context.Context, fh *file.Handler, p db.Project, file
 }
 
 // reimport resolves the target and runs the re-import — dry-run for the
-// preview, for real on confirm — so both validate identically.
-func (b *directBackend) reimport(ctx context.Context, in ReimportXLIFFIn, dryRun bool) (file.ReimportTarget, *file.ReimportXLIFFResult, error) {
+// preview, for real on confirm — so both validate identically. ifSnapshot is
+// the preview's snapshot on confirm: the import writes nothing when an
+// approval or a lock changed since.
+func (b *directBackend) reimport(ctx context.Context, in ReimportXLIFFIn, dryRun bool, ifSnapshot string) (file.ReimportTarget, *file.ReimportResult, error) {
 	fh, err := b.files()
 	if err != nil {
 		return file.ReimportTarget{}, nil, err
@@ -212,29 +142,62 @@ func (b *directBackend) reimport(ctx context.Context, in ReimportXLIFFIn, dryRun
 	if err != nil {
 		return file.ReimportTarget{}, nil, err
 	}
-	res, err := fh.ReimportXLIFFFile(ctx, t, upload.Filename, content, file.ReimportOptions{
-		DryRun: dryRun, Force: in.Force,
+	res, err := fh.ImportFile(ctx, t, upload.Filename, content, file.ReimportOptions{
+		DryRun: dryRun, Force: in.Force, KeepLocks: in.KeepLocks,
+		ConfirmChanged: in.ConfirmChanged, Reviewer: in.Reviewer, IfSnapshot: ifSnapshot,
 	})
 	if err != nil {
 		var tooMany *file.TooManySegmentsError
 		if errors.As(err, &tooMany) {
 			return file.ReimportTarget{}, nil, invalidf("%s", tooMany.Error())
 		}
-		return file.ReimportTarget{}, nil, serviceErr(err, "re-import XLIFF")
+		return file.ReimportTarget{}, nil, serviceErr(err, "re-import file")
 	}
 	return t, res, nil
 }
 
 func (b *directBackend) PreviewReimportXLIFF(ctx context.Context, in ReimportXLIFFIn) (Preview, error) {
-	t, res, err := b.reimport(ctx, in, true)
+	t, res, err := b.reimport(ctx, in, true, "")
 	if err != nil {
 		return Preview{}, err
 	}
-	p := Preview{Summary: fmt.Sprintf("Update the %s translations of “%s” from the attached XLIFF: %s.",
-		t.TargetLanguage, t.File.Name, plural(res.Updated, "segment changes", "segments change"))}
+	kind := "XLIFF"
+	if res.Format.IsReview() {
+		kind = "review file"
+	}
+	p := Preview{Summary: fmt.Sprintf("Update the %s translations of “%s” from the attached %s: %s.",
+		t.TargetLanguage, t.File.Name, kind, plural(res.Updated+res.StatusChanged, "segment changes", "segments change"))}
 	if res.ForceRequired && !in.Force {
-		p.Summary = fmt.Sprintf("Nothing would change in “%s”: the XLIFF edits %s. Call again with force=true to overwrite them.",
-			t.File.Name, plural(res.SkippedApproved, "approved segment", "approved segments"))
+		var waits []string
+		if res.SkippedApproved > 0 {
+			waits = append(waits, "changes "+plural(res.SkippedApproved, "approved segment", "approved segments"))
+		}
+		if res.SkippedUnlock > 0 {
+			waits = append(waits, "unlocks "+plural(res.SkippedUnlock, "locked segment", "locked segments"))
+		}
+		next := "Call again with force=true to apply it."
+		switch {
+		case in.KeepLocks:
+			next = "Call again with force=true and keep_locks=true to apply it."
+		case res.SkippedUnlock > 0 && res.SkippedApproved > 0:
+			next = "Call again with force=true to apply it; add keep_locks=true to keep the locked segments locked."
+		case res.SkippedUnlock > 0:
+			next = "Call again with force=true to apply it, or with keep_locks=true to apply the rest and keep those segments locked."
+		}
+		p.Summary = fmt.Sprintf("Nothing would change in “%s”: the %s %s. %s",
+			t.File.Name, kind, strings.Join(waits, " and "), next)
+	}
+	if res.StatusChanged > 0 {
+		p.Effects = append(p.Effects, plural(res.StatusChanged, "segment with the same text takes the XLIFF's status", "segments with the same text take the XLIFF's status")+".")
+	}
+	if res.Locked > 0 {
+		p.Effects = append(p.Effects, plural(res.Locked, "segment is locked", "segments are locked")+", as the XLIFF marks them.")
+	}
+	if res.Unlocked > 0 {
+		p.Effects = append(p.Effects, plural(res.Unlocked, "locked segment is unlocked", "locked segments are unlocked")+": the XLIFF gives a status without a lock.")
+	}
+	if res.LocksNotApplied > 0 {
+		p.Effects = append(p.Effects, plural(res.LocksNotApplied, "lock in the XLIFF is not applied", "locks in the XLIFF are not applied")+": only managers can lock.")
 	}
 	if res.SkippedLocked > 0 {
 		p.Effects = append(p.Effects, plural(res.SkippedLocked, "locked segment is skipped", "locked segments are skipped")+".")
@@ -242,8 +205,8 @@ func (b *directBackend) PreviewReimportXLIFF(ctx context.Context, in ReimportXLI
 	if res.SkippedHeld > 0 {
 		p.Effects = append(p.Effects, plural(res.SkippedHeld, "segment another user has open is skipped", "segments another user has open are skipped")+".")
 	}
-	if res.SkippedApproved > 0 && in.Force {
-		p.Effects = append(p.Effects, plural(res.SkippedApproved, "approved segment is overwritten", "approved segments are overwritten")+".")
+	if res.ApprovedOverwritten > 0 {
+		p.Effects = append(p.Effects, plural(res.ApprovedOverwritten, "approved segment is overwritten", "approved segments are overwritten")+".")
 	}
 	if res.MissingFromUpload > 0 {
 		p.Effects = append(p.Effects, plural(res.MissingFromUpload, "segment is missing from the XLIFF and stays as it is", "segments are missing from the XLIFF and stay as they are")+".")
@@ -251,26 +214,53 @@ func (b *directBackend) PreviewReimportXLIFF(ctx context.Context, in ReimportXLI
 	if res.ExtraInUpload > 0 {
 		p.Effects = append(p.Effects, plural(res.ExtraInUpload, "unit in the XLIFF matches no segment and is ignored", "units in the XLIFF match no segment and are ignored")+".")
 	}
-	if res.Updated > 0 {
-		p.Effects = append(p.Effects, "Changed segments go back to needs review.")
+	if res.Rejected > 0 {
+		p.Effects = append(p.Effects, plural(res.Rejected, "row of the review file is not imported", "rows of the review file are not imported")+
+			" (a tag is missing or out of order, or the row matches no segment).")
 	}
+	if res.Comments > 0 {
+		p.Effects = append(p.Effects, plural(res.Comments, "reviewer comment is added", "reviewer comments are added")+".")
+	}
+	if res.Updated > 0 {
+		switch {
+		case res.Format.IsReview() && in.ConfirmChanged:
+			p.Effects = append(p.Effects, "Changed segments are confirmed; the confirmation stays out of translation memory until a person confirms them in the editor.")
+		case res.Format.IsReview():
+			p.Effects = append(p.Effects, "Changed segments go back to needs review.")
+		default:
+			p.Effects = append(p.Effects, "Changed segments take the status the XLIFF gives them, or go back to needs review when it gives none.")
+		}
+	}
+	p.State = res.Snapshot
 	return p, nil
 }
 
 func (b *directBackend) ReimportXLIFF(ctx context.Context, in ReimportXLIFFIn) (ReimportOut, error) {
-	_, res, err := b.reimport(ctx, in, false)
+	_, res, err := b.reimport(ctx, in, false, previewState(ctx))
 	if err != nil {
 		return ReimportOut{}, err
 	}
 	return ReimportOut{
-		Applied: res.Applied, ForceRequired: res.ForceRequired, Updated: res.Updated,
-		SkippedLocked: res.SkippedLocked, SkippedHeld: res.SkippedHeld, SkippedApproved: res.SkippedApproved,
-		UntouchedNoChange: res.UntouchedNoChange, ExtraInUpload: res.ExtraInUpload,
+		Applied: res.Applied, Stale: res.Stale, ForceRequired: res.ForceRequired, Updated: res.Updated,
+		StatusChanged: res.StatusChanged, Locked: res.Locked, Unlocked: res.Unlocked, LocksNotApplied: res.LocksNotApplied,
+		SkippedLocked: res.SkippedLocked, SkippedHeld: res.SkippedHeld, SkippedApproved: res.SkippedApproved, SkippedUnlock: res.SkippedUnlock,
+		ApprovedOverwritten: res.ApprovedOverwritten,
+		UntouchedNoChange:   res.UntouchedNoChange, ExtraInUpload: res.ExtraInUpload,
 		MissingFromUpload: res.MissingFromUpload,
+		Rejected:          res.Rejected, RejectedRows: rejectedRowsOut(res.RejectedRows), Comments: res.Comments,
 		SkippedLockedKeys: sliceutil.NonNil(res.SkippedLockedKeys), SkippedHeldKeys: sliceutil.NonNil(res.SkippedHeldKeys),
-		SkippedApprovedKeys: sliceutil.NonNil(res.SkippedApprovedKeys),
+		SkippedApprovedKeys: sliceutil.NonNil(res.SkippedApprovedKeys), SkippedUnlockKeys: sliceutil.NonNil(res.SkippedUnlockKeys),
+		LocksNotAppliedKeys: sliceutil.NonNil(res.LocksNotAppliedKeys),
 		ExtraInUploadKeys:   sliceutil.NonNil(res.ExtraInUploadKeys), MissingFromUploadKeys: sliceutil.NonNil(res.MissingFromUploadKeys),
 	}, nil
+}
+
+func rejectedRowsOut(rows []file.RejectedRow) []RejectedRowOut {
+	out := make([]RejectedRowOut, len(rows))
+	for i, r := range rows {
+		out[i] = RejectedRowOut{Key: r.Key, Number: r.Number, Reason: r.Reason}
+	}
+	return out
 }
 
 func (b *directBackend) ExportFile(ctx context.Context, in ExportFileIn) (ExportFileOut, error) {
@@ -298,17 +288,32 @@ func (b *directBackend) ExportFile(ctx context.Context, in ExportFileIn) (Export
 	q := url.Values{"lang": {lang}}
 	var filename string
 	xliff := false
-	switch in.Format {
-	case "", "source":
+	review, isReview := reviewdoc.ParseFormat(in.Format)
+	switch {
+	case in.Format == "" || in.Format == "source":
 		filename = pipeline.SourceExportFilename(f.Name, lang)
-	case "xliff":
+	case in.Format == "xliff":
 		xliff = true
 		q.Set("format", "xliff")
 		filename = pipeline.BilingualXLIFFFilename(f.Name, lang)
+	case in.Format == "sdlxliff":
+		q.Set("format", "sdlxliff")
+		filename = pipeline.SDLXLIFFFilename(f.Name, lang)
+	case isReview:
+		q.Set("format", in.Format)
+		filename = pipeline.ReviewFilename(f.Name, lang, review)
 	default:
-		return ExportFileOut{}, invalidf("format must be source or xliff")
+		return ExportFileOut{}, invalidf("format must be one of %s", pipeline.ExportFormatsList)
 	}
 	out := ExportFileOut{DownloadOut: DownloadOut{DownloadPath: fmt.Sprintf("/api/files/%d/export?%s", f.ID, q.Encode()), Filename: filename}}
+	if in.IncludeContent && isReview {
+		out.ContentError = fmt.Sprintf("a review file is a %s file, not text; give the user the download_path link", review.App())
+		return out, nil
+	}
+	if in.IncludeContent && in.Format == "sdlxliff" {
+		out.ContentError = "an SDLXLIFF is for Trados, not for reading here; give the user the download_path link"
+		return out, nil
+	}
 	if in.IncludeContent {
 		if out.Content, out.ContentError, err = b.exportContent(ctx, f, p.SourceLanguage, lang, xliff); err != nil {
 			return ExportFileOut{}, err

@@ -20,7 +20,7 @@ func TestCountWords_BasicWords(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -42,7 +42,7 @@ func TestCountWords_HyphenatedWords(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -64,7 +64,7 @@ func TestCountWords_Apostrophes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -72,31 +72,37 @@ func TestCountWords_Apostrophes(t *testing.T) {
 	}
 }
 
-func TestCountWords_NumbersExcluded(t *testing.T) {
-	// Standalone numbers are "placeables", NOT counted as words.
+func TestCountWords_Numbers(t *testing.T) {
+	// A standalone number is one word by default; an organization may count
+	// it as none.
 	tests := []struct {
-		name  string
-		input string
-		want  int
+		name    string
+		input   string
+		counted int // Options{}
+		skipped int // Options{SkipNumbers: true}
 	}{
-		{"standalone integer", "12345", 0},
-		{"decimal", "3.14", 0},
-		{"comma-separated", "1,000,000", 0},
-		{"complex decimal", "1,234.56", 0},
-		{"negative number", "-42", 0},
-		{"positive number", "+3.5", 0},
-		{"percentage", "100%", 0},
-		{"currency", "$100", 0},
-		{"euro currency", "€50.00", 0},
-		{"number in text", "chapter 5 is good", 3},
-		{"multiple numbers", "from 10 to 20", 2},
-		{"just numbers", "10 20 30", 0},
+		{"standalone integer", "12345", 1, 0},
+		{"decimal", "3.14", 1, 0},
+		{"comma-separated", "1,000,000", 1, 0},
+		{"complex decimal", "1,234.56", 1, 0},
+		{"negative number", "-42", 1, 0},
+		{"positive number", "+3.5", 1, 0},
+		{"percentage", "100%", 1, 0},
+		{"currency", "$100", 1, 0},
+		{"euro currency", "€50.00", 1, 0},
+		{"number in text", "chapter 5 is good", 4, 3},
+		{"multiple numbers", "from 10 to 20", 4, 2},
+		{"just numbers", "10 20 30", 3, 0},
+		{"lone sign is punctuation", "- + %", 0, 0},
+		{"ordinal is a word either way", "3rd place", 2, 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
-			if got != tt.want {
-				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
+			if got := CountWords(tt.input, Options{}); got != tt.counted {
+				t.Errorf("CountWords(%q, default) = %d, want %d", tt.input, got, tt.counted)
+			}
+			if got := CountWords(tt.input, Options{SkipNumbers: true}); got != tt.skipped {
+				t.Errorf("CountWords(%q, SkipNumbers) = %d, want %d", tt.input, got, tt.skipped)
 			}
 		})
 	}
@@ -117,7 +123,7 @@ func TestCountWords_MixedAlphanumeric(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -142,7 +148,7 @@ func TestCountWords_TagsStripped(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -165,7 +171,7 @@ func TestCountWords_PunctuationOnly(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -189,7 +195,7 @@ func TestCountWords_CJK(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -211,7 +217,7 @@ func TestCountWords_URLsAndEmails(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -229,7 +235,7 @@ func TestCountWords_RealisticSegments(t *testing.T) {
 		{
 			"technical with numbers",
 			"The server processes 1,000 requests per second on port 8080.",
-			8, // The(1) server(2) processes(3) 1,000(skip) requests(4) per(5) second(6) on(7) port(8) 8080.(skip)
+			10, // The server processes 1,000 requests per second on port 8080. — numbers are words
 		},
 		{
 			"legal text with hyphens",
@@ -244,12 +250,12 @@ func TestCountWords_RealisticSegments(t *testing.T) {
 		{
 			"i18n JSON value",
 			"Welcome to our platform! You have 5 new messages.",
-			8, // Welcome(1) to(2) our(3) platform!(4) You(5) have(6) 5(skip) new(7) messages.(8)
+			9, // Welcome to our platform! You have 5 new messages.
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -272,7 +278,7 @@ func TestCountWords_ZeroWidthSpace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}
@@ -292,7 +298,7 @@ func TestCountWords_SoftHyphen(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CountWords(tt.input)
+			got := CountWords(tt.input, Options{})
 			if got != tt.want {
 				t.Errorf("CountWords(%q) = %d, want %d", tt.input, got, tt.want)
 			}

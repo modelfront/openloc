@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { inUnfocusedEditable } from '../lib/source-caret'
 
 /**
  * Longest selection we'll carry into a lookup. Concordance is a substring
@@ -23,7 +24,8 @@ export interface SelectionLike {
  * — keep the remembered value when the selection collapses OUTSIDE the container
  * (a toolbar click; the user hasn't changed their mind about what they selected),
  * drop it when it collapses INSIDE (they clicked into another segment, so the old
- * phrase is stale).
+ * phrase is stale). A collapse inside an editable element without focus is a
+ * redraw, not a click, so the phrase stays.
  */
 export function nextSelectionValue(
   prev: string,
@@ -31,7 +33,7 @@ export function nextSelectionValue(
   container: Node | null,
 ): string {
   if (!sel) return prev
-  if (sel.isCollapsed) return selectionInside(sel, container) ? '' : prev
+  if (sel.isCollapsed) return selectionInside(sel, container) && !inUnfocusedEditable(sel.anchorNode) ? '' : prev
   if (!selectionInside(sel, container)) return prev
   const text = sel.toString().trim()
   if (!text || text.length > MAX_SELECTION_LEN) return prev

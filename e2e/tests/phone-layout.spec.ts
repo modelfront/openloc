@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { getSeedProjectId, login } from "./helpers";
+import { SEED_ORG_NAME } from "../seed-identity";
 
 // iPhone 16. Below 768px the app switches to its phone layout: content wraps
 // or scrolls inside its own box, never the whole page sideways.
@@ -14,17 +15,30 @@ test.describe("Phone layout", () => {
     await login(page);
   });
 
-  for (const path of [
-    "/projects", "/project/files", "/tasks", "/issues", "/memories", "/memories/profiles",
-    "/terminology", "/integrations", "/ai-settings", "/org",
-  ]) {
-    test(`${path} fits the screen`, async ({ page }) => {
-      const url = path === "/project/files" ? `/projects/${await getSeedProjectId(page)}/files` : path;
-      await page.goto(url);
-      await expect(page.locator("main h1, main nav[aria-label=Breadcrumb]").first()).toBeVisible();
-      expect(await mainScrollsSideways(page)).toBe(false);
-    });
-  }
+  // /integrations/deepl and the project files page are checked by the two tests below.
+  test("each page fits the screen", async ({ page }) => {
+    // Eleven page loads in one test.
+    test.slow();
+    for (const path of [
+      "/portal", "/projects", "/tasks", "/issues", "/memories", "/memories/profiles",
+      "/terminology", "/integrations", "/mcp-settings",
+      // /org, /org/people/vendors and /org/people/customers all render the one People page.
+      "/org", "/org/people/customers/domain",
+    ]) {
+      await page.goto(path);
+      await expect.soft(page.locator("main h1, main nav[aria-label=Breadcrumb]").first(), `${path} shows its title`).toBeVisible();
+      expect.soft(await mainScrollsSideways(page), `${path} fits the screen`).toBe(false);
+    }
+  });
+
+  test("a provider's endpoint row stays inside its panel", async ({ page }) => {
+    await page.goto("/integrations/deepl");
+    const panel = page.getByTestId("ai-connection-endpoint");
+    await expect(panel).toBeVisible();
+    const [box, save] = await Promise.all([panel.boundingBox(), page.getByTestId("ai-connection-save").boundingBox()]);
+    expect(save!.x + save!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+    expect(await mainScrollsSideways(page)).toBe(false);
+  });
 
   test("a table wider than the screen scrolls inside its own box", async ({ page }) => {
     await page.goto(`/projects/${await getSeedProjectId(page)}/files`);
@@ -68,5 +82,32 @@ test.describe("Phone layout", () => {
     // The menu its hover opened still closes on Escape.
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toBeHidden();
+  });
+});
+
+test.describe("Phone layout in a test organization", () => {
+  test("the organization switcher shows more than a letter of the name", async ({ page }) => {
+    // A test organization as /me reports it. Faked: a real switch would move
+    // the shared seed user, and dev sign-in in parallel tests would open it.
+    await page.route("**/api/auth/me", async route => {
+      const res = await route.fetch();
+      const body = await res.json().catch(() => null);
+      if (!body?.data?.tenant_id) return route.fulfill({ response: res });
+      body.data = { ...body.data, test_of: body.data.tenant_id };
+      await route.fulfill({ response: res, json: body });
+    });
+    await login(page);
+    const switcher = page.getByRole("button", { name: `${SEED_ORG_NAME} test — switch organization` });
+    const label = switcher.getByText(new RegExp(SEED_ORG_NAME));
+    await expect(label).toBeVisible();
+    // A few letters and the ellipsis, not one letter beside "test": the width
+    // left of the edge of the nearest box that clips the name.
+    const visible = await label.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      let clip: Element | null = el;
+      while (clip && getComputedStyle(clip).overflowX !== "hidden") clip = clip.parentElement;
+      return (clip ? Math.min(r.right, clip.getBoundingClientRect().right) : r.right) - r.left;
+    });
+    expect(visible).toBeGreaterThanOrEqual(24);
   });
 });

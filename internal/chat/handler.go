@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"openloc/internal/ai"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
@@ -20,6 +19,8 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/mcp"
 	"openloc/internal/secrets"
+	"openloc/internal/tracker"
+	"openloc/internal/trialcredit"
 )
 
 // turnTimeout bounds one whole user message: all model iterations and tool
@@ -55,8 +56,12 @@ type Handler struct {
 	trustedSpeechBase string
 	// playground says the Playground is on: saved tours run only there.
 	playground bool
-	// issueReports: the deployment takes issue reports (SetIssueReports).
-	issueReports bool
+	// tracker takes the issue reports (SetTracker); nil is none.
+	tracker *tracker.Service
+	// credit is the trial AI credit (SetTrialCredit); nil is none.
+	credit *trialcredit.Service
+	// newCreditLLM builds the credit's model client; swapped by tests.
+	newCreditLLM func(onUsage func(inputTokens, outputTokens int64)) LLM
 }
 
 func NewHandler(q db.Querier, enc *secrets.Encryptor, mcpSrv *mcp.Server, draining <-chan struct{}, catalog *ai.Catalog) *Handler {
@@ -71,6 +76,23 @@ func defaultLLMFactory(provider, apiKey, baseURL, model string) LLM {
 	switch provider {
 	case ai.ProviderOpenAI:
 		return NewOpenAI(apiKey, baseURL, model)
+	case ai.ProviderAzure:
+		// Azure speaks OpenAI's protocol; the deployment is the wire model.
+		deployment, _ := azureDeployment(model)
+		return newOpenAIFor(ai.ProviderAzure, apiKey, baseURL, deployment)
+	case ai.ProviderGemini:
+		return newGemini(apiKey, baseURL, model)
+	case ai.ProviderLangdock:
+		// Claude models take Langdock's Anthropic route, Gemini models its
+		// Google route, every other model its OpenAI route.
+		id, _ := langdockModel(model)
+		if strings.HasPrefix(id, "claude-") {
+			return newLangdockAnthropic(apiKey, baseURL, id)
+		}
+		if strings.HasPrefix(id, "gemini-") {
+			return newLangdockGemini(apiKey, baseURL, id)
+		}
+		return newOpenAIFor(ai.ProviderLangdock, apiKey, baseURL, id)
 	default:
 		return NewAnthropic(apiKey, baseURL, model)
 	}
@@ -129,37 +151,18 @@ func (h *Handler) HandleSend(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "message is required")
 		return
 	}
-	if len(req.Message) > 8000 {
-		httputil.BadRequest(w, "message too long (max 8000 characters)")
+	if msg := messageLengthError(req.Message); msg != "" {
+		httputil.BadRequest(w, msg)
 		return
 	}
-	model, ok := h.validateModel(ctx, claims.TenantID, req.Model)
+	tm, ok := h.turnModel(w, r, claims.TenantID, req.Model)
 	if !ok {
-		httputil.BadRequest(w, "model is not available for chat — pick one from /api/chat/models")
-		return
-	}
-
-	// The tenant's own key for the SELECTED model's vendor. Missing
-	// key is a setup problem, not an error — 412 with a stable code the FE maps
-	// to a settings link.
-	provider := providerForModel(model)
-	apiKey, baseURL, err := h.vendorKey(r, provider)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// House envelope via ErrorCode, so the FE's error parsing stays in
-			// step.
-			// The code stays `no_claude_key` for wire compatibility with the FE.
-			httputil.ErrorCode(w, http.StatusPreconditionFailed, "no_claude_key",
-				fmt.Sprintf("No %s API key is configured — connect one in AI settings → Providers.", providerLabel(provider)))
-			return
-		}
-		logging.Error(r.Context(), err, "chat provider key load failed", "chat-key-load-failed")
-		httputil.ServerError(w, "load", "AI provider key")
 		return
 	}
 
 	title := conversationTitle(req.Message)
 	var screenshot *Image
+	var err error
 	if req.ScreenshotUploadID != "" {
 		screenshot, err = h.loadUploadImage(ctx, claims, req.ScreenshotUploadID)
 		if errors.Is(err, errNotScreenshot) {
@@ -191,12 +194,17 @@ func (h *Handler) HandleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	history, err := h.replayHistory(r, conv.ID, claims)
+	rows, err := h.q.ListChatMessages(ctx, db.ListChatMessagesParams{
+		ConversationID: conv.ID,
+		TenantID:       claims.TenantID,
+		UserID:         claims.UserID,
+	})
 	if err != nil {
 		logging.Error(r.Context(), err, "chat history load failed", "chat-history-load-failed", conversationIDAttr(conv.ID))
 		httputil.ServerError(w, "load", "history")
 		return
 	}
+	history := replayHistory(rows)
 	// The newest row is this message: the screenshot goes with it alone.
 	if n := len(history); screenshot != nil && n > 0 && history[n-1].Role == "user" {
 		history[n-1].Image = screenshot
@@ -268,13 +276,33 @@ func (h *Handler) HandleSend(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	llm := h.newLLM(provider, apiKey, baseURL, model)
-	result, err := Run(loopCtx, llm, session, systemPrompt(claims, req.AllowWrites, h.issueReports, req.PagePath, req.VisibleAnchors), history, RunOptions{AllowWrites: req.AllowWrites, SavedTours: h.playground, IssueReports: h.issueReports, PagePath: req.PagePath}, func(ev Event) {
+	llm := h.turnLLM(ctx, claims.TenantID, tm)
+	vendor, inVendor := auth.VendorOrgFromContext(ctx)
+	var vendorAccess *auth.VendorAIAccess
+	if inVendor {
+		vendorAccess = &vendor.AI
+	}
+	issueReports := h.issueReports(ctx)
+	opts := RunOptions{AllowWrites: req.AllowWrites, SavedTours: h.playground && !inVendor, IssueReports: issueReports, PagePath: req.PagePath, Vendor: inVendor}
+	system := systemPrompt(claims, req.AllowWrites, issueReports, req.PagePath, req.VisibleAnchors, vendorAccess)
+	h.applyReportFlow(ctx, rows, claims, tm.model, &system, &opts)
+	if tm.credit {
+		// The credit runs one model: there is none to offer.
+		opts.ModelOffer = nil
+	}
+	result, err := Run(loopCtx, llm, session, system, history, opts, func(ev Event) {
 		emit(ev.Type, ev)
 	})
+	ai.NoteKeyResult(ctx, h.q, tm.use, err)
 	if err != nil {
-		emit("error", map[string]string{"error": userFacingLLMError(err)})
-		logging.Error(r.Context(), err, "chat turn failed", "chat-turn-failed", conversationIDAttr(conv.ID))
+		emit("error", map[string]string{"error": h.turnErrorText(ctx, claims.TenantID, tm, err)})
+		action := "chat-turn-failed"
+		if tm.credit {
+			// Our own AWS account failed, never the customer's key.
+			action = "chat-trial-ai-credit-failed"
+			reportCreditFailure(loopCtx, err)
+		}
+		logging.Error(r.Context(), err, "chat turn failed", action, conversationIDAttr(conv.ID))
 		return
 	}
 
@@ -301,12 +329,14 @@ func (h *Handler) HandleSend(w http.ResponseWriter, r *http.Request) {
 // token's custom endpoint if it has one — a tenant can point OpenAI at an Azure
 // resource or a gateway, and chat honours it like the
 // translate path does.
-func (h *Handler) vendorKey(r *http.Request, provider string) (apiKey, baseURL string, err error) {
+func (h *Handler) vendorKey(r *http.Request, provider string) (apiKey, baseURL string, use ai.KeyUse, err error) {
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	return h.tenantVendorKey(r.Context(), claims.TenantID, provider)
 }
 
-func (h *Handler) tenantVendorKey(ctx context.Context, tenantID int64, provider string) (apiKey, baseURL string, err error) {
+// tenantVendorKey loads the tenant's assistant key for one vendor. use names
+// the key, so a caller can record what the vendor said about it.
+func (h *Handler) tenantVendorKey(ctx context.Context, tenantID int64, provider string) (apiKey, baseURL string, use ai.KeyUse, err error) {
 	// The token the tenant PICKED for chat, falling back to the oldest when
 	// nobody picked, so a tenant holding a cheap key and an expensive one
 	// chooses which one chat spends.
@@ -315,14 +345,14 @@ func (h *Handler) tenantVendorKey(ctx context.Context, tenantID int64, provider 
 		Provider: provider,
 	})
 	if err != nil {
-		return "", "", err
+		return "", "", ai.KeyUse{}, err
 	}
 	key, err := h.enc.Decrypt(tok.ApiKeyEncrypted)
 	if err != nil {
-		return "", "", err
+		return "", "", ai.KeyUse{}, err
 	}
 	baseURL = strings.TrimSpace(tok.BaseUrl)
-	return key, baseURL, nil
+	return key, baseURL, ai.KeyUse{TenantID: tenantID, TokenID: tok.ID, Ciphertext: tok.ApiKeyEncrypted}, nil
 }
 
 // conversationFor loads (and ownership-checks) or creates the conversation;
@@ -354,18 +384,8 @@ func conversationTitle(message string) string {
 // replayHistory converts persisted messages to text-only neutral history,
 // excluding nothing: the just-inserted user message is the last row and doubles
 // as the prompt. Only the newest maxHistoryMessages replay.
-func (h *Handler) replayHistory(r *http.Request, convID int64, claims *auth.Claims) ([]Message, error) {
-	rows, err := h.q.ListChatMessages(r.Context(), db.ListChatMessagesParams{
-		ConversationID: convID,
-		TenantID:       claims.TenantID,
-		UserID:         claims.UserID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) > maxHistoryMessages {
-		rows = rows[len(rows)-maxHistoryMessages:]
-	}
+func replayHistory(rows []db.ChatMessage) []Message {
+	rows = replayWindow(rows)
 	msgs := make([]Message, 0, len(rows))
 	for _, row := range rows {
 		if row.Content == "" {
@@ -373,7 +393,15 @@ func (h *Handler) replayHistory(r *http.Request, convID int64, claims *auth.Clai
 		}
 		msgs = append(msgs, Message{Role: row.Role, Text: row.Content})
 	}
-	return msgs, nil
+	return msgs
+}
+
+// replayWindow is the newest maxHistoryMessages rows: what the model sees.
+func replayWindow(rows []db.ChatMessage) []db.ChatMessage {
+	if len(rows) > maxHistoryMessages {
+		return rows[len(rows)-maxHistoryMessages:]
+	}
+	return rows
 }
 
 func (h *Handler) persistAssistant(r *http.Request, conv db.ChatConversation, result *Result) (*db.ChatMessage, error) {
@@ -407,7 +435,10 @@ func (h *Handler) persistAssistant(r *http.Request, conv db.ChatConversation, re
 // systemPrompt grounds the assistant. Deliberately brief: tool descriptions
 // carry the per-tool guidance; this sets identity, honesty, and today's date
 // (deadline questions are meaningless without it).
-func systemPrompt(claims *auth.Claims, allowWrites, issueReports bool, pagePath string, visibleAnchors []string) SystemPrompt {
+//
+// vendor is set in a vendor org: what its client lets it do with AI. The
+// prompt then says whose work is reachable, and pages are the vendor app's.
+func systemPrompt(claims *auth.Claims, allowWrites, issueReports bool, pagePath string, visibleAnchors []string, vendor *auth.VendorAIAccess) SystemPrompt {
 	mode := "You are in READ-ONLY mode: you cannot change any data. If the user asks you " +
 		"to add a comment, lock a segment, save a draft, or change anything, tell them to " +
 		"switch the mode picker next to the message box from \"Read-only\" to \"Allow write\" and ask again."
@@ -423,29 +454,58 @@ func systemPrompt(claims *auth.Claims, allowWrites, issueReports bool, pagePath 
 	}
 	// Page context: one line, only when the path maps to a known
 	// page. Goes with a navigation hint so the model knows it can act on it.
+	if vendor != nil && !vendor.Edits {
+		mode += " The organization this user's vendor organization works for allows no changes to its jobs " +
+			"through the assistant: segments, comments, QA and steps of the client's jobs can only be read here, " +
+			"and changed in the editor."
+	}
+	describe := DescribePath
+	if vendor != nil {
+		describe = describeVendorPath
+	}
 	pageLine := ""
-	if desc := DescribePath(pagePath); desc != "" {
+	if desc := describe(pagePath); desc != "" {
 		pageLine = fmt.Sprintf("\n\nThe user is currently viewing %s — \"this\"/\"here\" in their questions likely refers to it. You can also open app pages for them with the navigate_to tool when it helps (say what you're opening).", desc)
 	}
-	if line := visibleAnchorsLine(visibleAnchors); line != "" {
+	if line := visibleAnchorsLine(visibleAnchors); line != "" && vendor == nil {
 		pageLine += "\n\n" + line
+	}
+	about := "Answer questions about the user's projects, jobs, translations, quality and terminology using the tools."
+	if vendor != nil {
+		about = "The user works in a vendor organization, which translates for one client organization. Answer " +
+			"questions about their tasks in the client's jobs, those jobs' segments, quality and terminology, and their " +
+			"own organization's work, using the tools. The client's jobs are reachable only while the user holds an open " +
+			"task of them for their vendor (openloc_list_my_tasks lists theirs; admins and project managers also see the " +
+			"vendor's queue with openloc_list_vendor_tasks); nothing else of the client's is."
 	}
 	stable := fmt.Sprintf(`You are the built-in assistant of OpenLoc, a translation management system. Today is %s.
 
-Answer questions about the user's projects, jobs, translations, quality and terminology using the tools. Use tools for any factual claim about their data — never guess IDs, counts, or deadlines. If a tool returns nothing, say so plainly rather than inventing an answer. Numbers you compute (costs, word counts, percentages) should show their working.
+%s Use tools for any factual claim about their data — never guess IDs, counts, or deadlines. If a tool returns nothing, say so plainly rather than inventing an answer. Numbers you compute (costs, word counts, percentages) should show their working.
 
-When the user asks how the app works or where something is, answer from the docs pages (openloc_search_docs) and show them: point at one element with highlight; to show several, send them all at once in a single start_tour (look up any ids first) — never one highlight per message. When you ask the user to choose, end with suggest_replies so they can answer with one click.
+%s When you ask the user to choose, end with suggest_replies so they can answer with one click.
 
 %s The user's role is %q.
 
 Finish the job in this message: nothing runs between messages. End with what you did, or with a question. Never end on a plan ("I'll do X now") — do it, or say why you stopped.
 
 Keep answers focused; prefer a short direct answer with the key numbers over an exhaustive dump.`,
-		time.Now().Format("2006-01-02"), mode, claims.Role)
-	if line := playbooksLine(claims.Role, issueReports); line != "" {
+		time.Now().Format("2006-01-02"), about, howTo(vendor != nil), mode, claims.Role)
+	if line := playbooksLineFor(claims.Role, issueReports, vendor != nil); line != "" {
 		stable += "\n\n" + line
 	}
 	return SystemPrompt{Stable: stable, Volatile: pageLine}
+}
+
+// howTo is how the assistant shows the app: with highlights and tours, or in
+// a vendor org, which has none, by opening the page.
+func howTo(vendor bool) string {
+	if vendor {
+		return "When the user asks how the app works or where something is, answer from the docs pages " +
+			"(openloc_search_docs) and open the page for them with navigate_to."
+	}
+	return "When the user asks how the app works or where something is, answer from the docs pages " +
+		"(openloc_search_docs) and show them: point at one element with highlight; to show several, send them " +
+		"all at once in a single start_tour (look up any ids first) — never one highlight per message."
 }
 
 // userFacingLLMError converts provider failures into actionable messages
@@ -458,7 +518,7 @@ func userFacingLLMError(err error) string {
 		vendor := providerLabel(perr.Provider)
 		switch perr.Kind {
 		case ai.ProviderErrAuth:
-			return fmt.Sprintf("Your %s API key was rejected — reconnect it in AI settings → Providers.", vendor)
+			return fmt.Sprintf("Your %s assistant key was rejected — replace it under Integrations → %s · Assistant.", vendor, vendor)
 		case ai.ProviderErrQuota:
 			return fmt.Sprintf("Your %s account is out of credit.", vendor)
 		case ai.ProviderErrRateLimit:

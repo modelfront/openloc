@@ -79,21 +79,23 @@ func main() {
 	fmt.Fprintln(&buf)
 	fmt.Fprintln(&buf, "package worker")
 	fmt.Fprintln(&buf)
-	// pgtype appears in querier signatures (e.g. pgtype.UUID params) whenever
-	// a query uses one directly; import it only when a stub references it so
-	// gofmt/vet stay clean either way.
-	needsPgtype := false
+	// pgtype and json (a json.RawMessage column override) appear in querier
+	// signatures whenever a query uses one directly; import each only when a
+	// stub references it so gofmt/vet stay clean either way.
+	needsPgtype, needsJSON := false, false
 	for _, m := range methods {
 		if implemented[m.name] {
 			continue
 		}
-		if strings.Contains(m.params, "pgtype.") || strings.Contains(m.returns, "pgtype.") {
-			needsPgtype = true
-			break
-		}
+		sig := m.params + " " + m.returns
+		needsPgtype = needsPgtype || strings.Contains(sig, "pgtype.")
+		needsJSON = needsJSON || strings.Contains(sig, "json.")
 	}
 	fmt.Fprintln(&buf, "import (")
 	fmt.Fprintln(&buf, "\t\"context\"")
+	if needsJSON {
+		fmt.Fprintln(&buf, "\t\"encoding/json\"")
+	}
 	fmt.Fprintln(&buf)
 	if needsPgtype {
 		fmt.Fprintln(&buf, "\t\"github.com/jackc/pgx/v5/pgtype\"")

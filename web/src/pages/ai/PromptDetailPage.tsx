@@ -2,7 +2,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   listAIPrompts, createAIPrompt, updateAIPrompt,
-  type AIPromptWithAdditions, type AIPromptInput, type EnginePurpose,
+  type AIPromptWithAdditions, type AIPromptInput, type DocumentContextMode, type EnginePurpose,
 } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
@@ -63,9 +63,13 @@ export default function PromptDetailPage({ purpose }: { purpose: EnginePurpose }
   const renameMut = useMutationWithToast({
     mutationFn: (name: string) => {
       if (!source) throw new Error('Prompt not found')
-      const { prompt_text, out_status, out_text, out_note, out_comments, segment_context, language_additions } = source
+      // A full replace: every field the rename does not change goes back as
+      // stored, or the save would reset it.
+      const { prompt_text, out_status, out_text, out_note, out_comments, segment_context, language_additions,
+        document_context, neighbor_count, tm_match_limit } = source
       return updateAIPrompt(sourceID, {
         name, prompt_text, out_status, out_text, out_note, out_comments, segment_context, language_additions,
+        document_context: document_context as DocumentContextMode, neighbor_count, tm_match_limit,
       })
     },
     successMessage: 'Prompt renamed',

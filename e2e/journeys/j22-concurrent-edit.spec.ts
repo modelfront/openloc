@@ -22,7 +22,7 @@
  *     dedupe on SOURCE only (not source+target), so re-confirming a segment
  *     with a new target overwrites the live TM row + archives the prior
  *     target into translation_memory_history. Multiple targets per source
- * come only from TMX import. We assert the overwrite + archive
+ * come only from an import with Keep both. We assert the overwrite + archive
  *     contract here; j8 covers TMX import dedupe.
  *   - The "5 simultaneous PUTs" tests use `Promise.all` for client-side
  *     parallelism. The server processes them concurrently but ordering
@@ -361,7 +361,7 @@ test.describe.serial("J22 — Multi-User Concurrent Edit Gauntlet", () => {
     // target is moved to translation_memory_history (asserted below).
     expect(helloEntries.length,
       `D3: same source with a new target must collapse to 1 TM row (overwrite). ` +
-      `Got ${helloEntries.length}. Multiple targets per source come only from TMX import.`,
+      `Got ${helloEntries.length}. Multiple targets per source come only from an import with Keep both.`,
     ).toBe(1);
     expect(helloEntries[0].target_text,
       "D3: latest confirm wins — survivor target should be the most-recent put",

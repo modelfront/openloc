@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react'
-import { ChevronLeft } from 'lucide-react'
 import EditorSidebar from '@/components/EditorSidebar'
+import { PanelLauncher } from '@/components/ui/panel-launcher'
+import { PanelResizeHandle } from '@/components/ui/panel-resize-handle'
 import { cn } from '@/lib/utils'
 import type { EditorSidebarState } from './useEditorSidebar'
 
@@ -23,23 +24,7 @@ export function EditorSidebarPane({ sidebar, ...panelProps }: EditorSidebarPaneP
     <>
       {/* Drag handle for the panel's width. Kept in flow (not absolute) so
           the grid and the panel simply share what's left of the row. */}
-      {sidebarOpen && (
-        <div
-          {...sidebarResize.separatorProps}
-          data-testid="resize-sidebar"
-          title="Drag to resize — double-click to reset"
-          className="group w-2 shrink-0 flex justify-center cursor-col-resize focus-visible:outline-none"
-        >
-          {/* 2px at full primary: a 1px half-transparent hairline reads as
-              nothing at all on either theme. */}
-          <span
-            className={cn(
-              'w-0.5 h-full rounded-full transition-colors group-hover:bg-primary group-focus-visible:bg-primary',
-              sidebarResize.isResizing && 'bg-primary',
-            )}
-          />
-        </div>
-      )}
+      {sidebarOpen && <PanelResizeHandle resize={sidebarResize} data-testid="resize-sidebar" />}
       <div
         className={cn('overflow-hidden shrink-0', !sidebarResize.isResizing && 'transition-all duration-200 ease-in-out')}
         style={{
@@ -61,28 +46,16 @@ export function EditorSidebarPane({ sidebar, ...panelProps }: EditorSidebarPaneP
           closed, sitting right where the panel was. Click it, or drag it
           leftwards to pull the panel back out at the width you want. */}
       {!sidebarOpen && (
-        // eslint-disable-next-line no-restricted-syntax -- open-sidebar launcher, not an action button
-        <button
+        <PanelLauncher
+          label="Resources"
+          edge="left"
+          resize={sidebarResize}
           onClick={openSidebarByClick}
-          {...sidebarResize.reopenDragProps}
+          tooltip="Open TM & terminology sidebar — drag to set its width"
           data-testid="open-sidebar"
-          title="Open TM & terminology sidebar — drag to set its width"
           // The open panel carries the same anchor; only one renders.
           data-guide="editor.sidebar"
-          className="group relative ml-2 self-stretch flex flex-col items-center justify-center gap-2 px-1.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-card text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-col-resize"
-        >
-          {/* Same grab line the open panel's handle shows, on the edge the
-              drag starts from — the gesture is the same one. */}
-          <span
-            aria-hidden
-            className={cn(
-              '-left-1 absolute inset-y-0 w-0.5 rounded-full transition-colors group-hover:bg-primary group-focus-visible:bg-primary',
-              sidebarResize.isResizing && 'bg-primary',
-            )}
-          />
-          <ChevronLeft className="size-4" />
-          <span className="text-[10px] font-medium uppercase tracking-wider [writing-mode:vertical-rl] rotate-180">Resources</span>
-        </button>
+        />
       )}
     </>
   )

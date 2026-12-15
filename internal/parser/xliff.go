@@ -4,52 +4,36 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
-	"io"
 	"strings"
 )
 
-// XLIFF parses XLIFF 1.2 and SDLXLIFF files.
+// XLIFF parses XLIFF 1.2 and SDLXLIFF files, and XLIFF 2.x (xliff2.go).
 // Segments are extracted from <trans-unit> elements (skipping translate="no").
 // For SDLXLIFF, segments come from <seg-source> <mrk mtype="seg"> elements.
 // Key format: "{trans-unit-id}" or "{trans-unit-id}:{mrk-mid}" for multi-segment units.
 // Ids are unique only within one <file>, so a unit whose id an earlier unit
 // already has is keyed "f{N}/{trans-unit-id}", N being its <file>'s position.
-type XLIFF struct{}
+type XLIFF struct {
+	// KeepNoTranslate makes Parse return the translate="no" units too, each
+	// marked Segment.NoTranslate: a TM import counts them and can take them.
+	KeepNoTranslate bool
+}
 
 func (p XLIFF) Parse(content []byte) ([]Segment, error) {
+	if isXLIFF2(content) {
+		return parseXLIFF2(content, p.KeepNoTranslate)
+	}
 	var segments []Segment
-	pos := 0
-
-	err := walkTransUnits(content, func(u xliffUnit) {
+	err := walkAllTransUnits(content, func(u xliffUnit) {
+		noTranslate := u.tu.translate == "no"
+		if noTranslate && !p.KeepNoTranslate {
+			return
+		}
 		for _, s := range u.tu.segments() {
-			if strings.TrimSpace(s.text) == "" {
-				continue
+			if seg, ok := xliffSegment(s, len(segments)); ok {
+				seg.NoTranslate = noTranslate
+				segments = append(segments, seg)
 			}
-			// XLIFF exports often carry HTML inline markup as
-			// entity-escaped text inside <source>/<target> — `<b>{name}</b>`
-			// ships as `&lt;b&gt;{name}&lt;/b&gt;`.
-			// The XML decoder un-escapes them, so by the time we see
-			// s.text it contains literal `<b>...</b>`. Run them through
-			// inline tag detection — same path as JSON / TXT / XLSX. Skip
-			// when richText was already populated by the XLIFF inline-tag
-			// parser (bpt/ept/ph/g/x) — that takes precedence.
-			srcText, srcRich := s.text, s.richText
-			if srcRich == "" {
-				srcText, srcRich = DetectInlineTags(s.text)
-			}
-			tgtText, tgtRich := s.target, s.targetRich
-			if tgtRich == "" && s.target != "" {
-				tgtText, tgtRich = DetectInlineTags(s.target)
-			}
-			segments = append(segments, Segment{
-				Key:            s.key,
-				Text:           srcText,
-				RichText:       srcRich,
-				Target:         tgtText,
-				TargetRichText: tgtRich,
-				Position:       pos,
-			})
-			pos++
 		}
 	})
 	if err != nil {
@@ -61,43 +45,45 @@ func (p XLIFF) Parse(content []byte) ([]Segment, error) {
 	return segments, nil
 }
 
-// XLIFFTargetLanguage scans the XLIFF content for the first `<file>` element's
-// `target-language` attribute. Returns the empty string when the attribute is
-// absent — XLIFF 1.2 spec marks it optional, so absence is not an error here.
-//
-// Used by the re-import flow ([internal/file/handler_reimport.go]) to
-// cross-check the user-provided `?lang=` against the file metadata. Without
-// this check, a user could upload an XLIFF whose `<target>` text is in the
-// wrong language and have it silently overwrite the wrong translation rows
-// (architecture spec §E "Open questions" — REQUIRED cross-check).
-//
-// Returns the raw attribute value; the caller is responsible for normalizing
-// (`langcode.Normalize`) before comparing against project state.
-func XLIFFTargetLanguage(content []byte) (string, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(content))
-	decoder.Strict = false
-	decoder.AutoClose = xml.HTMLAutoClose
-
-	for {
-		tok, err := decoder.Token()
-		if err == io.EOF {
-			return "", nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("xml parse error: %w", err)
-		}
-		start, ok := tok.(xml.StartElement)
-		if !ok || start.Name.Local != "file" {
-			continue
-		}
-		for _, a := range start.Attr {
-			if a.Name.Local == "target-language" {
-				return a.Value, nil
-			}
-		}
-		// First <file> seen, no target-language attr — return empty.
-		return "", nil
+// xliffSegment is the Segment at position pos for a parsed XLIFF segment;
+// false when it has no text and no tags.
+func xliffSegment(s parsedSeg, pos int) (Segment, bool) {
+	if strings.TrimSpace(s.text) == "" && !TagOnly(s.text, s.richText) {
+		return Segment{}, false
 	}
+	// XLIFF exports often carry HTML inline markup as entity-escaped text
+	// inside <source>/<target>: `<b>{name}</b>` ships as
+	// `&lt;b&gt;{name}&lt;/b&gt;`, which the XML decoder un-escapes. It goes
+	// through inline tag detection like JSON, TXT and XLSX, unless the file's
+	// own inline elements already made rich text, which takes precedence.
+	srcText, srcRich := s.text, s.richText
+	if srcRich == "" {
+		srcText, srcRich = DetectInlineTags(s.text)
+	}
+	tgtText, tgtRich := s.target, s.targetRich
+	if tgtRich == "" && s.target != "" {
+		tgtText, tgtRich = DetectInlineTags(s.target)
+	}
+	// A tag-only side has no text at all, not the blanks between its tags.
+	if TagOnly(srcText, srcRich) {
+		srcText = ""
+	}
+	if TagOnly(tgtText, tgtRich) {
+		tgtText = ""
+	}
+	return Segment{
+		Key:            s.key,
+		Text:           srcText,
+		RichText:       srcRich,
+		Target:         tgtText,
+		TargetRichText: tgtRich,
+		Position:       pos,
+		Meta:           s.meta,
+		StringID:       s.stringID,
+		Notes:          s.notes,
+		FileNotes:      s.fileNotes,
+		MaxLength:      s.maxLength,
+	}, true
 }
 
 func xmlEscape(s string) string {
@@ -107,37 +93,54 @@ func xmlEscape(s string) string {
 }
 
 // xliffTargetXML returns newText as XLIFF element content: rich text with
-// inline tags keeps its tags, plain text is escaped whole.
+// well-formed inline tags keeps its tags; anything else, tag-like text a
+// translator typed included, is escaped whole.
 func xliffTargetXML(newText string) string {
-	if hasXLIFFInlineTags(newText) {
+	if HasInlineTag(newText) && balancedInlineTags(newText) {
 		return xliffRichToXML(newText)
 	}
 	return xmlEscape(newText)
 }
 
-// hasXLIFFInlineTags returns true if the string contains XLIFF inline tag elements.
-func hasXLIFFInlineTags(s string) bool {
-	for _, tag := range []string{"<bpt ", "<ept ", "<ph ", "<it ", "<x ", "<g ", "<bpt>", "<ept>", "<ph>", "<x/>"} {
-		if strings.Contains(s, tag) {
-			return true
+// xliffTargetFor returns translated as the XLIFF element content of the
+// target of the source segments segs. A source whose markup is entity-escaped
+// HTML, with no XLIFF inline elements, is chipped on import (XLIFF.Parse); its
+// target gets the chips back as that HTML, written as text like the source,
+// and a tag the source lacks is escaped as text (exportString).
+func xliffTargetFor(translated string, segs ...parsedSeg) string {
+	var source strings.Builder
+	for _, s := range segs {
+		if s.richText != "" {
+			return xliffTargetXML(translated)
 		}
+		source.WriteString(s.text)
 	}
-	return false
+	if _, rich := DetectInlineTags(source.String()); rich == "" {
+		return xliffTargetXML(translated)
+	}
+	return xmlEscape(sourceInlineMarkup(translated, source.String()))
 }
 
 // --- internal trans-unit parsing ---
 
 type transUnit struct {
-	id         string
-	keyID      string // id, made unique across <file> elements (see XLIFF)
-	translate  string // "yes" (default) or "no"
-	source     string // plain <source> text
-	sourceRich string // source with inline XLIFF tags (empty if no tags)
-	segSource  []segMrk
-	target     string
-	targetRich string
-	segTarget  []segMrk
-	hasTarget  bool
+	id           string
+	keyID        string // id, made unique across <file> elements (see XLIFF)
+	translate    string // "yes" (default) or "no"
+	source       string // plain <source> text
+	sourceRich   string // source with inline XLIFF tags (empty if no tags)
+	segSource    []segMrk
+	hasSegSource bool // the unit has a <seg-source>, even one with no <mrk mtype="seg">
+	target       string
+	targetRich   string
+	segTarget    []segMrk
+	hasTarget    bool
+	meta         unitMeta // the CAT tool's status attributes (xliff_meta.go)
+	resname      string
+	notes        []string // the unit's own <note> elements
+	fileNotes    []string // the notes of its <file> header
+	maxWidth     string   // the maxwidth attribute, in sizeUnit
+	sizeUnit     string
 }
 
 type segMrk struct {
@@ -153,6 +156,11 @@ type parsedSeg struct {
 	richText   string // source with inline tags
 	target     string
 	targetRich string
+	meta       *SegmentMeta
+	stringID   string
+	notes      []string
+	fileNotes  []string
+	maxLength  int
 }
 
 func (tu *transUnit) segments() []parsedSeg {
@@ -177,15 +185,21 @@ func (tu *transUnit) segments() []parsedSeg {
 				key: key, mid: mid,
 				text: m.text, richText: m.richText,
 				target: targetByMid[mid], targetRich: targetRichByMid[mid],
+				meta:     tu.meta.meta(mid),
+				stringID: tu.stringID(), notes: tu.notes, fileNotes: tu.fileNotes, maxLength: tu.maxLength(),
 			})
 		}
 		return out
 	}
-
-	if tu.source != "" {
+	// Tags that Trados put in no <mrk mtype="seg"> are no segment: Trados does
+	// not count them. Text outside any segment still imports.
+	noText := strings.TrimSpace(tu.source) == ""
+	if !noText || (TagOnly(tu.source, tu.sourceRich) && !tu.hasSegSource) {
 		return []parsedSeg{{
 			key: tu.keyID, text: tu.source, richText: tu.sourceRich,
 			target: tu.target, targetRich: tu.targetRich,
+			meta:     tu.meta.meta(""),
+			stringID: tu.stringID(), notes: tu.notes, fileNotes: tu.fileNotes, maxLength: tu.maxLength(),
 		}}
 	}
 	return nil
@@ -193,12 +207,19 @@ func (tu *transUnit) segments() []parsedSeg {
 
 func parseTransUnit(decoder *xml.Decoder, start xml.StartElement) transUnit {
 	tu := transUnit{translate: "yes"}
+	tu.meta.unitAttrs = start.Attr
 	for _, a := range start.Attr {
 		switch a.Name.Local {
 		case "id":
 			tu.id = a.Value
 		case "translate":
 			tu.translate = a.Value
+		case "resname":
+			tu.resname = a.Value
+		case "maxwidth":
+			tu.maxWidth = a.Value
+		case "size-unit":
+			tu.sizeUnit = a.Value
 		}
 	}
 
@@ -221,8 +242,13 @@ func parseTransUnit(decoder *xml.Decoder, start xml.StartElement) transUnit {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
+			// The segment is the unit's own <source> and <target>, its direct
+			// children (depth 2). Tools nest TM matches with their own pair
+			// (memoQ's <mq:insertedmatch>), which must not replace it.
+			directChild := depth == 2
 			switch t.Name.Local {
 			case "alt-trans":
+				tu.meta.addAltTrans(t)
 				// A TM/MT candidate with its own <source> and <target>; it
 				// must not overwrite the trans-unit's own pair.
 				if err := decoder.Skip(); err != nil {
@@ -230,18 +256,31 @@ func parseTransUnit(decoder *xml.Decoder, start xml.StartElement) transUnit {
 				}
 				depth--
 			case "source":
-				if !inSegSource {
+				if !inSegSource && directChild {
 					plain, rich := collectTextWithTags(decoder)
 					depth-- // collectTextWithTags consumed the closing </source>
 					tu.source = strings.TrimSpace(plain)
 					tu.sourceRich = rich
 				}
+			case "note":
+				if directChild {
+					text, err := readNote(decoder, t)
+					if err != nil {
+						return tu
+					}
+					depth-- // readNote consumed the closing </note>
+					if text != "" {
+						tu.notes = append(tu.notes, text)
+					}
+				}
 			case "seg-source":
 				inSegSource = true
+				tu.hasSegSource = true
 			case "target":
-				if !inSegSource {
+				if !inSegSource && directChild {
 					inTarget = true
 					tu.hasTarget = true
+					tu.meta.targetAttrs = t.Attr
 					targetPlain.Reset()
 					targetRich.Reset()
 					targetHasTags = false
@@ -260,6 +299,20 @@ func parseTransUnit(decoder *xml.Decoder, start xml.StartElement) transUnit {
 						tu.segTarget = append(tu.segTarget, segMrk{mid: mid, text: plain, richText: rich})
 					}
 				}
+			case "seg":
+				if attrNamespace(t.Name.Space) == nsSDL {
+					tu.meta.addSDLSeg(t)
+				}
+			case "prev-origin":
+				if attrNamespace(t.Name.Space) == nsSDL {
+					tu.meta.addSDLPrevOrigin(t)
+				}
+			case "value":
+				if key := xmlAttr(t, "key"); attrNamespace(t.Name.Space) == nsSDL && sdlReadValues[key] && tu.meta.lastSDLSeg != "" {
+					v, _ := collectTextWithTags(decoder)
+					depth-- // collectTextWithTags consumed the closing </sdl:value>
+					tu.meta.addSDLValue(key, v)
+				}
 			default:
 				if inTarget && isXLIFFInlineElement(t.Name.Local) {
 					targetHasTags = true
@@ -275,6 +328,10 @@ func parseTransUnit(decoder *xml.Decoder, start xml.StartElement) transUnit {
 		case xml.EndElement:
 			depth--
 			switch t.Name.Local {
+			case "seg":
+				if attrNamespace(t.Name.Space) == nsSDL {
+					tu.meta.endSDLSeg()
+				}
 			case "seg-source":
 				inSegSource = false
 			case "target":
@@ -373,7 +430,7 @@ func collectTextWithTags(decoder *xml.Decoder) (plain, rich string) {
 // isXLIFFInlineElement returns true for XLIFF 1.2 inline elements.
 func isXLIFFInlineElement(name string) bool {
 	switch name {
-	case "bpt", "ept", "ph", "it", "x", "g", "hi", "sub":
+	case "bpt", "ept", "ph", "it", "x", "bx", "ex", "g", "hi", "sub":
 		return true
 	}
 	return false

@@ -56,7 +56,7 @@ func TestRunAIStep_RouterRuleForTargetLanguageBeatsDefault(t *testing.T) {
 	mq.addFileProject(1, 10, nil, "en", []string{"ja"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
 	// Engine 901: the rule's engine, prompt "Evaluate carefully." / model "test-model".
-	mq.addLLMAIStepJob(5, 1, 1, "ja", "qe_ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "ja", "qe_ape", "LLM APE", "openai")
 	// Engine 800: the decoy the router defaults to — same language pair, so a
 	// wrong pick still runs and is caught by the config, not by a skip.
 	mq.addLLMAIEngine(800, 1, "en", "ja", "openai", "Decoy prompt.", "decoy-model")

@@ -10,8 +10,8 @@
 // clearing a chip deletes it. A value projects use asks first, because those
 // projects lose it; an unused one goes at once.
 //
-// A label can be deleted once none of its values is in use. Until then the bin
-// is disabled and its tooltip names the values holding it.
+// A label can be deleted once none of its values is in use, after a confirm.
+// Until then the bin is disabled and its tooltip names the values holding it.
 //
 // Customer and Domain are built in (`system`) and listed first. Their values
 // work like any other label's; only the label itself is protected, so the
@@ -35,13 +35,13 @@ import {
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import ConfirmDialog from '../ConfirmDialog'
-import { labelDeleteBlocker, projectsCount } from './label-delete'
+import { projectsCount } from './label-delete'
+import { LABEL_COLUMNS, type LabelTableMeta } from './label-columns'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { MultiCombobox } from '@/components/ui/combobox'
-import { DeleteButton } from '@/components/ui/delete-button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { EditableTitle } from '@/components/list/EditableTitle'
+import { DataTable } from '@/components/ui/data-table'
+import { listTableClass } from '@/components/list/list-row'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { LoadFailed } from '@/components/layout/LoadFailed'
@@ -70,14 +70,17 @@ export function LabelManager({ canEdit = true, canDelete = false, enabled = true
   const [newLabelName, setNewLabelName] = useState('')
   const [adding, setAdding] = useState(false)
   const [pendingRemoval, setPendingRemoval] = useState<{ labelId: number; value: LabelValue } | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<Label | null>(null)
 
   const invalidate = [queryKeys.labels.all]
+  // Every label is a chart dimension, so the metrics catalog lists them too.
+  const invalidateLabelList = [queryKeys.labels.all, queryKeys.dashboards.catalog]
 
   const createMut = useMutationWithToast({
     mutationFn: (name: string) => createLabel(name),
     successMessage: 'Label created',
     errorMessage: 'Failed to create label',
-    invalidateKeys: invalidate,
+    invalidateKeys: invalidateLabelList,
     onSuccess: () => {
       setNewLabelName('')
       setAdding(false)
@@ -88,7 +91,7 @@ export function LabelManager({ canEdit = true, canDelete = false, enabled = true
     mutationFn: (id: number) => deleteLabel(id),
     successMessage: 'Label deleted',
     errorMessage: 'Failed to delete label',
-    invalidateKeys: invalidate,
+    invalidateKeys: invalidateLabelList,
   })
 
   const addValueMut = useMutationWithToast({
@@ -125,6 +128,14 @@ export function LabelManager({ canEdit = true, canDelete = false, enabled = true
     }
   }
 
+  const meta: LabelTableMeta = {
+    canEdit,
+    canDelete,
+    onValuesChange: applyValueSelection,
+    onAddValue: (label, value) => addValueMut.mutate({ labelId: label.id, value }),
+    onDelete: setPendingDelete,
+  }
+
   const submitNewLabel = () => {
     const name = newLabelName.trim()
     if (name) createMut.mutate(name)
@@ -140,58 +151,12 @@ export function LabelManager({ canEdit = true, canDelete = false, enabled = true
         <EmptyState message="No labels yet. Add one to start classifying projects." />
       )}
 
-      {/* One grid for the whole list, not one per row: the bin column is `auto`,
-          so a per-row grid sizes it to that row's own content and the value
-          fields of rows without a bin sit ~11px left of the ones with. The row
-          wrapper is `contents` so it keeps its test id without becoming a grid
-          item itself. */}
-      <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] items-center gap-x-2 gap-y-3">
-      {(labels ?? []).map(label => (
-        <div key={label.id} className="contents" data-testid={`label-row-${label.id}`}>
-          {/* A label's name is fixed once it exists: projects already carry
-              it, so renaming would rewrite what they were classified as.
-              Delete the label and add another instead. */}
-          <EditableTitle
-            name={label.name}
-            canEdit={false}
-            className="text-sm"
-            data-testid={`label-name-${label.id}`}
-          />
-          <MultiCombobox
-            // Deleting a value is admin-or-above server-side, so below that
-            // the rows are fixed rather than an action that fails.
-            options={label.values.map(v => ({
-              value: String(v.id),
-              label: v.value,
-              disabled: !canDelete,
-              chip: v.in_use ? 'In use' : undefined,
-            }))}
-            value={label.values.map(v => String(v.id))}
-            onChange={next => applyValueSelection(label, next)}
-            onCreateOption={value => addValueMut.mutate({ labelId: label.id, value })}
-            createOptionLabel='Add "{}"'
-            placeholder="No values"
-            searchPlaceholder="Type to add a new option"
-            // The search box directly above already says what to do, so the
-            // empty state states the fact instead of repeating it.
-            emptyText="No values yet"
-            disabled={!canEdit}
-            className="w-full"
-            data-testid={`label-values-${label.id}`}
-          />
-          {/* Built-in labels have no bin at all: the server refuses to delete
-              them, so offering one would be an action that always fails. The
-              empty span still occupies the cell — with `contents` rows, a row
-              that contributes two items instead of three shifts every row
-              after it one column along. */}
-          {canDelete && !label.system ? (
-            <LabelDeleteButton label={label} onDelete={() => deleteMut.mutate(label.id)} />
-          ) : (
-            <span aria-hidden />
-          )}
+      {(labels ?? []).length > 0 && (
+        <div className={listTableClass}>
+          <DataTable columns={LABEL_COLUMNS} data={labels ?? []} meta={meta}
+            rowTestId={l => `label-row-${l.id}`} />
         </div>
-      ))}
-      </div>
+      )}
 
       {/* Enter submits from the wrapper, not the field: no nested <form>, and
           the keypress must not reach a form this is rendered inside
@@ -244,30 +209,15 @@ export function LabelManager({ canEdit = true, canDelete = false, enabled = true
           if (pendingRemoval) removeValueMut.mutate({ labelId: pendingRemoval.labelId, valueId: pendingRemoval.value.id })
         }}
       />
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={open => { if (!open) setPendingDelete(null) }}
+        title={`Delete label ${pendingDelete?.name ?? ''}?`}
+        description="Its values go with it."
+        onConfirm={() => { if (pendingDelete) deleteMut.mutate(pendingDelete.id) }}
+        testId="label-delete-confirm"
+      />
     </div>
     </TooltipProvider>
-  )
-}
-
-/** The label's bin. Disabled while a value is in use, with the reason in the tooltip. */
-function LabelDeleteButton({ label, onDelete }: { label: Label; onDelete: () => void }) {
-  const blocker = labelDeleteBlocker(label)
-  return (
-    <Tooltip>
-      {/* The span, not the button, is the trigger: a disabled button fires no
-          pointer events, so a tooltip on it would never open — which is
-          exactly when the user needs to be told why. */}
-      <TooltipTrigger render={<span className="inline-flex" />}>
-        <DeleteButton
-          onClick={onDelete}
-          disabled={blocker !== null}
-          aria-label={`Delete label ${label.name}`}
-          data-testid={`label-delete-${label.id}`}
-        />
-      </TooltipTrigger>
-      <TooltipContent data-testid={`label-delete-tooltip-${label.id}`}>
-        {blocker ?? `Delete ${label.name}`}
-      </TooltipContent>
-    </Tooltip>
   )
 }

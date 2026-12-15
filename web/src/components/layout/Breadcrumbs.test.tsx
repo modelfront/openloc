@@ -36,4 +36,30 @@ describe('Breadcrumbs', () => {
     expect(nav).not.toContainElement(action)
     expect(nav.parentElement).toContainElement(action)
   })
+
+  // A detail page's actions often load after its crumbs. The crumbs must stay
+  // the same nodes when they arrive: a remount drops keyboard focus on the
+  // rename button and an open title tooltip.
+  it('keeps the crumbs mounted when actions arrive later', () => {
+    const items = [
+      { label: 'Projects', to: '/projects' },
+      { label: <button type="button">Rename</button> },
+    ]
+    const { rerender } = render(
+      <MemoryRouter>
+        <Breadcrumbs items={items} />
+      </MemoryRouter>,
+    )
+    const rename = screen.getByRole('button', { name: 'Rename' })
+    rename.focus()
+
+    rerender(
+      <MemoryRouter>
+        <Breadcrumbs items={items} actions={<button type="button">Duplicate</button>} />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('button', { name: 'Rename' })).toBe(rename)
+    expect(rename).toHaveFocus()
+  })
 })

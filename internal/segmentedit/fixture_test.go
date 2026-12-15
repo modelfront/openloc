@@ -18,6 +18,7 @@ import (
 	"openloc/internal/file"
 	"openloc/internal/segmentedit"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The original file: two lines, each one segment (no sentence break inside).
@@ -63,10 +64,16 @@ func newFixture(t *testing.T) *fixture {
 // reads it.
 func newFileFixture(t *testing.T, content string, segs []fileSegment, targets map[string][]string) *fixture {
 	t.Helper()
+	return newFormatFixture(t, "guide.txt", db.FileFormatTxt, content, segs, targets)
+}
+
+// newFormatFixture is newFileFixture for a file of any format.
+func newFormatFixture(t *testing.T, name string, format db.FileFormat, content string, segs []fileSegment, targets map[string][]string) *fixture {
+	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 	store := file.NewMemoryStore()
-	f := &fixture{pool: pool, q: q, store: store, router: testutil.NewTestRouterWithStorage(pool, nil, store), jobs: map[string]db.Job{}, trs: map[string][]db.Translation{}}
+	f := &fixture{pool: pool, q: q, store: store, router: apptest.NewTestRouterWithStorage(pool, nil, store), jobs: map[string]db.Job{}, trs: map[string][]db.Translation{}}
 	f.userID, f.tenantID = testutil.RegisterUser(t, q, "segedit")
 	langs := make([]string, 0, len(targets))
 	for _, lang := range []string{"de", "fr"} {
@@ -75,7 +82,7 @@ func newFileFixture(t *testing.T, content string, segs []fileSegment, targets ma
 		}
 	}
 	f.project = testutil.SeedProject(t, q, f.tenantID, "Split and join", "en", langs)
-	f.file = testutil.SeedFile(t, q, f.project.ID, "guide.txt", db.FileFormatTxt)
+	f.file = testutil.SeedFile(t, q, f.project.ID, name, format)
 	if err := store.Put(context.Background(), f.file.StoragePath, strings.NewReader(content)); err != nil {
 		t.Fatal(err)
 	}

@@ -49,6 +49,11 @@ describe('qaRunToast', () => {
     expect(qaRunToast({ error: 1, warning: 1, info: 0, ignored: 0 })).toBe('QA completed: 2 issue(s) found')
     expect(qaRunToast({ error: 0, warning: 0, info: 0, ignored: 3 })).toBe('QA completed: 0 issue(s) found, 3 ignored')
   })
+
+  it('says how many segments the QA scope left out', () => {
+    expect(qaRunToast({ error: 1, warning: 0, info: 0, ignored: 0 }, 1)).toBe('QA completed: 1 issue(s) found; 1 segment left out by the QA scope')
+    expect(qaRunToast({ error: 0, warning: 0, info: 0, ignored: 2 }, 3)).toBe('QA completed: 0 issue(s) found, 2 ignored; 3 segments left out by the QA scope')
+  })
 })
 
 describe('qaSelectionToast', () => {
@@ -62,6 +67,11 @@ describe('qaSelectionToast', () => {
     ]
     expect(qaSelectionToast(results, [1, 2])).toBe('QA on 2 segments: 2 issue(s) found')
     expect(qaSelectionToast(results, [2])).toBe('QA on 1 segment: 0 issue(s) found')
+  })
+
+  it('says how many selected segments the QA scope left out', () => {
+    const results = [{ translation_id: 1, severity: 'error', ignored: false }]
+    expect(qaSelectionToast(results, [1, 2, 3], 2)).toBe('QA on 1 segment: 1 issue(s) found; 2 segments left out by the QA scope')
   })
 })
 
@@ -214,21 +224,21 @@ describe('findingDotClass', () => {
 describe('mergeScopeRuns', () => {
   it('adds up a job\'s chunks, and a failed chunk fails the job', () => {
     expect(mergeScopeRuns([
-      [{ job_id: 1, outcome: 'done', issues: 2 }, { job_id: 2, outcome: 'done', issues: 0 }],
-      [{ job_id: 1, outcome: 'failed', issues: 1 }, { job_id: 2, outcome: 'done', issues: 3 }],
-    ])).toEqual([{ job_id: 1, outcome: 'failed', issues: 3 }, { job_id: 2, outcome: 'done', issues: 3 }])
+      [{ job_id: 1, outcome: 'done', issues: 2, excluded: 1 }, { job_id: 2, outcome: 'done', issues: 0, excluded: 0 }],
+      [{ job_id: 1, outcome: 'failed', issues: 1, excluded: 2 }, { job_id: 2, outcome: 'done', issues: 3, excluded: 0 }],
+    ])).toEqual([{ job_id: 1, outcome: 'failed', issues: 3, excluded: 3 }, { job_id: 2, outcome: 'done', issues: 3, excluded: 0 }])
   })
 })
 
 describe('scopeQARunWarning', () => {
   const name = (id: number) => `file${id}.txt`
   it('names the files QA could not check', () => {
-    expect(scopeQARunWarning([{ job_id: 1, outcome: 'done', issues: 0 }], name)).toBeNull()
+    expect(scopeQARunWarning([{ job_id: 1, outcome: 'done', issues: 0, excluded: 0 }], name)).toBeNull()
     expect(scopeQARunWarning([
-      { job_id: 1, outcome: 'failed', issues: 0 }, { job_id: 2, outcome: 'done', issues: 1 }, { job_id: 3, outcome: 'failed', issues: 0 },
+      { job_id: 1, outcome: 'failed', issues: 0, excluded: 0 }, { job_id: 2, outcome: 'done', issues: 1, excluded: 0 }, { job_id: 3, outcome: 'failed', issues: 0, excluded: 0 },
     ], name)).toBe('QA could not check file1.txt, file3.txt. Run it again.')
   })
   it('says the project has no QA profile', () => {
-    expect(scopeQARunWarning([{ job_id: 1, outcome: 'no_profile', issues: 0 }], name)).toBe(NO_QA_PROFILE_REASON)
+    expect(scopeQARunWarning([{ job_id: 1, outcome: 'no_profile', issues: 0, excluded: 0 }], name)).toBe(NO_QA_PROFILE_REASON)
   })
 })

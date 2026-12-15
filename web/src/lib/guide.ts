@@ -88,6 +88,11 @@ export interface GuideOptions {
    * false after ×, Esc or End tour. Not called when a new guide replaces it.
    */
   onEnd?: (finished: boolean) => void
+  /**
+   * The marked element stays usable, and a click on it ends the highlight:
+   * the step points at the control the user is to click next (Get started).
+   */
+  interactive?: boolean
 }
 
 /**
@@ -194,8 +199,9 @@ export function runGuide(steps: GuideStep[], navigate: (path: string) => void, r
     // Lighter than driver.js's 0.7, so the page stays readable behind the card.
     overlayOpacity: 0.5,
     // The highlighted element is shown, not used: a click on it would open
-    // another page in the middle of a step.
-    disableActiveInteraction: true,
+    // another page in the middle of a step. An interactive highlight is the
+    // exception.
+    disableActiveInteraction: !opts.interactive,
     // Room for the large arrow between the card and its element.
     popoverOffset: 18,
     // A click on the dimmed page asks before it ends a tour; × and Esc end
@@ -230,9 +236,11 @@ export function runGuide(steps: GuideStep[], navigate: (path: string) => void, r
     },
 
     // The element found: ask it to show itself (a collapsed section opens).
-    onHighlightStarted: (_el, _step, { driver: dr }) => {
+    onHighlightStarted: (el, _step, { driver: dr }) => {
       const s = steps[dr.getActiveIndex() ?? 0]
       if (s) revealAnchor(s.anchor)
+      // The click goes on to the element first, then the highlight ends.
+      if (el && opts.interactive) el.addEventListener('click', () => setTimeout(() => { if (active === d) close(dr) }), { once: true })
     },
     // A page that re-renders after its data loads can swap the highlighted
     // element for a new one; show the step again so it finds the new node.

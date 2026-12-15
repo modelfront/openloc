@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { login, authHeaders, createIsolatedCATJob } from "./helpers";
+import { login, authHeaders, createIsolatedCATJob, deleteProjectForGood } from "./helpers";
 
 // Split and join in the CAT editor: a split changes only the job it is made
 // in, numbers the pieces 1 and 1.1, and joining them gives back the imported
@@ -50,7 +50,7 @@ test.describe("Split and join", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 

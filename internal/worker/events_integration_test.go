@@ -119,6 +119,11 @@ func TestIntegrationWorkerPipelineEvents(t *testing.T) {
 		if details["triggered_by_name"] != "Tia Trigger" {
 			t.Errorf("expected triggered_by_name snapshot, got %v", details["triggered_by_name"])
 		}
+		// The id names who started the run where the name is dropped (a
+		// name that is an email).
+		if fmt.Sprint(details["triggered_by_id"]) != fmt.Sprint(user.ID) {
+			t.Errorf("expected triggered_by_id %d, got %v", user.ID, details["triggered_by_id"])
+		}
 		// A noun phrase, not the "Running TM lookup + MT" progress label —
 		// the History tab renders it inside "finished <phase> for <file>".
 		if details["phase"] != "TM + MT pre-translation" {
@@ -198,6 +203,35 @@ func TestIntegrationWorkerPipelineEvents(t *testing.T) {
 		// JSON numbers decode as float64.
 		if details["auto_approved"] != float64(12) || details["needs_review"] != float64(3) {
 			t.Errorf("expected auto_approved=12 needs_review=3, got %v", details)
+		}
+	})
+
+	// A run that sent nothing is written too, with why it left each segment
+	// out, so the history explains a run that changed nothing.
+	t.Run("a run that sent nothing says why in the completed event", func(t *testing.T) {
+		eFile := testutil.SeedFile(t, q, project.ID, "nothing-sent.txt", db.FileFormatTxt)
+		eJob := testutil.SeedJob(t, q, eFile.ID, "de")
+		h := worker.NewHandler(&fakePipeline{aiResult: pipeline.AIStepResult{
+			SkipReason: pipeline.PhaseSkipNoSegments,
+			Skipped: []pipeline.AIStepSkip{
+				{Reason: pipeline.AISkipApproved, Type: "file_import", Count: 88},
+				{Reason: pipeline.AISkipEmpty, Type: "untranslated", Count: 23},
+			},
+		}}, q)
+		if err := h.HandleAIStep(ctx, pipelineTask(t, worker.TaskAIStep, worker.PipelinePayload{TenantID: tenant.ID, JobID: eJob.ID})); err != nil {
+			t.Fatalf("HandleAIStep: %v", err)
+		}
+		details := findEventForFile(t, q, project.ID, tenant.ID, "job.pipeline_completed", "nothing-sent.txt")
+		if details["sent"] != float64(0) {
+			t.Errorf("expected sent=0, got %v", details)
+		}
+		skipped, _ := details["skipped"].([]any)
+		if len(skipped) != 2 {
+			t.Fatalf("expected 2 skip rows, got %v", details["skipped"])
+		}
+		first, _ := skipped[0].(map[string]any)
+		if first["reason"] != "approved" || first["type"] != "file_import" || first["count"] != float64(88) {
+			t.Errorf("first skip row = %v, want 88 approved file_import", first)
 		}
 	})
 
@@ -308,7 +342,7 @@ func TestIntegrationWorkerPipelineEvents(t *testing.T) {
 	})
 
 	t.Run("a permanent failure fails the job on a non-final attempt", func(t *testing.T) {
-		refused := "Machine translation failed: the libretranslate engine does not translate en → de."
+		refused := "Machine translation failed: the mock engine does not translate en → de."
 		post, err := runAttempt(t, "permanent.txt", pipeline.Permanent(httputil.NewClientError(refused)))
 		if !errors.Is(err, asynq.SkipRetry) {
 			t.Fatalf("a permanent failure must tell asynq not to retry, got %v", err)

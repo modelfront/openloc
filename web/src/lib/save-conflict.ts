@@ -18,7 +18,7 @@ export function isSegmentHeldError(err: unknown): boolean {
  * the row in the meantime.
  *
  * A 409 from the task-edit guard (`error.code` task_errored, ai_step_running,
- * pretranslation_running, task_not_started) is not a version conflict: there is no newer row to show,
+ * pretranslation_running, task_not_started, project_archived) is not a version conflict: there is no newer row to show,
  * so it goes to `handleTaskLocked` (lib/task-edit.ts) instead of the conflict
  * banner. Neither is `suggestion_gone` (see `isSuggestionGoneError`).
  *

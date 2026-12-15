@@ -1,7 +1,7 @@
 import { useCallback, type RefObject } from 'react'
 import type { TermLookupResult } from '../api/terminology'
 import type { SegmentEditorHandle } from '../components/SegmentEditor'
-import type { MissingTag } from '../lib/missing-tags'
+import { missingTagContent, type MissingTag } from '../lib/missing-tags'
 import { getMissingTerms, type MissingTerm } from '../lib/missing-terms'
 import { getMissingPlaceables, type Placeable } from '../lib/placeables'
 import { sourceInserts, type SourceInsert } from '../lib/source-inserts'
@@ -9,12 +9,11 @@ import { sourceInserts, type SourceInsert } from '../lib/source-inserts'
 const NO_PLACEABLES: Placeable[] = []
 const NO_MISSING_TERMS: MissingTerm[] = []
 
-/** The ProseMirror content that inserts one item: a tag chip or plain text. */
+/** The ProseMirror content that inserts one item: a tag or plain text. */
 function contentOf(item: SourceInsert) {
   if ('placeable' in item) return { type: 'text', text: item.placeable.text }
   if ('term' in item) return { type: 'text', text: item.term.target_term }
-  const { tagType, tagId, ctype, tagNum, closing, rawXml } = item.tag
-  return { type: 'xliffTag', attrs: { tagType, tagId, ctype, tagNum, closing, rawXml } }
+  return missingTagContent(item.tag)
 }
 
 /**

@@ -25,9 +25,9 @@ func newLookupOrderFixture(lookupOrder string) *mockQuerier {
 		{TmID: 50, Mode: "read_write", Priority: 0},
 		{TmID: 51, Mode: "read_write", Priority: 1},
 	}
-	mq.fuzzyTMEntries["50:en:de:Reset your password"] = []db.FuzzyLookupTMRow{{
+	mq.fuzzyTMEntries["50:en:de:Reset your password"] = []db.GetTMEntriesByIDsRow{{
 		ID: 1, TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
-		SourceText: "Reset your password!", TargetText: "Fuzzy from TM50", Score: 0.9,
+		SourceText: "Reset your password!", TargetText: "Fuzzy from TM50",
 	}}
 	mq.tmEntries[tmKey(51, "en", "de", "Reset your password")] = db.TranslationMemory{
 		TmID: 51, SourceLanguage: "en", TargetLanguage: "de",
@@ -38,7 +38,7 @@ func newLookupOrderFixture(lookupOrder string) *mockQuerier {
 
 func runLookupOrder(t *testing.T, mq *mockQuerier) {
 	t.Helper()
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", nil, FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestTMLookupOrder_TMOrder_ExactBeforeFuzzyWithinOneTM(t *testing.T) {
 // then TM 51's exact pass fills nothing before its fuzzy pass fills 101.
 func TestTMLookupOrder_TMOrder_ProgressNeverGoesBack(t *testing.T) {
 	mq := newLookupOrderFixture(settings.TMLookupOrderTMOrder)
-	mq.fuzzyTMEntries = map[string][]db.FuzzyLookupTMRow{}
+	mq.fuzzyTMEntries = map[string][]db.GetTMEntriesByIDsRow{}
 	mq.tmEntries = map[string]db.TranslationMemory{}
 	mq.untranslated[1] = []db.ListUntranslatedByFileRow{
 		{ID: 100, SegmentID: 1, TargetLanguage: "de", SourceText: "Reset your password"},
@@ -121,13 +121,13 @@ func TestTMLookupOrder_TMOrder_ProgressNeverGoesBack(t *testing.T) {
 		TmID: 50, SourceLanguage: "en", TargetLanguage: "de",
 		SourceText: "Reset your password", TargetText: "Exact from TM50",
 	}
-	mq.fuzzyTMEntries["51:en:de:Change your email"] = []db.FuzzyLookupTMRow{{
+	mq.fuzzyTMEntries["51:en:de:Change your email"] = []db.GetTMEntriesByIDsRow{{
 		ID: 2, TmID: 51, SourceLanguage: "en", TargetLanguage: "de",
-		SourceText: "Change your email!", TargetText: "Fuzzy from TM51", Score: 0.9,
+		SourceText: "Change your email!", TargetText: "Fuzzy from TM51",
 	}}
 
 	var tmProgress []int
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil)
+	svc := newMockService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil)
 	if _, err := svc.TranslateFile(context.Background(), int64(1), 1, "en", "de", func(phase string, done, total int) {
 		if phase == "tm" {
 			tmProgress = append(tmProgress, done)

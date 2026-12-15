@@ -75,7 +75,11 @@ func (h *Handler) HandleListJobSteps(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleAdvanceStep completes the current step and starts the next one. The
-// optional body {"comment": "…"} is the hand-off note for the next step.
+// optional body {"comment": "…"} is the hand-off note for the next step;
+// "hand_in": true asks a vendor's admin or project manager to hand the step
+// in, ready to deliver, instead (a vendor's linguist always hands in);
+// "share_comments": true has a vendor's delivery share its open internal
+// comment threads of the job with the client.
 // The job is resolved tenant-scoped before any check that depends on it, so
 // another tenant cannot tell 403 from 400 from 404 about this job.
 func (h *Handler) HandleAdvanceStep(w http.ResponseWriter, r *http.Request) {
@@ -85,15 +89,22 @@ func (h *Handler) HandleAdvanceStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Comment string `json:"comment"`
+		Comment       string `json:"comment"`
+		HandIn        bool   `json:"hand_in"`
+		ShareComments bool   `json:"share_comments"`
 	}
 	if err := httputil.Decode(r, &req); err != nil && !errors.Is(err, io.EOF) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
 	ctx := r.Context()
-	res, err := h.svc.Advance(ctx, auth.TenantIDFromContext(ctx), jobID, actorFrom(r), req.Comment)
+	res, err := h.svc.AdvanceExpecting(ctx, auth.TenantIDFromContext(ctx), jobID, 0, actorFrom(r),
+		Completion{Comment: req.Comment, HandIn: req.HandIn, ShareComments: req.ShareComments})
 	if httputil.ServiceError(w, err, "advance", "workflow step") {
+		return
+	}
+	if res.HandedIn {
+		httputil.Data(w, map[string]any{"status": "handed_in"})
 		return
 	}
 	if res.WorkflowCompleted {
@@ -145,18 +156,15 @@ func (h *Handler) HandleAssignStep(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid step ID")
 		return
 	}
-	var req struct {
-		UserID int64 `json:"user_id"`
-	}
-	if err := httputil.Decode(r, &req); err != nil || req.UserID == 0 {
-		httputil.BadRequest(w, "user_id is required")
+	to, ok := DecodeAssignRequest(w, r)
+	if !ok {
 		return
 	}
-	err = h.svc.AssignStep(r.Context(), auth.TenantIDFromContext(r.Context()), jobID, stepAssignmentID, req.UserID)
+	err = h.svc.AssignStepTo(r.Context(), auth.TenantIDFromContext(r.Context()), jobID, stepAssignmentID, to)
 	if httputil.ServiceError(w, err, "assign", "step") {
 		return
 	}
-	httputil.Data(w, map[string]any{"assigned": true})
+	httputil.Data(w, to.Response())
 }
 
 // HandleSetStepDeadline sets or clears the deadline on a job's step assignment
@@ -195,7 +203,7 @@ func (h *Handler) HandleSetStepDeadline(w http.ResponseWriter, r *http.Request) 
 // --- Helpers ---
 
 // JobInClearWindow is true when the job has no current step OR its current
-// step is at or before the workflow's first human or hybrid step
+// step is at or before the job's first human or hybrid step
 // (`job_last_clear_step_order`; the FE gates on the same number). A missing
 // step row counts as in the window, so an orphaned row doesn't lock out basic
 // ops; any other lookup error is returned.

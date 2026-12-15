@@ -1,8 +1,9 @@
 /**
  * The diff core behind every read-only "what changed" highlight: the TM
- * fuzzy-match diff (lib/tm-diff.ts) and the history track changes
- * (lib/track-changes.ts). Both use `diff-match-patch` under one length cap,
- * and differ only in the unit they compare. Callers cache their own ranges
+ * fuzzy-match diff (lib/tm-diff.ts), the history track changes
+ * (lib/track-changes.ts) and an issue edit's changed lines
+ * (lib/text-hunks.ts). The word and character diffs share one length cap;
+ * the line diff needs none. Callers cache their own ranges
  * with `boundedCache`.
  */
 
@@ -56,6 +57,18 @@ export function charDiff(reference: string, text: string): DiffOp[] {
   if (tooLong(reference, text)) return []
   const diffs = dmp.diff_main(reference, text)
   dmp.diff_cleanupSemantic(diffs)
+  return diffs
+}
+
+/**
+ * Line-level diff: each op holds whole lines, their line breaks included. No
+ * length cap: one character stands for each distinct line, so a long text
+ * costs no more than its line count.
+ */
+export function lineDiff(reference: string, text: string): DiffOp[] {
+  const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(reference, text)
+  const diffs = dmp.diff_main(chars1, chars2, false)
+  dmp.diff_charsToLines_(diffs, lineArray)
   return diffs
 }
 

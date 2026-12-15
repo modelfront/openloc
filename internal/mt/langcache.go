@@ -23,16 +23,16 @@ import (
 const languageTTL = 24 * time.Hour
 
 // languageFetchTimeout bounds one fetch. A cold read happens inside an HTTP
-// request or an MT phase, so it has to be tight — mt.HTTPClient's 5-minute
-// timeout is sized for translation batches, not for a list.
+// request or an MT phase, so it has to be tight — mtTimeout's 5 minutes are
+// sized for translation batches, not for a list.
 const languageFetchTimeout = 5 * time.Second
 
 // maxCacheEntries bounds the cache. One entry per endpoint, and a provider
 // engine is read from its vendor token's base URL — free text, set by an owner
-// or admin on the AI settings page — so the key space grows at their hand. An
+// or admin on the Integrations page — so the key space grows at their hand. An
 // entry costs them a host that answers with a real catalog.
 //
-// One entry's size is bounded by the input caps in client.go, so this is a
+// One entry's size is bounded by the input caps in languages.go, so this is a
 // cardinality backstop rather than a memory budget. It sits far above the
 // distinct endpoints a real tenant set holds, and eviction costs a refetch
 // rather than correctness.
@@ -52,10 +52,10 @@ const languageFetchAttempts = 2
 // blip without eating the budget.
 const languageRetryDelay = 150 * time.Millisecond
 
-// errNoCredential means the engine has no API key yet. No request is made, and
-// the warning log skips it: "not connected yet" is a normal state, not an
-// incident.
-var errNoCredential = errors.New("mt: no API key for this engine")
+// errNoCatalog means the engine's integration publishes no language list.
+// The warning log skips it, and the fetch is not retried: it is how the
+// integration is built, not an incident.
+var errNoCatalog = errors.New("mt: the engine publishes no language list")
 
 type langEntry struct {
 	catalog   Catalog
@@ -90,10 +90,10 @@ func NewLanguageCache(ttl, fetchTimeout time.Duration) *LanguageCache {
 var defaultLanguageCache = NewLanguageCache(languageTTL, languageFetchTimeout)
 
 // Languages returns the languages engine supports, and whether the list came
-// from the engine itself. It never returns an empty list: an engine that
-// publishes no catalog, has no key, or cannot be reached falls back to the
-// static table for its type, because an empty list would reject every language
-// pair rather than the ones the engine really lacks.
+// from the engine itself. An engine that publishes no catalog or cannot be
+// reached falls back to the static table for its provider: a fetched empty
+// list would reject every language pair rather than the ones the engine
+// really lacks.
 //
 // fromEngine is false for every fallback. Callers that resolve a locale can
 // treat the two alike; callers that REFUSE a pair must not, or a compiled-in
@@ -101,7 +101,7 @@ var defaultLanguageCache = NewLanguageCache(languageTTL, languageFetchTimeout)
 func (c *LanguageCache) Languages(ctx context.Context, engine Engine) (cat Catalog, fromEngine bool) {
 	lister, ok := engine.(LanguageLister)
 	if !ok {
-		return staticLanguages(engine.Name()), false
+		return StaticLanguages(engine.Name()), false
 	}
 	key := engine.Name() + "|" + lister.LanguageEndpoint()
 
@@ -118,13 +118,13 @@ func (c *LanguageCache) Languages(ctx context.Context, engine Engine) (cat Catal
 
 	fetched, err := c.fetch(ctx, key, lister)
 	if err != nil {
-		if !errors.Is(err, errNoCredential) {
+		if !errors.Is(err, errNoCatalog) {
 			// A log, not an errtrack notice: the error may quote the vendor's
 			// response body.
 			logging.Warn(ctx, err, "engine language list fetch failed", "mt-languages-fetch-failed",
 				logging.Engine(engine.Name()), logging.Label("endpoint", errtrack.ScrubURL(lister.LanguageEndpoint())))
 		}
-		return staticLanguages(engine.Name()), false
+		return StaticLanguages(engine.Name()), false
 	}
 	return fetched, true
 }
@@ -134,7 +134,7 @@ func (c *LanguageCache) Languages(ctx context.Context, engine Engine) (cat Catal
 // means the entry stays stale until the next read tries again.
 func (c *LanguageCache) refreshAsync(ctx context.Context, key string, lister LanguageLister) {
 	go func() {
-		if _, err := c.fetch(ctx, key, lister); err != nil && !errors.Is(err, errNoCredential) {
+		if _, err := c.fetch(ctx, key, lister); err != nil && !errors.Is(err, errNoCatalog) {
 			logging.Warn(ctx, err, "engine language list refresh failed", "mt-languages-refresh-failed",
 				logging.Engine(lister.Name()), logging.Label("endpoint", errtrack.ScrubURL(lister.LanguageEndpoint())))
 		}
@@ -185,9 +185,9 @@ func fetchCatalog(ctx context.Context, lister LanguageLister) (Catalog, error) {
 			break
 		}
 		cat, err = lister.FetchLanguages(ctx)
-		// A missing key is a state, not a blip: retrying it just burns the
-		// budget for an answer that cannot change within one fetch.
-		if err == nil || errors.Is(err, errNoCredential) {
+		// A missing list is how the integration is built, not a blip:
+		// retrying it just burns the budget for the same answer.
+		if err == nil || errors.Is(err, errNoCatalog) {
 			break
 		}
 	}
@@ -238,9 +238,8 @@ func (c *LanguageCache) evictOldestLocked() {
 //
 // DeepL is why this exists: it offers EN-GB and EN-US as targets but no bare EN,
 // so without this a project targeting plain "en" resolves to nothing the engine
-// admits to supporting. Safe because the translate path maps a base code onto
-// the vendor's own regional default (deeplLangCode), and Google accepts base
-// codes directly.
+// admits to supporting. Safe because the DeepL integration maps a base code
+// onto DeepL's own regional default, and Google accepts base codes directly.
 func withBaseCodes(langs []LanguageInfo) []LanguageInfo {
 	seen := make(map[string]bool, len(langs))
 	for _, l := range langs {

@@ -25,17 +25,13 @@ func TestIntegrationDeleteTenant_OneDeleteAtATime(t *testing.T) {
 	before := orgRows(t, pool, tenantID)
 
 	// The running delete's lock, held on a connection of its own.
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
+	conn := testutil.SessionConn(t, pool)
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('tenant-delete:' || $1::bigint, 0))`, tenantID).Scan(&locked); err != nil || !locked {
 		t.Fatalf("take the delete lock: %v %v", locked, err)
 	}
 
-	if err := tenantdelete.New(pool, nil).Delete(ctx, tenantID); err != nil {
+	if err := tenantdelete.New(pool, nil, nil).Delete(ctx, tenantID); err != nil {
 		t.Fatalf("second Delete: %v", err)
 	}
 	if after := orgRows(t, pool, tenantID); after != before {
@@ -45,7 +41,7 @@ func TestIntegrationDeleteTenant_OneDeleteAtATime(t *testing.T) {
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended('tenant-delete:' || $1::bigint, 0))`, tenantID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tenantdelete.New(pool, nil).Delete(ctx, tenantID); err != nil {
+	if err := tenantdelete.New(pool, nil, nil).Delete(ctx, tenantID); err != nil {
 		t.Fatalf("Delete after the lock is free: %v", err)
 	}
 	if left := orgRows(t, pool, tenantID); left != 0 {
@@ -72,7 +68,7 @@ func TestIntegrationDeleteTenant_RunsOnOneConnection(t *testing.T) {
 	defer one.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := tenantdelete.New(one, nil).Delete(ctx, tenantID); err != nil {
+	if err := tenantdelete.New(one, nil, nil).Delete(ctx, tenantID); err != nil {
 		t.Fatalf("Delete on a one-connection pool: %v", err)
 	}
 	if left := orgRows(t, pool, tenantID); left != 0 {

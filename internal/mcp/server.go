@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -14,6 +16,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
+	"openloc/internal/projectarchive"
 	"openloc/internal/signedtoken"
 	"openloc/internal/taskedit"
 )
@@ -34,29 +37,44 @@ type Deps struct {
 	// StepUpChallenge is the WWW-Authenticate value returned in a tool result
 	// when a read-scoped OAuth grant calls a write tool. Empty sends none.
 	StepUpChallenge string
-	// IssueReports lists openloc_report_issue: true when the deployment has
-	// platform operators to read the reports.
+	// IssueReports lists the issue tools: true when the server names an issue
+	// tracker. Whether it may reach it is checked on each call.
 	IssueReports bool
 	// LLMLog lists the LLM call log tools: true when the backend has a log
-	// (WireLLMLog). The support team's log tool also needs IssueReports, which
-	// is what makes a caller an operator.
+	// (WireLLMLog). The support team's log tool also needs the caller to be a
+	// platform operator.
 	LLMLog bool
+	// VendorGrant decides whether a vendor org's member may call a tool on
+	// their client's job (vendor.go). Nil refuses every such call.
+	VendorGrant auth.VendorTargetGrant
+	// Prebuild builds every tier in NewServer, so a tool that cannot register
+	// (a bad schema panics in the SDK) stops the server at boot, and the
+	// first call pays nothing. The server sets it; a test router leaves it
+	// off and builds only the tiers its calls reach.
+	Prebuild bool
 }
 
-// tier is one tool surface: the role tier (manager or linguist), and whether
-// the caller is on the support team, which adds the support tools.
-type tier struct{ manager, operator bool }
+// tier is one tool surface: the role tier (manager, linguist or customer),
+// whether the caller is on the support team, which adds the support tools,
+// and whether they call from a vendor org, which keeps only the tools a
+// vendor org may use (vendor.go). The customer tier stands alone: a
+// customer is never an operator's surface nor in a vendor org.
+type tier struct{ manager, operator, vendor, customer bool }
 
-// Server holds the pre-built per-tier SDK servers and serves them over HTTP.
+// Server holds the per-tier SDK servers and serves them over HTTP.
 type Server struct {
 	deps Deps
-	// One SDK server per tier, built once at construction.
+	// One SDK server per tier, built once: at construction with
+	// Deps.Prebuild, else on the tier's first use.
 	//
 	// Building per-request would mean re-running JSON Schema inference for every
 	// tool on every call. Building one shared server would mean a linguist sees
-	// manager tools in tools/list and gets a 403 from each. Pre-built tiers
-	// give correctly filtered listings at zero per-request cost.
-	servers map[tier]*sdk.Server
+	// manager tools in tools/list and gets a 403 from each. One server per tier
+	// gives correctly filtered listings at no per-request cost. Building all six
+	// is most of the CPU of building a test router; a test that never calls
+	// /mcp skips it.
+	// The map's keys are fixed in NewServer; only the entries fill in.
+	servers map[tier]*lazyServer
 
 	confirmKey []byte
 	now        func() time.Time
@@ -74,14 +92,49 @@ func NewServer(deps Deps) (*Server, error) {
 	if len(s.confirmKey) == 0 {
 		s.confirmKey = signedtoken.RandomKey()
 	}
-	s.servers = map[tier]*sdk.Server{}
+	s.servers = map[tier]*lazyServer{}
 	for _, manager := range []bool{true, false} {
 		for _, operator := range []bool{true, false} {
-			t := tier{manager: manager, operator: operator}
-			s.servers[t] = s.build(t)
+			s.servers[tier{manager: manager, operator: operator}] = &lazyServer{}
+		}
+		s.servers[tier{manager: manager, vendor: true}] = &lazyServer{}
+	}
+	s.servers[tier{customer: true}] = &lazyServer{}
+	if deps.Prebuild {
+		for t := range s.servers {
+			s.server(t)
 		}
 	}
 	return s, nil
+}
+
+// lazyServer is one tier's SDK server, built on first use.
+type lazyServer struct {
+	mu  sync.Mutex
+	srv atomic.Pointer[sdk.Server]
+}
+
+// server returns tier t's SDK server, building it on first use; nil for a
+// tier that does not exist. Concurrent first calls build it once. A build
+// that panics stores nothing, so the panic reaches every caller, as it
+// reaches NewServer with Deps.Prebuild; sync.Once would instead hand the
+// later callers a nil server.
+func (s *Server) server(t tier) *sdk.Server {
+	l := s.servers[t]
+	if l == nil {
+		return nil
+	}
+	if srv := l.srv.Load(); srv != nil {
+		return srv
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if srv := l.srv.Load(); srv != nil {
+		return srv
+	}
+	srv := s.build(t)
+	l.srv.Store(srv)
+	return srv
 }
 
 // Handler returns the Streamable HTTP handler to mount at /mcp.
@@ -107,12 +160,23 @@ func (s *Server) serverFor(r *http.Request) *sdk.Server {
 		logging.Error(r.Context(), nil, "MCP request reached the endpoint without auth claims; refused", "mcp-no-claims")
 		return nil
 	}
-	return s.servers[s.tierFor(r.Context(), claims)]
+	if !hasMCPTier(claims.Role) {
+		return nil
+	}
+	return s.server(s.tierFor(r.Context(), claims))
 }
 
 // tierFor is the tool surface the caller gets: their role tier, plus the
-// support team's tools when they are a platform operator (isOperator).
+// support team's tools when they are a platform operator (isOperator). A
+// vendor org's member gets the vendor tier of their role, never the support
+// tools.
 func (s *Server) tierFor(ctx context.Context, claims *auth.Claims) tier {
+	if claims.Role == auth.RoleCustomer {
+		return tier{customer: true}
+	}
+	if _, vendor := auth.VendorOrgFromContext(ctx); vendor {
+		return tier{manager: isManagerRole(claims.Role), vendor: true}
+	}
 	return tier{manager: isManagerRole(claims.Role), operator: s.isOperator(ctx, claims)}
 }
 
@@ -129,11 +193,9 @@ func (s *Server) isOperator(ctx context.Context, claims *auth.Claims) bool {
 
 // operatorCheck reports whether the caller is on the support team: a platform
 // operator acting as themselves, not while viewing an organization as an
-// operator nor in the demo organization. The check reads the caller's
-// account, so it runs only on a deployment that takes reports, where the
-// support tools exist; the error is the lookup's.
+// operator nor in the demo organization. The error is the account lookup's.
 func (s *Server) operatorCheck(ctx context.Context, claims *auth.Claims) (bool, error) {
-	if !s.deps.IssueReports || claims.Impersonated || claims.Demo {
+	if claims.Impersonated || claims.Demo {
 		return false, nil
 	}
 	return s.deps.Backend.IsOperator(ctx)
@@ -144,6 +206,18 @@ func (s *Server) operatorCheck(ctx context.Context, claims *auth.Claims) (bool, 
 // against the same constants — one source of truth for the role names.
 func isManagerRole(role string) bool {
 	return role == auth.RoleOwner || role == auth.RoleAdmin || role == auth.RoleProjectManager
+}
+
+// hasToolTier reports whether a role gets the built-in assistant's tools:
+// managers and linguists do; a customer or an unknown role gets none.
+func hasToolTier(role string) bool {
+	return isManagerRole(role) || role == auth.RoleLinguist
+}
+
+// hasMCPTier reports whether a role gets tools over /mcp: the assistant's
+// roles, and a customer, who gets the portal's tools and the docs only.
+func hasMCPTier(role string) bool {
+	return hasToolTier(role) || role == auth.RoleCustomer
 }
 
 // isOwnerAdminRole mirrors auth.RequireRole("owner", "admin") — the gate the
@@ -161,9 +235,8 @@ func isOwnerAdminRole(role string) bool {
 // The project/job *enumeration* tools are manager-only, matching the
 // auth.RequireManager gate on the equivalent REST routes — a linguist must not
 // be able to enumerate the org's projects through a side door. operator adds
-// the support team's issue tools, the MCP side of /api/platform/issues.
+// the support team's tools (the LLM call log of every organization).
 func (s *Server) build(t tier) *sdk.Server {
-	managerTier := t.manager
 	srv := sdk.NewServer(&sdk.Implementation{
 		Name:    serverName,
 		Version: s.deps.Version,
@@ -174,26 +247,27 @@ func (s *Server) build(t tier) *sdk.Server {
 	b := s.deps.Backend
 
 	// tools/list order does not depend on call order: the SDK sorts by name.
-	registerDocs(s, srv, managerTier, b)
-	registerProjects(s, srv, managerTier, b)
-	registerDeadlines(s, srv, managerTier, b)
-	registerJobs(s, srv, managerTier, b)
-	registerTerminology(s, srv, managerTier, b)
-	registerMetrics(s, srv, managerTier, b)
-	registerTheme(s, srv, managerTier, b)
-	registerAIConfig(s, srv, managerTier, b)
-	registerProjectOps(s, srv, managerTier, b)
-	registerJobOps(s, srv, managerTier, b)
-	registerResources(s, srv, managerTier, b)
-	registerConfig(s, srv, managerTier, b)
-	registerSegmentation(s, srv, managerTier, b)
-	registerFilterProfiles(s, srv, managerTier, b)
-	registerInsights(s, srv, managerTier, b)
-	registerIssues(s, srv, managerTier, b)
-	if t.operator {
-		registerSupportIssues(s, srv, b)
-	}
-	registerLLMLog(s, srv, managerTier, t.operator, b)
+	registerDocs(s, srv, t, b)
+	registerProjects(s, srv, t, b)
+	registerDeadlines(s, srv, t, b)
+	registerJobs(s, srv, t, b)
+	registerTerminology(s, srv, t, b)
+	registerMetrics(s, srv, t, b)
+	registerTheme(s, srv, t, b)
+	registerPortal(s, srv, t, b)
+	registerAIConfig(s, srv, t, b)
+	registerProjectOps(s, srv, t, b)
+	registerJobOps(s, srv, t, b)
+	registerFilteredViews(s, srv, t, b)
+	registerResources(s, srv, t, b)
+	registerConfig(s, srv, t, b)
+	registerSegmentation(s, srv, t, b)
+	registerFilterProfiles(s, srv, t, b)
+	registerInsights(s, srv, t, b)
+	registerVendorStatus(s, srv, t, b)
+	registerIssues(s, srv, t, b)
+	registerVendorWork(s, srv, t, b)
+	registerLLMLog(s, srv, t, b)
 
 	return srv
 }
@@ -241,64 +315,6 @@ func relaxAdditionalProperties(s *jsonschema.Schema) {
 	}
 }
 
-// toolSpec declares a tool's identity and its gates.
-//
-// A struct rather than positional booleans: with read and write tools plus role
-// and capability gates, a call like addTool(s, srv, name, true, false, true, …)
-// is unreadable and one transposed argument silently mis-authorises a tool.
-type toolSpec struct {
-	name string
-	// title is the human-readable label clients show in tool listings and
-	// confirmation dialogs. REQUIRED by MCP connector directories, which flag
-	// untitled tools; addTool panics on an
-	// empty one so a new tool can't ship without it.
-	title       string
-	description string
-
-	// requireManager restricts the tool to owner/admin/project_manager. Such
-	// tools are simply not registered on the linguist server, so the gate is
-	// structural and tools/list is filtered correctly.
-	requireManager bool
-
-	// requireOwnerAdmin narrows requireManager further, to owner/admin only —
-	// the gate the REST routes for AI prompts and AI engines carry. Registered
-	// on the manager tier like any manager tool and refused at call time for a
-	// project manager, exactly as the REST route registers and then refuses.
-	requireOwnerAdmin bool
-
-	// requireOperator restricts the tool to the support team (isOperator).
-	// Such tools are registered on the operator tiers only, so the gate is
-	// structural like requireManager, and refused at call time as well.
-	requireOperator bool
-
-	// requireWrite demands a token created with capability="write".
-	//
-	// This is the gate that makes read-only tokens meaningful. Without it the
-	// capability column is decoration: a token minted as "read" would be able to
-	// mutate translation content the moment write tools exist.
-	requireWrite bool
-
-	// allowReadOnly marks a write that a read-only caller may still make,
-	// because it changes none of the org's data: reporting an issue to the
-	// platform operators. It skips the write-capability gate and stays in the
-	// read-only chat (readOnlyModeMeta), but it is still annotated as a write,
-	// gets the durable audit, and is guarded, so a person confirms it.
-	allowReadOnly bool
-
-	// destructive marks a write whose effect cannot be undone from the app, so
-	// clients should confirm harder. Most writes here are additive or
-	// reversible.
-	destructive bool
-
-	// openWorld marks a tool that sends content outside our own systems: to an
-	// MT or AI vendor, to an extension, or as an email to a person. That
-	// includes work the tool queues, not just what it does before returning.
-	openWorld bool
-
-	// meta is merged into the tool's _meta, for client-specific markers.
-	meta map[string]any
-}
-
 // addTool registers one tool, wrapping the backend call with the cross-cutting
 // concerns every tool needs: role gate, capability gate, error sanitisation, and
 // the audit row.
@@ -309,12 +325,17 @@ type toolSpec struct {
 func addTool[In, Out any](
 	s *Server,
 	srv *sdk.Server,
-	managerTier bool,
+	tr tier,
 	spec toolSpec,
 	fn func(context.Context, In) (Out, error),
 ) {
-	if spec.requireManager && !managerTier {
+	if !tr.registers(spec) {
 		return
+	}
+	mustTargetVendorWork[In](spec)
+	var archiveFields []archiveField
+	if spec.requireWrite && !spec.archivedOpen {
+		archiveFields = archiveFieldsOf[In](spec.name)
 	}
 	if spec.title == "" {
 		panic("mcp: tool " + spec.name + " has no title (directory requirement)")
@@ -389,6 +410,17 @@ func addTool[In, Out any](
 				return nil, zero, errors.New("your role does not permit this operation")
 			}
 		}
+		if spec.requirePortalUser {
+			claims, ok := auth.ClaimsFromContext(ctx)
+			if !ok || !(isManagerRole(claims.Role) || claims.Role == auth.RoleCustomer) {
+				record(ctx, s.deps.Audit, name, in, outcomeDenied, toolErrCodeDenied, started)
+				return nil, zero, errors.New("your role does not permit this operation")
+			}
+		}
+		if testOrgPeopleTools[name] && auth.InTestOrg(ctx) {
+			record(ctx, s.deps.Audit, name, in, outcomeDenied, toolErrCodeDenied, started)
+			return nil, zero, errors.New(auth.MsgTestOrgPeople)
+		}
 
 		if spec.requireWrite {
 			// Fails CLOSED when there is no PAT metadata at all. A caller on
@@ -408,6 +440,37 @@ func addTool[In, Out any](
 					return nil, zero, errInsufficientScope
 				}
 				return nil, zero, errors.New(writeRefused)
+			}
+		}
+
+		// A vendor org's member: a tool on the client's job runs as the
+		// client's linguist on the editor's grant, from here on (the audit row
+		// included).
+		ctx, err := s.vendorCall(ctx, spec, in)
+		if err != nil {
+			if errors.Is(err, errDenied) {
+				record(ctx, s.deps.Audit, name, in, outcomeDenied, toolErrCodeDenied, started)
+				return nil, zero, errors.New(strings.TrimPrefix(err.Error(), "denied: "))
+			}
+			logging.Error(ctx, err, "checking the vendor task of an MCP call failed", "mcp-vendor-grant-failed", logging.Label("tool", name))
+			record(ctx, s.deps.Audit, name, in, outcomeError, toolErrCodeInternal, started)
+			return nil, zero, fmt.Errorf("%s failed; the error has been logged", name)
+		}
+
+		// After vendorCall: a vendor's call is checked in the client's org.
+		if target := archiveTarget(archiveFields, in); !target.Empty() {
+			if err := s.deps.Backend.CheckArchived(ctx, target); err != nil {
+				if errors.Is(err, projectarchive.ErrArchived) {
+					record(ctx, s.deps.Audit, name, in, outcomeError, toolErrCodeArchived, started)
+					return nil, zero, errors.New(projectarchive.Message)
+				}
+				if errors.Is(err, errNotFound) {
+					record(ctx, s.deps.Audit, name, in, outcomeError, toolErrCodeNotFound, started)
+					return nil, zero, errors.New(notFoundText)
+				}
+				logging.Error(ctx, err, "checking whether an MCP call's project is archived failed", "mcp-archive-check-failed", logging.Label("tool", name))
+				record(ctx, s.deps.Audit, name, in, outcomeError, toolErrCodeInternal, started)
+				return nil, zero, fmt.Errorf("%s failed; the error has been logged", name)
 			}
 		}
 
@@ -468,25 +531,11 @@ func addTool[In, Out any](
 				return nil, zero, fmt.Errorf(
 					"the change was applied, but could not be recorded in the audit log — report this to an administrator")
 			}
-			return nil, out, nil
+			return resultOf(out), out, nil
 		}
 		record(ctx, s.deps.Audit, name, in, outcomeOK, "", started)
-		return nil, out, nil
+		return resultOf(out), out, nil
 	})
-}
-
-// readOnlyModeMeta is the _meta key of a write tool the read-only chat keeps
-// (toolSpec.allowReadOnly).
-const readOnlyModeMeta = "openloc/allowedInReadOnly"
-
-// AllowedInReadOnly reports whether a listed tool may be offered in the
-// read-only chat: a read tool, or a write marked allowReadOnly.
-func AllowedInReadOnly(t *sdk.Tool) bool {
-	if t.Annotations != nil && t.Annotations.ReadOnlyHint {
-		return true
-	}
-	allowed, _ := t.Meta[readOnlyModeMeta].(bool)
-	return allowed
 }
 
 // AuditQuerier is the db.Querier slice used for the audit trail, re-exported so

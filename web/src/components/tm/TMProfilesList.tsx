@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { listTMProfiles, createTMProfile, deleteTMProfile } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
-import { matchesName } from '../../lib/name-filter'
+import { useNameMatch } from '../../hooks/use-name-match'
 import ConfirmDialog from '../ConfirmDialog'
 import { TMProfileNameDialog } from './TMProfileNameDialog'
 import { EmptyState } from '@/components/layout/EmptyState'
@@ -23,11 +23,13 @@ import { cn } from '@/lib/utils'
  * profile's page. The page header owns the "New TM profile" button and passes the
  * dialog's open state down; create prompts for a name and opens the new
  * profile so its TMs and scoring can be filled in there. The page also owns the
- * name search (`?q=`), so one hook instance holds it.
+ * name search (`?q=`, `?regex=`), so one hook instance holds it.
  */
-export function TMProfilesList({ search, onSearchChange, canDelete, createOpen, onCreateClose }: {
+export function TMProfilesList({ search, onSearchChange, regex, onRegexChange, canDelete, createOpen, onCreateClose }: {
   search: string
   onSearchChange: (q: string) => void
+  regex: boolean
+  onRegexChange: (on: boolean) => void
   canDelete: boolean
   createOpen: boolean
   onCreateClose: () => void
@@ -36,7 +38,11 @@ export function TMProfilesList({ search, onSearchChange, canDelete, createOpen, 
   const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string } | null>(null)
 
   const { data: allProfiles, isLoading, isError, error, refetch } = useQuery({ queryKey: queryKeys.tmProfiles.all, queryFn: listTMProfiles })
-  const profiles = useMemo(() => allProfiles?.filter(p => matchesName(p.name, search)), [allProfiles, search])
+  const name = useNameMatch(allProfiles, search, regex)
+  const profiles = useMemo(() => {
+    const match = name.match
+    return match && allProfiles?.filter(p => match(p.name))
+  }, [allProfiles, name.match])
 
   const deleteMut = useMutationWithToast({
     mutationFn: deleteTMProfile,
@@ -71,6 +77,7 @@ export function TMProfilesList({ search, onSearchChange, canDelete, createOpen, 
           onSearchChange={onSearchChange}
           placeholder="Search TM profiles..."
           searchTestId="tm-profile-list-search"
+          regex={{ value: regex, onChange: onRegexChange, testId: 'tm-profile-filter-regex', error: name.error }}
         />
         <div className="space-y-2">
           {profiles?.map(p => (

@@ -14,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/stepround"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type reachedFixture struct {
@@ -53,7 +54,7 @@ func setupReached(t *testing.T) reachedFixture {
 	}
 	proof := testutil.SeedStepDefinition(t, q, tenantID, "Proofread", "human", "", nil)
 	return reachedFixture{
-		t: t, ctx: ctx, q: q, router: testutil.NewTestRouter(pool),
+		t: t, ctx: ctx, q: q, router: apptest.NewTestRouter(pool),
 		tenantID: tenantID, ownerID: ownerID, pid: proj.ID, jobID: job.ID,
 		tasks: tasks, steps: steps, proof: proof.ID,
 	}
@@ -131,6 +132,7 @@ func TestIntegrationWorkflowEdit_StepResetByClearStaysReached(t *testing.T) {
 func TestIntegrationWorkflowEdit_InsertReseedsWaitingTasks(t *testing.T) {
 	f := setupReached(t)
 	reviewer := testutil.SeedUserWithRole(t, f.q, f.tenantID, "rev@reached.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, f.q, f.tenantID, reviewer.ID, "en", "de")
 	withAssignee := func(m map[string]any, id int64) map[string]any {
 		m["default_assignee"] = id
 		return m
@@ -292,9 +294,25 @@ func TestIntegrationWorkflowEdit_PreviewWritesNothing(t *testing.T) {
 	if code, body := preview(map[string]any{"step_definition_id": f.proof}, f.keep(1), f.keep(2)); code != http.StatusConflict || !contains(body, "Translation") {
 		t.Errorf("preview of a locked swap: want 409 naming Translation, got %d %s", code, body)
 	}
-	// Another tenant's project is not found.
-	otherID, otherTenant := testutil.RegisterUser(t, f.q, "other")
-	rec = testutil.DoRequest(t, f.router, "POST", fmt.Sprintf("/api/projects/%d/workflow-steps/preview", f.pid),
-		map[string]any{"steps": []map[string]any{f.keep(0)}}, otherID, otherTenant)
+	// A manager of another tenant gets a 404 that names none of the project's
+	// steps; a manager of the project's own tenant, sending the same body, gets
+	// the preview with the step names.
+	path := fmt.Sprintf("/api/projects/%d/workflow-steps/preview", f.pid)
+	body := map[string]any{"steps": []map[string]any{f.keep(0), f.keep(1), f.keep(2), {"step_definition_id": f.proof}}}
+	other := testutil.SeedTenant(t, f.q, "OtherCorp")
+	otherPM := testutil.SeedUserWithRole(t, f.q, other.ID, "other-pm@test.com", "pass", "project_manager")
+	ownPM := testutil.SeedUserWithRole(t, f.q, f.tenantID, "own-pm@test.com", "pass", "project_manager")
+
+	rec = testutil.DoRequestWithRole(t, f.router, "POST", path, body, otherPM.ID, other.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusNotFound)
+	for _, name := range []string{"Translation", "Review", "Final", "Proofread"} {
+		if contains(rec.Body.String(), name) {
+			t.Errorf("another tenant's preview names step %q: %s", name, rec.Body.String())
+		}
+	}
+	rec = testutil.DoRequestWithRole(t, f.router, "POST", path, body, ownPM.ID, f.tenantID, "project_manager")
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	if !contains(rec.Body.String(), "Proofread") {
+		t.Errorf("own manager's preview should name the added step: %s", rec.Body.String())
+	}
 }

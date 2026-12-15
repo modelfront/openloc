@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A term that holds punctuation (R&D, Node.js, TCP/IP, C++, Inc.) is found in
@@ -17,7 +18,7 @@ import (
 func TestIntegrationTermLookupFindsTermsWithPunctuation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PunctCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "punct@test.com", "pass")
 	ctx := context.Background()

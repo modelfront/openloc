@@ -1,30 +1,26 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
-import { useCollapsibleOpen } from '@/hooks/useCollapsibleOpen'
 import { useForm, useFieldArray, useWatch, Controller, type Control, type FieldErrors, type UseFormSetValue } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   listAIEngines, createAIEngine, updateAIEngine, deleteAIEngine,
   listAIPrompts, listAIVendors,
   type AIEngine, type AIEngineInput, type AIPromptWithAdditions, type AIVendorStatus, type EnginePurpose, type ModelSettings,
 } from '../../api'
-import { flagsToMode, derivePurpose, extensionMode, MODE_LABELS, MODE_DESCRIPTIONS, type OutputFlags, orderPrompts } from './output-mode'
-import { PromptSends } from './PromptSends'
+import { flagsToMode, derivePurpose, extensionMode, MODE_LABELS, MODE_DESCRIPTIONS, orderPrompts } from './output-mode'
 import { OpenPromptLink } from './OpenPromptLink'
+import { documentContextSummary } from './segment-context'
 import { useEngineCreateActions } from '../../hooks/useEngineCreateActions'
 import { ProviderModelChip } from './ProviderModelChip'
 import { aiEngineChips, EngineUnusableChip } from './ai-engine-chips'
 import { Chip } from '@/components/ui/chip'
-import { reviewsTranslations, vendorGroupOf, vendorLabel } from './vendor-catalog'
+import { engineTokens, isLanguageModelExtension, isReviewerRow, isReviewerVendor, reviewsTranslations, vendorGroupOf, vendorLabel } from './vendor-catalog'
 import { queryKeys } from '../../lib/query-keys'
-import {
-  ModelSelectionFields, ModelSettingsToggle, ModelSettingsBody, modelSettingsParams,
-  fixedModelFor,
-} from './model-selection'
-import { engineAutoName, uniqueName } from '../../lib/ai-auto-name'
+import { ModelSelectionFields, fixedModelFor, vendorForToken } from './model-selection'
+import { engineAutoName, providerWithModel, uniqueName } from '../../lib/ai-auto-name'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { useAutoName } from '../../hooks/useAutoName'
 import ConfirmDialog from '../ConfirmDialog'
@@ -47,12 +43,6 @@ import { EditableTitle } from '@/components/list/EditableTitle'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { Switch } from '@/components/ui/switch'
 
-const BAD_OUTPUT_OPTIONS = [
-  { value: 'reject', label: 'Reject the segment' },
-  { value: 'comment', label: 'Add output as a comment' },
-  { value: 'ignore', label: 'Ignore (leave unchanged)' },
-]
-
 // An AI engine is exactly one row = a provider (+ prompt for LLMs; an
 // extension reviews with its own predict and needs none). The LLM-conditional
 // fields are validated at submit time (they depend on which providers are
@@ -62,7 +52,6 @@ const rowSchema = z.object({
   token_id: z.number().int().positive('Select a key'),
   model: z.string(),
   settings: z.record(z.string(), z.union([z.number(), z.boolean(), z.string()])),
-  bad_output_action: z.string(),
 })
 
 const engineSchema = z.object({
@@ -73,10 +62,9 @@ const engineSchema = z.object({
 
 type EngineFormValues = z.infer<typeof engineSchema>
 
-// New engines default to "Ignore" on bad output; the prompt/segment/provider
-// defaults are filled from the built-in defaults once data loads (see EngineForm).
+// The prompt/segment/provider defaults are filled from the built-in defaults once data loads (see EngineForm).
 const emptyRow = {
-  system_prompt_id: 0, bad_output_action: 'ignore',
+  system_prompt_id: 0,
   token_id: 0, model: '', settings: {} as ModelSettings,
 }
 
@@ -275,7 +263,7 @@ function EngineCard({
         <DeleteButton
           className="shrink-0"
           aria-label="Delete"
-          title="Delete"
+          tooltip="Delete"
           onClick={e => { e.stopPropagation(); onDelete() }}
         />
       )}
@@ -283,48 +271,8 @@ function EngineCard({
   )
 }
 
-// A read-only preview of one resolved prompt (name + full body), shown inside a
-// row's expanded "full prompts" panel.
-function PromptPreview({
-  label, name, body, emptyHint, prompt, linkTestId,
-}: {
-  label: string
-  name?: string
-  body?: string
-  emptyHint: string
-  /** When set, the prompt's NAME becomes the link to its page. */
-  prompt?: OutputFlags & { id: number }
-  linkTestId?: string
-}) {
-  return (
-    <div>
-      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-        {label}
-        {name && (
-          <>
-            {' · '}
-            {/* The name IS the link — it is what you are looking at when you
-                decide you want to go and change it. */}
-            {prompt ? (
-              <OpenPromptLink prompt={prompt} label={name} data-testid={linkTestId} />
-            ) : (
-              <span className="normal-case text-foreground/70">{name}</span>
-            )}
-          </>
-        )}
-      </div>
-      {body ? (
-        <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-muted-foreground/90">{body}</pre>
-      ) : (
-        <p className="text-xs italic text-muted-foreground">{emptyHint}</p>
-      )}
-    </div>
-  )
-}
-
-// One engine row: the routing fields plus a collapsible "full prompts" preview
-// that shows the resolved system prompt (with its appended output contract) and
-// the per-segment prompt exactly as they'll be sent. Collapsed by default.
+// One engine row: the system prompt, then provider, model and the model's
+// collapsible settings.
 function EngineRow({
   index, control, errors, systemOptions, systemPrompts, vendors, extensionFor, tokenFilter, setValue,
   purpose,
@@ -335,8 +283,9 @@ function EngineRow({
   systemOptions: ComboboxOption[]
   systemPrompts?: AIPromptWithAdditions[]
   vendors: AIVendorStatus[]
-  /** The extension vendor behind a token, or undefined for an LLM provider. */
-  extensionFor: (tokenID?: number | null) => AIVendorStatus | undefined
+  /** The reviewer vendor behind a row's token and model, or undefined for a
+   *  language model. */
+  extensionFor: (tokenID?: number | null, model?: string | null) => AIVendorStatus | undefined
   tokenFilter: (v: AIVendorStatus) => boolean
   setValue: UseFormSetValue<EngineFormValues>
   /** Which section's prompts this row picks from — decides where both links go. */
@@ -349,57 +298,21 @@ function EngineRow({
     () => [{ ...newPromptAction(purpose === 'mt' ? 'mt' : 'qe_ape'), icon: <Plus /> }],
     [newPromptAction, purpose],
   )
-  // Advanced and Prompt preview start closed and only one is open at a time:
-  // opening one closes the other, so the dialog never stacks both panels.
-  // Model settings is independent and opens itself when overrides exist.
-  const [showFull, setShowFull] = useState(false)
-  const [showAdvanced, setShowAdvanced] = useState(false)
-  const toggleAdvanced = () => { setShowAdvanced(v => !v); setShowFull(false) }
-  const toggleFull = () => { setShowFull(v => !v); setShowAdvanced(false) }
   const systemId = useWatch({ control, name: `rows.${index}.system_prompt_id` })
   const tokenId = useWatch({ control, name: `rows.${index}.token_id` })
   const model = useWatch({ control, name: `rows.${index}.model` })
   const settings = useWatch({ control, name: `rows.${index}.settings` })
-  const extVendor = extensionFor(tokenId)
-  const isExt = !!extVendor
+  const extVendor = extensionFor(tokenId, model)
   const systemPrompt = systemPrompts?.find(p => p.id === systemId)
   const rowErr = errors.rows?.[index]
-  const settingsParams = modelSettingsParams(vendors, tokenId, model ?? '')
-  const overrideCount = Object.keys(settings ?? {}).length
-  // Auto-open once when the row arrives carrying overrides, so editing an
-  // existing engine never hides a value that is in effect. A manual toggle
-  // afterwards wins.
-  const { open: showModelSettings, toggle: toggleModelSettings } = useCollapsibleOpen(false, overrideCount > 0)
-  // Keep the advanced knobs open whenever they carry a validation error, so a
-  // required-field message is never hidden inside a collapsed section.
-  const advancedOpen = showAdvanced || !!rowErr?.bad_output_action
 
   return (
     <div data-testid="ai-engine-row">
       <div className="space-y-3">
-        <ModelSelectionFields
-          control={control}
-          vendors={vendors}
-          tokenID={tokenId}
-          model={model ?? ''}
-          settings={settings ?? {}}
-          setValue={setValue as never}
-          tokenPath={`rows.${index}.token_id`}
-          modelPath={`rows.${index}.model`}
-          settingsPath={`rows.${index}.settings`}
-          tokenError={rowErr?.token_id?.message}
-          modelError={rowErr?.model?.message}
-          tokenFilter={tokenFilter}
-          onTokenChange={(_id, vendor) => {
-            // An extension row carries no system prompt; clear it so the hidden
-            // field can't fail validation.
-            if (vendor?.extension) setValue(`rows.${index}.system_prompt_id`, 0)
-          }}
-          testIdPrefix={`ai-engine-row-${index}`}
-          inlineSettings={false}
-        />
-        <div className="grid grid-cols-2 gap-3">
-          {!isExt && (
+        {/* The prompt comes first: its mode decides whether the engine
+            translates or reviews. An extension needs none. */}
+        {!extVendor && (
+          <div className="grid grid-cols-2 gap-3">
             <FormField label="System prompt" error={rowErr?.system_prompt_id?.message} required>
               <Controller
                 control={control}
@@ -419,111 +332,44 @@ function EngineRow({
                 )}
               />
               {systemPrompt && (
-                <OpenPromptLink
-                  prompt={systemPrompt}
-                  className="mt-1"
-                  data-testid={`ai-engine-row-${index}-open-prompt`}
-                />
-              )}
-            </FormField>
-          )}
-        </div>
-        {/* Advanced (segment prompt + bad-output) and Prompt preview toggles share
-            one line. Advanced auto-expands if either field errors so the
-            required-field messages aren't hidden. */}
-        <div className="flex items-center gap-2 border-t border-gray-200 dark:border-gray-700/60 pt-2.5">
-          {extVendor ? (
-            <span className="text-xs text-muted-foreground" data-testid={`ai-engine-row-${index}-extension-note`}>
-              {vendorLabel(extVendor)} reviews translations itself — no prompt needed
-            </span>
-          ) : (
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="text-muted-foreground"
-                aria-expanded={advancedOpen}
-                onClick={toggleAdvanced}
-                data-testid="ai-engine-row-advanced-toggle"
-              >
-                <ChevronRight className={cn('transition-transform', advancedOpen && 'rotate-90')} />
-                Advanced
-              </Button>
-              {settingsParams.length > 0 && (
-                <ModelSettingsToggle
-                  open={showModelSettings}
-                  onToggle={toggleModelSettings}
-                  overrideCount={overrideCount}
-                  testId={`ai-engine-row-${index}-settings-toggle`}
-                />
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="text-muted-foreground"
-                aria-expanded={showFull}
-                onClick={toggleFull}
-                data-testid="ai-engine-row-toggle"
-              >
-                <ChevronRight className={cn('transition-transform', showFull && 'rotate-90')} />
-                Prompt preview
-              </Button>
-            </>
-          )}
-        </div>
-        {showModelSettings && !isExt && settingsParams.length > 0 && (
-          <ModelSettingsBody
-            control={control}
-            settingsPath={`rows.${index}.settings`}
-            params={settingsParams}
-          />
-        )}
-        {advancedOpen && !isExt && (
-          <div className="grid grid-cols-2 gap-3">
-            <FormField label="On bad output" error={rowErr?.bad_output_action?.message} required>
-              <Controller
-                control={control}
-                name={`rows.${index}.bad_output_action`}
-                render={({ field }) => (
-                  <Combobox
-                    value={field.value ?? ''}
-                    onChange={v => field.onChange(v)}
-                    options={BAD_OUTPUT_OPTIONS}
-                    placeholder="Select…"
-                    className="w-full"
+                <div className="mt-1 flex flex-wrap items-baseline gap-x-3">
+                  <OpenPromptLink
+                    prompt={systemPrompt}
+                    data-testid={`ai-engine-row-${index}-open-prompt`}
                   />
-                )}
-              />
+                  <span className="text-[11px] text-muted-foreground" data-testid={`ai-engine-row-${index}-prompt-context`}>
+                    {documentContextSummary(systemPrompt)}
+                  </span>
+                </div>
+              )}
             </FormField>
           </div>
         )}
-        {showFull && !isExt && (
-          <div
-            className="rounded-md border border-dashed border-gray-300 dark:border-gray-700 bg-background/60 divide-y divide-dashed divide-gray-300 dark:divide-gray-700"
-            data-testid="ai-engine-row-full"
-          >
-            <div className="p-3">
-              <PromptPreview
-                label="Prompt"
-                name={systemPrompt?.name}
-                body={systemPrompt?.prompt_text}
-                emptyHint="Select a prompt to preview it here."
-                prompt={systemPrompt}
-                linkTestId={`ai-engine-row-${index}-preview-open-prompt`}
-              />
-            </div>
-            {systemPrompt && (
-              <div className="bg-muted/40 p-3">
-                <PromptSends
-                  mode={flagsToMode(systemPrompt)}
-                  segmentContext={systemPrompt.segment_context}
-                  model={model ?? undefined}
-                />
-              </div>
-            )}
-          </div>
+        <ModelSelectionFields
+          control={control}
+          vendors={vendors}
+          tokenID={tokenId}
+          model={model ?? ''}
+          settings={settings ?? {}}
+          setValue={setValue as never}
+          tokenPath={`rows.${index}.token_id`}
+          modelPath={`rows.${index}.model`}
+          settingsPath={`rows.${index}.settings`}
+          tokenError={rowErr?.token_id?.message}
+          modelError={rowErr?.model?.message}
+          tokenFilter={tokenFilter}
+          onTokenChange={(_id, vendor) => {
+            // A reviewer row carries no system prompt; clear it so the hidden
+            // field can't fail validation.
+            if (isReviewerVendor(vendor)) setValue(`rows.${index}.system_prompt_id`, 0)
+          }}
+          offerReview={purpose !== 'mt'}
+          testIdPrefix={`ai-engine-row-${index}`}
+        />
+        {extVendor && (
+          <span className="block text-xs text-muted-foreground" data-testid={`ai-engine-row-${index}-extension-note`}>
+            {vendorLabel(extVendor)} reviews translations itself — no prompt needed
+          </span>
         )}
       </div>
     </div>
@@ -566,12 +412,13 @@ function EngineForm({
   const purpose = initial?.purpose ?? sectionPurpose
   const createTitle = sectionPurpose === 'mt' ? 'New LLM translation engine' : 'New AI engine'
 
-  // A row runs an extension (no prompt, no model choice) when its TOKEN
-  // belongs to an extension vendor — the same rule the backend applies.
+  // A row runs a reviewer extension (no prompt, no model choice) by the
+  // backend's rule (isReviewerRow). An extension that is a language model runs
+  // like a pre-installed one.
   const extensionFor = useCallback(
-    (tokenID?: number | null) => {
+    (tokenID?: number | null, model?: string | null) => {
       const v = tokenID ? vendorByToken.get(tokenID) : undefined
-      return v?.extension ? v : undefined
+      return isReviewerRow(v, model) ? v : undefined
     },
     [vendorByToken],
   )
@@ -590,7 +437,6 @@ function EngineForm({
       rows: initial && initial.rows.length > 0
         ? [{
             system_prompt_id: initial.rows[0].system_prompt_id ?? 0,
-            bad_output_action: initial.rows[0].bad_output_action ?? '',
             token_id: initial.rows[0].token_id ?? 0,
             model: initial.rows[0].model ?? '',
             settings: initial.rows[0].settings ?? {},
@@ -601,19 +447,20 @@ function EngineForm({
   const { fields } = useFieldArray({ control, name: 'rows' })
   // Which providers an AI engine can actually be built on.
   //
-  // MT providers (DeepL, Google, LibreTranslate) are excluded for BOTH purposes:
+  // MT providers (DeepL, Google) are excluded for BOTH purposes:
   // they are translation endpoints, not models an engine drives — they can't
   // follow the QE+APE output contract and take no prompt. Their credential is
   // projected into an mt_engines row and shows in the
   // provider-engine list on the MT engines page; the backend rejects them as AI
   // engines.
   //
-  // An extension is offered only to a QE+APE engine, and only when it can
+  // An extension that is a language model is offered like a pre-installed
+  // one. Any other is offered only to a QE+APE engine, and only when it can
   // review translations: it can't machine-translate.
   const tokenFilter = useCallback(
     (v: AIVendorStatus) => {
       if (vendorGroupOf(v.provider) === 'mt') return false
-      if (v.extension) return purpose !== 'mt' && reviewsTranslations(v.extension)
+      if (v.extension && !isLanguageModelExtension(v.extension)) return purpose !== 'mt' && reviewsTranslations(v.extension)
       return true
     },
     [purpose],
@@ -638,7 +485,7 @@ function EngineForm({
         return {
           value: String(p.id),
           label: p.name,
-          chip: <Chip title={MODE_DESCRIPTIONS[mode]} className="shrink-0">{MODE_LABELS[mode]}</Chip>,
+          chip: <Chip tooltip={MODE_DESCRIPTIONS[mode]} className="shrink-0">{MODE_LABELS[mode]}</Chip>,
         }
       }),
     [systemPrompts, purpose],
@@ -656,7 +503,7 @@ function EngineForm({
   // from the prompt (QE / QE+APE / APE / MT) rather than the coarse purpose, so
   // a QE engine doesn't get labelled QE+APE — and a prompt swap renames it.
   const rowPrompt = systemPrompts?.find(p => p.id === rowSystemPromptID)
-  const rowExtension = extensionFor(rowTokenID)?.extension
+  const rowExtension = extensionFor(rowTokenID, rowModel)?.extension
   const modeLabel = rowExtension
     // An extension carries no prompt — its capabilities say what it does.
     ? MODE_LABELS[extensionMode(rowExtension.capabilities)]
@@ -667,9 +514,9 @@ function EngineForm({
   // An extension's model is its id — the display name already says it.
   const modelLabel = rowExtension
     ? ''
-    : (rowVendor?.models ?? []).find(m => m.id === rowModel)?.label ?? rowModel ?? ''
+    : (vendorForToken(vendors ?? [], rowTokenID)?.models ?? []).find(m => m.id === rowModel)?.label ?? rowModel ?? ''
   const suggestedName = uniqueName(
-    engineAutoName([rowVendorLabel, modelLabel].filter(Boolean).join(' '), modeLabel),
+    engineAutoName(providerWithModel(rowVendorLabel, modelLabel), modeLabel),
     existingNames,
   )
   useAutoName({
@@ -697,32 +544,29 @@ function EngineForm({
     // `tokenFilter` first: only a provider the Token picker actually offers may
     // be prefilled. An MT provider (DeepL, Google) can't run an engine, so a
     // tenant whose only token is an MT one opens the form with nothing selected.
-    // Then prefer an LLM token — an extension needs no prompt, so defaulting to
-    // it would hide the prompt fields the user most likely wants.
-    const eligible = (vendors ?? []).filter(v => tokenFilter(v) && (v.tokens ?? []).length > 0)
-    const llm = eligible.find(v => !v.extension)
+    // Then prefer a language model's token — a reviewer needs no prompt, so
+    // defaulting to it would hide the prompt fields the user most likely wants.
+    const eligible = (vendors ?? []).filter(v => tokenFilter(v) && engineTokens(v).length > 0)
+    const llm = eligible.find(v => !isReviewerVendor(v))
     const vendor = llm ?? eligible[0]
-    const tok = vendor?.tokens?.[0]
+    const tok = vendor ? engineTokens(vendor)[0] : undefined
     if (tok) {
       setValue('rows.0.token_id', tok.id)
       // Default the model too — a form that prefills a token but leaves "Select…"
       // on the model isn't actually ready to save.
-      setValue('rows.0.model', llm ? llm.models?.[0]?.id ?? '' : fixedModelFor(vendor))
+      setValue('rows.0.model', llm ? vendorForToken(eligible, tok.id)?.models?.[0]?.id ?? '' : fixedModelFor(vendor))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial, systemPrompts, vendors, setValue])
 
   const onFormSubmit = (data: EngineFormValues) => {
     const r = data.rows[0]
-    const extVendor = extensionFor(r.token_id)
-    // An extension takes no prompts. LLM providers need an engine prompt and a
-    // bad-output action; validate them here since the schema can't (it doesn't
-    // know which providers are extensions).
+    const extVendor = extensionFor(r.token_id, r.model)
+    // An extension takes no prompts. LLM providers need an engine prompt;
+    // validate it here since the schema can't (it doesn't know which
+    // providers are extensions).
     if (!extVendor) {
-      let bad = false
-      if (r.system_prompt_id <= 0) { setError('rows.0.system_prompt_id', { message: 'Select a prompt' }); bad = true }
-      if (!r.bad_output_action) { setError('rows.0.bad_output_action', { message: 'Select an action' }); bad = true }
-      if (bad) return
+      if (r.system_prompt_id <= 0) { setError('rows.0.system_prompt_id', { message: 'Select a prompt' }); return }
     }
     // Derive the purpose: existing engines keep theirs (immutable); a
     // new extension engine is QE+APE; a new LLM engine inherits its prompt's
@@ -738,8 +582,8 @@ function EngineForm({
         ? {
             source_lang: '*', target_langs: ['*'],
             // The backend requires an extension row's model to be its id.
-            token_id: r.token_id, model: fixedModelFor(extVendor), settings: {},
-            system_prompt_id: null, bad_output_action: null,
+            token_id: r.token_id, model: extVendor.extension?.id ?? '', settings: {},
+            system_prompt_id: null,
           }
         : {
             source_lang: '*',
@@ -748,7 +592,6 @@ function EngineForm({
             model: r.model,
             settings: r.settings as ModelSettings,
             system_prompt_id: r.system_prompt_id,
-            bad_output_action: r.bad_output_action as AIEngineInput['rows'][number]['bad_output_action'],
           }],
     })
   }
@@ -779,7 +622,7 @@ function EngineForm({
           refuse to shrink below their content and nothing scrolls at all. */}
       <DialogContent className="sm:max-w-2xl max-h-[85vh] flex flex-col" data-testid="ai-engine-form">
         <DialogHeader>
-          <DialogTitle>{initial ? 'Edit AI engine' : createTitle}</DialogTitle>
+          <DialogTitle>{initial ? (sectionPurpose === 'mt' ? 'Edit LLM translation engine' : 'Edit AI engine') : createTitle}</DialogTitle>
         </DialogHeader>
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleSubmit(onFormSubmit)}>
           <OpenPopupBoundary countRef={openPopups}>

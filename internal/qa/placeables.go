@@ -1,13 +1,9 @@
 package qa
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 
-	"openloc/internal/httputil"
-	"openloc/internal/logging"
 	"openloc/internal/placeable"
 )
 
@@ -37,29 +33,7 @@ func (c PlaceablesConfig) compared(k placeable.Kind) bool {
 // ValidatePlaceablesConfig checks a placeables config for saving and returns
 // it with every sub-check spelled out. Unknown fields are a client error.
 func ValidatePlaceablesConfig(raw []byte) ([]byte, error) {
-	cfg := DefaultPlaceablesConfig()
-	if len(bytes.TrimSpace(raw)) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&cfg); err != nil {
-			return nil, httputil.NewClientError("placeables config: " + err.Error())
-		}
-	}
-	return json.Marshal(cfg)
-}
-
-// placeablesConfig reads the rule's stored config. A config that does not
-// parse means every sub-check, logged.
-func placeablesConfig(ctx context.Context, raw []byte) PlaceablesConfig {
-	cfg := DefaultPlaceablesConfig()
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return cfg
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		logging.Warn(ctx, err, "placeables config malformed; using defaults", "qa.placeables_config_malformed")
-		return DefaultPlaceablesConfig()
-	}
-	return cfg
+	return validateRuleConfig(PlaceablesCheckType, raw, DefaultPlaceablesConfig())
 }
 
 // checkPlaceables reports, in one finding, the compared source placeables the
@@ -69,7 +43,7 @@ func placeablesConfig(ctx context.Context, raw []byte) PlaceablesConfig {
 // twice. A code the target adds may be the target
 // language's own and is not reported.
 func checkPlaceables(ctx context.Context, p CheckAllParams, severity string) []Issue {
-	cfg := placeablesConfig(ctx, p.RuleConfigs[PlaceablesCheckType])
+	cfg := readRuleConfig(ctx, PlaceablesCheckType, p.RuleConfigs[PlaceablesCheckType], DefaultPlaceablesConfig(), "qa.placeables_config_malformed")
 	var src, tgt []placeable.Placeable
 	for _, s := range placeable.Find(p.Source, p.SourceLanguage) {
 		if cfg.compared(s.Kind) {

@@ -17,7 +17,7 @@ import { langPickerProps, toLangOptions } from '../../components/lang-options'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { useConceptMutations, type EditorTerm } from './use-concept-mutations'
 import { LanguageFilter } from './LanguageFilter'
-import { formatDate } from '../../utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { TERM_STATUS_OPTIONS as STATUS_OPTIONS } from '@/lib/term-status'
 import { drawAttention } from '@/lib/attention'
 
@@ -272,10 +272,10 @@ export default function ConceptEditorDialog({ open, onOpenChange, baseId, concep
                     {row.id != null && (row.created_at || row.updated_at) && (
                       <div className="flex flex-wrap gap-x-6 gap-y-0.5 pt-1 text-xs text-gray-400 dark:text-gray-500 wrap-anywhere">
                         {row.created_at && (
-                          <span>Created {formatDate(row.created_at)}{row.created_by && ` · ${row.created_by}`}</span>
+                          <span>Created {formatRecent(row.created_at)}{row.created_by && ` · ${row.created_by}`}</span>
                         )}
                         {row.updated_at && (
-                          <span>Updated {formatDate(row.updated_at)}{row.updated_by && ` · ${row.updated_by}`}</span>
+                          <span>Updated {formatRecent(row.updated_at)}{row.updated_by && ` · ${row.updated_by}`}</span>
                         )}
                       </div>
                     )}

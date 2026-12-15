@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from docx.oxml.ns import qn
 from docx.text.hyperlink import Hyperlink
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
+
+from parsers.docx_comments import detach_comment_marks
 
 FORMAT_CTYPES = ("bold", "italic")
 LINK = "link"
@@ -84,21 +87,38 @@ def paragraph_tags(para: Paragraph) -> ParagraphTags:
     return ParagraphTags("".join(parts), by_id, next(plain, runs[0]))
 
 
-def write_translation(para: Paragraph, translation: str) -> None:
+def write_translation(
+    para: Paragraph,
+    translation: str,
+    merged: Sequence[Paragraph] = (),
+    marks: tuple[list, list] = ([], []),
+) -> None:
     """Replace a paragraph's runs and links with the translation.
 
     Text outside tags takes the formatting of the paragraph's first plain run.
     A tag whose id and ctype match the source takes its source run's formatting,
     and a link tag rebuilds the source hyperlink around its text. Tags the source
     does not have still set bold and italic; an unknown link tag gives plain text.
+    Comment ranges wrap the whole translation, with their reference runs after it.
+
+    merged are later paragraphs joined into this one: their tags follow this
+    paragraph's, each paragraph's ids shifted by the tag count of those before
+    it. marks are comment marks (starts, ends) carried over from them.
     """
     tags = paragraph_tags(para)
+    by_id = dict(tags.by_id)
+    for other in merged:
+        offset = len(by_id)
+        for tag_id, source in paragraph_tags(other).by_id.items():
+            by_id[str(int(tag_id) + offset)] = source
+    starts, ends = detach_comment_marks(para)
     for item in list(para.iter_inner_content()):
         para._p.remove(item._element)
+    para._p.extend(starts + marks[0])
 
     open_link: _Open | None = None
     link_el = None
-    for text, stack in _pieces(translation, tags.by_id):
+    for text, stack in _pieces(translation, by_id):
         run = para.add_run(text)
         source = next((o.source.run for o in reversed(stack) if o.source), tags.base)
         if source is not None:
@@ -106,7 +126,7 @@ def write_translation(para: Paragraph, translation: str) -> None:
         for ctype in FORMAT_CTYPES:
             if any(o.ctype == ctype for o in stack):
                 setattr(run, ctype, True)
-            elif tags.by_id:
+            elif by_id:
                 # The source expresses bold and italic as tags, so the translation's tags decide.
                 setattr(run, ctype, None)
 
@@ -119,6 +139,7 @@ def write_translation(para: Paragraph, translation: str) -> None:
             run._r.addprevious(link_el)
             open_link = link
         link_el.append(run._r)
+    para._p.extend(ends + marks[1])
 
 
 @dataclass(eq=False)

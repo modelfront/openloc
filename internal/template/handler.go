@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
@@ -40,8 +41,13 @@ type templateResponse struct {
 	SegmentationProfileID *int64  `json:"segmentation_profile_id"`
 	SublanguagePenaltyPct int32   `json:"sublanguage_penalty_pct"`
 	NearExactPenaltyPct   int32   `json:"near_exact_penalty_pct"`
+	ReversePenaltyPct     int32   `json:"reverse_penalty_pct"`
 	TMLookupOrder         string  `json:"tm_lookup_order"`
 	AutoComplete          bool    `json:"auto_complete"`
+	TMSaveAutoApproved    bool    `json:"tm_save_auto_approved"`
+	// AnalysisBands is the template's own analysis bands with their weights
+	// (analysisbands.Setup); null follows the organization's.
+	AnalysisBands json.RawMessage `json:"analysis_bands"`
 	// FilterProfiles are the template's filter profile per format; a format
 	// left out uses its Default.
 	FilterProfiles []filterprofile.Choice `json:"filter_profiles"`
@@ -69,7 +75,10 @@ func (h *Handler) newTemplateResponse(ctx context.Context, tmpl db.Template, pro
 		SegmentationProfileID: profile.SegmentationProfileID,
 		SublanguagePenaltyPct: profile.SublanguagePenaltyPct,
 		NearExactPenaltyPct:   profile.NearExactPenaltyPct,
+		ReversePenaltyPct:     profile.ReversePenaltyPct,
 		AutoComplete:          profile.AutoComplete,
+		TMSaveAutoApproved:    profile.TmSaveAutoApproved,
+		AnalysisBands:         profile.AnalysisBands,
 		FilterProfiles:        filters,
 		LinguistTerms:         profile.LinguistTerms,
 		TMLookupOrder:         profile.TmLookupOrder,
@@ -206,15 +215,18 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 			MtOnUpload            *bool             `json:"mt_on_upload"`
 			TmOnUpload            *bool             `json:"tm_on_upload"`
 			AutoComplete          *bool             `json:"auto_complete"`
+			TMSaveAutoApproved    *bool             `json:"tm_save_auto_approved"`
 			LinguistTerms         *string           `json:"linguist_terms"`
 			SublanguagePenaltyPct *int32            `json:"sublanguage_penalty_pct"`
 			NearExactPenaltyPct   *int32            `json:"near_exact_penalty_pct"`
+			ReversePenaltyPct     *int32            `json:"reverse_penalty_pct"`
 			TMLookupOrder         *string           `json:"tm_lookup_order"`
 			TMProfileID           *int64            `json:"tm_profile_id"`
 			QAProfileID           json.RawMessage   `json:"qa_profile_id"`
 			MTRouterID            *int64            `json:"mt_router_id"`
 			SegmentationProfileID *int64            `json:"segmentation_profile_id"`
 			FilterProfileIDs      map[string]*int64 `json:"filter_profile_ids"`
+			AnalysisBands         json.RawMessage   `json:"analysis_bands"`
 		} `json:"settings"`
 		TMAssignments   []settings.TMAssignmentInput   `json:"tm_assignments"`
 		TermAssignments []settings.TermAssignmentInput `json:"term_assignments"`
@@ -233,9 +245,11 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		cfg.MtOnUpload = req.Settings.MtOnUpload
 		cfg.TmOnUpload = req.Settings.TmOnUpload
 		cfg.AutoComplete = req.Settings.AutoComplete
+		cfg.TMSaveAutoApproved = req.Settings.TMSaveAutoApproved
 		cfg.LinguistTerms = req.Settings.LinguistTerms
 		cfg.SublanguagePenaltyPct = req.Settings.SublanguagePenaltyPct
 		cfg.NearExactPenaltyPct = req.Settings.NearExactPenaltyPct
+		cfg.ReversePenaltyPct = req.Settings.ReversePenaltyPct
 		cfg.TMLookupOrder = req.Settings.TMLookupOrder
 		if req.Settings.TMProfileID != nil && *req.Settings.TMProfileID > 0 {
 			cfg.TMProfileID = req.Settings.TMProfileID
@@ -248,6 +262,10 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		qa, err := parseQAProfileID(req.Settings.QAProfileID, "settings.qa_profile_id")
 		if err != nil {
 			httputil.BadRequest(w, err.Error())
+			return
+		}
+		if cfg.AnalysisBands, err = analysisbands.ParsePatch(req.Settings.AnalysisBands); err != nil {
+			h.writeError(w, r, err, "create")
 			return
 		}
 		if qa.Set {
@@ -326,8 +344,6 @@ func trimText(v *string) *string {
 	return &t
 }
 
-var trimDomain = trimText
-
 // normalizeLanguages applies the project rules to a template's optional
 // languages: codes normalized, empty source → NULL, targets deduplicated,
 // a target may not equal the source. nil targets means "none".
@@ -352,91 +368,6 @@ func normalizeLanguages(source *string, targets []string) (*string, []string, er
 		return nil, out, nil
 	}
 	return &src, out, nil
-}
-
-// HandleUpdate applies a partial edit (see Update). Every field is tri-state:
-// absent keeps the stored value. `mt_on_upload` is a *bool so a partial PATCH
-// cannot flip it to false, and `qa_profile_id` / `mt_router_id` /
-// `customer_id` are raw JSON so absent, null and an id are told apart.
-func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
-	id, err := httputil.ParseID(r, "templateID")
-	if err != nil {
-		httputil.BadRequest(w, "invalid template ID")
-		return
-	}
-	tenantID := auth.TenantIDFromContext(r.Context())
-
-	var req struct {
-		Name       *string `json:"name"`
-		MtOnUpload *bool   `json:"mt_on_upload"`
-		TmOnUpload *bool   `json:"tm_on_upload"`
-		// Absent leaves the stored value.
-		AutoComplete  *bool           `json:"auto_complete"`
-		LinguistTerms *string         `json:"linguist_terms"`
-		MTRouterID    json.RawMessage `json:"mt_router_id"`
-		// TM match penalties — absent leaves the stored value.
-		SublanguagePenaltyPct *int32 `json:"sublanguage_penalty_pct"`
-		NearExactPenaltyPct   *int32 `json:"near_exact_penalty_pct"`
-		// Absent leaves the stored value.
-		TMLookupOrder  *string         `json:"tm_lookup_order"`
-		FuzzyThreshold *float32        `json:"fuzzy_threshold"`
-		QAProfileID    json.RawMessage `json:"qa_profile_id"`
-		// Absent keeps the stored profile while it fits the language.
-		SegmentationProfileID *int64 `json:"segmentation_profile_id"`
-		// Per format; a null id goes back to the Default, a format left out
-		// keeps its choice.
-		FilterProfileIDs map[string]*int64 `json:"filter_profile_ids"`
-		// Link to a TM profile; `null` is refused (use the detach endpoint).
-		TMProfileID     json.RawMessage `json:"tm_profile_id"`
-		CustomerID      json.RawMessage `json:"customer_id"`
-		ProjectName     *string         `json:"project_name"`
-		Domain          *string         `json:"domain"`
-		SourceLanguage  *string         `json:"source_language"`
-		TargetLanguages []string        `json:"target_languages"`
-	}
-	if err := httputil.Decode(r, &req); err != nil {
-		httputil.BadRequest(w, "invalid request body")
-		return
-	}
-	in := UpdateInput{
-		Name: req.Name, MtOnUpload: req.MtOnUpload, TmOnUpload: req.TmOnUpload,
-		AutoComplete: req.AutoComplete, FuzzyThreshold: req.FuzzyThreshold,
-		LinguistTerms:         req.LinguistTerms,
-		SublanguagePenaltyPct: req.SublanguagePenaltyPct, NearExactPenaltyPct: req.NearExactPenaltyPct,
-		TMLookupOrder: req.TMLookupOrder, SegmentationProfile: req.SegmentationProfileID,
-		FilterProfiles: req.FilterProfileIDs,
-		ProjectName:    req.ProjectName, Domain: req.Domain,
-		SourceLanguage: req.SourceLanguage, TargetLanguages: req.TargetLanguages,
-	}
-	if len(req.CustomerID) > 0 {
-		in.Customer.Set = true
-		if strings.TrimSpace(string(req.CustomerID)) != "null" {
-			var n int64
-			if err := json.Unmarshal(req.CustomerID, &n); err != nil {
-				httputil.BadRequest(w, "invalid customer_id (must be null or integer)")
-				return
-			}
-			in.Customer.ID = &n
-		}
-	}
-	if in.QAProfile, err = parseQAProfileID(req.QAProfileID, "qa_profile_id"); err != nil {
-		httputil.BadRequest(w, err.Error())
-		return
-	}
-	if in.MTRouter.ID, in.MTRouter.Set, err = settings.ParseNullableIDPatch(req.MTRouterID, "mt_router_id"); err != nil {
-		httputil.BadRequest(w, err.Error())
-		return
-	}
-	if in.LinkTMProfile, _, err = settings.ParseTMProfileIDPatch(req.TMProfileID); err != nil {
-		httputil.BadRequest(w, err.Error())
-		return
-	}
-	tmpl, profile, err := Update(r.Context(), h.queries, h.pool, tenantID, id, in)
-	if err != nil {
-		h.writeError(w, r, err, "update")
-		return
-	}
-	h.respondTemplate(w, r, tmpl, profile, http.StatusOK)
 }
 
 // HandleDelete deletes a template and its settings profile (see Delete).

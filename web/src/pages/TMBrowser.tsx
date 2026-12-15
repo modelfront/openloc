@@ -3,12 +3,18 @@ import { useParams } from 'react-router-dom'
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { Extension } from '@tiptap/core'
-import { listTMEntries, listTMCollections, listTMLanguagePairs, deleteTMEntry, importTMX, listTMImports, exportTMX, updateTMEntry, renameTMCollection, type TMEntry, type TMImport } from '../api'
+import { listTMEntries, listTMCollections, listTMLanguagePairs, listTMEditors, deleteTMEntry, updateTMEntry, renameTMCollection, type TMEntry, type TMEntryStatus } from '../api'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { decodeLangPair } from '../lib/lang-pair'
 import { useTMEntrySearch } from '../hooks/useTMEntrySearch'
 import { tmEntryCountLabel } from '../lib/tm-entry-count'
 import { TMEntryFilters } from '@/components/tm/TMEntryFilters'
+import { TMEntryProjectCell } from '@/components/tm/TMEntryProjectCell'
+import { TMEntryStampCell } from '@/components/tm/TMEntryStampCell'
+import { TMExportMenu } from '@/components/tm/TMExportMenu'
+import { TMImportBanners } from '@/components/tm/TMImportBanners'
+import { TMImportControls } from '@/components/tm/TMImportControls'
+import { useTMImport } from '../hooks/useTMImport'
 import { ApiError } from '../api/request'
 import { toast } from 'sonner'
 import { queryKeys } from '../lib/query-keys'
@@ -18,7 +24,6 @@ import { getMe } from '../api/auth'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import { isDemoReadOnly } from '../lib/demo'
 import { Button } from '@/components/ui/button'
-import { Progress } from '@/components/ui/progress'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { LoadFailed } from '@/components/layout/LoadFailed'
@@ -27,7 +32,7 @@ import { Breadcrumbs } from '@/components/layout/Breadcrumbs'
 import { hoverActionClass } from '@/components/list/hover-action'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { VirtualDataTable } from '@/components/ui/virtual-data-table'
-import { Upload, Download, Pencil, History, Replace } from 'lucide-react'
+import { Pencil, History, Replace } from 'lucide-react'
 import { SegmentText, hasXliffTags, SEGMENT_PREVIEW_CLAMP } from '@/components/SegmentRow.shared'
 import RichTextCellEditor, { type RichTextCellEditorHandle } from '@/components/RichTextCellEditor'
 import ConflictBanner from '@/components/ConflictBanner'
@@ -35,9 +40,8 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import TMEntryHistoryDialog from '@/components/TMEntryHistoryDialog'
 import TMBulkFindReplaceModal from '@/components/TMBulkFindReplaceModal'
 import MissingTagsBar from '@/components/MissingTagsBar'
-import { getMissingTags, type MissingTag } from '@/lib/missing-tags'
+import { getMissingTags, missingTagContent, type MissingTag } from '@/lib/missing-tags'
 import { LanguageCode } from '@/components/ui/language-code'
-import { errorText } from '@/lib/error-text'
 import { usePageTitle } from '../hooks/usePageTitle'
 
 type EditingCell = { entryId: number; field: 'source' | 'target' }
@@ -48,16 +52,15 @@ export default function TMBrowser() {
   const { tmId } = useParams<{ tmId: string }>()
   const tid = Number(tmId)
   const queryClient = useQueryClient()
-  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [selectedPair, setSelectedPair] = useState<string>('all')
+  const [status, setStatus] = useState<TMEntryStatus | undefined>()
+  const [selectedEditor, setSelectedEditor] = useState('')
   const search = useTMEntrySearch()
   const debouncedSearch = search.debouncedText
   // Options only matter while there is text, so they stay out of the key otherwise.
   const searchOptions = debouncedSearch ? search.options : undefined
-  const [activeImport, setActiveImport] = useState<TMImport | null>(null)
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null) // 0-100 during upload, null when done
-  const uploadAbortRef = useRef<(() => void) | null>(null)
+  const tmImport = useTMImport(tid)
 
   const { data: tms } = useQuery({ queryKey: queryKeys.tms.all, queryFn: listTMCollections })
   const tm = tms?.find(t => t.id === tid)
@@ -66,6 +69,11 @@ export default function TMBrowser() {
   const { data: langPairs } = useQuery({
     queryKey: queryKeys.tm.langPairs(tid),
     queryFn: () => listTMLanguagePairs(tid),
+  })
+
+  const { data: editors } = useQuery({
+    queryKey: queryKeys.tm.editors(tid),
+    queryFn: () => listTMEditors(tid),
   })
 
   const decoded = decodeLangPair(selectedPair)
@@ -92,12 +100,14 @@ export default function TMBrowser() {
     isFetchingNextPage,
     isLoading,
   } = useInfiniteQuery({
-    queryKey: queryKeys.tm.entries(tid, sourceLang, targetLang, debouncedSearch, searchOptions),
+    queryKey: queryKeys.tm.entries(tid, sourceLang, targetLang, selectedEditor, debouncedSearch, searchOptions, status),
     queryFn: ({ pageParam = 0 }) => listTMEntries(tid, {
       limit: PAGE_SIZE,
       cursor: pageParam,
       sourceLang,
       targetLang,
+      updatedBy: selectedEditor || undefined,
+      status,
       search: debouncedSearch || undefined,
       searchOptions,
     }),
@@ -450,21 +460,11 @@ export default function TMBrowser() {
   const missingTagsRef = useRef<MissingTag[]>([])
   useEffect(() => { missingTagsRef.current = missingTags }, [missingTags])
 
-  // Insert a single chip atom at cursor. Used by both bar-chip clicks and F8.
+  // Insert one missing tag at the cursor. Used by both bar-chip clicks and F8.
   const insertTagAtCursor = useCallback((tag: MissingTag) => {
     const tipTap = editorRef.current?.getEditor()
     if (!tipTap) return
-    tipTap.chain().focus().insertContent({
-      type: 'xliffTag',
-      attrs: {
-        tagType: tag.tagType,
-        tagId: tag.tagId,
-        ctype: tag.ctype,
-        tagNum: tag.tagNum,
-        closing: tag.closing,
-        rawXml: tag.rawXml,
-      },
-    }).run()
+    tipTap.chain().focus().insertContent(missingTagContent(tag)).run()
   }, [])
 
   const insertNextMissingTag = useCallback(() => {
@@ -563,20 +563,14 @@ export default function TMBrowser() {
       { accessorKey: 'source_text', header: 'Source', cell: ({ row }) => renderEditableCell(row.original, 'source') },
       { accessorKey: 'target_text', header: 'Target', cell: ({ row }) => renderEditableCell(row.original, 'target') },
       {
-        accessorKey: 'updated_by', header: 'Last edited by', size: 160,
-        cell: ({ getValue }) => {
-          const v = getValue() as string | undefined
-          if (!v) return <span className="text-xs text-gray-500">—</span>
-          // Truncate to the fixed column width; full "Name <email>" on hover.
-          return (
-            <Tooltip>
-              <TooltipTrigger render={<span className="text-xs text-gray-500 truncate block">{v}</span>} />
-              <TooltipContent>{v}</TooltipContent>
-            </Tooltip>
-          )
-        },
+        id: 'created', header: 'Created', size: 140,
+        cell: ({ row }) => <TMEntryStampCell at={row.original.created_at} by={row.original.created_by} testId={`tm-entry-created-${row.original.id}`} />,
       },
-      { accessorKey: 'created_at', header: 'Added', size: 110, cell: ({ row }) => <span className="text-xs text-gray-400">{new Date(row.original.created_at).toLocaleDateString()}</span> },
+      {
+        id: 'changed', header: 'Last changed', size: 140,
+        cell: ({ row }) => <TMEntryStampCell at={row.original.updated_at} by={row.original.updated_by} testId={`tm-entry-changed-${row.original.id}`} />,
+      },
+      { id: 'project', header: 'Project', size: 130, cell: ({ row }) => <TMEntryProjectCell entry={row.original} /> },
       {
         id: 'actions', header: '', size: 70,
         cell: ({ row }) => (
@@ -621,68 +615,6 @@ export default function TMBrowser() {
     if (hasNextPage && !isFetchingNextPage) fetchNextPage()
   }, [hasNextPage, isFetchingNextPage, fetchNextPage])
 
-  // Poll for import progress
-  const pollImport = useCallback(async (importId: number) => {
-    const poll = async () => {
-      const imports = await listTMImports(tid)
-      const imp = imports.find((i: TMImport) => i.id === importId)
-      if (!imp) return
-
-      setActiveImport(imp)
-
-      if (imp.status === 'completed') {
-        toast.success(`Imported ${imp.imported.toLocaleString()} entries${imp.skipped > 0 ? ` (${imp.skipped} skipped)` : ''}`)
-        setActiveImport(null)
-        queryClient.invalidateQueries({ queryKey: queryKeys.tm.allEntries(tid) })
-        queryClient.invalidateQueries({ queryKey: queryKeys.tm.langPairs(tid) })
-        return
-      }
-
-      if (imp.status === 'failed') {
-        toast.error(`Import failed: ${imp.error_message || 'Unknown error'}`)
-        setActiveImport(null)
-        return
-      }
-
-      // Still processing — poll again
-      setTimeout(poll, 1000)
-    }
-    poll()
-  }, [tid, queryClient])
-
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    // Reset input so same file can be re-selected
-    e.target.value = ''
-
-    try {
-      setUploadProgress(0)
-      const { promise, abort } = importTMX(tid, file, (pct) => setUploadProgress(pct))
-      uploadAbortRef.current = abort
-      const imp = await promise
-      uploadAbortRef.current = null
-      setUploadProgress(null)
-      setActiveImport(imp)
-      toast.info('Import started...')
-      pollImport(imp.id)
-    } catch (err) {
-      uploadAbortRef.current = null
-      setUploadProgress(null)
-      const msg = errorText(err, 'Unknown error')
-      if (msg !== 'Upload cancelled') toast.error(`Import failed: ${msg}`)
-    }
-  }
-
-  const handleExport = async () => {
-    try {
-      await exportTMX(tid, tm?.name ?? `tm-${tid}`)
-      toast.success('TMX file downloaded')
-    } catch (err) {
-      toast.error(`Export failed: ${errorText(err, 'Unknown error')}`)
-    }
-  }
-
   const entryCountLabel = tmEntryCountLabel(allEntries.length, totalCount, !!debouncedSearch, !!hasNextPage)
 
   return (
@@ -726,89 +658,30 @@ export default function TMBrowser() {
               </TooltipTrigger>
               <TooltipContent>Bulk find &amp; replace across this TM</TooltipContent>
             </Tooltip>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".tmx"
-              onChange={handleImport}
-              className="hidden"
-            />
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={!!activeImport}
-                    data-guide="tm.import"
-                  />
-                }
-              >
-                <Upload className="w-4 h-4 mr-1" />
-                Import TMX
-              </TooltipTrigger>
-              <TooltipContent>Import entries from a TMX file</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleExport}
-                    disabled={totalCount === 0}
-                  />
-                }
-              >
-                <Download className="w-4 h-4 mr-1" />
-                Export TMX
-              </TooltipTrigger>
-              <TooltipContent>Export all entries as TMX file</TooltipContent>
-            </Tooltip>
+            <TMImportControls tmId={tid} sourceLanguage={tm?.source_language ?? ''} tmImport={tmImport} />
+            <TMExportMenu tmId={tid} tmName={tm?.name ?? `tm-${tid}`} pendingCount={tm?.pending_count ?? 0} />
           </div>
         </div>
 
-        {/* Upload progress banner */}
-        {uploadProgress !== null && (
-          <div className="mb-4 px-4 py-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg text-sm text-blue-700 dark:text-blue-300">
-            <div className="flex items-center justify-between">
-              <span>Uploading file... {uploadProgress}%</span>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => { uploadAbortRef.current?.(); toast.info('Upload cancelled') }}
-                className="text-blue-600 hover:text-red-600 dark:text-blue-400 dark:hover:text-red-400"
-              >
-                Cancel
-              </Button>
-            </div>
-            <Progress value={uploadProgress} size="sm" tone="blue" aria-label="Upload progress" className="mt-1" />
-          </div>
-        )}
-
-        {/* Import progress banner */}
-        {activeImport && activeImport.status === 'processing' && (
-          <div className="mb-4 px-4 py-2 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg text-sm text-emerald-700 dark:text-emerald-300">
-            Importing... {activeImport.imported.toLocaleString()} / {activeImport.total_units.toLocaleString()} entries
-            {activeImport.total_units > 0 && (
-              <Progress
-                value={(activeImport.imported / activeImport.total_units) * 100}
-                size="sm"
-                tone="green"
-                aria-label="Import progress"
-                className="mt-1"
-              />
-            )}
-          </div>
-        )}
+        <TMImportBanners
+          tmId={tid}
+          uploadProgress={tmImport.uploadProgress}
+          onCancelUpload={tmImport.cancelUpload}
+          activeImport={tmImport.activeImport}
+          onReviewConflicts={tmImport.openReview}
+        />
 
         <TMEntryFilters
           langPairs={langPairs}
           selectedPair={selectedPair}
           onSelectPair={setSelectedPair}
+          status={status}
+          onStatusChange={setStatus}
           search={search}
           serverSearchError={serverSearchError}
+          editors={editors}
+          selectedEditor={selectedEditor}
+          onSelectEditor={setSelectedEditor}
         />
 
         {/* Missing-tags bar for inline target editing. Rendered
@@ -876,7 +749,7 @@ export default function TMBrowser() {
                 ? serverSearchError
                 : debouncedSearch
                 ? 'No entries match your search.'
-                : 'No TM entries yet. Import a TMX file or confirm translations in the editor to populate this TM.'}
+                : 'No TM entries yet. Import a TMX, XLIFF, Excel or CSV file or confirm translations in the editor to populate this TM.'}
               rowClassName={(row) => {
                 const isEditing = editingCell?.entryId === row.id
                 return `group ${isEditing ? 'bg-primary/10' : ''}`

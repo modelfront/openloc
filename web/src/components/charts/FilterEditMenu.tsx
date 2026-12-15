@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { CONTROL_LABELS, controlValue } from './DashboardFilterBar'
+import { useDimensionLabel } from './label-names'
 import type { DashboardFilterValues } from '@/api'
 
 export function FilterEditMenu({
@@ -40,9 +41,13 @@ export function FilterEditMenu({
   freezes?: boolean
 }) {
   const [confirming, setConfirming] = useState<string | null>(null)
+  const name = useDimensionLabel()
+  // An active control the chart can no longer use (its label was deleted) is
+  // still listed, so it can be unticked.
+  const listed = [...available, ...active.filter(c => !available.includes(c))]
   const inherits = !!confirming && !!inheritedControls?.includes(confirming)
   const frozenValue = confirming ? controlValue(confirming, values) : ''
-  const confirmingLabel = confirming ? (CONTROL_LABELS[confirming] ?? confirming) : ''
+  const confirmingLabel = confirming ? (CONTROL_LABELS[confirming] ?? name(confirming)) : ''
 
   return (
     <>
@@ -53,7 +58,7 @@ export function FilterEditMenu({
               variant="ghost"
               size="icon-sm"
               className={hoverActionClass('muted')}
-              title={`Edit ${label}`}
+              tooltip={`Edit ${label}`}
               aria-label={`Edit ${label}`}
               data-testid={testId}
             />
@@ -67,20 +72,20 @@ export function FilterEditMenu({
           </DropdownMenuItem>
           {/* Labelled, because the menu mixes kinds: without it the ticks read
               as options for "Rename" rather than as this bar's filters. */}
-          {available.length > 0 && <DropdownMenuSeparator />}
-          {available.length > 0 && (
+          {listed.length > 0 && <DropdownMenuSeparator />}
+          {listed.length > 0 && (
             <DropdownMenuGroup>
               <DropdownMenuLabel>Filters</DropdownMenuLabel>
-              {available.map(control => {
+              {listed.map(control => {
                 const on = active.includes(control)
                 return (
                   <DropdownMenuCheckboxItem
                     key={control}
                     checked={on}
-                    data-testid={`${testId}-filter-${control.replace(/_/g, '-')}`}
+                    data-testid={`${testId}-filter-${control.replace(/[_:]/g, '-')}`}
                     onClick={() => (!on ? onAdd(control) : freezes ? setConfirming(control) : onRemove(control, ''))}
                   >
-                    {CONTROL_LABELS[control] ?? control}
+                    {CONTROL_LABELS[control] ?? name(control)}
                   </DropdownMenuCheckboxItem>
                 )
               })}

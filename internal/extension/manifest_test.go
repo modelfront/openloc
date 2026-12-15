@@ -41,9 +41,13 @@ func TestValidate(t *testing.T) {
 		{"id starting with dash", func(m *extsdk.Manifest) { m.ID = "-acme" }, "id must be"},
 		{"id too long", func(m *extsdk.Manifest) { m.ID = strings.Repeat("a", 41) }, "id must be"},
 		{"empty id", func(m *extsdk.Manifest) { m.ID = "" }, "id must be"},
+		// Reserved ids are refused on install only: a stored extension keeps loading.
+		{"reserved id", func(m *extsdk.Manifest) { m.ID = "deepl" }, ""},
 		{"blank name", func(m *extsdk.Manifest) { m.Name = "   " }, "name must be"},
 		{"no version", func(m *extsdk.Manifest) { m.Version = "" }, "version must be"},
 		{"future api version", func(m *extsdk.Manifest) { m.APIVersion = extsdk.APIVersion + 1 }, "is not supported"},
+		{"no sdk_level", func(m *extsdk.Manifest) { m.SDKLevel = 0 }, ""},
+		{"negative sdk_level", func(m *extsdk.Manifest) { m.SDKLevel = -1 }, "sdk_level must be at least 1, or left out"},
 
 		{"no capabilities", func(m *extsdk.Manifest) { m.Capabilities = nil }, "at least one"},
 		{"unsupported capability", func(m *extsdk.Manifest) { m.Capabilities = []string{"mt"} }, `capability "mt" is not supported`},
@@ -56,13 +60,22 @@ func TestValidate(t *testing.T) {
 		{"unknown setting", func(m *extsdk.Manifest) {
 			m.Settings = append(m.Settings, extsdk.Setting{Key: "region", Label: "Region"})
 		}, `setting "region" is not supported`},
+		{"license_key setting", func(m *extsdk.Manifest) {
+			m.Settings = append(m.Settings, extsdk.Setting{Key: extsdk.SettingLicenseKey, Label: "License key", Secret: true})
+		}, ""},
+		{"license_key not secret", func(m *extsdk.Manifest) {
+			m.Settings = append(m.Settings, extsdk.Setting{Key: extsdk.SettingLicenseKey, Label: "License key"})
+		}, `setting "license_key" must be secret`},
+		{"license_key with default", func(m *extsdk.Manifest) {
+			m.Settings = append(m.Settings, extsdk.Setting{Key: extsdk.SettingLicenseKey, Label: "License key", Secret: true, Default: "free"})
+		}, "cannot have a default"},
 		{"setting without label", func(m *extsdk.Manifest) { m.Settings[0].Label = "" }, "needs a label"},
 
 		{"base_url placeholder without base_url setting", func(m *extsdk.Manifest) { m.Settings = m.Settings[:1] }, "settings has no"},
 		{"host with scheme", func(m *extsdk.Manifest) { m.AllowedHosts = []string{"https://api.example.com"} }, "lowercase host name"},
 		{"host with path", func(m *extsdk.Manifest) { m.AllowedHosts = []string{"api.example.com/v1"} }, "lowercase host name"},
 		{"uppercase host", func(m *extsdk.Manifest) { m.AllowedHosts = []string{"API.example.com"} }, "lowercase host name"},
-		{"single-label host", func(m *extsdk.Manifest) { m.AllowedHosts = []string{"localhost"} }, "lowercase host name"},
+		{"single-label host", func(m *extsdk.Manifest) { m.AllowedHosts = []string{"localhost"} }, "EXTENSION_DEV_MODE=on"},
 		{"wildcard host", func(m *extsdk.Manifest) { m.AllowedHosts = []string{"*.example.com"} }, "lowercase host name"},
 
 		{"batch size over the cap", func(m *extsdk.Manifest) { m.Limits.BatchSize = maxBatchSize + 1 }, "batch_size"},

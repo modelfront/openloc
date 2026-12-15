@@ -18,6 +18,11 @@ export function toLangResources<T extends LangResource>(rows: T[] | undefined) {
   })) ?? []
 }
 
+/** A `names` map from GET /settings (id → name) as named options. */
+export function namesToOptions(names: Record<number, string> | undefined) {
+  return Object.entries(names ?? {}).map(([id, name]) => ({ id: Number(id), name }))
+}
+
 /** QA and TM profiles, by name. */
 export function toNamedOptions(rows: { id: number; name: string }[] | undefined) {
   return rows?.map(r => ({ id: r.id, name: r.name })) ?? []

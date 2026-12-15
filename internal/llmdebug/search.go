@@ -2,22 +2,32 @@ package llmdebug
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sort"
 	"time"
 )
 
-// Snapshotter returns every entry the source holds, newest first, and whether
-// that is all of them: false when the caller's deadline cut the read short. *Ring
-// and *Reader implement it. Searches (the MCP log tools) filter a snapshot
+// Snapshotter returns the entries of every org the source holds, newest first,
+// and whether that is all of them: false when the caller's deadline cut the
+// read short. *Ring and *Reader implement it. Searches (the MCP log tools) filter a snapshot
 // rather than poll Since, which keeps only the newest maxPerPoll.
 type Snapshotter interface {
 	Snapshot(ctx context.Context) (entries []Entry, complete bool)
 }
 
+// ErrCallNotFound is a call id that names no kept call.
+var ErrCallNotFound = errors.New("llm call not found")
+
 // Log is a source the viewer polls and the log tools search: *Ring or *Reader.
 type Log interface {
 	Source
 	Snapshotter
+	// TenantSnapshot is one org's kept calls, newest first, and whether that
+	// is all of them.
+	TenantSnapshot(ctx context.Context, tenantID int64) (entries []Entry, complete bool)
+	// Call is one call by its Entry.ID, or ErrCallNotFound.
+	Call(ctx context.Context, id string) (Entry, error)
 }
 
 // Filter narrows a snapshot. Zero fields match everything.
@@ -27,9 +37,10 @@ type Filter struct {
 	// FileIDs, when non-nil, keeps only entries whose FileID is in the set. An
 	// entry without a file never matches a non-nil set.
 	FileIDs map[int64]bool
-	Kind    string
-	From    time.Time // inclusive
-	To      time.Time // exclusive
+	// Kinds, when non-empty, keeps only entries of one of these kinds.
+	Kinds []string
+	From  time.Time // inclusive
+	To    time.Time // exclusive
 	// Before is a page cursor: only entries with Seq < Before.
 	Before uint64
 }
@@ -43,7 +54,7 @@ func (f Filter) Match(e Entry) bool {
 		return false
 	case f.FileIDs != nil && !f.FileIDs[e.FileID]:
 		return false
-	case f.Kind != "" && e.Kind != f.Kind:
+	case len(f.Kinds) > 0 && !slices.Contains(f.Kinds, e.Kind):
 		return false
 	case !f.From.IsZero() && e.Time.Before(f.From):
 		return false

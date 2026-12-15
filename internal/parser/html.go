@@ -7,8 +7,6 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
-
-	"openloc/internal/segmentation"
 )
 
 // HTML parses HTML files. Segmentation is described in html_segment.go.
@@ -28,17 +26,12 @@ type StoredSource struct {
 }
 
 // HTMLWithStoredSource is the HTML parser for exporting translations whose
-// segments store the given source, by segment key. It splits sentences with
-// seg (nil: the conservative built-in set), as the file was imported, so a file
-// stored by sentence exports through it too.
-func HTMLWithStoredSource(stored map[string]StoredSource, seg *segmentation.Segmenter) Parser {
-	return HTMLWithStoredSourceOptions(stored, seg, nil)
-}
-
-// HTMLWithStoredSourceOptions is HTMLWithStoredSource for a file imported with
-// opts (nil: DefaultHTMLOptions).
-func HTMLWithStoredSourceOptions(stored map[string]StoredSource, seg *segmentation.Segmenter, opts *HTMLOptions) Parser {
-	return sentenceSegmenter{inner: HTML{stored: &stored, Options: opts}, richExport: true, seg: seg}
+// segments store the given source, by segment key. It splits sentences and
+// reads the file as o says (a nil Segmenter: the conservative built-in set; a
+// nil HTML: DefaultHTMLOptions), as the file was imported, so a file stored by
+// sentence exports through it too.
+func HTMLWithStoredSource(stored map[string]StoredSource, o ParseOptions) Parser {
+	return withSegmenter(sentenceSegmenter{inner: HTML{stored: &stored, Options: o.HTML}, richExport: true}, o)
 }
 
 func (p HTML) Parse(content []byte) ([]Segment, error) {

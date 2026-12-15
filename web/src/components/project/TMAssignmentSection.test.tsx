@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { ReactNode, ReactElement } from 'react'
 import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { waitForSave } from '@/test/debounced-save'
 import { DRAFT_SAVE_DELAY_MS } from '@/hooks/useProjectDraft'
-import { TMAssignmentSection, reorderRows, type TMAssignmentItem, type TMResource } from './TMAssignmentSection'
+import { renderSection, tmCollections } from '@/test/tm-assignment-section'
+import { TMAssignmentSection, reorderRows, type TMAssignmentItem } from './TMAssignmentSection'
 
 // Edit-mode autoSave is debounced (~400ms) — use real timers + waitFor.
 
@@ -15,45 +15,19 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 // create action is the option valued `__action__:create`.
 vi.mock('@/components/ui/combobox', async () => (await import('@/test/combobox-mock')).comboboxSelectMock)
 
-vi.mock('@/components/ui/tooltip', async () => {
-  const { cloneElement } = await import('react')
-  return {
-    Tooltip: ({ children }: { children?: ReactNode }) => children,
-    TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactElement }) => (render ? cloneElement(render, {}, children) : children),
-    TooltipContent: ({ children }: { children?: ReactNode }) => children,
-    TooltipProvider: ({ children }: { children?: ReactNode }) => children,
-  }
-})
-
-const tmCollections: TMResource[] = [
-  { id: 1, name: 'EN→ES/FR TM', source_language: 'en', target_languages: ['es', 'fr'] },
-  { id: 2, name: 'EN→DE only TM', source_language: 'en', target_languages: ['de'] },
-  { id: 3, name: 'FR source TM', source_language: 'fr', target_languages: ['en'] },
-]
-
-function renderSection(overrides: Partial<Parameters<typeof TMAssignmentSection>[0]> = {}) {
-  const defaults = {
-    items: [] as TMAssignmentItem[],
-    tmCollections,
-    projectSourceLanguage: 'en',
-    projectTargetLanguages: ['es', 'fr'],
-    onSave: vi.fn().mockResolvedValue(undefined),
-    ...overrides,
-  }
-  return { ...render(<MemoryRouter><TMAssignmentSection {...defaults} /></MemoryRouter>), onSave: defaults.onSave as ReturnType<typeof vi.fn> }
-}
+vi.mock('@/components/ui/tooltip', async () => (await import('@/test/tooltip-mock')).tooltipPassthroughMock)
 
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('TMAssignmentSection', () => {
-  it('only offers TMs whose source language matches the project', () => {
-    renderSection()
+  it('only offers TMs whose source language matches the project, or the reverse pair', () => {
+    renderSection({ projectTargetLanguages: ['es'] })
     const select = screen.getByTestId('add-tm-select') as HTMLSelectElement
     const labels = [...select.options].map(o => o.textContent)
     expect(labels).toContain('EN→ES/FR TM')
     expect(labels).toContain('EN→DE only TM')
-    // FR-source TM must NOT be offered (project source is en).
-    expect(labels).not.toContain('FR source TM')
+    // FR→EN serves neither en→es nor its reverse.
+    expect(labels.some(l => l?.startsWith('FR source TM'))).toBe(false)
   })
 
   it('renders an assigned TM with its declared languages read-only (no lang pickers)', () => {

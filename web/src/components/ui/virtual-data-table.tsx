@@ -7,6 +7,8 @@ import {
 } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { tableHeaderRowClass } from '@/components/list/list-row'
+import { cn } from '@/lib/utils'
+import type { DataTableColumnMeta } from './data-table'
 
 interface VirtualDataTableProps<TData, TValue> {
   columns: ColumnDef<TData, TValue>[]
@@ -25,6 +27,9 @@ interface VirtualDataTableProps<TData, TValue> {
   // On a phone: narrowest a fill column (no explicit size) may get. Below the
   // sum of fixed widths and these, the table scrolls sideways instead of squeezing.
   minFillColumnWidth?: number
+  // Keep that minimum width at every screen size, not only on a phone: a
+  // table with more columns than a desktop window holds scrolls sideways.
+  scrollSideways?: boolean
 }
 
 export function VirtualDataTable<TData, TValue>({
@@ -39,6 +44,7 @@ export function VirtualDataTable<TData, TValue>({
   className = '',
   measureRows = false,
   minFillColumnWidth = 160,
+  scrollSideways = false,
 }: VirtualDataTableProps<TData, TValue>) {
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -77,7 +83,8 @@ export function VirtualDataTable<TData, TValue>({
   }, [lastIndex, rows.length, onLoadMore, isLoadingMore])
 
   // Column widths: explicit size = fixed px, default (150) = fill remaining space equally
-  const allCols = table.getAllColumns()
+  // Leaf columns: under grouped headers, the group is not a column of its own.
+  const allCols = table.getAllLeafColumns()
   const fixedTotal = allCols.reduce((sum, col) => col.getSize() !== 150 ? sum + col.getSize() : sum, 0)
   const autoCount = allCols.filter(col => col.getSize() === 150).length
   const colgroup = allCols.map(col => {
@@ -86,24 +93,29 @@ export function VirtualDataTable<TData, TValue>({
     return autoCount > 0 ? `calc((100% - ${fixedTotal}px) / ${autoCount})` : 'auto'
   })
   const minWidth = fixedTotal + autoCount * minFillColumnWidth
+  // `meta.className` styles a column's header and body cells alike, as on
+  // DataTable: a sticky first column, right-aligned numbers.
+  const metaClass = (meta: unknown) => (meta as DataTableColumnMeta<TData> | undefined)?.className
 
   return (
     <div className={`flex flex-col overflow-hidden h-full ${className}`}>
       {/* Single scroll container with sticky header */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden max-md:overflow-x-auto">
-        <div className="max-md:min-w-(--table-min-width)" style={{ '--table-min-width': `${minWidth}px` } as CSSProperties}>
-        <table className="w-full table-fixed border-collapse">
+      <div ref={scrollRef} className={cn('flex-1 overflow-y-auto', scrollSideways ? 'overflow-x-auto' : 'overflow-x-hidden max-md:overflow-x-auto')}>
+        <div className={scrollSideways ? 'min-w-(--table-min-width)' : 'max-md:min-w-(--table-min-width)'} style={{ '--table-min-width': `${minWidth}px` } as CSSProperties}>
+        {/* The header is a table of its own, so the table is what sticks: a
+            sticky thead cannot leave the header table, which scrolls away. */}
+        <table className="sticky top-0 z-10 w-full table-fixed border-collapse">
           <colgroup>
             {colgroup.map((w, i) => <col key={i} style={{ width: w }} />)}
           </colgroup>
-          <thead className="sticky top-0 z-10">
+          <thead>
             {table.getHeaderGroups().map(headerGroup => (
               <tr
                 key={headerGroup.id}
                 className={tableHeaderRowClass}
               >
                 {headerGroup.headers.map(header => (
-                  <th key={header.id} className="px-3 py-2 text-left font-medium">
+                  <th key={header.id} colSpan={header.colSpan} className={cn('px-3 py-2 text-left font-medium', metaClass(header.column.columnDef.meta))}>
                     {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                   </th>
                 ))}
@@ -149,7 +161,7 @@ export function VirtualDataTable<TData, TValue>({
                         onClick={onRowClick ? () => onRowClick(row.original) : undefined}
                       >
                         {row.getVisibleCells().map(cell => (
-                          <td key={cell.id} className={`px-3 py-2 overflow-hidden ${measureRows ? 'align-top' : ''}`}>
+                          <td key={cell.id} className={cn('px-3 py-2 overflow-hidden', measureRows && 'align-top', metaClass(cell.column.columnDef.meta))}>
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}
                           </td>
                         ))}

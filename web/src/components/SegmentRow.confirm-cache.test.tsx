@@ -3,7 +3,7 @@
 // aggregates (the job's counts) still are.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, cleanup, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import type { QueryClient } from '@tanstack/react-query'
 
 // Stubs from web/src/lib/__mocks__: the real extensions need browser APIs jsdom lacks.
@@ -45,7 +45,7 @@ const ZERO: LeverageBand = {
 // The row and its repetition, both new and needing review: two segments of two words, 11 characters.
 const LEVERAGE: JobLeverage = {
   job_id: JOB_ID, target_language: 'de',
-  tm_101: ZERO, tm_100: ZERO, tm_85_99: ZERO, tm_65_84: ZERO, repetitions: ZERO,
+  tm_101: ZERO, tm_100: ZERO, fuzzy: [{ ...ZERO, min: 85, max: 99 }, { ...ZERO, min: 65, max: 84 }], repetitions: ZERO,
   new: { ...ZERO, segments: 2, words: 4, characters: 22, segments_needs_review: 2, words_needs_review: 4, characters_needs_review: 22 },
 }
 const needsReview = (qc: QueryClient) => qc.getQueryData<JobLeverage>(queryKeys.job.leverage(JOB_ID))!.new.segments_needs_review
@@ -80,7 +80,7 @@ async function confirmRow(propagated = 0) {
   qc.setQueryData(queryKeys.job.detail(JOB_ID), { cached: true })
   await waitFor(() => expect(r.insertRef.current.confirm).toBeTypeOf('function'))
   act(() => r.insertRef.current.confirm!())
-  await waitFor(() => expect(r.onNavigate).toHaveBeenCalledWith('next'))
+  await waitFor(() => expect(r.onNavigate).toHaveBeenCalledWith('next-to-confirm'))
   await waitFor(() => expect(mockPropagate).toHaveBeenCalled())
   return { qc, tr }
 }
@@ -127,7 +127,7 @@ describe('SegmentRow — a repeated confirm while one is saving', () => {
     act(() => r.insertRef.current.confirm!())
     await act(async () => finish())
 
-    await waitFor(() => expect(r.onNavigate).toHaveBeenCalledWith('next'))
+    await waitFor(() => expect(r.onNavigate).toHaveBeenCalledWith('next-to-confirm'))
     await waitFor(() => expect(mockPropagate).toHaveBeenCalled())
     expect(mockUpdateHuman).toHaveBeenCalledTimes(1)
     expect(r.onNavigate).toHaveBeenCalledTimes(1)
@@ -156,5 +156,70 @@ describe('SegmentRow — a confirm that lands after the row was left', () => {
 
     await waitFor(() => expect(mockPropagate).toHaveBeenCalled())
     expect(r.onNavigate).not.toHaveBeenCalled()
+  })
+})
+
+// Ctrl+Enter moves to the next segment that awaits a confirm; Ctrl+Alt+Enter
+// to the next one whatever its status. The grid picks the row from the target.
+describe('SegmentRow — where a confirm from the keyboard moves', () => {
+  const press = async (alt: boolean) => {
+    const r = renderSegmentRow({ translation: rowTranslation(), projectId: PROJECT_ID })
+    await waitFor(() => expect(document.querySelector('.ProseMirror')).not.toBeNull())
+    const el = document.querySelector<HTMLElement>('.ProseMirror')!
+    // jsdom is not a Mac: Mod is Ctrl.
+    act(() => { fireEvent.keyDown(el, { key: 'Enter', code: 'Enter', ctrlKey: true, altKey: alt }) })
+    await waitFor(() => expect(r.onNavigate).toHaveBeenCalledTimes(1))
+    expect(mockUpdateHuman).toHaveBeenCalledTimes(1)
+    return r.onNavigate.mock.calls[0][0]
+  }
+
+  it('Ctrl+Enter confirms and asks for the next segment to confirm', async () => {
+    expect(await press(false)).toBe('next-to-confirm')
+  })
+
+  it('Ctrl+Alt+Enter confirms and asks for the next segment', async () => {
+    expect(await press(true)).toBe('next')
+  })
+})
+
+// The confirm of a row with repetitions approves them through the
+// propagation that follows the save: Ctrl+Enter waits for it, so the move
+// never lands on a repetition that is about to turn approved.
+describe('SegmentRow — a confirm on a row with repetitions', () => {
+  const pendingPropagation = () => {
+    let settle!: () => void
+    mockPropagate.mockImplementation(() => new Promise(resolve => {
+      settle = () => resolve({ propagated: 0, siblings: [], held: 0, taskReopened: false })
+    }))
+    return () => settle()
+  }
+
+  it.each([
+    ['the repetition source', { isRepetitionSource: true }],
+    ['a repetition', { isRepetition: true }],
+  ])('Ctrl+Enter on %s moves only after the propagation settled', async (_name, rep) => {
+    const settle = pendingPropagation()
+    const r = renderSegmentRow({ translation: rowTranslation(), projectId: PROJECT_ID, ...rep })
+    await waitFor(() => expect(r.insertRef.current.confirm).toBeTypeOf('function'))
+
+    act(() => r.insertRef.current.confirm!())
+    await waitFor(() => expect(mockPropagate).toHaveBeenCalledTimes(1))
+    await act(async () => { await Promise.resolve() })
+    expect(r.onNavigate).not.toHaveBeenCalled()
+
+    await act(async () => settle())
+    await waitFor(() => expect(r.onNavigate).toHaveBeenCalledWith('next-to-confirm'))
+  })
+
+  it('Ctrl+Alt+Enter moves at once, without waiting for the propagation', async () => {
+    const settle = pendingPropagation()
+    const r = renderSegmentRow({ translation: rowTranslation(), projectId: PROJECT_ID, isRepetitionSource: true })
+    await waitFor(() => expect(r.insertRef.current.confirm).toBeTypeOf('function'))
+
+    act(() => r.insertRef.current.confirm!('next'))
+    await waitFor(() => expect(r.onNavigate).toHaveBeenCalledWith('next'))
+    expect(mockPropagate).toHaveBeenCalledTimes(1)
+    // The propagation registry is module-wide: settle it so no later save waits on it.
+    await act(async () => settle())
   })
 })

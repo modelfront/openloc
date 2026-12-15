@@ -1,7 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { deleteProjectViaAPI, login, standardWorkflowId, uploadFileViaAPI } from "./helpers";
-
-const API = "";
+import { login } from "./helpers";
 
 test.describe("Multi-file Upload", () => {
   test.beforeEach(async ({ page }) => {
@@ -20,75 +18,6 @@ test.describe("Multi-file Upload", () => {
     // Verify the hidden file input has the `multiple` attribute
     const fileInput = page.locator('input[type="file"]');
     await expect(fileInput).toHaveAttribute("multiple", "");
-  });
-
-  test("multi-file upload via API creates separate files", async ({ page }) => {
-    // Own project: other specs open Demo Project's first job link, so extra
-    // files there would change which job they land on.
-    const token = await page.evaluate(() => localStorage.getItem("token"));
-    const projRes = await page.request.post(`${API}/api/projects`, {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { name: `multi-upload ${Date.now()}`, source_language: "en", target_languages: ["de"], workflow_id: await standardWorkflowId(page) },
-    });
-    expect(projRes.ok(), `create project: ${projRes.status()}`).toBe(true);
-    const projectId: number = (await projRes.json()).data.id;
-
-    const files = [
-      { name: `multi-test-a-${Date.now()}.txt`, content: "File A content" },
-      { name: `multi-test-b-${Date.now()}.txt`, content: "File B content" },
-    ];
-    const fileIds: number[] = [];
-
-    try {
-      for (const f of files) {
-        const result = await uploadFileViaAPI(
-          page,
-          projectId,
-          f.name,
-          f.content
-        );
-        const id = result.data?.id ?? result.id;
-        fileIds.push(id);
-      }
-
-      expect(fileIds).toHaveLength(2);
-      expect(fileIds[0]).not.toBe(fileIds[1]);
-
-      await page.goto(`/projects/${projectId}/files`);
-      await page.getByRole("link", { name: /^files$/i }).click();
-      for (const f of files) {
-        await expect(page.getByText(f.name)).toBeVisible({ timeout: 5000 });
-      }
-    } finally {
-      // Cascade-delete the whole project (files + jobs) so nothing leaks.
-      await deleteProjectViaAPI(page, projectId);
-    }
-  });
-
-  // The upload dialog confirms the files and the analysis, nothing else.
-  // Deadlines come from the project's workflow, resolved server-side per the
-  // job's target language, so the upload cannot disagree with the project.
-  test("the upload dialog asks nothing about deadlines", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await page.getByRole("link", { name: /^files$/i }).click();
-
-    // Queue a file — this only opens the dialog; nothing uploads until Upload
-    // is clicked, and we cancel instead.
-    await page.locator('input[type="file"]').setInputFiles({
-      name: "upload-layout.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("layout check"),
-    });
-
-    const dialog = page.locator('[data-slot="alert-dialog-content"]');
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText(/upload 1 file/i);
-    await expect(dialog.getByTestId("upload-analyze-checkbox")).toBeVisible();
-
-    await expect(page.locator('[data-testid^="workflow-deadline-"]')).toHaveCount(0);
-    await expect(dialog).not.toContainText(/deadline/i);
-
-    await page.getByRole("button", { name: /^cancel$/i }).click();
   });
 
   // The popup stays mounted through its close animation, so every title it

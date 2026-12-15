@@ -115,7 +115,7 @@ func TestRender_UsesSansFontOnly(t *testing.T) {
 
 func TestRender_OptionalPartsOmitted(t *testing.T) {
 	out := render(t, "https://app.example.com", Content{Heading: "Hello", Body: P("x")})
-	for _, unwanted := range []string{`<a href`, `display: none`, `border-top: 1px solid #f2f4f7`, `bgcolor="#155dfc"`} {
+	for _, unwanted := range []string{`<a href`, `display: none`, `border-top: 1px solid #f2f4f7`, `bgcolor="#000000"`} {
 		if strings.Contains(out, unwanted) {
 			t.Errorf("empty content should not render %q:\n%s", unwanted, out)
 		}

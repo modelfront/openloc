@@ -1,13 +1,15 @@
-// Command cldrgen writes internal/langcode/cldr_table.go from a CLDR JSON
-// release (the cldr-<version>-json-full.zip asset of
-// github.com/unicode-org/cldr-json). The zip is read in place and never
-// committed; the table records its version and SHA-256.
+// Command cldrgen writes internal/langcode/cldr_table.go and
+// cldr_spellout_table.go from a CLDR JSON release (the
+// cldr-<version>-json-full.zip asset of github.com/unicode-org/cldr-json).
+// The zip is read in place and never committed; the tables record its
+// version and SHA-256.
 //
 //	CLDR_ZIP=/path/to/cldr-48.2.3-json-full.zip go generate ./internal/langcode
 //
-// Only languages at CLDR's "moderate" coverage or above are written, with
-// their regional locales; a locale whose data equals its parent's is left out
-// (the lookup falls back).
+// Only languages at CLDR's "moderate" coverage or above are written to
+// cldr_table.go, with their regional locales; a locale whose data equals its
+// parent's is left out (the lookup falls back). cldr_spellout_table.go has
+// every language CLDR has spell-out rules for (see spellout.go).
 package main
 
 import (
@@ -46,6 +48,7 @@ type locale struct {
 func main() {
 	zipPath := flag.String("zip", "", "path to cldr-"+version+"-json-full.zip")
 	out := flag.String("out", "cldr_table.go", "output file")
+	spelloutOut := flag.String("spellout-out", "cldr_spellout_table.go", "output file for the spelled-out numbers")
 	flag.Parse()
 	if *zipPath == "" {
 		log.Fatal("cldrgen: -zip is required (set CLDR_ZIP for go generate)")
@@ -86,6 +89,15 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("cldrgen: %d locales (%d covered) from CLDR %s", len(kept), len(resolved), version)
+
+	spelled, err := src.spellout()
+	if err != nil {
+		log.Fatalf("cldrgen: spell-out rules: %v", err)
+	}
+	if err := writeSpellout(*spelloutOut, spelled, hex.EncodeToString(sum[:])); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("cldrgen: spelled-out numbers for %d languages", len(spelled))
 }
 
 func resolveParent(code string, parents map[string]string, all map[string]locale) (locale, bool) {

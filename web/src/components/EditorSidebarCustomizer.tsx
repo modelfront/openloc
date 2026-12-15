@@ -38,7 +38,7 @@ export function EditorSidebarCustomizer({ layout, onChange }: Props) {
             variant="ghost"
             size="icon-xs"
             aria-label="Customize panel"
-            title="Customize panel"
+            tooltip="Customize panel"
             data-testid="sidebar-customize-trigger"
           />
         }
@@ -93,7 +93,7 @@ function SortableSectionRow({ id, checked, disabled, onToggle }: {
         {...attributes}
         {...listeners}
         aria-label={`Reorder ${label}`}
-        title="Drag to reorder. Keyboard: Space, arrows, Space."
+        tooltip="Drag to reorder. Keyboard: Space, arrows, Space."
         data-testid={`sidebar-section-drag-${id}`}
       />
       <CheckboxField

@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // An AI step runs by itself, so nobody can be assigned to it: assigning is a
@@ -17,7 +18,7 @@ func TestIntegrationAssignStep_AIStepRefused(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIAssignCo")
 	pm := testutil.SeedUser(t, q, tenant.ID, "pm@ai-assign.test", "pw")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@ai-assign.test", "pw", "linguist")

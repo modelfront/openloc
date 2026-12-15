@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/projectevents"
+	"openloc/internal/translationmemory"
 )
 
 // MetadataPatch is a partial update of a project's metadata, shared by
@@ -26,8 +27,6 @@ type MetadataPatch struct {
 	CustomerID *int64
 	// Deadline: "" clears, otherwise an RFC 3339 datetime.
 	Deadline *string
-	Client   *string
-	Domain   *string
 }
 
 // UpdateMetadata applies the patch and records a project.metadata_updated
@@ -44,16 +43,6 @@ func UpdateMetadata(ctx context.Context, q db.Querier, tenantID, id int64, p Met
 		params.Name = &trimmed
 	}
 	params.Description = p.Description
-	// Client / domain: "" is the documented clear; the predict and feedback
-	// metadata builders treat it like NULL.
-	if p.Client != nil {
-		trimmed := strings.TrimSpace(*p.Client)
-		params.Client = &trimmed
-	}
-	if p.Domain != nil {
-		trimmed := strings.TrimSpace(*p.Domain)
-		params.Domain = &trimmed
-	}
 
 	if p.Status != nil {
 		s := strings.TrimSpace(*p.Status)
@@ -109,6 +98,9 @@ func UpdateMetadata(ctx context.Context, q db.Querier, tenantID, id int64, p Met
 	project, err := q.UpdateProjectMetadata(ctx, params)
 	if err != nil {
 		return db.Project{}, err
+	}
+	if project.Status == db.ProjectStatusCompleted && oldProject.Status != db.ProjectStatusCompleted {
+		translationmemory.DropPendingEntries(ctx, q, tenantID, project.ID)
 	}
 
 	if changes := projectevents.Diff(projectMetaMap(oldProject), projectMetaMap(project)); changes != nil {

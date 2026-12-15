@@ -24,12 +24,15 @@ func foreignTagIssues(file db.File, sourceText string, sourceRich *string, text 
 	if !file.InlineHtml || !parser.InlineHTMLFormat(string(file.Format)) {
 		return nil
 	}
+	// Pattern chips are compared as the code the export writes for them.
+	srcRich := ptr.Deref(sourceRich)
 	source := sourceText
-	if r := ptr.Deref(sourceRich); r != "" {
-		source = parser.XLIFFInlineToHTML(r)
+	if srcRich != "" {
+		source = parser.XLIFFInlineToHTML(parser.RestorePatternChips(srcRich, srcRich))
 	}
+	translated := parser.RestorePatternChips(parser.TextFormatTranslation(text, ptr.Deref(rich), true), srcRich)
 	var issues []qa.Issue
-	for _, tag := range parser.ForeignTags(parser.TextFormatTranslation(text, ptr.Deref(rich), true), source) {
+	for _, tag := range parser.ForeignTags(translated, source) {
 		issues = append(issues, qa.Issue{
 			CheckType: SourceTagsCheckType,
 			Severity:  "error",

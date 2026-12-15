@@ -1,0 +1,48 @@
+{
+  "function": "translate",
+  "note": "A 429 is a rate limit, with the vendor's Retry-After and the module's message.",
+  "input": {
+    "context": {
+      "source_lang": "en",
+      "target_lang": "de",
+      "settings": {
+        "base_url": "https://mt.example.com"
+      }
+    },
+    "format": "plain",
+    "texts": [
+      "Hello"
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://mt.example.com/translate",
+        "headers": {
+          "authorization": "Bearer {{secret.token}}",
+          "content-type": "application/json"
+        },
+        "body": {
+          "texts": [
+            "Hello"
+          ],
+          "source": "en",
+          "target": "de",
+          "format": "plain"
+        }
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "retry-after": "7"
+        }
+      }
+    }
+  ],
+  "error": {
+    "kind": "rate_limit",
+    "retry_after_seconds": 7,
+    "message": "rate limited"
+  }
+}

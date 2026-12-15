@@ -5,18 +5,22 @@
 // steps (ProjectWorkflowSteps): the steps its jobs have reached are locked,
 // the rest can change, and each step's deadline sits at the right of its row. A template's steps come from the library and
 // change only by picking another workflow; a template also gets the mode
-// toggle. A created Raw MT project keeps the built-in step, read-only — the
-// server refuses the switch after setup.
+// toggle. A created Raw MT/AI project keeps the built-in step, read-only — the
+// server refuses the switch after setup. `readOnly` shows a project's workflow
+// and steps with no control and no org list read: a portal customer's view,
+// with names from the project settings. On a template it shows the mode and
+// steps locked: the portal's Setups settings.
 import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { listWorkflows, type WorkflowPreview } from '../../api'
+import { listWorkflows, type RouterEngine, type WorkflowPreview } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { workflowMode } from '../../lib/workflow-steps'
 import type { WorkflowStep } from '../WorkflowStepsEditor'
 import { ProjectWorkflowSteps } from './ProjectWorkflowSteps'
 import { WorkflowPicker } from './WorkflowPicker'
-import { WorkflowStepChips } from './WorkflowStepChips'
+import { WorkflowStepChips, type StepNames } from './WorkflowStepChips'
+import { WorkflowStepsWithDeadlines } from './WorkflowDeadlines'
 import { PretranslateWorkflowIcon, WorkflowModeToggle } from './WorkflowModeToggle'
 import { MTRouterLink, RawMTPane } from './RawMTPane'
 import { errorText } from '@/lib/error-text'
@@ -33,10 +37,13 @@ interface Props {
   targetLangs?: string[]
   /** The MT router and whether MT runs on upload, for the Pre-translation row. */
   mtRouterName?: string | null
+  /** The MT router's engines, for their logos; left out where the viewer may not list routers. */
+  mtRouterEngines?: RouterEngine[]
   mtOnUpload?: boolean
   /** Takes the user to the MT router picker (it is on the Settings tab). */
   onPickRouter?: () => void
-  onApplyWorkflow: (workflowId: number) => Promise<void>
+  /** Absent only with `readOnly`. */
+  onApplyWorkflow?: (workflowId: number) => Promise<void>
   /** A project's step writes: the save, its preview and a re-read after a
    *  refused one. Absent for a template. */
   onSaveSteps?: (steps: WorkflowStep[]) => Promise<void>
@@ -44,17 +51,21 @@ interface Props {
   onRefresh?: () => void
   /** Extra sentence in the "use this workflow" confirmation — projects mention in-flight jobs. */
   applyWarning?: string
+  /** Shows the workflow without controls; names come from `names`. */
+  readOnly?: boolean
+  names?: StepNames
 }
 
 export function WorkflowTab({
   steps, workflowId, workflowName, workflowEdited, sourceLang, targetLangs, onApplyWorkflow, onSaveSteps, onPreviewSteps, onRefresh,
-  applyWarning, mtRouterName, mtOnUpload, onPickRouter,
+  applyWarning, mtRouterName, mtRouterEngines, mtOnUpload, onPickRouter, readOnly = false, names,
 }: Props) {
-  const { data: workflows } = useQuery({ queryKey: queryKeys.workflows.all, queryFn: listWorkflows })
+  const { data: workflows } = useQuery({ queryKey: queryKeys.workflows.all, queryFn: listWorkflows, enabled: !readOnly })
   const isProject = !!sourceLang
   const [stepsDraftOpen, setStepsDraftOpen] = useState(false)
 
   const applyWorkflow = async (id: number) => {
+    if (!onApplyWorkflow) return
     try {
       await onApplyWorkflow(id)
       toast.success('Workflow applied')
@@ -74,15 +85,18 @@ export function WorkflowTab({
       confirmApply
       applyWarning={applyWarning}
       onApply={applyWorkflow}
+      locked={readOnly}
     />
   )
   // Without a router nothing runs on upload, so there is no row to show. A
-  // created Raw MT project lists the built-in step itself, so no row either.
+  // created Raw MT/AI project lists the built-in step itself, so no row either.
   const pretranslation = mtOnUpload && mtRouterName && !rawMT
-    ? <MTRouterLink mtRouterName={mtRouterName} onPickRouter={onPickRouter} />
+    ? <MTRouterLink mtRouterName={mtRouterName} engines={mtRouterEngines} onPickRouter={onPickRouter} plain={readOnly} />
     : undefined
-  const editable = isProject && !rawMT && onSaveSteps && onPreviewSteps
-  const stepRows = editable ? (
+  const editable = isProject && !rawMT && !readOnly && onSaveSteps && onPreviewSteps
+  const stepRows = readOnly && isProject && !rawMT ? (
+    <WorkflowStepsWithDeadlines steps={steps} targetLanguages={targetLangs ?? []} pretranslation={pretranslation} names={names} />
+  ) : editable ? (
     <ProjectWorkflowSteps
       steps={steps}
       sourceLang={sourceLang}
@@ -94,7 +108,7 @@ export function WorkflowTab({
       onDraftOpen={setStepsDraftOpen}
     />
   ) : (
-    <WorkflowStepChips steps={steps} pretranslation={pretranslation} />
+    <WorkflowStepChips steps={steps} pretranslation={pretranslation} names={names} />
   )
 
   return (
@@ -102,7 +116,7 @@ export function WorkflowTab({
       {/* Unlike the wizard, these steps may already be in flight, so a swap is
           confirmed first. */}
       {!isProject && rawMT ? (
-        <RawMTPane mtRouterName={mtRouterName} onPickRouter={onPickRouter} heading={heading} />
+        <RawMTPane mtRouterName={mtRouterName} mtRouterEngines={mtRouterEngines} onPickRouter={onPickRouter} heading={heading} plain={readOnly} />
       ) : (
         <WorkflowPicker
           workflows={library}
@@ -112,7 +126,7 @@ export function WorkflowTab({
           disabled={stepsDraftOpen}
           disabledReason={stepsDraftOpen ? 'Save or discard your changes to the steps first.' : undefined}
           valueIcon={rawMT ? <PretranslateWorkflowIcon /> : undefined}
-          locked={rawMT}
+          locked={rawMT || readOnly}
           heading={heading}
           entity={isProject ? 'project' : 'template'}
           confirmApply

@@ -1,14 +1,13 @@
 import { useEffect } from 'react'
-import { useForm } from 'react-hook-form'
+import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import type { AIProviderId, AIConnection, AIConnectionInput, AIVendorExtension } from '../../api'
+import type { AIProviderId, AIConnection, AIConnectionInput, AIVendorStatus } from '../../api'
 import { Button, NOTHING_CHANGED_REASON } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Combobox } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
-import { extensionSetting } from './vendor-catalog'
-import { listRowClass } from '@/components/list/list-row'
-import { cn } from '@/lib/utils'
+import { endpointChoices, requiresEndpoint, vendorSetting } from './vendor-catalog'
 
 // Per-provider hint for the endpoint field. The field is GENERIC — any
 // API-compatible endpoint (a cloud resource, a gateway, a proxy, a self-hosted
@@ -19,11 +18,19 @@ import { cn } from '@/lib/utils'
 const BASE_URL_HINT: Record<string, { placeholder: string; help: string }> = {
   openai: {
     placeholder: 'https://api.openai.com',
-    help: 'Leave blank for OpenAI. Set it to use any OpenAI-compatible endpoint — an Azure OpenAI resource, a gateway or a proxy. The model you pick must match the name deployed there.',
+    help: 'Leave blank for OpenAI. Set it to use any OpenAI-compatible endpoint, such as a gateway or a proxy. For an Azure OpenAI resource, use Microsoft Azure instead.',
+  },
+  azure: {
+    placeholder: 'https://your-resource.openai.azure.com',
+    help: 'Required. Paste the endpoint of your Azure OpenAI or Azure AI Foundry resource, then add its key and list its deployments.',
   },
   claude: {
     placeholder: 'https://api.anthropic.com',
     help: 'Leave blank for Anthropic. Set it to use an Anthropic-compatible endpoint, such as a gateway or proxy.',
+  },
+  gemini: {
+    placeholder: 'https://generativelanguage.googleapis.com',
+    help: 'Leave blank for the Gemini API, which takes a key from Google AI Studio. Set it to use a gateway or a proxy.',
   },
   deepl: {
     placeholder: 'https://api.deepl.com',
@@ -50,21 +57,21 @@ const BASE_URL_HINT: Record<string, { placeholder: string; help: string }> = {
 // What remains is one always-visible Update, which saves the endpoint. Enter in
 // the field submits it, since a single-field form with one action should not
 // need the mouse.
-export function ConnectionForm({ provider, extension, initial, onSubmit, isPending }: {
+export function ConnectionForm({ provider, vendor, initial, onSubmit, isPending }: {
   /** Comes from the tile that was clicked — never asked for, never editable. */
   provider: AIProviderId
-  /** An extension's manifest names the field and may give a default. */
-  extension?: AIVendorExtension
+  /** The integration's manifest names the field and may give a default. */
+  vendor?: Pick<AIVendorStatus, 'settings'>
   initial?: AIConnection
   onSubmit: (input: AIConnectionInput) => void
   isPending: boolean
 }) {
   const schema = z.object({ base_url: z.string() })
-  const extSetting = extensionSetting(extension, 'base_url')
-  // An extension's endpoint starts at its manifest default; a blank one
+  const extSetting = vendorSetting(vendor, 'base_url')
+  // The endpoint starts at its manifest default; a blank one
   // falls back to that default anyway.
   const savedBaseURL = initial?.base_url || extSetting?.default || ''
-  const { register, handleSubmit, reset, formState: { isDirty } } = useForm<z.infer<typeof schema>>({
+  const { register, control, handleSubmit, reset, formState: { isDirty } } = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
     defaultValues: { base_url: savedBaseURL },
   })
@@ -73,6 +80,8 @@ export function ConnectionForm({ provider, extension, initial, onSubmit, isPendi
   // A saved connection has nothing to update until the field changes.
   const unchanged = !!initial && !isDirty
   const hint = BASE_URL_HINT[provider] ?? { placeholder: extSetting?.default || 'https://…', help: '' }
+  // Langdock's endpoint is one of its regions: picked, never typed.
+  const choices = endpointChoices(provider)
 
   // `name` is deliberately absent from the payload. Blank means "keep the
   // stored name" on update and "use the provider's display name" on create, both
@@ -99,11 +108,36 @@ export function ConnectionForm({ provider, extension, initial, onSubmit, isPendi
           again. A button that only ever means "put this back how it was" earns
           less than the space it costs when the toggle is right there. */}
       <div className="flex items-end gap-1.5">
-        <FormField label={extSetting?.label || 'Custom endpoint'} className="flex-1">
-          <Input {...register('base_url')} placeholder={hint.placeholder} autoComplete="off" data-testid="ai-connection-base-url" />
+        <FormField
+          label={choices ? 'Region' : extSetting?.label || 'Endpoint'}
+          required={requiresEndpoint(provider)}
+          // min-w-0: the field gives way on a narrow screen, so Update stays inside the panel.
+          className="min-w-0 flex-1"
+        >
+          {choices ? (
+            <Controller
+              control={control}
+              name="base_url"
+              render={({ field }) => (
+                <Combobox
+                  value={field.value}
+                  onChange={field.onChange}
+                  options={choices}
+                  searchable={false}
+                  placeholder="Choose a region"
+                  aria-label="Region"
+                  className="w-full"
+                  data-testid="ai-connection-region"
+                />
+              )}
+            />
+          ) : (
+            <Input {...register('base_url')} placeholder={hint.placeholder} autoComplete="off" data-testid="ai-connection-base-url" />
+          )}
         </FormField>
         <Button
           type="submit"
+          variant="outline"
           size="sm"
           className="h-input"
           disabled={isPending || unchanged}
@@ -115,24 +149,5 @@ export function ConnectionForm({ provider, extension, initial, onSubmit, isPendi
       </div>
       {hint.help && <p className="text-xs text-muted-foreground">{hint.help}</p>}
     </form>
-  )
-}
-
-// The panel for a built-in provider. No endpoint field, no keys list, no Add
-// button — the deployment supplies the credential, so there is nothing here a
-// user could change, and offering an empty form would imply otherwise.
-export function BuiltInVendorNote({ name }: { name: string }) {
-  return (
-    <div className="space-y-1" data-testid="ai-builtin-note">
-      <span className="block text-xs font-medium uppercase tracking-wide text-muted-foreground">Keys</span>
-      <div className={cn(listRowClass, 'cursor-default')}>
-        <span className="flex min-w-0 items-center gap-2 truncate">
-          <span className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">No key required</span>
-          <span className="truncate text-xs text-muted-foreground">
-            built in — {name} is configured by this deployment
-          </span>
-        </span>
-      </div>
-    </div>
   )
 }

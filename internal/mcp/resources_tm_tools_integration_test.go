@@ -15,6 +15,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // resourcesFixture is the standard two-tenant fixture on a router that keeps
@@ -31,7 +32,7 @@ func newResourcesFixture(t *testing.T) *resourcesFixture {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 	store := file.NewMemoryStore()
-	srv := httptest.NewServer(testutil.NewTestRouterWithStorage(pool, nil, store))
+	srv := httptest.NewServer(apptest.NewTestRouterWithStorage(pool, nil, store))
 	t.Cleanup(srv.Close)
 
 	f := &fixture{q: q, url: srv.URL}
@@ -246,6 +247,46 @@ const twoUnitTMX = `<?xml version="1.0" encoding="UTF-8"?>
     <tu tuid="2"><tuv xml:lang="en"><seg>Thank you</seg></tuv><tuv xml:lang="de"><seg>Danke</seg></tuv></tu>
   </body>
 </tmx>`
+
+// An XLIFF attachment imports through the same tool: units picks which units
+// go in, under the file's language pair, and an unknown value is refused.
+func TestIntegrationMCPImportXLIFF(t *testing.T) {
+	rf := newResourcesFixture(t)
+	s := connect(t, rf.url, writeToken(t, rf.fixture, rf.tenantA.ID, rf.pmA.ID))
+	tm := testutil.SeedTMWithLangs(t, rf.q, rf.tenantA.ID, "XLIFF target", "en", []string{"de"})
+	const xliff = `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="a.txt" source-language="en" target-language="de" datatype="plaintext"><body>
+    <trans-unit id="1"><source>Good morning</source><target state="final">Guten Morgen</target></trans-unit>
+    <trans-unit id="2"><source>Thank you</source><target state="new">Danke</target></trans-unit>
+  </body></file>
+</xliff>`
+
+	bad := rf.stageUpload(t, rf.tenantA.ID, rf.pmA.ID, "done.xlf", xliff)
+	if isErr, text := callTool(t, s, "openloc_import_tmx", map[string]any{"tm_id": tm.ID, "upload_id": bad, "units": "some"}, nil); !isErr || !strings.Contains(text, "units must be") {
+		t.Errorf("unknown units should be refused, got isErr=%v %q", isErr, text)
+	}
+
+	upload := rf.stageUpload(t, rf.tenantA.ID, rf.pmA.ID, "done.xlf", xliff)
+	if isErr, text := callTool(t, s, "openloc_import_tmx", map[string]any{"tm_id": tm.ID, "upload_id": upload, "units": "all"}, nil); isErr {
+		t.Fatalf("import_tmx: %s", text)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var n int64
+	for time.Now().Before(deadline) {
+		var err error
+		if n, err = rf.q.CountTMEntries(context.Background(), db.CountTMEntriesParams{TmID: tm.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if n == 2 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if n != 2 {
+		t.Errorf("TM holds %d entries, want both units", n)
+	}
+}
 
 func TestIntegrationMCPImportTMX(t *testing.T) {
 	rf := newResourcesFixture(t)

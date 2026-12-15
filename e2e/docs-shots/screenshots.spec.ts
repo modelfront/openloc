@@ -205,11 +205,24 @@ test.describe("documentation screenshots", () => {
     await expect(page.getByTestId("terminology-section").getByText("free cancellation")).toBeVisible();
     await expect(sidebar.getByTestId("qa-finding-row").first()).toBeVisible();
     await expect(sidebar.getByTestId("mt-suggestion")).toBeVisible();
+    // The seed gives this string a key and two developer notes.
+    await expect(sidebar.getByTestId("context-section").getByText("offer.cancellation.free_until")).toBeVisible();
     // History opens with the sidebar, so the shot needs no interaction — just
     // wait for the rows. This segment's memory match is its one event.
     const history = page.getByTestId("segment-history-section");
     await expect(history.getByTestId("segment-history-row")).toHaveCount(1);
+    // The sidebar's sections scroll inside their own box, so the shot shows
+    // only what fits the viewport. The viewport grows by that box's overflow,
+    // so every section down to Comments, which the help pages' alt text names,
+    // is in the shot with no empty space under it.
+    const viewport = page.viewportSize()!;
+    const overflow = await sidebar.evaluate(el =>
+      Math.max(0, ...Array.from(el.children, c => c.scrollHeight - c.clientHeight)));
+    await page.setViewportSize({ width: viewport.width, height: viewport.height + overflow });
+    await expect(sidebar.getByTestId("qa-finding-row").first()).toBeInViewport();
+    await expect(sidebar.getByTestId("comment-input")).toBeInViewport();
     await shootElement(page, '[data-testid="editor-sidebar"]', "editor-sidebar", 0);
+    await page.setViewportSize(viewport);
 
     // Terminology in the editor: "Find your next getaway." hits the glossary
     // term getaway → Kurzurlaub, so the source shows the highlight and the
@@ -224,11 +237,13 @@ test.describe("documentation screenshots", () => {
     // not nth(): the grid is virtualized, so nth() counts rendered rows. Opened
     // from its source text, since a click on the row itself does not open it
     // here. The previous segment also has two rows, so the wait is on the
-    // marks, which only this segment's rows carry.
+    // marks, which only this segment's rows carry: a removed run is drawn as a
+    // ghost ([data-ghost]); "haben" is a word the APE rewrite added. Not hovered:
+    // the tooltip would end up in the shot.
     await page.locator('[data-segment-idx="15"]').getByText("We sent the details to {email}.").click();
     await expect(history.getByTestId("segment-history-row")).toHaveCount(2);
-    await expect(history.locator('[title="Removed"]').first()).toBeVisible();
-    await expect(history.locator('[title="Added"]').first()).toBeVisible();
+    await expect(history.locator("[data-ghost]").first()).toBeVisible();
+    await expect(history.getByText("haben", { exact: true })).toBeVisible();
     await shootElement(page, '[data-testid="segment-history-section"]', "segment-history", 0);
   });
 
@@ -267,8 +282,8 @@ test.describe("documentation screenshots", () => {
 
   test("mt-routers", async ({ page }) => {
     await page.goto("/mt");
-    // The seeded router defaults to the base seed's LibreTranslate engine; the
-    // page's first tab is the routers list.
+    // The seeded router defaults to the base seed's Mock engine; the page's
+    // first tab is the routers list.
     await expect(page.getByText("Default MT router")).toBeVisible();
     await shootElement(page, '[data-testid="mt-routers-section"]', "mt-routers");
   });
@@ -319,14 +334,14 @@ test.describe("documentation screenshots", () => {
     await shootElement(page, '[data-slot="tooltip-content"]', "qa-finding-tooltip");
   });
 
-  // Expanded, not collapsed: the open row shows the page AND the rules editor
-  // in one shot.
+  // The profile's own page: its name and its checks in their groups.
   test("qa-profile-rules", async ({ page }) => {
     await page.goto("/quality");
     await expect(page.getByRole("heading", { name: /qa profiles/i })).toBeVisible();
     await page.getByText("Marketing QA").click();
-    await expect(page.getByText("Empty target")).toBeVisible();
-    await expect(page.getByText("Number consistency")).toBeVisible();
+    await expect(page).toHaveURL(/\/quality\/\d+$/);
+    await expect(page.getByTestId("qa-group-completeness").getByText("Empty target")).toBeVisible();
+    await expect(page.getByTestId("qa-group-numbers").getByTestId("qa-rule-number_consistency")).toBeVisible();
     await shoot(page, "qa-profile-rules");
   });
 

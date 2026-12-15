@@ -12,19 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"openloc/internal/ai"
+	"openloc/internal/analysis"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
-	"openloc/internal/issues"
 	"openloc/internal/langcode"
-	"openloc/internal/llmdebug"
+	"openloc/internal/llmlog"
 	"openloc/internal/mtengine"
 	"openloc/internal/productdocs"
 	"openloc/internal/ptr"
 	"openloc/internal/qa"
-	"openloc/internal/segmentedit"
+	"openloc/internal/segnum"
+	"openloc/internal/segtarget"
 	"openloc/internal/stepround"
+	"openloc/internal/tasklist"
 	"openloc/internal/terminology"
+	"openloc/internal/tracker"
+	"openloc/internal/translationmemory"
+	"openloc/internal/vendorwork"
+	"openloc/internal/workflow"
 )
 
 // directBackend serves MCP tools from in-process queries.
@@ -78,19 +84,27 @@ type directBackend struct {
 	// insight carries what the analysis and invite tools need beyond the
 	// Querier; see WithInsightDeps.
 	insight InsightDeps
-	// issues files issue reports (WireIssues). Optional: the report tool
-	// answers that the server takes no reports when it is nil.
-	issues *issues.Service
+	// portal translates texts for openloc_translate_text (WirePortal).
+	// Optional: the tool answers that the portal is not available without it.
+	portal PortalServices
+	// tracker takes issue reports (WireTracker). Optional: the issue tools
+	// answer that the server takes no reports when it is nil.
+	tracker *tracker.Service
+	// operators are the platform operators' emails (WireOperators).
+	operators auth.EmailSet
 	// jobOps are the REST handlers' job/workflow/segment services (WireJobOps).
 	// Optional: those tools answer with a model-visible error when it is nil.
 	jobOps *JobOpsServices
-	// dec resolves a vendor token's key, which MT router validation needs to
-	// read a provider engine's catalog. Optional: without it a router saves
-	// without the language check, same as an engine whose key is unreadable.
-	dec mtengine.Decryptor
+	// vendorWork is a vendor org's side of its client's work (WireVendorWork).
+	// Optional: those tools answer with a model-visible error when it is nil.
+	vendorWork *vendorwork.Service
+	// mtLangs reads MT engines' language lists, for the language tools and
+	// router validation. The zero value reads none: a router saves without
+	// the language check, same as an engine whose key is unreadable.
+	mtLangs mtengine.Languages
 	// llmLog is the captured AI provider calls (WireLLMLog). Optional: the log
-	// tools answer that there is no log when it is nil.
-	llmLog llmdebug.Snapshotter
+	// tools answer that there is no log when it is nil or has no log.
+	llmLog *llmlog.Service
 }
 
 // NewDirectBackend builds the in-process Backend implementation.
@@ -101,8 +115,8 @@ func NewDirectBackend(q db.Querier) Backend {
 // NewDirectBackendWithPool is NewDirectBackend plus transaction support for
 // the creation tools, the QA runs, and the documentation
 // index for the docs tools. Production wiring uses this.
-func NewDirectBackendWithPool(q db.Querier, pool *pgxpool.Pool, docs *productdocs.Index, catalog *ai.Catalog, dec mtengine.Decryptor, storage file.BlobStore) Backend {
-	return &directBackend{q: q, pool: pool, docs: docs, qaSvc: qa.NewServiceWithPool(q, pool), catalog: catalog, dec: dec, storage: storage}
+func NewDirectBackendWithPool(q db.Querier, pool *pgxpool.Pool, docs *productdocs.Index, catalog *ai.Catalog, mtLangs mtengine.Languages, storage file.BlobStore) Backend {
+	return &directBackend{q: q, pool: pool, docs: docs, qaSvc: qa.NewServiceWithPool(q, pool), catalog: catalog, mtLangs: mtLangs, storage: storage}
 }
 
 // errNotFound is the backend's "no such resource in your tenant" signal. It is
@@ -212,6 +226,7 @@ func (b *directBackend) GetJob(ctx context.Context, in GetJobIn) (JobDetail, err
 	if err != nil {
 		return JobDetail{}, err
 	}
+	deadline, _ := workflow.DueDateViewerFrom(ctx).DueDates(j.StepVendorTenantID, j.StepDeadline, j.StepVendorDeadline)
 	return JobDetail{
 		JobSummary: JobSummary{
 			ID:              j.JobID,
@@ -229,7 +244,7 @@ func (b *directBackend) GetJob(ctx context.Context, in GetJobIn) (JobDetail, err
 			MTSkipReason:    ptr.Deref(j.MtSkipReason),
 			// The job's own deadline — its active step's, NOT the
 			// project's; see JobDetail.ProjectDeadline.
-			Deadline: tsString(j.StepDeadline),
+			Deadline: tsString(deadline),
 			Steps:    steps[j.JobID],
 		},
 		SourceLanguage:  j.SourceLanguage,
@@ -239,54 +254,40 @@ func (b *directBackend) GetJob(ctx context.Context, in GetJobIn) (JobDetail, err
 }
 
 func (b *directBackend) GetJobLeverage(ctx context.Context, in GetJobIn) (Leverage, error) {
-	// Tenant check first; the two leverage queries below take a bare jobID.
+	// Tenant check first; LoadJobLeverage takes a checked job.
 	j, err := b.job(ctx, in.JobID)
 	if err != nil {
 		return Leverage{}, err
 	}
-	bands, err := b.q.GetSavedAnalysisBands(ctx, j.JobID)
+	tenantID, _ := scope(ctx)
+	lev, err := analysis.LoadJobLeverage(ctx, b.q, tenantID, j.ProjectID, j.JobID, j.TargetLanguage)
 	if err != nil {
-		return Leverage{}, fmt.Errorf("get leverage bands: %w", err)
-	}
-	needsReview, err := b.q.GetJobLeverageNeedsReview(ctx, j.JobID)
-	if err != nil {
-		return Leverage{}, fmt.Errorf("get leverage needs-review: %w", err)
+		return Leverage{}, err
 	}
 
-	// Collapse the (band, is_auto_approved) grouping the storage layer uses into
-	// per-band totals — the auto-approved split isn't actionable for a model.
-	totals := map[string]*LeverageBand{}
-	order := make([]string, 0, len(bands))
-	for _, row := range bands {
-		agg, ok := totals[row.Band]
-		if !ok {
-			agg = &LeverageBand{Band: row.Band}
-			totals[row.Band] = agg
-			order = append(order, row.Band)
+	// Per-band totals only: the auto-approved split isn't actionable for a
+	// model. Bands with no segments are left out.
+	type namedBand struct {
+		name string
+		band analysis.LeverageBand
+	}
+	named := []namedBand{{"tm_101", lev.Tm101}, {"tm_100", lev.Tm100}}
+	for _, f := range lev.Fuzzy {
+		named = append(named, namedBand{fmt.Sprintf("fuzzy_%d_%d", f.Min, f.Max), f.LeverageBand})
+	}
+	named = append(named, namedBand{"new", lev.New})
+
+	out := Leverage{JobID: j.JobID, Bands: []LeverageBand{}}
+	for _, n := range named {
+		// The model only needs the total volume still awaiting review.
+		out.NeedsReviewWords += n.band.WordsNeedsReview
+		out.TotalSegments += n.band.Segments
+		out.TotalWords += n.band.Words
+		if n.band.Segments > 0 {
+			out.Bands = append(out.Bands, LeverageBand{Band: n.name, Segments: n.band.Segments, Words: n.band.Words})
 		}
-		agg.Segments += row.Segments
-		agg.Words += row.Words
 	}
-	out := make([]LeverageBand, 0, len(order))
-	var totalSegments, totalWords int32
-	for _, band := range order {
-		out = append(out, *totals[band])
-		totalSegments += totals[band].Segments
-		totalWords += totals[band].Words
-	}
-	// GetJobLeverageNeedsReview returns one row per band; the model only needs
-	// the total volume still awaiting review, so sum across bands.
-	var needsReviewWords int32
-	for _, row := range needsReview {
-		needsReviewWords += row.Words
-	}
-	return Leverage{
-		JobID:            j.JobID,
-		Bands:            out,
-		NeedsReviewWords: needsReviewWords,
-		TotalSegments:    totalSegments,
-		TotalWords:       totalWords,
-	}, nil
+	return out, nil
 }
 
 // --- Segments ---------------------------------------------------------------
@@ -337,16 +338,19 @@ func (b *directBackend) ListSegments(ctx context.Context, in ListSegmentsIn) (Se
 	page := SegmentPage{Segments: make([]Segment, 0, len(rows)), Total: total}
 	for _, r := range rows {
 		seg := Segment{
-			TranslationID: r.TranslationID,
-			SegmentID:     r.SegmentID,
-			Position:      r.Position,
-			SubPosition:   r.SubPosition,
-			Number:        segmentedit.Number(r.Position, r.SubPosition),
-			SourceText:    r.SourceText,
-			TargetText:    ptr.Deref(r.TargetText),
-			Status:        string(r.Status),
-			TMMatch:       r.TmMatchPercent,
-			UpdatedAt:     tsVersion(r.UpdatedAt),
+			TranslationID:  r.TranslationID,
+			SegmentID:      r.SegmentID,
+			Position:       r.Position,
+			SubPosition:    r.SubPosition,
+			Number:         segnum.Label(r.Position, r.SubPosition),
+			SourceText:     r.SourceText,
+			SourceRichText: ptr.Deref(r.SourceRichText),
+			TargetText:     ptr.Deref(r.TargetText),
+			TargetRichText: ptr.Deref(r.TargetRichText),
+			HasTarget:      segtarget.Has(r.TargetText),
+			Status:         string(r.Status),
+			TMMatch:        r.TmMatchPercent,
+			UpdatedAt:      tsVersion(r.UpdatedAt),
 		}
 		if r.Origin.Valid {
 			seg.Origin = string(r.Origin.TranslationOrigin)
@@ -393,19 +397,24 @@ func (b *directBackend) SearchTM(ctx context.Context, in SearchTMIn) (TMHitList,
 		SourceLanguage:    srcLang,
 		TargetLanguage:    langcode.Normalize(in.TargetLanguage),
 		Query:             &query,
+		WholeWord:         in.WholeWord,
+		WordPattern:       translationmemory.WholeWordPattern(query),
 		EntryLimit:        int32(clampLimit(in.Limit)),
+		ProjectID:         &p.ID,
 	})
 	if err != nil {
 		return TMHitList{}, fmt.Errorf("search tm: %w", err)
 	}
 	out := make([]TMHit, 0, len(rows))
-	for _, r := range rows {
+	for _, r := range translationmemory.ConcordanceInProjectDirection(rows) {
 		out = append(out, TMHit{
 			EntryID:        r.ID,
 			SourceText:     r.SourceText,
 			TargetText:     r.TargetText,
 			SourceLanguage: r.SourceLanguage,
 			TargetLanguage: r.TargetLanguage,
+			Pending:        r.Status == db.TmEntryStatusPending,
+			Reversed:       r.Reversed,
 		})
 	}
 	return TMHitList{Matches: out, Count: len(out)}, nil
@@ -423,7 +432,7 @@ func (b *directBackend) LookupTerm(ctx context.Context, in LookupTermIn) (TermHi
 	// Reuse the CAT editor's tokenizer rather than reimplementing it — a second
 	// tokenizer would silently disagree with the editor's sidebar about which
 	// terms apply to a segment.
-	tokens := terminology.TokenizeSourceText(in.SourceText, 4)
+	tokens := terminology.TokenizeSourceText(ctx, in.SourceText, terminology.MaxTermWords)
 	rows, err := b.q.LookupSettingsTermsByTokens(ctx, db.LookupSettingsTermsByTokensParams{
 		SettingsProfileID: p.SettingsProfileID,
 		SourceLanguage:    srcLang,
@@ -568,7 +577,7 @@ func (b *directBackend) GetQAReport(ctx context.Context, in GetJobIn) (QAReport,
 			Severity:        r.Severity,
 			Message:         r.Message,
 			Ignored:         r.Ignored,
-			IgnoredBy:       ptr.Deref(r.IgnoredByName),
+			IgnoredBy:       ptr.Deref(auth.ShownName(r.IgnoredByName, r.IgnoredByVendorName)),
 			IgnoredAt:       tsString(r.IgnoredAt),
 		})
 	}
@@ -609,7 +618,7 @@ func (b *directBackend) RunQA(ctx context.Context, in GetJobIn) (RunQAResult, er
 		return RunQAResult{}, err
 	}
 	tenantID, _ := scope(ctx)
-	run, err := b.qaSvc.RunAndPersistJob(ctx, j.JobID, tenantID)
+	run, err := b.qaSvc.RunAndPersistJob(ctx, j.JobID, tenantID, nil)
 	if err != nil {
 		if errors.Is(err, qa.ErrNoQAProfile) {
 			return RunQAResult{}, invalidf(
@@ -660,7 +669,7 @@ func (b *directBackend) IgnoreQAFinding(ctx context.Context, in IgnoreQAFindingI
 			Severity:      r.Severity,
 			Message:       r.Message,
 			Ignored:       r.Ignored,
-			IgnoredBy:     ptr.Deref(r.IgnoredByName),
+			IgnoredBy:     ptr.Deref(auth.ShownName(r.IgnoredByName, r.IgnoredByVendorName)),
 			IgnoredAt:     tsString(r.IgnoredAt),
 		})
 	}
@@ -670,30 +679,40 @@ func (b *directBackend) IgnoreQAFinding(ctx context.Context, in IgnoreQAFindingI
 // --- Tasks ------------------------------------------------------------------
 
 func (b *directBackend) ListMyTasks(ctx context.Context, in ListMyTasksIn) (TaskList, error) {
+	if _, vendor := auth.VendorOrgFromContext(ctx); vendor {
+		return b.listVendorTasks(ctx, in)
+	}
 	tenantID, userID := scope(ctx)
 	// Scoped by BOTH tenant and user: this is "my work", and a linguist must
 	// never see another linguist's assignments through it.
-	rows, err := b.q.ListTasksFiltered(ctx, db.ListTasksFilteredParams{
+	if b.pool == nil {
+		return TaskList{}, invalidf("list_my_tasks is unavailable on this server")
+	}
+	rows, _, err := tasklist.List(ctx, b.pool, tasklist.Params{
 		TenantID:   tenantID,
 		AssignedTo: &userID,
-		Lim:        int32(clampLimit(in.Limit)),
+		Limit:      int32(clampLimit(in.Limit)),
 	})
 	if err != nil {
-		return TaskList{}, fmt.Errorf("list tasks: %w", err)
+		return TaskList{}, err
 	}
 	out := make([]TaskSummary, 0, len(rows))
 	for _, t := range rows {
 		out = append(out, TaskSummary{
-			JobID:           t.ID,
-			ProjectName:     t.ProjectName,
-			StepName:        t.StepName,
-			FileName:        t.FileName,
-			TargetLanguage:  t.TargetLanguage,
-			Status:          t.Status,
-			WordCount:       t.WordCount,
-			TranslatedCount: ptr.Deref(t.TranslatedCount),
-			TotalCount:      ptr.Deref(t.TotalCount),
-			Deadline:        tsString(t.Deadline),
+			JobID:              t.ID,
+			ProjectName:        t.ProjectName,
+			StepName:           t.StepName,
+			FileName:           t.FileName,
+			TargetLanguage:     t.TargetLanguage,
+			Status:             t.Status,
+			WordCount:          t.WordCount,
+			TranslatedCount:    ptr.Deref(t.TranslatedCount),
+			TotalCount:         ptr.Deref(t.TotalCount),
+			Deadline:           tsString(t.Deadline),
+			FilteredViewID:     ptr.Deref(t.ViewID),
+			FilteredViewTaskID: t.ViewTaskID,
+			FilteredViewKind:   ptr.Deref(t.ViewTaskKind),
+			FilteredViewJobIDs: t.ViewJobIDs,
 		})
 	}
 	pending, err := b.q.ListMCPUpcomingSteps(ctx, db.ListMCPUpcomingStepsParams{

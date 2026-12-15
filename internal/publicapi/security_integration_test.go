@@ -21,6 +21,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // specOp is one operation of the spec.
@@ -31,7 +32,7 @@ type specOp struct {
 
 func specOps(t *testing.T) []specOp {
 	t.Helper()
-	doc := testutil.APISpec().Doc
+	doc := apptest.APISpec().Doc
 	var out []specOp
 	for _, path := range doc.Paths.InMatchingOrder() {
 		for method, op := range doc.Paths.Value(path).Operations() {
@@ -68,12 +69,22 @@ func (o specOp) handlerChecked() bool {
 // tests below comes from the gate under test and not from validation.
 func sampleBody(f *fixture, operationID string) any {
 	switch operationID {
+	case "translatePortalText":
+		return map[string]any{"text": "Gate probe.", "source": "en", "targets": []string{"de"}}
 	case "createProject":
 		return map[string]any{"name": "Gate probe", "source_language": "en", "target_languages": []string{"de"}, "workflow_id": f.ids["workflowID"]}
 	case "updateProject":
 		return map[string]any{"name": "Renamed"}
 	case "assignJob":
 		return map[string]any{"user_id": f.users["linguist"].ID}
+	case "createView":
+		return map[string]any{"task_ids": []int64{f.ids["freeTaskID"]}, "tasks": []map[string]any{{"kind": "repetitions"}}}
+	case "updateViewTask":
+		return map[string]any{"assigned_to": f.users["linguist"].ID, "deadline": nil}
+	case "answerVendorDeadline":
+		return map[string]any{"approve": false}
+	case "saveJobToTM", "saveFileToTM":
+		return map[string]any{"include_unconfirmed": true}
 	case "saveSegmentDraft":
 		return map[string]any{"text": "Hallo Welt."}
 	case "confirmSegment":
@@ -82,11 +93,13 @@ func sampleBody(f *fixture, operationID string) any {
 		return map[string]any{"offset": 5}
 	case "joinSegments":
 		return map[string]any{"segments": []map[string]any{{"id": f.ids["translationID"]}, {"id": f.ids["secondPieceID"]}}}
+	case "sendPortalDraft":
+		return map[string]any{"source": "en", "targets": []string{"de"}}
 	case "addComment":
 		return map[string]any{"content": "Looks fine."}
 	case "createTM":
 		return map[string]any{"name": "Probe memory", "source_language": "en", "target_languages": []string{"de"}}
-	case "renameTM", "updateGlossary":
+	case "renameTM", "updateGlossary", "renamePortalRequest":
 		return map[string]any{"name": "Renamed"}
 	case "createGlossary":
 		return map[string]any{"name": "Probe glossary", "source_language": "en"}
@@ -104,12 +117,14 @@ func sampleBody(f *fixture, operationID string) any {
 		return map[string]any{"value_ids": []int64{f.ids["valueID"]}}
 	case "changeMemberRole":
 		return map[string]any{"role": "project_manager"}
+	case "setMemberLimits", "setVendorOrgLimits":
+		return map[string]any{"step_definition_ids": []int64{f.ids["stepDefinitionID"]}, "domain_value_ids": []int64{}}
 	case "createInvite":
 		return map[string]any{"email": fmt.Sprintf("probe-%d@example.com", f.tenant.ID), "role": "linguist"}
 	case "createAIPrompt", "replaceAIPrompt":
 		return map[string]any{"name": "Probe prompt", "mode": "qe", "prompt_text": "Check the translation."}
 	case "createAIEngine", "replaceAIEngine":
-		return map[string]any{"name": "Probe engine", "token_id": f.ids["tokenID"], "model": testutil.MockExtensionID}
+		return map[string]any{"name": "Probe engine", "token_id": f.ids["tokenID"], "model": apptest.MockExtensionID}
 	case "createSegmentationProfile":
 		return map[string]any{"name": "Probe rules", "source_language": "en", "definition": sampleSegmentationDefinition}
 	case "replaceSegmentationProfile":
@@ -149,8 +164,19 @@ func sampleUpload(operationID string) (name, content string, ok bool) {
 		return "probe.tmx", sampleTMX, true
 	case "importGlossary":
 		return "probe.tbx", sampleTBX, true
+	case "createPortalRequest", "addPortalRequestFiles":
+		return "probe.txt", "Gate probe.\n", true
 	}
 	return "", "", false
+}
+
+// sampleUploadFields are the form fields an upload operation sends next to
+// its file.
+func sampleUploadFields(operationID string) map[string]string {
+	if operationID == "createPortalRequest" {
+		return map[string]string{"source": "en", "targets": "de"}
+	}
+	return nil
 }
 
 const sampleTBX = `<?xml version="1.0" encoding="UTF-8"?>
@@ -166,7 +192,19 @@ const sampleTBX = `<?xml version="1.0" encoding="UTF-8"?>
 // call sends the operation as the holder of key, without spec validation:
 // these probes are about the status, and the flow tests check the shapes.
 func call(f *fixture, o specOp, key string) int {
-	return send(f, o.method, f.path(o.path), o.op.OperationID, key)
+	return send(f, o.method, f.path(o.path)+sampleQuery(f, o.op.OperationID), o.op.OperationID, key)
+}
+
+// sampleQuery is the required query string of operationID, filled from the
+// fixture.
+func sampleQuery(f *fixture, operationID string) string {
+	switch operationID {
+	case "downloadPortalRequestsArchive":
+		return fmt.Sprintf("?ids=%d", f.ids["requestID"])
+	case "listAssignCandidates":
+		return fmt.Sprintf("?task_ids=%d", f.ids["stepID"])
+	}
+	return ""
 }
 
 // send is call for an explicit method and path, with operationID's sample
@@ -183,7 +221,16 @@ func send(f *fixture, method, path, operationID, key string) int {
 	if name, content, ok := sampleUpload(operationID); ok {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
-		fw, err := mw.CreateFormFile("file", name)
+		var err error
+		for k, v := range sampleUploadFields(operationID) {
+			if err == nil {
+				err = mw.WriteField(k, v)
+			}
+		}
+		fw, ferr := mw.CreateFormFile("file", name)
+		if err == nil {
+			err = ferr
+		}
 		if err == nil {
 			_, err = io.WriteString(fw, content)
 		}
@@ -215,10 +262,33 @@ func (o specOp) successCode() int {
 	return best
 }
 
+// wrote reports whether a call may have changed the fixture: a write that was
+// not refused. The role tests share one fixture per operation until then, so a
+// refused call or a read runs on the same items as the next role.
+func wrote(o specOp, code int) bool {
+	return o.method != http.MethodGet && code != http.StatusForbidden
+}
+
 // prepare makes the fixture's items usable by role for operation o: a comment
 // can only be deleted by its author, so deleteComment gets one of role's own.
-func prepare(t *testing.T, f *fixture, o specOp, role string) {
+// It reports whether it changed the fixture in a way the next role must not
+// see; the role tests then drop the fixture after the call.
+func prepare(t *testing.T, f *fixture, o specOp, role string) (changed bool) {
 	t.Helper()
+	if o.op.OperationID == "answerVendorDeadline" {
+		f.proposeVendorDeadline(t)
+		return
+	}
+	if strings.Contains(o.path, "{viewID}") {
+		f.filteredView(t)
+		return
+	}
+	if o.op.OperationID == "createView" {
+		// A task of its own, so the view the call creates leaves the
+		// fixture's task alone.
+		f.ids["freeTaskID"] = f.repeatedTask(t)
+		return
+	}
 	if o.op.OperationID == "joinSegments" {
 		// A join puts the pieces of a split back: split the fixture's segment.
 		split := f.path("/jobs/{jobID}/segments/{translationID}/split")
@@ -232,6 +302,31 @@ func prepare(t *testing.T, f *fixture, o specOp, role string) {
 			t.Fatalf("pieces after the split: %d (%v)", len(rows), err)
 		}
 		f.ids["secondPieceID"] = rows[1].TranslationID
+		return true
+	}
+	if role == "customer" && slices.Contains(o.roles(), role) && (strings.Contains(o.path, "{projectID}") || strings.Contains(o.path, "{fileID}")) {
+		// A customer reaches a project only when it is their own portal
+		// request: the operation runs on one of theirs.
+		id := f.portalRequest(t, role)
+		jobs, err := f.q.ListPortalProjectJobs(context.Background(), id)
+		if err != nil || len(jobs) == 0 {
+			t.Fatalf("the customer's request jobs: %d (%v)", len(jobs), err)
+		}
+		f.project.ID, f.file.ID = id, jobs[0].FileID
+		return true
+	}
+	if strings.Contains(o.path, "{requestID}") || o.op.OperationID == "downloadPortalRequestsArchive" {
+		// The caller's own request; a role the portal refuses cannot make
+		// one, so it is sent the owner's.
+		maker := role
+		if !slices.Contains(o.roles(), role) {
+			maker = "owner"
+		}
+		if o.op.OperationID == "sendPortalDraft" {
+			f.ids["requestID"] = f.portalDraft(t, maker)
+		} else {
+			f.ids["requestID"] = f.portalRequest(t, maker)
+		}
 		return
 	}
 	if o.op.OperationID != "deleteComment" {
@@ -243,6 +338,7 @@ func prepare(t *testing.T, f *fixture, o specOp, role string) {
 		t.Fatal(err)
 	}
 	f.ids["commentID"] = c.ID
+	return false
 }
 
 // Every route mounted under /api/v1 is in the spec, and every operation in
@@ -317,6 +413,9 @@ func TestIntegrationV1_ListsShowOnlyOwnOrganization(t *testing.T) {
 	defer cleanup()
 	victim := newFixture(t, q, router, "ListVictim")
 	attacker := newFixture(t, q, router, "ListAttacker")
+	// The portal lists only the caller's own requests: one for each owner.
+	victim.portalRequest(t, "owner")
+	attacker.portalRequest(t, "owner")
 
 	ids := func(f *fixture, o specOp, key string) map[float64]bool {
 		t.Helper()
@@ -346,8 +445,15 @@ func TestIntegrationV1_ListsShowOnlyOwnOrganization(t *testing.T) {
 
 	lists := 0
 	for _, o := range specOps(t) {
-		// Every GET without a path parameter is a list, except the spec itself.
-		if o.method != http.MethodGet || strings.Contains(o.path, "{") || o.op.OperationID == "getOpenAPISpec" {
+		// Every GET without a path parameter is a list, except the spec itself,
+		// the portal's configuration, its draft and its zip of named requests
+		// (whose ownership the portal's own tests probe) and the assign
+		// candidates, which judge named tasks (assignlimit's tests probe
+		// another org's).
+		if o.method != http.MethodGet || strings.Contains(o.path, "{") ||
+			o.op.OperationID == "getOpenAPISpec" || o.op.OperationID == "getPortalConfig" ||
+			o.op.OperationID == "getPortalDraft" ||
+			o.op.OperationID == "downloadPortalRequestsArchive" || o.op.OperationID == "listAssignCandidates" {
 			continue
 		}
 		lists++
@@ -375,7 +481,11 @@ func TestIntegrationV1_ReadOnlyKeyCannotWrite(t *testing.T) {
 
 	reads, writes := 0, 0
 	for _, o := range specOps(t) {
-		code := call(f, o, f.readKey)
+		// A key per operation: one key reading every operation would hit its
+		// rate limit.
+		readKey := testutil.SeedAPIToken(t, f.q, f.tenant.ID, f.users["owner"].ID, "read", time.Hour)
+		prepare(t, f, o, "owner")
+		code := call(f, o, readKey)
 		if o.method == http.MethodGet {
 			reads++
 			if code != o.successCode() {
@@ -384,7 +494,7 @@ func TestIntegrationV1_ReadOnlyKeyCannotWrite(t *testing.T) {
 			continue
 		}
 		writes++
-		req := httpRequest(o.method, f.path(o.path), f.readKey)
+		req := httpRequest(o.method, f.path(o.path), readKey)
 		rec := serve(router, req)
 		if rec.Code != http.StatusForbidden || errorCode(t, rec) != "read_only_key" {
 			t.Errorf("read-only key on %s = %d %s, want 403 read_only_key", o.name(), rec.Code, rec.Body.String())
@@ -406,10 +516,13 @@ func TestIntegrationV1_RolesMatchSpec(t *testing.T) {
 	n := 0
 	for _, o := range specOps(t) {
 		allowed := o.roles()
+		var f *fixture
 		for _, role := range roles {
-			n++
-			f := newFixture(t, q, router, fmt.Sprintf("Roles%d", n))
-			prepare(t, f, o, role)
+			if f == nil {
+				n++
+				f = newFixture(t, q, router, fmt.Sprintf("Roles%d", n))
+			}
+			changed := prepare(t, f, o, role)
 			code := call(f, o, f.keys[role])
 			want := o.successCode()
 			if !slices.Contains(allowed, role) || (o.handlerChecked() && role != "owner" && role != "admin") {
@@ -417,6 +530,9 @@ func TestIntegrationV1_RolesMatchSpec(t *testing.T) {
 			}
 			if code != want {
 				t.Errorf("%s as %s = %d, want %d (x-roles %v)", o.name(), role, code, want, allowed)
+			}
+			if changed || wrote(o, code) {
+				f = nil
 			}
 		}
 	}
@@ -426,21 +542,26 @@ func TestIntegrationV1_RolesMatchSpec(t *testing.T) {
 // operation must be listed (the spec itself is the only exception), so a new
 // one cannot skip the parity check.
 var appTwin = map[string]string{
-	"listProjects":       "GET /api/projects",
-	"createProject":      "POST /api/projects",
-	"getProject":         "GET /api/projects/{projectID}",
-	"updateProject":      "PATCH /api/projects/{projectID}",
-	"deleteProject":      "DELETE /api/projects/{projectID}",
-	"listProjectJobs":    "GET /api/projects/{projectID}/jobs",
-	"listFiles":          "GET /api/projects/{projectID}/files",
-	"uploadFile":         "POST /api/projects/{projectID}/files",
-	"getFile":            "GET /api/projects/{projectID}/files/{fileID}",
-	"deleteFile":         "DELETE /api/projects/{projectID}/files/{fileID}",
-	"downloadSourceFile": "GET /api/files/{fileID}/download",
-	"getJob":             "GET /api/jobs/{jobID}",
-	"deleteJob":          "DELETE /api/jobs/{jobID}",
-	"exportJob":          "GET /api/jobs/{jobID}/export",
-	"assignJob":          "POST /api/jobs/{jobID}/assign",
+	"listProjects":         "GET /api/projects",
+	"createProject":        "POST /api/projects",
+	"getProject":           "GET /api/projects/{projectID}",
+	"updateProject":        "PATCH /api/projects/{projectID}",
+	"deleteProject":        "DELETE /api/projects/{projectID}",
+	"archiveProject":       "POST /api/projects/{projectID}/archive",
+	"unarchiveProject":     "POST /api/projects/{projectID}/unarchive",
+	"listProjectJobs":      "GET /api/projects/{projectID}/jobs",
+	"listFiles":            "GET /api/projects/{projectID}/files",
+	"uploadFile":           "POST /api/projects/{projectID}/files",
+	"getFile":              "GET /api/projects/{projectID}/files/{fileID}",
+	"deleteFile":           "DELETE /api/projects/{projectID}/files/{fileID}",
+	"downloadSourceFile":   "GET /api/files/{fileID}/download",
+	"getJob":               "GET /api/jobs/{jobID}",
+	"deleteJob":            "DELETE /api/jobs/{jobID}",
+	"exportJob":            "GET /api/jobs/{jobID}/export",
+	"assignJob":            "POST /api/jobs/{jobID}/assign",
+	"answerVendorDeadline": "POST /api/jobs/{jobID}/workflow/steps/{stepID}/vendor-deadline",
+	"saveJobToTM":          "POST /api/jobs/{jobID}/save-to-tm",
+	"saveFileToTM":         "POST /api/files/{fileID}/save-to-tm",
 
 	"listSegments":     "GET /api/jobs/{jobID}/translations",
 	"saveSegmentDraft": "PUT /api/files/{fileID}/translations/{translationID}/draft",
@@ -450,6 +571,8 @@ var appTwin = map[string]string{
 	"listComments":     "GET /api/translations/{translationID}/comments",
 	"addComment":       "POST /api/translations/{translationID}/comments",
 	"deleteComment":    "DELETE /api/translations/{translationID}/comments/{commentID}",
+	"resolveComment":   "POST /api/translations/{translationID}/comments/{commentID}/resolve",
+	"reopenComment":    "POST /api/translations/{translationID}/comments/{commentID}/reopen",
 
 	"listTMs":       "GET /api/tms",
 	"createTM":      "POST /api/tms",
@@ -496,12 +619,29 @@ var appTwin = map[string]string{
 	"listProjectLabels": "GET /api/projects/{projectID}/labels",
 	"setProjectLabels":  "PUT /api/projects/{projectID}/labels",
 
-	"listMembers":      "GET /api/members",
-	"changeMemberRole": "PUT /api/members/{userID}/role",
-	"removeMember":     "DELETE /api/members/{userID}",
-	"listInvites":      "GET /api/invites",
-	"createInvite":     "POST /api/invites",
-	"revokeInvite":     "DELETE /api/invites/{inviteID}",
+	"getPortalConfig":               "GET /api/portal/config",
+	"listPortalSetups":              "GET /api/portal/setups",
+	"listPortalRequests":            "GET /api/portal/requests",
+	"createPortalRequest":           "POST /api/portal/requests",
+	"getPortalRequest":              "GET /api/portal/requests/{requestID}",
+	"renamePortalRequest":           "PATCH /api/portal/requests/{requestID}",
+	"deletePortalRequest":           "DELETE /api/portal/requests/{requestID}",
+	"translatePortalText":           "POST /api/portal/translate",
+	"downloadPortalRequest":         "GET /api/portal/requests/{requestID}/download",
+	"downloadPortalRequestsArchive": "GET /api/portal/requests/archive",
+	"getPortalDraft":                "GET /api/portal/draft",
+	"addPortalRequestFiles":         "POST /api/portal/requests/{requestID}/files",
+	"sendPortalDraft":               "POST /api/portal/requests/{requestID}/send",
+
+	"listMembers":          "GET /api/members",
+	"changeMemberRole":     "PUT /api/members/{userID}/role",
+	"removeMember":         "DELETE /api/members/{userID}",
+	"listInvites":          "GET /api/invites",
+	"createInvite":         "POST /api/invites",
+	"revokeInvite":         "DELETE /api/invites/{inviteID}",
+	"setMemberLimits":      "PUT /api/members/{userID}/limits",
+	"setVendorOrgLimits":   "PUT /api/vendor-orgs/{vendorID}/limits",
+	"listAssignCandidates": "GET /api/assign-candidates?task_ids={stepID}",
 
 	"listAIPrompts":   "GET /api/ai/prompts",
 	"createAIPrompt":  "POST /api/ai/prompts",
@@ -524,6 +664,14 @@ var appTwin = map[string]string{
 	"replaceFilterProfile":       "PUT /api/filter-profiles/{filterProfileID}",
 	"deleteFilterProfile":        "DELETE /api/filter-profiles/{filterProfileID}",
 	"setFilterProfileDefault":    "PUT /api/filter-profiles/defaults",
+
+	"listViews":        "GET /api/projects/{projectID}/views",
+	"createView":       "POST /api/projects/{projectID}/views",
+	"getView":          "GET /api/views/{viewID}",
+	"rollBackView":     "POST /api/views/{viewID}/rollback",
+	"updateViewTask":   "PATCH /api/views/{viewID}/tasks/{taskID}",
+	"completeViewTask": "POST /api/views/{viewID}/tasks/{taskID}/complete",
+	"reopenViewTask":   "POST /api/views/{viewID}/tasks/{taskID}/reopen",
 }
 
 // Every v1 route refuses exactly the roles its app twin refuses, so the two
@@ -543,18 +691,25 @@ func TestIntegrationV1_GatesMatchAppRoutes(t *testing.T) {
 			continue
 		}
 		method, appPath, _ := strings.Cut(twin, " ")
+		var f *fixture
 		for _, role := range roles {
-			n++
-			f := newFixture(t, q, router, fmt.Sprintf("Twin%d", n))
-			prepare(t, f, o, role)
+			if f == nil {
+				n++
+				f = newFixture(t, q, router, fmt.Sprintf("Twin%d", n))
+			}
+			changed := prepare(t, f, o, role)
 			appCode := send(f, method, f.fill(appPath), o.op.OperationID, f.keys[role])
 			// A twin path that does not exist (401 from an unmatched route's
 			// auth, 404, 405) would never return 403 and pass for any gate.
 			if appCode == http.StatusUnauthorized || appCode == http.StatusNotFound || appCode == http.StatusMethodNotAllowed {
 				t.Errorf("%s as %s: app twin %s = %d; the twin route is wrong", o.name(), role, twin, appCode)
+				f = nil
 				continue
 			}
 			v1Code := call(f, o, f.keys[role])
+			if changed || wrote(o, appCode) || wrote(o, v1Code) {
+				f = nil
+			}
 			if (appCode == http.StatusForbidden) != (v1Code == http.StatusForbidden) {
 				t.Errorf("%s as %s: v1 = %d, app %s = %d — the gates differ", o.name(), role, v1Code, twin, appCode)
 			}

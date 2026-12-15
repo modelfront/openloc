@@ -199,6 +199,10 @@ func expectStallRetried(t *testing.T, stall func(*testutil.StallProxy, bool)) {
 	stall(proxy, true)
 	l, h := newListener()
 	pglisten.SetConnectTimeoutForTest(l, 300*time.Millisecond)
+	// The pause between attempts doubles while the database stays silent; a
+	// short cap keeps the next attempt after it answers inside Receive's wait,
+	// however long a loaded machine takes to get there.
+	pglisten.SetRetryForTest(l, 100*time.Millisecond, 500*time.Millisecond)
 	testutil.RunListener(t, l, cfg)
 	testutil.WaitFor(t, func() bool { return proxy.Accepted() >= 1 }, "a connect attempt reaching the stalled proxy")
 	testutil.ReceiveNone(t, h.ups, "up through a stalled connection")
@@ -224,7 +228,8 @@ func TestIntegrationListener_AQuietHealthyConnectionIsKept(t *testing.T) {
 	testutil.RunListener(t, l, listenerConfig(pool))
 	testutil.Receive(t, h.ups, "connection up")
 
-	time.Sleep(time.Second)
+	// Three ping periods.
+	time.Sleep(300 * time.Millisecond)
 	testutil.ReceiveNone(t, h.downs, "the connection given up after its pings")
 	notify(t, pool, "pglisten_a", "after pings")
 	if got := testutil.Receive(t, h.notices, "a notice after several pings"); got != "after pings" {

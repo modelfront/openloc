@@ -16,7 +16,7 @@ import (
 func bilingualTarget(in ingest) (lang, warning string) {
 	hasTargets := false
 	for _, seg := range in.segments {
-		if seg.Target != "" {
+		if seg.HasTarget() {
 			hasTargets = true
 			break
 		}

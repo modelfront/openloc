@@ -63,3 +63,59 @@ describe('TerminologyList name search', () => {
     expect(screen.getByTestId('where')).toBeEmptyDOMElement()
   })
 })
+
+describe('TerminologyList language filters', () => {
+  const withLangs = (b: Bases[number], source: string, languages: string[]) =>
+    ({ ...b, source_language: source, target_languages: [], languages }) as Bases[number]
+
+  beforeEach(() => {
+    vi.mocked(listTermBases).mockResolvedValue([
+      withLangs(BASES[0], 'en', ['en', 'de']),
+      // A target from the terms, not from the declared targets.
+      withLangs(BASES[1], 'en', ['en', 'de', 'it']),
+      withLangs(BASES[2], 'fr', ['fr', 'en']),
+    ])
+  })
+
+  it('Source and Target in the starting URL apply and show as chips', async () => {
+    renderPage('/terminology?source=en&target=it')
+    await screen.findByTestId('term-base-filter-target')
+
+    expect(shownIds()).toEqual(['term-base-row-2'])
+    expect(screen.getByTestId('term-base-filter-source')).toHaveTextContent('Source:EN')
+    expect(screen.getByTestId('term-base-filter-clear')).toHaveTextContent('Clear filters (2)')
+  })
+
+  it('the filter icon offers Source and Target, and no Customer', async () => {
+    renderPage('/terminology')
+    await screen.findByText('Automotive glossary')
+
+    fireEvent.click(screen.getByTestId('term-base-filter-menu'))
+    expect(screen.getByTestId('term-base-filter-menu-option-source')).toBeInTheDocument()
+    expect(screen.getByTestId('term-base-filter-menu-option-target')).toBeInTheDocument()
+    expect(screen.queryByTestId('term-base-filter-menu-option-customer')).not.toBeInTheDocument()
+  })
+
+  it('the regex search applies to term base names', async () => {
+    renderPage('/terminology?q=%5Elegal&regex=1')
+    await waitFor(() => expect(shownIds()).toEqual(['term-base-row-2', 'term-base-row-3']))
+    expect(screen.getByTestId('term-base-filter-regex')).toHaveAttribute('aria-pressed', 'true')
+  })
+})
+
+describe('TerminologyList and filters it does not offer', () => {
+  it('a customer_id in the URL (term bases have no customer) hides nothing', async () => {
+    renderPage('/terminology?customer_id=5')
+    await screen.findByText('Automotive glossary')
+
+    expect(shownIds()).toHaveLength(3)
+  })
+
+  it('an empty list with a customer_id in the URL shows the first-run empty state', async () => {
+    vi.mocked(listTermBases).mockResolvedValue([])
+    renderPage('/terminology?customer_id=5')
+
+    expect(await screen.findByText(/No term bases yet/)).toBeInTheDocument()
+    expect(screen.queryByText('No term bases match the current filter.')).not.toBeInTheDocument()
+  })
+})

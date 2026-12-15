@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/translation"
 )
 
@@ -30,7 +31,7 @@ func newFRFixture(t *testing.T) *frFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &frFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool)}
+	f := &frFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool)}
 	f.userID, f.tenantID = registerUser(t, q, "fr-draft")
 	f.projectID = createProject(t, f.q, f.router, "FR Draft Project", f.userID, f.tenantID)
 	file := testutil.SeedFile(t, q, f.projectID, "fr.txt", db.FileFormatTxt)
@@ -76,6 +77,8 @@ type frResp struct {
 		Locked      int `json:"locked"`
 		SkippedTags int `json:"skipped_tags"`
 		Conflicts   int `json:"conflicts"`
+		Rejected    int `json:"rejected"`
+		Failed      int `json:"failed"`
 	} `json:"data"`
 }
 
@@ -205,5 +208,40 @@ func TestIntegrationFindReplace_MoreMatchesThanOneChunk(t *testing.T) {
 	}
 	if left != 0 {
 		t.Errorf("%d rows still say Hello", left)
+	}
+}
+
+// A replace that would leave no text (the whole target replaced with
+// nothing) is refused for that row, which keeps its text: the database takes
+// no '' without tags, and the request still answers 200.
+func TestIntegrationFindReplace_ReplaceToNothingKeepsText(t *testing.T) {
+	f := newFRFixture(t)
+	whole := f.row(t, f.fileID, "Hello", nil, db.TranslationStatusNeedsReview)
+	part := f.row(t, f.fileID, "Hello World", nil, db.TranslationStatusNeedsReview)
+
+	resp := f.replace(t, map[string]any{"find": "Hello", "replace": "", "case_sensitive": true})
+	if resp.Data.Segments != 1 {
+		t.Errorf("response = %+v, want only the partial match written", resp.Data)
+	}
+	if got := f.read(t, whole); got.text == nil || *got.text != "Hello" {
+		t.Errorf("whole-text match: text = %v, want Hello kept", got.text)
+	}
+	if got := f.read(t, part); got.text == nil || *got.text != " World" {
+		t.Errorf("partial match: text = %v, want \" World\"", got.text)
+	}
+}
+
+// A replacement that leaves only spaces is a replacement to nothing: the row
+// is counted as rejected, not as a failed write, and keeps its text.
+func TestIntegrationFindReplace_ReplaceToBlanksIsRejected(t *testing.T) {
+	f := newFRFixture(t)
+	id := f.row(t, f.fileID, "Hello World", nil, db.TranslationStatusNeedsReview)
+
+	resp := f.replace(t, map[string]any{"find": "Hello World", "replace": "  ", "case_sensitive": true})
+	if resp.Data.Rejected != 1 || resp.Data.Failed != 0 || resp.Data.Segments != 0 {
+		t.Errorf("response = %+v, want 1 rejected, 0 failed, nothing written", resp.Data)
+	}
+	if got := f.read(t, id); got.text == nil || *got.text != "Hello World" {
+		t.Errorf("text = %v, want Hello World kept", got.text)
 	}
 }

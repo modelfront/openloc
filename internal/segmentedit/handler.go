@@ -65,6 +65,26 @@ func (h *Handler) HandleJoin(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, res)
 }
 
+// HandleUnjoin answers POST /api/jobs/{jobID}/segments/unjoin: it undoes
+// the join that made a row, while that join is the row's last change.
+func (h *Handler) HandleUnjoin(w http.ResponseWriter, r *http.Request) {
+	job, ok := h.job(w, r)
+	if !ok {
+		return
+	}
+	var req UnjoinRequest
+	if err := httputil.Decode(r, &req); err != nil || req.TranslationID == 0 {
+		httputil.BadRequest(w, "translation_id is required")
+		return
+	}
+	ctx := r.Context()
+	res, err := h.svc.Unjoin(ctx, job, auth.TenantIDFromContext(ctx), auth.UserIDFromContext(ctx), req)
+	if httputil.ServiceError(w, err, "unjoin", "segments") {
+		return
+	}
+	httputil.Data(w, res)
+}
+
 // job resolves the route's job in the caller's tenant.
 func (h *Handler) job(w http.ResponseWriter, r *http.Request) (db.Job, bool) {
 	jobID, err := httputil.ParseID(r, "jobID")

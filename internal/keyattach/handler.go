@@ -50,26 +50,26 @@ func NewHandler(q db.Querier, pool *pgxpool.Pool, catalog *ai.Catalog) *Handler 
 }
 
 // token resolves the URL's key, tenant-scoped; a key of another vendor is a 404.
-func (h *Handler) token(w http.ResponseWriter, r *http.Request) (db.GetVendorTokenRow, int64, bool) {
+func (h *Handler) token(w http.ResponseWriter, r *http.Request) (db.GetEngineVendorTokenRow, int64, bool) {
 	tenantID := auth.TenantIDFromContext(r.Context())
 	id, err := httputil.ParseID(r, "tokenID")
 	if err != nil {
 		httputil.BadRequest(w, "invalid token ID")
-		return db.GetVendorTokenRow{}, 0, false
+		return db.GetEngineVendorTokenRow{}, 0, false
 	}
-	tok, err := h.queries.GetVendorToken(r.Context(), db.GetVendorTokenParams{ID: id, TenantID: tenantID})
+	tok, err := h.queries.GetEngineVendorToken(r.Context(), db.GetEngineVendorTokenParams{ID: id, TenantID: tenantID})
 	if err == nil && tok.Provider != chi.URLParam(r, "provider") {
 		httputil.NotFound(w, "token")
-		return db.GetVendorTokenRow{}, 0, false
+		return db.GetEngineVendorTokenRow{}, 0, false
 	}
 	if httputil.DBError(w, err, "token") {
-		return db.GetVendorTokenRow{}, 0, false
+		return db.GetEngineVendorTokenRow{}, 0, false
 	}
 	return tok, tenantID, true
 }
 
 // keyless lists the tenant's engines of the key's vendor that have no key.
-func (h *Handler) keyless(ctx context.Context, q db.Querier, tenantID int64, tok db.GetVendorTokenRow) ([]Engine, error) {
+func (h *Handler) keyless(ctx context.Context, q db.Querier, tenantID int64, tok db.GetEngineVendorTokenRow) ([]Engine, error) {
 	out := []Engine{}
 	mt, err := q.ListKeylessMTEngines(ctx, db.ListKeylessMTEnginesParams{TenantID: tenantID, Provider: tok.Provider})
 	if err != nil {
@@ -102,7 +102,11 @@ func (h *Handler) keyless(ctx context.Context, q db.Querier, tenantID int64, tok
 		if !out[i].Fits {
 			continue
 		}
-		if _, msg := aiengine.ValidateModelSelection(ctx, q, h.catalog, tenantID, tok.ID, r.Model, settings); msg != "" {
+		_, _, msg, err := aiengine.ValidateModelSelection(ctx, q, h.catalog, tenantID, tok.ID, r.Model, settings)
+		if err != nil {
+			return nil, fmt.Errorf("engine %d settings check: %w", r.EngineID, err)
+		}
+		if msg != "" {
 			out[i].Fits = false
 			out[i].Reason = fmt.Sprintf("This key cannot use %s.", r.Model)
 		}

@@ -17,6 +17,7 @@ vi.mock('../api', async () => {
     ...actual,
     getDashboard: vi.fn(),
     getChartData: vi.fn(),
+    getMetricsCatalog: vi.fn(),
     getFilterOptions: vi.fn(),
     getMe: vi.fn(),
     renameChart: vi.fn(),
@@ -30,7 +31,7 @@ vi.mock('../api', async () => {
   }
 })
 
-import { getDashboard, getChartData, getFilterOptions, getMe, renameChart, shareChart, updateChartControls, getPinState, pinChart, unpinChart } from '../api'
+import { getDashboard, getChartData, getFilterOptions, getMe, getMetricsCatalog, renameChart, shareChart, updateChartControls, getPinState, pinChart, unpinChart } from '../api'
 
 const pinStateMock = vi.mocked(getPinState)
 const pinChartMock = vi.mocked(pinChart)
@@ -81,6 +82,7 @@ function renderPage(path = '/dashboards/1/charts/11') {
 beforeEach(() => {
   vi.clearAllMocks()
   getDashboardMock.mockResolvedValue(DASHBOARD)
+  vi.mocked(getMetricsCatalog).mockResolvedValue({ measures: [], grains: [], labels: [] })
   getMeMock.mockResolvedValue({ role: 'owner' } as Awaited<ReturnType<typeof getMe>>)
   renameChartMock.mockResolvedValue()
   shareChartMock.mockResolvedValue('TOKEN123')
@@ -293,5 +295,16 @@ describe('ChartPage', () => {
     expect(back.pathname).toBe('/dashboards/1')
     expect(back.searchParams.get('last_days')).toBe('30')
     expect(back.searchParams.get('customer')).toBe('Acme')
+  })
+})
+
+describe('ChartPage with a label control', () => {
+  it("names a label control after the organization's label, from the catalog", async () => {
+    vi.mocked(getMetricsCatalog).mockResolvedValue({ measures: [], grains: [], labels: [{ key: 'label:12', name: 'Domain' }] })
+    getDashboardMock.mockResolvedValue({ ...DASHBOARD, filters: { controls: ['label:12'] } })
+    getFilterOptionsMock.mockResolvedValue({ 'label:12': ['Legal'] })
+    renderPage('/dashboards/1/charts/11?label%3A12=Legal')
+    expect(await screen.findByText('Domain')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-filter-label-12')).toHaveTextContent('Legal')
   })
 })

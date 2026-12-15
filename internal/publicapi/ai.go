@@ -9,6 +9,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/segmentprompt"
 )
 
 // AIPrompt is a v1 system prompt for AI engines. mode is what the engine
@@ -20,6 +21,9 @@ type AIPrompt struct {
 	Mode              string                      `json:"mode"`
 	PromptText        string                      `json:"prompt_text"`
 	SegmentContext    []string                    `json:"segment_context"`
+	DocumentContext   string                      `json:"document_context"`
+	NeighborCount     int                         `json:"neighbor_count"`
+	TMMatchLimit      int                         `json:"tm_match_limit"`
 	LanguageAdditions []aiprompt.LanguageAddition `json:"language_additions"`
 	BuiltIn           bool                        `json:"built_in"`
 	CreatedAt         string                      `json:"created_at"`
@@ -35,6 +39,7 @@ func aiPromptDTO(p db.AiPrompt, additions []aiprompt.LanguageAddition) AIPrompt 
 		additions = []aiprompt.LanguageAddition{}
 	}
 	return AIPrompt{ID: p.ID, Name: p.Name, Mode: aiprompt.Mode(p), PromptText: p.PromptText, SegmentContext: ctx,
+		DocumentContext: p.DocumentContext, NeighborCount: int(p.NeighborCount), TMMatchLimit: int(p.TmMatchLimit),
 		LanguageAdditions: additions, BuiltIn: p.IsDefault, CreatedAt: timestamp(p.CreatedAt), UpdatedAt: timestamp(p.UpdatedAt)}
 }
 
@@ -58,7 +63,6 @@ type AIEngineRow struct {
 	TokenID         *int64   `json:"token_id"`
 	Model           string   `json:"model"`
 	SystemPromptID  *int64   `json:"system_prompt_id"`
-	BadOutputAction *string  `json:"bad_output_action"`
 }
 
 func aiEngineDTO(e db.AiEngine, rows []db.AiEngineRow) AIEngine {
@@ -70,7 +74,7 @@ func aiEngineDTO(e db.AiEngine, rows []db.AiEngineRow) AIEngine {
 			targets = []string{}
 		}
 		out.Rows[i] = AIEngineRow{SourceLanguage: r.SourceLang, TargetLanguages: targets, TokenID: r.TokenID, Model: r.Model,
-			SystemPromptID: r.SystemPromptID, BadOutputAction: r.BadOutputAction}
+			SystemPromptID: r.SystemPromptID}
 	}
 	return out
 }
@@ -112,6 +116,9 @@ type promptInput struct {
 	Mode              string                      `json:"mode"`
 	PromptText        string                      `json:"prompt_text"`
 	SegmentContext    []string                    `json:"segment_context"`
+	DocumentContext   string                      `json:"document_context"`
+	NeighborCount     int                         `json:"neighbor_count"`
+	TMMatchLimit      int                         `json:"tm_match_limit"`
 	LanguageAdditions []aiprompt.LanguageAddition `json:"language_additions"`
 }
 
@@ -122,6 +129,7 @@ func (in promptInput) input() (aiprompt.Input, bool) {
 	out.PromptText = in.PromptText
 	out.SegmentContext = in.SegmentContext
 	out.LanguageAdditions = in.LanguageAdditions
+	out.Context = segmentprompt.Context{Mode: in.DocumentContext, NeighborCount: in.NeighborCount, TMMatchLimit: in.TMMatchLimit}
 	return out, ok
 }
 
@@ -194,18 +202,17 @@ func (h Handlers) listAIEngines(w http.ResponseWriter, r *http.Request) {
 
 // engineInput is the create and replace body of an engine.
 type engineInput struct {
-	Name            string         `json:"name"`
-	Purpose         string         `json:"purpose"`
-	Enabled         *bool          `json:"enabled"`
-	TokenID         int64          `json:"token_id"`
-	Model           string         `json:"model"`
-	SystemPromptID  *int64         `json:"system_prompt_id"`
-	BadOutputAction *string        `json:"bad_output_action"`
-	Settings        map[string]any `json:"settings"`
+	Name           string         `json:"name"`
+	Purpose        string         `json:"purpose"`
+	Enabled        *bool          `json:"enabled"`
+	TokenID        int64          `json:"token_id"`
+	Model          string         `json:"model"`
+	SystemPromptID *int64         `json:"system_prompt_id"`
+	Settings       map[string]any `json:"settings"`
 }
 
 func (in engineInput) row() aiengine.RowInput {
-	return aiengine.RowInput{TokenID: in.TokenID, Model: in.Model, SystemPromptID: in.SystemPromptID, BadOutputAction: in.BadOutputAction, Settings: in.Settings}
+	return aiengine.RowInput{TokenID: in.TokenID, Model: in.Model, SystemPromptID: in.SystemPromptID, Settings: in.Settings}
 }
 
 func (h Handlers) createAIEngine(w http.ResponseWriter, r *http.Request) {

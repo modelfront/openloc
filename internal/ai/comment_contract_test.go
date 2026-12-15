@@ -10,7 +10,7 @@ import (
 // for, or have acted on, a verdict, a score or a postedit.
 
 func TestResultsSchema_CommentAsksForACommentOnly(t *testing.T) {
-	props := schemaProps(t, ResultsSchema(ModeComment))
+	props := schemaProps(t, ModeComment)
 	for _, want := range []string{"id", "comment"} {
 		if _, ok := props[want]; !ok {
 			t.Errorf("comment-only schema is missing %q", want)
@@ -52,7 +52,7 @@ func TestParsePredictOutput_CommentIgnoresEverythingButTheComment(t *testing.T) 
 	res := parsePredictOutput(`{"comment": "Term mismatch: use Datei.", "approved": true, "score": 40,
 		"postedit": "Datei speichern.", "postedit_approved": true, "postedit_score": 90}`, ModeComment)
 	if res.Invalid {
-		t.Fatalf("comment-only output must parse, got Invalid (raw %q)", res.Raw)
+		t.Fatalf("comment-only output must parse, got Invalid")
 	}
 	if res.Comment == nil || *res.Comment != "Term mismatch: use Datei." {
 		t.Errorf("comment did not survive: %v", res.Comment)

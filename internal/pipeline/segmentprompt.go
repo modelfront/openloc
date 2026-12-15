@@ -3,7 +3,10 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
@@ -36,12 +39,26 @@ type segPromptRow struct {
 	// on — as the TM phase does, since TM entries hold no chip labels. Empty
 	// means SourceText has no tags.
 	PlainSource string
+	// stored is the row as saved, the texts the QA checks read. Set on the
+	// review path only: MT has no translation to check.
+	stored segmentprompt.QASegment
+}
+
+// indexWait runs a wait once and keeps its result.
+type indexWait struct {
+	once sync.Once
+	err  error
 }
 
 // segPromptRenderer builds a batch of per-segment bodies.
 type segPromptRenderer struct {
-	svc    *Service
-	fields segmentprompt.Fields
+	svc      *Service
+	fields   segmentprompt.Fields
+	tenantID int64
+	// indexWait is the run's one wait for the TM index, shared by batches
+	// rendered at once; later batches search as it is. Nil never waits: an
+	// editor's MT preview reads the index as it is.
+	indexWait *indexWait
 
 	// Lookup inputs, populated only for the fields that need them.
 	tmIDs                  []int64
@@ -49,28 +66,43 @@ type segPromptRenderer struct {
 	tmCfg                  tmMatchConfig
 	settingsProfileID      int64
 	projectDomain          string
+	// tmMatchLimit is how many TM matches each segment carries.
+	tmMatchLimit int
+
+	// jobID is the job the QA checks run for; 0 off a job (MT preview).
+	jobID int64
+	// qaOnce prepares the step's QA check, shared by batches rendered at once,
+	// so the rules and the glossary load once per step.
+	qaOnce sync.Once
+	qaFn   segmentprompt.QAFindingsFunc
+	qaErr  error
 }
 
 // newSegPromptRenderer resolves what an engine row's system prompt asks for.
 // Never nil: every LLM row sends a segment body now, because the source text is
 // implied rather than chosen.
 func (s *Service) newSegPromptRenderer(
-	ctx context.Context, tenantID int64, prompt db.AiPrompt, mode string,
+	ctx context.Context, tenantID, jobID int64, prompt db.AiPrompt, mode string,
 	project db.Project, targetLang string,
 ) *segPromptRenderer {
 	fields := segmentprompt.FieldsFor(mode, prompt.SegmentContext)
 	r := &segPromptRenderer{
 		svc:               s,
 		fields:            fields,
+		tenantID:          tenantID,
 		sourceLang:        project.SourceLanguage,
 		targetLang:        targetLang,
 		settingsProfileID: project.SettingsProfileID,
 		projectDomain:     s.systemLabelValue(ctx, tenantID, project, "domain"),
+		tmMatchLimit:      max(int(prompt.TmMatchLimit), 1),
+		indexWait:         &indexWait{},
+		jobID:             jobID,
 	}
 	if fields.Has(segmentprompt.KeyTMMatch) {
 		var assignments []db.LookupSettingsTMsRow
 		r.tmIDs, assignments = s.resolveAssignedTMs(ctx, project.SettingsProfileID, project.SourceLanguage, targetLang)
-		r.tmCfg = s.resolveTMMatchConfig(ctx, project.SettingsProfileID, project.SourceLanguage, targetLang, assignments)
+		r.tmCfg = s.resolveTMMatchConfig(ctx, tenantID, project.SettingsProfileID, project.SourceLanguage, targetLang, assignments)
+		r.tmCfg.projectID = project.ID
 	}
 	return r
 }
@@ -82,19 +114,27 @@ func (s *Service) newSegPromptRenderer(
 //
 // A row whose body resolved to nothing gets a nil entry, so the caller's
 // built-in fallback applies instead of an empty `{}` reaching the model.
-func (r *segPromptRenderer) RenderBatch(ctx context.Context, rows []segPromptRow) []json.RawMessage {
+func (r *segPromptRenderer) RenderBatch(ctx context.Context, rows []segPromptRow) ([]json.RawMessage, error) {
 	if r == nil || len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
-	matches := r.lookupTMMatches(ctx, rows)
+	matches, err := r.lookupTMMatches(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
 	terms := r.fetchTerms(ctx, rows)
+	findings, err := r.qaFindings(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
 
 	out := make([]json.RawMessage, len(rows))
 	for i, row := range rows {
 		vals := segmentprompt.Values{
 			SourceText: row.SourceText,
 			TargetText: row.TargetText,
-			Terms:      terms[row.TranslationID],
+			Terms:      termsAt(terms, i),
+			QAFindings: findings[row.stored.TranslationID],
 		}
 		if m, ok := matches[i]; ok {
 			vals.TMMatches = m
@@ -105,33 +145,35 @@ func (r *segPromptRenderer) RenderBatch(ctx context.Context, rows []segPromptRow
 		}
 		out[i] = body
 	}
-	return out
+	return out, nil
 }
 
-// fetchTerms batch-loads the glossary entries matching each row's source text.
+// fetchTerms batch-loads the glossary entries matching each row's source
+// text, index-aligned with rows: a row may carry no translation id (a text
+// translated without a project), so its position is its identity.
 //
 // One query for the whole batch, not one per segment: every row's n-grams go in
 // as a single token set, and the returned terms are mapped back by matching
 // each row's own tokens. The alternative — the per-segment lookup the CAT
-// sidebar and the QA checker use — would be llmBatchSize queries per request.
-func (r *segPromptRenderer) fetchTerms(ctx context.Context, rows []segPromptRow) map[int64][]segmentprompt.Term {
+// sidebar and the QA checker use — would be the batch size queries per request.
+func (r *segPromptRenderer) fetchTerms(ctx context.Context, rows []segPromptRow) [][]segmentprompt.Term {
 	if !r.fields.Has(segmentprompt.KeyTerms) {
 		return nil
 	}
 	// Per-row token sets, and their union for the query.
-	rowTokens := make(map[int64]map[string]bool, len(rows))
+	rowTokens := make([]map[string]bool, len(rows))
 	seen := make(map[string]bool)
 	var all []string
-	for _, row := range rows {
+	for i, row := range rows {
 		set := make(map[string]bool)
-		for _, tok := range terminology.TokenizeSourceText(row.SourceText, termMaxNGram) {
+		for _, tok := range terminology.TokenizeSourceText(ctx, row.SourceText, terminology.MaxTermWords) {
 			set[tok] = true
 			if !seen[tok] {
 				seen[tok] = true
 				all = append(all, tok)
 			}
 		}
-		rowTokens[row.TranslationID] = set
+		rowTokens[i] = set
 	}
 	if len(all) == 0 {
 		return nil
@@ -150,9 +192,9 @@ func (r *segPromptRenderer) fetchTerms(ctx context.Context, rows []segPromptRow)
 		return nil
 	}
 
-	out := make(map[int64][]segmentprompt.Term)
-	for _, row := range rows {
-		tokens := rowTokens[row.TranslationID]
+	out := make([][]segmentprompt.Term, len(rows))
+	for i := range rows {
+		tokens := rowTokens[i]
 		// A term matched the batch, not necessarily this row — the query was
 		// asked for every row's tokens at once.
 		var dedupe map[string]bool
@@ -168,7 +210,7 @@ func (r *segPromptRenderer) fetchTerms(ctx context.Context, rows []segPromptRow)
 				continue
 			}
 			dedupe[key] = true
-			out[row.TranslationID] = append(out[row.TranslationID], segmentprompt.Term{
+			out[i] = append(out[i], segmentprompt.Term{
 				Source: t.SourceTerm, Target: t.TargetTerm, Status: t.Status,
 				Definition: strings.TrimSpace(t.Definition),
 				Domain:     strings.TrimSpace(t.Domain),
@@ -179,15 +221,53 @@ func (r *segPromptRenderer) fetchTerms(ctx context.Context, rows []segPromptRow)
 	return out
 }
 
-// termMaxNGram is how many words a glossary term may span, matching the CAT
-// editor's own lookup (terminology.HandleLookup) so the model sees the terms
-// the translator sees.
-const termMaxNGram = 4
+// qaFindings runs the job's QA checks on each row's stored translation, keyed
+// by translation id, when the prompt asks for them. A check that cannot run is
+// an error, as a failed TM search is: the model never gets a body that
+// silently lacks the findings it asked for.
+func (r *segPromptRenderer) qaFindings(ctx context.Context, rows []segPromptRow) (map[int64][]segmentprompt.QAFinding, error) {
+	if !r.fields.Has(segmentprompt.KeyQA) || r.jobID == 0 {
+		return nil, nil
+	}
+	r.qaOnce.Do(func() {
+		if r.svc.qaFindings == nil {
+			r.qaErr = errors.New("QA checks are not wired")
+			return
+		}
+		r.qaFn, r.qaErr = r.svc.qaFindings.PromptFindings(ctx, r.jobID, r.tenantID)
+	})
+	if r.qaErr != nil {
+		return nil, fmt.Errorf("prepare QA checks: %w", r.qaErr)
+	}
+	segs := make([]segmentprompt.QASegment, 0, len(rows))
+	for _, row := range rows {
+		if row.stored.TranslationID != 0 {
+			segs = append(segs, row.stored)
+		}
+	}
+	if len(segs) == 0 {
+		return nil, nil
+	}
+	found, err := r.qaFn(ctx, segs)
+	if err != nil {
+		return nil, fmt.Errorf("run QA checks: %w", err)
+	}
+	return found, nil
+}
 
-// lookupTMMatches returns the best fuzzy TM match for each row, by row index,
-// with its score after penalties, when the prompt asks for it; rows with no TM
-// or no hit clearing the threshold are left out. The whole batch shares one
-// lookup session.
+// termsAt is row i's terms; none when the prompt asks for no terms.
+func termsAt(terms [][]segmentprompt.Term, i int) []segmentprompt.Term {
+	if i < len(terms) {
+		return terms[i]
+	}
+	return nil
+}
+
+// lookupTMMatches returns the best fuzzy TM matches for each row, by row
+// index, with their scores after penalties, when the prompt asks for them;
+// rows with no TM or no hit clearing the threshold are left out. The whole
+// batch is one search. A search that cannot run is an error: the model never
+// gets a body that silently lacks the match it asked for.
 //
 // Callers send BOTH halves. The source is the one the model cannot
 // otherwise see, and the delta between it and the current source is where a
@@ -197,27 +277,39 @@ const termMaxNGram = 4
 // in the prompt reveals it. The target comes along because the pair is what
 // a TM match IS: without it the model cannot tell whether the translation it
 // is judging came from this entry or from somewhere else.
-func (r *segPromptRenderer) lookupTMMatches(ctx context.Context, rows []segPromptRow) map[int][]segmentprompt.TMMatch {
+func (r *segPromptRenderer) lookupTMMatches(ctx context.Context, rows []segPromptRow) (map[int][]segmentprompt.TMMatch, error) {
 	if !r.fields.Has(segmentprompt.KeyTMMatch) || len(r.tmIDs) == 0 {
-		return nil
+		return nil, nil
+	}
+	queries := make([]string, len(rows))
+	for i, row := range rows {
+		queries[i] = row.PlainSource
+		if queries[i] == "" {
+			queries[i] = row.SourceText
+		}
+	}
+	if w := r.indexWait; w != nil {
+		w.once.Do(func() { w.err = r.svc.waitForTMIndex(ctx, r.tmIDs) })
+		if w.err != nil {
+			return nil, w.err
+		}
+	}
+	passing, err := r.svc.fuzzyPassing(ctx, r.tenantID, r.tmIDs, r.tmCfg, queries)
+	if err != nil {
+		logging.Error(ctx, err, "fuzzy TM search for the prompt's TM match failed", "tm-search-unavailable", logging.Count(len(r.tmIDs)))
+		return nil, err
 	}
 	out := make(map[int][]segmentprompt.TMMatch, len(rows))
-	r.svc.withFuzzySession(ctx, func(lookups *fuzzySession) {
-		for i, row := range rows {
-			lookup := row.PlainSource
-			if lookup == "" {
-				lookup = row.SourceText
-			}
-			if hit, score, found := lookups.findBest(r.tmIDs, r.tmCfg, lookup); found {
-				out[i] = []segmentprompt.TMMatch{{
-					Source: hit.SourceText,
-					Target: hit.TargetText,
-					Score:  int(translationmemory.HitPercent(lookup, hit, score, nil)),
-				}}
-			}
+	for i, lookup := range queries {
+		for _, h := range topHits(passing[i], r.tmMatchLimit) {
+			out[i] = append(out[i], segmentprompt.TMMatch{
+				Source: h.hit.SourceText,
+				Target: h.hit.TargetText,
+				Score:  int(translationmemory.HitPercent(lookup, h.hit, h.score, nil)),
+			})
 		}
-	})
-	return out
+	}
+	return out, nil
 }
 
 func translationIDs(rows []segPromptRow) []int64 {
@@ -234,10 +326,11 @@ func translationIDs(rows []segPromptRow) []int64 {
 // uses, and to the default penalties — dropping them on a failed read would
 // over-report a penalised hit as a clean one.
 func (s *Service) resolveTMMatchConfig(
-	ctx context.Context, settingsProfileID int64, sourceLang, targetLang string,
+	ctx context.Context, tenantID, settingsProfileID int64, sourceLang, targetLang string,
 	assignments []db.LookupSettingsTMsRow,
 ) tmMatchConfig {
 	cfg := tmMatchConfig{
+		tenantID:       tenantID,
 		sourceLang:     sourceLang,
 		targetLang:     targetLang,
 		fuzzyThreshold: translationmemory.DefaultFuzzyThreshold,
@@ -248,6 +341,5 @@ func (s *Service) resolveTMMatchConfig(
 		cfg.fuzzyThreshold = translationmemory.FuzzyThreshold(profile.FuzzyThreshold)
 		cfg.penalties = translationmemory.PenaltiesFromProfile(profile)
 	}
-	cfg.penalties = cfg.penalties.WithTMs(assignments)
-	return cfg
+	return cfg.withTMs(assignments)
 }

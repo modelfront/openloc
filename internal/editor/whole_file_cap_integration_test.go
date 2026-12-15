@@ -8,6 +8,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The routes that return a whole file in one response stop at
@@ -16,7 +17,7 @@ import (
 func TestIntegrationWholeFileRoutes_StopAtTheCap(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "whole-file-cap")
 	project := testutil.SeedProject(t, q, tenantID, "Big", "en", []string{"de"})
 	file := testutil.SeedFile(t, q, project.ID, "big.xliff", db.FileFormatDocx)

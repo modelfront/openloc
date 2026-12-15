@@ -20,10 +20,13 @@ const (
 	WorkflowStandard = "Standard"
 	WorkflowAIFirst  = "AI-first"
 	WorkflowHumanAI  = "Human + AI review"
+	WorkflowFuzzy    = "Fuzzy repair + review"
 	StepTranslation  = "Translation"
 	StepReview       = "Review"
 	StepAIReview     = "AI review"
 	StepAutoAPE      = "Auto APE"
+	StepFuzzyRepair  = "Fuzzy repair"
+	StepReviewICE    = "Review (ICE locked)"
 	AIRouterName     = "Default QE+APE router"
 	MTRouterName     = "Default MT router"
 )
@@ -33,9 +36,12 @@ const (
 type Library struct {
 	Translation, Review db.StepDefinition
 	AIReview, AutoAPE   db.StepDefinition
+	FuzzyRepair         db.StepDefinition
+	ReviewICE           db.StepDefinition
 	AIRouter            db.AiRouter
 	Standard            db.Workflow
 	AIFirst, HumanAI    db.Workflow
+	Fuzzy               db.Workflow
 	HasAI               bool
 }
 
@@ -68,10 +74,25 @@ func EnsureWorkflowLibrary(ctx context.Context, q db.Querier, tenantID int64, qe
 	if lib.AIRouter, _, err = EnsureAIRouter(ctx, q, tenantID, AIRouterName, *qeapeEngineID); err != nil {
 		return lib, err
 	}
-	if lib.AIReview, err = ensureStepDefinition(ctx, q, tenantID, StepAIReview, stepdef.TypeHybrid, &lib.AIRouter.ID); err != nil {
+	if lib.AIReview, err = ensureStepDefinition(ctx, q, tenantID, StepAIReview, stepdef.TypeHybrid, &lib.AIRouter.ID, nil); err != nil {
 		return lib, err
 	}
-	if lib.AutoAPE, err = ensureStepDefinition(ctx, q, tenantID, StepAutoAPE, stepdef.TypeAI, &lib.AIRouter.ID); err != nil {
+	if lib.AutoAPE, err = ensureStepDefinition(ctx, q, tenantID, StepAutoAPE, stepdef.TypeAI, &lib.AIRouter.ID, nil); err != nil {
+		return lib, err
+	}
+	// A step scope demo: an AI step that repairs fuzzy matches only (and, as
+	// the first step, approves exact matches), then a review that locks ICE.
+	fuzzyOnly := stepdef.Scope{
+		ExcludeTypes: []string{"untranslated", "mt", "exact_tm", "ice", "file_import", "human"},
+		ApproveTypes: []string{"exact_tm", "ice"},
+	}
+	if lib.FuzzyRepair, err = ensureStepDefinition(ctx, q, tenantID, StepFuzzyRepair, stepdef.TypeAI, &lib.AIRouter.ID, fuzzyOnly.JSON()); err != nil {
+		return lib, err
+	}
+	if lib.ReviewICE, err = ensureStepDefinition(ctx, q, tenantID, StepReviewICE, stepdef.TypeHuman, nil, stepdef.Scope{LockTypes: []string{"ice"}}.JSON()); err != nil {
+		return lib, err
+	}
+	if lib.Fuzzy, err = ensureWorkflow(ctx, q, tenantID, WorkflowFuzzy, lib.FuzzyRepair, lib.Translation, lib.ReviewICE); err != nil {
 		return lib, err
 	}
 	if lib.AIFirst, err = ensureWorkflow(ctx, q, tenantID, WorkflowAIFirst, lib.AutoAPE, lib.Review); err != nil {
@@ -84,14 +105,19 @@ func EnsureWorkflowLibrary(ctx context.Context, q db.Querier, tenantID int64, qe
 	return lib, nil
 }
 
-func ensureStepDefinition(ctx context.Context, q db.Querier, tenantID int64, name, stepType string, router *int64) (db.StepDefinition, error) {
+// ensureStepDefinition looks the definition up by name, else creates it with
+// scope (nil: the default for its type, stepdef.DefaultScope).
+func ensureStepDefinition(ctx context.Context, q db.Querier, tenantID int64, name, stepType string, router *int64, scope []byte) (db.StepDefinition, error) {
 	if d, err := q.GetStepDefinitionByName(ctx, db.GetStepDefinitionByNameParams{TenantID: tenantID, Name: name}); err == nil {
 		return d, nil
 	} else if !isNoRows(err) {
 		return db.StepDefinition{}, fmt.Errorf("step definition %q: %w", name, err)
 	}
+	if scope == nil {
+		scope = stepdef.DefaultScope(stepType).JSON()
+	}
 	d, err := q.CreateStepDefinition(ctx, db.CreateStepDefinitionParams{
-		TenantID: tenantID, Name: name, StepType: stepType, RoleRequired: "linguist", AiRouterID: router,
+		TenantID: tenantID, Name: name, StepType: stepType, RoleRequired: "linguist", AiRouterID: router, Scope: scope,
 	})
 	if err != nil {
 		return db.StepDefinition{}, fmt.Errorf("create step definition %q: %w", name, err)

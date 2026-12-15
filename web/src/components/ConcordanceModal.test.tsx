@@ -5,6 +5,8 @@ import ConcordanceModal from './ConcordanceModal'
 import type { ConcordanceResponse } from '../api'
 import { chipVariants } from '@/components/ui/chip'
 import { cn } from '@/lib/utils'
+import { HIGHLIGHT_TINT } from '../lib/text-highlight'
+import { markTexts } from '../test/text-marks'
 
 vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -14,7 +16,7 @@ vi.mock('../api', async (importOriginal) => ({
 const { concordanceSearch } = await import('../api')
 const mockSearch = vi.mocked(concordanceSearch)
 
-function tmHit(source: string, target: string, targetRich?: string): ConcordanceResponse {
+function tmHit(source: string, target: string, targetRich?: string, sourceRich?: string): ConcordanceResponse {
   return {
     tm_matches: [{
       id: 1,
@@ -22,6 +24,7 @@ function tmHit(source: string, target: string, targetRich?: string): Concordance
       target_language: 'de',
       source_text: source,
       target_text: target,
+      source_rich_text: sourceRich,
       target_rich_text: targetRich,
       tm_name: 'Default TM',
     }],
@@ -75,7 +78,7 @@ describe('ConcordanceModal', () => {
     renderModal('password')
 
     expect(await screen.findByText('Passwort zurücksetzen.')).toBeInTheDocument()
-    expect(mockSearch).toHaveBeenCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'password')
+    expect(mockSearch).toHaveBeenCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'password', { wholeWord: false })
   })
 
   it('does not fire a search when opened without a selection', async () => {
@@ -220,6 +223,34 @@ describe('ConcordanceModal', () => {
     expect(label.className).toBe(cn(chipVariants({ color: 'red', size: 'small' })))
   })
 
+  it('marks a pending TM entry, and only that one', async () => {
+    const res = tmHit('Reset your password.', 'Passwort zurücksetzen.')
+    res.tm_matches = [
+      { ...res.tm_matches[0], id: 1, status: 'pending' },
+      { ...res.tm_matches[0], id: 2, target_text: 'Kennwort zurücksetzen.', status: 'confirmed' },
+    ]
+    mockSearch.mockResolvedValue(res)
+    renderModal('Reset your password.')
+
+    await screen.findByText('Kennwort zurücksetzen.')
+    expect(screen.getAllByTestId('tm-entry-pending')).toHaveLength(1)
+    expect(screen.getByTestId('tm-entry-pending').closest('[class*="rounded-lg"]')).toHaveTextContent('Passwort zurücksetzen.')
+  })
+
+  it('marks a TM entry from the reverse language pair, and only that one', async () => {
+    const res = tmHit('Reset your password.', 'Passwort zurücksetzen.')
+    res.tm_matches = [
+      { ...res.tm_matches[0], id: 1, reversed: true },
+      { ...res.tm_matches[0], id: 2, target_text: 'Kennwort zurücksetzen.' },
+    ]
+    mockSearch.mockResolvedValue(res)
+    renderModal('Reset your password.')
+
+    await screen.findByText('Kennwort zurücksetzen.')
+    expect(screen.getAllByTestId('tm-entry-reversed')).toHaveLength(1)
+    expect(screen.getByTestId('tm-entry-reversed').closest('[class*="rounded-lg"]')).toHaveTextContent('Passwort zurücksetzen.')
+  })
+
   // A plain-text file stores no tags, so a match's XLIFF markup would land as
   // literal text and be exported.
   describe('inserting a tagged match', () => {
@@ -233,5 +264,83 @@ describe('ConcordanceModal', () => {
         expect(onInsert).toHaveBeenCalledWith(want)
       })
     }
+  })
+
+  // A tagged entry renders its tags as chips; the searched phrase is still
+  // marked in the source and in the target.
+  it('marks the searched phrase in a tagged source and target', async () => {
+    mockSearch.mockResolvedValue(tmHit(
+      'Turn Bluetooth on.', 'Bluetooth einschalten.',
+      '<g id="1" ctype="bold">Bluetooth</g> einschalten.',
+      'Turn <g id="1" ctype="bold">Bluetooth</g> on.',
+    ))
+    renderModal('bluetooth')
+    const sourceColumn = (await screen.findByText('Source')).parentElement!
+    const targetColumn = screen.getByText(/^Target/).parentElement!
+    await waitFor(() => expect(sourceColumn.querySelector('.xliff-tag')).not.toBeNull())
+    expect(targetColumn.querySelector('.xliff-tag')).not.toBeNull()
+    expect(markTexts(sourceColumn, `span.${HIGHLIGHT_TINT}`)).toEqual(['Bluetooth'])
+    expect(markTexts(targetColumn, `span.${HIGHLIGHT_TINT}`)).toEqual(['Bluetooth'])
+  })
+
+  describe('Whole words', () => {
+    const marked = () => [...document.querySelectorAll('mark')].map(m => m.textContent)
+
+    it('is off by default; turning it on re-runs the search and marks only whole words', async () => {
+      mockSearch.mockResolvedValue(tmHit('Keep your chin up while watching', 'Ánimo'))
+      renderModal('chin')
+      await screen.findByText('Ánimo')
+      expect(screen.getByRole('checkbox', { name: 'Whole words' })).not.toBeChecked()
+      // Substring mode marks "chin" inside "watching" too.
+      expect(marked()).toEqual(['chin', 'chin'])
+
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
+
+      await waitFor(() => expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'chin', { wholeWord: true }))
+      await waitFor(() => expect(marked()).toEqual(['chin']))
+    })
+
+    it('re-runs when ticked while the first search is still running, and drops the stale reply', async () => {
+      let resolveFirst!: (v: ConcordanceResponse) => void
+      mockSearch.mockImplementationOnce(() => new Promise(r => { resolveFirst = r }))
+      mockSearch.mockResolvedValueOnce(tmHit('Keep your chin up', 'Ánimo'))
+      renderModal('chin')
+      await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(1))
+
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
+
+      await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(2))
+      expect(mockSearch.mock.calls[1][4]).toEqual({ wholeWord: true })
+      expect(await screen.findByText('Ánimo')).toBeInTheDocument()
+      await act(async () => resolveFirst(tmHit('Continue watching', 'Seguir viendo')))
+      expect(screen.queryByText('Seguir viendo')).not.toBeInTheDocument()
+    })
+
+    it('marks the hit when the typed query has spaces around it', async () => {
+      mockSearch.mockResolvedValue(tmHit('Keep your chin up', 'Ánimo'))
+      renderModal('')
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
+      await userEvent.type(screen.getByPlaceholderText(/search tm/i), ' chin {Enter}')
+      await screen.findByText('Ánimo')
+      expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'chin', { wholeWord: true })
+      expect(marked()).toEqual(['chin'])
+    })
+
+    it('stays on for the next searches while the dialog is open', async () => {
+      mockSearch.mockResolvedValue(tmHit('Keep your chin up', 'Ánimo'))
+      renderModal('')
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
+      expect(mockSearch).not.toHaveBeenCalled()
+
+      const input = screen.getByPlaceholderText(/search tm/i)
+      await userEvent.type(input, 'chin{Enter}')
+      await screen.findByText('Ánimo')
+      await userEvent.clear(input)
+      await userEvent.type(input, 'up{Enter}')
+
+      await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(2))
+      expect(mockSearch.mock.calls.map(c => c[4])).toEqual([{ wholeWord: true }, { wholeWord: true }])
+      expect(screen.getByRole('checkbox', { name: 'Whole words' })).toBeChecked()
+    })
   })
 })

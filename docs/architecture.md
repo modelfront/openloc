@@ -29,11 +29,11 @@ graph TB
         PG[(PostgreSQL 17<br/>+ pg_trgm)]
         Redis[(Redis 7<br/>Job Queue)]
         Storage[(SeaweedFS / S3<br/>File Storage)]
+        ES[(Elasticsearch 9<br/>fuzzy TM search index)]
     end
 
     subgraph "External Services"
-        LibreT[LibreTranslate<br/>MT Engine]
-        LLM[OpenAI / Claude<br/>LLM QE + APE]
+        LLM[OpenAI / Claude / Azure<br/>LLM QE + APE]
         DeepL[DeepL<br/>MT Engine]
         GoogleMT[Google Translate<br/>MT Engine]
         Google[Google OAuth<br/>SSO Provider]
@@ -48,10 +48,11 @@ graph TB
     Redis -->|dequeue| Worker
     Worker --> Pipeline
     Pipeline --> PG
+    Pipeline -->|fuzzy TM candidates| ES
+    Worker -->|outbox drain| ES
     Pipeline --> Storage
     Pipeline -->|HTTP multipart| Parser
     API -->|POST /v2/check| LT
-    Pipeline --> LibreT
     Pipeline --> LLM
     Pipeline --> DeepL
     Pipeline --> GoogleMT
@@ -68,7 +69,7 @@ flowchart TD
 
     subgraph "Stage 1: Translate"
         TM["TM Lookup<br/>(exact + fuzzy)"]
-        MT["MT Fallback<br/>(LibreTranslate / DeepL)"]
+        MT["MT Fallback<br/>(DeepL / Google Translate)"]
         TM -->|no match| MT
         TM -->|exact match<br/>score = 1.0| Done1[origin: tm_exact]
         TM -->|fuzzy match<br/>score ≥ threshold| Done2[origin: tm_fuzzy]
@@ -111,7 +112,6 @@ erDiagram
     tenants ||--o{ tm_collections : owns
     tenants ||--o{ templates : creates
     tenants ||--o{ tm_profiles : owns
-    tenants ||--o{ analysis_weights : configures
     tenants ||--o{ cost_rates : configures
 
     tenants {
@@ -119,6 +119,7 @@ erDiagram
         text name
         text slug UK
         text domain
+        jsonb analysis_bands "analysis bands and their weights"
     }
 
     users {
@@ -187,13 +188,6 @@ erDiagram
         bigint edited_by FK "last editor"
     }
 
-    analysis_weights {
-        bigint id PK
-        bigint tenant_id FK
-        text band "tm_exact|tm_fuzzy_95|..."
-        int weight_pct "0-100"
-    }
-
     cost_rates {
         bigint id PK
         bigint tenant_id FK
@@ -220,9 +214,205 @@ erDiagram
         text status "pending|processing|completed|failed"
         int entries_total
         int entries_imported
+        jsonb breakdown "skipped units by reason"
         text error
     }
 ```
+
+## Integrations and content connectors
+
+An organization extends OpenLoc by uploading an integration: a zip of
+`manifest.json` and a WASM module (contract in `pkg/extsdk`, host in
+`internal/extension`). The module runs in a sandbox with no file or network
+access; it reaches the outside only through the host function `http_request`,
+limited to the manifest's `allowed_hosts`, and the host fills in the access
+token (`{{secret.token}}`) and, for an integration that declares the optional
+`license_key` setting, the license key (`{{secret.license_key}}`). Neither
+enters the module.
+
+A capability decides where the server calls an integration:
+
+- `qe` / `ape`: an AI vendor (`ext:<id>`) whose `predict` scores and
+  post-edits segments in an AI workflow step.
+- `cms_connector`: a content connector. A connection (`internal/cms`) binds it
+  to one place in a content system with a token and the manifest's `config`
+  fields. A sync (`cms:sync`, on request or on the connection's interval)
+  calls `list_items`, compares each item's version with the last one taken in,
+  calls `fetch_item` for the new and changed ones and creates one project from
+  the connection's template. A trigger on the job's status turns each
+  completed job of a synced file into a pending delivery, which is sent back with
+  `push_translations`, in chunks of at most 50 files per call; failed pushes
+  are retried with a growing delay. A sweep every minute starts due syncs and
+  deliveries.
+- `mt_engine` / `ai_engine`: a machine translation engine (`translate`,
+  `languages`) or a language model (`complete`, `models`). Every MT engine
+  runs on an integration: `internal/mt` has one engine that calls it, and
+  DeepL and Google Translate are pre-installed integrations
+  under their provider ids. AI translation and review (`internal/ai`) run on
+  the pre-installed AI integrations (OpenAI, Azure, Claude, Gemini,
+  Langdock): the core keeps the prompts, batches, retries and the model list
+  cache, and the integration turns one neutral request into the vendor's and
+  lists the models with their settings. The Assistant keeps its own vendor
+  code.
+
+A pre-installed integration is installed once per server from the zips
+`integrations.lock` pins (signed by the Store, checked again at `server
+migrate`); an organization's own is `ext:<id>`. A `base_url` setting with
+`"source": "deployment"` is an address the server's operator sets, for a
+vendor the deployment runs next to the server: the host
+also reaches it over http and on an internal address. Only a pre-installed
+integration may declare it. The mock MT engine is the test integration
+`internal/extension/testdata/mock`, installed outside production only.
+
+To build an integration of your own, start from `examples/acme-qe`, a Go
+module that builds with `pkg/extsdk/extension.mk` (a test keeps it equal to
+the code in the guide); the test integrations
+`mockqe`, `mockmt`, `mockai` and `mockcms` in `internal/extension/testdata`
+show each capability. The API docs (`/api-docs/integrations/first-integration`)
+cover the manifest, the functions, testing and publishing.
+
+Before an organization saves its first key for a pre-installed integration,
+an owner or admin accepts the Store Terms that ship in the image (their
+version and SHA-256 are in `integrations.lock`); an organization that existed
+before pre-installed integrations accepts at its first sign-in instead.
+
+`translate` and `complete` are *exchanges*: the module exports
+`<name>_request`, which returns the one vendor request, and
+`<name>_response`, which reads the vendor's answer. The host sends the request
+in between, with every check of `http_request`, so no sandbox is alive while
+the vendor answers, and an exchange function cannot call `http_request`
+itself. Exchanges run on reused sandboxes: a small set per organization and
+integration (`EXTENSION_SANDBOXES_PER_ORG`, default 4), never shared between
+organizations. A sandbox is closed after 60 s idle, after a failed call, when
+its memory passes 16 MB, or when its integration is updated. Every other
+function runs in a new sandbox closed at its end. All sandboxes of a process
+count toward one limit (`EXTENSION_MAX_SANDBOXES`; by default 30% of the
+memory limit at 10 MB each); the server exports how many are alive, the
+limit, and the time callers waited for one. A module returns a structured
+error with a kind (`auth`, `rate_limit`, `quota`, `blocked`, `provider`);
+for a plain error the host takes the kind from the vendor's status.
+
+```mermaid
+graph LR
+    CS[Content system] -->|list_items / fetch_item| Sync[cms:sync]
+    Sync -->|project from template + file ingest| Proj[Project and jobs]
+    Proj -->|job completed| Sweep[cms sweep]
+    Sweep -->|push_translations| CS
+```
+
+**Pre-installed integrations.** The image holds a few integrations for every
+organization, pinned in `integrations.lock` (id, version and the SHA-256 of
+the signed zip; written by `server integrations lock` from the integrations
+store's list). A Docker build stage downloads each zip and checks its SHA-256.
+`server migrate` installs them once per server, in `server_extensions`, with
+the zip in object storage: one that is new, or newer than the installed one,
+after checking the store's signature and its pre-installed mark; the same or
+a newer version is kept, and several pods may run it at once. The server does
+not start while a pinned one is missing. Such an integration keeps its
+provider id with no `ext:` prefix, and no organization may upload one with
+its id. `server integrations check [--live]` counts, per provider, the
+engines whose integration is missing, whose options its manifest rejects or
+whose key cannot be read; with `--live` it prints one line per failed call
+(organization id, engine id, function and the error's kind, never a key).
+
+A connected server follows the Store's current version of each pre-installed
+integration it has: the daily report's answer lists them, the server
+downloads one without a key, checks its SHA-256 and the Store's signature
+with the pre-installed mark, and installs it, also an older one, but never
+below the image's version. A version that adds an allowed host, a
+capability or an address the deployment sets waits for the next image. `EXTENSION_UPDATES=off` turns this off.
+
+**Store integrations and Store access.** An integration whose zip carries the
+Store's signature and no pre-installed mark (`extensions.store_signed`) runs
+only while Store access holds: a trial or a license, until the last access
+end the Store gave, by the server's own clock. Expired, revoked, unknown to
+the Store, disconnected or never connected stop it; `Runtime.Invoke` and
+`Runtime.Exchange` ask the gate (`internal/appstore/storegate.go`) and a job
+fails at once with the reason. On a server shared by several organizations,
+an organization's own trial or license decides. Pre-installed and custom
+integrations always run.
+
+**Test organizations.** Each organization (`tenants.kind = 'customer'`) has a
+test organization for trying OpenLoc, made on first use from the
+account menu (`POST /api/auth/orgs/{id}/test/select`) and linked by
+`tenants.test_of`. Its people are its organization's, with the same roles: a
+trigger on `memberships` copies every change, and the test organization
+refuses changes of its people over REST and MCP. Its status, its read-only
+state and its Store access are its organization's; it never signs up for a
+trial. The account menu switches between it and its organization, the header
+reads "<org> test" and a banner shows on every page. Its projects,
+with their files, are deleted 60 days after their last change
+(`internal/testorg`, a daily sweep); workflows, settings and integrations
+stay. It is deleted with its organization. Its limits are the same on every
+server and plan, per UTC month (`appstore.testLimits`, through the plan
+limits): 100,000 processed words, of them 10,000 new human words, and 1 GB.
+Past a word limit a new file is refused and bulk machine work waits for the
+next month; its bulk machine words are also counted as they run, per day
+(`plan_day_words`), and added for the days its daily usage rows do not hold
+yet. Its usage rows are marked
+`test`: the server's words and storage leave them out, and it counts toward
+no plan but its own.
+
+## Issue reports
+
+Users report bugs and requests to an issue tracker, a separate service named by `TRACKER_URL`
+(`internal/tracker`, contract in `pkg/trackerapi`). The server calls it with its Store instance key and
+names the acting user in a header; a server without Store access has no tracker. The report form posts to
+`POST /api/issues`, which this server forwards; **Reported issues** (`/issues`) frames the tracker's own pages,
+opened with a single-use pass from `POST /api/issues/embed-pass` and framed only by this server's origin. On a
+server the tracker names for it (`TRACKER_TEAM_VIEW`), a platform admin gets the support team's view of every
+organization's issues at `/platform/issues`, through `POST /api/platform/issues/embed-pass`. The
+assistant's issue tools call the tracker the same way. A task every minute sends membership and organization
+changes (written to an outbox by database triggers) and turns the tracker's events into the reporter's bell and
+email.
+
+```mermaid
+graph LR
+    Form[Report form] -->|POST /api/issues| Srv[OpenLoc server]
+    Page["/issues"] -->|pass| Srv
+    Srv -->|instance key + actor| Tracker[Issue tracker]
+    Page -.iframe.-> Tracker
+    Sync[tracker sync, every minute] -->|outbox| Tracker
+    Tracker -->|events| Sync -->|bell + email| Users
+```
+
+## Fuzzy TM search
+
+A fuzzy TM lookup has two stages. **Finding** candidates runs in
+Elasticsearch (`internal/tmsearch`); **scoring** them (Levenshtein, penalties,
+the threshold, TM priority) stays in Go (`internal/translationmemory`), as do
+exact matches (a hash lookup in Postgres).
+
+- **The index is a copy.** Postgres keeps every TM row. One index behind an
+  alias holds, per entry, its tenant, TM, base language codes and the
+  character trigrams of its source text (not the text itself). Statement
+  triggers on `translation_memory` queue every change in `tm_index_outbox` in
+  the same transaction; an asynq task drains the queue into the index within
+  seconds, woken by a Postgres notice and by a one-minute sweep. A
+  pre-translation first indexes what is queued for its own TMs, and the
+  editor's TM panel the few changes queued for its TMs, so neither searches
+  behind a write it should see.
+- **A lookup** sends the segment's own trigrams, computed in Go as pg_trgm
+  does, with a tenant, TM and language filter on every search; at least 30%
+  of the trigrams must match. The 100 best ids come back, their rows are read
+  from Postgres (tenant-scoped again), and the ones at least 30% trigram
+  similar are rescored. The pipeline sends one `_msearch` per window of 200
+  segments.
+- **Freshness.** A pre-translation first indexes the changes queued for its
+  TMs (up to 60 s); the editor's TM panel indexes up to one batch of them
+  before a lookup and leaves a larger backlog (an import) to the drain.
+- **No fallback.** When Elasticsearch is down or the index is being built,
+  a pre-translation fails with "Translation memory search is unavailable" and
+  is retried, the TM panel answers 503 and MCP tools an error. TM writes keep
+  working: the queue holds them.
+- **Rebuilds.** The server creates and fills the index on its first start,
+  and rebuilds it when it was built from another database (a dropped and
+  re-created one) or with an older mapping; `server tm-reindex` rebuilds it
+  on demand beside the live one and swaps the alias; `server tm-index-check
+  [--repair]` compares it with Postgres.
+- **Health.** `/health/complete` reports the index (`elasticsearch`) and
+  answers 503 only when it cannot be searched; `/metrics` exposes `openloc_elasticsearch_reachable` and the queue's
+  pending count, oldest age and parked rows.
 
 ## Observability
 
@@ -288,6 +478,36 @@ knowing anything about observability.
 5xx notices carry no Go error string, because `httputil.ServerError` discards
 it.
 
+### Monitoring
+
+The app exposes operational numbers in the Prometheus format and decides
+nothing: alert rules and notifications belong to the Prometheus stack that
+scrapes it. `internal/promexport` serves `GET /metrics` on a listener of its
+own (`METRICS_ADDR`, default `:9091`), never on the public HTTP server, and
+the numbers carry no tenant data.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `openloc_jobs_stuck` | — | Jobs whose pipeline is queued or running with no progress for over 1 hour |
+| `openloc_asynq_queue_size` | `queue`, `state` | Background tasks pending, active, scheduled or waiting to retry |
+| `openloc_asynq_dead_tasks` | `queue` | Background tasks that failed for good, as asynq keeps them |
+| `openloc_tasks_failed_total` | `task` | Background tasks that failed for good through a fault of ours |
+| `openloc_http_server_errors_total` | `method`, `route` | 5xx responses sent, by route pattern |
+| `openloc_dependency_up` | `dependency` | 1 when this replica reaches `postgres`, `redis` or `object_storage` |
+| `openloc_collector_up` | `collector` | 0 when a scrape could not read a group above; those numbers are then missing, never 0 |
+| `go_*`, `process_*` | — | Go runtime and process |
+
+Every scrape reads the database, Redis and the bucket at once, within a few
+seconds; a read that hangs counts as down. Adding a metric is one line where
+the number is known:
+
+```go
+var exports = promexport.NewCounter("exports_total", "Files exported.")
+```
+
+Labels take values from a small fixed set: never an id, a user or text a
+customer typed.
+
 ## MCP Surface
 
 AI clients reach OpenLoc through `POST /mcp`, mounted **inside** the
@@ -307,7 +527,7 @@ graph TD
     Pick{"tier?<br/>(role, and support team<br/>on /mcp only)"}
     MgrSrv["manager server<br/>34 tools (reads incl. 3 help-page reads;<br/>writes gated by token capability)"]
     LingSrv["linguist server<br/>(no project/job enumeration;<br/>help pages role-filtered)"]
-    OpSrv["+ support team tools<br/>(every org's reported issues;<br/>platform operators only)"]
+    OpSrv["+ support team tools<br/>(every org's LLM call log;<br/>platform operators only)"]
     Wrap["tool wrapper<br/>role gate · write-capability gate<br/>error sanitising · audit"]
     BE["Backend interface"]
     Direct["directBackend<br/>tenant-scoped queries only"]
@@ -342,9 +562,9 @@ role, each with and without the support team's tools; `/mcp` serves the
 support tools to a platform operator (an account in `PLATFORM_ADMIN_EMAILS`,
 checked per request, never an operator viewing an organization), and the
 chat never does, because the chat runs on the signed-in organization's AI
-vendor key and other organizations' reported issues must not reach it. Identity rides the connect context (the
+vendor key and other organizations' data must not reach it. Identity rides the connect context (the
 SDK propagates it into tool-handler contexts — pinned by
-`TestInProcessClaimsPropagation`), so chat inherits tenant scoping, role
+`TestInProcessContract/ClaimsPropagation`), so chat inherits tenant scoping, role
 tiering and auditing without a PAT. Chat sessions have no `PATInfo`, so the
 write gate fails closed: chat is read-only by construction, `token_id IS NULL`
 marks its audit rows.

@@ -1,5 +1,5 @@
 ---
 title: "Guides"
 order: 20
-summary: "Step-by-step help for each part of the TMS."
+summary: "One guide for each entry in the left menu and each settings page."
 ---

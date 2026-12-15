@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationCrossTenantIsolation verifies that tenant A's resources
@@ -15,7 +16,7 @@ func TestIntegrationCrossTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Seed two tenants with users
 	tenantA := testutil.SeedTenant(t, q, "Tenant A")
@@ -192,7 +193,7 @@ func TestIntegrationCrossTenantIsolation(t *testing.T) {
 			map[string]string{"content": "from tenant A"}, userA.ID, tenantA.ID)
 		testutil.AssertStatus(t, rec, http.StatusCreated)
 
-		rows, err := q.ListCommentsByTranslation(ctx, trA.ID)
+		rows, err := q.ListCommentsByTranslation(ctx, db.ListCommentsByTranslationParams{TranslationID: trA.ID})
 		if err != nil {
 			t.Fatalf("ListCommentsByTranslation: %v", err)
 		}

@@ -5,7 +5,7 @@
 // list, on every router that routes to it, and at translate time:
 //
 //   - it is switched off, or
-//   - the AI settings key it spends has been deleted.
+//   - the provider key it spends has been deleted.
 //
 // Deleting a key does not touch its engines: the FK nulls the reference, the
 // engine keeps its name, options and routes, and this verdict is what marks it
@@ -27,13 +27,26 @@ const (
 	OK Reason = ""
 	// Disabled — someone switched it off. Reversible from the engine's editor.
 	Disabled Reason = "disabled"
-	// NoKey — the AI settings key it spent was deleted. Fixed by pointing the
+	// NoKey — the provider key it spent was deleted. Fixed by pointing the
 	// engine at another key, not by re-adding the old one (a new key is a new
 	// row, so the engine still has to be edited).
 	NoKey Reason = "no_key"
 	// NoExtension — the engine's key belongs to an extension that was removed.
 	// Fixed by installing the extension again.
 	NoExtension Reason = "no_extension"
+	// NotInstalled — the engine runs a pre-installed integration this
+	// server has not installed. Only the server's administrator fixes it.
+	NotInstalled Reason = "not_installed"
+	// NoIntegration — the engine's type has no integration in OpenLoc, so
+	// nobody can install one. Fixed by giving the router another engine.
+	NoIntegration Reason = "no_integration"
+	// StoreStopped — the engine runs an integration from the Store, and the
+	// Store access it needs has stopped. Pre-installed and custom ones run.
+	StoreStopped Reason = "store_stopped"
+	// NeedsNewerOpenLoc — the engine runs an integration built for a newer
+	// OpenLoc (a higher SDK level) than this server. It runs again after the
+	// upgrade.
+	NeedsNewerOpenLoc Reason = "needs_newer_openloc"
 )
 
 // Pages where an engine's key is chosen, for the no-key sentence.
@@ -54,7 +67,15 @@ func (r Reason) Message(engineName, page string) string {
 		}
 		return `the engine "` + engineName + `" has no API key. Choose a key for it in ` + page + `.`
 	case NoExtension:
-		return `the engine "` + engineName + `" uses a custom provider that is no longer added. Add it again in AI settings → Providers.`
+		return `the engine "` + engineName + `" uses a custom provider that is no longer added. Install it again on Integrations.`
+	case NotInstalled:
+		return `the engine "` + engineName + `" uses an integration this server has not installed. Ask your server administrator to install it.`
+	case NoIntegration:
+		return `the engine "` + engineName + `" uses a provider OpenLoc has no integration for. Choose another engine in the MT router that uses it.`
+	case StoreStopped:
+		return `the engine "` + engineName + `" uses an integration from the OpenLoc Integration Store, and the Store access it needs has stopped: a trial or license ended, or the server lost its Store connection. Pre-installed and custom integrations keep working.`
+	case NeedsNewerOpenLoc:
+		return `the engine "` + engineName + `" uses an integration that needs a newer OpenLoc. Ask your server administrator to upgrade OpenLoc.`
 	default:
 		return ""
 	}
@@ -66,8 +87,8 @@ func (r Reason) Usable() bool { return r == OK }
 // Of resolves an engine's state from the two facts that decide it.
 //
 // `needsKey` is what separates an MT engine that authenticates with a key from
-// a deployment-supplied one that needs none: a LibreTranslate engine with no
-// token is correct, not broken.
+// a deployment-supplied one that needs none: a mock engine with no token is
+// correct, not broken.
 func Of(enabled, needsKey, hasKey bool) Reason {
 	if !enabled {
 		return Disabled
@@ -100,7 +121,7 @@ func (l Lookup) AI(id int64) Reason { return l.ai[id] }
 // NewLookup builds the verdicts from one tenant's engines.
 //
 // `needsKey` is injected rather than hardcoded so this package keeps no opinion
-// about MT engine types — `mtengine.NeedsToken` owns that list, and a second
+// about MT engine types — `mtengine.NeedsKey` owns that rule, and a second
 // copy here is how the two would drift.
 func NewLookup(
 	mtEngines []db.MtEngine,

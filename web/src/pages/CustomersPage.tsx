@@ -21,7 +21,7 @@ import {
   getCustomerProjectCount,
 } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { formatDate } from '../utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { useCRUDList } from '../hooks/use-crud-list'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
@@ -32,7 +32,8 @@ import { LoadFailed } from '@/components/layout/LoadFailed'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { Pencil } from 'lucide-react'
 import { InlineRenameField } from '@/components/list/InlineRenameField'
-import { Button, MISSING_REQUIRED_REASON } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
+import { InlineCreateForm } from '@/components/ui/inline-create-form'
 import { CreateButton } from '@/components/ui/create-button'
 import { Input } from '@/components/ui/input'
 import { FormField } from '@/components/ui/form-field'
@@ -105,7 +106,12 @@ export default function CustomersPage() {
         />
 
         {showForm && (
-          <form onSubmit={handleCreateSubmit(data => createMut.mutate(data.name.trim()))} className="mb-6 p-4 bg-card rounded-lg border border-gray-200 dark:border-gray-800 flex max-md:flex-wrap gap-3 items-end">
+          <InlineCreateForm
+            onSubmit={handleCreateSubmit(data => createMut.mutate(data.name.trim()))}
+            onCancel={() => { resetCreate(); setShowForm(false) }}
+            submitting={createMut.isPending}
+            valid={createValid}
+          >
             <FormField label="Name" error={createErrors.name?.message} required className="flex-1">
               <Input
                 {...registerCreate('name')}
@@ -113,15 +119,7 @@ export default function CustomersPage() {
                 autoFocus
               />
             </FormField>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={createMut.isPending || !createValid}
-              disabledReason={createValid ? undefined : MISSING_REQUIRED_REASON}
-            >
-              {createMut.isPending ? 'Creating...' : 'Create'}
-            </Button>
-          </form>
+          </InlineCreateForm>
         )}
 
         {loadFailed && <LoadFailed what="customers" error={error} onRetry={refetch} />}
@@ -153,7 +151,7 @@ export default function CustomersPage() {
                         type="button"
                         onClick={e => startRename(e, c.id, c.name)}
                         data-testid={`rename-customer-${c.id}`}
-                        title="Rename"
+                        tooltip="Rename"
                         className="shrink-0 text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
                       >
                         <Pencil className="w-4 h-4" />
@@ -163,7 +161,7 @@ export default function CustomersPage() {
                 </div>
                 <div className="flex items-center gap-2 ml-3 shrink-0">
                   <span className="text-xs text-gray-400 dark:text-gray-500">
-                    Created {formatDate(c.created_at)}
+                    Created {formatRecent(c.created_at)}
                   </span>
                   <Tooltip>
                     <TooltipTrigger

@@ -1,10 +1,10 @@
 # Packages `make check-licenses` (scripts/check-licenses.sh) accepts although
 # their license is not on its allowlist (the permissive licenses plus
 # MPL-2.0), or cannot be told from the package. Prefer replacing such a
-# dependency. Every entry names the package as <ecosystem>:<name> (go, npm or
-# py, the name as the notices print it), the license label the review looked
-# at (the entry stops applying when the package's label changes), why the
-# review accepts it, and an expiry date: from that day on, the check fails
+# dependency. Every entry names the package as <ecosystem>:<name> (go, npm,
+# py or rust, the name as the notices print it), the license label the review
+# looked at (the entry stops applying when the package's label changes), why
+# the review accepts it, and an expiry date: from that day on, the check fails
 # again. Remove an entry when its package is replaced or relicensed.
 #
 # [[Exceptions]]

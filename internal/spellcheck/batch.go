@@ -2,7 +2,7 @@ package spellcheck
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -51,21 +51,31 @@ type BatchResult struct {
 // are joined into few LanguageTool requests (see joinSeparator) which run
 // concurrently; matches come back attributed to their segment with
 // segment-local offsets. A failed request errors only its own group's
-// segments.
-func (c *Client) CheckBatch(ctx context.Context, items []BatchItem, language string) []BatchResult {
-	results := make([]BatchResult, len(items))
+// segments. The Language says what the texts were checked in: a locale
+// LanguageTool refuses is checked again in the plain language, and when it is
+// unsupported, nothing is checked and no item carries an error.
+func (c *Client) CheckBatch(ctx context.Context, items []BatchItem, language string) ([]BatchResult, Language) {
+	lang := c.Language(ctx, language)
+	for {
+		results, refused := c.checkBatchIn(ctx, items, lang)
+		if !refused {
+			return results, lang
+		}
+		lang = refusedLanguage(lang)
+	}
+}
+
+// checkBatchIn is CheckBatch in one language; refused reports that
+// LanguageTool does not know its code.
+func (c *Client) checkBatchIn(ctx context.Context, items []BatchItem, checked Language) (results []BatchResult, refused bool) {
+	results = make([]BatchResult, len(items))
 	for i, item := range items {
 		results[i] = BatchResult{ID: item.ID}
 	}
-
-	lang := toLTLanguage(language)
-	if lang == "" {
-		err := fmt.Errorf("spellcheck: empty language code")
-		for i := range results {
-			results[i].Err = err
-		}
-		return results
+	if checked.Status == LanguageUnsupported {
+		return results, false
 	}
+	lang := checked.lt
 
 	// Cache pass — repeated segments and re-runs after a partial fix are common
 	// enough in a document-wide check that this measurably cuts the work.
@@ -106,7 +116,14 @@ func (c *Client) CheckBatch(ctx context.Context, items []BatchItem, language str
 	}
 
 	wg.Wait()
-	return results
+
+	// LanguageTool refusing the language refuses every group alike.
+	for _, res := range results {
+		if errors.Is(res.Err, errUnsupportedLanguage) {
+			return results, true
+		}
+	}
+	return results, false
 }
 
 // checkGroup runs one joined LanguageTool request for the items at `group`

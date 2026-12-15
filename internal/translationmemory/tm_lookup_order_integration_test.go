@@ -9,6 +9,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/settings"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The editor's Matches panel lists matches in the order the project's TM
@@ -17,7 +18,7 @@ import (
 func TestIntegrationTMMatch_FollowsLookupOrder(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	ctx := testutil.Ctx()
 
 	tenant := testutil.SeedTenant(t, q, "TM-Order-Test")

@@ -1,6 +1,7 @@
 package qa
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -239,7 +240,7 @@ func approvedConcept(src string, approvedTargets ...string) ConceptForQA {
 
 func TestCheckTerminology_TermUsed(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("password", "Passwort")}
-	issue := CheckTerminology("Reset your password", "Setzen Sie Ihr Passwort zurück", c, "warning")
+	issue := CheckTerminology(t.Context(), "Reset your password", "Setzen Sie Ihr Passwort zurück", c, "", "warning")
 	if issue != nil {
 		t.Fatalf("expected no issue, got: %s", issue.Message)
 	}
@@ -247,7 +248,7 @@ func TestCheckTerminology_TermUsed(t *testing.T) {
 
 func TestCheckTerminology_TermNotUsed(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("password", "Passwort")}
-	issue := CheckTerminology("Reset your password", "Setzen Sie Ihr Kennwort zurück", c, "warning")
+	issue := CheckTerminology(t.Context(), "Reset your password", "Setzen Sie Ihr Kennwort zurück", c, "", "warning")
 	if issue == nil {
 		t.Fatal("expected issue for unused approved term")
 	}
@@ -257,11 +258,11 @@ func TestCheckTerminology_TermNotUsed(t *testing.T) {
 // uses EITHER one (OR within a concept), so the unused synonym is not flagged.
 func TestCheckTerminology_ApprovedSynonymAlternativeSatisfies(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("password", "Passwort", "Kennwort")}
-	if issue := CheckTerminology("Reset your password", "Setzen Sie Ihr Passwort zurück", c, "warning"); issue != nil {
+	if issue := CheckTerminology(t.Context(), "Reset your password", "Setzen Sie Ihr Passwort zurück", c, "", "warning"); issue != nil {
 		t.Fatalf("using one approved synonym must satisfy the concept, got: %s", issue.Message)
 	}
 	// Neither synonym present → still flags.
-	if issue := CheckTerminology("Reset your password", "Setzen Sie Ihr Schlüssel zurück", c, "warning"); issue == nil {
+	if issue := CheckTerminology(t.Context(), "Reset your password", "Setzen Sie Ihr Schlüssel zurück", c, "", "warning"); issue == nil {
 		t.Fatal("expected issue: no approved synonym present")
 	}
 }
@@ -272,7 +273,7 @@ func TestCheckTerminology_MixedSynonymSumSatisfies(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("password", "Passwort", "Kennwort")}
 	src := "Enter your password, then confirm the password."
 	tgt := "Geben Sie Ihr Passwort ein, bestätigen Sie dann das Kennwort."
-	if issue := CheckTerminology(src, tgt, c, "warning"); issue != nil {
+	if issue := CheckTerminology(t.Context(), src, tgt, c, "", "warning"); issue != nil {
 		t.Fatalf("2 approved synonyms cover 2 source occurrences, got: %s", issue.Message)
 	}
 }
@@ -280,12 +281,12 @@ func TestCheckTerminology_MixedSynonymSumSatisfies(t *testing.T) {
 // srcCount is the MAX over source synonyms; srcRepr is that synonym.
 func TestCheckTerminology_MultiSourceTermMaxTrigger(t *testing.T) {
 	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"table", "grid"}, ApprovedTargets: []string{"Tabelle"}}}
-	if issue := CheckTerminology("The grid layout.", "Das Layout.", c, "warning"); issue == nil {
+	if issue := CheckTerminology(t.Context(), "The grid layout.", "Das Layout.", c, "", "warning"); issue == nil {
 		t.Fatal("expected issue: 'grid' triggers the concept, 'Tabelle' absent")
 	} else if !strings.Contains(issue.Message, "grid") {
 		t.Errorf("message should name the triggering source synonym 'grid', got: %s", issue.Message)
 	}
-	if issue := CheckTerminology("The grid layout.", "Das Tabelle-Layout.", c, "warning"); issue != nil {
+	if issue := CheckTerminology(t.Context(), "The grid layout.", "Das Tabelle-Layout.", c, "", "warning"); issue != nil {
 		t.Fatalf("expected no issue: approved target present, got: %s", issue.Message)
 	}
 }
@@ -296,7 +297,7 @@ func TestCheckTerminology_UndercountFlags(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("table", "Tabelle")}
 	src := "The provided table identifier is invalid. Please provide a valid table WID."
 	tgt := "Die angegebene Tabelle ist ungültig. Bitte geben Sie eine gültige Tabell-WID an."
-	issue := CheckTerminology(src, tgt, c, "warning")
+	issue := CheckTerminology(t.Context(), src, tgt, c, "", "warning")
 	if issue == nil {
 		t.Fatal("expected issue: 2 source occurrences, only 1 target occurrence")
 	}
@@ -306,7 +307,7 @@ func TestCheckTerminology_CountSatisfied(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("table", "Tabelle")}
 	src := "The table and the table."
 	tgt := "Die Tabelle und die Tabelle."
-	if issue := CheckTerminology(src, tgt, c, "warning"); issue != nil {
+	if issue := CheckTerminology(t.Context(), src, tgt, c, "", "warning"); issue != nil {
 		t.Fatalf("expected no issue, both counts equal: %s", issue.Message)
 	}
 }
@@ -315,7 +316,7 @@ func TestCheckTerminology_CountSatisfied(t *testing.T) {
 // "Tabellerkennung" must NOT count as a correct translation of "Tabelle".
 func TestCheckTerminology_WordBoundaryNoSubwordMatch(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("table", "Tabelle")}
-	issue := CheckTerminology("The table.", "Die Tabellerkennung.", c, "warning")
+	issue := CheckTerminology(t.Context(), "The table.", "Die Tabellerkennung.", c, "", "warning")
 	if issue == nil {
 		t.Fatal("expected issue: 'Tabelle' is not a whole word in 'Tabellerkennung'")
 	}
@@ -325,7 +326,7 @@ func TestCheckTerminology_WordBoundaryNoSubwordMatch(t *testing.T) {
 // substring ("cat" from "category") — skip it, don't false-positive.
 func TestCheckTerminology_SourceSubwordSkipped(t *testing.T) {
 	c := []ConceptForQA{approvedConcept("cat", "Katze")}
-	issue := CheckTerminology("Choose a category.", "Wählen Sie eine Kategorie.", c, "warning")
+	issue := CheckTerminology(t.Context(), "Choose a category.", "Wählen Sie eine Kategorie.", c, "", "warning")
 	if issue != nil {
 		t.Fatalf("expected no issue: 'cat' only appears inside 'category': %s", issue.Message)
 	}
@@ -335,7 +336,7 @@ func TestCheckTerminology_SourceSubwordSkipped(t *testing.T) {
 // approved check — it must not raise a "term not used" violation.
 func TestCheckTerminology_ForbiddenOnlyConceptNotEnforced(t *testing.T) {
 	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"pin"}, ForbiddenTargets: []string{"clavija"}}}
-	if issue := CheckTerminology("Insert the pin.", "Introduzca el pasador.", c, "warning"); issue != nil {
+	if issue := CheckTerminology(t.Context(), "Insert the pin.", "Introduzca el pasador.", c, "", "warning"); issue != nil {
 		t.Fatalf("forbidden-only concept must not raise a terminology violation, got: %s", issue.Message)
 	}
 }
@@ -344,7 +345,7 @@ func TestCheckTerminology_ForbiddenOnlyConceptNotEnforced(t *testing.T) {
 
 func TestCheckForbiddenTerms_Found(t *testing.T) {
 	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"email"}, ForbiddenTargets: []string{"Elektronische Post"}}}
-	issue := CheckForbiddenTerms("Bitte senden Sie eine Elektronische Post", c, "error")
+	issue := CheckForbiddenTerms(t.Context(), "Bitte senden Sie eine Elektronische Post", c, "error")
 	if issue == nil {
 		t.Fatal("expected an issue for forbidden term")
 	}
@@ -352,7 +353,7 @@ func TestCheckForbiddenTerms_Found(t *testing.T) {
 
 func TestCheckForbiddenTerms_NotFound(t *testing.T) {
 	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"email"}, ForbiddenTargets: []string{"Elektronische Post"}}}
-	issue := CheckForbiddenTerms("Bitte senden Sie eine E-Mail", c, "error")
+	issue := CheckForbiddenTerms(t.Context(), "Bitte senden Sie eine E-Mail", c, "error")
 	if issue != nil {
 		t.Errorf("expected no issue, got %+v", issue)
 	}
@@ -362,7 +363,7 @@ func TestCheckForbiddenTerms_NotFound(t *testing.T) {
 // from approved targets).
 func TestCheckForbiddenTerms_MultipleSynonyms(t *testing.T) {
 	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"pin"}, ForbiddenTargets: []string{"clavija", "cabezal"}}}
-	issue := CheckForbiddenTerms("Use el cabezal aquí.", c, "error")
+	issue := CheckForbiddenTerms(t.Context(), "Use el cabezal aquí.", c, "error")
 	if issue == nil {
 		t.Fatal("expected an issue: 'cabezal' is a forbidden synonym present in the target")
 	}
@@ -372,9 +373,70 @@ func TestCheckForbiddenTerms_MultipleSynonyms(t *testing.T) {
 // check ("Post" inside "Poster" is not the forbidden standalone word).
 func TestCheckForbiddenTerms_WordBoundary(t *testing.T) {
 	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"mail"}, ForbiddenTargets: []string{"Post"}}}
-	issue := CheckForbiddenTerms("Ein schönes Poster.", c, "error")
+	issue := CheckForbiddenTerms(t.Context(), "Ein schönes Poster.", c, "error")
 	if issue != nil {
 		t.Errorf("expected no issue: 'Post' only appears inside 'Poster', got %+v", issue)
+	}
+}
+
+// --- Terms in text written without spaces (Japanese, Chinese, Thai) ---
+
+// An en→ja translation that uses the approved term in running text satisfies
+// the concept: ウィンドウ sits between 新しい and を with no space around it.
+func TestCheckTerminology_JapaneseTargetWithoutSpaces(t *testing.T) {
+	c := []ConceptForQA{approvedConcept("window", "ウィンドウ")}
+	if issue := CheckTerminology(t.Context(), "Click here to open a new window.", "ここをクリックして新しいウィンドウを開く", c, "", "warning"); issue != nil {
+		t.Fatalf("ウィンドウ is used as a whole word, got: %s", issue.Message)
+	}
+	if issue := CheckTerminology(t.Context(), "Click here to open a new window.", "ここをクリックして新しい画面を開く", c, "", "warning"); issue == nil {
+		t.Fatal("expected an issue: the translation says 画面, not ウィンドウ")
+	}
+}
+
+// 窓 is only part of 窓口 'counter', so 窓口 does not satisfy a 窓 term.
+func TestCheckTerminology_JapaneseTermInsideLongerWordNotSatisfied(t *testing.T) {
+	c := []ConceptForQA{approvedConcept("window", "窓")}
+	issue := CheckTerminology(t.Context(), "Go to the window.", "窓口に行ってください。", c, "", "warning")
+	if issue == nil || !strings.Contains(issue.Message, "no approved term used") {
+		t.Fatalf("窓口 must not satisfy 窓, got: %+v", issue)
+	}
+}
+
+// A forbidden Japanese term is found in running text, and not inside a
+// longer word.
+func TestCheckForbiddenTerms_JapaneseRunningText(t *testing.T) {
+	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"window"}, ApprovedTargets: []string{"ウィンドウ"}, ForbiddenTargets: []string{"窓"}}}
+	if issue := CheckForbiddenTerms(t.Context(), "新しい窓を開く", c, "error"); issue == nil || !strings.Contains(issue.Message, "窓") {
+		t.Fatalf("expected the forbidden 窓 in 新しい|窓|を|開く, got: %+v", issue)
+	}
+	if issue := CheckForbiddenTerms(t.Context(), "窓口に行ってください。", c, "error"); issue != nil {
+		t.Fatalf("窓 is only part of 窓口, got: %s", issue.Message)
+	}
+}
+
+// ja→en: the Japanese source term is found in a source without spaces, so a
+// translation without the approved English term is flagged, and one with it
+// passes.
+func TestCheckTerminology_JapaneseSource(t *testing.T) {
+	c := []ConceptForQA{approvedConcept("ウィンドウ", "window")}
+	src := "ここをクリックして新しいウィンドウを開く"
+	if issue := CheckTerminology(t.Context(), src, "Click here to open a new pane.", c, "", "warning"); issue == nil || !strings.Contains(issue.Message, "ウィンドウ") {
+		t.Fatalf("expected an issue naming ウィンドウ: the translation lacks window, got: %+v", issue)
+	}
+	if issue := CheckTerminology(t.Context(), src, "Click here to open a new window.", c, "", "warning"); issue != nil {
+		t.Fatalf("expected no issue, got: %s", issue.Message)
+	}
+}
+
+// A Hindi vowel sign is part of its word: the forbidden ताब is not in किताब,
+// where it starts right after the vowel sign ि.
+func TestCheckForbiddenTerms_HindiVowelSignIsPartOfTheWord(t *testing.T) {
+	c := []ConceptForQA{{ConceptID: 1, SourceTerms: []string{"tab"}, ForbiddenTargets: []string{"ताब"}}}
+	if issue := CheckForbiddenTerms(t.Context(), "यह किताब है", c, "error"); issue != nil {
+		t.Fatalf("ताब is only part of किताब, got: %s", issue.Message)
+	}
+	if issue := CheckForbiddenTerms(t.Context(), "यह ताब है", c, "error"); issue == nil {
+		t.Fatal("expected the forbidden ताब standing as a word")
 	}
 }
 
@@ -415,6 +477,29 @@ func TestGroupConcepts(t *testing.T) {
 	}
 }
 
+// An OffDomain row makes no concept and adds no forbidden target; its approved
+// target is a hint on each concept with the same source term (ignoring case),
+// once, in row order. A concept with another source term gets none.
+func TestGroupConcepts_OffDomainRowsBecomeHints(t *testing.T) {
+	rows := []TermRow{
+		{ConceptID: 1, Domain: "Finance", SourceTerm: "bank", TargetTerm: "Bank", Status: "approved"},
+		{ConceptID: 2, Domain: "Geography", SourceTerm: "Bank", TargetTerm: "Ufer", Status: "approved", OffDomain: true},
+		{ConceptID: 2, Domain: "Geography", SourceTerm: "bank", TargetTerm: "Ufer", Status: "approved", OffDomain: true},
+		{ConceptID: 2, Domain: "Geography", SourceTerm: "bank", TargetTerm: "Bank", Status: "forbidden", OffDomain: true},
+		{ConceptID: 3, Domain: "Furniture", SourceTerm: "bank", TargetTerm: "Sitzbank", Status: "approved", OffDomain: true},
+		{ConceptID: 4, SourceTerm: "bank", TargetTerm: "Kreditinstitut", Status: "approved"},
+		{ConceptID: 5, SourceTerm: "account", TargetTerm: "Konto", Status: "approved"},
+	}
+	got := fmt.Sprintf("%+v", GroupConcepts(rows))
+	hints := "[{Domain:Geography Target:Ufer} {Domain:Furniture Target:Sitzbank}]"
+	want := "[{ConceptID:1 Domain:Finance SourceTerms:[bank] ApprovedTargets:[Bank] ForbiddenTargets:[] OtherDomain:" + hints + "}" +
+		" {ConceptID:4 Domain: SourceTerms:[bank] ApprovedTargets:[Kreditinstitut] ForbiddenTargets:[] OtherDomain:" + hints + "}" +
+		" {ConceptID:5 Domain: SourceTerms:[account] ApprovedTargets:[Konto] ForbiddenTargets:[] OtherDomain:[]}]"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
 // A term that's forbidden IN THE SOURCE LANGUAGE (source_status="forbidden") is a
 // discouraged input phrasing. "Forbidden" constrains output, so it's inert when
 // that language is the source: it must not become an enforceable source term, or
@@ -450,45 +535,8 @@ func TestCheckTerminology_SourceForbiddenVariantNotFlagged(t *testing.T) {
 	}
 	concepts := GroupConcepts(rows)
 	// Source uses the forbidden variant ("are"); MT paraphrases the target ("sind").
-	if issue := CheckTerminology("All rights are reserved", "Alle Rechte sind vorbehalten", concepts, "error"); issue != nil {
+	if issue := CheckTerminology(t.Context(), "All rights are reserved", "Alle Rechte sind vorbehalten", concepts, "", "error"); issue != nil {
 		t.Fatalf("source-forbidden-only match must not raise a terminology violation, got: %s", issue.Message)
-	}
-}
-
-// An apostrophe-glued fragment ("company's" → bare "s", "don't" → "don") is not
-// a whole-word occurrence — the tokenizer's split must not resurrect single-
-// letter/partial term matches. A genuine standalone symbol still counts. Mirrors
-// the TS isWholeWordMatch tests in web/src/lib/term-match.test.ts.
-func TestCountWordOccurrences_ApostropheGlue(t *testing.T) {
-	cases := []struct {
-		haystack, needle string
-		want             int
-	}{
-		{"a company's quality", "s", 0}, // possessive fragment
-		{"I don't know", "don", 0},      // contraction fragment
-		{"wait 5 s now", "s", 1},        // standalone unit symbol
-		{"the 's' key", "s", 1},         // quoted standalone letter
-	}
-	for _, c := range cases {
-		if got := countWordOccurrences(c.haystack, c.needle); got != c.want {
-			t.Errorf("countWordOccurrences(%q, %q) = %d, want %d", c.haystack, c.needle, got, c.want)
-		}
-	}
-}
-
-// --- CheckPunctuation ---
-
-func TestCheckPunctuation_Matching(t *testing.T) {
-	issue := CheckPunctuation("Hello world.", "Hola mundo.", "warning")
-	if issue != nil {
-		t.Fatalf("expected no issue, got: %s", issue.Message)
-	}
-}
-
-func TestCheckPunctuation_MissingTrailing(t *testing.T) {
-	issue := CheckPunctuation("Hello world.", "Hola mundo", "warning")
-	if issue == nil {
-		t.Fatal("expected issue for missing trailing period")
 	}
 }
 
@@ -839,5 +887,13 @@ func TestTagMessagesAreStableAcrossRuns(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An XLIFF 1.2 begin marker the target lost is a missing tag.
+func TestCheckTagsDetailed_MissingBx(t *testing.T) {
+	issues := CheckTagsDetailed(`<bx id="1"/>Hello<ex id="2"/>`, `Hola<ex id="2"/>`, "error", allTagChecks())
+	if len(issues) != 1 || issues[0].CheckType != "tag_missing" {
+		t.Fatalf("issues = %+v, want one tag_missing", issues)
 	}
 }

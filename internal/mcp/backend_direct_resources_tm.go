@@ -10,7 +10,9 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/parser"
 	"openloc/internal/ptr"
+	"openloc/internal/sheetimport"
 	"openloc/internal/sliceutil"
 	"openloc/internal/terminology"
 	"openloc/internal/tmprofile"
@@ -22,7 +24,7 @@ import (
 // calls the same translationmemory.Service as the REST handlers.
 
 func (b *directBackend) tmService() *translationmemory.Service {
-	return translationmemory.NewService(b.q, b.pool, b.pool)
+	return translationmemory.NewService(b.q, b.pool)
 }
 
 // resourceErr maps the domain packages' errors onto the MCP error kinds.
@@ -47,6 +49,9 @@ func resourceErr(err error, what string) error {
 		return invalidf("%s", profileInUse.Error())
 	case errors.As(err, &termImportFail):
 		return invalidf("%s", termImportFail.Msg)
+	case errors.Is(err, parser.ErrBusy):
+		// A load condition, not a failure: the call can be made again.
+		return errLimited{parser.ErrBusy.Error()}
 	case errors.Is(err, translationmemory.ErrConflict):
 		return invalidf("someone changed this entry since you read it — re-read it with " +
 			"openloc_list_tm_entries and decide again before overwriting their work")
@@ -132,7 +137,7 @@ func (b *directBackend) GetTM(ctx context.Context, in GetTMIn) (TMDetail, error)
 	if err != nil {
 		return TMDetail{}, err
 	}
-	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID})
+	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID, Status: translationmemory.ConfirmedOnly})
 	if err != nil {
 		return TMDetail{}, fmt.Errorf("count TM entries: %w", err)
 	}
@@ -156,8 +161,12 @@ func (b *directBackend) ListTMEntries(ctx context.Context, in ListTMEntriesIn) (
 	if err != nil {
 		return TMEntryPage{}, err
 	}
+	status, err := translationmemory.ParseEntryStatus(in.Status)
+	if err != nil {
+		return TMEntryPage{}, resourceErr(err, "list TM entries")
+	}
 	page, err := b.tmService().ListEntries(ctx, tm.ID, translationmemory.EntryFilter{
-		SourceLanguage: in.SourceLanguage, TargetLanguage: in.TargetLanguage,
+		SourceLanguage: in.SourceLanguage, TargetLanguage: in.TargetLanguage, UpdatedBy: in.UpdatedBy, Status: status,
 		Query: in.Query, Cursor: in.Cursor, Limit: int32(clampLimit(in.Limit)),
 	})
 	if err != nil {
@@ -168,14 +177,16 @@ func (b *directBackend) ListTMEntries(ctx context.Context, in ListTMEntriesIn) (
 		out.Total = &page.Total
 	}
 	for _, e := range page.Entries {
-		out.Entries = append(out.Entries, tmEntry(e))
+		out.Entries = append(out.Entries, tmEntry(e.TranslationMemory))
 	}
 	for _, m := range page.Matches {
 		out.Entries = append(out.Entries, TMEntry{
 			EntryID: m.ID, SourceLanguage: m.SourceLanguage, TargetLanguage: m.TargetLanguage,
 			SourceText: m.SourceText, TargetText: m.TargetText,
 			HasTags:   m.SourceRichText != nil || m.TargetRichText != nil,
-			UpdatedBy: m.UpdatedBy, Version: tsVersion(m.UpdatedAt),
+			CreatedBy: m.CreatedBy, CreatedAt: tsString(m.CreatedAt),
+			UpdatedBy: m.UpdatedBy, UpdatedAt: tsString(m.UpdatedAt), Version: tsVersion(m.UpdatedAt),
+			Status: string(m.Status), ProjectID: m.ProjectID,
 		})
 	}
 	return out, nil
@@ -186,14 +197,17 @@ func tmEntry(e db.TranslationMemory) TMEntry {
 		EntryID: e.ID, SourceLanguage: e.SourceLanguage, TargetLanguage: e.TargetLanguage,
 		SourceText: e.SourceText, TargetText: e.TargetText,
 		HasTags:   e.SourceRichText != nil || e.TargetRichText != nil,
-		UpdatedBy: e.UpdatedBy, Version: tsVersion(e.UpdatedAt),
+		CreatedBy: e.CreatedBy, CreatedAt: tsString(e.CreatedAt),
+		UpdatedBy: e.UpdatedBy, UpdatedAt: tsString(e.UpdatedAt), Version: tsVersion(e.UpdatedAt),
+		Status: string(e.Status), ProjectID: e.ProjectID,
 	}
 }
 
 func tmImport(i db.TmImport) TMImport {
 	return TMImport{
 		ImportID: i.ID, TMID: i.TmID, FileName: i.FileName, Status: i.Status,
-		TotalUnits: i.TotalUnits, Imported: i.Imported, Skipped: i.Skipped,
+		TotalUnits: i.TotalUnits, Imported: i.Imported, Skipped: i.Skipped, OnConflict: i.OnConflict,
+		Breakdown:    translationmemory.ParseImportBreakdown(i.Breakdown),
 		ErrorMessage: ptr.Deref(i.ErrorMessage),
 		CreatedAt:    tsString(i.CreatedAt), UpdatedAt: tsString(i.UpdatedAt),
 	}
@@ -241,7 +255,7 @@ func (b *directBackend) RenameTM(ctx context.Context, in RenameTMIn) (TMSummary,
 	if err != nil {
 		return TMSummary{}, resourceErr(err, "rename TM")
 	}
-	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID})
+	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID, Status: translationmemory.ConfirmedOnly})
 	if err != nil {
 		return TMSummary{}, fmt.Errorf("count TM entries: %w", err)
 	}
@@ -302,11 +316,44 @@ func keepRichText(side, oldText string, oldRich *string, newText string) (string
 	return *oldRich, nil
 }
 
+func (b *directBackend) PreviewTMFile(ctx context.Context, in PreviewTMFileIn) (TMFilePreview, error) {
+	tm, err := b.tmCollection(ctx, in.TMID)
+	if err != nil {
+		return TMFilePreview{}, err
+	}
+	upload, body, err := b.openUpload(ctx, in.UploadID)
+	if err != nil {
+		return TMFilePreview{}, err
+	}
+	defer body.Close()
+	if _, ok := sheetimport.Format(upload.Filename); !ok {
+		return TMFilePreview{}, invalidf("only .xlsx and .csv files have columns to map; import a TMX or XLIFF file with openloc_import_tmx as it is")
+	}
+	content, err := readSheetUpload(upload, body, translationmemory.MaxSheetImportSize)
+	if err != nil {
+		return TMFilePreview{}, err
+	}
+	preview, err := b.tmService().PreviewSheet(ctx, tm, upload.Filename, content)
+	if err != nil {
+		return TMFilePreview{}, resourceErr(err, "preview TM file")
+	}
+	return TMFilePreview{TMID: tm.ID, SheetPreview: preview}, nil
+}
+
 func (b *directBackend) ImportTMX(ctx context.Context, in ImportTMXIn) (TMImport, error) {
-	if err := b.needPool("importing a TMX file"); err != nil {
+	if err := b.needPool("importing a TMX or XLIFF file"); err != nil {
 		return TMImport{}, err
 	}
-	tenantID, _ := scope(ctx)
+	units, err := translationmemory.ParseImportUnits(in.Units)
+	if err != nil {
+		return TMImport{}, resourceErr(err, "import file")
+	}
+	onConflict, err := translationmemory.ParseOnConflict(in.OnConflict)
+	if err != nil {
+		return TMImport{}, resourceErr(err, "import file")
+	}
+	tenantID, userID := scope(ctx)
+	opts := translationmemory.ImportOptions{Units: units, IncludeLocked: in.IncludeLocked, OnConflict: onConflict, Sheet: in.Mapping, UserID: userID}
 	tm, err := b.tmCollection(ctx, in.TMID)
 	if err != nil {
 		return TMImport{}, err
@@ -316,9 +363,13 @@ func (b *directBackend) ImportTMX(ctx context.Context, in ImportTMXIn) (TMImport
 		return TMImport{}, err
 	}
 	defer body.Close()
-	imp, err := b.tmService().StartImport(ctx, tenantID, tm.ID, upload.Filename, body)
+	if _, isSheet := sheetimport.Format(upload.Filename); isSheet && in.Mapping == nil {
+		return TMImport{}, invalidf("an Excel or CSV file needs a mapping: call openloc_preview_tm_file, " +
+			"show the user which column will be the source and which the targets, and pass the mapping they agree to")
+	}
+	imp, err := b.tmService().StartImport(ctx, tenantID, tm.ID, upload.Filename, body, opts)
 	if err != nil {
-		return TMImport{}, resourceErr(err, "import TMX")
+		return TMImport{}, resourceErr(err, "import file")
 	}
 	out := tmImport(imp)
 	out.Hint = "The import runs in the background. Check its progress with openloc_list_tm_imports."
@@ -330,7 +381,7 @@ func (b *directBackend) ExportTMX(ctx context.Context, in GetTMIn) (ResourceExpo
 	if err != nil {
 		return ResourceExport{}, err
 	}
-	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID})
+	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID, Status: translationmemory.ConfirmedOnly})
 	if err != nil {
 		return ResourceExport{}, fmt.Errorf("count TM entries: %w", err)
 	}
@@ -352,7 +403,7 @@ func (b *directBackend) PreviewDeleteTM(ctx context.Context, in DeleteTMIn) (Pre
 	if refs > 0 {
 		return Preview{}, resourceErr(translationmemory.InUseError{Assignments: refs}, "delete TM")
 	}
-	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID})
+	entries, err := b.q.CountTMEntries(ctx, db.CountTMEntriesParams{TmID: tm.ID, Status: translationmemory.ConfirmedOnly})
 	if err != nil {
 		return Preview{}, fmt.Errorf("count TM entries: %w", err)
 	}

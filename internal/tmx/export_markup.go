@@ -88,6 +88,25 @@ func tmxSegMarkup(rich string) (out string, ok bool) {
 	}
 }
 
+// TagForm is the one form of rich text's inline tags that tells two units
+// apart: the tags as TMX writes them, so an XLIFF chip and the TMX code it is
+// exported as are the same tag. It is "" for text without tags, editor
+// formatting alone included, and the rich text itself when TMX cannot write
+// it.
+func TagForm(rich string) string {
+	if rich == "" {
+		return ""
+	}
+	m, ok := tmxSegMarkup(rich)
+	switch {
+	case !ok:
+		return rich
+	case !hasInlineTags(m):
+		return ""
+	}
+	return m
+}
+
 type chipClose struct{ id, native string }
 
 // chipNative returns a chip's native start tag and element name: its

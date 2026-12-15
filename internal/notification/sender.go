@@ -26,6 +26,10 @@ func Delivers(s Sender) bool {
 	return s != nil && !console
 }
 
+// LogsOnly marks the console fallback for packages that cannot import this
+// one (auth): it delivers nothing.
+func (*ConsoleSender) LogsOnly() bool { return true }
+
 func (s *ConsoleSender) SendEmail(ctx context.Context, to, subject string, body emaillayout.Email) error {
 	logging.Info(ctx, "dev email not sent: no provider configured", "notification-dev-email", logging.Label("to", to), logging.Label("subject", subject))
 	return nil

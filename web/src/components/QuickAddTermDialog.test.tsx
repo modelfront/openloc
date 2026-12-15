@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { QuickAddTermDialog } from './QuickAddTermDialog'
 import { getTermLookupVersion, termLookupCache } from './SegmentRow.shared'
 import type { JobTermBase, JobTermBases } from '../api'
+import { loadWordSegFromDisk } from '../test/wordseg'
 
 vi.mock('@/components/ui/combobox', async () => (await import('@/test/combobox-mock')).comboboxSelectMock)
 vi.mock('../api', async (importOriginal) => ({
@@ -161,5 +162,22 @@ describe('QuickAddTermDialog', () => {
     mockList.mockResolvedValue(bases(MAIN))
     renderDialog({ source: 'reset your account password now' })
     expect(await screen.findByText('Terms of more than 4 words are not highlighted in segments.')).toBeInTheDocument()
+  })
+
+  describe('a source term without spaces', () => {
+    beforeAll(loadWordSegFromDisk)
+
+    it('warns when a compound is longer than 8 segmenter words', async () => {
+      mockList.mockResolvedValue(bases(MAIN))
+      renderDialog({ source: 'ここをクリックして新しいウィンドウを開く' })
+      expect(await screen.findByText('Terms of more than 8 words are not highlighted in segments.')).toBeInTheDocument()
+    })
+
+    it('does not warn for a compound of a few words', async () => {
+      mockList.mockResolvedValue(bases(MAIN))
+      renderDialog({ source: '機械翻訳エンジン' })
+      await saveReady()
+      expect(screen.queryByText(/are not highlighted in segments/)).toBeNull()
+    })
   })
 })

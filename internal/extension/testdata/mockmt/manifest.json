@@ -1,0 +1,30 @@
+{
+  "id": "mockmt",
+  "name": "Mock MT",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "Test extension for machine translation.",
+  "capabilities": ["mt_engine"],
+  "settings": [
+    { "key": "token", "label": "API token", "secret": true },
+    { "key": "base_url", "label": "Endpoint" }
+  ],
+  "allowed_hosts": ["{settings.base_url}"],
+  "mt": {
+    "tags": "xml",
+    "options": [
+      {
+        "key": "formality",
+        "label": "Formality",
+        "type": "enum",
+        "options": [
+          { "value": "more", "label": "More" },
+          { "value": "less", "label": "Less" }
+        ],
+        "description": "Tone"
+      }
+    ]
+  },
+  "limits": { "batch_size": 50 },
+  "entry": "extension.wasm"
+}

@@ -49,6 +49,8 @@ type SetIgnoredParams struct {
 	UserID        int64
 	CheckType     string
 	Ignored       bool
+	// VendorTenantID is the vendor the caller acts for, if any.
+	VendorTenantID *int64
 }
 
 // SetIgnored flips the ignore flag on a stored finding and returns the
@@ -56,11 +58,12 @@ type SetIgnoredParams struct {
 // client the same fresh state. Shared by both surfaces so they cannot drift.
 func (s *Service) SetIgnored(ctx context.Context, p SetIgnoredParams) ([]db.ListQAResultsForTranslationRow, error) {
 	if _, err := s.queries.SetQAResultIgnored(ctx, db.SetQAResultIgnoredParams{
-		Ignored:       p.Ignored,
-		UserID:        p.UserID,
-		TranslationID: p.TranslationID,
-		CheckType:     p.CheckType,
-		TenantID:      p.TenantID,
+		Ignored:        p.Ignored,
+		UserID:         p.UserID,
+		TranslationID:  p.TranslationID,
+		CheckType:      p.CheckType,
+		TenantID:       p.TenantID,
+		VendorTenantID: p.VendorTenantID,
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNoQAFinding

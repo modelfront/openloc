@@ -103,3 +103,113 @@ func TestDefaultNamesAreUnique(t *testing.T) {
 		seen[d.Name] = true
 	}
 }
+
+// runStarterMeasures split by person, but the person is whoever started the
+// run (the uploader, the Pre-translate click, the step advance), not who got
+// the text: no measure of their work.
+var runStarterMeasures = map[string]bool{"mt_engine_usage": true, "ai_engine_usage": true, "auto_approved": true, "segments_by_origin": true}
+
+// customerMeasures split by person, but the person asked for the
+// translation in the portal; machine translation did the work.
+var customerMeasures = map[string]bool{"portal_words_requested": true, "portal_text_words": true}
+
+// personCharts returns the measures a dashboard charts one bar per person,
+// failing on a person chart of a measure that counts runs, not work.
+func personCharts(t *testing.T, set []dashboarddefaults.DefaultDashboard, name string) map[string]bool {
+	t.Helper()
+	i := slices.IndexFunc(set, func(d dashboarddefaults.DefaultDashboard) bool { return d.Name == name })
+	if i < 0 {
+		t.Fatalf("no %s default dashboard", name)
+	}
+	charted := map[string]bool{}
+	for _, c := range set[i].Charts {
+		def, viz := asStored(t, c)
+		if !slices.Equal(def.Dimensions, []string{"user"}) || viz.XKey != "user" {
+			continue // a breakdown by language, step or segment type
+		}
+		if runStarterMeasures[def.Measure] {
+			t.Errorf("chart %q: %s counts runs a person started, not their work", c.Title, def.Measure)
+		}
+		if customerMeasures[def.Measure] {
+			t.Errorf("chart %q: %s counts what a person asked for, not their work", c.Title, def.Measure)
+		}
+		charted[def.Measure] = true
+	}
+	return charted
+}
+
+// The Productivity dashboard puts one person on each bar for every measure
+// whose person did the work. A new measure split by person fails here until it
+// is charted or named in runStarterMeasures or customerMeasures.
+func TestDefaultProductivityCoversEveryPersonMeasure(t *testing.T) {
+	charted := personCharts(t, dashboarddefaults.Defaults, "Productivity")
+	for measure := range metrics.Definitions() {
+		if slices.Contains(metrics.DimensionsFor(measure), "user") && !charted[measure] && !runStarterMeasures[measure] && !customerMeasures[measure] {
+			t.Errorf("measure %q can be split by person but has no Productivity chart of it", measure)
+		}
+	}
+}
+
+// Every default chart plots columns its measure returns, in one unit, the
+// rule BuildChart applies to a chart someone makes.
+func TestDefaultSeriesAreColumnsOfOneUnit(t *testing.T) {
+	for _, d := range dashboarddefaults.Defaults {
+		for _, c := range d.Charts {
+			def, viz := asStored(t, c)
+			cols := metrics.ValueColumnsWithUnits(def.Measure)
+			units := map[string]bool{}
+			for _, s := range viz.Series {
+				i := slices.IndexFunc(cols, func(col metrics.ValueColumn) bool { return col.Name == s })
+				if i < 0 {
+					t.Errorf("%s / %q: %s returns no column %q", d.Name, c.Title, def.Measure, s)
+					continue
+				}
+				units[cols[i].Unit] = true
+			}
+			if len(units) > 1 {
+				t.Errorf("%s / %q: series in %d units, want one", d.Name, c.Title, len(units))
+			}
+		}
+	}
+}
+
+// vendorScope is a vendor org reading its own work in its client's projects.
+var vendorScope = metrics.Scope{TenantID: 1, VendorID: 2}
+
+// A vendor's defaults compile in a vendor's scope, and every control on them
+// narrows at least one of their charts there.
+func TestVendorDefaultsCompileForAVendor(t *testing.T) {
+	for _, d := range dashboarddefaults.VendorDefaults {
+		defs := make([]ChartDefinition, 0, len(d.Charts))
+		for _, c := range d.Charts {
+			def, _ := asStored(t, c)
+			from, to, err := metrics.RangeFromLastDays(def.LastDays, time.Now())
+			if err != nil {
+				t.Fatalf("range: %v", err)
+			}
+			if err := vendorScope.Validate(metrics.Request{
+				Measure: def.Measure, Dimensions: def.Dimensions, Filters: def.Filters, From: from, To: to,
+			}); err != nil {
+				t.Errorf("%s / %q does not compile for a vendor: %v", d.Name, c.Title, err)
+			}
+			defs = append(defs, def)
+		}
+		available := AvailableForCharts(vendorScope, defs)
+		for _, c := range d.Controls {
+			if !slices.Contains(available, c) {
+				t.Errorf("%s: control %q narrows none of its charts for a vendor", d.Name, c)
+			}
+		}
+	}
+}
+
+// A vendor's Productivity dashboard puts one person on each bar for every
+// measure a vendor may split by person.
+func TestVendorProductivityCoversEveryVendorPersonMeasure(t *testing.T) {
+	charted := personCharts(t, dashboarddefaults.VendorDefaults, "Productivity")
+	for _, measure := range vendorScope.Measures() {
+		if slices.Contains(vendorScope.DimensionsFor(measure), "user") && !charted[measure] {
+			t.Errorf("a vendor may split %q by person, but its Productivity dashboard has no chart of it", measure)
+		}
+	}
+}

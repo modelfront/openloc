@@ -8,7 +8,6 @@ import (
 	"io"
 	"sort"
 	"strings"
-	"unicode/utf8"
 )
 
 // Byte-offset DOM for the generic XML parser.
@@ -48,7 +47,14 @@ type xmlNode struct {
 	innerEnd   int
 	outerEnd   int
 
-	keys xmlKeyCache
+	// size is the number of elements in the subtree, the node included.
+	size int
+
+	// lineStart: the element starts a new line of its text (markSVGLines).
+	lineStart bool
+
+	lookup *xmlLookup
+	keys   xmlKeyCache
 }
 
 // xmlKeyCache memoizes what a node's segment key and context derive from: its
@@ -96,16 +102,6 @@ func (n *xmlNode) endTag(src string) string { return src[n.innerEnd:n.outerEnd] 
 // isEmpty reports whether the element has no inner content at all.
 func (n *xmlNode) isEmpty() bool { return n.innerStart == n.innerEnd }
 
-// attr returns the value of the named attribute, ignoring namespace.
-func (n *xmlNode) attr(name string) string {
-	for _, a := range n.attrs {
-		if a.Name.Local == name {
-			return a.Value
-		}
-	}
-	return ""
-}
-
 // parseXMLDoc builds the byte-offset DOM.
 //
 // Offset mechanics: XML tokens are contiguous, so the decoder's InputOffset()
@@ -114,8 +110,17 @@ func (n *xmlNode) attr(name string) string {
 // EndElement for self-closing tags without advancing the offset, which is what
 // collapses innerStart/innerEnd/outerEnd onto the same position.
 func parseXMLDoc(content []byte) (*xmlDoc, error) {
-	return parseXMLDocWith(content, xmlParseOptions{})
+	return parseXMLDocWith(content, xmlParseOptions{maxNodes: maxXMLNodes, maxAttrs: maxXMLAttrs})
 }
+
+// maxXMLNodes and maxXMLAttrs cap the DOM parseXMLDoc builds. A node costs
+// about 240 bytes of heap and an attribute about 110, so the caps hold one
+// parse under about 1 GB, while a 50 MB upload of real markup builds well
+// under a million nodes.
+const (
+	maxXMLNodes = 2_000_000
+	maxXMLAttrs = 4_000_000
+)
 
 // xmlParseOptions limit what parseXMLDocWith builds.
 type xmlParseOptions struct {
@@ -128,11 +133,23 @@ type xmlParseOptions struct {
 	// maxAttrs, when positive, is how many attributes the built nodes may
 	// keep in total; one more is errTooManyElements.
 	maxAttrs int
+	// dtdEntities reads the entities the DOCTYPE declares (dtdEntityMap).
+	dtdEntities bool
 }
 
 // errTooManyElements is a document with more elements than maxNodes, or
 // more attributes on them than maxAttrs.
 var errTooManyElements = errors.New("xml: too many elements")
+
+// maxXMLDepth is how deeply a document's elements may nest, for every
+// caller. Real documents nest tens of levels deep. The walks over the DOM
+// recurse once per level, and a stack overflow kills the whole process, so
+// the limit is low enough to keep every walk far from Go's stack limit.
+const maxXMLDepth = 1000
+
+// ErrXMLTooDeep is a document whose elements nest more than maxXMLDepth
+// levels deep.
+var ErrXMLTooDeep = fmt.Errorf("xml: elements nested more than %d levels deep", maxXMLDepth)
 
 // startTagsWithin reports whether every start tag in src is at most max
 // bytes long. The XML decoder builds all of a tag's attributes before the
@@ -218,6 +235,11 @@ func parseXMLDocWith(content []byte, opts xmlParseOptions) (*xmlDoc, error) {
 
 		switch t := tok.(type) {
 		case xml.StartElement:
+			// The open elements are the stack, plus those inside a skipped
+			// element, which skipDepth counts along with the skipped one.
+			if depth := len(stack) + max(skipDepth-1, 0); depth >= maxXMLDepth {
+				return nil, ErrXMLTooDeep
+			}
 			if skipDepth > 0 {
 				skipDepth++
 				continue
@@ -258,8 +280,17 @@ func parseXMLDocWith(content []byte, opts xmlParseOptions) (*xmlDoc, error) {
 			stack = stack[:len(stack)-1]
 			node.innerEnd = int(before)
 			node.outerEnd = int(after)
+			node.size++
+			if len(stack) > 0 {
+				stack[len(stack)-1].size += node.size
+			}
 
 		case xml.Comment, xml.ProcInst, xml.Directive:
+			if d, ok := t.(xml.Directive); ok && opts.dtdEntities && doc.root == nil {
+				if dec.Entity, err = dtdEntityMap(d, src); err != nil {
+					return nil, err
+				}
+			}
 			if len(stack) > 0 && skipDepth == 0 {
 				top := stack[len(stack)-1]
 				top.skips = append(top.skips, TextRange{Start: int(before), End: int(after)})
@@ -364,107 +395,6 @@ func (n *xmlNode) childrenAreInline(src string, rules *xmlRules) bool {
 		}
 	}
 	return true
-}
-
-// --- text decoding with an offset map ---
-
-// xmlUnescape decodes XML character references and named entities, returning
-// the decoded text alongside an index map: offsets[i] is the byte offset in
-// raw that produced decoded byte i. offsets has len(plain)+1 entries, the last
-// being len(raw), so a decoded range maps cleanly onto a source range.
-//
-// The offset map is the whole point — sentence splitting works on decoded
-// text, but splicing has to happen at raw byte positions, and "&lt;" is four
-// raw bytes for one decoded one.
-func xmlUnescape(raw string) (string, []int) {
-	// Fast path: no entities means decoded and raw are byte-identical.
-	if !strings.ContainsRune(raw, '&') {
-		offsets := make([]int, len(raw)+1)
-		for i := range offsets {
-			offsets[i] = i
-		}
-		return raw, offsets
-	}
-
-	var b strings.Builder
-	offsets := make([]int, 0, len(raw)+1)
-
-	i := 0
-	for i < len(raw) {
-		if raw[i] != '&' {
-			b.WriteByte(raw[i])
-			offsets = append(offsets, i)
-			i++
-			continue
-		}
-
-		semi := strings.IndexByte(raw[i:], ';')
-		// Entity names are short; a distant or missing ';' means this is a
-		// bare ampersand, not a reference.
-		if semi < 0 || semi > 32 {
-			b.WriteByte(raw[i])
-			offsets = append(offsets, i)
-			i++
-			continue
-		}
-
-		body := raw[i+1 : i+semi]
-		decoded, ok := decodeXMLEntity(body)
-		if !ok {
-			b.WriteByte(raw[i])
-			offsets = append(offsets, i)
-			i++
-			continue
-		}
-
-		// Every byte of the decoded value maps back to the '&' that produced
-		// it, so a break can never land inside a reference.
-		for j := 0; j < len(decoded); j++ {
-			offsets = append(offsets, i)
-		}
-		b.WriteString(decoded)
-		i += semi + 1
-	}
-
-	offsets = append(offsets, len(raw))
-	return b.String(), offsets
-}
-
-// decodeXMLEntity decodes the body of an entity reference (the part between
-// '&' and ';'), returning the replacement text.
-func decodeXMLEntity(body string) (string, bool) {
-	if body == "" {
-		return "", false
-	}
-	if body[0] == '#' {
-		var code int
-		var err error
-		if len(body) > 1 && (body[1] == 'x' || body[1] == 'X') {
-			_, err = fmt.Sscanf(body[2:], "%x", &code)
-		} else {
-			_, err = fmt.Sscanf(body[1:], "%d", &code)
-		}
-		if err != nil || code <= 0 || code > utf8.MaxRune {
-			return "", false
-		}
-		return string(rune(code)), true
-	}
-	switch body {
-	case "lt":
-		return "<", true
-	case "gt":
-		return ">", true
-	case "amp":
-		return "&", true
-	case "quot":
-		return `"`, true
-	case "apos":
-		return "'", true
-	}
-	if v, ok := xml.HTMLEntity[body]; ok {
-		return v, true
-	}
-	return "", false
 }
 
 // --- cross-reference resolution ---

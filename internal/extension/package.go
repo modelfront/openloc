@@ -1,16 +1,16 @@
 package extension
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"image/png"
-	"io"
 
 	"openloc/pkg/extsdk"
+	"openloc/pkg/extsign"
 )
 
 const (
@@ -25,6 +25,10 @@ const (
 	maxIconPx    = 512
 )
 
+// unpackLimits caps the whole unpacked zip: the module plus room for the
+// manifest, icon and anything else the digest covers.
+var unpackLimits = extsign.Limits{PerFile: maxWasmBytes, Total: maxWasmBytes + 32<<20}
+
 // Package is a validated extension zip.
 type Package struct {
 	Manifest extsdk.Manifest
@@ -33,39 +37,35 @@ type Package struct {
 	SHA256 string
 	// Icon is the manifest's icon PNG, nil when it names none.
 	Icon []byte
+	// Digest covers every entry but signature.json (extsign.Digest).
+	Digest string
+	// Signature is the raw signature.json, nil when the zip is unsigned.
+	Signature []byte
 }
 
-// ReadPackage unpacks and validates an extension zip.
+// ReadPackage unpacks and validates an extension zip. It does not check the
+// signature; Trust does.
 func ReadPackage(data []byte) (Package, error) {
 	var p Package
 	if len(data) > MaxZipBytes {
 		return p, fmt.Errorf("the file is larger than %d MB", MaxZipBytes>>20)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	files, err := extsign.ReadFiles(data, unpackLimits)
 	if err != nil {
-		return p, fmt.Errorf("the file is not a zip")
+		return p, err
 	}
-	files := map[string]*zip.File{}
-	for _, f := range zr.File {
-		files[f.Name] = f
-	}
-	mf, ok := files["manifest.json"]
+	raw, ok := files["manifest.json"]
 	if !ok {
 		return p, fmt.Errorf("manifest.json is missing from the zip root")
 	}
-	raw, err := readZipFile(mf, maxManifestBytes)
-	if err != nil {
-		return p, err
+	if len(raw) > maxManifestBytes {
+		return p, fmt.Errorf("manifest.json is too large")
 	}
 	if p.Manifest, err = ParseManifest(raw); err != nil {
 		return p, err
 	}
-	wf, ok := files[p.Manifest.Entry]
-	if !ok {
+	if p.Wasm, ok = files[p.Manifest.Entry]; !ok {
 		return p, fmt.Errorf("%s is missing from the zip root", p.Manifest.Entry)
-	}
-	if p.Wasm, err = readZipFile(wf, maxWasmBytes); err != nil {
-		return p, err
 	}
 	if !bytes.HasPrefix(p.Wasm, []byte("\x00asm")) {
 		return p, fmt.Errorf("%s is not a WASM module", p.Manifest.Entry)
@@ -73,54 +73,39 @@ func ReadPackage(data []byte) (Package, error) {
 	sum := sha256.Sum256(p.Wasm)
 	p.SHA256 = hex.EncodeToString(sum[:])
 	if p.Manifest.Icon != "" {
-		f, ok := files[p.Manifest.Icon]
+		icon, ok := files[p.Manifest.Icon]
 		if !ok {
 			return p, fmt.Errorf("%s is missing from the zip root", p.Manifest.Icon)
 		}
-		if p.Icon, err = readIcon(f); err != nil {
+		if p.Icon, err = checkIcon(p.Manifest.Icon, icon); err != nil {
 			return p, err
 		}
 	}
+	if p.Digest, err = extsign.Digest(files); err != nil {
+		return p, err
+	}
+	p.Signature = files[extsign.SignatureFile]
 	return p, nil
 }
 
-// readIcon reads the icon and checks it is a square PNG of a sensible size.
-// Only the header is decoded.
-func readIcon(f *zip.File) ([]byte, error) {
-	if f.UncompressedSize64 > MaxIconBytes {
-		return nil, fmt.Errorf("%s must be at most %d KB", f.Name, MaxIconBytes>>10)
-	}
-	b, err := readZipFile(f, MaxIconBytes)
-	if err != nil {
-		return nil, err
+// Trust checks the package's signature against the trusted marketplace keys.
+// A signature that is present but wrong is an error, never a lower level.
+func (p Package) Trust(trusted map[string]ed25519.PublicKey) (extsign.Result, error) {
+	return extsign.Verify(p.Signature, p.Digest, p.Manifest.ID, p.Manifest.Version, trusted)
+}
+
+// checkIcon checks the icon is a square PNG of a sensible size. Only the
+// header is decoded.
+func checkIcon(name string, b []byte) ([]byte, error) {
+	if len(b) > MaxIconBytes {
+		return nil, fmt.Errorf("%s must be at most %d KB", name, MaxIconBytes>>10)
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(b))
 	if err != nil {
-		return nil, fmt.Errorf("%s is not a PNG image", f.Name)
+		return nil, fmt.Errorf("%s is not a PNG image", name)
 	}
 	if cfg.Width != cfg.Height || cfg.Width < minIconPx || cfg.Width > maxIconPx {
-		return nil, fmt.Errorf("%s must be square, %d to %d pixels wide", f.Name, minIconPx, maxIconPx)
-	}
-	return b, nil
-}
-
-// readZipFile reads one entry, refusing more than limit bytes whatever the
-// header claims.
-func readZipFile(f *zip.File, limit int64) ([]byte, error) {
-	if f.UncompressedSize64 > uint64(limit) {
-		return nil, fmt.Errorf("%s is too large", f.Name)
-	}
-	rc, err := f.Open()
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", f.Name, err)
-	}
-	defer rc.Close()
-	b, err := io.ReadAll(io.LimitReader(rc, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", f.Name, err)
-	}
-	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("%s is too large", f.Name)
+		return nil, fmt.Errorf("%s must be square, %d to %d pixels wide", name, minIconPx, maxIconPx)
 	}
 	return b, nil
 }

@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -35,6 +36,18 @@ func lockFirstOfJobA(t *testing.T, f *fixture) int64 {
 // left out unless include_locked is set, and then written only for an owner or
 // admin. The preview says which of the two happens.
 func TestIntegrationMCPFindReplaceIncludeLocked(t *testing.T) {
+	shared := newFixture(t)
+	// newCase gives a case its own job A, with the same three segments, so
+	// no case sees another's replacements or lock.
+	cases := 0
+	newCase := func(t *testing.T) *fixture {
+		cases++
+		f := *shared
+		f.jobA = seedJobWithSegments(t, f.q, f.projectA.ID, fmt.Sprintf("alpha-%d.txt", cases), "de", []string{
+			"Hello world", "Second segment", "Third segment",
+		})
+		return &f
+	}
 	type frOut struct {
 		Replaced int `json:"replaced"`
 		Segments int `json:"segments"`
@@ -42,7 +55,7 @@ func TestIntegrationMCPFindReplaceIncludeLocked(t *testing.T) {
 	}
 
 	t.Run("left out by default", func(t *testing.T) {
-		f := newFixture(t)
+		f := newCase(t)
 		locked := lockFirstOfJobA(t, f)
 		s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 		fr := map[string]any{"job_id": f.jobA.ID, "find": "Welt", "replace": "Erde"}
@@ -67,7 +80,7 @@ func TestIntegrationMCPFindReplaceIncludeLocked(t *testing.T) {
 	})
 
 	t.Run("written for an owner with include_locked", func(t *testing.T) {
-		f := newFixture(t)
+		f := newCase(t)
 		locked := lockFirstOfJobA(t, f)
 		s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 		fr := map[string]any{"job_id": f.jobA.ID, "find": "Welt", "replace": "Erde", "include_locked": true}
@@ -90,7 +103,7 @@ func TestIntegrationMCPFindReplaceIncludeLocked(t *testing.T) {
 	})
 
 	t.Run("left alone for a project manager with include_locked", func(t *testing.T) {
-		f := newFixture(t)
+		f := newCase(t)
 		locked := lockFirstOfJobA(t, f)
 		pm := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, "mcp-pm@test.com", "pass", "project_manager")
 		s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, pm.ID))

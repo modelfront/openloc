@@ -15,6 +15,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/translationmemory"
 )
 
@@ -29,9 +30,21 @@ func tmxUnits(n int) string {
 
 func uploadTMX(t *testing.T, router chi.Router, tmID int64, content string, userID, tenantID int64) (*http.Response, db.TmImport) {
 	t.Helper()
+	return uploadImport(t, router, tmID, "memory.tmx", content, nil, userID, tenantID)
+}
+
+// uploadImport posts content as the file fileName to the TM import route,
+// with fields as extra form fields.
+func uploadImport(t *testing.T, router chi.Router, tmID int64, fileName, content string, fields map[string]string, userID, tenantID int64) (*http.Response, db.TmImport) {
+	t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreateFormFile("file", "memory.tmx")
+	for k, v := range fields {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := w.CreateFormFile("file", fileName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +103,7 @@ func TestIntegrationTMXImport_BrokenFileFailsOnTheRowWithNothingImported(t *test
 	t.Setenv("TMPDIR", t.TempDir())
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMXStream")
 	user := testutil.SeedUser(t, q, tenant.ID, "tmx-stream@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Stream TM")
@@ -121,7 +134,7 @@ func TestIntegrationTMXImport_CompletesAndRefusesNonTMX(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMXWhole")
 	user := testutil.SeedUser(t, q, tenant.ID, "tmx-whole@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Whole TM")
@@ -152,7 +165,7 @@ func TestIntegrationTMXImport_TotalUnitsIsTheFileFromTheStart(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMXTotal")
 	user := testutil.SeedUser(t, q, tenant.ID, "tmx-total@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Total TM")

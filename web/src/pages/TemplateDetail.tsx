@@ -25,7 +25,7 @@ import { queryKeys } from '../lib/query-keys'
 import { toLangResources, toNamedOptions } from '../lib/settings-editor-options'
 import { workflowStepsFromApi } from '../lib/workflow-steps'
 import { WorkflowTab } from '../components/workflow/WorkflowTab'
-import { focusMTRouter } from '../components/workflow/RawMTPane'
+import { mtRouterPickerHref } from '@/lib/mt-router-picker'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { PageContainer } from '@/components/layout/PageContainer'
@@ -36,7 +36,7 @@ import { SubNav } from '@/components/layout/SubNav'
 import { TemplateMetadataForm, type TemplateMetadata } from '../components/template/TemplateMetadataForm'
 import { type LabelPick } from '../components/project/ProjectLabelFields'
 import { SettingsEditor } from '../components/SettingsEditor'
-import { DEFAULT_AUTO_COMPLETE, DEFAULT_PENALTY_PCT, toLinguistTerms, toTMLookupOrder } from '@/lib/settings-values'
+import { DEFAULT_AUTO_COMPLETE, DEFAULT_PENALTY_PCT, DEFAULT_REVERSE_PENALTY_PCT, toLinguistTerms, toTMLookupOrder } from '@/lib/settings-values'
 import { choicesToMap } from '@/hooks/useFilterProfiles'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { errorText } from '@/lib/error-text'
@@ -120,7 +120,7 @@ export default function TemplateDetail() {
     queryClient.invalidateQueries({ queryKey: queryKeys.tmProfiles.all })
     refresh()
   }
-  // Project name, languages, customer + domain: a project made from the
+  // Project name, languages and customer: a project made from the
   // template starts with them. Each field saves as it changes, like the rest
   // of the page; a refused change (e.g. a target equal to the source) shows
   // the server's reason and the refetch puts the stored value back.
@@ -169,8 +169,9 @@ export default function TemplateDetail() {
           workflowId={t.workflow_id}
           workflowName={t.workflow_name}
           mtRouterName={t.mt_router_name}
+          mtRouterEngines={mtRouters?.find(r => r.id === t.mt_router_id)?.engines}
           mtOnUpload={t.mt_on_upload}
-          onPickRouter={() => { navigate(`/templates/${tid}`); focusMTRouter() }}
+          onPickRouter={() => navigate(mtRouterPickerHref(`/templates/${tid}`))}
           applyWarning="Projects already created from this template are not affected."
           onApplyWorkflow={async (workflowId) => {
             await applyTemplateWorkflow(tid, workflowId)
@@ -197,10 +198,13 @@ export default function TemplateDetail() {
               fuzzyThreshold: t.fuzzy_threshold,
               sublanguagePenaltyPct: t.sublanguage_penalty_pct ?? DEFAULT_PENALTY_PCT,
               nearExactPenaltyPct: t.near_exact_penalty_pct ?? DEFAULT_PENALTY_PCT,
+              reversePenaltyPct: t.reverse_penalty_pct ?? DEFAULT_REVERSE_PENALTY_PCT,
               tmLookupOrder: toTMLookupOrder(t.tm_lookup_order),
               mtOnUpload: t.mt_on_upload,
               tmOnUpload: t.tm_on_upload,
               autoComplete: t.auto_complete ?? DEFAULT_AUTO_COMPLETE,
+              tmSaveAutoApproved: t.tm_save_auto_approved ?? false,
+              analysisBands: t.analysis_bands ?? null,
               filterProfileIds: choicesToMap(t.filter_profiles),
               linguistTerms: toLinguistTerms(t.linguist_terms),
               qaProfileId: t.qa_profile_id ?? null,
@@ -245,8 +249,11 @@ export default function TemplateDetail() {
                 fuzzy_threshold: scalarData.fuzzy_threshold,
                 sublanguage_penalty_pct: scalarData.sublanguage_penalty_pct,
                 near_exact_penalty_pct: scalarData.near_exact_penalty_pct,
+                reverse_penalty_pct: scalarData.reverse_penalty_pct,
                 tm_lookup_order: scalarData.tm_lookup_order,
                 auto_complete: scalarData.auto_complete,
+                tm_save_auto_approved: scalarData.tm_save_auto_approved,
+                analysis_bands: scalarData.analysis_bands,
                 filter_profile_ids: scalarData.filter_profile_ids,
                 linguist_terms: scalarData.linguist_terms,
                 qa_profile_id: scalarData.qa_profile_id !== undefined ? scalarData.qa_profile_id : t.qa_profile_id,

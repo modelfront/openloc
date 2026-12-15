@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"openloc/internal/ai"
 	"openloc/internal/aiengine"
 	"openloc/internal/aiprompt"
 	"openloc/internal/airouter"
@@ -11,6 +12,7 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/mtrouter"
 	"openloc/internal/ptr"
+	"openloc/internal/segmentprompt"
 	"openloc/internal/settings"
 	"openloc/internal/sliceutil"
 	"openloc/internal/stepdef"
@@ -81,23 +83,42 @@ func (b *directBackend) ListAIPrompts(ctx context.Context, in ListAIPromptsIn) (
 			PromptID: p.ID, Name: p.Name, Mode: mode,
 			Preview: preview(p.PromptText), IsDefault: p.IsDefault,
 			SegmentContext: ctxKeys, LanguageAdditions: adds,
+			MCPDocumentContext: mcpDocumentContext(aiprompt.ContextOf(p)),
 		})
 	}
 	return out, nil
 }
 
-// ListAIConnections surfaces the stored provider credentials WITHOUT the
-// credential — ListVendorTokens excludes the ciphertext, and nothing here adds
-// it back. The token id is all an AI engine needs.
+// ListAIConnections surfaces the stored engine keys WITHOUT the credential —
+// ListVendorTokens excludes the ciphertext, and nothing here adds it back. The
+// token id is all an AI engine needs; assistant keys never run one, so they
+// are left out.
 func (b *directBackend) ListAIConnections(ctx context.Context, _ ListAIConnectionsIn) (AIConnectionList, error) {
 	tenantID, _ := scope(ctx)
 	rows, err := b.q.ListVendorTokens(ctx, tenantID)
 	if err != nil {
 		return AIConnectionList{}, err
 	}
+	// An Azure key's models are the deployments its connection lists.
+	deps, err := b.q.ListAIDeployments(ctx, tenantID)
+	if err != nil {
+		return AIConnectionList{}, err
+	}
 	out := AIConnectionList{Connections: make([]AIConnection, 0, len(rows))}
 	for _, t := range rows {
+		if t.Purpose != ai.PurposeEngine {
+			continue
+		}
 		c := AIConnection{TokenID: t.ID, Provider: t.Provider, Name: t.Name}
+		if t.Provider == ai.ProviderAzure {
+			for _, d := range deps {
+				if d.ConnectionID == t.ConnectionID {
+					c.Models = append(c.Models, d.Name)
+				}
+			}
+			out.Connections = append(out.Connections, c)
+			continue
+		}
 		// The catalog is per tenant and fetched from the vendor,
 		// so the list a caller picks from is the same one
 		// the AI page offers. Nil in a bare test backend: no models rather than
@@ -289,6 +310,7 @@ func (b *directBackend) CreateAIPrompt(ctx context.Context, in CreateAIPromptIn)
 	flags.PromptText = in.Text
 	flags.SegmentContext = in.SegmentContext
 	flags.LanguageAdditions = toServiceAdditions(in.LanguageAdditions)
+	flags.Context = in.service()
 
 	prompt, _, err := aiprompt.CreateTx(ctx, b.q, b.pool, tenantID, flags)
 	if err != nil {
@@ -308,6 +330,14 @@ func (b *directBackend) CreateAIPrompt(ctx context.Context, in CreateAIPromptIn)
 // toServiceAdditions converts the wire shape to the service's. Nil stays nil:
 // the service reads it as "no rules", which on update is a replace-all with
 // nothing — exactly what omitting the field should mean.
+func (c MCPDocumentContext) service() segmentprompt.Context {
+	return segmentprompt.Context{Mode: c.DocumentContext, NeighborCount: c.NeighborCount, TMMatchLimit: c.TMMatchLimit}
+}
+
+func mcpDocumentContext(c segmentprompt.Context) MCPDocumentContext {
+	return MCPDocumentContext{DocumentContext: c.Mode, NeighborCount: c.NeighborCount, TMMatchLimit: c.TMMatchLimit}
+}
+
 func toServiceAdditions(in []MCPLanguageAddition) []aiprompt.LanguageAddition {
 	if in == nil {
 		return nil
@@ -355,6 +385,7 @@ func (b *directBackend) UpdateAIPrompt(ctx context.Context, in UpdateAIPromptIn)
 		OutComments:       existing.OutComments,
 		SegmentContext:    in.SegmentContext,
 		LanguageAdditions: toServiceAdditions(in.LanguageAdditions),
+		Context:           in.service(),
 	}
 	if err := aiprompt.Validate(&svcIn); err != nil {
 		if msg, isValidation := aiprompt.AsValidation(err); isValidation {
@@ -380,7 +411,7 @@ func (b *directBackend) UpdateAIPrompt(ctx context.Context, in UpdateAIPromptIn)
 	}
 	return UpdateAIPromptResult{
 		PromptID: prompt.ID, Name: prompt.Name, Mode: aiprompt.Mode(prompt),
-		Note: "Language rules and segment context are replaced, not merged — send the full set.",
+		Note: "Language rules, segment context and document context are replaced, not merged — send the full set.",
 	}, nil
 }
 
@@ -392,12 +423,6 @@ func (b *directBackend) CreateAIEngine(ctx context.Context, in CreateAIEngineIn)
 		return CreateAIEngineResult{}, err
 	}
 	row := aiengine.RowInput{TokenID: in.TokenID, Model: in.Model, SystemPromptID: ptr.NilIfZero(in.SystemPromptID)}
-	action := strings.TrimSpace(in.BadOutputAction)
-	if action == "" {
-		action = "reject"
-	}
-	row.BadOutputAction = &action
-
 	engine, _, err := aiengine.Create(ctx, b.q, b.pool, b.catalog, tenantID, aiengine.Input{
 		Name: in.Name, Purpose: in.Purpose, Row: row,
 	})
@@ -469,7 +494,7 @@ func (b *directBackend) CreateMTRouter(ctx context.Context, in CreateMTRouterIn)
 			TargetLang: r.TargetLanguage, EngineRef: engineRef(r.MTEngineID, r.AIEngineID),
 		})
 	}
-	if msg := mtrouter.Validate(ctx, b.q, b.dec, tenantID, &rtIn); msg != "" {
+	if msg := mtrouter.Validate(ctx, b.q, b.mtLangs, tenantID, &rtIn); msg != "" {
 		return CreateMTRouterResult{}, invalidf("%s", msg)
 	}
 
@@ -520,6 +545,7 @@ func (b *directBackend) CreateStepDefinition(ctx context.Context, in CreateStepD
 	sd, err := b.q.CreateStepDefinition(ctx, db.CreateStepDefinitionParams{
 		TenantID: tenantID, Name: sdIn.Name, StepType: sdIn.StepType,
 		RoleRequired: stepdef.DefaultRole, AiRouterID: sdIn.AIRouterID,
+		Scope: stepdef.DefaultScope(sdIn.StepType).JSON(),
 	})
 	if err != nil {
 		return CreateStepDefinitionResult{}, err

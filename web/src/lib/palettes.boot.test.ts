@@ -11,6 +11,7 @@ const runBootScript = () => new Function(bootScript)()
 
 const mist = BUILTIN_PALETTES.find(p => p.id === 'mist')!
 const blackTrue = BUILTIN_PALETTES.find(p => p.id === 'black-true')!
+const halloween = BUILTIN_PALETTES.find(p => p.id === 'halloween')!
 
 function resetHtml() {
   const el = document.documentElement
@@ -55,6 +56,32 @@ describe('index.html boot script', () => {
     const el = document.documentElement
     expect(el.classList.contains('dark')).toBe(true)
     expect(el.style.getPropertyValue('--background')).toBe('')
+  })
+
+  it('shows an event theme in its own mode, whatever the theme setting', () => {
+    localStorage.setItem('openloc-theme', 'light')
+    applyPalette(mist)
+    applyPalette(halloween)
+    resetHtml()
+
+    runBootScript()
+
+    const el = document.documentElement
+    expect(el.classList.contains('dark')).toBe(true)
+    expect(el.style.getPropertyValue('--background')).toBe(buildTokens(halloween)['--background'])
+  })
+
+  it('goes back to the mode palette once a light or dark palette is applied again', () => {
+    localStorage.setItem('openloc-theme', 'light')
+    applyPalette(halloween)
+    applyPalette(mist)
+    resetHtml()
+
+    runBootScript()
+
+    const el = document.documentElement
+    expect(el.classList.contains('light')).toBe(true)
+    expect(el.style.getPropertyValue('--background')).toBe(buildTokens(mist)['--background'])
   })
 
   it('survives a corrupt token cache', () => {

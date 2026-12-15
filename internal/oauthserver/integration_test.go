@@ -72,7 +72,9 @@ func newFixture(t *testing.T) *fixture {
 	// Mirror api.go's explicit /mcp chain: WWW-Authenticate wrapper OUTSIDE
 	// the auth middleware, echo handler standing in for the MCP server.
 	authMW := auth.Middleware(jwtSecret,
-		func(ctx context.Context, id int64) (string, error) { return "oauth-a@test.com", nil },
+		func(ctx context.Context, id int64) (auth.SessionUser, error) {
+			return auth.SessionUser{Email: "oauth-a@test.com"}, nil
+		},
 		nil, // tenantActive: nil skips the approval check
 		auth.NewPATResolver(q),
 		oauthserver.NewResolver(q),

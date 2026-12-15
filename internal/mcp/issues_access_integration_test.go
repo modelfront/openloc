@@ -2,54 +2,53 @@ package mcp_test
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
-	"openloc/internal/issues"
 	"openloc/internal/mcp"
+	"openloc/internal/mtengine"
 	"openloc/internal/testutil"
+	"openloc/internal/tracker"
+	"openloc/internal/tracker/trackertest"
+	"openloc/pkg/trackerapi"
 )
 
 var issueAccessTools = []string{
 	"openloc_list_issues", "openloc_get_issue", "openloc_reply_to_issue",
-	"openloc_confirm_issue_fix", "openloc_change_issue_kind",
+	"openloc_confirm_issue_fix", "openloc_reopen_issue", "openloc_update_issue", "openloc_answer_issue_questions",
 }
 
-// issueWorld is an issue fixture with issues in two orgs and the support
-// team's side of their conversations.
+// issueWorld is an issue fixture with issues in two orgs.
 type issueWorld struct {
-	*fixture
-	svc      *issues.Service
-	op       issues.Operator
-	opsOrg   db.Tenant // the operator's own org, with no issues
-	peer     db.User   // a second linguist of org A
+	*issueFixture
+	peer     db.User // a second linguist of org A
 	ownerB   db.User
 	bTenant  db.Tenant
-	own      issues.IssueView // the linguist's bug, with an internal note and a visible reply
-	peerIss  issues.IssueView // the peer's feature request, resolved
-	ownerIss issues.IssueView // the owner's enhancement, a duplicate of org B's issue
-	otherIss issues.IssueView // org B's issue
+	own      trackerapi.IssueView // the linguist's bug
+	peerIss  trackerapi.IssueView // the peer's feature request, resolved
+	ownerIss trackerapi.IssueView // the owner's enhancement
+	otherIss trackerapi.IssueView // org B's issue
 }
 
 func newIssueWorld(t *testing.T) *issueWorld {
 	t.Helper()
 	ctx := context.Background()
-	w := &issueWorld{fixture: newIssueFixture(t)}
-	w.svc = issues.NewService(w.pool, file.NewMemoryStore(), nil, nil, []string{issueOperator}, "")
-	w.opsOrg = testutil.SeedTenant(t, w.q, "McpOps")
-	w.op = issues.Operator{UserID: testutil.SeedUserWithRole(t, w.q, w.opsOrg.ID, issueOperator, "pass", "owner").ID}
+	w := &issueWorld{issueFixture: newIssueFixture(t)}
 	w.peer = testutil.SeedUserWithRole(t, w.q, w.tenantA.ID, "mcp-peer@test.com", "pass", "linguist")
 	w.bTenant = testutil.SeedTenant(t, w.q, "McpIssuesB")
 	w.ownerB = testutil.SeedUserWithRole(t, w.q, w.bTenant.ID, "mcp-ib@test.com", "pass", "owner")
 
-	file := func(u db.User, tenantID int64, role, kind, severity, title string) issues.IssueView {
-		v, err := w.svc.Create(ctx, issues.Member{TenantID: tenantID, UserID: u.ID, Role: role},
-			issues.NewIssue{Kind: kind, Severity: severity, Area: "editor", Title: title, Description: "Seeded for MCP."})
+	file := func(u db.User, tenantID int64, role, kind, severity, title string) trackerapi.IssueView {
+		v, err := w.svc.Create(ctx, tracker.Member{TenantID: tenantID, UserID: u.ID, Role: role},
+			tracker.NewIssue{Kind: kind, Severity: severity, ReportedPriority: "medium", Areas: []string{"editor"}, Title: title, Description: "Seeded for MCP."})
 		if err != nil {
 			t.Fatalf("file %s: %v", title, err)
 		}
@@ -59,128 +58,103 @@ func newIssueWorld(t *testing.T) *issueWorld {
 	w.peerIss = file(w.peer, w.tenantA.ID, "linguist", "feature_request", "", "Peer request")
 	w.ownerIss = file(w.ownerA, w.tenantA.ID, "owner", "enhancement", "", "Owner enhancement")
 	w.otherIss = file(w.ownerB, w.bTenant.ID, "owner", "bug", "minor", "Other org secret title")
-
-	must := func(_ issues.PlatformIssueDetail, err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(w.svc.PlatformNote(ctx, w.op, w.own.ID, issues.NewComment{Body: "INTERNAL-ONLY note"}))
-	must(w.svc.PlatformComment(ctx, w.op, w.own.ID, issues.NewComment{Body: "Which file was it?"}))
-	must(w.svc.PlatformSetStatus(ctx, w.op, w.peerIss.ID, issues.StatusChange{Status: issues.StatusResolved}))
-	must(w.svc.PlatformSetStatus(ctx, w.op, w.ownerIss.ID, issues.StatusChange{Status: issues.StatusDuplicate, DuplicateOf: &w.otherIss.ID}))
+	w.fake.SetStatus(w.peerIss.ID, "resolved")
 	return w
 }
 
 type issueListOut struct {
 	Issues []struct {
-		ID          int64  `json:"id"`
-		Title       string `json:"title"`
-		DuplicateOf *struct {
-			ID    int64  `json:"id"`
-			Title string `json:"title"`
-		} `json:"duplicate_of"`
+		ID    int64  `json:"id"`
+		Title string `json:"title"`
 	} `json:"issues"`
-	Count      int    `json:"count"`
-	Total      int64  `json:"total"`
-	NextCursor string `json:"next_cursor"`
-	HasMore    bool   `json:"has_more"`
+	Count int   `json:"count"`
+	Total int64 `json:"total"`
 }
 
 type issueThreadOut struct {
-	ID          int64   `json:"id"`
-	Kind        string  `json:"kind"`
-	Severity    *string `json:"severity"`
-	Status      string  `json:"status"`
-	ConfirmedAt *string `json:"confirmed_at"`
-	DuplicateOf *struct {
-		ID      int64  `json:"id"`
-		Title   string `json:"title"`
-		CanOpen bool   `json:"can_open"`
-	} `json:"duplicate_of"`
-	Entries []struct {
+	ID          int64    `json:"id"`
+	Kind        string   `json:"kind"`
+	Severity    *string  `json:"severity"`
+	Priority    *string  `json:"priority"`
+	Areas       []string `json:"areas"`
+	Status      string   `json:"status"`
+	ConfirmedAt *string  `json:"confirmed_at"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Entries     []struct {
 		AuthorSide string  `json:"author_side"`
 		Text       *string `json:"text"`
 	} `json:"entries"`
 }
 
-// listIssueTitles reads every page of openloc_list_issues, titles in the
-// order the pages give them.
-func listIssueTitles(t *testing.T, s *sdk.ClientSession, args map[string]any) (titles []string, total int64) {
+func listIssues(t *testing.T, s *sdk.ClientSession, args map[string]any) (titles []string, total int64) {
 	t.Helper()
-	cursor := ""
-	for range 20 {
-		a := map[string]any{}
-		for k, v := range args {
-			a[k] = v
-		}
-		if cursor != "" {
-			a["cursor"] = cursor
-		}
-		var page issueListOut
-		if isErr, text := callTool(t, s, "openloc_list_issues", a, &page); isErr {
-			t.Fatalf("list issues: %s", text)
-		}
-		for _, i := range page.Issues {
-			titles = append(titles, i.Title)
-		}
-		if page.Count != len(page.Issues) || page.HasMore != (page.NextCursor != "") {
-			t.Errorf("page counts: %+v", page)
-		}
-		if !page.HasMore {
-			return titles, page.Total
-		}
-		cursor = page.NextCursor
+	var page issueListOut
+	if isErr, text := callTool(t, s, "openloc_list_issues", args, &page); isErr {
+		t.Fatalf("list issues: %s", text)
 	}
-	t.Fatal("more than 20 pages")
-	return nil, 0
+	for _, i := range page.Issues {
+		titles = append(titles, i.Title)
+	}
+	if page.Count != len(page.Issues) {
+		t.Errorf("count %d for %d issues", page.Count, len(page.Issues))
+	}
+	slices.Sort(titles)
+	return titles, page.Total
 }
 
 // Each caller lists what the app's Reported issues page shows them: a manager
-// the org's issues, a linguist their own; another org's never. Pages of one
-// give the same list, and total counts it.
+// the org's issues, a linguist their own; another org's never. total counts
+// the same list.
 func TestIntegrationMCPIssues_ListFollowsTheApp(t *testing.T) {
 	w := newIssueWorld(t)
-	// Filed in the order Linguist bug, Peer request, Owner enhancement: the
-	// default order is the newest report first. ordered cases compare the
-	// order the pages give; the others only the issues. One session per
-	// key keeps the calls under the /mcp rate limit.
 	owner, linguist := connect(t, w.url, w.tokenA), connect(t, w.url, w.tokenLingA)
+	ownerB := connect(t, w.url, testutil.SeedAPIToken(t, w.q, w.bTenant.ID, w.ownerB.ID, auth.CapabilityRead, time.Hour))
 	for name, c := range map[string]struct {
-		s       *sdk.ClientSession
-		args    map[string]any
-		want    []string
-		ordered bool
+		s    *sdk.ClientSession
+		want []string
 	}{
-		"owner, the org's, newest first": {owner, nil, []string{"Owner enhancement", "Peer request", "Linguist bug"}, true},
-		"owner, by kind":                 {owner, map[string]any{"sort": "kind,-updated", "limit": 1}, []string{"Linguist bug", "Owner enhancement", "Peer request"}, true},
-		"owner, by kind reversed":        {owner, map[string]any{"sort": "-kind"}, []string{"Peer request", "Owner enhancement", "Linguist bug"}, true},
-		"linguist, their own":            {linguist, map[string]any{"limit": 1}, []string{"Linguist bug"}, false},
-		"owner, by status":               {owner, map[string]any{"statuses": []string{"resolved"}}, []string{"Peer request"}, false},
-		"owner, by kind filter":          {owner, map[string]any{"kinds": []string{"enhancement", "feature_request"}}, []string{"Owner enhancement", "Peer request"}, false},
-		"owner, by severity":             {owner, map[string]any{"severities": []string{"major"}}, []string{"Linguist bug"}, false},
-		"owner, by area":                 {owner, map[string]any{"areas": []string{"tm"}}, nil, false},
-		"owner, a search":                {owner, map[string]any{"query": "secret"}, nil, false},
+		"owner, the org's":    {owner, []string{"Linguist bug", "Owner enhancement", "Peer request"}},
+		"linguist, their own": {linguist, []string{"Linguist bug"}},
+		"other org's owner":   {ownerB, []string{"Other org secret title"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, total := listIssueTitles(t, c.s, c.args)
-			if !c.ordered {
-				slices.Sort(got)
-			}
+			got, total := listIssues(t, c.s, nil)
 			if !slices.Equal(got, c.want) || total != int64(len(c.want)) {
 				t.Errorf("titles %v (total %d), want %v", got, total, c.want)
 			}
 		})
 	}
-	if isErr, _ := callTool(t, owner, "openloc_list_issues", map[string]any{"sort": "priority"}, nil); !isErr {
-		t.Error("the support team's sort key is accepted")
+}
+
+// The list tool passes the caller's filters on to the tracker, and the call
+// carries the caller's org, user and role.
+func TestIntegrationMCPIssues_ListSendsFiltersAsTheCaller(t *testing.T) {
+	w := newIssueWorld(t)
+	linguist := connect(t, w.url, w.tokenLingA)
+	listIssues(t, linguist, map[string]any{"statuses": []string{"open", "needs_info"}, "kinds": []string{"bug"},
+		"areas": []string{"tm"}, "severities": []string{"major"}, "query": "export", "sort": "-kind", "limit": 7})
+	calls := w.fake.CallsTo("GET", trackerapi.PathIssues)
+	last := calls[len(calls)-1]
+	q, err := url.ParseQuery(last.Query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		trackerapi.QueryStatus: "open,needs_info", trackerapi.QueryKind: "bug", trackerapi.QueryArea: "tm",
+		trackerapi.QuerySeverity: "major", trackerapi.QueryText: "export", trackerapi.QuerySort: "-kind", trackerapi.QueryLimit: "7",
+	} {
+		if q.Get(key) != want {
+			t.Errorf("%s = %q, want %q", key, q.Get(key), want)
+		}
+	}
+	if a := last.Actor; a == nil || a.Org.ID != w.tenantA.ID || a.User.ID != w.linguistA.ID || a.User.Role != "linguist" {
+		t.Errorf("actor = %+v", a)
 	}
 }
 
 // One issue reads as the app shows it: never another org's, never a
-// colleague's to a linguist, never the support team's internal notes, and
-// another org's original of a duplicate without its title.
+// colleague's to a linguist.
 func TestIntegrationMCPIssues_GetFollowsTheApp(t *testing.T) {
 	w := newIssueWorld(t)
 	owner, linguist := connect(t, w.url, w.tokenA), connect(t, w.url, w.tokenLingA)
@@ -188,31 +162,28 @@ func TestIntegrationMCPIssues_GetFollowsTheApp(t *testing.T) {
 		s  *sdk.ClientSession
 		id int64
 	}{"another org's issue": {owner, w.otherIss.ID}, "a colleague's, to a linguist": {linguist, w.peerIss.ID}} {
-		if isErr, text := callTool(t, c.s, "openloc_get_issue", map[string]any{"issue_id": c.id}, nil); !isErr ||
-			strings.Contains(text, "Other org secret title") || strings.Contains(text, "Peer request") {
+		isErr, text := callTool(t, c.s, "openloc_get_issue", map[string]any{"issue_id": c.id}, nil)
+		if !isErr || strings.Contains(text, "Other org secret title") || strings.Contains(text, "Peer request") {
 			t.Errorf("%s: read (%s)", name, text)
 		}
+		assertOpaqueNotFound(t, text)
 	}
 
 	var own issueThreadOut
-	isErr, text := callTool(t, linguist, "openloc_get_issue", map[string]any{"issue_id": w.own.ID}, &own)
-	if isErr || !strings.Contains(text, "Which file was it?") || strings.Contains(text, "INTERNAL-ONLY") {
+	if isErr, text := callTool(t, linguist, "openloc_get_issue", map[string]any{"issue_id": w.own.ID}, &own); isErr ||
+		own.ID != w.own.ID || own.Title != "Linguist bug" || own.Description != "Seeded for MCP." {
 		t.Errorf("the linguist's own issue: %s", text)
 	}
-
-	var dup issueThreadOut
-	isErr, text = callTool(t, owner, "openloc_get_issue", map[string]any{"issue_id": w.ownerIss.ID}, &dup)
-	if isErr || dup.DuplicateOf == nil || dup.DuplicateOf.ID != w.otherIss.ID || dup.DuplicateOf.Title != "" ||
-		dup.DuplicateOf.CanOpen || strings.Contains(text, "Other org secret title") {
-		t.Errorf("another org's original: %s", text)
+	var colleague issueThreadOut
+	if isErr, text := callTool(t, owner, "openloc_get_issue", map[string]any{"issue_id": w.peerIss.ID}, &colleague); isErr || colleague.Title != "Peer request" {
+		t.Errorf("a manager reads a colleague's issue: %s", text)
 	}
 }
 
-// Replies, fix confirmations and kind changes need write access, act only
-// where the app lets the caller act, and do what the app does.
+// Replies, fix confirmations and updates need write access, act only where
+// the app lets the caller act, and do what the app does.
 func TestIntegrationMCPIssues_Actions(t *testing.T) {
 	w := newIssueWorld(t)
-	ctx := context.Background()
 	readOwner := connect(t, w.url, w.tokenA)
 	for _, c := range []struct {
 		tool string
@@ -220,15 +191,33 @@ func TestIntegrationMCPIssues_Actions(t *testing.T) {
 	}{
 		{"openloc_reply_to_issue", map[string]any{"issue_id": w.peerIss.ID, "text": "Still broken."}},
 		{"openloc_confirm_issue_fix", map[string]any{"issue_id": w.peerIss.ID}},
-		{"openloc_change_issue_kind", map[string]any{"issue_id": w.peerIss.ID, "kind": "enhancement"}},
+		{"openloc_reopen_issue", map[string]any{"issue_id": w.peerIss.ID}},
+		{"openloc_update_issue", map[string]any{"issue_id": w.peerIss.ID, "kind": "enhancement"}},
 	} {
 		if isErr, _ := callTool(t, readOwner, c.tool, c.args, nil); !isErr {
 			t.Errorf("%s with a read key ran", c.tool)
 		}
 	}
-	if d, err := w.svc.PlatformGet(ctx, w.peerIss.ID); err != nil || d.Issue.Status != issues.StatusResolved || d.Issue.Kind != "feature_request" {
-		t.Fatalf("read keys changed the issue: %+v %v", d.Issue, err)
+	writes := func() int {
+		n := 0
+		for _, c := range w.fake.Calls() {
+			if c.Method != "GET" && c.Path != trackerapi.PathIssues {
+				n++
+			}
+		}
+		return n
 	}
+	if n := writes(); n != 0 {
+		t.Fatalf("read keys reached the tracker with %d writes", n)
+	}
+
+	// The peer's issue, fixed and waiting in QA for the reporter to test it.
+	qaIss, err := w.svc.Create(context.Background(), tracker.Member{TenantID: w.tenantA.ID, UserID: w.peer.ID, Role: "linguist"},
+		tracker.NewIssue{Kind: "bug", Severity: "minor", ReportedPriority: "medium", Areas: []string{"editor"}, Title: "Peer bug", Description: "In QA."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.fake.SetStatus(qaIss.ID, "qa")
 
 	owner := connect(t, w.url, writeToken(t, w.fixture, w.tenantA.ID, w.ownerA.ID))
 	linguist := connect(t, w.url, writeToken(t, w.fixture, w.tenantA.ID, w.linguistA.ID))
@@ -243,64 +232,119 @@ func TestIntegrationMCPIssues_Actions(t *testing.T) {
 		"a linguist replies to a colleague's": {linguist, "openloc_reply_to_issue", map[string]any{"issue_id": w.peerIss.ID, "text": "Hi"}},
 		"another org replies":                 {ownerB, "openloc_reply_to_issue", map[string]any{"issue_id": w.peerIss.ID, "text": "Hi"}},
 		"another org confirms":                {ownerB, "openloc_confirm_issue_fix", map[string]any{"issue_id": w.peerIss.ID}},
-		"another org changes the kind":        {ownerB, "openloc_change_issue_kind", map[string]any{"issue_id": w.own.ID, "kind": "enhancement"}},
+		"another org reopens":                 {ownerB, "openloc_reopen_issue", map[string]any{"issue_id": qaIss.ID}},
+		"a linguist reopens a colleague's":    {linguist, "openloc_reopen_issue", map[string]any{"issue_id": qaIss.ID}},
+		"another org changes the kind":        {ownerB, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "kind": "enhancement"}},
+		"another org edits the title":         {ownerB, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "title": "Taken over"}},
 	} {
-		if isErr, _ := callTool(t, c.s, c.tool, c.args, nil); !isErr {
+		isErr, text := callTool(t, c.s, c.tool, c.args, nil)
+		if !isErr {
 			t.Errorf("%s: ran", name)
+			continue
+		}
+		assertOpaqueNotFound(t, text)
+	}
+	for _, i := range w.fake.Issues() {
+		if i.ID == qaIss.ID && i.Status != "qa" ||
+			i.ID == w.peerIss.ID && (i.Status != "resolved" || len(i.Comments) != 0) || i.ID == w.own.ID && (i.Kind != "bug" || i.Title != "Linguist bug") {
+			t.Fatalf("a refused call changed %+v", i)
 		}
 	}
 
-	// A manager's reply to a colleague's resolved issue reopens it and emails
-	// the operator it is assigned to.
-	if _, err := w.svc.PlatformUpdate(ctx, w.op, w.peerIss.ID, issues.IssueUpdate{AssigneeSet: true, AssigneeID: &w.op.UserID}); err != nil {
-		t.Fatal(err)
-	}
-	before := len(w.outbox.For(issueOperator))
+	// A manager's reply to a colleague's resolved issue reopens it.
 	var replied issueThreadOut
 	if isErr, text := callTool(t, owner, "openloc_reply_to_issue", map[string]any{"issue_id": w.peerIss.ID, "text": "The fix does not work."}, &replied); isErr ||
-		replied.Status != issues.StatusOpen || !strings.Contains(text, "The fix does not work.") {
+		replied.Status != "open" || len(replied.Entries) != 1 || replied.Entries[0].Text == nil || *replied.Entries[0].Text != "The fix does not work." {
 		t.Errorf("reply: %s", text)
-	}
-	if len(w.outbox.For(issueOperator)) != before+1 {
-		t.Errorf("the assignee got %d emails, want 1", len(w.outbox.For(issueOperator))-before)
 	}
 
 	// Confirming needs a resolved issue.
-	if isErr, _ := callTool(t, linguist, "openloc_confirm_issue_fix", map[string]any{"issue_id": w.own.ID}, nil); !isErr {
-		t.Error("an open issue's fix was confirmed")
+	if isErr, text := callTool(t, linguist, "openloc_confirm_issue_fix", map[string]any{"issue_id": w.own.ID}, nil); !isErr || strings.Contains(text, "tracker is not reachable") {
+		t.Errorf("an open issue's fix was confirmed, or the refusal hides its reason: %v %s", isErr, text)
 	}
-	if _, err := w.svc.PlatformSetStatus(ctx, w.op, w.own.ID, issues.StatusChange{Status: issues.StatusResolved}); err != nil {
-		t.Fatal(err)
-	}
+	w.fake.SetStatus(w.own.ID, "resolved")
 	var confirmed issueThreadOut
 	if isErr, text := callTool(t, linguist, "openloc_confirm_issue_fix", map[string]any{"issue_id": w.own.ID}, &confirmed); isErr || confirmed.ConfirmedAt == nil {
 		t.Errorf("confirm: %s", text)
 	}
 
-	// A kind change follows the app's rules: a severity for a bug only.
-	if isErr, _ := callTool(t, linguist, "openloc_change_issue_kind", map[string]any{"issue_id": w.own.ID, "kind": "enhancement", "severity": "major"}, nil); !isErr {
-		t.Error("a severity on an enhancement was accepted")
+	// An issue in QA: a manager's reopen sends it back to open, as the
+	// caller, on the reopen route; reopening is refused on any other status.
+	var reopened issueThreadOut
+	if isErr, text := callTool(t, owner, "openloc_reopen_issue", map[string]any{"issue_id": qaIss.ID}, &reopened); isErr || reopened.Status != "open" {
+		t.Errorf("reopen: %s", text)
 	}
+	if n := slices.IndexFunc(w.fake.CallsTo("POST", trackerapi.ReopenPath(qaIss.ID)), func(c trackertest.Call) bool {
+		return c.Actor != nil && c.Actor.User.ID == w.ownerA.ID
+	}); n < 0 {
+		t.Error("the reopen did not reach the tracker's reopen route as the caller")
+	}
+	if isErr, text := callTool(t, owner, "openloc_reopen_issue", map[string]any{"issue_id": qaIss.ID}, nil); !isErr || strings.Contains(text, "tracker is not reachable") {
+		t.Errorf("an open issue was reopened, or the refusal hides its reason: %v %s", isErr, text)
+	}
+	// Confirming the fix of an issue in QA resolves it.
+	w.fake.SetStatus(qaIss.ID, "qa")
+	var qaConfirmed issueThreadOut
+	if isErr, text := callTool(t, owner, "openloc_confirm_issue_fix", map[string]any{"issue_id": qaIss.ID}, &qaConfirmed); isErr ||
+		qaConfirmed.Status != "resolved" || qaConfirmed.ConfirmedAt == nil {
+		t.Errorf("confirm in QA: %s", text)
+	}
+
+	// Updates change what they are given and leave the rest.
 	var changed issueThreadOut
-	if isErr, text := callTool(t, linguist, "openloc_change_issue_kind", map[string]any{"issue_id": w.own.ID, "kind": "enhancement"}, &changed); isErr ||
-		changed.Kind != "enhancement" || changed.Severity != nil {
+	if isErr, text := callTool(t, linguist, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "kind": "enhancement"}, &changed); isErr ||
+		changed.Kind != "enhancement" || changed.Title != "Linguist bug" {
 		t.Errorf("kind change: %s", text)
+	}
+	var moved issueThreadOut
+	if isErr, text := callTool(t, linguist, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "areas": []string{"tm", "qa"}}, &moved); isErr || !slices.Equal(moved.Areas, []string{"qa", "tm"}) {
+		t.Errorf("area change: %s", text)
+	}
+	var kept issueThreadOut
+	if isErr, text := callTool(t, linguist, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "kind": "bug"}, &kept); isErr || !slices.Equal(kept.Areas, []string{"qa", "tm"}) {
+		t.Errorf("areas left out changed: %s", text)
+	}
+	var raised issueThreadOut
+	if isErr, text := callTool(t, linguist, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "priority": "high"}, &raised); isErr ||
+		raised.Priority == nil || *raised.Priority != "high" {
+		t.Errorf("priority change: %s", text)
+	}
+	if isErr, text := callTool(t, linguist, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "priority": "urgent"}, nil); !isErr ||
+		!strings.Contains(text, "Pick a priority") {
+		t.Errorf("an unknown priority: %v %s", isErr, text)
+	}
+	var cleared issueThreadOut
+	if isErr, text := callTool(t, linguist, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "areas": []string{}}, &cleared); isErr || !slices.Equal(cleared.Areas, []string{"other"}) {
+		t.Errorf("an empty areas list: %s", text)
+	}
+
+	// Only the reporter edits the title and description; a manager who sees
+	// the issue may not.
+	isErr, text := callTool(t, owner, "openloc_update_issue", map[string]any{"issue_id": w.own.ID, "title": "Taken over"}, nil)
+	if !isErr || !strings.Contains(text, "Only the reporter") {
+		t.Errorf("a manager edited a colleague's title: %v %s", isErr, text)
+	}
+	var edited issueThreadOut
+	isErr, text = callTool(t, linguist, "openloc_update_issue",
+		map[string]any{"issue_id": w.own.ID, "title": "Export fails on DOCX", "description": "It fails on **DOCX** only."}, &edited)
+	if isErr || edited.Title != "Export fails on DOCX" || edited.Description != "It fails on **DOCX** only." {
+		t.Fatalf("edit: %s", text)
 	}
 }
 
-// The issue tools are listed for every role exactly when the server takes
-// reports; the list and the read are allowed in read-only mode, the actions
+// The issue tools are listed for every role exactly when the server has a
+// tracker; the list and the read are allowed in read-only mode, the actions
 // are not, and replies and confirmations are marked as reaching outside.
 func TestIntegrationMCPIssues_ListedWithTheirGates(t *testing.T) {
 	off := newFixture(t)
 	if names := listToolNames(t, connect(t, off.url, off.tokenA)); slices.ContainsFunc(issueAccessTools, func(n string) bool { return slices.Contains(names, n) }) {
-		t.Error("issue tools listed on a server that takes no reports")
+		t.Error("issue tools listed on a server with no tracker")
 	}
 	w := newIssueFixture(t)
 	want := map[string]struct{ readOnly, openWorld bool }{
 		"openloc_list_issues": {true, false}, "openloc_get_issue": {true, false},
-		"openloc_reply_to_issue": {false, true}, "openloc_confirm_issue_fix": {false, true},
-		"openloc_change_issue_kind": {false, false},
+		"openloc_reply_to_issue": {false, true}, "openloc_confirm_issue_fix": {false, true}, "openloc_reopen_issue": {false, true},
+		"openloc_update_issue": {false, true}, "openloc_answer_issue_questions": {false, true},
 	}
 	for role, token := range map[string]string{"owner": w.tokenA, "linguist": w.tokenLingA} {
 		res, err := connect(t, w.url, token).ListTools(context.Background(), nil)
@@ -323,5 +367,42 @@ func TestIntegrationMCPIssues_ListedWithTheirGates(t *testing.T) {
 		if seen != len(want) {
 			t.Errorf("%s: %d of the %d issue tools listed", role, seen, len(want))
 		}
+	}
+}
+
+// An operator signed in as an org or as one of its members reaches no issue
+// tool: the tracker would file and show the work under the member's name.
+func TestIntegrationMCPIssues_OperatorSessionIsRefused(t *testing.T) {
+	w := newIssueWorld(t)
+	backend := mcp.NewDirectBackendWithPool(w.q, w.pool, nil, nil, mtengine.Languages{}, file.NewMemoryStore())
+	mcp.WireTracker(backend, w.svc)
+	srv, err := mcp.NewServer(mcp.Deps{Backend: backend, Audit: w.q, Version: "test", IssueReports: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As one member: the claims name a real, live member of the org.
+	ctx := auth.WithWriteGrant(auth.WithClaims(context.Background(), &auth.Claims{
+		TenantID: w.tenantA.ID, UserID: w.linguistA.ID, Role: "linguist", Impersonated: true,
+	}))
+	cs, err := srv.ConnectInProcess(ctx, "linguist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	calls := len(w.fake.Calls())
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"openloc_list_issues", map[string]any{}},
+		{"openloc_get_issue", map[string]any{"issue_id": w.own.ID}},
+		{toolReportIssue, bugArgs("As an operator")},
+	} {
+		if isErr, text := callInProcess(t, cs, c.tool, c.args); !isErr {
+			t.Errorf("%s as an operator = %s, want a refusal", c.tool, text)
+		}
+	}
+	if n := len(w.fake.Calls()) - calls; n != 0 {
+		t.Errorf("the tracker got %d calls from an operator session", n)
 	}
 }

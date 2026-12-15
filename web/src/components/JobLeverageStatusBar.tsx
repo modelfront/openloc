@@ -1,6 +1,6 @@
 // JobLeverageStatusBar — always-visible status bar
-// pinned to the bottom of the CAT editor. Shows the same 6-band leverage
-// breakdown as saved analyses, but live (recomputed on every reload + on
+// pinned to the bottom of the CAT editor. Shows the same bands as a new
+// saved analysis of the project, but live (recomputed on every reload + on
 // translation invalidation via the queryClient cache).
 //
 // One row: the job's size (segments · words) on the left, then the bands in
@@ -9,7 +9,7 @@
 // bar, not a table.
 
 import { useQuery } from '@tanstack/react-query'
-import { getJobLeverage, ANALYSIS_BANDS, type JobLeverage } from '../api/analyses'
+import { getJobLeverage, fuzzyBandLabel, type JobLeverage, type LeverageBand } from '../api/analyses'
 import { queryKeys } from '../lib/query-keys'
 import type { RepetitionStats } from '../types/editor'
 import { CountMeta } from '@/components/ui/count-meta'
@@ -19,11 +19,16 @@ import { CountMeta } from '@/components/ui/count-meta'
 export const LEVERAGE_BAR_CLEARANCE = 'pb-7'
 
 // The match bands from New up to 101%, then Repetitions last. Saved analyses
-// keep ANALYSIS_BANDS' own order; this bar reads left to right by leverage.
-const BAR_BANDS = [
-  ...ANALYSIS_BANDS.filter(b => b.id !== 'repetitions'),
-  ...ANALYSIS_BANDS.filter(b => b.id === 'repetitions'),
-]
+// put Repetitions first; this bar reads left to right by leverage.
+function barBands(l: JobLeverage): { id: string; label: string; band: LeverageBand }[] {
+  return [
+    { id: 'new', label: 'New', band: l.new },
+    ...[...l.fuzzy].reverse().map(b => ({ id: `fuzzy_${b.min}`, label: fuzzyBandLabel(b), band: b })),
+    { id: 'tm_100', label: '100%', band: l.tm_100 },
+    { id: 'tm_101', label: '101%', band: l.tm_101 },
+    { id: 'repetitions', label: 'Repetitions', band: l.repetitions },
+  ]
+}
 
 interface Props {
   jobId: number
@@ -60,7 +65,7 @@ export default function JobLeverageStatusBar({ jobId, localRepetitionStats, segm
         {isLoading || !data ? (
           <span className="text-gray-500">loading…</span>
         ) : (
-          BAR_BANDS.map(b => {
+          barBands(data).map(b => {
             // FE-computed override for the Repetitions band — see Props comment.
             // The backend always returns 0 for repetitions today, so when the
             // parent provided local stats we use them. needsReview doesn't
@@ -77,9 +82,8 @@ export default function JobLeverageStatusBar({ jobId, localRepetitionStats, segm
                 </span>
               )
             }
-            const band = data[b.id as keyof JobLeverage] as { words: number; words_needs_review: number } | undefined
-            const words = band?.words ?? 0
-            const needsReview = band?.words_needs_review ?? 0
+            const words = b.band.words
+            const needsReview = b.band.words_needs_review
             return (
               <span key={b.id} className="shrink-0 whitespace-nowrap">
                 <span className="text-gray-400">{b.label}:</span>{' '}

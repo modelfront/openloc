@@ -1,9 +1,9 @@
 ---
-title: "Analytics and dashboards"
-summary: "Read the word-count analysis, and build dashboards of words, time, quality and MT usage."
+title: "Dashboards"
+summary: "Build dashboards of words, time, quality and MT usage, and ask the AI assistant for numbers."
 order: 100
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-10-19
+updated_at: 2026-12-14
 sources:
   - web/src/pages/DashboardsPage.tsx
   - web/src/pages/PinnedDashboardPage.tsx
@@ -11,94 +11,22 @@ sources:
   - web/src/pages/ChartPage.tsx
   - web/src/pages/SharedChartPage.tsx
   - web/src/components/charts/**
-  - web/src/components/AnalysisBreakdown.tsx
-  - web/src/components/NewAnalysisModal.tsx
-  - web/src/components/ProjectAnalysesTab.tsx
-  - web/src/components/AnalysisExportMenu.tsx
-  - internal/analysis/export.go
-  - web/src/components/project/UploadConfirmDialog.tsx
-  - web/src/components/org/AnalysisWeights.tsx
-  - web/src/pages/org/OrgSettingsPage.tsx
   - internal/analytics/**
-  - internal/analysis/**
   - internal/dashboard/**
   - internal/dashboarddefaults/**
   - internal/metrics/**
-limitations:
-  - analysis-export-no-ui
 related:
   - concepts/analysis-bands
   - guides/ai-assistant
-  - guides/projects-and-files
-  - reference/settings
-screenshots:
-  - project-analysis.png
 ---
-An analysis counts how much of a project is already covered by your translation memory (TM) and machine translation (MT), and how much is new work. You use it to plan effort and check what pre-translation did for you. Dashboards hold live charts about words, time, quality and MT usage, and you build them yourself or with the AI assistant. For what each match band means, see [Analysis bands](/docs/concepts/analysis-bands).
-
-## Run a new analysis
-
-An analysis is a snapshot. It reads the current translation of every segment in the jobs you pick and sorts them into match bands.
-
-1. Open the project and click the **Analyses** tab.
-2. Click **New analysis**.
-3. Type a **Name (optional)**. If you leave it empty, the dialog shows the name it will use under **Saved as**, built from the file and language names.
-4. Under **Jobs**, tick the jobs to include. All jobs are ticked by default. Use **Select all** or **Clear** to change many at once.
-5. Click **Run analysis**. The button shows how many jobs are selected.
-
-The new row appears in the **Saved analyses** list as **Pending…**. The list refreshes on its own. When the row shows a job count, the analysis is complete and you can click it. If something went wrong, the row shows the reason in red under its name.
-
-Every job in the analysis must have finished its pre-translation first. If not, the dialog shows a message that names the jobs that are not ready and asks you to run Apply TM/MT first. See [Projects and files](/docs/guides/projects-and-files).
-
-## Let uploads analyze the project for you
-
-The upload dialog has a checkbox, **Auto-analyze project files**, which is on by default. When it is on, OpenLoc runs one analysis of the whole project after the pre-translation of the uploaded files has finished; several files uploaded together produce one analysis. These are named **Auto analysis** followed by the date and time. Untick the box if you only want analyses that you start yourself.
-
-## Read the results
-
-Click a completed row in the **Saved analyses** list, or the arrow at its start. The details open directly under that row; click it again to close them. One analysis is open at a time, so opening another closes the first. A row that is pending, running or failed has a greyed arrow and does not open.
-
-![A project analysis with its breakdown tables](assets/project-analysis.png)
-
-The first line shows the number of jobs and when the analysis was created and completed. The switch on the right changes the unit: **Segments**, **Words** or **Characters**. Words is the default because most pricing is per word.
-
-Below, there is one table per target language, headed with its language pair, for example **EN → DE**. Each row is one file, and the columns are the match bands — **Repetitions**, **New**, **65–84%**, **85–99%**, **100%**, **101%** and a **Total** for the row. See [The bands](/docs/concepts/analysis-bands#the-bands) for what lands in each.
-
-A long file name is cut short; hover over it to see it in full. To make the **File** column wider, drag the right edge of its header, and double-click the edge to put it back. The width applies to every language table and is kept in this browser; a table wider than the page scrolls sideways.
-
-A small **auto-approved** number under a value shows how much of that band the quality check approved without human review. The **Total** row sums each language; there is no grand total across languages. A job deleted after the run keeps its row, marked **(deleted)**.
-
-The AI assistant can report the same numbers and group them the way you need.
-
-## Download an analysis
-
-1. In the **Saved analyses** list, click **Download** at the end of a completed row.
-2. Choose a format:
-   - **Excel (XLSX)** — one row per file and target language, with an empty row between target languages, and an **About** sheet with the analysis name, source language and dates.
-   - **CSV** — the same table without the empty rows, so it sorts and imports cleanly.
-
-Both files have every unit — segments, words and characters — for each band, each with its auto-approved count. The file is named after the analysis and the download date.
-
-## Delete an analysis
-
-1. In the **Saved analyses** list, click **Delete** at the end of the row.
-2. Confirm in the dialog.
-
-The snapshot is removed for good. To get fresh numbers later, run a new analysis.
-
-## Set analysis weights
-
-Owners and admins define how much effort each band counts for, on the **Settings** tab of the **Organization** page. To open it, choose **Organization settings** in your avatar menu at the top right.
-
-**Analysis weights** hold one percentage per band. 0% means no effort (free), 100% means full effort. The defaults follow industry practice: exact matches at 0%, new words at 100%.
 
 ## Ask the assistant for numbers
 
-The built-in AI assistant answers "how much" and "how many" questions across the whole organization: source volume, post-editing volume over time, translation activity by type (TM, MT, post-edit, human), MT engine usage, AI engine usage, AI token usage, auto-approved words, recorded post-editing time, post-editing effort, and QA issues. You can group by target language, user, project, customer, MT engine, AI engine, workflow step, origin, status, and by day, week or month. Work done outside a workflow step, such as pre-translation, has an empty workflow step.
+The built-in AI assistant answers "how much" and "how many" questions across the whole organization: source volume, post-editing volume over time, translation activity by type (TM, MT, post-edit, human), MT engine usage, AI engine usage, AI token usage, auto-approved words, recorded post-editing time, post-editing effort, and QA issues. You can group by target language, user, project, customer, any other project label (such as Domain), MT engine, AI engine, workflow step, origin, status, and by day, week or month. Work done outside a workflow step, such as pre-translation, has an empty workflow step.
 
-**Source volume** is everything that entered translation: each segment once per target language, on the day it was added, with its source words. Group it by origin to see how it was first filled (TM, MT, post-edit, file import, or nothing automatic), or by status to see where it stands now. **Post-editing volume** counts every segment a person confirmed, whether or not they changed the text, plus text somebody typed and left unconfirmed when their step was completed, credited to the person who typed it (see [a segment's history](/docs/guides/cat-editor#see-a-segments-history)). **Post-editing effort** measures rewriting only, so a confirm that changed nothing does not enter its average. **Post-editing time** is the time a segment was the active one in the editor, added up over every visit and recorded when someone confirms it with Ctrl+Enter; **Confirm** in the selection bar, **Approve all and complete** and draft saves record none. **Auto-approved** counts each segment once, on the day quality prediction approved it; group it by segment type to see whether the approved text came from MT, TM or a file import. **QA issues** counts open findings; ignored ones are left out.
+**Source volume** is everything that entered translation: each segment once per target language, on the day it was added, with its source words. Group it by origin to see how it was first filled (TM, MT, post-edit, file import, or nothing automatic), or by status to see where it stands now. **Post-editing volume** counts every segment a person confirmed, whether or not they changed the text, plus text somebody typed and left unconfirmed when their step was completed, credited to the person who typed it (see [a segment's history](/docs/guides/cat-editor#see-a-segments-history)). **Post-editing effort** measures rewriting only, so a confirm that changed nothing does not enter its average. **Post-editing time** is the time a segment was the active one in the editor, added up over every visit and recorded when someone confirms it with Ctrl+Enter; **Confirm** in the selection bar, **Approve all and complete** and draft saves record none. **Auto-approved** counts each segment once, on the day quality prediction approved it; group it by segment type to see whether the approved text came from MT, TM or a file import. **Words per hour** is source words divided by the hours of active editing; each segment's words count once, against all its editing time; a chart's **Unit** control does not change it, because it plots the rate. **Step turnaround** covers completed human and hybrid workflow steps, dated by completion: the average hours from the step becoming active to its completion, plus how many finished on time, late or with no deadline. AI and pre-translation steps are left out. The user is the step's assignee; work a [vendor organization](/docs/guides/customers-and-vendors) did shows under the vendor's name, never its people, on every chart grouped or filtered by user. Group source volume by **TM match** to split it into the bands 100%, 95-99%, 85-94%, 75-84%, 50-74%, Below 50% and No match, the same bands as the [project analysis](/docs/concepts/analysis-bands); only a segment filled from the TM has a band. Post-editing effort also shows an edit rate, the edit distance as a percent of source characters, and can be grouped by segment type. **QA issues** counts open findings; ignored ones are left out.
 
-Open the assistant with the round button at the bottom right and ask, for example: "How many words did we process per month this year, by target language?" It queries the data and can draw the result as a chart in the chat. Every answer states how the measure is defined. See [The AI assistant](/docs/guides/ai-assistant).
+Open the assistant with the round button at the bottom right and ask, for example: "How many words did we process per month this year, by target language?" It queries the data and can draw the result as a chart in the chat. Every answer states how the measure is defined. See [AI assistant](/docs/guides/ai-assistant).
 
 ## Build a dashboard
 
@@ -107,7 +35,7 @@ A dashboard is a page of saved charts. The charts are live: each one re-runs its
 1. Open **Dashboards** in the left menu.
 2. Click **New dashboard**, type a **Name** and click **Create**. Owners and admins also choose who sees it under **Visible to**. The new dashboard is empty and opens straight away.
 3. Click **New chart** and pick a **Metric**. The **Title** fills in from it.
-4. Choose a **Chart type** and what goes on the **X axis** (for a pie, **One slice per**). **Breakdown by** splits the chart into one series per value, for example one line per target language; it starts at **No breakdown**. Tick the **Units** to show and, under **Filters on this card**, any dropdowns the chart should carry itself.
+4. Choose a **Chart type** and what goes on the **X axis** (for a pie, **One slice per**). **Breakdown by** splits the chart into one series per value, for example one line per target language; it starts at **No breakdown**. Tick the **Units** to show and, under **Filters on this card**, any dropdowns the chart should carry itself. Every project label, the built-in Domain label and your own, is offered on every metric as a breakdown, a slice or bar category, and a filter dropdown, under the label's name.
 5. Click **Create chart**.
 
 Instead of the form, click **Ask the assistant** in the **New chart** dialog: the chat opens with a prompt for a chart this dashboard does not have yet, ready to edit and send. You can also ask the assistant directly, for example "Chart MT usage by engine and save it to a dashboard called Vendors". Switch it to **Allow write** mode when it asks: saving a chart is a change, so read-only mode cannot do it. A dashboard the assistant creates goes under **My dashboards** unless you ask for it to be shared.
@@ -150,7 +78,13 @@ A shared link opens the chart on a page of its own, with its **Date range**, **U
 
 ## Reset the organization dashboards
 
-Owners and admins can replace the **Organization dashboards** tab with the built-in dashboards. On that tab, click the reset icon at the end of the tab row, then **Delete and reset**. The dialog says how many people would lose pinned charts. This deletes every organization dashboard, including ones your team created, and share links to charts on them stop working. Dashboards under **My dashboards** are not affected.
+Owners and admins can replace the **Organization dashboards** tab with the built-in dashboards: **Volume**, **Productivity**, **Leverage** and **AI**. **Productivity** puts your people side by side, one bar per person on each chart: words per hour, post-editing volume and time, edit distance and edit rate, step turnaround, and steps on time and late. Below them, the same work by target language, workflow step and segment type: words per hour by target language, step turnaround by workflow step, and edit rate by segment type and by target language. Pick a person with its filter. A new organization starts with this set. On that tab, click the reset icon at the end of the tab row, then **Delete and reset**. The dialog says how many people would lose pinned charts. This deletes every organization dashboard, including ones your team created, and share links to charts on them stop working. Dashboards under **My dashboards** are not affected. When the tab is empty, owners and admins see **Add the standard dashboards**, which opens the same dialog. Other members see that an owner or admin adds them. In a [vendor organization](#dashboards-in-a-vendor-organization), the reset installs only **Productivity**.
+
+## Dashboards in a vendor organization
+
+A [vendor organization](/docs/guides/customers-and-vendors#work-as-a-vendor) has **Dashboards** too, over its own work in its client's projects. Charts name the vendor's own people. A vendor organization starts with one dashboard, **Productivity**, with the same charts as a client's.
+
+The chart builder offers only the measures about people's work: post-editing volume, post-editing time, words per hour, post-editing effort and step turnaround. You can group and filter by person, language, project, workflow step and segment type. There is no customer or project label, because those belong to the client. **Ask the assistant** works too, on the vendor organization's own AI key, if the client allows the assistant for it. The client sees the vendor as one organization on its own charts.
 
 ## Delete a dashboard or a chart
 

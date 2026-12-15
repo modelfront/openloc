@@ -8,6 +8,7 @@ import (
 
 	"openloc/internal/auth"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationVendorPMInvitesNothing: in a vendor org only its admins
@@ -16,7 +17,7 @@ import (
 func TestIntegrationVendorPMInvitesNothing(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router, _ := testutil.NewTestRouterWithIssues(pool, nil, nil)
+	router, _ := apptest.NewTestRouterWithNotifications(pool, nil, nil)
 
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	clientPM := testutil.SeedUserWithRole(t, q, client.ID, "pm@client.test", "pw", auth.RoleProjectManager)

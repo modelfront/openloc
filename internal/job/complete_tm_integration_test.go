@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Job completion after a workflow: the FE advances every workflow step, then
@@ -124,7 +125,7 @@ func TestIntegrationComplete_AfterWorkflow_SavesTMAndCompletes(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "CompleteTMCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@completetm.test", "pass", "owner")
 
@@ -160,7 +161,7 @@ func TestIntegrationComplete_ReportsHumanApprovedCount(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ApprovedCountCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@approvedcount.test", "pass", "owner")
 
@@ -242,7 +243,7 @@ func TestIntegrationComplete_EarlierStepConfirmNotSavedToTM(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EarlierStepTMCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@earlierstep.test", "pass", "owner")
 

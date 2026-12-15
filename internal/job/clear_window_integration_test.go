@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Clear is allowed up to and including the workflow's first human or hybrid
@@ -107,7 +108,7 @@ func clearWindowJob(t *testing.T, q db.Querier, tenantID int64, steps []testutil
 func TestIntegrationClearWindow_FirstHumanOrHybridStep(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ownerID, tenantID := testutil.RegisterUser(t, q, "clear-window")
 	ling := testutil.SeedUserWithRole(t, q, tenantID, "clear-window-ling@test.com", "pw", "linguist")
 

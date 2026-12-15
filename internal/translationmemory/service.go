@@ -20,14 +20,13 @@ import (
 // that take a tenantID also re-check it in SQL.
 type Service struct {
 	queries       db.Querier
-	db            db.DBTX       // raw DB for the multi-row INSERT in TMX import
-	pool          *pgxpool.Pool // for transactions (UpdateEntry: history + update atomic)
+	pool          *pgxpool.Pool // for transactions (UpdateEntry: history + update atomic; an import batch)
 	countTimeout  time.Duration // bounds the match count of an entry search
 	searchTimeout time.Duration // bounds the page query of an entry search
 }
 
-func NewService(q db.Querier, dbtx db.DBTX, pool *pgxpool.Pool) *Service {
-	return &Service{queries: q, db: dbtx, pool: pool, countTimeout: defaultSearchTimeout, searchTimeout: defaultSearchTimeout}
+func NewService(q db.Querier, pool *pgxpool.Pool) *Service {
+	return &Service{queries: q, pool: pool, countTimeout: defaultSearchTimeout, searchTimeout: defaultSearchTimeout}
 }
 
 // ValidationError is a caller mistake; Error() is safe to show the user.
@@ -123,16 +122,21 @@ func (s *Service) DeleteCollection(ctx context.Context, tenantID, tmID int64) er
 
 // EntryFilter narrows a TM entry listing. Query "" lists; otherwise it
 // searches the fields Scope names (ScopeBoth by default): a case-insensitive
-// substring match, unless Exact (the whole field equals Query), CaseSensitive
+// substring match, unless Exact (the whole field equals Query), WholeWord
+// (Query only as a word of its own, not inside a longer word), CaseSensitive
 // or Regex (Query is a regular expression) say otherwise. Limit is clamped to
 // 1–500 (default 100). SkipTotal saves the count query and leaves
 // EntryPage.Total at UnknownTotal, for callers that never show a total.
+// A zero Status lists confirmed and pending entries alike.
 type EntryFilter struct {
 	SourceLanguage string
 	TargetLanguage string
+	Status         db.NullTmEntryStatus
 	Query          string
+	UpdatedBy      string // exact match on the last editor label; empty means any
 	Scope          string
 	Exact          bool
+	WholeWord      bool
 	CaseSensitive  bool
 	Regex          bool
 	Cursor         int64
@@ -147,15 +151,15 @@ const UnknownTotal int64 = -1
 // EntryPage is one keyset page. Entries is filled when listing, Matches when
 // searching (the search rows carry a similarity score).
 type EntryPage struct {
-	Entries    []db.TranslationMemory
+	Entries    []db.ListTMEntriesCursorRow
 	Matches    []db.SearchTMEntriesCursorRow
 	NextCursor int64
 	HasMore    bool
 	Total      int64
 }
 
-// ListEntries pages through one TM. The caller has already verified the TM
-// belongs to the tenant. A search counts its matches on the first page only,
+// ListEntries pages through one TM. The caller has already verified the TM belongs to the
+// tenant. A search counts its matches on the first page only,
 // and a count past countTimeout leaves the total unknown rather than failing
 // the search. A bad Scope, a query over maxSearchRunes, a regex Postgres
 // rejects and a page query past searchTimeout are ValidationErrors.
@@ -165,7 +169,6 @@ func (s *Service) ListEntries(ctx context.Context, tmID int64, f EntryFilter) (E
 	}
 	src := langcode.Normalize(f.SourceLanguage)
 	tgt := langcode.Normalize(f.TargetLanguage)
-
 	if f.Query != "" {
 		inSource, inTarget, err := searchScope(f.Scope)
 		if err != nil {
@@ -178,7 +181,7 @@ func (s *Service) ListEntries(ctx context.Context, tmID int64, f EntryFilter) (E
 		total := UnknownTotal
 		if f.Cursor == 0 && !f.SkipTotal {
 			if total, err = s.countSearch(ctx, db.CountTMEntriesSearchParams{
-				TmID: tmID, SourceLanguage: src, TargetLanguage: tgt,
+				TmID: tmID, SourceLanguage: src, TargetLanguage: tgt, UpdatedBy: f.UpdatedBy, Status: f.Status,
 				InSource: inSource, InTarget: inTarget, CaseSensitive: f.CaseSensitive, Pattern: pattern,
 			}); err != nil {
 				return EntryPage{}, err
@@ -187,7 +190,7 @@ func (s *Service) ListEntries(ctx context.Context, tmID int64, f EntryFilter) (E
 		searchCtx, cancel := context.WithTimeout(ctx, s.searchTimeout)
 		defer cancel()
 		rows, err := s.queries.SearchTMEntriesCursor(searchCtx, db.SearchTMEntriesCursorParams{
-			TmID: tmID, SourceLanguage: src, TargetLanguage: tgt, Query: f.Query,
+			TmID: tmID, SourceLanguage: src, TargetLanguage: tgt, UpdatedBy: f.UpdatedBy, Query: f.Query, Status: f.Status,
 			InSource: inSource, InTarget: inTarget, CaseSensitive: f.CaseSensitive, Pattern: pattern,
 			Cursor: f.Cursor, EntryLimit: f.Limit,
 		})
@@ -204,22 +207,22 @@ func (s *Service) ListEntries(ctx context.Context, tmID int64, f EntryFilter) (E
 	total := UnknownTotal
 	if !f.SkipTotal {
 		n, err := s.queries.CountTMEntries(ctx, db.CountTMEntriesParams{
-			TmID: tmID, SourceLanguage: src, TargetLanguage: tgt,
+			TmID: tmID, SourceLanguage: src, TargetLanguage: tgt, UpdatedBy: f.UpdatedBy, Status: f.Status,
 		})
 		if err != nil {
 			return EntryPage{}, fmt.Errorf("count TM entries: %w", err)
 		}
 		total = n
 	}
-	rows, err := s.queries.ListTMEntriesCursor(ctx, db.ListTMEntriesCursorParams{
-		TmID: tmID, SourceLanguage: src, TargetLanguage: tgt, Cursor: f.Cursor, EntryLimit: f.Limit,
+	rows, err := listEntryPage(ctx, s.queries, db.ListTMEntriesCursorParams{
+		TmID: tmID, SourceLanguage: src, TargetLanguage: tgt, UpdatedBy: f.UpdatedBy, Status: f.Status, Cursor: f.Cursor, EntryLimit: f.Limit,
 	})
 	if err != nil {
 		return EntryPage{}, fmt.Errorf("list TM entries: %w", err)
 	}
 	page := EntryPage{Entries: rows, HasMore: len(rows) == int(f.Limit), Total: total}
 	if len(rows) > 0 {
-		page.NextCursor = rows[len(rows)-1].ID
+		page.NextCursor = rows[len(rows)-1].TranslationMemory.ID
 	}
 	return page, nil
 }
@@ -236,8 +239,9 @@ type UpdateEntryInput struct {
 }
 
 // UpdateEntry snapshots the entry into its history and updates it in one
-// transaction. Errors: pgx.ErrNoRows (entry not in this TM and tenant),
-// ValidationError, ErrConflict (stale ExpectedUpdatedAt).
+// transaction, and returns it.
+// Errors: pgx.ErrNoRows (entry not in this TM and tenant), ValidationError,
+// ErrConflict (stale ExpectedUpdatedAt).
 func (s *Service) UpdateEntry(ctx context.Context, tenantID, userID, tmID, entryID int64, in UpdateEntryInput) (db.TranslationMemory, error) {
 	before, err := s.queries.GetTMEntryScoped(ctx, db.GetTMEntryScopedParams{ID: entryID, TmID: tmID, TenantID: tenantID})
 	if err != nil {

@@ -19,7 +19,7 @@ vi.mock('../components/settings/useInlineCreateResources', () => ({
 
 const profile = {
   id: 7, name: 'Acme', description: '', usage_count: 1,
-  fuzzy_threshold: 0.75, sublanguage_penalty_pct: 1, near_exact_penalty_pct: 1,
+  fuzzy_threshold: 0.75, sublanguage_penalty_pct: 1, near_exact_penalty_pct: 1, reverse_penalty_pct: 5,
   tm_lookup_order: 'priority', tm_assignments: [],
 }
 
@@ -56,6 +56,18 @@ describe('TMProfileDetail scoring fields', () => {
     fireEvent.blur(field)
     await waitFor(() => expect(updateTMProfile).toHaveBeenCalledTimes(2))
     expect(updateTMProfile).toHaveBeenLastCalledWith(7, { near_exact_penalty_pct: 3 })
+  })
+
+  it('shows the profile\'s reversed TM penalty and saves a new one to the profile', async () => {
+    vi.mocked(getTMProfile).mockResolvedValue({ ...profile, reverse_penalty_pct: 9 } as unknown as Awaited<ReturnType<typeof getTMProfile>>)
+    vi.mocked(updateTMProfile).mockResolvedValue({} as Awaited<ReturnType<typeof updateTMProfile>>)
+    renderPage()
+    const field = await screen.findByLabelText('Reversed TM penalty')
+    expect(field).toHaveValue(9)
+
+    fireEvent.change(field, { target: { value: '4' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(updateTMProfile).toHaveBeenLastCalledWith(7, { reverse_penalty_pct: 4 }))
   })
 })
 

@@ -40,13 +40,17 @@ func List(ctx context.Context, q db.Querier, tenantID, userID int64, unreadOnly 
 	if cursor < 0 {
 		cursor = 0
 	}
-	rows, err := q.ListNotifications(ctx, db.ListNotificationsParams{
-		UserID:     userID,
-		TenantID:   tenantID,
-		UnreadOnly: unreadOnly,
-		Cursor:     cursor,
-		PageLimit:  int32(limit),
-	})
+	var rows []db.Notification
+	var err error
+	if unreadOnly {
+		rows, err = q.ListUnreadNotifications(ctx, db.ListUnreadNotificationsParams{
+			UserID: userID, TenantID: tenantID, Cursor: cursor, PageLimit: int32(limit),
+		})
+	} else {
+		rows, err = q.ListNotifications(ctx, db.ListNotificationsParams{
+			UserID: userID, TenantID: tenantID, Cursor: cursor, PageLimit: int32(limit),
+		})
+	}
 	if err != nil {
 		return Page{}, fmt.Errorf("list notifications: %w", err)
 	}
@@ -94,6 +98,9 @@ type Preferences struct {
 	EmailDeadline   bool `json:"email_deadline"`
 	// Updates on an issue the user reported: an operator's comment or status change.
 	EmailIssueUpdates bool `json:"email_issue_updates"`
+	// A mention in a segment comment, and a reply in a comment thread the
+	// user wrote in.
+	EmailComments bool `json:"email_comments"`
 }
 
 // PreferencesPatch changes only the switches that are set.
@@ -103,13 +110,14 @@ type PreferencesPatch struct {
 	EmailCompletion   *bool `json:"email_completion"`
 	EmailDeadline     *bool `json:"email_deadline"`
 	EmailIssueUpdates *bool `json:"email_issue_updates"`
+	EmailComments     *bool `json:"email_comments"`
 }
 
 // GetPreferences returns the user's switches, all on when none are stored.
 func GetPreferences(ctx context.Context, q db.Querier, userID int64) (Preferences, error) {
 	row, err := q.GetNotificationPreferences(ctx, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Preferences{EmailAssignment: true, EmailRejection: true, EmailCompletion: true, EmailDeadline: true, EmailIssueUpdates: true}, nil
+		return Preferences{EmailAssignment: true, EmailRejection: true, EmailCompletion: true, EmailDeadline: true, EmailIssueUpdates: true, EmailComments: true}, nil
 	}
 	if err != nil {
 		return Preferences{}, fmt.Errorf("get notification preferences: %w", err)
@@ -121,7 +129,7 @@ func preferencesFromRow(row db.NotificationPreference) Preferences {
 	return Preferences{
 		EmailAssignment: row.EmailAssignment, EmailRejection: row.EmailRejection,
 		EmailCompletion: row.EmailCompletion, EmailDeadline: row.EmailDeadline,
-		EmailIssueUpdates: row.EmailIssueUpdates,
+		EmailIssueUpdates: row.EmailIssueUpdates, EmailComments: row.EmailComments,
 	}
 }
 
@@ -141,6 +149,7 @@ func UpdatePreferences(ctx context.Context, q db.Querier, userID int64, patch Pr
 	set(&p.EmailCompletion, patch.EmailCompletion)
 	set(&p.EmailDeadline, patch.EmailDeadline)
 	set(&p.EmailIssueUpdates, patch.EmailIssueUpdates)
+	set(&p.EmailComments, patch.EmailComments)
 	row, err := q.UpsertNotificationPreferences(ctx, db.UpsertNotificationPreferencesParams{
 		UserID:            userID,
 		EmailAssignment:   p.EmailAssignment,
@@ -148,6 +157,7 @@ func UpdatePreferences(ctx context.Context, q db.Querier, userID int64, patch Pr
 		EmailCompletion:   p.EmailCompletion,
 		EmailDeadline:     p.EmailDeadline,
 		EmailIssueUpdates: p.EmailIssueUpdates,
+		EmailComments:     p.EmailComments,
 	})
 	if err != nil {
 		return Preferences{}, fmt.Errorf("update notification preferences: %w", err)

@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 
 	"openloc/internal/httputil"
@@ -48,8 +47,26 @@ func (h *Handler) HandlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Same post-auth path as OAuth: pick up pending invites + domain auto-join.
-	h.materializeMemberships(r.Context(), user.ID, user.Email, "")
-	h.respondLoggedIn(w, r.Context(), user)
+	h.signInMemberships(r.Context(), user.ID, user.Email, "")
+	h.respondPasswordSignIn(w, r, user)
+}
+
+// respondPasswordSignIn ends a sign-in that proved the password (or the
+// mailbox, on invite accept and password reset). A person with two-step
+// sign-in on gets no session yet: the answer is needs_two_step with a
+// challenge, which POST /api/auth/login/two-step trades for a session
+// together with a code.
+func (h *Handler) respondPasswordSignIn(w http.ResponseWriter, r *http.Request, user db.User) {
+	if !twoStepEnabled(user) {
+		h.respondLoggedIn(w, r, user, SignInPassword)
+		return
+	}
+	challenge, err := h.newTwoStepChallenge(user.ID)
+	if err != nil {
+		httputil.ServerError(w, "generate", "two-step challenge")
+		return
+	}
+	httputil.JSON(w, http.StatusOK, map[string]any{"needs_two_step": true, "challenge": challenge})
 }
 
 // rejectLogin writes the uniform password-login failure. One body for every
@@ -58,21 +75,22 @@ func (h *Handler) rejectLogin(w http.ResponseWriter) {
 	httputil.Error(w, http.StatusUnauthorized, "invalid email or password")
 }
 
-// respondLoggedIn mints the right token for the identity's current org count,
-// sets the session cookie, and writes the login JSON the SPA expects — the
-// same shape for password login, invite accept, password reset, and dev login:
-//   - 1 org  → tenant token, needs_org_selection=false, user incl. tenant/role
-//   - else   → identity token, needs_org_selection=true, orgs list for picker
-func (h *Handler) respondLoggedIn(w http.ResponseWriter, ctx context.Context, user db.User) {
-	orgs, err := h.queries.ListMembershipsWithTenant(ctx, user.ID)
+// respondLoggedIn mints the right token for the identity's orgs, sets the
+// session cookie, and writes the login JSON the SPA expects — the same shape
+// for password login, invite accept, password reset, and dev login:
+//   - orgsForLanding names an org → tenant token, needs_org_selection=false, user
+//     incl. tenant/role
+//   - else → identity token, needs_org_selection=true, orgs list for picker
+func (h *Handler) respondLoggedIn(w http.ResponseWriter, r *http.Request, user db.User, method string) {
+	ctx := r.Context()
+	orgs, only, err := h.orgsForLanding(ctx, user.ID)
 	if err != nil {
 		httputil.ServerError(w, "list", "organizations")
 		return
 	}
 
-	if len(orgs) == 1 {
-		only := orgs[0]
-		token, err := GenerateToken(user.ID, only.TenantID, only.Role, h.jwtSecret, tokenExpiry)
+	if only != nil {
+		token, err := GenerateTokenSince(NewSession(method), user.ID, only.TenantID, only.Role, h.jwtSecret, tokenExpiry)
 		if err != nil {
 			httputil.ServerError(w, "generate", "token")
 			return
@@ -81,7 +99,7 @@ func (h *Handler) respondLoggedIn(w http.ResponseWriter, ctx context.Context, us
 			httputil.ServerError(w, "update", "user")
 			return
 		}
-		setTokenCookie(w, token)
+		h.setTokenCookie(w, r, token)
 		httputil.JSON(w, http.StatusOK, map[string]any{
 			"token":               token,
 			"needs_org_selection": false,
@@ -90,22 +108,22 @@ func (h *Handler) respondLoggedIn(w http.ResponseWriter, ctx context.Context, us
 				"email":     user.Email,
 				"name":      user.Name,
 				"tenant_id": only.TenantID,
-				"role":      only.Role,
+				"role":      NormalizeRole(only.Role),
 			},
 		})
 		return
 	}
 
-	token, err := GenerateIdentityToken(user.ID, h.jwtSecret)
+	token, err := GenerateIdentityTokenSince(NewSession(method), user.ID, h.jwtSecret)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
 	}
-	setTokenCookie(w, token)
+	h.setTokenCookie(w, r, token)
 	httputil.JSON(w, http.StatusOK, map[string]any{
 		"token":               token,
 		"needs_org_selection": true,
-		"orgs":                orgs,
+		"orgs":                normalizeOrgRoles(orgs),
 		"user": map[string]any{
 			"id":    user.ID,
 			"email": user.Email,

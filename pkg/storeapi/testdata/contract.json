@@ -1,0 +1,349 @@
+{
+  "catalog": {
+    "apps": [
+      {
+        "id": "",
+        "name": "",
+        "summary": "",
+        "description": "",
+        "developer": "",
+        "developer_key": "",
+        "tier": "",
+        "source_reviewed": true,
+        "preinstalled": true,
+        "capabilities": null,
+        "version": "",
+        "sdk_level": 1,
+        "icon_url": "/icons/acme-qe/1.0.0",
+        "pricing_note": "Free",
+        "homepage": "https://example.com",
+        "support_email": "support@example.com",
+        "source_url": "https://example.com/src",
+        "updated_at": "0001-01-01T00:00:00Z"
+      }
+    ]
+  },
+  "code_challenge": "fPc7wtmTs3M3V70EldOc7-yL4fAeQRnBhGAixq3XYqw",
+  "credentials": {
+    "instance_id": "",
+    "secret": "",
+    "plan": "",
+    "key": "",
+    "key_expires_at": "2026-01-02T03:04:05Z",
+    "access": {
+      "state": "trial",
+      "reason": "reason",
+      "since": "2026-01-02T03:04:05Z",
+      "license_ends_at": "2026-01-02T03:04:05Z",
+      "access_ends_at": "2026-01-02T03:04:05Z",
+      "limits": {
+        "period": "year",
+        "processed_words": 1,
+        "new_human_words": 1,
+        "storage_bytes": 1,
+        "processed_words_per_day_over": 1
+      }
+    }
+  },
+  "disconnect": {
+    "instance_id": "",
+    "secret": ""
+  },
+  "error": {
+    "code": "",
+    "message": "",
+    "access": {
+      "state": "trial",
+      "reason": "reason",
+      "since": "2026-01-02T03:04:05Z",
+      "license_ends_at": "2026-01-02T03:04:05Z",
+      "access_ends_at": "2026-01-02T03:04:05Z",
+      "limits": {
+        "period": "year",
+        "processed_words": 1,
+        "new_human_words": 1,
+        "storage_bytes": 1,
+        "processed_words_per_day_over": 1
+      }
+    }
+  },
+  "errors": [
+    "invalid_code",
+    "unknown_instance",
+    "revoked",
+    "invalid_report",
+    "key_expired",
+    "key_invalid",
+    "expired",
+    "second_server",
+    "trial_used",
+    "not_shared",
+    "blocked",
+    "hosted"
+  ],
+  "exchange": {
+    "code": "",
+    "redirect_uri": "",
+    "code_verifier": ""
+  },
+  "heartbeat_request": {
+    "instance_id": "",
+    "secret": "",
+    "report": {
+      "company": "",
+      "admin_email": "",
+      "version": "",
+      "extensions": [
+        {
+          "id": "",
+          "version": "",
+          "tier": ""
+        }
+      ],
+      "usage_day": "2026-01-01",
+      "last_day": {
+        "words_exact": 1,
+        "words_fuzzy": 1,
+        "words_repetitions": 1,
+        "words_no_match": 1,
+        "new_human_words": 1,
+        "processed_words": 1,
+        "mt_words": 1,
+        "ai_words": 1,
+        "users": 1,
+        "email_domains": 1,
+        "memories": 1,
+        "memory_entries": 1,
+        "projects": 1,
+        "files": 1,
+        "storage_bytes": 1
+      },
+      "total": {
+        "words_exact": 1,
+        "words_fuzzy": 1,
+        "words_repetitions": 1,
+        "words_no_match": 1,
+        "new_human_words": 1,
+        "processed_words": 1,
+        "mt_words": 1,
+        "ai_words": 1,
+        "users": 1,
+        "email_domains": 1,
+        "memories": 1,
+        "memory_entries": 1,
+        "projects": 1,
+        "files": 1,
+        "storage_bytes": 1
+      },
+      "organization_count": 1,
+      "organizations": [
+        {
+          "id": "",
+          "name": "",
+          "last_day": {
+            "words_exact": 1,
+            "words_fuzzy": 1,
+            "words_repetitions": 1,
+            "words_no_match": 1,
+            "new_human_words": 1,
+            "processed_words": 1,
+            "mt_words": 1,
+            "ai_words": 1,
+            "users": 1,
+            "email_domains": 1,
+            "memories": 1,
+            "memory_entries": 1,
+            "projects": 1,
+            "files": 1,
+            "storage_bytes": 1
+          },
+          "total": {
+            "words_exact": 1,
+            "words_fuzzy": 1,
+            "words_repetitions": 1,
+            "words_no_match": 1,
+            "new_human_words": 1,
+            "processed_words": 1,
+            "mt_words": 1,
+            "ai_words": 1,
+            "users": 1,
+            "email_domains": 1,
+            "memories": 1,
+            "memory_entries": 1,
+            "projects": 1,
+            "files": 1,
+            "storage_bytes": 1
+          },
+          "test_of": "1",
+          "papers": [
+            {
+              "id": "store-terms",
+              "version": "2026-11-27",
+              "accepted_at": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "ai_credit_spent_cents": 1
+        }
+      ]
+    }
+  },
+  "heartbeat_response": {
+    "plan": "",
+    "key": "",
+    "key_expires_at": "0001-01-01T00:00:00Z",
+    "access": {
+      "state": "trial",
+      "reason": "reason",
+      "since": "2026-01-02T03:04:05Z",
+      "license_ends_at": "2026-01-02T03:04:05Z",
+      "access_ends_at": "2026-01-02T03:04:05Z",
+      "limits": {
+        "period": "year",
+        "processed_words": 1,
+        "new_human_words": 1,
+        "storage_bytes": 1,
+        "processed_words_per_day_over": 1
+      }
+    },
+    "organizations": [
+      {
+        "id": "",
+        "plan": "",
+        "access": {
+          "state": "trial",
+          "reason": "reason",
+          "since": "2026-01-02T03:04:05Z",
+          "license_ends_at": "2026-01-02T03:04:05Z",
+          "access_ends_at": "2026-01-02T03:04:05Z",
+          "limits": {
+            "period": "year",
+            "processed_words": 1,
+            "new_human_words": 1,
+            "storage_bytes": 1,
+            "processed_words_per_day_over": 1
+          }
+        },
+        "delete_at": "2026-01-02T03:04:05Z",
+        "ai_credit_cents": 1
+      }
+    ],
+    "preinstalled": [
+      {
+        "id": "",
+        "version": "",
+        "sha256": ""
+      }
+    ],
+    "shared": true,
+    "trials_waiting": [
+      "1"
+    ],
+    "papers": [
+      {
+        "id": "hosted-terms",
+        "name": "Hosted Terms",
+        "url": "https://store.example.com/hosted-terms",
+        "version": "2026-12-11",
+        "accept": true
+      }
+    ]
+  },
+  "key_lifetime_hours": 168,
+  "limits": {
+    "report_bytes": 8388608,
+    "report_organizations": 5000,
+    "report_text": 200
+  },
+  "organization": {
+    "id": "",
+    "plan": "",
+    "access": {
+      "state": "trial",
+      "reason": "reason",
+      "since": "2026-01-02T03:04:05Z",
+      "license_ends_at": "2026-01-02T03:04:05Z",
+      "access_ends_at": "2026-01-02T03:04:05Z",
+      "limits": {
+        "period": "year",
+        "processed_words": 1,
+        "new_human_words": 1,
+        "storage_bytes": 1,
+        "processed_words_per_day_over": 1
+      }
+    },
+    "delete_at": "2026-01-02T03:04:05Z",
+    "ai_credit_cents": 1
+  },
+  "papers": [
+    "store-terms",
+    "hosted-terms",
+    "hosted-dpa",
+    "store-privacy",
+    "hosted-privacy"
+  ],
+  "paths": [
+    "/connect",
+    "/v1/instances/exchange",
+    "/v1/instances/heartbeat",
+    "/v1/organizations/signup",
+    "/v1/catalog",
+    "/v1/apps/acme%20qe/versions/1.0.0/download",
+    "/v1/preinstalled",
+    "/v1/preinstalled/acme%20qe/versions/1.0.0/download",
+    "/v1/terms",
+    "/api/app-store/sync-request",
+    "/v1/instances/disconnect",
+    "/icons/acme%20qe/1.0.0",
+    "/icons/acme%20qe",
+    "/integrations/acme%20qe"
+  ],
+  "plans": [
+    "own_content",
+    "hosted",
+    "trial",
+    "team",
+    "business",
+    "enterprise"
+  ],
+  "preinstalled": {
+    "integrations": [
+      {
+        "id": "",
+        "version": "",
+        "sha256": "",
+        "sdk_level": 1
+      }
+    ]
+  },
+  "signup": {
+    "instance_id": "",
+    "secret": "",
+    "organization": "",
+    "email_domain": "",
+    "company": "",
+    "terms_accepted": true,
+    "papers": [
+      {
+        "id": "store-terms",
+        "version": "2026-11-27",
+        "accepted_at": "2026-01-02T03:04:05Z"
+      }
+    ],
+    "waiting": true
+  },
+  "states": [
+    "trial",
+    "active",
+    "expired",
+    "revoked"
+  ],
+  "statuses": [
+    "connected",
+    "sales",
+    "cancelled"
+  ],
+  "terms": {
+    "version": "",
+    "markdown": ""
+  }
+}

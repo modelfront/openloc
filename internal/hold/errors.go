@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 )
 
@@ -38,7 +39,7 @@ func (e *HeldError) ErrorCode() string { return CodeSegmentHeld }
 // translation now, and nil when nobody else does. Callers use it to explain a
 // write that matched no row.
 func HeldByOther(ctx context.Context, q db.Querier, tenantID, translationID, actorID int64) (*HeldError, error) {
-	h, err := q.GetLiveHolder(ctx, db.GetLiveHolderParams{TranslationID: translationID, TenantID: tenantID})
+	h, err := q.GetLiveHolder(ctx, db.GetLiveHolderParams{TranslationID: translationID, TenantID: tenantID, ShowEmails: auth.ShowsEmails(ctx), ViewerVendorID: auth.ActingVendorID(ctx)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

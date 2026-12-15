@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type taskPageResp struct {
@@ -77,7 +78,7 @@ func getTaskSteps(t *testing.T, router http.Handler, userID, tenantID int64, rol
 func TestTasksFilters(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "FilterCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
@@ -219,7 +220,7 @@ func TestTasksFilters(t *testing.T) {
 func TestTasksPagination(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "PageCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
@@ -273,7 +274,7 @@ func TestTasksPagination(t *testing.T) {
 func TestTasksTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	mine := testutil.SeedTenant(t, q, "MineCorp")
 	owner := testutil.SeedUser(t, q, mine.ID, "owner@test.com", "pass")

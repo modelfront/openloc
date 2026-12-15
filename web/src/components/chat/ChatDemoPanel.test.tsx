@@ -16,6 +16,11 @@ function renderPanel() {
 }
 
 describe('ChatDemoPanel', () => {
+  it('names the launcher by its hint, for screen readers', () => {
+    renderPanel()
+    expect(screen.getByRole('button', { name: 'See what the assistant does' })).toBe(screen.getByTestId('chat-launcher'))
+  })
+
   it('shows an example conversation, never a live chat', () => {
     renderPanel()
     fireEvent.click(screen.getByTestId('chat-launcher'))
@@ -23,7 +28,7 @@ describe('ChatDemoPanel', () => {
     expect(messages).toHaveTextContent('Create a project for summer-booking.json')
     expect(messages).toHaveTextContent('Build a shared Operations dashboard')
     expect(messages).toHaveTextContent('Needs your confirmation')
-    expect(screen.getByTestId('chat-mode-badge')).toHaveTextContent('read-only')
+    expect(screen.getByRole('heading', { name: 'AI assistant' })).toBeInTheDocument()
     expect(screen.queryByTestId('chat-input')).not.toBeInTheDocument()
     expect(screen.getByText(/This is an example/)).toBeInTheDocument()
   })

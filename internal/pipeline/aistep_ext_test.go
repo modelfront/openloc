@@ -145,7 +145,7 @@ func TestRunAIStep_UsesTheEngineRowsKey(t *testing.T) {
 		extTokenID(1): other,
 		rowKey:        onRow,
 	}}
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetAIProvider(nil, nil, identityDecryptor{})
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil).SetAIProvider(nil, nil, identityDecryptor{})
 	svc.SetExtensions(exts)
 
 	if _, err := svc.RunAIStep(context.Background(), 1, 5, nil); err != nil {
@@ -163,7 +163,7 @@ func TestRunAIStep_UsesTheEngineRowsKey(t *testing.T) {
 // settings page can name, and touches nothing.
 func TestRunAIStep_RemovedExtensionFailsTheJob(t *testing.T) {
 	mq := extStepJob("good")
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetAIProvider(nil, nil, identityDecryptor{})
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil).SetAIProvider(nil, nil, identityDecryptor{})
 	svc.SetExtensions(&fakeExtensions{byToken: map[int64]extension.BatchPredictor{}})
 
 	_, err := svc.RunAIStep(context.Background(), 1, 5, nil)
@@ -183,7 +183,7 @@ func TestRunAIStep_RemovedExtensionFailsTheJob(t *testing.T) {
 // a message the user can act on, not an internal error.
 func TestRunAIStep_UnreadableExtensionKeyIsAClientError(t *testing.T) {
 	mq := extStepJob("good")
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetAIProvider(nil, nil, identityDecryptor{})
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil).SetAIProvider(nil, nil, identityDecryptor{})
 	svc.SetExtensions(&fakeExtensions{err: fmt.Errorf("decrypt key 7: %w", extension.ErrKeyUnreadable)})
 
 	_, err := svc.RunAIStep(context.Background(), 1, 5, nil)
@@ -324,4 +324,111 @@ func TestRunAIStep_ExtensionRowOriginScoreAndComment(t *testing.T) {
 	if len(mq.createAICommentCalls) != 2 || mq.createAICommentCalls[0].Content != comment {
 		t.Errorf("AI comments = %+v, want the extension's comment on both rows", mq.createAICommentCalls)
 	}
+}
+
+// A step that scores confirmed segments gives an extension's confirmed row
+// the score and a comment with the text it suggests, and leaves its text and
+// status alone.
+func TestRunAIStep_ExtensionScoresAConfirmedRow(t *testing.T) {
+	score, fix := 41, "Neuer Begriff"
+	pred := &fakeExtPredictor{ape: true, verdict: func(r extsdk.PredictRow) extsdk.PredictResult {
+		return extsdk.PredictResult{Score: &score, Postedit: &fix}
+	}}
+	mq := extStepJob("Alter Begriff")
+	mq.preTranslated[1][0].Status = db.TranslationStatusApproved
+	ws := mq.workflowSteps[900]
+	ws.Scope = []byte(`{"confirmed": "score"}`)
+	mq.workflowSteps[900] = ws
+
+	svc, _ := newExtStepService(mq, pred)
+	res, err := svc.RunAIStep(context.Background(), 1, 5, nil)
+	if err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	if res.Scored != 1 || len(mq.aiScoreCalls) != 1 {
+		t.Fatalf("scored = %d, score writes = %d; want 1, 1", res.Scored, len(mq.aiScoreCalls))
+	}
+	if note := mq.aiScoreCalls[0].QeNote; note == nil || *note != "41" {
+		t.Errorf("score = %v, want 41", note)
+	}
+	if len(mq.createAICommentCalls) != 1 || !strings.Contains(mq.createAICommentCalls[0].Content, "Suggested: "+fix) {
+		t.Errorf("comments = %+v, want the suggested text", mq.createAICommentCalls)
+	}
+	for _, c := range mq.updatePredictCalls {
+		if c.ID == 100 {
+			t.Errorf("a scored confirmed row got a predict write: %+v", c)
+		}
+	}
+}
+
+// The run writes each verdict against the row as it listed it (status, text
+// and tags), and tells the write whether the scope resends scored segments.
+func TestRunAIStep_WritesAgainstTheListedRow(t *testing.T) {
+	pred := &fakeExtPredictor{verdict: approveUnless("bad")}
+	mq := extStepJob("gut")
+	rich := "<b>gut</b>"
+	mq.preTranslated[1][0].ActiveRichText = &rich
+	mq.preTranslated[1][0].Status = db.TranslationStatusNeedsReview
+	ws := mq.workflowSteps[900]
+	ws.Scope = []byte(`{"confirmed": "rewrite"}`)
+	mq.workflowSteps[900] = ws
+
+	svc, _ := newExtStepService(mq, pred)
+	if _, err := svc.RunAIStep(context.Background(), 1, 5, nil); err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	c := predictCallFor(t, mq, 100)
+	if !c.ListedStatus.Valid || c.ListedStatus.TranslationStatus != db.TranslationStatusNeedsReview {
+		t.Errorf("listed status = %+v, want needs_review", c.ListedStatus)
+	}
+	if c.ListedText == nil || *c.ListedText != "gut" || c.ListedRichText == nil || *c.ListedRichText != rich {
+		t.Errorf("listed text = %v / %v, want gut / %s", c.ListedText, c.ListedRichText, rich)
+	}
+	if !c.ResendScored || !c.RewriteConfirmed {
+		t.Errorf("resend %v rewrite %v, want both for a rewrite scope", c.ResendScored, c.RewriteConfirmed)
+	}
+}
+
+// A comment that cannot be saved rolls the score back, so the row is not
+// marked sent and a re-run sends it again.
+func TestRunAIStep_ScoreWaitsForItsComment(t *testing.T) {
+	score, remark := 30, "Old term."
+	pred := &fakeExtPredictor{verdict: func(r extsdk.PredictRow) extsdk.PredictResult {
+		return extsdk.PredictResult{Score: &score, Comment: &remark}
+	}}
+	mq := extStepJob("Alter Begriff")
+	mq.preTranslated[1][0].Status = db.TranslationStatusApproved
+	ws := mq.workflowSteps[900]
+	ws.Scope = []byte(`{"confirmed": "score"}`)
+	mq.workflowSteps[900] = ws
+	mq.createAICommentErr = errors.New("db down")
+	tx := &recordingTxRunner{q: mq}
+	svc := NewService(mq, tx, nil).SetTMSearch(mq, nil).SetAIProvider(nil, nil, identityDecryptor{})
+	svc.SetExtensions(&fakeExtensions{byToken: map[int64]extension.BatchPredictor{extTokenID(1): pred}})
+
+	res, err := svc.RunAIStep(context.Background(), 1, 5, nil)
+	if err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	if res.Scored != 0 || res.Commented != 0 {
+		t.Errorf("scored %d commented %d, want 0, 0", res.Scored, res.Commented)
+	}
+	if tx.failed != 1 {
+		t.Errorf("transactions rolled back = %d, want 1 (score with its failed comment)", tx.failed)
+	}
+}
+
+// recordingTxRunner runs on the mock and counts transactions that end in an
+// error, which a real transaction rolls back.
+type recordingTxRunner struct {
+	q      db.Querier
+	failed int
+}
+
+func (r *recordingTxRunner) InTx(_ context.Context, fn func(db.Querier) error) error {
+	err := fn(r.q)
+	if err != nil {
+		r.failed++
+	}
+	return err
 }

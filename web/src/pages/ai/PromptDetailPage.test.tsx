@@ -16,7 +16,7 @@ vi.mock('../../api', () => ({
   createAIPrompt: vi.fn(),
   updateAIPrompt: vi.fn(),
   deleteAIPrompt: vi.fn(),
-  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false }),
+  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false, document_preview: '', batch_segments: 10, batch_chars: 12000 }),
   listLanguages: () => Promise.resolve([{ code: 'de', name: 'German' }]),
   getMe: () => getMe(),
 }))
@@ -36,6 +36,7 @@ function prompt(overrides: Partial<AIPromptWithAdditions> = {}): AIPromptWithAdd
     is_default: false,
     language_additions: [],
     segment_context: [],
+    document_context: 'none', neighbor_count: 2, tm_match_limit: 1,
     ...overrides,
   }
 }
@@ -137,7 +138,9 @@ describe('PromptDetailPage', () => {
   })
 
   it('renames in the breadcrumb without losing edits or reverting the saved name', async () => {
-    const original = prompt()
+    // Non-default settings: the rename is a full replace, so it must send them
+    // back as stored, or they reset.
+    const original = prompt({ document_context: 'file', neighbor_count: 4, tm_match_limit: 3 })
     renderAt('/ai/prompts/7', [original])
     await form()
     await userEvent.click(screen.getByRole('button', { name: '<target_lang>' }))
@@ -152,7 +155,10 @@ describe('PromptDetailPage', () => {
     await userEvent.clear(rename)
     await userEvent.type(rename, 'Renamed reviewer{Enter}')
     await screen.findByText('Renamed reviewer')
-    expect(updateAIPrompt).toHaveBeenLastCalledWith(7, expect.objectContaining({ name: 'Renamed reviewer', prompt_text: original.prompt_text }))
+    expect(updateAIPrompt).toHaveBeenLastCalledWith(7, expect.objectContaining({
+      name: 'Renamed reviewer', prompt_text: original.prompt_text,
+      document_context: 'file', neighbor_count: 4, tm_match_limit: 3,
+    }))
     expect(instructionsText()).toBe(edited)
     await userEvent.click(screen.getByRole('button', { name: 'Update' }))
     await waitFor(() => expect(updateAIPrompt).toHaveBeenCalledTimes(2))

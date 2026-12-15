@@ -1,17 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { ConnectAIToolsSection } from './ConnectAIToolsSection'
+import { AttentionProvider } from '@/hooks/useAttention'
+import { AI_APP_KEYS } from '@/lib/portal'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const getAppConfig = vi.fn()
-const listOAuthConnections = vi.fn()
+const getMe = vi.fn()
 vi.mock('@/api', () => ({
   getAppConfig: () => getAppConfig(),
-  listOAuthConnections: () => listOAuthConnections(),
-  revokeOAuthConnection: vi.fn(),
+  getMe: () => getMe(),
 }))
 
 const CONFIG = {
@@ -24,85 +27,164 @@ const CONFIG = {
   issues: false,
 }
 
-// The section starts closed, so every test opens it from its real header.
-async function renderSection() {
+function renderSection() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const result = render(
+  return render(
     <QueryClientProvider client={client}>
-      <ConnectAIToolsSection />
+      <MemoryRouter>
+        <ConnectAIToolsSection />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
-  await userEvent.click(screen.getByRole('button', { name: /^Connect an AI tool/ }))
-  return result
 }
+
+const tile = (id: string) => screen.getByTestId(`connect-tool-${id}`)
 
 beforeEach(() => {
   vi.clearAllMocks()
   getAppConfig.mockResolvedValue(CONFIG)
-  listOAuthConnections.mockResolvedValue([])
+  getMe.mockResolvedValue({ role: 'owner', tenant_kind: 'customer' })
 })
 
 describe('ConnectAIToolsSection', () => {
-  it('starts closed', () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={client}>
-        <ConnectAIToolsSection />
-      </QueryClientProvider>,
-    )
-    expect(screen.getByRole('button', { name: /^Connect an AI tool/ })).toBeInTheDocument()
+  it('shows a tile per AI tool, with More last', () => {
+    renderSection()
+    const group = screen.getByRole('group', { name: 'AI tools' })
+    expect(within(group).getAllByRole('button').map(b => b.querySelector('.truncate')?.textContent))
+      .toEqual(['Claude', 'Copilot', 'ChatGPT', 'More'])
+  })
+
+  // The page opens short: no AI tool chosen, no steps.
+  it('starts with no AI tool chosen and no steps', () => {
+    renderSection()
+    for (const id of ['claude', 'copilot', 'chatgpt', 'more']) expect(tile(id)).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByTestId('mcp-server-url')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /^Connect / })).not.toBeInTheDocument()
   })
 
-  // Adding and listing in one place: the apps connected with this address are
-  // listed at the end of the same section.
-  it('lists the connected apps last, under the connect steps', async () => {
-    listOAuthConnections.mockResolvedValue([
-      { family_id: 'fam-1', client_name: 'Claude', scope: 'write', created_at: '2026-10-01T10:00:00Z', last_used_at: null },
-    ])
-    await renderSection()
-    const section = screen.getByTestId('connect-ai-tools-section')
-    const apps = within(section).getByTestId('connected-apps')
-    expect(within(apps).getByRole('heading', { name: 'Connected apps' })).toBeInTheDocument()
-    expect(await within(apps).findByTestId('connected-app-row')).toHaveTextContent('Claude')
-    expect(screen.getByTestId('connect-chatgpt').compareDocumentPosition(apps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  it('shows the steps and address of the AI tool clicked, and hides them on a second click', async () => {
+    renderSection()
+    await userEvent.click(tile('claude'))
+    expect(tile('claude')).toHaveAttribute('aria-pressed', 'true')
+    const steps = screen.getByTestId('connect-claude')
+    expect(within(steps).getByRole('heading', { name: 'Connect Claude' })).toBeInTheDocument()
+    expect(await within(steps).findByDisplayValue('https://app.example.com/mcp')).toHaveAttribute('readonly')
+
+    await userEvent.click(tile('claude'))
+    expect(tile('claude')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByTestId('connect-claude')).not.toBeInTheDocument()
   })
 
-  // The address a tool needs is the app's own, not the page's: the app may be
-  // opened under another name than BASE_URL.
-  it('shows the MCP address on the app URL', async () => {
-    await renderSection()
-    expect(await screen.findByDisplayValue('https://app.example.com/mcp')).toHaveAttribute('readonly')
+  it('switches the steps to the AI tool clicked, one at a time', async () => {
+    renderSection()
+    await userEvent.click(tile('claude'))
+    await userEvent.click(tile('chatgpt'))
+    expect(tile('chatgpt')).toHaveAttribute('aria-pressed', 'true')
+    expect(tile('claude')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByTestId('connect-claude')).not.toBeInTheDocument()
+    expect(screen.getByTestId('connect-chatgpt')).toBeInTheDocument()
   })
 
-  // Claude and ChatGPT are shortcuts, not the list of what works.
-  it('says other MCP tools can connect, not only the two with links', async () => {
-    await renderSection()
-    expect(screen.getByTestId('connect-any-tool')).toHaveTextContent(/Most AI tools that support MCP can connect/)
-    expect(screen.getByText('Direct links for two common tools')).toBeInTheDocument()
+  // The steps are numbered, and step 1 holds the address the others refer to.
+  it('numbers the steps: copy the address, the AI tool steps, approve', async () => {
+    renderSection()
+    await userEvent.click(tile('claude'))
+    const items = within(screen.getByTestId('connect-claude')).getAllByRole('listitem')
+    expect(items).toHaveLength(3)
+    expect(items[0]).toHaveTextContent('Copy the MCP server address')
+    expect(items[1]).toHaveTextContent(/paste the address/i)
+    expect(items[2]).toHaveTextContent('Approve the request in OpenLoc')
   })
 
-  it('opens each tool where a custom connector is added, in a new tab', async () => {
-    await renderSection()
-    const claude = within(await screen.findByTestId('connect-claude')).getByRole('link', { name: /open claude connectors/i })
-    expect(claude).toHaveAttribute('href', 'https://claude.ai/customize/connectors?modal=add-custom-connector')
-    expect(claude).toHaveAttribute('target', '_blank')
-    const chatgpt = within(screen.getByTestId('connect-chatgpt')).getByRole('link', { name: /open chatgpt plugins/i })
-    expect(chatgpt).toHaveAttribute('href', 'https://chatgpt.com/plugins')
-    expect(chatgpt).toHaveAttribute('rel', expect.stringContaining('noopener'))
+  // Copying is the main action, so it is a labelled button, not a bare icon.
+  it('copies the address with a labelled Copy button', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    renderSection()
+    await user.click(tile('claude'))
+    await screen.findByDisplayValue('https://app.example.com/mcp')
+    // The word shows on the button: an icon-only button has the same name but no text.
+    expect(screen.getByTestId('copy-mcp-url')).toHaveTextContent('Copy')
+    await user.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(writeText).toHaveBeenCalledWith('https://app.example.com/mcp')
+    expect(toast.success).toHaveBeenCalledWith('Address copied')
+  })
+
+  it('names Copilot by its short name and gives the Copilot Studio steps', async () => {
+    renderSection()
+    await userEvent.click(tile('copilot'))
+    expect(screen.getByTestId('connect-tool-steps')).toHaveTextContent(/^In Copilot Studio, open your agent/)
+  })
+
+  it("names ChatGPT's own controls in bold", async () => {
+    renderSection()
+    await userEvent.click(tile('chatgpt'))
+    const steps = screen.getByTestId('connect-tool-steps')
+    expect(steps).toHaveTextContent(/^Open ChatGPT plugins, click Add, then Add custom MCP server\./)
+    expect(steps.querySelectorAll('b')[0]).toHaveTextContent(/^Add$/)
+    expect(steps.querySelectorAll('b')[1]).toHaveTextContent(/^Add custom MCP server$/)
+  })
+
+  it('opens each named AI tool where a custom connector is added, in a new tab; More has no link', async () => {
+    renderSection()
+    const cases = [
+      ['claude', /open claude connectors/i, 'https://claude.ai/customize/connectors?modal=add-custom-connector'],
+      ['copilot', /open copilot studio/i, 'https://copilotstudio.microsoft.com'],
+      ['chatgpt', /open chatgpt plugins/i, 'https://chatgpt.com/plugins'],
+    ] as const
+    for (const [id, name, href] of cases) {
+      await userEvent.click(tile(id))
+      const link = within(screen.getByTestId(`connect-${id}`)).getByRole('link', { name })
+      expect(link).toHaveAttribute('href', href)
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+    }
+    await userEvent.click(tile('more'))
+    const more = screen.getByTestId('connect-more')
+    expect(within(more).getByRole('heading', { name: 'Connect another AI tool' })).toBeInTheDocument()
+    expect(more).toHaveTextContent(/Most AI tools that support MCP can connect/)
+    expect(within(more).queryByRole('link')).not.toBeInTheDocument()
   })
 
   // With a docs host the guide lives there; the link must not point at /docs
   // on the app, which only redirects.
-  it('links the full guide on the docs site', async () => {
-    await renderSection()
-    await screen.findByDisplayValue('https://app.example.com/mcp')
-    expect(screen.getByRole('link', { name: 'Connect external AI tools' })).toHaveAttribute('href', 'https://docs.example.com/guides/mcp')
+  it('links the docs on the docs site and the API page', async () => {
+    renderSection()
+    expect(await screen.findByRole('link', { name: 'Read the docs' })).toHaveAttribute('href', 'https://docs.example.com/guides/mcp')
+    expect(screen.getByRole('link', { name: 'Connect via API' })).toHaveAttribute('href', '/api')
   })
 
   it('falls back to this address before the config loads', async () => {
     getAppConfig.mockReturnValue(new Promise(() => {}))
-    await renderSection()
+    renderSection()
+    await userEvent.click(tile('more'))
     expect(screen.getByDisplayValue(`${window.location.origin}/mcp`)).toBeInTheDocument()
+  })
+
+  // The portal's AI tab links here with ?attention= naming one AI tool (or
+  // the address any other tool pastes): that tool's steps open, even when the
+  // page shows up after the link has arrived.
+  it.each([
+    [AI_APP_KEYS.chatgpt, 'chatgpt'],
+    [AI_APP_KEYS.claude, 'claude'],
+    [AI_APP_KEYS.copilot, 'copilot'],
+    [AI_APP_KEYS.other, 'more'],
+  ])('opens the steps a link points at (%s)', async (key, id) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // The page waits for sign-in while the link's ?attention= is read and
+    // dropped from the address, as on a real page load.
+    const ui = (shown: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/mcp-settings?attention=${key}`]}>
+          <AttentionProvider>{shown && <ConnectAIToolsSection />}</AttentionProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(ui(false))
+    await new Promise(r => setTimeout(r, 20))
+    rerender(ui(true))
+    expect(await screen.findByTestId(`connect-${id}`)).toBeInTheDocument()
+    expect(tile(id)).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByDisplayValue('https://app.example.com/mcp')).toBeInTheDocument()
   })
 })

@@ -309,6 +309,20 @@ func TestIntegrationMetricsQAIssuesExcludeIgnored(t *testing.T) {
 	}
 }
 
+// foldRequest needs a fold once seedFoldUsers ran: three users, two rows.
+var foldRequest = metrics.Request{Measure: "editing_time", Dimensions: []string{"user"}, RowBudget: 2}
+
+// seedFoldUsers adds two users with less editing time than userA's 2 minutes.
+func (f *metricsFixture) seedFoldUsers(t *testing.T) {
+	t.Helper()
+	for i, email := range []string{"metrics-a2@test.com", "metrics-a3@test.com"} {
+		u := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, email, "pass", "linguist")
+		seg := testutil.SeedSegment(t, f.q, f.fileA.ID, fmt.Sprintf("fold seg %d", i), int32(700+i))
+		tr := testutil.SeedTranslation(t, f.q, seg.ID, "de", "approved")
+		history(t, f.q, tr.ID, "human", &u.ID, nil, ms(6000), dist(1))
+	}
+}
+
 // `user` is a reserved word in Postgres: unquoted, it reads as CURRENT_USER and
 // every row is credited to the database role. Pins the alias quoting on the
 // deduplicated (two-layer) measures and on a folded tail.
@@ -322,14 +336,8 @@ func TestIntegrationMetricsUserDimensionNamesThePerson(t *testing.T) {
 
 	// Three users and a budget of two rows: the top user keeps a row and the
 	// other two fold into "Other", which rewrites the dimension column.
-	// userA already has 2 minutes of editing; these two have less.
-	for i, email := range []string{"metrics-a2@test.com", "metrics-a3@test.com"} {
-		u := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, email, "pass", "linguist")
-		seg := testutil.SeedSegment(t, f.q, f.fileA.ID, fmt.Sprintf("fold seg %d", i), int32(700+i))
-		tr := testutil.SeedTranslation(t, f.q, seg.ID, "de", "approved")
-		history(t, f.q, tr.ID, "human", &u.ID, nil, ms(6000), dist(1))
-	}
-	folded := f.run(t, f.tenantA.ID, metrics.Request{Measure: "editing_time", Dimensions: []string{"user"}, RowBudget: 2})
+	f.seedFoldUsers(t)
+	folded := f.run(t, f.tenantA.ID, foldRequest)
 	if !folded.Folded || len(folded.Rows) != 2 {
 		t.Fatalf("editing_time by user with a 2-row budget = %+v (folded %v), want the top user plus Other", folded.Rows, folded.Folded)
 	}
@@ -368,8 +376,8 @@ func TestIntegrationMetricsEditingTimeAndEffort(t *testing.T) {
 		t.Errorf("events = %d, want 3 (status rows carry no distance)", got)
 	}
 	// A chart must know which columns it may not stack or sum.
-	if !slices.Equal(effort.Averages, []string{"avg_edit_distance"}) {
-		t.Errorf("Averages = %v, want [avg_edit_distance]", effort.Averages)
+	if !slices.Equal(effort.Averages, []string{"avg_edit_distance", "edit_rate"}) {
+		t.Errorf("Averages = %v, want [avg_edit_distance edit_rate]", effort.Averages)
 	}
 	if res.Averages != nil {
 		t.Errorf("editing_time Averages = %v, want none", res.Averages)
@@ -1202,5 +1210,36 @@ func TestIntegrationMetricsCustomerIgnoresOtherLabels(t *testing.T) {
 	}
 	if byCustomer["Acme"] != 25 || len(byCustomer) != 1 {
 		t.Errorf("by customer = %v, want Acme:25 only", byCustomer)
+	}
+}
+
+// portal_words_requested counts only portal requests, by the person who
+// asked, and stays inside the tenant.
+func TestIntegrationMetricsPortalWordsRequested(t *testing.T) {
+	f := newMetricsFixture(t)
+	ctx := context.Background()
+	empty := f.run(t, f.tenantA.ID, metrics.Request{Measure: "portal_words_requested"})
+	if len(empty.Rows) == 1 && asInt64(t, empty.Rows[0]["words"]) != 0 {
+		t.Fatalf("an app project counted as portal: %+v", empty.Rows)
+	}
+	for _, p := range []struct{ project, user int64 }{{f.projectA.ID, f.userA.ID}, {f.projectB.ID, f.userB.ID}} {
+		if _, err := f.pool.Exec(ctx, `UPDATE projects SET created_via = 'portal', created_by = $2 WHERE id = $1`, p.project, p.user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := f.run(t, f.tenantA.ID, metrics.Request{Measure: "portal_words_requested", Dimensions: []string{"user", "target_language"}}).Rows
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want one (tenant A's customer, de)", rows)
+	}
+	// Tenant B's 99-word request would make this 124.
+	if w := asInt64(t, rows[0]["words"]); w != 25 {
+		t.Errorf("words = %d, want 25", w)
+	}
+	if rows[0]["user"] == nil || rows[0]["user"] == "" || rows[0]["target_language"] != "de" {
+		t.Errorf("row = %+v, want the customer and de", rows[0])
+	}
+	b := f.run(t, f.tenantB.ID, metrics.Request{Measure: "portal_words_requested"})
+	if len(b.Rows) != 1 || asInt64(t, b.Rows[0]["words"]) != 99 {
+		t.Errorf("tenant B = %+v, want 99 words", b.Rows)
 	}
 }

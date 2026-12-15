@@ -35,6 +35,9 @@ type Event struct {
 	Text string `json:"text,omitempty"`
 	Tool string `json:"tool,omitempty"`
 	OK   bool   `json:"ok,omitempty"`
+	// Write marks a tool_end whose tool changed data: an MCP tool without the
+	// readOnlyHint annotation that succeeded and was not a confirm preview.
+	Write bool `json:"write,omitempty"`
 	// Client actions: the model asked the BROWSER to do something.
 	// Fire-and-forget — the loop synthesizes a success result and moves on;
 	// the panel executes the action when the event arrives.
@@ -59,6 +62,8 @@ type Event struct {
 	// Confirm carries a guarded tool's preview for type="confirm_required"
 	// (confirm.go). Only the browser sees its token, never the model.
 	Confirm *ConfirmRequest `json:"confirm,omitempty"`
+	// Models are the buttons of action="suggest_models" (report_flow.go).
+	Models []ModelOption `json:"models,omitempty"`
 }
 
 // chartToolName is the chat-layer chart tool. Like
@@ -150,10 +155,16 @@ func executeRenderChart(args json.RawMessage, onEvent func(Event)) (content stri
 	return "chart rendered in the chat", false
 }
 
-// ToolCallSummary is what persists per executed call — UI chips, not replay.
+// ToolCallSummary is what persists per executed call: UI chips, and what
+// reportFlowActive reads back.
 type ToolCallSummary struct {
 	Name string `json:"name"`
 	OK   bool   `json:"ok"`
+	// Playbook is the playbook a get_playbook call loaded.
+	Playbook string `json:"playbook,omitempty"`
+	// Preview: a guarded tool returned a preview for the user to confirm;
+	// nothing ran yet.
+	Preview bool `json:"preview,omitempty"`
 }
 
 // Result is the completed assistant turn.
@@ -182,25 +193,39 @@ type RunOptions struct {
 	// writes one is offered.
 	IssueReports bool
 	// PagePath is the page the user is on (a hint from the browser). The
-	// pause tools are not offered on the support team's pages.
+	// recording ask is not offered on the support team's pages.
 	PagePath string
+	// Vendor: the user works in a vendor org. Navigation runs over its own
+	// pages; it has no highlights, tours or playbooks but the issue report.
+	Vendor bool
+	// ModelOffer is shown as buttons when the issue report playbook loads;
+	// nil offers nothing.
+	ModelOffer []ModelOption
 }
 
 // Run drives the agent loop: model → tools → model, until the model stops
 // asking for tools or the iteration cap trips. onEvent receives streaming
 // text deltas and tool lifecycle markers in emission order.
 func Run(ctx context.Context, llm LLM, session toolSession, system SystemPrompt, history []Message, opts RunOptions, onEvent func(Event)) (*Result, error) {
-	tools, err := listTools(ctx, session, opts.AllowWrites)
+	tools, writes, err := listTools(ctx, session, opts.AllowWrites)
 	if err != nil {
 		return nil, fmt.Errorf("chat: list tools: %w", err)
 	}
 	// Chat-layer client tools ride alongside the MCP set.
-	tools = append(tools, navigateToolDef(), chartToolDef(), highlightToolDef(), tourToolDef(opts.SavedTours), getPlaybookToolDef(opts.IssueReports), repliesToolDef())
+	if opts.Vendor {
+		tools = append(tools, vendorNavigateToolDef(), chartToolDef(), getPlaybookToolDefFor(opts.IssueReports, true), repliesToolDef())
+	} else {
+		tools = append(tools, navigateToolDef(), chartToolDef(), highlightToolDef(), tourToolDef(opts.SavedTours), getPlaybookToolDef(opts.IssueReports), repliesToolDef())
+	}
+	// The pause tools follow the page: a navigation off a support page
+	// offers the recording ask from the next step on.
+	base := tools
 	pauses := pauseTools(opts)
-	tools = append(tools, pauses...)
+	tools = append(base[:len(base):len(base)], pauses...)
 
 	msgs := oneImage(history)
 	res := &Result{}
+	modelOffer := opts.ModelOffer
 
 	for i := 0; i < maxIterations; i++ {
 		req := Request{
@@ -234,6 +259,10 @@ func Run(ctx context.Context, llm LLM, session toolSession, system SystemPrompt,
 			req.Messages = msgs
 			turn, err = stream(req)
 		}
+		if errors.Is(err, errCreditGone) {
+			res.end(creditGoneNotice, onEvent)
+			return res, nil
+		}
 		if err != nil {
 			// Out of time: keep the work already done. A cancelled turn (tab
 			// closed, server draining) has nobody to continue it, so it fails.
@@ -262,34 +291,59 @@ func Run(ctx context.Context, llm LLM, session toolSession, system SystemPrompt,
 		msgs = append(msgs, Message{Role: "assistant", Text: turn.Text, ToolCalls: turn.ToolCalls})
 		results := make([]ToolResult, 0, len(turn.ToolCalls))
 		paused := false
+		navigatedTo := ""
 		for _, tc := range turn.ToolCalls {
 			onEvent(Event{Type: "tool_start", Tool: tc.Name})
 			var content string
 			var isErr bool
+			var confirm *ConfirmRequest
+			summary := ToolCallSummary{Name: tc.Name}
 			switch tc.Name {
 			case navigateToolName:
-				content, isErr = executeNavigate(tc.Args, onEvent)
+				track := func(ev Event) {
+					if ev.Action == "navigate" && !opensInNewTab(ev.Path) {
+						navigatedTo = ev.Path
+					}
+					onEvent(ev)
+				}
+				if opts.Vendor {
+					content, isErr = executeVendorNavigate(tc.Args, track)
+				} else {
+					content, isErr = executeNavigate(tc.Args, track)
+				}
 			case chartToolName:
 				content, isErr = executeRenderChart(tc.Args, onEvent)
-			case highlightToolName:
-				content, isErr = executeHighlight(tc.Args, onEvent)
-			case tourToolName:
-				content, isErr = executeTour(tc.Args, opts.SavedTours, onEvent)
+			case highlightToolName, tourToolName:
+				if opts.Vendor {
+					content, isErr = "not available in a vendor organization", true
+				} else if tc.Name == highlightToolName {
+					content, isErr = executeHighlight(tc.Args, onEvent)
+				} else {
+					content, isErr = executeTour(tc.Args, opts.SavedTours, onEvent)
+				}
 			case getPlaybookToolName:
 				content, isErr = executeGetPlaybook(tc.Args, opts)
+				if !isErr {
+					summary.Playbook = playbookArg(tc.Args)
+				}
+				if !isErr && summary.Playbook == reportPlaybookName && len(modelOffer) > 0 {
+					onEvent(Event{Type: "client_action", Action: "suggest_models", Tool: getPlaybookToolName, Models: modelOffer})
+					content += modelOfferNote
+					modelOffer = nil
+				}
 			case repliesToolName:
 				content, isErr = executeSuggestReplies(tc.Args, onEvent)
 			case screenshotToolName, repeatToolName:
-				if len(pauses) == 0 {
+				if !offered(pauses, tc.Name) {
 					content, isErr = "this tool is not available on this page", true
 					break
 				}
 				content, isErr = executePause(tc.Name, tc.Args, paused, onEvent)
 				paused = paused || !isErr
 			default:
-				var confirm *ConfirmRequest
 				content, isErr, confirm = executeTool(ctx, session, tc)
 				if confirm != nil {
+					summary.Preview = true
 					onEvent(Event{Type: "confirm_required", Tool: tc.Name, Confirm: confirm})
 				}
 			}
@@ -300,11 +354,17 @@ func Run(ctx context.Context, llm LLM, session toolSession, system SystemPrompt,
 				logging.Warn(ctx, nil, "chat tool call refused: "+truncate(content, 300), "chat.client_tool_refused",
 					slog.String("chat.tool", tc.Name))
 			}
-			onEvent(Event{Type: "tool_end", Tool: tc.Name, OK: !isErr})
-			res.ToolCalls = append(res.ToolCalls, ToolCallSummary{Name: tc.Name, OK: !isErr})
+			onEvent(Event{Type: "tool_end", Tool: tc.Name, OK: !isErr, Write: !isErr && confirm == nil && writes[tc.Name]})
+			summary.OK = !isErr
+			res.ToolCalls = append(res.ToolCalls, summary)
 			results = append(results, ToolResult{ID: tc.ID, Content: content, IsError: isErr})
 		}
 		msgs = append(msgs, Message{Role: "user", ToolResults: results})
+		if navigatedTo != "" {
+			opts.PagePath = navigatedTo
+			pauses = pauseTools(opts)
+			tools = append(base[:len(base):len(base)], pauses...)
+		}
 		// The user acts next: the browser shows the button, and the outcome
 		// comes back as their next message.
 		if paused {
@@ -324,26 +384,36 @@ const (
 	iterationCapNotice = "_(stopped: too many tool calls for one message — press Continue to go on)_"
 	tokenLimitNotice   = "_(stopped: the answer got too long — press Continue to go on)_"
 	timeLimitNotice    = "_(stopped: this took too long for one message — press Continue to go on)_"
+	creditGoneNotice   = "_(stopped: the trial AI credit is no longer available)_"
 )
 
 // stopEarly ends a turn the model did not finish: the notice is saved and
 // streamed, and a Continue button shows the user the assistant is waiting.
 func (r *Result) stopEarly(notice string, onEvent func(Event)) {
+	r.end(notice, onEvent)
+	onEvent(Event{Type: "client_action", Action: "suggest_replies", Tool: repliesToolName, Replies: []string{continueReply}})
+}
+
+// end saves and streams the notice a turn ends with.
+func (r *Result) end(notice string, onEvent func(Event)) {
 	if r.Text != "" {
 		onEvent(Event{Type: "text", Text: stepBreak + notice})
 	} else {
 		onEvent(Event{Type: "text", Text: notice})
 	}
 	r.addStepText(notice)
-	onEvent(Event{Type: "client_action", Action: "suggest_replies", Tool: repliesToolName, Replies: []string{continueReply}})
 }
 
-func listTools(ctx context.Context, session toolSession, allowWrites bool) ([]ToolDef, error) {
+// listTools returns the MCP tools offered to the model and the names of those
+// that write: no readOnlyHint annotation, so an unannotated tool counts as a
+// write.
+func listTools(ctx context.Context, session toolSession, allowWrites bool) ([]ToolDef, map[string]bool, error) {
 	lt, err := session.ListTools(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defs := make([]ToolDef, 0, len(lt.Tools))
+	writes := make(map[string]bool)
 	for _, t := range lt.Tools {
 		// Read-only mode WITHHOLDS write tools rather than letting the model
 		// call them into a closed gate. Detection is the protocol's
@@ -356,13 +426,16 @@ func listTools(ctx context.Context, session toolSession, allowWrites bool) ([]To
 		}
 		raw, err := json.Marshal(t.InputSchema)
 		if err != nil {
-			// Pinned impossible by TestInProcessToolSchemasMarshal; skip
+			// Pinned impossible by the mcp package's TestOutputSchemasAreObjectsAndOpen; skip
 			// defensively rather than failing the whole conversation.
 			continue
 		}
 		defs = append(defs, ToolDef{Name: t.Name, Description: t.Description, InputSchema: raw})
+		if t.Annotations == nil || !t.Annotations.ReadOnlyHint {
+			writes[t.Name] = true
+		}
 	}
-	return defs, nil
+	return defs, writes, nil
 }
 
 // executeTool runs one call and flattens the MCP result into text for the

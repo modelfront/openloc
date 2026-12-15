@@ -93,6 +93,7 @@ func TestIntegrationAIStepAutoCompletes(t *testing.T) {
 	tenant := testutil.SeedTenant(t, q, "AutoCorp")
 	uploader := testutil.SeedUser(t, q, tenant.ID, "up@auto.test", "pass")
 	reviewer := testutil.SeedUserWithRole(t, q, tenant.ID, "rev@auto.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, reviewer.ID, "en", "de")
 	engine, err := q.CreateAIEngine(ctx, db.CreateAIEngineParams{TenantID: tenant.ID, Name: "APE", Purpose: "qe_ape"})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +108,7 @@ func TestIntegrationAIStepAutoCompletes(t *testing.T) {
 	newHandler := func(res pipeline.AIStepResult) (*worker.Handler, *recordingEnqueuer) {
 		enq := &recordingEnqueuer{}
 		svc := workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil).WithAIStep(enq)
-		return worker.NewHandler(&fakePipeline{aiResult: res}, q).WithWorkflow(svc), enq
+		return worker.NewHandler(&fakePipeline{aiResult: res}, q).WithWorkflow(svc, pool), enq
 	}
 
 	t.Run("ai step advances to the human step with its default assignee", func(t *testing.T) {
@@ -261,7 +262,7 @@ func TestIntegrationAIStepAutoCompletes(t *testing.T) {
 			{name: "Review", stepType: "human", assignee: &reviewer.ID},
 		})
 		svc := workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil).WithAIStep(&recordingEnqueuer{})
-		h := worker.NewHandler(&fakePipeline{err: errors.New("predict down")}, q).WithWorkflow(svc)
+		h := worker.NewHandler(&fakePipeline{err: errors.New("predict down")}, q).WithWorkflow(svc, pool)
 		task := pipelineTask(t, worker.TaskAIStep, worker.PipelinePayload{TenantID: tenant.ID, JobID: job.ID, TriggeredBy: &uploader.ID})
 		if err := h.HandleAIStep(ctx, task); err == nil {
 			t.Fatal("HandleAIStep must return the pipeline error so asynq retries it")

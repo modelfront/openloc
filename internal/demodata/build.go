@@ -183,7 +183,15 @@ func (b *builder) build() error {
 			return err
 		}
 	}
-	if err := b.comment(j1["de"], "Only {count} rooms left at this price!", "de", b.ownerID, "Marketing wants the urgency kept — please don't soften this one."); err != nil {
+	// An open thread on two source words, mentioning the linguist, with a reply.
+	urgency, err := b.comment(j1["de"], "Only {count} rooms left at this price!", "de", b.ownerID,
+		fmt.Sprintf("@[user:%d] Marketing wants the urgency kept — please don't soften this one.", b.linguistID),
+		onSource(13, "rooms left"))
+	if err != nil {
+		return err
+	}
+	if _, err := b.comment(j1["de"], "Only {count} rooms left at this price!", "de", b.linguistID,
+		"Kept it: \"Nur noch {count} Zimmer\".", replyTo(urgency)); err != nil {
 		return err
 	}
 	b.addProject(p1, j1, j2)
@@ -372,7 +380,7 @@ func (b *builder) project(name, description string, targets []string, customer c
 	p, err := b.q.CreateProject(b.ctx, db.CreateProjectParams{
 		Name: name, Description: description, SourceLanguage: "en", TargetLanguages: targets,
 		TenantID: b.tenantID, SettingsProfileID: sp.ID, CustomerID: &customer.id, Status: status,
-		CreatedBy: auth.UserIDPtr(b.creator(managed)), Deadline: b.deadline(deadlineDays), Domain: &domain,
+		CreatedBy: auth.UserIDPtr(b.creator(managed)), Deadline: b.deadline(deadlineDays),
 	})
 	if err != nil {
 		return db.Project{}, fmt.Errorf("project %q: %w", name, err)

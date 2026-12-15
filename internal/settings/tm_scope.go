@@ -69,6 +69,7 @@ func (s TMScope) Effective(own db.SettingsProfile) db.SettingsProfile {
 	own.FuzzyThreshold = s.Profile.FuzzyThreshold
 	own.SublanguagePenaltyPct = s.Profile.SublanguagePenaltyPct
 	own.NearExactPenaltyPct = s.Profile.NearExactPenaltyPct
+	own.ReversePenaltyPct = s.Profile.ReversePenaltyPct
 	own.TmLookupOrder = s.Profile.TmLookupOrder
 	return own
 }
@@ -94,8 +95,8 @@ func ParseTMProfileIDPatch(raw json.RawMessage) (*int64, bool, error) {
 // GuardTMScoringEdit rejects a request that edits threshold, penalties or lookup
 // order on a row that follows (or is about to follow) a TM profile. Those
 // values belong to the profile; handlers map the error to 409.
-func GuardTMScoringEdit(linked bool, threshold *float32, sublanguage, nearExact *int32, lookupOrder *string) error {
-	if linked && (threshold != nil || sublanguage != nil || nearExact != nil || lookupOrder != nil) {
+func GuardTMScoringEdit(linked bool, threshold *float32, sublanguage, nearExact, reverse *int32, lookupOrder *string) error {
+	if linked && (threshold != nil || sublanguage != nil || nearExact != nil || reverse != nil || lookupOrder != nil) {
 		return ErrTMProfileLinked
 	}
 	return nil

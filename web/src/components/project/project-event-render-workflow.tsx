@@ -1,6 +1,8 @@
 import type { ProjectEvent } from '@/api/project-events'
 import { fileRef, joinAnd, num, personName, str, strArray, type Renderer } from './project-event-render-shared'
 import { count } from '../../lib/plural'
+import { formatDate } from '@/lib/datetime-format'
+import { aiRunSummaryText, asAIRunSummary } from '@/lib/ai-run-summary'
 
 // History sentences for job and workflow events: pipeline runs, job
 // completion and export, and step hand-offs. renderEventSentence
@@ -23,22 +25,31 @@ function usedNote(ev: ProjectEvent): string {
   return used.length > 0 ? ` with ${joinAnd(used)}` : ''
 }
 
-/** " (12 auto-approved, 3 need review)" / " (4 commented)" /
+/** " (17 sent; skipped 88 approved (File import), 23 empty; 12 auto-approved,
+ *  3 need review)" for an AI step run, " (Nothing sent: 23 empty)" for one that
+ *  sent nothing / " (4 commented)" / ", 9 scored" for confirmed segments a
+ *  step scored without changing them /
  *  " (TM skipped: no TM for this language)" / " (no TM matches)" — what the
  *  automation decided or why a phase did nothing. A comment-only run carries
  *  no approval counts, so its comment count shows even when it is zero. */
 function runOutcomeNote(ev: ProjectEvent): string {
   const parts: string[] = []
+  const aiRun = asAIRunSummary({ sent: ev.details['sent'], skipped: ev.details['skipped'] })
+  if (aiRun) parts.push(aiRunSummaryText(aiRun))
+  // A run that sent nothing decided nothing: its zero outcome counts say no more.
+  const nothingSent = aiRun?.sent === 0
   const approved = num(ev.details['auto_approved'])
   const review = num(ev.details['needs_review'])
   const commented = num(ev.details['commented'])
   const counts: string[] = []
-  if (approved !== null) {
+  if (approved !== null && !nothingSent) {
     counts.push(`${approved} auto-approved${review !== null ? `, ${review} need review` : ''}`)
   }
-  if (commented !== null && (commented > 0 || approved === null)) {
+  if (commented !== null && !nothingSent && (commented > 0 || approved === null)) {
     counts.push(`${commented} commented`)
   }
+  const scored = num(ev.details['scored'])
+  if (scored !== null && scored > 0 && !nothingSent) counts.push(`${scored} scored`)
   if (counts.length > 0) parts.push(counts.join(', '))
   const tmSkipped = str(ev.details['tm_skipped'])
   const tmNames = ev.details['tm_names']
@@ -54,17 +65,19 @@ function runOutcomeNote(ev: ProjectEvent): string {
   return parts.length > 0 ? ` (${parts.join('; ')})` : ''
 }
 
-/** "Jane Linguist" for an assignee, or "user #7" when the event names nobody. */
+/** "Jane Linguist" for an assignee, the vendor org for a task given to a
+ *  vendor, or "user #7" when the event names nobody. */
 function assigneeName(ev: ProjectEvent): string {
+  if (ev.details['vendor_org_id'] != null) return str(ev.details['vendor_org_name'], 'a vendor')
   return personName(ev, 'assignee') || `user #${str(ev.details['assignee_id'], '?')}`
 }
 
-/** ISO timestamp → "Aug 30, 2026". Fixed locale AND UTC so the rendered date
- *  (and the tests) don't shift with the viewer's timezone. */
+/** ISO timestamp → "Aug 30, 2026" in the app's date format, in UTC so the
+ *  rendered date (and the tests) don't shift with the viewer's timezone. */
 function formatDeadline(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+  return formatDate(d, { style: 'medium', timeZone: 'UTC' })
 }
 
 /** " — “…”" quoting the text a person wrote with the action: a sent-back reason or a hand-off note. */
@@ -87,7 +100,7 @@ const RERUN_PHASE_LABELS: Record<string, string> = {
 export const JOB_WORKFLOW_RENDERERS: Record<string, Renderer> = {
   'job.tm_apply_started': (ev) => <>ran Apply TM on {fileRef(ev)}{usedNote(ev)}{runOutcomeNote(ev)}</>,
   'job.mt_apply_started': (ev) => <>ran Apply MT on {fileRef(ev)}{usedNote(ev)}{runOutcomeNote(ev)}</>,
-  'job.ai_apply_started': (ev) => <>ran the AI step on {fileRef(ev)}</>,
+  'job.ai_apply_started': (ev) => <>ran the AI step on {fileRef(ev)}{runOutcomeNote(ev)}</>,
   'job.translations_cleared': (ev) => {
     const cleared = num(ev.details['cleared'])
     return (
@@ -140,12 +153,15 @@ export const JOB_WORKFLOW_RENDERERS: Record<string, Renderer> = {
       </>
     )
   },
-  'job.exported': (ev) =>
-    str(ev.details['format']) === 'xliff' ? (
-      <>exported a bilingual XLIFF for {fileRef(ev)}</>
-    ) : (
-      <>exported the final file for {fileRef(ev)}</>
-    ),
+  'job.exported': (ev) => {
+    switch (str(ev.details['format'])) {
+      case 'xliff': return <>exported a bilingual XLIFF for {fileRef(ev)}</>
+      case 'sdlxliff': return <>exported a bilingual SDLXLIFF for {fileRef(ev)}</>
+      case 'review_docx': return <>exported a Word review file for {fileRef(ev)}</>
+      case 'review_xlsx': return <>exported an Excel review file for {fileRef(ev)}</>
+      default: return <>exported the final file for {fileRef(ev)}</>
+    }
+  },
   'job.assigned': (ev) => (
     <>assigned {fileRef(ev)} to {assigneeName(ev)}</>
   ),
@@ -188,5 +204,52 @@ export const JOB_WORKFLOW_RENDERERS: Record<string, Renderer> = {
   ),
   'workflow.step_deadline_set': (ev) => (
     <>changed the deadline of step “{str(ev.details['step'], '?')}” on {fileRef(ev)}</>
+  ),
+  // parts: 0 when the split was taken away.
+  'workflow.step_split': (ev) => {
+    const parts = num(ev.details['parts']) ?? 0
+    const step = <>step “{str(ev.details['step'], '?')}” on {fileRef(ev)}</>
+    return parts > 0 ? <>split {step} into {count(parts, 'part')}</> : <>merged the parts of {step}</>
+  },
+  'workflow.step_part_completed': (ev) => (
+    <>completed a part of step “{str(ev.details['step'], '?')}” on {fileRef(ev)}</>
+  ),
+  'workflow.step_part_reopened': (ev) => (
+    <>reopened a part of step “{str(ev.details['step'], '?')}” on {fileRef(ev)}</>
+  ),
+  'workflow.filtered_view_created': (ev) => (
+    <>created a view of {count(num(ev.details['files']) ?? 0, 'file')} with {count(num(ev.details['tasks']) ?? 0, 'task')}</>
+  ),
+  'workflow.filtered_view_rolled_back': (ev) => (
+    <>cancelled the view of {count(num(ev.details['files']) ?? 0, 'file')} on step “{str(ev.details['step'], '?')}”</>
+  ),
+  'workflow.filtered_view_task_completed': (ev) => (
+    <>completed a view task on step “{str(ev.details['step'], '?')}”</>
+  ),
+  'workflow.filtered_view_task_reopened': (ev) => (
+    <>reopened a view task on step “{str(ev.details['step'], '?')}”</>
+  ),
+  // The vendor org was disabled: its open tasks here came back with nobody on them.
+  'workflow.vendor_tasks_returned': (ev) => (
+    <>disabled vendor {str(ev.details['vendor_org_name'], '?')}: {count(num(ev.details['count']) ?? 0, 'task')} came back with nobody assigned</>
+  ),
+  // A vendor's answer to a task its client sent it; the actor is the vendor org.
+  'workflow.step_vendor_answered': (ev) => {
+    const step = <>step “{str(ev.details['step'], '?')}” on {fileRef(ev)}</>
+    switch (ev.details['answer']) {
+      case 'declined':
+        return <>declined {step}{quotedNote(ev, 'reason')}</>
+      case 'proposed':
+        return <>proposed {formatDeadline(str(ev.details['deadline']))} as the deadline of {step}</>
+      default:
+        return <>accepted {step}</>
+    }
+  },
+  'workflow.step_vendor_deadline_answered': (ev) => (
+    <>
+      {ev.details['approved'] === true ? 'approved' : 'rejected'} the deadline{' '}
+      {formatDeadline(str(ev.details['deadline']))} that {str(ev.details['vendor_org_name'], 'the vendor')} proposed for
+      step “{str(ev.details['step'], '?')}” on {fileRef(ev)}
+    </>
   ),
 }

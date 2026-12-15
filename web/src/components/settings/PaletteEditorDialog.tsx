@@ -38,7 +38,8 @@ function seedAnchors(mode: PaletteMode): PaletteAnchors {
 interface Props {
   target: EditorTarget
   onClose: () => void
-  onSave: (p: Palette) => void
+  /** Resolves once the save is done; Create stays off until then. */
+  onSave: (p: Palette) => Promise<unknown>
 }
 
 /** The form's starting fields for a target; a closed dialog starts blank, dark. */
@@ -48,7 +49,7 @@ function fieldsFor(target: Props['target']): { name: string; mode: PaletteMode; 
     return { name: target.palette.name, mode: target.palette.mode, anchors: { ...target.palette.anchors } }
   }
   if (target.seed) {
-    // Clone: pre-fill from the source palette's colors as a new custom.
+    // Duplicate: pre-fill from the source palette's colors as a new custom.
     return { name: `${target.seed.name} (copy)`, mode: target.seed.mode, anchors: { ...target.seed.anchors } }
   }
   return { name: '', mode: target.mode, anchors: seedAnchors(target.mode) }
@@ -64,6 +65,7 @@ export function PaletteEditorDialog({ target, onClose, onSave }: Props) {
   const [name, setName] = useState(initial.name)
   const [mode, setMode] = useState<PaletteMode>(initial.mode)
   const [anchors, setAnchors] = useState<PaletteAnchors>(initial.anchors)
+  const [saving, setSaving] = useState(false)
 
   useOnChange([target], () => {
     if (!target) return
@@ -82,16 +84,23 @@ export function PaletteEditorDialog({ target, onClose, onSave }: Props) {
     name.trim().length > 0 &&
     ANCHOR_ROLES.every(r => HEX_RE.test(anchors[r.key]))
 
-  const submit = () => {
-    if (!valid || !target) return
+  // Each Create makes a new id, so a second click during the save would add
+  // a second palette: the button is off until the save is done.
+  const submit = async () => {
+    if (!valid || !target || saving) return
     const id = target.kind === 'edit' ? target.palette.id : `custom-${crypto.randomUUID()}`
-    onSave({ id, name: name.trim(), mode, anchors })
+    setSaving(true)
+    try {
+      await onSave({ id, name: name.trim(), mode, anchors })
+    } finally {
+      setSaving(false)
+    }
   }
 
   const editing = target?.kind === 'edit'
 
   return (
-    <Dialog open={!!target} onOpenChange={v => { if (!v) onClose() }}>
+    <Dialog open={!!target} keepOpen={saving} onOpenChange={v => { if (!v) onClose() }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{editing ? 'Edit palette' : 'Create palette'}</DialogTitle>
@@ -139,8 +148,8 @@ export function PaletteEditorDialog({ target, onClose, onSave }: Props) {
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="button" onClick={submit} disabled={!valid}>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button type="button" onClick={() => { void submit() }} disabled={!valid || saving}>
               {editing ? 'Save' : 'Create'}
             </Button>
           </DialogFooter>

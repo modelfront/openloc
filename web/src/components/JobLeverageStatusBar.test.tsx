@@ -13,7 +13,8 @@ vi.mock('../api/analyses', async (importOriginal) => {
     ...actual,
     getJobLeverage: vi.fn().mockResolvedValue({
       job_id: 7, target_language: 'de',
-      tm_101: band(3), tm_100: band(6), tm_85_99: band(11), tm_65_84: band(15), new: band(110), repetitions: band(0),
+      // The project's own bands, highest first.
+      tm_101: band(3), tm_100: band(6), fuzzy: [{ min: 92, max: 99, ...band(11) }, { min: 70, max: 91, ...band(15) }], new: band(110), repetitions: band(0),
     }),
   }
 })
@@ -47,5 +48,16 @@ describe('JobLeverageStatusBar', () => {
     const text = screen.getByTestId('job-leverage-bar').textContent ?? ''
     expect(text.indexOf('101%:')).toBeLessThan(text.indexOf('Repetitions:'))
     expect(text.indexOf('New:')).toBeLessThan(text.indexOf('101%:'))
+  })
+
+  it("shows the project's fuzzy bands by their ranges, lowest first, between New and 100%", async () => {
+    renderBar()
+    await screen.findByText('110 words')
+    const text = screen.getByTestId('job-leverage-bar').textContent ?? ''
+    const order = ['New: 110 words', '70–91%: 15 words', '92–99%: 11 words', '100%: 6 words', '101%: 3 words']
+    for (const label of order) expect(text).toContain(label)
+    for (let i = 1; i < order.length; i++) {
+      expect(text.indexOf(order[i - 1])).toBeLessThan(text.indexOf(order[i]))
+    }
   })
 })

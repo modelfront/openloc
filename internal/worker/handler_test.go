@@ -132,7 +132,7 @@ func TestHandlePipeline_PromotesAutoAnalysisOnFinalFailure(t *testing.T) {
 
 func TestHandleTranslate_RejectsMissingTenantID(t *testing.T) {
 	sp := &stubPipeline{}
-	h := NewHandler(sp, nil) // nil querier — updateStep handles nil gracefully
+	h := NewHandler(sp, nil) // nil querier — rest handles nil gracefully
 
 	task := makeTask(TaskTranslate, PipelinePayload{
 		FileID: 1, SourceLanguage: "en", TargetLanguage: "de", JobID: 0,
@@ -231,7 +231,7 @@ func TestFailJob_UsesFreshContext(t *testing.T) {
 	}
 }
 
-func TestUpdateStep_UsesFreshContext(t *testing.T) {
+func TestRest_UsesFreshContext(t *testing.T) {
 	sp := &stubPipeline{}
 	mq := &workerMockQuerier{}
 	h := NewHandler(sp, mq)
@@ -239,14 +239,14 @@ func TestUpdateStep_UsesFreshContext(t *testing.T) {
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	h.updateStep(cancelledCtx, 99, "completed", "Translation complete")
+	h.rest(cancelledCtx, PipelinePayload{JobID: 99, TenantID: 7}, "Translation complete", false)
 
-	if len(mq.statusCalls) != 1 {
-		t.Fatalf("expected 1 UpdateJobStatus call, got %d", len(mq.statusCalls))
+	if len(mq.restCalls) != 1 {
+		t.Fatalf("expected 1 RestJob call, got %d", len(mq.restCalls))
 	}
 
 	if mq.statusCtxErrs[0] != nil {
-		t.Errorf("updateStep should use a fresh context for DB calls, but context was cancelled at call time: %v", mq.statusCtxErrs[0])
+		t.Errorf("rest should use a fresh context for DB calls, but context was cancelled at call time: %v", mq.statusCtxErrs[0])
 	}
 }
 
@@ -601,8 +601,8 @@ func TestHandlePipeline_StoppedWhileQueued_SkipsRun(t *testing.T) {
 	if len(mq.stoppedCalls) != 1 {
 		t.Fatalf("expected MarkJobStopped once, got %d", len(mq.stoppedCalls))
 	}
-	if len(mq.statusCalls) != 0 {
-		t.Errorf("no status transition may be written for a skipped run, got %+v", mq.statusCalls)
+	if len(mq.statusCalls) != 0 || len(mq.restCalls) != 0 {
+		t.Errorf("no status transition may be written for a skipped run, got %+v %+v", mq.statusCalls, mq.restCalls)
 	}
 }
 

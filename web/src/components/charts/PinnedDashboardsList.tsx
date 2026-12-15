@@ -61,7 +61,7 @@ export function PinnedDashboardsList({ items }: { items: PinnedDashboardSummary[
               variant="ghost"
               size="icon-sm"
               className={hoverActionClass('muted')}
-              title="Rename dashboard"
+              tooltip="Rename dashboard"
               aria-label={`Rename ${d.name}`}
               data-testid="dashboard-rename"
               onClick={() => setRenaming(d.id)}

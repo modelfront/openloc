@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { listenerErrors, pressDocument } from '@/test/document-press'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import fs from 'node:fs'
@@ -160,5 +161,37 @@ describe('DialogFooter gap', () => {
         fs.readFileSync(path.join(srcRoot, file), 'utf8'),
       ))
     expect(offenders).toEqual([])
+  })
+})
+
+// Firefox targets a press on the page scrollbar at the document itself, not at
+// an element. Base UI's modal outside-press check treats every target that
+// contains the popup as an outside press and reads an attribute off it; the
+// document has no attributes, so the whole page crashes. The Dialog API has no
+// hook to filter the press before that check, so a wrapper cannot prevent it.
+//
+// This test pins the crash as it stands: it is green while Base UI has the
+// bug and turns red on the first upgrade that fixes it. That red run is the
+// signal to replace it with the assertion that the press closes the dialog
+// (`onOpenChange(false, { reason: 'outside-press' })`) without an error.
+describe('modal Dialog outside press targeting the document', () => {
+  it('reaches the outside-press check and crashes there', () => {
+    const onOpenChange = vi.fn()
+    render(
+      <Dialog open onOpenChange={onOpenChange}>
+        <DialogContent data-testid="popup">
+          <DialogHeader>
+            <DialogTitle>Rename file</DialogTitle>
+          </DialogHeader>
+        </DialogContent>
+      </Dialog>
+    )
+
+    const errors = listenerErrors(pressDocument)
+
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(TypeError)
+    expect((errors[0] as TypeError).message).toMatch(/hasAttribute is not a function/)
+    expect(onOpenChange).not.toHaveBeenCalled()
   })
 })

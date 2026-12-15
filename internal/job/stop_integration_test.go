@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type stopFixture struct {
@@ -42,7 +43,7 @@ func newStopFixture(t *testing.T) stopFixture {
 	if err := q.UpdateJobStatus(ctx, db.UpdateJobStatusParams{ID: job.ID, Status: "in_progress", CurrentStep: "MT: 30 / 100 segments"}); err != nil {
 		t.Fatalf("seed running job: %v", err)
 	}
-	return stopFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool), tenant: tenant, user: user, project: project, file: file, job: job}
+	return stopFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool), tenant: tenant, user: user, project: project, file: file, job: job}
 }
 
 func (fx stopFixture) stop(t *testing.T, jobID int64) *httptest.ResponseRecorder {
@@ -241,7 +242,7 @@ func TestIntegrationStopJob_EmitsStopRequestedEvent(t *testing.T) {
 		}
 		found = true
 		if r.ActorID == nil || *r.ActorID != fx.user.ID {
-			t.Errorf("stop request must be attributed to the requester, got actor %v", r.ActorID)
+			t.Errorf("stop request must be attributed to the customer, got actor %v", r.ActorID)
 		}
 	}
 	if !found {

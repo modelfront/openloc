@@ -94,8 +94,9 @@ func TestIntegrationJoin_SentencesRefusals(t *testing.T) {
 		t.Errorf("join of a piece with the next sentence: %d %s, want 400 join_partial", rec.Code, rec.Body.String())
 	}
 	rec = f.join(t, "de", de[2].ID, de[3].ID)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "join_other_unit") {
-		t.Errorf("join across lines: %d %s, want 400 join_other_unit", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "join_other_unit") ||
+		!strings.Contains(rec.Body.String(), "Only sentences of one paragraph") {
+		t.Errorf("join across lines: %d %s, want 400 join_other_unit for one paragraph only", rec.Code, rec.Body.String())
 	}
 
 	if rec := f.join(t, "de", res.TranslationIDs[0], res.TranslationIDs[1], de[2].ID); rec.Code != http.StatusOK {

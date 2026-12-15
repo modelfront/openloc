@@ -61,6 +61,10 @@ func setupRoundsSteps(t *testing.T, specs ...testutil.WorkflowStepSpec) roundsFi
 		if _, err := q.UpdateTranslationMT(ctx, db.UpdateTranslationMTParams{ID: tr.ID, ActiveText: &mt}); err != nil {
 			t.Fatalf("seed MT: %v", err)
 		}
+		// The MT phase stamps the origin right after the fill.
+		if err := q.UpdateTranslationActiveSource(ctx, db.UpdateTranslationActiveSourceParams{ID: tr.ID, Origin: db.NullTranslationOrigin{TranslationOrigin: db.TranslationOriginMt, Valid: true}}); err != nil {
+			t.Fatalf("stamp MT origin: %v", err)
+		}
 		segs = append(segs, seg)
 	}
 

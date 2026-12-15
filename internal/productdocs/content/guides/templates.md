@@ -1,9 +1,9 @@
 ---
 title: "Templates"
 summary: "Save a project setup as a template and start new projects from it."
-order: 80
+order: 50
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-10-30
+updated_at: 2026-12-08
 sources:
   - web/src/pages/TemplateList.tsx
   - web/src/pages/TemplateCreate.tsx
@@ -35,7 +35,7 @@ screenshots:
   - project-create.png
   - project-create-template-picker.png
 ---
-A template is a saved project setup without files or languages of its own. Instead of choosing memories, engines, term bases, QA checks and a workflow for every new project, you set them once in a template and pick the template when you create the project. Owners, admins and project managers can create, edit and delete templates.
+A template is a saved project setup without files or languages of its own. Owners, admins and project managers can create, edit and delete templates.
 
 ## What a template carries
 
@@ -45,12 +45,13 @@ A template page has two tabs, **Settings** and **Workflow**. The **Project setti
 | --- | --- |
 | **Project name**, **Source language**, **Target languages** and the labels | What a project made from the template starts with. The project name starts as the template's name; leave any other field empty and the new project's field starts empty too. With no languages set, the New project page suggests them from the template's memories |
 | **Project settings** | **Complete the project when every task is done** |
-| **Translation memory** | **Apply translation memory on start or upload**, then either a **TM profile** to follow, or the template's own list of memories with their read/write modes, order and penalties, plus the match scoring percentages and **TM lookup order** |
+| **Translation memory** | **Apply translation memory on start or upload**, **Save to TM includes segments approved by AI**, then either a **TM profile** to follow, or the template's own list of memories with their read/write modes, order and penalties, plus the match scoring percentages and **TM lookup order** |
 | **Machine translation** | **Fill in machine translation on start or upload** and the **MT router**. A warning beside the router lists the template's target languages it has no engine for; see [Choose the router for a project or template](/docs/guides/machine-translation#choose-the-router-for-a-project-or-template) |
 | **Terminology** | [**Linguists can add terms**](/docs/guides/terminology#add-a-term-while-translating), and the term bases per language pair, with mode and priority |
 | **Quality assurance** | The **QA profile** |
-| **File configurations** | The **Segmentation profile**. A project made from the template takes it when it suits the project's source language, else the profile for that language; see [Segmentation profiles](/docs/guides/segmentation#pick-a-projects-profile). Also one filter profile per file format; a format left on its Default uses the built-in one. A project made from the template, and a duplicate of the template, take the same picks. A filter profile a template uses cannot be deleted; see [Filter profiles](/docs/guides/filter-profiles) |
-| **Workflow** | **Workflow** or **Raw MT**: the library workflow that the template follows and the copy of its steps, or the built-in **Pre-translation** step |
+| **File configurations** | The **Segmentation profile**. A project made from the template takes it when it suits the project's source language, else the profile for that language; see [Segmentation profiles](/docs/guides/segmentation#pick-a-projects-profile). Also one file configuration per file format; a format left on its Default uses the built-in one. A project made from the template, and a duplicate of the template, take the same picks. A file configuration a template uses cannot be deleted; see [File configurations](/docs/guides/filter-profiles) |
+| **Analysis** | **Use the organization's analysis bands** (on by default), or the template's own list of bands; see [Analysis bands](/docs/concepts/analysis-bands#the-bands). Following the organization shows its bands with their weights. Unticking the box starts the template's list from the organization's; you edit the fuzzy band starts, add or remove fuzzy bands, and set the weight of every row (Repetitions, 101%, 100%, the fuzzy bands, New and **QE approved**). A project made from the template, and a duplicate of it, get the template's own list, or keep following the organization's |
+| **Workflow** | **Workflow** or **Raw MT/AI**: the library workflow that the template follows and the copy of its steps, or the built-in **Pre-translation** step |
 
 A template holds no dates. The project deadline and the steps' deadlines belong to each project, and are set on the **New project** page or the project's **Workflow** tab.
 
@@ -63,16 +64,16 @@ A template holds no dates. The project deadline and the steps' deadlines belong 
 
 ## Set the template's workflow
 
-The **Workflow** tab has one card, headed by a **Workflow** / **Raw MT** toggle. **Workflow** follows a library workflow:
+The **Workflow** tab has one card, headed by a **Workflow** / **Raw MT/AI** toggle. **Workflow** follows a library workflow:
 
 1. Open the **Workflow** dropdown. It lists the workflows in your library, each with its steps; type to search.
 2. Pick one and confirm with **Use workflow**. The template gets a copy of its steps, listed read-only under the field. Projects already created from the template are not affected.
 
-A template made before the workflow library may have steps with no workflow behind them; they sit under an empty field until you pick one. Picking a different workflow replaces the steps, and editing a workflow in the library never changes a template that already copied it. Workflows and the steps they are built from are made on the **Workflows** page; see [Workflows and tasks](/docs/guides/workflows-and-tasks).
+A template made before the workflow library may have steps with no workflow behind them; they sit under an empty field until you pick one. Picking a different workflow replaces the steps, and editing a workflow in the library never changes a template that already copied it. Workflows and the steps they are built from are made on the **Workflows** page; see [Workflows](/docs/guides/workflows-and-tasks).
 
-The steps read down a rail: a numbered dot, the step's name, its type icon, the AI router (a link to it on the **AI** page) and who picks the step up, or **Automated**. When **Fill in machine translation on start or upload** is on and an **MT router** is chosen, an unnumbered **Pre-translation** row heads the rail with the router as a link. On a template, that link opens the **Settings** tab and highlights the **Machine translation** card, where the router is picked.
+The steps read down a rail: a numbered dot, the step's name, its type icon, the AI router (a link to it on the **AI** page) with the logos of its engines, and who picks the step up, or **Automated**. A step's scope is set in the step library and copied with the step ([how](/docs/guides/workflows-and-tasks#set-a-steps-scope)). A step whose default is a vendor organization shows "→" and the vendor's name with a handshake icon; a project made from the template keeps that default, so its tasks of that step go to the vendor's queue. When **Fill in machine translation on start or upload** is on and an **MT router** is chosen, an unnumbered **Pre-translation** row heads the rail with the router as a link, followed by the logos of its engines. On a template, that link opens the **Settings** tab and highlights the **Machine translation** card, where the router is picked.
 
-For projects that need machine translation and nothing more, choose **Raw MT** and confirm with **Use Raw MT**. The template's steps become the built-in **Pre-translation** step, and the card shows that row alone, with the MT router as a link (**No MT router yet** until one is chosen) and no dropdown. **Fill in machine translation on start or upload** on the **Settings** tab stays on and locked. Choose **Workflow** and confirm with **Use workflow** to go back to the library workflow the template had before, or else the first one in the library. See [Pre-translate only, with no linguist](/docs/guides/workflows-and-tasks#pre-translate-only-with-no-linguist).
+For projects that need machine translation and nothing more, choose **Raw MT/AI** and confirm with **Use Raw MT/AI**. The template's steps become the built-in **Pre-translation** step, and the card shows that row alone, with the MT router as a link (**No MT router yet** until one is chosen) and no dropdown. **Fill in machine translation on start or upload** on the **Settings** tab stays on and locked. Choose **Workflow** and confirm with **Use workflow** to go back to the library workflow the template had before, or else the first one in the library. See [Pre-translate only, with no linguist](/docs/guides/workflows-and-tasks#pre-translate-only-with-no-linguist).
 
 ## Start a project from a template
 
@@ -87,13 +88,13 @@ To pick another template, change something so the form saves a draft, then click
 
 ![The New project form after From scratch](assets/project-create.png)
 
-The **Workflow** card shows the template's workflow selected, with its steps; a Raw MT template arrives with **Raw MT** selected. If the template follows no workflow, the field is empty: a project needs one, so pick it before you click **Create project**. Without one, the click shows "Pick a workflow, or create one", takes you to the dropdown and frames it red. A template made before the workflow library may still carry steps of its own; they are listed under the empty field. To give this one project a different workflow, choose **Workflow** if the card is on **Raw MT**, then pick it in the **Workflow** dropdown — its steps replace the template's. The toggle switches at once here, with no confirmation; going from **Raw MT** back to **Workflow** with no earlier workflow empties the dropdown. The template itself is unchanged.
+The **Workflow** card shows the template's workflow selected, with its steps; a Raw MT/AI template arrives with **Raw MT/AI** selected. If the template follows no workflow, the field is empty: a project needs one, so pick it before you click **Create project**. Without one, the click shows "Pick a workflow, or create one", takes you to the dropdown and frames it red. A template made before the workflow library may still carry steps of its own; they are listed under the empty field. To give this one project a different workflow, choose **Workflow** if the card is on **Raw MT/AI**, then pick it in the **Workflow** dropdown — its steps replace the template's. The toggle switches at once here, with no confirmation; going from **Raw MT/AI** back to **Workflow** with no earlier workflow empties the dropdown. The template itself is unchanged. A template's steps carry no language setting: every step of the new project runs for all target languages, and you can narrow a step later on the project's **Workflow** tab; see [Workflows and tasks](/docs/guides/workflows-and-tasks).
 
 Each step's deadline, at the right of its row, starts empty. Fill it in to say when the step is due, and use the globe beside it for a target language due on a different date — or leave them and schedule the project later on its **Workflow** tab. See [Set deadlines](/docs/guides/workflows-and-tasks#set-deadlines).
 
 ## Start a project from another project
 
-Owners, admins and project managers can copy a project's setup without saving a template first. Open the project and click **Use as template** at the top of the page, next to the language pair. The New project page opens with the line **Settings copied from project** *Name* at the top; the name, domain, customer, languages, settings and workflow steps are copied, files, dates and status are not. Once you have changed something, the red **Discard** button at the top right deletes the draft — with any files uploaded into it — after asking you to confirm, and shows the two options again. The **Duplicate** icon on the **Projects** page does the same as **Use as template**.
+Owners, admins and project managers can copy a project's setup without saving a template first. Open the project and click **Duplicate** (copy icon) at the right end of the project's name row at the top of the page. The New project page opens with the line **Settings copied from project** *Name* at the top; the name, domain, customer, languages, settings and workflow steps are copied, files, dates and status are not. Once you have changed something, the red **Discard** button at the top right deletes the draft — with any files uploaded into it — after asking you to confirm, and shows the two options again. The **Duplicate** icon on the **Projects** page does the same.
 
 ## Understand what "applied" means
 
@@ -113,15 +114,15 @@ There is one exception. If the template follows a **TM profile**, the new projec
 
 When the New project form is set up the way you like, save it as a template instead of, or before, creating the project:
 
-1. On the **New project** page, fill in the form. Starting **From template** or with **Use as template** from another project works too.
+1. On the **New project** page, fill in the form. Starting **From template** or with **Duplicate** from another project works too.
 2. Click **Save as template**, next to **Create project**.
 3. The **Template name** starts as the project name. Change it if you like and click **Save template**.
 
-Everything in the table above is saved: the project name, languages, domain and customer, the match scoring, the completion setting, the TM profile link, the workflow steps and the library workflow they follow. A workflow is optional here, so a form with none still saves. Files and deadlines are not. The form stays as it is, so you can go on and click **Create project**, or leave. To turn an existing project's setup into a template, open the project, click **Use as template**, and then **Save as template** on the New project page.
+Everything in the table above is saved: the project name, languages, domain and customer, the match scoring, the analysis bands, the completion setting, the TM profile link, the workflow steps and the library workflow they follow. A workflow is optional here, so a form with none still saves. Files and deadlines are not. The form stays as it is, so you can go on and click **Create project**, or leave. To turn an existing project's setup into a template, open the project, click **Duplicate**, and then **Save as template** on the New project page.
 
 ## Duplicate a template
 
-Hover over a template in the list and click the copy icon (**Duplicate template**). A full copy named **Copy of** the original opens right away, ready for renaming and editing. Use this to make a variant, for example the same setup with a stricter QA profile.
+Hover over a template in the list and click the copy icon (**Duplicate template**). A full copy named **Copy of** the original, labels included, opens right away, ready for renaming and editing.
 
 ## Delete a template
 
@@ -129,7 +130,7 @@ Hover over the template and click the trash icon (**Delete template**), then con
 
 ## Templates and other shared setups
 
-Templates are one of four ways to share configuration. Pick the one that fits:
+Templates are one of four ways to share configuration.
 
 | You want to | Use |
 | --- | --- |

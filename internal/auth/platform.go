@@ -307,12 +307,12 @@ func (h *Handler) HandleLoginAsOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := GenerateImpersonationToken(operatorID, tenantID, RoleOwner, h.jwtSecret, tokenExpiry)
+	token, err := GenerateImpersonationToken(SessionOf(r.Context()), operatorID, tenantID, RoleOwner, h.jwtSecret, tokenExpiry)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
 	}
-	setTokenCookie(w, token)
+	h.setTokenCookie(w, r, token)
 	logging.Info(r.Context(), "platform operator opened an org", "platform-org-opened", logging.UserID(operatorID), logging.TenantID(tenantID))
 	httputil.JSON(w, http.StatusOK, map[string]any{
 		"token":  token,

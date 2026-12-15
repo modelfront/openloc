@@ -1,4 +1,5 @@
 import type { Node as PMNode } from '@tiptap/pm/model'
+import type { EditorView } from '@tiptap/pm/view'
 
 /**
  * Plain-text offset ↔ ProseMirror position mapping.
@@ -170,6 +171,26 @@ export function pmToPlainOffset(doc: PMNode, pos: number): number {
     plainEnd = chunk.plainStart + chunk.plainLen
   }
   return plainEnd
+}
+
+/**
+ * The editor's selection as plain-text offsets, start before end. The page's
+ * own selection wins while both its ends sit inside the editor: ProseMirror
+ * hears of a new page selection one task after the browser makes it, so a key
+ * pressed right after a double-click reaches a shortcut before the editor's
+ * state holds the word.
+ */
+export function livePlainSelection(view: EditorView): { start: number; end: number } {
+  const { doc, selection } = view.state
+  let { from, to } = selection
+  const page = view.dom.ownerDocument.getSelection()
+  if (page?.anchorNode && page.focusNode && view.dom.contains(page.anchorNode) && view.dom.contains(page.focusNode)) {
+    const anchor = view.posAtDOM(page.anchorNode, page.anchorOffset)
+    const focus = view.posAtDOM(page.focusNode, page.focusOffset)
+    from = Math.min(anchor, focus)
+    to = Math.max(anchor, focus)
+  }
+  return { start: pmToPlainOffset(doc, from), end: pmToPlainOffset(doc, to) }
 }
 
 /**

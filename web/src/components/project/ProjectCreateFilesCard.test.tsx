@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 const mockListFiles = vi.fn()
 const mockListFilterProfiles = vi.fn()
 const mockUploadFile = vi.fn()
+const mockInspectXMLLimit = vi.fn()
 const mockToastError = vi.fn()
 vi.mock('sonner', () => ({ toast: { error: (...a: unknown[]) => mockToastError(...a), success: vi.fn() } }))
 vi.mock('../../api', async (importOriginal) => ({
@@ -18,6 +19,7 @@ vi.mock('../../api', async (importOriginal) => ({
   listFiles: (...a: unknown[]) => mockListFiles(...a),
   listFilterProfiles: (...a: unknown[]) => mockListFilterProfiles(...a),
   uploadFile: (...a: unknown[]) => mockUploadFile(...a),
+  inspectXMLLimit: (...a: unknown[]) => mockInspectXMLLimit(...a),
 }))
 
 // jsdom has no layout, so the virtualizer would mount no rows: render every
@@ -54,6 +56,7 @@ afterEach(() => {
   mockListFiles.mockReset()
   mockListFilterProfiles.mockReset()
   mockUploadFile.mockReset()
+  mockInspectXMLLimit.mockReset()
 })
 
 function renderCard(filterChoices?: FilterProfileChoice[], ensureDraft: () => Promise<number> = async () => 5) {
@@ -135,6 +138,21 @@ describe('ProjectCreateFilesCard — filter profiles', () => {
     expect(mockUploadFile.mock.calls[0][3]).toMatchObject({ filterProfileId: 70 })
   })
 
+  // A file dropped before the org's profiles have loaded still asks: the
+  // card waits for them instead of reading an empty list as "none".
+  it('asks for a file dropped while the profiles are still loading', async () => {
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    let resolveProfiles: (v: unknown) => void = () => {}
+    mockListFilterProfiles.mockReturnValue(new Promise(resolve => { resolveProfiles = resolve }))
+    mockUploadFile.mockResolvedValue({ data: {} })
+    renderCard()
+
+    drop([new File(['{}'], 'strings.json')])
+    await act(async () => { resolveProfiles([...builtins, profile(70, 'json_i18n', 'App strings')]) })
+    expect(await screen.findByTestId('upload-filter-dialog')).toBeInTheDocument()
+    expect(mockUploadFile).not.toHaveBeenCalled()
+  })
+
   // Only a pick the user changed is sent: a .xml may be Android string
   // resources, which have no filter profiles, and the preselected XML
   // Default means nothing for one.
@@ -143,6 +161,7 @@ describe('ProjectCreateFilesCard — filter profiles', () => {
     mockListFiles.mockResolvedValue(page(1, 0, false))
     mockListFilterProfiles.mockResolvedValue([...builtins, profile(3, 'xml', 'Default', 'builtin:xml-default@1'), profile(80, 'xml', 'Docs XML')])
     mockUploadFile.mockResolvedValue({ data: {} })
+    mockInspectXMLLimit.mockResolvedValue({ candidates: [] })
     renderCard()
     await profilesLoaded()
 
@@ -176,5 +195,97 @@ describe('ProjectCreateFilesCard — filter profiles', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByTestId('upload-filter-dialog')).toBeNull())
     expect(mockUploadFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProjectCreateFilesCard — XML character limit', () => {
+  const maxlen = { kind: 'attribute', name: 'maxlen' }
+
+  it('asks where the limit is for an .xml with a likely limit, and uploads with the answer', async () => {
+    const user = userEvent.setup()
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    mockUploadFile.mockResolvedValue({ data: {} })
+    mockInspectXMLLimit.mockResolvedValue({
+      candidates: [{ ...maxlen, count: 2, samples: ['30', '45'], likely: true }, { kind: 'attribute', name: 'id', count: 2, samples: ['1'], likely: false }],
+      suggested: maxlen,
+    })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File(['<strings/>'], 'strings.xml')])
+    const dialog = await screen.findByTestId('xml-limit-dialog')
+    expect(dialog).toHaveTextContent('Character limit')
+    expect(dialog).toHaveTextContent('strings.xml may store a character limit for its texts.')
+    // The suggestion is chosen already.
+    expect(screen.getByTestId('xml-limit')).toHaveTextContent('maxlen')
+    expect(mockUploadFile).not.toHaveBeenCalled()
+
+    await user.click(screen.getByTestId('xml-limit-submit'))
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(mockUploadFile.mock.calls[0][3]).toMatchObject({ xmlLimit: maxlen })
+    await waitFor(() => expect(screen.queryByTestId('xml-limit-dialog')).toBeNull())
+  })
+
+  it('uploads with no limit when the uploader picks None', async () => {
+    const user = userEvent.setup()
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    mockUploadFile.mockResolvedValue({ data: {} })
+    mockInspectXMLLimit.mockResolvedValue({ candidates: [{ ...maxlen, count: 2, samples: ['30'], likely: true }], suggested: maxlen })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File(['<strings/>'], 'strings.xml')])
+    await screen.findByTestId('xml-limit-dialog')
+    await user.click(screen.getByTestId('xml-limit'))
+    await user.click(screen.getByTestId('xml-limit-option-'))
+    await user.click(screen.getByTestId('xml-limit-submit'))
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(mockUploadFile.mock.calls[0][3].xmlLimit).toEqual({ kind: '', name: '' })
+  })
+
+  it('uploads nothing when the question is cancelled', async () => {
+    const user = userEvent.setup()
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    mockInspectXMLLimit.mockResolvedValue({ candidates: [{ ...maxlen, count: 2, samples: ['30'], likely: true }], suggested: maxlen })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File(['<strings/>'], 'strings.xml')])
+    await screen.findByTestId('xml-limit-dialog')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByTestId('xml-limit-dialog')).toBeNull())
+    expect(mockUploadFile).not.toHaveBeenCalled()
+  })
+
+  // No extra step: an .xml whose only numbers sit under a name such as id
+  // uploads straight away.
+  it('uploads an .xml with no likely limit without asking', async () => {
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    mockUploadFile.mockResolvedValue({ data: {} })
+    mockInspectXMLLimit.mockResolvedValue({ candidates: [{ kind: 'attribute', name: 'id', count: 2, samples: ['1', '2'], likely: false }] })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File(['<strings/>'], 'strings.xml')])
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(screen.queryByTestId('xml-limit-dialog')).toBeNull()
+    expect(mockUploadFile.mock.calls[0][3].xmlLimit).toBeUndefined()
+  })
+
+  it('offers the character limit on a generic XML file\'s row only', async () => {
+    mockListFiles.mockResolvedValue({
+      data: [{ ...file(1), name: 'strings.xml', format: 'xml' }, { ...file(2), name: 'android.xml', format: 'android_xml' }, file(3)],
+      cursor: 0, has_more: false, total: 3,
+    })
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    renderCard()
+
+    expect(await screen.findByTestId('create-file-xml-limit-1')).toHaveAccessibleName('Character limit of strings.xml')
+    expect(screen.queryByTestId('create-file-xml-limit-2')).toBeNull()
+    expect(screen.queryByTestId('create-file-xml-limit-3')).toBeNull()
   })
 })

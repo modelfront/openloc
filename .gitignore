@@ -85,9 +85,16 @@ e2e/journey-results.json
 !.claude/agents/
 !.claude/hooks/
 !.claude/settings.json
+!.claude/qa.md
+!.claude/cleanup.sh
+!.claude/audit/
 e2e/check-results
 e2e/.auth/
 
 docs/local/
 Claude outputs/
 CLAUDE.local.md
+
+# Pre-installed integrations for dev servers and test stacks, signed with a
+# development key (scripts/integrations-dev.sh).
+/.integrations-dev/

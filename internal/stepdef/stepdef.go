@@ -61,6 +61,9 @@ type Input struct {
 	Name       string `json:"name"`
 	StepType   string `json:"step_type"`
 	AIRouterID *int64 `json:"ai_router_id"`
+	// Scope is the step's scope. nil creates the zero Scope and, on update,
+	// keeps the stored one.
+	Scope *Scope `json:"scope"`
 }
 
 // Validate normalizes in and returns a client-safe message when it is not a
@@ -87,6 +90,13 @@ func Validate(ctx context.Context, q db.Querier, tenantID int64, in *Input) stri
 	if msg := airouter.ValidateStepRouter(ctx, q, tenantID, in.AIRouterID); msg != "" {
 		return msg
 	}
+	if in.Scope != nil {
+		sc, msg := in.Scope.Normalize(in.StepType)
+		if msg != "" {
+			return msg
+		}
+		in.Scope = &sc
+	}
 	return ""
 }
 
@@ -94,8 +104,13 @@ func Validate(ctx context.Context, q db.Querier, tenantID int64, in *Input) stri
 // missing. Idempotent — the partial unique index is the conflict target — so
 // it is safe to call on every project create.
 func EnsureDefaults(ctx context.Context, q db.Querier, tenantID int64) error {
-	for _, name := range DefaultNames {
-		if err := q.EnsureStepDefinition(ctx, db.EnsureStepDefinitionParams{TenantID: tenantID, Name: name}); err != nil {
+	for i, name := range DefaultNames {
+		// The first default step is the one a default workflow starts on.
+		var scope []byte
+		if i == 0 {
+			scope = []byte(systemworkflow.FirstStepScope)
+		}
+		if err := q.EnsureStepDefinition(ctx, db.EnsureStepDefinitionParams{TenantID: tenantID, Name: name, Scope: scope}); err != nil {
 			return fmt.Errorf("ensure step definition %q: %w", name, err)
 		}
 	}

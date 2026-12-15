@@ -6,6 +6,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Assigning a job or reassigning a step names the assignee in the project
@@ -16,11 +17,13 @@ func TestIntegrationAssignmentHistoryNamesTheAssignee(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AssignNamesCo")
 	owner := testutil.SeedUser(t, q, tenant.ID, "pm@assign-names.test", "pass")
 	named := testutil.SeedUserWithRole(t, q, tenant.ID, "jane@assign-names.test", "pass", "linguist")
 	nameless := testutil.SeedUserWithRole(t, q, tenant.ID, "nameless@assign-names.test", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, tenant.ID, named.ID, "en", "de")
+	testutil.SeedLanguagePair(t, q, tenant.ID, nameless.ID, "en", "de")
 	testutil.SetUserName(t, q, named.ID, "Jane Linguist")
 	testutil.SetUserName(t, q, nameless.ID, "")
 

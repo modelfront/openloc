@@ -1,6 +1,7 @@
 import { useRef, type ClipboardEvent, type ComponentProps } from 'react'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import { Textarea } from '@/components/ui/textarea'
+import { pasteAsMarkdown } from '@/lib/paste-markdown'
 import { AttachmentsField } from './AttachmentsField'
 import { addAttachments, dropUploadRef, insertUploadRefs, isInlineImage } from './attachments'
 
@@ -8,10 +9,10 @@ type TextareaProps = Omit<ComponentProps<typeof Textarea>, 'value' | 'onChange' 
 
 /**
  * The text of an issue or a reply with its files. An image pasted, dropped or
- * picked goes into the text where the cursor is, as a reference the page
- * shows as the image (`IssueText`), so it sits next to the sentence it
+ * picked goes into the text where the cursor is, as an `upload:N` reference
+ * the tracker shows as the image, so it sits next to the sentence it
  * explains; any other file joins the list under the field. Removing a file
- * removes its reference.
+ * removes its reference. Formatted text is pasted as Markdown.
  */
 export function IssueTextField({
   value, onChange, files, onFilesChange, disabled, filesTestId, hint, ...textarea
@@ -48,9 +49,9 @@ export function IssueTextField({
     onFilesChange(files.filter((_, j) => j !== index))
     onChange(dropUploadRef(value, index))
   }
-  const onPaste = (e: ClipboardEvent) => {
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = Array.from(e.clipboardData.files)
-    if (pasted.length === 0) return
+    if (pasted.length === 0) return pasteAsMarkdown(e, onChange)
     e.preventDefault()
     add(pasted)
   }

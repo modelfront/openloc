@@ -69,7 +69,12 @@ func (l *KeyedLimiter[K]) Allow(key K) bool {
 // Take is Allow that also says, when it refuses, how long until key's bucket
 // has a token again: the Retry-After of a 429.
 func (l *KeyedLimiter[K]) Take(key K) (bool, time.Duration) {
-	res := l.bucket(key).Reserve()
+	return l.TakeN(key, 1)
+}
+
+// TakeN is Take for n tokens at once: all of them, or none.
+func (l *KeyedLimiter[K]) TakeN(key K, n int) (bool, time.Duration) {
+	res := l.bucket(key).ReserveN(time.Now(), n)
 	if !res.OK() {
 		return false, time.Second
 	}

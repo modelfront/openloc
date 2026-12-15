@@ -15,6 +15,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A TM match or MT suggestion inserted from the editor's Resources panel is
@@ -42,7 +43,7 @@ func newPanelFixture(t *testing.T, name string) *panelFixture {
 	file := testutil.SeedFile(t, q, project.ID, "doc.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, file.ID, "es")
 	return &panelFixture{
-		pool: pool, q: q, router: testutil.NewTestRouter(pool),
+		pool: pool, q: q, router: apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool)),
 		userID: user.ID, tenantID: tenant.ID, project: project, file: file, job: job,
 	}
 }
@@ -93,6 +94,8 @@ type panelTMMatch struct {
 	TargetText  string  `json:"target_text"`
 	TMID        int64   `json:"tm_id"`
 	InsertToken string  `json:"insert_token"`
+
+	PlaceablesReplaced int `json:"placeables_replaced"`
 }
 
 func (f *panelFixture) tmMatches(t *testing.T, source string) []panelTMMatch {
@@ -467,4 +470,60 @@ func TestIntegrationPanelInsert_DeletedEntry(t *testing.T) {
 	if h := f.history(t, tr.ID); len(h) != 0 {
 		t.Errorf("rolled-back draft wrote history %+v", h)
 	}
+}
+
+// A match whose source differs from the segment's only in a number comes to
+// the panel with the segment's number in its target, and inserting it records
+// the replacement on the history row. The match stays fuzzy.
+func TestIntegrationPanelInsert_TMMatchTakesSegmentPlaceables(t *testing.T) {
+	f := newPanelFixture(t, "PanelInsertPlaceables")
+	tm := f.assignedTM(t)
+	f.tmEntry(t, tm, "Order 5 boxes before Friday.", "Bestellen Sie 5 Kartons vor Freitag.")
+	tr := f.segment(t, "Order 12 boxes before Friday.", 1)
+
+	m := f.tmMatches(t, "Order 12 boxes before Friday.")[0]
+	if m.TargetText != "Bestellen Sie 12 Kartons vor Freitag." || m.PlaceablesReplaced != 1 {
+		t.Fatalf("match target = %q (%d replaced), want the segment's number (1 replaced)", m.TargetText, m.PlaceablesReplaced)
+	}
+	if m.Percent >= 100 {
+		t.Fatalf("match percent = %d, want a fuzzy match", m.Percent)
+	}
+
+	code, saved, body := f.draft(t, tr, m.TargetText, m.InsertToken, tr.UpdatedAt.Time)
+	if code != http.StatusOK {
+		t.Fatalf("draft with TM token: %d %s", code, body)
+	}
+	if saved.Status == db.TranslationStatusApproved {
+		t.Error("a fuzzy insert was approved")
+	}
+	var replaced *string
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT details->>'placeables_replaced' FROM translation_history WHERE translation_id = $1 AND kind = 'tm'`,
+		tr.ID).Scan(&replaced); err != nil {
+		t.Fatalf("read history: %v", err)
+	}
+	if orNil(replaced) != "1" {
+		t.Errorf("history placeables_replaced = %s, want 1", orNil(replaced))
+	}
+
+	// The row keeps the count for the Match column, until the match goes.
+	if got := placeablesOnRow(t, f, tr.ID); got == nil || *got != 1 {
+		t.Errorf("translations.tm_placeables_replaced = %v, want 1", got)
+	}
+	if _, err := f.q.ClearTranslation(context.Background(), db.ClearTranslationParams{ID: tr.ID}); err != nil {
+		t.Fatalf("ClearTranslation: %v", err)
+	}
+	if got := placeablesOnRow(t, f, tr.ID); got != nil {
+		t.Errorf("translations.tm_placeables_replaced after a clear = %d, want NULL", *got)
+	}
+}
+
+func placeablesOnRow(t *testing.T, f *panelFixture, id int64) *int16 {
+	t.Helper()
+	var n *int16
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT tm_placeables_replaced FROM translations WHERE id = $1`, id).Scan(&n); err != nil {
+		t.Fatalf("read translation: %v", err)
+	}
+	return n
 }

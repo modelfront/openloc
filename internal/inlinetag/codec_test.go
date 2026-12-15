@@ -275,3 +275,119 @@ func TestEncodeVisible(t *testing.T) {
 		t.Errorf("no tags: got %q", got)
 	}
 }
+
+// A tag-pattern chip shows the code it protects, the way the editor labels it.
+// Two of them as `{1}` and `{2}` would leave a reader nothing to tell one
+// protected code from the other, and no way to put it back where it belongs.
+func TestEncodeDecode_PatternChipShowsItsCode(t *testing.T) {
+	rich := `Hi <x id="1" ctype="x-pattern" original_markup="{{ user.name }}"/>, ` +
+		`<x id="2" ctype="x-pattern" original_markup="{% if trial %}"/>trial`
+
+	chips, tbl := Encode(rich)
+	if want := `Hi {{ user.name }}, {% if trial %}trial`; chips != want {
+		t.Fatalf("Encode:\n got %q\nwant %q", chips, want)
+	}
+
+	back, unknown := Decode(strings.Replace(chips, "Hi ", "Hallo ", 1), tbl)
+	want := strings.Replace(rich, "Hi ", "Hallo ", 1)
+	if back != want || len(unknown) != 0 {
+		t.Errorf("Decode = %q (unknown %v), want %q", back, unknown, want)
+	}
+}
+
+// The code is stored XML-escaped and read as the reader sees it.
+func TestEncodeDecode_PatternCodeIsEntityDecoded(t *testing.T) {
+	rich := `<x id="1" ctype="x-pattern" original_markup="{{ a &amp;&amp; b }}"/> ok`
+
+	chips, tbl := Encode(rich)
+	if want := `{{ a && b }} ok`; chips != want {
+		t.Fatalf("Encode = %q, want %q", chips, want)
+	}
+	if back, unknown := Decode(chips, tbl); back != rich || len(unknown) != 0 {
+		t.Errorf("round trip = %q (unknown %v), want %q", back, unknown, rich)
+	}
+}
+
+// The code also standing in the text as real content would decode that content
+// into markup, so the chip takes a number instead.
+func TestEncode_PatternCodeClashesWithLiteralText(t *testing.T) {
+	rich := `type {{ a }} to get <x id="1" ctype="x-pattern" original_markup="{{ a }}"/>`
+
+	chips, tbl := Encode(rich)
+	if strings.Count(chips, "{{ a }}") != 1 {
+		t.Fatalf("Encode = %q — the chip must not take the label the text already uses", chips)
+	}
+	if back, unknown := Decode(chips, tbl); back != rich || len(unknown) != 0 {
+		t.Errorf("round trip = %q (unknown %v), want %q", back, unknown, rich)
+	}
+}
+
+// A protected code may itself read like a chip label. It goes to the chip that
+// claimed it first, and the other takes a number: one label standing for two
+// different tags decodes by occurrence order, so a reader who moved one would
+// get the other back.
+func TestEncode_PatternCodeShapedLikeALabel(t *testing.T) {
+	rich := `Line one<x id="1" ctype="lb"/>Hello <x id="2" ctype="x-pattern" original_markup="{1}"/>`
+
+	chips, tbl := Encode(rich)
+	if strings.Count(chips, "{1}") != 1 {
+		t.Fatalf("Encode = %q — two different tags share the label {1}", chips)
+	}
+	if back, unknown := Decode(chips, tbl); back != rich || len(unknown) != 0 {
+		t.Errorf("round trip = %q (unknown %v), want %q", back, unknown, rich)
+	}
+
+	seen := map[string]string{}
+	for _, e := range tbl.entries {
+		if prev, ok := seen[e.label]; ok && prev != e.raw {
+			t.Errorf("label %q maps to both %q and %q", e.label, prev, e.raw)
+		}
+		seen[e.label] = e.raw
+	}
+}
+
+// Label is the name a QA finding gives a tag, so a pattern chip is its code
+// there too, and a chip with nothing to show stays a number.
+func TestLabel_PatternChip(t *testing.T) {
+	pattern := Tag{Kind: "x", ID: "1", Raw: `<x id="1" ctype="x-pattern" original_markup="{{ name }}"/>`}
+	if got := Label(pattern); got != "{{ name }}" {
+		t.Errorf("Label(pattern chip) = %q, want %q", got, "{{ name }}")
+	}
+
+	lineBreak := Tag{Kind: "x", ID: "1", Raw: `<x id="1" ctype="lb"/>`}
+	if got := Label(lineBreak); got != "{1}" {
+		t.Errorf("Label(line break) = %q, want %q", got, "{1}")
+	}
+}
+
+// A segment's source and its target are encoded against one table, so both
+// sides name the chip the same way and a reader may move it.
+func TestEncodeWith_PatternChipSharedAcrossSourceAndTarget(t *testing.T) {
+	chip := `<x id="1" ctype="x-pattern" original_markup="{{ name }}"/>`
+	tbl := NewTable()
+
+	src := EncodeWith(tbl, `Hi `+chip)
+	tgt := EncodeWith(tbl, `Hallo `+chip)
+	if src != `Hi {{ name }}` || tgt != `Hallo {{ name }}` {
+		t.Fatalf("got %q and %q", src, tgt)
+	}
+
+	back, unknown := Decode(`{{ name }} hallo`, tbl)
+	if want := chip + ` hallo`; back != want || len(unknown) != 0 {
+		t.Errorf("Decode = %q (unknown %v), want %q", back, unknown, want)
+	}
+}
+
+// XLIFF 1.2 begin/end markers are tags: the model sees them as chips and
+// they come back unchanged.
+func TestEncodeDecode_BxEx(t *testing.T) {
+	src := `<bx id="1" rid="1"/>Hello<ex id="2" rid="1"/>`
+	chips, tbl := Encode(src)
+	if strings.Contains(chips, "<bx") || strings.Contains(chips, "<ex") {
+		t.Fatalf("Encode(%q) = %q, want the markers as chips", src, chips)
+	}
+	rich, unknown := Decode(strings.Replace(chips, "Hello", "Hallo", 1), tbl)
+	if want := `<bx id="1" rid="1"/>Hallo<ex id="2" rid="1"/>`; rich != want || len(unknown) != 0 {
+		t.Errorf("Decode = %q (unknown %v), want %q", rich, unknown, want)
+	}
+}

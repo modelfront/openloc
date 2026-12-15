@@ -77,9 +77,10 @@ export function currentIssueContext(pathname: string, appVersion?: string): Issu
 export const ISSUE_VIA_ASSISTANT = 'AI assistant'
 
 /**
- * The support team's pages show every organization's data (the reports under
- * /platform, the LLM calls under /debug/llm), so nothing is captured there: no
- * screenshot, no trail event, no recording. The server keeps the same list.
+ * The support team's pages show every organization's data (the reports and the
+ * LLM calls under /platform, and /debug/llm, which leads there), so the trail and a recording
+ * capture nothing there. A screenshot is taken on any page: the user sees it before sending it.
+ * The server keeps the same list.
  */
 const SUPPORT_PAGES = ['/platform', '/debug/llm']
 

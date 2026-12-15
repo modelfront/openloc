@@ -10,6 +10,7 @@ import (
 	"openloc/internal/pipeline"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // GET /api/translations/{id}/history — the read surface over
@@ -61,7 +62,7 @@ func seedHistoryChain(t *testing.T) historyFixture {
 	t.Cleanup(cleanup)
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "segment-history")
 	proj := testutil.SeedProject(t, q, tenantID, "Segment History", "en", []string{"es"})
 
@@ -283,7 +284,7 @@ func TestIntegrationHistory_EditDistanceSurvivesDraftAutosave(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "edit-distance")
 	proj := testutil.SeedProject(t, q, tenantID, "Edit Distance", "en", []string{"es"})
 	file := testutil.SeedFile(t, q, proj.ID, "dist.txt", db.FileFormatTxt)
@@ -349,7 +350,7 @@ func TestIntegrationHistory_ConfirmWithoutChangeRecordsApproval(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "approve-noop")
 	proj := testutil.SeedProject(t, q, tenantID, "Approve Noop", "en", []string{"es"})
 	file := testutil.SeedFile(t, q, proj.ID, "noop.txt", db.FileFormatTxt)
@@ -415,7 +416,7 @@ func TestIntegrationHistory_ApprovalDoesNotBecomeEditDistanceBaseline(t *testing
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "approve-baseline")
 	proj := testutil.SeedProject(t, q, tenantID, "Approve Baseline", "en", []string{"es"})
 	file := testutil.SeedFile(t, q, proj.ID, "baseline.txt", db.FileFormatTxt)
@@ -466,7 +467,7 @@ func TestIntegrationHistory_DraftRecordsUnapprovalOnce(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, q, "unconfirm")
 	proj := testutil.SeedProject(t, q, tenantID, "Unconfirm", "en", []string{"es"})
 	file := testutil.SeedFile(t, q, proj.ID, "unconfirm.txt", db.FileFormatTxt)

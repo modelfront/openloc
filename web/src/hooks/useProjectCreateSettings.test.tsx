@@ -138,11 +138,11 @@ describe('useProjectCreateSettings — seeding', () => {
 
 describe('useProjectCreateSettings — start from', () => {
   const templateDetail = {
-    template: { id: 5, name: 'Marketing', fuzzy_threshold: 0.6, mt_on_upload: false, tm_on_upload: true, workflow_id: null, project_name: 'Ads project', source_language: 'de', target_languages: ['en', 'it'], customer_id: 4, domain: 'ads' },
+    template: { id: 5, name: 'Marketing', fuzzy_threshold: 0.6, mt_on_upload: false, tm_on_upload: true, workflow_id: null, project_name: 'Ads project', source_language: 'de', target_languages: ['en', 'it'], customer_id: 4 },
     tm_assignments: [], mt_assignments: [], term_assignments: [], workflow_steps: [], tm_profile: null,
   }
   const projectSettings = {
-    project: { id: 3, name: 'Source project', domain: 'legal', customer_id: 9, source_language: 'en', target_languages: ['fr'], fuzzy_threshold: 0.65, mt_on_upload: true, tm_on_upload: true, workflow_id: null },
+    project: { id: 3, name: 'Source project', customer_id: 9, source_language: 'en', target_languages: ['fr'], fuzzy_threshold: 0.65, mt_on_upload: true, tm_on_upload: true, workflow_id: null },
     tm_assignments: [], mt_assignments: [], term_assignments: [], workflow_steps: [],
   }
 
@@ -188,17 +188,43 @@ describe('useProjectCreateSettings — start from', () => {
     await waitFor(() => expect(result.current.fromProjectName).toBe('Source project'))
     expect(result.current.fromProjectId).toBe('3')
     expect(applyLanguages).toHaveBeenCalledWith('en', ['fr'])
-    expect(applyMetadata).toHaveBeenCalledWith({ name: 'Source project', domain: 'legal', customerId: 9 })
+    expect(applyMetadata).toHaveBeenCalledWith({ name: 'Source project', customerId: 9 })
     expect(result.current.currentSettings().fuzzyThreshold).toBe(0.65)
 
     await act(async () => { await result.current.handleTemplateChange('5') })
     expect(result.current.fromProjectId).toBe('')
     expect(result.current.fromProjectName).toBe('')
     expect(result.current.templateId).toBe('5')
-    // The template brings its project name, customer and domain, and its own
+    // The template brings its project name and customer, and its own
     // languages take precedence over anything derived from assignments.
-    expect(applyMetadata).toHaveBeenLastCalledWith({ name: 'Ads project', domain: 'ads', customerId: 4 })
+    expect(applyMetadata).toHaveBeenLastCalledWith({ name: 'Ads project', customerId: 4 })
     expect(applyLanguages).toHaveBeenLastCalledWith('de', ['en', 'it'])
+  })
+
+  // The form has no control for the languages a step runs for, so a copied
+  // project starts with every step running for all of them.
+  it('a ?fromProject deep link copies the steps without the languages they run for', async () => {
+    api.getProjectSettings.mockResolvedValue({
+      ...projectSettings,
+      project: { ...projectSettings.project, target_languages: ['de', 'fr'] },
+      workflow_steps: [
+        { id: 1, name: 'Translation', step_type: 'human', step_definition_id: 11, language_scope: 'all', scope_languages: [] },
+        { id: 2, name: 'Extra review', step_type: 'human', step_definition_id: 12, language_scope: 'only', scope_languages: ['fr'] },
+      ],
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/projects/new?fromProject=3']}>{children}</MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { result } = renderHook(() => useProjectCreateSettings({ ready: true, applyLanguages: vi.fn(), applyMetadata: vi.fn() }), { wrapper })
+
+    await waitFor(() => expect(result.current.fromProjectName).toBe('Source project'))
+    const steps = result.current.currentSettings().workflowSteps
+    expect(steps.map(s => s.name)).toEqual(['Translation', 'Extra review'])
+    expect(steps.map(s => s.language_scope ?? 'all')).toEqual(['all', 'all'])
+    expect(steps.map(s => s.scope_languages ?? [])).toEqual([[], []])
   })
 })
 
@@ -224,7 +250,7 @@ describe('useProjectCreateSettings — template prefill carries match scoring', 
     api.getTemplate.mockResolvedValue({
       template: {
         id: 5, name: 'Ordered', fuzzy_threshold: 0.8, mt_on_upload: false, tm_on_upload: true,
-        sublanguage_penalty_pct: 7, near_exact_penalty_pct: 3, tm_lookup_order: 'tm_order',
+        sublanguage_penalty_pct: 7, near_exact_penalty_pct: 3, reverse_penalty_pct: 15, tm_lookup_order: 'tm_order',
         source_language: 'en', target_languages: ['fr'],
       },
       tm_assignments: [], term_assignments: [], workflow_steps: [], tm_profile: null,
@@ -236,11 +262,11 @@ describe('useProjectCreateSettings — template prefill carries match scoring', 
     await waitFor(() => expect(result.current.currentSettings().tmLookupOrder).toBe('tm_order'))
     const payload = buildProjectCreatePayload({
       name: 'P', sourceLanguage: 'en', targetLanguages: ['fr'], customerId: null,
-      deadline: null, domain: '', templateId: '5', workflowId: '',
+      deadline: null, templateId: '5', workflowId: '',
     }, result.current.currentSettings())
     expect(payload.template_id).toBe(5)
     expect(payload.settings).toMatchObject({
-      tm_lookup_order: 'tm_order', sublanguage_penalty_pct: 7, near_exact_penalty_pct: 3, fuzzy_threshold: 0.8,
+      tm_lookup_order: 'tm_order', sublanguage_penalty_pct: 7, near_exact_penalty_pct: 3, reverse_penalty_pct: 15, fuzzy_threshold: 0.8,
     })
   })
 })

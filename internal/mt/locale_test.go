@@ -8,7 +8,7 @@ import (
 // staticEngine names an engine type without implementing LanguageLister, so
 // SupportedLanguages serves that type's compiled-in table. Locale resolution is
 // what these tests are about, and a real engine here would make them depend on
-// whether a LibreTranslate instance happens to be running.
+// a vendor's live list.
 type staticEngine struct{ name string }
 
 func (e staticEngine) Name() string { return e.name }
@@ -17,7 +17,12 @@ func (e staticEngine) Translate(context.Context, TranslateRequest) ([]TranslateR
 	panic("staticEngine does not translate")
 }
 
-var libre = staticEngine{name: "libretranslate"}
+// mock serves the mock table, rich in regional codes; baseOnly serves DeepL's
+// static table, which carries base codes only.
+var (
+	mock     = staticEngine{name: "mock"}
+	baseOnly = staticEngine{name: "deepl"}
+)
 
 // publishedEngine states its own catalog, the way a vendor that answers a
 // languages endpoint does. Only engines that publish one can refuse a pair, so
@@ -28,7 +33,7 @@ type publishedEngine struct {
 	catalog  Catalog
 }
 
-func (e publishedEngine) Name() string             { return "libretranslate" }
+func (e publishedEngine) Name() string             { return "published" }
 func (e publishedEngine) LanguageEndpoint() string { return e.endpoint }
 
 func (e publishedEngine) FetchLanguages(context.Context) (Catalog, error) {
@@ -43,7 +48,7 @@ var _ LanguageLister = publishedEngine{}
 
 func TestResolveLocale_DirectSupport(t *testing.T) {
 	// Mock engine supports es-mx natively — no fallback needed.
-	got := ResolveLocale(context.Background(), "es-mx", Mock{})
+	got := ResolveLocale(context.Background(), "es-mx", mock)
 	if got != "es-mx" {
 		t.Errorf("expected es-mx (direct support), got %q", got)
 	}
@@ -51,24 +56,24 @@ func TestResolveLocale_DirectSupport(t *testing.T) {
 
 func TestResolveLocale_DirectSupportBaseCode(t *testing.T) {
 	// Mock engine supports "es" as a base code — no fallback needed.
-	got := ResolveLocale(context.Background(), "es", Mock{})
+	got := ResolveLocale(context.Background(), "es", mock)
 	if got != "es" {
 		t.Errorf("expected es (direct support), got %q", got)
 	}
 }
 
 func TestResolveLocale_FallbackToBase(t *testing.T) {
-	// LibreTranslate only supports "es" (base code), not "es-mx".
+	// The table only has "es" (base code), not "es-mx".
 	// ResolveLocale should strip the region and fall back to "es".
-	got := ResolveLocale(context.Background(), "es-mx", libre)
+	got := ResolveLocale(context.Background(), "es-mx", baseOnly)
 	if got != "es" {
 		t.Errorf("expected es (fallback from es-mx), got %q", got)
 	}
 }
 
-func TestResolveLocale_FallbackFrCA_LibreTranslate(t *testing.T) {
-	// LibreTranslate has fr but not fr-ca.
-	got := ResolveLocale(context.Background(), "fr-ca", libre)
+func TestResolveLocale_FallbackFrCA(t *testing.T) {
+	// The table has fr but not fr-ca.
+	got := ResolveLocale(context.Background(), "fr-ca", baseOnly)
 	if got != "fr" {
 		t.Errorf("expected fr (fallback from fr-ca), got %q", got)
 	}
@@ -77,7 +82,7 @@ func TestResolveLocale_FallbackFrCA_LibreTranslate(t *testing.T) {
 func TestResolveLocale_Unsupported(t *testing.T) {
 	// Truly unsupported language — no base code match either.
 	// Returns the original code so the engine can produce its own error.
-	got := ResolveLocale(context.Background(), "xx-yy", libre)
+	got := ResolveLocale(context.Background(), "xx-yy", baseOnly)
 	if got != "xx-yy" {
 		t.Errorf("expected xx-yy (passthrough), got %q", got)
 	}
@@ -85,24 +90,24 @@ func TestResolveLocale_Unsupported(t *testing.T) {
 
 func TestResolveLocale_ZhHans(t *testing.T) {
 	// Mock supports zh-hans natively — direct match.
-	got := ResolveLocale(context.Background(), "zh-hans", Mock{})
+	got := ResolveLocale(context.Background(), "zh-hans", mock)
 	if got != "zh-hans" {
 		t.Errorf("expected zh-hans (direct), got %q", got)
 	}
 }
 
 func TestResolveLocale_DeAtFallback(t *testing.T) {
-	// LibreTranslate supports "de" as a base code — de-at falls back to it.
-	got := ResolveLocale(context.Background(), "de-at", libre)
+	// The table has "de" as a base code — de-at falls back to it.
+	got := ResolveLocale(context.Background(), "de-at", baseOnly)
 	if got != "de" {
 		t.Errorf("expected de (fallback from de-at), got %q", got)
 	}
 }
 
-func TestResolveLocalePair_BothFallToBase_LibreTranslate(t *testing.T) {
-	// Resolving only the target leaves "en-us → de", which LibreTranslate
-	// refuses on the source side. Both sides fall back.
-	src, tgt := ResolveLocalePair(context.Background(), "en-us", "de-de", libre)
+func TestResolveLocalePair_BothFallToBase(t *testing.T) {
+	// Resolving only the target leaves "en-us → de", which a base-code
+	// engine refuses on the source side. Both sides fall back.
+	src, tgt := ResolveLocalePair(context.Background(), "en-us", "de-de", baseOnly)
 	if src != "en" || tgt != "de" {
 		t.Errorf("expected en→de, got %s→%s", src, tgt)
 	}
@@ -110,7 +115,7 @@ func TestResolveLocalePair_BothFallToBase_LibreTranslate(t *testing.T) {
 
 func TestResolveLocalePair_DirectSupportSkipsFallback(t *testing.T) {
 	// Mock supports en-us and de-de natively — pair must pass through.
-	src, tgt := ResolveLocalePair(context.Background(), "en-us", "de-de", Mock{})
+	src, tgt := ResolveLocalePair(context.Background(), "en-us", "de-de", mock)
 	if src != "en-us" || tgt != "de-de" {
 		t.Errorf("expected en-us→de-de (direct), got %s→%s", src, tgt)
 	}
@@ -119,7 +124,7 @@ func TestResolveLocalePair_DirectSupportSkipsFallback(t *testing.T) {
 func TestResolveLocalePair_MixedSupport(t *testing.T) {
 	// Mock supports en-us natively but not "xx-yy" — passthrough on the
 	// unsupported side, normal resolution on the other.
-	src, tgt := ResolveLocalePair(context.Background(), "en-us", "xx-yy", Mock{})
+	src, tgt := ResolveLocalePair(context.Background(), "en-us", "xx-yy", mock)
 	if src != "en-us" || tgt != "xx-yy" {
 		t.Errorf("expected en-us→xx-yy (passthrough on unsupported), got %s→%s", src, tgt)
 	}
@@ -155,8 +160,8 @@ func TestResolveLocalePair_ChineseRegionsKeepTheirScript(t *testing.T) {
 	deepl := publishedEngine{endpoint: "zh-deepl", catalog: zhCatalog("zh-hans", "zh-hant")}
 	google := publishedEngine{endpoint: "zh-google", catalog: zhCatalog("zh-cn", "zh-tw")}
 	bare := publishedEngine{endpoint: "zh-bare", catalog: zhCatalog("zh")}
-	// LibreTranslate names Traditional Chinese "zt".
-	libre := publishedEngine{endpoint: "zh-libre", catalog: zhCatalog("zh", "zt")}
+	// A catalog may name Traditional Chinese "zt".
+	zt := publishedEngine{endpoint: "zh-zt", catalog: zhCatalog("zh", "zt")}
 	cases := []struct {
 		engine       publishedEngine
 		target, want string
@@ -166,7 +171,7 @@ func TestResolveLocalePair_ChineseRegionsKeepTheirScript(t *testing.T) {
 		{google, "zh-hant", "zh-tw"}, {google, "zh-hk", "zh-tw"}, {google, "zh-hans", "zh-cn"},
 		{google, "zh-sg", "zh-cn"}, {google, "zh-tw", "zh-tw"},
 		{bare, "zh-cn", "zh"}, {bare, "zh-hans", "zh"}, {bare, "zh-tw", "zh-tw"}, {bare, "zh-hant", "zh-hant"},
-		{libre, "zh-tw", "zt"}, {libre, "zh-hant", "zt"}, {libre, "zh-hk", "zt"}, {libre, "zh-cn", "zh"},
+		{zt, "zh-tw", "zt"}, {zt, "zh-hant", "zt"}, {zt, "zh-hk", "zt"}, {zt, "zh-cn", "zh"},
 	}
 	for _, c := range cases {
 		if _, got := ResolveLocalePair(context.Background(), "en", c.target, c.engine); got != c.want {

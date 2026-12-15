@@ -9,6 +9,7 @@ import (
 	"openloc/internal/api"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type inviteResp struct {
@@ -27,7 +28,7 @@ type inviteResp struct {
 func TestIntegrationVendorOrgInviteCreate(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	client := testutil.SeedTenant(t, q, "ClientCorp")
 	owner := testutil.SeedUser(t, q, client.ID, "owner@client.test", "pass")
 	admin := testutil.SeedUserWithRole(t, q, client.ID, "admin@client.test", "pass", "admin")
@@ -121,7 +122,7 @@ func TestIntegrationVendorOrgInviteCreate(t *testing.T) {
 func TestIntegrationVendorOrgMemberInviteRoles(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	client := testutil.SeedTenant(t, q, "ClientCorp")
 	vendor := testutil.SeedVendorTenant(t, q, client.ID, "Vendor Co")
 	vendorAdmin := testutil.SeedUserWithRole(t, q, vendor.ID, "admin@vendor.test", "pass", "admin")

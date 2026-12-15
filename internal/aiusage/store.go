@@ -40,6 +40,9 @@ func (s *Store) Record(ctx context.Context, provider, model string, u Usage) {
 		JobID:        ptr.NilIfZero(m.JobID),
 		InputTokens:  u.InputTokens,
 		OutputTokens: u.OutputTokens,
+
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
 	}); err != nil {
 		logging.Error(ctx, err, "recording AI usage failed", "ai-usage-insert-failed")
 	}

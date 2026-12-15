@@ -3,9 +3,11 @@ openloc_add_label_value write
 openloc_add_term write
 openloc_add_term_to_concept write
 openloc_advance_step write open-world
+openloc_answer_vendor_deadline write
 openloc_apply_mt write open-world
 openloc_apply_tm write
 openloc_apply_workflow write open-world
+openloc_archive_project write
 openloc_assign_job write
 openloc_assign_step write
 openloc_attach_uploaded_file write open-world
@@ -14,6 +16,7 @@ openloc_change_member_role write
 openloc_clear_job_translations destructive
 openloc_clear_project_translations destructive
 openloc_clear_segment destructive
+openloc_complete_view_task write
 openloc_confirm_translation write
 openloc_create_ai_engine write open-world
 openloc_create_ai_prompt write
@@ -33,6 +36,7 @@ openloc_create_template write
 openloc_create_term_base write
 openloc_create_tm write
 openloc_create_tm_profile write
+openloc_create_view write
 openloc_create_workflow write
 openloc_delete_ai_engine destructive
 openloc_delete_ai_router destructive
@@ -55,8 +59,10 @@ openloc_delete_term_base destructive
 openloc_delete_tm destructive
 openloc_delete_tm_profile destructive
 openloc_delete_workflow destructive
+openloc_disable_member destructive
 openloc_download_source read
 openloc_duplicate_template write
+openloc_enable_member write
 openloc_export_file read
 openloc_export_job read
 openloc_export_segmentation_srx read
@@ -65,6 +71,7 @@ openloc_export_tmx read
 openloc_find_replace_job write
 openloc_get_ai_router read
 openloc_get_appearance read
+openloc_get_attach_batch read
 openloc_get_attention_summary read
 openloc_get_concept read
 openloc_get_dashboard read
@@ -132,6 +139,8 @@ openloc_list_tm_entries read
 openloc_list_tm_imports read
 openloc_list_tm_profiles read
 openloc_list_tms read
+openloc_list_vendor_orgs read
+openloc_list_views read
 openloc_list_workflows read
 openloc_lock_segment write
 openloc_lookup_concept read
@@ -141,6 +150,8 @@ openloc_pretranslate_project write open-world
 openloc_preview_ai_prompt read
 openloc_preview_mt read open-world
 openloc_preview_segmentation read
+openloc_preview_terms_file read
+openloc_preview_tm_file read
 openloc_publish_project write open-world
 openloc_query_metrics read
 openloc_read_segmentation_srx read
@@ -152,12 +163,16 @@ openloc_rename_file write
 openloc_rename_term_base write
 openloc_rename_tm write
 openloc_rerun_ai_step write open-world
+openloc_resolve_comment write
 openloc_revoke_invite destructive
+openloc_roll_back_view destructive
 openloc_run_qa write
 openloc_run_segment_qa write
 openloc_save_analysis write
 openloc_save_draft write
 openloc_save_drafts_batch write
+openloc_save_file_to_tm write
+openloc_save_job_to_tm write
 openloc_search_docs read
 openloc_search_tm read
 openloc_set_active_palette write
@@ -165,13 +180,18 @@ openloc_set_chart_filters write
 openloc_set_dashboard_filters write
 openloc_set_filter_profile_default write
 openloc_set_member_language_pairs write
+openloc_set_member_limits write
 openloc_set_project_labels write
 openloc_set_project_mt_router write
 openloc_set_project_term_bases write
 openloc_set_project_tms write
 openloc_set_project_workflow_steps write open-world
 openloc_set_step_deadline write
+openloc_set_vendor_limits write
+openloc_set_vendor_status destructive
 openloc_set_workflow_step_deadlines write
+openloc_translate_text write open-world
+openloc_unarchive_project write
 openloc_update_ai_engine write open-world
 openloc_update_ai_prompt write
 openloc_update_ai_router write

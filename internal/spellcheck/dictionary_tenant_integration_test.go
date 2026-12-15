@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Another org's project and dictionary entry. Both writes check the project
@@ -19,7 +20,7 @@ import (
 func TestIntegrationSpellcheckDictionary_OtherTenantCannotWrite(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := testutil.Ctx()
 
 	victimUser, victim := testutil.RegisterUser(t, q, "dict-victim")
@@ -103,7 +104,7 @@ func TestIntegrationSpellcheckDictionary_OtherTenantCannotWrite(t *testing.T) {
 func TestIntegrationSpellcheckDictionary_DeleteMatchesTheProject(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := testutil.Ctx()
 
 	user, tenant := testutil.RegisterUser(t, q, "dict-two-projects")
@@ -141,7 +142,7 @@ func TestIntegrationSpellcheckDictionary_DeleteMatchesTheProject(t *testing.T) {
 func TestIntegrationSpellcheckDictionary_DeleteIsSoft(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	user, tenant := testutil.RegisterUser(t, q, "dict-soft")
 	project := testutil.SeedProject(t, q, tenant, "Soft", "en", []string{"de"})

@@ -17,7 +17,7 @@ type Props = {
    * Callers keep full control over colors so brand accents (emerald TM, rose QA, violet terminology) stay opt-in.
    */
   actions?: ReactNode
-  /** Extra classes merged with the base `flex items-center justify-between mb-6` shell. */
+  /** Extra classes merged with the base `flex flex-wrap items-center justify-between mb-6` shell. */
   className?: string
   /**
    * Heading level. Defaults to `h1` for page-level usage. Set to `h2` or `h3`
@@ -42,14 +42,18 @@ type Props = {
 export function PageHeader({ title, subtitle, actions, className, as: Heading = 'h1', documentTitle }: Props) {
   usePageTitle(Heading === 'h1' ? documentTitle ?? (typeof title === 'string' ? title : undefined) : undefined)
   return (
-    <div className={cn('flex items-center justify-between mb-6', className)}>
-      <div>
+    <div className={cn('flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-6', className)}>
+      {/* At least 16rem for the title before the actions share its line;
+          narrower, they move under it at the right, so a short title never
+          breaks onto two lines. A long subtitle still wraps inside. */}
+      <div className="grow basis-64">
         <Heading className="font-display text-2xl font-normal text-gray-900 dark:text-gray-100">{title}</Heading>
         {subtitle && (
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{subtitle}</p>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {/* Never wider than the page: a wide action shrinks to fit. */}
+      {actions && <div className="ml-auto flex max-w-full min-w-0 items-center gap-2">{actions}</div>}
     </div>
   )
 }

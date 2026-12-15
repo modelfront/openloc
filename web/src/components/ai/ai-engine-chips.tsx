@@ -73,8 +73,10 @@ export function aiEngineChips(
       }
     } else {
       const p = promptById.get(r.system_prompt_id)
-      const provider = r.token_id != null ? vendorByToken.get(r.token_id)?.provider : undefined
-      chip = p ? { provider, model: r.model, mode: MODE_LABELS[flagsToMode(p)] } : null
+      const vendor = r.token_id != null ? vendorByToken.get(r.token_id) : undefined
+      // An organization's own language model shows its manifest name.
+      const name = vendor?.extension ? vendorLabel(vendor) : undefined
+      chip = p ? { provider: vendor?.provider, name, model: r.model, mode: MODE_LABELS[flagsToMode(p)] } : null
     }
     if (!chip) continue
     const key = `${chip.provider ?? ''}|${chip.model ?? ''}|${chip.mode}`
@@ -106,7 +108,7 @@ export function useAIEngineChips() {
 export function AIEngineChipList({ chips, className }: { chips: AIEngineChip[]; className?: string }) {
   if (chips.length === 0) return null
   return (
-    <span className={className ?? 'inline-flex flex-wrap items-center gap-1'} data-testid="ai-engine-chips">
+    <span className={className ?? 'inline-flex max-w-full flex-wrap items-center gap-1'} data-testid="ai-engine-chips">
       {chips.map(c => (
         <ProviderModelChip key={c.key} provider={c.provider} name={c.name} model={c.model} mode={c.mode} />
       ))}

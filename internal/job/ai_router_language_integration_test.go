@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The step's AI router picks the engine by the job's TARGET
@@ -29,7 +30,7 @@ func TestIntegrationAIStep_NoEngineForTargetLanguage_Returns400(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIStepNoLangCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@aisteplang.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "No Lang Route Project", "en", []string{"de"})
@@ -38,7 +39,7 @@ func TestIntegrationAIStep_NoEngineForTargetLanguage_Returns400(t *testing.T) {
 
 	// The engine has a key (nothing may call it), so the rejection can only be
 	// about the missing language route.
-	extToken := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	extToken := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 	// A router with no default engine, whose only rule routes "en" — the
 	// source language, never the target this job needs.
 	engineID := seedQEAPEEngine(t, q, tenant.ID, job.ID, &extToken)

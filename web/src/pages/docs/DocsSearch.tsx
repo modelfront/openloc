@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useOnChange } from '@/hooks/useOnChange'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Braces, FileText } from 'lucide-react'
+import { Code, FileText } from 'lucide-react'
 import { searchDocs } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -88,7 +88,7 @@ export function DocsSearch({ open, onOpenChange, apiBase, routeBase, extraHits }
           ))}
           {extra.map(hit => (
             <CommandItem key={hit.key} value={hit.key} onSelect={() => go(hit.to)} className="items-start">
-              <Braces className="mt-0.5 text-gray-400" />
+              <Code className="mt-0.5 text-gray-400" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium text-gray-900 dark:text-gray-100">{hit.title}</span>
                 <span className="mt-0.5 block truncate font-mono text-xs text-gray-500 dark:text-gray-400">{hit.subtitle}</span>

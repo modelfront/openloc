@@ -111,12 +111,12 @@ func (h *Handler) HandleEnterDemo(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "load", "the Playground")
 		return
 	}
-	token, err := GenerateDemoToken(guide.ID, demo.ID, claims.UserID, claims.TenantID, h.jwtSecret)
+	token, err := GenerateDemoToken(SessionOf(r.Context()), guide.ID, demo.ID, claims.UserID, claims.TenantID, h.jwtSecret)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
 	}
-	setTokenCookie(w, token)
+	h.setTokenCookie(w, r, token)
 	logging.Info(r.Context(), "entered the demo organization", "demo-entered")
 	httputil.Data(w, map[string]any{
 		"token":  token,
@@ -136,12 +136,12 @@ func (h *Handler) HandleLeaveDemo(w http.ResponseWriter, r *http.Request) {
 		m, err := h.queries.GetMembership(r.Context(), db.GetMembershipParams{UserID: claims.RealUserID, TenantID: claims.RealTenantID})
 		switch {
 		case err == nil:
-			token, err := GenerateToken(claims.RealUserID, claims.RealTenantID, m.Role, h.jwtSecret, tokenExpiry)
+			token, err := GenerateTokenSince(SessionOf(r.Context()), claims.RealUserID, claims.RealTenantID, m.Role, h.jwtSecret, tokenExpiry)
 			if err != nil {
 				httputil.ServerError(w, "generate", "token")
 				return
 			}
-			setTokenCookie(w, token)
+			h.setTokenCookie(w, r, token)
 			httputil.Data(w, map[string]any{"token": token, "needs_org_selection": false})
 			return
 		case !errors.Is(err, pgx.ErrNoRows):
@@ -150,11 +150,11 @@ func (h *Handler) HandleLeaveDemo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	token, err := GenerateIdentityToken(claims.RealUserID, h.jwtSecret)
+	token, err := GenerateIdentityTokenSince(SessionOf(r.Context()), claims.RealUserID, h.jwtSecret)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
 	}
-	setTokenCookie(w, token)
+	h.setTokenCookie(w, r, token)
 	httputil.Data(w, map[string]any{"token": token, "needs_org_selection": true})
 }

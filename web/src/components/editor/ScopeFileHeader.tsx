@@ -26,7 +26,7 @@ export function ScopeFileHeader({ file, unapproved }: Props) {
       <EditableTitle name={file.file_name} canEdit={false} className="font-semibold text-gray-700 dark:text-gray-200" />
       {file.step_name && <Chip size="small">{file.step_name}</Chip>}
       {file.edit_block && (
-        <Chip size="small" color="yellow" title={file.edit_block.message} data-testid={`scope-file-readonly-${file.job_id}`}>
+        <Chip size="small" color="yellow" tooltip={file.edit_block.message} data-testid={`scope-file-readonly-${file.job_id}`}>
           Read only
         </Chip>
       )}

@@ -1,23 +1,19 @@
 import { useState, useEffect, Suspense } from 'react'
 import { Routes, Route, Navigate, useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 import { lazyWithReload } from '@/lib/lazy-reload'
+import { EditorRoutePage } from '@/components/editor/EditorRoutePage'
 import ProjectList from './pages/ProjectList'
+import GetStartedPage, { HomeRedirect } from './pages/GetStartedPage'
 import ProjectCreate from './pages/ProjectCreate'
 import ProjectDetail from './pages/ProjectDetail'
-// Lazy-load CATEditor — heaviest page (TipTap + ProseMirror ~70KB gzipped).
-// lazyWithReload recovers from stale-chunk failures during a rolling deploy:
-// a browser holding the pre-deploy index.html requests an old chunk hash that
-// no longer exists → the dynamic import rejects → without recovery the user
-// sees "CATEditor crashed". lazyWithReload forces a one-time reload to pull the
-// fresh bundle instead (see INC entry / lazy-reload.ts).
-const CATEditor = lazyWithReload(() => import('./pages/CATEditor'), 'CATEditor')
-const MultiFileEditor = lazyWithReload(() => import('./pages/MultiFileEditor'), 'MultiFileEditor')
+const DocumentPreviewPage = lazyWithReload(() => import('./pages/DocumentPreviewPage'), 'DocumentPreviewPage')
 // Lazy-load the /debug component gallery — hidden dev tool, kept out of the
 // main bundle so it costs production users nothing.
 const DebugPage = lazyWithReload(() => import('./pages/DebugPage'), 'DebugPage')
-// /debug/llm — live LLM/extension request-response viewer. Also hidden; the
-// backing endpoint only exists when the server runs with DEV_AUTO_LOGIN=true.
+// /logs — the org's own integration requests; /platform/logs — every org's,
+// live. Lazy: few users open either.
+const LLMCallsPage = lazyWithReload(() => import('./pages/LLMCallsPage'), 'LLMCallsPage')
+const LLMCallPage = lazyWithReload(() => import('./pages/LLMCallPage'), 'LLMCallPage')
 const LLMDebugPage = lazyWithReload(() => import('./pages/LLMDebugPage'), 'LLMDebugPage')
 // /docs — in-app user documentation. Lazy so the Markdown
 // renderer and docs UI stay out of the main bundle for users who never open it.
@@ -32,71 +28,101 @@ import TerminologyList from './pages/TerminologyList'
 import NotificationBell from './components/NotificationBell'
 import { OrgSwitcher } from './components/OrgSwitcher'
 import { ThemeToggle } from './components/layout/ThemeToggle'
+import { HeaderDecorations, HeaderIcons } from './components/layout/HeaderDecorations'
 import TerminologyBrowser from './pages/TerminologyBrowser'
 import MTRoutersPage from './pages/mt/MTRoutersPage'
 import MTEnginesPage from './pages/mt/MTEnginesPage'
 import MTPromptsPage from './pages/mt/MTPromptsPage'
+import MTCallsPage from './pages/mt/MTCallsPage'
 import AIRoutersPage from './pages/ai/AIRoutersPage'
 import AIEnginesPage from './pages/ai/AIEnginesPage'
 import AIPromptsPage from './pages/ai/AIPromptsPage'
+import AICallsPage from './pages/ai/AICallsPage'
 import PromptDetailPage from './pages/ai/PromptDetailPage'
 import TemplateList from './pages/TemplateList'
-import QAProfiles from './pages/QAProfiles'
+import QAProfilesPage from './pages/qa-profiles/QAProfilesPage'
+import QAProfilePage from './pages/qa-profiles/QAProfilePage'
 import TemplateDetail from './pages/TemplateDetail'
 import TemplateCreate from './pages/TemplateCreate'
 import WorkflowList from './pages/workflows/WorkflowList'
 import StepLibrary from './pages/workflows/StepLibrary'
 import LoginPage from './pages/LoginPage'
+import SetupPage from './pages/SetupPage'
 import OrgPicker from './pages/OrgPicker'
 import AwaitingApproval from './pages/AwaitingApproval'
+import SignInRequired from './pages/SignInRequired'
+import StoreTermsRequired from './pages/StoreTermsRequired'
+import StartTrial, { StartTrialRedirect } from './pages/StartTrial'
+import TwoStepLoginPage from './pages/TwoStepLoginPage'
 import PlatformOrgs from './pages/PlatformOrgs'
+import IntegrationsStorePage from './pages/IntegrationsStorePage'
+import AppStoreComingSoonPage from './pages/AppStoreComingSoonPage'
 import IssuesPage from './pages/issues/IssuesPage'
-import IssueDetailPage from './pages/issues/IssueDetailPage'
+import { PlatformIssuesPage } from './pages/issues/PlatformIssuesPage'
 import { UserMenu } from './components/layout/UserMenu'
+import { MovedRoute } from './components/layout/MovedRoute'
 import AcceptInvite from './pages/AcceptInvite'
 import ForgotPassword from './pages/ForgotPassword'
 import ResetPassword from './pages/ResetPassword'
+import ConfirmEmail from './pages/ConfirmEmail'
 import { NavRail } from './components/layout/NavRail'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LoadingPlaceholder } from './components/layout/LoadingPlaceholder'
 import { setIdentity as setErrtrackIdentity } from './lib/errtrack'
 import { PaletteProvider } from './components/PaletteProvider'
+import { DateTimeFormatScope } from './components/DateTimeFormatScope'
 import { DocsLayout } from './pages/docs/DocsLayout'
 import { useAppConfig } from './pages/docs/DocsHost'
 import SettingsPage from './pages/SettingsPage'
-import OrgMembersPage from './pages/org/OrgMembersPage'
+import PeoplePage from './pages/org/people/PeoplePage'
+import MemberPage from './pages/org/people/MemberPage'
+import VendorOrgPage from './pages/org/people/VendorOrgPage'
+import CustomerDomainPage from './pages/org/people/CustomerDomainPage'
+import CustomerPage from './pages/org/people/CustomerPage'
 import OrgSettingsPage from './pages/org/OrgSettingsPage'
-import AISettingsPage from './pages/AISettingsPage'
+import OrgUsagePage from './pages/org/OrgUsagePage'
+import MCPSettingsPage from './pages/MCPSettingsPage'
+import APIPage from './pages/APIPage'
 import LabelsPage from './pages/LabelsPage'
 import { DashboardsPage, DashboardsLanding } from './pages/DashboardsPage'
 import { PinnedDashboardPage } from './pages/PinnedDashboardPage'
 import { IntegrationsPage } from './pages/IntegrationsPage'
+import NewConnectionPage from './pages/integrations/NewConnectionPage'
+import ConnectionPage from './pages/integrations/ConnectionPage'
+import IntegrationPage from './pages/integrations/IntegrationPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ChartPage } from './pages/ChartPage'
 import { SharedChartPage } from './pages/SharedChartPage'
 import TasksPage from './pages/TasksPage'
+import NotificationsPage from './pages/NotificationsPage'
 import LearnPage from './pages/LearnPage'
+import AboutPage from './pages/AboutPage'
 import SegmentationProfilesPage from './pages/segmentation/SegmentationProfilesPage'
 import SegmentationProfilePage from './pages/segmentation/SegmentationProfilePage'
 import FilterProfilesPage from './pages/filter-profiles/FilterProfilesPage'
 import FilterProfilePage from './pages/filter-profiles/FilterProfilePage'
-import { ORG_MEMBERS_PATH } from './pages/org/org-paths'
+import { ORG_TEAM_PATH, ORG_VENDORS_LIST_PATH } from './pages/org/org-paths'
 import { ChatPanel } from './components/chat/ChatPanel'
 import { ChatDemoPanel } from './components/chat/ChatDemoPanel'
-import { DemoBanner } from './components/demo/DemoBanner'
 import { TourFromURL } from './components/guide/TourFromURL'
 import TourEntryPage from './components/guide/TourEntryPage'
 import { tourFromHash, tourPath } from './lib/demo'
-import { SessionBanner, SessionBannerAction } from './components/layout/SessionBanner'
-import { isLoggedIn, checkAuth, getMe } from './api'
-import { queryKeys } from './lib/query-keys'
-import { isAdminRole as isAdmin, isLinguistRole, isVendorOrg } from './lib/roles'
+import { AppFrame } from './components/layout/AppFrame'
+import { AppBanners, PortalBanners } from './components/layout/SessionBanners'
+import { isLoggedIn, checkAuth, getMe, SIGN_IN_REQUIRED_PATH, STORE_TERMS_PATH, START_TRIAL_PATH } from './api'
+import { assistantAllowed, isAdminRole as isAdmin, isLinguistRole, isCustomerRole, isVendorOrg } from './lib/roles'
 import { VendorOrgRoutes } from './components/layout/VendorOrgRoutes'
+import { PortalRoutes } from './components/layout/PortalRoutes'
+import PortalPage from './pages/portal/PortalPage'
+import PortalSettingsPage from './pages/portal/PortalSettingsPage'
+import { API_PAGE_PATH, PORTAL_SETTINGS_PATH } from './lib/portal'
+import { GET_STARTED_PATH } from './lib/get-started'
+import { withReturnTo } from './lib/safe-redirect'
 
 // anonymous: what a visitor without a session sees instead of the sign-in
 // redirect.
 function AuthGuard({ children, anonymous }: {
-  children: (ctx: { role: string; isPlatformAdmin: boolean; impersonating: boolean; demo: boolean; vendor: boolean }) => React.ReactNode
+  children: (ctx: { role: string; isPlatformAdmin: boolean; isInstanceAdmin: boolean; impersonating: boolean; demo: boolean; vendor: boolean; assistant: boolean }) => React.ReactNode
   anonymous?: React.ReactNode
 }) {
   const [status, setStatus] = useState<'checking' | 'ok' | 'no'>(
@@ -107,14 +133,20 @@ function AuthGuard({ children, anonymous }: {
   const [needsOrg, setNeedsOrg] = useState(false)
   // Selected org is awaiting operator approval → awaiting-approval screen.
   const [orgPending, setOrgPending] = useState(false)
+  // The org's sign-in rules refuse this session.
+  const [signInRequired, setSignInRequired] = useState(false)
   // Platform operator → unlock the org console. Suppressed while
   // impersonating (operator "logged in as" an org).
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false)
+  // May manage this server's Store connection (/me is_instance_admin).
+  const [isInstanceAdmin, setIsInstanceAdmin] = useState(false)
   const [impersonating, setImpersonating] = useState(false)
   // The shared read-only demo organization (the Playground).
   const [demo, setDemo] = useState(false)
   // A vendor org: a few pages only (VendorOrgRoutes).
   const [vendor, setVendor] = useState(false)
+  // False in a vendor org whose client switched its assistant off.
+  const [assistant, setAssistant] = useState(true)
   // Gate rendering on the initial role fetch so routes/nav don't flash the
   // wrong view for a tick (e.g. a vendor briefly seeing the full nav + a
   // redirect, or an admin's hard-loaded /org/settings bouncing to "/"). Set true on
@@ -144,12 +176,15 @@ function AuthGuard({ children, anonymous }: {
             if (u.needs_org_selection) { setNeedsOrg(true); setRoleLoaded(true); return }
             // A disabled vendor membership is blocked like a pending org.
             if (u.org_pending || u.membership_disabled) { setOrgPending(true); setRoleLoaded(true); return }
+            if (u.sign_in_required) { setSignInRequired(true); setRoleLoaded(true); return }
             setRole(u.role ?? 'member')
             // Operator tooling is hidden while impersonating an org.
             setIsPlatformAdmin(!!u.is_platform_admin && !u.impersonating)
+            setIsInstanceAdmin(!!u.is_instance_admin)
             setImpersonating(!!u.impersonating)
             setDemo(!!u.demo)
             setVendor(isVendorOrg(u))
+            setAssistant(assistantAllowed(u))
             setRoleLoaded(true)
             // Advisory: the notice proxy rewrites identity from the session
             // cookie before anything reaches Honeybadger.
@@ -188,25 +223,21 @@ function AuthGuard({ children, anonymous }: {
     </div>
   }
   if (status === 'no') {
-    return anonymous ?? <Navigate to="/login" replace />
+    return anonymous ?? <Navigate to={withReturnTo('/login')} replace />
   }
   if (needsOrg) {
-    return <Navigate to="/select-org" replace />
+    return <Navigate to={withReturnTo('/select-org')} replace />
   }
   if (orgPending) {
     return <Navigate to="/awaiting-approval" replace />
   }
-  return <>{children({ role, isPlatformAdmin, impersonating, demo, vendor })}</>
-}
-
-// Amber banner shown while a platform operator has "Open"-ed an org.
-// Names the org so it's unmistakable which workspace is being viewed.
-function ImpersonationBanner() {
-  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
+  if (signInRequired) {
+    return <Navigate to={SIGN_IN_REQUIRED_PATH} replace />
+  }
   return (
-    <SessionBanner action={<SessionBannerAction href="/select-org">Exit</SessionBannerAction>}>
-      You&rsquo;re viewing <strong>{me?.tenant_name ?? 'this organization'}</strong> as a platform operator.
-    </SessionBanner>
+    <DateTimeFormatScope>
+      {() => children({ role, isPlatformAdmin, isInstanceAdmin, impersonating, demo, vendor, assistant })}
+    </DateTimeFormatScope>
   )
 }
 
@@ -237,7 +268,7 @@ function AnonymousRoutes() {
     <Routes>
       <Route path="/docs/*" element={docs(false)} />
       <Route path="/api-docs/*" element={apiDocs(false)} />
-      <Route path="*" element={<Navigate to="/login" replace />} />
+      <Route path="*" element={<Navigate to={withReturnTo('/login')} replace />} />
     </Routes>
   )
 }
@@ -249,9 +280,12 @@ export default function App() {
     <ErrorBoundary>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/setup" element={<SetupPage />} />
+      <Route path="/login/two-step" element={<TwoStepLoginPage />} />
       <Route path="/invite/:token" element={<AcceptInvite />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password/:token" element={<ResetPassword />} />
+      <Route path="/confirm-email/:token" element={<ConfirmEmail />} />
       {/* Org picker: authenticated but pre-org-selection. Requires a
           valid token — listOrgs 401s to /login if not — but is NOT behind the
           org-scoped AuthGuard. */}
@@ -260,11 +294,21 @@ export default function App() {
           but the app is gated. Top-level like /select-org — not behind the
           org-scoped shell. */}
       <Route path="/awaiting-approval" element={<AwaitingApproval />} />
+      <Route path="/sign-in-required" element={<SignInRequired />} />
+      {/* "Your trial": a trial staff gave in the Store waits; an owner or
+          admin starts it. They are sent here from the app
+          (StartTrialRedirect), and to the Store Terms page below first while
+          the organization has not accepted. */}
+      <Route path={START_TRIAL_PATH} element={<StartTrial />} />
+      {/* An organization from before the Store Terms step, until an owner
+          or admin accepts them; request.ts sends every refused call here.
+          An owner or admin also ticks here before a waiting trial starts. */}
+      <Route path={STORE_TERMS_PATH} element={<StoreTermsRequired />} />
       <Route
         path="/*"
         element={
           <AuthGuard anonymous={<AnonymousRoutes />}>
-            {({ role, isPlatformAdmin, impersonating, demo, vendor }) => {
+            {({ role, isPlatformAdmin, isInstanceAdmin, impersonating, demo, vendor, assistant }) => {
             const linguist = isLinguistRole(role)
             // Linguists land on and are confined to /tasks; the block redirects
             // any route they may not see. Since linguist is the only non-manager
@@ -275,48 +319,57 @@ export default function App() {
             // outside it, go to the tour's entry address before any page renders.
             const hashTour = demo ? null : tourFromHash(window.location.hash)
             return (
+            <>
+            {!demo && <StartTrialRedirect />}
             <Routes>
             {/* The docs and the API docs have their own frame, without the nav
                 rail. Every role (no linguistBlock): the server filters pages
                 per role, and any member may hold an access key. */}
             <Route path="/docs/*" element={<SignedInDocs title="Docs crashed"><DocsPage /></SignedInDocs>} />
             <Route path="/api-docs/*" element={<SignedInDocs title="API docs crashed"><ApiDocsPage /></SignedInDocs>} />
-            <Route path="*" element={
-            <div className="h-screen flex bg-background overflow-hidden">
-              {/* Applies the user's saved palette. Mounted here (inside
-                  the authed shell) so it never fetches appearance while logged
-                  out — see PaletteProvider. */}
-              <PaletteProvider />
+            {/* The CAT editor's document preview in its own window: the whole
+                window is the document, without the nav rail. Every role, as the
+                editor; the server gates the job. */}
+            <Route path="/projects/:projectId/jobs/:jobId/preview" element={<ErrorBoundary title="Document preview crashed"><PaletteProvider /><Suspense fallback={<LoadingPlaceholder continues message="Loading preview…" />}><DocumentPreviewPage /></Suspense></ErrorBoundary>} />
+            {/* A customer has the portal's own shell, without the nav rail. */}
+            <Route path="*" element={isCustomerRole(role) ? (
+              <PortalRoutes role={role} banners={<PortalBanners impersonating={impersonating} />} />
+            ) : (
+            <AppFrame banners={<AppBanners impersonating={impersonating} demo={demo} isInstanceAdmin={isInstanceAdmin} assistant={assistant} />}>
               <NavRail role={role} isPlatformAdmin={isPlatformAdmin} vendorOrg={vendor} />
               <div className="flex-1 flex flex-col min-w-0">
-                {/* Impersonation banner: a platform operator is viewing
-                    this org via "Open". Kept prominent so they don't mistake it
-                    for their own org. Exit returns to the org picker. */}
-                {impersonating && <ImpersonationBanner />}
-                {demo && <DemoBanner />}
                 {/* Top header: the org switcher on the left, page-level controls
                     (notifications, theme, account) on the right. */}
-                <header className="h-12 shrink-0 border-b border-gray-200 dark:border-gray-800 bg-card flex items-center justify-end gap-1 pl-2 pr-4">
-                  <div className="mr-auto min-w-0">
+                <header className="relative isolate h-12 shrink-0 border-b border-gray-200 dark:border-gray-800 bg-card flex items-center justify-end gap-1 pl-2 pr-4">
+                  <HeaderDecorations />
+                  <div className="min-w-0">
                     <OrgSwitcher />
                   </div>
+                  <HeaderIcons />
                   <NotificationBell />
                   <ThemeToggle />
-                  <UserMenu role={role} isPlatformAdmin={isPlatformAdmin} />
+                  <UserMenu role={role} />
                 </header>
-                <main className="flex-1 overflow-y-auto [--scroll-inset-top:--spacing(6)] pt-(--scroll-inset-top)">
+                <main className="flex-1 overflow-y-auto [scrollbar-gutter:stable] [--scroll-inset-top:--spacing(6)] pt-(--scroll-inset-top)">
                 {hashTour ? <Navigate to={tourPath(hashTour.tour, hashTour.start)} replace /> : vendor ? <VendorOrgRoutes role={role} /> : (
                 <Routes>
                   {/* A saved tour's entry address; it shows no organization's data. */}
                   <Route path="/tour/:name/:step?" element={<TourEntryPage />} />
                   {/* Tasks: every role. The linguist's home + a "my work" view. */}
                   <Route path="/tasks" element={<TasksPage />} />
-                  {/* Learn: every role; the server lists the tours per role. */}
+                  {/* Notifications: every member, their own. */}
+                  <Route path="/notifications" element={<NotificationsPage />} />
+                  {/* Translate: every role but linguist (the page says so until the portal is set up). */}
+                  <Route path="/portal" element={linguistBlock(<PortalPage />)} />
+                  {/* The portal's settings: owner/admin only. */}
+                  <Route path="/portal/settings" element={isAdmin(role) ? <PortalSettingsPage /> : <Navigate to="/" replace />} />
+                  {/* Learn and About: every role; the server lists the tours per role. */}
                   <Route path="/learn" element={<LearnPage />} />
+                  <Route path="/about" element={<AboutPage />} />
                   {/* Manager pages — linguists are redirected to their Tasks page.
-                      (linguistBlock == manager-gate: linguist is the only
-                      non-manager role.) */}
-                  <Route path="/" element={<Navigate to={linguist ? linguistHome : '/projects'} replace />} />
+                      (linguistBlock == manager-gate: linguist is the only non-manager role.) */}
+                  <Route path="/" element={linguistBlock(<HomeRedirect />)} />
+                  <Route path={GET_STARTED_PATH} element={linguistBlock(<GetStartedPage />)} />
                   <Route path="/projects" element={linguistBlock(<ProjectList />)} />
                   <Route path="/projects/new" element={linguistBlock(<ProjectCreate />)} />
                   {/* One route per project tab (SubNav): the URL is the state,
@@ -331,8 +384,8 @@ export default function App() {
                   <Route path="/projects/:projectId/history" element={linguistBlock(<ProjectDetail />)} />
                   {/* CAT editor: allowed for linguists (backend enforces they may
                       only open jobs assigned to them). */}
-                  <Route path="/projects/:projectId/jobs/:jobId/edit" element={<ErrorBoundary title="CAT editor crashed"><Suspense fallback={<LoadingPlaceholder continues message="Loading editor…" />}><CATEditor /></Suspense></ErrorBoundary>} />
-                  <Route path="/projects/:projectId/edit" element={<ErrorBoundary title="CAT editor crashed"><Suspense fallback={<LoadingPlaceholder continues message="Loading editor…" />}><MultiFileEditor /></Suspense></ErrorBoundary>} />
+                  <Route path="/projects/:projectId/jobs/:jobId/edit" element={<EditorRoutePage kind="file" />} />
+                  <Route path="/projects/:projectId/edit" element={<EditorRoutePage kind="scope" />} />
                   <Route path="/memories" element={linguistBlock(<TMList />)} />
                   <Route path="/memories/profiles" element={linguistBlock(<TMList />)} />
                   {/* Static segment before /memories/:tmId so a profile id is never read as a TM id. */}
@@ -346,17 +399,19 @@ export default function App() {
                   <Route path="/mt/engines" element={linguistBlock(<MTEnginesPage />)} />
                   <Route path="/mt/prompts" element={linguistBlock(<MTPromptsPage />)} />
                   <Route path="/mt/prompts/:promptId" element={linguistBlock(<PromptDetailPage purpose="mt" />)} />
+                  <Route path="/mt/logs" element={linguistBlock(<MTCallsPage />)} />
                   <Route path="/engines" element={<Navigate to="/mt/engines" replace />} />
-                  {/* AI section: Routers | Engines | Prompts,
-                      one route per tab. */}
+                  {/* AI section: Routers | Engines | Prompts, one route per tab. */}
                   <Route path="/ai" element={linguistBlock(<AIRoutersPage />)} />
                   <Route path="/ai/engines" element={linguistBlock(<AIEnginesPage />)} />
                   <Route path="/ai/engines/new" element={linguistBlock(<AIEnginesPage />)} />
                   <Route path="/ai/new" element={linguistBlock(<AIRoutersPage />)} />
                   <Route path="/ai/prompts" element={linguistBlock(<AIPromptsPage />)} />
                   <Route path="/ai/prompts/:promptId" element={linguistBlock(<PromptDetailPage purpose="qe_ape" />)} />
+                  <Route path="/ai/logs" element={linguistBlock(<AICallsPage />)} />
                   <Route path="/templates" element={linguistBlock(<TemplateList />)} />
-                  <Route path="/quality" element={linguistBlock(<QAProfiles />)} />
+                  <Route path="/quality" element={linguistBlock(<QAProfilesPage />)} />
+                  <Route path="/quality/:profileId" element={linguistBlock(<QAProfilePage />)} />
                   <Route path="/file-configurations" element={<Navigate to="/file-configurations/segmentation-profiles" replace />} />
                   <Route path="/file-configurations/segmentation-profiles" element={linguistBlock(<SegmentationProfilesPage />)} />
                   <Route path="/file-configurations/segmentation-profiles/new" element={linguistBlock(<SegmentationProfilePage />)} />
@@ -365,10 +420,15 @@ export default function App() {
                   <Route path="/file-configurations/filter-profiles/new" element={linguistBlock(<FilterProfilePage />)} />
                   <Route path="/file-configurations/filter-profiles/:profileId" element={linguistBlock(<FilterProfilePage />)} />
                   <Route path="/labels" element={linguistBlock(<LabelsPage />)} />
-                  {/* /customers redirects to /labels so an
-                      existing bookmark or link still lands. */}
+                  {/* /customers redirects to /labels so an existing bookmark or link still lands. */}
                   <Route path="/customers" element={<Navigate to="/labels" replace />} />
                   <Route path="/integrations" element={linguistBlock(<IntegrationsPage />)} />
+                  <Route path="/integrations/store" element={<Navigate to="/integrations" replace />} />
+                  <Route path="/integrations/connections/new" element={linguistBlock(<NewConnectionPage />)} />
+                  <Route path="/integrations/connections/:connectionId" element={linguistBlock(<ConnectionPage tab="settings" />)} />
+                  <Route path="/integrations/connections/:connectionId/items" element={linguistBlock(<ConnectionPage tab="items" />)} />
+                  <Route path="/integrations/connections/:connectionId/history" element={linguistBlock(<ConnectionPage tab="history" />)} />
+                  <Route path="/integrations/:integrationId" element={linguistBlock(<IntegrationPage />)} />
                   {/* /dashboards lands on Pinned when the person has pinned
                       something, else on Organization dashboards. */}
                   <Route path="/dashboards" element={linguistBlock(<DashboardsLanding />)} />
@@ -384,7 +444,7 @@ export default function App() {
                       so someone who cannot browse dashboards can still open a
                       chart that was sent to them. */}
                   <Route path="/shared/charts/:token" element={<SharedChartPage />} />
-                  <Route path="/vendors" element={<Navigate to={ORG_MEMBERS_PATH} replace />} />
+                  <Route path="/vendors" element={<Navigate to={ORG_VENDORS_LIST_PATH} replace />} />
                   <Route path="/templates/new" element={linguistBlock(<TemplateCreate />)} />
                   <Route path="/templates/:templateId" element={linguistBlock(<TemplateDetail />)} />
                   <Route path="/templates/:templateId/workflow" element={linguistBlock(<TemplateDetail />)} />
@@ -395,32 +455,64 @@ export default function App() {
                   <Route path="/workflows/steps/new" element={linguistBlock(<StepLibrary />)} />
                   <Route path="/workflows/:workflowId" element={<WorkflowEditRedirect />} />
                   {/* Organization: owner/admin only. Vendors are invited on Members. */}
-                  <Route path="/org" element={isAdmin(role) ? <OrgMembersPage /> : <Navigate to="/" replace />} />
-                  <Route path="/org/vendors" element={<Navigate to={ORG_MEMBERS_PATH} replace />} />
+                  <Route path="/org" element={isAdmin(role) ? <Navigate to={ORG_TEAM_PATH} replace /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people" element={isAdmin(role) ? <PeoplePage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/team" element={isAdmin(role) ? <PeoplePage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/team/:userId" element={isAdmin(role) ? <MemberPage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/vendors" element={isAdmin(role) ? <PeoplePage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/vendors/:vendorId" element={isAdmin(role) ? <VendorOrgPage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/customers" element={isAdmin(role) ? <PeoplePage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/customers/domain" element={isAdmin(role) ? <CustomerDomainPage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/people/customers/:userId" element={isAdmin(role) ? <CustomerPage /> : <Navigate to="/" replace />} />
+                  <Route path="/org/vendors" element={<Navigate to={ORG_VENDORS_LIST_PATH} replace />} />
                   <Route path="/org/settings" element={isAdmin(role) ? <OrgSettingsPage /> : <Navigate to="/" replace />} />
-                  {/* AI settings: org vendor keys (admin-only, gated inside the
-                      page) + the user's own MCP tokens, which every role has
-. Hence no route gate. */}
-                  <Route path="/ai-settings" element={<AISettingsPage />} />
+                  <Route path="/org/usage" element={isAdmin(role) ? <OrgUsagePage /> : <Navigate to="/" replace />} />
+                  {/* An old link to the portal settings opens the Portal page's Settings tab. */}
+                  <Route path="/org/portal" element={<Navigate to={PORTAL_SETTINGS_PATH} replace />} />
+                  {/* MCP settings (connecting an AI tool) and API (access keys) are
+                      per user, so every role has them. Hence no route gate. */}
+                  <Route path="/mcp-settings" element={<MCPSettingsPage />} />
+                  <Route path="/ai-settings" element={<Navigate to="/mcp-settings" replace />} />
+                  <Route path="/api" element={<APIPage />} />
+                  <Route path="/access-keys" element={<Navigate to={API_PAGE_PATH} replace />} />
+                  <Route path="/ai-settings/store" element={<Navigate to="/integrations" replace />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   {/* Platform operator org console. Client gate mirrors
                       the backend PLATFORM_ADMIN_EMAILS check. */}
                   <Route path="/platform/orgs" element={isPlatformAdmin ? <PlatformOrgs /> : <Navigate to="/projects" replace />} />
-                  <Route path="/platform/issues" element={isPlatformAdmin ? <IssuesPage scope="platform" role={role} /> : <Navigate to="/projects" replace />} />
-                  <Route path="/platform/issues/:issueId" element={isPlatformAdmin ? <IssueDetailPage scope="platform" /> : <Navigate to="/projects" replace />} />
-                  {/* Issues: every role files and follows their own. */}
-                  <Route path="/issues" element={<IssuesPage scope="mine" role={role} />} />
-                  <Route path="/issues/:issueId" element={<IssueDetailPage scope="mine" />} />
+                  <Route path="/integrations-store" element={isInstanceAdmin || isAdmin(role) ? <IntegrationsStorePage /> : <Navigate to="/projects" replace />} />
+                  <Route path="/integrations-store/coming-soon" element={isInstanceAdmin || isAdmin(role) ? <AppStoreComingSoonPage /> : <Navigate to="/projects" replace />} />
+                  <Route path="/platform/app-store" element={<Navigate to="/integrations-store" replace />} />
+                  {/* A platform admin's Reported issues: the support team's view on a server that offers it, else the way to the issue tracker. */}
+                  <Route path="/platform/issues" element={<PlatformIssuesPage isPlatformAdmin={isPlatformAdmin} />} />
+                  <Route path="/platform/issues/:issueId" element={<PlatformIssuesPage isPlatformAdmin={isPlatformAdmin} />} />
+                  {/* Issues: every role files and follows their own, on the tracker's pages. */}
+                  <Route path="/issues" element={<IssuesPage />} />
+                  <Route path="/issues/:issueId" element={<IssuesPage />} />
                   {/* Component gallery — hidden (not in nav), reachable at /debug
                       in every build for tuning shared components against real
                       theme tokens. */}
                   {/* `/debug/*`: the gallery's SubNav demo links to a sibling path
                       that renders the gallery too, so the demo tabs are live. */}
                   <Route path="/debug/*" element={<Suspense fallback={<LoadingPlaceholder />}><DebugPage /></Suspense>} />
-                  {/* Live LLM/extension request-response viewer — hidden, dev-only
-                      (the endpoint 404s unless DEV_AUTO_LOGIN=true and the page
-                      shows a hint instead). */}
-                  <Route path="/debug/llm" element={<Suspense fallback={<LoadingPlaceholder />}><LLMDebugPage /></Suspense>} />
+                  {/* Every organization's integration requests, live. No client
+                      gate: the backend serves the feed to platform owners only
+                      (or to everyone on a dev server), and the page says so
+                      otherwise. Each org sees its own requests on /logs and the
+                      AI and MT Logs tabs. */}
+                  {/* The org's own integration requests, every kind. */}
+                  <Route path="/logs" element={linguistBlock(<Suspense fallback={<LoadingPlaceholder />}><LLMCallsPage /></Suspense>)} />
+                  {/* One of the org's requests, opened from a copied link. */}
+                  <Route path="/logs/:callId" element={linguistBlock(<Suspense fallback={<LoadingPlaceholder />}><LLMCallPage /></Suspense>)} />
+                  <Route path="/platform/logs" element={<Suspense fallback={<LoadingPlaceholder />}><LLMDebugPage /></Suspense>} />
+                  {/* Older addresses still open the log pages: bookmarks and shared links use them. */}
+                  <Route path="/debug/llm" element={<Navigate to="/platform/logs" replace />} />
+                  <Route path="/llm-logs/*" element={<MovedRoute from="/llm-logs" to="/logs" />} />
+                  <Route path="/llm-calls" element={<MovedRoute to="/logs" />} />
+                  <Route path="/platform/llm-logs" element={<MovedRoute to="/platform/logs" />} />
+                  <Route path="/platform/llm-calls" element={<MovedRoute to="/platform/logs" />} />
+                  <Route path="/mt/calls" element={<MovedRoute to="/mt/logs" />} />
+                  <Route path="/ai/calls" element={<MovedRoute to="/ai/logs" />} />
                 </Routes>
                 )}
                 </main>
@@ -430,13 +522,15 @@ export default function App() {
                 {/* The demo organization is read-only and shared, so the
                     assistant (which writes conversations) does not run
                     there; it shows an example conversation instead. */}
-                {/* Vendor orgs have no assistant and no tours. */}
-                {vendor ? null : demo ? <ChatDemoPanel /> : <ChatPanel />}
+                {/* Vendor orgs have no tours, and none has the assistant
+                    once its client switched it off. */}
+                {demo ? <ChatDemoPanel /> : assistant && <ChatPanel />}
                 {!vendor && <TourFromURL />}
               </div>
-            </div>
-            } />
+            </AppFrame>
+            )} />
             </Routes>
+            </>
             )
             }}
           </AuthGuard>

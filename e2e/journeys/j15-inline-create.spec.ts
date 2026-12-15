@@ -1174,22 +1174,25 @@ test.describe("J15 — Inline Create — Independent adversarial tests", () => {
     await login(page);
     const headers = await authHeader(page);
 
-    const doCleanup = async (listPath: string, delPath: (id: number) => string) => {
+    const doCleanup = async (listPath: string, delPath: (id: number) => string | string[]) => {
       const res = await page.request.get(`${API}${listPath}`, { headers });
       const body = await res.json();
       const matches = (body.data ?? []).filter((item: any) =>
         typeof item.name === "string" && item.name.startsWith("J15 ") && item.name.includes(String(RUN_ID)),
       );
       for (const item of matches) {
-        try {
-          await page.request.delete(`${API}${delPath(item.id)}`, { headers });
-        } catch { /* best effort */ }
+        for (const path of ([] as string[]).concat(delPath(item.id))) {
+          try {
+            await page.request.delete(`${API}${path}`, { headers });
+          } catch { /* best effort */ }
+        }
       }
       return matches.length;
     };
 
-    // Projects must go first (assignments reference TMs/TBs)
-    const projectsDeleted = await doCleanup("/api/projects", (id) => `/api/projects/${id}`);
+    // Projects must go first (assignments reference TMs/TBs), and for good:
+    // a project in Trash still holds its TMs.
+    const projectsDeleted = await doCleanup("/api/projects", (id) => [`/api/projects/${id}`, `/api/projects/trash/${id}`]);
     const tmsDeleted = await doCleanup("/api/tms", (id) => `/api/tms/${id}`);
     const tbsDeleted = await doCleanup("/api/terminology", (id) => `/api/terminology/${id}`);
     // eslint-disable-next-line no-console

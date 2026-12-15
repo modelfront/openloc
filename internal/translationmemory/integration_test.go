@@ -15,6 +15,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/translationmemory"
 )
 
@@ -22,7 +23,7 @@ func TestIntegrationTMCollectionCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -126,7 +127,7 @@ func TestIntegrationTMCollectionCreateValidation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -189,8 +190,8 @@ func TestIntegrationTMCollectionCreateValidation(t *testing.T) {
 
 // TestIntegrationTMUpsertPipelineEntry covers the human-write dedupe path that
 // pipeline TM write-back uses. The human write path keeps one row per source:
-// the partial unique index is `(tm_id, source_lang,
-// target_lang, source_hash) WHERE created_by = 'human'`, so the same source
+// the partial unique index translation_memory_editor_dedupe keys editor
+// entries (origin 'editor') on their source, so the same source
 // overwrites target_text in place, regardless of whether the target changed.
 //
 // TMX import keeps every target (`InsertTM`, created_by is the
@@ -210,7 +211,7 @@ func TestIntegrationTMUpsertPipelineEntry(t *testing.T) {
 
 	// First call: insert "Hello"→"Bonjour".
 	row1, err := q.UpsertTMPipelineEntry(ctx, db.UpsertTMPipelineEntryParams{
-		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "fr",
+		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "fr", Status: db.TmEntryStatusConfirmed,
 		SourceText: "Hello", TargetText: "Bonjour",
 		SourceRichText: "", TargetRichText: "",
 	})
@@ -226,7 +227,7 @@ func TestIntegrationTMUpsertPipelineEntry(t *testing.T) {
 
 	// Second call: SAME source + SAME target. Updates in place, usage_count++.
 	row2, err := q.UpsertTMPipelineEntry(ctx, db.UpsertTMPipelineEntryParams{
-		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "fr",
+		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "fr", Status: db.TmEntryStatusConfirmed,
 		SourceText: "Hello", TargetText: "Bonjour",
 		SourceRichText: "", TargetRichText: "",
 	})
@@ -250,7 +251,7 @@ func TestIntegrationTMUpsertPipelineEntry(t *testing.T) {
 	// existing row in place; prev_target_text returns "Bonjour" so the
 	// caller can archive it to translation_memory_history.
 	row3, err := q.UpsertTMPipelineEntry(ctx, db.UpsertTMPipelineEntryParams{
-		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "fr",
+		TmID: tm.ID, SourceLanguage: "en", TargetLanguage: "fr", Status: db.TmEntryStatusConfirmed,
 		SourceText: "Hello", TargetText: "Salut",
 		SourceRichText: "", TargetRichText: "",
 	})
@@ -382,7 +383,7 @@ func TestIntegrationTMTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "Company A")
 	userA := testutil.SeedUser(t, q, tenantA.ID, "a@test.com", "pass")
@@ -514,7 +515,7 @@ func TestIntegrationTMUpdateEntry_HappyPath(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EditCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "editor@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Editable TM")
@@ -598,7 +599,7 @@ func TestIntegrationTMUpdateEntry_TagBearing(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TagEditCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "tag-editor@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Tag TM")
@@ -661,7 +662,7 @@ func TestIntegrationTMUpdateEntry_TenantIsolation(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A — owns the TM + entry.
 	tenantA := testutil.SeedTenant(t, q, "Tenant A")
@@ -719,7 +720,7 @@ func TestIntegrationTMUpdateEntry_StaleVersion409(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ConflictCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Conflict TM")
@@ -786,7 +787,7 @@ func TestIntegrationTMUpdateEntry_NoVersionCheckLegacy(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LegacyCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Legacy TM")
@@ -835,7 +836,7 @@ func TestIntegrationTMDeleteEntry_CrossTenantAttack(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Tenant A — owns the target entry.
 	tenantA := testutil.SeedTenant(t, q, "Tenant A")
@@ -888,7 +889,7 @@ func TestIntegrationTMDeleteEntry_CrossTMSameTenant(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "Tenant")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
@@ -933,7 +934,7 @@ func TestIntegrationTMUpdateEntry_CrossTMSameTenant(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "Tenant")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
@@ -988,7 +989,7 @@ func TestIntegrationTMFindReplace_FindModeOnly(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FRCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "fr@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "FR TM")
@@ -1077,7 +1078,7 @@ func TestIntegrationTMFindReplace_ReplaceAllAppliesAndAuditsEverything(t *testin
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FRCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "fr@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "FR TM")
@@ -1179,7 +1180,7 @@ func TestIntegrationTMFindReplace_CaseSensitivity(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Case")
 	user := testutil.SeedUser(t, q, tenant.ID, "case@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Case TM")
@@ -1237,7 +1238,7 @@ func TestIntegrationTMFindReplace_ScopeSourceVsTargetVsBoth(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Scope")
 	user := testutil.SeedUser(t, q, tenant.ID, "scope@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Scope TM")
@@ -1299,7 +1300,7 @@ func TestIntegrationTMFindReplace_RichTextHandling(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RichCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "rich@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Rich TM")
@@ -1390,7 +1391,7 @@ func TestIntegrationTMFindReplace_BulkBypassesOptimisticLock(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "OL")
 	user := testutil.SeedUser(t, q, tenant.ID, "ol@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "OL TM")
@@ -1450,7 +1451,7 @@ func TestIntegrationTMFindReplace_TenantIsolation(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "Tenant A")
 	tmA := testutil.SeedTM(t, q, tenantA.ID, "A's TM")
@@ -1484,7 +1485,7 @@ func TestIntegrationTMFindReplace_TenantIsolation(t *testing.T) {
 func TestIntegrationTMFindReplace_Validation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "V")
 	user := testutil.SeedUser(t, q, tenant.ID, "v@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "V TM")
@@ -1523,7 +1524,7 @@ func TestIntegrationTMListEntryHistory_HappyPath(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "HistoryCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "editor@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "History TM")
@@ -1626,7 +1627,7 @@ func TestIntegrationTMListEntryHistory_CrossTMSameTenant(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "Tenant")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
@@ -1673,7 +1674,7 @@ func TestIntegrationTMUpdateEntry_Conflict409BodyShape(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMConflictBannerCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "tm-conflict@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "TM Conflict Banner")
@@ -1820,7 +1821,7 @@ func TestIntegrationTMMatch_ScoringContract(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	ctx := testutil.Ctx()
 
 	tenant := testutil.SeedTenant(t, q, "TM-Score-Test")
@@ -2030,10 +2031,10 @@ func TestIntegrationTMConflictDetailsResolvesUserLabel(t *testing.T) {
 		})
 	}
 
-	// A non-user label ('human' / import tool) must resolve to no user.
+	// A non-user label (an import tool's name) must resolve to no user.
 	sys, err := q.InsertTM(ctx, db.InsertTMParams{
 		TmID: coll.ID, SourceLanguage: "en", TargetLanguage: "de",
-		SourceText: "System source", TargetText: "Ziel", CreatedBy: "human", TuID: "",
+		SourceText: "System source", TargetText: "Ziel", CreatedBy: "tmx-import", TuID: "",
 	})
 	if err != nil {
 		t.Fatalf("insert system entry: %v", err)
@@ -2043,7 +2044,7 @@ func TestIntegrationTMConflictDetailsResolvesUserLabel(t *testing.T) {
 		t.Fatalf("GetTMEntryConflictDetails (system): %v", err)
 	}
 	if row.UpdatedByUserID != nil {
-		t.Errorf("updated_by_user_id = %v, want nil for 'human' label", *row.UpdatedByUserID)
+		t.Errorf("updated_by_user_id = %v, want nil for a non-user label", *row.UpdatedByUserID)
 	}
 }
 
@@ -2055,7 +2056,7 @@ func TestIntegrationTMMatch_SublanguageVariantIsPenalized(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	ctx := testutil.Ctx()
 
 	tenant := testutil.SeedTenant(t, q, "TM-Sublang-Test")
@@ -2132,7 +2133,7 @@ func TestIntegrationTMMatch_LinkedTMProfile(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	ctx := testutil.Ctx()
 	tenant := testutil.SeedTenant(t, q, "TM-Profile-Match")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@profile.test", "pass")

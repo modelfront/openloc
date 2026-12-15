@@ -6,6 +6,7 @@ package mcp_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
@@ -27,7 +28,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 	t.Run("project_settings", func(t *testing.T) {
 		pid := c.projectA.ID
 		var out settingsOut
-		if isErr, text := callTool(t, c.asManager, "openloc_update_project_settings", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
 			"project_id": pid, "filter_profile_ids": map[string]any{"json_i18n": plainJSON},
 		}, &out); isErr {
 			t.Fatalf("update_project_settings: %s", text)
@@ -39,7 +40,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 			t.Errorf("update returned json_i18n = %d, want %d", got, plainJSON)
 		}
 		// 0 goes back to the Default.
-		if isErr, text := callTool(t, c.asManager, "openloc_update_project_settings", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
 			"project_id": pid, "filter_profile_ids": map[string]any{"json_i18n": 0},
 		}, nil); isErr {
 			t.Fatalf("update_project_settings: %s", text)
@@ -51,7 +52,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 
 	t.Run("inline_html_maps_to_builtins", func(t *testing.T) {
 		pid := c.projectA.ID
-		if isErr, text := callTool(t, c.asManager, "openloc_update_project_settings", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
 			"project_id": pid, "inline_html": false, "filter_profile_ids": map[string]any{"po": 0},
 		}, nil); isErr {
 			t.Fatalf("update_project_settings: %s", text)
@@ -63,7 +64,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 		if _, ok := got["po"]; ok {
 			t.Errorf("filter_profile_ids did not win for po: %v", got)
 		}
-		if isErr, text := callTool(t, c.asManager, "openloc_update_project_settings", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
 			"project_id": pid, "inline_html": true,
 		}, nil); isErr {
 			t.Fatalf("update_project_settings: %s", text)
@@ -79,7 +80,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 			TemplateID     int64                  `json:"template_id"`
 			FilterProfiles []filterprofile.Choice `json:"filter_profiles"`
 		}
-		if isErr, text := callTool(t, c.asManager, "openloc_create_template", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", map[string]any{
 			"name": "Plain strings", "filter_profile_ids": map[string]any{"xlsx": plainXLSX},
 			"workflow_id": testutil.LibraryWorkflow(t, c.q, c.tenantA.ID),
 		}, &created); isErr {
@@ -95,13 +96,13 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 		if got := testutil.FilterChoices(t, c.q, tmpl.SettingsProfileID)["xlsx"]; got != plainXLSX {
 			t.Errorf("create_template stored xlsx = %d, want %d", got, plainXLSX)
 		}
-		if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", map[string]any{
+		if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", map[string]any{
 			"template_id": created.TemplateID, "filter_profile_ids": map[string]any{"xlsx": 0},
 		}, nil); isErr {
 			t.Fatalf("update_template: %s", text)
 		}
 		var got settingsOut
-		if isErr, text := callTool(t, c.asManager, "openloc_get_template", map[string]any{"template_id": created.TemplateID}, &got); isErr {
+		if isErr, text := callTool(t, c.asManager(t), "openloc_get_template", map[string]any{"template_id": created.TemplateID}, &got); isErr {
 			t.Fatalf("get_template: %s", text)
 		}
 		if _, ok := testutil.ChoiceIDs(got.FilterProfiles)["xlsx"]; ok {
@@ -114,7 +115,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 		var created struct {
 			TemplateID int64 `json:"template_id"`
 		}
-		if isErr, text := callTool(t, c.asManager, "openloc_create_template", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", map[string]any{
 			"name": "Plain via inline_html", "inline_html": false, "workflow_id": testutil.LibraryWorkflow(t, c.q, c.tenantA.ID),
 		}, &created); isErr {
 			t.Fatalf("create_template: %s", text)
@@ -126,7 +127,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 		if got := testutil.FilterChoices(t, c.q, tmpl.SettingsProfileID); got["json_i18n"] != plainJSON || got["xlsx"] != plainXLSX {
 			t.Errorf("create_template inline_html false stored %v, want the plain built-ins", got)
 		}
-		if isErr, text := confirmedCall(t, c.asManager, "openloc_update_template", map[string]any{
+		if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_template", map[string]any{
 			"template_id": created.TemplateID, "inline_html": true,
 		}, nil); isErr {
 			t.Fatalf("update_template: %s", text)
@@ -138,9 +139,9 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 
 	t.Run("org_default", func(t *testing.T) {
 		c.refresh(t)
-		cfgMustRefuse(t, c.asReadOnly, "openloc_set_filter_profile_default", map[string]any{"format": "json_i18n", "profile_id": plainJSON}, "write access")
+		cfgMustRefuse(t, c.asReadOnly(t), "openloc_set_filter_profile_default", map[string]any{"format": "json_i18n", "profile_id": plainJSON}, "write access")
 		var set mcp.FilterProfileDefaults
-		if isErr, text := callTool(t, c.asManager, "openloc_set_filter_profile_default", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_set_filter_profile_default", map[string]any{
 			"format": "json_i18n", "profile_id": plainJSON,
 		}, &set); isErr {
 			t.Fatalf("set_filter_profile_default: %s", text)
@@ -156,7 +157,7 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 		var created struct {
 			TemplateID int64 `json:"template_id"`
 		}
-		if isErr, text := callTool(t, c.asManager, "openloc_create_template", map[string]any{
+		if isErr, text := callTool(t, c.asManager(t), "openloc_create_template", map[string]any{
 			"name": "Defaulted", "workflow_id": testutil.LibraryWorkflow(t, c.q, c.tenantA.ID),
 		}, &created); isErr {
 			t.Fatalf("create_template: %s", text)
@@ -194,22 +195,36 @@ func TestIntegrationMCPFilterProfileTools(t *testing.T) {
 	if xlsxDefault == 0 {
 		t.Fatalf("no xlsx Default in %+v", list.Profiles)
 	}
-	cfgMustRefuse(t, c.asReadOnly, "openloc_create_filter_profile", map[string]any{"name": "x", "from_profile_id": xlsxDefault}, "write access")
+	cfgMustRefuse(t, c.asReadOnly(t), "openloc_create_filter_profile", map[string]any{"name": "x", "from_profile_id": xlsxDefault}, "write access")
 
 	var created mcp.FilterProfileDetail
-	if isErr, text := callTool(t, c.asManager, "openloc_create_filter_profile", map[string]any{
-		"name": "Column B", "from_profile_id": xlsxDefault, "options": map[string]any{"xlsx": map[string]any{"columns": []string{"b"}, "target_columns": []map[string]string{{"language": "fr", "column": "c"}}}},
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{
+		"name": "Column B", "from_profile_id": xlsxDefault, "options": map[string]any{"xlsx": map[string]any{"columns": []string{"b"}, "target_columns": []map[string]string{{"language": "fr", "column": "c"}}, "context_column": "d", "limit_column": "e"}},
 	}, &created); isErr {
 		t.Fatalf("create: %s", text)
 	}
 	if created.Format != "xlsx" || created.Options.XLSX == nil || len(created.Options.XLSX.Columns) != 1 || created.Options.XLSX.Columns[0] != "B" ||
-		len(created.Options.XLSX.TargetColumns) != 1 || created.Options.XLSX.TargetColumns[0] != (parser.XLSXTargetColumn{Language: "fr", Column: "C"}) {
+		len(created.Options.XLSX.TargetColumns) != 1 || created.Options.XLSX.TargetColumns[0] != (parser.XLSXTargetColumn{Language: "fr", Column: "C"}) ||
+		created.Options.XLSX.ContextColumn != "D" || created.Options.XLSX.LimitColumn != "E" {
 		t.Errorf("created = %+v", created)
 	}
-	if isErr, _ := confirmedCall(t, c.asManager, "openloc_update_filter_profile", map[string]any{"profile_id": xlsxDefault, "name": "Mine"}, nil); !isErr {
+	// An SVG configuration takes its own options through the tool.
+	var svgProfile mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{
+		"name": "Artwork", "format": "svg", "options": map[string]any{"svg": map[string]any{
+			"skip_elements": []string{"g"}, "no_translate": []map[string]string{{"name": "class", "value": "logo"}}, "title_and_desc": false,
+		}},
+	}, &svgProfile); isErr {
+		t.Fatalf("create svg: %s", text)
+	}
+	if want := (parser.SVGOptions{SkipElements: []string{"g"}, NoTranslate: []parser.XMLAttrValue{{Name: "class", Value: "logo"}}}); svgProfile.Format != "svg" ||
+		svgProfile.Options.SVG == nil || !reflect.DeepEqual(*svgProfile.Options.SVG, want) {
+		t.Errorf("created svg = %+v, want options %+v", svgProfile, want)
+	}
+	if isErr, _ := confirmedCall(t, c.asManager(t), "openloc_update_filter_profile", map[string]any{"profile_id": xlsxDefault, "name": "Mine"}, nil); !isErr {
 		t.Error("updating a built-in succeeded")
 	}
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_update_filter_profile", map[string]any{"profile_id": created.ProfileID, "name": "Column B only"}, nil); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_filter_profile", map[string]any{"profile_id": created.ProfileID, "name": "Column B only"}, nil); isErr {
 		t.Fatalf("update: %s", text)
 	}
 	var cur mcp.FilterProfileDetail
@@ -220,24 +235,24 @@ func TestIntegrationMCPFilterProfileTools(t *testing.T) {
 
 	c.refresh(t)
 	for _, tool := range []string{"openloc_get_filter_profile", "openloc_delete_filter_profile"} {
-		cfgMustNotFind(t, c.asOwnerB, tool, map[string]any{"profile_id": created.ProfileID})
+		cfgMustNotFind(t, c.asOwnerB(t), tool, map[string]any{"profile_id": created.ProfileID})
 	}
-	cfgMustNotFind(t, c.asOwnerB, "openloc_update_filter_profile", map[string]any{"profile_id": created.ProfileID, "name": "Stolen"})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_update_filter_profile", map[string]any{"profile_id": created.ProfileID, "name": "Stolen"})
 
 	// The org default is refused at the preview, before anyone confirms.
 	if err := filterprofile.SetOrgDefault(context.Background(), c.q, c.tenantA.ID, 0, "xlsx", &created.ProfileID); err != nil {
 		t.Fatal(err)
 	}
-	cfgMustRefuse(t, c.asManager, "openloc_delete_filter_profile", map[string]any{"profile_id": created.ProfileID}, "organization's default")
+	cfgMustRefuse(t, c.asManager(t), "openloc_delete_filter_profile", map[string]any{"profile_id": created.ProfileID}, "organization's default")
 	if err := filterprofile.SetOrgDefault(context.Background(), c.q, c.tenantA.ID, 0, "xlsx", nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_delete_filter_profile", map[string]any{"profile_id": created.ProfileID}, nil); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_delete_filter_profile", map[string]any{"profile_id": created.ProfileID}, nil); isErr {
 		t.Fatalf("delete: %s", text)
 	}
 	if !c.softDeleted(t, "filter_profiles", created.ProfileID) {
 		t.Error("the deleted profile is gone for good, want a soft delete")
 	}
-	cfgMustNotFind(t, c.asManager, "openloc_get_filter_profile", map[string]any{"profile_id": created.ProfileID})
+	cfgMustNotFind(t, c.asManager(t), "openloc_get_filter_profile", map[string]any{"profile_id": created.ProfileID})
 }

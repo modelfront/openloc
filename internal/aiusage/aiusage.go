@@ -16,8 +16,13 @@ import "context"
 // Usage is what one provider call reported. Providers name these differently
 // (OpenAI prompt/completion, Anthropic input/output); the call sites normalize.
 type Usage struct {
+	// InputTokens is every input token, cached ones included.
 	InputTokens  int64
 	OutputTokens int64
+	// The prompt-cache share of InputTokens: read from the cache (billed at a
+	// discount) and written to it (billed at a premium on Claude).
+	CacheReadTokens  int64
+	CacheWriteTokens int64
 }
 
 // Empty reports a call that told us nothing — a provider that omits usage, or a

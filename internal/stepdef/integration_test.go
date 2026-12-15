@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/stepdef"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type sdResp struct {
@@ -47,7 +48,7 @@ func seedAIEngine(t *testing.T, q db.Querier, tenantID int64, name, purpose stri
 func TestIntegrationStepDefinitionCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "A")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@a.com", "pass", "project_manager")
@@ -191,7 +192,7 @@ func TestIntegrationStepDefinitionCRUD(t *testing.T) {
 func TestIntegrationStepDefinitionTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "A")
 	tenantB := testutil.SeedTenant(t, q, "B")

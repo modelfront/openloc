@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A document check walks the file in small chunks, so one chunk request must
@@ -17,7 +18,7 @@ func TestIntegrationSpellcheckJob_ChunkReadsOnlyRequestedRows(t *testing.T) {
 	s := setupScenario(t, lt.URL, "Senden Sie es an die adresse unten.")
 	countPool, log := testutil.CountingPool(t)
 	testutil.SeedSegmentsBulk(t, countPool, s.fileID, "de", 1, 500, "Ein Satz.")
-	router := testutil.NewTestRouterWithSpellcheck(countPool, nil, lt.URL)
+	router := apptest.NewTestRouterWithSpellcheck(countPool, nil, lt.URL)
 
 	log.Reset()
 	rec := testutil.DoRequest(t, router, http.MethodPost,

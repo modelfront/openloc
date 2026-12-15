@@ -2,27 +2,10 @@
 
 import { PROJECT_STATUSES, type ProjectStatus } from '../../api'
 import { Combobox } from '@/components/ui/combobox'
-import { type ChipColor } from '@/components/ui/chip'
+import { STATUS_LABELS } from '@/lib/project-status'
 
-// The canonical status text + colour tables. A read-only status renders as
-// `<Chip color={STATUS_COLORS[s]}>{STATUS_LABELS[s]}</Chip>` at the call site,
-// so a PM reads state by colour wherever a status is shown. The select itself
-// offers labels only.
-//
-// Display labels (Title Case). Stored values stay snake_case (matches DB enum).
-export const STATUS_LABELS: Record<ProjectStatus, string> = {
-  draft: 'Draft',
-  in_progress: 'In progress',
-  completed: 'Completed',
-  on_hold: 'On hold',
-}
-
-export const STATUS_COLORS: Record<ProjectStatus, ChipColor> = {
-  draft: 'grey',
-  in_progress: 'blue',
-  completed: 'green',
-  on_hold: 'red',
-}
+// The status text + colour tables live in lib/project-status.ts.
+export { STATUS_COLORS, STATUS_LABELS } from '@/lib/project-status'
 
 // 'draft' is the wizard's autosave state: a project
 // leaves it through publish and never goes back, so the select doesn't offer

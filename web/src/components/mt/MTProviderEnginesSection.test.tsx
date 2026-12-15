@@ -40,12 +40,12 @@ const CATALOG = [
   },
   // What the deployment supplies. No key, no options — the backend fills in the
   // endpoint from the environment.
-  { engine_type: 'libretranslate', name: 'LibreTranslate', needs_token: false, params: [] },
+  { engine_type: 'mock', name: 'Mock', needs_token: false, params: [] },
 ]
 
 const VENDORS = [
-  { provider: 'deepl', connected: true, models: [], tokens: [{ id: 11, name: 'EU', key_last4: 'a1', created_at: '2026-01-01' }] },
-  { provider: 'google', connected: true, models: [], tokens: [{ id: 22, name: 'GCP', key_last4: 'b2', created_at: '2026-01-01' }] },
+  { provider: 'deepl', connected: true, models: [], tokens: [{ id: 11, name: 'EU', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }] },
+  { provider: 'google', connected: true, models: [], tokens: [{ id: 22, name: 'GCP', key_last4: 'b2', purpose: 'engine', created_at: '2026-01-01' }] },
 ]
 
 function renderSection(canWrite = true) {
@@ -200,9 +200,9 @@ describe('MTProviderEnginesSection', () => {
     renderSection()
 
     const form = await openCreateForm(user)
-    await user.type(within(form).getByTestId('mt-engine-name'), 'Our LibreTranslate')
+    await user.type(within(form).getByTestId('mt-engine-name'), 'Our mock')
     await user.click(within(form).getByTestId('mt-engine-provider'))
-    await user.click(await screen.findByRole('option', { name: 'LibreTranslate' }))
+    await user.click(await screen.findByRole('option', { name: 'Mock' }))
 
     // The key control is inert rather than an empty picker begging a choice,
     // and the "add a key in AI settings" hint would be wrong here.
@@ -212,7 +212,7 @@ describe('MTProviderEnginesSection', () => {
     await user.click(within(form).getByTestId('mt-engine-submit'))
     await waitFor(() => expect(createMTEngine).toHaveBeenCalled())
     expect(createMTEngine).toHaveBeenCalledWith(expect.objectContaining({
-      name: 'Our LibreTranslate', engine_type: 'libretranslate', token_id: null,
+      name: 'Our mock', engine_type: 'mock', token_id: null,
     }))
   }, FORM_FLOW_TIMEOUT)
 
@@ -232,7 +232,7 @@ describe('MTProviderEnginesSection', () => {
   // real choice the backend will validate.
   it('opens a provisioned engine fully editable', async () => {
     listMTEngines.mockResolvedValue([
-      { id: 2, name: 'LibreTranslate', engine_type: 'libretranslate', enabled: true, unusable: '', provisioned_by: 'deployment', token_id: null, settings: {}, api_url: 'http://lt', has_api_key: false, created_at: '', updated_at: '' },
+      { id: 2, name: 'Mock', engine_type: 'mock', enabled: true, unusable: '', provisioned_by: 'deployment', token_id: null, settings: {}, api_url: null, has_api_key: false, created_at: '', updated_at: '' },
     ])
     const user = userEvent.setup()
     renderSection()
@@ -247,7 +247,7 @@ describe('MTProviderEnginesSection', () => {
     await user.click(within(form).getByTestId('mt-engine-submit'))
     await waitFor(() => expect(updateMTEngine).toHaveBeenCalled())
     expect(updateMTEngine).toHaveBeenCalledWith(2, expect.objectContaining({
-      name: 'LibreTranslate', engine_type: 'libretranslate', enabled: false,
+      name: 'Mock', engine_type: 'mock', enabled: false,
     }))
   })
 
@@ -255,7 +255,7 @@ describe('MTProviderEnginesSection', () => {
   // yours" means.
   it('offers delete on a provisioned engine', async () => {
     listMTEngines.mockResolvedValue([
-      { id: 2, name: 'LibreTranslate', engine_type: 'libretranslate', enabled: true, unusable: '', provisioned_by: 'deployment', token_id: null, settings: {}, api_url: 'http://lt', has_api_key: false, created_at: '', updated_at: '' },
+      { id: 2, name: 'Mock', engine_type: 'mock', enabled: true, unusable: '', provisioned_by: 'deployment', token_id: null, settings: {}, api_url: null, has_api_key: false, created_at: '', updated_at: '' },
     ])
     renderSection()
     const row = await screen.findByTestId('mt-engine-row-2')
@@ -277,19 +277,21 @@ describe('MTProviderEnginesSection', () => {
     expect(within(form).getByText('Formality')).toBeInTheDocument()
   })
 
-  // The provider lock survives for a type the deployment NO LONGER offers — a
-  // mock engine on a production deployment, say. Its type is absent from the
-  // catalog, so retyping it is a trap and the picker shows the type it has.
-  it('locks the provider on an engine whose type left the catalog', async () => {
+  // A stored engine can carry a type the catalog does not offer: its
+  // integration is not on this server. The row still names its provider, and
+  // the picker shows that type locked, because retyping it is a trap.
+  it('names and locks the provider on an engine whose type is not in the catalog', async () => {
     listMTEngines.mockResolvedValue([
-      { id: 3, name: 'Old mock', engine_type: 'mock', enabled: true, unusable: '', provisioned_by: 'deployment', token_id: null, settings: {}, api_url: null, has_api_key: false, created_at: '', updated_at: '' },
+      { id: 3, name: 'Old engine', engine_type: 'libretranslate', enabled: true, unusable: '', provisioned_by: 'deployment', token_id: null, settings: {}, api_url: null, has_api_key: false, created_at: '', updated_at: '' },
     ])
     const user = userEvent.setup()
     renderSection()
 
-    await user.click(await screen.findByTestId('mt-engine-open-3'))
+    expect(await screen.findByTestId('mt-engine-open-3')).toHaveTextContent('LibreTranslate')
+    await user.click(screen.getByTestId('mt-engine-open-3'))
     const form = await screen.findByTestId('mt-engine-form')
     expect(within(form).getByTestId('mt-engine-provider')).toBeDisabled()
+    expect(within(form).getByTestId('mt-engine-provider')).toHaveTextContent('LibreTranslate')
     expect(within(form).getByTestId('mt-engine-name')).toBeEnabled()
   })
 

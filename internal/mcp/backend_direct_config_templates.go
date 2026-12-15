@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
+	"openloc/internal/label"
 	"openloc/internal/ptr"
 	"openloc/internal/settings"
 	"openloc/internal/sliceutil"
@@ -17,12 +19,13 @@ import (
 // created, so an edit to a template never changes an existing
 // project; previews count the projects made from it for context.
 
-func configTemplateSummary(t db.Template) TemplateSummary {
+// configTemplateSummary is a template with its Domain label value.
+func configTemplateSummary(t db.Template, domain string) TemplateSummary {
 	targets := sliceutil.NonNil(t.TargetLanguages)
 	return TemplateSummary{
 		TemplateID: t.ID, Name: t.Name, ProjectName: ptr.Deref(t.ProjectName),
 		SourceLanguage: ptr.Deref(t.SourceLanguage), TargetLanguages: targets,
-		CustomerID: ptr.Deref(t.CustomerID), Domain: ptr.Deref(t.Domain),
+		CustomerID: ptr.Deref(t.CustomerID), Domain: domain,
 	}
 }
 
@@ -43,8 +46,16 @@ func (b *directBackend) ListTemplates(ctx context.Context, in ListTemplatesIn) (
 		out.HasMore = true
 		out.NextCursor = rows[len(rows)-1].ID
 	}
+	ids := make([]int64, len(rows))
+	for i, t := range rows {
+		ids[i] = t.ID
+	}
+	domains, err := label.TemplateSystemValues(ctx, b.q, tenantID, ids, label.DomainKey)
+	if err != nil {
+		return TemplateList{}, err
+	}
 	for _, t := range rows {
-		out.Templates = append(out.Templates, configTemplateSummary(t))
+		out.Templates = append(out.Templates, configTemplateSummary(t, domains[t.ID]))
 	}
 	return out, nil
 }
@@ -82,12 +93,16 @@ func (b *directBackend) templateDetail(ctx context.Context, tenantID int64, t db
 	if err != nil {
 		return TemplateDetail{}, err
 	}
+	domain, err := label.TemplateDomain(ctx, b.q, tenantID, t.ID)
+	if err != nil {
+		return TemplateDetail{}, err
+	}
 	out := TemplateDetail{
-		TemplateSummary: configTemplateSummary(t), FilterProfiles: filters,
+		TemplateSummary: configTemplateSummary(t, domain), FilterProfiles: filters,
 		FuzzyThreshold: p.FuzzyThreshold, MtOnUpload: p.MtOnUpload, TmOnUpload: p.TmOnUpload,
-		AutoComplete: p.AutoComplete, SublanguagePenaltyPct: p.SublanguagePenaltyPct,
+		AutoComplete: p.AutoComplete, TMSaveAutoApproved: p.TmSaveAutoApproved, SublanguagePenaltyPct: p.SublanguagePenaltyPct,
 		LinguistTerms:       p.LinguistTerms,
-		NearExactPenaltyPct: p.NearExactPenaltyPct, QAProfileID: ptr.Deref(p.QaProfileID),
+		NearExactPenaltyPct: p.NearExactPenaltyPct, ReversePenaltyPct: p.ReversePenaltyPct, QAProfileID: ptr.Deref(p.QaProfileID),
 		SegmentationProfileID: ptr.Deref(p.SegmentationProfileID),
 		MTRouterID:            ptr.Deref(p.MtRouterID), MTRouterName: ptr.Deref(settings.MTRouterName(ctx, b.q, tenantID, p.MtRouterID)),
 		WorkflowID: ptr.Deref(p.WorkflowID), WorkflowName: ptr.Deref(settings.WorkflowName(ctx, b.q, tenantID, p.WorkflowID)),
@@ -98,6 +113,9 @@ func (b *directBackend) templateDetail(ctx context.Context, tenantID int64, t db
 	}
 	for _, s := range steps {
 		out.WorkflowSteps = append(out.WorkflowSteps, s.Name)
+	}
+	if out.AnalysisBands, err = analysisbands.ParseOwn(p.AnalysisBands); err != nil {
+		return TemplateDetail{}, err
 	}
 	return out, nil
 }
@@ -116,7 +134,7 @@ func (b *directBackend) CreateTemplate(ctx context.Context, in CreateTemplateIn)
 		ProjectName: ptr.NilIfZero(in.ProjectName), SourceLanguage: ptr.NilIfZero(in.SourceLanguage),
 		TargetLanguages: in.TargetLanguages, CustomerID: ptr.NilIfZero(in.CustomerID), Domain: ptr.NilIfZero(in.Domain),
 		Setup: settings.Setup{
-			AutoComplete: in.AutoComplete, LinguistTerms: in.LinguistTerms, FilterProfileIDs: filters, WorkflowID: ptr.NilIfZero(in.WorkflowID),
+			AutoComplete: in.AutoComplete, TMSaveAutoApproved: in.TMSaveAutoApproved, LinguistTerms: in.LinguistTerms, FilterProfileIDs: filters, WorkflowID: ptr.NilIfZero(in.WorkflowID),
 			MTRouterID: ptr.NilIfZero(in.MTRouterID), QaProfileID: ptr.NilIfZero(in.QAProfileID),
 			TMProfileID: ptr.NilIfZero(in.TMProfileID), SegmentationProfileID: ptr.NilIfZero(in.SegmentationProfileID),
 		},
@@ -148,16 +166,24 @@ func configNullableID(id *int64) tmpl.NullableID {
 	return tmpl.NullableID{Set: true, ID: ptr.NilIfZero(*id)}
 }
 
-func (in UpdateTemplateIn) service(filters map[string]*int64) tmpl.UpdateInput {
+// service is the edit as the template service takes it; the preview and the
+// update build it the same way, so the preview refuses what the update would.
+func (in UpdateTemplateIn) service(filters map[string]*int64) (tmpl.UpdateInput, error) {
+	bands, err := analysisBandsPatch(in.AnalysisBands, in.AnalysisBandsFollow)
+	if err != nil {
+		return tmpl.UpdateInput{}, err
+	}
 	return tmpl.UpdateInput{
 		Name: in.Name, MtOnUpload: in.MtOnUpload, TmOnUpload: in.TmOnUpload, AutoComplete: in.AutoComplete,
-		FilterProfiles: filters, LinguistTerms: in.LinguistTerms, FuzzyThreshold: in.FuzzyThreshold, SublanguagePenaltyPct: in.SublanguagePenaltyPct,
-		NearExactPenaltyPct: in.NearExactPenaltyPct, QAProfile: configNullableID(in.QAProfileID),
+		TMSaveAutoApproved: in.TMSaveAutoApproved,
+		FilterProfiles:     filters, LinguistTerms: in.LinguistTerms, FuzzyThreshold: in.FuzzyThreshold, SublanguagePenaltyPct: in.SublanguagePenaltyPct,
+		NearExactPenaltyPct: in.NearExactPenaltyPct, ReversePenaltyPct: in.ReversePenaltyPct, QAProfile: configNullableID(in.QAProfileID),
 		MTRouter: configNullableID(in.MTRouterID), LinkTMProfile: in.TMProfileID, Customer: configNullableID(in.CustomerID),
 		SegmentationProfile: in.SegmentationProfileID,
 		ProjectName:         in.ProjectName, Domain: in.Domain,
 		SourceLanguage: in.SourceLanguage, TargetLanguages: in.TargetLanguages,
-	}
+		AnalysisBands: bands,
+	}, nil
 }
 
 // templateEffects says who a template change reaches: only projects created
@@ -182,7 +208,11 @@ func (b *directBackend) PreviewUpdateTemplate(ctx context.Context, in UpdateTemp
 	if err != nil {
 		return Preview{}, configErr(err)
 	}
-	plan, err := tmpl.PlanUpdate(ctx, b.q, tenantID, in.TemplateID, in.service(filters))
+	update, err := in.service(filters)
+	if err != nil {
+		return Preview{}, err
+	}
+	plan, err := tmpl.PlanUpdate(ctx, b.q, tenantID, in.TemplateID, update)
 	if err != nil {
 		return Preview{}, configErr(err)
 	}
@@ -208,7 +238,11 @@ func (b *directBackend) UpdateTemplate(ctx context.Context, in UpdateTemplateIn)
 	if err != nil {
 		return TemplateDetail{}, configErr(err)
 	}
-	t, profile, err := tmpl.Update(ctx, b.q, b.pool, tenantID, in.TemplateID, in.service(filters))
+	update, err := in.service(filters)
+	if err != nil {
+		return TemplateDetail{}, err
+	}
+	t, profile, err := tmpl.Update(ctx, b.q, b.pool, tenantID, in.TemplateID, update)
 	if err != nil {
 		return TemplateDetail{}, configErr(err)
 	}

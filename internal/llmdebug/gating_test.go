@@ -78,9 +78,10 @@ func (discardObjectStore) Put(context.Context, string, io.Reader) error { return
 // TestDebugRoute_ProdReaderIsPlatformOwnerOnly covers the production feed, which
 // reads persisted objects instead of a ring.
 //
-// Pins that the feed, which shows every org's segment text because an Entry
-// has no tenant_id, is reachable ONLY by a configured platform operator — never
-// by a tenant owner or admin, however privileged they are inside their own org.
+// Pins that the feed, which shows every org's segment text, is reachable ONLY
+// by a configured platform operator — never by a tenant owner or admin,
+// however privileged they are inside their own org — except on a
+// DEV_AUTO_LOGIN server.
 func TestDebugRoute_ProdReaderIsPlatformOwnerOnly(t *testing.T) {
 	pool, queries, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -94,7 +95,7 @@ func TestDebugRoute_ProdReaderIsPlatformOwnerOnly(t *testing.T) {
 		BaseURL:   "http://localhost:5173",
 		// testutil.RegisterUser derives the email from the prefix.
 		PlatformAdminEmails: []string{"llmdebug-operator@test.com"},
-		LLMDebugReader:      llmdebug.NewReader(emptyReaderStore{}, ""),
+		LLMDebugReader:      llmdebug.NewReader(emptyReaderStore{}, "", 0),
 	}
 	router := api.NewRouter(deps)
 
@@ -114,6 +115,14 @@ func TestDebugRoute_ProdReaderIsPlatformOwnerOnly(t *testing.T) {
 	rec = testutil.DoRequest(t, router, http.MethodGet, "/api/debug/llm/calls", nil, operatorID, operatorTenant)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("platform operator: want 200, got %d — body: %s", rec.Code, rec.Body)
+	}
+
+	// A dev server opens the persisted feed to members, like the ring.
+	devDeps := deps
+	devDeps.DevAutoLogin = true
+	rec = testutil.DoRequest(t, api.NewRouter(devDeps), http.MethodGet, "/api/debug/llm/calls", nil, tenantOwnerID, tenantID)
+	if rec.Code != http.StatusOK {
+		t.Errorf("dev server, member: want 200, got %d", rec.Code)
 	}
 
 	// With no reader configured the path is absent even for an operator, so

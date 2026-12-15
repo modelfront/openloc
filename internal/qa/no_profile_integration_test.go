@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegration_QA_ProjectWithoutProfile pins how a job behaves when its
@@ -17,7 +18,7 @@ import (
 func TestIntegration_QA_ProjectWithoutProfile(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	user, tenant := testutil.RegisterUser(t, db.New(pool), "qanoprof")
 
 	rec := testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{

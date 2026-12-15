@@ -6,6 +6,7 @@ package autostep
 import (
 	"context"
 
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
@@ -31,13 +32,14 @@ func RecordMTMissing(ctx context.Context, q db.Querier, jobID int64, reason pipe
 	}
 }
 
-// Complete advances the job when its active step is an automated step of
+// CompleteIn advances the job when its active step is an automated step of
 // stepType, recording details on the workflow.step_auto_completed event. When
 // that was the workflow's last step there is no person left to complete the
 // job, so it completes here too. Best-effort: the step's output is already
 // written, so a failure leaves the step in_progress for a manager to complete
-// by hand.
-func Complete(ctx context.Context, q db.Querier, wf *workflow.Service, tenantID, jobID int64, stepType string, actor *int64, details map[string]any) {
+// by hand. pool runs the project's auto-complete rule once the job completes;
+// nil skips it.
+func CompleteIn(ctx context.Context, q db.Querier, pool database.TxBeginner, wf *workflow.Service, tenantID, jobID int64, stepType string, actor *int64, details map[string]any) {
 	if wf == nil || q == nil {
 		return
 	}
@@ -61,7 +63,7 @@ func Complete(ctx context.Context, q db.Querier, wf *workflow.Service, tenantID,
 	logging.Info(ctx, "automated step auto-completed", stepType+"-step-auto-completed",
 		logging.JobID(jobID), logging.WorkflowStep(active.StepName))
 	if adv.WorkflowCompleted {
-		completeJob(ctx, q, tenantID, jobID, stepType)
+		completeJob(ctx, q, pool, tenantID, jobID, stepType)
 	}
 }
 
@@ -69,7 +71,7 @@ func Complete(ctx context.Context, q db.Querier, wf *workflow.Service, tenantID,
 // auto-complete rule. No TM write-back: an automated step's output is
 // auto-approved and must not be sent to TM — AdvanceJob skips it on the auto
 // path.
-func completeJob(ctx context.Context, q db.Querier, tenantID, jobID int64, stepType string) {
+func completeJob(ctx context.Context, q db.Querier, pool database.TxBeginner, tenantID, jobID int64, stepType string) {
 	if err := q.UpdateJobStatus(ctx, db.UpdateJobStatusParams{
 		ID: jobID, Status: "completed", CurrentStep: "workflow complete",
 	}); err != nil {
@@ -93,5 +95,5 @@ func completeJob(ctx context.Context, q db.Querier, tenantID, jobID int64, stepT
 		JobID:     &jID,
 		Details:   map[string]any{"file_name": file.Name, "target_language": job.TargetLanguage},
 	})
-	project.Reevaluate(ctx, q, tenantID, file.ProjectID)
+	project.Reevaluate(ctx, pool, tenantID, file.ProjectID)
 }

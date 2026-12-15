@@ -1,4 +1,4 @@
-import { authHeaders, createIsolatedCATJob, expect, login, seedDrafts, segmentEditor, sessionAs, test } from "./helpers";
+import { authHeaders, createIsolatedCATJob, expect, login, seedDrafts, segmentEditor, sessionAs, test, deleteProjectForGood } from "./helpers";
 
 // The toolbar Clear (whole job) stays in place when nothing can be cleared:
 // disabled, with the reason on hover. It turns live again as soon as a draft
@@ -16,7 +16,7 @@ test.describe("CAT editor toolbar Clear", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 

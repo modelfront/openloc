@@ -38,6 +38,9 @@ func (failingQueries) ListEditorRefSources(context.Context, db.ListEditorRefSour
 func (failingQueries) CountEditorComments(context.Context, db.CountEditorCommentsParams) ([]db.CountEditorCommentsRow, error) {
 	return nil, errDB
 }
+func (failingQueries) ListEditorEdits(context.Context, db.ListEditorEditsParams) ([]db.ListEditorEditsRow, error) {
+	return nil, errDB
+}
 func (failingQueries) ListEditorWordCandidates(context.Context, db.ListEditorWordCandidatesParams) ([]db.ListEditorWordCandidatesRow, error) {
 	return nil, errDB
 }
@@ -53,6 +56,7 @@ func TestEditorQueryErrorsReachTheRequestLog(t *testing.T) {
 		"refs":               h.HandleRefs,
 		"word?word=a":        h.HandleWordCandidates,
 		"comment-counts":     h.HandleCommentCounts,
+		"edits":              h.HandleEdits,
 		"fuzzy?segment_id=1": h.HandleFuzzy,
 	} {
 		t.Run(path, func(t *testing.T) {

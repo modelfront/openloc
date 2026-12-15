@@ -1,24 +1,29 @@
 // DownloadMenu — the one download affordance in the app.
 //
-// Mounted in three places, all with the same three choices:
+// Mounted in three places, all with the same five choices:
 //   - the bulk-action bar (acts on the checkbox selection)
 //   - each file row on the Files tab (acts on that file's jobs — discoverable
 //     without selecting anything first), as an icon like the row's other actions
 //   - the CAT editor toolbar (acts on the open job)
 //
+// A view task's selection bar (ViewTaskActionsBar) offers its bilingual
+// choices only, from DOWNLOAD_OPTIONS: a task holds some segments of its
+// files, never a whole deliverable or upload.
+//
 // Eligibility: the deliverable
-// needs at least one approved/auto-approved segment, the bilingual XLIFF only
-// needs segments to exist (its whole point is handing untranslated rows to an
-// external translator). The source file is always available.
+// needs at least one translated segment; the bilingual XLIFF and SDLXLIFF and
+// the Word and Excel review files only need segments to exist (their whole
+// point is handing rows to someone outside OpenLoc). The source file is
+// always available.
 //
 // Transport is decided in api/download.ts: one item → the single-item GET
 // (linguist-reachable), several → one ZIP from the manager-gated project
 // endpoint. That's why the editor's menu works for vendors.
 
 import type { ComponentProps } from 'react'
-import { FileCheck2, FileText, Languages, type LucideIcon } from 'lucide-react'
+import { FileCheck2, FileCode, FilePenLine, FileSpreadsheet, FileText, Languages, type LucideIcon } from 'lucide-react'
 
-import { downloadFiles, type DownloadKind, type Job } from '../../api'
+import { downloadFiles, isReviewFormat, type DownloadKind, type Job } from '../../api'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import type { Button } from '../ui/button'
 import { DownloadOptionsMenu } from '../ui/download-options-menu'
@@ -49,6 +54,12 @@ interface Props {
 const hasDeliverable = (j: Job) => j.counts.total - j.counts.untranslated > 0
 /** A job with segments at all — enough for a bilingual hand-off. */
 const hasSegments = (j: Job) => j.counts.total > 0
+/** The downloads that carry chosen segments: a filtered view task has these only. */
+export type BilingualDownloadKind = 'xliff' | 'sdlxliff' | 'review_docx' | 'review_xlsx'
+
+/** The kinds that hand the segments to someone outside OpenLoc. */
+export const isBilingualDownload = (kind: DownloadKind): kind is BilingualDownloadKind =>
+  kind === 'xliff' || kind === 'sdlxliff' || isReviewFormat(kind)
 /** The files a translated-file download returns: one per job, except a
  *  multilingual workbook, whose languages come back together in one file. */
 function deliverableCount(jobs: Job[]): number {
@@ -74,24 +85,27 @@ export function DownloadMenu({
   const download = useMutationWithToast<DownloadKind, DownloadKind>({
     mutationFn: async (kind) => {
       await downloadFiles(projectId, kind, {
-        jobIds: (kind === 'xliff' ? bilingualJobs : deliverableJobs).map(j => j.id),
+        jobIds: (isBilingualDownload(kind) ? bilingualJobs : deliverableJobs).map(j => j.id),
         fileIds: uniqueFileIds,
       })
       return kind
     },
-    successMessage: (kind) => `${OPTIONS.find(o => o.kind === kind)!.label} downloaded`,
+    successMessage: (kind) => `${DOWNLOAD_OPTIONS.find(o => o.kind === kind)!.label} downloaded`,
     errorMessage: 'Download failed',
   })
 
   const counts: Record<DownloadKind, number> = {
     source: deliverableCount(deliverableJobs),
     xliff: bilingualJobs.length,
+    sdlxliff: bilingualJobs.length,
+    review_docx: bilingualJobs.length,
+    review_xlsx: bilingualJobs.length,
     original: uniqueFileIds.length,
   }
 
   return (
     <DownloadOptionsMenu
-      options={OPTIONS.map(opt => {
+      options={DOWNLOAD_OPTIONS.map(opt => {
         const n = counts[opt.kind]
         return {
           id: opt.kind,
@@ -115,7 +129,7 @@ export function DownloadMenu({
   )
 }
 
-interface DownloadKindOption {
+export interface DownloadKindOption {
   kind: DownloadKind
   label: string
   pluralLabel: string
@@ -128,7 +142,7 @@ interface DownloadKindOption {
   icon: LucideIcon
 }
 
-const OPTIONS: DownloadKindOption[] = [
+export const DOWNLOAD_OPTIONS: DownloadKindOption[] = [
   {
     kind: 'source',
     label: 'Translated file',
@@ -144,6 +158,30 @@ const OPTIONS: DownloadKindOption[] = [
     hint: 'For other CAT tools',
     emptyHint: 'No segments to export',
     icon: Languages,
+  },
+  {
+    kind: 'sdlxliff',
+    label: 'Bilingual SDLXLIFF',
+    pluralLabel: 'Bilingual SDLXLIFFs',
+    hint: 'For Trados',
+    emptyHint: 'No segments to export',
+    icon: FileCode,
+  },
+  {
+    kind: 'review_docx',
+    label: 'Review file (Word)',
+    pluralLabel: 'Review files (Word)',
+    hint: 'For a reviewer without a CAT tool',
+    emptyHint: 'No segments to export',
+    icon: FilePenLine,
+  },
+  {
+    kind: 'review_xlsx',
+    label: 'Review file (Excel)',
+    pluralLabel: 'Review files (Excel)',
+    hint: 'For a reviewer who works in Excel',
+    emptyHint: 'No segments to export',
+    icon: FileSpreadsheet,
   },
   {
     kind: 'original',

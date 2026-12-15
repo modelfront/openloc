@@ -34,6 +34,9 @@ export interface BulkRunArgs<T> {
   /** What happened to each item, for the toast: 'done' (default), or 'queued'
    *  for an action that only schedules work. */
   outcome?: 'done' | 'queued'
+  /** How many units one item counts for in the toast, for a worker that sends
+   *  several units in one request (default 1). */
+  size?: (item: T) => number
 }
 
 export function useBulkJobActions(projectId: number) {
@@ -45,7 +48,6 @@ export function useBulkJobActions(projectId: number) {
     // also surface on the Tasks pages, so refresh those too.
     queryClient.invalidateQueries({ queryKey: queryKeys.jobs.byProject(projectId) })
     queryClient.invalidateQueries({ queryKey: queryKeys.files.byProject(projectId) })
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectAnalysis.v2(projectId) })
     queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all })
     // Complete step chains into /complete on a job's final step, and Delete
     // removes jobs outright — either can leave auto-complete holding a new
@@ -53,7 +55,7 @@ export function useBulkJobActions(projectId: number) {
     invalidateProjectStatus(queryClient, projectId)
   }
 
-  async function run<T>({ actionKey, label, items, worker, skipped, unit = 'job', outcome = 'done' }: BulkRunArgs<T>): Promise<void> {
+  async function run<T>({ actionKey, label, items, worker, skipped, unit = 'job', outcome = 'done', size = () => 1 }: BulkRunArgs<T>): Promise<void> {
     if (items.length === 0) {
       // Nothing eligible — tell the user why rather than silently no-op.
       toast.info(
@@ -68,8 +70,9 @@ export function useBulkJobActions(projectId: number) {
     try {
       const results = await mapWithConcurrency(items, CONCURRENCY, worker)
       const failedResults = results.filter(r => !r.ok)
-      const ok = results.length - failedResults.length
-      const failed = failedResults.length
+      const count = (rs: typeof results) => rs.reduce((n, r) => n + size(r.item), 0)
+      const failed = count(failedResults)
+      const ok = count(results) - failed
 
       // Surface the shared backend reason (e.g. "No MT engine configured …
       // settings") instead of a generic "failed for all N" that says nothing.

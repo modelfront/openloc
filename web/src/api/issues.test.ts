@@ -4,9 +4,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createIssue } from './issues'
 
 // The form field names the server reads the assistant's check from, shared
-// with internal/chat/confirm_integration_test.go.
+// with internal/tracker/routes_integration_test.go and internal/chat/confirm_integration_test.go.
 const names: { result: string; note: string; token: string } = JSON.parse(
-  readFileSync(join(__dirname, '../../../internal/issues/testdata/report_form_check.json'), 'utf8'),
+  readFileSync(join(__dirname, '../../../internal/tracker/testdata/report_form_check.json'), 'utf8'),
 )
 
 afterEach(() => vi.unstubAllGlobals())
@@ -20,7 +20,7 @@ describe('createIssue', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await createIssue({
-      kind: 'bug', severity: 'major', area: 'editor', title: 'Editor stops at 100',
+      kind: 'bug', severity: 'major', priority: 'high', areas: ['editor', 'qa'], title: 'Editor stops at 100',
       description: 'The editor lists 100 of 120 segments.', context: { path: '/projects/1' },
       verification: { result: 'verified', note: 'Job 9 has 120 segments.', token: 'id.123.mac' },
     })
@@ -29,5 +29,7 @@ describe('createIssue', () => {
     expect(body.get(names.result)).toBe('verified')
     expect(body.get(names.note)).toBe('Job 9 has 120 segments.')
     expect(body.get(names.token)).toBe('id.123.mac')
+    expect(body.getAll('areas')).toEqual(['editor', 'qa'])
+    expect(body.get('reported_priority')).toBe('high')
   })
 })

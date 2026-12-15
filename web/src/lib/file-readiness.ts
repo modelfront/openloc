@@ -7,6 +7,7 @@
 //   no_mt       a language's pre-translation found no MT engine for it
 //   ready       every language finished its workflow: downloadable
 //   stopped     a language's run was stopped before it finished
+//   waiting     a language's run waits for the next day's allowance of the plan
 //   in_progress anything else — people are working
 //
 // Filters live in the URL: `q` (shared with the Tasks tab — a file name
@@ -14,10 +15,10 @@
 
 import type { Job } from '../api'
 import type { ChipColor } from '@/components/ui/chip'
-import { isPipelineRunning } from './project-logic'
+import { isPipelineRunning, isWaitingForAllowance } from './project-logic'
 import { TASK_STATE_DISPLAY } from './task-matrix'
 
-export const FILE_READINESS = ['processing', 'in_progress', 'no_mt', 'stopped', 'ready', 'failed'] as const
+export const FILE_READINESS = ['processing', 'in_progress', 'no_mt', 'waiting', 'stopped', 'ready', 'failed'] as const
 export type FileReadiness = (typeof FILE_READINESS)[number]
 
 export const FILE_READINESS_DISPLAY = {
@@ -27,9 +28,16 @@ export const FILE_READINESS_DISPLAY = {
   // Nothing moves until someone starts the run again, so it reads like a
   // task that has not started.
   stopped: { label: 'Stopped', color: TASK_STATE_DISPLAY.not_started.color, hint: 'A run was stopped before it finished; start it again to go on' },
+  waiting: { label: 'Waiting', color: TASK_STATE_DISPLAY.not_started.color, hint: "Today's allowance of the plan is used; the run goes on by itself tomorrow (UTC)" },
   ready: { label: 'Ready', color: 'green', hint: 'Every target language has finished its workflow' },
   failed: { label: 'Failed', color: 'red', hint: 'A target language failed to process' },
 } as const satisfies Record<FileReadiness, { label: string; color: ChipColor; hint: string }>
+
+/** The hint of readiness r; in a test organization a run waits for the next month. */
+export function readinessHint(r: FileReadiness, testOrg: boolean): string {
+  if (r === 'waiting' && testOrg) return "The test organization's words of this month are used; the run goes on by itself next month (UTC)"
+  return FILE_READINESS_DISPLAY[r].hint
+}
 
 export function jobReadiness(job: Job): FileReadiness {
   if (job.pipeline_status === 'failed') return 'failed'
@@ -39,6 +47,7 @@ export function jobReadiness(job: Job): FileReadiness {
   if (step?.is_last_step && step.status === 'completed') return 'ready'
   // A finished job is ready whether or not it was machine translated.
   if (job.mt_skip_reason) return 'no_mt'
+  if (isWaitingForAllowance(job)) return 'waiting'
   if (job.pipeline_status === 'stopped') return 'stopped'
   return 'in_progress'
 }
@@ -63,6 +72,7 @@ function fileReadiness(states: FileReadiness[]): FileReadiness {
   if (states.includes('processing')) return 'processing'
   if (states.includes('no_mt')) return 'no_mt'
   if (states.length > 0 && states.every(s => s === 'ready')) return 'ready'
+  if (states.includes('waiting')) return 'waiting'
   if (states.includes('stopped')) return 'stopped'
   return 'in_progress'
 }
@@ -74,7 +84,7 @@ export function summarizeFiles(jobs: Job[]): FileSummary[] {
 
   return [...byFile.entries()].map(([fileId, fileJobs]) => {
     const first = fileJobs[0]
-    const languages: FileSummary['languages'] = { processing: [], in_progress: [], no_mt: [], stopped: [], ready: [], failed: [] }
+    const languages: FileSummary['languages'] = { processing: [], in_progress: [], no_mt: [], waiting: [], stopped: [], ready: [], failed: [] }
     for (const j of fileJobs) {
       const r = jobReadiness(j)
       languages[r].push(j.target_language)
@@ -95,6 +105,11 @@ export function summarizeFiles(jobs: Job[]): FileSummary[] {
       languageCount: fileJobs.length,
     }
   })
+}
+
+/** The file's target languages, each once, sorted. */
+export function fileTargetLanguages(file: Pick<FileSummary, 'jobs'>): string[] {
+  return [...new Set(file.jobs.map(j => j.target_language))].sort()
 }
 
 // --- Filters (URL) -----------------------------------------------------------

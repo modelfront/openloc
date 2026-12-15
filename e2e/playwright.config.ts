@@ -1,9 +1,9 @@
 import { defineConfig } from "@playwright/test";
 import { STORAGE_STATE } from "./global-setup";
 
-// Optional cross-machine sharding (mirrors playwright.journeys.config.ts). CI
-// (two nodes for the `e2e` job) exports
-// PW_SHARD="<current>/<total>" per node; Playwright splits the spec FILES across
+// Optional cross-machine sharding (mirrors playwright.journeys.config.ts). A CI
+// job that runs on more than one node (the `e2e` job runs on one by default)
+// exports PW_SHARD="<current>/<total>" per node; Playwright splits the spec FILES across
 // shards. Unset locally → whole suite runs unsharded. Safe to shard because the
 // page-level tests already run fullyParallel on a shared DB (so they're
 // order-independent), and each CI shard boots its own freshly-seeded DB.
@@ -36,7 +36,7 @@ export default defineConfig({
   // uploads a file and enqueues pre-translate on the shared asynq pipeline;
   // more workers starve it and jobs wait >30s for pipeline_status to settle.
   // A CI machine also shares its cores with the backend, Vite and Postgres:
-  // 4 vCPUs get 2 workers, a 2-vCPU runner 1.
+  // 8 vCPUs get 4 workers, 4 vCPUs 2, a 2-vCPU runner 1.
   workers: process.env.CI ? "50%" : 4,
   fullyParallel: true,
   use: {

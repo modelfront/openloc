@@ -199,92 +199,6 @@ func TestIntegrationMCPAttachFileAndFileTools(t *testing.T) {
 	}
 }
 
-func TestIntegrationMCPReimportXLIFF(t *testing.T) {
-	store := file.NewMemoryStore()
-	f := newFixtureWithStore(t, store)
-	ctx := context.Background()
-	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
-
-	var attached struct {
-		File fileOut `json:"file"`
-	}
-	if isErr, text := callTool(t, s, "openloc_attach_uploaded_file", map[string]any{
-		"project_id": f.projectA.ID, "upload_id": stageUpload(t, f, store, f.tenantA.ID, f.ownerA.ID, "doc.txt", []byte("Hello world\nGood night\n")),
-	}, &attached); isErr {
-		t.Fatalf("attach: %s", text)
-	}
-	fid := attached.File.ID
-	var key string
-	if err := f.pool.QueryRow(ctx, `SELECT segment_key FROM segments WHERE file_id = $1 ORDER BY position LIMIT 1`, fid).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	xliff := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
-  <file original="doc.txt" source-language="en" target-language="de" datatype="plaintext">
-    <body>
-      <trans-unit id=%q><source>Hello world</source><target>Hallo Welt</target></trans-unit>
-    </body>
-  </file>
-</xliff>`, key)
-	upload := stageUpload(t, f, store, f.tenantA.ID, f.ownerA.ID, "doc_de.xlf", []byte(xliff))
-	target := func() string {
-		var text *string
-		if err := f.pool.QueryRow(ctx, `
-			SELECT t.active_text FROM translations t JOIN segments s ON s.id = t.segment_id
-			WHERE s.file_id = $1 AND s.segment_key = $2 AND t.target_language = 'de'`, fid, key).Scan(&text); err != nil {
-			t.Fatal(err)
-		}
-		if text == nil {
-			return ""
-		}
-		return *text
-	}
-	args := map[string]any{"file_id": fid, "target_language": "de", "upload_id": upload}
-
-	var g guardedOut
-	if isErr, text := callTool(t, s, "openloc_reimport_xliff", args, &g); isErr {
-		t.Fatalf("reimport preview: %s", text)
-	}
-	if g.Preview == nil || !strings.Contains(g.Preview.Summary, "1 segment changes") {
-		t.Fatalf("preview should count the change: %+v", g.Preview)
-	}
-	if got := target(); got != "" {
-		t.Fatalf("the preview wrote a translation: %q", got)
-	}
-	var res struct {
-		Applied bool `json:"applied"`
-		Updated int  `json:"updated"`
-	}
-	if isErr, text := confirmedCall(t, s, "openloc_reimport_xliff", args, &res); isErr {
-		t.Fatalf("reimport confirm: %s", text)
-	}
-	if !res.Applied || res.Updated != 1 || target() != "Hallo Welt" {
-		t.Fatalf("reimport not applied: %+v, target %q", res, target())
-	}
-
-	// Wrong language, a project manager, an unassigned linguist, another tenant.
-	if isErr, text := callTool(t, s, "openloc_reimport_xliff", map[string]any{"file_id": fid, "target_language": "fr", "upload_id": upload}, nil); !isErr || !strings.Contains(text, "not in the project") {
-		t.Errorf("a language outside the project previewed: %v %s", isErr, text)
-	}
-	pm := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, "pm@test.com", "pass", "project_manager")
-	pmUpload := stageUpload(t, f, store, f.tenantA.ID, pm.ID, "doc_de.xlf", []byte(xliff))
-	if isErr, text := callTool(t, connect(t, f.url, writeToken(t, f, f.tenantA.ID, pm.ID)), "openloc_reimport_xliff",
-		map[string]any{"file_id": fid, "target_language": "de", "upload_id": pmUpload}, nil); isErr {
-		t.Errorf("a project manager could not preview an import: %s", text)
-	}
-	lingUpload := stageUpload(t, f, store, f.tenantA.ID, f.linguistA.ID, "doc_de.xlf", []byte(xliff))
-	if isErr, text := callTool(t, connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.linguistA.ID)), "openloc_reimport_xliff",
-		map[string]any{"file_id": fid, "target_language": "de", "upload_id": lingUpload}, nil); !isErr || !strings.Contains(text, "not assigned") {
-		t.Errorf("a linguist previewed an import into a task not assigned to them: %v %s", isErr, text)
-	}
-	fileB := seedJobWithSegments(t, f.q, f.projectB.ID, "b.txt", "fr", []string{"x"}).FileID
-	if isErr, text := callTool(t, s, "openloc_reimport_xliff", map[string]any{"file_id": fileB, "target_language": "fr", "upload_id": upload}, nil); !isErr {
-		t.Error("previewed a re-import into tenant B's file")
-	} else {
-		assertOpaqueNotFound(t, text)
-	}
-}
-
 func TestIntegrationMCPLabelTools(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -483,6 +397,20 @@ func TestIntegrationMCPUploadTextFile(t *testing.T) {
 	}
 	if !newJob {
 		t.Fatalf("no de job for the uploaded file: %+v", jobs)
+	}
+
+	// An SVG drawing is text too.
+	var svg struct {
+		File fileOut `json:"file"`
+	}
+	if isErr, text := callTool(t, s, "openloc_upload_text_file", map[string]any{
+		"project_id": f.projectA.ID, "filename": "sticker.svg",
+		"content": `<svg xmlns="http://www.w3.org/2000/svg"><text x="1" y="2">Energy saving window</text></svg>`,
+	}, &svg); isErr {
+		t.Fatalf("upload_text_file svg: %s", text)
+	}
+	if svg.File.Format != "svg" || svg.File.SegmentCount != 1 {
+		t.Fatalf("svg upload result: %+v", svg.File)
 	}
 
 	refused := []struct {

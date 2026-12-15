@@ -8,9 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/assignlimit"
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
@@ -30,6 +33,9 @@ type Service struct {
 	tx         pipeline.TxRunner
 	onEvent    OnEventFunc
 	aiEnqueuer AIStepEnqueuer
+	// The filtered views' background work (view_jobs.go).
+	viewQueue ViewQueue
+	jobCloser JobCloser
 }
 
 // NewService builds a Service. tx runs each step transition in one
@@ -47,13 +53,23 @@ func (s *Service) WithAIStep(enq AIStepEnqueuer) *Service {
 	return s
 }
 
+// noticesInFlight counts the sends AsyncNotifier started and has not finished.
+var noticesInFlight atomic.Int64
+
+// NoticesInFlight reports how many sends AsyncNotifier started and has not
+// finished, so a test can wait for them before it counts a notice that must
+// not arrive.
+func NoticesInFlight() int64 { return noticesInFlight.Load() }
+
 // AsyncNotifier adapts a notification sender into an OnEventFunc that runs
 // the send on a detached goroutine, so a slow or panicking sender can never
 // stall a request or a worker task.
 func AsyncNotifier(send func(context.Context, notification.Event) error) OnEventFunc {
 	return func(ctx context.Context, event notification.Event) {
 		bgCtx := context.WithoutCancel(ctx)
+		noticesInFlight.Add(1)
 		go func() {
+			defer noticesInFlight.Add(-1)
 			defer func() {
 				if rec := recover(); rec != nil {
 					logging.Error(bgCtx, fmt.Errorf("%v", rec), "notification send panicked", "workflow-notify-panic")
@@ -76,6 +92,10 @@ type AdvanceResult struct {
 	NextAssignmentID int64
 	NextStep         *db.WorkflowStep
 	NextAssignee     *int64
+	// HandedIn is true when a vendor's member handed the step in to the
+	// vendor's managers instead of completing it: the step is still in
+	// progress for the client.
+	HandedIn bool
 }
 
 // flushUnrecordedText records the text a step hands over that history never
@@ -140,6 +160,15 @@ func (s *Service) flushUnrecordedText(ctx context.Context, jobID, stepAssignment
 // (outcome counts). The caller has already verified the
 // job's tenant and, for a human advance, the caller's right to complete it.
 func (s *Service) AdvanceJob(ctx context.Context, tenantID, jobID int64, active db.GetActiveStepForJobRow, actor *int64, note *string, auto bool, autoDetails map[string]any) (AdvanceResult, error) {
+	return s.advanceJob(ctx, tenantID, jobID, active, actor, note, auto, autoDetails, nil, false, 0)
+}
+
+// advanceJob is AdvanceJob for a step its vendor delivers: with shareVendor,
+// that vendor's open internal comment threads of the job are shared with the
+// client as the step completes, or not at all. personsStep is a person's
+// Complete step, which never completes a task joined in a filtered view (the
+// view's tasks do); the view's own advance passes false.
+func (s *Service) advanceJob(ctx context.Context, tenantID, jobID int64, active db.GetActiveStepForJobRow, actor *int64, note *string, auto bool, autoDetails map[string]any, shareVendor *int64, personsStep bool, viewID int64) (AdvanceResult, error) {
 	if !auto {
 		s.flushUnrecordedText(ctx, jobID, active.ID)
 	}
@@ -156,12 +185,19 @@ func (s *Service) AdvanceJob(ctx context.Context, tenantID, jobID int64, active 
 		next      db.GetNextStepAssignmentRow
 		nextStep  db.WorkflowStep
 		assignee  *int64
+		vendor    *int64
 		completed bool
 	)
 	// A deadlock victim runs again: the body resets what it sets.
 	err := database.RetryConflicts(ctx, "step-advance-conflict-retried", func() error {
-		dismissed, next, nextStep, assignee, completed = nil, db.GetNextStepAssignmentRow{}, db.WorkflowStep{}, nil, false
+		dismissed, next, nextStep, assignee, vendor, completed = nil, db.GetNextStepAssignmentRow{}, db.WorkflowStep{}, nil, nil, false
 		return s.tx.InTx(ctx, func(q db.Querier) error {
+			// Before any task row: wait for a disable of the next step's
+			// vendor running now, so the check below reads its result.
+			lockedVendor, lockErr := lockNextVendor(ctx, q, active.ID)
+			if lockErr != nil {
+				return lockErr
+			}
 			if _, err := q.LockJobForTaskEdit(ctx, db.LockJobForTaskEditParams{JobID: jobID, TenantID: tenantID}); err != nil {
 				return fmt.Errorf("lock job: %w", err)
 			}
@@ -177,11 +213,41 @@ func (s *Service) AdvanceJob(ctx context.Context, tenantID, jobID int64, active 
 					return ErrStepChanged
 				}
 			}
+			// A view moving the job on: the view is still ready, and is
+			// marked done under its lock, so a cancel and this advance take
+			// turns.
+			if viewID != 0 {
+				if _, err := q.MarkTaskViewDone(ctx, viewID); errors.Is(err, pgx.ErrNoRows) {
+					return errViewNotAdvancing
+				} else if err != nil {
+					return fmt.Errorf("mark view done: %w", err)
+				}
+			}
+			// Under the job's lock: a view created since the caller looked
+			// has joined the task.
+			if personsStep {
+				inView, viewErr := q.IsTaskInView(ctx, active.ID)
+				if viewErr != nil {
+					return fmt.Errorf("check view: %w", viewErr)
+				}
+				if inView {
+					return errViewInitialTask
+				}
+			}
 			if err := stepround.Close(ctx, q, active.ID, stepround.Completed); err != nil {
 				return err
 			}
 			if err := q.CompleteStepAssignment(ctx, active.ID); err != nil {
 				return fmt.Errorf("complete step: %w", err)
+			}
+			// A split task completes with every part still open.
+			if err := q.CompleteOpenTaskParts(ctx, db.CompleteOpenTaskPartsParams{TaskID: active.ID, By: actor}); err != nil {
+				return fmt.Errorf("complete parts: %w", err)
+			}
+			if shareVendor != nil {
+				if _, err := q.ShareVendorThreadsOfJob(ctx, db.ShareVendorThreadsOfJobParams{JobID: jobID, VendorTenantID: *shareVendor}); err != nil {
+					return fmt.Errorf("share the vendor's comment threads: %w", err)
+				}
 			}
 			var err error
 			if dismissed, err = DismissFailure(ctx, q, jobID); err != nil {
@@ -202,20 +268,77 @@ func (s *Service) AdvanceJob(ctx context.Context, tenantID, jobID int64, active 
 				return fmt.Errorf("get next workflow step: %w", err)
 			}
 			// An automated step has no person on it. Anything else keeps the
-			// person a manager put on it, and takes the blueprint's default
-			// assignee only when it has none.
+			// person or vendor a manager put on it, and takes the blueprint's
+			// default (a person or a vendor's queue) only when it has neither.
+			setAssignee := false
 			if !stepdef.IsAutomated(nextStep.StepType) {
-				assignee = next.AssignedTo
-				if assignee == nil {
+				assignee, vendor = next.AssignedTo, next.VendorTenantID
+				// A step its vendor declined waits for the client to assign it.
+				// A split task's parts have the people; it takes no default.
+				if assignee == nil && vendor == nil && next.VendorAnswer == nil && !next.Split {
 					def, err := q.GetDefaultAssigneeForStep(ctx, next.ID)
 					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 						return fmt.Errorf("get default assignee: %w", err)
 					}
-					assignee = def
+					assignee, vendor = def.DefaultAssignee, def.DefaultVendorTenantID
+					setAssignee = assignee != nil || vendor != nil
+				}
+				// A vendor its client turned off starts nothing: the step
+				// starts with the client, nobody on it. A default also skips
+				// a vendor or person on hold; a task a manager already gave
+				// them stays theirs (On hold with its tasks continuing).
+				fromDefault := setAssignee
+				if vendor != nil {
+					// The step may name another vendor by now (its default
+					// changed while this waited for the job): lock that one
+					// too. A deadlock this takes part in runs the whole
+					// advance again.
+					if lockedVendor == nil || *lockedVendor != *vendor {
+						if _, err := q.GetTenantForShare(ctx, *vendor); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+							return fmt.Errorf("lock vendor org: %w", err)
+						}
+					}
+					check := auth.VendorReachable
+					if fromDefault {
+						check = auth.VendorUsable
+					}
+					usable, err := check(ctx, q, *vendor)
+					if err != nil {
+						return err
+					}
+					if !usable {
+						assignee, vendor, setAssignee = nil, nil, true
+					}
+				}
+				// A person who left the org starts nothing: the step starts
+				// without them, in its vendor's queue when it has one.
+				if assignee != nil {
+					may := auth.MayKeepTask
+					if fromDefault {
+						may = auth.MayHoldTask
+					}
+					ok, err := may(ctx, q, tenantID, vendor, *assignee)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						assignee, setAssignee = nil, true
+					}
+				}
+			}
+			// A default the job's pair or the project's domain refuses
+			// starts nothing either: the step starts with nobody on it.
+			if to, ok := assignlimit.Default(assignee, vendor); ok && setAssignee {
+				refused, err := assignlimit.Refused(ctx, q, tenantID, to, []int64{next.ID})
+				if err != nil {
+					return err
+				}
+				if refused[next.ID] {
+					assignee, vendor = nil, nil
 				}
 			}
 			if err := q.StartNextStep(ctx, db.StartNextStepParams{
-				ID: next.ID, AssignedTo: assignee, HandoffNote: handoff,
+				ID: next.ID, SetAssignee: setAssignee, AssignedTo: assignee, VendorTenantID: vendor, HandoffNote: handoff,
 			}); err != nil {
 				return fmt.Errorf("start next step: %w", err)
 			}
@@ -251,7 +374,7 @@ func (s *Service) AdvanceJob(ctx context.Context, tenantID, jobID int64, active 
 		if actor != nil {
 			pID, pName, fName, tLang := s.resolveJobContext(ctx, jobID)
 			s.onEvent(ctx, notification.Event{
-				Type: notification.EventCompletion, TenantID: tenantID, RecipientID: *actor,
+				Type: notification.EventCompletion, TenantID: actorNoticeTenant(ctx, tenantID), RecipientID: *actor,
 				JobID: jobID, ProjectID: pID, ProjectName: pName, FileName: fName, TargetLang: tLang,
 			})
 		}
@@ -268,31 +391,15 @@ func (s *Service) AdvanceJob(ctx context.Context, tenantID, jobID int64, active 
 	// as soon as it becomes active. The worker completes an ai step itself
 	// afterwards.
 	if s.aiEnqueuer != nil && nextStep.AiRouterID != nil {
-		if err := s.aiEnqueuer.EnqueueAIStep(jobID, tenantID, actor); err != nil {
+		if err := s.aiEnqueuer.EnqueueAIStep(jobID, tenantID, aiTrigger(ctx, actor)); err != nil {
 			logging.Warn(ctx, err, "enqueue AI step on advance failed", "workflow-advance-ai-enqueue-failed", logging.JobID(jobID))
 		}
 	}
 
-	if assignee != nil {
-		pID, pName, fName, tLang := s.resolveJobContext(ctx, jobID)
-		ev := notification.Event{
-			Type: notification.EventAssignment, TenantID: tenantID, RecipientID: *assignee,
-			JobID: jobID, ProjectID: pID, ProjectName: pName, FileName: fName, TargetLang: tLang,
-			StepName: nextStep.Name,
-		}
-		if handoff != nil {
-			ev.Comment = *handoff
-		}
-		if actor != nil {
-			ev.ActorID = *actor
-			if u, err := s.queries.GetUser(ctx, *actor); err == nil {
-				ev.ActorName = u.Name
-			}
-		} else {
-			ev.ActorName = "Automated step"
-		}
-		s.onEvent(ctx, ev)
+	if vendor != nil && assignee == nil {
+		s.NotifyVendorTasks(ctx, tenantID, *vendor, jobID, 1)
 	}
+	s.notifyStepReady(ctx, tenantID, jobID, active, next, nextStep.Name, assignee, vendor, actor, handoff)
 
 	return AdvanceResult{NextAssignmentID: next.ID, NextStep: &nextStep, NextAssignee: assignee}, nil
 }
@@ -322,6 +429,29 @@ func DismissFailure(ctx context.Context, q db.Querier, jobID int64) (*string, er
 		return &empty, nil
 	}
 	return msg, nil
+}
+
+// readyEvent is the assignment notice for the person on a task that just
+// started, with its file, project and due date. Best-effort: a failed lookup
+// leaves those blank.
+func (s *Service) readyEvent(ctx context.Context, tenantID, recipientID, jobID, taskID int64, stepName string) notification.Event {
+	ev := notification.Event{
+		Type: notification.EventAssignment, TenantID: tenantID, RecipientID: recipientID, JobID: jobID, StepName: stepName,
+	}
+	rows, err := s.queries.ListTaskNotices(ctx, []int64{taskID})
+	if err == nil && len(rows) == 0 {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
+		logging.Warn(ctx, err, "notification: resolve task failed", "workflow-notify-resolve-task-failed", logging.JobID(jobID))
+		return ev
+	}
+	t := rows[0]
+	ev.ProjectID, ev.ProjectName, ev.FileName, ev.TargetLang = t.ProjectID, t.ProjectName, t.FileName, t.TargetLanguage
+	if t.Deadline.Valid {
+		ev.DeadlineAt = t.Deadline.Time
+	}
+	return ev
 }
 
 // resolveJobContext fetches project/file info for a job to populate

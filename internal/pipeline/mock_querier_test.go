@@ -7,23 +7,32 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"openloc/internal/aiprompt"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/systemworkflow"
+	"openloc/internal/tmsearch"
 )
 
 // mockQuerier implements db.Querier for pipeline unit tests.
 // Only methods used by pipeline are implemented here; the rest are
 // auto-generated panic stubs in mock_querier_stubs_test.go.
 type mockQuerier struct {
+
+	// aiDeployments maps "connectionID:name" to an Azure deployment.
+	aiDeployments map[string]db.GetAIDeploymentRow
+
 	files    map[int64]db.File
 	projects map[int64]db.Project
 	segments map[int64]db.Segment
 
 	// untranslated rows keyed by fileID
 	untranslated map[int64][]db.ListUntranslatedByFileRow
+	// untranslatedListed is how many rows each ListUntranslatedByFile call returned.
+	untranslatedListed []int
 	// pre-translated rows keyed by fileID
 	preTranslated map[int64][]db.ListPreTranslatedByFileRow
 	// approved for TM write-back keyed by "fileID:lang"
@@ -50,15 +59,20 @@ type mockQuerier struct {
 	// Per-language prompt additions, keyed by prompt id. Empty for most tests:
 	// a prompt without additions must run exactly as it did before they existed.
 	aiPromptLangAdditions map[int64][]db.AiPromptLanguageAddition
-	vendorTokens          map[int64]db.GetVendorTokenRow       // tokens by id (for GetVendorToken)
-	firstTokens           map[string]db.GetFirstVendorTokenRow // by "tenant:provider" (GetFirstVendorToken)
+	vendorTokens          map[int64]db.GetEngineVendorTokenRow // tokens by id (for GetEngineVendorToken)
+	// keyStatus is what calls recorded about each token: a rejection reason,
+	// or "ok" once a call passed. See mock_keystatus_test.go.
+	keyStatus   map[int64]string
+	keyMu       sync.Mutex
+	firstTokens map[string]db.GetFirstVendorTokenRow // by "tenant:provider" (GetFirstVendorToken)
 	// Settings profiles: settingsProfileID → SettingsProfile
 	settingsProfiles map[int64]db.SettingsProfile
 
 	// TM entries: tmID:src:tgt:text → TranslationMemory
 	tmEntries map[string]db.TranslationMemory
-	// Fuzzy TM entries: tmID:src:tgt:queryText → []FuzzyLookupTMRow
-	fuzzyTMEntries map[string][]db.FuzzyLookupTMRow
+	// Fuzzy TM entries: tmID:src:tgt:queryText → rows, served by Find and
+	// GetTMEntriesByIDs. Ids must be unique per TM.
+	fuzzyTMEntries map[string][]db.GetTMEntriesByIDsRow
 
 	// QE+APE workflow steps: job/active-step/workflow-step/customer
 	// fixtures that RunAIStep resolves. Keyed by their id (jobID for jobs +
@@ -71,6 +85,10 @@ type mockQuerier struct {
 	// Built-in label picks, keyed "projectID:systemKey" — where Customer and
 	// Domain live.
 	projectSystemLabels map[string]string
+	// A project's labels as the project page lists them.
+	projectLabels map[int64][]db.ListProjectLabelsRow
+	// A job's segments in document order, keyed "fileID:targetLang".
+	jobDocument map[string][]db.ListJobDocumentContextRow
 
 	// History events the handlers emit, in order.
 	projectEvents []db.InsertProjectEventParams
@@ -94,6 +112,8 @@ type mockQuerier struct {
 	upsertTMCalls []db.UpsertTMPipelineEntryParams
 	// AI-authored segment comments from the QE+APE step.
 	createAICommentCalls []db.CreateAICommentUnlessDuplicateParams
+	aiScoreCalls         []db.UpdateTranslationAIScoreParams
+	createAICommentErr   error
 	// Translation ids whose stale QA findings a phase dropped after rewriting
 	// their target, flattened across calls.
 	droppedQAResultIDs []int64
@@ -115,6 +135,7 @@ type mockQuerier struct {
 
 func newMockQuerier() *mockQuerier {
 	return &mockQuerier{
+		aiDeployments:         make(map[string]db.GetAIDeploymentRow),
 		files:                 make(map[int64]db.File),
 		projects:              make(map[int64]db.Project),
 		segments:              make(map[int64]db.Segment),
@@ -133,11 +154,11 @@ func newMockQuerier() *mockQuerier {
 		aiEngineRows:          make(map[int64][]db.AiEngineRow),
 		aiPrompts:             make(map[int64]db.AiPrompt),
 		aiPromptLangAdditions: make(map[int64][]db.AiPromptLanguageAddition),
-		vendorTokens:          make(map[int64]db.GetVendorTokenRow),
+		vendorTokens:          make(map[int64]db.GetEngineVendorTokenRow),
 		firstTokens:           make(map[string]db.GetFirstVendorTokenRow),
 		settingsProfiles:      make(map[int64]db.SettingsProfile),
 		tmEntries:             make(map[string]db.TranslationMemory),
-		fuzzyTMEntries:        make(map[string][]db.FuzzyLookupTMRow),
+		fuzzyTMEntries:        make(map[string][]db.GetTMEntriesByIDsRow),
 		jobs:                  make(map[int64]db.Job),
 		activeSteps:           make(map[int64]db.GetActiveStepForJobRow),
 		workflowSteps:         make(map[int64]db.WorkflowStep),
@@ -145,6 +166,8 @@ func newMockQuerier() *mockQuerier {
 		settingsTerms:         make(map[string][]db.LookupSettingsTermsByTokensRow),
 		segComments:           make(map[int64][]string),
 		projectSystemLabels:   make(map[string]string),
+		projectLabels:         make(map[int64][]db.ListProjectLabelsRow),
+		jobDocument:           make(map[string][]db.ListJobDocumentContextRow),
 	}
 }
 
@@ -221,6 +244,10 @@ func (m *mockQuerier) ListUntranslatedByFile(ctx context.Context, arg db.ListUnt
 			out = append(out, r)
 		}
 	}
+	if arg.MaxRows != nil && len(out) > int(*arg.MaxRows) {
+		out = out[:*arg.MaxRows]
+	}
+	m.untranslatedListed = append(m.untranslatedListed, len(out))
 	return out, nil
 }
 
@@ -246,6 +273,16 @@ func (m *mockQuerier) ListTMTargetableByFile(ctx context.Context, arg db.ListTMT
 		})
 	}
 	return out, nil
+}
+
+// The AI step's skip counts and saved summary are covered by the integration
+// tests; here they count nothing and save nowhere.
+func (m *mockQuerier) CountAIStepSkipsByFile(context.Context, db.CountAIStepSkipsByFileParams) ([]db.CountAIStepSkipsByFileRow, error) {
+	return nil, nil
+}
+
+func (m *mockQuerier) SetStepAILastRun(context.Context, db.SetStepAILastRunParams) error {
+	return nil
 }
 
 func (m *mockQuerier) ListPreTranslatedByFile(ctx context.Context, arg db.ListPreTranslatedByFileParams) ([]db.ListPreTranslatedByFileRow, error) {
@@ -394,12 +431,20 @@ func aiTokenID(tenantID int64, provider string) int64 {
 	return tenantID*100 + codes[provider]
 }
 
-func (m *mockQuerier) GetVendorToken(ctx context.Context, arg db.GetVendorTokenParams) (db.GetVendorTokenRow, error) {
+func (m *mockQuerier) GetEngineVendorToken(ctx context.Context, arg db.GetEngineVendorTokenParams) (db.GetEngineVendorTokenRow, error) {
 	t, ok := m.vendorTokens[arg.ID]
 	if !ok || t.TenantID != arg.TenantID {
-		return db.GetVendorTokenRow{}, fmt.Errorf("no vendor token id=%d", arg.ID)
+		return db.GetEngineVendorTokenRow{}, fmt.Errorf("no vendor token id=%d", arg.ID)
 	}
 	return t, nil
+}
+
+func (m *mockQuerier) GetAIDeployment(_ context.Context, arg db.GetAIDeploymentParams) (db.GetAIDeploymentRow, error) {
+	d, ok := m.aiDeployments[fmt.Sprintf("%d:%s", arg.ConnectionID, arg.Name)]
+	if !ok {
+		return db.GetAIDeploymentRow{}, fmt.Errorf("no deployment %q on connection %d", arg.Name, arg.ConnectionID)
+	}
+	return d, nil
 }
 
 func (m *mockQuerier) GetFirstVendorToken(ctx context.Context, arg db.GetFirstVendorTokenParams) (db.GetFirstVendorTokenRow, error) {
@@ -455,22 +500,45 @@ func (m *mockQuerier) LookupTMBatch(ctx context.Context, arg db.LookupTMBatchPar
 	return results, nil
 }
 
-// SetTrgmSimilarityThreshold is a no-op: the mock matches fuzzy entries by key.
-func (m *mockQuerier) SetTrgmSimilarityThreshold(context.Context, float32) error {
-	return nil
-}
-
-func (m *mockQuerier) FuzzyLookupTM(ctx context.Context, arg db.FuzzyLookupTMParams) ([]db.FuzzyLookupTMRow, error) {
-	// Keyed by tmID:srcLang:tgtLang:queryText for precise control in tests
-	key := fmt.Sprintf("%d:%s:%s:%s", arg.TmID, arg.SourceLanguage, arg.TargetLanguage, arg.Query)
-	entries := m.fuzzyTMEntries[key]
-	var results []db.FuzzyLookupTMRow
-	for _, e := range entries {
-		if e.Score >= arg.Threshold {
-			results = append(results, e)
+// Find is the fake TM search index: fuzzyTMEntries keyed by
+// tmID:srcLang:tgtLang:queryText, in the order a test lists them. Wired with
+// Service.SetTMSearch(mq, nil); FindCandidates then filters and orders the
+// rows by their real trigram similarity, as in production.
+func (m *mockQuerier) Find(_ context.Context, lookups []tmsearch.Lookup) ([][]tmsearch.Hit, error) {
+	out := make([][]tmsearch.Hit, len(lookups))
+	for i, l := range lookups {
+		for _, e := range m.fuzzyTMEntries[fmt.Sprintf("%d:%s:%s:%s", l.TMID, l.SourceLang, l.TargetLang, l.Query)] {
+			out[i] = append(out[i], tmsearch.Hit{EntryID: e.ID})
 		}
 	}
-	return results, nil
+	return out, nil
+}
+
+// GetTMEntriesByIDs returns the fuzzy entries of one TM by id.
+func (m *mockQuerier) GetTMEntriesByIDs(_ context.Context, arg db.GetTMEntriesByIDsParams) ([]db.GetTMEntriesByIDsRow, error) {
+	want := map[int64]bool{}
+	for _, id := range arg.Ids {
+		want[id] = true
+	}
+	var out []db.GetTMEntriesByIDsRow
+	seen := map[int64]bool{}
+	for _, entries := range m.fuzzyTMEntries {
+		for _, e := range entries {
+			if e.TmID == arg.TmID && want[e.ID] && !seen[e.ID] {
+				seen[e.ID] = true
+				if e.Status == "" {
+					e.Status = db.TmEntryStatusConfirmed // the column's default
+				}
+				out = append(out, e)
+			}
+		}
+	}
+	return out, nil
+}
+
+// CopyTagOnlyTargets: the mock's rows hold no tag-only segment.
+func (m *mockQuerier) CopyTagOnlyTargets(context.Context, db.CopyTagOnlyTargetsParams) (int64, error) {
+	return 0, nil
 }
 
 func (m *mockQuerier) UpdateTranslationMT(ctx context.Context, arg db.UpdateTranslationMTParams) (db.Translation, error) {
@@ -486,6 +554,12 @@ func (m *mockQuerier) DeleteQAResultsForTranslations(ctx context.Context, transl
 func (m *mockQuerier) UpdateTranslationHuman(ctx context.Context, arg db.UpdateTranslationHumanParams) (db.Translation, error) {
 	m.updateHumanCalls = append(m.updateHumanCalls, arg)
 	return db.Translation{ID: arg.ID}, nil
+}
+
+// GetPretranslateStepScope returns the first-step default (ICE and 100%
+// approved), what a job's first step carries.
+func (m *mockQuerier) GetPretranslateStepScope(ctx context.Context, arg db.GetPretranslateStepScopeParams) ([]byte, error) {
+	return []byte(systemworkflow.FirstStepScope), nil
 }
 
 func (m *mockQuerier) UpdateTranslationPredict(ctx context.Context, arg db.UpdateTranslationPredictParams) (db.Translation, error) {
@@ -538,6 +612,7 @@ func (m *mockQuerier) UpsertTMPipelineEntries(ctx context.Context, arg db.Upsert
 			SourceText: arg.SourceTexts[i], TargetText: arg.TargetTexts[i], UpdatedBy: arg.UpdatedBy,
 			SourceRichText: arg.SourceRichTexts[i], TargetRichText: arg.TargetRichTexts[i],
 			PrevSourceHash: arg.PrevSourceHashes[i], NextSourceHash: arg.NextSourceHashes[i],
+			Status: arg.Status, ProjectID: arg.ProjectID,
 		})
 	}
 	return int32(len(arg.SourceTexts)), nil
@@ -740,9 +815,9 @@ func (m *mockQuerier) addFileProjectTenant(fileID, projectID, tenantID int64, te
 
 // addMTRouter creates an MT engine of engineType plus a router defaulting to
 // it, and points the settings profile at the router. engineType is passed
-// straight to mt.NewFromDB — "mock" produces the in-memory Mock engine, which
-// is what most unit tests want. Engine id = profile id; router id = profile
-// id + 2000.
+// to the service's engine factory; under newMockService "mock" translates in
+// memory, which is what most unit tests want. Engine id = profile id; router
+// id = profile id + 2000.
 func (m *mockQuerier) addMTRouter(settingsProfileID, tenantID int64, engineType string) {
 	engineID := settingsProfileID
 	routerID := settingsProfileID + 2000
@@ -804,6 +879,28 @@ func (m *mockQuerier) GetProjectSystemLabelValue(_ context.Context, arg db.GetPr
 	return db.GetProjectSystemLabelValueRow{Value: v}, nil
 }
 
+// ListProjectLabels is tenant-scoped through the project, like the query.
+func (m *mockQuerier) ListProjectLabels(_ context.Context, arg db.ListProjectLabelsParams) ([]db.ListProjectLabelsRow, error) {
+	p, ok := m.projects[arg.ProjectID]
+	if !ok || p.TenantID != arg.TenantID {
+		return nil, nil
+	}
+	return m.projectLabels[arg.ProjectID], nil
+}
+
+// ListJobDocumentContext is tenant-scoped through the file's project, like
+// the query: a foreign file reads as an empty document.
+func (m *mockQuerier) ListJobDocumentContext(_ context.Context, arg db.ListJobDocumentContextParams) ([]db.ListJobDocumentContextRow, error) {
+	f, ok := m.files[arg.FileID]
+	if !ok {
+		return nil, nil
+	}
+	if p, ok := m.projects[f.ProjectID]; !ok || p.TenantID != arg.TenantID {
+		return nil, nil
+	}
+	return m.jobDocument[fmt.Sprintf("%d:%s", arg.FileID, arg.TargetLanguage)], nil
+}
+
 // addAIStepJob wires a job onto a QE+APE workflow step so RunAIStep
 // resolves: the job (fileID + targetLang), its active step, the workflow step
 // carrying an AI router whose default is aiEngineID, the engine, and an
@@ -841,9 +938,8 @@ func (m *mockQuerier) addAIStepJob(jobID, fileID, tenantID int64, targetLang, st
 // carries a system prompt whose flags spell the given mode — "qe" is status
 // only, "ape" is text only, "qe_ape" is both — and a
 // model preset on the given provider. Pair it with setAIProviderConn +
-// SetAIProvider(nil, fakePredictor, identityDecryptor{}). badOutputAction ""
-// leaves the row's action nil (runner defaults to reject).
-func (m *mockQuerier) addLLMAIStepJob(jobID, fileID, tenantID int64, targetLang, mode, stepName, provider, badOutputAction string) {
+// SetAIProvider(nil, fakePredictor, identityDecryptor{}).
+func (m *mockQuerier) addLLMAIStepJob(jobID, fileID, tenantID int64, targetLang, mode, stepName, provider string) {
 	const workflowStepID, aiEngineID, engineRowID, presetID int64 = 900, 901, 902, 904
 	stepAssignID := int64(910)
 	m.jobs[jobID] = db.Job{ID: jobID, FileID: fileID, TargetLanguage: targetLang, CurrentStepID: &stepAssignID}
@@ -871,9 +967,6 @@ func (m *mockQuerier) addLLMAIStepJob(jobID, fileID, tenantID int64, targetLang,
 		Model:          "test-model",
 		Settings:       []byte("{}"),
 	}
-	if badOutputAction != "" {
-		row.BadOutputAction = &badOutputAction
-	}
 	m.aiEngineRows[aiEngineID] = []db.AiEngineRow{row}
 	// Flags from the real derivation rather than by hand: APE is the mode that
 	// emits text and comments but NO status, and spelling that out here is how
@@ -893,7 +986,7 @@ func (m *mockQuerier) addLLMAIStepJob(jobID, fileID, tenantID int64, targetLang,
 		OutComments: flags.OutComments,
 	}
 	// The token itself is created by setAIProviderConn — its absence models a
-	// "not connected" vendor (GetVendorToken fails ⇒ benign no-provider skip).
+	// "not connected" vendor (GetEngineVendorToken fails ⇒ benign no-provider skip).
 }
 
 func (m *mockQuerier) LookupSettingsTermsByTokens(_ context.Context, arg db.LookupSettingsTermsByTokensParams) ([]db.LookupSettingsTermsByTokensRow, error) {
@@ -906,6 +999,8 @@ func (m *mockQuerier) LookupSettingsTermsByTokens(_ context.Context, arg db.Look
 	var out []db.LookupSettingsTermsByTokensRow
 	for _, row := range all {
 		if want[strings.ToLower(row.SourceTerm)] {
+			// term_domain_match, for a plain domain name.
+			row.DomainMatch = row.Domain != "" && row.Domain == arg.ProjectDomain
 			out = append(out, row)
 		}
 	}
@@ -936,11 +1031,14 @@ func (m *mockQuerier) projectSourceLang(fileID int64) string {
 // (openai / claude) for LLM rows.
 func (m *mockQuerier) setAIProviderConn(tenantID int64, provider, apiKey string) {
 	tokID := aiTokenID(tenantID, provider)
-	m.vendorTokens[tokID] = db.GetVendorTokenRow{ID: tokID, Provider: provider, TenantID: tenantID, ApiKeyEncrypted: apiKey, Name: "Default"}
+	m.vendorTokens[tokID] = db.GetEngineVendorTokenRow{ID: tokID, Provider: provider, TenantID: tenantID, ApiKeyEncrypted: apiKey, Name: "Default"}
 	m.firstTokens[fmt.Sprintf("%d:%s", tenantID, provider)] = db.GetFirstVendorTokenRow{ID: tokID, Name: "Default", ApiKeyEncrypted: apiKey}
 }
 
 func (m *mockQuerier) CreateAICommentUnlessDuplicate(_ context.Context, arg db.CreateAICommentUnlessDuplicateParams) (int64, error) {
+	if m.createAICommentErr != nil {
+		return 0, m.createAICommentErr
+	}
 	m.createAICommentCalls = append(m.createAICommentCalls, arg)
 	return 1, nil
 }
@@ -1067,4 +1165,26 @@ func (m *mockQuerier) GetJobByFileAndLang(_ context.Context, arg db.GetJobByFile
 func (m *mockQuerier) InsertProjectEvent(_ context.Context, arg db.InsertProjectEventParams) (int64, error) {
 	m.projectEvents = append(m.projectEvents, arg)
 	return int64(len(m.projectEvents)), nil
+}
+
+// The key-status writes record into keyStatus, keyed by token. Like the real
+// queries, they skip a token of another tenant or a key replaced since the
+// call loaded it.
+func (m *mockQuerier) MarkVendorTokenRejected(_ context.Context, arg db.MarkVendorTokenRejectedParams) error {
+	if m.keyMatches(arg.ID, arg.TenantID, arg.ApiKeyEncrypted) {
+		m.setKeyStatus(arg.ID, arg.Reason)
+	}
+	return nil
+}
+
+func (m *mockQuerier) ClearVendorTokenRejected(_ context.Context, arg db.ClearVendorTokenRejectedParams) error {
+	if m.keyMatches(arg.ID, arg.TenantID, arg.ApiKeyEncrypted) {
+		m.setKeyStatus(arg.ID, "ok")
+	}
+	return nil
+}
+
+func (m *mockQuerier) UpdateTranslationAIScore(_ context.Context, arg db.UpdateTranslationAIScoreParams) (int64, error) {
+	m.aiScoreCalls = append(m.aiScoreCalls, arg)
+	return arg.ID, nil
 }

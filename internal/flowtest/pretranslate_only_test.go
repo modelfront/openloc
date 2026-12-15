@@ -17,6 +17,7 @@ import (
 	"openloc/internal/stepdef"
 	"openloc/internal/systemworkflow"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/worker"
 	"openloc/internal/workflow"
 )
@@ -44,7 +45,7 @@ type idResp struct {
 func TestIntegrationPretranslateOnlyWorkflow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	ownerID, tenantID := testutil.RegisterUser(t, q, "preonly")
@@ -361,7 +362,7 @@ func TestIntegrationPretranslateOnlyWorkflow(t *testing.T) {
 		}
 
 		// The pre-translation run the upload queued.
-		h := worker.NewHandler(donePipeline{}, q).WithWorkflow(workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil))
+		h := worker.NewHandler(donePipeline{}, q).WithWorkflow(workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil), pool)
 		payload, err := json.Marshal(worker.PipelinePayload{
 			TenantID: tenantID, JobID: job.ID, FileID: file.Data.ID, SourceLanguage: "en", TargetLanguage: "de",
 			Phases: pipeline.TranslatePhases{UseTM: true, UseMT: true}, TriggeredBy: &ownerID,

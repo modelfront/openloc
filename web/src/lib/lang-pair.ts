@@ -10,6 +10,11 @@ const SEPARATOR = '|'
 /** A language code's base language: `de-de` → `de`. */
 export const baseLanguage = (code: string) => code.split('-')[0]
 
+/** Whether two codes name the same base language (`fr` and `fr-ca`). An
+ *  empty code matches nothing. */
+export const sameBaseLanguage = (a?: string | null, b?: string | null) =>
+  !!a && !!b && baseLanguage(a) === baseLanguage(b)
+
 /** A language code in the server's stored form: lowercase, `-` between
  *  subtags (`pt_BR` → `pt-br`). */
 export const normalizeLanguage = (code: string) => code.trim().toLowerCase().replaceAll('_', '-')

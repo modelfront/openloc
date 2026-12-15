@@ -12,6 +12,7 @@ func TestIsFreeEmailDomain(t *testing.T) {
 		"@outlook.com":   true, // leading @ tolerated
 		"hotmail.com":    true,
 		"proton.me":      true,
+		"web.de":         true,
 		"example.com":    false,
 		"example.org":    false,
 		"example.net":    false,

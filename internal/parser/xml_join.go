@@ -88,7 +88,7 @@ func xmlRunEdits(doc *xmlDoc, refs referenceIndex, specs []xmlSegmentSpec, trans
 			u := xmlRunContent(doc, refs, sentences, start, r.j)
 			edits = append(edits, spliceEdit{
 				rng:  TextRange{Start: sentences[start].rng.Start, End: sentences[r.j].rng.End},
-				text: xmlChipsToMarkup(t, u.inlines, doc.src, refContent),
+				text: xmlChipsToMarkup(t, u, doc.src, refContent),
 			})
 			for k := start; k <= r.j; k++ {
 				joined[offset+k] = true

@@ -3,9 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"openloc/internal/ai"
 	"openloc/internal/aiengine"
 	"openloc/internal/aiprompt"
 	"openloc/internal/airouter"
@@ -115,15 +118,28 @@ func (b *directBackend) mtRouterDetail(ctx context.Context, tenantID int64, rt d
 func (b *directBackend) PreviewAIPrompt(ctx context.Context, in PreviewAIPromptIn) (AIPromptPreview, error) {
 	tenantID, _ := scope(ctx)
 	draft := aiprompt.PreviewInput{
-		PromptText: in.Text, SegmentContext: in.SegmentContext,
+		PromptText: in.Text, SegmentContext: in.SegmentContext, DocumentContext: in.DocumentContext,
 		SourceLang: in.SourceLanguage, TargetLang: in.TargetLanguage, Model: in.Model,
+	}
+	if in.TokenID != 0 {
+		tok, err := b.q.GetEngineVendorToken(ctx, db.GetEngineVendorTokenParams{ID: in.TokenID, TenantID: tenantID})
+		if err != nil {
+			return AIPromptPreview{}, configErr(err)
+		}
+		draft.Provider = tok.Provider
+		if draft.BaseModel, err = ai.BaseModelFor(ctx, b.q, tenantID, tok.Provider, tok.ConnectionID, in.Model); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return AIPromptPreview{}, invalidf("model %q is not a deployment of that connection", in.Model)
+			}
+			return AIPromptPreview{}, fmt.Errorf("resolve deployment: %w", err)
+		}
 	}
 	if in.PromptID != 0 {
 		p, err := b.q.GetAIPrompt(ctx, db.GetAIPromptParams{ID: in.PromptID, TenantID: tenantID})
 		if err != nil {
 			return AIPromptPreview{}, configErr(err)
 		}
-		draft.PromptText, draft.SegmentContext = p.PromptText, p.SegmentContext
+		draft.PromptText, draft.SegmentContext, draft.DocumentContext = p.PromptText, p.SegmentContext, p.DocumentContext
 		draft.OutStatus, draft.OutText, draft.OutNote, draft.OutComments = p.OutStatus, p.OutText, p.OutNote, p.OutComments
 	} else {
 		flags, ok := aiprompt.FlagsForMode(in.Mode)
@@ -132,13 +148,17 @@ func (b *directBackend) PreviewAIPrompt(ctx context.Context, in PreviewAIPromptI
 		}
 		draft.OutStatus, draft.OutText, draft.OutNote, draft.OutComments = flags.OutStatus, flags.OutText, flags.OutNote, flags.OutComments
 	}
-	resp, err := aiprompt.Preview(draft)
+	var models aiprompt.SchemaLookup
+	if b.catalog != nil {
+		models = b.catalog
+	}
+	resp, err := aiprompt.Preview(ctx, models, tenantID, draft)
 	if err != nil {
 		return AIPromptPreview{}, fmt.Errorf("preview prompt: %w", err)
 	}
 	return AIPromptPreview{
 		Mode: resp.Mode, Instruction: resp.Instruction, Appended: resp.Appended,
-		SystemPrompt: resp.SystemPrompt, ContextPreview: string(resp.ContextPreview),
+		SystemPrompt: resp.SystemPrompt, ContextPreview: string(resp.ContextPreview), DocumentPreview: resp.DocumentPreview,
 		SchemaEnforced: resp.SchemaEnforced, OutputSchema: resp.OutputSchema,
 	}, nil
 }
@@ -157,7 +177,7 @@ func (b *directBackend) aiEngineUpdate(ctx context.Context, tenantID int64, in U
 	up := aiengine.UpdateInput{Name: e.Name, Enabled: in.Enabled}
 	if len(rows) > 0 {
 		r := rows[0]
-		up.Row = aiengine.RowInput{Model: r.Model, SystemPromptID: r.SystemPromptID, BadOutputAction: r.BadOutputAction}
+		up.Row = aiengine.RowInput{Model: r.Model, SystemPromptID: r.SystemPromptID}
 		if len(r.Settings) > 0 {
 			if err := json.Unmarshal(r.Settings, &up.Row.Settings); err != nil {
 				return db.AiEngine{}, aiengine.UpdateInput{}, fmt.Errorf("decode AI engine row settings: %w", err)
@@ -179,9 +199,6 @@ func (b *directBackend) aiEngineUpdate(ctx context.Context, tenantID int64, in U
 	if in.SystemPromptID != 0 {
 		id := in.SystemPromptID
 		up.Row.SystemPromptID = &id
-	}
-	if a := strings.TrimSpace(in.BadOutputAction); a != "" {
-		up.Row.BadOutputAction = &a
 	}
 	return e, up, nil
 }
@@ -284,7 +301,7 @@ func (b *directBackend) UpdateAIRouter(ctx context.Context, in UpdateAIRouterIn)
 func (b *directBackend) PreviewUpdateMTRouter(ctx context.Context, in UpdateMTRouterIn) (Preview, error) {
 	tenantID, _ := scope(ctx)
 	rtIn := configMTRouterInput(in.CreateMTRouterIn)
-	rt, err := mtrouter.ValidateUpdate(ctx, b.q, b.dec, tenantID, in.MTRouterID, &rtIn)
+	rt, err := mtrouter.ValidateUpdate(ctx, b.q, b.mtLangs, tenantID, in.MTRouterID, &rtIn)
 	if err != nil {
 		return Preview{}, configErr(err)
 	}
@@ -304,7 +321,7 @@ func (b *directBackend) UpdateMTRouter(ctx context.Context, in UpdateMTRouterIn)
 	if err := b.needPool("updating an MT router"); err != nil {
 		return MTRouterDetail{}, err
 	}
-	rt, _, err := mtrouter.Update(ctx, b.q, b.pool, b.dec, tenantID, in.MTRouterID, configMTRouterInput(in.CreateMTRouterIn))
+	rt, _, err := mtrouter.Update(ctx, b.q, b.pool, b.mtLangs, tenantID, in.MTRouterID, configMTRouterInput(in.CreateMTRouterIn))
 	if err != nil {
 		return MTRouterDetail{}, configErr(err)
 	}

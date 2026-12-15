@@ -41,7 +41,7 @@ func TestIntegrationPretranslateStepAutoCompletes(t *testing.T) {
 
 	newHandler := func(p *fakePipeline) *worker.Handler {
 		svc := workflow.NewService(q, pipeline.NewPgxTxRunner(pool), nil).WithAIStep(&recordingEnqueuer{})
-		return worker.NewHandler(p, q).WithWorkflow(svc)
+		return worker.NewHandler(p, q).WithWorkflow(svc, pool)
 	}
 
 	t.Run("the step and the job complete, without TM write-back", func(t *testing.T) {

@@ -33,8 +33,8 @@ WHERE tenant_id = $1 AND system_key = $2 AND deleted_at IS NULL;
 
 -- name: EnsureSystemStepDefinition :exec
 -- Idempotent insert of a built-in definition at tenant provisioning.
-INSERT INTO step_definitions (tenant_id, name, step_type, role_required, system_key)
-VALUES ($1, $2, $3, 'linguist', $4)
+INSERT INTO step_definitions (tenant_id, name, step_type, role_required, system_key, scope)
+VALUES ($1, $2, $3, 'linguist', $4, sqlc.narg('scope')::jsonb)
 ON CONFLICT (tenant_id, system_key) WHERE system_key IS NOT NULL AND deleted_at IS NULL DO NOTHING;
 
 -- name: LockStepDefinition :one
@@ -56,21 +56,23 @@ SELECT * FROM step_definitions
 WHERE tenant_id = $1 AND lower(name) = lower(sqlc.arg(name)) AND deleted_at IS NULL AND system_key IS NULL;
 
 -- name: CreateStepDefinition :one
-INSERT INTO step_definitions (tenant_id, name, step_type, role_required, ai_router_id)
-VALUES ($1, $2, $3, $4, $5)
+-- The caller always passes the scope (stepdef.Create).
+INSERT INTO step_definitions (tenant_id, name, step_type, role_required, ai_router_id, scope)
+VALUES ($1, $2, $3, $4, $5, sqlc.narg('scope')::jsonb)
 RETURNING *;
 
 -- name: EnsureStepDefinition :exec
 -- Idempotent insert for the tenant defaults (Translation / Review). The
 -- partial unique index on library names is the conflict target, so a tenant
 -- that renamed or deleted a default is left alone.
-INSERT INTO step_definitions (tenant_id, name, step_type, role_required)
-VALUES ($1, $2, 'human', 'linguist')
+INSERT INTO step_definitions (tenant_id, name, step_type, role_required, scope)
+VALUES ($1, $2, 'human', 'linguist', sqlc.narg('scope')::jsonb)
 ON CONFLICT (tenant_id, lower(name)) WHERE deleted_at IS NULL AND system_key IS NULL DO NOTHING;
 
 -- name: UpdateStepDefinition :one
+-- A NULL @scope keeps the stored one.
 UPDATE step_definitions
-SET name = $3, step_type = $4, role_required = $5, ai_router_id = $6, updated_at = now()
+SET name = $3, step_type = $4, role_required = $5, ai_router_id = $6, scope = COALESCE(sqlc.narg('scope')::jsonb, scope), updated_at = now()
 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL AND system_key IS NULL
 RETURNING *;
 

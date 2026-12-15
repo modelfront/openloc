@@ -53,6 +53,10 @@ test.describe("Placeables in the CAT editor", () => {
     // A click on the variable in the source inserts it at the cursor.
     await page.getByTestId("active-source-text").locator('[data-placeable="{name}"]').click();
     await expect(editor).toContainText("{name}");
+    // The click moved focus to the source; Tiptap gives it back to the editor
+    // one animation frame after the insert. A key pressed before that goes to
+    // the page, not the editor.
+    await expect(editor).toBeFocused();
 
     // Alt+F8 inserts what is left: the web address.
     await page.keyboard.press("Alt+F8");
@@ -127,7 +131,8 @@ test.describe("Term targets on F8", () => {
     await expect(chips).toHaveCount(1);
     await page.keyboard.press("F8");
     await expect(editor).toContainText("Passwort");
-    await expect(page.getByTestId("terminology-section").getByTitle("Already applied")).toBeVisible();
+    // The term's status chip says "· applied" once the target holds it.
+    await expect(page.getByTestId("terminology-section").getByText(/· applied$/)).toBeAttached();
 
     // Alt+F8 inserts the rest: the closing tag and the variable.
     await page.keyboard.press("Alt+F8");

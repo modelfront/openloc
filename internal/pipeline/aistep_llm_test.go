@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"openloc/internal/ai"
@@ -15,8 +17,9 @@ import (
 )
 
 // fakePredictor scripts LLM QE+APE verdicts per translation ID and
-// records the configs/inputs it was called with.
+// records the configs/inputs it was called with. Batches may run at once.
 type fakePredictor struct {
+	mu        sync.Mutex
 	results   map[string]ai.PredictResult
 	err       error
 	gotCfgs   []ai.PredictConfig
@@ -24,6 +27,8 @@ type fakePredictor struct {
 }
 
 func (f *fakePredictor) PredictBatch(_ context.Context, cfg ai.PredictConfig, rows []ai.PredictInput) ([]ai.PredictResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.gotCfgs = append(f.gotCfgs, cfg)
 	f.gotInputs = append(f.gotInputs, rows)
 	if f.err != nil {
@@ -39,7 +44,7 @@ func (f *fakePredictor) PredictBatch(_ context.Context, cfg ai.PredictConfig, ro
 }
 
 func newLLMAIStepService(mq *mockQuerier, p ai.Predictor) *Service {
-	return NewService(mq, &passthroughTxRunner{q: mq}, nil).SetAIProvider(nil, p, identityDecryptor{})
+	return NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil).SetAIProvider(nil, p, identityDecryptor{})
 }
 
 // APE full flow across the outcome matrix under the split-verdict contract
@@ -63,7 +68,7 @@ func TestRunAIStep_LLM_APEFullFlow(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai")
 
 	mt := "Hallo"
 	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
@@ -83,7 +88,7 @@ func TestRunAIStep_LLM_APEFullFlow(t *testing.T) {
 
 	// The predictor got the APE contract with the row's preset + prompt.
 	if len(fp.gotCfgs) != 1 {
-		t.Fatalf("expected 1 batch (4 segments < llmBatchSize), got %d", len(fp.gotCfgs))
+		t.Fatalf("expected 1 batch (4 segments < the batch size), got %d", len(fp.gotCfgs))
 	}
 	cfg := fp.gotCfgs[0]
 	if cfg.Provider != "openai" || cfg.Model != "test-model" || cfg.APIKey != "sk-test" || cfg.Mode != ai.ModeQEAPE {
@@ -173,7 +178,7 @@ func TestRunAIStep_LLM_QEIgnoresPostedit(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	mq.setAIProviderConn(1, "claude", "sk-ant")
-	mq.addLLMAIStepJob(5, 1, 1, "de", "qe", "LLM QE", "claude", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe", "LLM QE", "claude")
 
 	mt := "Hallo"
 	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
@@ -213,57 +218,37 @@ func TestRunAIStep_LLM_QEIgnoresPostedit(t *testing.T) {
 	}
 }
 
-// Unparseable model output follows the row's bad-output action: "reject"
-// drops the segment to the human (rejected outcome), "ignore" leaves it
-// completely untouched, "comment" rejects AND attaches the raw output as an
-// AI comment.
-func TestRunAIStep_LLM_BadOutputAction(t *testing.T) {
-	for _, tc := range []struct {
-		action       string
-		wantUpdates  int
-		wantComments int
-	}{
-		{"reject", 1, 0},
-		{"ignore", 0, 0},
-		{"comment", 1, 1},
-	} {
-		fp := &fakePredictor{results: map[string]ai.PredictResult{
-			"1": {Invalid: true, Raw: "I refuse to answer in JSON"},
-		}}
-		mq := newMockQuerier()
-		mq.addFileProject(1, 10, nil, "en", []string{"de"})
-		mq.setAIProviderConn(1, "openai", "sk-test")
-		mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai", tc.action)
-		mt := "Hallo"
-		mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
-			{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
-		}
+// Unparseable model output rejects the segment to the human, with no note and
+// no comment.
+func TestRunAIStep_LLM_BadOutputRejects(t *testing.T) {
+	fp := &fakePredictor{results: map[string]ai.PredictResult{
+		"1": {Invalid: true},
+	}}
+	mq := newMockQuerier()
+	mq.addFileProject(1, 10, nil, "en", []string{"de"})
+	mq.setAIProviderConn(1, "openai", "sk-test")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai")
+	mt := "Hallo"
+	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
+		{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
+	}
 
-		if _, err := newLLMAIStepService(mq, fp).RunAIStep(context.Background(), 1, 5, nil); err != nil {
-			t.Fatalf("action=%s RunAIStep: %v", tc.action, err)
-		}
-		if len(mq.updatePredictCalls) != tc.wantUpdates {
-			t.Fatalf("action=%s: expected %d predict updates, got %d", tc.action, tc.wantUpdates, len(mq.updatePredictCalls))
-		}
-		if len(mq.createAICommentCalls) != tc.wantComments {
-			t.Fatalf("action=%s: expected %d AI comments, got %d", tc.action, tc.wantComments, len(mq.createAICommentCalls))
-		}
-		if tc.wantUpdates == 1 {
-			call := mq.updatePredictCalls[0]
-			if call.Status != db.TranslationStatusNeedsReview ||
-				call.PredictOutcome.PredictOutcome != db.PredictOutcomeRejected {
-				t.Errorf("action=%s: bad output must reject to human, got %+v", tc.action, call)
-			}
-			if call.QeNote != nil {
-				t.Errorf("bad output carries no note, got %v", *call.QeNote)
-			}
-		}
-		if tc.wantComments == 1 {
-			c := mq.createAICommentCalls[0]
-			if c.TranslationID != 100 || !strings.Contains(c.Content, "unparseable output") || !strings.Contains(c.Content, "I refuse") {
-				t.Errorf("comment action must attach the raw output, got %+v", c)
-			}
-		}
+	if _, err := newLLMAIStepService(mq, fp).RunAIStep(context.Background(), 1, 5, nil); err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	if len(mq.updatePredictCalls) != 1 {
+		t.Fatalf("expected 1 predict update, got %d", len(mq.updatePredictCalls))
+	}
+	call := mq.updatePredictCalls[0]
+	if call.Status != db.TranslationStatusNeedsReview ||
+		call.PredictOutcome.PredictOutcome != db.PredictOutcomeRejected {
+		t.Errorf("bad output must reject to human, got %+v", call)
+	}
+	if call.QeNote != nil {
+		t.Errorf("bad output carries no note, got %v", *call.QeNote)
+	}
+	if len(mq.createAICommentCalls) != 0 {
+		t.Errorf("bad output adds no comment, got %+v", mq.createAICommentCalls)
 	}
 }
 
@@ -274,7 +259,7 @@ func TestRunAIStep_LLM_ProviderNotConnected_SkipsSilently(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	// No setAIProviderConn — openai has no vendor token.
-	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai")
 	mt := "Hallo"
 	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
 		{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
@@ -292,6 +277,56 @@ func TestRunAIStep_LLM_ProviderNotConnected_SkipsSilently(t *testing.T) {
 	}
 }
 
+// An organization's own language model (an "ext:" provider with ai_engine)
+// runs a QE+APE step through the predictor like a pre-installed one; the
+// predictor checks it with the organization.
+func TestRunAIStep_LLM_OwnLanguageModelRunsThePredictor(t *testing.T) {
+	fp := &fakePredictor{results: map[string]ai.PredictResult{"1": {Approved: true, Score: ptr.To[float64](95)}}}
+	mq := newMockQuerier()
+	mq.addFileProject(1, 10, nil, "en", []string{"de"})
+	mq.setAIProviderConn(1, "ext:acme-ai", "k-1")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "Own model", "ext:acme-ai")
+	mt := "Hallo"
+	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
+		{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
+	}
+
+	res, err := newLLMAIStepService(mq, fp).RunAIStep(context.Background(), 1, 5, nil)
+	if err != nil {
+		t.Fatalf("RunAIStep: %v", err)
+	}
+	if res.SkipReason != "" || res.AutoApproved != 1 {
+		t.Fatalf("result = %+v, want one auto-approved segment and no skip", res)
+	}
+	if len(fp.gotCfgs) != 1 || fp.gotCfgs[0].Provider != "ext:acme-ai" || fp.gotCfgs[0].APIKey != "k-1" {
+		t.Fatalf("predict configs = %+v, want one batch on ext:acme-ai with its key", fp.gotCfgs)
+	}
+}
+
+// A row whose own integration is no longer a language model (an update
+// dropped ai_engine) fails the step once with an actionable message: no retry
+// fixes it.
+func TestRunAIStep_LLM_NotALanguageModelIsPermanent(t *testing.T) {
+	fp := &fakePredictor{err: fmt.Errorf("provider %q cannot run LLM QE+APE: %w", "ext:acme-ai", ai.ErrNotLanguageModel)}
+	mq := newMockQuerier()
+	mq.addFileProject(1, 10, nil, "en", []string{"de"})
+	mq.setAIProviderConn(1, "ext:acme-ai", "k-1")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "Own model", "ext:acme-ai")
+	mt := "Hallo"
+	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
+		{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
+	}
+
+	_, err := newLLMAIStepService(mq, fp).RunAIStep(context.Background(), 1, 5, nil)
+	if !IsPermanent(err) {
+		t.Fatalf("err = %v, want a permanent failure", err)
+	}
+	msg, ok := httputil.AsClientError(err)
+	if !ok || !strings.Contains(msg, `"Own model"`) || !strings.Contains(msg, "no longer a language model") {
+		t.Fatalf("client message = %q (%v), want the engine named and the reason", msg, ok)
+	}
+}
+
 // A provider-side failure (bad key etc.) surfaces as an actionable ClientError,
 // like the extension predict-failure path.
 func TestRunAIStep_LLM_ProviderErrorSurfaced(t *testing.T) {
@@ -299,7 +334,7 @@ func TestRunAIStep_LLM_ProviderErrorSurfaced(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai")
 	mt := "Hallo"
 	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
 		{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
@@ -330,7 +365,7 @@ func TestRunAIStep_LLM_OutageAndOwnErrorsAreNotUserErrors(t *testing.T) {
 			mq := newMockQuerier()
 			mq.addFileProject(1, 10, nil, "en", []string{"de"})
 			mq.setAIProviderConn(1, "openai", "sk-test")
-			mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai", "reject")
+			mq.addLLMAIStepJob(5, 1, 1, "de", "qe_ape", "LLM APE", "openai")
 			mt := "Hallo"
 			mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{
 				{ID: 100, SegmentID: 1, Position: 0, TargetLanguage: "de", SourceText: "Hello", ActiveText: &mt},
@@ -366,7 +401,7 @@ func TestRunAIStep_AddressesTheModelBySegmentNumberAndTheDatabaseByID(t *testing
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, "de", "qe", "LLM QE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "qe", "LLM QE", "openai")
 
 	mt := "Hallo"
 	// Row ids run high and descending; segment numbers are 1 and 2.

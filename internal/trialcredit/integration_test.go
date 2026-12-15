@@ -1,0 +1,188 @@
+package trialcredit_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"openloc/internal/appstore"
+	"openloc/internal/auth"
+	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
+	"openloc/internal/trialcredit"
+)
+
+func status(t *testing.T, svc *trialcredit.Service, tenantID int64) trialcredit.Status {
+	t.Helper()
+	st, err := svc.Status(context.Background(), tenantID)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	return st
+}
+
+// Offered only to an organization's own trial that has not ended, with a
+// limit; turned on, it counts each call's cost, also of a call whose request
+// was cut, and the Store's next answer changes the limit and leaves on and
+// spent as they are. Another organization's credit never moves.
+func TestIntegrationTrialCredit_OfferCountAndStoreAnswer(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	svc := testutil.TestTrialCredit(t, q)
+	acme := testutil.SeedTenant(t, q, "Acme")
+	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@test.com", "pw", "owner")
+	testutil.SeedSharedTrial(t, q, acme.ID, 1000)
+	other := testutil.SeedTenant(t, q, "Other")
+	testutil.SeedSharedTrial(t, q, other.ID, 1000)
+
+	if st := status(t, svc, acme.ID); !st.Offered || st.On || st.LimitCents != 1000 {
+		t.Fatalf("new trial: %+v", st)
+	}
+	if _, err := svc.SetOn(ctx, acme.ID, owner.ID, true); err != nil {
+		t.Fatalf("turn on: %v", err)
+	}
+	// 1M input tokens at US$3 and 100k output tokens at US$15: US$4.50,
+	// counted although the request that made the call is gone.
+	cut, cancel := context.WithCancel(ctx)
+	cancel()
+	svc.Count(cut, acme.ID, 1_000_000, 100_000)
+	st := status(t, svc, acme.ID)
+	if !st.Active() || st.SpentCents != 450 {
+		t.Fatalf("after one call: %+v active=%v", st, st.Active())
+	}
+
+	if st := status(t, svc, other.ID); st.On || st.SpentCents != 0 {
+		t.Fatalf("the other organization's credit moved: %+v", st)
+	}
+
+	// Staff raise the limit to US$20: the answer keeps on and spent.
+	testutil.SeedSharedTrial(t, q, acme.ID, 2000)
+	if st := status(t, svc, acme.ID); !st.On || st.SpentCents != 450 || st.LimitCents != 2000 {
+		t.Fatalf("after the Store's answer: %+v", st)
+	}
+
+	// The daily report carries what was spent, in US cents.
+	report, err := appstore.NewService(q, nil, appstore.Config{StoreURL: "http://localhost:1"}).Report(ctx, "OpenLoc", "ops@example.com", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spent := map[string]int64{}
+	for _, o := range report.Organizations {
+		spent[o.ID] = o.AICreditSpentCents
+	}
+	if spent[strconv.FormatInt(acme.ID, 10)] != 450 || spent[strconv.FormatInt(other.ID, 10)] != 0 {
+		t.Fatalf("report spent: %v", spent)
+	}
+
+	// Past the limit: used up.
+	svc.Count(ctx, acme.ID, 10_000_000, 0)
+	if st := status(t, svc, acme.ID); st.Active() || !st.UsedUp() {
+		t.Fatalf("past the limit: %+v", st)
+	}
+
+	// The trial ends: no longer offered, so the chat says it ended.
+	if err := q.SaveSharedOrgAccess(ctx, db.SaveSharedOrgAccessParams{TenantID: acme.ID, State: "trial",
+		AccessEndsAt: pgtype.Timestamptz{Time: time.Now().Add(-time.Hour), Valid: true}, AiCreditCents: 2000}); err != nil {
+		t.Fatal(err)
+	}
+	if st := status(t, svc, acme.ID); st.Offered || !st.Ended() {
+		t.Fatalf("trial ended: %+v", st)
+	}
+	if _, err := svc.SetOn(ctx, acme.ID, owner.ID, true); !errors.Is(err, trialcredit.ErrNotOffered) {
+		t.Errorf("turn on after the trial: err = %v, want ErrNotOffered", err)
+	}
+
+	// A test organization and a vendor organization never get one, even
+	// with a row and a limit of their own.
+	testOrg := testutil.SeedTestOrg(t, q, pool, acme.ID, "Acme test")
+	vendor := testutil.SeedVendorTenant(t, q, acme.ID, "Vendor")
+	for _, id := range []int64{testOrg.ID, vendor.ID} {
+		testutil.SeedSharedTrial(t, q, id, 1000)
+		if st := status(t, svc, id); st.Offered {
+			t.Errorf("organization %d offered: %+v", id, st)
+		}
+	}
+
+}
+
+// Every member reads the credit; only an owner or admin turns it, and not
+// where it is not offered.
+func TestIntegrationTrialCredit_Routes(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+	acme := testutil.SeedTenant(t, q, "Acme")
+	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@test.com", "pw", "owner")
+	pm := testutil.SeedUserWithRole(t, q, acme.ID, "pm@test.com", "pw", "project_manager")
+	linguist := testutil.SeedUserWithRole(t, q, acme.ID, "ling@test.com", "pw", "linguist")
+
+	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/trial-ai-credit", nil, linguist.ID, acme.ID, "linguist")
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]bool{"on": true}, pm.ID, acme.ID, "project_manager")
+	testutil.AssertStatus(t, rec, http.StatusForbidden)
+	// This server has no credit settings: nothing is offered.
+	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]bool{"on": true}, owner.ID, acme.ID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusConflict)
+}
+
+// The organization's own owner turns the credit on and off through the
+// handler, and the person who turned it on is kept; an operator signed in as
+// the organization may not, and another organization reads its own credit.
+func TestIntegrationTrialCredit_HandlerSetsOwnCreditOnly(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	h := trialcredit.NewHandler(testutil.TestTrialCredit(t, q))
+	acme := testutil.SeedTenant(t, q, "Acme")
+	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@test.com", "pw", "owner")
+	testutil.SeedSharedTrial(t, q, acme.ID, 1000)
+	other := testutil.SeedTenant(t, q, "Other")
+	otherOwner := testutil.SeedUserWithRole(t, q, other.ID, "owner@example.com", "pw", "owner")
+	testutil.SeedSharedTrial(t, q, other.ID, 1000)
+
+	do := func(claims auth.Claims, serve http.HandlerFunc, method, body string, want int) trialcredit.Status {
+		t.Helper()
+		claims.Scope, claims.Role = auth.ScopeTenant, "owner"
+		req := httptest.NewRequest(method, "/", strings.NewReader(body))
+		req = req.WithContext(auth.WithClaims(req.Context(), &claims))
+		rec := httptest.NewRecorder()
+		serve(rec, req)
+		testutil.AssertStatus(t, rec, want)
+		var r struct {
+			Data trialcredit.Status `json:"data"`
+		}
+		if want == http.StatusOK {
+			testutil.DecodeJSON(t, rec, &r)
+		}
+		return r.Data
+	}
+	acmeOwner := auth.Claims{TenantID: acme.ID, UserID: owner.ID}
+
+	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Impersonated: true}, h.HandleSet, "PUT", `{"on":true}`, http.StatusForbidden)
+	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Demo: true, RealUserID: owner.ID}, h.HandleSet, "PUT", `{"on":true}`, http.StatusForbidden)
+	if st := do(acmeOwner, h.HandleGet, "GET", "", http.StatusOK); st.On {
+		t.Fatalf("an operator or the demo turned the credit on: %+v", st)
+	}
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"on":true}`, http.StatusOK); !st.On {
+		t.Fatalf("turn on: %+v", st)
+	}
+	var by *int64
+	if err := pool.QueryRow(context.Background(), `SELECT ai_credit_on_by FROM shared_org_access WHERE tenant_id = $1`, acme.ID).Scan(&by); err != nil || by == nil || *by != owner.ID {
+		t.Errorf("turned on by %v (err %v), want %d", by, err, owner.ID)
+	}
+	if st := do(auth.Claims{TenantID: other.ID, UserID: otherOwner.ID}, h.HandleGet, "GET", "", http.StatusOK); st.On {
+		t.Errorf("the other organization reads acme's credit: %+v", st)
+	}
+	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Impersonated: true}, h.HandleSet, "PUT", `{"on":false}`, http.StatusForbidden)
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"on":false}`, http.StatusOK); st.On {
+		t.Fatalf("turn off: %+v", st)
+	}
+}

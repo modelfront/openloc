@@ -19,6 +19,7 @@ const (
 	toolListFiles      = "openloc_list_files"
 	toolListJobs       = "openloc_list_jobs"
 	toolListMembers    = "openloc_list_members"
+	toolListVendorOrgs = "openloc_list_vendor_orgs"
 	toolListMyTasks    = "openloc_list_my_tasks"
 	toolListProjects   = "openloc_list_projects"
 	toolListSegments   = "openloc_list_segments"

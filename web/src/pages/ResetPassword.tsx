@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { resetPassword, saveLoginResult, type AuthRequestError } from '../api'
+import { resetPassword, type AuthRequestError } from '../api'
+import { landPasswordSignIn } from '../lib/sign-in-landing'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
@@ -29,8 +30,7 @@ export default function ResetPassword() {
     setSubmitting(true)
     try {
       const result = await resetPassword(token!, password)
-      saveLoginResult(result)
-      navigate(result.needs_org_selection ? '/select-org' : '/')
+      landPasswordSignIn(result, navigate)
     } catch (err) {
       const e = err as AuthRequestError
       setError(

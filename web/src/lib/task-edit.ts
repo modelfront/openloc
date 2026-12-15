@@ -11,9 +11,15 @@ import { ApiError } from '../api/request'
 import { queryKeys } from './query-keys'
 import { invalidateJobContext, invalidateProjectStatus } from './query-invalidation'
 
-/** Refusal codes, one per locked task mode. Statuses: 409, or 403 for task_completed. */
-export const TASK_LOCK_CODES = ['task_errored', 'ai_step_running', 'pretranslation_running', 'task_completed', 'task_not_started'] as const
+/** Refusal codes, one per locked task mode, outside_part for a row in another linguist's part of a split task, and project_archived for any task of an archived project. Statuses: 409, or 403 for task_completed and outside_part. */
+export const TASK_LOCK_CODES = ['task_errored', 'ai_step_running', 'pretranslation_running', 'task_completed', 'task_not_started', 'task_with_team', 'outside_part', 'project_archived'] as const
 export type TaskLockCode = (typeof TASK_LOCK_CODES)[number]
+
+/** The edit block of every task of an archived project. */
+export const PROJECT_ARCHIVED: TaskLockCode = 'project_archived'
+
+/** Why a control that changes a task is off on an archived project. */
+export const ARCHIVED_HINT = 'Project is archived — unarchive it to change its tasks'
 
 // Fixed toast ids: an autosave and the flush behind it can both hit the same
 // refusal, and a run of edits must announce one reopen, not several.

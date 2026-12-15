@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import NewAnalysisModal from './NewAnalysisModal'
 
@@ -13,8 +14,9 @@ vi.mock('../api/analytics', () => ({
     { id: 2, file_name: 'b.docx', target_language: 'fr' },
   ]),
 }))
+const mockCreateAnalysis = vi.fn()
 vi.mock('../api/analyses', () => ({
-  createAnalysis: vi.fn(),
+  createAnalysis: (...a: unknown[]) => mockCreateAnalysis(...a),
 }))
 
 function renderModal(props: Partial<React.ComponentProps<typeof NewAnalysisModal>> = {}) {
@@ -50,5 +52,21 @@ describe('NewAnalysisModal', () => {
       expect(screen.getByText('a.docx')).toBeInTheDocument()
       expect(screen.getByText('b.docx')).toBeInTheDocument()
     })
+  })
+
+  it('analyses only the jobs left ticked; Clear and Select all change the selection', async () => {
+    const user = userEvent.setup()
+    mockCreateAnalysis.mockResolvedValue({ id: 9 })
+    renderModal({ open: true })
+    await screen.findByText('b.docx')
+
+    await user.click(screen.getByText('Clear'))
+    expect(screen.getByRole('button', { name: /Run analysis/ })).toBeDisabled()
+    await user.click(screen.getByText('Select all'))
+    await user.click(screen.getByText('b.docx'))
+    await user.click(screen.getByRole('button', { name: 'Run analysis (1)' }))
+
+    await waitFor(() => expect(mockCreateAnalysis).toHaveBeenCalled())
+    expect(mockCreateAnalysis.mock.calls[0][1]).toMatchObject({ job_ids: [1] })
   })
 })

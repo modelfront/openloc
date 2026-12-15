@@ -23,7 +23,7 @@ const engine = (purpose: EnginePurpose) => ({
   created_at: '2026-01-01', updated_at: '2026-01-01',
   rows: [{
     id: 1, source_lang: '*', target_langs: ['*'], system_prompt_id: 5,
-    bad_output_action: 'reject', token_id: 1, model: 'gpt-4o', settings: {},
+    token_id: 1, model: 'gpt-4o', settings: {},
   }],
 })
 

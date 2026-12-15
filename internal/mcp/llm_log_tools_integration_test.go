@@ -9,8 +9,6 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
-	"openloc/internal/file"
-	"openloc/internal/issues"
 	"openloc/internal/llmdebug"
 	"openloc/internal/mcp"
 	"openloc/internal/testutil"
@@ -46,12 +44,12 @@ func (o llmCallsOut) users() []string {
 	return out
 }
 
-// llmWorld is the support world with an LLM call log holding two calls for
+// llmWorld is the operator world with an LLM call log holding two calls for
 // one org A job and one for a second org A job in its own project, one for a
 // job of an org A project that was deleted, one for org B's job and one
 // extension call with no file.
 type llmWorld struct {
-	*supportWorld
+	*operatorWorld
 	ring                    *llmdebug.Ring
 	projA, projA2, projB    db.Project
 	jobOfA, jobOfA2, jobOfB db.Job
@@ -59,7 +57,7 @@ type llmWorld struct {
 
 func newLLMWorld(t *testing.T) *llmWorld {
 	t.Helper()
-	w := &llmWorld{supportWorld: newSupportWorld(t), ring: llmdebug.NewRing(50)}
+	w := &llmWorld{operatorWorld: newOperatorWorld(t), ring: llmdebug.NewRing(50)}
 	w.projA = testutil.SeedProject(t, w.q, w.tenantA.ID, "Alpha Project", "en", []string{"de"})
 	w.projA2 = testutil.SeedProject(t, w.q, w.tenantA.ID, "Alpha Two", "en", []string{"de"})
 	projGone := testutil.SeedProject(t, w.q, w.tenantA.ID, "Alpha Gone", "en", []string{"de"})
@@ -68,15 +66,15 @@ func newLLMWorld(t *testing.T) *llmWorld {
 	w.jobOfA2 = seedJobWithSegments(t, w.q, w.projA2.ID, "alpha2.txt", "de", []string{"Hello"})
 	jobGone := seedJobWithSegments(t, w.q, projGone.ID, "gone.txt", "de", []string{"Hello"})
 	w.jobOfB = seedJobWithSegments(t, w.q, w.projB.ID, "bravo.txt", "fr", []string{"Bonjour"})
-	record := func(jobID, fileID int64, user string, status int) {
-		ctx := llmdebug.WithMeta(context.Background(), llmdebug.Meta{JobID: jobID, FileID: fileID})
+	record := func(tenantID, jobID, fileID int64, user string, status int) {
+		ctx := llmdebug.WithMeta(context.Background(), llmdebug.Meta{TenantID: tenantID, JobID: jobID, FileID: fileID})
 		w.ring.Record(ctx, llmdebug.Entry{Kind: llmdebug.KindMT, Provider: "openai", User: user, ResponseBody: "reply to " + user, Status: status})
 	}
-	record(w.jobOfA2.ID, w.jobOfA2.FileID, "A other", 200)
-	record(jobGone.ID, jobGone.FileID, "A deleted", 200)
-	record(w.jobOfA.ID, w.jobOfA.FileID, "A one", 200)
-	record(w.jobOfB.ID, w.jobOfB.FileID, "B secret", 200)
-	record(w.jobOfA.ID, w.jobOfA.FileID, "A two", 500)
+	record(w.tenantA.ID, w.jobOfA2.ID, w.jobOfA2.FileID, "A other", 200)
+	record(w.tenantA.ID, jobGone.ID, jobGone.FileID, "A deleted", 200)
+	record(w.tenantA.ID, w.jobOfA.ID, w.jobOfA.FileID, "A one", 200)
+	record(w.bTenant.ID, w.jobOfB.ID, w.jobOfB.FileID, "B secret", 200)
+	record(w.tenantA.ID, w.jobOfA.ID, w.jobOfA.FileID, "A two", 500)
 	w.ring.Record(context.Background(), llmdebug.Entry{Kind: llmdebug.KindExtension, Provider: "ext:qe", RequestBody: "no file", Status: 200})
 	if _, err := w.q.MarkProjectDeleted(context.Background(), db.MarkProjectDeletedParams{ID: projGone.ID, TenantID: w.tenantA.ID}); err != nil {
 		t.Fatal(err)
@@ -96,14 +94,14 @@ func (w *llmWorld) server(t *testing.T, log bool) *mcp.Server {
 
 // serverOver is an MCP server over the world's data reading src as its log;
 // nil means the server keeps none.
-func (w *llmWorld) serverOver(t *testing.T, src llmdebug.Snapshotter) *mcp.Server {
+func (w *llmWorld) serverOver(t *testing.T, src llmdebug.Log) *mcp.Server {
 	t.Helper()
 	b := mcp.NewDirectBackend(w.q)
-	mcp.WireIssues(b, issues.NewService(w.pool, file.NewMemoryStore(), nil, nil, []string{issueOperator}, ""))
+	mcp.WireOperators(b, []string{operatorEmail})
 	if src != nil {
 		mcp.WireLLMLog(b, src)
 	}
-	srv, err := mcp.NewServer(mcp.Deps{Backend: b, Audit: w.q, Version: "test", IssueReports: true, LLMLog: src != nil})
+	srv, err := mcp.NewServer(mcp.Deps{Backend: b, Audit: w.q, Version: "test", LLMLog: src != nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +195,7 @@ func TestIntegrationMCPLLMCalls_OwnOrgOnly(t *testing.T) {
 func TestIntegrationMCPLLMCalls_SupportTeamReadsEveryOrg(t *testing.T) {
 	w := newLLMWorld(t)
 	srv := w.server(t, true)
-	op := w.session(t, srv, &auth.Claims{TenantID: w.opsOrg.ID, UserID: w.op.UserID, Role: "owner"}, true, true)
+	op := w.session(t, srv, &auth.Claims{TenantID: w.opsOrg.ID, UserID: w.op.ID, Role: "owner"}, true, true)
 
 	all := llmCalls(t, op, "openloc_support_list_llm_calls", map[string]any{})
 	if all.Count != 6 {
@@ -234,7 +232,7 @@ func TestIntegrationMCPLLMCalls_Listing(t *testing.T) {
 	if names := listToolNames(t, w.session(t, srv, ling, false, false)); has(names, "openloc_list_llm_calls") {
 		t.Error("linguist tier lists the org's LLM calls")
 	}
-	opClaims := &auth.Claims{TenantID: w.opsOrg.ID, UserID: w.op.UserID, Role: "owner"}
+	opClaims := &auth.Claims{TenantID: w.opsOrg.ID, UserID: w.op.ID, Role: "owner"}
 	if names := listToolNames(t, w.session(t, srv, opClaims, false, true)); !has(names, "openloc_support_list_llm_calls") {
 		t.Error("operator linguist tier lacks the support tool")
 	}
@@ -261,12 +259,17 @@ func (c cutShort) Snapshot(ctx context.Context) ([]llmdebug.Entry, bool) {
 	return entries, false
 }
 
+func (c cutShort) TenantSnapshot(ctx context.Context, tenantID int64) ([]llmdebug.Entry, bool) {
+	entries, _ := c.Ring.TenantSnapshot(ctx, tenantID)
+	return entries, false
+}
+
 // A log read in full says so; a read cut short says partial, so a missing
 // call is not taken for one that was never made.
 func TestIntegrationMCPLLMCalls_SaysWhenTheLogWasReadOnlyInPart(t *testing.T) {
 	w := newLLMWorld(t)
 	ownerA := &auth.Claims{TenantID: w.tenantA.ID, UserID: w.ownerA.ID, Role: "owner"}
-	opClaims := &auth.Claims{TenantID: w.opsOrg.ID, UserID: w.op.UserID, Role: "owner"}
+	opClaims := &auth.Claims{TenantID: w.opsOrg.ID, UserID: w.op.ID, Role: "owner"}
 
 	full := w.server(t, true)
 	if out := llmCalls(t, w.session(t, full, ownerA, true, false), "openloc_list_llm_calls", map[string]any{}); out.Partial {

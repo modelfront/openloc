@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -24,17 +25,26 @@ import (
 // or a gateway, and chat has to honour that the same way
 // translation does.
 type openaiLLM struct {
-	apiKey  string
-	baseURL string
-	model   string
-	client  *http.Client
+	// provider names the vendor in errors: OpenAI, or Azure on its protocol.
+	provider string
+	apiKey   string
+	baseURL  string
+	model    string
+	client   *http.Client
 	// responses selects the Responses API; see usesResponsesAPI.
 	responses bool
+	// completionsURL is the Chat Completions endpoint.
+	completionsURL string
 }
 
 // NewOpenAI returns an LLM backed by OpenAI-compatible Chat Completions.
 // baseURL empty = api.openai.com; anything else is the tenant's own endpoint.
 func NewOpenAI(apiKey, baseURL, model string) LLM {
+	return newOpenAIFor(ai.ProviderOpenAI, apiKey, baseURL, model)
+}
+
+// newOpenAIFor is NewOpenAI for a vendor that speaks OpenAI's protocol.
+func newOpenAIFor(provider, apiKey, baseURL, model string) LLM {
 	if model == "" {
 		model = defaultOpenAIChatModel
 	}
@@ -43,15 +53,34 @@ func NewOpenAI(apiKey, baseURL, model string) LLM {
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	return &openaiLLM{
-		apiKey:    apiKey,
-		baseURL:   baseURL,
-		model:     model,
-		responses: usesResponsesAPI(baseURL),
-		client:    llmClient,
+		provider:       provider,
+		apiKey:         apiKey,
+		baseURL:        baseURL,
+		model:          model,
+		responses:      usesResponsesAPI(provider, baseURL, model),
+		completionsURL: baseURL + "/v1/chat/completions",
+		client:         llmClient,
 	}
 }
 
-// llmClient is shared by every OpenAI and Claude adapter so turns reuse pooled
+// newGemini returns an LLM backed by Gemini's OpenAI-compatible Chat
+// Completions endpoint, which streams and calls tools the way the OpenAI
+// adapter already reads. baseURL is the Gemini host (empty = Google's); the
+// compatible surface lives under it.
+func newGemini(apiKey, baseURL, model string) LLM {
+	host := strings.TrimRight(baseURL, "/")
+	if host == "" {
+		host = geminiBaseURL
+	}
+	if model == "" {
+		model = defaultGeminiModel
+	}
+	llm := newOpenAIFor(ai.ProviderGemini, apiKey, host+"/v1beta/openai", model).(*openaiLLM)
+	llm.completionsURL = llm.baseURL + "/chat/completions"
+	return llm
+}
+
+// llmClient is shared by every chat adapter so turns reuse pooled
 // connections. No global timeout: the agent loop can stream for a while, and
 // cancellation rides on the request context.
 var llmClient = netguard.Client(0)
@@ -65,9 +94,10 @@ const defaultOpenAIBaseURL = "https://api.openai.com"
 // --- wire types (only the fields we read) ---
 
 type oaToolCallDelta struct {
-	Index    int    `json:"index"`
-	ID       string `json:"id"`
-	Function struct {
+	Index        int             `json:"index"`
+	ID           string          `json:"id"`
+	ExtraContent json.RawMessage `json:"extra_content"`
+	Function     struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
@@ -85,14 +115,25 @@ type oaStreamChunk struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
 	} `json:"usage"`
+	// Only the message is read: Gemini's compatible endpoint sends a numeric
+	// code where OpenAI sends a string, and a frame that fails to decode is
+	// skipped, which would lose the error.
 	Error *struct {
 		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    string `json:"code"`
 	} `json:"error"`
 }
 
 func (o *openaiLLM) Stream(ctx context.Context, req Request, onDelta func(string)) (*Turn, error) {
+	turn, err := o.stream(ctx, req, onDelta)
+	// The classifiers name OpenAI; on Azure the error belongs to Azure.
+	var pe *ai.ProviderError
+	if errors.As(err, &pe) {
+		pe.Provider = o.provider
+	}
+	return turn, err
+}
+
+func (o *openaiLLM) stream(ctx context.Context, req Request, onDelta func(string)) (*Turn, error) {
 	if o.responses {
 		return o.streamResponses(ctx, req, onDelta)
 	}
@@ -100,9 +141,11 @@ func (o *openaiLLM) Stream(ctx context.Context, req Request, onDelta func(string
 		"model":    o.model,
 		"messages": toOpenAIMessages(req.FullSystem(), req.Messages),
 		"stream":   true,
-		// Without this the final chunk carries no usage and token accounting
-		// silently reports zeros.
-		"stream_options": map[string]any{"include_usage": true},
+	}
+	// Without this the final chunk carries no usage and token accounting
+	// silently reports zeros. Langdock refuses the field.
+	if o.provider != ai.ProviderLangdock {
+		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if len(req.Tools) > 0 {
 		payload["tools"] = toOpenAITools(req.Tools)
@@ -110,20 +153,20 @@ func (o *openaiLLM) Stream(ctx context.Context, req Request, onDelta func(string
 	if req.MaxTokens > 0 {
 		// Reasoning models (GPT-5) reject `max_tokens` outright and take
 		// `max_completion_tokens` instead.
-		payload[ai.OpenAIMaxTokensField(o.model)] = req.MaxTokens
+		payload[openAIMaxTokensField(o.provider, o.model)] = req.MaxTokens
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.baseURL+"/v1/chat/completions", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.completionsURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	// Shared with the connection tester and the translate path so a key that
 	// verifies under one auth shape can't fail under another.
-	ai.SetOpenAIAuth(httpReq, o.apiKey, o.baseURL)
+	setOpenAIAuth(httpReq, o.apiKey, o.baseURL)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 
@@ -197,6 +240,9 @@ func (o *openaiLLM) readStream(resp *http.Response, onDelta func(string)) (*Turn
 				if tc.Function.Name != "" {
 					partial[tc.Index].Name = tc.Function.Name
 				}
+				if len(tc.ExtraContent) > 0 {
+					partial[tc.Index].Extra = tc.ExtraContent
+				}
 				argBuf[tc.Index].WriteString(tc.Function.Arguments)
 			}
 			if ch.FinishReason == "tool_calls" {
@@ -256,11 +302,15 @@ func toOpenAIMessages(system string, msgs []Message) []map[string]any {
 				if args == "" {
 					args = "{}"
 				}
-				calls = append(calls, map[string]any{
+				call := map[string]any{
 					"id":       c.ID,
 					"type":     "function",
 					"function": map[string]any{"name": c.Name, "arguments": args},
-				})
+				}
+				if len(c.Extra) > 0 {
+					call["extra_content"] = c.Extra
+				}
+				calls = append(calls, call)
 			}
 			msg := map[string]any{"role": "assistant", "tool_calls": calls}
 			if m.Text != "" {
@@ -311,8 +361,12 @@ func classifyOpenAIErr(status int, detail string) error {
 	switch {
 	case status == 0:
 		kind = ai.ProviderErrUnreachable
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case status == http.StatusUnauthorized || status == http.StatusForbidden,
+		// Gemini answers a bad key with 400 and this reason.
+		status == http.StatusBadRequest && strings.Contains(detail, "API_KEY_INVALID"):
 		kind = ai.ProviderErrAuth
+	case status == http.StatusPaymentRequired:
+		kind = ai.ProviderErrQuota
 	case status == http.StatusTooManyRequests:
 		if strings.Contains(strings.ToLower(detail), "insufficient_quota") {
 			kind = ai.ProviderErrQuota

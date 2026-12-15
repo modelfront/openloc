@@ -21,7 +21,7 @@ export function EditChartButton({ dashboardId, chart, size = 'icon-sm' }: {
         variant="ghost"
         size={size}
         className={hoverActionClass('muted')}
-        title="Edit chart"
+        tooltip="Edit chart"
         aria-label={`Edit ${chart.title}`}
         data-testid="chart-edit"
         onClick={() => setOpen(true)}

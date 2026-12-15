@@ -2,6 +2,7 @@ package spellcheck
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 )
@@ -47,8 +48,8 @@ func TestToLTLanguage(t *testing.T) {
 		// default variant rather than sending a request guaranteed to 400.
 		{"script subtag falls back to variant", "zh-hans", "zh-CN"},
 
-		// An unknown language passes through so LanguageTool can reject it
-		// loudly (which surfaces in the `failed` count) rather than us guessing.
+		// An unknown language passes through; LanguageTool's list, or its 400,
+		// then says it is not supported (resolveLanguage, Client.Check).
 		{"unknown language passes through", "xx", "xx"},
 
 		{"empty stays empty", "", ""},
@@ -119,7 +120,7 @@ func TestLiveLanguageTool(t *testing.T) {
 
 	// "de" is what jobs actually store; it must resolve to a variant that spell
 	// checks.
-	matches, err := client.Check(context.Background(), text, "de")
+	matches, _, err := client.Check(context.Background(), text, "de")
 	if err != nil {
 		t.Fatalf("live check failed: %v", err)
 	}
@@ -164,7 +165,7 @@ func TestLiveLanguageToolBatch(t *testing.T) {
 		{ID: 3, Text: "Wir prüfen die lieferadresse morgen früh."},
 	}
 
-	results := client.CheckBatch(context.Background(), items, "de")
+	results, _ := client.CheckBatch(context.Background(), items, "de")
 
 	for i, res := range results {
 		if res.Err != nil {
@@ -185,5 +186,41 @@ func TestLiveLanguageToolBatch(t *testing.T) {
 	assertFlags(2, "lieferadresse")
 	if len(results[1].Matches) != 0 {
 		t.Errorf("clean segment got matches — misattributed offsets? %+v", results[1].Matches)
+	}
+}
+
+// TestLiveLanguageToolLocaleFallback checks a locale the real LanguageTool has
+// no rules for: Spanish (US) is checked as plain Spanish, and Turkish is not
+// supported. Opt-in like TestLiveLanguageTool.
+func TestLiveLanguageToolLocaleFallback(t *testing.T) {
+	if os.Getenv("SPELLCHECK_LIVE_TEST") == "" {
+		t.Skip("set SPELLCHECK_LIVE_TEST=1 to run against a real LanguageTool")
+	}
+	url := os.Getenv("SPELLCHECK_LT_URL")
+	if url == "" {
+		url = "http://localhost:9008/v2/check"
+	}
+	client := NewClient(url)
+
+	matches, lang, err := client.Check(context.Background(), "Hola mundoo, ¿cómo estás?", "es-US")
+	if err != nil {
+		t.Fatalf("es-US: %v", err)
+	}
+	if lang.Status != LanguageFallback || lang.Used != "es" {
+		t.Errorf("es-US checked in %+v, want plain Spanish as a fallback", lang)
+	}
+	if len(matches) == 0 {
+		t.Error("es-US: the misspelled \"mundoo\" was not flagged")
+	}
+
+	_, lang, err = client.Check(context.Background(), "Merhabaa dünya.", "tr")
+	if err != nil || lang.Status != LanguageUnsupported {
+		t.Errorf("tr: %+v, %v; want unsupported and no error", lang, err)
+	}
+
+	// The real 400 for a code LanguageTool does not know is read as such,
+	// which is what keeps a check without the list from becoming an error.
+	if _, err := client.doCheck(context.Background(), "Hola", "es-US"); !errors.Is(err, errUnsupportedLanguage) {
+		t.Errorf("es-US sent as is: %v, want errUnsupportedLanguage", err)
 	}
 }

@@ -6,8 +6,7 @@
 #     ./server create-org --name "Acme" --owner-email you@example.com
 #
 # Images come from GHCR; `up -d --build` builds them from dockerfiles/ instead.
-# Optional services: `--profile spellcheck` (LanguageTool) and `--profile mt`
-# (LibreTranslate, a free machine translation engine).
+# Optional service: `--profile spellcheck` (LanguageTool).
 
 x-app-image: &app-image ${OPENLOC_IMAGE:-ghcr.io/modelfront/openloc:latest}
 
@@ -17,24 +16,45 @@ x-app-env: &app-env
   BASE_URL: ${BASE_URL:-http://localhost:8080}
   DOCS_HOST: ${DOCS_HOST:-}
   DEVELOPER_HOST: ${DEVELOPER_HOST:-}
+  DEVELOPER_HOST_ALIASES: ${DEVELOPER_HOST_ALIASES:-}
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
   AI_SECRETS_KEY: ${AI_SECRETS_KEY:?set AI_SECRETS_KEY in deploy/.env}
   REDIS_ADDR: redis:6379
+  ELASTICSEARCH_URL: http://elasticsearch:9200
+  ELASTICSEARCH_PASSWORD: ${ELASTICSEARCH_PASSWORD:?set ELASTICSEARCH_PASSWORD in deploy/.env}
   S3_ENDPOINT: http://seaweedfs:8333
   S3_BUCKET: openloc
   S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/.env}
   S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/.env}
   PARSER_SIDECAR_URL: http://parser:5200
   SPELLCHECK_LT_URL: http://languagetool:8010/v2/check
-  LIBRETRANSLATE_URL: ${LIBRETRANSLATE_URL:-}
   PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
-  # Issue reports to Slack: both, or neither.
-  SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
-  ISSUE_SLACK_CHANNEL: ${ISSUE_SLACK_CHANNEL:-}
+  # Where issue reports go; unset is the OpenLoc support team's tracker.
+  TRACKER_URL: ${TRACKER_URL-https://tracker.modelfront.com}
+  # Who runs this server, for the About page; unset is "Self-hosted". The
+  # release and commit it shows come from the image.
+  HOST_NAME: ${HOST_NAME:-}
+  HOST_URL: ${HOST_URL:-}
   DEMO_ORG: ${DEMO_ORG:-}
   TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+  DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-20}
   WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
   WORKER_LONG_CONCURRENCY: ${WORKER_LONG_CONCURRENCY:-4}
+  WORKER_CONNECTOR_CONCURRENCY: ${WORKER_CONNECTOR_CONCURRENCY:-2}
+  EXTENSION_TRUSTED_KEYS: ${EXTENSION_TRUSTED_KEYS:-}
+  EXTENSION_SANDBOXES_PER_ORG: ${EXTENSION_SANDBOXES_PER_ORG:-}
+  EXTENSION_MAX_SANDBOXES: ${EXTENSION_MAX_SANDBOXES:-}
+  EXTENSION_UPDATES: ${EXTENSION_UPDATES:-on}
+  EXTENSION_DEV_MODE: ${EXTENSION_DEV_MODE:-off}
+  APP_STORE_URL: ${APP_STORE_URL:-https://store.openloc.com}
+  # The LLM call log: off unless LLM_DEBUG_PERSIST=true.
+  LLM_DEBUG_PERSIST: ${LLM_DEBUG_PERSIST:-}
+  LLM_DEBUG_KEEP_CALLS: ${LLM_DEBUG_KEEP_CALLS:-}
+  LLM_DEBUG_FLUSH_SECONDS: ${LLM_DEBUG_FLUSH_SECONDS:-}
+  # Delete machine-only projects 30 days after their last change: off unless true.
+  DELETE_MACHINE_ONLY_PROJECTS: ${DELETE_MACHINE_ONLY_PROJECTS:-}
+  # Prometheus metrics, inside the stack only: http://app:9091/metrics.
+  METRICS_ADDR: ${METRICS_ADDR:-:9091}
   # Email: NOTIFICATION_EMAIL plus either SMTP_* or the Google service account.
   NOTIFICATION_EMAIL: ${NOTIFICATION_EMAIL:-}
   SMTP_HOST: ${SMTP_HOST:-}
@@ -44,6 +64,12 @@ x-app-env: &app-env
   SMTP_TLS: ${SMTP_TLS:-}
   NOTIFICATION_SERVICE_CLIENT_ID: ${NOTIFICATION_SERVICE_CLIENT_ID:-}
   NOTIFICATION_SERVICE_PRIVATE_KEY: ${NOTIFICATION_SERVICE_PRIVATE_KEY:-}
+  # Google and Microsoft sign-in. The setup page writes them to .env (mounted
+  # at SETUP_ENV_FILE in the app) while the server has no organization.
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+  MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
 
 services:
   app:
@@ -51,13 +77,28 @@ services:
     build:
       context: ..
       dockerfile: dockerfiles/openloc.dockerfile
-    environment: *app-env
+      # Only for `up -d --build`: the release the About page shows for an
+      # image built here. A GHCR image carries its own.
+      args:
+        RELEASE_VERSION: ${RELEASE_VERSION:-}
+    environment:
+      <<: *app-env
+      SETUP_ENV_FILE: /app/deploy.env
+    volumes:
+      # Never created when missing: without .env the stack does not start.
+      - type: bind
+        source: ./.env
+        target: /app/deploy.env
+        bind:
+          create_host_path: false
     ports:
       - "${APP_PORT:-8080}:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
+        condition: service_healthy
+      elasticsearch:
         condition: service_healthy
       seaweedfs:
         condition: service_healthy
@@ -73,8 +114,9 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
-  # Applies pending database migrations, then exits. `app` starts only after
-  # it succeeds, so an upgrade migrates first.
+  # Applies pending database migrations and installs the image's
+  # pre-installed integrations into storage, then exits. `app` starts only
+  # after it succeeds, so an upgrade migrates first.
   migrate:
     # The app's image: the app service pulls or builds it before any container
     # starts, so this one never pulls on its own.
@@ -84,6 +126,8 @@ services:
     environment: *app-env
     depends_on:
       postgres:
+        condition: service_healthy
+      seaweedfs:
         condition: service_healthy
     restart: "no"
 
@@ -111,6 +155,27 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+    restart: unless-stopped
+
+  # Finds fuzzy translation memory matches. A copy of the TM rows in Postgres,
+  # rebuilt from there with `./server tm-reindex`, so it needs no backup.
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:13b4a40bb095774f5fda635e45fd5677cc6a26565e42b24997b0c72b88e75984
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.ml.enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?set ELASTICSEARCH_PASSWORD in deploy/.env}
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsu elastic:$$ELASTIC_PASSWORD 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' > /dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
     restart: unless-stopped
 
   # S3-compatible file storage. Same image and flags as the dev stack.
@@ -158,18 +223,8 @@ services:
       Java_Xmx: "1g"
     restart: unless-stopped
 
-  libretranslate:
-    profiles: ["mt"]
-    image: libretranslate/libretranslate:v1.9.6@sha256:1de2d7056bb8ad607a412f4563d9abe324ff632b43b5be9428bcc8e213aebb32
-    command: ["--char-limit", "5000"]
-    environment:
-      LT_LOAD_ONLY: ${LT_LOAD_ONLY:-en,de,es,fr}
-    volumes:
-      - ltdata:/home/libretranslate/.local
-    restart: unless-stopped
-
 volumes:
   pgdata:
   redisdata:
+  esdata:
   seaweedfsdata:
-  ltdata:

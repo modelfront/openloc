@@ -3,6 +3,8 @@ package mt
 import (
 	"context"
 	"sort"
+
+	"openloc/internal/langcode"
 )
 
 // LanguageInfo is one language an engine names.
@@ -15,19 +17,16 @@ type LanguageInfo struct {
 // languages it writes. Two lists, not a per-source map — a catalog can be
 // asymmetric (DeepL offers EN as a source and EN-GB as a target, never the
 // reverse) but the asymmetry is between the two lists, not between one source
-// and the next.
-//
-// PerSource is the exception, and only LibreTranslate fills it: its API really
-// does publish a different target list per source. nil means every source
-// reaches every target, which is how DeepL and Google work.
+// and the next. Every source reaches every target.
 type Catalog struct {
-	Sources   []LanguageInfo      `json:"sources"`
-	Targets   []LanguageInfo      `json:"targets"`
-	PerSource map[string][]string `json:"per_source,omitempty"`
+	Sources []LanguageInfo `json:"sources"`
+	Targets []LanguageInfo `json:"targets"`
 }
 
-// Empty reports a catalog with nothing in it, which is never served: a read
-// falls back to the static table rather than refuse every pair.
+// Empty reports a catalog with nothing in it. A fetched one is never served:
+// a read falls back to the static table rather than refuse every pair. An
+// empty static table means the engine's languages are unknown, and every
+// locale passes through as asked.
 func (c Catalog) Empty() bool { return len(c.Sources) == 0 || len(c.Targets) == 0 }
 
 // symmetric builds the common case, where every language reads and writes.
@@ -36,13 +35,10 @@ func symmetric(langs []LanguageInfo) Catalog {
 	return Catalog{Sources: langs, Targets: langs}
 }
 
-// SupportedLanguages returns the languages an engine supports, live from the
-// engine's own API where it publishes one (DeepL, Google, LibreTranslate) and
-// cached in process. Engines with no catalog API, no key, or no reachable
-// endpoint fall back to the static table for their type.
-//
-// Never returns an empty list — an empty catalog would reject every language
-// pair rather than the ones the engine actually lacks.
+// SupportedLanguages returns the languages an engine supports, live from its
+// integration where it publishes a list, and cached in process. An engine
+// with no list or no reachable endpoint falls back to the static table for
+// its provider (StaticLanguages).
 func SupportedLanguages(ctx context.Context, engine Engine) Catalog {
 	cat, _ := supportedCatalog(ctx, engine)
 	return cat
@@ -52,28 +48,29 @@ func SupportedLanguages(ctx context.Context, engine Engine) Catalog {
 // compiled-in stand-in. Refusing a pair is only legitimate on the former.
 func supportedCatalog(ctx context.Context, engine Engine) (cat Catalog, fromEngine bool) {
 	if engine == nil {
-		return staticLanguages(""), false
+		return Catalog{}, false
 	}
 	return defaultLanguageCache.Languages(ctx, engine)
 }
 
-// staticLanguages is the compiled-in catalog for an engine type. It backs the
-// mock engine, which has no API to ask, and stands in for the live list when a
-// real engine cannot be reached.
+// StaticLanguages is the compiled-in catalog for a provider id. It backs the
+// mock engine, whose integration publishes no list, and stands in for the
+// live list when DeepL or Google cannot be reached. Any other provider has
+// none: its locales pass through as asked.
 //
 // `supportedCatalog` reports every static table as not-from-the-engine, so no
 // pair is ever refused on one. LLM translation engines publish no catalog and
 // skip locale resolution altogether (see anyLanguage): an LLM takes any pair.
-func staticLanguages(engineType string) Catalog {
-	switch engineType {
-	case "libretranslate":
-		return libreTranslateFallback()
+func StaticLanguages(provider string) Catalog {
+	switch provider {
+	case "mock":
+		return mockLanguages()
 	case "deepl":
 		return deeplLanguages()
 	case "google":
 		return googleLanguages()
 	default:
-		return mockLanguages()
+		return Catalog{}
 	}
 }
 
@@ -102,8 +99,7 @@ func mockLanguages() Catalog {
 		{"uk", "Ukrainian"}, {"el", "Greek"}, {"hu", "Hungarian"}, {"bg", "Bulgarian"},
 		// Regional locale variants — the mock engine supports these natively so
 		// journey tests can verify locales work end-to-end without MT fallback.
-		// Real engines vary: Google supports es-mx, DeepL has es-419, LibreTranslate
-		// only supports base codes.
+		// Real engines vary: Google supports es-mx, DeepL has es-419.
 		{"es-mx", "Spanish (Mexico)"}, {"es-419", "Spanish (Latin America)"},
 		{"pt-br", "Portuguese (Brazil)"}, {"pt-pt", "Portuguese (Portugal)"},
 		{"zh-hans", "Chinese (Simplified)"}, {"zh-hant", "Chinese (Traditional)"},
@@ -115,20 +111,6 @@ func mockLanguages() Catalog {
 		// "[DE] " — the journey then mis-matches "[DE-AT] " in TM write-back
 		// assertions. Adding the variant here keeps the journey honest.
 		{"de-at", "German (Austria)"}, {"de-de", "German (Germany)"},
-	}
-	return languagePairCatalog(codes)
-}
-
-// libreTranslateFallback returns common LibreTranslate languages when the instance isn't reachable.
-func libreTranslateFallback() Catalog {
-	codes := []languageEntry{
-		{"en", "English"}, {"ar", "Arabic"}, {"zh", "Chinese"},
-		{"cs", "Czech"}, {"da", "Danish"}, {"nl", "Dutch"}, {"fi", "Finnish"},
-		{"fr", "French"}, {"de", "German"}, {"el", "Greek"}, {"he", "Hebrew"},
-		{"hi", "Hindi"}, {"hu", "Hungarian"}, {"id", "Indonesian"}, {"ga", "Irish"},
-		{"it", "Italian"}, {"ja", "Japanese"}, {"ko", "Korean"}, {"pl", "Polish"},
-		{"pt", "Portuguese"}, {"ru", "Russian"}, {"es", "Spanish"}, {"sv", "Swedish"},
-		{"tr", "Turkish"}, {"uk", "Ukrainian"}, {"vi", "Vietnamese"},
 	}
 	return languagePairCatalog(codes)
 }
@@ -179,4 +161,28 @@ func googleLanguages() Catalog {
 	sort.Slice(codes, func(i, j int) bool { return codes[i].code < codes[j].code })
 
 	return languagePairCatalog(codes)
+}
+
+// maxLanguageEntries caps how many languages one fetched list may declare.
+//
+// The process is shared by every tenant on the replica, so the size of what a
+// reply becomes has to be bounded by something other than the vendor's good
+// manners. Real catalogs run ~40 (DeepL) to ~190 (Google), so this refuses
+// only an endpoint lying about being one.
+const maxLanguageEntries = 500
+
+// maxLanguageCodeLen bounds one language code. BCP 47 tops out near 35
+// characters, so anything longer is an endpoint inventing input.
+// langcode.Normalize checks neither length nor shape, and a code is held in
+// both catalog lists and echoed by the languages endpoint.
+const maxLanguageCodeLen = 64
+
+// normalizeCode normalizes a code from an engine and rejects one too long to be
+// a language code.
+func normalizeCode(raw string) (string, bool) {
+	code := langcode.Normalize(raw)
+	if code == "" || len(code) > maxLanguageCodeLen {
+		return "", false
+	}
+	return code, true
 }

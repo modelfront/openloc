@@ -1,22 +1,27 @@
 import { Upload } from 'lucide-react'
 import { modKey } from '@/components/SegmentRow'
 import { DownloadMenu } from '@/components/project/DownloadMenu'
-import { ImportXLIFFAction } from '@/components/project/ImportXLIFFAction'
+import { ImportFileAction } from '@/components/project/ImportFileAction'
 import { JobPipelineActions } from '@/components/JobPipelineActions'
 import { TaskActions, TaskDeadlineChip, TaskNotes, TaskStepChip } from '@/components/TaskControls'
+import { TaskNoteChips } from '@/components/TaskNoteChips'
 import { Breadcrumbs } from '@/components/layout/Breadcrumbs'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { VIEW_COMPLETE_BLOCKED } from '@/lib/filtered-view'
+import { Tooltip, TooltipContent, TooltipTrigger, Hint } from '@/components/ui/tooltip'
 import { useJobPipelineActions } from '@/hooks/useJobPipelineActions'
 import { canRerunTask, canSkipAIStep } from '@/lib/current-task'
 import { canRollback } from '@/lib/rollback'
 import { RunQAButton, SpellCheckButton } from './EditorToolButtons'
+import { CompletePartControl } from './CompletePartControl'
 import { DEFAULT_RUN_SCOPE } from '@/lib/spellcheck-scope'
 import type { EditorData } from './useEditorData'
 import type { StepCompletion } from './useStepCompletion'
+import { deliversOnly } from '@/components/CompleteStepDialog'
 import type { EditorDialogs } from './useEditorDialogs'
+import { UPDATE_FROM_FILE, offersUpdateFromFile, updateFromFileHint } from '@/lib/file-update'
 
 interface EditorHeaderProps {
   projectId: number
@@ -33,8 +38,8 @@ interface EditorHeaderProps {
  */
 export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dialogs, pipeline }: EditorHeaderProps) {
   const {
-    job, jobSteps, task, isManager, isFinalStep, currentStepIndex, inFirstStep, taskInClearWindow, canEdit,
-    runningBadge, jobStoppedNote, qaReport, runQAMut,
+    job, jobSteps, task, isManager, isCustomer, isFinalStep, currentStepIndex, inFirstStep, taskInClearWindow, canEdit,
+    runningBadge, jobStoppedNote, qaReport, runQAMut, exportQAMut, canDownload, myParts, indexRows, inView,
   } = data
   const { advanceMut, rejectMut, setApproveBlocked, setCompleteDialogOpen, setRejectDialogOpen } = completion
   const { rerun, skipAIStep } = pipeline
@@ -55,12 +60,26 @@ export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dia
           <>
             <Chip data-testid="cat-target-language">{job.target_language.toUpperCase()}</Chip>
             {jobSteps && <TaskStepChip task={task} steps={jobSteps} job={job} isFinalStep={isFinalStep} />}
-            <TaskDeadlineChip task={task} />
+            <TaskDeadlineChip task={task} myParts={myParts} />
           </>
         )}
         actions={
           <>
-            {jobSteps && jobSteps.length > 0 && (
+            {job && myParts.limited && task.mode === 'editable' && (
+              <CompletePartControl
+                job={job}
+                parts={myParts.mine}
+                allCompleted={myParts.allCompleted}
+                numberOf={position => position + 1}
+                lastNumber={(indexRows?.at(-1)?.position ?? 0) + 1}
+              />
+            )}
+            {inView && (
+              <Chip tooltip="This task is in a view. Open your task from the Tasks list." data-testid="view-read-only">
+                Read-only
+              </Chip>
+            )}
+            {jobSteps && jobSteps.length > 0 && !(myParts.limited && task.mode === 'editable') && !inView && (
               <TaskActions
                 task={task}
                 isFinalStep={isFinalStep}
@@ -76,10 +95,18 @@ export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dia
                   setCompleteDialogOpen(true)
                 }}
                 canReject={currentStepIndex >= 0 && canRollback(jobSteps, currentStepIndex, isManager)}
+                deliver={deliversOnly(completion.vendor)}
+                // A manager on a task joined in a filtered view: the view's
+                // tasks complete it.
+                completeBlocked={job?.workflow_step?.task_view_id ? VIEW_COMPLETE_BLOCKED : undefined}
                 onReject={() => setRejectDialogOpen(true)}
               />
             )}
-            {job && (
+            {/* A customer downloads on the Portal page; an online-only
+                vendor neither downloads nor imports; a linguist on a file
+                joined in a view imports nothing; an archived project takes
+                no import. */}
+            {job && !isCustomer && canDownload && (
               <DownloadMenu
                 projectId={pid}
                 jobs={[job]}
@@ -88,15 +115,19 @@ export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dia
                 testidPrefix="editor-download"
               />
             )}
-            {job && (
-              <ImportXLIFFAction projectId={pid} job={job}>
+            {job && offersUpdateFromFile({ isCustomer, canDownload, inView, archived: !!job.project_archived }) && (
+              <ImportFileAction projectId={pid} job={job}>
                 {(pick, pending) => (
-                  <Button variant="outline" size="sm" onClick={pick} disabled={pending} data-testid="editor-reimport-btn">
-                    <Upload />
-                    {pending ? 'Importing…' : 'Import XLIFF'}
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger render={
+                      <Button variant="outline" size="sm" onClick={pick} loading={pending} startIcon={<Upload />} data-testid="editor-reimport-btn" />
+                    }>
+                      {UPDATE_FROM_FILE}
+                    </TooltipTrigger>
+                    <TooltipContent>{updateFromFileHint(job.target_language)}</TooltipContent>
+                  </Tooltip>
                 )}
-              </ImportXLIFFAction>
+              </ImportFileAction>
             )}
           </>
         }
@@ -108,24 +139,28 @@ export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dia
       <div className="flex items-center justify-between gap-y-2 flex-wrap mb-4">
         <div className="flex items-center gap-3">
           {runningBadge && (
-            <Chip color={runningBadge.color} className="animate-pulse" title={runningBadge.detail}>
+            <Chip color={runningBadge.color} className="animate-pulse" tooltip={runningBadge.detail}>
               {runningBadge.label}
             </Chip>
           )}
           {jobStoppedNote && (
-            <span
-              className="text-xs text-amber-600 dark:text-amber-400 truncate max-w-md"
-              title={jobStoppedNote}
-              data-testid="job-stopped-note"
-            >
-              {jobStoppedNote}
-            </span>
+            <Hint label={jobStoppedNote}>
+              <span
+                className="text-xs text-amber-600 dark:text-amber-400 truncate max-w-md"
+                data-testid="job-stopped-note"
+              >
+                {jobStoppedNote}
+              </span>
+            </Hint>
           )}
         </div>
         {/* flex-wrap + justify-end: on a narrow screen this row's actions
             don't fit, and without wrapping the tail runs off the right edge —
             unreachable, not merely clipped. */}
-        <div data-guide="editor.toolbar" className="flex flex-wrap justify-end gap-2">
+        <div data-guide="editor.toolbar" className="flex flex-wrap items-center justify-end gap-2">
+          {/* The previous step's comment and the last AI run: chips that open
+              their text, so neither takes a row from the segment grid. */}
+          {jobSteps && <TaskNoteChips task={task} steps={jobSteps} />}
           {/* hideComplete: "Complete step →" / "Complete final step ✓" on
               the breadcrumb line is this screen's completion control, so the
               per-job Complete would be a second button with the same meaning. */}
@@ -147,12 +182,14 @@ export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dia
             </TooltipTrigger>
             <TooltipContent>{modKey}+K — search TM/terminology for the selected phrase</TooltipContent>
           </Tooltip>
-          <SpellCheckButton disabled={!job || job.counts.total === 0} onClick={() => dialogs.openSpellCheck(DEFAULT_RUN_SCOPE)} />
+          <SpellCheckButton language={job?.target_language} disabled={!job || job.counts.total === 0} onClick={() => dialogs.openSpellCheck(DEFAULT_RUN_SCOPE)} />
           <RunQAButton
             report={qaReport}
-            pending={runQAMut.isPending}
+            running={runQAMut.isPending}
+            exporting={exportQAMut.isPending}
             disabled={!job || job.counts.total === 0}
-            onRun={() => runQAMut.mutate()}
+            onRun={scope => runQAMut.mutate(scope)}
+            onExport={canDownload ? () => exportQAMut.mutate() : undefined}
           />
         </div>
       </div>
@@ -163,6 +200,7 @@ export function EditorHeader({ projectId: pid, jobId: jid, data, completion, dia
           task={task}
           steps={jobSteps}
           errorMessage={job?.error_message}
+          pipeline={runningBadge}
           onSkipAIStep={job && canSkipAIStep(job, task.step, isManager) ? () => skipAIStep.mutate() : undefined}
           skipAIStepPending={skipAIStep.isPending}
         />

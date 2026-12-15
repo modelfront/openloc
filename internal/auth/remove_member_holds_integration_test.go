@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Removing a member releases every segment they hold in that org, and only
@@ -14,7 +15,7 @@ import (
 func TestIntegrationRemoveMember_ReleasesTheirHolds(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "HoldLeave")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@holdleave.test", "pw", "owner")

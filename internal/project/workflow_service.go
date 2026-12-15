@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/notification"
 	"openloc/internal/projectevents"
 	"openloc/internal/settings"
 )
@@ -44,7 +45,18 @@ func (h *Handler) replaceWorkflowSteps(ctx context.Context, tenantID, id int64, 
 		return db.Project{}, settings.ReplaceResult{}, err
 	}
 	h.enqueueStartedAISteps(ctx, tenantID, res.StartedSteps)
+	h.notifyVendorTasks(ctx, tenantID, project, res.VendorTasks)
+	h.NotifyVendorDeadlinesMoved(ctx, tenantID, res.VendorDeadlinesMoved)
 	return project, res, nil
+}
+
+// NotifyVendorDeadlinesMoved tells each vendor's managers that a committed
+// step write moved their own due dates back to an earlier deadline.
+func (h *Handler) NotifyVendorDeadlinesMoved(ctx context.Context, tenantID int64, moves notification.VendorDeadlineMoves) {
+	if h.notify == nil {
+		return
+	}
+	notification.NotifyVendorDeadlinesMoved(ctx, h.queries, h.notify, tenantID, moves)
 }
 
 // ApplyWorkflow replaces the project's steps with a snapshot of a library

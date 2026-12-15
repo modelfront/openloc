@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // generatedPath is the checked-in TypeScript constant, relative to this package.
@@ -59,6 +60,37 @@ func TestBuiltinsAreValid(t *testing.T) {
 	dark, ok := BuiltinByID(DefaultDarkPalette)
 	if !ok || dark.Mode != "dark" {
 		t.Errorf("default dark palette %q missing or not dark", DefaultDarkPalette)
+	}
+}
+
+// Every event theme has the days it switches on by itself, as real "MM-DD"
+// dates, and no other palette has any.
+func TestEventThemeDates(t *testing.T) {
+	for _, p := range BuiltinPalettes {
+		if !p.Event {
+			if p.EventFrom != "" || p.EventTo != "" {
+				t.Errorf("%q is not an event theme but has dates", p.ID)
+			}
+			continue
+		}
+		for _, d := range []string{p.EventFrom, p.EventTo} {
+			if _, err := time.Parse("01-02", d); err != nil {
+				t.Errorf("%q: %q is not a MM-DD date", p.ID, d)
+			}
+		}
+	}
+}
+
+func TestValidateEventAutoOff(t *testing.T) {
+	for _, ok := range []string{"", "halloween:2026", "new-year:2027"} {
+		if err := ValidateEventAutoOff(ok); err != nil {
+			t.Errorf("rejected %q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"halloween", "paper:2026", "nope:2026", "halloween:26", "halloween:2026 ", ":2026"} {
+		if ValidateEventAutoOff(bad) == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }
 

@@ -1,5 +1,6 @@
 import type { SegmentHistoryEvent } from '../api'
 import { flattenRichText, hasXliffTags } from './xliff-tiptap'
+import { UPDATE_SOURCE_LABELS } from './file-update'
 
 /** One row in the History panel and the events it stands for. */
 export interface HistoryRowModel {
@@ -23,6 +24,21 @@ const CLEARED = 'cleared'
 
 const isPerson = (e: SegmentHistoryEvent) => PERSON_KINDS.has(e.kind)
 
+/** An event Update from file wrote, from an XLIFF or a Word or Excel review file. It is
+ *  recorded under the importer's name but is the file's, not something they
+ *  did in the editor. */
+export const fromImport = (e: SegmentHistoryEvent) =>
+  typeof e.details?.source === 'string' && e.details.source in UPDATE_SOURCE_LABELS
+
+/** How a history row names the update that wrote it, with the reviewer of a
+ *  review file when the import gave one. Null for an event no update wrote. */
+export function importLabel(e: SegmentHistoryEvent): string | null {
+  if (!fromImport(e)) return null
+  const label = UPDATE_SOURCE_LABELS[e.details!.source as string]
+  const reviewer = typeof e.details?.reviewer === 'string' ? e.details.reviewer.trim() : ''
+  return reviewer ? `${label} (${reviewer})` : label
+}
+
 /** One person, one step assignment. The assignment id rather than the step
  *  name, so two adjacent steps that share a name stay apart. */
 function sameRun(a: SegmentHistoryEvent, b: SegmentHistoryEvent): boolean {
@@ -43,6 +59,7 @@ function sameResult(a: SegmentHistoryEvent, b: SegmentHistoryEvent): boolean {
 }
 
 function joins(head: SegmentHistoryEvent, event: SegmentHistoryEvent): boolean {
+  if (fromImport(head) || fromImport(event)) return false
   if (isPerson(head) || isPerson(event)) return isPerson(head) && isPerson(event) && sameRun(head, event)
   return sameResult(head, event)
 }
@@ -61,12 +78,14 @@ function displayedText(e: SegmentHistoryEvent): string | null {
  * the steps in between are typing, not history. Every machine event — TM, MT,
  * file import, QE approval, APE, propagation, clear — keeps a row, so a hybrid
  * step reads TM → APE → the reviewer's edit. A machine result repeated by a
- * re-run is shown once, when it first appeared.
+ * re-run is shown once, when it first appeared. Each Update from XLIFF event keeps
+ * a row of its own.
  *
  * `unconfirmed` is dropped unless it is the newest event. It only exists
  * because someone edited an approved segment, which the edit after it already
  * says. The newest one stays: the segment is sitting edited and unconfirmed
- * right now.
+ * right now. One Update from XLIFF wrote stays too: the import lowered the status,
+ * or changed only the lock, and left the text, so no later edit says it.
  *
  * Input must be newest-first, as the API returns it. This is display only:
  * every event stays in the database, and the reports count them one by one.
@@ -75,7 +94,7 @@ export function groupHistoryRows(events: SegmentHistoryEvent[]): HistoryRowModel
   const groups: SegmentHistoryEvent[][] = []
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
-    if (event.kind === UNCONFIRMED && i > 0) continue
+    if (event.kind === UNCONFIRMED && i > 0 && !fromImport(event)) continue
     const last = groups[groups.length - 1]
     if (last && joins(last[0], event)) last.push(event)
     else groups.push([event])
@@ -97,4 +116,47 @@ export function groupHistoryRows(events: SegmentHistoryEvent[]): HistoryRowModel
     else if (row.shown.text != null) running = displayedText(row.shown)
   }
   return rows
+}
+
+/** Events after which older history translates a different source. */
+const SOURCE_CHANGED = new Set(['split', 'joined'])
+
+/** The segment's saved text, as the History panel compares a row with it. */
+export interface SavedText {
+  text: string | null
+  richText: string | null
+}
+
+/** Whether a row holds what the segment holds now: its words, and in a tagged
+ *  file its tags too, so a version that differs only in its tags can be put
+ *  back. A row with no tagged form never differs by tags alone: restoring it
+ *  would only strip them. */
+function holdsSaved(e: SegmentHistoryEvent, saved: SavedText, plainText: boolean): boolean {
+  if (e.text !== saved.text) return false
+  return plainText || !e.rich_text || e.rich_text === saved.richText
+}
+
+/**
+ * The rows the History panel offers to restore, by their `status` event id.
+ * A row qualifies when it has text that is not what the segment holds now. A
+ * row a join moved in from another segment never does, nor does any row older
+ * than the newest split or join: those versions were written for a different
+ * source. A split labels its own row with `from_segment` too, and that row is
+ * this segment's text.
+ */
+export function restorableRows(rows: HistoryRowModel[], saved: SavedText, plainText = false): Set<number> {
+  const out = new Set<number>()
+  for (const row of rows) {
+    const { shown } = row
+    const movedIn = shown.kind !== 'split' && typeof shown.details?.from_segment === 'string'
+    if (shown.text && !movedIn && !holdsSaved(shown, saved, plainText)) out.add(row.status.id)
+    if (row.events.some(e => SOURCE_CHANGED.has(e.kind))) break
+  }
+  return out
+}
+
+/** The text a restore puts into the editor: the tagged form, unless the file
+ *  is plain text. Old TM rows carry no tagged form, and restore without tags. */
+export function restoreText(e: SegmentHistoryEvent, plainText: boolean): string {
+  return plainText ? e.text ?? '' : e.rich_text || e.text || ''
 }

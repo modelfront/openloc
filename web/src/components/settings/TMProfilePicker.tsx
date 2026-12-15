@@ -41,6 +41,8 @@ interface Props {
    *  toggle (on the status line) and the expanded scoring + rows block. */
   profileSettingsToggle?: ReactNode
   profileSettingsBody?: ReactNode
+  /** Shows the choice with no control and no link to the profile pages. */
+  readOnly?: boolean
 }
 
 /**
@@ -55,7 +57,7 @@ interface Props {
  */
 export function TMProfilePicker({
   profiles, value, disabled = false, isCreate, entity = 'project', onLink, onDetach, onClearDraft, onChooseOwn, onSaveAsProfile,
-  editableInPlace = false, profileSettingsToggle, profileSettingsBody,
+  editableInPlace = false, profileSettingsToggle, profileSettingsBody, readOnly = false,
 }: Props) {
   const [confirmDetach, setConfirmDetach] = useState(false)
   const [saveAsOpen, setSaveAsOpen] = useState(false)
@@ -102,10 +104,10 @@ export function TMProfilePicker({
           ]}
           className="w-80"
           contentClassName="w-80"
-          disabled={disabled}
+          disabled={disabled || readOnly}
           data-testid="tm-profile-select"
         />
-        {value != null && <OpenLinkButton to={tmProfilePath(value)} label="Open TM profile" data-testid="tm-profile-open" />}
+        {value != null && !readOnly && <OpenLinkButton to={tmProfilePath(value)} label="Open TM profile" data-testid="tm-profile-open" />}
         {value === null && onSaveAsProfile && (
           <TextLink className="inline-flex items-center gap-1 text-xs" onClick={() => setSaveAsOpen(true)} disabled={disabled} data-testid="tm-profile-save-as">
             <Save className="size-3.5" aria-hidden /> Save as TM profile…
@@ -113,7 +115,7 @@ export function TMProfilePicker({
         )}
         {/* Paired with the button it mentions: both appear once the own setup
             is the active choice. */}
-        {noProfiles && value === null && (
+        {noProfiles && value === null && !readOnly && (
           <span className="text-xs text-gray-500 dark:text-gray-400">
             No TM profiles yet — “Save as TM profile…” turns this setup into one, or create one on the{' '}
             <TextLink to="/memories/profiles">TM profiles</TextLink> page.

@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type stampedMatch struct {
@@ -21,13 +22,13 @@ type stampedMatch struct {
 
 // The Resources panel's match card shows who added the entry and who last
 // changed it, and when. The match carries the entry's own stamps (not the time
-// of the lookup), with the creator and the last editor kept apart; "human",
-// the stand-in for "no person", comes back empty; and only a manager gets the
+// of the lookup), with the creator and the last editor kept apart; an entry
+// with no creator shows none; and only a manager gets the
 // email part of a user label — a linguist or vendor gets the name.
 func TestIntegrationTMMatch_CarriesEntryStamps(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	ctx := testutil.Ctx()
 
 	tenant := testutil.SeedTenant(t, q, "TM-Entry-Stamps")
@@ -55,9 +56,9 @@ func TestIntegrationTMMatch_CarriesEntryStamps(t *testing.T) {
 		}
 		return e.ID
 	}
-	// An entry the editor wrote: the creator is the "human" stand-in, the
-	// last change is a person.
-	editorEntry := insert("Hello world", "Hallo Welt", "human")
+	// An entry the editor wrote with no creator recorded; the last change is
+	// a person.
+	editorEntry := insert("Hello world", "Hallo Welt", "")
 	created := time.Date(2026, 9, 3, 9, 10, 0, 0, time.UTC)
 	updated := time.Date(2026, 10, 12, 14, 32, 0, 0, time.UTC)
 	if _, err := pool.Exec(ctx,

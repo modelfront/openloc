@@ -45,6 +45,7 @@ func renderHTML(t *testing.T, e Event, baseURL string) string {
 
 var allEventTypes = []EventType{
 	EventAssignment,
+	EventAssignmentUpcoming,
 	EventRejection,
 	EventCompletion,
 	EventDeadline,
@@ -271,6 +272,7 @@ func TestRenderHTML_HTMLEscaping(t *testing.T) {
 
 func TestBodyPreview_AssignmentComment(t *testing.T) {
 	e := makeEvent(EventAssignment)
+	e.DeadlineAt = time.Time{}
 	if got := BodyPreview(e); strings.Contains(got, "Comment:") {
 		t.Errorf("BodyPreview(assignment) without a comment should not contain 'Comment:', got %q", got)
 	}
@@ -302,10 +304,11 @@ func TestRenderHTML_AssignmentComment(t *testing.T) {
 
 func TestRenderHTML_ButtonOpensJobInEditor(t *testing.T) {
 	labels := map[EventType]string{
-		EventAssignment: "Open task",
-		EventRejection:  "Open job",
-		EventCompletion: "Open job",
-		EventDeadline:   "Open job",
+		EventAssignment:         "Open task",
+		EventAssignmentUpcoming: "View task",
+		EventRejection:          "Open job",
+		EventCompletion:         "Open job",
+		EventDeadline:           "Open job",
 	}
 	for _, typ := range allEventTypes {
 		t.Run(string(typ), func(t *testing.T) {

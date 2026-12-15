@@ -33,13 +33,10 @@ func TestIntegrationReimportXLIFF_QueuesBehindStepChange(t *testing.T) {
 		{Key: "u2", Text: "Two", Target: "Deux"},
 		{Key: "u3", Text: "Three", Target: "Trois"},
 	}
-	var res *file.ReimportXLIFFResult
+	var res *file.ReimportResult
 	testutil.ExpectQueuedBehindStepChange(t, pool, job.ID, fx.TranslationByKey["u3"], func() error {
 		var err error
-		res, err = file.ReimportXLIFF(ctx, pool, file.ReimportXLIFFRequest{
-			FileID: fx.FileID, TargetLanguage: "fr", IncomingSegments: incoming,
-			EditedBy: fx.AdminID, ProjectID: fx.ProjectID, TenantID: fx.TenantID, FileName: "test.xliff",
-		})
+		res, err = file.Reimport(ctx, pool, fx.request(incoming...))
 		return err
 	})
 	if !res.Applied || res.Updated != 3 {

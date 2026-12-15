@@ -20,12 +20,14 @@ ORDER BY ulp.user_id, ulp.row_group, ulp.source_lang, ulp.target_lang;
 -- name: ListUsersForLanguagePair :many
 -- List members of an org qualified for a given source→target pair in that org.
 -- Used by the workflow assignment dropdown filter.
--- Filters out soft-deleted / inactive users. Role comes from the membership.
+-- Filters out soft-deleted / inactive users and members whose access the org
+-- disabled. Role comes from the membership.
 SELECT u.id, u.email, u.name, m.role
 FROM users u
 JOIN memberships m ON m.user_id = u.id AND m.tenant_id = $1
 JOIN user_language_pairs ulp ON ulp.user_id = u.id AND ulp.tenant_id = m.tenant_id
 WHERE u.is_active = true
+  AND m.disabled_at IS NULL
   AND u.deactivated_at IS NULL
   AND ulp.source_lang = $2
   AND ulp.target_lang = $3

@@ -9,6 +9,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A create tool that fails partway leaves nothing behind: the step, the
@@ -55,7 +56,7 @@ func TestIntegrationMCPFailedCreateSavesNothing(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(testutil.NewTestRouter(testutil.FailingPool(t, tc.fail)))
+			srv := httptest.NewServer(apptest.NewTestRouter(testutil.FailingPool(t, tc.fail)))
 			t.Cleanup(srv.Close)
 			s := connect(t, srv.URL, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 			profilesBefore := profiles()
@@ -129,7 +130,7 @@ func TestIntegrationMCPUpdateWorkflowFailedReadBack(t *testing.T) {
 	reads := []string{"ListWorkflowDefinitionSteps"}
 
 	session := func(pool func(testing.TB, ...string) *pgxpool.Pool) *sdk.ClientSession {
-		srv := httptest.NewServer(testutil.NewTestRouter(pool(t, reads...)))
+		srv := httptest.NewServer(apptest.NewTestRouter(pool(t, reads...)))
 		t.Cleanup(srv.Close)
 		return connect(t, srv.URL, token)
 	}

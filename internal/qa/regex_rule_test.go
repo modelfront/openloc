@@ -177,7 +177,8 @@ func TestCheckSegment_RegexSeesTagLabels(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			c.cfg.Name, c.cfg.Message = "rule", "message"
 			rs := ruleSet{regex: []regexRule{mustRegexRule(t, c.cfg)}}
-			issues := (&Service{}).checkSegment(context.Background(), rs, segmentScope{}, batchLookups{}, 1, c.source, c.target, c.sourceRich, c.targetRich)
+			issues := (&Service{}).checkSegment(context.Background(), rs, segmentScope{}, batchLookups{},
+				qaRow{id: 1, source: c.source, target: c.target, sourceRich: c.sourceRich, targetRich: c.targetRich})
 			if (len(issues) == 1) != c.fire || len(issues) > 1 {
 				t.Fatalf("issues = %+v, want fire=%v", issues, c.fire)
 			}

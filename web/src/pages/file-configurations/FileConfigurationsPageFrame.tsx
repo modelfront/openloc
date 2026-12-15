@@ -7,7 +7,7 @@ import { FILTER_PROFILES_PATH } from '../filter-profiles/filter-profile-paths'
 
 const FILE_CONFIGURATION_TABS = [
   { to: SEGMENTATION_PROFILES_PATH, label: 'Segmentation profiles' },
-  { to: FILTER_PROFILES_PATH, label: 'Filter profiles' },
+  { to: FILTER_PROFILES_PATH, label: 'File import settings' },
 ]
 
 export function FileConfigurationsPageFrame({ actions, children }: {

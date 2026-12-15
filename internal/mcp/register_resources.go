@@ -10,6 +10,7 @@ const (
 	toolCreateTM         = "openloc_create_tm"
 	toolRenameTM         = "openloc_rename_tm"
 	toolUpdateTMEntry    = "openloc_update_tm_entry"
+	toolPreviewTMFile    = "openloc_preview_tm_file"
 	toolImportTMX        = "openloc_import_tmx"
 	toolExportTMX        = "openloc_export_tmx"
 	toolDeleteTM         = "openloc_delete_tm"
@@ -22,6 +23,7 @@ const (
 	toolListConcepts     = "openloc_list_concepts"
 	toolGetConcept       = "openloc_get_concept"
 	toolRenameTermBase   = "openloc_rename_term_base"
+	toolPreviewTermsFile = "openloc_preview_terms_file"
 	toolImportTerms      = "openloc_import_terms"
 	toolExportTerms      = "openloc_export_terms"
 	toolDeleteTermBase   = "openloc_delete_term_base"
@@ -35,14 +37,14 @@ const (
 // every tool is manager-tier; deleting a TM, a TM profile or a term base is
 // owner/admin only. A linguist reaches TMs and terms only through
 // the job-scoped openloc_search_tm and openloc_lookup_term.
-func registerResources(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	registerTMTools(s, srv, managerTier, b)
-	registerTMProfileTools(s, srv, managerTier, b)
-	registerTermBaseTools(s, srv, managerTier, b)
+func registerResources(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	registerTMTools(s, srv, tr, b)
+	registerTMProfileTools(s, srv, tr, b)
+	registerTermBaseTools(s, srv, tr, b)
 }
 
-func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerTMTools(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListTMs,
 		title: "List translation memories",
 		description: "List the organization's translation memories (TMs) with their languages, entry count and " +
@@ -51,7 +53,7 @@ func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListTMs)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetTM,
 		title: "Get translation memory",
 		description: "One translation memory: its declared languages, the language pairs its entries hold, " +
@@ -59,26 +61,26 @@ func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.GetTM)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListTMEntries,
 		title: "List TM entries",
 		description: "Page through the entries of one translation memory, optionally filtered by language and " +
-			"by a substring of the source or target text. Pass next_cursor back as cursor for the next page. " +
+			"by a substring of the source or target text, and by updated_by, the label of the entry's last editor. Pass next_cursor back as cursor for the next page. " +
 			"A search gives total, the number of matches, on its first page only. " +
 			"Each entry carries the version openloc_update_tm_entry needs.",
 		requireManager: true,
 	}, b.ListTMEntries)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListTMImports,
-		title: "List TMX imports",
-		description: "The latest TMX imports into one translation memory, newest first, with status " +
+		title: "List TM imports",
+		description: "The latest file imports into one translation memory, newest first, with status " +
 			"(pending, processing, completed, failed) and imported/skipped counts. Use it to follow an " +
 			"import started with openloc_import_tmx.",
 		requireManager: true,
 	}, b.ListTMImports)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateTM,
 		title: "Create translation memory",
 		description: "Create an empty translation memory with one source language and one or more target " +
@@ -88,7 +90,7 @@ func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateTM)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:           toolRenameTM,
 		title:          "Rename translation memory",
 		description:    "Change the name of a translation memory. Nothing else changes.",
@@ -96,28 +98,52 @@ func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.RenameTM)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolUpdateTMEntry,
 		title: "Edit TM entry",
 		description: "Replace the source and target text of one TM entry; the old text is kept in the entry's " +
 			"history. Send both texts in full. Pass the version from openloc_list_tm_entries so a " +
 			"concurrent edit is not overwritten. Entries with inline tags (has_tags) can only have their " +
-			"untagged side changed.",
+			"untagged side changed. Take the texts from openloc_list_tm_entries, never from a " +
+			"reversed openloc_search_tm hit, whose sides are swapped.",
 		requireManager: true,
 		requireWrite:   true,
 	}, b.UpdateTMEntry)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
+		name:  toolPreviewTMFile,
+		title: "Preview Excel or CSV file for a TM",
+		description: "Read the start of an Excel (.xlsx) or CSV file the user attached in the assistant panel, " +
+			"before importing it into a translation memory: per sheet the column letters with their row 1 " +
+			"text, the first rows, and a suggested mapping (the source column, the target columns and the " +
+			"language of each). Nothing is stored. Use it before openloc_import_tmx with a mapping: check the " +
+			"suggestion against the rows, fill in what it left open, and show the user the mapping for them " +
+			"to confirm.",
+		requireManager: true,
+	}, b.PreviewTMFile)
+
+	addTool(s, srv, tr, toolSpec{
 		name:  toolImportTMX,
-		title: "Import TMX file",
-		description: "Import a TMX file the user attached in the assistant panel into a translation memory. " +
-			"Every translation unit is added as an entry. The import runs in the background; follow it " +
-			"with openloc_list_tm_imports. If the user has not attached a file, ask them to.",
+		title: "Import TMX, XLIFF, Excel or CSV file",
+		description: "Import a TMX, XLIFF (.xlf, .xliff, .sdlxliff, .mxliff, .mqxliff), Excel (.xlsx) or CSV file the " +
+			"user attached in the assistant panel into a translation memory. Every TMX translation unit becomes " +
+			"an entry. From an XLIFF, units picks the units: the confirmed ones (default) or all with a " +
+			"translation; units marked translate=\"no\" (locked) are left out unless include_locked is set; " +
+			"they go in under the file's own language pair. An .xlsx or .csv needs a mapping: get one from " +
+			"openloc_preview_tm_file and import only after the user confirmed which column is the source and " +
+			"which are targets, with their languages; each row gives one entry per filled target cell, and a row " +
+			"without a source is skipped. A unit identical to an entry of the memory, or to an earlier unit of " +
+			"the file, is skipped. A unit with the source of an entry and another target is a conflict, handled " +
+			"by on_conflict (default newest: the newer translation replaces the older; a unit without a date " +
+			"replaces it). Ask the user which policy they want when they have not said. The import runs in the " +
+			"background; follow it with openloc_list_tm_imports, whose breakdown says how many units were " +
+			"skipped and why, and how many conflicts were overwritten, kept or held for review. Held conflicts " +
+			"are decided in the app, on the TM's Review conflicts. If the user has not attached a file, ask them to.",
 		requireManager: true,
 		requireWrite:   true,
 	}, b.ImportTMX)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolExportTMX,
 		title: "Export translation memory",
 		description: "Get a download link for a translation memory as a TMX file. Give the user the " +
@@ -125,7 +151,7 @@ func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ExportTMX)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteTM,
 		title: "Delete translation memory",
 		description: "Delete a translation memory. Refused while any project, template or TM profile uses it. " +
@@ -137,8 +163,8 @@ func registerTMTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 	}, b.PreviewDeleteTM, b.DeleteTM)
 }
 
-func registerTMProfileTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerTMProfileTools(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListTMProfiles,
 		title: "List TM profiles",
 		description: "List the organization's TM profiles: named bundles of translation memories (each with " +
@@ -147,7 +173,7 @@ func registerTMProfileTools(s *Server, srv *sdk.Server, managerTier bool, b Back
 		requireManager: true,
 	}, b.ListTMProfiles)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateTMProfile,
 		title: "Create TM profile",
 		description: "Create a TM profile from translation memories (tm_id from openloc_list_tms) and " +
@@ -156,7 +182,7 @@ func registerTMProfileTools(s *Server, srv *sdk.Server, managerTier bool, b Back
 		requireWrite:   true,
 	}, b.CreateTMProfile)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateTMProfile,
 		title: "Update TM profile",
 		description: "Change a TM profile's name, description, match scoring and/or its TM list (tms replaces " +
@@ -166,7 +192,7 @@ func registerTMProfileTools(s *Server, srv *sdk.Server, managerTier bool, b Back
 		requireManager: true,
 	}, b.PreviewUpdateTMProfile, b.UpdateTMProfile)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteTMProfile,
 		title: "Delete TM profile",
 		description: "Delete a TM profile. Its translation memories are kept. Refused while any project or " +
@@ -178,8 +204,8 @@ func registerTMProfileTools(s *Server, srv *sdk.Server, managerTier bool, b Back
 	}, b.PreviewDeleteTMProfile, b.DeleteTMProfile)
 }
 
-func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerTermBaseTools(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListTermBases,
 		title: "List term bases",
 		description: "List the organization's term bases (glossaries) with source language, the languages " +
@@ -187,7 +213,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.ListTermBases)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetTermBase,
 		title: "Get term base",
 		description: "One term base: languages, concept count, and how many projects and templates have " +
@@ -195,7 +221,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.GetTermBase)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListConcepts,
 		title: "List termbase concepts",
 		description: "Page through the concepts of one term base with all their terms, optionally filtered " +
@@ -204,7 +230,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.ListConcepts)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetConcept,
 		title: "Get termbase concept",
 		description: "One concept with its definition, domain and every term (term_id, language, text, " +
@@ -212,7 +238,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.GetConcept)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:           toolRenameTermBase,
 		title:          "Rename term base",
 		description:    "Change a term base's name and, optionally, its description. Its terms do not change.",
@@ -220,18 +246,32 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireWrite:   true,
 	}, b.RenameTermBase)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
+		name:  toolPreviewTermsFile,
+		title: "Preview terms file",
+		description: "Read the start of an Excel (.xlsx) or CSV glossary the user attached in the assistant panel: " +
+			"per sheet the column letters with their row 1 text, the first rows, and a suggested mapping " +
+			"(what each column holds, and the language of each term column). Nothing is stored. Use it " +
+			"before openloc_import_terms with a mapping: check the suggestion against the rows, fill in " +
+			"what it left open, and show the user the mapping for them to confirm.",
+		requireManager: true,
+	}, b.PreviewTermsFile)
+
+	addTool(s, srv, tr, toolSpec{
 		name:  toolImportTerms,
 		title: "Import terms from file",
-		description: "Import a CSV or TBX file the user attached in the assistant panel into a term base. " +
-			"TBX keeps every language, synonym and status; CSV rows are bilingual (source_term, " +
+		description: "Import a TBX, CSV or Excel (.xlsx) file the user attached in the assistant panel into a term base. " +
+			"TBX keeps every language, synonym and status; a plain CSV has bilingual rows (source_term, " +
 			"target_term, status, domain, notes, with optional source_language/target_language columns). " +
+			"An .xlsx, or a CSV with other columns (one row per concept, a column per language, part of " +
+			"speech, definition, example), needs a mapping: get one from openloc_preview_terms_file and " +
+			"import only after the user confirmed what each column becomes. " +
 			"Rows that cannot be read are skipped and counted. If the user has not attached a file, ask them to.",
 		requireManager: true,
 		requireWrite:   true,
 	}, b.ImportTerms)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolExportTerms,
 		title: "Export term base",
 		description: "Get a download link for a term base as TBX (all languages; default) or CSV. Give the " +
@@ -239,7 +279,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		requireManager: true,
 	}, b.ExportTerms)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteTermBase,
 		title: "Delete term base",
 		description: "Delete a term base with all its concepts and terms. Owner or admin only. Two calls: the " +
@@ -250,7 +290,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		destructive:       true,
 	}, b.PreviewDeleteTermBase, b.DeleteTermBase)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteConcept,
 		title: "Delete termbase concept",
 		description: "Delete one concept and with it all its terms. Two calls: the first returns a preview " +
@@ -259,7 +299,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, managerTier bool, b Backe
 		destructive:    true,
 	}, b.PreviewDeleteConcept, b.DeleteConcept)
 
-	addGuardedTool(s, srv, managerTier, toolSpec{
+	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolDeleteTermInBase,
 		title: "Delete term",
 		description: "Delete one term from a concept; the concept and its other terms stay. Two calls: the " +

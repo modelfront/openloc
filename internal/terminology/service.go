@@ -103,7 +103,7 @@ func (s *Service) DeleteConcept(ctx context.Context, baseID, conceptID, userID i
 	if _, err := s.queries.GetConcept(ctx, db.GetConceptParams{ID: conceptID, TermBaseID: baseID}); err != nil {
 		return err
 	}
-	if err := s.queries.SoftDeleteTermConcept(ctx, db.SoftDeleteTermConceptParams{ID: conceptID, UpdatedBy: &userID}); err != nil {
+	if err := s.queries.SoftDeleteTermConcept(ctx, db.SoftDeleteTermConceptParams{ID: conceptID, UpdatedBy: &userID, VendorTenantID: auth.ActingVendorID(ctx)}); err != nil {
 		return fmt.Errorf("soft-delete concept: %w", err)
 	}
 	s.syncBaseLanguages(ctx, baseID)
@@ -127,7 +127,7 @@ func (s *Service) TermInConcept(ctx context.Context, baseID, conceptID, termID i
 
 // DeleteTerm soft-deletes a term the caller resolved with TermInConcept.
 func (s *Service) DeleteTerm(ctx context.Context, baseID, termID, userID int64) error {
-	if err := s.queries.SoftDeleteTerm(ctx, db.SoftDeleteTermParams{ID: termID, UpdatedBy: &userID}); err != nil {
+	if err := s.queries.SoftDeleteTerm(ctx, db.SoftDeleteTermParams{ID: termID, UpdatedBy: &userID, VendorTenantID: auth.ActingVendorID(ctx)}); err != nil {
 		return fmt.Errorf("soft-delete term: %w", err)
 	}
 	s.syncBaseLanguages(ctx, baseID)

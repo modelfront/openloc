@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -31,6 +32,9 @@ type FindReplaceParams struct {
 	// TranslationIDs narrows the search to these rows of the job — the
 	// editor's selection. Nil searches the whole job.
 	TranslationIDs []int64
+	// ViewTasks keeps a search of the whole job to the rows these filtered
+	// view tasks hold (an editor opened on one); nil keeps every row.
+	ViewTasks []int64
 	// IncludeLocked adds locked segments. Find lists them for anyone; Replace
 	// writes them only for owner/admin, which unlocks them (a draft is never
 	// locked), and counts them as Locked for everyone else.
@@ -57,16 +61,33 @@ type FindReplaceResult struct {
 	Locked int
 	// Held: matching segments another user has open, not written.
 	Held int
+	// OutsidePart: matching segments in no open part of the user on a task
+	// split into parts, not written.
+	OutsidePart int
 	// SkippedTags: the match crosses an inline tag (or sits inside a
 	// placeholder), so the tagged form cannot be edited without breaking it.
 	SkippedTags int
 	// Conflicts: the segment changed since it was read.
 	Conflicts int
-	// Rejected: the replacement would leave the segment empty.
+	// Rejected: the replacement would leave the segment empty or blank.
 	Rejected int
 	// Failed: the write itself failed (logged); the segment is unchanged.
 	Failed       int
 	TaskReopened bool
+	// Changed: every segment the replace wrote, as it was before.
+	Changed []ChangedSegment
+}
+
+// ChangedSegment is a segment a replace wrote: its text and tagged form from
+// before the write, and the updated_at the write gave it. Saving the old text
+// back as a draft with that updated_at as the expected version undoes the
+// replace for that segment, and is refused as a conflict once anyone has
+// changed the segment since.
+type ChangedSegment struct {
+	TranslationID int64              `json:"translation_id"`
+	Text          string             `json:"text"`
+	RichText      *string            `json:"rich_text"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
 // frRow is a job row as find-and-replace reads it.
@@ -98,7 +119,7 @@ func (s *Service) FindReplace(ctx context.Context, tenantID, userID int64, job d
 	if p.Mode == FindModeReplaceOne && p.TranslationID == 0 {
 		return FindReplaceResult{}, httputil.NewClientError("translation_id is required for replace_one")
 	}
-	rows, err := s.findReplaceRows(ctx, job, p.TranslationIDs)
+	rows, err := s.findReplaceRows(ctx, job, p.TranslationIDs, p.ViewTasks)
 	if err != nil {
 		return FindReplaceResult{}, err
 	}
@@ -135,7 +156,7 @@ func (s *Service) FindReplace(ctx context.Context, tenantID, userID int64, job d
 		case r.locked && !writeLocked:
 			res.Locked++
 			continue
-		case m.NewText == "":
+		case strings.TrimSpace(m.NewText) == "":
 			res.Rejected++
 			continue
 		}
@@ -153,6 +174,7 @@ func (s *Service) FindReplace(ctx context.Context, tenantID, userID int64, job d
 	}
 
 	res.Segments = 0
+	res.Changed = make([]ChangedSegment, 0, len(fixes))
 	// BatchDraft takes at most MaxBatchDraftFixes rows per call.
 	for part := range slices.Chunk(fixes, MaxBatchDraftFixes) {
 		written, err := s.BatchDraft(ctx, tenantID, userID, job.FileID, part, writeLocked)
@@ -161,12 +183,18 @@ func (s *Service) FindReplace(ctx context.Context, tenantID, userID int64, job d
 		}
 		for _, t := range written.Applied {
 			res.Replaced += counts[t.ID]
+			// Only rows with text reach the fixes, so before.text is set.
+			before := byID[t.ID]
+			res.Changed = append(res.Changed, ChangedSegment{
+				TranslationID: t.ID, Text: *before.text, RichText: before.rich, UpdatedAt: t.UpdatedAt,
+			})
 		}
 		res.Segments += len(written.Applied)
 		res.Locked += len(written.Locked)
 		res.Held += len(written.Held)
+		res.OutsidePart += len(written.OutsidePart)
 		res.Conflicts += len(written.Conflicts)
-		// Empty replacements never reach BatchDraft, so its rejections are
+		// Blank replacements never reach BatchDraft, so its rejections are
 		// failed writes.
 		res.Failed += len(written.Rejected)
 		res.TaskReopened = res.TaskReopened || written.TaskReopened
@@ -181,15 +209,17 @@ func MayWriteLocked(ctx context.Context) bool {
 	return ok && auth.IsAdminRole(claims.Role)
 }
 
-// findReplaceRows reads the job's rows in document order, or the given rows
-// of the job in request order.
-func (s *Service) findReplaceRows(ctx context.Context, job db.Job, ids []int64) ([]frRow, error) {
+// findReplaceRows reads the job's rows in document order (those viewTasks
+// hold, when set), or the given rows of the job in request order.
+func (s *Service) findReplaceRows(ctx context.Context, job db.Job, ids, viewTasks []int64) ([]frRow, error) {
 	if ids != nil {
 		ids, err := segmentbulk.NormalizeIDs(ids)
 		if err != nil {
 			return nil, err
 		}
-		byID, err := segmentbulk.JobRows(ctx, s.queries, job, auth.UserIDFromContext(ctx), ids)
+		// Rows outside the user's parts stay in: BatchDraft leaves them
+		// alone and counts them.
+		byID, _, err := segmentbulk.JobRows(ctx, s.queries, job, auth.UserIDFromContext(ctx), ids)
 		if err != nil {
 			return nil, err
 		}
@@ -202,7 +232,7 @@ func (s *Service) findReplaceRows(ctx context.Context, job db.Job, ids []int64) 
 		return out, nil
 	}
 	all, err := s.queries.ListTranslationsByFile(ctx, db.ListTranslationsByFileParams{
-		FileID: job.FileID, TargetLanguage: job.TargetLanguage,
+		FileID: job.FileID, TargetLanguage: job.TargetLanguage, ViewTaskIds: viewTasks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load translations: %w", err)

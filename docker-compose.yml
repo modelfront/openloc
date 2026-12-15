@@ -66,26 +66,33 @@ services:
       timeout: 5s
       retries: 30
 
-  libretranslate:
-    image: libretranslate/libretranslate:v1.9.6@sha256:1de2d7056bb8ad607a412f4563d9abe324ff632b43b5be9428bcc8e213aebb32
-    ports:
-      - "127.0.0.1:${LIBRETRANSLATE_PORT:-9006}:5000"
-    command: ["--char-limit", "5000"]
+  # Finds the fuzzy TM candidates (internal/tmsearch). The index is a copy of
+  # the TM tables the server keeps in sync and rebuilds by itself, so the
+  # volume holds nothing that is not in Postgres. Security stays on (the
+  # `elastic` user) with plain HTTP, like postgres' sslmode=disable. The disk
+  # watermarks are off: a full laptop disk would otherwise turn the index
+  # read-only without a word. ELASTICSEARCH_HEAP sets the Java heap: the one
+  # copy dev-ready shares between every dev instance takes a larger one.
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:13b4a40bb095774f5fda635e45fd5677cc6a26565e42b24997b0c72b88e75984
     environment:
-      LT_LOAD_ONLY: "en,de,es,fr"
-      LT_DISABLE_WEB_UI: "false"
-      LT_THREADS: "4"
-      LT_SUGGESTIONS: "false"
-      ARGOS_BEAM_SIZE: "1"
-      ARGOS_BATCH_SIZE: "512"
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.ml.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ELASTIC_PASSWORD: openloc
+      ES_JAVA_OPTS: "-Xms${ELASTICSEARCH_HEAP:-512m} -Xmx${ELASTICSEARCH_HEAP:-512m}"
+    ports:
+      - "127.0.0.1:${ELASTICSEARCH_PORT:-9010}:9200"
     volumes:
-      - ltdata:/home/libretranslate/.local
+      - esdata:/usr/share/elasticsearch/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/languages"]
-      interval: 10s
+      test: ["CMD-SHELL", "curl -fsu elastic:openloc 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' > /dev/null"]
+      interval: 2s
       timeout: 5s
-      retries: 10
-      start_period: 60s
+      retries: 60
 
   # Spell + grammar check for the CAT editor. Self-hosted because the public
   # api.languagetool.org endpoint allows 20 requests/IP/minute and returns
@@ -132,6 +139,6 @@ services:
 
 volumes:
   pgdata:
+  esdata:
   seaweedfsdata:
-  ltdata:
   parser-pip:

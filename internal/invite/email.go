@@ -2,9 +2,12 @@ package invite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html/template"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
@@ -44,24 +47,56 @@ type EmailSender interface {
 // email otherwise.
 func (s *Service) inviteEmail(ctx context.Context, inv db.Invite, token string) (string, emaillayout.Content, error) {
 	link := emaillayout.AppURL(s.baseURL, "/invite/"+token)
-	if inv.Kind == auth.InviteKindVendorOrg || inv.Role == auth.RoleOwner {
-		tenant, err := s.q.GetTenant(ctx, inv.TenantID)
-		if err != nil {
-			return "", emaillayout.Content{}, fmt.Errorf("load organization: %w", err)
-		}
-		if inv.Kind == auth.InviteKindVendorOrg {
-			subject, content := vendorOrgInviteEmail(tenant.Name, *inv.VendorOrgName, link)
-			return subject, content, nil
-		}
+	tenant, err := s.q.GetTenant(ctx, inv.TenantID)
+	if err != nil {
+		return "", emaillayout.Content{}, fmt.Errorf("load organization: %w", err)
+	}
+	if inv.Kind == auth.InviteKindVendorOrg {
+		subject, content := vendorOrgInviteEmail(tenant.Name, *inv.VendorOrgName, link)
+		return subject, content, nil
+	}
+	if inv.Role == auth.RoleOwner {
 		subject, content := auth.OwnerInviteEmail(tenant.Name, link)
 		return subject, content, nil
 	}
-	return "You've been invited to OpenLoc", emaillayout.Content{
-		Heading: "You're invited",
-		Body:    emaillayout.P("You've been invited to join an organization on OpenLoc as a %s.", inv.Role),
+	inviter, err := s.inviterName(ctx, inv.InvitedBy)
+	if err != nil {
+		return "", emaillayout.Content{}, err
+	}
+	subject, content := memberInviteEmail(tenant.Name, inviter, auth.RoleInSentence(inv.Role), link)
+	return subject, content, nil
+}
+
+// inviterName is how a member invite names who sent it: name and email, or
+// the email alone; "" when the user is gone.
+func (s *Service) inviterName(ctx context.Context, userID int64) (string, error) {
+	u, err := s.q.GetUser(ctx, userID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("load inviter: %w", err)
+	case u.Name == "":
+		return u.Email, nil
+	}
+	return fmt.Sprintf("%s (%s)", u.Name, u.Email), nil
+}
+
+// memberInviteEmail asks the invitee to join orgName as role ("an admin"),
+// saying who invites them when inviter is known, so the invitee knows it is
+// real.
+func memberInviteEmail(orgName, inviter, role, link string) (string, emaillayout.Content) {
+	subject := fmt.Sprintf("Invite to %s on OpenLoc", orgName)
+	body := emaillayout.P("You've been invited to join the %s team on OpenLoc as %s.", emaillayout.Strong(orgName), role)
+	if inviter != "" {
+		body = emaillayout.P("%s invited you to join the %s team on OpenLoc as %s.", inviter, emaillayout.Strong(orgName), role)
+	}
+	return subject, emaillayout.Content{
+		Heading: "Join your team",
+		Body:    body,
 		Button:  &emaillayout.Button{Label: "Accept invitation", URL: link},
 		Notes:   inviteNotes(link),
-	}, nil
+	}
 }
 
 // vendorOrgInviteEmail asks the invitee to set up vendorName as a vendor of

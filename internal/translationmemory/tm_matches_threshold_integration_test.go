@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A fuzzy threshold of 0 lists every candidate the lookup recalls, in the
@@ -15,7 +16,7 @@ import (
 func TestIntegrationTMMatch_ZeroThresholdListsWeakHits(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithTMSearch(pool, nil, apptest.SetupTMSearch(t, pool))
 	ctx := testutil.Ctx()
 
 	tenant := testutil.SeedTenant(t, q, "TM-Zero-Threshold")

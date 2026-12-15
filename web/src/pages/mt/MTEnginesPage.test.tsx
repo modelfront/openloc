@@ -35,13 +35,14 @@ const getMe = vi.fn()
 const listAIPrompts = vi.fn()
 const listAIEngines = vi.fn()
 vi.mock('../../api', () => ({
+  getAppConfig: () => Promise.resolve({ llm_log: false }),
   listMTEngines: () => listMTEngines(),
   listMTEngineCatalog: () => listMTEngineCatalog(),
   createMTEngine: vi.fn(), updateMTEngine: vi.fn(), deleteMTEngine: vi.fn(),
   listAIVendors: () => listAIVendors(),
   getMe: () => getMe(),
   listAIPrompts: () => listAIPrompts(),
-  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false }),
+  previewAIPrompt: () => Promise.resolve({ instruction: '', appended: '', system_prompt: '', mode: 'qe', schema_enforced: false, document_preview: '', batch_segments: 10, batch_chars: 12000 }),
   listAIEngines: () => listAIEngines(),
   createAIPrompt: vi.fn(), updateAIPrompt: vi.fn(), deleteAIPrompt: vi.fn(),
   createAIEngine: vi.fn(), updateAIEngine: vi.fn(), deleteAIEngine: vi.fn(),
@@ -55,7 +56,7 @@ vi.mock('../../api', () => ({
 // names are pinned server-side, in internal/aiprompt and internal/segmentprompt.
 const openaiVendor = {
   provider: 'openai', connected: true,
-  tokens: [{ id: 1, name: 'Default', key_last4: 'a1', created_at: '2026-01-01' }],
+  tokens: [{ id: 1, name: 'Default', key_last4: 'a1', purpose: 'engine', created_at: '2026-01-01' }],
   models: [{ id: 'gpt-4o', label: 'GPT-4o', params: [] }],
 }
 
@@ -163,5 +164,27 @@ describe('MTEnginesPage', () => {
     getMe.mockResolvedValue({ role: 'project_manager' })
     renderPage()
     expect(await screen.findByTestId('mt-engine-add')).toBeInTheDocument()
+  })
+})
+
+describe('MTEnginesPage — engine form wording', () => {
+  // The form says what the picked prompt sends besides its batch.
+  it('shows the picked prompt\'s document context under the picker', async () => {
+    listAIPrompts.mockResolvedValue([{ ...mtSystemPrompt, document_context: 'neighbors', neighbor_count: 3 }])
+    listAIVendors.mockResolvedValue([openaiVendor])
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByTestId('ai-engine-add'))
+    const form = await screen.findByTestId('ai-engine-form', undefined, { timeout: 3000 })
+    expect(await within(form).findByText('Context: nearby segments, 3 on each side')).toBeInTheDocument()
+  })
+
+  // On the MT page an engine is an LLM translation engine, in its edit title too.
+  it('titles the edit dialog as an LLM translation engine', async () => {
+    listAIEngines.mockResolvedValue([{ id: 1, tenant_id: 1, name: 'GPT translator', purpose: 'mt', rows: [] }])
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByText('GPT translator'))
+    expect(await screen.findByText('Edit LLM translation engine')).toBeInTheDocument()
   })
 })

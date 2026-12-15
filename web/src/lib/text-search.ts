@@ -3,7 +3,7 @@
 
 import type { DecoratedRange } from './text-ranges'
 import { SEARCH_HIT_CLASS } from './text-highlight'
-import { escapeRegExp } from './regex'
+import { escapeRegExp, wholeWordSource } from './regex'
 
 export interface TextSearchOptions {
   searchSource: boolean // scope: match against the source text
@@ -12,6 +12,9 @@ export interface TextSearchOptions {
   useRegex: boolean     // treat the search text as a JS regular expression
   /** The whole text must equal the search text (or the whole regex). */
   exactMatch?: boolean
+  /** The search text (or the whole regex) only as a word of its own, not
+   *  inside a longer word: "need" finds "need", not "needs". */
+  wholeWord?: boolean
 }
 
 /** Which fields a search looks in — the "Search in" choice. */
@@ -26,15 +29,15 @@ export function searchScopeFlags(scope: SearchScope): Pick<TextSearchOptions, 's
   return { searchSource: scope !== 'target', searchTarget: scope !== 'source' }
 }
 
-/** Whether any option differs from the default (both scopes, no flags). */
-export function searchOptionsActive(o: TextSearchOptions): boolean {
-  return !o.searchSource || !o.searchTarget || o.caseSensitive || o.useRegex || !!o.exactMatch
-}
+/** The flag the whole-word highlight adds: `\p{L}` needs it, and it makes
+ *  the syntax stricter (`\-` and a lone `{` are errors under it). */
+const unicodeFlag = (opts?: Pick<TextSearchOptions, 'wholeWord'>) => (opts?.wholeWord ? 'u' : '')
 
-/** RegExp constructor error message for a pattern, or null if it compiles. */
-export function getRegexError(pattern: string): string | null {
+/** RegExp constructor error message for a pattern, or null if it compiles —
+ *  under the same flags the highlight for `opts` compiles with. */
+export function getRegexError(pattern: string, opts?: Pick<TextSearchOptions, 'wholeWord'>): string | null {
   try {
-    new RegExp(pattern)
+    new RegExp(pattern, unicodeFlag(opts))
     return null
   } catch (e) {
     return e instanceof Error ? e.message : String(e)
@@ -48,9 +51,10 @@ export function getRegexError(pattern: string): string | null {
 export function searchHighlightRegex(text: string, opts: TextSearchOptions): RegExp | null {
   if (text === '') return null
   let source = opts.useRegex ? text : escapeRegExp(text)
+  if (opts.wholeWord) source = wholeWordSource(`(?:${source})`)
   if (opts.exactMatch) source = `^(?:${source})$`
   try {
-    return new RegExp(source, opts.caseSensitive ? 'g' : 'gi')
+    return new RegExp(source, `${opts.caseSensitive ? 'g' : 'gi'}${unicodeFlag(opts)}`)
   } catch {
     return null
   }

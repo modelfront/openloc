@@ -71,7 +71,7 @@ func (l *DBKeyLoader) KeysFor(ctx context.Context, tenantID int64, provider stri
 				logging.TenantID(tenantID), logging.Provider(provider))
 			continue
 		}
-		out = append(out, Credential{TokenID: row.ID, APIKey: key, BaseURL: strings.TrimSpace(row.BaseUrl)})
+		out = append(out, Credential{TokenID: row.ID, APIKey: key, BaseURL: strings.TrimSpace(row.BaseUrl), Ciphertext: row.ApiKeyEncrypted})
 	}
 	if len(out) == 0 {
 		return nil, ErrNoCredential
@@ -86,7 +86,7 @@ func (l *DBKeyLoader) KeysFor(ctx context.Context, tenantID int64, provider stri
 // catalog fills on demand, so an entry exists only because someone opened a
 // surface that needed it — which makes the cache itself the work list, and makes
 // refresh cost track ACTIVE organizations instead of all of them. An install
-// with 5,000 orgs where 40 use AI settings this week does 80 calls a pass, not
+// with 5,000 orgs where 40 manage provider keys this week does 80 calls a pass, not
 // 10,000.
 type Refresher struct {
 	catalog  *Catalog

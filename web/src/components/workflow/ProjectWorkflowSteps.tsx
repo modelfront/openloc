@@ -1,21 +1,25 @@
 // A project's steps on its Workflow tab.
 //
 // They are shown read-only, each with its deadlines, until Edit steps opens
-// them as an editor. Everything changed there (a step, the order, an
-// assignee, a deadline) is one draft: Save changes asks the server what the
-// save would do to the live jobs (a rolled-back preview), says so in a
-// confirmation, and only then saves; Discard drops it. The steps jobs have
-// reached are locked (the server says which): they keep their place and their
-// step, while their assignee and deadline stay editable.
+// them as an editor. With several target languages, "Show steps for" and
+// "Edit steps for" are both offered and set both to all steps or to one
+// language's: one choice, kept when switching between them. Everything
+// changed there (a step, the order, an assignee, a deadline) is one draft:
+// Save changes asks the server what the save would do to the live jobs (a
+// rolled-back preview), says so in a confirmation, and only then saves;
+// Discard drops it. The steps jobs have reached are locked (the server says
+// which): they keep their place and their step, while their assignee and
+// deadline stay editable.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { WorkflowPreview } from '../../api'
 import { sameWorkflowSteps, withServerLocks } from '../../lib/workflow-steps'
-import { WorkflowStepsEditor, unpickedRows, type WorkflowStep } from '../WorkflowStepsEditor'
+import { WorkflowStepsEditor, unpickedRows, unscopedRows, type WorkflowStep } from '../WorkflowStepsEditor'
 import ConfirmDialog from '../ConfirmDialog'
 import { Button, NOTHING_CHANGED_REASON } from '@/components/ui/button'
 import { WorkflowStepChips } from './WorkflowStepChips'
 import { WorkflowStepsWithDeadlines } from './WorkflowDeadlines'
+import { StepLanguageSwitch } from './StepLanguageSwitch'
 import { errorText } from '@/lib/error-text'
 import { count } from '@/lib/plural'
 
@@ -43,6 +47,11 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
   const [preview, setPreview] = useState<WorkflowPreview | null>(null)
   const [saving, setSaving] = useState(false)
   const changed = draft != null && !sameWorkflowSteps(draft, steps)
+  // The target language picked above the steps (null = all steps), one
+  // choice for the read view and the editor, so it stays across Edit steps,
+  // Save and Discard. A language taken off the project shows all steps again.
+  const [picked, setPicked] = useState<string | null>(null)
+  const language = picked != null && targetLangs.includes(picked) ? picked : null
 
   // A reload or a closed browser tab would drop unsaved changes, so the
   // browser asks first. Leaving for another page in the app does not ask.
@@ -72,7 +81,12 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
     }
     const unpicked = unpickedRows(draft)
     if (unpicked.length > 0) {
-      toast.error(`Pick a step for row ${unpicked.join(', ')} or remove it`)
+      refuse(`Pick a step for row ${unpicked.join(', ')} or remove it`)
+      return
+    }
+    const unscoped = unscopedRows(draft, targetLangs)
+    if (unscoped.length > 0) {
+      refuse(`Row ${unscoped.join(', ')} runs for no language: change its languages, or run it for all languages`)
       return
     }
     setSaving(true)
@@ -80,11 +94,18 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
       setPreview(await onPreview(draft))
     } catch (err) {
       // A step a job reached since the page loaded: show the locks as they are.
-      toast.error(errorText(err, 'Workflow not saved'))
+      refuse(errorText(err, 'Workflow not saved'))
       onRefresh()
     } finally {
       setSaving(false)
     }
+  }
+
+  // A refused save names steps by their place among all steps, client and
+  // server alike, so the editor shows all steps with it.
+  const refuse = (message: string) => {
+    setPicked(null)
+    toast.error(message)
   }
 
   const save = async () => {
@@ -95,7 +116,7 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
       setDraft(null)
       toast.success('Workflow saved')
     } catch (err) {
-      toast.error(errorText(err, 'Workflow not saved'))
+      refuse(errorText(err, 'Workflow not saved'))
       onRefresh()
     } finally {
       setSaving(false)
@@ -105,7 +126,13 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
   if (!editing) {
     return (
       <div className="space-y-3" data-testid="project-workflow-steps">
-        <WorkflowStepsWithDeadlines steps={steps} targetLanguages={targetLangs} pretranslation={pretranslation} />
+        <WorkflowStepsWithDeadlines
+          steps={steps}
+          targetLanguages={targetLangs}
+          pretranslation={pretranslation}
+          language={language}
+          onLanguageChange={setPicked}
+        />
         <div className="flex justify-end">
           <Button variant="outline" onClick={() => setDraft(steps)} data-testid="workflow-steps-edit">
             Edit steps
@@ -117,6 +144,16 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
 
   return (
     <div className="space-y-3" data-testid="project-workflow-steps">
+      {/* Above Pre-translation, where "Show steps for" sits in the read view. */}
+      {targetLangs.length > 1 && (
+        <StepLanguageSwitch
+          label="Edit steps for"
+          targetLanguages={targetLangs}
+          value={language}
+          onChange={setPicked}
+          data-testid="workflow-edit-language"
+        />
+      )}
       {pretranslation && <WorkflowStepChips steps={[]} pretranslation={pretranslation} />}
       <WorkflowStepsEditor
         steps={draft}
@@ -124,6 +161,8 @@ export function ProjectWorkflowSteps({ steps, sourceLang, targetLangs, pretransl
         sourceLang={sourceLang}
         targetLangs={targetLangs}
         deadlines
+        vendors
+        forLanguage={language}
       />
       <div className="flex justify-end gap-2" data-testid="workflow-steps-draft-actions">
         <Button variant="ghost" onClick={() => setDraft(null)} disabled={saving} data-testid="workflow-steps-discard">
@@ -167,7 +206,7 @@ export function previewSummary(p: WorkflowPreview | null): string {
     p.changed > 0 && `changes ${count(p.changed, 'step')}`,
     p.removed > 0 && `removes ${count(p.removed, 'step')}`,
   ].filter((x): x is string => !!x)
-  if (parts.length === 0) return 'This save changes assignees and deadlines only.'
+  if (parts.length === 0) return 'This save changes assignees, deadlines and languages only.'
   const text = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
   return `This save ${text}.`
 }

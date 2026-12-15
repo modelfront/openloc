@@ -8,6 +8,7 @@ import (
 
 	"openloc/internal/auth"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type vendorOrgPair struct {
@@ -41,7 +42,7 @@ type vendorOrgPage struct {
 func TestIntegrationListVendorOrgs(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	owner := testutil.SeedUser(t, q, client.ID, "owner@client.test", "pass123")

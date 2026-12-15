@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { formatDeadline } from './deadline'
+import { AUTO_FORMAT, setDateTimeFormat } from './datetime-format'
+
+afterEach(() => setDateTimeFormat(AUTO_FORMAT))
 
 describe('formatDeadline', () => {
   it('returns "" for null/undefined', () => {
@@ -14,8 +17,11 @@ describe('formatDeadline', () => {
     expect(out).toMatch(/2026/)
   })
 
-  it("ends with the browser zone's offset, so the reader knows which zone the time is in", () => {
-    expect(formatDeadline('2026-09-15T17:00:00Z')).toMatch(/ (GMT|UTC)([+-]\d{1,2}(:\d{2})?)?$/)
+  it('writes the app zone without an offset', () => {
+    setDateTimeFormat({ date_format: 'dmy', time_format: '24h', time_zone: 'Asia/Tokyo' })
+    expect(formatDeadline('2026-09-15T17:00:00Z')).toBe('16/09/2026 02:00')
+    setDateTimeFormat({ ...AUTO_FORMAT, time_zone: 'America/New_York' })
+    expect(formatDeadline('2026-09-15T17:00:00Z')).not.toMatch(/GMT|UTC|EDT|[+-]\d{1,2}(:\d{2})?$/)
   })
 })
 

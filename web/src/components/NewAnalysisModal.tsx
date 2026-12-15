@@ -10,8 +10,7 @@
 import { errorText } from '@/lib/error-text'
 import { useMemo, useState } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
-import { listJobs, type Job } from '../api/analytics'
-import { createAnalysis } from '../api/analyses'
+import { clientAnalysesSource, type AnalysisJob, type WritableAnalysesSource } from '@/lib/analyses-source'
 import {
   Dialog,
   DialogContent,
@@ -22,18 +21,19 @@ import {
 } from './ui/dialog'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
-import { TextLink } from '@/components/ui/text-link'
 import { LanguageCode } from '@/components/ui/language-code'
-import { CheckboxField } from '@/components/ui/checkbox-field'
+import { CheckboxList } from '@/components/ui/checkbox-list'
 
 interface Props {
   open: boolean
   projectId: number
+  /** Where the jobs come from and the analysis goes; the client's project by default. */
+  source?: Pick<WritableAnalysesSource, 'jobsKey' | 'listJobs' | 'create'>
   onOpenChange: (open: boolean) => void
   onCreated: () => void
 }
 
-export default function NewAnalysisModal({ open, projectId, onOpenChange, onCreated }: Props) {
+export default function NewAnalysisModal({ open, projectId, source = clientAnalysesSource(projectId), onOpenChange, onCreated }: Props) {
   const [name, setName] = useState('')
   // `null` = "default": all jobs selected. We derive the effective selection
   // from the jobs list rather than syncing it in an effect — a
@@ -43,8 +43,8 @@ export default function NewAnalysisModal({ open, projectId, onOpenChange, onCrea
   const [error, setError] = useState<string | null>(null)
 
   const { data: jobs = [], isLoading } = useQuery({
-    queryKey: ['project-jobs-list', projectId],
-    queryFn: () => listJobs(projectId),
+    queryKey: source.jobsKey,
+    queryFn: source.listJobs,
     enabled: open,
   })
 
@@ -69,7 +69,7 @@ export default function NewAnalysisModal({ open, projectId, onOpenChange, onCrea
 
   const mut = useMutation({
     mutationFn: () =>
-      createAnalysis(projectId, {
+      source.create({
         name: name.trim() || defaultName || undefined,
         job_ids: Array.from(selected),
       }),
@@ -84,18 +84,6 @@ export default function NewAnalysisModal({ open, projectId, onOpenChange, onCrea
       setError(msg)
     },
   })
-
-  const toggle = (id: number) => {
-    setSelectedOverride(prev => {
-      const next = new Set(prev ?? allIds)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
-  const selectAll = () => setSelectedOverride(new Set(allIds))
-  const clearAll = () => setSelectedOverride(new Set())
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -124,33 +112,17 @@ export default function NewAnalysisModal({ open, projectId, onOpenChange, onCrea
             )}
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-medium">Jobs ({selected.size} selected)</label>
-              <div className="text-xs space-x-2">
-                <TextLink onClick={selectAll}>Select all</TextLink>
-                <TextLink onClick={clearAll}>Clear</TextLink>
-              </div>
-            </div>
-            {isLoading ? (
-              <p className="text-xs text-gray-500">Loading…</p>
-            ) : jobs.length === 0 ? (
-              <p className="text-xs text-gray-500">No jobs in this project yet.</p>
-            ) : (
-              <div className="max-h-64 overflow-y-auto border border-gray-200 dark:border-gray-800 rounded-md">
-                {jobs.map(j => (
-                  <CheckboxField
-                    key={j.id}
-                    className="mx-0 rounded-none"
-                    checked={selected.has(j.id)}
-                    onChange={() => toggle(j.id)}
-                    label={<span className="block truncate">{j.file_name ?? `Job ${j.id}`}</span>}
-                    description={<>→ <LanguageCode code={j.target_language} /></>}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
+          <CheckboxList
+            label="Jobs"
+            items={jobs.map(j => ({
+              key: j.id,
+              label: j.file_name ?? `Job ${j.id}`,
+              description: <>→ <LanguageCode code={j.target_language} /></>,
+            }))}
+            selected={selected}
+            onChange={setSelectedOverride}
+            placeholder={isLoading ? 'Loading…' : 'No jobs in this project yet.'}
+          />
 
           {error && (
             <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
@@ -181,7 +153,7 @@ export default function NewAnalysisModal({ open, projectId, onOpenChange, onCrea
 // Plain-ASCII separators (`>` for file → lang, `-` between counts) so the
 // names are easy to grep / search / paste anywhere without smart-quote or
 // unicode-arrow weirdness.
-function computeDefaultName(selectedIds: Set<number>, jobs: Job[]): string {
+function computeDefaultName(selectedIds: Set<number>, jobs: AnalysisJob[]): string {
   if (selectedIds.size === 0) return ''
   const picked = jobs.filter(j => selectedIds.has(j.id))
   if (picked.length === 0) return '' // jobs still loading

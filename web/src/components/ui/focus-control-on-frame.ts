@@ -14,6 +14,9 @@ const INTERACTIVE = 'button, a, input, select, textarea, [tabindex], [role="butt
  */
 export function focusControlOnFrame(e: MouseEvent<HTMLElement>) {
   const target = e.target as HTMLElement
+  // React bubbles a portaled popup's events (an action's popover) through the
+  // box, but the popup is not in it on the page: not a click on the field.
+  if (!e.currentTarget.contains(target)) return
   // Scoped to the box: an interactive ANCESTOR of the field (a rename inside a
   // row link) is not the thing being clicked and must not suppress the focus.
   const interactive = target.closest(INTERACTIVE)

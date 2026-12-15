@@ -10,6 +10,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/parser"
 	"openloc/internal/ptr"
+	"openloc/internal/reviewdoc"
 )
 
 // ExportOriginal returns the file exactly as it was uploaded — the customer's
@@ -33,6 +34,30 @@ func (s *Service) ExportOriginal(ctx context.Context, tenantID, fileID int64) ([
 // downloadOriginal streams the stored upload into memory. Split out so
 // ExportFile and ExportOriginal share one storage code path.
 func (s *Service) downloadOriginal(ctx context.Context, storagePath string) ([]byte, error) {
+	data, _, err := s.downloadOriginalUpTo(ctx, storagePath, -1)
+	return data, err
+}
+
+// downloadOriginalUpTo is downloadOriginal reading at most max bytes (max < 0:
+// no limit); ok is false, with no data, when the upload is larger.
+func (s *Service) downloadOriginalUpTo(ctx context.Context, storagePath string, max int) (_ []byte, ok bool, _ error) {
+	reader, err := s.openOriginal(ctx, storagePath)
+	if err != nil {
+		return nil, false, err
+	}
+	defer reader.Close()
+	data, fits, err := readUpTo(reader, max)
+	if err != nil {
+		return nil, false, fmt.Errorf("read original file: %w", err)
+	}
+	if !fits {
+		return nil, false, nil
+	}
+	return data, true, nil
+}
+
+// openOriginal opens the stored upload.
+func (s *Service) openOriginal(ctx context.Context, storagePath string) (io.ReadCloser, error) {
 	// Tests and storage-less deployments run with a nil FileStorage; uploads
 	// made under one leave storage_path empty. Fail with a readable error
 	// rather than a nil dereference.
@@ -43,13 +68,7 @@ func (s *Service) downloadOriginal(ctx context.Context, storagePath string) ([]b
 	if err != nil {
 		return nil, fmt.Errorf("download original: %w", err)
 	}
-	defer reader.Close()
-
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, fmt.Errorf("read original file: %w", err)
-	}
-	return data, nil
+	return reader, nil
 }
 
 // ExportFile reconstructs the translated file for one target language. A
@@ -86,50 +105,126 @@ func (s *Service) ExportFileLanguages(ctx context.Context, tenantID, fileID int6
 	if err != nil {
 		return nil, "", err
 	}
-	opts, err := parser.FileOptions(file.InlineHtml, file.XlsxLayout, file.Segmentation, file.FilterProfile)
-	if err != nil {
-		return nil, "", err
-	}
 	if len(targetLangs) > 1 {
+		opts, err := parser.FileOptions(StoredFile(file))
+		if err != nil {
+			return nil, "", err
+		}
 		if err := opts.XLSXLayout.CheckSeparateColumns(targetLangs); err != nil {
 			return nil, "", fmt.Errorf("export: %w", err)
 		}
 	}
-	var project *db.Project
 	for _, targetLang := range targetLangs {
-		rows, err := s.queries.ListApprovedForExport(ctx, db.ListApprovedForExportParams{
-			FileID:         fileID,
-			TargetLanguage: targetLang,
-		})
+		rows, err := s.listExportRows(ctx, file, targetLang)
 		if err != nil {
-			return nil, "", fmt.Errorf("list translations: %w", err)
+			return nil, "", err
 		}
-		rows = joinSplitPieces(rows)
-
-		p, err := exportParser(string(file.Format), opts, result, rows)
-		if err != nil {
-			return nil, "", fmt.Errorf("get parser: %w", err)
-		}
-
-		translations := exportTranslations(rows, string(file.Format), file.InlineHtml)
-		if lp, ok := p.(parser.LangAwareReconstructor); ok {
-			if project == nil {
-				pr, err := s.queries.GetProject(ctx, db.GetProjectParams{ID: file.ProjectID, TenantID: tenantID})
-				if err != nil {
-					return nil, "", fmt.Errorf("get project: %w", err)
-				}
-				project = &pr
-			}
-			langs := parser.ExportLangs{Source: project.SourceLanguage, Target: targetLang}
-			result, err = lp.ReconstructForLang(ctx, result, translations, langs)
-		} else {
-			result, err = p.Reconstruct(result, translations)
-		}
-		if err != nil {
-			return nil, "", fmt.Errorf("reconstruct: %w", err)
+		if result, err = s.reconstructFile(ctx, tenantID, file, result, rows, targetLang); err != nil {
+			return nil, "", err
 		}
 	}
 	return result, file.Name, nil
+}
+
+// listExportRows reads every translation row of file in targetLang, the text
+// an export writes. file comes from a tenant-scoped lookup.
+func (s *Service) listExportRows(ctx context.Context, file db.File, targetLang string) ([]db.ListApprovedForExportRow, error) {
+	rows, err := s.queries.ListApprovedForExport(ctx, db.ListApprovedForExportParams{
+		FileID:         file.ID,
+		TargetLanguage: targetLang,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list translations: %w", err)
+	}
+	return rows, nil
+}
+
+// reconstructFile writes rows' text into the original file, as the export
+// does. Split pieces are folded here, so a caller that changes rows (the
+// preview's marks) sees every piece.
+func (s *Service) reconstructFile(ctx context.Context, tenantID int64, file db.File, original []byte, rows []db.ListApprovedForExportRow, targetLang string) ([]byte, error) {
+	rows = joinSplitPieces(rows)
+	opts, err := parser.FileOptions(StoredFile(file))
+	if err != nil {
+		return nil, err
+	}
+	p, err := exportParser(string(file.Format), opts, original, rows)
+	if err != nil {
+		return nil, fmt.Errorf("get parser: %w", err)
+	}
+
+	var project *db.Project
+	// loadProject reads the project once, for the parsers and the XLIFF
+	// target language that need it.
+	loadProject := func() error {
+		if project != nil {
+			return nil
+		}
+		pr, err := s.queries.GetProject(ctx, db.GetProjectParams{ID: file.ProjectID, TenantID: tenantID})
+		if err != nil {
+			return fmt.Errorf("get project: %w", err)
+		}
+		project = &pr
+		return nil
+	}
+	translations := exportTranslations(rows, string(file.Format), file.InlineHtml)
+	if parser.PatternRichExport(string(file.Format), opts) {
+		translations = patternTranslations(rows)
+	}
+	var langs parser.ExportLangs
+	if _, ok := p.(parser.LangAwareReconstructor); ok {
+		if err := loadProject(); err != nil {
+			return nil, err
+		}
+		langs = parser.ExportLangs{Source: project.SourceLanguage, Target: targetLang}
+	}
+	var states map[string]parser.SegmentState
+	if _, ok := p.(parser.StateAwareReconstructor); ok {
+		states = exportStates(rows, translations)
+	}
+	result, err := reconstruct(ctx, tenantID, p, original, translations, states, langs)
+	if err != nil {
+		return nil, err
+	}
+	if file.Format == db.FileFormatXliff {
+		if err := loadProject(); err != nil {
+			return nil, err
+		}
+		result = parser.SetXLIFFTargetLanguage(result, targetLang, project.TargetLanguages)
+	}
+	return result, nil
+}
+
+// reconstruct writes translations into original with the richest method p
+// has. A parser that rebuilds a tree of the whole file waits for room in the
+// parse budget first, so a busy server answers parser.ErrBusy.
+func reconstruct(ctx context.Context, tenantID int64, p parser.Parser, original []byte, translations map[string]string, states map[string]parser.SegmentState, langs parser.ExportLangs) ([]byte, error) {
+	release, err := parser.Admit(ctx, p, len(original), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var out []byte
+	if lp, ok := p.(parser.LangAwareReconstructor); ok {
+		out, err = lp.ReconstructForLang(ctx, original, translations, langs)
+	} else if sp, ok := p.(parser.StateAwareReconstructor); ok {
+		out, err = sp.ReconstructWithState(original, translations, states)
+	} else {
+		out, err = p.Reconstruct(original, translations)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reconstruct: %w", err)
+	}
+	return out, nil
+}
+
+// StoredFile returns the columns of a file row that say how it is parsed, for
+// parser.FileOptions.
+func StoredFile(f db.File) parser.StoredFile {
+	return parser.StoredFile{
+		InlineHTML: f.InlineHtml, XLSXLayout: f.XlsxLayout, XMLLimit: f.XmlLimit,
+		Segmentation: f.Segmentation, FilterProfile: f.FilterProfile,
+	}
 }
 
 // MultilingualWorkbook reports an Excel file laid out with target columns.
@@ -138,12 +233,17 @@ func MultilingualWorkbook(f db.File) bool {
 }
 
 // UserExportMessage returns the message to show when an export failed for a
-// reason the user can fix (see parser.ExportError). ok is false for every
+// reason the user can fix (parser.ExportError, or a segment too long for an
+// Excel review file). ok is false for every
 // other error, which handlers log and answer with a generic 500.
 func UserExportMessage(err error) (msg string, ok bool) {
 	var ee *parser.ExportError
 	if errors.As(err, &ee) {
 		return ee.Msg, true
+	}
+	var tooLong *reviewdoc.CellTooLongError
+	if errors.As(err, &tooLong) {
+		return fmt.Sprintf("segment %s is too long for an Excel cell (32,767 characters) — download the Word review file instead", tooLong.Number), true
 	}
 	return "", false
 }
@@ -162,7 +262,7 @@ func exportParser(format string, opts parser.ParseOptions, original []byte, rows
 				stored[*r.SegmentKey] = parser.StoredSource{Text: r.SourceText, RichText: ptr.Deref(r.SourceRichText)}
 			}
 		}
-		return parser.HTMLWithStoredSourceOptions(stored, opts.Segmenter, opts.HTML), nil
+		return parser.HTMLWithStoredSource(stored, opts), nil
 	}
 	if format != "android_xml" {
 		return parser.GetParserWith(format, opts)
@@ -186,21 +286,22 @@ func exportParser(format string, opts parser.ParseOptions, original []byte, rows
 // text, with HTML formatting stripped where the format has none. inlineHTML
 // is the file's "Strings contain HTML" mode.
 //
-// Generic XML and PowerPoint keep their chips but not editor formatting: in
-// XML without a schema no element means "bold", and a PowerPoint run carries
-// its formatting on its chip, so <strong>/<em> are dropped rather than written
-// out as escaped characters.
+// Generic XML, SVG, PowerPoint and InDesign keep their chips but not editor
+// formatting: in XML without a schema no element means "bold", and a
+// PowerPoint or InDesign run carries its formatting on its chip, so
+// <strong>/<em> are dropped rather than written out as escaped characters.
 func exportTranslations(rows []db.ListApprovedForExportRow, format string, inlineHTML bool) map[string]string {
 	textFormat := parser.InlineHTMLFormat(format)
 	preserveHTML := format == "html" || format == "android_xml"
-	stripRichFormatting := format == "xml" || format == "pptx"
+	stripRichFormatting := format == "xml" || format == "svg" || format == "pptx" || format == "idml"
 	isXLIFF := format == "xliff" || format == "mqxliff" || format == "sdlxliff"
 	isHTML := format == "html"
 	isDOCX := format == "docx"
-	isPPTX := format == "pptx"
-	// Generic XML and Android strings round-trip inline elements as chips;
-	// without the rich text the <sup>, <b> and <meta-ref> tags are lost on export.
-	isXML := format == "xml" || format == "android_xml"
+	isRun := format == "pptx" || format == "idml"
+	// Generic XML, SVG and Android strings round-trip inline elements as
+	// chips; without the rich text the <sup>, <b>, <meta-ref> and <tspan>
+	// tags are lost on export.
+	isXML := format == "xml" || format == "svg" || format == "android_xml"
 	translations := make(map[string]string, len(rows))
 	for _, row := range rows {
 		if row.SegmentKey == nil {
@@ -215,7 +316,7 @@ func exportTranslations(rows []db.ListApprovedForExportRow, format string, inlin
 		// For tag-aware formats: prefer rich text for round-trip tag preservation.
 		// active_rich_text holds the current visible target (== the human's
 		// text for confirmed rows).
-		if isXLIFF || isHTML || isDOCX || isXML || isPPTX {
+		if isXLIFF || isHTML || isDOCX || isXML || isRun {
 			if row.ActiveRichText != nil && *row.ActiveRichText != "" {
 				rich := *row.ActiveRichText
 				if stripRichFormatting {
@@ -231,6 +332,19 @@ func exportTranslations(rows []db.ListApprovedForExportRow, format string, inlin
 				text = parser.StripHTMLFormatting(text)
 			}
 			translations[*row.SegmentKey] = text
+		}
+	}
+	return translations
+}
+
+// patternTranslations is exportTranslations for a plain-text or Markdown file
+// with tag patterns (parser.PatternRichExport): a translation's rich text when
+// it has one, so its pattern chips turn back into the source's code.
+func patternTranslations(rows []db.ListApprovedForExportRow) map[string]string {
+	translations := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if row.SegmentKey != nil && row.ActiveText != nil {
+			translations[*row.SegmentKey] = parser.PatternTranslation(*row.ActiveText, ptr.Deref(row.ActiveRichText))
 		}
 	}
 	return translations
@@ -262,6 +376,12 @@ func exportTranslations(rows []db.ListApprovedForExportRow, format string, inlin
 // language codes — the serializer rejects empty values to prevent
 // malformed XLIFF.
 func (s *Service) ExportBilingualXLIFF(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang string) ([]byte, string, error) {
+	return s.exportBilingualXLIFF(ctx, tenantID, fileID, sourceLang, targetLang, nil)
+}
+
+// exportBilingualXLIFF serializes the file's rows, only those of keep when
+// it is not nil.
+func (s *Service) exportBilingualXLIFF(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang string, keep map[int64]bool) ([]byte, string, error) {
 	file, err := s.queries.GetFileTenant(ctx, db.GetFileTenantParams{ID: fileID, TenantID: tenantID})
 	if err != nil {
 		return nil, "", fmt.Errorf("get file: %w", err)
@@ -275,14 +395,34 @@ func (s *Service) ExportBilingualXLIFF(ctx context.Context, tenantID, fileID int
 	if err != nil {
 		return nil, "", fmt.Errorf("list segments for bilingual export: %w", err)
 	}
+	rows = keepSegments(rows, keep)
 
+	segments, err := bilingualSegments(rows)
+	if err != nil {
+		return nil, "", err
+	}
+
+	// `original` (required XLIFF 1.2 <file> attribute) carries the source
+	// document's name so the recipient tool — memoQ rejects files lacking it —
+	// can identify the file in the bilingual package.
+	out, err := parser.SerializeBilingualXLIFF(file.Name, sourceLang, targetLang, segments)
+	if err != nil {
+		return nil, "", fmt.Errorf("serialize bilingual XLIFF: %w", err)
+	}
+
+	return out, BilingualXLIFFFilename(file.Name, targetLang), nil
+}
+
+// bilingualSegments maps a job's rows to the bilingual exports' segments:
+// every row, untranslated ones too, keyed by segment_key.
+func bilingualSegments(rows []db.ListAllForBilingualExportRow) ([]parser.BilingualSegment, error) {
 	segments := make([]parser.BilingualSegment, 0, len(rows))
 	for _, row := range rows {
 		// Every segment carries a key (set by the parser at upload time).
 		// Fail loudly on a missing one: a silently dropped row could not be
 		// matched back on re-import, so the translator's edits would be lost.
 		if row.SegmentKey == nil || *row.SegmentKey == "" {
-			return nil, "", fmt.Errorf("segment %d has nil/empty segment_key — bilingual export aborted to prevent silent round-trip loss", row.SegmentID)
+			return nil, fmt.Errorf("segment %d has nil/empty segment_key — bilingual export aborted to prevent silent round-trip loss", row.SegmentID)
 		}
 		seg := parser.BilingualSegment{
 			Key:        *row.SegmentKey,
@@ -311,6 +451,7 @@ func (s *Service) ExportBilingualXLIFF(ctx context.Context, tenantID, fileID int
 		// needs-translation.
 		if seg.TargetText != "" || seg.TargetRichText != "" {
 			seg.Status = string(row.Status)
+			seg.ConfirmedVia = row.ConfirmedVia
 		}
 		seg.Locked = row.Locked
 
@@ -323,22 +464,14 @@ func (s *Service) ExportBilingualXLIFF(ctx context.Context, tenantID, fileID int
 			p := int(*row.TmMatchPercent)
 			seg.MatchPercent = &p
 		}
+		seg.OriginEdited = row.OriginEdited
 		if row.MatchSourceText != nil && row.MatchTargetText != nil {
 			seg.Match = &parser.TMMatch{SourceText: *row.MatchSourceText, TargetText: *row.MatchTargetText}
 		}
 
 		segments = append(segments, seg)
 	}
-
-	// `original` (required XLIFF 1.2 <file> attribute) carries the source
-	// document's name so the recipient tool — memoQ rejects files lacking it —
-	// can identify the file in the bilingual package.
-	out, err := parser.SerializeBilingualXLIFF(file.Name, sourceLang, targetLang, segments)
-	if err != nil {
-		return nil, "", fmt.Errorf("serialize bilingual XLIFF: %w", err)
-	}
-
-	return out, BilingualXLIFFFilename(file.Name, targetLang), nil
+	return segments, nil
 }
 
 // BilingualXLIFFFilename is the download name of a file's bilingual XLIFF:

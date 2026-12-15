@@ -13,7 +13,7 @@ func teapot() http.Handler {
 }
 
 func TestDocSitesOnly(t *testing.T) {
-	h := docSitesOnly("https://app.example.com/", docSites("docs.example.com", "developer.example.com"))(teapot())
+	h := docSitesOnly("https://app.example.com/", docSites("docs.example.com", "developer.example.com", nil))(teapot())
 
 	cases := []struct {
 		host, path   string
@@ -77,7 +77,7 @@ func TestDocSitesOnly(t *testing.T) {
 
 // One site configured: only it moves; the other stays at its prefix.
 func TestDocSitesOnly_OneSite(t *testing.T) {
-	h := docSitesOnly("https://app.example.com", docSites("", "developer.example.com"))(teapot())
+	h := docSitesOnly("https://app.example.com", docSites("", "developer.example.com", nil))(teapot())
 	for _, c := range []struct {
 		host, path string
 		wantCode   int
@@ -97,7 +97,7 @@ func TestDocSitesOnly_OneSite(t *testing.T) {
 }
 
 func TestDocSitesOnly_OffWhenUnset(t *testing.T) {
-	h := docSitesOnly("https://app.example.com", docSites("", ""))(teapot())
+	h := docSitesOnly("https://app.example.com", docSites("", "", nil))(teapot())
 	for _, path := range []string{"/api/projects", "/docs", "/api-docs"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Host = "docs.example.com"
@@ -119,5 +119,50 @@ func TestHostOrigin(t *testing.T) {
 		if got := HostOrigin(c.base, c.host); got != c.want {
 			t.Errorf("HostOrigin(%q, %q) = %q, want %q", c.base, c.host, got, c.want)
 		}
+	}
+}
+
+// An old name of the API docs' host moves every request to the same path and
+// query on the current one, so old links keep working.
+func TestDocSitesOnly_HostAlias(t *testing.T) {
+	h := docSitesOnly("https://app.example.com", docSites("docs.example.com", "developers.example.com", []string{"developer.example.com"}))(teapot())
+	cases := []struct {
+		host, path   string
+		wantCode     int
+		wantLocation string
+	}{
+		{"developer.example.com", "/", http.StatusMovedPermanently, "https://developers.example.com/"},
+		{"developer.example.com", "/endpoints/getJob?tab=go", http.StatusMovedPermanently, "https://developers.example.com/endpoints/getJob?tab=go"},
+		{"DEVELOPER.example.com:443", "/sitemap.xml", http.StatusMovedPermanently, "https://developers.example.com/sitemap.xml"},
+		{"developer.example.com", "/api/api-docs/openapi.json", http.StatusMovedPermanently, "https://developers.example.com/api/api-docs/openapi.json"},
+		{"developer.example.com", "/api/projects", http.StatusMovedPermanently, "https://developers.example.com/api/projects"},
+		// The current host and the app are untouched.
+		{"developers.example.com", "/endpoints/getJob", http.StatusTeapot, ""},
+		{"app.example.com", "/api-docs/guides/x", http.StatusMovedPermanently, "https://developers.example.com/guides/x"},
+		{"app.example.com", "/api/projects", http.StatusTeapot, ""},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, c.path, nil)
+		req.Host = c.host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != c.wantCode {
+			t.Errorf("%s%s: status want %d, got %d", c.host, c.path, c.wantCode, w.Code)
+		}
+		if got := w.Header().Get("Location"); got != c.wantLocation {
+			t.Errorf("%s%s: Location want %q, got %q", c.host, c.path, c.wantLocation, got)
+		}
+	}
+}
+
+// An alias needs the site's host: without one there is nowhere to send it.
+func TestDocSitesOnly_HostAliasWithoutHost(t *testing.T) {
+	h := docSitesOnly("https://app.example.com", docSites("", "", []string{"developer.example.com"}))(teapot())
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "developer.example.com"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusTeapot {
+		t.Errorf("alias without DEVELOPER_HOST must pass through, got %d", w.Code)
 	}
 }

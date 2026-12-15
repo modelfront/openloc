@@ -1,11 +1,16 @@
 package editor
 
 import (
+	"bytes"
+	"context"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/inlinetag"
@@ -14,8 +19,9 @@ import (
 
 // buildIndex turns the index rows into one array per field and marks
 // repetitions: two segments repeat when their source text is identical, in
-// the same file or in two files of the scope.
-func buildIndex(rows []db.ListEditorIndexRow) Index {
+// the same file or in two files of the scope. sourceLanguage and
+// targetLanguage pick the collations the source and target ranks follow.
+func buildIndex(rows []db.ListEditorIndexRow, sourceLanguage, targetLanguage string) Index {
 	n := len(rows)
 	idx := Index{
 		SegmentIDs: make([]int64, n), TranslationIDs: make([]int64, n), Positions: make([]int32, n),
@@ -24,7 +30,8 @@ func buildIndex(rows []db.ListEditorIndexRow) Index {
 		HasTarget: make([]bool, n), StepEdited: make([]bool, n), Predicted: make([]bool, n),
 		Origins: make([]string, n), TMMatch: make([]*int16, n), Locked: make([]bool, n),
 		InFlight: make([]string, n), ConfirmedVia: make([]string, n), QENoteHeads: make([]string, n),
-		Repetition: make([]int8, n), JoinsNext: make([]bool, n),
+		HasNotes:   make([]bool, n),
+		Repetition: make([]int8, n), JoinsNext: make([]bool, n), JoinsNextParagraph: make([]bool, n), SourceLengths: make([]int32, n),
 	}
 	first := make(map[string]int, n)
 	for i, r := range rows {
@@ -47,22 +54,52 @@ func buildIndex(rows []db.ListEditorIndexRow) Index {
 		}
 		idx.ConfirmedVia[i] = r.ConfirmedVia
 		idx.QENoteHeads[i] = r.QeNoteHead
+		idx.HasNotes[i] = r.HasNotes
+		if r.ViewTaskID != 0 {
+			if idx.ViewTasks == nil {
+				idx.ViewTasks = make([]int64, n)
+			}
+			idx.ViewTasks[i] = r.ViewTaskID
+		}
+		// Counted in UTF-16 code units, as the leverage bar counts characters.
+		chars := len(utf16.Encode([]rune(r.SourceText)))
+		idx.SourceLengths[i] = int32(chars)
 
+		// A tag-only segment (no source text) repeats nothing: its tags differ.
+		if r.SourceText == "" {
+			continue
+		}
 		if j, seen := first[r.SourceText]; seen {
 			idx.Repetition[j] = RepetitionSource
 			idx.Repetition[i] = RepetitionRepeat
 			idx.RepetitionStats.Segments++
 			idx.RepetitionStats.Words += len(strings.Fields(r.SourceText))
-			// Counted in UTF-16 code units, as the leverage bar counts characters.
-			idx.RepetitionStats.Characters += len(utf16.Encode([]rune(r.SourceText)))
+			idx.RepetitionStats.Characters += chars
 		} else {
 			first[r.SourceText] = i
 		}
 	}
+	sources := make([]string, n)
+	targets := make([]string, n)
+	for i, r := range rows {
+		sources[i] = r.SourceText
+		targets[i] = r.TargetText
+	}
+	idx.SourceRanks = textRanks(sources, sourceLanguage)
+	idx.TargetRanks = textRanks(targets, targetLanguage)
+	for i, t := range targets {
+		if t == "" {
+			idx.TargetRanks[i] = -1
+		}
+	}
 	for i := 0; i+1 < n; i++ {
-		idx.JoinsNext[i] = rows[i].FileID == rows[i+1].FileID &&
-			(rows[i].Position == rows[i+1].Position ||
-				sameBlock(rows[i].FileFormat, rows[i].UnitKey, rows[i+1].UnitKey))
+		if rows[i].FileID != rows[i+1].FileID {
+			continue
+		}
+		within := rows[i].Position == rows[i+1].Position ||
+			sameBlock(rows[i].FileFormat, rows[i].UnitKey, rows[i+1].UnitKey)
+		idx.JoinsNextParagraph[i] = !within && joinsAcrossBlocks(rows[i].FileFormat)
+		idx.JoinsNext[i] = within || idx.JoinsNextParagraph[i]
 	}
 	return idx
 }
@@ -72,7 +109,7 @@ func buildIndex(rows []db.ListEditorIndexRow) Index {
 // refusal, if any, from blocks. A job missing from blocks has no task state
 // to refuse on and reads as editable, as taskedit.Guard.Check allows it.
 // withPrevious holds the jobs with a finished step round.
-func scopeFiles(scope Scope, rows []db.ListEditorIndexRow, blocks map[int64]*taskedit.LockedError, withPrevious []int64) []ScopeFile {
+func scopeFiles(ctx context.Context, scope Scope, rows []db.ListEditorIndexRow, blocks map[int64]*taskedit.LockedError, withPrevious []int64) []ScopeFile {
 	counts := make(map[int64]int, len(scope.Jobs))
 	for _, r := range rows {
 		counts[r.FileID]++
@@ -83,11 +120,14 @@ func scopeFiles(scope Scope, rows []db.ListEditorIndexRow, blocks map[int64]*tas
 		f := ScopeFile{
 			JobID: j.JobID, FileID: j.FileID, FileName: j.FileName, FileFormat: string(j.FileFormat),
 			InlineHTML: j.InlineHTML, FirstRow: first, RowCount: counts[j.FileID],
-			StepName: j.StepName, StepAssignee: j.StepAssignee,
+			StepName: j.StepName, StepAssignee: visibleAssignee(ctx, j), StepHandedIn: visibleHandIn(ctx, j),
 			HasPreviousStep: slices.Contains(withPrevious, j.JobID),
 		}
 		if j.StepID != 0 {
 			f.StepID = &j.StepID
+		}
+		if j.StepTaskViewID != 0 {
+			f.StepTaskViewID = &j.StepTaskViewID
 		}
 		if b := blocks[j.JobID]; b != nil {
 			f.EditBlock = &EditBlock{Code: b.Code, Message: b.Message}
@@ -96,6 +136,32 @@ func scopeFiles(scope Scope, rows []db.ListEditorIndexRow, blocks map[int64]*tas
 		first += f.RowCount
 	}
 	return out
+}
+
+// textRanks gives each text its place in the alphabetical order of the texts
+// under the language's collation, from 0; texts that collate equal share a
+// rank. An unknown language collates by the root order.
+func textRanks(texts []string, lang string) []int32 {
+	tag, _ := language.Parse(lang)
+	c := collate.New(tag)
+	var buf collate.Buffer
+	keys := make([][]byte, len(texts))
+	order := make([]int, len(texts))
+	for i, t := range texts {
+		keys[i] = bytes.Clone(c.KeyFromString(&buf, t))
+		buf.Reset()
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return bytes.Compare(keys[a], keys[b]) })
+	ranks := make([]int32, len(texts))
+	rank := int32(-1)
+	for k, i := range order {
+		if k == 0 || !bytes.Equal(keys[i], keys[order[k-1]]) {
+			rank++
+		}
+		ranks[i] = rank
+	}
+	return ranks
 }
 
 // Sentence and range keys: "<block>#<n>" and "<block>#<n>-<m>" where a
@@ -112,8 +178,8 @@ var (
 func sameBlock(format db.FileFormat, a, b string) bool {
 	var re *regexp.Regexp
 	switch format {
-	case db.FileFormatTxt, db.FileFormatHtml, db.FileFormatMarkdown, db.FileFormatJsonI18n,
-		db.FileFormatDocx, db.FileFormatPdf, db.FileFormatXml, db.FileFormatPptx:
+	case db.FileFormatTxt, db.FileFormatHtml, db.FileFormatMarkdown, db.FileFormatMdx, db.FileFormatJsonI18n,
+		db.FileFormatDocx, db.FileFormatPdf, db.FileFormatXml, db.FileFormatSvg, db.FileFormatPptx, db.FileFormatIdml:
 		re = numberedSentenceKey
 	case db.FileFormatXliff:
 		re = mrkSentenceKey
@@ -122,6 +188,13 @@ func sameBlock(format db.FileFormat, a, b string) bool {
 	}
 	ma, mb := re.FindStringSubmatch(a), re.FindStringSubmatch(b)
 	return ma != nil && mb != nil && ma[1] == mb[1]
+}
+
+// joinsAcrossBlocks reports a format whose neighbour blocks may join (Word
+// paragraphs, PDF text blocks). The editor offers the join on every row; the
+// join reads the file and refuses blocks of another style or container.
+func joinsAcrossBlocks(format db.FileFormat) bool {
+	return format == db.FileFormatDocx || format == db.FileFormatPdf
 }
 
 var refKeyRe = regexp.MustCompile(`\bref_key="([^"]*)"`)

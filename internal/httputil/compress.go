@@ -16,10 +16,12 @@ const compressMinSize = 1024
 
 // compressTypes are the only content types compressed. Event streams are not
 // in the list, so live updates are never held back by a compressor; already
-// compressed downloads (DOCX, ZIP, images) are not either.
+// compressed downloads (DOCX, ZIP, images) are not either. WebAssembly is: the
+// word segmenter's module is mostly dictionary data and shrinks by over a quarter.
 var compressTypes = []string{
 	"application/json",
 	"application/javascript",
+	"application/wasm",
 	"application/xml",
 	"image/svg+xml",
 	"text/css",

@@ -51,6 +51,9 @@ type Claims struct {
 	TMID      int64 `json:"tm,omitempty"`
 	TMEntryID int64 `json:"te,omitempty"`
 	Percent   int16 `json:"p,omitempty"`
+	// PlaceablesReplaced is how many placeables the panel's target took from
+	// the segment.
+	PlaceablesReplaced int `json:"pr,omitempty"`
 
 	// MT: the engine behind it. Exactly one of the ids is set when known.
 	MTEngineID *int64 `json:"me,omitempty"`

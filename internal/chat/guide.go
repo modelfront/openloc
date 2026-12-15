@@ -139,6 +139,11 @@ func tourToolDef(savedTours bool) ToolDef {
 // and emits the client action. Invalid input is a model-visible error, not a
 // crash — the model reads it and corrects the call.
 func executeNavigate(args json.RawMessage, onEvent func(Event)) (content string, isError bool) {
+	return navigateIn(pages, args, onEvent)
+}
+
+// navigateIn is executeNavigate over the given pages.
+func navigateIn(list []pageDef, args json.RawMessage, onEvent func(Event)) (content string, isError bool) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(args, &raw); err != nil {
 		return fmt.Sprintf("invalid navigate arguments: %v", err), true
@@ -147,7 +152,7 @@ func executeNavigate(args json.RawMessage, onEvent func(Event)) (content string,
 	if err != nil {
 		return err.Error(), true
 	}
-	path, err := BuildPath(t.Page, t.IDs, t.Slug)
+	path, err := buildPathIn(list, t.Page, t.IDs, t.Slug)
 	if err != nil {
 		return err.Error(), true
 	}

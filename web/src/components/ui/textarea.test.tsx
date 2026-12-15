@@ -110,4 +110,14 @@ describe('Textarea', () => {
     expect(el.closest('[data-slot="textarea"]')!.className).toContain('w-64')
     expect(el.className).toContain('resize-none')
   })
+
+  it('shows the focus ring by default, and none with focus="none", keeping the invalid frame', () => {
+    const { rerender } = render(<Textarea aria-label="Notes" />)
+    const box = () => screen.getByRole('textbox').closest<HTMLElement>('[data-slot="textarea"]')!
+    expect(box().className).toContain('focus-within:ring-3')
+
+    rerender(<Textarea aria-label="Notes" focus="none" />)
+    expect(box().className).not.toContain('focus-within:')
+    expect(box().className).toContain('has-[[aria-invalid=true]]:border-destructive')
+  })
 })

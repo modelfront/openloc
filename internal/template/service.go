@@ -9,10 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
+	"openloc/internal/label"
 	"openloc/internal/mtrouter"
 	"openloc/internal/ptr"
 	"openloc/internal/segmentationapi"
@@ -46,7 +48,7 @@ type CreateInput struct {
 // one transaction: a setup refused at any step leaves nothing behind. The
 // workflow is optional: without one the template has no steps, and a project
 // made from it picks its own.
-func Create(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenantID int64, in CreateInput) (db.Template, db.SettingsProfile, error) {
+func Create(ctx context.Context, q db.Querier, pool database.TxBeginner, tenantID int64, in CreateInput) (db.Template, db.SettingsProfile, error) {
 	customerID, err := customerInTenant(ctx, q, tenantID, in.CustomerID)
 	if err != nil {
 		return db.Template{}, db.SettingsProfile{}, err
@@ -111,10 +113,12 @@ func Create(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenantID int6
 			SourceLanguage:    sourceLang,
 			TargetLanguages:   targetLangs,
 			CustomerID:        customerID,
-			Domain:            trimDomain(in.Domain),
 		})
 		if err != nil {
 			return fmt.Errorf("create template: %w", err)
+		}
+		if domain := ptr.Deref(in.Domain); strings.TrimSpace(domain) != "" {
+			return label.SetTemplateSystemValue(ctx, q, tenantID, tmpl.ID, label.DomainKey, domain)
 		}
 		return nil
 	})
@@ -138,10 +142,12 @@ type UpdateInput struct {
 	MtOnUpload            *bool
 	TmOnUpload            *bool
 	AutoComplete          *bool
+	TMSaveAutoApproved    *bool
 	LinguistTerms         *string
 	FuzzyThreshold        *float32
 	SublanguagePenaltyPct *int32
 	NearExactPenaltyPct   *int32
+	ReversePenaltyPct     *int32
 	TMLookupOrder         *string
 	QAProfile             NullableID
 	MTRouter              NullableID
@@ -151,6 +157,9 @@ type UpdateInput struct {
 	// FilterProfiles picks the filter profile per format: a nil id goes back
 	// to the format's Default, a format left out keeps its choice.
 	FilterProfiles map[string]*int64
+	// AnalysisBands sets own analysis bands with their weights, or follows
+	// the organization's again; unset keeps them.
+	AnalysisBands analysisbands.Patch
 	// LinkTMProfile links the template to a TM profile. Leaving a profile goes
 	// through the detach endpoint, which copies its rows.
 	LinkTMProfile *int64
@@ -185,9 +194,10 @@ func PlanUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Update
 			return UpdatePlan{}, err
 		}
 	}
-	domain := existing.Domain
-	if in.Domain != nil {
-		domain = trimDomain(in.Domain)
+	if d := strings.TrimSpace(ptr.Deref(in.Domain)); d != "" {
+		if _, err := label.SystemValueByText(ctx, q, tenantID, label.DomainKey, d); err != nil {
+			return UpdatePlan{}, err
+		}
 	}
 	projectName := existing.ProjectName
 	if in.ProjectName != nil {
@@ -219,7 +229,7 @@ func PlanUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Update
 		return UpdatePlan{}, err
 	}
 	linking := in.LinkTMProfile != nil
-	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, in.FuzzyThreshold, in.SublanguagePenaltyPct, in.NearExactPenaltyPct, in.TMLookupOrder); err != nil {
+	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, in.FuzzyThreshold, in.SublanguagePenaltyPct, in.NearExactPenaltyPct, in.ReversePenaltyPct, in.TMLookupOrder); err != nil {
 		return UpdatePlan{}, err
 	}
 	if linking {
@@ -279,6 +289,11 @@ func PlanUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Update
 	if err := filterprofile.ValidateChoices(ctx, q, tenantID, in.FilterProfiles); err != nil {
 		return UpdatePlan{}, err
 	}
+	if in.AnalysisBands.Setup != nil {
+		if err := in.AnalysisBands.Setup.Validate(); err != nil {
+			return UpdatePlan{}, err
+		}
+	}
 	return UpdatePlan{
 		Template: existing,
 		in:       in,
@@ -290,7 +305,9 @@ func PlanUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Update
 			QaProfileID:           qaProfileID,
 			SublanguagePenaltyPct: settings.ClampPctPtr(in.SublanguagePenaltyPct),
 			NearExactPenaltyPct:   settings.ClampPctPtr(in.NearExactPenaltyPct),
+			ReversePenaltyPct:     settings.ClampPctPtr(in.ReversePenaltyPct),
 			AutoComplete:          in.AutoComplete,
+			TmSaveAutoApproved:    in.TMSaveAutoApproved,
 			LinguistTerms:         in.LinguistTerms,
 			TmLookupOrder:         in.TMLookupOrder,
 		},
@@ -302,7 +319,6 @@ func PlanUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Update
 			SourceLanguage:  sourceLang,
 			TargetLanguages: targetLangs,
 			CustomerID:      customerID,
-			Domain:          domain,
 		},
 	}, nil
 }
@@ -344,11 +360,21 @@ func Update(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenantID, id 
 		if err := filterprofile.SetChoices(ctx, q, tenantID, profileID, in.FilterProfiles); err != nil {
 			return err
 		}
+		if in.AnalysisBands.Set {
+			if _, err := settings.SetAnalysisBands(ctx, q, profileID, in.AnalysisBands.Setup); err != nil {
+				return err
+			}
+		}
 		if updated, err = q.GetSettingsProfile(ctx, profileID); err != nil {
 			return fmt.Errorf("get settings profile: %w", err)
 		}
-		tmpl, err = q.UpdateTemplate(ctx, plan.template)
-		return err
+		if tmpl, err = q.UpdateTemplate(ctx, plan.template); err != nil {
+			return err
+		}
+		if in.Domain != nil {
+			return label.SetTemplateSystemValue(ctx, q, tenantID, id, label.DomainKey, *in.Domain)
+		}
+		return nil
 	})
 	if err != nil {
 		return db.Template{}, db.SettingsProfile{}, err
@@ -390,13 +416,15 @@ func Duplicate(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenantID, 
 		SourceLanguage:    src.SourceLanguage,
 		TargetLanguages:   src.TargetLanguages,
 		CustomerID:        src.CustomerID,
-		Domain:            src.Domain,
 	})
 	if err != nil {
 		return db.Template{}, db.SettingsProfile{}, fmt.Errorf("create template: %w", err)
 	}
 	if err := settings.CopyAssignments(ctx, txq, src.SettingsProfileID, newProfile.ID); err != nil {
 		return db.Template{}, db.SettingsProfile{}, fmt.Errorf("copy assignments: %w", err)
+	}
+	if err := txq.CopyTemplateLabels(ctx, db.CopyTemplateLabelsParams{FromTemplateID: src.ID, ToTemplateID: dup.ID, TenantID: tenantID}); err != nil {
+		return db.Template{}, db.SettingsProfile{}, fmt.Errorf("copy labels: %w", err)
 	}
 	// CopyAssignments writes onto the profile row (the MT router pointer), so
 	// the result comes from a fresh read.
@@ -432,6 +460,18 @@ func Delete(ctx context.Context, q db.Querier, pool *pgxpool.Pool, tenantID, id 
 	}
 	defer tx.Rollback(ctx)
 	txq := db.New(tx)
+	// The row lock makes a portal save that would publish the template wait
+	// for this delete, so the check below cannot go stale.
+	if err := txq.LockTemplate(ctx, db.LockTemplateParams{ID: id, TenantID: tenantID}); err != nil {
+		return fmt.Errorf("lock template: %w", err)
+	}
+	published, err := txq.IsTemplatePortalSetup(ctx, db.IsTemplatePortalSetupParams{TemplateID: id, TenantID: tenantID})
+	if err != nil {
+		return fmt.Errorf("check portal setups: %w", err)
+	}
+	if published {
+		return httputil.NewConflictError("cannot delete: the translation portal offers this template as a portal setup; remove it on the Settings tab of the Portal page first")
+	}
 	if err := txq.DeleteTemplate(ctx, db.DeleteTemplateParams{ID: id, TenantID: tenantID}); err != nil {
 		return fmt.Errorf("delete template: %w", err)
 	}

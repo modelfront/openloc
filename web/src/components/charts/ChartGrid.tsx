@@ -80,7 +80,7 @@ function SortableChart({ id, title, guide, children }: {
         {...attributes}
         {...listeners}
         aria-label={`Reorder ${title}`}
-        title="Drag to reorder. Keyboard: Space, arrows, Space."
+        tooltip="Drag to reorder. Keyboard: Space, arrows, Space."
         data-testid="chart-drag-handle"
         className="absolute left-1/2 top-0 z-10 -translate-x-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/sort:opacity-100"
       />

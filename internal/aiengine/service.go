@@ -26,13 +26,12 @@ type Input struct {
 }
 
 // RowInput is the provider row. An extension token needs nothing else; an LLM
-// token additionally requires a system prompt and a bad-output action.
+// token additionally requires a system prompt.
 type RowInput struct {
-	TokenID         int64
-	Model           string
-	SystemPromptID  *int64
-	BadOutputAction *string
-	Settings        map[string]any
+	TokenID        int64
+	Model          string
+	SystemPromptID *int64
+	Settings       map[string]any
 }
 
 // ValidationError carries a message that is safe to show the caller.
@@ -72,15 +71,14 @@ func Create(ctx context.Context, q db.Querier, pool *pgxpool.Pool, catalog *ai.C
 		Name:    in.Name,
 		Purpose: purpose,
 		Rows: []rowInput{{
-			SystemPromptID:  in.Row.SystemPromptID,
-			BadOutputAction: in.Row.BadOutputAction,
-			TokenID:         tokenID,
-			Model:           in.Row.Model,
-			Settings:        in.Row.Settings,
+			SystemPromptID: in.Row.SystemPromptID,
+			TokenID:        tokenID,
+			Model:          in.Row.Model,
+			Settings:       in.Row.Settings,
 		}},
 	}
 	// The same validator the REST handler runs — it also normalizes the row
-	// (wildcard languages, trimmed model, cleared prompt fields for extensions).
+	// (wildcard languages, trimmed model, cleared prompt fields for reviewers).
 	//
 	// A nil catalog would panic inside model validation, so fall back to one
 	// that never fetches — empty model lists, and validation that cannot reject
@@ -89,7 +87,9 @@ func Create(ctx context.Context, q db.Querier, pool *pgxpool.Pool, catalog *ai.C
 		catalog = ai.NewCatalog(nil, nil, ai.DefaultModelLimit)
 	}
 	h := &Handler{queries: q, catalog: catalog}
-	if msg := h.validate(ctx, tenantID, &shaped, purpose); msg != "" {
+	if msg, err := h.validate(ctx, tenantID, &shaped, purpose); err != nil {
+		return db.AiEngine{}, nil, err
+	} else if msg != "" {
 		return db.AiEngine{}, nil, &ValidationError{Msg: msg}
 	}
 
@@ -140,11 +140,10 @@ func shapeUpdate(in UpdateInput) engineInput {
 		Name:    in.Name,
 		Enabled: in.Enabled,
 		Rows: []rowInput{{
-			SystemPromptID:  in.Row.SystemPromptID,
-			BadOutputAction: in.Row.BadOutputAction,
-			TokenID:         tokenID,
-			Model:           in.Row.Model,
-			Settings:        in.Row.Settings,
+			SystemPromptID: in.Row.SystemPromptID,
+			TokenID:        tokenID,
+			Model:          in.Row.Model,
+			Settings:       in.Row.Settings,
 		}},
 	}
 }
@@ -208,7 +207,9 @@ func validateUpdate(ctx context.Context, q db.Querier, catalog *ai.Catalog, tena
 		catalog = ai.NewCatalog(nil, nil, ai.DefaultModelLimit)
 	}
 	h := &Handler{queries: q, catalog: catalog}
-	if msg := h.validate(ctx, tenantID, in, existing.Purpose); msg != "" {
+	if msg, err := h.validate(ctx, tenantID, in, existing.Purpose); err != nil {
+		return db.AiEngine{}, err
+	} else if msg != "" {
 		return db.AiEngine{}, &ValidationError{Msg: msg}
 	}
 	return existing, nil

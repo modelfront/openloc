@@ -58,6 +58,7 @@ export async function initErrtrack(): Promise<void> {
       // handleUnhandledRejection sends them through shouldReport instead.
       enableUnhandledRejection: false,
     })
+    Honeybadger.beforeNotify((notice) => !isForeignNotice(notice, window.location.origin))
     Honeybadger.beforeNotify(scrubNotice)
     Honeybadger.beforeNotify(throttleNotice)
     window.addEventListener('unhandledrejection', handleUnhandledRejection)
@@ -189,6 +190,28 @@ function isCrawlerChunkError(error: Error): boolean {
   return isChunkErrorMessage(error.message) && typeof navigator !== 'undefined' && isCrawler(navigator.userAgent)
 }
 
+// Browser extensions and scripts a browser injects (Brave's wallet) throw on
+// our pages. Their stack names an extension file, another site, or the page
+// address itself, never one of our script files. A notice is foreign only when
+// its stack names a web address and none of them is ours: a stack with no
+// addresses could still be ours, so it is kept.
+const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i
+const SCRIPT_PATH_RE = /\.(m?js|jsx|tsx?)$/
+
+export function isForeignNotice(notice: { backtrace?: { file?: string }[] } | undefined, origin: string): boolean {
+  const files = (notice?.backtrace ?? []).map((f) => f.file ?? '').filter((f) => URL_SCHEME_RE.test(f))
+  return files.length > 0 && !files.some((f) => isOwnScript(f, origin))
+}
+
+function isOwnScript(file: string, origin: string): boolean {
+  try {
+    const url = new URL(file)
+    return url.origin === origin && SCRIPT_PATH_RE.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
 // ─── Scrubbing (client-side twin of internal/errtrack/scrub.go) ─────────────
 
 // Same substring list as the Go scrubber. A key whose lowercased name
@@ -251,11 +274,12 @@ function safeClone(value: unknown, depth: number, seen: WeakSet<object>): unknow
 }
 
 // Path prefixes whose next segment is a live credential: the invite,
-// password-reset and chart-share links, and the public invite lookup API.
+// password-reset, email-change and chart-share links, and the public invite
+// lookup API.
 // Twin: tokenPathPrefixes in internal/errtrack/scrub.go. Guard tests keep both
 // lists in step with the token routes, and both scrubbers run
 // internal/errtrack/testdata/redaction_cases.json.
-export const TOKEN_PATH_PREFIXES = ['invite', 'invites/lookup', 'reset-password', 'shared/charts']
+export const TOKEN_PATH_PREFIXES = ['invite', 'invites/lookup', 'auth/invites', 'reset-password', 'confirm-email', 'shared/charts']
 
 // One prefix character, literal or percent-encoded in either letter case: the
 // router decodes /%69nvite/ to /invite/, while a recorded URL keeps the encoding.
@@ -329,7 +353,7 @@ export interface ScrubbableNotice {
 }
 
 /**
- * beforeNotify #1. Always returns true — scrubbing never drops a notice
+ * beforeNotify #2. Always returns true — scrubbing never drops a notice
  * (same contract as the Go scrubNotice). The backend proxy re-applies these
  * rules, so a bug here degrades defense-in-depth, not the boundary itself.
  */
@@ -359,7 +383,7 @@ const MAX_TRACKED_KEYS = 200
 let buckets = new Map<string, { tokens: number; last: number }>()
 
 /**
- * beforeNotify #2. Token bucket per error type (class + message prefix):
+ * beforeNotify #3. Token bucket per error type (class + message prefix):
  * returning false drops the notice. An error loop (render crash → retry →
  * crash) must not burn the shared Honeybadger quota.
  *

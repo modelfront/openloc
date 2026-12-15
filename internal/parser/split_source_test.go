@@ -42,10 +42,38 @@ func TestSplitSourceAt_CutsAndJoinsBack(t *testing.T) {
 			want: [2]Piece{{Text: "Line one"}, {Text: "Line two", Gap: `<x id="1" ctype="lb"/>`}},
 		},
 		{
+			// The XLIFF 1.2 parser stores an empty <x/> as <x …></x> and writes
+			// nothing for it in the plain text, a line break included.
+			name: "XLIFF 1.2, a line-break tag stored as <x …></x>",
+			text: "Invoice totalPrice per unit",
+			rich: `Invoice total<x id="1" ctype="lb"></x>Price per unit`, off: 13,
+			want: [2]Piece{{Text: "Invoice total"}, {Text: "Price per unit", Rich: `<x id="1" ctype="lb"></x>Price per unit`}},
+		},
+		{
+			name: "XLIFF 1.2, the second piece's <x …></x> renumbered",
+			text: "One two three",
+			rich: `One <x id="3" ctype="lb"></x>two <x id="4"></x>three`, off: 8,
+			want: [2]Piece{
+				{Text: "One two", Rich: `One <x id="1" ctype="lb"></x>two`, ChipBase: 2},
+				{Text: "three", Rich: `<x id="1"></x>three`, ChipBase: 3, Gap: " "},
+			},
+		},
+		{
 			name: "rich, right before a paired tag",
 			text: "Helloworld",
 			rich: `Hello<g id="1">world</g>`, off: 5,
 			want: [2]Piece{{Text: "Hello"}, {Text: "world", Rich: `<g id="1">world</g>`}},
+		},
+		{
+			// A plain-text file with tag patterns: "&" and "<" stay as
+			// written, and the code is a chip the plain text leaves out.
+			name: "a pattern chip in text with & and <",
+			text: "Tom & Jerry run. Then  <go>.",
+			rich: `Tom & Jerry run. Then <x id="1" ctype="x-pattern" original_markup="{{ x }}"/> <go>.`, off: 16,
+			want: [2]Piece{
+				{Text: "Tom & Jerry run."},
+				{Text: "Then  <go>.", Rich: `Then <x id="1" ctype="x-pattern" original_markup="{{ x }}"/> <go>.`, Gap: " "},
+			},
 		},
 	}
 	for _, c := range cases {
@@ -119,5 +147,22 @@ func TestJoinPieces_ShiftsTranslationChipsBack(t *testing.T) {
 	}
 	if _, rich := JoinPieces([]Piece{{Text: "A."}, {Text: "B.", Gap: " "}}); rich != "" {
 		t.Errorf("pieces with no chips joined to rich %q, want \"\"", rich)
+	}
+}
+
+// A line-break tag is "\n" in the plain text in the form the HTML, XML and
+// PPTX parsers write (<x …/>), and nothing in the XLIFF 1.2 form (<x …></x>),
+// as each parser stores the plain text.
+func TestRichPlainText_LineBreakTagForms(t *testing.T) {
+	cases := map[string]string{
+		`A<x id="1" ctype="lb"/>B`:                   "A\nB",
+		`A<x id="1" ctype="lb" original_tag="br"/>B`: "A\nB",
+		`A<x id="1" ctype="lb"></x>B`:                "AB",
+		`A<x id="1"></x>B<g id="2">C</g>`:            "ABC",
+	}
+	for rich, want := range cases {
+		if got := RichPlainText(rich); got != want {
+			t.Errorf("RichPlainText(%q) = %q, want %q", rich, got, want)
+		}
 	}
 }

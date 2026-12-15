@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	"openloc/internal/chat"
-	"openloc/internal/issues"
 	"openloc/internal/testutil"
+	"openloc/internal/tracker"
 )
 
 const (
@@ -126,28 +126,23 @@ func TestIntegrationChatCaptureRulesOnAdapterRequests(t *testing.T) {
 		"chat completions": func(url string) chat.LLM { return chat.NewOpenAI("k", url, "gpt-test") },
 		"responses":        func(url string) chat.LLM { return chat.NewOpenAIResponses("k", url, "gpt-test") },
 	}
+	f := newChatFixture(t, nil)
 	for name, newLLM := range adapters {
 		t.Run(name, func(t *testing.T) {
-			f := newChatFixture(t, nil)
-			svc := f.wireIssues()
-
 			// An issue whose report carried a trail and a recording, and the
 			// user on its page while they talk to the assistant.
-			issue, err := svc.Create(context.Background(), issues.Member{TenantID: f.tenantA.ID, UserID: f.ownerA.ID, Role: "owner"},
-				issues.NewIssue{Kind: "bug", Severity: "major", Title: "Export fails", Description: "It does.",
-					Trail: `[{"at":"2026-10-16T10:00:00Z","kind":"click","target":"` + trailMarker + `"}]`})
+			recording := `{"events":[{"kind":"input","value":"` + recordingMarker + `"}]}`
+			issue, err := f.svc.Create(context.Background(), tracker.Member{TenantID: f.tenantA.ID, UserID: f.ownerA.ID, Role: "owner"},
+				tracker.NewIssue{Kind: "bug", Severity: "major", ReportedPriority: "high", Title: "Export fails", Description: "It does.",
+					Trail:     `[{"at":"2026-10-16T10:00:00Z","kind":"click","target":"` + trailMarker + `"}]`,
+					Recording: recording})
 			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.pool.Exec(context.Background(),
-				`UPDATE issue_captures SET recording = $2 WHERE issue_id = $1`, issue.ID,
-				`{"events":[{"kind":"input","value":"`+recordingMarker+`"}]}`); err != nil {
 				t.Fatal(err)
 			}
 
 			vendor := &fakeVendor{
 				script:   []string{"", "openloc_report_issue", ""},
-				toolArgs: `{"kind":"bug","severity":"major","area":"editor","title":"Grid is empty","description":"It is.","verification":"verified","verification_note":"The second screenshot shows an empty grid."}`,
+				toolArgs: `{"kind":"bug","severity":"major","priority":"high","areas":["editor"],"title":"Grid is empty","description":"It is.","verification":"verified","verification_note":"The second screenshot shows an empty grid."}`,
 			}
 			srv := httptest.NewServer(vendor)
 			t.Cleanup(srv.Close)
@@ -210,9 +205,9 @@ func TestIntegrationChatImageRefusalRetriesWithoutTheImage(t *testing.T) {
 		"chat completions": func(url string) chat.LLM { return chat.NewOpenAI("k", url, "gpt-test") },
 		"responses":        func(url string) chat.LLM { return chat.NewOpenAIResponses("k", url, "gpt-test") },
 	}
+	f := newChatFixture(t, nil)
 	for name, newLLM := range adapters {
 		t.Run(name, func(t *testing.T) {
-			f := newChatFixture(t, nil)
 			vendor := &fakeVendor{refuseImages: true, script: []string{""}}
 			srv := httptest.NewServer(vendor)
 			t.Cleanup(srv.Close)

@@ -93,12 +93,13 @@ func TestStripInlineTags_KeepsLiteralAngleBrackets(t *testing.T) {
 	cases := map[string]string{
 		`Abra <g id="1" ctype="bold">Ajustes</g> > Privacidad`:           "Abra Ajustes > Privacidad",
 		`a < b <g id="1" ctype="italic">it</g> c > d`:                    "a < b it c > d",
-		`Text <x id="2"/> then <br/> end`:                                "Text  then  end",
+		`Text <x id="2"/> then <br/> end`:                                "Text  then \n end",
 		`<bpt id="1">&lt;b&gt;</bpt>bold<ept id="1">&lt;/b&gt;</ept> on`: "bold on",
 		`line<it id="3" pos="open">&lt;br/&gt;</it>break`:                "linebreak",
 		`A <it id="1"/>x <it id="2">&lt;br/&gt;</it>y`:                   "A x y",
 		`<bpt id="1"/>open<bpt id="2">&lt;b&gt;</bpt>bold`:               "openbold",
 		`Click <hi mtype="x-bold">here</hi> now`:                         "Click here now",
+		`<bx id="1"/>Text<ex id="2"/>`:                                   "Text",
 		`<strong>Go</strong> <em>now</em> <sup>2</sup>`:                  "Go now 2",
 		`Press <A> to jump, <g id="1">then</g> <X>`:                      "Press <A> to jump, then <X>",
 		`if x < 3 and y > 2`:                                             "if x < 3 and y > 2",
@@ -505,5 +506,13 @@ func TestTransferTags_CJKFallbackNoPanic(t *testing.T) {
 	// Tag must still be present (we don't drop it just because we can't align).
 	if !strings.Contains(got, `<g id="1" ctype="bold">`) || !strings.Contains(got, "</g>") {
 		t.Errorf("expected <g> wrap preserved, got %q", got)
+	}
+}
+
+// XLIFF 1.2 begin/end markers around the source come back around the MT text.
+func TestTransferTags_BxEx(t *testing.T) {
+	result := TransferTags(`<bx id="1"/>Hello world<ex id="2"/>`, "Hello world", "Hola mundo")
+	if !containsTag(result, `<bx id="1"/>`) || !containsTag(result, `<ex id="2"/>`) || stripInlineTags(result) != "Hola mundo" {
+		t.Errorf("TransferTags = %q, want both markers around Hola mundo", result)
 	}
 }

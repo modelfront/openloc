@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { chipLabel, toLabelAttrs } from './xliff-tag-label'
-import { richTextToTipTapContent, tipTapToRichText, hasXliffTags } from './xliff-tiptap'
+import { richTextToTipTapContent, tipTapToRichText, hasXliffTags, flattenRichText } from './xliff-tiptap'
 
 describe('hasXliffTags', () => {
   it('detects bpt tags', () => {
@@ -148,15 +148,22 @@ describe('richTextToTipTapContent', () => {
     expect(content[8]).toEqual({ type: 'text', text: ' end' })
   })
 
-  it('converts self-closing x ctype="lb" tags to hardBreak nodes', () => {
-    // Line-break self-closing tags emit hardBreak nodes
-    // (visual line break + ¶ marker via WhitespaceMarkers), not inline chips.
-    const result = richTextToTipTapContent('Line one<x id="1" ctype="lb"/> Line two')
-    const content = result.content![0].content!
-    expect(content).toHaveLength(3)
-    expect(content[0]).toEqual({ type: 'text', text: 'Line one' })
-    expect(content[1].type).toBe('hardBreak')
-    expect(content[2]).toEqual({ type: 'text', text: ' Line two' })
+  it('loads a line-break tag as a chip on the same line, in both stored forms', () => {
+    // A line-break tag is a chip on its line, not a new line. The XLIFF 1.2
+    // parser stores an empty <x/> as <x …></x>.
+    for (const rich of ['Line one<x id="1" ctype="lb"/> Line two', 'Line one<x id="1" ctype="lb"></x> Line two']) {
+      const content = richTextToTipTapContent(rich).content![0].content!
+      expect(content.map((n) => n.type)).toEqual(['text', 'xliffTag', 'text'])
+      expect(content[1].attrs).toMatchObject({ tagType: 'x', tagId: '1', ctype: 'lb', rawXml: rich.slice(8, -9) })
+      expect(tipTapToRichText(richTextToTipTapContent(rich))).toBe(rich)
+    }
+  })
+
+  it('counts a line-break tag in the flat text as its stored plain text has it', () => {
+    // The HTML, XML and PPTX parsers write "\n" into the plain text for <x ctype="lb"/>;
+    // the XLIFF 1.2 parser stores <x …></x> and writes nothing.
+    expect(flattenRichText('A<x id="1" ctype="lb"/>B<x id="2" ctype="x-img"/>C')).toBe('A\nBC')
+    expect(flattenRichText('A<x id="1" ctype="lb"></x>B')).toBe('AB')
   })
 
   it('converts non-lb self-closing x tags to inline chips', () => {
@@ -209,16 +216,6 @@ describe('tipTapToRichText', () => {
     const tiptap = richTextToTipTapContent(original)
     const result = tipTapToRichText(tiptap)
     expect(result).toBe(original)
-  })
-
-  it('round-trips ctype="lb" via hardBreak (with original_tag attribute on emit)', () => {
-    // Ctype="lb" round-trips through a hardBreak node,
-    // so the serialized form has `original_tag="br"` added on emit. The
-    // semantic (XLIFF line break) is preserved; the export-side
-    // `XLIFFInlineToHTML` reads `original_tag` to restore <br>.
-    const tiptap = richTextToTipTapContent('Line one<x id="1" ctype="lb"/> Line two')
-    const result = tipTapToRichText(tiptap)
-    expect(result).toBe(`Line one<x id="1" ctype="lb" original_tag="br"/> Line two`)
   })
 
   it('keeps a line break tag id that comes before other tags', () => {
@@ -290,4 +287,18 @@ describe('tipTapToRichText', () => {
     expect(chips.length).toBe(2)
     expect(chips.every(c => c.attrs?.tagType === 'br')).toBe(true)
   })
+})
+
+// XLIFF 1.2 begin/end markers (<bx/>, <ex/>) are inline tags like <x/>: a
+// segment of one is tag-only, shows a chip, and saves back unchanged.
+describe('bx and ex', () => {
+  for (const raw of ['<bx id="1" rid="1"></bx>', '<ex id="2" rid="1"></ex>', '<bx id="1"/>']) {
+    it(`reads ${raw} as a chip and writes it back`, () => {
+      expect(hasXliffTags(raw)).toBe(true)
+      const doc = richTextToTipTapContent(raw)
+      const nodes = doc.content?.[0]?.content ?? []
+      expect(nodes.map(n => n.type)).toEqual(['xliffTag'])
+      expect(tipTapToRichText(doc)).toBe(raw)
+    })
+  }
 })

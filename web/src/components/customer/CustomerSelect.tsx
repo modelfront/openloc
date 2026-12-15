@@ -75,7 +75,7 @@ export function CustomerSelect({
         <Chip
           color="red"
           data-testid="customer-select-stale-indicator"
-          title="Customer was deleted. Pick another or clear."
+          tooltip="Customer was deleted. Pick another or clear."
         >
           Deleted
         </Chip>

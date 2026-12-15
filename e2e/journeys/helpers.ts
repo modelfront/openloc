@@ -18,6 +18,7 @@ export {
   segmentEditor,
   EDITOR_READS,
   fillEditorExactly,
+  openFindStrip,
   waitForPipeline,
   uploadFileViaAPI,
   pretranslateFileViaAPI,
@@ -433,14 +434,14 @@ export async function getJobTranslationsViaAPI(
 export async function assertCompletionPersistedToTM(
   page: Page,
   jobId: number,
-  verify: { tmId: number; sourceText: string; targetText?: string; absentBefore?: boolean },
+  verify: { tmId: number; sourceText: string; targetText?: string; status?: TMEntryText["status"]; absentBefore?: boolean },
 ): Promise<void> {
   if (verify.absentBefore) await assertTMLacksEntry(page, verify);
   await completeJobViaAPI(page, jobId);
   await assertTMHasEntry(page, verify);
 }
 
-type TMEntryText = { source_text: string; target_text: string };
+type TMEntryText = { source_text: string; target_text: string; status: "confirmed" | "pending" };
 
 /**
  * TM entries whose source contains `sourceText` — a substring search via the
@@ -474,10 +475,11 @@ async function listTMEntriesForSource(
  * @param verify.tmId — TM where the entry must be
  * @param verify.sourceText — known confirmed source text to look up
  * @param verify.targetText — optional: known confirmed translation to find
+ * @param verify.status — optional: the status that entry must have
  */
 export async function assertTMHasEntry(
   page: Page,
-  verify: { tmId: number; sourceText: string; targetText?: string },
+  verify: { tmId: number; sourceText: string; targetText?: string; status?: TMEntryText["status"] },
 ): Promise<void> {
   const { entries, matched } = await listTMEntriesForSource(page, verify.tmId, verify.sourceText);
   expect(
@@ -485,6 +487,12 @@ export async function assertTMHasEntry(
     `TM ${verify.tmId} should contain entry with source "${verify.sourceText}" (found ${entries.length} total)`,
   ).toBeGreaterThan(0);
 
+  if (verify.status && !verify.targetText) {
+    expect(
+      matched.some((e) => e.status === verify.status),
+      `TM ${verify.tmId} should have a ${verify.status} entry for "${verify.sourceText}", got: ${JSON.stringify(matched.map((m) => m.status))}`,
+    ).toBe(true);
+  }
   if (verify.targetText) {
     const targetMatched = matched.find((e) =>
       e.target_text.toLowerCase().includes(verify.targetText!.toLowerCase()),
@@ -493,6 +501,9 @@ export async function assertTMHasEntry(
       targetMatched,
       `TM ${verify.tmId} should have target "${verify.targetText}" for source "${verify.sourceText}", got: ${JSON.stringify(matched.map((m) => m.target_text))}`,
     ).toBeDefined();
+    if (verify.status) {
+      expect(targetMatched!.status, `status of "${verify.sourceText}" → "${verify.targetText}" in TM ${verify.tmId}`).toBe(verify.status);
+    }
   }
 }
 
@@ -617,6 +628,20 @@ export async function createMTEngineViaAPI(
   expect(res.ok(), `createMTEngine "${name}": ${res.status()}`).toBe(true);
   const body = await res.json();
   return body.data.id;
+}
+
+/**
+ * The id of the seeded keyless engine, named "Mock": the one a deployment
+ * outside production gives every organization.
+ */
+export async function getSeedMockEngineId(page: Page): Promise<number> {
+  const headers = await authHeader(page);
+  const res = await page.request.get(`${API}/api/mt-engines`, { headers });
+  expect(res.ok(), `list MT engines: ${res.status()}`).toBe(true);
+  const engines = (await res.json()).data as { id: number; name: string; engine_type: string }[];
+  const seeded = engines.filter((e) => e.name === "Mock" && e.engine_type === "mock");
+  expect(seeded, 'exactly one seeded "Mock" engine — run `make seed`').toHaveLength(1);
+  return seeded[0].id;
 }
 
 /**
@@ -824,6 +849,22 @@ export async function verifyProjectSettings(
     expect(s.term_assignments?.length ?? 0, "term_assignment count").toBe(expected.term_count);
   if (expected.workflow_step_count !== undefined)
     expect(s.workflow_steps?.length ?? 0, "workflow_step count").toBe(expected.workflow_step_count);
+}
+
+/**
+ * The answers that redraw the active source box after a row is activated: its
+ * glossary terms (underlines) and its TM matches (the source is diffed
+ * against the best one). Either replaces the text nodes a selection sits in.
+ * Register before the click that activates the row; await before selecting.
+ */
+export function activeSourceRedraws(page: Page): Promise<unknown> {
+  return Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes("/api/terminology/lookup") && r.request().method() === "GET",
+      { timeout: 10000 },
+    ),
+    page.waitForResponse((r) => /\/api\/jobs\/\d+\/tm-matches/.test(r.url()), { timeout: 10000 }),
+  ]);
 }
 
 /**

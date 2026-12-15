@@ -114,6 +114,10 @@ func TestIntegrationProfiles_Resolve(t *testing.T) {
 		snap.Language != "en-gb" || len(snap.RuleSet.Rules) != 1 || snap.RuleSet.Rules[0].Before != `[.!?]` {
 		t.Errorf("snapshot = %+v, want the Legal profile's rules for en-gb", snap)
 	}
+	// A new file is split by the current engine; stored files keep theirs.
+	if snap.Engine != segmentation.CurrentEngine {
+		t.Errorf("snapshot engine = %d, want %d", snap.Engine, segmentation.CurrentEngine)
+	}
 	if err := svc.Delete(ctx, tenant.ID, legal.ID); err != nil {
 		t.Fatal(err)
 	}

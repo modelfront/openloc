@@ -116,6 +116,8 @@ func TestIntegrationMCPSegmentToolsRejectOtherTenantIDs(t *testing.T) {
 		{"openloc_clear_segment", clearArgs},
 		{"openloc_delete_comment", deleteComment},
 		{"openloc_delete_comment", map[string]any{"translation_id": ownSegment, "comment_id": comment.CommentID}},
+		{"openloc_resolve_comment", map[string]any{"translation_id": first, "comment_id": comment.CommentID}},
+		{"openloc_resolve_comment", map[string]any{"translation_id": ownSegment, "comment_id": comment.CommentID}},
 	})
 
 	if tr := readTranslation(t, f, f.tenantA.ID, first); ptr.Deref(tr.ActiveText) != "Hallo" {
@@ -125,6 +127,11 @@ func TestIntegrationMCPSegmentToolsRejectOtherTenantIDs(t *testing.T) {
 	if err := f.pool.QueryRow(context.Background(),
 		"SELECT deleted_at IS NOT NULL FROM segment_comments WHERE id = $1", comment.CommentID).Scan(&deleted); err != nil || deleted {
 		t.Errorf("tenant A's comment was deleted (err %v)", err)
+	}
+	var resolved bool
+	if err := f.pool.QueryRow(context.Background(),
+		"SELECT resolved_at IS NOT NULL FROM segment_comments WHERE id = $1", comment.CommentID).Scan(&resolved); err != nil || resolved {
+		t.Errorf("tenant A's thread was resolved (err %v)", err)
 	}
 
 	cfgPreviewOnly(t, asA, "openloc_clear_segment", clearArgs)

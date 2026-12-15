@@ -29,13 +29,35 @@ const queryTimeout = 5 * time.Second
 // CARDINALITY of the other dimensions (how many engines, customers), which is
 // not knowable without asking.
 func Run(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Request) (*Result, error) {
+	return run(ctx, pool, Scope{TenantID: tenantID}, req)
+}
+
+// run holds ONE metric-query slot for the whole chart: the first query, any
+// wider grains and the fold. Taking a fresh slot per query would let a chart
+// that already did work wait behind charts that have not started, and give up
+// half done when the slots are busy.
+func run(ctx context.Context, pool *pgxpool.Pool, scope Scope, req Request) (*Result, error) {
+	// A definition that cannot compile says so without waiting for a slot.
+	if _, err := compile(scope, req); err != nil {
+		return nil, err
+	}
+	var res *Result
+	err := withSlot(ctx, pool, func() error {
+		var err error
+		res, err = runAttempts(ctx, pool, scope, req)
+		return err
+	})
+	return res, err
+}
+
+func runAttempts(ctx context.Context, pool *pgxpool.Pool, scope Scope, req Request) (*Result, error) {
 	grains := widerGrains(req)
 	for i, g := range grains {
 		attempt := req
 		if g != "" {
 			attempt = withGrain(req, g)
 		}
-		res, err := runOnce(ctx, pool, tenantID, attempt)
+		res, err := runOnce(ctx, pool, scope, attempt)
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +71,11 @@ func Run(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Request) (
 		// Out of grains. A single categorical dimension can still be folded:
 		// keep the biggest values and aggregate the rest into one Other row, so
 		// the total survives instead of the tail being dropped.
-		if folded, ok := foldCategorical(ctx, pool, tenantID, attempt); ok {
+		folded, err := foldCategorical(ctx, pool, scope, attempt)
+		if err != nil {
+			return nil, err
+		}
+		if folded != nil {
 			folded.Grain = g
 			return folded, nil
 		}
@@ -58,26 +84,31 @@ func Run(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Request) (
 		return res, nil
 	}
 	// Unreachable: widerGrains always yields at least the request as given.
-	return runOnce(ctx, pool, tenantID, req)
+	return runOnce(ctx, pool, scope, req)
 }
 
 // foldCategorical re-runs the query keeping the budget's worth of biggest
-// values plus one aggregated Other. Reports false when the shape cannot be
-// folded — more than one dimension, so there is no single tail to collapse.
-func foldCategorical(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Request) (*Result, bool) {
+// values plus one aggregated Other. It returns nil when the shape cannot be
+// folded — more than one dimension, so there is no single tail to collapse —
+// or when the fold query itself fails, and an error only when the caller's
+// request ended, which no truncated answer can serve.
+func foldCategorical(ctx context.Context, pool *pgxpool.Pool, scope Scope, req Request) (*Result, error) {
 	if len(req.Dimensions) != 1 || timeGrains[req.Dimensions[0]] {
-		return nil, false
+		return nil, nil
 	}
 	req.topN = req.budget() - 1 // room for the Other row
-	res, err := runOnce(ctx, pool, tenantID, req)
+	res, err := runOnce(ctx, pool, scope, req)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		// Falling back to truncation is right, but silently is not: a fold that
 		// never works would look like a design choice rather than a broken query.
 		logging.Warn(ctx, err, "folding a categorical result failed; truncating instead", "metrics-fold-failed")
-		return nil, false
+		return nil, nil
 	}
 	res.Folded = true
-	return res, true
+	return res, nil
 }
 
 // widerGrains lists the grains to try, narrowest first. A request with no time
@@ -112,20 +143,11 @@ func withGrain(req Request, grain string) Request {
 	return req
 }
 
-func runOnce(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Request) (*Result, error) {
-	c, err := compile(tenantID, req)
+func runOnce(ctx context.Context, pool *pgxpool.Pool, scope Scope, req Request) (*Result, error) {
+	c, err := compile(scope, req)
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-
-	rows, err := pool.Query(ctx, c.sql, c.args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 
 	res := &Result{
 		Measure:    req.Measure,
@@ -145,6 +167,14 @@ func runOnce(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Reques
 			res.Derived = append(res.Derived, v.name)
 		}
 	}
+	defer observeQuery(req.Measure, time.Now())
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	rows, err := pool.Query(ctx, c.sql, c.args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	for rows.Next() {
 		vals, err := rows.Values()
 		if err != nil {
@@ -159,7 +189,6 @@ func runOnce(ctx context.Context, pool *pgxpool.Pool, tenantID int64, req Reques
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
 	return res, nil
 }
 
@@ -196,10 +225,7 @@ func normalizeValue(v any, isValue bool) any {
 // Validate dry-compiles a request without executing it. create_chart uses it
 // so a bad definition fails at creation time (model-visible, correctable),
 // not at first dashboard render.
-func Validate(req Request) error {
-	_, err := compile(1, req)
-	return err
-}
+func Validate(req Request) error { return Scope{TenantID: 1}.Validate(req) }
 
 // RangeFromLastDays resolves a stored relative window into [from, to).
 // Dashboards store RELATIVE ranges ("last 60 days") so charts stay live;

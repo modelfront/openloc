@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { Progress } from './progress'
+import { expectTooltip } from '@/test/tooltip'
 
 function parts(bar: HTMLElement) {
   return {
@@ -43,7 +44,7 @@ describe('Progress', () => {
     expect(fill.className).toContain('data-[indeterminate]:animate-pulse')
   })
 
-  it('passes aria-labelledby, aria-valuetext, title and data-testid through', () => {
+  it('passes aria-labelledby, aria-valuetext and data-testid through, and shows title as a tooltip', async () => {
     render(
       <>
         <span id="lbl">Spell check</span>
@@ -52,8 +53,9 @@ describe('Progress', () => {
     )
     const bar = screen.getByRole('progressbar', { name: 'Spell check' })
     expect(bar).toHaveAttribute('aria-valuetext', '3 of 10 segments')
-    expect(bar).toHaveAttribute('title', '30% done')
     expect(bar).toBe(screen.getByTestId('sc-bar'))
+    expect(bar).not.toHaveAttribute('title')
+    await expectTooltip(bar, '30% done')
   })
 
   it('is neutral by default and takes a chip state colour with tone', () => {

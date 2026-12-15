@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // wantFailedRead sends the request through a router whose pool fails the
@@ -21,7 +22,7 @@ import (
 func (f *fixture) wantFailedRead(t *testing.T, open func(testing.TB, ...string) *pgxpool.Pool, reads []string, app bool, method, path string, body any) {
 	t.Helper()
 	logs := testutil.CaptureLogs(t)
-	wantStatus(t, f.sendAs(t, testutil.NewTestRouter(open(t, reads...)), app, false, method, path, body), http.StatusInternalServerError)
+	wantStatus(t, f.sendAs(t, apptest.NewTestRouter(open(t, reads...)), app, false, method, path, body), http.StatusInternalServerError)
 	for _, rec := range testutil.ErrorRecords(t, logs) {
 		msg, _ := rec[logging.KeyErrorMessage].(string)
 		if rec[logging.KeyEventAction] == "http-request-error" && strings.Contains(msg, context.Canceled.Error()) {
@@ -149,7 +150,7 @@ func TestIntegrationV1_FailedReadBackSavesNothing(t *testing.T) {
 			// The resend, with the same read failing only outside a
 			// transaction: nothing reads the item after the commit, so it
 			// lands once and answers what it nests.
-			afterCommit := testutil.NewTestRouter(testutil.FailingPoolOutsideTx(t, tc.reads...))
+			afterCommit := apptest.NewTestRouter(testutil.FailingPoolOutsideTx(t, tc.reads...))
 			rec := f.sendAs(t, afterCommit, tc.app, true, http.MethodPost, tc.path, tc.body)
 			wantStatus(t, rec, http.StatusCreated)
 			if got := tc.count(); got != before+1 {
@@ -162,14 +163,11 @@ func TestIntegrationV1_FailedReadBackSavesNothing(t *testing.T) {
 	}
 }
 
-// A failed read in a GET answers 500 and logs its cause. These reads run
-// outside any transaction, so FailingPoolOutsideTx fails them too; the create
-// and edit tests rely on that pool to catch a read after the commit.
-func TestIntegrationV1_FailedReadLogsItsCause(t *testing.T) {
-	q, router, cleanup := newRouter(t)
-	defer cleanup()
-	f := newFixture(t, q, router, "Readcause")
-
+// failedGetsLogTheirCause checks that a failed read in a GET answers 500 and
+// logs its cause. These reads run outside any transaction, so
+// FailingPoolOutsideTx fails them too; the create and edit tests rely on that
+// pool to catch a read after the commit.
+func failedGetsLogTheirCause(t *testing.T, f *fixture) {
 	cases := []struct {
 		name  string
 		app   bool
@@ -198,12 +196,14 @@ func TestIntegrationV1_FailedReadLogsItsCause(t *testing.T) {
 // An edit reads the item back in its own transaction: when that read fails,
 // the edit answers 500 and changes nothing; with the read failing only after a
 // commit, it lands and answers what the item nests, never an item that seems
-// to have lost it.
+// to have lost it. A failed read in a GET logs its cause; those run first, on
+// the items as the fixture seeds them.
 func TestIntegrationV1_FailedReadBackLeavesEditUndone(t *testing.T) {
 	q, router, cleanup := newRouter(t)
 	defer cleanup()
 	f := newFixture(t, q, router, "Readedit")
 	ctx := context.Background()
+	failedGetsLogTheirCause(t, f)
 
 	promptText := func() string {
 		p, err := q.GetAIPrompt(ctx, db.GetAIPromptParams{ID: f.ids["promptID"], TenantID: f.tenant.ID})
@@ -279,7 +279,7 @@ func TestIntegrationV1_FailedReadBackLeavesEditUndone(t *testing.T) {
 				t.Fatalf("the failed edit replaced its nested rows: %q, was %q", got, rowsBefore)
 			}
 
-			afterCommit := testutil.NewTestRouter(testutil.FailingPoolOutsideTx(t, tc.reads...))
+			afterCommit := apptest.NewTestRouter(testutil.FailingPoolOutsideTx(t, tc.reads...))
 			rec := f.sendAs(t, afterCommit, tc.app, true, tc.method, tc.path, tc.body)
 			wantStatus(t, rec, http.StatusOK)
 			if got := tc.stored(); got != tc.want {

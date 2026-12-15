@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 )
 
@@ -66,6 +67,19 @@ func (m *MemoryStore) Download(_ context.Context, key string) (io.ReadCloser, er
 		return nil, fmt.Errorf("memory store: no blob at %q: %w", key, ErrBlobNotFound)
 	}
 	return io.NopCloser(bytes.NewReader(content)), nil
+}
+
+// ListKeys returns every stored key that starts with prefix.
+func (m *MemoryStore) ListKeys(_ context.Context, prefix string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var keys []string
+	for k := range m.blobs {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	return keys, nil
 }
 
 // DeleteKeys removes the given keys; a key that is not there is not an error,

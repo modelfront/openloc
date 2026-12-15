@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useForm, Controller } from 'react-hook-form'
+import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import {
-  createVendorToken, updateVendorToken, deleteVendorToken, listEnginesUsingKey,
-  type AIProviderId, type AIVendorToken, type VendorTokenInput, type KeyEngine,
+  createVendorToken, updateVendorToken, deleteVendorToken, listEnginesUsingKey, getStoreTermsStatus, storeTermsPending,
+  type AIKeyPurpose, type AIProviderId, type AIVendorToken, type VendorTokenInput, type KeyEngine,
 } from '../../api'
 import { aiKeyChangeKeys, queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
@@ -16,27 +16,34 @@ import { Button, NOTHING_CHANGED_REASON } from '@/components/ui/button'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { Input } from '@/components/ui/input'
 import { FormField } from '@/components/ui/form-field'
-import { CheckboxField } from '@/components/ui/checkbox-field'
 import { ProviderIcon } from './ProviderIcon'
-import { drivesChat, isExtensionProvider } from './vendor-catalog'
+import { Chip, chipTextClass } from '@/components/ui/chip'
+import { keyPlaceholder } from './vendor-catalog'
 import { listRowClass } from '@/components/list/list-row'
 import { rowButtonProps } from '@/components/list/row-button'
 import { cn } from '@/lib/utils'
 import { serverFieldError } from '@/lib/server-field-error'
+import { StoreTermsConsent } from '@/components/store-terms/StoreTermsConsent'
 
 export type TokenEntry = { provider: AIProviderId; token: AIVendorToken }
 
 // The keys for ONE connection. Sits under that connection's endpoint form, so a
 // row does not have to say which connection it belongs to — the panel it is in
 // already answers that. `readOnly` lists the keys without add, edit or remove.
-export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId, readOnly = false }: {
+export function ConnectionKeys({ provider, purpose = 'engine', keyLabel, licenseKeyLabel, entries, ensureConnectionId, readOnly = false, addDisabledReason }: {
   provider: AIProviderId
+  /** Which keys this list holds: the engines' or the assistant's. */
+  purpose?: AIKeyPurpose
   /** The key field's label, when the provider names it (an extension's manifest). */
   keyLabel?: string
+  /** Set when the extension asks for a license key: that field's label. */
+  licenseKeyLabel?: string
   entries: TokenEntry[]
   /** Resolves the connection to attach to, creating the row if needed. */
   ensureConnectionId: () => Promise<number>
   readOnly?: boolean
+  /** Why a key cannot be added yet (an endpoint still to save); undefined = it can. */
+  addDisabledReason?: string
 }) {
   const [showCreate, setShowCreate] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -46,8 +53,16 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
   const { data: enginesUsing } = useQuery({
     queryKey: queryKeys.aiVendors.enginesUsing(deleteTarget?.provider ?? '', deleteTarget?.token.id ?? 0),
     queryFn: () => listEnginesUsingKey(deleteTarget!.provider, deleteTarget!.token.id),
-    enabled: !!deleteTarget,
+    // An assistant key runs no engine.
+    enabled: !!deleteTarget && purpose === 'engine',
   })
+
+  // The organization's first key for a pre-installed integration carries
+  // the yes to the Store Terms.
+  const { data: storeTerms } = useQuery({
+    queryKey: queryKeys.storeTerms, queryFn: getStoreTermsStatus, enabled: showCreate,
+  })
+  const termsMarkdown = storeTermsPending(storeTerms) && storeTerms.preinstalled.includes(provider) ? storeTerms.markdown : undefined
 
   const createMut = useMutationWithToast({
     // Two calls, deliberately: a key needs a connection to hang off, and for a
@@ -56,12 +71,14 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
     // connection with no key is invisible and reusable.
     mutationFn: async (input: VendorTokenInput) => {
       const connectionId = await ensureConnectionId()
-      return createVendorToken(provider, { ...input, connection_id: connectionId })
+      return createVendorToken(provider, { ...input, connection_id: connectionId, purpose })
     },
     // The form shows the error under the field it belongs to.
     successMessage: 'Key added', errorToast: false,
-    invalidateKeys: [...aiKeyChangeKeys],
-    onSuccess: token => { setShowCreate(false); setAttachFor(token) },
+    invalidateKeys: [...aiKeyChangeKeys, queryKeys.storeTerms],
+    // A new engine key offers the engines that have no key; an assistant key
+    // has none to offer.
+    onSuccess: token => { setShowCreate(false); if (purpose === 'engine') setAttachFor(token) },
   })
   const updateMut = useMutationWithToast({
     mutationFn: ({ provider, id, input }: { provider: AIProviderId; id: number; input: VendorTokenInput }) =>
@@ -82,7 +99,8 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
           Keys
         </span>
         {!showCreate && !readOnly && (
-          <Button variant="outline" size="xs" onClick={() => { createMut.reset(); setShowCreate(true) }} startIcon={<Plus />} data-testid="ai-token-add">
+          <Button variant="outline" size="xs" onClick={() => { createMut.reset(); setShowCreate(true) }} startIcon={<Plus />} data-testid="ai-token-add"
+            disabled={!!addDisabledReason} disabledReason={addDisabledReason}>
             Add key
           </Button>
         )}
@@ -92,6 +110,8 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
         <TokenForm
           provider={provider}
           keyLabel={keyLabel}
+          licenseKeyLabel={licenseKeyLabel}
+          termsMarkdown={termsMarkdown}
           onSubmit={input => createMut.mutate(input)}
           onCancel={() => setShowCreate(false)}
           isPending={createMut.isPending}
@@ -109,6 +129,7 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
             key={token.id}
             provider={provider}
             keyLabel={keyLabel}
+            licenseKeyLabel={licenseKeyLabel}
             initial={token}
             onSubmit={input => updateMut.mutate({ provider, id: token.id, input })}
             onCancel={() => setEditingId(null)}
@@ -128,7 +149,7 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
           >
             <TokenSummary provider={provider} token={token} />
             <DeleteButton size="icon-xs" className="shrink-0"
-              aria-label="Remove" title="Remove"
+              aria-label="Remove" tooltip="Remove"
               onClick={e => { e.stopPropagation(); setDeleteTarget({ provider, token }) }}
             />
           </div>
@@ -140,15 +161,17 @@ export function ConnectionKeys({ provider, keyLabel, entries, ensureConnectionId
         open={!!deleteTarget}
         onOpenChange={open => !open && setDeleteTarget(null)}
         title={`Remove key "${deleteTarget?.token.name}"?`}
-        description={deleteKeyDescription(enginesUsing)}
-        details={<DeleteKeyEngineList engines={enginesUsing} />}
+        description={purpose === 'assistant'
+          ? 'The assistant stops answering with this key. Without another assistant key, it cannot answer at all.'
+          : deleteKeyDescription(enginesUsing)}
+        details={purpose === 'assistant' ? undefined : <DeleteKeyEngineList engines={enginesUsing} />}
         onConfirm={() => deleteTarget && deleteMut.mutate({ provider: deleteTarget.provider, id: deleteTarget.token.id })}
       />
     </div>
   )
 }
 
-// A key's name, its last four characters, and whether the chat spends it.
+// A key's name, its last four characters, and whether the provider refused it.
 function TokenSummary({ provider, token }: TokenEntry) {
   return (
     <span className="flex min-w-0 items-center gap-2 truncate">
@@ -157,18 +180,11 @@ function TokenSummary({ provider, token }: TokenEntry) {
       {token.key_last4 && (
         <span className="truncate text-xs text-muted-foreground">••••{token.key_last4}</span>
       )}
-      {/* Which key the chat spends is otherwise invisible until you open
-          the token — and with several keys on one vendor, the answer is
-          the whole reason the choice exists. Shown only where chat can
-          use it, so an extension row never carries an unexplained tag. */}
-      {drivesChat(provider) && token.use_for_chat && (
-        <span
-          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide bg-primary/10 text-primary"
-          title="The built-in chat uses this key"
-          data-testid={`ai-token-chat-badge-${token.id}`}
-        >
-          Chat
-        </span>
+      {token.rejected_at && (
+        <>
+          <Chip color="red" className="shrink-0" data-testid={`ai-token-rejected-${token.id}`}>Rejected</Chip>
+          <span className={cn('truncate text-xs', chipTextClass('red'))}>{token.rejected_reason}</span>
+        </>
       )}
     </span>
   )
@@ -202,10 +218,13 @@ function DeleteKeyEngineList({ engines }: { engines: KeyEngine[] | undefined }) 
 // The key editor. There is no provider field: a key authenticates ONE
 // connection, and the connection already knows its provider — asking again would
 // let the two disagree.
-function TokenForm({ provider, keyLabel = 'API key', initial, onSubmit, onCancel, isPending, serverError }: {
-  /** From the panel — decides whether the chat choice is even meaningful. */
+function TokenForm({ provider, keyLabel = 'API key', licenseKeyLabel, termsMarkdown, initial, onSubmit, onCancel, isPending, serverError }: {
+  /** From the panel: decides the key field's placeholder. */
   provider: AIProviderId
   keyLabel?: string
+  licenseKeyLabel?: string
+  /** Set when this key must carry the yes to the Store Terms: their text. */
+  termsMarkdown?: string
   initial?: AIVendorToken
   onSubmit: (input: VendorTokenInput) => void
   onCancel: () => void
@@ -213,19 +232,22 @@ function TokenForm({ provider, keyLabel = 'API key', initial, onSubmit, onCancel
   /** The last save's error, shown under the field the server named. */
   serverError?: Error | null
 }) {
-  const schema = z.object({ name: z.string(), api_key: z.string(), use_for_chat: z.boolean() })
-  const { register, control, handleSubmit, setError, formState: { errors, isDirty } } = useForm<z.infer<typeof schema>>({
+  const schema = z.object({ name: z.string(), api_key: z.string(), license_key: z.string() })
+  const { register, handleSubmit, setError, formState: { errors, isDirty } } = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
     defaultValues: {
       name: initial?.name ?? '',
       api_key: '',
-      use_for_chat: initial?.use_for_chat ?? false,
+      license_key: '',
     },
   })
+  const [acceptTerms, setAcceptTerms] = useState(false)
+  const fieldError = serverFieldError(serverError)
+  const termsError = fieldError?.field === 'accept_store_terms' ? fieldError.message : undefined
   useEffect(() => {
     const e = serverFieldError(serverError)
-    if (!e) return
-    if (e.field === 'name' || e.field === 'api_key') setError(e.field, { type: 'server', message: e.message })
+    if (!e || e.field === 'accept_store_terms') return
+    if (e.field === 'name' || e.field === 'api_key' || e.field === 'license_key') setError(e.field, { type: 'server', message: e.message })
     else setError('root.server', { type: 'server', message: e.message })
   }, [serverError, setError])
   return (
@@ -239,9 +261,9 @@ function TokenForm({ provider, keyLabel = 'API key', initial, onSubmit, onCancel
         onSubmit({
           name: d.name.trim() || 'Default',
           api_key: d.api_key.trim(),
-          // Only ever sent as true: a provider with keys always has a chat key,
-          // so unchecking is not an action — you move it by checking another.
-          ...(d.use_for_chat ? { use_for_chat: true } : {}),
+          // Write-only: a blank field keeps the saved license key.
+          ...(licenseKeyLabel && d.license_key.trim() ? { license_key: d.license_key.trim() } : {}),
+          ...(termsMarkdown ? { accept_store_terms: acceptTerms } : {}),
         }),
       )}
       className="rounded-md border border-border bg-card p-2.5 space-y-2"
@@ -256,31 +278,28 @@ function TokenForm({ provider, keyLabel = 'API key', initial, onSubmit, onCancel
           <Input
             {...register('api_key')}
             type="password"
-            placeholder={initial?.key_last4 ? `••••••••${initial.key_last4}` : isExtensionProvider(provider) ? '' : 'sk-…'}
+            placeholder={initial?.key_last4 ? `••••••••${initial.key_last4}` : keyPlaceholder(provider)}
             autoComplete="off"
             data-testid="ai-token-api-key"
           />
         </FormField>
       </div>
-      {/* Only where chat can actually use the key. Offering it on an extension
-          or an MT vendor would be a control that changes nothing. Already-chosen
-          is disabled rather than hidden: unchecking is not an action, since a
-          vendor with keys always has a chat key. */}
-      {drivesChat(provider) && (
-        <Controller control={control} name="use_for_chat" render={({ field }) => (
-          <CheckboxField
-            checked={field.value}
-            onChange={field.onChange}
-            disabled={initial?.use_for_chat === true}
-            label="Use for chat"
-            description={
-              initial?.use_for_chat
-                ? 'The built-in chat spends this key. Pick another key to move it.'
-                : 'The built-in chat spends this key for this provider. Otherwise it uses the oldest.'
-            }
-            data-testid="ai-token-use-for-chat"
+      {licenseKeyLabel && (
+        <FormField
+          label={initial?.has_license_key ? `${licenseKeyLabel} (blank keeps current)` : licenseKeyLabel}
+          error={errors.license_key?.message}
+        >
+          <Input
+            {...register('license_key')}
+            type="password"
+            placeholder={initial?.has_license_key ? 'Saved' : ''}
+            autoComplete="off"
+            data-testid="ai-token-license-key"
           />
-        )} />
+        </FormField>
+      )}
+      {termsMarkdown && (
+        <StoreTermsConsent markdown={termsMarkdown} checked={acceptTerms} onChange={setAcceptTerms} error={termsError} />
       )}
       {errors.root?.server && (
         <p role="alert" className="text-xs text-red-500 dark:text-red-400">{errors.root.server.message}</p>
@@ -290,8 +309,8 @@ function TokenForm({ provider, keyLabel = 'API key', initial, onSubmit, onCancel
         <Button
           type="submit"
           size="sm"
-          disabled={isPending || (!!initial && !isDirty)}
-          disabledReason={initial && !isDirty ? NOTHING_CHANGED_REASON : undefined}
+          disabled={isPending || (!!initial && !isDirty) || (!!termsMarkdown && !acceptTerms)}
+          disabledReason={initial && !isDirty ? NOTHING_CHANGED_REASON : termsMarkdown && !acceptTerms ? 'Accept the Store Terms first.' : undefined}
         >
           {isPending ? 'Saving…' : initial ? 'Update' : 'Add'}
         </Button>

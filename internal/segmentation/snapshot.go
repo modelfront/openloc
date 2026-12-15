@@ -18,6 +18,27 @@ type Snapshot struct {
 	Language string `json:"language"`
 	// ProfileID is the segmentation profile the rules came from.
 	ProfileID int64 `json:"profile_id,omitempty"`
+	// Engine is the version of the splitting the parsers do around the rules
+	// (CurrentEngine for a new file). Below 2, which includes a snapshot
+	// without the field and a file without a snapshot, a list marker that
+	// opens a block ("1.", "a)") ends a sentence of its own.
+	Engine int `json:"engine,omitempty"`
+}
+
+// CurrentEngine is the Engine of a snapshot taken now. Raising it changes
+// how new files split while every stored file keeps its own.
+const CurrentEngine = 2
+
+// ReadSnapshot decodes a file's stored snapshot; ok is false for a file
+// stored without one (empty or JSON null).
+func ReadSnapshot(raw []byte) (s Snapshot, ok bool, err error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return Snapshot{}, false, nil
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return Snapshot{}, false, fmt.Errorf("read segmentation snapshot: %w", err)
+	}
+	return s, true, nil
 }
 
 // SnapshotSource names the set a snapshot was taken from, for display.
@@ -33,28 +54,12 @@ const (
 	SourceKindOrg     = "org"
 )
 
-// ForSnapshot returns the segmenter for a file's stored snapshot; empty or
-// JSON null is a file stored without one, which uses Conservative.
-func ForSnapshot(raw []byte) (*Segmenter, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return Conservative(), nil
-	}
-	var s Snapshot
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, fmt.Errorf("read segmentation snapshot: %w", err)
-	}
-	return Cached(s.RuleSet)
-}
-
 // SnapshotOrigin returns the language and profile a stored snapshot was taken
 // for; ok is false for a file stored without a snapshot.
 func SnapshotOrigin(raw []byte) (lang string, profileID int64, ok bool, err error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", 0, false, nil
-	}
-	var s Snapshot
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return "", 0, false, fmt.Errorf("read segmentation snapshot: %w", err)
+	s, ok, err := ReadSnapshot(raw)
+	if err != nil || !ok {
+		return "", 0, false, err
 	}
 	return s.Language, s.ProfileID, true, nil
 }

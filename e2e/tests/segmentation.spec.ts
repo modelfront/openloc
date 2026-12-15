@@ -76,8 +76,10 @@ test.describe("Segmentation profiles", () => {
     await expect(page).toHaveURL(/\/file-configurations\/segmentation-profiles$/);
     await expect(page.getByRole("heading", { name: "File configurations" })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Section" }).getByRole("link", { name: "Segmentation profiles" })).toHaveAttribute("aria-current", "page");
-    const anyLanguage = page.getByRole("row").filter({ hasText: "Default (built-in)" });
-    await anyLanguage.getByRole("button", { name: "Copy" }).click();
+    const anyLanguage = page.getByRole("row")
+      .filter({ has: page.getByText("Default", { exact: true }) })
+      .filter({ has: page.getByText("Built-in", { exact: true }) });
+    await anyLanguage.getByRole("button", { name: "Duplicate" }).click();
     await expect(page).toHaveURL(/\/file-configurations\/segmentation-profiles\/new\?from=\d+/);
 
     await page.getByTestId("segmentation-name").fill(name);
@@ -239,26 +241,37 @@ test.describe("Segmentation profiles", () => {
   });
   test("the profile editor keeps room for abbreviations and patterns on a laptop-size window", async ({ page }) => {
     const english = await builtinEnglish(page);
+    const abbreviationsBox = page.getByTestId("segmentation-abbreviations");
+    const patternField = page.getByTestId("segmentation-rule-before-0");
+    const rulesTable = page.getByTestId("segmentation-rules");
+    const previewHeading = page.getByRole("heading", { name: "Preview" });
+    // One page load for every width: the layout is CSS, so a resize re-lays it
+    // out, and a full load per width costs about 4 s of the CI budget.
+    const resize = async (width: number, height: number) => {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => page.evaluate(() => window.innerWidth), { message: `the page is ${width}px wide` }).toBe(width);
+    };
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.goto(`/file-configurations/segmentation-profiles/${english.id}`);
+    await expect(abbreviationsBox).toBeVisible();
     for (const width of [1024, 1280, 1440]) {
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto(`/file-configurations/segmentation-profiles/${english.id}`);
-      const abbreviations = await page.getByTestId("segmentation-abbreviations").boundingBox();
-      const pattern = await page.getByTestId("segmentation-rule-before-0").boundingBox();
+      await resize(width, 800);
+      const abbreviations = await abbreviationsBox.boundingBox();
+      const pattern = await patternField.boundingBox();
       expect(abbreviations!.width, `abbreviation box at ${width}px`).toBeGreaterThanOrEqual(480);
       expect(pattern!.width, `rule pattern field at ${width}px`).toBeGreaterThanOrEqual(160);
       // One column: the Preview sits between the Rules and the Abbreviations.
-      const rules = await page.getByTestId("segmentation-rules").boundingBox();
-      const preview = await page.getByRole("heading", { name: "Preview" }).boundingBox();
+      const rules = await rulesTable.boundingBox();
+      const preview = await previewHeading.boundingBox();
       expect(preview!.y, `Preview below the Rules at ${width}px`).toBeGreaterThan(rules!.y + rules!.height);
       expect(preview!.y, `Preview above the Abbreviations at ${width}px`).toBeLessThan(abbreviations!.y);
     }
     // A wide screen puts the Preview beside the editor.
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await page.goto(`/file-configurations/segmentation-profiles/${english.id}`);
-    const rules = await page.getByTestId("segmentation-rules").boundingBox();
-    const preview = await page.getByRole("heading", { name: "Preview" }).boundingBox();
+    await resize(1600, 900);
+    const rules = await rulesTable.boundingBox();
+    const preview = await previewHeading.boundingBox();
     expect(preview!.x).toBeGreaterThan(rules!.x + rules!.width);
-    expect((await page.getByTestId("segmentation-rule-before-0").boundingBox())!.width).toBeGreaterThanOrEqual(160);
+    expect((await patternField.boundingBox())!.width).toBeGreaterThanOrEqual(160);
   });
   test("a long preview on a wide screen leaves the editor cards packed", async ({ page }) => {
     const english = await builtinEnglish(page);

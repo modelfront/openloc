@@ -98,3 +98,12 @@ describe('toggleValue', () => {
     expect(toggleValue(TOKENS.values, ['input_tokens'], 'output_tokens', true)).toEqual(['output_tokens'])
   })
 })
+
+describe('axisOptions with labels', () => {
+  it("names a project label by the organization's name for it", () => {
+    const m = { ...QA, dimensions: [...QA.dimensions, 'label:12'] }
+    const names: Record<string, string> = { 'label:12': 'Domain' }
+    const opts = axisOptions(m, GRAINS, 'pie', k => names[k] ?? k)
+    expect(opts.find(o => o.value === 'label:12')?.label).toBe('Domain')
+  })
+})

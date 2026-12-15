@@ -14,12 +14,26 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/parser"
+	"openloc/internal/planlimit"
+	"openloc/internal/projectarchive"
 	"openloc/internal/projectevents"
-	"openloc/internal/segmentation"
+	"openloc/internal/ptr"
 	"openloc/internal/segmentationapi"
+	"openloc/internal/sliceutil"
 	"openloc/internal/timing"
 	"openloc/internal/wordcount"
 )
+
+// ErrProjectCompleted refuses a new file for a completed project.
+var ErrProjectCompleted = httputil.NewConflictError("This project is completed and accepts no new files. Set its status back to In progress first.")
+
+// ErrNoText refuses a file with no text to translate when the caller asked
+// for text (IngestOptions.RequireText).
+var ErrNoText = httputil.NewClientError("This file has no text to translate.")
+
+// ErrProjectChanged is a draft published while a file was being added to it:
+// the file was written as a draft file, without jobs.
+var ErrProjectChanged = httputil.NewConflictError("This project changed while the file was uploading. Upload it again.")
 
 // IngestOptions are the upload dialog's choices.
 type IngestOptions struct {
@@ -29,16 +43,28 @@ type IngestOptions struct {
 	// language codes in row 1; nil takes it from the filter profile's Excel
 	// rules, else reads the workbook by its row 1.
 	XLSXLayout *parser.XLSXLayout
+	// XMLLimit is the uploader's answer to where a generic XML file stores
+	// its character limit; the zero value is "nowhere". nil takes it from the
+	// filter profile's XML options.
+	XMLLimit *parser.XMLLimit
 	// FilterProfileID overrides the project's filter profile for this file;
 	// nil uses the project's choice for the file's format.
 	FilterProfileID *int64
+	// RequireText refuses a file with no text to translate, as a ClientError.
+	RequireText bool
+	// InTx runs in the transaction that writes the file, just before commit,
+	// so the caller's own record of the file commits with it; an error rolls
+	// the file back.
+	InTx func(ctx context.Context, q *db.Queries, f db.File) error
 }
 
-// IngestResult is the stored file and any dispatch warnings (work that could
-// not be queued after the file itself committed).
+// IngestResult is the stored file and any warnings: work that could not be
+// queued after the file itself committed, and import notes.
 type IngestResult struct {
 	File     db.File
 	Warnings []string
+	// NotQueued are the jobs whose pre-translation could not be queued.
+	NotQueued []int64
 }
 
 // Ingest adds a document to a project — the upload behind POST
@@ -51,12 +77,28 @@ type IngestResult struct {
 // publish (MaterializeProjectFiles).
 //
 // project must come from a tenant-scoped lookup. An unsupported or unreadable
-// file comes back as httputil.ClientError.
+// file comes back as httputil.ClientError; a completed project as
+// ErrProjectCompleted and a draft published mid-upload as ErrProjectChanged,
+// both httputil.ConflictError; an archived project as projectarchive.ErrArchived;
+// a file the plan's storage has no room for as *planlimit.Error.
 func (h *Handler) Ingest(ctx context.Context, project db.Project, filename string, content []byte, opts IngestOptions) (IngestResult, error) {
 	// Ingest is file-scoped but jobs are per target language, so the recorder
 	// collects the stages once and is flushed per job at the end: every job's
 	// timing row then starts at the user's upload.
 	ctx, rec := timing.WithRecorder(ctx)
+
+	// Checked again under a lock just before the commit
+	// (checkStatusBeforeCommit); this early check only saves the parse and the
+	// storage write.
+	if project.ArchivedAt.Valid {
+		return IngestResult{}, projectarchive.ErrArchived
+	}
+	if project.Status == db.ProjectStatusCompleted {
+		return IngestResult{}, ErrProjectCompleted
+	}
+	if err := planlimit.NewFile(ctx, h.limits, project.TenantID, int64(len(content))); err != nil {
+		return IngestResult{}, err
+	}
 
 	// Format detection needs the content: .xml is ambiguous between Android
 	// string resources and generic XML until the root element is read.
@@ -92,6 +134,10 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	if err != nil {
 		return IngestResult{}, err
 	}
+	xmlLimit, xmlLimitJSON, err := checkXMLLimit(format, opts.XMLLimit)
+	if err != nil {
+		return IngestResult{}, err
+	}
 	// The file keeps the rules it is split with (a snapshot, not a reference),
 	// so a later edit of the project's profile never re-reads it differently.
 	snapshot, err := segmentationapi.Resolve(ctx, h.queries, project.TenantID, settingsProfile.SegmentationProfileID, project.SourceLanguage)
@@ -102,11 +148,11 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	if err != nil {
 		return IngestResult{}, fmt.Errorf("encode segmentation snapshot: %w", err)
 	}
-	segmenter, err := segmentation.Cached(snapshot.RuleSet)
+	parseOpts, err := parser.SnapshotOptions(inlineHTML, layout, snapshot)
 	if err != nil {
 		return IngestResult{}, fmt.Errorf("compile segmentation rules: %w", err)
 	}
-	p, err := parser.GetParserWith(format, withFilterOptions(parser.ParseOptions{InlineHTML: inlineHTML, XLSXLayout: layout, Segmenter: segmenter}, filter))
+	p, err := parser.GetParserWith(format, withFilterOptions(parseOpts, filter, xmlLimit))
 	if err != nil {
 		logging.Warn(ctx, err, "parser lookup failed", "upload-parser-lookup-failed")
 		return IngestResult{}, httputil.NewClientError(fmt.Sprintf("file format %q is not supported", format))
@@ -115,14 +161,21 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	// inserts and job creation (internal/timing/stages.go).
 	ctx, doneIngest := timing.Start(ctx, timing.StageIngest, timing.Meta("format", string(format)))
 
-	segments, err := p.Parse(content)
+	segments, err := parser.ParseContext(ctx, p, content, project.TenantID)
 	if err != nil {
 		doneIngest(err)
+		if errors.Is(err, parser.ErrSidecarUnavailable) || errors.Is(err, parser.ErrBusy) {
+			return IngestResult{}, fmt.Errorf("parse %s: %w", format, err)
+		}
 		logging.Warn(ctx, err, "upload parse failed", "upload-parse-failed")
 		if msg, ok := parser.ImportMessage(err); ok {
 			return IngestResult{}, httputil.NewClientError(msg)
 		}
 		return IngestResult{}, httputil.NewClientError(fmt.Sprintf("could not parse %s file — check that the file is well-formed", format))
+	}
+	if opts.RequireText && len(segments) == 0 {
+		doneIngest(nil)
+		return IngestResult{}, ErrNoText
 	}
 
 	// Storage is nil in tests without an object store.
@@ -145,28 +198,35 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
 	txq := db.New(tx)
 
+	words, err := wordcount.ForTenant(ctx, txq, project.TenantID)
+	if err != nil {
+		doneIngest(err)
+		return IngestResult{}, err
+	}
 	fileRecord, err := txq.CreateFile(ctx, db.CreateFileParams{
-		ProjectID:     project.ID,
-		Name:          filename,
-		Format:        db.FileFormat(format),
-		StoragePath:   storagePath,
-		SegmentCount:  int32(len(segments)),
-		InlineHtml:    &inlineHTML,
-		XlsxLayout:    layoutJSON,
-		Segmentation:  segmentationJSON,
-		FilterProfile: filterJSON,
+		ProjectID:           project.ID,
+		Name:                filename,
+		Format:              db.FileFormat(format),
+		StoragePath:         storagePath,
+		SegmentCount:        int32(len(segments)),
+		InlineHtml:          &inlineHTML,
+		XlsxLayout:          layoutJSON,
+		XmlLimit:            xmlLimitJSON,
+		Segmentation:        segmentationJSON,
+		FilterProfile:       filterJSON,
+		CountNumbersAsWords: ptr.To(words.CountsNumbers()),
+		SizeBytes:           ptr.To(int64(len(content))),
 	})
 	if err != nil {
 		doneIngest(err)
 		return IngestResult{}, fmt.Errorf("create file record: %w", err)
 	}
 
-	// Word count via wordcount.CountWords.
 	wordCount := 0
 	for _, seg := range segments {
-		wordCount += wordcount.CountWords(seg.Text)
+		wordCount += wordcount.CountWords(seg.Text, words)
 	}
-	segmentIDs, err := h.batchInsertSegments(ctx, tx, fileRecord.ID, segments)
+	segmentIDs, err := h.batchInsertSegments(ctx, tx, fileRecord.ID, segments, words)
 	if err != nil {
 		doneIngest(err)
 		return IngestResult{}, fmt.Errorf("create segments: %w", err)
@@ -196,15 +256,59 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	if err := projectevents.EmitInTx(ctx, txq, uploadEvent(ctx, project, fileRecord, string(format), len(content), len(segments), jobs, draft, settingsProfile)); err != nil {
 		return IngestResult{}, fmt.Errorf("record upload event: %w", err)
 	}
+	if opts.InTx != nil {
+		if err := opts.InTx(ctx, txq, fileRecord); err != nil {
+			return IngestResult{}, err
+		}
+	}
+	if err := checkStatusBeforeCommit(ctx, txq, project, draft); err != nil {
+		return IngestResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return IngestResult{}, fmt.Errorf("commit: %w", err)
 	}
 
 	res := IngestResult{File: fileRecord}
 	if !draft {
-		res.Warnings = append(warnings, h.dispatch(ctx, in, jobs, wfSteps, settingsProfile, opts.Analyze, rec)...)
+		d := h.dispatch(ctx, in, jobs, wfSteps, settingsProfile, opts.Analyze, rec)
+		res.Warnings, res.NotQueued = append(warnings, d.warnings...), d.notQueued
 	}
 	return res, nil
+}
+
+// afterIngestLock, when set by a test, runs right after the final status
+// check, so a test can act while the upload holds its lock.
+var afterIngestLock func(context.Context)
+
+// checkStatusBeforeCommit reads the project's status under a share lock as
+// the last statement before the commit, and refuses a project that is
+// completed, or that stopped being a draft (draft says which kind of file
+// this upload wrote).
+//
+// The lock is held only from here to the commit, never through the parse and
+// the inserts. It orders this upload against project.Reevaluate, which takes
+// a conflicting row lock before it counts jobs: if auto-complete got the row
+// first, this check sees the completed project; if this upload did,
+// auto-complete waits for the commit and counts the new jobs.
+func checkStatusBeforeCommit(ctx context.Context, txq *db.Queries, project db.Project, draft bool) error {
+	locked, err := txq.LockProjectStatusForIngest(ctx, db.LockProjectStatusForIngestParams{ID: project.ID, TenantID: project.TenantID})
+	if err != nil {
+		return fmt.Errorf("lock project: %w", err)
+	}
+	if locked.Archived {
+		return projectarchive.ErrArchived
+	}
+	status := locked.Status
+	if status == db.ProjectStatusCompleted {
+		return ErrProjectCompleted
+	}
+	if (status == db.ProjectStatusDraft) != draft {
+		return ErrProjectChanged
+	}
+	if afterIngestLock != nil {
+		afterIngestLock(ctx)
+	}
+	return nil
 }
 
 // uploadEvent is the project.file_uploaded audit event.
@@ -240,27 +344,34 @@ func uploadEvent(ctx context.Context, project db.Project, f db.File, format stri
 	}
 }
 
-// batchInsertSegments inserts segments in batches using multi-row INSERT ... RETURNING id.
-// Returns the IDs in the same order as the input segments.
-func (h *Handler) batchInsertSegments(ctx context.Context, dbtx db.DBTX, fileID int64, segments []parser.Segment) ([]int64, error) {
+// batchInsertSegments inserts segments in batches using multi-row INSERT ... RETURNING id,
+// each with its word count under words. Returns the IDs in the same order as the input segments.
+func (h *Handler) batchInsertSegments(ctx context.Context, dbtx db.DBTX, fileID int64, segments []parser.Segment, words wordcount.Options) ([]int64, error) {
 	allIDs := make([]int64, 0, len(segments))
 
 	for batch := range slices.Chunk(segments, segmentBatchSize) {
 
 		var b strings.Builder
-		b.WriteString("INSERT INTO segments (file_id, source_text, segment_key, position, context, word_count, source_rich_text) VALUES ")
-		args := make([]any, 0, len(batch)*7)
+		b.WriteString("INSERT INTO segments (file_id, source_text, segment_key, position, context, string_id, notes, file_notes, max_length, word_count, source_rich_text) VALUES ")
+		args := make([]any, 0, len(batch)*segmentInsertCols)
 		for i, seg := range batch {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			base := i * 7
-			fmt.Fprintf(&b, "($%d, $%d, $%d, $%d, $%d, $%d, $%d)", base+1, base+2, base+3, base+4, base+5, base+6, base+7)
+			base := i * segmentInsertCols
+			fmt.Fprintf(&b, "($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)", base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11)
 			var richText *string
 			if seg.RichText != "" {
 				richText = &seg.RichText
 			}
-			args = append(args, fileID, seg.Text, seg.Key, int32(seg.Position), seg.Context, int32(wordcount.CountWords(seg.Text)), richText)
+			parser.ClipFileContext(&seg)
+			// A nil slice would go in as NULL, which the columns refuse.
+			notes, fileNotes := sliceutil.NonNil(seg.Notes), sliceutil.NonNil(seg.FileNotes)
+			var maxLength *int32
+			if seg.MaxLength > 0 {
+				maxLength = ptr.To(int32(seg.MaxLength))
+			}
+			args = append(args, fileID, seg.Text, seg.Key, int32(seg.Position), seg.Context, seg.StringID, notes, fileNotes, maxLength, int32(wordcount.CountWords(seg.Text, words)), richText)
 		}
 		b.WriteString(" RETURNING id")
 
@@ -284,51 +395,33 @@ func (h *Handler) batchInsertSegments(ctx context.Context, dbtx db.DBTX, fileID 
 	return allIDs, nil
 }
 
-// batchInsertTranslations inserts translations for all segments × target languages
-// in batches using multi-row INSERT. For segments with pre-existing targets (e.g. XLIFF),
-// it also sets active_text and origin='file_import' on the stampLang translation
-// (see bilingualTarget); "" stamps none.
-func (h *Handler) batchInsertTranslations(ctx context.Context, dbtx db.DBTX, segmentIDs []int64, segments []parser.Segment, targetLangs []string, stampLang string) error {
-	// Every new row inserts at status='needs_review'. A segment's pre-existing
-	// target lands on its stampLang row with origin='file_import', so that row
-	// derives as pre_translated; rows without one keep active_text NULL and
-	// derive as untranslated. The targets go in with the insert: the
-	// statement-level triggers on translations make every extra statement
-	// cost, and a file has tens of thousands of segments.
+// batchInsertTranslations inserts an empty needs_review translation for
+// every segment × target language in batches using multi-row INSERT. A
+// bilingual file's own targets are stamped afterwards (importTargets).
+func (h *Handler) batchInsertTranslations(ctx context.Context, dbtx db.DBTX, segmentIDs []int64, targetLangs []string) error {
 	type translationRow struct {
 		segmentID int64
 		lang      string
-		origin    *string
-		text      *string
-		richText  *string
 	}
-	fileImport := string(db.TranslationOriginFileImport)
 	allRows := make([]translationRow, 0, len(segmentIDs)*len(targetLangs))
-	for i, sid := range segmentIDs {
+	for _, sid := range segmentIDs {
 		for _, lang := range targetLangs {
-			r := translationRow{segmentID: sid, lang: lang}
-			if seg := segments[i]; seg.Target != "" && lang == stampLang {
-				r.origin, r.text = &fileImport, &seg.Target
-				if seg.TargetRichText != "" {
-					r.richText = &seg.TargetRichText
-				}
-			}
-			allRows = append(allRows, r)
+			allRows = append(allRows, translationRow{segmentID: sid, lang: lang})
 		}
 	}
 
-	const translationBatchSize = 500 // 500 rows * 6 cols = 3000 params
+	const translationBatchSize = 1000 // 1000 rows * 3 cols = 3000 params
 	for batch := range slices.Chunk(allRows, translationBatchSize) {
 		var b strings.Builder
-		b.WriteString("INSERT INTO translations (segment_id, target_language, status, origin, active_text, active_rich_text) VALUES ")
-		args := make([]any, 0, len(batch)*6)
+		b.WriteString("INSERT INTO translations (segment_id, target_language, status) VALUES ")
+		args := make([]any, 0, len(batch)*3)
 		for i, r := range batch {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			base := i * 6
-			fmt.Fprintf(&b, "($%d, $%d, $%d, $%d::translation_origin, $%d, $%d)", base+1, base+2, base+3, base+4, base+5, base+6)
-			args = append(args, r.segmentID, r.lang, string(db.TranslationStatusNeedsReview), r.origin, r.text, r.richText)
+			base := i * 3
+			fmt.Fprintf(&b, "($%d, $%d, $%d)", base+1, base+2, base+3)
+			args = append(args, r.segmentID, r.lang, string(db.TranslationStatusNeedsReview))
 		}
 		if _, err := dbtx.Exec(ctx, b.String(), args...); err != nil {
 			return fmt.Errorf("batch insert translations: %w", err)
@@ -348,14 +441,18 @@ func ingestLayout(format string, content []byte, uploaded *parser.XLSXLayout, fi
 	if err != nil {
 		return nil, httputil.NewClientError("could not read the xlsx file — check that the file is well-formed")
 	}
-	r := filter.Options.XLSX
-	return in.LayoutFor(r.Sheets, r.HeaderRow, r.Columns, r.TargetColumns), nil
+	return filter.Options.XLSX.Layout(in), nil
 }
 
-// withFilterOptions adds a filter snapshot's HTML and XML options to o.
-func withFilterOptions(o parser.ParseOptions, filter *filterprofile.Snapshot) parser.ParseOptions {
+// withFilterOptions adds a filter snapshot's HTML, XML, SVG and tag pattern
+// options to o, and the uploader's XML character limit in place of the
+// snapshot's, as parser.FileOptions reads them back.
+func withFilterOptions(o parser.ParseOptions, filter *filterprofile.Snapshot, xmlLimit *parser.XMLLimit) parser.ParseOptions {
 	if filter != nil {
-		o.HTML, o.XML = filter.Options.HTML, filter.Options.XML
+		o.HTML, o.XML, o.SVG, o.TagPatterns = filter.Options.HTML, filter.Options.XML, filter.Options.SVG, filter.Options.TagPatterns
+	}
+	if xmlLimit != nil {
+		o.XML = o.XML.WithLimit(*xmlLimit)
 	}
 	return o
 }

@@ -8,15 +8,19 @@
 //   docs — full-page article: real h2/h3 with anchor ids (for the "On this
 //          page" list), in-app links through react-router, images resolved
 //          against `assetBase`.
+//   issue — text as people type it (an integration's description from the
+//          store): chat's compact styling, every line break kept, an image
+//          shown as its alt text.
 import { useMemo } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
 import { Link } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { headingIdsByLine, slugifyHeading, textOfChildren } from '@/lib/markdown-headings'
 import { textLinkClass } from '@/components/ui/text-link'
 
-export type MarkdownVariant = 'chat' | 'docs'
+export type MarkdownVariant = 'chat' | 'docs' | 'issue'
 
 type Props = {
   children: string
@@ -28,17 +32,29 @@ type Props = {
   className?: string
 }
 
+const ROOT_CLASS: Record<MarkdownVariant, string> = {
+  chat: 'chat-markdown min-w-0',
+  docs: 'docs-markdown min-w-0',
+  issue: 'issue-markdown min-w-0 break-words text-sm',
+}
+
+const GFM = [remarkGfm]
+// People type an issue as plain text: a line break is a line break.
+const ISSUE_PLUGINS = [remarkGfm, remarkBreaks]
+
 export function Markdown({ children, variant, assetBase = '', linkHref, className }: Props) {
   // Heading ids come from the raw Markdown (source line → id), the same table
   // the "On this page" list is built from — a pure function of the text, so
   // ids never drift between renders and anchors always resolve.
-  const components = useMemo(
-    () => (variant === 'chat' ? chatComponents : docsComponents(assetBase, headingIdsByLine(children), linkHref)),
-    [variant, assetBase, children, linkHref],
-  )
+  const components = useMemo(() => {
+    if (variant === 'docs') return docsComponents(assetBase, headingIdsByLine(children), linkHref)
+    if (variant === 'issue') return issueComponents
+    return chatComponents
+  }, [variant, assetBase, children, linkHref])
+  const issue = variant === 'issue'
   return (
-    <div className={cn(variant === 'chat' ? 'chat-markdown min-w-0' : 'docs-markdown min-w-0', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <div className={cn(ROOT_CLASS[variant], className)}>
+      <ReactMarkdown remarkPlugins={issue ? ISSUE_PLUGINS : GFM} components={components}>
         {children}
       </ReactMarkdown>
     </div>
@@ -76,6 +92,11 @@ const chatComponents: Components = {
   th: props => <th className="px-2 py-1 text-left font-semibold text-gray-700 dark:text-gray-300" {...props} />,
   tr: props => <tr className="border-b border-gray-100 last:border-0 dark:border-gray-800" {...props} />,
   td: props => <td className="px-2 py-1 align-top" {...props} />,
+}
+
+const issueComponents: Components = {
+  ...chatComponents,
+  img: ({ alt = '' }) => (alt ? <span>{alt}</span> : null),
 }
 
 const isExternal = (href: string) => /^[a-z]+:/i.test(href) || href.startsWith('//')

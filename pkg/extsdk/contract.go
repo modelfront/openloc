@@ -9,8 +9,17 @@
 package extsdk
 
 // APIVersion is the contract version this server speaks. A manifest declaring
-// a different api_version is rejected at upload.
+// a different api_version is rejected at upload. It changes only with a
+// breaking change.
 const APIVersion = 1
+
+// Level is how much this SDK has: a whole number that only goes up. Raise it
+// with anything an integration can use (a manifest field or value, a
+// capability, a function, a host function, an input or output field, a
+// placeholder). The build writes it into a zip's manifest as sdk_level
+// (extension.mk), and a server runs a zip only when its own Level is at least
+// the zip's.
+const Level = 2
 
 // Capability names. An extension exports one function per capability it
 // lists in its manifest.
@@ -31,23 +40,34 @@ const HostFunction = "http_request"
 
 // Setting keys a v1 manifest may declare. The token is stored encrypted as
 // the extension's API key; base_url is the endpoint of the key's connection.
+// license_key is optional and secret: an app that sells its own licenses
+// asks for one and checks it against its owner's server.
 const (
-	SettingToken   = "token"
-	SettingBaseURL = "base_url"
+	SettingToken      = "token"
+	SettingBaseURL    = "base_url"
+	SettingLicenseKey = "license_key"
 )
 
 // SecretPlaceholder is replaced by the host with the API token, in the URL,
 // headers and body of an outgoing request, and only for allowed hosts.
 const SecretPlaceholder = "{{secret.token}}"
 
+// LicenseKeyPlaceholder is replaced by the host with the license key the
+// admin saved, the same way and in the same places as SecretPlaceholder.
+// With no license key saved it is replaced by an empty string.
+const LicenseKeyPlaceholder = "{{secret.license_key}}"
+
 // Manifest is manifest.json at the root of an extension zip.
 type Manifest struct {
 	// ID is a stable slug (lowercase letters, digits, dashes). Uploading a zip
 	// with an ID that is already installed replaces that extension.
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Version      string    `json:"version"`
-	APIVersion   int       `json:"api_version"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	APIVersion int    `json:"api_version"`
+	// SDKLevel is the Level of the SDK the zip was built with, written by the
+	// build. A manifest without it has level 1.
+	SDKLevel     int       `json:"sdk_level,omitempty"`
 	Description  string    `json:"description,omitempty"`
 	Capabilities []string  `json:"capabilities"`
 	Settings     []Setting `json:"settings"`
@@ -60,6 +80,33 @@ type Manifest struct {
 	// Icon is an optional square PNG inside the zip, shown on the provider's
 	// tile.
 	Icon string `json:"icon,omitempty"`
+	// Config are the non-secret fields of a cms_connector's connection
+	// (see cms.go). Other capabilities declare none.
+	Config []ConfigField `json:"config,omitempty"`
+	// Auth, when set, makes the token setting a client secret that the host
+	// trades for a short-lived access token; {{secret.token}} is then
+	// filled with that access token.
+	Auth *Auth `json:"auth,omitempty"`
+	// MT describes an mt_engine (see engines.go).
+	MT *MT `json:"mt,omitempty"`
+}
+
+// AuthOAuthClientCredentials is the OAuth 2.0 client credentials grant.
+const AuthOAuthClientCredentials = "oauth_client_credentials"
+
+// Auth describes how the host gets an access token. The host POSTs
+// grant_type=client_credentials with the client id, the secret (the token
+// setting) and Scope to TokenURL, caches the access token until it
+// expires, and never hands the secret or the access token to the module.
+type Auth struct {
+	Type string `json:"type"`
+	// TokenURL is https and its host is listed in allowed_hosts, or it is
+	// "{settings.base_url}" and a path, for systems where each account has
+	// its own address.
+	TokenURL string `json:"token_url"`
+	// ClientIDField is the config field holding the client id.
+	ClientIDField string `json:"client_id_field"`
+	Scope         string `json:"scope,omitempty"`
 }
 
 // Setting is one field the admin fills in on the settings page.
@@ -68,11 +115,20 @@ type Setting struct {
 	Label   string `json:"label"`
 	Secret  bool   `json:"secret,omitempty"`
 	Default string `json:"default,omitempty"`
+	// Source is SourceDeployment on a base_url the server's operator sets,
+	// not an admin. Only a pre-installed integration may declare it.
+	Source string `json:"source,omitempty"`
 }
+
+// SourceDeployment marks a base_url the server's deployment provides, such
+// as a vendor running next to the server. The host then also reaches it over
+// http and on an internal address, and the integration needs no token.
+const SourceDeployment = "deployment"
 
 // Limits tell the server how to call the extension.
 type Limits struct {
-	// BatchSize is the most rows sent in one predict call.
+	// BatchSize is the most rows sent in one predict call, or texts in one
+	// translate.
 	BatchSize int `json:"batch_size,omitempty"`
 	// RequestsPerSecond caps the extension's outgoing HTTP requests per second
 	// for one key, shared by every call running at once in a server process.
@@ -80,11 +136,18 @@ type Limits struct {
 }
 
 // Context is sent with every call. Settings holds the non-secret settings
-// (base_url); the token is never included.
+// (base_url); the token is never included. Config holds a cms_connector
+// connection's config values, keyed by ConfigField.Key.
 type Context struct {
 	SourceLang string            `json:"source_lang"`
 	TargetLang string            `json:"target_lang"`
 	Settings   map[string]string `json:"settings,omitempty"`
+	Config     map[string]string `json:"config,omitempty"`
+	// Options are an engine's saved options, keyed by ParamDef.Key.
+	Options map[string]any `json:"options,omitempty"`
+	// KeyHint is the last 4 characters of the key, for a vendor whose address
+	// depends on the kind of key. Only a pre-installed integration gets it.
+	KeyHint string `json:"key_hint,omitempty"`
 }
 
 // PredictRequest is the input of predict.

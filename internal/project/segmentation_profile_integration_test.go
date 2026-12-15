@@ -13,6 +13,7 @@ import (
 	"openloc/internal/segmentation"
 	"openloc/internal/segmentationapi"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type profileFixture struct {
@@ -33,7 +34,7 @@ func newProfileFixture(t *testing.T, name string) profileFixture {
 	t.Cleanup(cleanup)
 	tenant := testutil.SeedTenant(t, q, name)
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@"+name+".test", "pass")
-	return profileFixture{t: t, pool: pool, q: q, router: testutil.NewTestRouter(pool), svc: segmentationapi.NewService(q, pool), tenantID: tenant.ID, userID: owner.ID,
+	return profileFixture{t: t, pool: pool, q: q, router: apptest.NewTestRouter(pool), svc: segmentationapi.NewService(q, pool), tenantID: tenant.ID, userID: owner.ID,
 		workflowID: testutil.LibraryWorkflow(t, q, tenant.ID)}
 }
 

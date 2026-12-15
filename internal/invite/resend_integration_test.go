@@ -21,6 +21,7 @@ import (
 	"openloc/internal/errtrack/errtracktest"
 	"openloc/internal/logging"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationInviteResend: a resend emails a fresh link and kills the old
@@ -125,7 +126,7 @@ func TestIntegrationInviteResend(t *testing.T) {
 func TestIntegrationInviteResendNeedsEmail(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NoMailCorp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 	inv := seedInvite(t, q, tenant.ID, owner.ID, "vendor@test.com", "linguist")

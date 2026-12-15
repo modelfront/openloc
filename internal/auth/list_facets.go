@@ -65,6 +65,9 @@ func (h *Handler) HandleMemberFacets(w http.ResponseWriter, r *http.Request) {
 	// The most powerful role first, as the list itself.
 	slices.SortFunc(roles, func(a, b string) int { return roleRank[b] - roleRank[a] })
 	sources, targets := pairFacets(pairs, list.Source, list.Target)
+	for i, r := range roles {
+		roles[i] = NormalizeRole(r)
+	}
 	httputil.Data(w, ListFacets{Roles: roles, Sources: sources, Targets: targets})
 }
 

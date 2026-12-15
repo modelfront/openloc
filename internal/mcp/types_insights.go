@@ -3,15 +3,16 @@ package mcp
 import (
 	"context"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/analytics"
-	"openloc/internal/job"
+	"openloc/internal/assignlimit"
 	"openloc/internal/notification"
 )
 
 // insightTools is the Backend slice for the analysis, analytics, dashboards, team, notifications tools.
 type insightTools interface {
 	// Analysis and analytics.
-	GetProjectAnalysis(ctx context.Context, in GetProjectAnalysisIn) (job.ProjectAnalysis, error)
+	GetProjectAnalysis(ctx context.Context, in GetProjectAnalysisIn) (SavedAnalysis, error)
 	ListSavedAnalyses(ctx context.Context, in ListSavedAnalysesIn) (SavedAnalysisList, error)
 	SaveAnalysis(ctx context.Context, in SaveAnalysisIn) (SavedAnalysis, error)
 	PreviewDeleteSavedAnalysis(ctx context.Context, in DeleteSavedAnalysisIn) (Preview, error)
@@ -32,10 +33,15 @@ type insightTools interface {
 	PreviewInviteMember(ctx context.Context, in InviteMemberIn) (Preview, error)
 	InviteMember(ctx context.Context, in InviteMemberIn) (InviteView, error)
 	SetMemberLanguagePairs(ctx context.Context, in SetMemberLanguagePairsIn) (MemberLanguagePairs, error)
+	SetMemberLimits(ctx context.Context, in SetMemberLimitsIn) (MemberLimits, error)
+	SetVendorLimits(ctx context.Context, in SetVendorLimitsIn) (VendorLimits, error)
 	PreviewChangeMemberRole(ctx context.Context, in ChangeMemberRoleIn) (Preview, error)
 	ChangeMemberRole(ctx context.Context, in ChangeMemberRoleIn) (MemberRoleChanged, error)
 	PreviewRemoveMember(ctx context.Context, in RemoveMemberIn) (Preview, error)
 	RemoveMember(ctx context.Context, in RemoveMemberIn) (MemberRemoved, error)
+	PreviewDisableMember(ctx context.Context, in DisableMemberIn) (Preview, error)
+	DisableMember(ctx context.Context, in DisableMemberIn) (MemberDisabled, error)
+	EnableMember(ctx context.Context, in EnableMemberIn) (MemberEnabled, error)
 	PreviewRevokeInvite(ctx context.Context, in RevokeInviteIn) (Preview, error)
 	RevokeInvite(ctx context.Context, in RevokeInviteIn) (InviteRevoked, error)
 
@@ -57,7 +63,7 @@ type GetProjectAnalysisIn struct {
 }
 
 type ListSavedAnalysesIn struct {
-	ProjectID  int64 `json:"project_id" jsonschema:"the project whose saved analyses to list, from openloc_list_projects"`
+	ProjectID  int64 `json:"project_id" jsonschema:"the project whose saved analyses to list, from openloc_list_projects (in a vendor organization, openloc_list_vendor_projects)"`
 	AnalysisID int64 `json:"analysis_id,omitempty" jsonschema:"optional: one saved analysis id from this list. When set, the result holds only that analysis, with its per-job band breakdown."`
 }
 
@@ -73,6 +79,11 @@ type SavedAnalysis struct {
 	ErrorMessage string  `json:"error_message"`
 	CreatedAt    string  `json:"created_at"`
 	CompletedAt  string  `json:"completed_at"`
+	// VendorName names the vendor org that ran it; empty for the client's own.
+	VendorName string `json:"vendor_name,omitempty"`
+	// Weights is the bands and weights the run used, set with Breakdowns;
+	// absent for a run before weights applied, or in a vendor organization.
+	Weights *analysisbands.Setup `json:"weights,omitempty"`
 	// Breakdowns is set only when one analysis_id was asked for.
 	Breakdowns []SavedAnalysisBreakdown `json:"breakdowns,omitempty"`
 }
@@ -84,10 +95,28 @@ type SavedAnalysisBreakdown struct {
 	TargetLanguage string `json:"target_language"`
 	Tm101Words     int32  `json:"tm_101_words"`
 	Tm100Words     int32  `json:"tm_100_words"`
-	Tm8599Words    int32  `json:"tm_85_99_words"`
-	Tm6584Words    int32  `json:"tm_65_84_words"`
-	NewWords       int32  `json:"new_words"`
-	RepeatedWords  int32  `json:"repetitions_words"`
+	// FuzzyWords holds the fuzzy bands the analysis ran with, highest first.
+	FuzzyWords    []FuzzyBandWords `json:"fuzzy_words"`
+	NewWords      int32            `json:"new_words"`
+	RepeatedWords int32            `json:"repetitions_words"`
+	// Weighted is the weighted words per band, when the run had weights.
+	Weighted *WeightedWords `json:"weighted_words,omitempty"`
+}
+
+// WeightedWords is one job's weighted words per band.
+type WeightedWords struct {
+	Tm101       int32            `json:"tm_101"`
+	Tm100       int32            `json:"tm_100"`
+	Fuzzy       []FuzzyBandWords `json:"fuzzy"`
+	New         int32            `json:"new"`
+	Repetitions int32            `json:"repetitions"`
+	Total       int32            `json:"total"`
+}
+
+// FuzzyBandWords is one fuzzy band's words, the band named like fuzzy_85_99.
+type FuzzyBandWords struct {
+	Band  string `json:"band"`
+	Words int32  `json:"words"`
 }
 
 type SavedAnalysisList struct {
@@ -96,8 +125,8 @@ type SavedAnalysisList struct {
 }
 
 type SaveAnalysisIn struct {
-	ProjectID int64   `json:"project_id" jsonschema:"the project to analyse, from openloc_list_projects"`
-	JobIDs    []int64 `json:"job_ids" jsonschema:"the jobs to include, from openloc_list_jobs for this project. Every job must belong to the project, and pre-translation must have finished for each."`
+	ProjectID int64   `json:"project_id" jsonschema:"the project to analyse, from openloc_list_projects (in a vendor organization, openloc_list_vendor_projects)"`
+	JobIDs    []int64 `json:"job_ids" jsonschema:"the jobs to include, from openloc_list_jobs for this project. Every job must belong to the project, and pre-translation must have finished for each. In a vendor organization: jobs with your tasks, from openloc_get_vendor_project, or an empty list for all of them."`
 	Name      string  `json:"name,omitempty" jsonschema:"optional name for the run. Defaults to 'Analysis' plus the time."`
 }
 
@@ -263,6 +292,28 @@ type MemberLanguagePairs struct {
 	Pairs  []MemberLanguagePair `json:"pairs"`
 }
 
+type SetMemberLimitsIn struct {
+	UserID    int64   `json:"user_id" jsonschema:"the member, from openloc_list_members"`
+	StepIDs   []int64 `json:"step_definition_ids" jsonschema:"the member's COMPLETE list of allowed steps, as step definition ids from openloc_list_step_definitions; it replaces what they have now. Empty means any step."`
+	DomainIDs []int64 `json:"domain_value_ids" jsonschema:"the member's COMPLETE list of allowed domains, as value ids of the Domain label from openloc_list_labels; it replaces what they have now. Empty means any domain."`
+}
+
+type MemberLimits struct {
+	UserID int64            `json:"user_id"`
+	Limits assignlimit.View `json:"limits"`
+}
+
+type SetVendorLimitsIn struct {
+	VendorOrgID int64   `json:"vendor_org_id" jsonschema:"the vendor organization, from openloc_list_vendor_orgs"`
+	StepIDs     []int64 `json:"step_definition_ids" jsonschema:"the vendor's COMPLETE list of allowed steps, as step definition ids from openloc_list_step_definitions; it replaces what it has now. Empty means any step."`
+	DomainIDs   []int64 `json:"domain_value_ids" jsonschema:"the vendor's COMPLETE list of allowed domains, as value ids of the Domain label from openloc_list_labels; it replaces what it has now. Empty means any domain."`
+}
+
+type VendorLimits struct {
+	VendorOrgID int64            `json:"vendor_org_id"`
+	Limits      assignlimit.View `json:"limits"`
+}
+
 type ChangeMemberRoleIn struct {
 	Confirm
 	UserID int64  `json:"user_id" jsonschema:"the member, from openloc_list_members. Cannot be yourself."`
@@ -283,6 +334,26 @@ type RemoveMemberIn struct {
 type MemberRemoved struct {
 	UserID  int64 `json:"user_id"`
 	Removed bool  `json:"removed"`
+}
+
+type DisableMemberIn struct {
+	Confirm
+	UserID int64 `json:"user_id" jsonschema:"the member to disable, from openloc_list_members. Cannot be yourself."`
+}
+
+type MemberDisabled struct {
+	UserID        int64 `json:"user_id"`
+	Disabled      bool  `json:"disabled"`
+	ReturnedTasks int64 `json:"returned_tasks"`
+}
+
+type EnableMemberIn struct {
+	UserID int64 `json:"user_id" jsonschema:"a disabled member, from openloc_list_members"`
+}
+
+type MemberEnabled struct {
+	UserID  int64 `json:"user_id"`
+	Enabled bool  `json:"enabled"`
 }
 
 type RevokeInviteIn struct {
@@ -342,6 +413,7 @@ type UpdateNotificationPreferencesIn struct {
 	EmailCompletion   *bool `json:"email_completion,omitempty" jsonschema:"email me when work I follow is completed"`
 	EmailDeadline     *bool `json:"email_deadline,omitempty" jsonschema:"email me when a deadline is near"`
 	EmailIssueUpdates *bool `json:"email_issue_updates,omitempty" jsonschema:"email me when the team replies to or updates an issue I reported"`
+	EmailComments     *bool `json:"email_comments,omitempty" jsonschema:"email me when someone mentions me in a segment comment or replies in a comment thread I wrote in"`
 }
 
 // --- Attention and progress -------------------------------------------------

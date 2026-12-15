@@ -16,10 +16,9 @@ import { FormField } from '@/components/ui/form-field'
 import { Combobox } from '@/components/ui/combobox'
 import { Alert } from '@/components/ui/alert'
 import { submitOnEnter } from '@/lib/submit-on-enter'
-import { quickAddBlockedReason } from '@/lib/term-quick-add'
-
-// The editor's term lookup matches source phrases of up to this many words.
-const MAX_MATCHED_WORDS = 4
+import { lookupWordCount, quickAddBlockedReason } from '@/lib/term-quick-add'
+import { requestWordSegFor } from '@/lib/word-boundary'
+import { useWordSegReady } from '@/hooks/useWordSeg'
 
 const schema = z.object({
   source: z.string().trim().min(1, 'Source term is required'),
@@ -98,7 +97,12 @@ export function QuickAddTermDialog({ open, onClose, jobId, projectId, isManager,
   const loadFailed = isError && !list
   // The same reasons, worded the same, as the editor's shortcut shows.
   const blocked = list || loadFailed ? quickAddBlockedReason(list, { failed: loadFailed, isManager }) : null
-  const sourceWords = watch('source').trim().split(/\s+/).filter(Boolean).length
+  // Counted as the term lookup counts; text written without spaces waits for
+  // the word segmenter and shows nothing until it is ready.
+  const source = watch('source')
+  useWordSegReady()
+  useEffect(() => { requestWordSegFor(source) }, [source])
+  const sourceWords = lookupWordCount(source)
 
   return (
     <Dialog open={open} keepOpen={addMut.isPending} onOpenChange={v => { if (!v) onClose() }}>
@@ -116,9 +120,9 @@ export function QuickAddTermDialog({ open, onClose, jobId, projectId, isManager,
             <FormField label="Source term" error={errors.source?.message} required>
               <Input {...register('source')} autoFocus data-testid="quick-add-source" />
             </FormField>
-            {sourceWords > MAX_MATCHED_WORDS && (
+            {sourceWords && sourceWords.words > sourceWords.max && (
               <p className="-mt-2 text-xs text-gray-500 dark:text-gray-400">
-                Terms of more than {MAX_MATCHED_WORDS} words are not highlighted in segments.
+                Terms of more than {sourceWords.max} words are not highlighted in segments.
               </p>
             )}
             <FormField label="Target term" error={errors.target?.message} required>

@@ -27,11 +27,15 @@ type ImportError struct{ Msg string }
 
 func (e ImportError) Error() string { return e.Msg }
 
-// ImportResult counts what an import wrote. Terms is set by TBX only.
+// ImportResult counts what an import wrote. Terms is set by TBX and mapped
+// imports.
 type ImportResult struct {
 	Imported int `json:"imported"`
 	Terms    int `json:"terms,omitempty"`
 	Skipped  int `json:"skipped"`
+	// Warning is set by a mapped import that wrote rows and then had to stop:
+	// a sentence for the user. The counts are what it wrote before that.
+	Warning string `json:"warning,omitempty"`
 }
 
 // csvColumns maps logical fields to 0-based column indices; -1 means absent.
@@ -107,17 +111,8 @@ func (s *Service) ImportCSV(ctx context.Context, base db.TermBasis, userID int64
 		soleTarget = base.TargetLanguages[0]
 	}
 
-	var imported, skipped int
-	// Rows are written importBatchSize concepts at a time, as they are read.
-	pending := make([]ConceptInput, 0, importBatchSize)
-	flush := func() {
-		n, _, sk := importConceptsBatched(pending, importBatchSize,
-			func(batch []ConceptInput) (int, error) { return s.bulkInsertBatch(ctx, base, batch, &userID) },
-			s.createConceptAlone(ctx, base, userID, "termbase-import-csv-row-skipped"))
-		imported += n
-		skipped += sk
-		pending = pending[:0]
-	}
+	skipped := 0
+	batch := s.newConceptBatcher(ctx, base, userID, "termbase-import-csv-row-skipped")
 	// Column layout. Defaults are the legacy positional order (source, target,
 	// status, notes, domain) for headerless files; a header row remaps them by
 	// name so any column order — including the notes-last export format — imports
@@ -175,15 +170,47 @@ func (s *Service) ImportCSV(ctx context.Context, base db.TermBasis, userID int64
 				{Language: tgtLang, Text: targetTerm, Status: status, Notes: strings.TrimSpace(cols.at(record, cols.notes))},
 			},
 		}
-		pending = append(pending, ci)
-		if len(pending) == importBatchSize {
-			flush()
-		}
+		batch.add(ci)
 	}
-	flush()
+	batch.flush()
 
 	s.syncBaseLanguages(ctx, base.ID)
-	return ImportResult{Imported: imported, Skipped: skipped}, nil
+	return ImportResult{Imported: batch.imported, Skipped: skipped + batch.skipped}, nil
+}
+
+// conceptBatcher writes concepts importBatchSize at a time as a file is read,
+// so an import holds one batch in memory, not the whole file. A concept the
+// database refuses is logged under action and counted as skipped.
+type conceptBatcher struct {
+	bulk    func(batch []ConceptInput) (int, error)
+	single  func(ci ConceptInput) error
+	pending []ConceptInput
+
+	imported, terms, skipped int
+}
+
+func (s *Service) newConceptBatcher(ctx context.Context, base db.TermBasis, userID int64, action string) *conceptBatcher {
+	return &conceptBatcher{
+		bulk:    func(batch []ConceptInput) (int, error) { return s.bulkInsertBatch(ctx, base, batch, &userID) },
+		single:  s.createConceptAlone(ctx, base, userID, action),
+		pending: make([]ConceptInput, 0, importBatchSize),
+	}
+}
+
+func (b *conceptBatcher) add(ci ConceptInput) {
+	b.pending = append(b.pending, ci)
+	if len(b.pending) == importBatchSize {
+		b.flush()
+	}
+}
+
+// flush writes what add has not written yet.
+func (b *conceptBatcher) flush() {
+	n, terms, skipped := importConceptsBatched(b.pending, importBatchSize, b.bulk, b.single)
+	b.imported += n
+	b.terms += terms
+	b.skipped += skipped
+	b.pending = b.pending[:0]
 }
 
 // ImportTBX imports a TBX file (v2 martif or v3 tbx, DCA style, any dialect

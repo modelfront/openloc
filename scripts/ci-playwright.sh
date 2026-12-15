@@ -24,11 +24,13 @@ esac
 export DATABASE_URL="postgres://openloc:openloc@localhost:9002/openloc?sslmode=disable"
 export REDIS_ADDR=localhost:9003
 export S3_ENDPOINT=http://localhost:9004
-export LIBRETRANSLATE_URL=http://localhost:9006
 export PARSER_SIDECAR_URL=http://localhost:9007
 export PORT=9001 BACKEND_PORT=9001 FRONTEND_PORT=9000
 # The seed's platform admin (internal/seedid OperatorEmail), as in the Makefile.
 export PLATFORM_ADMIN_EMAILS=ops@operators.example.com
+# The fake store of e2e/tests/app-store.spec.ts: the frontend port + 11.
+export APP_STORE_URL=http://localhost:9011
+export TRACKER_URL=http://localhost:9014 TRACKER_TEAM_VIEW=true
 
 logs=e2e/check-results
 mkdir -p "$logs"
@@ -59,11 +61,7 @@ done
 # The machine size decides the Playwright worker count (playwright.config.ts),
 # and is the first thing to check when tests time out.
 echo "==> Machine: $(nproc 2>/dev/null || sysctl -n hw.ncpu) CPUs, $(free -g 2>/dev/null | awk '/^Mem:/ {print $2 " GB memory"}')"
-echo "==> Starting Postgres, Redis, SeaweedFS, LibreTranslate and the parser sidecar"
-# LibreTranslate downloads its language models on a fresh runner, which can
-# outlast its healthcheck, so it is waited for over HTTP after the builds
-# below. The others are ready when their healthchecks pass.
-docker compose up -d libretranslate
+echo "==> Starting Postgres, Redis, SeaweedFS and the parser sidecar"
 if ! docker compose up -d --wait postgres redis seaweedfs parser-sidecar; then
   # "is unhealthy" alone says nothing; the container's own output does.
   echo "ci-playwright: a service did not become healthy" >&2
@@ -75,26 +73,28 @@ if ! docker compose up -d --wait postgres redis seaweedfs parser-sidecar; then
   exit 1
 fi
 
-echo "==> Migrating"
-export PATH="$(go env GOPATH)/bin:$PATH"
-if ! command -v goose > /dev/null; then
-  go install "github.com/pressly/goose/v3/cmd/goose@$(go list -m -f '{{.Version}}' github.com/pressly/goose/v3)"
-fi
+echo "==> Migrating, installing the pre-installed integrations"
+# make migrate-up builds .integrations-dev (scripts/integrations-dev.sh) and
+# installs it; the server below runs outside make, so it gets the folder and
+# its key here.
 make migrate-up
+export EXTENSION_PREINSTALLED_DIR="$PWD/.integrations-dev"
+EXTENSION_TRUSTED_KEYS="$(cat .integrations-dev/trusted-keys)"
+export EXTENSION_TRUSTED_KEYS
 
-echo "==> Building the server and installing the frontend and Playwright"
+echo "==> Building the server and the frontend, installing Playwright"
 go build -o bin/server ./cmd/server
 (cd web && npm ci --no-audit --no-fund)
 (cd e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
 
-wait_for "$LIBRETRANSLATE_URL/languages" "LibreTranslate" 900
+scripts/e2e-frontend.sh build
 
-echo "==> Starting the server and Vite"
+echo "==> Starting the server and the frontend"
 DEV_AUTO_LOGIN=true ./bin/server > "$logs/server.log" 2>&1 &
 pids+=("$!")
-(cd web && exec npm run dev > "../$logs/vite.log" 2>&1) &
+scripts/e2e-frontend.sh serve "$FRONTEND_PORT" > "$logs/vite.log" 2>&1 &
 pids+=("$!")
 wait_for "http://localhost:$BACKEND_PORT/api/auth/config" "the server"
-wait_for "http://localhost:$FRONTEND_PORT/" "Vite"
+wait_for "http://localhost:$FRONTEND_PORT/" "the frontend"
 
 scripts/test-all.sh --only="$suite" --on-dev

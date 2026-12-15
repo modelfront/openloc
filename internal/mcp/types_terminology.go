@@ -12,7 +12,8 @@ type TermHitList struct {
 
 type SearchTMIn struct {
 	ProjectID      int64  `json:"project_id" jsonschema:"the project whose assigned translation memories to search; determines which TMs are in scope"`
-	Query          string `json:"query" jsonschema:"the text to search for; matches as a substring of stored source or target text"`
+	Query          string `json:"query" jsonschema:"the text to search for; matches as a substring of stored source or target text unless whole_word is set"`
+	WholeWord      bool   `json:"whole_word,omitempty" jsonschema:"match the query only as a word of its own, so chin does not match watching or machine. Default false (substring)."`
 	SourceLanguage string `json:"source_language,omitempty" jsonschema:"BCP-47 source language, e.g. en or en-US. Defaults to the project's source language."`
 	TargetLanguage string `json:"target_language" jsonschema:"BCP-47 target language to search translations for, e.g. de or pt-BR"`
 	Limit          int    `json:"limit,omitempty" jsonschema:"max matches to return (default 50, max 200)"`
@@ -197,6 +198,12 @@ type TMHit struct {
 	SourceLanguage string `json:"source_language"`
 	TargetLanguage string `json:"target_language"`
 	TMName         string `json:"tm_name"`
+	// Pending: confirmed in this project but not final yet.
+	Pending bool `json:"pending"`
+	// Reversed: the entry is from a TM used in the reverse language pair,
+	// shown in the searched direction, so its sides are swapped against the
+	// stored entry that EntryID names.
+	Reversed bool `json:"reversed" jsonschema:"from a TM in the reverse language pair: source and target are swapped against the stored entry; do not edit the entry with these texts"`
 }
 
 type TermHit struct {

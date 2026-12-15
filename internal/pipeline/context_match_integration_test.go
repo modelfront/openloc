@@ -131,7 +131,7 @@ func TestIntegrationTranslateFile_ContextMatchScores101(t *testing.T) {
 	ctx := context.Background()
 
 	tenantID, _, projectID, _ := seedContextProject(t, q)
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetTMSearch(tmSearchForPipeline(t, pool))
 
 	// Source document: Alpha, Beta, Gamma — confirm Alpha (boundary) + Beta
 	// (middle) so the TM carries both with their neighbor context.

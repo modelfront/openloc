@@ -2,6 +2,7 @@ package template_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The per-template routes resolve the template by id and tenant before they
@@ -18,7 +20,7 @@ import (
 func TestIntegrationTemplateRoutesCrossTenant(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	victimUser, victim := testutil.RegisterUser(t, q, "victim")
@@ -117,7 +119,7 @@ func TestIntegrationTemplateRoutesCrossTenant(t *testing.T) {
 func TestIntegrationTemplateForeignTMProfileID(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	_, victim := testutil.RegisterUser(t, q, "victim")
@@ -202,7 +204,7 @@ func TestIntegrationTemplateForeignTMProfileID(t *testing.T) {
 func TestIntegrationTemplateUpdateRefusesCrossTenantQAProfile(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	_, victim := testutil.RegisterUser(t, q, "qa-victim")
@@ -228,4 +230,114 @@ func TestIntegrationTemplateUpdateRefusesCrossTenantQAProfile(t *testing.T) {
 	if sp.QaProfileID != nil {
 		t.Errorf("template QA profile = %d, want none", *sp.QaProfileID)
 	}
+}
+
+// The template write routes resolve the template by id and tenant, so another
+// tenant's manager gets a 404 and nothing changes: not the name, the row, the
+// TM rows nor the workflow steps. The attacker's request is valid for the
+// attacker's own tenant (its own TM and step definition). The owner, on the
+// same routes, is the control: the call succeeds and the stored state differs.
+func TestIntegrationTemplateWriteRoutesCrossTenant(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+	ctx := context.Background()
+
+	victimUser, victim := testutil.RegisterUser(t, q, "victim")
+	attackerUser, attacker := testutil.RegisterUser(t, q, "attacker")
+	victimTM := testutil.SeedTM(t, q, victim, "Victim TM")
+	attackerTM := testutil.SeedTM(t, q, attacker, "Attacker TM")
+
+	tmpl := testutil.SeedTemplate(t, q, victim, "Victim template")
+	testutil.SeedTMAssignment(t, q, tmpl.SettingsProfileID, victimTM.ID, "read", 1)
+	if _, err := q.CreateSettingsWorkflowStep(ctx, db.CreateSettingsWorkflowStepParams{
+		SettingsProfileID: tmpl.SettingsProfileID, Name: "Victim step", StepOrder: 0, RoleRequired: "linguist",
+	}); err != nil {
+		t.Fatalf("seed step: %v", err)
+	}
+	path := fmt.Sprintf("/api/templates/%d", tmpl.ID)
+
+	// state is every row the routes can touch, read straight from the tables.
+	state := func() string {
+		t.Helper()
+		rows := testutil.CountRows(t, pool, `SELECT count(*) FROM templates WHERE id = $1`, tmpl.ID)
+		var name string
+		if rows == 1 {
+			if err := pool.QueryRow(ctx, `SELECT name FROM templates WHERE id = $1`, tmpl.ID).Scan(&name); err != nil {
+				t.Fatalf("read template: %v", err)
+			}
+		}
+		tms, err := q.ListSettingsTMAssignments(ctx, tmpl.SettingsProfileID)
+		if err != nil {
+			t.Fatalf("ListSettingsTMAssignments: %v", err)
+		}
+		steps, err := q.ListSettingsWorkflowSteps(ctx, tmpl.SettingsProfileID)
+		if err != nil {
+			t.Fatalf("ListSettingsWorkflowSteps: %v", err)
+		}
+		b, err := json.Marshal(map[string]any{"rows": rows, "name": name, "tms": tms, "steps": steps})
+		if err != nil {
+			t.Fatalf("marshal state: %v", err)
+		}
+		return string(b)
+	}
+
+	cases := []struct {
+		name         string
+		method, path string
+		body         func(userID, tenantID, tmID int64) any
+		ownerStatus  int
+	}{
+		{"PATCH name", http.MethodPatch, path,
+			func(_, _, _ int64) any { return map[string]any{"name": "Renamed"} }, http.StatusOK},
+		{"PUT tms", http.MethodPut, path + "/tms",
+			func(_, _, tmID int64) any {
+				return map[string]any{"assignments": []map[string]any{{"tm_id": tmID, "mode": "read_write", "priority": 1}}}
+			}, http.StatusOK},
+		{"PUT workflow-steps", http.MethodPut, path + "/workflow-steps",
+			func(_, tenantID, _ int64) any {
+				return map[string]any{"steps": []map[string]any{testutil.LibraryStep(t, q, tenantID, "Translation")}}
+			}, http.StatusOK},
+		{"DELETE", http.MethodDelete, path,
+			func(_, _, _ int64) any { return nil }, http.StatusNoContent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := state()
+			rec := testutil.DoRequest(t, router, tc.method, tc.path, tc.body(attackerUser, attacker, attackerTM.ID), attackerUser, attacker)
+			if after := state(); after != before {
+				t.Errorf("attacker %s changed the victim's rows:\nbefore %s\nafter  %s", tc.name, before, after)
+			}
+			testutil.AssertStatus(t, rec, http.StatusNotFound)
+
+			rec = testutil.DoRequest(t, router, tc.method, tc.path, tc.body(victimUser, victim, victimTM.ID), victimUser, victim)
+			testutil.AssertStatus(t, rec, tc.ownerStatus)
+			if after := state(); after == before {
+				t.Errorf("owner %s changed nothing, so the unchanged check above proves nothing", tc.name)
+			}
+		})
+	}
+
+	t.Run("GET workflow-steps", func(t *testing.T) {
+		// The delete case above removed the template, so read a fresh one.
+		fresh := testutil.SeedTemplate(t, q, victim, "Fresh template")
+		if _, err := q.CreateSettingsWorkflowStep(ctx, db.CreateSettingsWorkflowStepParams{
+			SettingsProfileID: fresh.SettingsProfileID, Name: "Fresh victim step", StepOrder: 0, RoleRequired: "linguist",
+		}); err != nil {
+			t.Fatalf("seed step: %v", err)
+		}
+		stepsPath := fmt.Sprintf("/api/templates/%d/workflow-steps", fresh.ID)
+
+		rec := testutil.DoRequest(t, router, http.MethodGet, stepsPath, nil, attackerUser, attacker)
+		if strings.Contains(rec.Body.String(), "Fresh victim step") {
+			t.Errorf("attacker GET leaked the steps: %s", rec.Body.String())
+		}
+		testutil.AssertStatus(t, rec, http.StatusNotFound)
+
+		rec = testutil.DoRequest(t, router, http.MethodGet, stepsPath, nil, victimUser, victim)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		if !strings.Contains(rec.Body.String(), "Fresh victim step") {
+			t.Errorf("owner GET lacks the step: %s", rec.Body.String())
+		}
+	})
 }

@@ -14,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // fixture is a project with one file, one German job on a two-step workflow
@@ -68,7 +69,7 @@ func newFixture(t *testing.T, prefix string, segments int, translate, review str
 		}
 	}
 	return fixture{
-		router: testutil.NewTestRouter(pool), pool: pool, q: q,
+		router: apptest.NewTestRouter(pool), pool: pool, q: q,
 		ownerID: ownerID, linguist: ling.ID, tenantID: tenantID,
 		projectID: proj.ID, fileID: file.ID, jobID: job.ID, steps: steps, trs: trs,
 	}

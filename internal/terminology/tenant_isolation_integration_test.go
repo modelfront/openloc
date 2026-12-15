@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The term base routes below look the base up by id and tenant before they
@@ -18,7 +19,7 @@ import (
 func TestIntegrationTermBaseRoutesCrossTenant(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := testutil.Ctx()
 
 	victimUser, victim := testutil.RegisterUser(t, q, "victim")
@@ -148,4 +149,39 @@ func tbxConcept(en, es string) string {
     </conceptEntry>
   </body></text>
 </tbx>`
+}
+
+// A template's terms are looked up through the template's own tenant: another
+// tenant naming the template id gets a 404 and no term, the owner gets the term.
+func TestIntegrationTermLookupTemplateCrossTenant(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+	ctx := testutil.Ctx()
+
+	ownerUser, owner := testutil.RegisterUser(t, q, "owner")
+	attackerUser, attacker := testutil.RegisterUser(t, q, "attacker")
+
+	base := testutil.SeedTermBase(t, q, owner, "Owner base", "en", "es")
+	mustCreateEntry(t, q, base, "password", "contraseña", "es", "approved")
+	tmpl := testutil.SeedTemplate(t, q, owner, "Owner template")
+	if _, err := q.CreateSettingsTermAssignment(ctx, db.CreateSettingsTermAssignmentParams{
+		SettingsProfileID: tmpl.SettingsProfileID, TermBaseID: base.ID,
+		SourceLanguage: "en", TargetLanguage: "es", Mode: "read", Priority: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("/api/terminology/lookup?template_id=%d&source_language=en&target_language=es&source_text=Reset+your+password", tmpl.ID)
+
+	rec := testutil.DoRequest(t, router, http.MethodGet, url, nil, ownerUser, owner)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), "contraseña") {
+		t.Fatalf("owner lookup returned no term: %s", rec.Body.String())
+	}
+
+	rec = testutil.DoRequest(t, router, http.MethodGet, url, nil, attackerUser, attacker)
+	testutil.AssertStatus(t, rec, http.StatusNotFound)
+	if strings.Contains(rec.Body.String(), "contraseña") || strings.Contains(rec.Body.String(), "password") {
+		t.Errorf("another tenant's lookup leaked a term: %s", rec.Body.String())
+	}
 }

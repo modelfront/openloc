@@ -25,10 +25,10 @@ import (
 	"time"
 
 	"openloc/internal/auth"
+	"openloc/internal/dashboard"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
-	"openloc/internal/metrics"
 )
 
 // fallbackHint is the greyed, non-sendable placeholder shown when no AI key is
@@ -128,7 +128,7 @@ const aiSuggestTimeout = 10 * time.Second
 
 func (h *Handler) aiSuggestion(r *http.Request, dashboardName string, existing []existingChart, wantShared bool) string {
 	model := h.defaultModel(r.Context(), auth.TenantIDFromContext(r.Context()))
-	apiKey, baseURL, err := h.vendorKey(r, providerForModel(model))
+	apiKey, baseURL, _, err := h.vendorKey(r, providerForModel(model))
 	if err != nil {
 		return "" // no key connected → tier 2 (greyed hint)
 	}
@@ -137,8 +137,11 @@ func (h *Handler) aiSuggestion(r *http.Request, dashboardName string, existing [
 
 	// The vocabulary comes from the registry, not a copy: a measure added or
 	// renamed there must not leave this prompt suggesting something the
-	// compiler will reject.
-	defs := metrics.Definitions()
+	// compiler will reject. It is the caller's scope: a vendor org's charts
+	// read only its own people's work, on fewer measures and no labels.
+	sc := dashboard.ReadScope(r.Context())
+	vendor := sc.VendorID != 0
+	defs := sc.Definitions()
 	names := make([]string, 0, len(defs))
 	for name := range defs {
 		names = append(names, name)
@@ -147,7 +150,7 @@ func (h *Handler) aiSuggestion(r *http.Request, dashboardName string, existing [
 	var vocab strings.Builder
 	for _, name := range names {
 		fmt.Fprintf(&vocab, "- %s: %s\n  group or split by: %s\n",
-			name, defs[name], strings.Join(metrics.DimensionsFor(name), ", "))
+			name, defs[name], strings.Join(sc.DimensionsFor(name), ", "))
 	}
 
 	target := "an appropriately named new dashboard"
@@ -158,15 +161,25 @@ func (h *Handler) aiSuggestion(r *http.Request, dashboardName string, existing [
 		target += ", shared with the whole organization"
 	}
 
-	sys := "You suggest ONE chart for a translation-management analytics dashboard.\n\n" +
-		"Measures, with what each means and what it can be grouped or split by:\n" + vocab.String() +
-		"\nDay, week and month are available on every measure as time groupings.\n\n" +
+	groupings := "\nDay, week and month are available on every measure as time groupings, and so is every " +
+		"project label (Domain, or the organization's own labels) as a category.\n\n" +
 		"Capabilities worth using:\n" +
 		"- Splitting one number by a category draws a stacked band per value — e.g. words split by kind " +
 		"(tm/mt/ape/human) shows how much of the work the automation did.\n" +
 		"- Volume measures report words, segments AND characters, so a chart can be read in any of them.\n" +
 		"- A dashboard carries its own date-range, unit and granularity controls, and filters for " +
-		"language, customer, project and user.\n\n" +
+		"language, customer, project, user and any project label.\n\n"
+	if vendor {
+		groupings = "\nDay, week and month are available on every measure as time groupings. The numbers are " +
+			"the organization's own people's work in its client's projects.\n\n" +
+			"Capabilities worth using:\n" +
+			"- Splitting one number by a category draws a stacked band per value — e.g. words by person.\n" +
+			"- A dashboard carries its own date-range and granularity controls, and filters for language, " +
+			"project and user.\n\n"
+	}
+	sys := "You suggest ONE chart for a translation-management analytics dashboard.\n\n" +
+		"Measures, with what each means and what it can be grouped or split by:\n" + vocab.String() +
+		groupings +
 		"Rules:\n" +
 		"1. Reply with EXACTLY one imperative sentence the user can send to an assistant. No preamble, " +
 		"no quotes, no markdown, no explanation.\n" +

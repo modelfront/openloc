@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/terminology"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // quickAddFixture: an en→de job in a project that uses one term base for the
@@ -35,7 +36,7 @@ func newQuickAddFixture(t *testing.T) (*quickAddFixture, func()) {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	ctx := context.Background()
-	f := &quickAddFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool)}
+	f := &quickAddFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool)}
 	f.tenant = testutil.SeedTenant(t, q, "TermCorp").ID
 	f.pm = testutil.SeedUserWithRole(t, q, f.tenant, "pm@test.com", "pass", "project_manager")
 	f.linguist = testutil.SeedUserWithRole(t, q, f.tenant, "ana@test.com", "pass", "linguist")

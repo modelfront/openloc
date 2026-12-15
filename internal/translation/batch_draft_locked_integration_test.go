@@ -50,8 +50,8 @@ func TestIntegrationBatchDraft_IncludeLockedWritesLockedRows(t *testing.T) {
 	if applied.Status != db.TranslationStatusNeedsReview {
 		t.Errorf("status = %s, want needs_review — the lock bypass must not also confirm", applied.Status)
 	}
-	// A draft is never locked (a locked segment is always approved), so the
-	// write through the lock unlocks the segment.
+	// A draft is never locked, so the write through the lock unlocks the
+	// segment.
 	if applied.Locked {
 		t.Error("the segment should be unlocked after the write")
 	}

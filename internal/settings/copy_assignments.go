@@ -58,6 +58,7 @@ func CopyAssignments(ctx context.Context, q db.Querier, srcID, dstID int64) erro
 			SettingsProfileID: dstID, Name: s.Name, StepOrder: s.StepOrder,
 			RoleRequired: s.RoleRequired, DefaultAssignee: s.DefaultAssignee,
 			AiRouterID: s.AiRouterID, StepType: s.StepType, StepDefinitionID: s.StepDefinitionID,
+			DefaultVendorTenantID: s.DefaultVendorTenantID, Scope: s.Scope,
 		}); err != nil {
 			return fmt.Errorf("create workflow step: %w", err)
 		}

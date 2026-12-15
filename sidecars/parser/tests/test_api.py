@@ -80,3 +80,42 @@ async def test_reconstruct_docx_invalid_json(client):
     )
     assert resp.status_code == 400
     assert "Invalid translations JSON" in resp.json()["error"]
+
+
+@pytest.mark.anyio
+async def test_parse_docx_returns_block_facts(client):
+    content = (FIXTURES / "sample.docx").read_bytes()
+    resp = await client.post("/parse/docx", files={"file": ("test.docx", content)})
+
+    segments = resp.json()["segments"]
+    assert segments[0]["block_container"] == "body"
+    assert segments[0]["block_prev"] == ""
+    assert segments[1]["block_prev"] == "para:0"
+    assert segments[1]["block_style"]
+
+
+@pytest.mark.anyio
+async def test_reconstruct_docx_with_joins(client):
+    content = (FIXTURES / "sample.docx").read_bytes()
+    joins = [{"into": "para:1", "from": ["para:2"]}]
+    resp = await client.post(
+        "/reconstruct/docx",
+        files={"file": ("test.docx", content)},
+        data={"translations": json.dumps({"para:1": "Uno y dos"}), "joins": json.dumps(joins)},
+    )
+    assert resp.status_code == 200
+
+    from parsers import docx_parser
+    texts = [s.text for s in docx_parser.parse(resp.content) if s.context == "body"]
+    assert texts == ["Welcome to OpenLoc", "Uno y dos"]
+
+
+@pytest.mark.anyio
+async def test_reconstruct_docx_rejects_bad_joins(client):
+    content = (FIXTURES / "sample.docx").read_bytes()
+    resp = await client.post(
+        "/reconstruct/docx",
+        files={"file": ("test.docx", content)},
+        data={"translations": "{}", "joins": '{"into": "para:1"}'},
+    )
+    assert resp.status_code == 400

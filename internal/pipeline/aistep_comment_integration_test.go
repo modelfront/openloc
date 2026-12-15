@@ -27,7 +27,7 @@ type commentEnv struct {
 func newCommentEnv(t *testing.T) *commentEnv {
 	t.Helper()
 	c := &commentEnv{flag: map[string]bool{}, wording: "Term mismatch: use the glossary term."}
-	srv := usageStub(t, func(id string) string {
+	engines := usageStub(t, func(id string) string {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		id = strings.Trim(id, `"`)
@@ -38,7 +38,7 @@ func newCommentEnv(t *testing.T) *commentEnv {
 		}
 		return `"comment":null`
 	})
-	c.aiUsageEnv = newAIUsageEnv(t, srv.URL)
+	c.aiUsageEnv = newAIUsageEnv(t, engines)
 	ctx := context.Background()
 
 	prompt, err := c.q.CreateAIPrompt(ctx, db.CreateAIPromptParams{

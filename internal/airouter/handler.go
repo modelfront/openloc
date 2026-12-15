@@ -9,6 +9,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/enginehealth"
+	"openloc/internal/engineproviders"
 	"openloc/internal/httputil"
 )
 
@@ -36,35 +37,52 @@ type Response struct {
 	// can. Computed here so a workflow step's router picker
 	// shows the warning without fetching the engine list to work it out.
 	Unusable string `json:"unusable"`
+	// The providers of the engines it routes to, once each, for their logos.
+	Engines []engineproviders.Engine `json:"engines"`
 }
 
-func response(r db.AiRouter, rules []db.AiRouterRule, health enginehealth.Lookup) Response {
+// engineFacts is what a router's response says about its engines: whether
+// they can run, and whose they are.
+type engineFacts struct {
+	health    enginehealth.Lookup
+	providers engineproviders.Index
+}
+
+func response(r db.AiRouter, rules []db.AiRouterRule, facts engineFacts) Response {
+	health := facts.health
 	out := Response{AiRouter: r, Rules: make([]Rule, 0, len(rules))}
+	var ids []int64
 	reasons := make([]enginehealth.Reason, 0, len(rules)+1)
 	// The DEFAULT engine counts: it is what every unlisted language uses.
 	if r.DefaultEngineID != nil {
 		reasons = append(reasons, health.AI(*r.DefaultEngineID))
+		ids = append(ids, *r.DefaultEngineID)
 	}
 	for _, rr := range rules {
 		out.Rules = append(out.Rules, Rule{ID: rr.ID, TargetLang: rr.TargetLang, EngineID: rr.EngineID})
 		reasons = append(reasons, health.AI(rr.EngineID))
+		ids = append(ids, rr.EngineID)
 	}
 	out.Unusable = string(enginehealth.Worst(reasons...))
+	out.Engines = facts.providers.Of(nil, ids)
 	return out
 }
 
 // engineHealth loads the tenant's AI engines once, for stamping routers. An AI
 // router routes only to those, so the MT half of the lookup stays empty.
-func (h *Handler) engineHealth(ctx context.Context, tenantID int64) (enginehealth.Lookup, error) {
+func (h *Handler) engineHealth(ctx context.Context, tenantID int64) (engineFacts, error) {
 	engines, err := h.queries.ListAIEngines(ctx, tenantID)
 	if err != nil {
-		return enginehealth.Lookup{}, err
+		return engineFacts{}, err
 	}
 	rows, err := h.queries.ListAIEngineRowsForTenant(ctx, tenantID)
 	if err != nil {
-		return enginehealth.Lookup{}, err
+		return engineFacts{}, err
 	}
-	return enginehealth.NewLookup(nil, engines, rows, nil).Shown(auth.IsDemo(ctx)), nil
+	return engineFacts{
+		health:    enginehealth.NewLookup(nil, engines, rows, nil).Shown(auth.IsDemo(ctx)),
+		providers: engineproviders.New(nil, engines, rows),
+	}, nil
 }
 
 // HandleList returns the tenant's live routers with their rules.

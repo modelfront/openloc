@@ -53,37 +53,6 @@ func TestIntegrationConfirmAll_ApprovesEveryTranslatedSegment(t *testing.T) {
 	}
 }
 
-// A job larger than one selection batch is approved in full: the route is not
-// held to the 500-id cap of the selection routes.
-func TestIntegrationConfirmAll_MoreThanOneBatch(t *testing.T) {
-	f := newConfirmFixture(t)
-	n := segmentbulk.MaxIDs + 1
-	f.exec(t, `
-		WITH segs AS (
-			INSERT INTO segments (file_id, source_text, position)
-			SELECT $1, 'Extra ' || g, 100 + g FROM generate_series(1, $2::int) g
-			RETURNING id
-		)
-		INSERT INTO translations (segment_id, target_language, status, active_text)
-		SELECT id, 'es', 'needs_review', 'Extra' FROM segs`, f.job.FileID, n)
-
-	res := decodeResult(t, f.confirmAll(t, f.userID, "owner"))
-
-	if len(res.Applied) != n+1 { // the extra rows and the fixture's draft
-		t.Errorf("applied %d rows, want %d", len(res.Applied), n+1)
-	}
-	var left int
-	if err := f.pool.QueryRow(t.Context(), `
-		SELECT count(*) FROM translations t JOIN segments s ON s.id = t.segment_id
-		WHERE s.file_id = $1 AND t.target_language = 'es' AND t.status = 'needs_review'
-		  AND coalesce(t.active_text, '') <> '' AND NOT t.locked`, f.job.FileID).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if left != 1 { // only the QA-error row
-		t.Errorf("%d translated segments left unapproved, want 1", left)
-	}
-}
-
 // Same gates as the selection routes: another tenant's job is a 404, and a
 // linguist not assigned to the job is refused.
 func TestIntegrationConfirmAll_Gates(t *testing.T) {

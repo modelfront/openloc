@@ -101,6 +101,162 @@ describe('XLSXLayoutDialog', () => {
     expect(link).toHaveTextContent('Select all')
   })
 
+  // The context column is never translated: the columns field does not offer
+  // it, and Select all leaves it out, so the two choices cannot clash.
+  it('keeps the context column out of the columns to translate', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog()
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column-option-C'))
+    expect(screen.getByTestId('xlsx-sheet-Products-toggle')).toHaveTextContent('Column B · context in C')
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-columns'))
+    expect(screen.getByTestId('xlsx-sheet-Products-columns-option-A')).toBeInTheDocument()
+    expect(screen.queryByTestId('xlsx-sheet-Products-columns-option-C')).toBeNull()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByTestId('xlsx-sheet-Products-select-all'))
+    expect(screen.getByTestId('xlsx-sheet-Products-toggle')).toHaveTextContent('All columns · context in C')
+    expect(screen.getByTestId('xlsx-sheet-Products-context-column')).toHaveTextContent('C (Note)')
+
+    await user.click(screen.getByTestId('xlsx-layout-submit'))
+    expect(onSubmit.mock.calls[0][0].sheets[0]).toEqual({ name: 'Products', header_row: true, columns: ['A', 'B'], context_column: 'C' })
+  })
+
+  // A stored context column the workbook's inspection does not list (an
+  // empty column, say) still shows as the field's value.
+  it('shows a stored context column the sheet does not list', async () => {
+    const user = userEvent.setup()
+    render(
+      <XLSXLayoutDialog
+        open
+        onCancel={vi.fn()}
+        fileName="catalog.xlsx"
+        inspection={inspection}
+        initial={{ sheets: [{ name: 'Products', header_row: true, columns: ['B'], context_column: 'F' }] }}
+        submitLabel="Upload"
+        onSubmit={vi.fn()}
+      />,
+    )
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    expect(screen.getByTestId('xlsx-sheet-Products-context-column')).toHaveTextContent('F')
+  })
+
+  // The character limit column is never translated: the columns field and
+  // the context column do not offer it, and Select all leaves it out.
+  it('keeps the character limit column out of the columns to translate', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog()
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    expect(screen.getByLabelText('Character limit column on sheet Products')).toBe(screen.getByTestId('xlsx-sheet-Products-limit-column'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column'))
+    // A column to translate is not on offer.
+    expect(screen.queryByTestId('xlsx-sheet-Products-limit-column-option-B')).toBeNull()
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column-option-C'))
+    expect(screen.getByTestId('xlsx-sheet-Products-toggle')).toHaveTextContent('Column B · limit in C')
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-columns'))
+    expect(screen.getByTestId('xlsx-sheet-Products-columns-option-A')).toBeInTheDocument()
+    expect(screen.queryByTestId('xlsx-sheet-Products-columns-option-C')).toBeNull()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column'))
+    expect(screen.getByTestId('xlsx-sheet-Products-context-column-option-A')).toBeInTheDocument()
+    expect(screen.queryByTestId('xlsx-sheet-Products-context-column-option-C')).toBeNull()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByTestId('xlsx-sheet-Products-select-all'))
+    expect(screen.getByTestId('xlsx-sheet-Products-toggle')).toHaveTextContent('All columns · limit in C')
+    expect(screen.getByTestId('xlsx-sheet-Products-limit-column')).toHaveTextContent('C (Note)')
+
+    await user.click(screen.getByTestId('xlsx-layout-submit'))
+    expect(onSubmit.mock.calls[0][0].sheets[0]).toEqual({ name: 'Products', header_row: true, columns: ['A', 'B'], limit_column: 'C' })
+  })
+
+  it('submits a context column and a character limit column together', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog()
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column-option-A'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column'))
+    // The context column is not on offer.
+    expect(screen.queryByTestId('xlsx-sheet-Products-limit-column-option-A')).toBeNull()
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column-option-C'))
+    expect(screen.getByTestId('xlsx-sheet-Products-toggle')).toHaveTextContent('Column B · context in A · limit in C')
+
+    await user.click(screen.getByTestId('xlsx-layout-submit'))
+    expect(onSubmit.mock.calls[0][0].sheets[0])
+      .toEqual({ name: 'Products', header_row: true, columns: ['B'], context_column: 'A', limit_column: 'C' })
+  })
+
+  // The sheet lists only the columns that hold text; a limit column holds
+  // numbers, so its letter can be typed.
+  it('takes a typed letter as the character limit column', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog()
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column'))
+    await user.keyboard('f')
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column-action-create-option'))
+    expect(screen.getByTestId('xlsx-sheet-Products-toggle')).toHaveTextContent('limit in F')
+
+    await user.click(screen.getByTestId('xlsx-layout-submit'))
+    expect(onSubmit.mock.calls[0][0].sheets[0].limit_column).toBe('F')
+  })
+
+  // A typed letter that clashes with another column stays in its field, next
+  // to the error that names it.
+  it('shows a typed limit column that is also translated, with the error', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog()
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column'))
+    await user.keyboard('b')
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column-action-create-option'))
+    expect(screen.getByTestId('xlsx-sheet-Products-limit-column')).toHaveTextContent('B')
+    expect(screen.getByTestId('xlsx-layout-problem')).toHaveTextContent('Column B is both translated and the character limit')
+    await user.click(screen.getByTestId('xlsx-layout-submit'))
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('shows one column typed as both context and character limit in both fields', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-context-column-option-A'))
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column'))
+    await user.keyboard('a')
+    await user.click(screen.getByTestId('xlsx-sheet-Products-limit-column-action-create-option'))
+    expect(screen.getByTestId('xlsx-sheet-Products-context-column')).toHaveTextContent('A')
+    expect(screen.getByTestId('xlsx-sheet-Products-limit-column')).toHaveTextContent('A')
+    expect(screen.getByTestId('xlsx-layout-problem')).toHaveTextContent('Column A is both context and the character limit')
+  })
+
+  // A stored character limit column the workbook's inspection does not list
+  // (a column of numbers, say) still shows as the field's value.
+  it('shows a stored character limit column the sheet does not list', async () => {
+    const user = userEvent.setup()
+    render(
+      <XLSXLayoutDialog
+        open
+        onCancel={vi.fn()}
+        fileName="catalog.xlsx"
+        inspection={inspection}
+        initial={{ sheets: [{ name: 'Products', header_row: true, columns: ['B'], limit_column: 'F' }] }}
+        submitLabel="Upload"
+        onSubmit={vi.fn()}
+      />,
+    )
+    await user.click(screen.getByTestId('xlsx-sheet-Products-toggle'))
+    expect(screen.getByTestId('xlsx-sheet-Products-limit-column')).toHaveTextContent('F')
+  })
+
   it('offers no Select all for a sheet with one column', async () => {
     const user = userEvent.setup()
     renderDialog()

@@ -5,10 +5,11 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   checkByJob,
-  chunk,
+  replaceFindings,
   runSpellcheck,
   isIgnored,
   SPELLCHECK_CHUNK_SIZE,
+  type SpellError,
 } from './spellcheck-run'
 import { resolveRunScope } from './spellcheck-scope'
 import type { SpellcheckJobResult } from '../api/spellcheck'
@@ -49,15 +50,7 @@ describe('resolveScope', () => {
   })
 })
 
-describe('chunk', () => {
-  it('splits into fixed-size groups', () => {
-    expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]])
-  })
-
-  it('returns nothing for an empty list', () => {
-    expect(chunk([], 10)).toEqual([])
-  })
-
+describe('SPELLCHECK_CHUNK_SIZE', () => {
   it('keeps the chunk size within what the server accepts', () => {
     // Server rejects >200 per request (maxTranslationsPerRequest).
     expect(SPELLCHECK_CHUNK_SIZE).toBeLessThanOrEqual(200)
@@ -211,5 +204,30 @@ describe('checkByJob', () => {
     expect(checkJob.mock.calls.map(c => [c[0], c[1]])).toEqual([[1, [10, 11]], [2, [20, 21]]])
     expect(out.results.map(r => r.translation_id)).toEqual([10, 11, 20, 21])
     expect(out.failed).toBe(2)
+  })
+})
+
+describe('replaceFindings', () => {
+  const finding = (translationId: number, segmentIndex: number, offset: number, word: string): SpellError => ({
+    translationId, segmentId: translationId, segmentIndex, offset, length: word.length, word,
+    message: '', suggestions: [], ruleCategory: '', targetText: '', sourceText: '',
+  })
+
+  // Segment 2 was put back by an Undo: its stale finding goes, and the new
+  // check's findings take their place between the other segments'.
+  it('swaps in the new findings of the segments checked again, in document order', () => {
+    const before = [finding(101, 0, 4, 'teh'), finding(102, 1, 9, 'stale'), finding(103, 2, 0, 'wrod')]
+    const fresh = [finding(102, 1, 12, 'adress'), finding(102, 1, 3, 'Liferung')]
+
+    const merged = replaceFindings(before, [102, 104], fresh)
+
+    expect(merged.map(e => [e.translationId, e.word])).toEqual([
+      [101, 'teh'], [102, 'Liferung'], [102, 'adress'], [103, 'wrod'],
+    ])
+  })
+
+  it('drops the findings of a segment the new check calls clean', () => {
+    const before = [finding(101, 0, 4, 'teh'), finding(102, 1, 9, 'stale')]
+    expect(replaceFindings(before, [102], [])).toEqual([before[0]])
   })
 })

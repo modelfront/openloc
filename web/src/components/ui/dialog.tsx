@@ -61,6 +61,7 @@ function DialogContent({
   children,
   showCloseButton = true,
   draggable = false,
+  size = "default",
   style,
   ref,
   ...props
@@ -68,6 +69,9 @@ function DialogContent({
   showCloseButton?: boolean
   /** Let the user move the dialog by its `DialogHeader`. Position resets on close. */
   draggable?: boolean
+  /** `full` fills the window but a 1rem margin, as a flex column: the body
+   *  takes `min-h-0 flex-1` and scrolls inside. For a table opened with Expand. */
+  size?: "default" | "full"
 }) {
   const drag = useDialogDrag(draggable)
   // Stable: React re-runs a ref callback whose identity changed, which during a
@@ -93,6 +97,7 @@ function DialogContent({
           // sizes to the items' min-content, so one unbreakable string (a long
           // file name) widens every child past the dialog box.
           "fixed top-1/2 left-1/2 z-50 grid grid-cols-[minmax(0,1fr)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-background p-4 text-sm ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          size === "full" && "flex h-[calc(100vh-2rem)] flex-col sm:max-w-[calc(100vw-2rem)]",
           className
         )}
         {...props}

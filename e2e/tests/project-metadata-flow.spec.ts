@@ -5,6 +5,7 @@
 import { test, expect } from '@playwright/test'
 import {
   authHeaders,
+  deleteProjectForGood,
   login,
   pickComboboxOption,
   pickComboboxValue,
@@ -17,6 +18,7 @@ import {
   addLabelValueViaAPI,
   projectLabelsViaAPI,
   standardWorkflowId,
+  waitForAppFont,
 } from './helpers'
 
 const TS = Date.now()
@@ -41,7 +43,7 @@ test.describe('Project metadata flow', () => {
 
   test.afterEach(async ({ request }) => {
     while (createdProjects.length) {
-      await request.delete(`/api/projects/${createdProjects.pop()}`, { headers }).catch(() => {})
+      await deleteProjectForGood(request, createdProjects.pop()!, headers)
     }
     // Label values are not cleaned up: one a project used cannot be retired,
     // and addLabelValueViaAPI resolves an existing value on a repeat run.
@@ -231,7 +233,7 @@ test.describe('Project metadata flow', () => {
     expect(await projectLabelsViaAPI(page, projectId)).toMatchObject({ Domain: 'Patents' })
   })
 
-  test('a long project name truncates, keeps the header status pill on screen, and shows the full name on hover', async ({ page }) => {
+  test('a long project name truncates, keeps the header status pill on screen, and shows the full name on hover; a short one shows none', async ({ page }) => {
     // Unbreakable: no spaces, so nothing can wrap it — the title has to
     // truncate or it pushes the rest of the breadcrumb off the viewport.
     const longName = `${PROJECT_NAME.replace(/ /g, '')}${'x'.repeat(180)}`
@@ -239,12 +241,6 @@ test.describe('Project metadata flow', () => {
       page.request.post('/api/projects', {
         data: { name, source_language: 'en', target_languages: ['fr'], status: 'on_hold', workflow_id: await standardWorkflowId(page) },
       })
-    // Inter loads with font-display: swap, so text first renders in the
-    // fallback font, a few px narrower. Both widths are read in Inter.
-    const fontsLoaded = () => page.evaluate(async () => {
-      await document.fonts.load('14px "Inter Variable"')
-      await document.fonts.ready
-    })
     const created = await create(longName)
     expect(created.ok()).toBe(true)
     const projectId = (await created.json()).data.id
@@ -281,8 +277,11 @@ test.describe('Project metadata flow', () => {
     // squeeze is only ~10-20px, which any loose threshold would sleep through.
     // Measure the <li>, not the <a> inside it: the link keeps its own width
     // and overflows when the crumb is squeezed, so only the item's box moves.
-    await fontsLoaded()
-    const ancestor = (await nav.locator('li').first().boundingBox())!
+    await waitForAppFont(page)
+    // boundingBox() reads null for a crumb not yet shown; wait for it first.
+    const crumb = nav.locator('li').first()
+    await expect(crumb).toBeVisible()
+    const ancestor = (await crumb.boundingBox())!
 
     // Hovering the clipped title is the way back to the full name…
     const trigger = nav.locator('[data-slot="tooltip-trigger"]')
@@ -296,13 +295,23 @@ test.describe('Project metadata flow', () => {
     await expect(page.locator('[data-slot="tooltip-content"]')).toHaveText(longName)
 
     // Baseline for the ancestor width, measured last so the navigation can't
-    // race the assertions above.
+    // race the assertions above. The fake clock lets the short-name check
+    // below run out the hint's open delay without a sleep.
+    await page.clock.install()
     await page.goto(`/projects/${shortId}/files`)
-    await fontsLoaded()
-    const baseline = (await page.getByRole('navigation', { name: 'Breadcrumb' })
-      .locator('li').first().boundingBox())!
+    await waitForAppFont(page)
+    const shortNav = page.getByRole('navigation', { name: 'Breadcrumb' })
+    const baselineCrumb = shortNav.locator('li').first()
+    await expect(baselineCrumb).toBeVisible()
+    const baseline = (await baselineCrumb.boundingBox())!
     expect(ancestor.width, '"Projects" crumb must keep its width next to a long name')
       .toBeCloseTo(baseline.width, 0)
+
+    // A short name is not clipped, so hovering it shows no tooltip.
+    await expect(shortNav).toContainText(`${PROJECT_NAME} baseline`)
+    await shortNav.locator('[data-slot="tooltip-trigger"]').hover()
+    await page.clock.runFor(800)
+    await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(0)
   })
 
   // The auto-complete option is on by default, settable in
@@ -348,23 +357,6 @@ test.describe('Project metadata flow', () => {
     // tab is URL-backed, so the reload lands back on Settings.
     await page.reload()
     await expect(page.getByTestId('settings-auto-complete')).toBeChecked()
-  })
-
-  test('a short project name gets no redundant title tooltip', async ({ page }) => {
-    const created = await page.request.post('/api/projects', {
-      data: { name: PROJECT_NAME + ' short', source_language: 'en', target_languages: ['fr'], workflow_id: await standardWorkflowId(page) },
-    })
-    expect(created.ok()).toBe(true)
-    const projectId = (await created.json()).data.id
-    createdProjects.push(projectId)
-
-    await page.goto(`/projects/${projectId}/files`)
-    const nav = page.getByRole('navigation', { name: 'Breadcrumb' })
-    await expect(nav).toContainText(PROJECT_NAME + ' short')
-    await nav.locator('[data-slot="tooltip-trigger"]').hover()
-    // Give the tooltip's open delay time to elapse before asserting absence.
-    await page.waitForTimeout(800)
-    await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(0)
   })
 
   // The page reads its one project, never the org's whole project list.

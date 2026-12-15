@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var demoConsentCSRF = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
@@ -20,13 +22,19 @@ var demoConsentCSRF = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
 // approval writes no authorization code into the demo organization.
 func TestIntegrationDemoOrgCannotAuthorizeOAuthApps(t *testing.T) {
 	f := newDemoFixture(t)
-	token := f.enter(t)
+	assertOAuthConsentRefused(t, f.router, f.pool, f.enter(t), f.demo.ID, "Playground")
+}
 
+// assertOAuthConsentRefused registers a client, then checks that the session
+// token can neither open the consent screen nor approve it (403 naming
+// phrase), and that no authorization code was written for tenantID.
+func assertOAuthConsentRefused(t *testing.T, router http.Handler, pool *pgxpool.Pool, token string, tenantID int64, phrase string) {
+	t.Helper()
 	reg := httptest.NewRequest(http.MethodPost, "/oauth/register",
 		strings.NewReader(`{"client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`))
 	reg.Header.Set("Content-Type", "application/json")
 	regRec := httptest.NewRecorder()
-	f.router.ServeHTTP(regRec, reg)
+	router.ServeHTTP(regRec, reg)
 	var client struct {
 		ClientID string `json:"client_id"`
 	}
@@ -43,13 +51,13 @@ func TestIntegrationDemoOrgCannotAuthorizeOAuthApps(t *testing.T) {
 	send := func(req *http.Request) *httptest.ResponseRecorder {
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		f.router.ServeHTTP(rec, req)
+		router.ServeHTTP(rec, req)
 		return rec
 	}
 
 	consent := send(httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+params.Encode(), nil))
-	if consent.Code != http.StatusForbidden || !strings.Contains(consent.Body.String(), "Playground") {
-		t.Errorf("consent screen with a demo token = %d, want 403 naming the Playground", consent.Code)
+	if consent.Code != http.StatusForbidden || !strings.Contains(consent.Body.String(), phrase) {
+		t.Errorf("consent screen = %d, want 403 naming %q", consent.Code, phrase)
 	}
 
 	// The approval, with the CSRF value the consent page handed out if it
@@ -62,21 +70,20 @@ func TestIntegrationDemoOrgCannotAuthorizeOAuthApps(t *testing.T) {
 		form.Set("csrf", m[1])
 	}
 	form.Set("decision", "approve")
-	form.Set("tenant_id", fmt.Sprint(f.demo.ID))
+	form.Set("tenant_id", fmt.Sprint(tenantID))
 	post := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
 	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	approve := send(post)
-	if approve.Code != http.StatusForbidden || !strings.Contains(approve.Body.String(), "Playground") {
-		t.Errorf("approval with a demo token = %d %s, want 403 naming the Playground",
-			approve.Code, approve.Header().Get("Location"))
+	if approve.Code != http.StatusForbidden || !strings.Contains(approve.Body.String(), phrase) {
+		t.Errorf("approval = %d %s, want 403 naming %q", approve.Code, approve.Header().Get("Location"), phrase)
 	}
 
 	var codes int
-	if err := f.pool.QueryRow(context.Background(),
-		`SELECT count(*) FROM oauth_auth_codes WHERE tenant_id = $1`, f.demo.ID).Scan(&codes); err != nil {
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM oauth_auth_codes WHERE tenant_id = $1`, tenantID).Scan(&codes); err != nil {
 		t.Fatal(err)
 	}
 	if codes != 0 {
-		t.Errorf("%d authorization codes written into the demo organization, want 0", codes)
+		t.Errorf("%d authorization codes written, want 0", codes)
 	}
 }

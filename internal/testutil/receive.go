@@ -3,6 +3,8 @@ package testutil
 import (
 	"testing"
 	"time"
+
+	"openloc/internal/workflow"
 )
 
 // Within is how long a test waits for something that should arrive;
@@ -57,13 +59,31 @@ func Closed[T any](t testing.TB, ch <-chan T, what string) {
 	}
 }
 
+// Settle waits until every notice send started on a detached goroutine
+// (workflow.AsyncNotifier) has finished, before a test counts what it did not
+// do. A send that never ends stops the wait after Within; the count that
+// follows then fails or passes on its own.
+func Settle() {
+	deadline := time.Now().Add(Within)
+	for workflow.NoticesInFlight() > 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // WaitFor polls cond until it holds, failing the test after Within.
 func WaitFor(t testing.TB, cond func() bool, what string) {
 	t.Helper()
-	deadline := time.Now().Add(Within)
+	WaitForWithin(t, Within, cond, what)
+}
+
+// WaitForWithin is WaitFor with its own limit, for something that takes
+// longer than Within by design.
+func WaitForWithin(t testing.TB, limit time.Duration, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %s", what, Within)
+			t.Fatalf("%s: not within %s", what, limit)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

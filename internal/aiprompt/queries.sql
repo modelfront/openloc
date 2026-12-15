@@ -34,12 +34,16 @@ SELECT * FROM ai_prompts WHERE id = $1 AND tenant_id = $2;
 -- name: CreateAIPrompt :one
 INSERT INTO ai_prompts (
     tenant_id, name, prompt_text,
-    out_status, out_text, out_note, out_comments, segment_context
+    out_status, out_text, out_note, out_comments, segment_context,
+    document_context, neighbor_count, tm_match_limit
 )
 -- segment_context is text[] NOT NULL; COALESCE so a caller that leaves it nil
 -- gets the empty set rather than a not-null violation (same shape as the
--- settings jsonb on ai_engine_rows).
-VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(sqlc.narg(segment_context)::text[], '{}'))
+-- settings jsonb on ai_engine_rows). The document-context columns fall back
+-- to the column defaults the same way.
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(sqlc.narg(segment_context)::text[], '{}'),
+    COALESCE(sqlc.narg(document_context)::text, 'none'),
+    COALESCE(sqlc.narg(neighbor_count)::int, 2), COALESCE(sqlc.narg(tm_match_limit)::int, 1))
 RETURNING *;
 
 -- name: UpdateAIPrompt :one
@@ -47,6 +51,8 @@ UPDATE ai_prompts
 SET name = $3, prompt_text = $4,
     out_status = $5, out_text = $6, out_note = $7, out_comments = $8,
     segment_context = COALESCE(sqlc.narg(segment_context)::text[], '{}'),
+    document_context = sqlc.arg(document_context), neighbor_count = sqlc.arg(neighbor_count),
+    tm_match_limit = sqlc.arg(tm_match_limit),
     updated_at = now()
 WHERE id = $1 AND tenant_id = $2
 RETURNING *;

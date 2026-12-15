@@ -194,7 +194,7 @@ func NewPATResolver(q TokenQuerier) PATResolver {
 		claims := &Claims{
 			TenantID: row.TenantID,
 			UserID:   row.UserID,
-			Role:     row.Role,
+			Role:     NormalizeRole(row.Role),
 			Scope:    ScopeTenant,
 		}
 		info := &PATInfo{TokenID: row.TokenID, Capability: row.Capability, UserEmail: row.UserEmail, Kind: CredentialPAT, RateLimitKey: row.TokenID}

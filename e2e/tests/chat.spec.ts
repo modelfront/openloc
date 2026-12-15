@@ -31,21 +31,126 @@ test.describe("Built-in chat", () => {
 
     await expect(page.getByTestId("chat-panel")).toBeVisible();
     await expect(page.getByText(/Ask about your projects/)).toBeVisible();
-    // Mode badge defaults to read-only; switching via the picker
-    // flips it to write and back. Scoped to the badge testid — the picker
-    // button also says "Read-only", which trips strict mode on a bare text
-    // locator.
-    await expect(page.getByTestId("chat-mode-badge")).toHaveText("read-only");
-    await page.getByTestId("chat-mode-picker").click();
+    // The title bar names the window; the mode picker under the message box
+    // defaults to read-only and switches to write and back.
+    await expect(page.getByRole("heading", { name: "AI assistant" })).toBeVisible();
+    const mode = page.getByTestId("chat-mode-picker");
+    await expect(mode).toContainText("Read-only");
+    await mode.click();
     await page.getByTestId("chat-mode-write").click();
-    await expect(page.getByTestId("chat-mode-badge")).toHaveText("write");
-    await page.getByTestId("chat-mode-picker").click();
+    await expect(mode).toContainText("Allow write");
+    await mode.click();
     await page.getByTestId("chat-mode-read").click();
-    await expect(page.getByTestId("chat-mode-badge")).toHaveText("read-only");
+    await expect(mode).toContainText("Read-only");
 
-    await page.getByTestId("chat-close").click();
+    await page.getByTestId("chat-minimize").click();
     await expect(page.getByTestId("chat-panel")).not.toBeVisible();
     await expect(page.getByTestId("chat-launcher")).toBeVisible();
+  });
+
+  test("the resize grip is drawn from the panel's rounded top-left corner", async ({ page }) => {
+    await page.getByTestId("chat-launcher").click();
+    const panel = (await page.getByTestId("chat-panel").boundingBox())!;
+    const handle = page.getByTestId("chat-resize-handle");
+    const handleBox = (await handle.boundingBox())!;
+    const grip = (await handle.locator("svg").boundingBox())!;
+
+    // The panel's rounding clips the corner, so a grip drawn from the corner
+    // keeps its body; one inset from it loses its tip to the curve.
+    expect(handleBox.x - panel.x).toBeLessThanOrEqual(1);
+    expect(handleBox.y - panel.y).toBeLessThanOrEqual(1);
+    expect(Math.abs(grip.x - handleBox.x)).toBeLessThan(0.5);
+    expect(Math.abs(grip.y - handleBox.y)).toBeLessThan(0.5);
+    // Big enough to show past the curve, inside the grab area.
+    expect(grip.width).toBeGreaterThanOrEqual(12);
+    expect(grip.width).toBeLessThanOrEqual(handleBox.width);
+  });
+
+  test("Enlarge doubles the panel as far as a short window allows", async ({ page }) => {
+    // 800x1120 is taller than this window: the panel's max-h fits it.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.getByTestId("chat-launcher").click();
+    await page.getByTestId("chat-enlarge").click();
+    await expect(page.getByTestId("chat-enlarge")).toHaveAccessibleName("Restore size");
+
+    const panel = (await page.getByTestId("chat-panel").boundingBox())!;
+    expect(panel.width).toBe(800);
+    expect(panel.y).toBeGreaterThanOrEqual(0);
+    expect(panel.y + panel.height).toBeLessThanOrEqual(720);
+    expect(panel.height).toBe(720 - 96);
+  });
+
+  test("at the narrowest panel width the title bar buttons stay inside and a long model name shortens", async ({ page }) => {
+    const label = "production-deployment-gpt-5 (gpt-5)";
+    await page.route("**/api/chat/models", (route) =>
+      route.fulfill({ json: { data: [{ provider: "openai", id: "long-model", label, connected: true, selectable: true, default: true }] } }),
+    );
+    await page.evaluate(() => localStorage.setItem("openloc-chat-panel-size", JSON.stringify({ w: 320, h: 560 })));
+    await page.reload();
+    await page.getByTestId("chat-launcher").click();
+    const picker = page.getByTestId("chat-model-picker");
+    await expect(picker).toContainText(label);
+
+    const panel = (await page.getByTestId("chat-panel").boundingBox())!;
+    for (const id of ["chat-history", "chat-new", "chat-enlarge", "chat-minimize", "chat-model-picker", "chat-mode-picker"]) {
+      const box = (await page.getByTestId(id).boundingBox())!;
+      expect(box.x + box.width, id).toBeLessThanOrEqual(panel.x + panel.width);
+    }
+    const name = picker.locator("span.truncate");
+    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    // The cut name comes back in the tooltip.
+    await picker.hover();
+    await expect(page.locator('[data-slot="tooltip-content"]')).toContainText(label);
+  });
+
+  test("the history menu stays inside the panel, and a row shows its title with the trash icon at its right end", async ({ page }) => {
+    const title = "A long conversation title that does not fit in the narrowest chat panel";
+    await page.route("**/api/chat/conversations", (route) =>
+      route.fulfill({ json: { data: [{ id: 7, title, created_at: "", updated_at: "2026-09-24T10:00:00Z" }] } }),
+    );
+    for (const w of [400, 320]) {
+      await page.evaluate((width) => localStorage.setItem("openloc-chat-panel-size", JSON.stringify({ w: width, h: 560 })), w);
+      await page.reload();
+      await page.getByTestId("chat-launcher").click();
+      await page.getByTestId("chat-history").click();
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      // The menu zooms in on open: measure its full size, not a frame of the zoom.
+      await menu.evaluate((el) => Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+      const panel = (await page.getByTestId("chat-panel").boundingBox())!;
+      const box = (await menu.boundingBox())!;
+      expect(box.x, `menu left at ${w}px`).toBeGreaterThanOrEqual(panel.x);
+      expect(box.x + box.width, `menu right at ${w}px`).toBeLessThanOrEqual(panel.x + panel.width);
+      const row = (await page.getByTestId("chat-history-7").boundingBox())!;
+      const name = (await page.getByTestId("chat-history-7").getByText(title).boundingBox())!;
+      const trash = (await page.getByTestId("chat-history-delete-7").boundingBox())!;
+      // The title keeps most of the row; the trash button is a narrow column after it.
+      expect(name.width, `title width at ${w}px`).toBeGreaterThan(120);
+      expect(trash.width, `trash width at ${w}px`).toBeLessThan(48);
+      expect(trash.x, `trash after the row at ${w}px`).toBeGreaterThanOrEqual(row.x + row.width - 1);
+      await page.keyboard.press("Escape");
+    }
+  });
+
+  test("the model and mode pickers sit in a row under the message box", async ({ page }) => {
+    // A name longer than 96px still fits in the row at the default width.
+    const label = "claude-sonnet-5 (latest)";
+    await page.route("**/api/chat/models", (route) =>
+      route.fulfill({ json: { data: [{ provider: "claude", id: "sonnet", label, connected: true, selectable: true, default: true }] } }),
+    );
+    await page.reload();
+    await page.getByTestId("chat-launcher").click();
+    const picker = page.getByTestId("chat-model-picker");
+    await expect(picker).toContainText(label);
+    // Send stays inside the box; the pickers sit below it.
+    const send = (await page.getByTestId("chat-send").boundingBox())!;
+    for (const id of ["chat-model-picker", "chat-mode-picker"]) {
+      const box = (await page.getByTestId(id).boundingBox())!;
+      expect(box.y, id).toBeGreaterThanOrEqual(send.y + send.height);
+    }
+    // With the row to itself, the name is not cut at the default width.
+    const name = picker.locator("span.truncate");
+    expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   });
 
   test("send streams an answer: tool chip + markdown text render", async ({ page }) => {
@@ -147,7 +252,7 @@ test.describe("Built-in chat", () => {
         status: 412,
         contentType: "application/json",
         // House envelope, matching httputil.ErrorCode — keep this byte-realistic.
-        body: JSON.stringify({ error: { code: "no_claude_key", message: "No Claude API key is configured — connect one in AI settings → Providers." } }),
+        body: JSON.stringify({ error: { code: "no_claude_key", message: "No Claude assistant key is configured — add one under Integrations → Claude · Assistant." } }),
       }),
     );
 
@@ -155,7 +260,11 @@ test.describe("Built-in chat", () => {
     await page.getByTestId("chat-input").fill("hello");
     await page.getByTestId("chat-send").click();
 
-    await expect(page.getByText("Connect one in AI settings → Providers.")).toBeVisible();
+    // The message names the selected model's provider; the link opens its Assistant integration.
+    await expect(page.getByText(/^You haven't added an? .+ key\.$/)).toBeVisible();
+    const setup = page.getByRole("button", { name: "Add a key" });
+    await expect(setup).toBeVisible();
+    await expect(setup).toHaveAttribute("href", /^\/integrations\/[a-z]+-assistant$/);
     await expect(page.getByTestId("chat-input")).toBeDisabled();
   });
 

@@ -412,7 +412,10 @@ func TestNewGmailSender_ProductionServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGmailSender: %v", err)
 	}
-	if want := (smtpServer{host: "smtp.gmail.com", port: 465, tls: "tls"}); g.server != want {
+	if g.server.backoff == nil {
+		t.Error("server has no backoff: a refusing server would be asked three times per email")
+	}
+	if want := (smtpServer{host: "smtp.gmail.com", port: 465, tls: "tls", backoff: g.server.backoff}); g.server != want {
 		t.Errorf("server = %+v, want %+v", g.server, want)
 	}
 }

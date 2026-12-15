@@ -1,4 +1,5 @@
 import type { SpellcheckJobResult, SpellcheckSegmentResult, SpellMatch } from '../api/spellcheck'
+import { chunk } from './utils'
 
 /**
  * Orchestration for a document-wide spell check run.
@@ -46,14 +47,6 @@ export interface SpellcheckRunResult {
   errors: SpellError[]
   failed: number
   aborted: boolean
-}
-
-export function chunk<T>(items: T[], size: number): T[][] {
-  const out: T[][] = []
-  for (let i = 0; i < items.length; i += size) {
-    out.push(items.slice(i, i + size))
-  }
-  return out
 }
 
 /**
@@ -153,6 +146,18 @@ export async function runSpellcheck(opts: RunSpellcheckOptions): Promise<Spellch
   }
 
   return { errors, failed, aborted: false }
+}
+
+/**
+ * `findings` with the ones of `translationIds` replaced by `fresh`, a new
+ * check of those segments, in document order.
+ */
+export function replaceFindings(
+  findings: readonly SpellError[], translationIds: readonly number[], fresh: readonly SpellError[],
+): SpellError[] {
+  const rechecked = new Set(translationIds)
+  return [...findings.filter(e => !rechecked.has(e.translationId)), ...fresh]
+    .sort((a, b) => a.segmentIndex - b.segmentIndex || a.offset - b.offset)
 }
 
 function toSpellError(

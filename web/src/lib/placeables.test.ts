@@ -71,6 +71,11 @@ describe('getMissingPlaceables', () => {
     expect(getMissingPlaceables([p('5', 'number')], 'Pack 5er')).toEqual([p('5', 'number')])
   })
 
+  it('counts a number after the long-vowel mark ー or its half-width ｰ', () => {
+    expect(getMissingPlaceables([p('2', 'number')], 'サーバー2台')).toEqual([])
+    expect(getMissingPlaceables([p('2', 'number')], 'ｻｰﾊﾞｰ2台')).toEqual([])
+  })
+
   it('does not count a number inside a longer number or a code inside a longer word', () => {
     expect(getMissingPlaceables([p('5', 'number')], 'Es sind 15').map(m => m.text)).toEqual(['5'])
     expect(getMissingPlaceables([p('A4', 'code')], 'Format A45').map(m => m.text)).toEqual(['A4'])

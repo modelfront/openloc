@@ -2,7 +2,6 @@
 // html-to-image: nothing leaves the browser until the user approves it. The
 // assistant panel and anything marked data-screenshot="exclude" stay out.
 import { toJpeg } from 'html-to-image'
-import { onSupportPage } from './issue-context'
 
 /** The server's cap for one screenshot. */
 const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
@@ -22,9 +21,6 @@ async function dataUrlToBlob(url: string): Promise<Blob> {
 
 /** The visible page as a JPEG file, under MAX_SCREENSHOT_BYTES; fails after CAPTURE_TIMEOUT_MS. */
 export function capturePage(): Promise<File> {
-  if (onSupportPage()) {
-    return Promise.reject(new Error('Screenshots are not taken on the support team’s pages.'))
-  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('Taking the screenshot took too long.')), CAPTURE_TIMEOUT_MS)

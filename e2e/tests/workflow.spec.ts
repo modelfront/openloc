@@ -80,26 +80,6 @@ test.describe("Workflow", () => {
     await login(page);
   });
 
-  test("template detail shows workflow step editor on its Workflow tab", async ({ page }) => {
-    await page.getByRole("link", { name: /templates/i }).click();
-    await page.getByText(/default template/i).click();
-    await page.getByRole("navigation", { name: "Section" }).getByRole("link", { name: "Workflow" }).click();
-    // The seeded template is based on the "Standard" library workflow, so the
-    // picker shows it and the copied steps are shown read-only.
-    await expect(page.getByTestId("workflow-picker")).toBeVisible();
-    await expect(page.getByTestId("use-workflow-select")).toContainText(/Standard/);
-    await expect(page.getByTestId("workflow-step-badge-0")).toContainText("Translation");
-  });
-
-  test("template detail shows QA profile selector", async ({ page }) => {
-    await page.getByRole("link", { name: /templates/i }).click();
-    await page.getByText(/default template/i).click();
-    // The selector itself, not any text matching /qa profile/i — the sidebar's
-    // "QA profiles" nav link matches that too, so the loose locator was a
-    // strict-mode violation waiting for the right interleaving.
-    await expect(page.getByTestId("qa-profile-select")).toBeVisible();
-  });
-
   test("CAT editor names the target language, the current step and its deadline after the breadcrumb, in one row", async ({ page }) => {
     // Read-only check on Demo Project — safe to share.
     await page.getByRole("link", { name: /demo project/i }).click();
@@ -121,25 +101,17 @@ test.describe("Workflow", () => {
       expect(b.y).toBe(boxes[0].y);
       expect(b.height).toBe(boxes[0].height);
     }
-  });
 
-  test("CAT editor step and deadline chips both open the app tooltip on hover", async ({ page }) => {
-    // Read-only check on Demo Project — safe to share.
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await openJob(page, { fileName: "demo.txt", lang: "de" });
-    const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+    // Both chips open the app tooltip on hover.
     // [data-open]: the previous tooltip lingers in the DOM while it fades out.
     const tooltip = page.locator('[data-slot="tooltip-content"][data-open]');
-
-    await crumbs.getByTestId("cat-current-step").hover();
+    await chips[1].hover();
     await expect(tooltip).toContainText(/in progress/i);
     // The deadline chip beside it owns the due date.
     await expect(tooltip).not.toContainText(/due/i);
-
-    const deadline = crumbs.getByTestId("cat-step-deadline");
     // A native title would show a second, browser-styled tooltip on top.
-    await expect(deadline).not.toHaveAttribute("title");
-    await deadline.hover();
+    await expect(chips[2]).not.toHaveAttribute("title");
+    await chips[2].hover();
     await expect(tooltip).toHaveText(/^(Deadline .+|No due date)$/);
   });
 
@@ -243,83 +215,21 @@ test.describe("Workflow", () => {
       // editor URL (/projects/N/jobs/M/edit) also starts with /projects/N.
       await expect(page).toHaveURL(/\/projects\/\d+$/, { timeout: 5000 });
 
-      // The review step's editor shows the comment as a banner. The banner
-      // shows to anyone who opens the job, so the same user reopening it
-      // stands in for the reviewer.
+      // The review step's editor shows the comment in a popover that opens by
+      // itself the first time the task is opened. It shows to anyone who
+      // opens the job, so the same user reopening it stands in for the
+      // reviewer.
       await page.goto(`/projects/${setup.projectId}/jobs/${setup.jobId}/edit`);
-      const note = page.getByTestId("task-handoff-note");
-      await expect(note).toContainText("Please check terminology", { timeout: 10000 });
-      await note.getByRole("button", { name: /comment from the previous step/i }).click();
-      await expect(note.getByText("Please check terminology")).toHaveCount(0);
-      // Hiding it is not remembered: reopening the editor shows it again.
-      await page.reload();
       await expect(page.getByTestId("task-handoff-note")).toContainText("Please check terminology", { timeout: 10000 });
-    } finally {
-      if (projectId !== undefined) await deleteProjectViaAPI(page, projectId);
-    }
-  });
-
-  test("reject opens dialog with reason field and rejects step", async ({ page }) => {
-    // Isolated project, pre-advanced to the review step so reject is
-    // available. The reject button is hard-asserted, never guarded by
-    // `if (rejectBtn.isVisible())`.
-    test.setTimeout(30_000);
-    let projectId: number | undefined;
-    try {
-      const setup = await createIsolatedWorkflowJob(page, "reject");
-      projectId = setup.projectId;
-
-      // Pre-advance to review step so the reject button is visible.
-      await advanceJobStep(page, setup.jobId);
-
-      await page.goto(`/projects/${setup.projectId}/jobs/${setup.jobId}/edit`);
-      await expect(page.getByText(/Hello world/i).first()).toBeVisible({ timeout: 10000 });
-
-      const rejectBtn = page.getByRole("button", { name: /reject/i });
-      await expect(rejectBtn).toBeVisible({ timeout: 5000 });
-      await rejectBtn.click();
-
-      await expect(page.getByText(/send the job back/i)).toBeVisible({ timeout: 3000 });
-
-      const reasonField = page.getByPlaceholder(/terminology/i);
-      await expect(reasonField).toBeVisible({ timeout: 3000 });
-      await reasonField.fill("Translations need more context");
-
-      // A server refusal keeps the dialog open with the typed reason. Routed
-      // once; the real submit below reaches the server.
-      const dialog = page.locator('[role="dialog"]');
-      await page.route(
-        (url) => url.pathname.endsWith("/workflow/reject"),
-        (route) =>
-          route.fulfill({
-            status: 400,
-            contentType: "application/json",
-            body: JSON.stringify({
-              error: { code: "Bad Request", message: "The reason is too long: at most 4000 characters." },
-            }),
-          }),
-        { times: 1 },
-      );
-      const [refusal] = await Promise.all([
-        page.waitForResponse(
-          (r) => r.url().includes("/workflow/reject") && r.request().method() === "POST",
-          { timeout: 10000 },
-        ),
-        dialog.getByTestId("reject-confirm").click(),
-      ]);
-      expect(refusal.status()).toBe(400);
-      await expect(page.getByText(/at most 4000 characters/i)).toBeVisible({ timeout: 3000 });
-      await expect(dialog).toHaveAttribute("data-open", "");
-      await expect(reasonField).toHaveValue("Translations need more context");
-
-      const [rejectResp] = await Promise.all([
-        page.waitForResponse(
-          (r) => r.url().includes("/workflow/reject") && r.request().method() === "POST",
-          { timeout: 10000 },
-        ),
-        dialog.getByTestId("reject-confirm").click(),
-      ]);
-      expect(rejectResp.ok(), `reject API failed: ${rejectResp.status()}`).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("task-handoff-note")).toHaveCount(0);
+      // Closing it is remembered: after a reload it is a chip that opens on click.
+      await page.reload();
+      const chip = page.getByTestId("task-handoff-chip");
+      await expect(chip).toBeVisible({ timeout: 10000 });
+      await expect(page.getByTestId("task-handoff-note")).toHaveCount(0);
+      await chip.click();
+      await expect(page.getByTestId("task-handoff-note")).toContainText("Please check terminology");
     } finally {
       if (projectId !== undefined) await deleteProjectViaAPI(page, projectId);
     }

@@ -349,6 +349,10 @@ function renderChart(spec: ChartSpec, model: ChartModel, view: ChartView, compac
             innerRadius={compact ? '45%' : 40}
             outerRadius={compact ? '90%' : 75}
             paddingAngle={2}
+            // A slice under a degree would be only its border, so every slice
+            // gets at least 4°; the gap alone separates slices.
+            minAngle={4}
+            stroke="none"
             onMouseEnter={(_, i) => view.onHover?.(String(shown[i]?.row[spec.x_key] ?? ''))}
             onMouseLeave={() => view.onHover?.(null)}
           >

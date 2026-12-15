@@ -14,6 +14,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type tokenListResp struct {
@@ -43,7 +44,7 @@ type createTokenResp struct {
 func TestIntegrationAPITokenCreateAndUse(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "TokenOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner-tok@test.com", "pass", "owner")
@@ -90,7 +91,7 @@ func TestIntegrationAPITokenCreateAndUse(t *testing.T) {
 func TestIntegrationAPITokenValidation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "ValidateOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner-val@test.com", "pass", "owner")
@@ -119,7 +120,7 @@ func TestIntegrationAPITokenValidation(t *testing.T) {
 func TestIntegrationAPITokenRevokedAndExpired(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RevokeOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner-rev@test.com", "pass", "owner")
@@ -163,7 +164,7 @@ func TestIntegrationAPITokenRevokedAndExpired(t *testing.T) {
 func TestIntegrationAPITokenCrossTenant(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "TokTenantA")
 	tenantB := testutil.SeedTenant(t, q, "TokTenantB")
@@ -206,7 +207,7 @@ func TestIntegrationAPITokenCrossTenant(t *testing.T) {
 func TestIntegrationAPITokenRoleResolvedPerRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RoleOrg")
 	// A second owner so the last-admin guard doesn't block the demotion below.
@@ -246,7 +247,7 @@ func TestIntegrationAPITokenRoleResolvedPerRequest(t *testing.T) {
 func TestIntegrationAPITokenDeactivatedUser(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "DeactOrg")
 	testutil.SeedUserWithRole(t, q, tenant.ID, "keeper-d@test.com", "pass", "owner")
@@ -268,7 +269,7 @@ func TestIntegrationAPITokenDeactivatedUser(t *testing.T) {
 func TestIntegrationAPITokenOwnershipAndManagerScope(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "OwnOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "own-o@test.com", "pass", "owner")
@@ -319,7 +320,7 @@ func TestIntegrationAPITokenOwnershipAndManagerScope(t *testing.T) {
 func TestIntegrationMalformedPATDoesNotFallThrough(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "FallthroughOrg")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "ft@test.com", "pass", "owner")

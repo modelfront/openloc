@@ -1,19 +1,25 @@
 import { useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import {
   FolderKanban, Database, BookMarked, Tags, LayoutTemplate, Cpu, Sparkles,
   ShieldCheck, FileCog, ListChecks, ClipboardCheck, LayoutDashboard, Plug, Workflow,
-  PanelLeftClose, PanelLeftOpen,
+  PanelLeftClose, PanelLeftOpen, Languages, Code,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useStoredState } from '@/hooks/useStoredState'
-import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useIsPhone } from '@/hooks/useMediaQuery'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
+import { Chip } from '@/components/ui/chip'
 import { RoleSwitcher } from '../RoleSwitcher'
 import { Wordmark } from './Wordmark'
-import { isLinguistRole } from '../../lib/roles'
+import { isLinguistRole, isCustomerRole } from '../../lib/roles'
+import { queryKeys } from '../../lib/query-keys'
+import { getVendorAnswerCount, getVendorReadyCount, getVendorReturnedCount } from '../../api'
+import { READY_TO_DELIVER } from '../../lib/vendor-task'
+import { API_PAGE_PATH } from '../../lib/portal'
 
 // Vertical nav rows in the left rail: full-width rounded items with muted text
 // that sharpens on hover with a subtle background; the active route gets a
@@ -32,16 +38,19 @@ interface NavItem {
   icon: LucideIcon
   end?: boolean
   linguistAllowed?: boolean
-  // Shown in a vendor org, which has Projects and Tasks only.
+  // Shown in a vendor org, which has Projects, Tasks, Integrations (its
+  // assistant keys) and Dashboards only.
   vendorAllowed?: boolean
+  // Shown to a customer: their own portal requests.
+  customerAllowed?: boolean
   guide?: string
 }
 
-// Left-side nav. Tasks sits directly below Projects and is the ONLY item a
-// linguist sees (`linguistAllowed`); every other tab is manager-only
-// (owner/admin/PM).
+// Left-side nav. Tasks sits directly below Projects and is the only one of
+// these a linguist sees (`linguistAllowed`); a customer sees Projects
+// (`customerAllowed`); every other tab is manager-only (owner/admin/PM).
 const NAV_ITEMS: NavItem[] = [
-  { to: '/projects', label: 'Projects', icon: FolderKanban, end: true, vendorAllowed: true, guide: 'nav.projects' },
+  { to: '/projects', label: 'Projects', icon: FolderKanban, end: true, vendorAllowed: true, customerAllowed: true, guide: 'nav.projects' },
   { to: '/tasks', label: 'Tasks', icon: ListChecks, linguistAllowed: true, vendorAllowed: true, guide: 'nav.tasks' },
   { to: '/memories', label: 'Translation memories', icon: Database, guide: 'nav.memories' },
   { to: '/terminology', label: 'Terminology', icon: BookMarked, guide: 'nav.terminology' },
@@ -50,26 +59,59 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/workflows', label: 'Workflows', icon: Workflow, guide: 'nav.workflows' },
   { to: '/mt', label: 'MT', icon: Cpu, guide: 'nav.mt' },
   { to: '/ai', label: 'AI', icon: Sparkles, guide: 'nav.ai' },
-  { to: '/integrations', label: 'Integrations', icon: Plug, guide: 'nav.integrations' },
+  { to: '/integrations', label: 'Integrations', icon: Plug, vendorAllowed: true, guide: 'nav.integrations' },
   { to: '/quality', label: 'QA profiles', icon: ShieldCheck, guide: 'nav.quality' },
   { to: '/file-configurations', label: 'File configurations', icon: FileCog, guide: 'nav.file_configurations' },
-  { to: '/dashboards', label: 'Dashboards', icon: LayoutDashboard, guide: 'nav.dashboards' },
+  { to: '/dashboards', label: 'Dashboards', icon: LayoutDashboard, vendorAllowed: true, guide: 'nav.dashboards' },
 ]
+
+// The translation portal: every role but linguist, outside a vendor org. First
+// for a customer, after Tasks for everyone else.
+const PORTAL_ITEM: NavItem = { to: '/portal', label: 'Portal', icon: Languages }
+
+// The API page (personal access keys): every role, last in every org's rail.
+const API_ITEM: NavItem = { to: API_PAGE_PATH, label: 'API', icon: Code, guide: 'nav.api' }
 
 // Platform operator surface — platform operators only.
 const PLATFORM_ITEM: NavItem = { to: '/platform/orgs', label: 'Organizations', icon: ClipboardCheck }
 
-// Nav items for a role. Linguists see ONLY their Tasks tab; managers
-// (owner/admin/PM) see everything. A vendor org shows Projects and Tasks
-// only, and nothing of the platform. Settings, Organization, AI settings and
-// Help live in the account dropdown, not the nav.
+// Nav items for a role. Linguists see their Tasks tab; customers their
+// Projects; managers (owner/admin/PM) see everything. A vendor org shows
+// Projects, Tasks, Integrations and Dashboards only, and nothing of the platform. Settings,
+// Organization, MCP settings, Logs and Help live in the account dropdown,
+// not the nav. Portal is there for every role but linguist outside a vendor
+// org; API is there for every role, last.
 export function navItemsForRole(role: string, isPlatformAdmin: boolean, vendorOrg = false): NavItem[] {
-  const items = isLinguistRole(role) ? NAV_ITEMS.filter(i => i.linguistAllowed) : NAV_ITEMS
-  if (vendorOrg) return items.filter(i => i.vendorAllowed)
-  return isPlatformAdmin ? [...items, PLATFORM_ITEM] : items
+  const linguist = isLinguistRole(role)
+  const base = linguist ? NAV_ITEMS.filter(i => i.linguistAllowed)
+    : isCustomerRole(role) ? NAV_ITEMS.filter(i => i.customerAllowed)
+    : NAV_ITEMS
+  if (vendorOrg) return [...base.filter(i => i.vendorAllowed), API_ITEM]
+  const tasksAt = base.findIndex(i => i.to === '/tasks')
+  const items = linguist ? base
+    : isCustomerRole(role) ? [PORTAL_ITEM, ...base]
+    : [...base.slice(0, tasksAt + 1), PORTAL_ITEM, ...base.slice(tasksAt + 1)]
+  return isPlatformAdmin ? [...items, API_ITEM, PLATFORM_ITEM] : [...items, API_ITEM]
 }
 
-function RailLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
+/** A count beside a nav item: a vendor's tasks ready to deliver, on Tasks. */
+/** What the vendor's waiting tasks wait for, after their count: "to answer",
+ *  "ready to deliver", "to answer, pass on or deliver". */
+function waitingFor(toAnswer: number, sentBack: number, ready: number): string {
+  const verbs = [toAnswer > 0 && 'answer', sentBack > 0 && 'pass on', ready > 0 && 'deliver'].filter(v => v !== false)
+  if (verbs.length === 1) return verbs[0] === 'deliver' ? 'ready to deliver' : `to ${verbs[0]}`
+  return `to ${verbs.slice(0, -1).join(', ')} or ${verbs[verbs.length - 1]}`
+}
+
+interface RailCount {
+  value: number
+  /** What the count is, for the collapsed rail's tooltip. */
+  what: string
+}
+
+function RailLink({ item, collapsed, count }: { item: NavItem; collapsed: boolean; count?: RailCount }) {
+  const shown = count && count.value > 0 ? count : undefined
+  const label = shown && collapsed ? `${item.label} · ${shown.value} ${shown.what}` : item.label
   const link = (
     <NavLink
       to={item.to}
@@ -78,18 +120,23 @@ function RailLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
       // The tooltip below is for sighted users only — Base UI's tooltip wires
       // no `aria-describedby`/`aria-labelledby`, so without this the collapsed
       // row is a link with no accessible name at all.
-      aria-label={collapsed ? item.label : undefined}
+      aria-label={collapsed ? label : undefined}
       className={cn(navLinkBase, collapsed && navLinkCollapsed)}
     >
       <item.icon className="w-4 h-4 shrink-0" />
       {!collapsed && item.label}
+      {!collapsed && shown && (
+        <Chip color={READY_TO_DELIVER.color} className="ml-auto" tooltip={`${shown.value} ${shown.what}`} data-testid="nav-rail-count">
+          {shown.value}
+        </Chip>
+      )}
     </NavLink>
   )
   if (!collapsed) return link
   return (
     <Tooltip>
       <TooltipTrigger render={link} />
-      <TooltipContent side="right">{item.label}</TooltipContent>
+      <TooltipContent side="right">{label}</TooltipContent>
     </Tooltip>
   )
 }
@@ -108,7 +155,7 @@ function RailLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
  */
 export function NavRail({ role, isPlatformAdmin, vendorOrg = false }: { role: string; isPlatformAdmin: boolean; vendorOrg?: boolean }) {
   const [storedCollapsed, setStoredCollapsed] = useStoredState('nav-rail-collapsed', stored => stored === true)
-  const isPhone = useMediaQuery('(max-width: 767px)')
+  const isPhone = useIsPhone()
   const [phoneExpanded, setPhoneExpanded] = useState(false)
   const collapsed = isPhone ? !phoneExpanded : storedCollapsed
   const toggle = () => (isPhone ? setPhoneExpanded(v => !v) : setStoredCollapsed(v => !v))
@@ -116,6 +163,31 @@ export function NavRail({ role, isPlatformAdmin, vendorOrg = false }: { role: st
   const toggleLabel = collapsed ? 'Expand navigation' : 'Collapse navigation'
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose
   const overlay = isPhone && !collapsed
+  // A vendor's admins and project managers see how many tasks wait for them
+  // to answer, to pass on (sent back by the client) or to deliver.
+  const vendorManager = vendorOrg && !isLinguistRole(role)
+  const { data: ready = 0 } = useQuery({
+    queryKey: queryKeys.vendorWork.readyCount,
+    queryFn: getVendorReadyCount,
+    enabled: vendorManager,
+    refetchInterval: 60_000,
+  })
+  const { data: toAnswer = 0 } = useQuery({
+    queryKey: queryKeys.vendorWork.answerCount,
+    queryFn: getVendorAnswerCount,
+    enabled: vendorManager,
+    refetchInterval: 60_000,
+  })
+  const { data: sentBack = 0 } = useQuery({
+    queryKey: queryKeys.vendorWork.returnedCount,
+    queryFn: getVendorReturnedCount,
+    enabled: vendorManager,
+    refetchInterval: 60_000,
+  })
+  const waiting = ready + toAnswer + sentBack
+  const counts: Record<string, RailCount | undefined> = {
+    '/tasks': vendorManager && waiting > 0 ? { value: waiting, what: waitingFor(toAnswer, sentBack, ready) } : undefined,
+  }
 
   return (
     <TooltipProvider delay={100}>
@@ -181,7 +253,7 @@ export function NavRail({ role, isPlatformAdmin, vendorOrg = false }: { role: st
           )}
         >
           {navItemsForRole(role, isPlatformAdmin, vendorOrg).map(item => (
-            <RailLink key={item.to} item={item} collapsed={collapsed} />
+            <RailLink key={item.to} item={item} collapsed={collapsed} count={counts[item.to]} />
           ))}
         </nav>
         {/* Dev-only role switcher — pinned to the bottom of the rail. Too wide

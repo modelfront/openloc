@@ -3,6 +3,10 @@ import {
   login,
   segmentEditor,
   assertCompletionPersistedToTM,
+  assertTMHasEntry,
+  advanceToFinalStepViaAPI,
+  getJobTranslationsViaAPI,
+  updateHumanTranslationViaAPI,
   assertQARunSucceeded,
   getQAReportViaAPI,
   uploadFileViaAPI,
@@ -77,14 +81,14 @@ test.describe.serial("J4 — QA Workflow", () => {
 </tmx>`;
     await importTMXViaAPI(page, tmId, tmx);
 
-    // Create a mock MT engine — it supports pt-br natively (unlike LibreTranslate
-    // which only has en/es/fr/de). Using mock exercises the non-fallback locale path.
+    // Create a mock MT engine — it supports pt-br natively, which exercises
+    // the non-fallback locale path.
     mockEngineId = await createMTEngineViaAPI(page, "QA Journey Mock MT", "mock");
 
     // Create project with pt-br — exercises locale handling AGAIN
     projectId = await createProjectViaAPI(page, "QA Journey Project", "en", ["pt-br"]);
 
-    // Assign QA profile + TM + MT (mock engine, not LibreTranslate)
+    // Assign QA profile + TM + MT (the mock engine created above)
     await updateProjectSettingsViaAPI(page, projectId, { qa_profile_id: qaProfileId });
     await setProjectTMsViaAPI(page, projectId, [
       { tm_id: tmId, source_language: "en", target_language: "pt-br", mode: "read_write", priority: 1 },
@@ -401,15 +405,23 @@ test.describe.serial("J4 — QA Workflow", () => {
   test("D1: complete the job — TM should grow (pt-br locale, core concern)", async ({ page }) => {
     await login(page);
 
-    // C1 confirmed seg 2 with "Preço sem número" for source "Price: $49.99"
-    // (and other adversarial edits). Completion should write that pair to tmId.
-    // The TM was imported with only "Hello world" → "Olá mundo" entries, so
-    // the "Price: $49.99" entry is genuinely new — finding it proves completion wrote.
-    //
+    // C1 confirmed seg 2 "Price: $49.99" as "Preço sem número" in the first
+    // step: a pending entry only this project uses. Completion writes the
+    // final step's confirmations as confirmed entries, and a step advance
+    // takes the earlier step's approvals away, so the reviewer confirms the
+    // segment again in the final step. The TM was imported with only
+    // "Hello world" → "Olá mundo", so a confirmed "Price: $49.99" entry can
+    // only have come from the completion.
+    await advanceToFinalStepViaAPI(page, jobId);
+    const rows = await getJobTranslationsViaAPI(page, jobId);
+    await updateHumanTranslationViaAPI(page, fileId, rows[1].id, "Preço sem número");
+    await assertTMHasEntry(page, { tmId, sourceText: "Price: $49.99", targetText: "Preço sem número", status: "pending" });
+
     await assertCompletionPersistedToTM(page, jobId, {
       tmId,
       sourceText: "Price: $49.99",
       targetText: "Preço sem número",
+      status: "confirmed",
     });
   });
 

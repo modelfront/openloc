@@ -221,10 +221,10 @@ func TestHTMLOptions_SkipPre(t *testing.T) {
 }
 
 // The export parser built from stored sources applies the file's options.
-func TestHTMLWithStoredSourceOptions(t *testing.T) {
+func TestHTMLWithStoredSource_FileOptions(t *testing.T) {
 	src := readHTMLFixture(t, "options.html")
 	opts := withAttrs(map[string][]string{"button": {"aria-label"}})
-	p := HTMLWithStoredSourceOptions(map[string]StoredSource{}, nil, opts)
+	p := HTMLWithStoredSource(map[string]StoredSource{}, ParseOptions{HTML: opts})
 
 	segs, err := p.Parse(src)
 	if err != nil {

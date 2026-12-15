@@ -14,12 +14,18 @@ import (
 // OpenAI Responses API. Newer OpenAI models reason by
 // default and refuse function tools with reasoning on /v1/chat/completions;
 // /v1/responses takes both, and serves the pro models Chat Completions does
-// not. Used for api.openai.com and Azure; other custom endpoints (gateways)
-// keep Chat Completions, which they commonly implement and this may not be.
+// not. Used for api.openai.com, Azure and OpenAI's models on Langdock, which
+// applies OpenAI's rules to them; other custom endpoints (gateways) and
+// Langdock's other vendors keep Chat Completions, which they commonly
+// implement and this may not be.
 
-// usesResponsesAPI reports whether an endpoint gets the Responses API.
-func usesResponsesAPI(baseURL string) bool {
-	return baseURL == defaultOpenAIBaseURL || ai.IsAzureEndpoint(baseURL)
+// usesResponsesAPI reports whether a provider's endpoint and model get the
+// Responses API.
+func usesResponsesAPI(provider, baseURL, model string) bool {
+	if provider == ai.ProviderLangdock {
+		return providerForModelID(model) == ai.ProviderOpenAI
+	}
+	return baseURL == defaultOpenAIBaseURL || isAzureEndpoint(baseURL)
 }
 
 // rsEvent is one Responses stream event; only the fields the loop reads.
@@ -77,7 +83,7 @@ func (o *openaiLLM) streamResponses(ctx context.Context, req Request, onDelta fu
 	if err != nil {
 		return nil, err
 	}
-	ai.SetOpenAIAuth(httpReq, o.apiKey, o.baseURL)
+	setOpenAIAuth(httpReq, o.apiKey, o.baseURL)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 

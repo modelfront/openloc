@@ -82,7 +82,7 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetPretranslate returns the tenant's built-in Pre-translation
 // workflow with its step, in the same shape as HandleGet. The library hides
-// it, so this is how the Workflow card's Raw MT mode finds it.
+// it, so this is how the Workflow card's Raw MT/AI mode finds it.
 func (h *Handler) HandleGetPretranslate(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDFromContext(r.Context())
 	wf, err := systemworkflow.Pretranslate(r.Context(), h.queries, tenantID)

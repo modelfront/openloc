@@ -1,7 +1,7 @@
 // SegmentationProfilesPage — the Segmentation profiles tab of File
 // configurations: the profiles that split uploaded files into segments, each
 // for one source language or for any. Every project and template names one.
-// The built-ins are read-only; owners, admins and project managers copy one to
+// The built-ins are read-only; owners, admins and project managers duplicate one to
 // make their own, edit it, import SRX files and delete their own. Linguists
 // never see this page.
 
@@ -25,6 +25,7 @@ import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { Button } from '@/components/ui/button'
 import { CreateButton } from '@/components/ui/create-button'
 import { DataTable } from '@/components/ui/data-table'
+import { listTableClass } from '@/components/list/list-row'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PROFILE_COLUMNS, type ProfileTableMeta } from '@/components/segmentation/profile-columns'
 import { SRXImportDialog } from '@/components/segmentation/SRXImportDialog'
@@ -95,7 +96,7 @@ export default function SegmentationProfilesPage() {
         ) : rows.length === 0 ? (
           <EmptyState message="No segmentation profiles yet." />
         ) : (
-          <div className="overflow-hidden rounded-lg border border-border bg-card text-sm" data-guide="segmentation.list">
+          <div className={listTableClass} data-guide="segmentation.list">
             <DataTable columns={PROFILE_COLUMNS} data={rows} meta={meta as unknown as Record<string, unknown>}
               onRowClick={p => navigate(`${SEGMENTATION_PROFILES_PATH}/${p.id}`)} rowClassName="cursor-pointer"
               rowTestId={p => `segmentation-row-${p.id}`} />

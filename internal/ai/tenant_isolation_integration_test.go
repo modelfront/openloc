@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // An owner of one org sends another org's API key id. The key lookup is
@@ -20,7 +21,7 @@ import (
 func TestIntegrationAIVendorToken_OtherTenantCannotEditOrDelete(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	victimOwner, victim := testutil.RegisterUser(t, q, "victim")
@@ -84,7 +85,7 @@ func TestIntegrationAIVendorToken_OtherTenantCannotEditOrDelete(t *testing.T) {
 func TestIntegrationAIConnection_OtherTenantsIDIsRejected(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	victimOwner, victim := testutil.RegisterUser(t, q, "victim")

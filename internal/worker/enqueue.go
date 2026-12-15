@@ -86,17 +86,13 @@ func (e *Enqueuer) EnqueuePipeline(fileID int64, sourceLang, targetLang string, 
 		if err := e.queries.UpdateJobStatus(context.Background(), db.UpdateJobStatusParams{
 			ID:          jobID,
 			Status:      "queued",
-			CurrentStep: "Queued for pre-translation",
+			CurrentStep: queuedStepLabel(TaskPipeline),
 		}); err != nil {
 			logging.Warn(context.Background(), err, "could not mark job queued", "worker-job-queued-failed", logging.JobID(jobID))
 		}
 	}
 
-	info, err := e.client.Enqueue(task,
-		asynq.Queue(LongQueue(e.queue)),
-		asynq.MaxRetry(3),          // 3 retries (not 25 default)
-		asynq.Timeout(2*time.Hour), // generous for large files on slow local MT
-	)
+	info, err := e.client.Enqueue(task, e.taskOptions(TaskPipeline)...)
 	if err != nil {
 		return fmt.Errorf("enqueue task: %w", err)
 	}
@@ -116,6 +112,27 @@ func (e *Enqueuer) EnqueuePipeline(fileID int64, sourceLang, targetLang string, 
 
 // aiStepMaxRetry gives the QE+APE step 3 attempts in total.
 const aiStepMaxRetry = 2
+
+// queuedStepLabel is the step label of a job whose task of taskType is in
+// the queue.
+func queuedStepLabel(taskType string) string {
+	if taskType == TaskAIStep {
+		return "Queued for " + pipeline.AIStepMarker
+	}
+	return "Queued for pre-translation"
+}
+
+// taskOptions are the queue, retries and time limit of a run's task.
+func (e *Enqueuer) taskOptions(taskType string) []asynq.Option {
+	if taskType == TaskAIStep {
+		return []asynq.Option{asynq.Queue(LongQueue(e.queue)), asynq.MaxRetry(aiStepMaxRetry), asynq.Timeout(30 * time.Minute)}
+	}
+	return []asynq.Option{
+		asynq.Queue(LongQueue(e.queue)),
+		asynq.MaxRetry(3),            // 3 retries (not 25 default)
+		asynq.Timeout(2 * time.Hour), // generous for large files on slow local MT
+	}
+}
 
 // EnqueueAIStep dispatches a TaskAIStep for a job whose active workflow step
 // carries a QE+APE AI engine (predict-on-start). triggeredBy attributes
@@ -141,17 +158,13 @@ func (e *Enqueuer) EnqueueAIStep(jobID, tenantID int64, triggeredBy *int64) erro
 		if err := e.queries.UpdateJobStatus(context.Background(), db.UpdateJobStatusParams{
 			ID:          jobID,
 			Status:      "queued",
-			CurrentStep: "Queued for " + pipeline.AIStepMarker,
+			CurrentStep: queuedStepLabel(TaskAIStep),
 		}); err != nil {
 			logging.Warn(context.Background(), err, "could not mark job queued for QE+APE", "worker-job-queued-ai-failed", logging.JobID(jobID))
 		}
 	}
 
-	if _, err := e.client.Enqueue(task,
-		asynq.Queue(LongQueue(e.queue)),
-		asynq.MaxRetry(aiStepMaxRetry),
-		asynq.Timeout(30*time.Minute),
-	); err != nil {
+	if _, err := e.client.Enqueue(task, e.taskOptions(TaskAIStep)...); err != nil {
 		return fmt.Errorf("enqueue ai-step task: %w", err)
 	}
 	return nil
@@ -170,6 +183,15 @@ func (e *Enqueuer) EnqueueTask(task *asynq.Task, opts ...asynq.Option) error {
 // task that may hold a worker for hours.
 func (e *Enqueuer) EnqueueLongTask(task *asynq.Task, opts ...asynq.Option) error {
 	if _, err := e.client.Enqueue(task, append([]asynq.Option{asynq.Queue(LongQueue(e.queue))}, opts...)...); err != nil {
+		return fmt.Errorf("enqueue %s task: %w", task.Type(), err)
+	}
+	return nil
+}
+
+// EnqueueConnectorTask is EnqueueTask on this deployment's connector queue,
+// for a content connector delivery.
+func (e *Enqueuer) EnqueueConnectorTask(task *asynq.Task, opts ...asynq.Option) error {
+	if _, err := e.client.Enqueue(task, append([]asynq.Option{asynq.Queue(ConnectorQueue(e.queue))}, opts...)...); err != nil {
 		return fmt.Errorf("enqueue %s task: %w", task.Type(), err)
 	}
 	return nil

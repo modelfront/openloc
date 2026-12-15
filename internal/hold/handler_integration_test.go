@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/hold"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // holdFixture: one org with a project manager, the assigned linguist and an
@@ -35,7 +36,7 @@ type holdFixture struct {
 func newHoldFixture(t *testing.T) (*holdFixture, func()) {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
-	f := &holdFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool)}
+	f := &holdFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool)}
 	f.tenant = testutil.SeedTenant(t, q, "HoldCorp").ID
 	f.pm = testutil.SeedUserWithRole(t, q, f.tenant, "pm@test.com", "pass", "project_manager")
 	f.linguist = testutil.SeedUserWithRole(t, q, f.tenant, "ana@test.com", "pass", "linguist")

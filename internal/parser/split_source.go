@@ -123,13 +123,8 @@ func RenumberChips(rich string) (string, int) {
 	return renumberChipIDs(rich)
 }
 
-// RichPlainText is rich without its chips, a line-break chip read as "\n",
-// as the parsers write the plain text.
+// RichPlainText is rich with each chip read as lineBreakText, as the parsers
+// write the plain text.
 func RichPlainText(rich string) string {
-	return richToken.ReplaceAllStringFunc(rich, func(tag string) string {
-		if lineBreakChip.MatchString(tag) {
-			return "\n"
-		}
-		return ""
-	})
+	return richToken.ReplaceAllStringFunc(rich, lineBreakText)
 }

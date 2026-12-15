@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { searchHighlightRegex, searchRanges, searchOptionsActive, searchScopeFlags, searchScopeOf, type SearchScope, type TextSearchOptions } from './text-search'
+import { getRegexError, searchHighlightRegex, searchRanges, searchScopeFlags, searchScopeOf, type SearchScope, type TextSearchOptions } from './text-search'
 
 const BASE: TextSearchOptions = { searchSource: true, searchTarget: true, caseSensitive: false, useRegex: false, exactMatch: false }
 const hits = (text: string, query: string, o: Partial<TextSearchOptions> = {}) => {
@@ -27,6 +27,12 @@ describe('searchHighlightRegex + searchRanges', () => {
     expect(hits('cancel', 'cancel|abort', { exactMatch: true, useRegex: true })).toEqual(['cancel'])
   })
 
+  it('whole words tints the search only where it is a word of its own', () => {
+    expect(hits('We need what it needs', 'need', { wholeWord: true })).toEqual(['need'])
+    expect(hits('café cafés', 'café', { wholeWord: true })).toEqual(['café'])
+    expect(hits('server, need, servers', 'server|need', { wholeWord: true, useRegex: true })).toEqual(['server', 'need'])
+  })
+
   it('runs regex patterns', () => {
     expect(hits('server servers observer', '\\bserver\\b', { useRegex: true })).toEqual(['server'])
   })
@@ -41,14 +47,12 @@ describe('searchHighlightRegex + searchRanges', () => {
     // The same text is fine as plain text.
     expect(hits('a (b', '(')).toEqual(['('])
   })
-})
 
-describe('searchOptionsActive', () => {
-  it('is false only for the defaults', () => {
-    expect(searchOptionsActive(BASE)).toBe(false)
-    expect(searchOptionsActive({ ...BASE, exactMatch: true })).toBe(true)
-    expect(searchOptionsActive({ ...BASE, searchSource: false })).toBe(true)
-    expect(searchOptionsActive({ ...BASE, useRegex: true })).toBe(true)
+  it('checks a whole-word regex under the u flag its highlight compiles with', () => {
+    const plain = { ...BASE, useRegex: true }
+    expect(getRegexError('C\\-3PO', plain)).toBeNull()
+    expect(getRegexError('C\\-3PO', { ...plain, wholeWord: true })).not.toBeNull()
+    expect(getRegexError('serv(er|ers)', { ...plain, wholeWord: true })).toBeNull()
   })
 })
 

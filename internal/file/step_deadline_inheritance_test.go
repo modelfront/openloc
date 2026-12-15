@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // uploadFile posts a text file to a project. An upload carries no deadlines of
@@ -107,7 +108,7 @@ func TestIntegrationUpload_AssignmentsInheritPerLanguageDeadlines(t *testing.T) 
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PerLangCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@perlang.test", "pw")
 	project := testutil.SeedProject(t, q, tenant.ID, "PerLang", "en", []string{"fr", "de", "es"})
@@ -149,7 +150,7 @@ func TestIntegrationUpload_LanguageRowWithoutDeadlineFallsBackToStep(t *testing.
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NullLangCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@nulllang.test", "pw")
 	project := testutil.SeedProject(t, q, tenant.ID, "NullLang", "en", []string{"de", "fr"})
@@ -212,7 +213,7 @@ func TestIntegrationUpload_AssignmentsInheritStepDeadlines(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "InheritCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@inherit.test", "pw")
 	project := testutil.SeedProject(t, q, tenant.ID, "Inherit", "en", []string{"fr", "de"})
@@ -254,7 +255,7 @@ func TestIntegrationUpload_AIFirstStepUnassigned(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIFirst")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@aifirst.test", "pw")
 	engine, err := q.CreateAIEngine(ctx, db.CreateAIEngineParams{TenantID: tenant.ID, Name: "APE", Purpose: "qe_ape"})
@@ -305,50 +306,17 @@ func setProjectDeadline(t *testing.T, pool *pgxpool.Pool, projectID int64, at ti
 	}
 }
 
-// A step nobody scheduled still gives its tasks a date: the project's own.
-// Without it a PM who set one deadline on the project would get tasks with
-// none, and the deadline cron only ever reads jsa.deadline.
-//
-// Anti-tautology: drop the `d.project` fallback from StepDeadlines.For and
-// both assertions flip to "no deadline".
-func TestIntegrationUpload_StepWithoutDeadlineFallsBackToProject(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	router := testutil.NewTestRouter(pool)
-	tenant := testutil.SeedTenant(t, q, "ProjFallbackCo")
-	user := testutil.SeedUser(t, q, tenant.ID, "u@projfb.test", "pw")
-	project := testutil.SeedProject(t, q, tenant.ID, "ProjFallback", "en", []string{"de", "fr"})
-
-	projectDL := time.Date(2027, 3, 10, 12, 0, 0, 0, time.UTC)
-	setProjectDeadline(t, pool, project.ID, projectDL)
-
-	// No deadline on the step, and no per-language row either.
-	if _, err := q.CreateSettingsWorkflowStep(ctx, db.CreateSettingsWorkflowStepParams{
-		SettingsProfileID: project.SettingsProfileID, Name: "translate", StepOrder: 0,
-		RoleRequired: "member",
-	}); err != nil {
-		t.Fatalf("create step: %v", err)
-	}
-
-	rec := uploadFile(t, router, fmt.Sprintf("/api/projects/%d/files", project.ID),
-		"projfb.txt", "Hello world.", user.ID, tenant.ID)
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-
-	got := deadlinesByLangStep(t, q, project.ID)
-	wantDeadline(t, got, "de", "translate", &projectDL)
-	wantDeadline(t, got, "fr", "translate", &projectDL)
-}
-
-// The fallback is the LAST resort — anything more specific still wins, so
-// adding it cannot quietly rewrite a schedule somebody set.
+// The project's deadline is the LAST resort: a step's per-language deadline
+// beats the step's own, the step's own beats the project's, and only a step
+// nobody scheduled takes the project's. Without that fallback a PM who set one
+// deadline on the project would get tasks with none, and the deadline cron
+// only ever reads jsa.deadline.
 func TestIntegrationUpload_ProjectDeadlineIsTheLastResort(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PrecedenceCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@prec.test", "pw")
 	project := testutil.SeedProject(t, q, tenant.ID, "Precedence", "en", []string{"de", "fr"})
@@ -396,7 +364,7 @@ func TestIntegrationUpload_AIStepIgnoresProjectDeadline(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AIProjDLCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@aiprojdl.test", "pw")
 	engine, err := q.CreateAIEngine(ctx, db.CreateAIEngineParams{TenantID: tenant.ID, Name: "APE", Purpose: "qe_ape"})

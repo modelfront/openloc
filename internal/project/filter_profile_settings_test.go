@@ -15,13 +15,14 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/filterprofile"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationProjectSettings_FilterProfiles(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterSettings")
 	other := testutil.SeedTenant(t, q, "FilterSettingsOther")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-settings.test", "pass")
@@ -133,7 +134,7 @@ func TestIntegrationProjectSettings_FilterProfiles(t *testing.T) {
 func TestIntegrationProjectCreate_FilterProfiles(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterCreate")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-create.test", "pass")
 	plainPO := testutil.BuiltinFilterProfile(t, q, "builtin:po-plain@1")
@@ -187,7 +188,7 @@ func TestIntegrationProjectCreate_FilterProfiles(t *testing.T) {
 func TestIntegrationProjectCreate_FilterProfilesRefused(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterCreateRefused")
 	other := testutil.SeedTenant(t, q, "FilterCreateRefusedOther")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-create-refused.test", "pass")
@@ -223,7 +224,7 @@ func TestIntegrationProjectCreate_FilterProfilesRefused(t *testing.T) {
 func TestIntegrationProjectSettings_FailedPickSavesNothing(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := testutil.Ctx()
 	tenant := testutil.SeedTenant(t, q, "FilterSettingsAtomic")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@filter-settings-atomic.test", "pass")

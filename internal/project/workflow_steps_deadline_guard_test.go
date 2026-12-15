@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The refresh is scoped through job -> file -> project -> tenant, not by the
@@ -25,7 +26,7 @@ func TestIntegrationWorkflowSteps_DeadlineRefreshIsTenantScoped(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "RefreshScopeA")
 	tenantB := testutil.SeedTenant(t, q, "RefreshScopeB")
 	adminB := testutil.SeedUser(t, q, tenantB.ID, "admin@refreshb.test", "pass")
@@ -49,7 +50,7 @@ func TestIntegrationWorkflowSteps_DeadlineRefreshIsTenantScoped(t *testing.T) {
 		t.Fatalf("create assignment: %v", err)
 	}
 
-	if err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
+	if _, err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
 		WorkflowStepID: step.ID, TenantID: tenantB.ID,
 	}); err != nil {
 		t.Fatalf("refresh as tenant B: %v", err)
@@ -69,7 +70,7 @@ func TestIntegrationWorkflowSteps_DeadlineRefreshIsTenantScoped(t *testing.T) {
 
 	// The owning tenant's refresh does reach the job, so the untouched
 	// assertions above are not a query that never matches anything.
-	if err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
+	if _, err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
 		WorkflowStepID: step.ID, TenantID: tenantA.ID,
 	}); err != nil {
 		t.Fatalf("refresh as tenant A: %v", err)
@@ -87,7 +88,7 @@ func TestIntegrationWorkflowSteps_RejectsBadLanguageDeadlines(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "BadLangDLCo")
 	admin := testutil.SeedUser(t, q, tenant.ID, "admin@badlangdl.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "BadLangDL", "en", []string{"de"})

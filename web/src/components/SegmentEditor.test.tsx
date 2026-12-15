@@ -135,4 +135,27 @@ describe('SegmentEditor (component)', () => {
     fireEvent.keyDown(editor.view.dom, { key: 'Enter', shiftKey: true })
     expect(editor.getHTML()).toBe('<p>Hello<br> world</p>')
   })
+
+  // Ctrl+Shift+Space (Cmd on a Mac) puts a non-breaking space at the caret,
+  // and the text the row saves keeps it as U+00A0.
+  it('Mod+Shift+Space inserts a non-breaking space at the caret', async () => {
+    const ref = createTrackedRef()
+    render(<SegmentEditor {...defaultProps} initialText="5.2in" ref={ref} />)
+    await waitFor(() => expect(ref.current?.getEditor()).toBeTruthy())
+    const editor = ref.current!.getEditor()!
+    act(() => { editor.commands.setTextSelection(4) })
+
+    fireEvent.keyDown(editor.view.dom, { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true })
+    expect(ref.current!.getText()).toBe('5.2\u00A0in')
+  })
+
+  it('Mod+Shift+Space changes nothing in a read-only segment', async () => {
+    const ref = createTrackedRef()
+    render(<SegmentEditor {...defaultProps} readOnly initialText="5.2in" ref={ref} />)
+    await waitFor(() => expect(ref.current?.getEditor()).toBeTruthy())
+    const editor = ref.current!.getEditor()!
+
+    fireEvent.keyDown(editor.view.dom, { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true })
+    expect(ref.current!.getText()).toBe('5.2in')
+  })
 })

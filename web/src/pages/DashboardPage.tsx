@@ -2,6 +2,7 @@
 // fetches its own data endpoint — the stored definition re-runs through the
 // metrics semantic layer on every load, so numbers are current and one broken
 // chart degrades to an error card instead of blanking the page.
+import { CatalogLabelNames } from '@/components/charts/label-names'
 import { useParams } from 'react-router-dom'
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -32,7 +33,16 @@ import { DeleteButton } from '@/components/ui/delete-button'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { usePageTitle } from '../hooks/usePageTitle'
 
+// Label controls and groupings are named from the metrics catalog.
 export function DashboardPage() {
+  return (
+    <CatalogLabelNames>
+      <DashboardPageContent />
+    </CatalogLabelNames>
+  )
+}
+
+function DashboardPageContent() {
   const { dashboardId } = useParams()
   const id = Number(dashboardId)
   const [filters, setFilters] = useFilterValues()
@@ -155,7 +165,7 @@ export function DashboardPage() {
         onReorder={ids => reorderMut.mutate(ids)}
         // A new dashboard starts empty, so this is the first thing its creator
         // sees. Only someone who may add a chart is pointed at the button.
-        emptyMessage={canWrite ? 'No charts yet. Add one with “New chart”, or ask the assistant for it.' : 'No charts yet.'}
+        emptyMessage={!canWrite ? 'No charts yet.' : 'No charts yet. Add one with “New chart”, or ask the assistant for it.'}
       >
         {chart => (
           <DashboardChartCard
@@ -217,7 +227,7 @@ function DashboardChartCard({ chart, dashboardId, filters, options, alignFilterR
         {canWrite && (
           <DeleteButton
             size="icon-sm"
-            title="Delete chart"
+            tooltip="Delete chart"
             aria-label="Delete chart"
             onClick={() => setConfirmingDelete(true)}
           />

@@ -21,7 +21,7 @@ import (
 func aiStepJobWithSegment(mq *mockQuerier) {
 	mq.addFileProject(1, 10, nil, "en", []string{"ja"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, "ja", "qe_ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "ja", "qe_ape", "LLM APE", "openai")
 
 	mt := "こんにちは"
 	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{

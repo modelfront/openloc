@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"openloc/internal/analysis"
 	"openloc/internal/autostep"
 	db "openloc/internal/database/sqlcgen"
@@ -15,6 +16,7 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/notification"
 	"openloc/internal/pipeline"
+	"openloc/internal/planlimit"
 	"openloc/internal/projectevents"
 	"openloc/internal/stepdef"
 	"openloc/internal/timing"
@@ -59,7 +61,9 @@ type Handler struct {
 	aiEnqueuer       AIStepEnqueuer                  // nil-safe: HandlePipeline skips predict-on-start chaining when unset
 	analysisEnqueuer analysis.Enqueuer               // nil-safe: skips auto-analysis-on-upload when unset
 	workflow         *workflow.Service               // nil-safe: an ai step then stays open for a manager to push
+	pool             *pgxpool.Pool                   // re-runs the project's auto-complete rule after a job completes; nil skips it
 	failures         notification.JobFailureNotifier // nil-safe: a failed job then sends no bell notification
+	settled          notification.JobSettledNotifier // nil-safe: a job that stops running then sends nothing more
 }
 
 func NewHandler(p PipelineService, q db.Querier) *Handler {
@@ -78,7 +82,8 @@ func NewHandler(p PipelineService, q db.Querier) *Handler {
 // recorder via the context, so one flush covers the whole task.
 func (h *Handler) trackTask(ctx context.Context, p PipelinePayload, stage string) (context.Context, func(error)) {
 	ctx, rec := timing.WithRecorder(ctx)
-	if !p.EnqueuedAt.IsZero() {
+	// EnqueuedAt of a run that waited is its first day's, not this enqueue's.
+	if !p.EnqueuedAt.IsZero() && !p.Waited {
 		rec.SetQueueWait(time.Since(p.EnqueuedAt))
 	}
 	// The task span is the ROOT: every stage the handler goes on to record
@@ -106,11 +111,26 @@ func (h *Handler) WithFailureNotifier(n notification.JobFailureNotifier) *Handle
 	return h
 }
 
+// WithSettledNotifier sends what a project owes once a job stops running:
+// done, failed for good, stopped, or with no MT engine for its language.
+func (h *Handler) WithSettledNotifier(n notification.JobSettledNotifier) *Handler {
+	h.settled = n
+	return h
+}
+
+// jobSettled tells the settled notifier that a job stopped running.
+func (h *Handler) jobSettled(ctx context.Context, p PipelinePayload) {
+	if h.settled != nil && p.JobID != 0 {
+		h.settled.JobSettled(ctx, p.TenantID, p.JobID)
+	}
+}
+
 // WithWorkflow wires the step-transition service so HandleAIStep can complete
 // an `ai` step once its QE+APE run has finished. Optional —
-// nil leaves the step in_progress for a manager to advance by hand.
-func (h *Handler) WithWorkflow(svc *workflow.Service) *Handler {
-	h.workflow = svc
+// nil leaves the step in_progress for a manager to advance by hand. pool
+// re-runs the project's auto-complete rule when that completes the job.
+func (h *Handler) WithWorkflow(svc *workflow.Service, pool *pgxpool.Pool) *Handler {
+	h.workflow, h.pool = svc, pool
 	return h
 }
 
@@ -196,8 +216,8 @@ func (h *Handler) HandleTranslate(ctx context.Context, t *asynq.Task) (err error
 	ctx, finish := h.trackTask(ctx, p, timing.StageTaskTranslate)
 	defer func() { finish(err) }()
 
-	if !h.startRun(ctx, p, pipeline.PhaseDescription(p.Phases), pipeline.PhaseNoun(p.Phases)) {
-		return nil
+	if ok, startErr := h.startRun(ctx, p, pipeline.PhaseDescription(p.Phases), pipeline.PhaseNoun(p.Phases)); !ok {
+		return startErr
 	}
 
 	// Propagate the user who initiated this work via context so the
@@ -215,9 +235,9 @@ func (h *Handler) HandleTranslate(ctx context.Context, t *asynq.Task) (err error
 	// FileID that runMTPhase adds later survives.
 	taskCtx = llmdebug.WithMeta(taskCtx, llmdebug.Meta{JobID: p.JobID})
 	prior := h.loadRunSoFar(ctx, p)
-	outcome, err := h.pipeline.TranslateFile(taskCtx, p.TenantID, p.FileID, p.SourceLanguage, p.TargetLanguage, onProgress, prior.phases(p.Phases))
+	outcome, err := h.translateFile(taskCtx, t.Type(), p, onProgress, prior.phases(p.Phases))
 	if err != nil {
-		return h.translateFailed(ctx, p, prior, outcome, err)
+		return h.translateFailed(ctx, t.Type(), p, prior, outcome, err)
 	}
 	outcome = prior.then(outcome)
 	h.forgetRunSoFar(p)
@@ -234,7 +254,7 @@ func (h *Handler) HandleTranslate(ctx context.Context, t *asynq.Task) (err error
 	// Phases leave the job in "in_progress"; only job Complete
 	// (HTTP /jobs/:id/complete) flips status to "completed" — its
 	// precondition guard 409s on a job that is already completed.
-	h.updateStep(ctx, p.JobID, "in_progress", "Translation complete")
+	h.rest(ctx, p, "Translation complete", false)
 	h.emitJobPipelineEvent(ctx, p.TenantID, p.JobID, projectevents.TypeJobPipelineCompleted, p.TriggeredBy,
 		pipelineCompletedDetails(p.Phases, outcome))
 	return nil
@@ -263,8 +283,8 @@ func (h *Handler) HandleAIStep(ctx context.Context, t *asynq.Task) (err error) {
 	ctx, finish := h.trackTask(ctx, p, timing.StageTaskAIStep)
 	defer func() { finish(err) }()
 
-	if !h.startRun(ctx, p, "Running "+pipeline.AIStepMarker, pipeline.PhaseQEAPE) {
-		return nil
+	if ok, startErr := h.startRun(ctx, p, "Running "+pipeline.AIStepMarker, pipeline.PhaseQEAPE); !ok {
+		return startErr
 	}
 
 	ctx = pipeline.WithTriggeredBy(ctx, p.TriggeredBy)
@@ -278,7 +298,7 @@ func (h *Handler) HandleAIStep(ctx context.Context, t *asynq.Task) (err error) {
 	// NIL error when the active step carries no QE+APE engine, or its backend
 	// isn't wired. Without the log line, a skipped auto AI step looks
 	// successful with no provider call and nothing saying why.
-	res, err := h.pipeline.RunAIStep(taskCtx, p.TenantID, p.JobID, onProgress)
+	res, err := h.pipeline.RunAIStep(pipeline.WithReviewed(taskCtx, p.Reviewed), p.TenantID, p.JobID, onProgress)
 	if err == nil {
 		if res.SkipReason != "" {
 			logging.Info(ctx, "ai step skipped", "ai-step-skipped",
@@ -300,16 +320,21 @@ func (h *Handler) HandleAIStep(ctx context.Context, t *asynq.Task) (err error) {
 			h.finishStoppedAs(ctx, p, fileID, pipeline.PhaseQEAPE, aiStepPhase(res.Mode), st)
 			return nil
 		}
+		if errors.Is(err, planlimit.ErrWaits) {
+			p.Reviewed = res.Reviewed
+			return h.waitForNextDay(ctx, t.Type(), p, fileID, pipeline.PhaseQEAPE)
+		}
 		return h.failRunAs(ctx, p, fileID, pipeline.PhaseQEAPE, aiStepPhase(res.Mode), err)
 	}
 
 	// See HandleTranslate — completed is reserved for /complete.
-	h.updateStep(ctx, p.JobID, "in_progress", pipeline.AIStepMarker+" complete")
-	// Benign skips (no AI step / backend not wired / nothing to score)
-	// ran nothing — "finished QE+APE" in the history would be a lie. Outcome
-	// counts ride along so the row says what the automation actually decided.
-	if res.SkipReason == "" {
-		details := aiStepOutcome(res)
+	h.rest(ctx, p, pipeline.AIStepMarker+" complete", true)
+	// Benign skips (no AI step / backend not wired) ran nothing — "finished
+	// QE+APE" in the history would be a lie. A run with nothing to send is
+	// written, with why it left each segment out. Outcome counts ride along so
+	// the row says what the automation actually decided.
+	if res.SkipReason == "" || res.SkipReason == pipeline.PhaseSkipNoSegments {
+		details := res.HistoryDetails()
 		details["phase"] = aiStepPhase(res.Mode)
 		h.emitJobPipelineEvent(ctx, p.TenantID, p.JobID, projectevents.TypeJobPipelineCompleted, p.TriggeredBy, details)
 	}
@@ -348,8 +373,8 @@ func (h *Handler) HandlePipeline(ctx context.Context, t *asynq.Task) (err error)
 	ctx, finish := h.trackTask(ctx, p, timing.StageTaskPipeline)
 	defer func() { finish(err) }()
 
-	if !h.startRun(ctx, p, pipeline.PhaseDescription(p.Phases), pipeline.PhaseNoun(p.Phases)) {
-		return nil
+	if ok, startErr := h.startRun(ctx, p, pipeline.PhaseDescription(p.Phases), pipeline.PhaseNoun(p.Phases)); !ok {
+		return startErr
 	}
 
 	ctx = pipeline.WithTriggeredBy(ctx, p.TriggeredBy)
@@ -363,9 +388,9 @@ func (h *Handler) HandlePipeline(ctx context.Context, t *asynq.Task) (err error)
 	// FileID that runMTPhase adds later survives.
 	taskCtx = llmdebug.WithMeta(taskCtx, llmdebug.Meta{JobID: p.JobID})
 	prior := h.loadRunSoFar(ctx, p)
-	outcome, err := h.pipeline.TranslateFile(taskCtx, p.TenantID, p.FileID, p.SourceLanguage, p.TargetLanguage, onProgress, prior.phases(p.Phases))
+	outcome, err := h.translateFile(taskCtx, t.Type(), p, onProgress, prior.phases(p.Phases))
 	if err != nil {
-		return h.translateFailed(ctx, p, prior, outcome, err)
+		return h.translateFailed(ctx, t.Type(), p, prior, outcome, err)
 	}
 	outcome = prior.then(outcome)
 	h.forgetRunSoFar(p)
@@ -379,10 +404,13 @@ func (h *Handler) HandlePipeline(ctx context.Context, t *asynq.Task) (err error)
 	}
 	if unactionable == "" {
 		// See HandleTranslate — completed is reserved for /complete.
-		h.updateStep(ctx, p.JobID, "in_progress", "Pipeline complete")
+		h.rest(ctx, p, pipeline.IdleStep, false)
 	}
 	if p.Phases.UseMT {
 		autostep.RecordMTMissing(ctx, h.queries, p.JobID, outcome.MTMissing())
+		if outcome.MTMissing() != "" {
+			h.jobSettled(ctx, p)
+		}
 	}
 	h.emitJobPipelineEvent(ctx, p.TenantID, p.JobID, projectevents.TypeJobPipelineCompleted, p.TriggeredBy,
 		pipelineCompletedDetails(p.Phases, outcome))
@@ -512,7 +540,7 @@ func (h *Handler) jobHasActiveAIStep(ctx context.Context, jobID int64) bool {
 // (a retry would re-run predict for nothing); a manager can advance the step
 // by hand. Unapproved rows carry forward as needs_review into the next step.
 func (h *Handler) autoCompleteAIStep(ctx context.Context, p PipelinePayload, res pipeline.AIStepResult) {
-	details := aiStepOutcome(res)
+	details := res.HistoryDetails()
 	if res.SkipReason != "" {
 		details["skip_reason"] = string(res.SkipReason)
 	}
@@ -520,24 +548,22 @@ func (h *Handler) autoCompleteAIStep(ctx context.Context, p PipelinePayload, res
 }
 
 // autoCompleteStep advances the job when its active step is an automated step
-// of stepType; see autostep.Complete.
+// of stepType; see autostep.CompleteIn.
 func (h *Handler) autoCompleteStep(ctx context.Context, p PipelinePayload, stepType string, details map[string]any) {
-	autostep.Complete(ctx, h.queries, h.workflow, p.TenantID, p.JobID, stepType, p.TriggeredBy, details)
+	autostep.CompleteIn(ctx, h.queries, h.pool, h.workflow, p.TenantID, p.JobID, stepType, p.TriggeredBy, details)
+	h.jobSettled(ctx, p)
 }
 
-func (h *Handler) updateStep(ctx context.Context, jobID int64, status, step string) {
-	if jobID == 0 || h.queries == nil {
+// rest ends a run that finished (restJob), on a fresh context: the task's own
+// may already be expired or about to expire.
+func (h *Handler) rest(ctx context.Context, p PipelinePayload, step string, aiStepDone bool) {
+	if p.JobID == 0 || h.queries == nil {
 		return
 	}
-	// Use fresh context — the task ctx may already be expired or about to expire.
 	dbCtx, cancel := freshDBContext()
 	defer cancel()
-	if err := h.queries.UpdateJobStatus(dbCtx, db.UpdateJobStatusParams{
-		ID:          jobID,
-		Status:      status,
-		CurrentStep: step,
-	}); err != nil {
-		logging.Error(ctx, err, "job status update failed", "worker-job-status-failed", logging.JobID(jobID), logging.Status(status))
+	if err := restJob(dbCtx, h.queries, p.TenantID, p.JobID, step, aiStepDone); err != nil {
+		logging.Error(ctx, err, "job status update failed", "worker-job-status-failed", logging.JobID(p.JobID), logging.Status("in_progress"))
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 	"openloc/internal/logging"
 )
 
-// AI settings → Connect an AI tool → "Connected apps": what the USER has authorized, with revocation.
+// MCP settings → Connections: the apps the USER has authorized, with revocation.
 // Mounted inside the authenticated /api group (browser session), scoped to
 // the calling user — you see and disconnect only your own grants.
 

@@ -50,6 +50,11 @@ export const SourceRule: DecisionSource = "rule";
 export const SourceAbbreviation: DecisionSource = "abbreviation";
 export const SourceNumberAbbreviation: DecisionSource = "number_abbreviation";
 /**
+ * SourceListMarker: a list marker that opens a line ("1.", "a)") stays
+ * with the text it opens, as the parsers split new files.
+ */
+export const SourceListMarker: DecisionSource = "list_marker";
+/**
  * SRXDraft is one <languagerule> read from an SRX file: an unsaved rule set,
  * the languages its <languagemap>s name (only maps whose pattern names a
  * single language count), and what could not be imported.

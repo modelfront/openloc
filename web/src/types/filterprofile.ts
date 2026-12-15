@@ -14,10 +14,24 @@ export interface XMLOptions {
   ref_elements: string[];
   ref_attributes: string[];
   skip_elements: string[];
+  limit?: XMLLimit;
+}
+export interface XMLLimit {
+  kind: string;
+  name: string;
+}
+export interface SVGOptions {
+  skip_elements: string[];
+  no_translate: XMLAttrValue[];
+  title_and_desc: boolean;
 }
 export interface XLSXTargetColumn {
   language: string;
   column: string;
+}
+export interface TagPattern {
+  name: string;
+  pattern: string;
 }
 
 //////////
@@ -105,44 +119,63 @@ export interface DefaultInput {
 
 /**
  * The filter formats: a file format, with .pot under "po". Android string
- * resources, XLIFF, Markdown, DOCX, PPTX, PDF and Apple .strings have no
- * filter profiles.
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
  */
 export const FormatHTML = "html";
 /**
  * The filter formats: a file format, with .pot under "po". Android string
- * resources, XLIFF, Markdown, DOCX, PPTX, PDF and Apple .strings have no
- * filter profiles.
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
  */
 export const FormatJSON = "json_i18n";
 /**
  * The filter formats: a file format, with .pot under "po". Android string
- * resources, XLIFF, Markdown, DOCX, PPTX, PDF and Apple .strings have no
- * filter profiles.
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
+ */
+export const FormatMarkdown = "markdown";
+/**
+ * The filter formats: a file format, with .pot under "po". Android string
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
+ */
+export const FormatMDX = "mdx";
+/**
+ * The filter formats: a file format, with .pot under "po". Android string
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
  */
 export const FormatPO = "po";
 /**
  * The filter formats: a file format, with .pot under "po". Android string
- * resources, XLIFF, Markdown, DOCX, PPTX, PDF and Apple .strings have no
- * filter profiles.
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
  */
 export const FormatTXT = "txt";
 /**
  * The filter formats: a file format, with .pot under "po". Android string
- * resources, XLIFF, Markdown, DOCX, PPTX, PDF and Apple .strings have no
- * filter profiles.
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
  */
 export const FormatXLSX = "xlsx";
 /**
  * The filter formats: a file format, with .pot under "po". Android string
- * resources, XLIFF, Markdown, DOCX, PPTX, PDF and Apple .strings have no
- * filter profiles.
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
  */
 export const FormatXML = "xml";
 /**
+ * The filter formats: a file format, with .pot under "po". Android string
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
+ */
+export const FormatSVG = "svg";
+/**
  * Options are a filter profile's import options. Only the fields of the
  * profile's format are set: InlineHTML for JSON, PO, TXT and Excel, XLSX for
- * Excel, HTML for HTML and XML for generic XML.
+ * Excel, HTML for HTML, XML for generic XML, SVG for SVG, and TagPatterns for
+ * JSON, PO, TXT, Excel, Markdown, MDX and SVG.
  */
 export interface Options {
   /**
@@ -153,6 +186,11 @@ export interface Options {
   xlsx?: XLSXRules;
   html?: HTMLOptions;
   xml?: XMLOptions;
+  svg?: SVGOptions;
+  /**
+   * TagPatterns: text they match becomes a protected tag.
+   */
+  tag_patterns?: TagPattern[];
 }
 /**
  * XLSXRules choose what an Excel workbook without language codes in row 1
@@ -178,4 +216,14 @@ export interface XLSXRules {
    * each translation back into its source cell.
    */
   target_columns: XLSXTargetColumn[];
+  /**
+   * ContextColumn is the letter of a column whose cell is the context of
+   * its row's segments; it is never translated. Empty: none.
+   */
+  context_column: string;
+  /**
+   * LimitColumn is the letter of a column whose cell is the most characters
+   * the translation of its row may have; it is never translated. Empty: none.
+   */
+  limit_column: string;
 }

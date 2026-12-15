@@ -64,6 +64,30 @@ func StoppedStepLabel(phase string, st RunState) string {
 	return "Stopped — " + resume
 }
 
+// WaitingStepPrefix starts the step label of a job whose run waits for the
+// next day's allowance of its plan. Such a job is 'stopped', so people can
+// work in it; its run is put back in the queue only while its label still
+// begins with this.
+const WaitingStepPrefix = "Waiting — "
+
+// WaitingStepLabel is the step label of a job whose run used up today's
+// allowance of the plan, with the progress of the part that ran. In a test
+// organization (test) the run waits for the next month instead.
+func WaitingStepLabel(phase string, st RunState, test bool) string {
+	unit := "segments translated"
+	if phase == PhaseQEAPE {
+		unit = "segments reviewed"
+	}
+	why := "today's allowance of the plan is used; the run goes on by itself the next day (UTC)"
+	if test {
+		why = "this test organization used its words for the month; the run goes on by itself next month (UTC)"
+	}
+	if st.Translated != nil && st.Total != nil {
+		return fmt.Sprintf("%s%d / %d %s; %s", WaitingStepPrefix, *st.Translated, *st.Total, unit, why)
+	}
+	return WaitingStepPrefix + why
+}
+
 // PhaseQEAPE is the internal phase key (and event detail) for the AI step. It
 // is not what the user reads — see AIStepLabel.
 const PhaseQEAPE = "QE+APE"

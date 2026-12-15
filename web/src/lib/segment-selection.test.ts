@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { clickSelect, headerState, selectionLabel, setMany, visibleSelection } from './segment-selection'
-import { bulkSummary, chunk, mapChunks, mergeResults, SEGMENT_BULK_MAX } from './segment-bulk'
+import { bulkSummary, mapChunks, mergeResults, SEGMENT_BULK_MAX } from './segment-bulk'
 
 const ordered = [10, 20, 30, 40, 50]
 const ids = (s: Set<number>) => [...s].sort((a, b) => a - b)
@@ -53,10 +53,6 @@ describe('visibility', () => {
 })
 
 describe('bulk result', () => {
-  it('chunks by size', () => {
-    expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]])
-  })
-
   it('mapChunks runs one chunk at a time, in order', async () => {
     const ids = Array.from({ length: SEGMENT_BULK_MAX + 1 }, (_, i) => i)
     let running = 0

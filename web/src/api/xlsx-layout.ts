@@ -1,4 +1,5 @@
 import { request } from './request'
+import { inspectUpload } from './inspect'
 import type { FileRecord } from './projects'
 import type { XLSXTargetColumn } from './filter-profiles'
 
@@ -17,6 +18,13 @@ export interface XLSXSheetLayout {
   columns?: string[]
   /** Each target language's column; with them, `columns` holds the one source column. */
   target_columns?: XLSXTargetColumn[]
+  /** The letter of the column whose cell is its row's context, never translated; absent for none. */
+  context_column?: string
+  /**
+   * The letter of the column whose cell holds the most characters the
+   * translation of its row may have, never translated; absent for none.
+   */
+  limit_column?: string
 }
 
 export interface XLSXLayout {
@@ -45,13 +53,8 @@ export interface XLSXInspection {
 
 /** Reads an .xlsx without storing it. With a filter profile, the suggestion
  *  starts from that profile's Excel rules instead of the project's. */
-export const inspectXLSX = (projectId: number, file: File, filterProfileId?: number) => {
-  const form = new FormData()
-  if (filterProfileId !== undefined) form.append('filter_profile_id', String(filterProfileId))
-  form.append('file', file)
-  return request<{ data: XLSXInspection }>(`/projects/${projectId}/files/inspect`, { method: 'POST', body: form })
-    .then(r => r.data)
-}
+export const inspectXLSX = (projectId: number, file: File, filterProfileId?: number) =>
+  inspectUpload<XLSXInspection>(projectId, file, filterProfileId)
 
 export interface StoredXLSXLayout {
   /** Null for a workbook read cell by cell or by its language codes. */

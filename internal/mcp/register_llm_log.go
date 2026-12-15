@@ -9,8 +9,8 @@ const (
 
 // llmLogWindow tells the model how far back the log reaches, so an empty
 // result for an old job is not read as "no calls were made".
-const llmLogWindow = "The log keeps recent calls only (a day or two; oldest gives the time of the " +
-	"oldest call it still holds), so an older job has no calls left to read; partial true means " +
+const llmLogWindow = "The log keeps each organization's most recent calls only (oldest gives the time of " +
+	"the oldest call it still holds), so an older job may have no calls left to read; partial true means " +
 	"the log could not be read in full in time, so call again before concluding a call is missing. "
 
 const llmLogUsage = "Filter by job_id, file_id, project_id, kind and a from/to time; group_by job or " +
@@ -18,32 +18,33 @@ const llmLogUsage = "Filter by job_id, file_id, project_id, kind and a from/to t
 	"Calls come newest first, up to 20 per page; while has_more is true, call again with next_cursor."
 
 // registerLLMLog registers the LLM call log tools, the MCP side of the
-// /debug/llm page, when the server keeps a log. openloc_list_llm_calls is a
-// manager's own organization's calls, on /mcp and in the built-in assistant.
+// Logs pages and the AI and MT Logs tabs, when the server keeps
+// a log. openloc_list_llm_calls is a manager's own organization's calls, on
+// /mcp and in the built-in assistant.
 // openloc_support_list_llm_calls is every organization's calls, on the
 // operator tiers only, so never in the built-in assistant.
-func registerLLMLog(s *Server, srv *sdk.Server, managerTier, operator bool, b Backend) {
+func registerLLMLog(s *Server, srv *sdk.Server, tr tier, b Backend) {
 	if !s.deps.LLMLog {
 		return
 	}
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListLLMCalls,
-		title: "List LLM calls",
-		description: "Managers only. List the requests OpenLoc sent to AI providers for this organization's " +
-			"files (AI translation, quality estimation, post-editing, extensions): time, kind, provider, " +
+		title: "List the logs",
+		description: "Managers only. List the requests this organization's integrations sent to external services for its " +
+			"files (machine translation, AI translation, quality estimation, post-editing, other integrations): time, kind, provider, " +
 			"model, engine, workflow step, job, file, project, status, the system and user messages and " +
 			"the response. " + llmLogWindow + llmLogUsage,
 		requireManager: true,
 	}, b.ListLLMCalls)
 
-	if !operator {
+	if !tr.operator {
 		return
 	}
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolSupportListLLMCalls,
-		title: "List every organization's LLM calls",
-		description: "Support team only. List the requests OpenLoc sent to AI providers for every " +
-			"organization, as the /debug/llm page shows them: time, kind, provider, model, engine, " +
+		title: "List every organization's logs",
+		description: "Support team only. List the requests integrations sent to external services for every " +
+			"organization, as the /platform/logs page shows them: time, kind, provider, model, engine, " +
 			"workflow step, job, file, project, status, the system and user messages and the response. " +
 			llmLogWindow + llmLogUsage,
 		requireOperator: true,

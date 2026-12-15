@@ -1,5 +1,6 @@
 import type { WorkflowStep } from '@/components/WorkflowStepsEditor'
-import type { StepDefinitionRow, WorkflowDefinitionStepRow, WorkflowStepPayload, StepType } from '../api/workflows'
+import type { StepDefinitionRow, StepLanguageScope, WorkflowDefinitionStepRow, WorkflowStepPayload, StepType } from '../api/workflows'
+import { normalizeLanguage } from './lang-pair'
 
 /** An automated step completes itself: nobody is assigned to it and it has no
  *  deadline. */
@@ -39,6 +40,59 @@ export function defaultStepsFrom(definitions: StepDefinitionRow[] | undefined): 
     }))
 }
 
+/** A step's language scope as it is stored: `all` carries no languages, and
+ *  "every language except none" is `all` too. Languages come back sorted, so
+ *  two drafts naming the same ones compare equal. */
+export function stepLanguageScope(step: { language_scope?: StepLanguageScope | null; scope_languages?: string[] | null }): {
+  language_scope: StepLanguageScope
+  scope_languages: string[]
+} {
+  const scope = step.language_scope ?? 'all'
+  const langs = scope === 'all' ? [] : [...(step.scope_languages ?? [])].sort((a, b) => a.localeCompare(b))
+  if (scope === 'except' && langs.length === 0) return { language_scope: 'all', scope_languages: [] }
+  return { language_scope: scope, scope_languages: langs }
+}
+
+type ScopedStep = Parameters<typeof stepLanguageScope>[0]
+
+/** True when a job of `targetLanguage` gets a task for the step. The server
+ *  decides it for real; this is the same rule, for showing one language's
+ *  steps. */
+export function stepRunsFor(step: ScopedStep, targetLanguage: string): boolean {
+  const { language_scope, scope_languages } = stepLanguageScope(step)
+  if (language_scope === 'all') return true
+  const lang = normalizeLanguage(targetLanguage)
+  const listed = scope_languages.some(l => normalizeLanguage(l) === lang)
+  return listed === (language_scope === 'only')
+}
+
+/** True when a step's scope leaves it no target language to run for: "only"
+ *  with nothing picked, or "except" naming every target. The server refuses
+ *  both. */
+export function stepRunsForNone(step: ScopedStep, targetLanguages: string[]): boolean {
+  if (step.language_scope === 'only' && !step.scope_languages?.length) return true
+  return targetLanguages.length > 0 && !targetLanguages.some(l => stepRunsFor(step, l))
+}
+
+/** The step turned on or off for one target language alone. The scope keeps
+ *  its kind: "all" turned off becomes "all except" that language, "only" adds
+ *  or drops it, and "all except" with nothing left out becomes "all". */
+export function withLanguageToggled<T extends ScopedStep>(step: T, language: string, run: boolean): T & ReturnType<typeof stepLanguageScope> {
+  const { language_scope, scope_languages } = stepLanguageScope(step)
+  const lang = normalizeLanguage(language)
+  const others = scope_languages.filter(l => normalizeLanguage(l) !== lang)
+  const next = language_scope === 'only'
+    ? { language_scope: 'only' as const, scope_languages: run ? [...others, language] : others }
+    : { language_scope: 'except' as const, scope_languages: run ? others : [...others, language] }
+  return { ...step, ...stepLanguageScope(next) }
+}
+
+/** True when some step does not run for every target language, so the steps
+ *  a job walks depend on its language. */
+export function stepsVaryByLanguage(steps: ScopedStep[]): boolean {
+  return steps.some(s => stepLanguageScope(s).language_scope !== 'all')
+}
+
 /** Editor draft → request payload. The ONE mapper for every workflow-steps
  *  writer (ProjectCreate, WorkflowTab for projects and templates). Identity
  *  travels as a library reference; a pre-library row keeps its identity via
@@ -54,6 +108,7 @@ export function workflowStepsToPayload(steps: WorkflowStep[]): WorkflowStepPaylo
     // definition's, as on create.
     ai_router_id: s.id != null && runsAIStep(s.step_type) && s.ai_router_id != null ? s.ai_router_id : undefined,
     default_assignee: s.default_assignee ?? null,
+    default_vendor_tenant_id: s.default_vendor_tenant_id ?? null,
     deadline: s.deadline ?? null,
     // Sent as a set: a language the user cleared is simply not in it. Sorted
     // so two drafts holding the same overrides compare equal in
@@ -62,6 +117,7 @@ export function workflowStepsToPayload(steps: WorkflowStep[]): WorkflowStepPaylo
       .filter(([, deadline]) => !!deadline)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([target_language, deadline]) => ({ target_language, deadline })),
+    ...stepLanguageScope(s),
   }))
 }
 
@@ -81,9 +137,12 @@ interface ApiWorkflowStep {
   step_type?: string
   step_definition_id?: number | null
   default_assignee?: number | null
+  default_vendor_tenant_id?: number | null
   deadline?: string | null
   ai_router_id?: number | null
   language_deadlines?: { target_language: string; deadline: string }[] | null
+  language_scope?: string | null
+  scope_languages?: string[] | null
   locked?: boolean
   reached_jobs?: number
 }
@@ -97,10 +156,12 @@ export function workflowStepsFromApi(steps: ApiWorkflowStep[]): WorkflowStep[] {
     step_type: (s.step_type ?? (s.ai_router_id != null ? 'hybrid' : 'human')) as StepType,
     ai_router_id: s.ai_router_id ?? null,
     default_assignee: s.default_assignee ?? undefined,
+    default_vendor_tenant_id: s.default_vendor_tenant_id ?? undefined,
     deadline: s.deadline ?? null,
     language_deadlines: Object.fromEntries(
       (s.language_deadlines ?? []).map(ld => [ld.target_language, ld.deadline]),
     ),
+    ...stepLanguageScope({ language_scope: (s.language_scope ?? 'all') as StepLanguageScope, scope_languages: s.scope_languages }),
     locked: s.locked ?? false,
     reached_jobs: s.reached_jobs ?? 0,
   }))

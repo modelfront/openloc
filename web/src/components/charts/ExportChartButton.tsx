@@ -11,6 +11,7 @@ import { toast } from 'sonner'
 import { triggerDownload, type ChartSpec } from '@/api'
 import { chartTable, chartWorkbook, exportFileName } from '@/lib/chart-export'
 import { hoverActionClass } from '@/components/list/hover-action'
+import { useDimensionLabel } from './label-names'
 import { Button } from '@/components/ui/button'
 
 export function ExportChartButton({ title, spec, definition, filters, size = 'icon-sm' }: {
@@ -24,6 +25,7 @@ export function ExportChartButton({ title, spec, definition, filters, size = 'ic
   size?: 'icon' | 'icon-sm'
 }) {
   const [busy, setBusy] = useState(false)
+  const name = useDimensionLabel()
   const empty = !spec || spec.data.length === 0
 
   const download = async () => {
@@ -33,7 +35,7 @@ export function ExportChartButton({ title, spec, definition, filters, size = 'ic
     try {
       // A regular download, like every other file in the app: it lands in the
       // browser's downloads with nothing more to confirm.
-      const blob = await chartWorkbook(chartTable(spec), { title, definition, filters, exportedAt: at })
+      const blob = await chartWorkbook(chartTable(spec, name), { title, definition, filters, exportedAt: at })
       triggerDownload(blob, exportFileName(title, at))
     } catch (err) {
       toast.error(`Failed to export the chart: ${(err as Error).message}`)
@@ -47,7 +49,7 @@ export function ExportChartButton({ title, spec, definition, filters, size = 'ic
       variant="ghost"
       size={size}
       className={hoverActionClass('muted')}
-      title={empty ? 'Nothing to download in this period' : 'Download as a spreadsheet'}
+      tooltip={empty ? 'Nothing to download in this period' : 'Download as a spreadsheet'}
       aria-label={`Download ${title} as a spreadsheet`}
       data-testid="chart-export"
       disabled={empty || busy}

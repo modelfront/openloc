@@ -6,6 +6,7 @@ package project
 import (
 	"context"
 
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/projectevents"
 	"openloc/internal/settings"
@@ -30,8 +31,6 @@ func projectMetaMap(p db.Project) map[string]any {
 	} else {
 		m["deadline"] = nil
 	}
-	m["client"] = strOrNil(p.Client)
-	m["domain"] = strOrNil(p.Domain)
 	return m
 }
 
@@ -43,7 +42,9 @@ func settingsMap(p db.SettingsProfile) map[string]any {
 		"tm_on_upload":            p.TmOnUpload,
 		"sublanguage_penalty_pct": p.SublanguagePenaltyPct,
 		"near_exact_penalty_pct":  p.NearExactPenaltyPct,
+		"reverse_penalty_pct":     p.ReversePenaltyPct,
 		"auto_complete":           p.AutoComplete,
+		"tm_save_auto_approved":   p.TmSaveAutoApproved,
 		"linguist_terms":          p.LinguistTerms,
 		"tm_lookup_order":         p.TmLookupOrder,
 	}
@@ -67,14 +68,15 @@ func settingsMap(p db.SettingsProfile) map[string]any {
 	} else {
 		m["segmentation_profile_id"] = nil
 	}
-	return m
-}
-
-func strOrNil(s *string) any {
-	if s == nil {
-		return nil
+	// The project's own bands with their weights, in words; nil follows the
+	// organization's.
+	m["analysis_bands"] = nil
+	if own, err := analysisbands.ParseOwn(p.AnalysisBands); err != nil {
+		m["analysis_bands"] = string(p.AnalysisBands)
+	} else if own != nil {
+		m["analysis_bands"] = own.Describe()
 	}
-	return *s
+	return m
 }
 
 // customerName resolves a customer id to its name for diff enrichment.
@@ -171,8 +173,18 @@ func workflowStepsPayload(ctx context.Context, q db.Querier, tenantID int64, row
 		if s.DefaultAssignee != nil {
 			item["default_assignee"] = *s.DefaultAssignee
 		}
+		if s.DefaultVendorTenantID != nil {
+			item["default_vendor_org_id"] = *s.DefaultVendorTenantID
+			if t, err := q.GetTenant(ctx, *s.DefaultVendorTenantID); err == nil {
+				item["default_vendor_org_name"] = t.Name
+			}
+		}
 		if s.Deadline.Valid {
 			item["deadline"] = s.Deadline.Time.UTC().Format("2006-01-02T15:04:05Z07:00")
+		}
+		if s.LanguageScope != settings.ScopeAll {
+			item["language_scope"] = s.LanguageScope
+			item["scope_languages"] = s.ScopeLanguages
 		}
 		if s.AiRouterID != nil {
 			item["ai_router_id"] = *s.AiRouterID

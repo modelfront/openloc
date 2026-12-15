@@ -6,7 +6,6 @@ import (
 
 	"openloc/internal/ai"
 	"openloc/internal/enginehealth"
-	"openloc/internal/mt"
 )
 
 // MT and AI-step failures name the vendor as users see it and give one next
@@ -19,23 +18,23 @@ func TestProviderFailureMessages(t *testing.T) {
 		want string
 	}{
 		{"auth", ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 401, Kind: ai.ProviderErrAuth},
-			"OpenAI rejected the API key. Check the key in AI settings → Providers."},
+			"OpenAI rejected the API key. Check the key under Integrations."},
 		{"quota", ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 429, Kind: ai.ProviderErrQuota},
 			"The OpenAI account has no credit left. Check your plan and billing."},
 		{"rate limit", ai.ProviderError{Provider: ai.ProviderClaude, Status: 429, Kind: ai.ProviderErrRateLimit},
 			"Claude is limiting requests. Wait a minute and try again."},
 		{"unreachable", ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrUnreachable},
 			"Could not reach OpenAI. Try again in a few minutes."},
+		// It took the request and did not answer in time, even after one retry.
+		{"timed out", ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrUnreachable, TimedOut: true},
+			"Claude did not answer in time. Try again in a minute; if it keeps happening, check this server's internet connection."},
 		{"server error", ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 500, Kind: ai.ProviderErrProvider, Detail: detail},
 			"OpenAI is having a problem right now. Try again in a few minutes."},
 		{"other status", ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 400, Kind: ai.ProviderErrProvider, Detail: detail},
-			"OpenAI did not accept the request (error 400). Check the engine settings in AI settings."},
-		// The server provides LibreTranslate, key and endpoint both: nothing
-		// for the user to fix in AI settings.
-		{"server-provided refusal", ai.ProviderError{Provider: mt.ProviderLibreTranslate, Status: 403, Kind: ai.ProviderErrProvider, Detail: detail},
-			"LibreTranslate, which this server provides, failed (error 403). If it keeps failing, tell your administrator."},
-		{"server-provided unreachable", ai.ProviderError{Provider: mt.ProviderLibreTranslate, Kind: ai.ProviderErrUnreachable},
-			"Could not reach LibreTranslate, which this server provides. If it keeps failing, tell your administrator."},
+			"OpenAI did not accept the request (error 400). Check the engine's settings and its key on Integrations."},
+		// The vendor refused the content: the reason code, never the text.
+		{"content refused", ai.ProviderError{Provider: ai.ProviderGemini, Status: 200, Kind: ai.ProviderErrBlocked, Code: "PROHIBITED_CONTENT"},
+			"Google Gemini refused this content (PROHIBITED_CONTENT). Change the engine's instruction or the source text, or use another engine."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

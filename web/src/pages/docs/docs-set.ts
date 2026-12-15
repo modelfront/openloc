@@ -15,7 +15,9 @@ export type DocsSet = {
   /** The root breadcrumb. */
   label: string
   /** Title of the set's home page. */
-  homeHeader: { title: string; subtitle: string }
+  homeHeader: { title: string; subtitle?: string }
+  /** Each section's summary shows on the home page and on the section's own page. */
+  sectionSummaries: boolean
   copy: {
     loadError: string
     pageNotFound: string
@@ -32,7 +34,8 @@ export const USER_DOCS_SET: DocsSet = {
   apiBase: USER_DOCS_API,
   routeBase: '/docs',
   label: 'Docs',
-  homeHeader: { title: 'Docs', subtitle: 'How OpenLoc works, one topic at a time.' },
+  homeHeader: { title: 'Docs' },
+  sectionSummaries: false,
   copy: {
     loadError: 'The docs could not be loaded. Try again in a moment.',
     pageNotFound: 'This docs page does not exist or is not available for your role.',
@@ -50,6 +53,7 @@ export const API_DOCS_SET: DocsSet = {
   routeBase: '/api-docs',
   label: 'API',
   homeHeader: { title: 'API', subtitle: 'Connect your own systems to OpenLoc with an access key.' },
+  sectionSummaries: true,
   copy: {
     loadError: 'The API docs could not be loaded. Try again in a moment.',
     pageNotFound: 'This guide does not exist.',

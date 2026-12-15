@@ -33,6 +33,7 @@ func (p JSONi18n) Parse(content []byte) ([]Segment, error) {
 			Text:     plain,
 			RichText: rich,
 			Position: len(segments),
+			StringID: s.key,
 		})
 	})
 	if err != nil {
@@ -185,6 +186,8 @@ func FormatFromFilename(name string) string {
 		return "xliff"
 	case strings.HasSuffix(lower, ".md"):
 		return "markdown"
+	case strings.HasSuffix(lower, ".mdx"):
+		return "mdx"
 	case strings.HasSuffix(lower, ".html"), strings.HasSuffix(lower, ".htm"):
 		return "html"
 	case strings.HasSuffix(lower, ".pdf"):
@@ -193,6 +196,10 @@ func FormatFromFilename(name string) string {
 		return "docx"
 	case strings.HasSuffix(lower, ".pptx"):
 		return "pptx"
+	case strings.HasSuffix(lower, ".idml"):
+		return "idml"
+	case strings.HasSuffix(lower, ".svg"):
+		return "svg"
 	case strings.HasSuffix(lower, ".strings"):
 		return "apple_strings"
 	case strings.HasSuffix(lower, ".xml"):
@@ -256,6 +263,8 @@ func GetParser(format string) (Parser, error) {
 		return sentenceSegmenter{inner: HTML{}, richExport: true}, nil
 	case "markdown":
 		return sentenceSegmenter{inner: Markdown{}}, nil
+	case "mdx":
+		return sentenceSegmenter{inner: MDX{}}, nil
 	case "apple_strings":
 		return AppleStrings{}, nil
 	case "android_xml":
@@ -268,6 +277,10 @@ func GetParser(format string) (Parser, error) {
 		return sentenceSegmenter{inner: TXT{}, richExport: true}, nil
 	case "pptx":
 		return PPTX{}, nil
+	case "idml":
+		return IDML{}, nil
+	case "svg":
+		return SVG{}, nil
 	case "docx":
 		return sentenceSegmenter{inner: DocxSidecar{BaseURL: SidecarURL}, richExport: true}, nil
 	case "pdf":

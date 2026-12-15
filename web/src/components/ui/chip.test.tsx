@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { Check } from 'lucide-react'
+import { expectTooltip } from '@/test/tooltip'
 import { Chip, ChipButton, chipVariants, chipTextClass, CHIP_PRESET_COLORS, type ChipAnyColor, type ChipColor } from './chip'
 
 const COLOR_CLASS: Record<ChipColor, string> = {
@@ -133,16 +134,17 @@ describe('Chip', () => {
     expect(cls).toContain('bg-rose-100')
   })
 
-  it('forwards arbitrary span props', () => {
+  it('forwards arbitrary span props, and shows its tooltip on hover', async () => {
     render(
-      <Chip color="blue" title="tooltip" data-band="soon" data-testid="c">
+      <Chip color="blue" tooltip="tooltip" data-band="soon" data-testid="c">
         Due in 3d
       </Chip>,
     )
     const el = screen.getByTestId('c')
-    expect(el).toHaveAttribute('title', 'tooltip')
     expect(el).toHaveAttribute('data-band', 'soon')
     expect(el).toHaveAttribute('data-slot', 'chip')
+    expect(el).not.toHaveAttribute('title')
+    await expectTooltip(el, 'tooltip')
   })
 })
 

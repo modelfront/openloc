@@ -15,6 +15,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func chartArgs(title, measure string) map[string]any {
@@ -175,7 +176,7 @@ func TestIntegrationMCPInsightsDashboardCharts(t *testing.T) {
 	if c := getCharts(); len(c) != 0 {
 		t.Errorf("deleted chart still on the dashboard: %+v", c)
 	}
-	rec := testutil.DoRequest(t, testutil.NewTestRouter(f.pool), http.MethodGet,
+	rec := testutil.DoRequest(t, apptest.NewTestRouter(f.pool), http.MethodGet,
 		"/api/dashboards/charts/"+itoa(created.ChartID)+"/data", nil, f.ownerA.ID, f.tenantA.ID)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("REST data of a deleted chart = %d, want 404", rec.Code)
@@ -193,7 +194,7 @@ func TestIntegrationMCPInsightsAttentionSummary(t *testing.T) {
 	ctx := context.Background()
 
 	overdueStep := testutil.SeedJobStep(t, f.q, f.projectA.SettingsProfileID, f.jobA.ID, &f.linguistA.ID)
-	if err := f.q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+	if _, err := f.q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 		ID: overdueStep, Deadline: pgtype.Timestamptz{Time: time.Now().Add(-48 * time.Hour), Valid: true},
 	}); err != nil {
 		t.Fatalf("set deadline: %v", err)
@@ -430,6 +431,7 @@ func TestIntegrationMCPInsightsNotificationsAreTheCallersOwn(t *testing.T) {
 // slice serialized as null is the usual way to break that.
 func TestIntegrationMCPInsightsResultsMatchSchemas(t *testing.T) {
 	f := newFixture(t)
+	seedWeightedJobA(t, f)
 	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
 	listed, err := s.ListTools(context.Background(), nil)
 	if err != nil {

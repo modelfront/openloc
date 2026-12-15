@@ -6,16 +6,27 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	// The organization's tick on the hosted papers. The first one is kept.
+	AcceptHostedPapers(ctx context.Context, arg AcceptHostedPapersParams) error
 	AcceptInvite(ctx context.Context, id int64) (Invite, error)
+	// The first acceptance is kept: a later one, also of a newer version,
+	// changes nothing.
+	AcceptStoreTerms(ctx context.Context, arg AcceptStoreTermsParams) error
 	// Takes or renews the hold. Succeeds when the row is free, expired, or already
 	// held by the same user (another of their tabs hands it over); otherwise the
 	// WHERE is false and no row comes back. acquired_at stays put on a renewal.
+	// @vendor_tenant_id is the vendor the holder acts for, if any.
 	AcquireHold(ctx context.Context, arg AcquireHoldParams) (AcquireHoldRow, error)
+	// Imports into one TM write their batches one at a time, so each one's
+	// duplicate check sees the entries the other has written. Held until the
+	// surrounding transaction ends.
+	AcquireTMImportLock(ctx context.Context, tmID int64) error
 	// Serialize concurrent SaveSegmentToTM
 	// calls for the same (tm_id, source_lang, target_lang, source_text) tuple
 	// so prev_entry_id resolution in UpsertTMPipelineEntry sees a stable view.
@@ -41,7 +52,66 @@ type Querier interface {
 	// Idempotent: "Ignore all" on a word two linguists both hit shouldn't 409.
 	// Adding a removed word brings its row back.
 	AddSpellcheckDictionaryWord(ctx context.Context, arg AddSpellcheckDictionaryWordParams) (SpellcheckDictionary, error)
+	// One model call's cost on the trial AI credit, in millionths of a dollar.
+	AddTrialAICreditSpent(ctx context.Context, arg AddTrialAICreditSpentParams) error
+	// The client approves the deadlines its vendors proposed for tasks among
+	// @ids (each becomes its task's deadline and the task is accepted) or rejects
+	// them (the deadlines stay and the tasks wait for the vendor's answer again).
+	// Tenant-scoped through the project: another tenant's task, or one with no
+	// open proposal, is untouched and not returned. Locks in id order, so two
+	// verdicts never deadlock. A task of an archived project is untouched too.
+	// vendor_deadline_moved: the new deadline moved the vendor's own due date
+	// back to it (the jsa_fit_vendor_deadline trigger), for the vendor's notice.
+	AnswerVendorDeadlines(ctx context.Context, arg AnswerVendorDeadlinesParams) ([]AnswerVendorDeadlinesRow, error)
+	// The vendor answers its tasks among @ids that wait for its answer:
+	// 'accepted' (a deadline it proposed is dropped), 'proposed' with
+	// proposed_deadline for the client to approve, or 'declined' with reason,
+	// which takes the task out of its queue and back to the client. Scoped by
+	// the vendor and its client; a task answered meanwhile is untouched. Returns
+	// what History and the client's notice name: whoever sent the task and the
+	// project's creator, each with whether they are still an active user with an
+	// enabled membership of the client.
+	AnswerVendorTasks(ctx context.Context, arg AnswerVendorTasksParams) ([]AnswerVendorTasksRow, error)
+	// Whether a write reaches an archived project: true when any of the named
+	// projects, or the project of any named file, job, translation or filtered
+	// view, is an
+	// archived live project of the tenant. An id outside the tenant reaches
+	// nothing here; the write's own lookup answers 404 for it.
+	AnyProjectArchived(ctx context.Context, arg AnyProjectArchivedParams) (bool, error)
+	// Internal: caller must have tenant-verified the job. A starting step approves
+	// or locks the segments its scope names: an unlocked row with text whose type
+	// (step_scope_type) is in lock_types is locked, else one in approve_types is
+	// approved. A lock approves as LockApproveTranslations does: an auto-approved
+	// or machine-approved row stays auto-approved, an approved row keeps its
+	// confirmed_via. A row the step itself approves records 'step', so it is not
+	// written to the TM: the step's approval is not a person's confirm, even of
+	// text a person wrote. Rows the scope names neither way are left as they are.
+	ApplyStepScopeAtStart(ctx context.Context, arg ApplyStepScopeAtStartParams) error
+	// Internal: the Store lets a waiting organization work (its company bought
+	// after its trial was refused, or its trial started after the sign-up), so it
+	// no longer waits for approval. 1 when it waited.
+	ApproveWaitingSharedTenant(ctx context.Context, id int64) (int64, error)
+	// Puts a person of the job's own org on the task; a vendor it was with loses it.
 	AssignStepToUser(ctx context.Context, arg AssignStepToUserParams) error
+	// Puts the task in a vendor's queue: the vendor assigns it to one of its
+	// people, so no person is set. sent_by is who sent it, told when the vendor
+	// declines or proposes another deadline. Only an open task: a done one keeps
+	// who did it, also when it was completed after the caller read it. Only a
+	// vendor that takes new work (not turned off, not on hold), also when that
+	// changed after the caller checked: the share lock waits for that change and
+	// then sees it.
+	AssignStepToVendor(ctx context.Context, arg AssignStepToVendorParams) (int64, error)
+	// Internal: the caller locked the ids through LockProjectTasks, which is
+	// tenant-scoped. AssignStepToUser for several tasks in one statement.
+	AssignStepsToUser(ctx context.Context, arg AssignStepsToUserParams) error
+	// Internal: the caller locked the ids through LockProjectTasks, which is
+	// tenant-scoped. AssignStepToVendor for several tasks in one statement, with
+	// the same sender and turned-off vendor rules.
+	AssignStepsToVendor(ctx context.Context, arg AssignStepsToVendorParams) (int64, error)
+	// Gives the vendor's open tasks among @ids to a member, or back to the queue
+	// with NULL. Giving a task to a member accepts it. Scoped by the vendor, so
+	// another vendor's task is untouched.
+	AssignVendorTasks(ctx context.Context, arg AssignVendorTasksParams) (int64, error)
 	// Gives a keyless row of the engine the key. Only rows still keyless and of the
 	// key's vendor change, so a stale request updates nothing.
 	AttachTokenToKeylessAIEngine(ctx context.Context, arg AttachTokenToKeylessAIEngineParams) (int64, error)
@@ -54,10 +124,25 @@ type Querier interface {
 	// a step assignment and returns its number. ai_review_all: the round's AI run
 	// reviews every translated, unlocked segment, people's text included.
 	BumpStepRound(ctx context.Context, arg BumpStepRoundParams) (int32, error)
+	// Internal: rows the index rejected.
+	BumpTMIndexOutboxAttempts(ctx context.Context, seqs []int64) error
+	// Internal: the tracker did not take the change; it is tried again next time.
+	BumpTrackerOutboxAttempts(ctx context.Context, id int64) (int32, error)
 	// Internal: caller must have tenant-verified the job. An AI verdict the
 	// step's last closed round produced still belongs to the step when it is
 	// reopened: the new round counts it as its own, not as an earlier step's.
 	CarryStepPredictions(ctx context.Context, assignmentID int64) error
+	// A file is claimed again after a run stopped while it was running; the
+	// attempts count stops a file that keeps crashing the worker.
+	ClaimAttachBatchFile(ctx context.Context, arg ClaimAttachBatchFileParams) (AttachBatchFile, error)
+	// Starts a sync: no row when the connection is gone or another sync holds a
+	// claim younger than @stale_minutes.
+	ClaimCMSConnectionSync(ctx context.Context, arg ClaimCMSConnectionSyncParams) (CmsConnection, error)
+	// Internal: the sync sweeper, across tenants. Moves each due connection's
+	// next_sync_at one interval ahead and returns it, so two sweepers never
+	// claim the same connection. A connection whose connector is no longer
+	// installed is not due.
+	ClaimDueCMSConnections(ctx context.Context, maxRows int32) ([]ClaimDueCMSConnectionsRow, error)
 	// Moves a failed job to queued for a Re-run of the automation that failed,
 	// without the failed run's progress counts.
 	// 0 rows = the job is not failed, or a concurrent Re-run claimed it first
@@ -66,8 +151,9 @@ type Querier interface {
 	// Internal: the inactivity sweep. Claims, and returns, the enabled vendor org
 	// memberships unused since @unused_since that have no warning yet and no live
 	// claim (one made after @claims_expire_before). A vendor org, or one whose
-	// client, is not approved is left alone: its people cannot use it, so signing
-	// in would not help them. The warning itself is set only once the email went
+	// client, is not approved, or that its client disabled, is left alone: its
+	// people cannot use it, so signing in would not help them. A vendor org or
+	// member on hold is left alone too: the absence is planned. The warning itself is set only once the email went
 	// out (MarkInactivityWarned); a claim whose email never did simply expires.
 	ClaimInactivityWarnings(ctx context.Context, arg ClaimInactivityWarningsParams) ([]ClaimInactivityWarningsRow, error)
 	// Atomic "not already running" guard + in_progress transition for the
@@ -88,18 +174,63 @@ type Querier interface {
 	// updated_at at least once per 30-segment chunk (the sync handlers' progress
 	// writer and the worker's makeProgressFunc), far inside 30 minutes.
 	ClaimJobPipeline(ctx context.Context, arg ClaimJobPipelineParams) (ClaimJobPipelineRow, error)
+	// Takes up to @max_rows due pending deliveries of one project and language,
+	// with the item each job's file came from, and leases them for
+	// @lease_seconds: a second delivery of the group finds nothing, and a push
+	// that dies is due again when the lease ends. Rows past @max_rows wait for
+	// the next sweep.
+	ClaimPendingCMSDeliveries(ctx context.Context, arg ClaimPendingCMSDeliveriesParams) ([]ClaimPendingCMSDeliveriesRow, error)
+	// The request's one ready notice: 1 for the caller that sends it, 0 when it
+	// was sent already or a send is still storing files in it.
+	ClaimPortalNotice(ctx context.Context, arg ClaimPortalNoticeParams) (int64, error)
+	// Internal: the caller read the task under LockJobForTaskEdit (tenant-scoped).
+	// A customer who reopens their own portal request's task becomes its
+	// assignee, so they may complete it. A task someone holds keeps them.
+	ClaimReopenedTask(ctx context.Context, arg ClaimReopenedTaskParams) error
+	// Takes one code attempt before the code is checked, in one step, so
+	// parallel requests cannot all pass a lock check: it counts as wrong until a
+	// right code resets the count (ResetTOTPFailures). From the fifth in a row,
+	// codes are refused for 15 minutes, doubling with each further one, at most
+	// a day (the exponent is capped so the interval never overflows). No
+	// row while locked. Answers the count this attempt made and the lock before
+	// it, for ReleaseTOTPAttempt.
+	ClaimTOTPAttempt(ctx context.Context, id int64) (ClaimTOTPAttemptRow, error)
+	// Records that a code for @step was accepted. No row when a code for this
+	// step or a later one was accepted already, so a code works only once.
+	ClaimTOTPStep(ctx context.Context, arg ClaimTOTPStepParams) (int64, error)
+	// The connection's endpoint changed, so what its keys' last calls said no
+	// longer holds.
+	ClearConnectionTokensRejected(ctx context.Context, arg ClearConnectionTokensRejectedParams) error
 	// Back to the format's built-in Default.
 	ClearFilterProfileDefault(ctx context.Context, arg ClearFilterProfileDefaultParams) error
 	// Takes a deleted profile off the tenant's projects: their uploads go back
 	// to the format's Default.
 	ClearFilterProfileFromProjects(ctx context.Context, arg ClearFilterProfileFromProjectsParams) (int64, error)
+	// A member leaves the org: no step of its workflow library names them as its
+	// default assignee.
+	ClearMemberLibraryDefaults(ctx context.Context, arg ClearMemberLibraryDefaultsParams) error
+	// A member leaves the org: no workflow step of its templates and projects
+	// names them as its default assignee.
+	ClearMemberStepDefaults(ctx context.Context, arg ClearMemberStepDefaultsParams) error
+	// Internal: tenantdelete's last step, once a person is erased or kept.
+	ClearPersonToErase(ctx context.Context, arg ClearPersonToEraseParams) error
 	// Takes a deleted profile off the tenant's projects: their next upload asks
 	// for another profile.
 	ClearSegmentationProfileFromProjects(ctx context.Context, arg ClearSegmentationProfileFromProjectsParams) (int64, error)
 	// Internal: as ListSettingsFilterProfiles. Back to the format's Default.
 	ClearSettingsFilterProfile(ctx context.Context, arg ClearSettingsFilterProfileParams) error
+	// Internal: caller must have tenant-verified the job (Reject). Takes the
+	// person off a task and keeps its vendor, whose queue then holds it.
+	ClearStepAssignee(ctx context.Context, id int64) error
 	// Internal: caller must have tenant-verified the job.
 	ClearStepEdited(ctx context.Context, jobID int64) error
+	// Internal: caller must have tenant-verified the job (Reject). Takes a task
+	// off a vendor its client turned off: it stays with the client, nobody on it.
+	ClearStepVendor(ctx context.Context, id int64) error
+	// Internal: a split task has no assignee of its own; its parts have.
+	ClearTaskAssignee(ctx context.Context, taskID int64) error
+	// Internal: a call with the key succeeded.
+	ClearTrackerRefusal(ctx context.Context) error
 	// Caller MUST check locked=false first — this query trusts the caller.
 	// A row a user other than @actor_id holds is not cleared: zero rows.
 	ClearTranslation(ctx context.Context, arg ClearTranslationParams) (Translation, error)
@@ -119,25 +250,48 @@ type Querier interface {
 	// (CountHeldClearableByProject counts those).
 	ClearTranslationsByProject(ctx context.Context, arg ClearTranslationsByProjectParams) ([]int64, error)
 	// Internal: caller must have tenant-verified the job. Before a step reopens,
-	// drops the AI verdict (and its QE score) of every unlocked segment where it
-	// no longer describes the segment as that step left it: the text changed
-	// since, or a later step's AI gave the verdict. A later AI step only scores
-	// segments without a verdict, so clearing it leaves what the step had.
+	// settles the AI verdict (and its QE score) of every unlocked segment where it
+	// no longer describes the segment as that step left it. Text changed since:
+	// the verdict goes. Same text, but a later step's AI gave the verdict (only a
+	// scope that sends scored or confirmed segments replaces one): the verdict
+	// the step's own round recorded comes back, else none. The score is not
+	// recorded and goes, so ai_sent_step_id goes too: a re-run of a step that
+	// sends scored or confirmed segments scores it again.
 	ClearUndoneVerdicts(ctx context.Context, assignmentID int64) error
+	// A client turned a vendor org off: no step of the client's projects and
+	// templates names it as its default vendor any more.
+	ClearVendorStepDefaults(ctx context.Context, arg ClearVendorStepDefaultsParams) (int64, error)
+	// The provider accepted this key. Writes only when a rejection is recorded,
+	// so a passing call costs one indexed read.
+	ClearVendorTokenRejected(ctx context.Context, arg ClearVendorTokenRejectedParams) error
+	// Internal: an initial task of a view has no assignee of its own; the
+	// created tasks have.
+	ClearViewMemberAssignees(ctx context.Context, taskIds []int64) error
+	// The send has stored its files.
+	ClosePortalSend(ctx context.Context, arg ClosePortalSendParams) error
+	// Internal: the sweep closes the sends of every tenant whose process died
+	// before it closed them, so their requests can tell their customers.
+	CloseStalePortalSends(ctx context.Context, staleBefore pgtype.Timestamptz) ([]CloseStalePortalSendsRow, error)
 	// Internal: caller must have tenant-verified the job. Records how the
 	// assignment's current round ends for every translation of the job. Upserts:
 	// a translation added mid-round, or a round opened before rounds were
 	// recorded, has no start row. For those the AI outcome counts as this round's
-	// only when the step runs AI.
+	// only when the step runs AI. A round that started with a verdict records the
+	// one it ends with only when its own AI wrote a different one
+	// (ai_sent_step_id): a score-only write leaves the verdict it started with.
 	CloseStepRound(ctx context.Context, arg CloseStepRoundParams) error
+	// Internal: member changes of a deleted org need no call. Org ids are never
+	// reused, and an org delete's own member deletes may be written after it.
+	CollapseTrackerOutbox(ctx context.Context) error
+	// Internal: a manager completes the whole split task: its open parts are
+	// completed with it.
+	CompleteOpenTaskParts(ctx context.Context, arg CompleteOpenTaskPartsParams) error
 	// Fills a draft's project.created with the configuration it is published with.
 	// The actor and the snapshots taken when the draft started (actor_name, via)
 	// stay; every other key is replaced, so a template dropped in the wizard does
 	// not linger.
 	CompleteProjectCreatedEvent(ctx context.Context, arg CompleteProjectCreatedEventParams) (int64, error)
 	CompleteStepAssignment(ctx context.Context, id int64) error
-	// Internal: callers load and lock the issue through a scoped query first.
-	ConfirmIssueFixed(ctx context.Context, id int64) (Issue, error)
 	// Internal: the caller resolved @ids from the tenant-scoped job.
 	// UpdateTranslationHuman for many rows of a bulk confirm (no editing time):
 	// each row is written only while its updated_at is still the one read and no
@@ -148,6 +302,21 @@ type Querier interface {
 	ConsumeOAuthCode(ctx context.Context, codeHash string) (ConsumeOAuthCodeRow, error)
 	// Internal: copies a template's choices onto a new project's settings row.
 	CopySettingsFilterProfiles(ctx context.Context, arg CopySettingsFilterProfilesParams) error
+	// A tag-only segment (source_text '', inline tags in source_rich_text) has
+	// no text to translate: its target is its source tags. Every untranslated,
+	// unlocked tag-only row of one job (file + language) gets them, as a draft
+	// with origin file_import and a file_import history row; the upload and
+	// pre-translation both call it (pipeline.CopyTagOnlyTargets). @ids narrows
+	// it to a selection; NULL = every row. A row a user other than @actor_id
+	// holds is left alone. @locked_segment_ids: the segments whose row the
+	// uploaded file locks. Internal: the caller resolved @file_id tenant-scoped.
+	CopyTagOnlyTargets(ctx context.Context, arg CopyTagOnlyTargetsParams) (int64, error)
+	// A duplicate starts with its source's label picks; both templates must be
+	// the tenant's.
+	CopyTemplateLabels(ctx context.Context, arg CopyTemplateLabelsParams) error
+	// A new test organization gets its organization's people with their roles;
+	// the memberships_mirror_test trigger keeps them the same after that.
+	CopyTestMemberships(ctx context.Context, arg CopyTestMembershipsParams) error
 	// Internal: keyed on prompt_id alone. Every caller resolves the prompt
 	// through the tenant-scoped GetAIPrompt/UpdateAIPrompt first.
 	// How many AI engine rows reference this (system) prompt. Used by HandleDelete
@@ -158,18 +327,33 @@ type Querier interface {
 	// routers for a QE+APE engine, MT routers for a translation engine. Used by
 	// HandleDelete to 409 instead of silently NULLing / cascading live routes.
 	CountAIRouterRefsForAIEngine(ctx context.Context, arg CountAIRouterRefsForAIEngineParams) (int32, error)
+	// Internal: caller resolved the file from a tenant-checked job. The rows of one
+	// target language an AI step run leaves out, per reason (ai_step_skip_reason)
+	// and scope type; the same arguments as ListPreTranslatedByFile.
+	CountAIStepSkipsByFile(ctx context.Context, arg CountAIStepSkipsByFileParams) ([]CountAIStepSkipsByFileRow, error)
 	// Counts job step assignments that reference a workflow step (to prevent deletion of active steps)
 	CountActiveAssignmentsForStep(ctx context.Context, workflowStepID int64) (int64, error)
-	// Counts ACTIVE admins/owners in the org (membership-based). Last-admin
-	// guard must not count deactivated users (otherwise demoting/deactivating the
-	// last truly-active admin would be silently allowed).
+	// What the ordering of assign candidates reads beyond their limits.
+	// How many jobs each of the people @user_ids works on now in the projects of
+	// @tenant_id: the job's current step is theirs and in progress. Without
+	// @vendor_tenant_id, only the client's own tasks: a task a vendor org holds
+	// says who the vendor chose, which the client never learns. With it, only the
+	// tasks that vendor org holds. A person with none has no row.
+	CountActiveJobsByAssignee(ctx context.Context, arg CountActiveJobsByAssigneeParams) ([]CountActiveJobsByAssigneeRow, error)
+	// Counts the org's active admins/owners with an enabled membership. The
+	// last-admin guard counts neither deactivated users nor disabled members:
+	// either would let the last admin who can act be demoted or removed.
 	CountAdminsInTenant(ctx context.Context, tenantID int64) (int64, error)
+	// Open threads per translation, as the viewer reads them: a first comment
+	// that is not resolved and is still shown. Replies, resolved threads and
+	// another organization's internal threads are not counted.
 	CountCommentsByFile(ctx context.Context, arg CountCommentsByFileParams) ([]CountCommentsByFileRow, error)
 	// Live terms only — drives the "soft-delete the concept too" decision.
 	CountConceptTermsInLang(ctx context.Context, arg CountConceptTermsInLangParams) (int64, error)
 	CountConcepts(ctx context.Context, arg CountConceptsParams) (int64, error)
-	// Open comments per translation of the scope, for the grid's comment marks.
-	// Translations without a comment are left out.
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
+	// Open threads per translation of the scope, for the grid's comment marks:
+	// counted as CountCommentsByFile does. Translations without one are left out.
 	CountEditorComments(ctx context.Context, arg CountEditorCommentsParams) ([]CountEditorCommentsRow, error)
 	CountFilesByProject(ctx context.Context, projectID int64) (int64, error)
 	// How many live projects and templates of the tenant name a profile.
@@ -192,6 +376,9 @@ type Querier interface {
 	// Vendor access gate for a set of jobs: how many of @job_ids have a step
 	// assigned to the user. Every job is assigned when it equals their number.
 	// Internal: the caller resolved @job_ids tenant-scoped (editor.ResolveScope).
+	// An acting vendor member reaches only their vendor's open, accepted task
+	// they have not handed in, its admin or project manager any of them (a write only the job's current
+	// step); an in-house linguist never a vendor's.
 	CountJobsAssignedToUser(ctx context.Context, arg CountJobsAssignedToUserParams) (int32, error)
 	// Job count per file for a page of files the caller has tenant-checked.
 	CountJobsByFiles(ctx context.Context, fileIds []int64) ([]CountJobsByFilesRow, error)
@@ -203,6 +390,10 @@ type Querier interface {
 	CountMTRouterRefsForAIEngine(ctx context.Context, arg CountMTRouterRefsForAIEngineParams) (int32, error)
 	// Live MT routers referencing a classic engine, as default or in a rule.
 	CountMTRouterRefsForMTEngine(ctx context.Context, arg CountMTRouterRefsForMTEngineParams) (int32, error)
+	// How many conflicts of the tenant's TM wait for a decision.
+	CountOpenTMImportConflicts(ctx context.Context, arg CountOpenTMImportConflictsParams) (int64, error)
+	// Internal: how many parts of the task are still open.
+	CountOpenTaskParts(ctx context.Context, taskID int64) (int32, error)
 	// How many people would lose pinned charts if the shared dashboards went:
 	// what the reset dialog warns about.
 	CountPinnedUsersOfSharedDashboards(ctx context.Context, tenantID int64) (int64, error)
@@ -216,16 +407,18 @@ type Querier interface {
 	// Used by frontend to warn before delete: "X projects reference this customer."
 	// Tenant-scoped via projects.tenant_id (defense in depth).
 	CountProjectsForCustomer(ctx context.Context, arg CountProjectsForCustomerParams) (int64, error)
-	// How many projects carry one of this label's live values.
+	// How many projects carry one of this label's live values, a project in Trash
+	// included.
 	CountProjectsForLabel(ctx context.Context, arg CountProjectsForLabelParams) (int64, error)
-	// Feeds the "N projects use this value" warning before a value is deleted.
+	// Feeds the "N projects use this value" warning before a value is deleted, a
+	// project in Trash included.
 	CountProjectsForLabelValue(ctx context.Context, arg CountProjectsForLabelValueParams) (int64, error)
 	// Projects created from a template. They copied its configuration, so an edit
 	// or delete of the template does not change them.
 	CountProjectsFromTemplate(ctx context.Context, arg CountProjectsFromTemplateParams) (int64, error)
 	// The unlocked same-source siblings PropagateTranslation sees: `targets` it
 	// would write, and `held` it skips because a user other than @actor_id holds
-	// them.
+	// them. Siblings outside the open parts of @part_actor are not counted.
 	CountPropagationTargets(ctx context.Context, arg CountPropagationTargetsParams) (CountPropagationTargetsRow, error)
 	// Internal: caller must have tenant-verified the job (GetJobTenant).
 	// Ignored findings leave their severity bucket and land in 'ignored', so the
@@ -236,6 +429,17 @@ type Querier interface {
 	CountQAProfileReferences(ctx context.Context, qaProfileID *int64) (int32, error)
 	// Internal: caller must have tenant-verified the profile (GetQAProfile).
 	CountQARegexRules(ctx context.Context, profileID int64) (int64, error)
+	// Internal: the Store report — active users with an active membership in
+	// an approved organization other than the demo one, and the number of their
+	// different email domains (never the domains); each in total and added that
+	// day. A domain is added on the day its first such user was created.
+	CountReportUsers(ctx context.Context, arg CountReportUsersParams) (CountReportUsersRow, error)
+	// Internal: the caller locked the project tenant-scoped. The jobs of the
+	// project whose automation is queued or running, by the running predicate of
+	// ClaimJobPipeline; a run untouched for 30 minutes belongs to a dead pod and
+	// does not count. A queued run let through here does not start: StartJobRun
+	// refuses a job of an archived project.
+	CountRunningProjectJobs(ctx context.Context, projectID int64) (int32, error)
 	// How many live projects and templates of the tenant name a profile.
 	CountSegmentationProfileUses(ctx context.Context, arg CountSegmentationProfileUsesParams) (CountSegmentationProfileUsesRow, error)
 	// What a reset would destroy, so the confirmation can name a number instead of
@@ -245,7 +449,19 @@ type Querier interface {
 	// profile snapshots (project and template settings). HandleDelete refuses
 	// with 409 instead of silently NULLing them.
 	CountStepRefsForAIRouter(ctx context.Context, arg CountStepRefsForAIRouterParams) (int32, error)
+	// Internal: a count across every tenant, for the operators' metrics; no row
+	// leaves this query. A job is stuck when its pipeline is queued or running
+	// (the predicate of pipeline.IsPipelineRunning) and the row has not changed
+	// for an hour: a live run bumps updated_at at least once per 30-segment
+	// chunk. Jobs of deleted projects are left out, since nobody waits on them.
+	CountStuckJobs(ctx context.Context) (int64, error)
+	// @status NULL counts every entry; the size of a TM is its confirmed entries.
+	// The pending count names its status literally so idx_tm_pending serves it,
+	// and the confirmed count is every entry less the pending ones: neither
+	// tests the status of each row. Only the counts the branch reads run.
 	CountTMEntries(ctx context.Context, arg CountTMEntriesParams) (int64, error)
+	// Internal: the consistency check's side of Postgres.
+	CountTMEntriesPerTM(ctx context.Context) ([]CountTMEntriesPerTMRow, error)
 	// @pattern is a Postgres regex built by the service (entry_search.go); plain
 	// text arrives escaped, so every search mode is one regex test per field.
 	CountTMEntriesSearch(ctx context.Context, arg CountTMEntriesSearchParams) (int64, error)
@@ -253,6 +469,9 @@ type Querier interface {
 	// occurrences of @find in the searched fields (case-folded with lower() when
 	// not @case_sensitive).
 	CountTMFRMatches(ctx context.Context, arg CountTMFRMatchesParams) (CountTMFRMatchesRow, error)
+	// Internal: rows of these TMs queued up to through_seq and not parked. Callers
+	// pass TM ids they resolved tenant-scoped.
+	CountTMIndexOutboxPending(ctx context.Context, arg CountTMIndexOutboxPendingParams) (int64, error)
 	// The edit guard's count: who would be surprised if this profile changed.
 	// A draft project is the New Project form saved as a row,
 	// so a profile created from that form is followed by the form itself — nobody
@@ -261,13 +480,21 @@ type Querier interface {
 	// drafts: the FK is ON DELETE RESTRICT, so a draft must keep blocking it or a
 	// clean 409 becomes a 500.
 	CountTMProfileFollowers(ctx context.Context, arg CountTMProfileFollowersParams) (CountTMProfileFollowersRow, error)
-	// How many projects and templates follow this profile. The delete handler
-	// refuses (409) while either count is non-zero; the FK is ON DELETE RESTRICT
-	// as a backstop. Tenant-scoped through settings_profiles.tenant_id.
+	// How many projects and templates follow this profile, a project in Trash
+	// included. The delete handler refuses (409) while either count is non-zero;
+	// the FK is ON DELETE RESTRICT as a backstop. Tenant-scoped through
+	// settings_profiles.tenant_id.
 	CountTMProfileUsage(ctx context.Context, arg CountTMProfileUsageParams) (CountTMProfileUsageRow, error)
 	// Count how many settings TM assignments reference this TM collection.
 	// Used to warn before deletion.
 	CountTMReferences(ctx context.Context, tmID int64) (int32, error)
+	// Internal: counts the confirmed segments of each created task in one joined
+	// task, and stores the absolute counts (the build, then the recounts once
+	// the view is ready); the translations triggers keep them in between. A
+	// position with no row is in the view's rest task.
+	CountTaskViewMemberProgress(ctx context.Context, taskID int64) error
+	// Internal: the copies a view still keeps.
+	CountTaskViewSnapshots(ctx context.Context, viewID int64) (int32, error)
 	// The browser is concept-centric, so a base's headline count is its number of
 	// live concepts (not target-language terms of the transitional default pair,
 	// which is 0 for a multilingual base with no term in that language).
@@ -278,7 +505,38 @@ type Querier interface {
 	// Delete guard: tokens FK to the connection ON DELETE RESTRICT, so a clean 409
 	// beats an opaque 500.
 	CountTokensForConnection(ctx context.Context, connectionID int64) (int32, error)
+	// Internal: the parked removals and org deletes, for the metrics.
+	CountTrackerOutboxParked(ctx context.Context, parkedAfter int32) (int64, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
+	// Internal: caller must have tenant-verified the job (GetJobTenant).
+	// How many of the job's rows @scope leaves out.
+	CountTranslationsOutOfQAScope(ctx context.Context, arg CountTranslationsOutOfQAScopeParams) (int32, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
+	CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int64, error)
+	// The acting-vendor gate: how many distinct jobs of the vendor's client the
+	// member holds an open, accepted task of for this vendor (its admins and project
+	// managers: any open task of the vendor; a member's own never once they
+	// handed it in), among those the request names. A
+	// write needs the task to be the job's current step. Each filter is
+	// optional; the caller compares the count with what it asked for.
+	CountVendorGrantJobs(ctx context.Context, arg CountVendorGrantJobsParams) (int32, error)
+	// The open internal threads @vendor_tenant_id has on each of @job_ids, the
+	// ones a delivery may share: what ShareVendorThreadsOfJob would share. Scoped
+	// to the vendor's client; a job with none is left out. Starts from the
+	// vendor's open internal threads, which are few, not from the jobs' segments.
+	CountVendorInternalThreads(ctx context.Context, arg CountVendorInternalThreadsParams) ([]CountVendorInternalThreadsRow, error)
+	// How many of the vendor's tasks wait for delivery: handed in, still in
+	// progress at the client.
+	CountVendorReadyTasks(ctx context.Context, arg CountVendorReadyTasksParams) (int32, error)
+	// How many of the vendor's tasks a later step sent back and nobody holds:
+	// they wait for an admin or project manager to pass them on.
+	CountVendorReturnedTasks(ctx context.Context, arg CountVendorReturnedTasksParams) (int32, error)
+	// Internal: the caller just created these jobs in its own tenant. How many of
+	// their tasks each vendor received, for the vendor's notice.
+	CountVendorTasksForJobs(ctx context.Context, jobIds []int64) ([]CountVendorTasksForJobsRow, error)
+	// How many of the vendor's open tasks wait for its answer: sent, not yet
+	// accepted, declined or proposed another deadline for.
+	CountVendorUnansweredTasks(ctx context.Context, arg CountVendorUnansweredTasksParams) (int32, error)
 	// AI/system-authored comment (user_id NULL) — written by the QE+APE step for
 	// the LLM's `comment` output field.
 	CreateAIComment(ctx context.Context, arg CreateAICommentParams) (SegmentComment, error)
@@ -289,6 +547,8 @@ type Querier interface {
 	// carries a live AI comment with exactly this wording. A comment-only review
 	// runs over the same segments on every re-run, so without the check each run
 	// would repeat the remarks of the last. Returns 0 when it was a duplicate.
+	// A remark the system resolved when its translation was cleared is about the
+	// old text, so it does not count; one a person resolved does, and stays settled.
 	CreateAICommentUnlessDuplicate(ctx context.Context, arg CreateAICommentUnlessDuplicateParams) (int64, error)
 	CreateAIConnection(ctx context.Context, arg CreateAIConnectionParams) (AiConnection, error)
 	CreateAIEngine(ctx context.Context, arg CreateAIEngineParams) (AiEngine, error)
@@ -300,7 +560,8 @@ type Querier interface {
 	CreateAIEngineRow(ctx context.Context, arg CreateAIEngineRowParams) (AiEngineRow, error)
 	// segment_context is text[] NOT NULL; COALESCE so a caller that leaves it nil
 	// gets the empty set rather than a not-null violation (same shape as the
-	// settings jsonb on ai_engine_rows).
+	// settings jsonb on ai_engine_rows). The document-context columns fall back
+	// to the column defaults the same way.
 	CreateAIPrompt(ctx context.Context, arg CreateAIPromptParams) (AiPrompt, error)
 	// Internal: keyed on prompt_id alone. Every caller resolves the prompt
 	// through the tenant-scoped GetAIPrompt/UpdateAIPrompt first.
@@ -315,57 +576,51 @@ type Querier interface {
 	// self-serve signups.
 	// A taken slug returns no row, as in CreatePendingTenant.
 	CreateApprovedTenant(ctx context.Context, arg CreateApprovedTenantParams) (Tenant, error)
+	CreateAttachBatch(ctx context.Context, arg CreateAttachBatchParams) (AttachBatch, error)
+	CreateAttachBatchFile(ctx context.Context, arg CreateAttachBatchFileParams) (AttachBatchFile, error)
 	// One bell-only notification for each of several users of one tenant, in one
 	// insert (an issue resolved, for every manager of its org).
 	CreateBellNotifications(ctx context.Context, arg CreateBellNotificationsParams) error
+	CreateCMSConnection(ctx context.Context, arg CreateCMSConnectionParams) (CmsConnection, error)
+	CreateCMSFile(ctx context.Context, arg CreateCMSFileParams) error
+	CreateCMSRun(ctx context.Context, arg CreateCMSRunParams) (CmsRun, error)
 	// Chat. Every query is tenant-scoped: conversations carry tenant_id
 	// directly; messages join through their conversation.
 	CreateChatConversation(ctx context.Context, arg CreateChatConversationParams) (ChatConversation, error)
+	// @vendor_tenant_id is the vendor the author acts for, if any. A reply names
+	// the first comment of its thread (@parent_id), which must be on the same
+	// translation, still shown and one the author may read; else nothing is
+	// inserted (pgx.ErrNoRows). A reply reopens a resolved thread.
+	// A thread a vendor's member starts is internal to the vendor unless @shared.
+	// A vendor member's reply with @vendor_only is read by that vendor alone, in
+	// a thread others read too; it does not reopen the thread, so nobody sees a
+	// thread reopen for a reply they cannot read.
 	CreateComment(ctx context.Context, arg CreateCommentParams) (SegmentComment, error)
 	CreateCustomer(ctx context.Context, arg CreateCustomerParams) (Customer, error)
 	// owner_id NULL creates a shared dashboard; non-NULL a personal one. Appended
 	// to the end of ITS side, like a chart on a dashboard: left at 0 it would sort
 	// by name among the never-dragged ones, so the built-in set would come out
-	// alphabetical ("AI" before "Overview") instead of in its declared order.
+	// alphabetical ("AI" before "Volume") instead of in its declared order.
 	CreateDashboard(ctx context.Context, arg CreateDashboardParams) (CreateDashboardRow, error)
 	CreateDashboardChart(ctx context.Context, arg CreateDashboardChartParams) (CreateDashboardChartRow, error)
 	// Internal: the demo tenant has no domain and no open registration, so nobody
 	// joins it by signing up; it is entered, never joined.
 	CreateDemoTenant(ctx context.Context, arg CreateDemoTenantParams) (Tenant, error)
+	CreateEmailChangeToken(ctx context.Context, arg CreateEmailChangeTokenParams) (EmailChangeToken, error)
 	// inline_html is nil-keeps-default (on): a struct literal that omits it must
 	// not parse a file as plain text. xlsx_layout is NULL for every file but an
-	// Excel workbook the uploader laid out (parser.XLSXLayout). segmentation is
+	// Excel workbook the uploader laid out (parser.XLSXLayout). xml_limit is NULL
+	// for every file but a generic XML file whose uploader said where its
+	// character limit is stored (parser.XMLLimit). segmentation is
 	// the rule set the file was split with (segmentation.Snapshot); NULL means
 	// the conservative built-in set. filter_profile is the filter profile the
 	// file was imported with (filterprofile.Snapshot); NULL for a format without
-	// filter profiles.
+	// filter profiles. count_numbers_as_words is the word-count choice the file
+	// was counted with (wordcount.Options); nil keeps the default (on).
+	// size_bytes is the uploaded file's size; nil is 0.
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateFilterProfile(ctx context.Context, arg CreateFilterProfileParams) (int64, error)
 	CreateInvite(ctx context.Context, arg CreateInviteParams) (Invite, error)
-	// Issues a user reports to the platform operators, and their conversation.
-	// Member queries are scoped by tenant_id, and by reporter_id unless
-	// @all_members (the viewer is a manager, who sees the whole org's issues).
-	// They never read internal entries or their files. reporter_role is the
-	// reporter's role in the issue's org now, empty once they have left it: who
-	// may delete the issue depends on it. Operator queries read across tenants
-	// and run only behind RequirePlatformAdmin.
-	//
-	// Every list and get query returns the same columns: the issue, its org, the
-	// reporter, the assignee's name, the original of a duplicate (its id and
-	// status always; for a member, its title only when they may open it, which
-	// duplicate_visible tells), and the reporter's role.
-	// Operator queries leave out the issues of an organization being closed
-	// (status 'deleting'): its data is deleted in the background, and nobody
-	// should act on it or notify it meanwhile.
-	CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue, error)
-	// Internal: callers load the issue through a scoped or operator query first.
-	CreateIssueAttachment(ctx context.Context, arg CreateIssueAttachmentParams) (IssueAttachment, error)
-	// Internal: only Service.Create, with the id of the issue it inserted for the
-	// member's org in the same transaction. What the browser captured with it:
-	// the action trail and the watch-mode recording.
-	CreateIssueCapture(ctx context.Context, arg CreateIssueCaptureParams) error
-	// Internal: callers load the issue through a scoped or operator query first.
-	CreateIssueComment(ctx context.Context, arg CreateIssueCommentParams) (IssueComment, error)
 	CreateJob(ctx context.Context, arg CreateJobParams) (Job, error)
 	// ============================================================
 	// Job Step Assignments
@@ -388,6 +643,10 @@ type Querier interface {
 	// every login for invite/domain auto-join paths — ON CONFLICT keeps the
 	// existing role rather than overwriting it.
 	CreateMembership(ctx context.Context, arg CreateMembershipParams) error
+	// CreateMembership for a person who joins by an invitation ('invite') or
+	// through the org's email domain ('domain'): a new membership records which,
+	// an existing one is left as it is.
+	CreateMembershipVia(ctx context.Context, arg CreateMembershipViaParams) error
 	// ============================================================
 	// Notifications
 	// ============================================================
@@ -396,7 +655,17 @@ type Querier interface {
 	// stored hashed; every lookup is by hash. Tenant scoping on the connections
 	// listing is direct (user_id + tenant_id are columns).
 	CreateOAuthClient(ctx context.Context, arg CreateOAuthClientParams) (OauthClient, error)
-	CreateOAuthCode(ctx context.Context, arg CreateOAuthCodeParams) error
+	// Stores a code unless the user's password or email changed after the
+	// approving session began (granted_at: that session's issue time, whole
+	// seconds, on the same clock as password_changed_at and email_changed_at). The
+	// row lock makes a password reset or an email change in progress finish first.
+	// 0 rows: the session is older than the change.
+	CreateOAuthCode(ctx context.Context, arg CreateOAuthCodeParams) (int64, error)
+	// Mints a pair unless the user's password or email changed after the grant
+	// began (granted_at: the approving session's issue time, carried by the code
+	// and by every pair of the family). The row lock makes a password reset or an
+	// email change in progress finish first, so its revoke and this insert cannot
+	// pass each other. No row: the grant is older than the change.
 	CreateOAuthToken(ctx context.Context, arg CreateOAuthTokenParams) (CreateOAuthTokenRow, error)
 	// token_hash = SHA-256 hex of the raw token (PAT pattern); plaintext is emailed
 	// once and never stored.
@@ -413,8 +682,9 @@ type Querier interface {
 	// can't elide columns from an INSERT, so we list them all explicitly.
 	// deadline is nullable and settable at create: whoever can create a project
 	// can set its initial deadline; modifying it later is admin-only via
-	// UpdateProjectMetadata. client + domain are free-text taxonomy labels.
+	// UpdateProjectMetadata.
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
+	// A NULL scope is the default one, everything.
 	CreateQAProfile(ctx context.Context, arg CreateQAProfileParams) (QaProfile, error)
 	// Internal: caller must have tenant-verified the profile (GetQAProfile).
 	CreateQARegexRule(ctx context.Context, arg CreateQARegexRuleParams) (QaRule, error)
@@ -424,7 +694,7 @@ type Querier interface {
 	// Settings Profile CRUD
 	// ============================================================
 	// Penalties, auto_complete and linguist_terms are deliberately absent: they take
-	// the column defaults (1% / 1% / on / pending). Adding them as params would make every existing
+	// the column defaults (1% / 1% / 5% / on / pending). Adding them as params would make every existing
 	// struct-literal caller pass a silent zero value — 0 means "locales are
 	// equivalent" (new projects would start auto-confirming sublanguage variants)
 	// and false would switch auto-completion off. Callers that need non-defaults
@@ -434,7 +704,11 @@ type Querier interface {
 	CreateSettingsTermAssignment(ctx context.Context, arg CreateSettingsTermAssignmentParams) (SettingsTerminologyAssignment, error)
 	// step_type defaults from the router when the caller leaves it empty (no
 	// router → human, router → hybrid). Library-backed writers always pass it.
+	// An empty language_scope is 'all': the step runs for every target language.
+	// A NULL scope (a writer with no library definition behind it) takes the
+	// default for its type and place (the step_scope_fill trigger).
 	CreateSettingsWorkflowStep(ctx context.Context, arg CreateSettingsWorkflowStepParams) (WorkflowStep, error)
+	// The caller always passes the scope (stepdef.Create).
 	CreateStepDefinition(ctx context.Context, arg CreateStepDefinitionParams) (StepDefinition, error)
 	// TM Collection CRUD
 	CreateTMCollection(ctx context.Context, arg CreateTMCollectionParams) (TmCollection, error)
@@ -451,7 +725,12 @@ type Querier interface {
 	// ============================================================
 	// Concept + Term writes (backing the concept browser CRUD + TBX/CSV import).
 	// ============================================================
+	// @vendor_tenant_id, on every concept and term write, is the vendor the writer
+	// acts for, if any: the client's termbase then names the vendor org, never
+	// the person.
 	CreateTermConcept(ctx context.Context, arg CreateTermConceptParams) (TermConcept, error)
+	// A taken slug returns no row, as in CreateApprovedTenant.
+	CreateTestTenant(ctx context.Context, arg CreateTestTenantParams) (Tenant, error)
 	CreateTranslation(ctx context.Context, arg CreateTranslationParams) (Translation, error)
 	// Sets active_text + origin directly. Used by test fixtures + integration
 	// setup.
@@ -467,6 +746,13 @@ type Querier interface {
 	// A taken slug returns no row, as in CreatePendingTenant.
 	CreateVendorTenant(ctx context.Context, arg CreateVendorTenantParams) (Tenant, error)
 	CreateVendorToken(ctx context.Context, arg CreateVendorTokenParams) (AiVendorToken, error)
+	// Internal: the jobs come from ListJobsForSettingsProfile and the steps from
+	// ListSettingsWorkflowSteps for a tenant-verified profile. Waiting tasks for
+	// many jobs in one statement, so a workflow edit on a project with many jobs
+	// is one round trip: row i is job @job_ids[i] on step @workflow_step_ids[i].
+	// 0 in @assigned_to or @vendor_tenant_ids means nobody. The arrays have one
+	// length, so the unnest calls walk them side by side.
+	CreateWaitingJobStepAssignments(ctx context.Context, arg CreateWaitingJobStepAssignmentsParams) error
 	CreateWorkflow(ctx context.Context, arg CreateWorkflowParams) (Workflow, error)
 	CreateWorkflowDefinitionStep(ctx context.Context, arg CreateWorkflowDefinitionStepParams) (WorkflowDefinitionStep, error)
 	// Internal: bare workflow_step_id, same provenance as the delete above.
@@ -487,8 +773,15 @@ type Querier interface {
 	// `user_id IS NULL` is the AI marker, and the reason this is not a blanket
 	// delete: a person's comment is about the SEGMENT and outlives any one
 	// translation of it. Removing it would destroy their work with no undo.
+	// For the same reason an AI remark people replied to stays, resolved by the
+	// system (resolved_by NULL, also when a person had resolved it): deleting it
+	// would cascade to their replies, and it is about text that is gone.
+	// AI comments are always the first comment of a thread.
 	DeleteAICommentsForTranslations(ctx context.Context, translationIds []int64) error
 	DeleteAIConnection(ctx context.Context, arg DeleteAIConnectionParams) error
+	// Internal: the connection is tenant-checked by the caller. Deployments are
+	// replaced as a set inside the connection's save transaction.
+	DeleteAIDeploymentsForConnection(ctx context.Context, connectionID int64) error
 	DeleteAIEngineRows(ctx context.Context, engineID int64) error
 	DeleteAIPrompt(ctx context.Context, arg DeleteAIPromptParams) error
 	// Internal: keyed on prompt_id alone. Every caller resolves the prompt
@@ -502,11 +795,21 @@ type Querier interface {
 	DeleteAIVendor(ctx context.Context, arg DeleteAIVendorParams) error
 	// Soft delete. The job_analysis breakdown rows stay with
 	// the tombstoned analysis. Returns 0 when there is no live analysis to delete.
+	// Scoped like GetAnalysis: the client deletes any, a vendor its own.
 	DeleteAnalysis(ctx context.Context, arg DeleteAnalysisParams) (int64, error)
-	DeleteAnalysisWeights(ctx context.Context, tenantID int64) error
+	// Internal: disconnecting drops the credentials (a credential row, so a hard delete).
+	DeleteAppStoreConnection(ctx context.Context) error
+	DeleteCMSConnection(ctx context.Context, arg DeleteCMSConnectionParams) (int64, error)
 	DeleteChatConversation(ctx context.Context, arg DeleteChatConversationParams) (int64, error)
 	// Internal: platform sweep across tenants. Called after the blobs are gone.
 	DeleteChatUploadBlobPurges(ctx context.Context, storageKeys []string) error
+	// Internal: the pending sweep. Up to @lim pending entries of completed
+	// projects, in every tenant: what a completion left (a large project, or a
+	// cleanup that failed). The project is the entry's own, so no tenant mixes.
+	DeleteCompletedProjectPendingTMBatch(ctx context.Context, lim int32) (int64, error)
+	// A new request, or the change itself, ends every earlier link: one live
+	// link per user at most.
+	DeleteEmailChangeTokensForUser(ctx context.Context, userID int64) error
 	// Assistant upload purge. A platform sweep, so these are
 	// not tenant-scoped; the chat_uploads delete trigger queues each blob key.
 	// Internal: platform sweep across tenants. Deletes one batch of expired rows.
@@ -518,11 +821,12 @@ type Querier interface {
 	DeleteFile(ctx context.Context, id int64) error
 	// Tenant-scoped delete: only if file belongs to caller's tenant.
 	DeleteFileTenant(ctx context.Context, arg DeleteFileTenantParams) error
+	// Internal: attachbatch sweep. Progress rows are kept 30 days after the batch
+	// ends; nothing in the UI or the MCP server deletes them.
+	DeleteFinishedAttachBatches(ctx context.Context) (int64, error)
+	// Internal: the join's own history entry, which its undo takes back.
+	DeleteHistoryEntry(ctx context.Context, id int64) error
 	DeleteInvite(ctx context.Context, arg DeleteInviteParams) error
-	// Internal: platform sweep across tenants. Called after the files are gone.
-	DeleteIssueAttachmentBlobPurges(ctx context.Context, storageKeys []string) error
-	// Internal: platform sweep across tenants. Called once the card is blanked.
-	DeleteIssueSlackBlank(ctx context.Context, issueID int64) error
 	DeleteJob(ctx context.Context, id int64) error
 	// Internal: the segments a split or join made for one file + target language.
 	// The job delete runs it after resolving the job with GetJobTenant and after
@@ -547,9 +851,19 @@ type Querier interface {
 	DeleteLanguageSegments(ctx context.Context, ids []int64) error
 	// Internal: rules are replaced wholesale on every router save.
 	DeleteMTRouterRules(ctx context.Context, routerID int64) error
+	// Clears a person's domain limits in one org, before a replace.
+	DeleteMemberDomainLimits(ctx context.Context, arg DeleteMemberDomainLimitsParams) error
+	// Clears a person's step limits in one org, before a replace.
+	DeleteMemberStepLimits(ctx context.Context, arg DeleteMemberStepLimitsParams) error
 	// Remove a user from ONE org (per-org "remove member"), leaving the global
 	// identity and any other memberships intact.
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) error
+	// Internal: cleanup. A decided conflict goes with its import's report, when
+	// the import leaves the TM's latest 10. A conflict that waits stays.
+	DeleteOldResolvedTMImportConflicts(ctx context.Context, tmID int64) error
+	// Internal: cleanup. A TM keeps the reports of the imports ListTMImports
+	// shows; the units of older imports go when a new import starts.
+	DeleteOldTMImportUnits(ctx context.Context, tmID int64) error
 	// A new forgot-password request invalidates any earlier links and bounds row
 	// growth to one live token per user.
 	DeletePasswordResetTokensForUser(ctx context.Context, userID int64) error
@@ -559,6 +873,7 @@ type Querier interface {
 	// A pinned dashboard's references, removed before it is, so each chart can be
 	// pinned again elsewhere.
 	DeletePinnedChartsOfPinned(ctx context.Context, arg DeletePinnedChartsOfPinnedParams) error
+	DeletePortalOrgSetups(ctx context.Context, tenantID int64) error
 	// Internal: tenantdelete. One file of the project, with its segments,
 	// translations and their history by cascade. The caller took the project
 	// from ListTenantProjectIDsPage of the tenant being deleted.
@@ -570,11 +885,17 @@ type Querier interface {
 	// Unsets a deleted value on every project of the tenant that picked it. Link
 	// rows, so a hard delete.
 	DeleteProjectLabelsForValue(ctx context.Context, arg DeleteProjectLabelsForValueParams) error
+	// Up to @lim of the project's pending entries in the tenant's TMs, deleted
+	// when the project completes. Pending entries are working copies: what lasts
+	// is the confirmed entry that job completion writes.
+	DeleteProjectPendingTMBatch(ctx context.Context, arg DeleteProjectPendingTMBatchParams) (int64, error)
 	// A rule is a child row of its profile, so it is deleted outright.
 	DeleteQARegexRule(ctx context.Context, arg DeleteQARegexRuleParams) (int64, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// Internal: caller must have tenant-verified the job (GetJobTenant).
 	// Only for the "no enabled rules" path: with no rules there are no findings,
-	// so there is no ignore state worth preserving.
+	// so there is no ignore state worth preserving. Rows outside @scope were not
+	// part of the run and keep theirs.
 	DeleteQAResultsForJob(ctx context.Context, arg DeleteQAResultsForJobParams) error
 	// Internal: caller must have tenant-verified the translations (the clear
 	// handlers verify the file / job / project first).
@@ -587,6 +908,7 @@ type Querier interface {
 	// Internal: caller must have tenant-verified the profile (GetQAProfile). Used
 	// by an import that replaces every rule of a profile.
 	DeleteQARulesForProfile(ctx context.Context, profileID int64) error
+	DeleteRecoveryCodes(ctx context.Context, userID int64) error
 	// Internal: clears a draft file's segments so publish can store a fresh parse.
 	// The caller has already resolved the file within the tenant; a draft file has
 	// no jobs, so only its own translations (none yet) cascade.
@@ -599,6 +921,10 @@ type Querier interface {
 	// necessarily drops its job_step_assignments (the step no longer exists).
 	DeleteSettingsWorkflowStep(ctx context.Context, arg DeleteSettingsWorkflowStepParams) error
 	DeleteSettingsWorkflowSteps(ctx context.Context, settingsProfileID int64) error
+	// The organization's waiting trial started, or the Store refused to start it.
+	DeleteSharedTrialWaiting(ctx context.Context, tenantID int64) error
+	// Removes the rule for one scope (soft delete). Scoped by tenant id.
+	DeleteSignInRule(ctx context.Context, arg DeleteSignInRuleParams) (int64, error)
 	// TM-scoped delete. Tenant scoping is required: `WHERE id = $1` alone
 	// would let any admin/owner DELETE entries from any other tenant by
 	// guessing IDs (cross-tenant data destruction).
@@ -613,10 +939,32 @@ type Querier interface {
 	// :execrows so the handler can distinguish "deleted" (1) from "not in this
 	// TM / not found" (0) and return 204 vs 404 accordingly.
 	DeleteTMEntry(ctx context.Context, arg DeleteTMEntryParams) (int64, error)
+	// Internal: up to batch_limit rows written before a refresh that has since
+	// run, so searchable. Rows another session is deleting are skipped, never
+	// waited for.
+	DeleteTMIndexOutboxWrittenBefore(ctx context.Context, arg DeleteTMIndexOutboxWrittenBeforeParams) (int64, error)
+	// Internal: the same for the TMs tm_ids only. Callers pass TM ids they
+	// resolved tenant-scoped.
+	DeleteTMIndexOutboxWrittenBeforeForTMs(ctx context.Context, arg DeleteTMIndexOutboxWrittenBeforeForTMsParams) (int64, error)
+	// Internal: the task's parts that are not among @keep_ids. A part is an
+	// assignment row, so it is deleted, not marked.
+	DeleteTaskPartsExcept(ctx context.Context, arg DeleteTaskPartsExceptParams) error
+	// Internal: the caller locked the view and put its segments back. Cancelling
+	// a view removes it, its created tasks, its rows and its copies; these are
+	// assignment rows, so they are deleted, not marked.
+	DeleteTaskView(ctx context.Context, id int64) error
+	// Internal: the filters took every segment, so the view has no rest task.
+	DeleteTaskViewRest(ctx context.Context, viewID int64) error
+	// Internal: the view is done, so no cancel reads its copies again: removes
+	// up to @batch_size of them after @after. Returns how many it removed and
+	// the last translation id (the next batch's @after).
+	DeleteTaskViewSnapshotBatch(ctx context.Context, arg DeleteTaskViewSnapshotBatchParams) (DeleteTaskViewSnapshotBatchRow, error)
 	DeleteTemplate(ctx context.Context, arg DeleteTemplateParams) error
 	DeleteTemplateLabels(ctx context.Context, templateID int64) error
 	// Same for the templates that preset it.
 	DeleteTemplateLabelsForValue(ctx context.Context, arg DeleteTemplateLabelsForValueParams) error
+	// Clears a template's pick of a built-in label. Link row, so a hard delete.
+	DeleteTemplateSystemLabel(ctx context.Context, arg DeleteTemplateSystemLabelParams) error
 	// Hard delete — the last step of an organization's delete (tenantdelete).
 	// Cascades through every FK with ON DELETE CASCADE.
 	DeleteTenant(ctx context.Context, id int64) error
@@ -631,13 +979,35 @@ type Querier interface {
 	// Internal: hard delete (cascades to concepts+terms). Kept for admin/purge; the
 	// UI path soft-deletes via SoftDeleteTermBase + the cascades below.
 	DeleteTermBase(ctx context.Context, id int64) error
+	// Internal: the change reached the tracker, or never can.
+	DeleteTrackerOutbox(ctx context.Context, id int64) error
+	// Internal: a server that names no tracker sends no role change; its
+	// removals and org deletes wait for one, since only they make it forget.
+	DeleteTrackerOutboxRoles(ctx context.Context) error
 	// A member who leaves the organization releases every segment they hold there.
 	DeleteUserHoldsInTenant(ctx context.Context, arg DeleteUserHoldsInTenantParams) error
 	// Used by the PUT replace-semantics handler. Always paired with bulk insert
 	// inside a transaction so the member's pair set is atomically replaced.
 	// Touches only the pairs this org set.
 	DeleteUserLanguagePairs(ctx context.Context, arg DeleteUserLanguagePairsParams) error
+	// Internal: a password reset or an email change drops the user's unredeemed authorization codes
+	// in every org, so a consent given before the reset cannot become a token
+	// after it.
+	DeleteUserOAuthCodes(ctx context.Context, userID int64) error
+	// Internal: erase a person. Their own rows go by cascade; rows that stay
+	// (authorship) lose the link.
+	DeleteUserRow(ctx context.Context, id int64) error
+	// Clears a vendor org's domain limits set by its client, before a replace.
+	DeleteVendorDomainLimits(ctx context.Context, arg DeleteVendorDomainLimitsParams) error
+	// Clears a vendor org's step limits set by its client, before a replace.
+	DeleteVendorStepLimits(ctx context.Context, arg DeleteVendorStepLimitsParams) error
 	DeleteVendorToken(ctx context.Context, arg DeleteVendorTokenParams) error
+	// Internal: the ids come from ListOpenJobTasksForProfile for a tenant-verified
+	// profile. Takes away tasks of a step that stopped running for their job's
+	// target language. Only a task nobody has started, no round ever opened on
+	// and no filtered view joined: it carries no work and no history. A task row
+	// is a link between a job and a step, so it is deleted, not marked.
+	DeleteWaitingJobStepAssignments(ctx context.Context, ids []int64) (int64, error)
 	DeleteWorkflowDefinitionSteps(ctx context.Context, workflowID int64) error
 	// Internal: bare workflow_step_id. The ids come from ListSettingsWorkflowSteps
 	// / CreateSettingsWorkflowStep for a tenant-verified profile, never from a client.
@@ -650,20 +1020,66 @@ type Querier interface {
 	// Internal: the inactivity sweep. Disables up to @lim vendor org memberships
 	// unused since @unused_since whose warning went out before @warned_before,
 	// so nobody is disabled without a warning first, nor while their vendor org
-	// or its client is not approved.
-	DisableInactiveVendorMemberships(ctx context.Context, arg DisableInactiveVendorMembershipsParams) (int64, error)
+	// or its client is not usable. Returns what releasing their work needs.
+	DisableInactiveVendorMemberships(ctx context.Context, arg DisableInactiveVendorMembershipsParams) ([]DisableInactiveVendorMembershipsRow, error)
+	// An admin turns a member's access off by hand: 'offboarded' (Disabled) or,
+	// in a vendor org, 'archived' (the relationship ended), with an optional
+	// note. A membership already disabled keeps its date and takes the new
+	// reason, so only the org enables it again. A hold ends with it: the status
+	// goes back to the one before the hold. ErrNoRows:
+	// not a member of this org.
+	DisableMembership(ctx context.Context, arg DisableMembershipParams) (Membership, error)
+	// Internal: the hold sweep, for a member ListDueMemberHolds named. Their hold
+	// ended: the membership is disabled ('offboarded', so only the vendor enables
+	// it), with no note, and the work status goes back to the one before the
+	// hold. Only while still on hold and due. ErrNoRows: not due any more.
+	DisableMembershipHoldEnded(ctx context.Context, arg DisableMembershipHoldEndedParams) (int64, error)
+	// The email change turns off the person's enabled memberships in
+	// @tenant_ids until someone there enables them. A membership already
+	// disabled keeps its reason and date.
+	DisableMembershipsForEmailChange(ctx context.Context, arg DisableMembershipsForEmailChangeParams) (int64, error)
+	DisableTOTP(ctx context.Context, id int64) error
+	// A client turns one of its own vendor orgs off: Disabled (for cause, with a
+	// reason) or Archived (the relationship ended). Turning it off twice keeps
+	// the first date; the kind and the note are the latest. A hold ends with it:
+	// the work status goes back to the one before the hold.
+	// Scoped by the client through the vendor's link; ErrNoRows: not a vendor of
+	// this client.
+	DisableVendorOrg(ctx context.Context, arg DisableVendorOrgParams) (DisableVendorOrgRow, error)
+	// Internal: the hold sweep, for a vendor org ListDueVendorHolds named. Its
+	// hold ended: it is disabled, with no note, and its work status goes back to
+	// the one before the hold. Only while it is still on hold and due, so a
+	// status set at the same moment wins. ErrNoRows: not due any more.
+	DisableVendorOrgHoldEnded(ctx context.Context, arg DisableVendorOrgHoldEndedParams) (DisableVendorOrgHoldEndedRow, error)
 	// Accepts a failed job's error when a person completes or sends back its task:
 	// the job goes idle and the error is cleared, so it does not reappear on the
 	// task that becomes current next. Returns the dismissed message; pgx.ErrNoRows
 	// means the job was not failed. Tenant scoping is the caller's.
 	DismissJobFailure(ctx context.Context, arg DismissJobFailureParams) (*string, error)
-	// An admin enables a member their org disabled for disuse. The clock starts
-	// again from now. ErrNoRows: no such disabled membership in this org.
+	// Delete forever: a project in Trash becomes due for its purge now, so the
+	// purge takes it and a restore no longer can.
+	DueTrashedProject(ctx context.Context, arg DueTrashedProjectParams) (int64, error)
+	// An admin enables a member their org disabled, for disuse or by hand. The
+	// clock starts again from now. ErrNoRows: no such disabled membership in
+	// this org.
 	EnableMembership(ctx context.Context, arg EnableMembershipParams) (Membership, error)
+	// Confirms the pending setup with the step of its first code. No row when no
+	// setup is pending.
+	EnableTOTP(ctx context.Context, arg EnableTOTPParams) (int64, error)
 	// A client org enables an admin one of its own vendor orgs disabled for
-	// disuse. Scoped by the client's tenant id through the vendor's link.
-	// ErrNoRows: not a disabled admin of a vendor of this client.
+	// disuse. An admin the vendor disabled by hand stays disabled: that is the
+	// vendor's call, and so does one who changed their email. Scoped by the
+	// client's tenant id through the vendor's link.
+	// ErrNoRows: not such an admin of a vendor of this client.
 	EnableVendorAdmin(ctx context.Context, arg EnableVendorAdminParams) (Membership, error)
+	// Internal: the caller has just taken the job's wait under its tenant. A job
+	// that still reads as waiting and has no kept run reads as stopped, so a
+	// person can start it again.
+	EndJobWait(ctx context.Context, arg EndJobWaitParams) error
+	// Internal: the repair removes documents whose entries are gone.
+	EnqueueTMIndexDeletes(ctx context.Context, arg EnqueueTMIndexDeletesParams) (int64, error)
+	// Internal: the repair queues every entry of these TMs again.
+	EnqueueTMIndexUpsertsForTMs(ctx context.Context, tmIds []int64) (int64, error)
 	// Create a deployment-supplied engine for a tenant that has none of that type.
 	//
 	// Runs once, when the tenant is created. Idempotent so a retried signup cannot
@@ -685,6 +1101,23 @@ type Querier interface {
 	EnsureSystemStepDefinition(ctx context.Context, arg EnsureSystemStepDefinitionParams) error
 	// Idempotent insert of a built-in workflow at tenant provisioning.
 	EnsureSystemWorkflow(ctx context.Context, arg EnsureSystemWorkflowParams) error
+	// Internal: attachbatch sweep. The open files of batches still open a day
+	// after they were made; their uploads are gone by then.
+	FailAbandonedAttachBatchFiles(ctx context.Context, error string) (int64, error)
+	// Internal: attachbatch sweep. Closes the batches FailAbandonedAttachBatchFiles
+	// emptied.
+	FailAbandonedAttachBatches(ctx context.Context, error string) (int64, error)
+	FailAttachBatchFile(ctx context.Context, arg FailAttachBatchFileParams) error
+	FailCMSDeliveries(ctx context.Context, arg FailCMSDeliveriesParams) error
+	FailOpenAttachBatchFiles(ctx context.Context, arg FailOpenAttachBatchFilesParams) error
+	// Internal: the sweep, across tenants. A run still running after
+	// @stale_minutes was cut off (a timeout, a restart) before it could record
+	// its end.
+	FailStaleCMSRuns(ctx context.Context, arg FailStaleCMSRunsParams) (int64, error)
+	// Internal: the sweep of every tenant: a view still being created after the
+	// build's whole retry window will not be built; it fails with @reason, for
+	// a manager to cancel.
+	FailStaleCreatingViews(ctx context.Context, arg FailStaleCreatingViewsParams) ([]FailStaleCreatingViewsRow, error)
 	// Internal: the scheduled sweep, across tenants. An import updates its row
 	// after every batch, so one idle since stale_before lost its process (a
 	// restart or a crash) and is marked failed.
@@ -696,6 +1129,12 @@ type Querier interface {
 	// yet; a publish that failed part-way leaves a draft with some files under
 	// jobs. Run after LockFileTenant, so it sees the jobs a publish committed.
 	FileLayoutEditable(ctx context.Context, arg FileLayoutEditableParams) (bool, error)
+	// ============================================================
+	// QA scope
+	// ============================================================
+	// Internal: caller must have tenant-verified the translations (rows of a
+	// GetJobTenant job). The ids of @ids inside @scope.
+	FilterTranslationIDsInQAScope(ctx context.Context, arg FilterTranslationIDsInQAScopeParams) ([]int64, error)
 	// Resolves a chart the way a person names it: by title, within one dashboard.
 	// Titles are not unique — two dashboards may each hold a "Volume" — so the
 	// dashboard is part of the key. Case-insensitive, like dashboard lookup.
@@ -722,6 +1161,25 @@ type Querier interface {
 	// to the shared one keeps "add to <the org's dashboard>" working without
 	// spawning a private duplicate beside it.
 	FindDashboardByName(ctx context.Context, arg FindDashboardByNameParams) (FindDashboardByNameRow, error)
+	// For the sources of an import batch, the newest confirmed entries of the
+	// tenant's TM with the same languages and source text, whatever their
+	// target: the entries a unit with another target conflicts with. Source tags
+	// are compared by the caller (tmx.TagForm). The three arrays are parallel,
+	// one place per source; ord is the source's place in them, from 1. At most
+	// @per_source entries per source, newest first (updated_at, then id). Each
+	// source is read through idx_tm_exact_match_base.
+	FindSameSourceTMEntries(ctx context.Context, arg FindSameSourceTMEntriesParams) ([]FindSameSourceTMEntriesRow, error)
+	// For the texts of an import batch, the confirmed entries of the tenant's TM
+	// with the same languages, source text and target text. Inline tags are not
+	// compared here: an entry can hold a unit's tags in another form (XLIFF or
+	// TMX), so the caller compares the rich texts. A project's pending entry is
+	// not part of the memory yet, so it is not returned. The four text arrays
+	// are parallel, one place per text; ord is the text's place in them, from 1.
+	// Entries with the same rich texts come as one row, entry_id the oldest of
+	// them. At most @max_rows rows come back. Entries whose rich texts the batch
+	// itself holds (@rich_texts) come first, so a cut still finds an entry
+	// stored in a unit's own form. The join starts from idx_tm_exact_match_base.
+	FindSameTextTMEntries(ctx context.Context, arg FindSameTextTMEntriesParams) ([]FindSameTextTMEntriesRow, error)
 	// Shared-only lookup for create_chart's shared path: from the Shared tab,
 	// "add it to Operations" means the ORG's Operations, so a personal dashboard of
 	// the same name must not shadow it (FindDashboardByName prefers the caller's).
@@ -734,26 +1192,16 @@ type Querier interface {
 	FindTMEntriesForFR(ctx context.Context, arg FindTMEntriesForFRParams) ([]TranslationMemory, error)
 	// Any enabled MT engine in the tenant. Used by seed (attribute dashboard history).
 	FindTenantMTEngine(ctx context.Context, tenantID int64) (MtEngine, error)
+	FinishAttachBatch(ctx context.Context, arg FinishAttachBatchParams) error
+	FinishCMSConnectionSync(ctx context.Context, arg FinishCMSConnectionSyncParams) error
+	FinishCMSRun(ctx context.Context, arg FinishCMSRunParams) error
 	// Internal: a split or join changes the source under these translations, so
 	// a step rollback must not restore a status a round ended with on the old
 	// source: with no end text, the text never reads as unchanged.
 	ForgetStepRoundTexts(ctx context.Context, translationIds []int64) error
-	// Stage 1 of the find/score split: @threshold MUST stay low for
-	// recall — the application Scorer rescores and applies the display threshold
-	// after. Bumping @threshold drops short-sentence fuzzy candidates (Bug 2).
-	//
-	// Sublanguage-aware on both sides (see LookupTM). Callers rescore with
-	// translationmemory.PenalizeSublanguage before comparing against the display
-	// threshold, so a variant candidate has to clear a slightly higher bar.
-	// prev/next_source_hash let an exact hit score 101% in context; the created/
-	// updated stamps are what the editor's match card shows.
-	//
-	// `%` is what lets idx_tm_source_trgm serve the search; it compares against
-	// pg_trgm.similarity_threshold, so run it through
-	// translationmemory.FuzzyLookup, which sets that to @threshold first. The
-	// similarity() test keeps the result exact whatever the setting.
-	FuzzyLookupTM(ctx context.Context, arg FuzzyLookupTMParams) ([]FuzzyLookupTMRow, error)
 	GetAIConnection(ctx context.Context, arg GetAIConnectionParams) (GetAIConnectionRow, error)
+	// One deployment by name on one connection, tenant-scoped through the vendor.
+	GetAIDeployment(ctx context.Context, arg GetAIDeploymentParams) (GetAIDeploymentRow, error)
 	GetAIEngine(ctx context.Context, arg GetAIEngineParams) (AiEngine, error)
 	GetAIPrompt(ctx context.Context, arg GetAIPromptParams) (AiPrompt, error)
 	GetAIRouter(ctx context.Context, arg GetAIRouterParams) (AiRouter, error)
@@ -777,15 +1225,24 @@ type Querier interface {
 	// user doesn't exist OR has been deactivated.
 	GetActiveUser(ctx context.Context, id int64) (User, error)
 	// Tenant-scoped detail fetch. Pair with ListJobAnalysisByAnalysis for the
-	// breakdown rows.
+	// breakdown rows. @vendor_tenant_id NULL is the client, who reads every
+	// analysis of its projects, a vendor's too; a vendor id reads only that
+	// vendor's own.
 	GetAnalysis(ctx context.Context, arg GetAnalysisParams) (Analysis, error)
+	// Internal: the worker's read of an analysis it was queued for, whoever owns
+	// it. Tenant-scoped.
+	GetAnalysisToRun(ctx context.Context, arg GetAnalysisToRunParams) (Analysis, error)
+	// Internal: the server's one Store connection (platform admins only).
+	GetAppStoreConnection(ctx context.Context) (AppStoreConnection, error)
 	// A live definition a project or template step may snapshot: a library row or
 	// a built-in one.
 	GetApplicableStepDefinition(ctx context.Context, arg GetApplicableStepDefinitionParams) (StepDefinition, error)
 	// A live workflow a project or template may copy its steps from: a library
 	// row or a built-in one.
 	GetApplicableWorkflow(ctx context.Context, arg GetApplicableWorkflowParams) (Workflow, error)
+	GetAttachBatch(ctx context.Context, arg GetAttachBatchParams) (AttachBatch, error)
 	GetBuiltinFilterProfileByKey(ctx context.Context, builtinKey *string) (FilterProfileCatalog, error)
+	GetCMSConnection(ctx context.Context, arg GetCMSConnectionParams) (CmsConnection, error)
 	// THE capability read: resolves a chart by its share token, with NO owner
 	// predicate — that is the whole point, since the holder of the link is exactly
 	// someone who could not reach the chart by browsing.
@@ -797,18 +1254,26 @@ type Querier interface {
 	GetChatConversation(ctx context.Context, arg GetChatConversationParams) (ChatConversation, error)
 	// Owner-only and unexpired: an upload id is useless to anyone else.
 	GetChatUpload(ctx context.Context, arg GetChatUploadParams) (ChatUpload, error)
-	// The key the built-in chat should use for a vendor.
-	//
-	// Prefers the one explicitly marked `use_for_chat`, and falls back to the
-	// oldest — the historical behaviour — so a tenant that never chose still gets
-	// the same key as before. Separate from GetFirstVendorToken because that one
-	// also serves other callers, and "which key the chat spends" must not
-	// silently repoint them.
+	// The key the assistant (the built-in chat) uses for a vendor: its oldest
+	// assistant key. Engine keys never serve the assistant.
 	GetChatVendorToken(ctx context.Context, arg GetChatVendorTokenParams) (GetChatVendorTokenRow, error)
-	// One live comment on one translation. The caller has already resolved the
-	// translation tenant-scoped; the translation_id match keeps a comment id from
-	// another translation (or tenant) out.
+	// One vendor org of the client @client_tenant_id, share-locked so turning it
+	// off waits for a limit write. No row for any other org.
+	GetClientVendorOrg(ctx context.Context, arg GetClientVendorOrgParams) (GetClientVendorOrgRow, error)
+	// Internal: @translation_id is the translation a comment was just written on,
+	// already resolved tenant-scoped. What a mention or reply notice names: the
+	// segment's job, project, file and language, and the author.
+	GetCommentNoticeContext(ctx context.Context, arg GetCommentNoticeContextParams) (GetCommentNoticeContextRow, error)
+	// One live comment on one translation, in a thread the viewer may read. The
+	// caller has already resolved the translation tenant-scoped; the
+	// translation_id match keeps a comment id from another translation (or
+	// tenant) out.
 	GetCommentOnTranslation(ctx context.Context, arg GetCommentOnTranslationParams) (GetCommentOnTranslationRow, error)
+	// The first comment of the thread a comment is in (itself, or its parent),
+	// and whether the thread is internal to the viewer's vendor. Scoped to the
+	// translation the caller resolved tenant-scoped; a thread the viewer may not
+	// read is not found.
+	GetCommentThreadRoot(ctx context.Context, arg GetCommentThreadRootParams) (GetCommentThreadRootRow, error)
 	// Base-scoped (tenant verified by the handler's GetTermBase check).
 	GetConcept(ctx context.Context, arg GetConceptParams) (TermConcept, error)
 	GetCurrentStepForJob(ctx context.Context, stepAssignmentID int64) (GetCurrentStepForJobRow, error)
@@ -820,11 +1285,17 @@ type Querier interface {
 	// Someone else's personal dashboard is indistinguishable from one that doesn't
 	// exist: the caller gets the same 404 either way.
 	GetDashboardTenant(ctx context.Context, arg GetDashboardTenantParams) (GetDashboardTenantRow, error)
-	// Gets the default_assignee from the workflow_step definition for a given job_step_assignment
-	GetDefaultAssigneeForStep(ctx context.Context, id int64) (*int64, error)
+	// The organization's default and the person's own choice (NULL = follow the
+	// organization). Scoped by the caller's tenant and user, both from the
+	// session; an operator or a demo visitor has no membership, so none is joined.
+	GetDateTimeFormat(ctx context.Context, arg GetDateTimeFormatParams) (GetDateTimeFormatRow, error)
+	// The step definition's default for a job step assignment: a person, a
+	// vendor, or neither.
+	GetDefaultAssigneeForStep(ctx context.Context, id int64) (GetDefaultAssigneeForStepRow, error)
 	// A format's Default built-in: the newest version.
 	GetDefaultFilterProfile(ctx context.Context, format string) (FilterProfileCatalog, error)
-	// Internal: projectdelete. The project only while it is marked deleted.
+	// Internal: projectdelete. The project only while it is marked deleted and
+	// due for its purge, so a project in Trash is never purged early.
 	GetDeletedProject(ctx context.Context, arg GetDeletedProjectParams) (GetDeletedProjectRow, error)
 	// Internal: the one demo tenant, not scoped by a caller's tenant.
 	GetDemoTenant(ctx context.Context) (Tenant, error)
@@ -832,8 +1303,12 @@ type Querier interface {
 	// numbers and dates of its placeables. Tenant scoping is structural via
 	// files→projects.
 	GetEditorSourceLanguage(ctx context.Context, arg GetEditorSourceLanguageParams) (string, error)
+	// GetVendorToken for engines: an assistant key never runs an engine, so it
+	// reads as no key here.
+	GetEngineVendorToken(ctx context.Context, arg GetEngineVendorTokenParams) (GetEngineVendorTokenRow, error)
 	GetExtension(ctx context.Context, arg GetExtensionParams) (Extension, error)
-	GetExtensionIcon(ctx context.Context, arg GetExtensionIconParams) ([]byte, error)
+	GetExtensionIcon(ctx context.Context, arg GetExtensionIconParams) (GetExtensionIconRow, error)
+	GetExtensionPolicy(ctx context.Context, tenantID int64) ([]string, error)
 	// Internal: used by pipeline. For user-facing handlers, use GetFileTenant.
 	GetFile(ctx context.Context, id int64) (File, error)
 	// Tenant-scoped: returns file only if it belongs to the caller's tenant.
@@ -843,36 +1318,25 @@ type Querier interface {
 	// The profile a project or template names, deleted or not: an upload that
 	// read its project's settings before a delete still resolves the profile.
 	GetFilterProfileForImport(ctx context.Context, arg GetFilterProfileForImportParams) (FilterProfileCatalog, error)
-	// Oldest token for a (tenant, provider) vendor — used by seed and demo data.
-	// Includes ciphertext.
+	// Oldest engine key for a (tenant, provider) vendor — used by seed and demo
+	// data. Includes ciphertext.
 	GetFirstVendorToken(ctx context.Context, arg GetFirstVendorTokenParams) (GetFirstVendorTokenRow, error)
 	// Tenant- and job-scoped: the translation, only when it belongs to the job in
 	// the route (the job auth.RequireJobOwnership / linguist access authorised).
 	GetHoldTarget(ctx context.Context, arg GetHoldTargetParams) (Translation, error)
+	// The organization's tick on the hosted papers.
+	GetHostedPapers(ctx context.Context, tenantID int64) (GetHostedPapersRow, error)
 	GetInviteByToken(ctx context.Context, token string) (Invite, error)
 	// Tenant-scoped single invite (revoke and resend).
 	GetInviteTenant(ctx context.Context, arg GetInviteTenantParams) (Invite, error)
-	// Internal: platform operators only (RequirePlatformAdmin); the attachment
-	// must belong to the issue the caller loaded.
-	GetIssueAttachment(ctx context.Context, arg GetIssueAttachmentParams) (IssueAttachment, error)
-	// Internal: the import command, run by the deployment's operator. The issue an
-	// earlier import made from the same source, in the reporter's org.
-	GetIssueByImportKey(ctx context.Context, arg GetIssueByImportKeyParams) (int64, error)
-	// Internal: platform operators only (RequirePlatformAdmin). The trail and the
-	// recording of one issue; no row when its report carried neither.
-	GetIssueCaptureForPlatform(ctx context.Context, issueID int64) (GetIssueCaptureForPlatformRow, error)
-	// Internal: platform operators only (RequirePlatformAdmin).
-	GetIssueForPlatform(ctx context.Context, id int64) (GetIssueForPlatformRow, error)
-	// Internal: the worker's Slack post, platform-wide like the issues it serves.
-	// The message that announced the issue; no row when none was posted.
-	GetIssueSlackMessage(ctx context.Context, issueID int64) (GetIssueSlackMessageRow, error)
 	// Internal: used by pipeline. For user-facing handlers, use GetJobTenant.
 	GetJob(ctx context.Context, id int64) (Job, error)
-	// Bands compute from the new `origin` column (sticky
-	// automation lineage) + `tm_match_percent` (integer 0..101). The 101 slot
-	// is reserved for ICE (in-context exact) and currently rolls
-	// into the '100' band — a distinct ICE band ships with the ICE feature.
-	GetJobAnalysis(ctx context.Context, arg GetJobAnalysisParams) ([]GetJobAnalysisRow, error)
+	// Internal: caller checked the job's tenant (GetJobForAnalysis). For each AI or
+	// hybrid step of the job's workflow, the source words of the job's segments
+	// the step would send to the AI as they stand now: with text, waiting for
+	// review (or confirmed, when the scope's "confirmed" is score or rewrite),
+	// unlocked, and of a type the step's scope keeps.
+	GetJobAIStepWords(ctx context.Context, jobID int64) ([]GetJobAIStepWordsRow, error)
 	GetJobByFileAndLang(ctx context.Context, arg GetJobByFileAndLangParams) (Job, error)
 	// Internal: the job's step in progress, read inside the step advance's
 	// transaction after LockJobForTaskEdit, so the advance sees the step a
@@ -895,7 +1359,7 @@ type Querier interface {
 	// Same band CASE expression as GetSavedAnalysisBands so the two queries
 	// bucket identically. The inner WHERE filters to needs-review rows
 	// BEFORE the aggregation so the SUMs only count those segments.
-	GetJobLeverageNeedsReview(ctx context.Context, jobID int64) ([]GetJobLeverageNeedsReviewRow, error)
+	GetJobLeverageNeedsReview(ctx context.Context, arg GetJobLeverageNeedsReviewParams) ([]GetJobLeverageNeedsReviewRow, error)
 	// Tenant-scoped: verifies the job belongs to the caller's tenant AND returns the
 	// surrounding entity IDs. Used by auth.RequireJobOwnership so a log line or an
 	// error notice for /api/jobs/{jobID}/* can name the project and file, not just
@@ -933,6 +1397,8 @@ type Querier interface {
 	// ClearTranslationsByJob predicate, so the Clear-translations dialog shows
 	// the real number.
 	GetJobTranslationCounts(ctx context.Context, arg GetJobTranslationCountsParams) (GetJobTranslationCountsRow, error)
+	// The run kept for a job.
+	GetJobWait(ctx context.Context, arg GetJobWaitParams) (GetJobWaitRow, error)
 	// ============================================================
 	// Deadline queries
 	// ============================================================
@@ -947,7 +1413,10 @@ type Querier interface {
 	// substituted here. It can still be the value stored there: materialization
 	// seeds an unscheduled step's assignment from the project deadline,
 	// so such a task reminds like any other. The reminder
-	// goes to the active step's assignee.
+	// goes to the active step's assignee. On a vendor's task with the vendor's
+	// own due date, that date is the assignee's deadline (the vendor's person
+	// works to it); the client's deadline reminds the vendor's managers
+	// (ListVendorTasksDueSoon).
 	//
 	// Uses idx_jsa_deadline (migration 046). Dedup is still keyed on the JOB id
 	// (reference_type='job'), so the existing idx_notifications_deadline_dedup
@@ -956,8 +1425,29 @@ type Querier interface {
 	// The demo organization (tenants.kind = 'demo') is skipped:
 	// its assignees are synthetic users who get no email.
 	GetJobsApproachingDeadline(ctx context.Context, tenantID *int64) ([]GetJobsApproachingDeadlineRow, error)
+	// Internal: the join that made translation @translation_id, with what it
+	// saved for its undo, when that join is still the row's last change: its
+	// history entry is the newest, the row has not changed since, the job's step
+	// in progress is the one of the join, no step round started or ended on the
+	// row after it, and it is under 30 days old. ListTranslationHistory's
+	// `undoable` repeats these rules; change both together. Locks the row, so no
+	// save slips in before the undo writes it. The caller has checked the job in
+	// the tenant.
+	GetJoinUndo(ctx context.Context, arg GetJoinUndoParams) (GetJoinUndoRow, error)
+	// Internal: the support team's LLM call search. The org of the job, file or
+	// project the search names (the first id that is not 0), so the search reads
+	// that org's calls. Each branch is a primary-key lookup.
+	GetLLMLogTargetTenant(ctx context.Context, arg GetLLMLogTargetTenantParams) (int64, error)
 	GetLabelDefinition(ctx context.Context, arg GetLabelDefinitionParams) (LabelDefinition, error)
+	// Live or deleted, so a caller can tell the tenant's deleted label from an id
+	// that was never the tenant's.
+	GetLabelDefinitionState(ctx context.Context, arg GetLabelDefinitionStateParams) (GetLabelDefinitionStateRow, error)
 	GetLabelValue(ctx context.Context, arg GetLabelValueParams) (LabelValue, error)
+	// Internal: the newest state the store gave an instance.
+	GetLatestAppStoreAccess(ctx context.Context, instanceID string) (AppStoreAccessHistory, error)
+	// The newest completed analysis of a tenant's project, a vendor's included;
+	// with @job_id, the newest one that counts that job.
+	GetLatestCompletedAnalysisID(ctx context.Context, arg GetLatestCompletedAnalysisIDParams) (int64, error)
 	// Internal: caller must have tenant-verified the translation.
 	//
 	// Baseline for a confirm's edit distance: the text this segment held before the
@@ -967,9 +1457,17 @@ type Querier interface {
 	//
 	// Newest first, skipping `cleared` (text IS NULL). For a first human edit this
 	// is the machine output, which is what post-edit effort means; for a reviewer's
-	// edit it is the translator's version.
+	// edit it is the translator's version. History a join moved in from another
+	// row (`details.translation_id` names that row) is that row's text, never
+	// this one's.
 	GetLatestHistoryTextForTranslation(ctx context.Context, translationID int64) (*string, error)
-	// Tenant-scoped: who holds the translation now, for the refusal message.
+	// An org's kind and its client, to find whose step library and Domain label
+	// its limits come from.
+	GetLimitOrg(ctx context.Context, tenantID int64) (GetLimitOrgRow, error)
+	// A person's name and role in an org, for the pair rule and the refusal.
+	GetLimitPerson(ctx context.Context, arg GetLimitPersonParams) (GetLimitPersonRow, error)
+	// Tenant-scoped: who holds the translation now, for the refusal message,
+	// named like ListJobHolds does.
 	GetLiveHolder(ctx context.Context, arg GetLiveHolderParams) (GetLiveHolderRow, error)
 	// Tenant-scoped job detail in one round trip: job + its file + its project.
 	//
@@ -989,13 +1487,16 @@ type Querier interface {
 	GetMTRouter(ctx context.Context, arg GetMTRouterParams) (MtRouter, error)
 	// Resolves a router regardless of deleted_at (runtime + history lookups).
 	GetMTRouterAny(ctx context.Context, arg GetMTRouterAnyParams) (MtRouter, error)
-	GetMemberIssue(ctx context.Context, arg GetMemberIssueParams) (GetMemberIssueRow, error)
-	// Internal: callers load the issue through a member query first. Never a file
-	// of an internal note.
-	GetMemberIssueAttachment(ctx context.Context, arg GetMemberIssueAttachmentParams) (IssueAttachment, error)
+	// One active member of the org, as the Members list shows them.
+	GetMemberProfile(ctx context.Context, arg GetMemberProfileParams) (GetMemberProfileRow, error)
 	// Resolves a user's role in a specific org. ErrNoRows = not a member (used to
 	// 404 the org-select endpoint for a tenant the user can't enter).
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
+	// The caller's latest portal draft: files stored, languages not picked yet.
+	GetMyPortalDraft(ctx context.Context, arg GetMyPortalDraftParams) (Project, error)
+	GetMyPortalProject(ctx context.Context, arg GetMyPortalProjectParams) (Project, error)
+	// Internal: the Store report — the newest day the daily words hold.
+	GetNewestAppStoreUsageDay(ctx context.Context) (pgtype.Date, error)
 	// Gets the next pending step after the current one (by step_order)
 	// Handles both template-scoped and project-scoped workflow steps.
 	GetNextStepAssignment(ctx context.Context, currentStepID int64) (GetNextStepAssignmentRow, error)
@@ -1007,6 +1508,13 @@ type Querier interface {
 	// Org-level notification rules (admin master switches)
 	// ============================================================
 	GetOrgNotificationRules(ctx context.Context, tenantID int64) (OrgNotificationRule, error)
+	// Internal: the Store's newest answer that decides whether the organization
+	// may run integrations from the Store, on a server we host and share; a
+	// vendor org follows its client, a test organization its organization. No
+	// row: the server's own access decides.
+	GetOrgStoreAccess(ctx context.Context, tenantID int64) (GetOrgStoreAccessRow, error)
+	// The organization a tick counts for: a test organization's organization.
+	GetPapersOrganization(ctx context.Context, id int64) (int64, error)
 	// The project's single pending auto analysis, if any. Used by the promotion
 	// step to decide whether there's an upload waiting to be analyzed.
 	GetPendingAutoAnalysis(ctx context.Context, projectID int64) (Analysis, error)
@@ -1027,6 +1535,21 @@ type Querier interface {
 	GetPinnedChartRef(ctx context.Context, arg GetPinnedChartRefParams) (int64, error)
 	GetPinnedDashboard(ctx context.Context, arg GetPinnedDashboardParams) (GetPinnedDashboardRow, error)
 	GetPinnedDashboardForSource(ctx context.Context, arg GetPinnedDashboardForSourceParams) (GetPinnedDashboardForSourceRow, error)
+	// The bulk machine words a plan ran on @day; 0 when it ran none.
+	GetPlanDayWords(ctx context.Context, arg GetPlanDayWordsParams) (int64, error)
+	// Internal: the organization whose plan counts for @tenant_id: a vendor
+	// org's client, else the organization itself.
+	GetPlanTenant(ctx context.Context, tenantID int64) (int64, error)
+	// What a member may use in the portal: their own right when set, else the
+	// org's domain setting.
+	GetPortalRights(ctx context.Context, arg GetPortalRightsParams) (bool, error)
+	GetPortalUserPref(ctx context.Context, arg GetPortalUserPrefParams) (*int64, error)
+	// Internal: the caller resolved @file_id tenant-scoped. The scope (stepdef.Scope)
+	// pre-translation of a file + target language follows: the job's current
+	// step's, else the job's first step's (its steps are its tasks: a step can run
+	// for some target languages only), else the first step of the project's
+	// workflow (a job with no tasks yet), else the default first-step scope.
+	GetPretranslateStepScope(ctx context.Context, arg GetPretranslateStepScopeParams) ([]byte, error)
 	// Gets the previous step before the current one (by step_order).
 	// Skips `ai` steps: a rejection hands work back to a person, and an ai step
 	// has none — so the nearest earlier human/hybrid step is reopened instead.
@@ -1034,13 +1557,19 @@ type Querier interface {
 	// ============================================================
 	// Productivity Metrics
 	// ============================================================
+	// A vendor member's edits read as their vendor org, with no person: the
+	// writer's last history row on the translation carries the vendor mark
+	// (translation_history.vendor_tenant_id), decided when it was written. An
+	// editor with no history row on it (only a draft) is a vendor's when they are
+	// a member of one of the client's vendors and not of the client.
 	GetProductivityByProject(ctx context.Context, projectID int64) ([]GetProductivityByProjectRow, error)
+	// Work a member did for a vendor org (the writer's last history row carries
+	// the vendor mark) is the vendor's, not theirs: left out here.
 	GetProductivityByTenant(ctx context.Context, arg GetProductivityByTenantParams) ([]GetProductivityByTenantRow, error)
 	GetProject(ctx context.Context, arg GetProjectParams) (Project, error)
-	// Same band logic as GetJobAnalysis, project-scoped.
-	GetProjectAnalysis(ctx context.Context, projectID int64) ([]GetProjectAnalysisRow, error)
-	// Same band logic, per-file breakdown for the V2 surface.
-	GetProjectAnalysisByFile(ctx context.Context, projectID int64) ([]GetProjectAnalysisByFileRow, error)
+	// What a project's analysis bands come from: its own bands with their
+	// weights (NULL follows the organization) and its organization's.
+	GetProjectAnalysisSetup(ctx context.Context, arg GetProjectAnalysisSetupParams) (GetProjectAnalysisSetupRow, error)
 	// Internal: get project by ID without tenant filter (for pipeline/job use)
 	GetProjectByID(ctx context.Context, id int64) (Project, error)
 	// Internal: keyed by settings_profile_id with no tenant filter. Every caller
@@ -1054,11 +1583,23 @@ type Querier interface {
 	// included), for GET /api/projects/{id}. Its own statement, so the lookup
 	// always plans on the primary key.
 	GetProjectListRow(ctx context.Context, arg GetProjectListRowParams) (GetProjectListRowRow, error)
-	GetProjectRepetitions(ctx context.Context, projectID int64) ([]GetProjectRepetitionsRow, error)
 	// The value a project carries for a built-in label (customer, domain), which is
 	// where those two are stored. Empty result = the project has no pick.
 	GetProjectSystemLabelValue(ctx context.Context, arg GetProjectSystemLabelValueParams) (GetProjectSystemLabelValueRow, error)
 	GetQAProfile(ctx context.Context, arg GetQAProfileParams) (QaProfile, error)
+	// Internal: @id comes from a tenant-verified settings profile. Read even when
+	// the QA profile is soft-deleted, as its rules are (ListQARules).
+	GetQAProfileScope(ctx context.Context, id int64) (json.RawMessage, error)
+	// ============================================================
+	// HTML QA report
+	// ============================================================
+	// The project, source language and QA profile name of an HTML QA report on
+	// @file_id's project.
+	GetQAReportHeader(ctx context.Context, arg GetQAReportHeaderParams) (GetQAReportHeaderRow, error)
+	// Internal: the Store report — the server's words, deleted organizations
+	// included and test organizations left out, in total and on @day, and its
+	// storage on @day.
+	GetReportServerWords(ctx context.Context, day pgtype.Date) (GetReportServerWordsRow, error)
 	// Internal: caller must have tenant-verified the job of @current_step_id. The
 	// step assignment @target_id, if it belongs to the same job and comes before
 	// the current step in the same workflow.
@@ -1066,16 +1607,17 @@ type Querier interface {
 	// Worker query: aggregates the per-(band, auto_approved) counts for ONE
 	// (job, target_language) by reading stored `translations.tm_match_percent`
 	// + `translations.status`. The worker pivots these rows into the wide
-	// job_analysis row (5 bands × 2 auto-approved states = up to 10 rows per
-	// call; the worker fills any unrepresented bucket with zeros).
+	// job_analysis row (one row per band and auto-approved state; the caller
+	// fills any unrepresented bucket with zeros).
 	//
 	// Bands:
 	//   tm_101    — t.origin='tm' AND tm_match_percent=101 (101% in-context exact,
 	//               written when source + both document neighbors match)
 	//   tm_100    — t.origin='tm' AND tm_match_percent=100
-	//   tm_85_99  — t.origin='tm' AND tm_match_percent BETWEEN 85 AND 99
-	//   tm_65_84  — t.origin='tm' AND tm_match_percent BETWEEN 65 AND 84
-	//   new       — anything else (MT-filled, no-match, below-65 fuzzy)
+	//   fuzzy     — t.origin='tm' AND tm_match_percent from the lowest of
+	//               @fuzzy_cuts to 99; fuzzy_min names the band (the highest cut
+	//               at or below the match percent)
+	//   new       — anything else (MT-filled, no-match, fuzzy below the lowest cut)
 	//
 	// Repetitions are NOT computed here (behavior deferred; see planning doc).
 	//
@@ -1084,7 +1626,7 @@ type Querier interface {
 	//
 	// is_auto_approved is FALSE for any status other than 'auto_approved' —
 	// including 'approved' (human-confirmed) and 'needs_review'.
-	GetSavedAnalysisBands(ctx context.Context, jobID int64) ([]GetSavedAnalysisBandsRow, error)
+	GetSavedAnalysisBands(ctx context.Context, arg GetSavedAnalysisBandsParams) ([]GetSavedAnalysisBandsRow, error)
 	// Batch worker query for the saved analysis: aggregates the per-(band,
 	// auto_approved, is_repetition) counts for EVERY job in an analysis' job set in
 	// one round-trip, and flags project-wide repetitions.
@@ -1102,7 +1644,7 @@ type Querier interface {
 	// GetSavedAnalysisBands, so non-repeated results match the single-job query.
 	// job_id = j.id (a job is a (file, target_language) pair; the same file across
 	// two target languages yields two jobs and two partitions).
-	GetSavedAnalysisRepetitionBands(ctx context.Context, jobIds []int64) ([]GetSavedAnalysisRepetitionBandsRow, error)
+	GetSavedAnalysisRepetitionBands(ctx context.Context, arg GetSavedAnalysisRepetitionBandsParams) ([]GetSavedAnalysisRepetitionBandsRow, error)
 	// Internal: used by pipeline. For user-facing handlers, use GetSegmentTenant.
 	GetSegment(ctx context.Context, id int64) (Segment, error)
 	// File- and tenant-scoped: returns the segment only if it belongs to the file
@@ -1131,12 +1673,31 @@ type Querier interface {
 	// The profile a project or template names, deleted or not: an upload that
 	// read its project's settings before a delete still resolves the profile.
 	GetSegmentationProfileForImport(ctx context.Context, arg GetSegmentationProfileForImportParams) (SegmentationProfileCatalog, error)
+	// Internal: pre-installed integrations are server-wide, not tenant data.
+	GetServerExtension(ctx context.Context, extID string) (ServerExtension, error)
+	// Internal: the bytes of the files of the live projects of every customer
+	// organization but the test ones, now.
+	GetServerStorageBytes(ctx context.Context) (int64, error)
 	// Internal: as ListSettingsFilterProfiles, for one format.
 	GetSettingsFilterProfile(ctx context.Context, arg GetSettingsFilterProfileParams) (int64, error)
 	GetSettingsProfile(ctx context.Context, id int64) (SettingsProfile, error)
+	// The Store's newest answer for the organization, on a server we host and
+	// share. No row: the organization has none.
+	GetSharedOrgAccess(ctx context.Context, tenantID int64) (SharedOrgAccess, error)
 	// Internal: the file's shared segment with this key at this position; the
 	// caller has checked the file in the tenant.
 	GetSharedSegmentByKey(ctx context.Context, arg GetSharedSegmentByKeyParams) (Segment, error)
+	// Sign-in rules and two-step sign-in.
+	// The requirements of the sign-in rules that cover @user_id in @tenant_id
+	// (see the sign_in_requirements function).
+	GetSignInRequirements(ctx context.Context, arg GetSignInRequirementsParams) ([]string, error)
+	// What the Get started card reads for one person in one organization: the
+	// assistant's key (its vendor), whether the organization added an
+	// integration (an engine key, a content connection or an extension of its
+	// own) or has a project that is not a draft, whether the person has a live
+	// MCP connection (the rows ListOAuthConnections lists), and the remembered
+	// clicks. mcp_done_at is the person's skip of Connect MCP.
+	GetStartedFacts(ctx context.Context, arg GetStartedFactsParams) (GetStartedFactsRow, error)
 	GetStepDefinition(ctx context.Context, arg GetStepDefinitionParams) (StepDefinition, error)
 	// Resolves a definition regardless of deleted_at (provenance lookups).
 	GetStepDefinitionAny(ctx context.Context, arg GetStepDefinitionAnyParams) (StepDefinition, error)
@@ -1148,7 +1709,15 @@ type Querier interface {
 	// the segment. The CTE collapses repeated edits of the same segment within a
 	// (step, user) group to one row first, so words_edited counts each segment once
 	// while total_editing_time_ms sums across all of that segment's edit events.
+	// A vendor's rows read as the vendor org, with no person.
 	GetStepProductivityByProject(ctx context.Context, projectID int64) ([]GetStepProductivityByProjectRow, error)
+	// The organization's Store Terms record, and whether it must accept them at
+	// sign-in (it existed before the step). trial_waiting: staff gave it a
+	// trial in the Store that has not started (a mark and no Store state yet).
+	// For the hosted papers of a shared server, read through test_of (a test
+	// organization follows its organization): whether it ticked them.
+	// customer: vendor and demo organizations never tick.
+	GetStoreTermsState(ctx context.Context, id int64) (GetStoreTermsStateRow, error)
 	// Latest pipeline MT output for a translation (translation_history kind='mt'),
 	// for the CAT sidebar's MT preview. Scoped to the job's file + target language
 	// (the caller has already tenant-verified the job via GetJobTenant) so a
@@ -1159,9 +1728,19 @@ type Querier interface {
 	// and inserts with its tags; the plain text alone would drop every tag from the
 	// segment on click.
 	GetStoredMTForTranslation(ctx context.Context, arg GetStoredMTForTranslationParams) (GetStoredMTForTranslationRow, error)
+	// A tenant's live value of a built-in label, matched case-insensitively, as
+	// the value index folds it.
+	GetSystemLabelValueByText(ctx context.Context, arg GetSystemLabelValueByTextParams) (GetSystemLabelValueByTextRow, error)
 	GetSystemStepDefinition(ctx context.Context, arg GetSystemStepDefinitionParams) (StepDefinition, error)
 	GetSystemWorkflow(ctx context.Context, arg GetSystemWorkflowParams) (Workflow, error)
 	GetTMCollection(ctx context.Context, arg GetTMCollectionParams) (TmCollection, error)
+	// The rows behind the search index's fuzzy candidates. tm_id and tenant_id
+	// re-check what the index answered, so a wrong hit can never produce a row of
+	// another TM or tenant. The created/updated stamps are what the editor's match
+	// card shows; prev/next_source_hash let an exact hit score 101% in context.
+	// status and project_id let the caller keep a pending entry only for the
+	// project that wrote it.
+	GetTMEntriesByIDs(ctx context.Context, arg GetTMEntriesByIDsParams) ([]GetTMEntriesByIDsRow, error)
 	// Tenant-scoped + TM-scoped lookup for the 409 conflict-response payload.
 	// Returns the current state of the entry plus the editor's resolved user
 	// record (id + display name) so the frontend can render the side-by-side
@@ -1172,8 +1751,8 @@ type Querier interface {
 	// JOIN resolves it back to a user record so the banner gets a numeric id for
 	// safe identity comparison. We extract the email from the "<...>" form when
 	// present and fall back to the whole label otherwise — this keeps working for
-	// legacy bare-email rows and yields NULL for non-user labels ('human',
-	// "tmx-import" from bulk imports).
+	// legacy bare-email rows and yields NULL for non-user labels (the empty
+	// label, "tmx-import" from bulk imports).
 	//
 	// Tenant scope is required even though callers already pre-checked via
 	// GetTMEntryScoped — every user-data query carries its own scope
@@ -1195,6 +1774,20 @@ type Querier interface {
 	// the same disambiguation translations use.
 	GetTMEntryTenant(ctx context.Context, arg GetTMEntryTenantParams) (TranslationMemory, error)
 	GetTMImport(ctx context.Context, id int64) (TmImport, error)
+	GetTMImportOfTM(ctx context.Context, arg GetTMImportOfTMParams) (TmImport, error)
+	// Internal: the Elasticsearch id of the index a backfill is filling and the
+	// last entry it copied.
+	GetTMIndexBackfillProgress(ctx context.Context) (GetTMIndexBackfillProgressRow, error)
+	// Queries of the TM search index's sync (outbox drain, backfill, check). The
+	// outbox and the index state hold no tenant data of their own; every read of
+	// translation_memory here feeds the index, which carries the tenant of each
+	// entry, so these are deliberately unscoped.
+	// Internal: the database's identity, stamped on the index it builds.
+	GetTMIndexDBID(ctx context.Context) (pgtype.UUID, error)
+	// Internal: how many rows of the TMs tm_ids are queued and not parked,
+	// counting no further than up_to, and whether any is written but not yet
+	// searchable. Callers pass TM ids they resolved tenant-scoped.
+	GetTMIndexOutboxCatchUpState(ctx context.Context, arg GetTMIndexOutboxCatchUpStateParams) (GetTMIndexOutboxCatchUpStateRow, error)
 	GetTMProfile(ctx context.Context, arg GetTMProfileParams) (TmProfile, error)
 	// Detail-page shape: the same columns as ListTMProfiles for one profile.
 	GetTMProfileWithStats(ctx context.Context, arg GetTMProfileWithStatsParams) (GetTMProfileWithStatsRow, error)
@@ -1209,8 +1802,17 @@ type Querier interface {
 	// because drafts autosave every few seconds. Tenant-scoped through the
 	// project; no row means no such job in this tenant.
 	// Keyed by the translation, so the job comes from the translation's own
-	// segment and language, never from a client-supplied file id.
+	// segment and language, never from a client-supplied file id. outside_part:
+	// the row is outside every open part @part_actor holds of a split task
+	// (always false for a NULL @part_actor).
 	GetTaskEditStateForTranslation(ctx context.Context, arg GetTaskEditStateForTranslationParams) (GetTaskEditStateForTranslationRow, error)
+	// Internal: one part of the task, locked, so a completion and a split
+	// change queue.
+	GetTaskPart(ctx context.Context, arg GetTaskPartParams) (JobStepPart, error)
+	// One view of the tenant, with its step's name.
+	GetTaskView(ctx context.Context, arg GetTaskViewParams) (GetTaskViewRow, error)
+	// Internal: one created task of the view, locked.
+	GetTaskViewTask(ctx context.Context, arg GetTaskViewTaskParams) (TaskViewTask, error)
 	GetTemplate(ctx context.Context, arg GetTemplateParams) (Template, error)
 	// Internal: get template by ID without tenant filter (for pipeline use)
 	GetTemplateByID(ctx context.Context, id int64) (Template, error)
@@ -1224,20 +1826,61 @@ type Querier interface {
 	// before an operator has approved it.
 	GetTenantByDomainOpenReg(ctx context.Context, domain *string) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
-	// Per-request tenant gate: the org's own status and kind, plus its client's
-	// status for a vendor org (NULL otherwise). A vendor org works only while
-	// its client does.
-	GetTenantGate(ctx context.Context, tenantID int64) (GetTenantGateRow, error)
+	// Whether the org counts a standalone number as one word.
+	GetTenantCountNumbersAsWords(ctx context.Context, id int64) (bool, error)
+	// A tenant row, share-locked until the caller's transaction ends: a vendor
+	// org checked before a write cannot be turned off before the write commits.
+	GetTenantForShare(ctx context.Context, id int64) (Tenant, error)
+	// Per-request tenant gate: the org's own status and kind, plus its client
+	// and the client's status for a vendor org (NULL otherwise). A vendor org
+	// works only while its client does, and uses AI channels only as the client
+	// allows (the ai_* switches, meaningful on a vendor org's row), and
+	// downloads only when online_only is off. member_role is the caller's live
+	// role in the org (NULL when the caller has no membership), and
+	// member_disabled_at is set while the org has that membership disabled.
+	// vendor_disabled_at: the client turned the vendor org off.
+	// sign_in_requirements: what the org's sign-in rules ask of the caller.
+	// read_only: on a server we host and share, the org's trial or license ended
+	// or the Store refused it
+	// (shared_org_access), also when its access ended before the Store's next
+	// answer says so; a vendor org follows its client.
+	// A test organization (test_of) has the status and the read_only of its
+	// organization.
+	GetTenantGate(ctx context.Context, arg GetTenantGateParams) (GetTenantGateRow, error)
 	// The identity that owns a tenant (the signup creator). Used to notify them on
 	// approve/reject. Earliest owner if somehow multiple.
 	GetTenantOwner(ctx context.Context, tenantID int64) (GetTenantOwnerRow, error)
 	// The selected org as /api/auth/me shows it. client_org_name and
-	// client_status are a vendor org's client's, NULL for any other kind.
-	GetTenantProfile(ctx context.Context, tenantID int64) (GetTenantProfileRow, error)
+	// client_status are a vendor org's client's, NULL for any other kind; the
+	// ai_* switches and online_only are what that client allows a vendor org,
+	// linguist_comments_allowed is whether its linguists may write comments the
+	// client reads,
+	// and vendor_disabled_at is set while the client turned it off.
+	// member_disabled_at is set while the org has @user_id's membership disabled
+	// (NULL too when they have none).
+	// shared_*: on a server we host and share, the Store's newest answer for the
+	// org (a vendor org's client's, a test organization's organization's), NULL
+	// when it has none. A test organization (test_of) shows its organization's
+	// name.
+	GetTenantProfile(ctx context.Context, arg GetTenantProfileParams) (GetTenantProfileRow, error)
 	// The org's status and kind. The per-request gate reads GetTenantGate.
 	GetTenantStatus(ctx context.Context, id int64) (GetTenantStatusRow, error)
+	// The bytes of the files of an organization's live projects, now.
+	GetTenantStorageBytes(ctx context.Context, tenantID int64) (int64, error)
+	// The organization @tenant_id is the test organization of; NULL when it is
+	// not one.
+	GetTenantTestOf(ctx context.Context, tenantID int64) (*int64, error)
 	GetTerm(ctx context.Context, id int64) (Term, error)
 	GetTermBase(ctx context.Context, arg GetTermBaseParams) (TermBasis, error)
+	// The test organization of @tenant_id; no row before its first use.
+	GetTestTenantID(ctx context.Context, tenantID int64) (int64, error)
+	// The org and the member an issue call acts for, as the tracker stores them:
+	// a live member only, with the membership's role.
+	GetTrackerActor(ctx context.Context, arg GetTrackerActorParams) (GetTrackerActorRow, error)
+	// Internal: the server's one row; no row reads as the defaults.
+	GetTrackerClientState(ctx context.Context) (GetTrackerClientStateRow, error)
+	// Internal: an event's org, when it still exists here.
+	GetTrackerEventTenant(ctx context.Context, tenantID int64) (int64, error)
 	// Internal: used by pipeline. For user-facing handlers, use GetTranslationTenant.
 	GetTranslation(ctx context.Context, id int64) (Translation, error)
 	GetTranslationBySegmentAndLang(ctx context.Context, arg GetTranslationBySegmentAndLangParams) (Translation, error)
@@ -1248,6 +1891,8 @@ type Querier interface {
 	// Tenant scope is required even though callers already pre-checked via
 	// GetTranslationTenant — every user-data query carries its own scope
 	// (CONTRIBUTING.md, "Tenant isolation").
+	// An editor who is not a member of the tenant is a vendor's member: they show
+	// as their vendor org, never by name.
 	GetTranslationConflictDetails(ctx context.Context, arg GetTranslationConflictDetailsParams) (GetTranslationConflictDetailsRow, error)
 	// Batch version of GetJobTranslationCounts: counts for the jobs of a project
 	// in one query, grouped by (file_id, target_language). job_ids NULL counts
@@ -1273,16 +1918,28 @@ type Querier interface {
 	GetTranslationProgress(ctx context.Context, arg GetTranslationProgressParams) ([]GetTranslationProgressRow, error)
 	// Tenant-scoped: returns translation only if it belongs to the caller's tenant.
 	GetTranslationTenant(ctx context.Context, arg GetTranslationTenantParams) (Translation, error)
+	// The organization's trial AI credit, from its own Store answer only: a
+	// vendor or test organization has none. in_trial: the answer says trial and
+	// the trial has not ended.
+	GetTrialAICredit(ctx context.Context, tenantID int64) (GetTrialAICreditRow, error)
 	GetUser(ctx context.Context, id int64) (User, error)
-	GetUserAppearance(ctx context.Context, userID int64) (UserAppearance, error)
+	GetUserAppearance(ctx context.Context, userID int64) (GetUserAppearanceRow, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	// Org-scoped existence check. Returns ErrNoRows if the user isn't an active
 	// member of the tenant — used by HandleReplace to surface a clean 404 instead
 	// of silently no-op'ing on a foreign user_id.
 	GetUserInTenant(ctx context.Context, arg GetUserInTenantParams) (int64, error)
+	// A presented email-change link: unused, unexpired, its user active.
+	// ErrNoRows: one flat error to the client.
+	GetValidEmailChangeToken(ctx context.Context, tokenHash string) (GetValidEmailChangeTokenRow, error)
 	// Resolves a presented reset token iff it's unused, unexpired, and the user is
 	// still active. ErrNoRows = flat 400 to the client (no state leakage).
 	GetValidPasswordResetToken(ctx context.Context, tokenHash string) (GetValidPasswordResetTokenRow, error)
+	// One analysis the vendor may read, on the terms of ListVendorAnalyses.
+	GetVendorAnalysis(ctx context.Context, arg GetVendorAnalysisParams) (GetVendorAnalysisRow, error)
+	// One project of the client, only when it sent the vendor a task: its name
+	// and the languages of the vendor's tasks, nothing else.
+	GetVendorProject(ctx context.Context, arg GetVendorProjectParams) (GetVendorProjectRow, error)
 	// Full token row incl. ciphertext + its vendor's provider + tenant (internal /
 	// runtime use). Tenant-scoped via the vendor join.
 	// base_url comes from the token's CONNECTION; the column
@@ -1295,16 +1952,40 @@ type Querier interface {
 	// default-workflow provisioning of a new org.
 	GetWorkflowByName(ctx context.Context, arg GetWorkflowByNameParams) (Workflow, error)
 	GetWorkflowStep(ctx context.Context, id int64) (WorkflowStep, error)
-	// XLSX bilingual import, one target language in one statement: stamps each
-	// (segment, @target_language) translation with the imported text as
-	// pre-translated (not approved — translators still review), sets origin
-	// file_import, and records the file_import history row. An empty rich text
-	// means the cell has no inline tags. Internal: @segment_ids are the segments
-	// the upload just created, in its transaction.
+	// Takes @words off a plan's count of @day: work that was counted and then
+	// not done.
+	GivePlanDayWordsBack(ctx context.Context, arg GivePlanDayWordsBackParams) error
+	// Internal: the caller checked the task (AdvanceExpecting). The vendor's task
+	// in progress waits for the vendor's managers to deliver it; the client's task
+	// stays in progress. A task already handed in is left as it is (0 rows).
+	HandInVendorTask(ctx context.Context, arg HandInVendorTaskParams) (int64, error)
+	// Internal: whether a person belongs to an organization other than the demo
+	// one and those being deleted (with the test and vendor organizations of
+	// one), so their account must stay.
+	HasOrgMembership(ctx context.Context, userID int64) (bool, error)
+	// Whether a live term base is assigned to the settings profile for the
+	// language pair, with the same base-language match as LookupSettingsTerms.
+	HasSettingsTermBaseForPair(ctx context.Context, arg HasSettingsTermBaseForPairParams) (bool, error)
+	// Internal: whether a row queued after after_seq waits to be drained, parked
+	// rows aside.
+	HasTMIndexOutboxPending(ctx context.Context, arg HasTMIndexOutboxPendingParams) (bool, error)
+	// Internal: whether any row waits for a refresh.
+	HasTMIndexOutboxWritten(ctx context.Context) (bool, error)
+	// Keeps uploads a background batch still has to read for at least 6 more
+	// hours; an upload already expired stays expired.
+	HoldChatUploads(ctx context.Context, arg HoldChatUploadsParams) error
+	// Bilingual import (XLIFF, PO, XLSX), one target language in one statement:
+	// stamps each (segment, @target_language) translation with the imported
+	// text and what the file says about it, and records the file_import history
+	// row. @rows is a JSON array of importRow (internal/file/bilingual_import.go):
+	// status, origin, tm_match_percent, locked and confirmed_via come from the
+	// file, status_from_file says the file had a status to read,
+	// match_from_file that it recorded a TM match or an MT fill, details holds
+	// its raw attributes. Internal: the segment ids are the
+	// segments the upload just created, in its transaction.
 	ImportBilingualTargets(ctx context.Context, arg ImportBilingualTargetsParams) (int64, error)
-	// Internal: the import command, run by the deployment's operator. Returns no
-	// row when an earlier import already made this issue.
-	ImportIssue(ctx context.Context, arg ImportIssueParams) (Issue, error)
+	// Internal: the connection is tenant-checked by the caller.
+	InsertAIDeployment(ctx context.Context, arg InsertAIDeploymentParams) error
 	// One provider call's token cost. ai_engine_name is copied
 	// rather than joined: a system can be renamed or re-modelled, and past spend
 	// must keep saying what it actually was.
@@ -1320,6 +2001,9 @@ type Querier interface {
 	// array is application-validated to belong to (project_id, tenant_id)
 	// before this insert runs (no FK enforces it).
 	InsertAnalysis(ctx context.Context, arg InsertAnalysisParams) (Analysis, error)
+	// A job of a newly linked file that completed before the link existed: the
+	// status trigger found no link then, so it gets its delivery here.
+	InsertCMSDeliveriesForFile(ctx context.Context, arg InsertCMSDeliveriesForFileParams) error
 	// Caller must have verified conversation ownership via GetChatConversation:
 	// the insert itself is scoped through the conversation FK.
 	InsertChatMessage(ctx context.Context, arg InsertChatMessageParams) (ChatMessage, error)
@@ -1327,14 +2011,39 @@ type Querier interface {
 	// One text-less `cleared` event per id, the same row a single-segment clear
 	// writes. Internal: the caller resolved @translation_ids tenant-scoped.
 	InsertClearedHistoryBatch(ctx context.Context, arg InsertClearedHistoryBatchParams) error
+	// Writes domain limits for one owner, as InsertStepLimits.
+	InsertDomainLimits(ctx context.Context, arg InsertDomainLimitsParams) error
 	// Internal: the caller resolved @ids tenant-scoped. The history rows of a bulk
 	// confirm, as EmitHumanHistory writes them one by one: `human` with the text,
 	// its rich text and edit distance, or `approved` with none of them when the
 	// confirm left the text as it was. No editing time is recorded (0).
 	InsertHumanHistoryBatch(ctx context.Context, arg InsertHumanHistoryBatchParams) error
-	// Internal: the worker's Slack post. The first message announcing an issue
-	// stays its thread.
-	InsertIssueSlackMessage(ctx context.Context, arg InsertIssueSlackMessageParams) error
+	// One text-less history row per status a re-import set (approved,
+	// auto_approved or unconfirmed). @rows is a JSON array of
+	// reimportStatusRow (internal/file/reimport.go). details holds the file's
+	// attributes, @source ('xliff_reimport', 'review_docx' or 'review_xlsx'), whether the import locked or
+	// unlocked the row, and lock_only when the status stayed and only the lock
+	// changed. @vendor_tenant_id is the vendor org the importer acts for, if any.
+	// Internal: the ids are translations the caller's re-import wrote, in its
+	// transaction.
+	InsertImportStatusHistory(ctx context.Context, arg InsertImportStatusHistoryParams) error
+	// Internal: NOT tenant-scoped. The translation ids come from
+	// ListTranslationsByFileForReimport on a file the caller resolved
+	// tenant-scoped, in the import transaction.
+	// Comments from an imported review file, one statement for all of them.
+	// @rows is a JSON array of {translation_id, content, external_author}: the
+	// comment is the importer's (@user_id, @vendor_tenant_id), external_author
+	// names the reviewer who wrote it. A comment whose wording, spacing aside, is
+	// any comment the translation has or had is skipped: the export carries the
+	// segment's own comments, so they never come back as the reviewer's, nor
+	// after someone deleted them, and importing a file twice adds nothing. A
+	// stored comment with a mention never equals its text in the file, which
+	// holds the name: the caller leaves those out of @rows
+	// (ListMentionCommentsByTranslationIDs).
+	// Comments a vendor's member imports are that vendor's internal threads, like
+	// the ones its people write in the editor: shared_at NULL.
+	// Returns the number added.
+	InsertImportedComments(ctx context.Context, arg InsertImportedCommentsParams) (int64, error)
 	// Worker writes one breakdown row per (analysis_id, job_id, target_language).
 	// 48 metric columns — verbose but flat. Auto-approved values are subsets of
 	// the band totals; CHECK constraints on the table fail loud if the worker
@@ -1346,16 +2055,35 @@ type Querier interface {
 	// args_digest is a SHA-256 of the canonical arguments, never the arguments
 	// themselves: tool args can carry source text, and this table must not become a
 	// second copy of customer content.
+	//
+	// vendor_tenant_id names the vendor org a vendor member's call on the client's
+	// job worked for; tenant_id is then the client's.
 	InsertMCPToolCall(ctx context.Context, arg InsertMCPToolCallParams) error
+	InsertPortalOrgSetup(ctx context.Context, arg InsertPortalOrgSetupParams) error
+	// engine: 'mt' or 'ai', the kind of engine that made the text; NULL when the
+	// translation memories covered all of it.
+	InsertPortalTextUsage(ctx context.Context, arg InsertPortalTextUsageParams) error
 	// Project audit log (project_events). Event taxonomy + emit helpers live in
 	// internal/projectevents/events.go.
 	InsertProjectEvent(ctx context.Context, arg InsertProjectEventParams) (int64, error)
+	// Events of one kind in one project by one actor, written in one statement:
+	// one row per (file_id, job_id, details) triple; the three arrays have the
+	// same length, and set-returning calls in one SELECT list zip them.
+	InsertProjectEvents(ctx context.Context, arg InsertProjectEventsParams) error
 	// One `propagation` event per sibling a propagation wrote, all with the same
 	// text and the same source translation in @details. Internal: the ids are
 	// rows PropagateTranslation just returned for a tenant-scoped scope.
 	InsertPropagationHistoryBatch(ctx context.Context, arg InsertPropagationHistoryBatchParams) error
+	InsertRecoveryCodes(ctx context.Context, arg InsertRecoveryCodesParams) error
+	// Internal: pre-installed integrations are server-wide, not tenant data.
+	// Returns no row when another pod installed the id first.
+	InsertServerExtension(ctx context.Context, arg InsertServerExtensionParams) (ServerExtension, error)
+	// Writes step limits for one owner: a person (@user_id) or a vendor org
+	// (@vendor_tenant_id), never both (the table's CHECK). The caller checked
+	// every definition belongs to the client org.
+	InsertStepLimits(ctx context.Context, arg InsertStepLimitsParams) error
 	// TM Entry queries
-	// Plain insert — no deduplication. Used by TMX import (every TU stored as-is).
+	// Plain insert — no deduplication.
 	// source_rich_text / target_rich_text are nullable: pass empty string to
 	// store NULL (the parser-on-plain-text fallback covers older entries).
 	InsertTM(ctx context.Context, arg InsertTMParams) (TranslationMemory, error)
@@ -1366,6 +2094,27 @@ type Querier interface {
 	// Snapshots the listed entries of ONE TM to history as they are now, in one
 	// statement. Runs in the transaction that then updates them.
 	InsertTMHistoryFromEntries(ctx context.Context, arg InsertTMHistoryFromEntriesParams) error
+	// Internal: the units a running import holds for review, written by the
+	// import itself. The arrays are parallel. A unit the TM already holds open
+	// (the same unit_key) is not held twice.
+	InsertTMImportConflicts(ctx context.Context, arg InsertTMImportConflictsParams) error
+	// Internal: the units a running import did not add, written by the import
+	// itself. The arrays are parallel.
+	InsertTMImportUnits(ctx context.Context, arg InsertTMImportUnitsParams) error
+	// Internal: a new part of the task.
+	InsertTaskPart(ctx context.Context, arg InsertTaskPartParams) error
+	// Internal: the caller checked the project is the tenant's.
+	InsertTaskView(ctx context.Context, arg InsertTaskViewParams) (int64, error)
+	// Internal: the caller locked and checked the tasks.
+	InsertTaskViewMembers(ctx context.Context, arg InsertTaskViewMembersParams) error
+	// Internal: the caller builds the view. A copy of every translation of the
+	// view's files as it is now, for a cancel to put back; a retried build keeps
+	// the first copy. The columns are the ones task_view_snapshots names.
+	InsertTaskViewSnapshot(ctx context.Context, viewID int64) error
+	// Internal: one created task of a view, with its segments and words when
+	// they are known (the rest task); a filtered task gets them from
+	// SetTaskViewTaskCounts once its rows are in.
+	InsertTaskViewTask(ctx context.Context, arg InsertTaskViewTaskParams) (int64, error)
 	// Append-only audit row capturing one text-changing event on a translation.
 	// Use sqlc.narg for every sparse field so callers don't have to
 	// plumb pointer wrappers for the columns they don't carry. `details` is
@@ -1384,6 +2133,22 @@ type Querier interface {
 	InsertUserLanguagePair(ctx context.Context, arg InsertUserLanguagePairParams) error
 	// Whether a profile is the tenant's default for its format.
 	IsFilterProfileDefault(ctx context.Context, arg IsFilterProfileDefaultParams) (bool, error)
+	// Internal: whether a person still belongs to an organization being deleted
+	// (or to the test or vendor organization of one). Their erase waits for it,
+	// so its work no longer holds their row.
+	IsInOrgBeingDeleted(ctx context.Context, userID int64) (bool, error)
+	IsPortalRequesterOfFile(ctx context.Context, arg IsPortalRequesterOfFileParams) (bool, error)
+	IsPortalRequesterOfFileLanguage(ctx context.Context, arg IsPortalRequesterOfFileLanguageParams) (bool, error)
+	// A customer's own portal request: the gates below pass a customer on the
+	// jobs, files and translations of a project they made in the portal, in the
+	// tenant, and nothing else.
+	IsPortalRequesterOfJob(ctx context.Context, arg IsPortalRequesterOfJobParams) (bool, error)
+	IsPortalRequesterOfProject(ctx context.Context, arg IsPortalRequesterOfProjectParams) (bool, error)
+	IsPortalRequesterOfTranslation(ctx context.Context, arg IsPortalRequesterOfTranslationParams) (bool, error)
+	// Internal: whether the task is an initial task of a filtered view.
+	IsTaskInView(ctx context.Context, taskID int64) (bool, error)
+	// Whether the translation portal publishes the template as an org setup.
+	IsTemplatePortalSetup(ctx context.Context, arg IsTemplatePortalSetupParams) (bool, error)
 	// Vendor access gate for the file's language-neutral routes (source segments,
 	// source download): true if the user is assigned to any step of any job of the
 	// file. Translation routes use IsUserAssignedToFileLanguage.
@@ -1398,11 +2163,26 @@ type Querier interface {
 	// IsUserAssignedToFileLanguage keyed by a translation: the job of the
 	// translation's own file and target language.
 	IsUserAssignedToTranslation(ctx context.Context, arg IsUserAssignedToTranslationParams) (bool, error)
+	// Internal: the caller has checked the job in the tenant. What a join of the
+	// translations @translation_ids (on segments @segment_ids) is about to change,
+	// read before it changes anything: the translations, the language rows among
+	// the segments, and the numbering of the job's language rows at @positions.
+	// The join keeps it in its history entry, for its undo.
+	JoinSnapshot(ctx context.Context, arg JoinSnapshotParams) ([]byte, error)
 	// ── AI connections (vendor + endpoint; tokens attach to one) ──
 	// Every connection for a tenant, with its vendor and a live token count so the
 	// UI can show "configured but no key yet" without a second round trip.
 	ListAIConnections(ctx context.Context, tenantID int64) ([]ListAIConnectionsRow, error)
+	// ── Azure deployments (per connection) ──
+	// Every deployment on a tenant's connections, in the order the admin listed
+	// them.
+	ListAIDeployments(ctx context.Context, tenantID int64) ([]ListAIDeploymentsRow, error)
 	ListAIEngineRows(ctx context.Context, engineID int64) ([]AiEngineRow, error)
+	// Internal: `server integrations check` reads every organization's AI
+	// engine rows, to count them per provider; it prints the organization and
+	// engine ids of a failed call, no names. The provider is the one of the
+	// row's key, else the row's own.
+	ListAIEngineRowsForCheck(ctx context.Context) ([]ListAIEngineRowsForCheckRow, error)
 	// Every row for the tenant's engines (joined for tenant scoping), so the list
 	// handler can assemble engines-with-rows in one pass.
 	ListAIEngineRowsForTenant(ctx context.Context, tenantID int64) ([]AiEngineRow, error)
@@ -1448,14 +2228,25 @@ type Querier interface {
 	// the same rule as taskedit's edit guard and the editor's currentTask, so the
 	// matrix cell, Open and the job row agree. Completed-workflow jobs
 	// (current_step_id NULL) still surface a step assignment to carry/edit a
-	// deadline. `step_order` backs first-step-only gating (Apply TM/MT) and,
-	// with `last_clear_step_order`, the clear gate;
+	// deadline. `is_first_step` backs first-step-only gating (Apply TM/MT);
+	// `step_order` with `last_clear_step_order` the clear gate;
 	// `step_assignment_id` + `deadline` back the inline deadline editor; `is_ai_step`
 	// gates the manager QE+APE re-run button.
+	// First, last and the clear window go by the job's own tasks: a job has no
+	// task for a step that does not run for its language. They are read once per
+	// job, outside the DISTINCT ON.
 	ListActiveStepsForProject(ctx context.Context, arg ListActiveStepsForProjectParams) ([]ListActiveStepsForProjectRow, error)
-	// Bilingual XLIFF export: every row of the job (file + language), untranslated
-	// ones too, with its source rich text, the translation, its lock and status, and its pre-translation
-	// lineage (origin + TM score).
+	// The people told about an email change.
+	ListActiveUsersByIDs(ctx context.Context, ids []int64) ([]ListActiveUsersByIDsRow, error)
+	// Every live value of the built-in Domain label of @tenant_id, by value.
+	ListAllClientDomainValues(ctx context.Context, tenantID int64) ([]ListAllClientDomainValuesRow, error)
+	// Every live step definition a person can work in the step library of
+	// @tenant_id, by name: what a vendor org with any step may pick from.
+	ListAllClientStepDefinitions(ctx context.Context, tenantID int64) ([]ListAllClientStepDefinitionsRow, error)
+	// Bilingual XLIFF and review-file export: every row of the job (file + language), untranslated
+	// ones too, with its source rich text, the translation, its lock, status and
+	// who confirmed it, and its pre-translation lineage (origin, TM score, and
+	// whether the text was edited since).
 	// For a TM pre-translation, match_* is the TM unit that was matched, taken
 	// from the latest `tm` history event. It is NULL when that unit or its
 	// collection is gone, or the collection belongs to another tenant.
@@ -1465,43 +2256,104 @@ type Querier interface {
 	ListAllTMEntries(ctx context.Context, tmID int64) ([]TranslationMemory, error)
 	// Project Analyses tab. Tenant-scoped. Most recent first. No breakdown rows
 	// returned here — the list view shows summary (name, status, created_at,
-	// total words derived from a separate aggregate query when needed).
-	ListAnalysesByProject(ctx context.Context, arg ListAnalysesByProjectParams) ([]Analysis, error)
-	// ============================================================
-	// Analysis Weights (per-tenant configurable match band weights)
-	// ============================================================
-	ListAnalysisWeights(ctx context.Context, tenantID int64) ([]AnalysisWeight, error)
+	// total words derived from a separate aggregate query when needed). A vendor
+	// org's analysis is listed too, with the vendor's name (vendor_name).
+	ListAnalysesByProject(ctx context.Context, arg ListAnalysesByProjectParams) ([]ListAnalysesByProjectRow, error)
 	// Every row of one job, in document order. The pieces of a split carry the
 	// original key they rebuild (export_key), with their gap and chip base.
+	// status_from_file: a bilingual import read the file's own status for this
+	// row, so an export may write it back in full. origin_edited: a person
+	// changed the text after its TM or MT fill. confirmed_via says who approved
+	// it, for the approval marker an XLIFF export writes. origin and
+	// tm_match_percent are the fill, which an SDLXLIFF export writes unless
+	// match_from_file says the file recorded it. match_from_file is also true
+	// when the row's latest fill event (file_import, tm, mt, ape) is the file
+	// import.
 	ListApprovedForExport(ctx context.Context, arg ListApprovedForExportParams) ([]ListApprovedForExportRow, error)
 	// All human-approved translations for a file + language, for TM write-back.
 	// Includes source_rich_text + active_rich_text so the write path can preserve
 	// inline tag chips on the TM side.
 	// The status='approved' filter guarantees a human-confirmed target, so
 	// `active_text IS NOT NULL` is the only text check needed.
-	// Assistant-confirmed rows (confirmed_via = 'assistant') are excluded: they
-	// never reach TM.
+	// Rows confirmed by the assistant or imported as confirmed from a bilingual
+	// file (confirmed_via other than 'user') are excluded: they never reach TM,
+	// and so are tag-only segments (source_text ''): a TM entry needs a source.
 	ListApprovedForTM(ctx context.Context, arg ListApprovedForTMParams) ([]ListApprovedForTMRow, error)
 	// The listed translations of the tenant that may go to the TM, with what the
 	// write needs: human-approved (status='approved', confirmed by a user, never
-	// auto_approved or assistant-confirmed) and with text. Others are left out.
+	// auto_approved or assistant-confirmed), with text, and not tag-only (source_text
+	// ''). Others are left out.
 	ListApprovedForTMByIDs(ctx context.Context, arg ListApprovedForTMByIDsParams) ([]ListApprovedForTMByIDsRow, error)
+	// The vendor orgs a client may hand tasks to (approved, its own, not turned
+	// off, not on hold), each with the language pairs its active people with an
+	// enabled membership who are not on hold cover. For the assign pickers: a
+	// short list, one row per vendor.
+	ListAssignableVendorOrgs(ctx context.Context, clientTenantID *int64) ([]ListAssignableVendorOrgsRow, error)
+	// Step and domain limits on people and vendor orgs; a person's rows sit in
+	// their membership's org (tenant_id, user_id); a vendor org's rows sit in its
+	// client's org (tenant_id, vendor_tenant_id). Every read joins the live step
+	// definition or Domain value, so a soft-deleted one never counts.
+	// The live step and domain limits of several people of one org
+	// (@user_tenant_id, @user_ids) and several vendor orgs of one client
+	// (@client_tenant_id, @vendor_ids), ordered by kind and name.
+	ListAssigneeLimits(ctx context.Context, arg ListAssigneeLimitsParams) ([]ListAssigneeLimitsRow, error)
+	ListAttachBatchFiles(ctx context.Context, arg ListAttachBatchFilesParams) ([]AttachBatchFile, error)
 	// The built-ins, newest first.
 	ListBuiltinSegmentationProfiles(ctx context.Context) ([]SegmentationProfileCatalog, error)
+	ListCMSConnections(ctx context.Context, tenantID int64) ([]CmsConnection, error)
+	// last_content_hash is the hash of the item's last file while that file's
+	// project is live: a deleted project's content counts as not taken in.
+	ListCMSItemVersions(ctx context.Context, arg ListCMSItemVersionsParams) ([]ListCMSItemVersionsRow, error)
+	// One page by id after @cursor.
+	ListCMSItems(ctx context.Context, arg ListCMSItemsParams) ([]CmsItem, error)
+	// One page, newest first, before @cursor (0 = the first page).
+	ListCMSRuns(ctx context.Context, arg ListCMSRunsParams) ([]CmsRun, error)
 	ListChatConversations(ctx context.Context, arg ListChatConversationsParams) ([]ChatConversation, error)
 	ListChatMessages(ctx context.Context, arg ListChatMessagesParams) ([]ChatMessage, error)
 	// Internal: platform sweep across tenants. One batch of queued blob keys.
 	ListChatUploadBlobPurges(ctx context.Context, batchSize int32) ([]string, error)
+	// The live values among @ids of the built-in Domain label of @tenant_id.
+	ListClientDomainValues(ctx context.Context, arg ListClientDomainValuesParams) ([]ListClientDomainValuesRow, error)
+	// The live step definitions among @ids that a person can work (human or
+	// hybrid) in the step library of @tenant_id.
+	ListClientStepDefinitions(ctx context.Context, arg ListClientStepDefinitionsParams) ([]ListClientStepDefinitionsRow, error)
+	// Internal: @root_id is the thread of a reply just written on a
+	// tenant-resolved translation. The people who wrote in the thread, each with
+	// the vendor they acted for.
+	ListCommentThreadParticipants(ctx context.Context, rootID int64) ([]ListCommentThreadParticipantsRow, error)
 	// LEFT JOIN: a NULL user_id is an AI/system comment — the
 	// frontend renders those authored "AI". from_segment is the number of the row
-	// a comment was written on, when a join moved it here.
-	ListCommentsByTranslation(ctx context.Context, translationID int64) ([]ListCommentsByTranslationRow, error)
+	// a comment was written on, when a join moved it here. An author's email is
+	// shown only with @show_emails and only for a member of @tenant_id. A comment
+	// written for a vendor names the vendor org (author_vendor_name) and never the
+	// person, except to that vendor's own people (@viewer_vendor_id); the same
+	// holds for who resolved a thread, and for the reviewer (external_author) of
+	// a comment a vendor member imported from a review file.
+	// A deleted first comment of a thread with a live reply is listed as a
+	// placeholder: deleted, with no content and no author.
+	// A thread a vendor started and has not shared is listed only for that
+	// vendor's people, marked internal. So is a vendor-only reply in a thread
+	// others read: listed for its vendor's people alone, marked internal.
+	ListCommentsByTranslation(ctx context.Context, arg ListCommentsByTranslationParams) ([]ListCommentsByTranslationRow, error)
 	// Internal: batched comment fetch for the <comments> segment-prompt placeholder.
 	// Called only when the tenant's segment prompt uses the
 	// token; the translation IDs come from a file the caller already resolved
 	// tenant-scoped.
 	// Oldest first per translation, so the rendered block reads chronologically.
+	// A vendor's internal threads and vendor-only replies are left out: the
+	// prompt runs for the client.
 	ListCommentsByTranslationIDs(ctx context.Context, dollar_1 []int64) ([]ListCommentsByTranslationIDsRow, error)
+	// Internal: the translation ids come from a file the caller resolved
+	// tenant-scoped (the review-file export of one job).
+	// The live comments of a job's translations in threads that are not
+	// resolved, oldest first, a reply as a comment of its own, with what names
+	// their author as ListCommentsByTranslation does: a reviewer without an
+	// account (external_author), else the person, or the vendor org for a
+	// comment written for a vendor other than the viewer's (@viewer_vendor_id),
+	// whose reviewer is masked too. No emails: the file leaves OpenLoc. A
+	// vendor's internal threads and vendor-only replies go only into a file that
+	// vendor's people export.
+	ListCommentsForReviewExport(ctx context.Context, arg ListCommentsForReviewExportParams) ([]ListCommentsForReviewExportRow, error)
 	// All live concepts + their live terms for a base, ordered so a streaming writer
 	// can group by concept. Drives the multilingual TBX export.
 	ListConceptTermsForExport(ctx context.Context, termBaseID int64) ([]ListConceptTermsForExportRow, error)
@@ -1513,7 +2365,14 @@ type Querier interface {
 	// One page of live concepts for a base (keyset by id). search '' = no filter;
 	// otherwise matches domain, definition, or ANY live term's text. langs empty =
 	// no filter; otherwise only concepts with a live term in ANY of the languages.
+	// Work done for a vendor names the vendor org, never the person.
 	ListConceptsPage(ctx context.Context, arg ListConceptsPageParams) ([]ListConceptsPageRow, error)
+	// Internal: @tm_ids come from LookupSettingsWriteTMs for a settings profile
+	// the caller read with its tenant. The confirmed person-written entries of
+	// those TMs for @source_hashes, as TM + source and target hash and the
+	// target's tags, so Save to TM can tell a segment already up to date in every
+	// TM from one it changes.
+	ListConfirmedTMEntryHashes(ctx context.Context, arg ListConfirmedTMEntryHashesParams) ([]ListConfirmedTMEntryHashesRow, error)
 	// Customer entity, tenant-scoped, soft-deletable.
 	// All queries filter on tenant_id AND `deleted_at IS NULL` for live customers.
 	ListCustomers(ctx context.Context, tenantID int64) ([]Customer, error)
@@ -1539,15 +2398,45 @@ type Querier interface {
 	// position first, name as the tiebreaker. New rows append (CreateDashboard);
 	// the tiebreak only orders rows that predate positions, which all hold 0.
 	ListDashboards(ctx context.Context, arg ListDashboardsParams) ([]ListDashboardsRow, error)
-	// Internal: projectdelete sweep. Every project still waiting for its purge.
+	// Internal: projectdelete sweep. Every deleted project due for its purge:
+	// not in Trash, or past its time there.
 	ListDeletedProjects(ctx context.Context) ([]ListDeletedProjectsRow, error)
 	// Internal: the tenant-delete sweep.
 	ListDeletingTenants(ctx context.Context) ([]int64, error)
 	ListDemoWorkspaceItems(ctx context.Context, tenantID int64) ([]ListDemoWorkspaceItemsRow, error)
-	// Internal: the caller soft-deletes @original_id and holds
-	// LockIssueDuplicates. The duplicates ReopenDuplicatesOf sends back to the
-	// queue.
-	ListDuplicatesToReopen(ctx context.Context, originalID int64) ([]int64, error)
+	// Deployment names on a connection that a live AI engine row runs through one
+	// of the connection's keys. A deployment in this list cannot be removed.
+	ListDeploymentsInUse(ctx context.Context, arg ListDeploymentsInUseParams) ([]string, error)
+	// Internal: the sweep of every tenant: the done views that still keep
+	// copies, whose drop it queues.
+	ListDoneViewsWithCopies(ctx context.Context) ([]ListDoneViewsWithCopiesRow, error)
+	// Internal: the hold sweep. Vendor org members whose hold has ended and who
+	// are still enabled, with the vendor's client: each is then disabled
+	// (DisableMembershipHoldEnded). Leaves out the org's last enabled admin, who
+	// stays on hold until another admin is enabled. Paged as ListDueVendorHolds.
+	ListDueMemberHolds(ctx context.Context, arg ListDueMemberHoldsParams) ([]ListDueMemberHoldsRow, error)
+	// Internal: the hold sweep. Vendor orgs whose hold has ended and that are
+	// still on, with their client: each is then disabled (DisableVendorOrgHoldEnded).
+	// A page starts after (@after_until, @after_id), the last row of the one
+	// before, so rows that failed to end never fill a page again.
+	ListDueVendorHolds(ctx context.Context, arg ListDueVendorHoldsParams) ([]ListDueVendorHoldsRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
+	// The last human edit of each row of the editor's scope that has one: who wrote the
+	// text it holds and when. A pending draft (needs_review with an editor set,
+	// its text not the last text its history wrote) is that editor's, at its last
+	// save; drafts write no history. Otherwise the newest history entry that
+	// wrote text decides, and only a person's edit or propagation counts: TM, MT,
+	// APE, a file import or a clear after it means a person no longer wrote the
+	// text. An AI review that reopens a row leaves its text as history wrote it,
+	// so it is no draft. Approvals, splits and joins write no text of their own
+	// and are passed over. Tenant scoping is structural via files→projects.
+	// An edit a vendor org's member made names that vendor org, never the person,
+	// unless the viewer acts for that vendor (viewer_vendor_id), and its user_id
+	// is the vendor org's id negated: one key per vendor, never a person's id. A
+	// draft's vendor is the editor's vendor membership for this client when they
+	// are no member of the client, as the save conflict names them.
+	ListEditorEdits(ctx context.Context, arg ListEditorEditsParams) ([]ListEditorEditsRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// Internal fuzzy matches: confirmed translations in the scope's files whose
 	// source looks like @query, best first. The segment itself and identical
 	// sources (repetitions, which propagation fills) are left out. `%` compares
@@ -1558,9 +2447,10 @@ type Querier interface {
 	// order of @file_ids, each in document order), without the text the grid
 	// renders: what the CAT editor counts, filters and navigates on. A job's rows
 	// are the segments that own a translation in its language, so a shared segment
-	// a split or join replaced in this language is left out. The source text is
-	// read only to find repetitions, and is not sent on. Tenant scoping is
-	// structural via files→projects.
+	// a split or join replaced in this language is left out. The source and
+	// target texts are read only to find repetitions and to rank the rows
+	// alphabetically, and are not sent on. Tenant scoping is structural via
+	// files→projects.
 	ListEditorIndex(ctx context.Context, arg ListEditorIndexParams) ([]ListEditorIndexRow, error)
 	// For each of @translation_ids, the text it held when its most recently closed
 	// step round ended: the newest history text at or before the round's end,
@@ -1570,6 +2460,7 @@ type Querier interface {
 	// holds every handed-over version. A translation with no closed round, or no
 	// text when it ended, is not returned.
 	ListEditorPreviousStepTexts(ctx context.Context, arg ListEditorPreviousStepTextsParams) ([]ListEditorPreviousStepTextsRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// Tagged sources of the scope's segments that carry a cross-reference chip,
 	// with their file: a chip points at a key in its own file.
 	ListEditorRefSources(ctx context.Context, arg ListEditorRefSourcesParams) ([]ListEditorRefSourcesRow, error)
@@ -1578,28 +2469,48 @@ type Querier interface {
 	// project is left out; the caller checks that every id came back. Tenant
 	// scoping is structural via files→projects.
 	ListEditorScopeJobs(ctx context.Context, arg ListEditorScopeJobsParams) ([]ListEditorScopeJobsRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// The segments of @ids that belong to the scope's files and language; others
 	// are not returned.
 	ListEditorSegmentsByIDs(ctx context.Context, arg ListEditorSegmentsByIDsParams) ([]Segment, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// The scope's segments with these original keys, and their translation. A
 	// key a split replaced in this language comes back once per piece, keyed by
 	// the original key, in document order. The caller keeps the keys each file's
 	// chips name.
 	ListEditorSegmentsByKeys(ctx context.Context, arg ListEditorSegmentsByKeysParams) ([]ListEditorSegmentsByKeysRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// Source and target text of every segment of the scope, for the editor's
 	// text search.
 	ListEditorTexts(ctx context.Context, arg ListEditorTextsParams) ([]ListEditorTextsRow, error)
 	// Internal: the translations of @segment_ids in one language. The ids come from
 	// ListEditorSegmentsByIDs (tenant-scoped), which is the tenant scope here.
 	ListEditorTranslationsBySegments(ctx context.Context, arg ListEditorTranslationsBySegmentsParams) ([]Translation, error)
+	// The created tasks of filtered views among @ids in the tenant's project,
+	// with their linguists and their views' states: the tasks an editor request
+	// names. An id outside the project is left out.
+	ListEditorViewTasks(ctx context.Context, arg ListEditorViewTasksParams) ([]ListEditorViewTasksRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// Translations of the scope's files whose target contains @word anywhere
 	// (case sensitive). The caller narrows to whole words.
 	ListEditorWordCandidates(ctx context.Context, arg ListEditorWordCandidatesParams) ([]ListEditorWordCandidatesRow, error)
+	// The models live AI engine rows run on one key. Moving an Azure key to
+	// another connection must keep every one of them listed there.
+	ListEngineModelsForToken(ctx context.Context, arg ListEngineModelsForTokenParams) ([]string, error)
 	ListExtensions(ctx context.Context, tenantID int64) ([]Extension, error)
+	// Internal: every organization's live integrations whose Store mark was not
+	// decided for the zip they hold, for MarkStoreSigned (at server start and
+	// every hour).
+	ListExtensionsToMarkStoreSigned(ctx context.Context) ([]ListExtensionsToMarkStoreSignedRow, error)
 	// Jobs whose pipeline ended in an error, newest first.
 	ListFailedJobs(ctx context.Context, arg ListFailedJobsParams) ([]ListFailedJobsRow, error)
 	// Used internally (pipeline, export). For paginated API responses, use ListFilesPaginated.
 	ListFilesByProject(ctx context.Context, projectID int64) ([]File, error)
+	// Internal: the files in which these created tasks of ready filtered views
+	// hold a row, read from the view's membership, not its segments: the rest
+	// task where a joined task kept rest segments, a filtered task where a row
+	// of the joined task is its. The caller resolved the tasks for its tenant.
+	ListFilesHeldByViewTasks(ctx context.Context, viewTaskIds []int64) ([]int64, error)
 	ListFilesPaginated(ctx context.Context, arg ListFilesPaginatedParams) ([]File, error)
 	// Files uploaded while the project was a draft: stored and segmented, but
 	// their translations and jobs are created at publish.
@@ -1626,47 +2537,45 @@ type Querier interface {
 	// ids of its rows. The ignored findings of those rows, for the per-finding
 	// ignore of a batch check.
 	ListIgnoredQAResultsForTranslations(ctx context.Context, ids []int64) ([]ListIgnoredQAResultsForTranslationsRow, error)
+	// Internal: the Store report — installed extensions across organizations. With
+	// tenant_id: only that organization's. The pre-installed integrations are
+	// listed once, also with tenant_id, since every organization has them.
+	ListInstalledExtensionsForReport(ctx context.Context, tenantID *int64) ([]ListInstalledExtensionsForReportRow, error)
 	// Leaves the token out: only the invite email carries it. roles is the set the
-	// caller may handle (invite.handledRoles); pending_only leaves out the
+	// caller may handle (invite.handledRoles), narrowed to one People list
+	// (Group); kind keeps one kind of invite; pending_only leaves out the
 	// accepted invites, which ListAcceptedInvitesPage pages.
 	ListInvitesByTenant(ctx context.Context, arg ListInvitesByTenantParams) ([]ListInvitesByTenantRow, error)
-	// Internal: platform sweep across tenants. One batch of queued attachment keys.
-	ListIssueAttachmentBlobPurges(ctx context.Context, batchSize int32) ([]string, error)
-	// Internal: platform operators only (RequirePlatformAdmin); callers load the
-	// issue through an operator query first. Includes internal notes' files.
-	ListIssueAttachments(ctx context.Context, issueID int64) ([]IssueAttachment, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Includes the
-	// internal entries.
-	ListIssueCommentsForPlatform(ctx context.Context, issueID int64) ([]ListIssueCommentsForPlatformRow, error)
-	// Internal: platform operators only (RequirePlatformAdmin). The issues the
-	// support team marked as duplicates of @original_id, in any org, oldest first.
-	ListIssueDuplicatesForPlatform(ctx context.Context, originalID int64) ([]ListIssueDuplicatesForPlatformRow, error)
-	// Internal: platform operators only (RequirePlatformAdmin). The orgs that have
-	// issues, for the operators' reporter filter.
-	ListIssueOrgsForPlatform(ctx context.Context) ([]ListIssueOrgsForPlatformRow, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Everyone who has
-	// issues, with the orgs they reported in, for the operators' reporter filter.
-	ListIssueReportersForPlatform(ctx context.Context) ([]ListIssueReportersForPlatformRow, error)
-	// Internal: platform sweep across tenants. One batch of the queued Slack cards
-	// of deleted issues, after @after_id in issue order.
-	ListIssueSlackBlanks(ctx context.Context, arg ListIssueSlackBlanksParams) ([]ListIssueSlackBlanksRow, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Every tag in use,
-	// for the tag filter and the tag picker.
-	ListIssueTagsForPlatform(ctx context.Context) ([]string, error)
 	// All breakdown rows for an analysis, deterministic order so the detail
 	// view renders the same way every time. job_id NULLs (deleted jobs) sort
 	// last via NULLS LAST.
 	ListJobAnalysisByAnalysis(ctx context.Context, analysisID int64) ([]JobAnalysis, error)
+	// One job (file + language) in document order, for an LLM prompt's document
+	// context: each segment's source, its current translation, and where that
+	// translation came from. text_from_origin is whether the text is still what the
+	// latest pre-translation (TM, MT, APE or import) wrote: origin stays as it was
+	// through human edits, so only then does it describe the text. A row marked
+	// origin_edited (a translator changed it after that fill, here or in the CAT
+	// tool that wrote an imported file) never has it. Loaded once per
+	// run, so a whole-file context costs one query however many batches it has.
+	ListJobDocumentContext(ctx context.Context, arg ListJobDocumentContextParams) ([]ListJobDocumentContextRow, error)
 	// Tenant-scoped: the job's rows at @position (a row and the pieces of its
 	// split), in document order, with what a split or join reads.
 	ListJobEditRowsAt(ctx context.Context, arg ListJobEditRowsAtParams) ([]ListJobEditRowsAtRow, error)
 	// Tenant-scoped: the job's rows whose translation is one of @translation_ids,
 	// in document order, with what a split or join reads. Rows of another job
-	// are not returned.
+	// are not returned. outside_part: the row is in no open part of @part_actor
+	// on a split task (NULL: no limit).
 	ListJobEditRowsByTranslations(ctx context.Context, arg ListJobEditRowsByTranslationsParams) ([]ListJobEditRowsByTranslationsRow, error)
 	// Tenant-scoped: the live holds in the jobs of @job_ids, with the holders'
-	// names.
+	// names. A holder with no name shows their email only when a member of the
+	// tenant and @show_emails. A holder working for a vendor shows as the vendor
+	// org, except to that vendor's own people (@viewer_vendor_id).
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	ListJobHolds(ctx context.Context, arg ListJobHoldsParams) ([]ListJobHoldsRow, error)
+	// Internal: the words of each segment position of a job, in file order: what
+	// a split into parts is measured on.
+	ListJobPositionWords(ctx context.Context, arg ListJobPositionWordsParams) ([]ListJobPositionWordsRow, error)
 	// Translations whose AI outcome predates the job's current step round. The
 	// editor only treats an AI rejection as unfinished work in the round that
 	// produced it.
@@ -1677,7 +2586,8 @@ type Querier interface {
 	// Source + target for one job, filtered and cursor-paginated.
 	//
 	// Serves the MCP segment tool and the customer API's segment list; the CAT
-	// editor loads segments and translations separately. Tenant scoping is
+	// editor loads segments and translations separately. The rich text columns
+	// carry the inline tags, the only content of a tag-only segment. Tenant scoping is
 	// structural via files→projects.
 	//
 	// Empty-string filters mean "no filter"; enums are compared as ::text so an
@@ -1708,13 +2618,20 @@ type Querier interface {
 	// simply not returned. held_by_other: a user other than @actor_id holds the
 	// row now (any holder when the actor is NULL). machine_approved: the text is
 	// the one an AI verdict approved and no person has touched it (an earlier
-	// step's auto-approval that the step advance took back).
+	// step's auto-approval that the step advance took back). outside_part: the
+	// row is in no open part of @part_actor on a split task (NULL: no limit).
 	ListJobTranslationsByIDs(ctx context.Context, arg ListJobTranslationsByIDsParams) ([]ListJobTranslationsByIDsRow, error)
 	// The job's segments that have a translation and are not approved or
 	// auto-approved, in file order: what "Approve all" in the Complete step
-	// dialog confirms. Locked rows are always approved, so none come back. The
+	// dialog confirms. Locked rows are left out: a bilingual file can import one
+	// locked but unconfirmed, and it stays as it is until someone unlocks it. The
 	// caller resolved @file_id tenant-scoped.
 	ListJobUnconfirmedTranslationIDs(ctx context.Context, arg ListJobUnconfirmedTranslationIDsParams) ([]int64, error)
+	// Internal: every organization that has a waiting run, for the sweep that
+	// starts them again.
+	ListJobWaitTenants(ctx context.Context) ([]int64, error)
+	// The jobs of one organization that wait, the longest wait first.
+	ListJobWaits(ctx context.Context, arg ListJobWaitsParams) ([]int64, error)
 	ListJobsByFile(ctx context.Context, fileID int64) ([]Job, error)
 	// Handler validation (POST /projects/{id}/analyses): for each job_id in the
 	// request body, confirm it belongs to the given project and report its
@@ -1754,8 +2671,9 @@ type Querier interface {
 	// Built-ins first (Customer, then Domain), then the tenant's own by name.
 	// `system_key IS NULL` sorts false before true, which puts the built-ins on top.
 	ListLabelDefinitions(ctx context.Context, tenantID int64) ([]LabelDefinition, error)
-	// How many projects use each live value, so the list marks values in use and
-	// the UI can say why a label cannot be deleted yet.
+	// How many projects use each live value, a project in Trash included, so the
+	// list marks values in use and the UI can say why a label cannot be deleted
+	// yet.
 	ListLabelValueUsage(ctx context.Context, tenantID int64) ([]ListLabelValueUsageRow, error)
 	// Every live value of every live label in the tenant, so the labels list costs
 	// two round trips rather than one per label.
@@ -1766,13 +2684,33 @@ type Querier interface {
 	ListLanguages(ctx context.Context) ([]Language, error)
 	// Internal: the caller resolved @ids tenant-scoped (a job's rows).
 	// GetLatestHistoryTextForTranslation for many rows: each row's newest history
-	// text, skipping `cleared`. A row with no history text is not returned.
+	// text, skipping `cleared` and history moved in from another row. A row with
+	// no history text is not returned.
 	ListLatestHistoryTexts(ctx context.Context, ids []int64) ([]ListLatestHistoryTextsRow, error)
+	// Internal: the tenant-delete sweep. Organizations whose row is gone while
+	// people listed with them are not erased yet.
+	ListLeftOrgPeopleToErase(ctx context.Context) ([]int64, error)
+	// The tasks not written yet that each of the jobs @job_ids would get for each
+	// of the workflow steps @step_ids, with what the limits look at (as
+	// ListLimitTasks). Scoped by the org through the job's project.
+	ListLimitDrafts(ctx context.Context, arg ListLimitDraftsParams) ([]ListLimitDraftsRow, error)
+	// The tasks @ids of the org's projects with what the limits look at: the job's
+	// pair, the step's live definition, the project's live Domain value, and the
+	// names a refusal shows. A task of another org is left out.
+	ListLimitTasks(ctx context.Context, arg ListLimitTasksParams) ([]ListLimitTasksRow, error)
+	// The first @lim of the org's active linguists with no language pair, by
+	// name, and how many there are: they can't take tasks, which the Members tab
+	// says in a banner.
+	ListLinguistsWithoutPairs(ctx context.Context, arg ListLinguistsWithoutPairsParams) ([]ListLinguistsWithoutPairsRow, error)
+	// Internal: the LLM call log prune. The ids among @ids of orgs that exist and
+	// are not being deleted; the folders of the others are deleted.
+	ListLiveTenantIDsIn(ctx context.Context, ids []int64) ([]int64, error)
 	// A page of the project's files, newest first; @cursor is the last file id of
 	// the previous page (0 = first page). The caller has tenant-checked the project.
 	ListMCPFilesPage(ctx context.Context, arg ListMCPFilesPageParams) ([]File, error)
 	// Every workflow step of a page of jobs, with its assignee, in step order.
 	// Scoped structurally through projects.tenant_id.
+	// A vendor's task shows as the vendor org; its people stay private.
 	ListMCPJobSteps(ctx context.Context, arg ListMCPJobStepsParams) ([]ListMCPJobStepsRow, error)
 	// Jobs in one project — or org-wide when project_id=0 — with the EFFECTIVE deadline (the active step's).
 	//
@@ -1811,7 +2749,9 @@ type Querier interface {
 	// language_pairs are 'source→target' strings (the arrow never appears in a
 	// locale code, unlike '-'). active_jobs counts jobs whose CURRENT step is
 	// assigned to the user and in progress — "working right now", not "ever
-	// assigned". Both aggregates are tenant-scoped: pairs by ulp.tenant_id (a
+	// assigned". A task a vendor org holds is left out: it would say who the
+	// vendor chose, which the client never learns. Both aggregates are
+	// tenant-scoped: pairs by ulp.tenant_id (a
 	// user's pairs in org B must not leak into org A's listing), assignments
 	// structurally through projects.
 	ListMCPMembers(ctx context.Context, arg ListMCPMembersParams) ([]ListMCPMembersRow, error)
@@ -1830,13 +2770,22 @@ type Querier interface {
 	ListMCPToolCalls(ctx context.Context, arg ListMCPToolCallsParams) ([]ListMCPToolCallsRow, error)
 	// The caller's steps that have not started: assigned to them, still pending,
 	// on a job that is not completed, with the job's active step they wait for (empty when none is
-	// active). Scoped by tenant AND user; soonest deadline first.
+	// active). An archived project's steps wait for its unarchive, so they are
+	// left out. Scoped by tenant AND user; soonest deadline first.
 	ListMCPUpcomingSteps(ctx context.Context, arg ListMCPUpcomingStepsParams) ([]ListMCPUpcomingStepsRow, error)
 	// MT engines are soft-deleted: live reads filter
 	// deleted_at IS NULL. EnsureDeploymentMTEngine deliberately counts deleted rows
 	// too, so a deployment engine the org deleted is never provisioned again.
 	ListMTEngines(ctx context.Context, tenantID int64) ([]MtEngine, error)
+	// Internal: `server integrations check` reads every organization's MT
+	// engines, to count them per provider; it prints the organization and engine
+	// ids of a failed call, no names.
+	ListMTEnginesForCheck(ctx context.Context) ([]ListMTEnginesForCheckRow, error)
 	ListMTEnginesUsingToken(ctx context.Context, arg ListMTEnginesUsingTokenParams) ([]ListMTEnginesUsingTokenRow, error)
+	// Internal: the server checks, at start and after `server migrate`, that every
+	// pre-installed provider an MT engine in use names is installed; it reads
+	// every organization's engines and returns only provider ids.
+	ListMTProvidersNotInstalled(ctx context.Context, providers []string) ([]string, error)
 	// Internal: caller resolves the router tenant-scoped first.
 	ListMTRouterRules(ctx context.Context, routerID int64) ([]MtRouterRule, error)
 	// Every live router's rules in one round trip (the list endpoint).
@@ -1851,35 +2800,84 @@ type Querier interface {
 	ListMemberFacetPairs(ctx context.Context, arg ListMemberFacetPairsParams) ([]ListMemberFacetPairsRow, error)
 	// The roles of the org's active members that match q and the language pair
 	// (the Members list's filters but its own): the Role filter offers only these.
+	// A role held as an extra role counts too.
 	ListMemberFacetRoles(ctx context.Context, arg ListMemberFacetRolesParams) ([]string, error)
-	// Internal: callers load the issue through a member query first. The files of
-	// the report and of the entries the org sees.
-	ListMemberIssueAttachments(ctx context.Context, issueID int64) ([]IssueAttachment, error)
-	// The conversation without the support team's internal entries.
-	ListMemberIssueComments(ctx context.Context, arg ListMemberIssueCommentsParams) ([]ListMemberIssueCommentsRow, error)
 	// Members of an org (membership-based). Role comes from the membership,
 	// not the user row. Default: active users only; pass include_inactive=true to
 	// also return deactivated users (admin "deactivated members" view).
+	// disabled: the org turned this member's access off; they stay listed so
+	// their past work keeps its name, and the pickers leave them out.
 	ListMembersByTenant(ctx context.Context, arg ListMembersByTenantParams) ([]ListMembersByTenantRow, error)
 	// The Members tab, one page of the org's active members: the most powerful
 	// role first, then name, then id. q matches name or email as plain text (no
 	// wildcards); role is one role; source and target together match one pair.
-	// total counts every match, for the page heading. disabled_at marks a vendor
-	// org member disabled for disuse; they stay listed so an admin can enable them.
+	// total counts every match, for the page heading. disabled_at marks a member
+	// whose access is off, disabled_reason says why ('inactive', 'offboarded',
+	// 'archived' or 'email_changed', with previous_email); they stay listed so an
+	// admin can enable them. A role also matches a member who holds it as an
+	// extra role. member_group keeps the page to the team ('team': every role but
+	// the stored customer role) or to the customers ('customer'); NULL is
+	// everyone. work_status, on_hold_until and status_note are a vendor org
+	// member's status.
 	ListMembersPage(ctx context.Context, arg ListMembersPageParams) ([]ListMembersPageRow, error)
+	// The active members of @tenant_id and of its vendor orgs whose sign-in
+	// rules include @requirement, each once. needs_setup: two-step sign-in is off
+	// and they can sign in with a password; someone with no password signs in
+	// with Google or Microsoft, which already meets a 2fa rule. For the preview
+	// of a rule, before and after a trial save that is rolled back.
+	ListMembersRequiring(ctx context.Context, arg ListMembersRequiringParams) ([]ListMembersRequiringRow, error)
 	// The org picker: every org this identity can enter, with the user's role. An
 	// organization being deleted is gone for its members already.
 	// client_org_name names a vendor org's client, NULL for any other kind;
 	// disabled_at is set when a vendor org disabled the membership for disuse.
+	// A test organization is not listed: the account menu shows it for the
+	// organization you are in and makes it on first use (HandleSelectTestOrg).
 	ListMembershipsWithTenant(ctx context.Context, userID int64) ([]ListMembershipsWithTenantRow, error)
-	// Pass 3 audit (Medium B): every read scopes by tenant_id even though
-	// (user_id, tenant_id) is 1:1 today via the JWT — defense in depth so
-	// that a future bug allowing user_id reuse across tenants (or a
-	// compromised JWT with a guessable user_id) can't leak rows. Matches
-	// the rest of the codebase's tenant-isolation invariant.
+	// Who a comment on @translation_id may mention: the org's active owners,
+	// admins and project managers; its in-house members holding a task of the
+	// segment's job; and each vendor org that accepted an open task of it, as
+	// the org. A vendor's people are never listed: the client sees a vendor as
+	// the org.
+	// @tenant_id is the org the caller resolved the translation in.
+	ListMentionCandidates(ctx context.Context, arg ListMentionCandidatesParams) ([]ListMentionCandidatesRow, error)
+	// Internal: NOT tenant-scoped. The translation ids come from
+	// ListTranslationsByFileForReimport on a file the caller resolved
+	// tenant-scoped.
+	// The comments these translations have or had whose text holds a mention
+	// token: what a review file shows by name, so the import knows them again.
+	ListMentionCommentsByTranslationIDs(ctx context.Context, translationIds []int64) ([]ListMentionCommentsByTranslationIDsRow, error)
+	// The names the mentions in a segment's comments show: a person who is a
+	// member of @tenant_id, and a vendor org of @tenant_id. Any other id shows
+	// no name.
+	ListMentionNames(ctx context.Context, arg ListMentionNamesParams) ([]ListMentionNamesRow, error)
+	// One keyset page of the caller's portal requests, newest first (id DESC).
+	// Caller passes limit+1 to detect a next page.
+	ListMyPortalProjects(ctx context.Context, arg ListMyPortalProjectsParams) ([]Project, error)
+	// A page of the user's notifications, newest first, after the cursor id (0 is
+	// the first page). Scoped by tenant too: one user row spans every org the
+	// person belongs to. Index: idx_notifications_user_tenant_id.
 	ListNotifications(ctx context.Context, arg ListNotificationsParams) ([]Notification, error)
-	// One row per live token family for the AI settings "Connected apps" list.
+	// One row per live token family for the Connections list on MCP settings.
 	ListOAuthConnections(ctx context.Context, arg ListOAuthConnectionsParams) ([]ListOAuthConnectionsRow, error)
+	// Internal: the caller tenant-verified the profile. Every task of the jobs
+	// still open on a profile's steps, with where its step sits: what a workflow
+	// edit needs to see which steps are still ahead of each job and which
+	// waiting tasks it may take away. reached is the rule of
+	// ListReachedStepsForProfile. in_view: the task joined a filtered view, so
+	// its work is in the view's tasks and it stays.
+	ListOpenJobTasksForProfile(ctx context.Context, settingsProfileID int64) ([]ListOpenJobTasksForProfileRow, error)
+	// Internal: the people who hold an open part of the task, each once.
+	ListOpenPartHolders(ctx context.Context, taskID int64) ([]int64, error)
+	// The tasks of a workflow step that a default change would move: pending ones,
+	// and in-progress ones too with @in_progress. Tenant-scoped like
+	// ReassignInFlightStepAssignments.
+	ListOpenStepTaskIDs(ctx context.Context, arg ListOpenStepTaskIDsParams) ([]int64, error)
+	// One page of the conflicts of the tenant's TM that wait for a decision, in
+	// id order after @after_id, with the entry each one conflicts with as it is
+	// now (NULL columns when the entry is gone) and the file it came from.
+	ListOpenTMImportConflicts(ctx context.Context, arg ListOpenTMImportConflictsParams) ([]ListOpenTMImportConflictsRow, error)
+	// Internal: tenantdelete's last step, after the organization's row is gone.
+	ListOrgPeopleToErase(ctx context.Context, tenantID int64) ([]int64, error)
 	// ============================================================
 	// Segments + translations for QA batch processing
 	// (loads all translations for a job to run QA checks)
@@ -1898,12 +2896,46 @@ type Querier interface {
 	// theirs). Read back, follows_source is true only while the source is such a
 	// dashboard, so a pinned dashboard never follows one the person cannot open.
 	ListPinnedDashboards(ctx context.Context, arg ListPinnedDashboardsParams) ([]ListPinnedDashboardsRow, error)
-	// Rows of one target language the Predict phase should score: MT/TM-filled,
-	// with text, not yet predicted, not human-edited. Returns active_text.
-	// 'pre_translated' is the derived state
-	// `status='needs_review' AND origin IS NOT NULL AND edited_by IS NULL AND
-	// predict_outcome IS NULL` — automation filled the text, predict hasn't run,
-	// no human touched it.
+	// The templates an admin may publish as setups: every template with a
+	// workflow, with the same workflow facts as ListPortalOrgSetups. One whose
+	// Pre-translation step has no MT router is refused when it is saved.
+	ListPortalCandidateTemplates(ctx context.Context, tenantID int64) ([]ListPortalCandidateTemplatesRow, error)
+	// Customer portal. Every query is tenant-scoped; the "my" queries also scope
+	// by the caller's user id.
+	// The org's published setups with their template's name, languages and MT
+	// router, and what its workflow is made of: how many steps, whether one is
+	// Pre-translation, whether one needs a person (any type but 'ai' and
+	// 'pretranslate', as stepdef.IsAutomated), and whether one runs on its own.
+	ListPortalOrgSetups(ctx context.Context, tenantID int64) ([]ListPortalOrgSetupsRow, error)
+	// Internal: the files of a request the caller resolved with GetMyPortalProject
+	// first, with their source words (a draft's files have no jobs yet): the
+	// rows every language shares, not the rows a split or join made for one.
+	ListPortalProjectFiles(ctx context.Context, projectID int64) ([]ListPortalProjectFilesRow, error)
+	// Internal: the caller resolved the project with GetMyPortalProject first.
+	ListPortalProjectJobs(ctx context.Context, projectID int64) ([]ListPortalProjectJobsRow, error)
+	// Internal: the jobs of several portal projects the caller already resolved
+	// tenant- and owner-scoped (the list page).
+	ListPortalProjectJobsBatch(ctx context.Context, projectIds []int64) ([]ListPortalProjectJobsBatchRow, error)
+	// The engines behind each published setup: its MT router's default and rule
+	// engines, and those of the AI router of each of its workflow steps. An MT
+	// engine's provider is its type; an AI engine's is each of its rows'
+	// providers. Switched-off and deleted engines and routers are left out.
+	ListPortalSetupEngines(ctx context.Context, tenantID int64) ([]ListPortalSetupEnginesRow, error)
+	// Internal: per file of a request the caller resolved with GetMyPortalProject
+	// first, the words whose translation came from the TM, over every target
+	// language. It reads every TM-filled segment of the request, so it runs when
+	// one request that is not running is read, never on the polled list.
+	ListPortalTMWords(ctx context.Context, projectID int64) ([]ListPortalTMWordsRow, error)
+	// The label values of the org's templates that have a workflow, for the
+	// settings page: Customer first, then Domain, then the org's own labels by
+	// name. Soft-deleted definitions and values drop out, as in ListTemplateLabels.
+	ListPortalTemplateLabels(ctx context.Context, tenantID int64) ([]ListPortalTemplateLabelsRow, error)
+	// Rows of one target language an AI step should score, the ones
+	// ai_step_skip_reason keeps: with text, waiting for review, not yet predicted,
+	// not locked (a bilingual file can import a locked unconfirmed row), and of a
+	// type the step's @scope keeps (step_scope_type not in its exclude_types). A NULL scope is the default AI
+	// scope, which leaves out people's text: written, edited or confirmed by a
+	// person, or with no automation origin.
 	// source_rich_text + active_rich_text ride along so QE/APE can show the model
 	// the inline tags, and so the outcomes that leave the target alone can write
 	// the row's existing rich text back unchanged.
@@ -1911,17 +2943,23 @@ type Querier interface {
 	// uses to identify a segment to the model, so the number
 	// the model reads is the one the editor shows.
 	// @review_all (a step round that re-runs its AI after a rollback) takes every
-	// unconfirmed, unlocked segment with text, people's text included.
+	// unconfirmed, unlocked segment with text, people's text included, whatever
+	// the scope.
 	// @every_translation (a comment-only review, which changes nothing) takes
-	// every segment with text, whatever its status or lock.
+	// every segment with text, whatever its status, lock or scope. A tag-only
+	// segment (source_text '') never goes to an AI step.
+	// A scope whose "confirmed" is score or rewrite also takes the confirmed
+	// (approved or auto-approved) rows @assignment_id (the step's task) has not
+	// sent yet, whatever an earlier step's verdict.
+	// @max_rows: at most that many rows; NULL = all of them.
 	ListPreTranslatedByFile(ctx context.Context, arg ListPreTranslatedByFileParams) ([]ListPreTranslatedByFileRow, error)
 	// ListJobPreviousStepStatuses for a page of translations.
 	ListPreviousStepStatusesByTranslations(ctx context.Context, arg ListPreviousStepStatusesByTranslationsParams) ([]ListPreviousStepStatusesByTranslationsRow, error)
 	// One page of project ids for the progress report, newest first. A project_id
 	// of 0 means every project; cursor 0 means the first page.
 	ListProgressProjectPage(ctx context.Context, arg ListProgressProjectPageParams) ([]int64, error)
-	// Distinct creators of the tenant's projects — the option set for the list's
-	// "Created by" filter.
+	// Creators of the tenant's projects — the option set for the list's
+	// "Created by" filter, one capped page at a time.
 	//
 	// Why a dedicated query rather than reusing /api/members: a member who never
 	// created a project is a dead filter option (it can only produce "no results"),
@@ -1930,11 +2968,16 @@ type Querier interface {
 	// list is cursor-paginated, so its rows can't see creators on later pages. This
 	// is authoritative across every page.
 	//
-	// Joins through users (not LEFT), so unattributed projects contribute nothing —
-	// there's no id to filter by. Selects u.id rather than p.created_by so the
-	// column types as NOT NULL. Deactivated users are included on purpose: their
-	// projects still show their name, so the filter must be able to reach them.
-	ListProjectCreators(ctx context.Context, tenantID int64) ([]ListProjectCreatorsRow, error)
+	// Every customer who sends a portal request is a creator, so the set grows
+	// without bound: q matches name or email as plain text, lim caps the page.
+	// pinned holds the creator the filter is set to and the caller (the "Me"
+	// shortcut); they come first even when q does not match them, so neither
+	// drops out of the list while the user types.
+	//
+	// Unattributed projects contribute nothing — there's no id to filter by.
+	// Deactivated users are included on purpose: their projects still show their
+	// name, so the filter must be able to reach them.
+	ListProjectCreators(ctx context.Context, arg ListProjectCreatorsParams) ([]ListProjectCreatorsRow, error)
 	// Newest-first cursor pagination keyed on id (identity column ⇒ id order ==
 	// insert order). cursor=0 means "first page". Tenant scoping is on the
 	// denormalized column; callers must still 404 unknown projects via GetProject.
@@ -1953,6 +2996,21 @@ type Querier interface {
 	// definitions and values drop out here, so retiring one hides it everywhere
 	// without touching the project rows that reference it.
 	ListProjectLabels(ctx context.Context, arg ListProjectLabelsParams) ([]ListProjectLabelsRow, error)
+	// The words of each part of every split task in a project, for the Tasks
+	// tab's part rows. It sums every segment of each split task's file, so it is
+	// its own request: the task list refetches while a pipeline runs, this one
+	// only when the parts change. A part's words are its rows' words, a row
+	// being a segment with a translation in the job's language. The inner JOIN
+	// leaves out a shared segment a split or join replaced in that language.
+	// Tenant-scoped through the project row.
+	ListProjectPartWords(ctx context.Context, arg ListProjectPartWordsParams) ([]ListProjectPartWordsRow, error)
+	// The display names of what one project's settings point at (kind, id,
+	// name), so a read-only view needs no org-wide list. Every row is held to the
+	// tenant: a user only when they are a member of it, a vendor only when it is
+	// one of its vendor orgs. Retired rows keep their names.
+	ListProjectSettingsNames(ctx context.Context, arg ListProjectSettingsNamesParams) ([]ListProjectSettingsNamesRow, error)
+	// The views of a project of the tenant, newest first.
+	ListProjectTaskViews(ctx context.Context, arg ListProjectTaskViewsParams) ([]ListProjectTaskViewsRow, error)
 	// Every step assignment of every job in a project: one row per (job, step),
 	// the cells of the project page's task matrix. Tenant-scoped through the
 	// project row, so another tenant's project id returns nothing.
@@ -1984,13 +3042,32 @@ type Querier interface {
 	// QA profiles are soft-deleted: live reads filter
 	// deleted_at IS NULL.
 	ListQAProfiles(ctx context.Context, tenantID int64) ([]QaProfile, error)
+	// The files of @file_ids, in the order given, with their counts in one target
+	// language: rows in the job's QA scope, rows it leaves out, rows with an open
+	// finding, and open findings by severity and ignored ones, all of rows in
+	// scope. @view_task_ids, when set, counts the rows those filtered view tasks
+	// hold. Tenant scoping is structural via files→projects.
+	ListQAReportFiles(ctx context.Context, arg ListQAReportFilesParams) ([]ListQAReportFilesRow, error)
+	// One page of a file's segments that have findings in one target language,
+	// each with its source and target text and every finding, for an HTML QA
+	// report. The page key is on segments alone (position, sub-position, id),
+	// which idx_segments_file_position seeks; a segment's findings are never
+	// split across two pages. The page is chosen with no regard to view tasks;
+	// `held` says whether a segment is one of @view_task_ids' (every one when
+	// unset), probed for the page's segments only.
+	ListQAReportRowsPage(ctx context.Context, arg ListQAReportRowsPageParams) ([]ListQAReportRowsPageRow, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// The findings of the files of @file_ids in one target language, file by file
 	// in the order given: a multi-file editor's QA report. Tenant scoping is
 	// structural via files→projects.
 	ListQAResultsForFiles(ctx context.Context, arg ListQAResultsForFilesParams) ([]ListQAResultsForFilesRow, error)
 	// Internal: caller must have tenant-verified the job (GetJobTenant).
+	// Findings of rows outside the job's QA scope (qa_job_scopes) are kept but
+	// left out; so do the two queries below.
 	ListQAResultsForJob(ctx context.Context, arg ListQAResultsForJobParams) ([]ListQAResultsForJobRow, error)
 	// Internal: caller must have tenant-verified the translation (GetTranslationTenant).
+	// A finding a vendor's member ignored names the vendor org, never the person;
+	// so do the two lists below.
 	ListQAResultsForTranslation(ctx context.Context, translationID int64) ([]ListQAResultsForTranslationRow, error)
 	// ============================================================
 	// QA Rules
@@ -2004,6 +3081,22 @@ type Querier interface {
 	// Served by idx_jsa_reached (partial, covering job_id), so it reads only the
 	// reached tasks; the tenant check is on the profile.
 	ListReachedStepsForProfile(ctx context.Context, arg ListReachedStepsForProfileParams) ([]ListReachedStepsForProfileRow, error)
+	// Internal: the linguists of the open created tasks of the view the task is
+	// in, each once, when no initial task of that view is still waiting for an
+	// earlier step: the whole view is ready then.
+	ListReadyViewHolders(ctx context.Context, taskID int64) ([]int64, error)
+	// Internal: the sweep of every tenant: the views that became ready after
+	// @since, whose confirmed counts it counts again.
+	ListRecentReadyViews(ctx context.Context, since pgtype.Timestamptz) ([]ListRecentReadyViewsRow, error)
+	// Internal: the Store report — every approved customer organization with
+	// its numbers, the most users first: the number of email domains, never the
+	// domains. test_of: the organization a test organization belongs to.
+	// papers: its tick on the hosted papers, NULL when none.
+	// ai_credit_spent_micros: what it spent of its trial AI credit. Test
+	// organizations come after the others, so a cut report leaves them out
+	// first. Each number is one grouped sub-select; the *_added and *_day
+	// columns count the day [day_start, day_end).
+	ListReportOrganizations(ctx context.Context, arg ListReportOrganizationsParams) ([]ListReportOrganizationsRow, error)
 	// Internal: not tenant-scoped; callers pass segment ids taken from
 	// tenant-scoped rows (ListApprovedForTMByIDs, or ListApprovedForTM after
 	// GetFileTenant).
@@ -2041,6 +3134,8 @@ type Querier interface {
 	// Tenant-scoped: returns the file's shared segments, as imported, only if the
 	// file belongs to caller's tenant, at most @row_limit of them.
 	ListSegmentsByFileTenant(ctx context.Context, arg ListSegmentsByFileTenantParams) ([]Segment, error)
+	// Internal: pre-installed integrations are server-wide, not tenant data.
+	ListServerExtensions(ctx context.Context) ([]ServerExtension, error)
 	// ============================================================
 	// A project's or template's choice per format
 	// ============================================================
@@ -2065,6 +3160,22 @@ type Querier interface {
 	// Settings Workflow Steps
 	// ============================================================
 	ListSettingsWorkflowSteps(ctx context.Context, settingsProfileID int64) ([]WorkflowStep, error)
+	// Internal: the daily pass over shared-hosting organizations — the live ones
+	// whose trial ends without its last email yet, whose license ends without its
+	// last email yet, or whose delete date comes. fresh: the Store's answer was
+	// saved in the last 12 hours, so its delete date is the Store's current one.
+	ListSharedOrgsToNotify(ctx context.Context) ([]ListSharedOrgsToNotifyRow, error)
+	// An organization's sign-in rules, with the vendor org's name on a vendor
+	// rule. Scoped by the organization's tenant id.
+	ListSignInRules(ctx context.Context, tenantID int64) ([]ListSignInRulesRow, error)
+	// Internal: customer organizations that wait for approval, whose creator
+	// ticked the papers at sign-up, and that have no Store answer (the Store
+	// call at sign-up failed) or one that lets them work (the trial started,
+	// the approval did not). started: the Store's answer is saved. Only sign-ups
+	// older than 5 minutes, so a sign-up still waiting for its own Store call
+	// is left alone, and younger than 7 days, so one the Store never answers
+	// stops being asked; newest first, so old ones never hold back new ones.
+	ListSignupsToRetry(ctx context.Context, max int32) ([]ListSignupsToRetryRow, error)
 	// ============================================================
 	// Spell check dictionary (per project + language)
 	// ============================================================
@@ -2073,6 +3184,12 @@ type Querier interface {
 	// separate from the full-row list so the hot path doesn't haul timestamps and
 	// user ids it never reads.
 	ListSpellcheckDictionaryWords(ctx context.Context, arg ListSpellcheckDictionaryWordsParams) ([]string, error)
+	// Internal: attachbatch sweep. Open batches no run has touched for a while:
+	// their task was lost or is waiting for a retry.
+	ListStaleAttachBatches(ctx context.Context) ([]ListStaleAttachBatchesRow, error)
+	// Internal: the sweep of every tenant: the views still being cancelled since
+	// before @before, whose cancel it queues again.
+	ListStaleCancellingViews(ctx context.Context, before pgtype.Timestamptz) ([]ListStaleCancellingViewsRow, error)
 	// Open jobs with no activity since @before. Activity is the later of the job
 	// row's own update (status, step, pipeline) and the newest translation edit,
 	// read from job_translation_stats.
@@ -2093,18 +3210,50 @@ type Querier interface {
 	//                     string and signup/SSO paths don't always set one)
 	//   3. blank        — when there is no user at all: created_by is NULL (row
 	//                     predates attribution) or the user was deleted
+	// entry_count is the memory's size, its confirmed entries: every entry
+	// (counted on idx_tm_entries_pagination) less the pending ones beside it
+	// (counted on idx_tm_pending), so neither count reads the rows.
 	ListTMCollections(ctx context.Context, tenantID int64) ([]ListTMCollectionsRow, error)
+	// The labels entries were last edited under, for the TM browser filter.
+	// An empty label (no person recorded) is left out, since the entry filter
+	// reads '' as "no filter".
+	ListTMEditors(ctx context.Context, tmID int64) ([]string, error)
 	ListTMEntries(ctx context.Context, arg ListTMEntriesParams) ([]TranslationMemory, error)
+	// TMX export, in id order. @status NULL exports every entry.
 	ListTMEntriesBatch(ctx context.Context, arg ListTMEntriesBatchParams) ([]TranslationMemory, error)
-	ListTMEntriesCursor(ctx context.Context, arg ListTMEntriesCursorParams) ([]TranslationMemory, error)
+	// project_name names the project that wrote the entry, while it exists in
+	// the TM's tenant. @status NULL lists every entry.
+	ListTMEntriesCursor(ctx context.Context, arg ListTMEntriesCursorParams) ([]ListTMEntriesCursorRow, error)
 	ListTMEntriesFiltered(ctx context.Context, arg ListTMEntriesFilteredParams) ([]TranslationMemory, error)
 	// Returns the change history for a TM entry, newest first. Drives the
 	// future history-viewer UI. Tenant scoping is enforced by the caller via
 	// the parent translation_memory → tm_collections join (the entry's
 	// existence in the caller's tenant must be verified before this is invoked).
 	ListTMEntryHistory(ctx context.Context, entryID int64) ([]ListTMEntryHistoryRow, error)
+	// Internal: one TM's entry ids in order, for the repair's comparison.
+	ListTMEntryIDsPage(ctx context.Context, arg ListTMEntryIDsPageParams) ([]int64, error)
+	// An import's report, in file order, for the tenant the import belongs to.
+	ListTMImportUnitsBatch(ctx context.Context, arg ListTMImportUnitsBatchParams) ([]TmImportUnit, error)
 	ListTMImports(ctx context.Context, tmID int64) ([]TmImport, error)
+	// Internal: what the index holds for these entries. The tenant comes from the
+	// entry's TM; an entry that is gone is simply not returned.
+	ListTMIndexDocs(ctx context.Context, ids []int64) ([]ListTMIndexDocsRow, error)
+	// Internal: the next queued rows to drain, oldest first; parked rows
+	// (attempts at the limit) are skipped.
+	ListTMIndexOutboxBatch(ctx context.Context, arg ListTMIndexOutboxBatchParams) ([]TmIndexOutbox, error)
+	// Internal: the next queued rows of the TMs tm_ids up to through_seq, oldest
+	// first, parked rows skipped. Each TM is read through
+	// idx_tm_index_outbox_tm_queued, so other TMs' backlog costs nothing. Callers pass
+	// TM ids they resolved tenant-scoped.
+	ListTMIndexOutboxBatchForTMs(ctx context.Context, arg ListTMIndexOutboxBatchForTMsParams) ([]TmIndexOutbox, error)
+	// Internal: which of these rows are still queued.
+	ListTMIndexOutboxQueued(ctx context.Context, seqs []int64) ([]int64, error)
 	ListTMLanguagePairs(ctx context.Context, tmID int64) ([]ListTMLanguagePairsRow, error)
+	// ListTMEntriesBatch for the pending entries, served by idx_tm_pending.
+	ListTMPendingEntriesBatch(ctx context.Context, arg ListTMPendingEntriesBatchParams) ([]TranslationMemory, error)
+	// ListTMEntriesCursor for the pending entries: the literal status lets
+	// idx_tm_pending serve it, which the optional @status filter cannot.
+	ListTMPendingEntriesCursor(ctx context.Context, arg ListTMPendingEntriesCursorParams) ([]ListTMPendingEntriesCursorRow, error)
 	// TM profiles: a tenant-wide, named bundle of TMs + match scoring that
 	// projects and templates link to live. The TM rows and the scoring scalars
 	// live on the profile's own settings_profiles row (tm_profiles.settings_profile_id);
@@ -2126,6 +3275,7 @@ type Querier interface {
 	//   - predict-rejected needs_review — predict_outcome IS NOT NULL; excluded.
 	//   - human-edited needs_review — edited_by IS NOT NULL; excluded.
 	//   - locked — never pre-translated; excluded.
+	//   - tag-only (source_text '') — nothing to match; excluded.
 	// @ids narrows it to a selection; NULL = every row. held_by_other as in
 	// ListUntranslatedByFile.
 	ListTMTargetableByFile(ctx context.Context, arg ListTMTargetableByFileParams) ([]ListTMTargetableByFileRow, error)
@@ -2136,29 +3286,53 @@ type Querier interface {
 	// which is exactly the per-segment query's answer.
 	ListTargetsForSources(ctx context.Context, arg ListTargetsForSourcesParams) ([]ListTargetsForSourcesRow, error)
 	// The jobs of @job_ids, one row each; a job outside the tenant is left out.
+	// outside_part is the translation read's column, false here: a job-wide
+	// write reads active_split instead.
 	ListTaskEditStates(ctx context.Context, arg ListTaskEditStatesParams) ([]ListTaskEditStatesRow, error)
+	// Internal: the caller checked the tasks' tenant. What an assignment notice
+	// about each task names: file, project, language, step, deadline and state,
+	// plus the step right before it ('' for the first step). The deadline is the
+	// one the person works to: the vendor's own due date on a vendor's task when
+	// it set one, since its members never see the client's.
+	ListTaskNotices(ctx context.Context, ids []int64) ([]ListTaskNoticesRow, error)
+	// Internal: the rows, words and confirmed rows of each part of a task. A
+	// job's rows are the segments with a translation in its language, so a
+	// shared segment a split or join replaced in this language is left out.
+	ListTaskPartProgress(ctx context.Context, arg ListTaskPartProgressParams) ([]ListTaskPartProgressRow, error)
+	// Internal: the caller resolved the job tenant-scoped and checked the task is
+	// its own (Service.taskOfJob), as for every query in this file. The parts of
+	// one task in file order, with their assignee.
+	ListTaskParts(ctx context.Context, taskID int64) ([]ListTaskPartsRow, error)
 	// Distinct step names across the Tasks page's whole scope (every page, not only
 	// the loaded rows) — the option set for the page's Step filter. Same scope rule
-	// as ListTasksFiltered: assigned_to NULL = every assignee.
+	// as the Tasks list (internal/tasklist): assigned_to NULL = every assignee; portal_owner holds
+	// a customer to their own portal requests.
 	ListTaskStepNames(ctx context.Context, arg ListTaskStepNamesParams) ([]string, error)
-	// Tasks page: jobs whose current active step is assigned to someone, scoped to
-	// the caller's tenant. assigned_to NULL = every assignee (owner/admin view);
-	// otherwise only that user's tasks. The handler picks assigned_to from the
-	// caller's role, never from the client. Every other filter is optional.
-	//
-	// deadline buckets are measured against now() and line up with the deadline
-	// chip bands: overdue, 24h (due within a day), week (due within 7 days), none.
-	//
-	// Sorted by deadline (no deadline last), then newest job first. Keyset paging
-	// on that same pair: after=false is the first page, otherwise rows strictly
-	// after (cursor_deadline, cursor_id). A missing deadline sorts as 'infinity'.
-	// Caller passes limit+1 to detect has_more.
-	// Customer is a built-in label, so the row's customer is
-	// whichever value the project picked.
-	ListTasksFiltered(ctx context.Context, arg ListTasksFilteredParams) ([]ListTasksFilteredRow, error)
+	// Internal: the confirmed segments of each created task of the views, from
+	// the stored counters (task_view_progress), never from the rows.
+	ListTaskViewConfirmed(ctx context.Context, viewIds []int64) ([]ListTaskViewConfirmedRow, error)
+	// Internal: the view's jobs whose workflow has finished but that are not
+	// completed yet: a completion of the view's task closes them, and a retry
+	// closes what a failed try left.
+	ListTaskViewJobsToClose(ctx context.Context, viewID int64) ([]int64, error)
+	// Internal: the initial tasks of the views, with their job and file, by file name.
+	ListTaskViewMembers(ctx context.Context, viewIds []int64) ([]ListTaskViewMembersRow, error)
+	// Internal: the initial tasks of the view in progress, once every task the
+	// view created is completed: the view's files move on together, never one
+	// before the others. Each completes through the step's advance.
+	ListTaskViewMembersDone(ctx context.Context, viewID int64) ([]ListTaskViewMembersDoneRow, error)
+	// Internal: the initial tasks that hold at least one segment of the created
+	// task @view_task_id, with their state: a filtered task's through its rows
+	// (idx_task_view_rows_task), the rest task's through rest_segments.
+	ListTaskViewTaskMembers(ctx context.Context, arg ListTaskViewTaskMembersParams) ([]ListTaskViewTaskMembersRow, error)
+	// Internal: the created tasks of the views, in task order, with their linguist.
+	ListTaskViewTasks(ctx context.Context, viewIds []int64) ([]ListTaskViewTasksRow, error)
 	// A template's presets, joined out to the names the UI renders. Same shape as
 	// ListProjectLabels; soft-deleted definitions and values drop out here too.
 	ListTemplateLabels(ctx context.Context, arg ListTemplateLabelsParams) ([]ListTemplateLabelsRow, error)
+	// Each template's value for a built-in label (customer, domain), for a page of
+	// templates. A template with no pick has no row.
+	ListTemplateSystemLabelValues(ctx context.Context, arg ListTemplateSystemLabelValuesParams) ([]ListTemplateSystemLabelValuesRow, error)
 	// Internal: unfiltered, no pagination. Used by seed and worker-side code that
 	// needs every row in the tenant. UI uses ListTemplatesFiltered.
 	ListTemplates(ctx context.Context, tenantID int64) ([]Template, error)
@@ -2166,22 +3340,27 @@ type Querier interface {
 	// Sort by id DESC for stable cursor pagination (newest-created first).
 	// Caller passes limit+1 to detect has_more in the handler.
 	ListTemplatesFiltered(ctx context.Context, arg ListTemplatesFilteredParams) ([]Template, error)
-	// The org's active owners and admins: who hears that one of its vendor orgs
-	// has a new admin.
+	// Internal: the email addresses of an organization's owners and admins with an
+	// active membership, for a trial or delete email.
+	ListTenantAdminEmails(ctx context.Context, tenantID int64) ([]string, error)
+	// The org's active owners and admins with an enabled membership: who hears
+	// that one of its vendor orgs has a new admin, and of a vendor's answer to a
+	// task when neither its sender nor the project's creator can.
 	ListTenantAdminIDs(ctx context.Context, tenantID int64) ([]int64, error)
-	// The ids among @ids whose file belongs to the tenant: the LLM call log
-	// carries file ids but no tenant, so this decides which calls an org may read.
+	// The ids among @ids whose file belongs to the tenant and a live project: an
+	// org's LLM calls of a deleted project stay hidden.
 	ListTenantFileIDsIn(ctx context.Context, arg ListTenantFileIDsInParams) ([]int64, error)
-	// The org's owners, admins and project managers: who hears that one of the
-	// org's issues was resolved.
-	ListTenantManagerIDs(ctx context.Context, tenantID int64) ([]int64, error)
 	// Internal: tenantdelete. A page of the tenant's project ids after @after_id.
 	ListTenantProjectIDsPage(ctx context.Context, arg ListTenantProjectIDsPageParams) ([]int64, error)
+	// An organization's numbers per UTC month from @from_day on, as the Usage page
+	// shows them: the words of the month and the storage of its newest day.
+	ListTenantUsageMonths(ctx context.Context, arg ListTenantUsageMonthsParams) ([]ListTenantUsageMonthsRow, error)
 	// Operator org list: every organization with its status + owner,
 	// pending first (they need action), then newest. LEFT JOIN owner so an org
 	// without one still appears (owner_email/name are then NULL).
 	// The demo organization is built and rebuilt by the server, not managed here.
-	// A vendor org has no owner and lists with its client's name.
+	// A vendor org has no owner and lists with its client's name. A test
+	// organization goes with its organization.
 	ListTenantsForPlatform(ctx context.Context) ([]ListTenantsForPlatformRow, error)
 	// Distinct languages with at least one live term in the base. Drives the CSV
 	// export language selector (the base is multilingual, so this is a superset of
@@ -2200,7 +3379,15 @@ type Querier interface {
 	ListTermBases(ctx context.Context, tenantID int64) ([]ListTermBasesRow, error)
 	// All live terms for a set of concepts, ordered so callers can group by concept.
 	// Joins users for the creator/updater display names (concept dialog stamps).
+	// Work done for a vendor names the vendor org, never the person.
 	ListTermsForConcepts(ctx context.Context, conceptIds []int64) ([]ListTermsForConceptsRow, error)
+	// Internal: the oldest changes still to send. A removal or an org delete the
+	// tracker refused @parked_after times is parked: skipped until someone resets
+	// its attempts.
+	ListTrackerOutbox(ctx context.Context, arg ListTrackerOutboxParams) ([]ListTrackerOutboxRow, error)
+	// The org's owners, admins and project managers: the bell of a resolved issue.
+	ListTrackerTenantManagerIDs(ctx context.Context, tenantID int64) ([]int64, error)
+	// @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 	// The file of each translation of @ids among the files of @file_ids in one
 	// target language: a multi-file QA run on a selection sends each job only
 	// its own rows. Tenant scoping is structural via files→projects.
@@ -2213,7 +3400,7 @@ type Querier interface {
 	// tiebreak is load-bearing: events written in one transaction share a
 	// timestamp. LEFT joins throughout — every provenance FK is ON DELETE SET
 	// NULL, so an INNER join would drop whole events.
-	ListTranslationHistory(ctx context.Context, translationID int64) ([]ListTranslationHistoryRow, error)
+	ListTranslationHistory(ctx context.Context, arg ListTranslationHistoryParams) ([]ListTranslationHistoryRow, error)
 	// Internal: caller must have tenant-verified the job (GetJobTenant) and pass
 	// ids of its rows. Lets a QA run skip the write for segments that have no
 	// findings now and had none before — on a large file that is most segments.
@@ -2222,13 +3409,18 @@ type Querier interface {
 	// ended for the segment. Tenant-scoped on the row itself.
 	ListTranslationStepStatuses(ctx context.Context, arg ListTranslationStepStatusesParams) ([]ListTranslationStepStatusesRow, error)
 	// Internal: every translation of a file in one language, for server-side work
-	// over the whole file. The UNIQUE(segment_id, target_language) constraint
+	// over the whole file; @view_task_ids, when set, keeps the rows those filtered
+	// view tasks hold. The UNIQUE(segment_id, target_language) constraint
 	// provides a composite index for this query pattern.
 	ListTranslationsByFile(ctx context.Context, arg ListTranslationsByFileParams) ([]Translation, error)
-	// Returns the minimal projection the XLIFF re-import diff needs:
-	// segment_key (the match key against incoming trans-unit IDs), translation
+	// Returns the projection the re-import diff needs: segment_key (the match
+	// key against incoming trans-unit IDs or review rows), translation
 	// id/locked/status + the currently-active rendered target (used to detect
-	// "no change" against the incoming target). Tenant scoping is enforced by
+	// "no change" against the incoming target), and the segment's source text,
+	// which tells an export of this file from another file's and which the
+	// preview and a review file's tag check read, and its position, which
+	// gives the editor's segment number, and the row's fill (origin and TM
+	// match), which a file's other match replaces. Tenant scoping is enforced by
 	// the caller via GetFileTenant before invoking this. held_by_other: a user
 	// other than @actor_id (the importer) has the row open.
 	ListTranslationsByFileForReimport(ctx context.Context, arg ListTranslationsByFileForReimportParams) ([]ListTranslationsByFileForReimportRow, error)
@@ -2238,15 +3430,44 @@ type Querier interface {
 	// Internal: caller must have tenant-verified the job (GetJobTenant).
 	// One page of the job's rows in segment order. A position holds a row and the
 	// pieces of its split, whose ids need not follow their order, so the page key
-	// is the whole sort key (position, sub-position, segment id).
+	// is the whole sort key (position, sub-position, segment id). Rows outside
+	// @scope are not checked. The page is chosen with no regard to view tasks;
+	// `held` says whether a row is one of @view_task_ids' (every row when unset),
+	// probed for the page's rows only, so a run kept to tasks costs no more per
+	// page than one that is not.
 	ListTranslationsForQAPage(ctx context.Context, arg ListTranslationsForQAPageParams) ([]ListTranslationsForQAPageRow, error)
+	// Internal: callers pass a file they read with its tenant. The job's rows of a
+	// file + language (the segments that own a translation in that language, so
+	// another language's split rows are left out) with what the on-demand Save to
+	// TM sorts them by: status, who confirmed it, text.
+	ListTranslationsForTMSave(ctx context.Context, arg ListTranslationsForTMSaveParams) ([]ListTranslationsForTMSaveRow, error)
+	// Internal: the caller resolves each id tenant-scoped on its own. The ids
+	// among @ids that @part_actor may not write: in none of their open parts of
+	// a task split into parts. One round trip for a whole batch.
+	ListTranslationsOutsidePart(ctx context.Context, arg ListTranslationsOutsidePartParams) ([]int64, error)
+	// The Trash: deleted projects of the tenant that can still be restored,
+	// newest first. Caller passes limit+1 to detect has_more.
+	ListTrashedProjects(ctx context.Context, arg ListTrashedProjectsParams) ([]ListTrashedProjectsRow, error)
+	// The organizations whose sign-in rules ask @user_id for two-step sign-in
+	// (requirement '2fa'), among the user's memberships, for turning it off. A
+	// test organization has its organization's rules and name: left out.
+	ListTwoStepRequiringOrgs(ctx context.Context, userID int64) ([]ListTwoStepRequiringOrgsRow, error)
 	// ── Attention and progress (MCP insight tools) ──────────────────────────────
 	// Every query here is tenant-scoped structurally through projects.tenant_id.
 	// The attention lists look at in_progress projects only: a draft has not
 	// started, and on_hold / completed work is not expected to move.
 	// Jobs whose current workflow step needs a person and has nobody assigned.
-	// AI steps run without an assignee, so they are left out.
+	// AI steps run without an assignee, so they are left out, and so is a step
+	// with a vendor organization: its people are the vendor's to pick.
 	ListUnassignedCurrentSteps(ctx context.Context, arg ListUnassignedCurrentStepsParams) ([]ListUnassignedCurrentStepsRow, error)
+	// The steps and domains the client set on vendor org @vendor_tenant_id that no
+	// enabled, active member of the vendor may take: their own list allows it (it
+	// is empty, or holds it). Only live entries count, in both lists.
+	ListUncoveredVendorLimits(ctx context.Context, arg ListUncoveredVendorLimitsParams) ([]ListUncoveredVendorLimitsRow, error)
+	// ListNotifications for the unread ones alone. A query of its own, not a flag
+	// on the one above: with `read = false` in the statement the planner can use
+	// the partial index idx_notifications_user_tenant_unread_id.
+	ListUnreadNotifications(ctx context.Context, arg ListUnreadNotificationsParams) ([]Notification, error)
 	// Internal: caller must have tenant-verified the job.
 	//
 	// Segments the step is about to hand over whose text history never recorded:
@@ -2265,24 +3486,46 @@ type Querier interface {
 	ListUnrecordedTextForJob(ctx context.Context, jobID int64) ([]ListUnrecordedTextForJobRow, error)
 	// 'untranslated' is the derived state `active_text IS NULL`: an untranslated
 	// row sits at the needs_review default with no text written. Locked rows are
-	// never pre-translated. @ids narrows it to a selection; NULL = every row.
+	// never pre-translated, nor a tag-only segment (source_text ''), which has
+	// nothing to translate. @ids narrows it to a selection; NULL = every row.
 	// held_by_other: a user other than @actor_id (the user who ran the phase;
 	// NULL = any user) has the row open; the phase skips and counts it.
+	// @max_rows: at most that many rows; NULL = all of them.
 	ListUntranslatedByFile(ctx context.Context, arg ListUntranslatedByFileParams) ([]ListUntranslatedByFileRow, error)
 	// Per-org language pair qualification. A pair belongs to a membership
 	// (tenant_id, user_id): each org sets and reads only its own pairs for a person.
 	// List a member's pairs in one org.
 	// Ordered by row_group first so the client can reconstruct editor rows in order.
 	ListUserLanguagePairs(ctx context.Context, arg ListUserLanguagePairsParams) ([]ListUserLanguagePairsRow, error)
-	// Internal: the names of the support team members an issue's history names.
-	ListUserNames(ctx context.Context, ids []int64) ([]ListUserNamesRow, error)
-	// Internal: platform operators only (RequirePlatformAdmin). The accounts of
-	// the support team (PLATFORM_ADMIN_EMAILS, lower-cased by the caller).
-	ListUsersByEmails(ctx context.Context, emails []string) ([]ListUsersByEmailsRow, error)
+	// The user's open created tasks of the ready filtered views the jobs' current
+	// tasks are joined in.
+	ListUserOpenViewTasks(ctx context.Context, arg ListUserOpenViewTasksParams) ([]int64, error)
 	// List members of an org qualified for a given source→target pair in that org.
 	// Used by the workflow assignment dropdown filter.
-	// Filters out soft-deleted / inactive users. Role comes from the membership.
+	// Filters out soft-deleted / inactive users and members whose access the org
+	// disabled. Role comes from the membership.
 	ListUsersForLanguagePair(ctx context.Context, arg ListUsersForLanguagePairParams) ([]ListUsersForLanguagePairRow, error)
+	// The analyses of a project the vendor may read, newest first: its own, and
+	// the finished ones of the client and of other vendors that cover one of its
+	// jobs, each cut to the vendor's jobs (job_ids). A vendor's analysis names
+	// the vendor (vendor_name), never who ran it.
+	ListVendorAnalyses(ctx context.Context, arg ListVendorAnalysesParams) ([]ListVendorAnalysesRow, error)
+	// The vendor members tasks may go to: active people with an enabled
+	// membership who are not on hold, by name. Whether each may take the tasks (language pair, steps,
+	// domains) is assignlimit's rule.
+	ListVendorAssignCandidates(ctx context.Context, vendorTenantID int64) ([]ListVendorAssignCandidatesRow, error)
+	// Internal: @job_id comes from GetCommentNoticeContext. The people of vendor
+	// @vendor_tenant_id a comment notice reaches while the vendor holds an open,
+	// accepted task of the job: its members holding one they have not handed in, and its
+	// active admins and project managers — the people the editor's linguist gate
+	// (IsUserAssignedToTranslation) lets open the segment.
+	ListVendorCommentRecipients(ctx context.Context, arg ListVendorCommentRecipientsParams) ([]int64, error)
+	// An analysis's breakdown rows for the vendor's jobs only. The caller has
+	// read the analysis with GetVendorAnalysis.
+	ListVendorJobAnalysis(ctx context.Context, arg ListVendorJobAnalysisParams) ([]JobAnalysis, error)
+	// The people of a vendor org who assign its tasks: its active admins and
+	// project managers whose membership is not disabled.
+	ListVendorManagerIDs(ctx context.Context, vendorTenantID int64) ([]int64, error)
 	// The distinct pairs the active people of a client's vendor orgs cover, among
 	// the vendor orgs that match q (name or admin email): the Vendors list's
 	// Source and Target filters offer languages from these.
@@ -2292,22 +3535,89 @@ type Querier interface {
 	ListVendorOrgLanguagePairs(ctx context.Context, arg ListVendorOrgLanguagePairsParams) ([]ListVendorOrgLanguagePairsRow, error)
 	// One page of the vendor orgs a client org invited, for its Members tab:
 	// the admins of active accounts, each with whether the vendor disabled their
-	// membership for disuse (the client may enable it). q matches the
+	// membership and whether by hand ('offboarded'), archived ('archived') or
+	// after their own email change ('email_changed'): the client may enable
+	// none of these; and when the client turned the vendor org off, with its
+	// status. status narrows the list to one
+	// status ('testing', 'active', 'on_hold', 'disabled', 'archived') or 'all';
+	// without it, every vendor but the archived ones. q matches the
 	// vendor's name or an admin's email as plain text; source and target match a
-	// pair one of its active people has (together, one pair). total counts every
-	// match. Scoped by the client's tenant id.
+	// pair one of its active people has (together, one pair); vendor_id keeps one
+	// vendor org (its page). total counts every match. Scoped by the client's
+	// tenant id.
 	ListVendorOrgsForClient(ctx context.Context, arg ListVendorOrgsForClientParams) ([]ListVendorOrgsForClientRow, error)
+	// Internal: the approved vendor orgs that never had a dashboard, for the
+	// startup backfill of their defaults. A deleted dashboard stays as a
+	// soft-deleted row, so an org whose admin removed them is not refilled.
+	ListVendorOrgsWithoutDashboards(ctx context.Context) ([]int64, error)
+	// The jobs of a project with a task of the vendor's, for the vendor's own
+	// analyses.
+	ListVendorProjectJobIDs(ctx context.Context, arg ListVendorProjectJobIDsParams) ([]int64, error)
+	// One page of the vendor's own tasks on the project, each with its job, for
+	// the AI tools. Keyset paging on the task id. The client's steps stay out,
+	// and every person named is one of the vendor's own members.
+	ListVendorProjectTaskPage(ctx context.Context, arg ListVendorProjectTaskPageParams) ([]ListVendorProjectTaskPageRow, error)
+	// The vendor's own tasks on the project, in the shape of the client's task
+	// matrix rows. The client's steps stay out, and every person named is one of
+	// the vendor's own members. A reason one of the vendor's own people gave on
+	// sending the job back is kept on the task the job went back to (a return
+	// with a NULL reason), not on the step that sent it: that step shows it from
+	// there.
+	ListVendorProjectTasks(ctx context.Context, arg ListVendorProjectTasksParams) ([]ListVendorProjectTasksRow, error)
+	// Vendor work: what a vendor organization sees of the tasks its client sent
+	// it. Every query is scoped twice: by the vendor (job_step_assignments.
+	// vendor_tenant_id) and by the vendor's own client (projects.tenant_id), so a
+	// vendor never reaches another client's projects or another vendor's tasks.
+	// The client's projects that sent the vendor tasks, newest first, with how
+	// many of the vendor's tasks are open, waiting to be assigned and done.
+	// The vendor learns a project's name and the languages of its own tasks,
+	// nothing else of the project. Keyset paging on the project id.
+	ListVendorProjects(ctx context.Context, arg ListVendorProjectsParams) ([]ListVendorProjectsRow, error)
+	// The vendor's open tasks for its Tasks page. assigned_to NULL lists every
+	// task (a manager's view); otherwise only that member's. queued keeps the
+	// tasks nobody has yet. ready NULL lists every task, true only the tasks
+	// handed in and waiting for delivery, false only the others. answered NULL
+	// lists every task, true only the accepted ones, false only the ones waiting
+	// for the vendor's answer or the client's verdict on a deadline. returned NULL
+	// lists every task, true only the tasks a later step sent back that nobody
+	// holds (they wait for an admin or project manager to pass them on), false
+	// only the others. Sorted by
+	// due date, the vendor's own or else the client's (none last), then newest;
+	// keyset paging on that pair, like the client's Tasks page.
+	ListVendorTasks(ctx context.Context, arg ListVendorTasksParams) ([]ListVendorTasksRow, error)
+	// The vendor's tasks among @ids, with the job's language pair and project,
+	// for an assignment or its picker. Scoped by the vendor and its client.
+	ListVendorTasksByIDs(ctx context.Context, arg ListVendorTasksByIDsParams) ([]ListVendorTasksByIDsRow, error)
+	// Internal: the hourly cron scans every vendor org. The vendor's open tasks
+	// (handed-in ones too: the client has them only at delivery) whose client
+	// deadline falls in the next 24 hours, one row per vendor manager and client
+	// project: how many tasks and the soonest deadline. A manager reminded of a
+	// project in the last 20 hours is skipped, like the job reminder above.
+	ListVendorTasksDueSoon(ctx context.Context) ([]ListVendorTasksDueSoonRow, error)
 	// Internal: tenantdelete. The vendor orgs of a client org, deleted before it.
 	ListVendorTenantIDs(ctx context.Context, clientTenantID *int64) ([]int64, error)
-	// Internal: includes ciphertext. Every key for one (tenant, provider), in the
-	// order the runtime prefers them: the explicit chat key, then oldest. The model
-	// catalog tries them in that order and stops at the first that answers, so one
-	// dead key can't hide a vendor the tenant can reach.
+	// Internal: includes ciphertext. Every key for one (tenant, provider): engine
+	// keys first, then assistant keys, oldest first. The model catalog, shared by
+	// engines and the assistant, tries them in that order and stops at the first
+	// that answers, so one dead key can't hide a vendor the tenant can reach.
 	ListVendorTokenKeys(ctx context.Context, arg ListVendorTokenKeysParams) ([]ListVendorTokenKeysRow, error)
 	// ── Vendor tokens (many API keys per vendor) ──
 	// All tokens for a tenant's vendors, excluding the ciphertext (never surfaced).
 	// key_last4 is a non-secret hint shown in the edit UI.
 	ListVendorTokens(ctx context.Context, tenantID int64) ([]ListVendorTokensRow, error)
+	// The tasks a filtered view would join, with what the join checks.
+	// Tenant-scoped through the project: a task of another org is left out, so
+	// the caller compares the count with the ids. No lock: the preview reads it,
+	// and the creation runs it again after LockViewTasks.
+	ListViewCandidateTasks(ctx context.Context, arg ListViewCandidateTasksParams) ([]ListViewCandidateTasksRow, error)
+	// The files a created task of a ready view holds segments of, one per joined
+	// job, with the project's languages: what its XLIFF download carries and its
+	// upload may change. Empty while the view is not ready and once its jobs
+	// moved on.
+	ListViewTaskFiles(ctx context.Context, arg ListViewTaskFilesParams) ([]ListViewTaskFilesRow, error)
+	// Internal: the segments of one file a created task holds in one language.
+	// The caller checked the task is the tenant's (ListViewTaskFiles).
+	ListViewTaskSegmentIDs(ctx context.Context, arg ListViewTaskSegmentIDsParams) ([]int64, error)
 	// Every chart the person can see, with its dashboard: what "is this dashboard
 	// pinned" is decided against.
 	ListVisibleChartDashboards(ctx context.Context, arg ListVisibleChartDashboardsParams) ([]ListVisibleChartDashboardsRow, error)
@@ -2350,8 +3660,11 @@ type Querier interface {
 	// like LookupSettingsTermsByTokens (exact code or same base language), best
 	// priority first.
 	ListWritableTermBasesForPair(ctx context.Context, arg ListWritableTermBasesForPairParams) ([]ListWritableTermBasesForPairRow, error)
+	// Internal: waits until no other sync the Store asked for runs, on any pod;
+	// the lock is held until the session ends.
+	LockAppStoreSync(ctx context.Context) error
 	// Locks the rows of @ids in the file + target language and approves them:
-	// a locked segment is always Approved or Auto-approved. The caller resolved
+	// a segment a person locks is Approved or Auto-approved. The caller resolved
 	// @file_id tenant-scoped. Empty and already-locked rows are left alone and
 	// not returned.
 	// Auto-approved keeps its status and confirmed_via, and a machine-approved row
@@ -2371,36 +3684,79 @@ type Querier interface {
 	// Serialises demodata.Create per tenant for the rest of the transaction, so two
 	// concurrent calls cannot both pass the "already present" check.
 	LockDemoWorkspace(ctx context.Context, tenantID int64) error
+	// The rows an email change reads, locked: in every org of @user_id where a
+	// member can be disabled (a customer org, a vendor org with its client), the
+	// person's own membership and every enabled admin or owner. Rows come in
+	// (org, user) order, so a member change in one of these orgs, which locks in
+	// user order, waits for this one or this one waits for it.
+	LockEmailChangeMembers(ctx context.Context, userID int64) ([]LockEmailChangeMembersRow, error)
+	// The views not done that a task of a job of the file is joined in, locked,
+	// for a delete of the file to cancel them first. The caller locked the
+	// file's jobs. Tenant-scoped through the view.
+	LockFileTaskViewsInProgress(ctx context.Context, arg LockFileTaskViewsInProgressParams) ([]LockFileTaskViewsInProgressRow, error)
 	// Locks the file row for the rest of the transaction. The layout change and
 	// publish both take it, so one waits for the other. Tenant-scoped through the
 	// file's project.
 	LockFileTenant(ctx context.Context, arg LockFileTenantParams) (File, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Marking a
-	// duplicate reads its original and moves the issue's own duplicates, so the
-	// requests that mark one run one at a time, until the transaction ends.
-	LockIssueDuplicates(ctx context.Context) error
-	// Internal: platform operators only (RequirePlatformAdmin).
-	LockIssueForPlatform(ctx context.Context, id int64) (Issue, error)
+	// First-run setup of a server that is not set up yet.
+	// Internal: serialises first-run setup across requests and replicas for the
+	// rest of the transaction, so two visitors cannot both create the first
+	// organization.
+	LockFirstRunSetup(ctx context.Context) error
+	// Serialises closing one job until the transaction ends: a second close
+	// waits, then reads the job completed. An advisory lock, not the job's row:
+	// the close writes the row on other connections.
+	LockJobClose(ctx context.Context, arg LockJobCloseParams) error
 	// Serialises reopen-by-edit on one job: concurrent first edits on a completed
 	// task queue here, and the loser re-reads the state and finds it reopened.
 	LockJobForTaskEdit(ctx context.Context, arg LockJobForTaskEditParams) (int64, error)
+	// The views not done that a task of the job is joined in, locked, for a
+	// delete of the job to cancel them first. The caller locked the job.
+	// Tenant-scoped through the view.
+	LockJobTaskViewsInProgress(ctx context.Context, arg LockJobTaskViewsInProgressParams) ([]LockJobTaskViewsInProgressRow, error)
 	// The jobs' rows, locked in id order. A write to many of a job's translations
 	// takes this first, so it queues with a step change, which takes
 	// LockJobForTaskEdit, instead of deadlocking on the translations the step
 	// change's commit-time recount locks. NO KEY UPDATE: rows that only point to
 	// the job (a segment hold, an assignment) can still be inserted.
 	LockJobsForWrite(ctx context.Context, arg LockJobsForWriteParams) ([]int64, error)
-	// The issue row, locked for a member comment's status change.
-	LockMemberIssue(ctx context.Context, arg LockMemberIssueParams) (Issue, error)
+	// The project, locked for an archive, unarchive or delete in the same transaction.
+	LockLiveProject(ctx context.Context, arg LockLiveProjectParams) (Project, error)
+	// Locks, in user order, the memberships of @user_ids in one org and every
+	// enabled admin or owner there, for a member change whose rules read them:
+	// the actor must still be an enabled admin, and the org must keep one. Two
+	// changes at the same moment take these locks in the same order, so the
+	// second waits and then reads what the first did. active_user: the account
+	// can sign in.
+	LockMembersAndAdminsForUpdate(ctx context.Context, arg LockMembersAndAdminsForUpdateParams) ([]LockMembersAndAdminsForUpdateRow, error)
+	// Locks the memberships of @user_ids in one org, in user order, for a change
+	// whose rule reads more than one of them (disabling a member: the acting
+	// admin must still be an enabled admin), or for a decision that must wait for
+	// a disable running at the same time (a reject reopening a member's step).
+	LockMembershipsForUpdate(ctx context.Context, arg LockMembershipsForUpdateParams) ([]LockMembershipsForUpdateRow, error)
+	// Up to @lim conflicts of the tenant's TM that wait for a decision, locked
+	// for it: the listed ones, or with @every_one the first in id order. One
+	// another decision took meanwhile is not returned.
+	LockOpenTMImportConflicts(ctx context.Context, arg LockOpenTMImportConflictsParams) ([]TmImportConflict, error)
 	// Internal: the accept flow, on an invite it already resolved from the
 	// invitee's token or verified email. Accepting a vendor-org invite creates an
 	// org: the row lock makes two concurrent accepts of one invite create it
 	// once. No row = already accepted.
 	LockPendingInviteForAccept(ctx context.Context, id int64) (Invite, error)
+	// Internal: tenantdelete's last step. Holds the person's row until the erase
+	// commits, so a membership added meanwhile waits and is seen, never lost.
+	LockPersonToErase(ctx context.Context, id int64) error
 	// LockJobsForWrite for every job with a task on a settings profile's steps.
 	LockProfileJobsForWrite(ctx context.Context, arg LockProfileJobsForWriteParams) ([]int64, error)
 	// LockJobsForWrite for every job of a project.
 	LockProjectJobsForWrite(ctx context.Context, arg LockProjectJobsForWriteParams) ([]int64, error)
+	// An upload reads the project's status and archive state under a share lock,
+	// so neither can change until the file and its jobs commit.
+	LockProjectStatusForIngest(ctx context.Context, arg LockProjectStatusForIngestParams) (LockProjectStatusForIngestRow, error)
+	// The tasks among ids that belong to the project, locked for one assignment
+	// write. Tenant-scoped through the project row: a task of another project or
+	// org is left out, so the caller compares the count with the ids it asked for.
+	LockProjectTasks(ctx context.Context, arg LockProjectTasksParams) ([]LockProjectTasksRow, error)
 	// Internal: a row a join removes, locked for the transaction. Matches nothing
 	// when it changed since @expected_updated_at, is locked, is being
 	// pre-translated or another user holds it.
@@ -2410,10 +3766,40 @@ type Querier interface {
 	// other's effect (a removed workflow, or a now-deleted definition) instead of
 	// racing a check-then-act. Callers run it inside a transaction.
 	LockStepDefinition(ctx context.Context, arg LockStepDefinitionParams) (StepDefinition, error)
+	// Internal: the task row, locked, so two writes of its parts queue.
+	LockTaskForParts(ctx context.Context, taskID int64) (LockTaskForPartsRow, error)
+	// One view of the tenant, locked, so its creation, a completion, a change
+	// and a cancel queue.
+	LockTaskView(ctx context.Context, arg LockTaskViewParams) (LockTaskViewRow, error)
+	// Internal: locks one joined task's confirmed counts before they are counted
+	// again; the rest of the view's counts stay free.
+	LockTaskViewMemberProgress(ctx context.Context, taskID int64) error
+	// Locks the template row for a delete. A portal save that publishes the
+	// template checks its foreign key against this row, so it waits.
+	LockTemplate(ctx context.Context, arg LockTemplateParams) error
+	// The organization a test organization is made for, locked so that two first
+	// uses make one. No row: an organization that has none (a vendor org, the
+	// Playground, a test organization, or one not approved).
+	LockTestOrgParent(ctx context.Context, tenantID int64) (LockTestOrgParentRow, error)
 	// Internal: test fixtures only. Sets the flag and nothing else; product code
 	// locks through segmentlock.Lock (LockApproveTranslations), which also
 	// approves the segment.
 	LockTranslation(ctx context.Context, id int64) error
+	// The active account whose email changes, locked for the change. ErrNoRows:
+	// gone or deactivated.
+	LockUserForEmailChange(ctx context.Context, id int64) (User, error)
+	// Internal: locks a vendor org's row for its dashboard backfill. A second
+	// server starting at the same time waits here, then TenantHasDashboards (its
+	// own statement, so it sees what the first one committed) finds them.
+	LockVendorOrg(ctx context.Context, tenantID int64) (int64, error)
+	// Locks the vendor's tasks among @ids, in id order, so an assignment's check and
+	// write see the same rows and two assignments never deadlock.
+	LockVendorTasks(ctx context.Context, arg LockVendorTasksParams) error
+	// Locks the tenant's tasks among @task_ids, in id order, so two creations
+	// (or a creation and a split or Complete step) queue; another org's task is
+	// neither locked nor waited on. The caller checks them with
+	// ListViewCandidateTasks after the lock, which refuses an id left out.
+	LockViewTasks(ctx context.Context, arg LockViewTasksParams) error
 	// Resolve TMs for a settings profile + language pair (for pipeline).
 	// Language coverage comes from the TM's own declared source +
 	// target languages (tm_collections), not from the assignment. Base-language
@@ -2424,6 +3810,22 @@ type Querier interface {
 	// tm_scope_profile_id(): a settings row linked to a TM profile reads the
 	// profile's TM rows, an unlinked one reads its own. Callers pass the project's
 	// own settings_profile_id and never see the difference.
+	//
+	// A TM also serves the reverse pair, read only: an en→it TM on an it→en job
+	// (its source is the job's target, and the job's source is one of its
+	// targets). `reversed` marks such a row, and such rows come last; a TM that
+	// serves the pair forward is never reversed. LookupSettingsWriteTMs keeps the forward test alone, so no
+	// write reaches a reversed TM, whatever its mode.
+	//
+	// Base-language fallback against the target array WITHOUT unnest (sqlc can't
+	// resolve unnest column aliases): comma-wrap the joined targets and LIKE-match
+	// the requested language's base code against an exact element (",xx,") or a
+	// locale of it (",xx-..."). Covers fr↔fr-fr in both directions. The forward
+	// test is written twice (the reversed column and the filter): sqlc cannot
+	// name a lateral column either.
+	// Every forward TM comes before every reversed one, whatever the sequence:
+	// a reversed TM is a fallback reference, so its match never takes a segment
+	// a forward TM would fill.
 	LookupSettingsTMs(ctx context.Context, arg LookupSettingsTMsParams) ([]LookupSettingsTMsRow, error)
 	// ============================================================
 	// CAT Editor: Term Lookup
@@ -2481,8 +3883,33 @@ type Querier interface {
 	// the reader, whereas a source-locale difference only affects what matched.
 	// Also returns source_language/target_language so the caller can tell an exact
 	// hit from a penalized variant.
+	//
+	// Pending entries count only for their own project (@project_id), and there
+	// they come before a confirmed entry of the same locale: they are that
+	// project's latest decision.
 	LookupTMBatch(ctx context.Context, arg LookupTMBatchParams) ([]LookupTMBatchRow, error)
+	// LookupTMBatch for a TM used in the reverse pair (an en→it TM on an it→en
+	// job): the job's source texts are matched against the entries' target text,
+	// found through idx_tm_exact_match_target by the md5 the caller passes per
+	// text (@target_hashes); comparing the full text after it keeps a hash
+	// collision out. The rows come back as stored: the caller swaps the sides.
+	// No neighbour hashes: a reversed match is never in context. Tenant-scoped
+	// through the TM.
+	LookupTMBatchReversed(ctx context.Context, arg LookupTMBatchReversedParams) ([]LookupTMBatchReversedRow, error)
 	MarkAllNotificationsRead(ctx context.Context, arg MarkAllNotificationsReadParams) error
+	// Runs inside the transaction that creates the file, so a file row and its
+	// 'added' mark commit together or not at all.
+	MarkAttachBatchFileAdded(ctx context.Context, arg MarkAttachBatchFileAddedParams) (int64, error)
+	MarkCMSDeliveriesDelivered(ctx context.Context, arg MarkCMSDeliveriesDeliveredParams) error
+	// Sync all files again: every item of the connection counts as changed for
+	// the syncs that follow, until each is taken in again.
+	MarkCMSItemsForResync(ctx context.Context, arg MarkCMSItemsForResyncParams) error
+	// A platform operator deletes a customer organization
+	// (tenantdelete.Closer), only once it is disabled or rejected; 0 rows means
+	// it is not (or is no customer org).
+	MarkDisabledTenantDeleting(ctx context.Context, id int64) (int64, error)
+	// Internal: the sha256 guard skips a row whose zip was replaced meanwhile.
+	MarkExtensionStoreSigned(ctx context.Context, arg MarkExtensionStoreSignedParams) error
 	// Internal: the warning email went out; its days start now. Only while the
 	// claim holds: a use of the org (or an enable) while the email was on its way
 	// withdrew it, and their new days count without a warning.
@@ -2499,21 +3926,94 @@ type Querier interface {
 	// Terminal, non-running state: 'stopped' is outside IsPipelineRunning's
 	// (queued, in_progress), so Apply TM/MT can re-claim the job and resume —
 	// the pipeline is idempotent at segment level.
+	// A person's stop ends the job's wait: the run kept for a later day goes with
+	// it.
 	MarkJobStopped(ctx context.Context, arg MarkJobStoppedParams) error
+	// Internal: the caller locked the job and splits or joins its segments, or
+	// undoes a join. Every view in progress a task of the job is joined in is
+	// locked; a ready one is marked: its copy no longer matches the file, so it
+	// is never cancelled. A view being created or failed is not marked: the
+	// build copies the rows under the same lock, after this edit, and a failed
+	// view has no copy, and cancelling is its way out. A cancel that flips one
+	// waits for this edit and then refuses; an edit that comes after a flip sees
+	// the cancelling state and refuses.
+	MarkJobViewsSegmentsChanged(ctx context.Context, jobID int64) ([]MarkJobViewsSegmentsChangedRow, error)
+	// Internal: the caller resolved @translation_ids tenant-scoped. Marks the jobs
+	// of the rows as written by a person, for a write that leaves no other mark on
+	// them (a lock, an unlock, a bulk confirm of machine-approved rows): the
+	// machine-only sweep keeps the project of a marked job.
+	MarkJobsPersonWrite(ctx context.Context, translationIds []int64) error
+	// Internal: every tenant. Marks deleted, as a person's delete does, the first
+	// machine-only project with an id above @after_id and no change since
+	// @before. One project per statement bounds the translations it reads. A
+	// candidate passes the cheap tests, each an index probe by project, file or
+	// job: every workflow step is automated, every job is completed, every event
+	// is the machine's (@machine_events, the machine's own @job_completed, an
+	// @job_exported of the finished file, the @analysis_created an upload asked
+	// for), no job carries a person's lock, unlock or bulk confirm
+	// (person_write_at), no translation was written after its job closed, no content
+	// connector delivery of a job waits or failed, nothing changed since @before,
+	// and the project is live, not a draft, not archived and not in the demo
+	// organization. Only then are its translations read: a person's edit,
+	// confirm, step edit, history row, comment, resolved comment or ignored QA
+	// finding keeps it. Returns the candidate's id (0 when none is left) and
+	// whether it was marked. projectdelete's sweep then purges it.
+	MarkMachineOnlyProjectsDeleted(ctx context.Context, arg MarkMachineOnlyProjectsDeletedParams) (MarkMachineOnlyProjectsDeletedRow, error)
 	MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) error
+	// Internal: every organization delete, before anything is deleted: when it
+	// is closed, and again when its delete starts. Lists the people of the
+	// organization, its test organization and its vendor organizations who
+	// belong to no other organization (the demo organization and organizations
+	// being deleted aside, with the test and vendor organizations of one),
+	// except the given addresses. Nobody unless the organization is marked
+	// 'deleting'.
+	MarkOrgPeopleForErase(ctx context.Context, arg MarkOrgPeopleForEraseParams) (int64, error)
 	MarkPasswordResetTokenUsed(ctx context.Context, id int64) error
 	// Soft-deletes a project; every read leaves it out from here on and
 	// projectdelete purges it. draft_only refuses a live project in the same
-	// statement, so a draft published since the caller read it stays.
+	// statement, so a draft published since the caller read it stays. A
+	// trash_days above 0 puts a project that is not a draft in Trash for that
+	// many days before the purge; a draft is purged at once.
 	MarkProjectDeleted(ctx context.Context, arg MarkProjectDeletedParams) (int64, error)
 	// Internal: keyed by settings_profile_id with no tenant filter; callers get the
 	// id from a tenant-scoped project or template lookup.
 	// The profile's steps no longer match the library workflow they came from.
 	MarkSettingsProfileWorkflowEdited(ctx context.Context, id int64) error
-	// The owner closes the organization: from now on no member can use it, and
-	// tenantdelete removes its data in the background. Its domain is freed at
-	// once, so a new organization for it can be created meanwhile.
+	// Internal: every tenant. Marks deleted, as a person's delete does, up to
+	// @row_limit live projects of test organizations with no change since
+	// @before: not the project itself, its files, its jobs, the edits in them,
+	// nor its history. projectdelete's sweep then purges them.
+	MarkStaleTestProjectsDeleted(ctx context.Context, arg MarkStaleTestProjectsDeletedParams) (int64, error)
+	// Internal: rows the index has taken, stamped after the write returned; they
+	// stay until a refresh makes them searchable.
+	MarkTMIndexOutboxWritten(ctx context.Context, seqs []int64) error
+	// Internal: the caller locked a joined job and moves it on. Locks the view
+	// and marks it done, once, while it is ready: a cancel that came first has
+	// taken the view out of ready (or removed it) and the job stays; a cancel
+	// that comes after is refused.
+	MarkTaskViewDone(ctx context.Context, id int64) (int64, error)
+	// Close the organization (tenantdelete.Closer, which lists its people in the
+	// same transaction): from now on no member can use it, and tenantdelete
+	// removes its data in the background. Its domain is freed at once, so a new
+	// organization for it can be created meanwhile.
 	MarkTenantDeleting(ctx context.Context, id int64) (int64, error)
+	// Internal: the Store's answer leaves out an organization that has no access
+	// any more (a trial past its delete date): a trial or active one becomes
+	// expired, and the answer counts as today's, so its delete date holds. A row
+	// saved after the report was sent (a sign-up meanwhile) is not in the answer yet.
+	MarkUnlistedSharedOrgs(ctx context.Context, arg MarkUnlistedSharedOrgsParams) error
+	// The provider refused this key. api_key_encrypted is the key the call was
+	// made with: a key replaced while the call ran is left alone.
+	MarkVendorTokenRejected(ctx context.Context, arg MarkVendorTokenRejectedParams) error
+	// Internal: runs the filters over the view's tasks once: stores which
+	// created task holds each position (the first match wins; a position no
+	// filter takes gets no row and is in the rest task) and returns the
+	// segments and words per joined task and filter (filter_index -1: the rest).
+	MatchTaskViewRows(ctx context.Context, arg MatchTaskViewRowsParams) ([]MatchTaskViewRowsRow, error)
+	// Internal: the newest entry when a backfill starts.
+	MaxTMEntryID(ctx context.Context) (int64, error)
+	// Internal: the newest queued change.
+	MaxTMIndexOutboxSeq(ctx context.Context) (int64, error)
 	// Moves a chart to another dashboard, landing it last. The owner predicate
 	// here covers the SOURCE dashboard only; the destination is resolved and
 	// checked by the handler (dashboardFor + mayWrite) before this runs.
@@ -2535,12 +4035,20 @@ type Querier interface {
 	// keeps. Each event keeps the number of the row it happened on, the
 	// translation it was written for and that row's source words and
 	// characters, so metrics of past periods do not change; values an earlier
-	// split or join stored stay.
+	// split or join stored stay. A join's `undo` goes: it belongs to the row the
+	// join made, and never runs on another.
 	MoveTranslationHistory(ctx context.Context, arg MoveTranslationHistoryParams) error
+	// A send starts storing files in the request: its notice waits for it.
+	OpenPortalSend(ctx context.Context, arg OpenPortalSendParams) error
 	// Internal: caller must have tenant-verified the job. One row per translation
 	// of the step's job for the assignment's current round, recording the
 	// predict_outcome the round starts with.
 	OpenStepRound(ctx context.Context, assignmentID int64) error
+	// An import's overwrite of confirmed entries of the tenant's TM: each listed
+	// entry takes the unit's target, editor and date. The arrays are parallel; an
+	// empty rich text stores NULL. Returns the entries it changed: one that is
+	// gone or no longer confirmed is not.
+	OverwriteTMEntryTargets(ctx context.Context, arg OverwriteTMEntryTargetsParams) ([]int64, error)
 	// The shared dashboard with the most charts, and its first chart.
 	PickTourDashboard(ctx context.Context, tenantID int64) (PickTourDashboardRow, error)
 	// Tour picks: a saved tour step that names a real item
@@ -2552,6 +4060,15 @@ type Querier interface {
 	// review. The organization's own prompts come before the built-ins, and among
 	// them the one with language rules, since the tour points at them.
 	PickTourPrompt(ctx context.Context, arg PickTourPromptParams) (int64, error)
+	// Internal: the caller checked the tasks. The segments and words each filter
+	// would take (filter_index; -1 is the rest).
+	PreviewViewMatch(ctx context.Context, arg PreviewViewMatchParams) ([]PreviewViewMatchRow, error)
+	// Internal: the caller checked the tasks. For the dialog's bar: the
+	// repeated segments (the same rule as task_view_match: a non-empty source
+	// text seen more than once in the tasks; the caller adds up their rows),
+	// then the other segments and words at each TM match percent, highest
+	// first, then those with no match (match_percent NULL).
+	PreviewViewMatchSpread(ctx context.Context, taskIds []int64) ([]PreviewViewMatchSpreadRow, error)
 	// Auto-propagation: copy a confirmed translation onto every other segment in
 	// the files of @file_ids (the editor's open files) in the target language
 	// whose source matches. Locked rows are left
@@ -2563,7 +4080,8 @@ type Querier interface {
 	// patch each sibling in its cache, so a sibling activated right after starts
 	// from the fresh updated_at instead of a stale one that 409s on save.
 	//
-	// A sibling a user other than @actor_id holds is skipped, like a locked one.
+	// A sibling a user other than @actor_id holds is skipped, like a locked one,
+	// and so is one outside the open parts of @part_actor on a split task.
 	// The siblings are locked in id order, the order a counts recount locks them.
 	// The md5 test lets idx_segments_file_source_md5 find them; the plain
 	// equality keeps the match exact.
@@ -2576,6 +4094,12 @@ type Querier interface {
 	// PruneQAResultsForTranslation for many rows: removes each row's findings
 	// whose check is not among its (keep_ids, keep_check_types) pairs.
 	PruneQAResultsForTranslations(ctx context.Context, arg PruneQAResultsForTranslationsParams) error
+	// Internal: receipts older than the tracker keeps a read event.
+	PruneTrackerEventReceipts(ctx context.Context) error
+	// Internal: role changes a server without tracker access never sent, past the
+	// life of an instance key: the actor of the next call carries the role. A
+	// removal or an org delete is never pruned: only it makes the tracker forget.
+	PruneTrackerOutbox(ctx context.Context) error
 	// draft → in_progress. The handler validates the required fields first;
 	// projects_complete_unless_draft is the constraint behind it.
 	PublishProjectDraft(ctx context.Context, arg PublishProjectDraftParams) (Project, error)
@@ -2587,21 +4111,43 @@ type Querier interface {
 	// Internal: projectdelete. Up to @lim files of a deleted project, run after its
 	// segments are gone, with their jobs and the jobs' rows by cascade.
 	PurgeDeletedProjectFileBatch(ctx context.Context, arg PurgeDeletedProjectFileBatchParams) (int64, error)
+	// Internal: projectdelete. Up to @lim pending TM entries of a deleted project.
+	// Confirmed entries stay; PurgeDeletedProjectTMLinkBatch clears their link.
+	PurgeDeletedProjectPendingTMBatch(ctx context.Context, arg PurgeDeletedProjectPendingTMBatchParams) (int64, error)
 	// Internal: projectdelete. Up to @lim segments of a deleted project, with
 	// their translations, history, holds, comments and QA results by cascade.
 	PurgeDeletedProjectSegmentBatch(ctx context.Context, arg PurgeDeletedProjectSegmentBatchParams) (int64, error)
+	// Internal: projectdelete. Clears the project link of up to @lim TM entries
+	// of a deleted project (its pending entries are gone by then), so the row
+	// delete's ON DELETE SET NULL has nothing left to update in one statement.
+	PurgeDeletedProjectTMLinkBatch(ctx context.Context, arg PurgeDeletedProjectTMLinkBatchParams) (int64, error)
 	// Internal: projectdelete. Up to @lim AI usage events of a deleted project.
 	PurgeDeletedProjectUsageBatch(ctx context.Context, arg PurgeDeletedProjectUsageBatchParams) (int64, error)
-	// Internal: the caller soft-deletes @issue_id. Its card waits for the sweep
-	// besides its refresh, so a refresh that read the issue before the delete
-	// cannot leave the issue's text in Slack.
-	QueueIssueSlackBlank(ctx context.Context, issueID int64) error
+	// Internal: the delivery sweeper, across tenants. The (project, language)
+	// groups with a pending delivery due now and not already queued, longest
+	// waiting first, so no group can starve the rest. Their rows are marked
+	// queued for @queued_minutes, so a group that waits in the queue is not
+	// queued again. It starts from the connections whose connector is installed
+	// (cms_deliveries_due_by_connection), so the rows of an uninstalled one wait,
+	// untried and unread, until it is uploaded again.
+	QueueDueCMSDeliveryGroups(ctx context.Context, arg QueueDueCMSDeliveryGroupsParams) ([]QueueDueCMSDeliveryGroupsRow, error)
+	// The job of a kept run goes back to the queue: a job that waits (its step
+	// begins with @waiting). Any other job is left alone. A job of an archived or deleted
+	// project, or outside the tenant, is left alone too; the share lock on the
+	// project is StartJobRun's.
+	QueueWaitingJob(ctx context.Context, arg QueueWaitingJobParams) (int64, error)
 	ReactivateUser(ctx context.Context, id int64) (User, error)
 	// Internal: the ids come from ListJobTranslationsByIDs (tenant-scoped job).
 	// Puts machine-approved rows back to auto_approved, each only while it is
 	// still the unconfirmed, unlocked row the caller read; the ids put back are
 	// returned.
 	ReapproveMachineTranslations(ctx context.Context, arg ReapproveMachineTranslationsParams) ([]int64, error)
+	// Saving a connection again retries its failed deliveries.
+	RearmFailedCMSDeliveries(ctx context.Context, arg RearmFailedCMSDeliveriesParams) error
+	// A project restored from Trash retries its failed connector deliveries: the
+	// delivery worker fails them while the project is hidden. Reached through the
+	// project's jobs, so the unique job_id index serves it.
+	RearmProjectCMSDeliveries(ctx context.Context, arg RearmProjectCMSDeliveriesParams) error
 	// Propagate a workflow step's newly-picked default_assignee onto the job step
 	// assignments already materialized from that step, so assigning a step to a
 	// linguist surfaces the project's in-flight jobs on their Tasks page.
@@ -2614,12 +4160,37 @@ type Querier interface {
 	// rewriting their assignee would falsify who actually did the work. The caller
 	// fires this only when the edit CHANGED default_assignee to a non-NULL user, so
 	// unrelated edits (rename, deadline) and clearing to "Anyone" leave in-flight
-	// assignees alone.
+	// assignees alone. @skip_ids are tasks the new default may not take; they stay
+	// where they are.
 	//
 	// Structurally tenant-scoped through job → file → project rather than trusting
 	// the step id, so an edit can never reach another tenant's assignments.
-	ReassignInFlightStepAssignments(ctx context.Context, arg ReassignInFlightStepAssignmentsParams) error
+	ReassignInFlightStepAssignments(ctx context.Context, arg ReassignInFlightStepAssignmentsParams) (int64, error)
+	// Internal: a request reopened for files that were not stored is completed
+	// again, unless its state changed since or a job is not finished (another
+	// add stored files meanwhile).
+	RecompletePortalProject(ctx context.Context, arg RecompletePortalProjectParams) (int64, error)
+	// Internal: the state the store gave this server. A row only when it differs
+	// from the instance's newest row, so the table keeps each change once.
+	RecordAppStoreAccess(ctx context.Context, arg RecordAppStoreAccessParams) error
+	// Internal: the Store report and the Usage page — words per
+	// customer organization and UTC day in [from_at, to_at), and its storage. It
+	// reads the history only through its (tenant_id, created_at) index range.
+	// A translation is handled on the day of its first history row: its words go
+	// to one match band (exact: a 100% or 101% TM match; fuzzy: any lower TM
+	// match; else no match), or to repetitions when an earlier segment of the same
+	// project, language and source text was handled that day. Processed words are
+	// every handled word. New human words are the no-match words of a translation
+	// a person confirms for the first time that day (not the assistant, not a step
+	// hand-off), repetitions left out. MT and AI words count every translation an
+	// engine touched that day. Portal texts are no-match and processed words.
+	// Every organization gets a row for every day, with its storage as it is now:
+	// the bytes of the files of its live projects. A test organization's rows
+	// are marked test. A day already recorded is never changed.
+	RecordAppStoreUsage(ctx context.Context, arg RecordAppStoreUsageParams) error
 	RecordDemoWorkspaceItem(ctx context.Context, arg RecordDemoWorkspaceItemParams) error
+	// Internal: users were told of an event.
+	RecordTrackerEvent(ctx context.Context, eventID int64) error
 	// Auto-complete rule. Returns the new status, or no row
 	// when nothing should change — the common case, hence :many rather than :one
 	// (which would report "no change" as pgx.ErrNoRows).
@@ -2654,19 +4225,37 @@ type Querier interface {
 	// treats the NULL it returns exactly like the missing row.
 	//
 	// The resolve runs once in the inner select; the outer update writes only the
-	// rows whose stored deadline differs from it.
-	RefreshJobStepAssignmentDeadlines(ctx context.Context, arg RefreshJobStepAssignmentDeadlinesParams) error
+	// rows whose stored deadline differs from it. Returns the tasks whose vendor's
+	// own due date the write moved back to the new deadline (the
+	// jsa_fit_vendor_deadline trigger), for the vendor's notice.
+	RefreshJobStepAssignmentDeadlines(ctx context.Context, arg RefreshJobStepAssignmentDeadlinesParams) ([]RefreshJobStepAssignmentDeadlinesRow, error)
 	// The step that sends the job back drops its hand-off note: its next hand-off
 	// writes a new one, and the note in between would be stale.
 	RejectStepAssignment(ctx context.Context, arg RejectStepAssignmentParams) error
+	// Gives back leased rows untried: their connector is not installed.
+	ReleaseCMSDeliveries(ctx context.Context, arg ReleaseCMSDeliveriesParams) error
 	// Internal: claims whose email was not sent (it failed, or the sweep stopped
 	// first), so the next sweep tries again without waiting for them to expire.
 	ReleaseInactivityClaims(ctx context.Context, ids []int64) error
+	// Gives back an attempt whose check failed on the server's side (a database
+	// or decrypt error, a dropped connection): it was no wrong code. With no
+	// other attempt since (the count is still the one it made), the lock goes
+	// back to what it was before; otherwise a lock the others set stays.
+	ReleaseTOTPAttempt(ctx context.Context, arg ReleaseTOTPAttemptParams) error
 	// Deletes the caller's hold from one tab; a hold another tab took over stays.
 	ReleaseTabHold(ctx context.Context, arg ReleaseTabHoldParams) error
 	// Deletes the caller's hold on a translation from any tab: the task stopped
 	// being editable for them.
 	ReleaseUserHold(ctx context.Context, arg ReleaseUserHoldParams) error
+	// A client turned a vendor org off: the vendor's people let go of the
+	// segments they hold in the client's jobs that came back (@job_ids). A hold
+	// on another job is one a person took as a member of the client itself.
+	ReleaseVendorOrgHolds(ctx context.Context, arg ReleaseVendorOrgHoldsParams) error
+	// Internal: the tenant-delete of a vendor org. Its people leave every client
+	// task the vendor had, done ones too, so the client never sees a vendor's
+	// person once the vendor (and with it the task's vendor) is gone; the
+	// tenant's delete then clears vendor_tenant_id through its foreign key.
+	ReleaseVendorOrgTasks(ctx context.Context, vendorTenantID *int64) error
 	// Soft-deletes the extension and hard-deletes its vendor row in one
 	// statement; the row's keys and endpoints cascade with it. Engine rows on
 	// those keys keep their place with token_id set to NULL, so they read as
@@ -2686,18 +4275,28 @@ type Querier interface {
 	RenameFileTenant(ctx context.Context, arg RenameFileTenantParams) (File, error)
 	RenamePinnedDashboard(ctx context.Context, arg RenamePinnedDashboardParams) (int64, error)
 	RenameTMCollection(ctx context.Context, arg RenameTMCollectionParams) (TmCollection, error)
+	// Internal: the store accepted the daily report.
+	RenewAppStoreKey(ctx context.Context, arg RenewAppStoreKeyParams) error
 	// Internal: numbers one job's language rows at @position 0, 1, 2… in their
 	// order (sub-position, then the order they were made).
 	RenumberLanguageRows(ctx context.Context, arg RenumberLanguageRowsParams) error
+	ReopenCommentThread(ctx context.Context, arg ReopenCommentThreadParams) (int64, error)
 	// Puts a completed task back in progress. Refuses (0 rows) when the task is no
 	// longer completed or another task of the job is already in progress, so a job
 	// never has two tasks in progress.
 	ReopenCompletedStepAssignment(ctx context.Context, id int64) (int64, error)
-	// Internal: the caller soft-deleted @original_id and holds
-	// LockIssueDuplicates. Its duplicates go back to the support team's queue
-	// (reopen_issue_duplicates, which a hard delete runs through a trigger).
-	ReopenDuplicatesOf(ctx context.Context, originalID int64) error
+	// Internal: a completed request goes back in progress for new files. The
+	// status predicate leaves any other state (a manager's hold) as it is.
+	ReopenPortalProject(ctx context.Context, arg ReopenPortalProjectParams) (int64, error)
 	ReopenStepAssignment(ctx context.Context, id int64) error
+	// Internal: the caller locked the job. A step sent back reopens, and so do
+	// the steps between: the created tasks that hold segments of an unfinished
+	// initial task of the job open again.
+	ReopenTaskViewTasksOfJob(ctx context.Context, jobID int64) error
+	// Internal: the caller locked the job. A step sent back reopens, and so do
+	// the steps between: the parts of every task of the job that is not
+	// completed open again.
+	ReopenUnfinishedTaskParts(ctx context.Context, jobID int64) error
 	// One dashboard's new position. Callers send the whole order in a transaction,
 	// like chart reordering, so a partial failure cannot leave two rows claiming
 	// one slot. Owner-predicated: the write cannot reach a dashboard the caller
@@ -2709,12 +4308,15 @@ type Querier interface {
 	ReorderDashboardChart(ctx context.Context, arg ReorderDashboardChartParams) (int64, error)
 	ReorderPinnedChart(ctx context.Context, arg ReorderPinnedChartParams) error
 	ReorderPinnedDashboard(ctx context.Context, arg ReorderPinnedDashboardParams) (int64, error)
-	// Internal: platform operators only (RequirePlatformAdmin); the caller locked
-	// @id. The duplicates of an issue that becomes a duplicate itself follow it to
-	// @original_id, so no duplicate points at another duplicate.
-	RepointDuplicates(ctx context.Context, arg RepointDuplicatesParams) ([]int64, error)
-	// Whether the user has an issue in the org that is not deleted.
-	ReporterHasIssue(ctx context.Context, arg ReporterHasIssueParams) (bool, error)
+	// Internal: pre-installed integrations are server-wide, not tenant data.
+	// Replaces the row only while it still holds the zip the caller read, so of
+	// two pods only one replaces it; the other gets no row and reads again.
+	ReplaceServerExtension(ctx context.Context, arg ReplaceServerExtensionParams) (ServerExtension, error)
+	// Internal: the organizations whose trial, given by staff in the Store,
+	// waits for an owner or admin to start it; each report's answer on a server
+	// we host and share replaces the list, and an empty one clears it. Only
+	// customer organizations, never a test one.
+	ReplaceSharedTrialsWaiting(ctx context.Context, waiting []int64) error
 	// Cooperative stop: flags a RUNNING job (same predicate as ClaimJobPipeline,
 	// the SQL twin of pipeline.IsPipelineRunning) that has no pending request, and
 	// reports whether the run it flagged was already stale — a row untouched for
@@ -2734,10 +4336,11 @@ type Querier interface {
 	// Tenant scoping happens in the handler via GetJobTenant before this by-ID write.
 	RequestJobStop(ctx context.Context, id int64) (bool, error)
 	// A workflow edit put a different step at this position: the tasks still
-	// waiting on it take the new step's default assignee, NULL included. Only
+	// waiting on it take the new step's default assignee, NULL included, except
+	// @skip_ids, the tasks the default may not take, which wait with nobody. Only
 	// pending tasks are touched; a position with any other task is locked and
 	// never changes its step. Tenant-scoped like ReassignInFlightStepAssignments.
-	ReseedWaitingStepAssignments(ctx context.Context, arg ReseedWaitingStepAssignmentsParams) error
+	ReseedWaitingStepAssignments(ctx context.Context, arg ReseedWaitingStepAssignmentsParams) (int64, error)
 	// Swaps in a new token and expiry, but only while the invite is pending and
 	// still holds the token the caller read, so of two concurrent resends one wins.
 	ResendInvite(ctx context.Context, arg ResendInviteParams) (Invite, error)
@@ -2765,6 +4368,24 @@ type Querier interface {
 	// rollback's target and the step it leaves are not started again; their
 	// rounds stay on record.
 	ResetStepsBetween(ctx context.Context, arg ResetStepsBetweenParams) error
+	// A right code: the count of wrong ones starts again.
+	ResetTOTPFailures(ctx context.Context, id int64) error
+	// Anyone who may open the segment may resolve a thread they may read. @id
+	// must be the first comment of a thread that is still shown, on the caller's
+	// translation. @vendor_tenant_id is the vendor the caller acts for, if any.
+	ResolveCommentThread(ctx context.Context, arg ResolveCommentThreadParams) (int64, error)
+	// Records the decision on conflicts of the tenant's TM.
+	ResolveTMImportConflicts(ctx context.Context, arg ResolveTMImportConflictsParams) error
+	// A run that finished ends here, in one statement. A kept run of
+	// @done_task_type had its work done by this run and goes. A job that still
+	// has a kept run reads as waiting under @waiting_step, since that run has not
+	// run; any other job rests under @step. A pending stop request is stale at
+	// the end of a run. A job outside the tenant changes nothing.
+	RestJob(ctx context.Context, arg RestJobParams) (int64, error)
+	// Internal: the caller checked the vendor org. Its hold ended by hand: the
+	// 90 days without use count again from now for its enabled people, as if each
+	// had just used it, so nobody is warned for the time the hold lasted.
+	RestartVendorIdleClocks(ctx context.Context, vendorTenantID int64) error
 	// Internal: caller must have claimed the job with the tenant-scoped
 	// ClaimJobPipeline.
 	// Undo an eager ClaimJobPipeline after a pre-flight 400 (no work actually
@@ -2779,6 +4400,19 @@ type Querier interface {
 	// Puts back the progress counts queueing cleared when the queue then refused
 	// the task, so nothing ran.
 	RestoreJobProgress(ctx context.Context, arg RestoreJobProgressParams) error
+	// Internal: the columns a join changes on the row it keeps (the segment it
+	// moves to, the joined text and what a new source clears), back as they were.
+	RestoreJoinKeptTranslation(ctx context.Context, translation []byte) error
+	// Internal: the numbering of the job's language rows at the join's positions,
+	// back as it was.
+	RestoreJoinNumbering(ctx context.Context, numbering []byte) error
+	// Internal: puts back the language rows a join removed, with their ids.
+	RestoreJoinSegments(ctx context.Context, segments []byte) error
+	// Internal: puts back the translations a join removed, with their ids.
+	RestoreJoinTranslations(ctx context.Context, translations []byte) error
+	// Takes a project out of Trash with everything it had. Only before its
+	// purge_after: from then on the purge may be running.
+	RestoreProject(ctx context.Context, arg RestoreProjectParams) (Project, error)
 	// Internal: caller must have tenant-verified the job. A reopened step looks as
 	// its last closed round left it: status, confirmed_via and the edit mark come
 	// back. Text a later step rewrote comes back unconfirmed and marked edited, so
@@ -2792,6 +4426,35 @@ type Querier interface {
 	// touched every row would fail that edit, and every other open editor's next
 	// save, as a conflict nobody caused.
 	RestoreStepStatuses(ctx context.Context, arg RestoreStepStatusesParams) error
+	// Internal: the worker cancels the view and locked it. Puts up to
+	// @batch_size translations of the view's files after @after back as their
+	// copies have them, writes a history row for each one that changed
+	// (`cleared` when the copy has no text) by the cancelling manager, and
+	// removes those copies, in one statement: a batch run again finds only the
+	// copies left. Returns the copies it took, how many translations changed and
+	// the last translation id it took (the next batch's @after).
+	// ai_sent_step_id goes back with the rest but does not count as a change on
+	// its own: an AI write that sets it also sets the verdict or the score.
+	RestoreTaskViewSnapshotBatch(ctx context.Context, arg RestoreTaskViewSnapshotBatchParams) (RestoreTaskViewSnapshotBatchRow, error)
+	// A failed push that may work later: try again after @delay_seconds.
+	RetryCMSDeliveries(ctx context.Context, arg RetryCMSDeliveriesParams) error
+	// A client turned a vendor org off (by hand or when its hold ended): every
+	// open task the vendor had in the client's projects, queued, given to one of
+	// its people or handed in, comes back to the client with nobody on it. The hand-in ends with the change
+	// (jsa_end_vendor_handin). Done tasks keep the vendor. Returns each task's
+	// project and job, for History and the holds.
+	ReturnVendorOrgTasks(ctx context.Context, arg ReturnVendorOrgTasksParams) ([]ReturnVendorOrgTasksRow, error)
+	// Internal: caller must have tenant-verified the job and reopened the task
+	// (Reject). Marks a vendor's task as sent back. With @hold the job came back
+	// from outside the vendor: the task leaves its member and waits for the
+	// vendor's admins and project managers, who read @reason (empty when none was
+	// given, never NULL). Without it one of the vendor's own people sent it back:
+	// the member keeps the task and reads @note, and @reason is NULL.
+	ReturnVendorTask(ctx context.Context, arg ReturnVendorTaskParams) error
+	// A vendor member leaves the vendor org or loses access to it: the open tasks
+	// the vendor gave them go back to its queue. Done tasks keep who did them,
+	// and so does a task they handed in: it waits for the vendor's delivery.
+	ReturnVendorTasksToQueue(ctx context.Context, arg ReturnVendorTasksToQueueParams) (int64, error)
 	// Idempotent: re-revoking is a no-op rather than an error. Tenant-scoped so a
 	// token ID from another org can never be touched.
 	RevokeAPIToken(ctx context.Context, arg RevokeAPITokenParams) error
@@ -2800,11 +4463,28 @@ type Querier interface {
 	RevokeChartShareToken(ctx context.Context, arg RevokeChartShareTokenParams) (int64, error)
 	// Scoped to the calling user: you can only disconnect your own grants.
 	RevokeOAuthConnection(ctx context.Context, arg RevokeOAuthConnectionParams) (int64, error)
-	RevokeOAuthToken(ctx context.Context, id int64) error
+	// 0 rows: the token was revoked since it was read (a second rotation, or a
+	// password reset), so the caller mints nothing.
+	RevokeOAuthToken(ctx context.Context, id int64) (int64, error)
 	RevokeOAuthTokenFamily(ctx context.Context, familyID pgtype.UUID) (int64, error)
+	// Internal: a password reset or an email change ends the user's connected
+	// apps; each signs in again. Scoped by the user, in every org: the password belongs to the
+	// person, not to one org. Access keys stay; the user makes and revokes those
+	// by hand.
+	RevokeUserOAuthTokens(ctx context.Context, userID int64) error
+	// Internal: a random sample of one TM's entries, for the consistency check.
+	SampleTMEntryIDs(ctx context.Context, arg SampleTMEntryIDsParams) ([]int64, error)
+	// Internal: connecting replaces any earlier connection.
+	SaveAppStoreConnection(ctx context.Context, arg SaveAppStoreConnectionParams) error
 	// What a retried run's earlier attempts filled. Scoped by tenant through the
 	// job's project: a job id that is not the tenant's writes nothing.
 	SaveJobRunOutcome(ctx context.Context, arg SaveJobRunOutcomeParams) error
+	// Internal: the Store's newest answer for one organization on a server we host
+	// and share. A new trial end clears the trial email already sent, a new
+	// license end the license email, a new delete date the warning. @tenant_id comes from the
+	// store's answer and is checked against tenants: an unknown one is skipped.
+	// The trial AI credit's on, who and when, and spent stay as the server keeps them.
+	SaveSharedOrgAccess(ctx context.Context, arg SaveSharedOrgAccessParams) error
 	// Auto-save draft: persists the user's typing without promoting to 'approved'.
 	// Always sets status='needs_review' regardless of the prior status — a draft
 	// save means "the user typed and we're persisting the edit," which by definition
@@ -2825,22 +4505,29 @@ type Querier interface {
 	SaveTranslationDraft(ctx context.Context, arg SaveTranslationDraftParams) (Translation, error)
 	SearchTMEntries(ctx context.Context, arg SearchTMEntriesParams) ([]SearchTMEntriesRow, error)
 	// Same filter as CountTMEntriesSearch; @query only feeds the score.
+	// project_name as in ListTMEntriesCursor.
 	SearchTMEntriesCursor(ctx context.Context, arg SearchTMEntriesCursorParams) ([]SearchTMEntriesCursorRow, error)
 	// Internal: the seed. Dates a membership's last use, warning and disable, to
 	// show the inactivity rules on demo data.
 	SeedMembershipIdle(ctx context.Context, arg SeedMembershipIdleParams) error
+	// The vendor's managers send handed-in tasks among @ids back to whoever has
+	// them: the hand-in ends and the task is theirs to work again. A task whose
+	// person can no longer use the vendor org (removed, disabled, deactivated)
+	// or is on hold goes to the vendor's queue instead, and assigned_to comes back NULL. Scoped
+	// by the vendor and its client; a task not waiting for delivery is untouched.
+	// Returns what the notices name.
+	SendBackVendorTasks(ctx context.Context, arg SendBackVendorTasksParams) ([]SendBackVendorTasksRow, error)
 	// Persist the job set resolved at run time onto a coalesced auto analysis.
 	// is_auto rows are created with job_ids='{}' and the worker resolves
 	// the project's jobs when it runs; writing them back keeps the row's stored
 	// job_ids (and the UI's "jobs" count) accurate.
 	SetAnalysisJobIDs(ctx context.Context, arg SetAnalysisJobIDsParams) error
+	// Internal: the store refused the daily report.
+	SetAppStoreError(ctx context.Context, arg SetAppStoreErrorParams) error
+	SetAttachBatchFileWarnings(ctx context.Context, arg SetAttachBatchFileWarningsParams) error
 	// Issues (or replaces) a chart's share link. Owner-predicated like every other
 	// chart WRITE: only someone who may edit the chart may hand it out.
 	SetChartShareToken(ctx context.Context, arg SetChartShareTokenParams) (int64, error)
-	// Make exactly one token the chat key for its vendor. Written as a single
-	// statement over the whole vendor so there is no window with two winners and
-	// none with zero — every other row is set false in the same pass.
-	SetChatVendorToken(ctx context.Context, arg SetChatVendorTokenParams) error
 	// Moves a dashboard between Shared (NULL) and one user's own. Name collisions
 	// surface as a unique violation, which the handler turns into a 409.
 	SetDashboardOwner(ctx context.Context, arg SetDashboardOwnerParams) (int64, error)
@@ -2849,40 +4536,58 @@ type Querier interface {
 	// concurrent delete either waits or runs first and this write stores nothing
 	// (0 rows).
 	SetFilterProfileDefault(ctx context.Context, arg SetFilterProfileDefaultParams) (int64, error)
-	// Internal: platform operators only (RequirePlatformAdmin). The org sees the
-	// assignee, so the issue counts as updated.
-	SetIssueAssignee(ctx context.Context, arg SetIssueAssigneeParams) (Issue, error)
-	// Internal: only in the transaction that inserted the comment: its text with
-	// its inline images pointing at the stored files.
-	SetIssueCommentBody(ctx context.Context, arg SetIssueCommentBodyParams) error
-	// Internal: only Service.Create, in the transaction that inserted the issue:
-	// the description with its inline images pointing at the stored files.
-	SetIssueDescription(ctx context.Context, arg SetIssueDescriptionParams) (Issue, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Priority is the
-	// support team's own field, so the org's lists do not move.
-	SetIssuePriority(ctx context.Context, arg SetIssuePriorityParams) (Issue, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Tags are the
-	// support team's own field, so the org's lists do not move.
-	SetIssueTags(ctx context.Context, arg SetIssueTagsParams) (Issue, error)
+	// One person hides the card in one organization, or shows it again.
+	SetGetStartedHidden(ctx context.Context, arg SetGetStartedHiddenParams) error
+	// Internal: the worker's own row, just inserted for a tenant-checked job.
+	SetJobAnalysisAIStepWords(ctx context.Context, arg SetJobAnalysisAIStepWordsParams) error
 	SetJobAsynqTaskID(ctx context.Context, arg SetJobAsynqTaskIDParams) error
 	SetJobCurrentStep(ctx context.Context, arg SetJobCurrentStepParams) error
 	// Internal: worker-side, after a pre-translation run. NULL clears it.
 	SetJobMTSkipReason(ctx context.Context, arg SetJobMTSkipReasonParams) error
+	// Internal: caller must have tenant-verified the job (GetJobTenant).
+	// The one-off scope of the job's last QA run; NULL when it ran in the QA
+	// profile's scope.
+	SetJobQARunScope(ctx context.Context, arg SetJobQARunScopeParams) error
 	// Records the org a user most recently entered (defaults the org picker).
 	SetLastTenant(ctx context.Context, arg SetLastTenantParams) error
+	// The roles a member holds besides the main one.
+	SetMembershipExtraRoles(ctx context.Context, arg SetMembershipExtraRolesParams) error
+	// A customer's own portal right: true or false, or NULL to follow the org's
+	// domain setting. Only a customer membership has one.
+	SetMembershipPortalHuman(ctx context.Context, arg SetMembershipPortalHumanParams) (int64, error)
+	// A vendor org's admin sets one of its members to Testing, Active or On hold
+	// (the caller enabled the membership first when it was off). Going on hold
+	// remembers the status before it (a hold that only changes its end keeps
+	// it); any other status forgets the hold, and leaving a hold restarts
+	// the 90 days without use. Returns the status before the change. ErrNoRows:
+	// not a member of this org.
+	SetMembershipWorkStatus(ctx context.Context, arg SetMembershipWorkStatusParams) (SetMembershipWorkStatusRow, error)
 	SetPinnedDashboardFollows(ctx context.Context, arg SetPinnedDashboardFollowsParams) error
+	// The caller locked the project with LockLiveProject.
+	// archived true stamps archived_at, false clears it; status is never touched.
+	SetProjectArchived(ctx context.Context, arg SetProjectArchivedParams) (Project, error)
+	// Marks where a project was made, in its create transaction ('app' is the
+	// column default).
+	SetProjectCreatedVia(ctx context.Context, arg SetProjectCreatedViaParams) (Project, error)
 	// One value per label per project: the primary key makes a second pick an
 	// update, not a duplicate row.
 	SetProjectLabel(ctx context.Context, arg SetProjectLabelParams) error
 	SetProjectTemplate(ctx context.Context, arg SetProjectTemplateParams) (Project, error)
 	// Tenant-scoped through the translation → project chain. Un-ignoring clears
-	// by/at so a later ignore starts clean.
+	// by/at so a later ignore starts clean. @vendor_tenant_id is the vendor the
+	// caller acts for, if any.
 	SetQAResultIgnored(ctx context.Context, arg SetQAResultIgnoredParams) (QaResult, error)
 	// Internal: as ListSettingsFilterProfiles. Stores only a built-in or a live
 	// org profile of the format, holding a share lock on the profile row until
 	// the caller commits, so a concurrent delete either waits or runs first and
 	// this write stores nothing (0 rows).
 	SetSettingsFilterProfile(ctx context.Context, arg SetSettingsFilterProfileParams) (int64, error)
+	// Internal: callers pass the settings profile id of a project or template
+	// they read with its tenant. The row's own analysis bands with their weights;
+	// NULL follows the organization's. analysis_fuzzy_cuts follows the starts,
+	// for a rollback to code that reads it. Separate from UpdateSettingsProfile
+	// for the same reason as SetSettingsProfileTMProfile.
+	SetSettingsProfileAnalysisBands(ctx context.Context, arg SetSettingsProfileAnalysisBandsParams) (SettingsProfile, error)
 	// Points a profile at a router (NULL = no machine translation for the
 	// profile). Tenant ownership of both is verified by the caller.
 	SetSettingsProfileMTRouter(ctx context.Context, arg SetSettingsProfileMTRouterParams) error
@@ -2907,30 +4612,132 @@ type Querier interface {
 	// Stamps which library workflow a profile's steps were copied from
 	// (provenance), and whether they were edited since. NULL clears it.
 	SetSettingsProfileWorkflow(ctx context.Context, arg SetSettingsProfileWorkflowParams) error
+	// Internal: the admins were told the organization's data goes on delete_at.
+	SetSharedDeleteWarned(ctx context.Context, tenantID int64) error
+	// Internal: the license email @notice went to the organization's admins.
+	SetSharedLicenseNotice(ctx context.Context, arg SetSharedLicenseNoticeParams) error
+	// Internal: the trial email @notice went to the organization's admins.
+	SetSharedTrialNotice(ctx context.Context, arg SetSharedTrialNoticeParams) error
+	// Internal: caller resolved the step from a tenant-verified job. Records what
+	// the step's last AI run sent and left out.
+	SetStepAILastRun(ctx context.Context, arg SetStepAILastRunParams) error
+	// Internal: records the backfill's position after each batch.
+	SetTMIndexBackfillProgress(ctx context.Context, arg SetTMIndexBackfillProgressParams) error
+	// Starts (or restarts) a two-step sign-in setup.
+	SetTOTPPending(ctx context.Context, arg SetTOTPPendingParams) error
+	// Internal: a part is completed (by @by) or reopened (status open, @by NULL).
+	SetTaskPartStatus(ctx context.Context, arg SetTaskPartStatusParams) error
+	// Internal: the caller locked the view and checked it may be cancelled. The
+	// worker puts its segments back, then removes it; @cancelled_by is who the
+	// History line names.
+	SetTaskViewCancelling(ctx context.Context, arg SetTaskViewCancellingParams) error
+	// Internal: how many segments of each joined task are in the rest task.
+	SetTaskViewMemberRest(ctx context.Context, arg SetTaskViewMemberRestParams) error
+	// Internal: the caller locked the view. Its creation finished (ready) or
+	// failed, with a reason a manager reads.
+	SetTaskViewState(ctx context.Context, arg SetTaskViewStateParams) error
+	// Internal: a filtered task's segments and words, counted at creation.
+	SetTaskViewTaskCounts(ctx context.Context, arg SetTaskViewTaskCountsParams) error
+	// Internal: a created task is completed (by @by) or reopened (status open,
+	// @by NULL).
+	SetTaskViewTaskStatus(ctx context.Context, arg SetTaskViewTaskStatusParams) error
 	SetTemplateLabel(ctx context.Context, arg SetTemplateLabelParams) error
 	SetTenantDomain(ctx context.Context, arg SetTenantDomainParams) error
 	// An organization being deleted keeps its status: its delete is under way.
 	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (Tenant, error)
+	// Internal: the last event id read. Never moves back.
+	SetTrackerEventsAfter(ctx context.Context, eventsAfter int64) error
+	// Internal: the tracker refused the instance key with this hash.
+	SetTrackerRefusal(ctx context.Context, arg SetTrackerRefusalParams) error
 	// Sets the threshold of pg_trgm's `%` operator until the transaction ends.
 	SetTrgmSimilarityThreshold(ctx context.Context, threshold float32) error
+	// An owner or admin turns the organization's trial AI credit on or off; the
+	// last one who turned it on, and when, stay.
+	SetTrialAICreditOn(ctx context.Context, arg SetTrialAICreditOnParams) error
+	// The person proved @email is theirs. Sessions issued before
+	// @email_changed_at end (auth.Middleware). A name that is just the old email
+	// (an account made without a name) follows it, so no list keeps showing the
+	// old address as the person's name.
+	SetUserEmail(ctx context.Context, arg SetUserEmailParams) error
 	// Sets (or replaces) the bcrypt hash for password login. Reached only
 	// via the password-reset flow — never from an invite token: accept-invite
 	// creates new accounts only, so a forwarded invite link can't set a password
-	// on an existing account.
+	// on an existing account. password_changed_at ends the sessions issued
+	// before it (auth.Middleware compares it with the token's issue time).
 	SetUserPassword(ctx context.Context, arg SetUserPasswordParams) error
+	// The client's switches for one of its vendor orgs. Scoped by the client:
+	// no row for another client's vendor.
+	SetVendorAIAccess(ctx context.Context, arg SetVendorAIAccessParams) (SetVendorAIAccessRow, error)
+	// The client's switch for one of its vendor orgs: whether the vendor's
+	// linguists may write comments the client reads. Scoped by the client: no
+	// row for another client's vendor.
+	SetVendorLinguistComments(ctx context.Context, arg SetVendorLinguistCommentsParams) (bool, error)
+	// The client's online-only switch for one of its vendor orgs. Scoped by the
+	// client: no row for another client's vendor.
+	SetVendorOnlineOnly(ctx context.Context, arg SetVendorOnlineOnlyParams) (bool, error)
+	// The comment a manager passes on with the tasks a later step sent back,
+	// among @ids: all their member reads about why. NULL clears it. A task that
+	// was not sent back takes none. Scoped by the vendor.
+	SetVendorReturnNotes(ctx context.Context, arg SetVendorReturnNotesParams) (int64, error)
+	// Sets the vendor's own due date on its open tasks among @ids, or clears it
+	// with NULL. Scoped by the vendor; the caller checked the client's deadlines
+	// under the lock.
+	SetVendorTaskDeadlines(ctx context.Context, arg SetVendorTaskDeadlinesParams) (int64, error)
+	// A client sets one of its vendor orgs to Testing, Active or On hold, which
+	// also turns it back on when it was off. Going on hold remembers the status
+	// before it (a hold that only changes its end keeps it); any other status
+	// forgets the hold. Returns the status before the change. Scoped by
+	// the client; ErrNoRows: not a vendor of this client.
+	SetVendorWorkStatus(ctx context.Context, arg SetVendorWorkStatusParams) (SetVendorWorkStatusRow, error)
 	// ============================================================
 	// Concordance Search
 	// Substring match across TMs assigned to a settings profile for a language pair.
 	// ============================================================
+	// @whole_word narrows the substring hits to those where @word_pattern (the
+	// query between word boundaries) matches; the ILIKE stays as the indexed
+	// pre-filter.
 	// source_rich_text / target_rich_text are returned alongside plain text so
 	// the Concordance modal can render inline tags as atomic chips.
 	// Frontend prefers rich_text when non-null, falls back to plain otherwise.
+	// Pending entries show only for their own project (@project_id; NULL, as for
+	// a template, shows confirmed entries only), marked by status.
+	// An entry in the reverse pair (it→en for an en→it search) is a hit too,
+	// marked `reversed`; it comes back as stored and the caller swaps its sides.
+	// An entry of a same-language pair (en-us→en-gb) is always forward.
 	SettingsConcordanceSearch(ctx context.Context, arg SettingsConcordanceSearchParams) ([]SettingsConcordanceSearchRow, error)
 	// Concordance search across term bases assigned to a settings profile.
 	// Projects the concept model (source term × target term of the same concept).
 	// EXISTS (semi-join): a base with multiple matching assignment rows must not
 	// multiply concordance hits (see LookupSettingsTerms). No priority needed here.
 	SettingsTermConcordanceSearch(ctx context.Context, arg SettingsTermConcordanceSearchParams) ([]SettingsTermConcordanceSearchRow, error)
+	// Internal: server-wide, no tenant scope. True once the first organization
+	// was created, also after it is deleted (first_run_setup_done); the shared
+	// demo organization, which every server builds at start, does not count.
+	SetupDone(ctx context.Context) (bool, error)
+	// A vendor's member shares a thread of their vendor with the client, for
+	// good. @id must be the first comment of an internal thread of
+	// @vendor_tenant_id that is still shown, on the caller's translation.
+	ShareCommentThread(ctx context.Context, arg ShareCommentThreadParams) (int64, error)
+	// Internal: NOT tenant-scoped. @job_id is the job whose step the vendor
+	// delivers, resolved tenant-scoped by the caller, in the delivery's
+	// transaction.
+	// Shares the vendor's open internal threads of the job with the client. A
+	// resolved thread stays internal: the vendor settled it among its people.
+	// Starts from the vendor's open internal threads, which are few, not from
+	// the job's segments.
+	ShareVendorThreadsOfJob(ctx context.Context, arg ShareVendorThreadsOfJobParams) (int64, error)
+	// The organization's trial waits (a mark and no Store state yet; a mark an
+	// answer puts back after the start does not count) and it accepted the
+	// Store Terms: an owner or admin may start it.
+	SharedTrialReady(ctx context.Context, tenantID int64) (bool, error)
+	// Internal: the server shares its organizations: at least one has the
+	// store's answer of its own.
+	SharesOrganizations(ctx context.Context) (bool, error)
+	// One person's "Skip for now" on Connect MCP, in one organization.
+	SkipGetStartedMCP(ctx context.Context, arg SkipGetStartedMCPParams) error
+	// Remembers the organization's "Skip for now" or "Nothing to install" on one
+	// step: 'store' or 'integrations'. A second click keeps the first time.
+	SkipGetStartedStep(ctx context.Context, arg SkipGetStartedStepParams) error
 	// Internal: before a split or join moves a translation to another segment,
 	// its history keeps the source words and characters of the segment it was
 	// written for, so metrics of past periods do not change; values an earlier
@@ -2953,14 +4760,14 @@ type Querier interface {
 	// readable to whoever holds the URL.
 	SoftDeleteDashboardChart(ctx context.Context, arg SoftDeleteDashboardChartParams) (int64, error)
 	SoftDeleteFilterProfile(ctx context.Context, arg SoftDeleteFilterProfileParams) (int64, error)
-	// Internal: platform operators only (RequirePlatformAdmin). Any org's issue.
-	SoftDeleteIssueForPlatform(ctx context.Context, id int64) (int64, error)
 	// Refuses while any project still carries one of the label's live values. The
 	// NOT EXISTS is part of the UPDATE rather than a separate count so the check
 	// and the delete cannot be separated by a project picking the label in
 	// between. 0 rows means "not found, already gone, or in use" — the handler
 	// counts afterwards only to pick which of those to say. A pick on a deleted
-	// value does not count: it is hidden everywhere already.
+	// value does not count: it is hidden everywhere already. A project counts
+	// while it is live or in Trash, as in CountProjectsForLabel; a deleted one
+	// due for its purge does not.
 	SoftDeleteLabelDefinition(ctx context.Context, arg SoftDeleteLabelDefinitionParams) (int64, error)
 	// No in-use guard: the projects and templates that picked the value lose the
 	// pick (DeleteProjectLabelsForValue / DeleteTemplateLabelsForValue, same
@@ -2968,8 +4775,6 @@ type Querier interface {
 	SoftDeleteLabelValue(ctx context.Context, arg SoftDeleteLabelValueParams) (int64, error)
 	SoftDeleteMTEngine(ctx context.Context, arg SoftDeleteMTEngineParams) error
 	SoftDeleteMTRouter(ctx context.Context, arg SoftDeleteMTRouterParams) error
-	// The caller has already been checked against the issue's reporter.
-	SoftDeleteMemberIssue(ctx context.Context, arg SoftDeleteMemberIssueParams) (int64, error)
 	SoftDeletePinnedDashboard(ctx context.Context, arg SoftDeletePinnedDashboardParams) error
 	SoftDeleteQAProfile(ctx context.Context, arg SoftDeleteQAProfileParams) error
 	SoftDeleteSegmentationProfile(ctx context.Context, arg SoftDeleteSegmentationProfileParams) (int64, error)
@@ -2996,18 +4801,56 @@ type Querier interface {
 	SoftDeleteTermBaseTerms(ctx context.Context, termBaseID int64) error
 	SoftDeleteTermConcept(ctx context.Context, arg SoftDeleteTermConceptParams) error
 	SoftDeleteWorkflow(ctx context.Context, arg SoftDeleteWorkflowParams) error
+	StartAttachBatch(ctx context.Context, arg StartAttachBatchParams) error
 	// Worker-side start transition. Refuses (0 rows) when a stop was requested
-	// while the task sat in the queue: the handler then marks the job stopped and
-	// returns nil, so asynq does not retry it. A run starts without progress
-	// counts, so the counter never shows the last run's numbers.
+	// while the task sat in the queue, or when the job's project is archived: the
+	// handler then marks the job stopped and returns nil, so asynq does not retry
+	// it. The share lock on the project waits out an archive in progress, and an
+	// archive that comes after sees this run as running. A run starts without
+	// progress counts, so the counter never shows the last run's numbers.
 	StartJobRun(ctx context.Context, arg StartJobRunParams) (int64, error)
+	// A run that used up the day's allowance of its plan ends here: the job reads
+	// as waiting under @current_step and the rest of the run is kept, in one
+	// statement, so a job never waits with nothing kept to go on with. One wait
+	// per job: @payload takes the place of the one kept before. A job outside
+	// the tenant changes nothing.
+	StartJobWait(ctx context.Context, arg StartJobWaitParams) (int64, error)
 	// Internal: caller must have tenant-verified the job (AdvanceJob).
-	// Starts the step a hand-off moves the job onto. assigned_to is the person
-	// to put on it, or NULL to keep the step's current one.
+	// Starts the step a hand-off moves the job onto. With set_assignee the step
+	// gets assigned_to and vendor_tenant_id as given (a person, a vendor's queue,
+	// or nobody); without it the step keeps whoever it has.
 	// handoff_note is the comment written on completing the step before it; NULL
 	// clears a note an earlier hand-off left.
 	StartNextStep(ctx context.Context, arg StartNextStepParams) error
 	StartStepAssignment(ctx context.Context, id int64) error
+	// The project's automation stops when it goes to Trash, so no paid MT or AI
+	// call runs for it there. A run in progress takes the stop flag and ends at
+	// its next chunk (the cooperative stop of RequestJobStop), which writes its
+	// stopped label. A queued run that has not started yet is stopped at once
+	// with the stopped label, and keeps the flag so StartJobRun refuses it should
+	// its task still arrive; a later claim clears the flag. A run untouched for
+	// 30 minutes belongs to a pod that died and would never take the flag, so it
+	// is stopped at once without one, as the Stop handler closes it out. The
+	// labels come from pipeline.StoppedStepLabel: @ai_label for an AI step or
+	// QE+APE run, @mt_label for the rest.
+	StopProjectJobsForTrash(ctx context.Context, arg StopProjectJobsForTrashParams) error
+	// Internal: the backfill's keyset page over every entry up to up_to_id.
+	StreamTMIndexDocs(ctx context.Context, arg StreamTMIndexDocsParams) ([]StreamTMIndexDocsRow, error)
+	// Internal: erase a person whose old work in another organization still
+	// points at their row. Every personal column is cleared and sign-in is
+	// impossible; the row is left only for that work.
+	StubErasedUser(ctx context.Context, id int64) error
+	// Internal: the server's words counted from @from_day on, deleted
+	// organizations included and test organizations left out, against the
+	// server's plan's limits.
+	SumServerWordsSince(ctx context.Context, fromDay pgtype.Date) (SumServerWordsSinceRow, error)
+	// An organization's words counted from @from_day on, against its plan's
+	// limits.
+	SumTenantWordsSince(ctx context.Context, arg SumTenantWordsSinceParams) (SumTenantWordsSinceRow, error)
+	// A test organization's bulk machine words counted as they ran, from
+	// @from_day on, on the days its daily usage rows do not hold yet: the rows
+	// are a day late, and a counted day holds its live words already.
+	SumTestOrgUncountedWords(ctx context.Context, arg SumTestOrgUncountedWordsParams) (int64, error)
 	// Recompute a base's target_languages from its live terms (distinct languages
 	// minus the source). Called after any term create/delete/import.
 	SyncTermBaseTargetLanguages(ctx context.Context, id int64) error
@@ -3016,28 +4859,72 @@ type Querier interface {
 	// avoid the check-then-insert race (Section 5.2). Kept for other callers
 	// that need a boolean existence check.
 	TMExactMatchExists(ctx context.Context, arg TMExactMatchExistsParams) (int64, error)
+	// Internal: the database's clock, the time written_at is measured in.
+	TMIndexOutboxClock(ctx context.Context) (pgtype.Timestamptz, error)
+	// Internal: the queue's health, for metrics and /health/complete.
+	TMIndexOutboxStats(ctx context.Context, maxAttempts int32) (TMIndexOutboxStatsRow, error)
 	// DEPRECATED: superseded by UpsertTMPipelineEntry. Kept for callers that
 	// want to bump metadata without caring about inserting.
 	// Update metadata on all exact matches (same source + same target). Used by TM write-back.
 	TMUpdateExactMatch(ctx context.Context, arg TMUpdateExactMatchParams) error
+	// Ends a job's wait and returns the run it kept.
+	TakeJobWait(ctx context.Context, arg TakeJobWaitParams) (TakeJobWaitRow, error)
+	// Adds @words to the bulk machine words a plan ran on @day, while that count
+	// is under @allowance; no row when the day's allowance is used. tenant_id is
+	// the organization whose plan it is, NULL for the server's plan.
+	TakePlanDayWords(ctx context.Context, arg TakePlanDayWordsParams) (int64, error)
+	// Internal: whether an org ever had a dashboard, deleted ones included.
+	TenantHasDashboards(ctx context.Context, tenantID int64) (bool, error)
 	// Coarsened last_used_at write: only updates when the stored value is older than
 	// the given cutoff, so a busy agent doesn't cause a row write per request.
 	TouchAPIToken(ctx context.Context, arg TouchAPITokenParams) error
+	TouchAttachBatch(ctx context.Context, arg TouchAttachBatchParams) error
 	TouchChatConversation(ctx context.Context, arg TouchChatConversationParams) error
 	TouchOAuthToken(ctx context.Context, id int64) error
+	// Internal: the caller locked the view; a cancel's batch shows it is alive,
+	// so the sweep does not queue it again.
+	TouchTaskView(ctx context.Context, id int64) error
 	// The per-request gate of a vendor org: whether the caller's membership is
 	// disabled, and, when it is not, records the use at most once a day (which
 	// also withdraws a pending inactivity warning). No row: not a member.
 	TouchVendorMembership(ctx context.Context, arg TouchVendorMembershipParams) (bool, error)
 	TouchWorkflow(ctx context.Context, arg TouchWorkflowParams) error
+	// Internal: whether users were told of an event already.
+	TrackerEventTold(ctx context.Context, eventID int64) (bool, error)
+	// Whether an event's reporter is still a live member of the event's org.
+	TrackerMemberIsLive(ctx context.Context, arg TrackerMemberIsLiveParams) (bool, error)
+	// Internal: the caller resolved the translation tenant-scoped. Whether
+	// @part_actor may not write it: it is in none of their open parts of a task
+	// split into parts.
+	TranslationOutsidePart(ctx context.Context, arg TranslationOutsidePartParams) (bool, error)
 	// A user keeps at most @keep holds in a job: the ones renewed most recently.
 	TrimUserJobHolds(ctx context.Context, arg TrimUserJobHoldsParams) error
+	// Internal: attachbatch. The batch's run lock, held by the connection for the
+	// whole run, so two runs of one batch never add files together.
+	TryLockAttachBatch(ctx context.Context, batchID int64) (bool, error)
+	// One delivery of a project at a time, across its languages: a second one
+	// would push to the same branch at once. A session lock, held on one
+	// connection for the delivery and released by UnlockCMSProjectDelivery.
+	TryLockCMSProjectDelivery(ctx context.Context, projectID int64) (bool, error)
 	// Internal: projectdelete. The project's purge lock, held by the connection
 	// for the whole run, so two purges of one project never run together.
 	TryLockProjectDelete(ctx context.Context, projectID int64) (bool, error)
 	// Internal: tenantdelete. The tenant's delete lock, held by the connection
 	// for the whole run, so two deletes of one tenant never run together.
 	TryLockTenantDelete(ctx context.Context, tenantID int64) (bool, error)
+	// UnassignMemberOpenTasks for the parts of split tasks: the member's open
+	// parts of the org's open tasks go back to nobody.
+	UnassignMemberOpenParts(ctx context.Context, arg UnassignMemberOpenPartsParams) (int64, error)
+	// A member leaves the org or is disabled: their open tasks in its projects go back to the
+	// unassigned queue. Done tasks keep who did them. A task in a vendor's queue
+	// is the vendor's to give back (ReturnVendorTasksToQueue).
+	UnassignMemberOpenTasks(ctx context.Context, arg UnassignMemberOpenTasksParams) (int64, error)
+	// UnassignMemberOpenTasks for the tasks a filtered view created: the
+	// member's open ones in the org go back to nobody.
+	UnassignMemberOpenViewTasks(ctx context.Context, arg UnassignMemberOpenViewTasksParams) (int64, error)
+	// Internal: attachbatch. Releases TryLockAttachBatch on the same connection.
+	UnlockAttachBatch(ctx context.Context, batchID int64) (bool, error)
+	UnlockCMSProjectDelivery(ctx context.Context, projectID int64) (bool, error)
 	// Unlocks the rows of @ids in the job's file + target language (tenant scope
 	// as in ListJobTranslationsByIDs). Rows already unlocked are left alone and
 	// not returned. The status stays.
@@ -3047,8 +4934,15 @@ type Querier interface {
 	// Internal: tenantdelete. Releases TryLockTenantDelete on the same connection.
 	UnlockTenantDelete(ctx context.Context, tenantID int64) (bool, error)
 	// Internal: bypasses tenant isolation. Callers MUST verify ownership first
-	// (GetTranslationInFileTenant in HandleUnlock). Unlocking keeps the status.
+	// (GetTranslationInFileTenant in HandleUnlock), and unlock through
+	// translation.Service.UnlockOne, which marks the job. Unlocking keeps the status.
 	UnlockTranslation(ctx context.Context, id int64) error
+	// Internal: the repair gives parked rows one more round.
+	UnparkTMIndexOutbox(ctx context.Context, maxAttempts int32) (int64, error)
+	// The group's queued task is running: its rows may be queued again as soon
+	// as they are due (a retry, the rows past one delivery's limit, a group
+	// left for later because another delivery of the project runs).
+	UnqueueCMSDeliveries(ctx context.Context, arg UnqueueCMSDeliveriesParams) error
 	UpdateAIConnection(ctx context.Context, arg UpdateAIConnectionParams) (AiConnection, error)
 	// purpose is immutable after creation: flipping the role of an
 	// engine that's already referenced by an MT assignment or a workflow step
@@ -3060,9 +4954,10 @@ type Querier interface {
 	UpdateAIEngine(ctx context.Context, arg UpdateAIEngineParams) (AiEngine, error)
 	UpdateAIPrompt(ctx context.Context, arg UpdateAIPromptParams) (AiPrompt, error)
 	UpdateAIRouter(ctx context.Context, arg UpdateAIRouterParams) (AiRouter, error)
-	// Worker transition on success. completed_at must be set (CHECK constraint
-	// on the table enforces this). Idempotent via the status guard.
-	UpdateAnalysisCompleted(ctx context.Context, id int64) error
+	// Worker transition on success, with the bands and weights the run used.
+	// completed_at must be set (CHECK constraint on the table enforces this).
+	// Idempotent via the status guard.
+	UpdateAnalysisCompleted(ctx context.Context, arg UpdateAnalysisCompletedParams) error
 	// Worker transition on fatal error. error_message must be non-empty (CHECK
 	// enforces). Idempotent via the status guard (pending OR running can fail
 	// — pending fails if the worker rejects the input before flipping to
@@ -3073,6 +4968,10 @@ type Querier interface {
 	// the worker's transaction, the row lock makes concurrent claims wait. A
 	// deleted analysis is never claimed.
 	UpdateAnalysisRunning(ctx context.Context, id int64) (int64, error)
+	// A NULL token keeps the saved one. license_key_encrypted is written as
+	// given: the service passes the stored value to keep it, NULL to clear it.
+	// Syncs run as whoever saved last.
+	UpdateCMSConnection(ctx context.Context, arg UpdateCMSConnectionParams) (CmsConnection, error)
 	// Replaces a chart's own control list. Owner-predicated like every chart write;
 	// the handler checks mayWrite on the dashboard on top of that.
 	UpdateChartControls(ctx context.Context, arg UpdateChartControlsParams) (int64, error)
@@ -3095,21 +4994,14 @@ type Querier interface {
 	UpdateFileSegmentation(ctx context.Context, arg UpdateFileSegmentationParams) (File, error)
 	// Tenant-scoped through the file's project.
 	UpdateFileXLSXLayout(ctx context.Context, arg UpdateFileXLSXLayoutParams) (File, error)
+	// Tenant-scoped through the file's project.
+	UpdateFileXMLLimit(ctx context.Context, arg UpdateFileXMLLimitParams) (File, error)
 	// Name and options, only while updated_at still equals
 	// @expected_updated_at: a mismatch (someone saved in between) returns no
 	// row. The format never changes.
 	UpdateFilterProfile(ctx context.Context, arg UpdateFilterProfileParams) (int64, error)
-	// Internal: callers load and lock the issue first. A visible entry: bumps
-	// updated_at, sets who acted last when @last_activity_by is non-NULL, and,
-	// when @status is non-NULL, the new status. A new status clears the
-	// confirmation and sets the original (@duplicate_of_id, for duplicate only);
-	// resolved_at follows the status.
-	UpdateIssueActivity(ctx context.Context, arg UpdateIssueActivityParams) (Issue, error)
-	// Internal: platform operators (RequirePlatformAdmin), and the reporter's
-	// kind change after LockMemberIssue. Severity stays NULL for anything but a
-	// bug (a table check). The org's lists do not move.
-	UpdateIssueTriage(ctx context.Context, arg UpdateIssueTriageParams) (Issue, error)
 	// A failed job must not keep reading "Stopping…", so the flag is cleared here too.
+	// A failure ends the job's wait: the run kept for a later day goes with it.
 	UpdateJobError(ctx context.Context, arg UpdateJobErrorParams) error
 	UpdateJobProgress(ctx context.Context, arg UpdateJobProgressParams) error
 	// Clears error_message: every caller passes a non-failed status (queued /
@@ -3121,6 +5013,7 @@ type Querier interface {
 	// task sat in the queue has to be honoured at pickup).
 	// Queueing a run clears the progress counts, so a waiting job reads as queued
 	// and not as the last run's "Translating N / M".
+	// A completed job keeps no run for a later day.
 	UpdateJobStatus(ctx context.Context, arg UpdateJobStatusParams) error
 	UpdateMTEngine(ctx context.Context, arg UpdateMTEngineParams) (MtEngine, error)
 	UpdateMTRouter(ctx context.Context, arg UpdateMTRouterParams) (MtRouter, error)
@@ -3141,12 +5034,10 @@ type Querier interface {
 	// NULL" — the handler passes clear_customer/clear_deadline=true to clear
 	// (sets the column to NULL), otherwise the column keeps its current value
 	// OR is set to the new one.
-	// Client + domain follow description's COALESCE pattern — absent
-	// keeps, present (incl. empty string) sets. Empty string is the "clear"
-	// signal at the handler boundary (readers treat "" and NULL identically),
-	// so a separate clear-flag isn't worth its weight.
 	UpdateProjectMetadata(ctx context.Context, arg UpdateProjectMetadataParams) (Project, error)
+	// A NULL scope keeps the stored one.
 	UpdateQAProfile(ctx context.Context, arg UpdateQAProfileParams) (QaProfile, error)
+	UpdateQAProfileScope(ctx context.Context, arg UpdateQAProfileScopeParams) (QaProfile, error)
 	UpdateQARegexRule(ctx context.Context, arg UpdateQARegexRuleParams) (QaRule, error)
 	// Full replace, only while updated_at still equals @expected_updated_at: a
 	// mismatch (someone saved in between) returns no row.
@@ -3159,21 +5050,25 @@ type Querier interface {
 	// its default is TRUE, and `false` is a bool's zero value, so a struct literal
 	// that omits it would silently switch auto-completion off.
 	// tm_lookup_order is nil-keeps-stored so the same callers keep the stored mode.
-	// linguist_terms is nil-keeps-stored like tm_lookup_order.
+	// linguist_terms and tm_save_auto_approved are nil-keeps-stored like tm_lookup_order.
 	UpdateSettingsProfile(ctx context.Context, arg UpdateSettingsProfileParams) (SettingsProfile, error)
 	// Update a workflow step IN PLACE (keeps its id). Used by the diff-based
 	// workflow editor so that steps kept across an edit retain their id and thus
 	// their job_step_assignments (FK ON DELETE CASCADE would otherwise wipe every
 	// in-flight assignment). Scoped by settings_profile_id as a safety guard.
+	// A NULL scope keeps the stored one.
 	UpdateSettingsWorkflowStep(ctx context.Context, arg UpdateSettingsWorkflowStepParams) error
 	// Sets or clears (NULL) the deadline on a single step assignment. Tenant +
-	// job-ownership are verified in the handler before this runs.
-	UpdateStepAssignmentDeadline(ctx context.Context, arg UpdateStepAssignmentDeadlineParams) error
+	// job-ownership are verified in the handler before this runs. Returns the
+	// task when the write moved its vendor's own due date back to the new
+	// deadline (the jsa_fit_vendor_deadline trigger), for the vendor's notice.
+	UpdateStepAssignmentDeadline(ctx context.Context, arg UpdateStepAssignmentDeadlineParams) ([]UpdateStepAssignmentDeadlineRow, error)
+	// A NULL @scope keeps the stored one.
 	UpdateStepDefinition(ctx context.Context, arg UpdateStepDefinitionParams) (StepDefinition, error)
 	// Inline edit from the TM browser. Updates plain text + rich text + recomputes
-	// both hashes (the partial-unique-index on `created_by = 'human'` from
-	// migration 014 uses these hashes — keeping them consistent prevents
-	// post-edit duplicate detection from misfiring).
+	// both hashes (the editor dedupe index keys on source_hash, and the
+	// duplicate checks on both — keeping them consistent prevents post-edit
+	// duplicate detection from misfiring).
 	//
 	// Optimistic locking: if @expected_updated_at is non-null, the row only
 	// updates when the current updated_at matches. A mismatch returns zero rows,
@@ -3190,13 +5085,31 @@ type Querier interface {
 	UpdateTMImportError(ctx context.Context, arg UpdateTMImportErrorParams) error
 	UpdateTMImportProgress(ctx context.Context, arg UpdateTMImportProgressParams) error
 	UpdateTMProfile(ctx context.Context, arg UpdateTMProfileParams) (TmProfile, error)
+	// Internal: a part of the task gets a new start, assignee or deadline.
+	UpdateTaskPart(ctx context.Context, arg UpdateTaskPartParams) error
+	// Internal: a created task gets another linguist or due date.
+	UpdateTaskViewTask(ctx context.Context, arg UpdateTaskViewTaskParams) error
 	UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) (Template, error)
-	UpdateTenantOpenRegistration(ctx context.Context, arg UpdateTenantOpenRegistrationParams) error
+	// A NULL time zone keeps the stored one.
+	UpdateTenantDateTimeFormat(ctx context.Context, arg UpdateTenantDateTimeFormatParams) error
 	UpdateTenantProfile(ctx context.Context, arg UpdateTenantProfileParams) (Tenant, error)
+	// Org settings: each field changes only when given. analysis_fuzzy_cuts
+	// follows the starts of analysis_bands, for a rollback to code that reads it.
+	UpdateTenantSettings(ctx context.Context, arg UpdateTenantSettingsParams) error
 	UpdateTermBase(ctx context.Context, arg UpdateTermBaseParams) (TermBasis, error)
 	UpdateTermConcept(ctx context.Context, arg UpdateTermConceptParams) error
 	// Concept-editor term update: text + status + part-of-speech + notes.
 	UpdateTermFull(ctx context.Context, arg UpdateTermFullParams) error
+	// Internal: the AI step pipeline, on a row it listed from a file of a
+	// tenant-checked job. A verdict that leaves the row as it is: a score-only
+	// verdict on a confirmed row, or an APE-only prompt with nothing to fix on a
+	// row another step already judged. Writes the score (none keeps the one the
+	// row has) and marks the row sent; text, status and verdict stay. Writes
+	// nothing when the row is neither confirmed nor judged, its status, text or
+	// tags changed since the list read it (@listed_status, @listed_text,
+	// @listed_rich_text), it is locked, or @assignment_id (the step's task)
+	// already sent it. The guard on people's text is UpdateTranslationPredict's.
+	UpdateTranslationAIScore(ctx context.Context, arg UpdateTranslationAIScoreParams) (int64, error)
 	// Updates the denormalized lineage columns on translations after an
 	// automation event (tm / mt / ape / file_import). Bumps updated_at so
 	// optimistic-lock callers see a fresh timestamp.
@@ -3205,18 +5118,6 @@ type Querier interface {
 	// and propagation events MUST NOT call this query (they leave origin /
 	// tm_match_percent untouched).
 	UpdateTranslationActiveSource(ctx context.Context, arg UpdateTranslationActiveSourceParams) error
-	// XLIFF re-import: stamps a translation with the incoming target. Treats the
-	// incoming text as a manual edit from outside OpenLoc, so it writes the
-	// active_* columns but sets status to 'needs_review' rather than
-	// 'approved' — a re-import is a fresh edit that PMs should explicitly
-	// re-confirm. The `file_import` provenance lives in
-	// translation_history (the reimport handler emits a `file_import`
-	// automation event).
-	// edited_by records the admin who triggered the re-import (audit trail —
-	// the actual text came from outside OpenLoc, but the operation was
-	// performed by a known user).
-	// A row a user other than @edited_by holds is not written: zero rows.
-	UpdateTranslationFromReimport(ctx context.Context, arg UpdateTranslationFromReimportParams) (int64, error)
 	// Optimistic locking: if @expected_updated_at is non-null, the row only
 	// updates when the current updated_at matches. A mismatch returns zero rows,
 	// which sqlc surfaces as pgx.ErrNoRows — the caller maps that to 409 Conflict.
@@ -3229,6 +5130,9 @@ type Querier interface {
 	//
 	// confirmed_via: NULL means a person confirmed ('user'); the assistant's
 	// confirm passes 'assistant', which keeps the row out of TM write-back.
+	//
+	// @lock also locks the row: pre-translation's clean exact match whose type
+	// the job's step locks. Every other caller passes false.
 	//
 	// A row another user holds (a live translation_holds row) is not written:
 	// zero rows, like a version mismatch. The writer is @actor_id, else
@@ -3257,8 +5161,8 @@ type Querier interface {
 	// translation_history kind='ape'); predict_outcome carries the verdict.
 	//
 	// SQL-level race guard. ListPreTranslatedByFile filters to
-	// `status='needs_review' AND origin IS NOT NULL AND edited_by IS NULL AND
-	// predict_outcome IS NULL`. Mirror that here so a linguist confirming a
+	// `status='needs_review' AND predict_outcome IS NULL` and, by default, rows no
+	// person touched. Mirror that here so a linguist confirming a
 	// pre-translated segment mid-predict-batch isn't clobbered. Returns
 	// pgx.ErrNoRows when the row is no longer eligible; PredictFile logs +
 	// continues to the next row.
@@ -3269,8 +5173,37 @@ type Querier interface {
 	// untouched; the caller passes the row's current value there and the decoded
 	// postedit on the outcomes that rewrite it.
 	// @review_all mirrors ListPreTranslatedByFile: people's text is fair game,
-	// a locked row never is.
+	// a locked row never is, also one a bilingual file imported locked but
+	// unconfirmed.
+	// A scope whose "confirmed" is score or rewrite (@resend_scored) also writes a
+	// row waiting for review that another task's AI step gave a verdict, and
+	// @rewrite_confirmed (rewrite) a confirmed row, both only when @assignment_id
+	// (the step's task) has not sent it yet. ai_sent_step_id records the task.
+	// @listed_status, @listed_text and @listed_rich_text are the row as the list
+	// read it, tags included: a row a person confirmed or changed since is not
+	// written. The AI run always passes them; NULL @listed_status skips the check.
 	UpdateTranslationPredict(ctx context.Context, arg UpdateTranslationPredictParams) (Translation, error)
+	// XLIFF re-import of targets whose text is unchanged but whose status in the
+	// file differs, one statement for all of them: each translation of @ids takes
+	// its status. 'approved' is recorded with its confirmed_via ('file_import',
+	// or 'assistant' for the AI assistant's approval; both stay out of TM),
+	// except that a person's approval stays a person's, as a lock keeps it.
+	// The import writes no text, so @edited_by becomes the editor only of a row it
+	// approves; every other row keeps its editor (a draft stays its author's, a
+	// pre-translated row the machine's), except an approval without one that the
+	// import sends back to review (a propagated copy of a person's text), which
+	// gets @edited_by so MT, TM and the AI step never take it for machine text.
+	// @locked adds a lock; @unlocks
+	// removes one where the file unlocks the segment, and no other import removes
+	// a lock. status_from_file is set when the file states the status. A
+	// @tm_match_percents entry of 0 or more is the file's TM match for a row
+	// OpenLoc filled: the row becomes that match, marked as the file's
+	// (match_from_file); -1 keeps the row's fill. A row a
+	// user other than @edited_by holds is not written; the ids written are
+	// returned. Internal: @ids come from
+	// ListTranslationsByFileForReimport on a file the caller resolved
+	// tenant-scoped, in the re-import transaction.
+	UpdateTranslationStatusesFromReimport(ctx context.Context, arg UpdateTranslationStatusesFromReimportParams) ([]int64, error)
 	// TM match text is written to active_text; the `origin` + `tm_match_percent` + history row are stamped by
 	// EmitAutomationHistory in the same write path. Handles both exact and fuzzy
 	// TM fills.
@@ -3290,21 +5223,51 @@ type Querier interface {
 	// any existing value rather than blanking it, so a tag-free match can never
 	// erase rich text another path already wrote.
 	UpdateTranslationTMFuzzy(ctx context.Context, arg UpdateTranslationTMFuzzyParams) (Translation, error)
+	// Re-import (XLIFF or review file) of new targets, one statement for all of them. @rows is a
+	// JSON array of reimportTextRow (internal/file/reimport.go): each translation
+	// takes its incoming text, an edit from outside OpenLoc, with what the file
+	// says about it (importState): needs_review when the file says nothing,
+	// 'approved' with confirmed_via 'file_import' when the file confirms it, so it
+	// stays out of TM; the file's origin and score. A row's locked adds a lock;
+	// its unlock removes one where the file unlocks the segment, and no other
+	// import removes a lock. status_from_file is set when the file states the
+	// status; match_from_file when it records a TM match or an MT fill. A
+	// target with neither text nor tags (a segment the translator emptied) clears the
+	// row, which takes no text and a 'cleared' history row instead; a tag-only
+	// target keeps its empty text. Each other row gets a file_import history row: details holds the file's
+	// attributes, @source ('xliff_reimport', 'review_docx' or 'review_xlsx'), and whether the
+	// import locked (adds_lock) or unlocked the row. edited_by and the history record the user
+	// who ran the import: the text came from outside OpenLoc, the operation from
+	// a known user. @vendor_tenant_id is the vendor org the user acts for, if any.
+	// A row a user other than @edited_by holds is not written; the ids written
+	// are returned. Internal: the ids come from ListTranslationsByFileForReimport
+	// on a file the caller resolved tenant-scoped, in the re-import transaction.
+	UpdateTranslationsFromReimport(ctx context.Context, arg UpdateTranslationsFromReimportParams) ([]int64, error)
+	// NULL follows the organization the person is in. The time zone changes only
+	// when set_time_zone is true; then NULL follows the organization too.
+	UpdateUserDateTimeFormat(ctx context.Context, arg UpdateUserDateTimeFormatParams) error
 	// The email is not a profile field: nothing may change it.
 	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error)
+	// license_key_encrypted is written as given: the handler passes the stored
+	// value to keep it and NULL to clear it. key_checked is true when the handler
+	// checked the key live just now or moved it to another connection: a
+	// rejection recorded earlier no longer holds. A rename alone keeps it.
 	UpdateVendorToken(ctx context.Context, arg UpdateVendorTokenParams) (AiVendorToken, error)
 	UpdateWorkflowName(ctx context.Context, arg UpdateWorkflowNameParams) (Workflow, error)
 	// Ensure a vendor row exists for (tenant, provider); returns it. Creating a
 	// token calls this first so the vendor is present.
 	UpsertAIVendor(ctx context.Context, arg UpsertAIVendorParams) (AiVendor, error)
-	UpsertAnalysisWeight(ctx context.Context, arg UpsertAnalysisWeightParams) (AnalysisWeight, error)
+	UpsertCMSItem(ctx context.Context, arg UpsertCMSItemParams) error
 	// Provision one built-in template — and keep it current. Default
 	// prompts are read-only, so a code-shipped wording update may safely refresh
 	// the row (the conditional DO UPDATE); a user's pre-existing CUSTOM prompt
 	// with the same name is never touched (is_default = false fails the WHERE).
 	UpsertDefaultAIPrompt(ctx context.Context, arg UpsertDefaultAIPromptParams) error
-	// Install, or replace the live extension with the same ext_id.
+	// Install, or replace the live extension with the same ext_id. A live
+	// extension signed by a developer is replaced only by a zip signed with the
+	// same key; otherwise no row is returned.
 	UpsertExtension(ctx context.Context, arg UpsertExtensionParams) (Extension, error)
+	UpsertExtensionPolicy(ctx context.Context, arg UpsertExtensionPolicyParams) ([]string, error)
 	// Merge one task's accumulated stage timings into the job's single row.
 	// Accumulating rather than overwriting is deliberate: re-running
 	// "Apply MT" on a job should show the total compute that job has consumed, and
@@ -3320,6 +5283,7 @@ type Querier interface {
 	UpsertJobTiming(ctx context.Context, arg UpsertJobTimingParams) error
 	UpsertNotificationPreferences(ctx context.Context, arg UpsertNotificationPreferencesParams) (NotificationPreference, error)
 	UpsertOrgNotificationRules(ctx context.Context, arg UpsertOrgNotificationRulesParams) (OrgNotificationRule, error)
+	UpsertPortalUserPref(ctx context.Context, arg UpsertPortalUserPrefParams) error
 	// ============================================================
 	// QA Results
 	// ============================================================
@@ -3335,6 +5299,9 @@ type Querier interface {
 	// Built-in check types only: a regex rule has no natural key and is written by
 	// CreateQARegexRule / UpdateQARegexRule.
 	UpsertQARule(ctx context.Context, arg UpsertQARuleParams) (QaRule, error)
+	// Sets the rule for one scope. A vendor rule needs a vendor org of this
+	// organization: no row otherwise.
+	UpsertSignInRule(ctx context.Context, arg UpsertSignInRuleParams) (int64, error)
 	// UpsertTMPipelineEntry for many entries of ONE TM in one statement, plus
 	// the history snapshot of every entry whose target it changes (what
 	// InsertTMHistory does per entry). The source texts must be distinct: ON
@@ -3342,10 +5309,25 @@ type Querier interface {
 	// entries written.
 	UpsertTMPipelineEntries(ctx context.Context, arg UpsertTMPipelineEntriesParams) (int32, error)
 	// Atomic upsert for pipeline-written TM entries.
-	// Dedupes on source only (created_by='human'), so re-confirming a segment
-	// with a new target overwrites the existing row's target_text + target_hash
-	// instead of stacking duplicates. The conflict predicate must match the
-	// partial unique index from migration 023 (source_hash without target_hash).
+	// Dedupes editor entries on source only, so re-confirming a segment with a
+	// new target overwrites the existing row's target_text + target_hash
+	// instead of stacking duplicates. The conflict target must match the
+	// partial unique index translation_memory_editor_dedupe: one confirmed
+	// editor entry per source, plus one pending entry per source in each
+	// project. The index's predicate also names created_by = 'human', which no
+	// row holds; WHERE origin = 'editor' implies that predicate, so Postgres
+	// still infers the index. This write marks the entry it updates as origin
+	// 'editor'.
+	//
+	// @updated_by is the last editor, and the creator of an entry this inserts;
+	// an update keeps the creator.
+	//
+	// @status 'pending' writes the project's pending entry. 'confirmed' writes
+	// the shared entry, links it to the project, and deletes that project's
+	// pending entry for the same source (promotion at job completion). A shared
+	// entry the promotion inserts keeps the pending entry's creator but is
+	// created now: the Store usage report counts confirmed entries by
+	// created_at.
 	//
 	// Returns the previous row's columns (prev_*) alongside the new ones via
 	// LEFT JOIN. prev_entry_id is NULL when this was an INSERT (no row existed),
@@ -3354,14 +5336,22 @@ type Querier interface {
 	// same transaction — only when prev_target_text differs from the new target
 	// so re-confirms with no semantic change don't spam history.
 	//
-	// TMX imports use InsertTM and have created_by ∈ {Trados, memoQ, ...} which
-	// sit outside the partial predicate; multi-target preservation for
-	// the import path is unaffected.
+	// Imported entries have origin 'import' and the file's creator, outside the
+	// partial predicate: an import can keep several targets for one source.
 	UpsertTMPipelineEntry(ctx context.Context, arg UpsertTMPipelineEntryParams) (UpsertTMPipelineEntryRow, error)
-	UpsertUserAppearance(ctx context.Context, arg UpsertUserAppearanceParams) (UserAppearance, error)
+	// event_auto is optional: NULL keeps the stored value (true for a new row),
+	// so a client that does not send it never turns automatic event themes off.
+	UpsertUserAppearance(ctx context.Context, arg UpsertUserAppearanceParams) (UpsertUserAppearanceRow, error)
+	// Spends one unused backup code. No row when it does not match one.
+	UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error)
+	// Internal: whether a user holds a created task of the view, or a task of
+	// the org's own on a job of the view.
+	UserMayReadTaskView(ctx context.Context, arg UserMayReadTaskViewParams) (bool, error)
 	// Internal: the inactivity sweep. A warning sent to someone whose vendor org
-	// or its client is not approved is withdrawn: its days run while the person
-	// cannot sign in. They are warned afresh, with full days, once it is usable.
+	// or its client is not approved, or whose client disabled the vendor org, is
+	// withdrawn: its days run while the person
+	// cannot sign in. So is one to someone on hold, or whose vendor org is: the
+	// absence is planned. They are warned afresh, with full days, once it is usable.
 	WithdrawUnusableVendorWarnings(ctx context.Context) (int64, error)
 }
 

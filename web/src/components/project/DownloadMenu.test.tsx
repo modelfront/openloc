@@ -1,5 +1,5 @@
 // DownloadMenu decides three things, and this file pins each:
-//   1. which of the three options are offered vs. disabled, for a given scope
+//   1. which of the four options are offered vs. disabled, for a given scope
 //   2. which jobs each option acts on (the deliverable skips jobs with nothing
 //      translated — sending them would 500 or produce an empty file)
 //   3. the counts users see before clicking, so a 12-file .zip is never a surprise
@@ -27,6 +27,12 @@ import { DownloadMenu } from './DownloadMenu'
 import type { Job } from '../../api'
 import { makeJob, makeJobCounts } from '@/test/fixtures/job'
 import { menuItem } from '@/test/menu'
+import { ApiError } from '@/api/request'
+import { toast } from 'sonner'
+
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
 
 const downloadFiles = vi.fn().mockResolvedValue(undefined)
 
@@ -70,10 +76,12 @@ describe('DownloadMenu', () => {
   const isDisabled = (testid: string) =>
     screen.getByTestId(testid).getAttribute('aria-disabled') === 'true'
 
-  it('offers all three options for a finished job', async () => {
+  it('offers all five options for a finished job', async () => {
     await open([done(1, 10)], [10])
     expect(isDisabled('download-source')).toBe(false)
     expect(isDisabled('download-xliff')).toBe(false)
+    expect(isDisabled('download-sdlxliff')).toBe(false)
+    expect(isDisabled('download-review_docx')).toBe(false)
     expect(isDisabled('download-original')).toBe(false)
   })
 
@@ -88,6 +96,8 @@ describe('DownloadMenu', () => {
     // send the external translator.
     expect(isDisabled('download-source')).toBe(true)
     expect(isDisabled('download-xliff')).toBe(false)
+    expect(isDisabled('download-sdlxliff')).toBe(false)
+    expect(isDisabled('download-review_docx')).toBe(false)
     expect(isDisabled('download-original')).toBe(false)
 
     // And it really is inert — a disabled-looking item that still fires would
@@ -113,6 +123,44 @@ describe('DownloadMenu', () => {
 
     const [, kind, sel] = downloadFiles.mock.calls[0]
     expect(kind).toBe('xliff')
+    expect(sel.jobIds).toEqual([1, 2])
+  })
+
+  it('offers the SDLXLIFF for Trados with every job that has segments', async () => {
+    await open([done(1, 10), inProgress(2, 11), makeJob({ id: 3, file_id: 12, counts: makeJobCounts({ total: 0 }) })], [10, 11, 12])
+    const item = screen.getByTestId('download-sdlxliff')
+    expect(item).toHaveTextContent('Bilingual SDLXLIFFs (2)')
+    expect(item).toHaveTextContent('For Trados · one .zip')
+    await userEvent.click(item)
+
+    const [, kind, sel] = downloadFiles.mock.calls[0]
+    expect(kind).toBe('sdlxliff')
+    expect(sel.jobIds).toEqual([1, 2])
+  })
+
+  it('disables the SDLXLIFF when no job has segments', async () => {
+    await open([makeJob({ id: 1, file_id: 10, counts: makeJobCounts({ total: 0 }) })], [10])
+    expect(isDisabled('download-sdlxliff')).toBe(true)
+    expect(screen.getByTestId('download-sdlxliff')).toHaveTextContent('No segments to export')
+  })
+
+  it('sends every job with segments for the review file, translated or not', async () => {
+    await open([done(1, 10), inProgress(2, 11), makeJob({ id: 3, file_id: 12, counts: makeJobCounts({ total: 0 }) })], [10, 11, 12])
+    expect(screen.getByTestId('download-review_docx')).toHaveTextContent('Review files (Word) (2)')
+    await userEvent.click(screen.getByTestId('download-review_docx'))
+
+    const [, kind, sel] = downloadFiles.mock.calls[0]
+    expect(kind).toBe('review_docx')
+    expect(sel.jobIds).toEqual([1, 2])
+  })
+
+  it('offers the Excel review file for the same jobs as the Word one', async () => {
+    await open([done(1, 10), inProgress(2, 11), makeJob({ id: 3, file_id: 12, counts: makeJobCounts({ total: 0 }) })], [10, 11, 12])
+    expect(screen.getByTestId('download-review_xlsx')).toHaveTextContent('Review files (Excel) (2)')
+    await userEvent.click(screen.getByTestId('download-review_xlsx'))
+
+    const [, kind, sel] = downloadFiles.mock.calls[0]
+    expect(kind).toBe('review_xlsx')
     expect(sel.jobIds).toEqual([1, 2])
   })
 
@@ -142,6 +190,14 @@ describe('DownloadMenu', () => {
     // Every job still goes to the server, which writes each language into its column.
     await userEvent.click(screen.getByTestId('download-source'))
     expect(downloadFiles.mock.calls[0][2].jobIds).toEqual([1, 2, 3])
+  })
+
+  it('shows the server\'s busy message when the zip cannot start yet', async () => {
+    const busy = 'Too many downloads are being prepared right now. Try again in a moment.'
+    downloadFiles.mockRejectedValueOnce(new ApiError(503, busy, {}))
+    await open([done(1, 10), done(2, 11)], [10, 11])
+    await userEvent.click(screen.getByTestId('download-source'))
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining(busy)))
   })
 
   it('warns that a multi-item pick arrives as one zip', async () => {

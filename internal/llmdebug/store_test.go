@@ -21,6 +21,10 @@ type fakeStore struct {
 	// block, when non-nil, holds every Put until closed — used to simulate a
 	// storage stall.
 	block chan struct{}
+	// failMarkers fails that many feed marker puts.
+	failMarkers int
+	// markerTries counts feed marker puts.
+	markerTries int
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{puts: map[string]string{}} }
@@ -38,22 +42,44 @@ func (f *fakeStore) Put(_ context.Context, key string, body io.Reader) error {
 	if f.err != nil {
 		return f.err
 	}
+	if strings.HasPrefix(key, feedPrefix(DefaultKeyPrefix)) {
+		f.markerTries++
+	}
+	if strings.HasPrefix(key, feedPrefix(DefaultKeyPrefix)) && f.failMarkers > 0 {
+		f.failMarkers--
+		return errors.New("marker put failed")
+	}
 	f.puts[key] = string(b)
 	return nil
 }
 
+// count is how many call objects were written, feed markers left out.
 func (f *fakeStore) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.puts)
+	return len(f.all())
 }
 
+// all is the call objects written, feed markers left out.
 func (f *fakeStore) all() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make(map[string]string, len(f.puts))
 	for k, v := range f.puts {
-		out[k] = v
+		if !strings.HasPrefix(k, feedPrefix(DefaultKeyPrefix)) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// markers is the feed markers written.
+func (f *fakeStore) markers() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for k := range f.puts {
+		if strings.HasPrefix(k, feedPrefix(DefaultKeyPrefix)) {
+			out = append(out, k)
+		}
 	}
 	return out
 }
@@ -275,14 +301,15 @@ func TestStore_CloseIsIdempotent(t *testing.T) {
 
 // Both prod pods write to ONE bucket, and S3 PutObject replaces whole objects,
 // so the per-pod key component is what stops them clobbering each other.
-func TestStore_KeyIsDatePrefixedAndPodScoped(t *testing.T) {
+func TestStore_KeyIsOrgFolderAndPodScoped(t *testing.T) {
 	when := time.Date(2026, 8, 21, 13, 45, 6, 0, time.UTC)
 	fsA, fsB := newFakeStore(), newFakeStore()
 	a := testStore(t, fsA, StoreOpts{BatchSize: 1, FlushInterval: time.Hour, Host: "pod-a", Now: fixedNow(when)})
 	b := testStore(t, fsB, StoreOpts{BatchSize: 1, FlushInterval: time.Hour, Host: "pod-b", Now: fixedNow(when)})
 
-	a.Record(context.Background(), Entry{Kind: KindMT})
-	b.Record(context.Background(), Entry{Kind: KindMT})
+	ctx := WithMeta(context.Background(), Meta{TenantID: 12})
+	a.Record(ctx, Entry{Kind: KindMT})
+	b.Record(ctx, Entry{Kind: KindMT})
 	waitFor(t, "both puts", func() bool { return fsA.count() == 1 && fsB.count() == 1 })
 
 	var keyA, keyB string
@@ -293,8 +320,8 @@ func TestStore_KeyIsDatePrefixedAndPodScoped(t *testing.T) {
 		keyB = k
 	}
 	for _, k := range []string{keyA, keyB} {
-		if !strings.HasPrefix(k, "llm-debug/2026-08-21/") {
-			t.Errorf("key %q must live under the UTC date prefix (the prune works by prefix)", k)
+		if !strings.HasPrefix(k, "llm-debug/t/12/") {
+			t.Errorf("key %q must live in the org's folder (each org reads only its own)", k)
 		}
 		if !strings.HasSuffix(k, ".ndjson") {
 			t.Errorf("key %q should end .ndjson", k)
@@ -305,6 +332,112 @@ func TestStore_KeyIsDatePrefixedAndPodScoped(t *testing.T) {
 	}
 	if !strings.Contains(keyA, "pod-a") || !strings.Contains(keyB, "pod-b") {
 		t.Errorf("keys must identify the writing pod: %q / %q", keyA, keyB)
+	}
+}
+
+// One flush holding calls of two orgs writes one object into each org's folder,
+// so neither org's folder holds the other's calls.
+func TestStore_SplitsABatchByOrg(t *testing.T) {
+	fs := newFakeStore()
+	s := pausedStore(t, fs, StoreOpts{BatchSize: 10, FlushInterval: time.Hour})
+	for _, tenant := range []int64{1, 2, 1, 0} {
+		s.Record(WithMeta(context.Background(), Meta{TenantID: tenant}), Entry{Kind: KindMT})
+	}
+	go s.run()
+	waitFor(t, "three objects", func() bool { return fs.count() == 3 })
+
+	calls := map[int64]int{}
+	for k, body := range fs.all() {
+		o, ok := parseKey(DefaultKeyPrefix, k)
+		if !ok {
+			t.Fatalf("Store wrote a key it cannot parse: %q", k)
+		}
+		entries := decodeNDJSON(t, body)
+		if o.calls != len(entries) {
+			t.Errorf("key %q says %d calls, object holds %d", k, o.calls, len(entries))
+		}
+		for _, e := range entries {
+			if e.TenantID != o.tenant {
+				t.Errorf("org %d's call is in org %d's folder", e.TenantID, o.tenant)
+			}
+		}
+		calls[o.tenant] += len(entries)
+	}
+	if calls[1] != 2 || calls[2] != 1 || calls[0] != 1 {
+		t.Errorf("calls per org = %v, want 1:2 2:1 0:1", calls)
+	}
+}
+
+// Every object gets a feed marker naming it, so the cross-org feed finds it
+// without listing the org folders.
+func TestStore_WritesAFeedMarkerPerObject(t *testing.T) {
+	fs := newFakeStore()
+	s := pausedStore(t, fs, StoreOpts{BatchSize: 10, FlushInterval: time.Hour})
+	for _, tenant := range []int64{4, 5} {
+		s.Record(WithMeta(context.Background(), Meta{TenantID: tenant}), Entry{Kind: KindMT})
+	}
+	go s.run()
+	waitFor(t, "two objects", func() bool { return fs.count() == 2 })
+	waitFor(t, "two markers", func() bool { return len(fs.markers()) == 2 })
+	objects := fs.all()
+	for _, m := range fs.markers() {
+		o, ok := parseFeedKey(DefaultKeyPrefix, m)
+		if _, written := objects[o.key]; !ok || !written {
+			t.Errorf("marker %q names %q, which was not written", m, o.key)
+		}
+	}
+}
+
+// A marker put that fails is tried again; one that never lands is counted,
+// and the object still counts as written.
+func TestStore_RetriesTheFeedMarker(t *testing.T) {
+	fs := newFakeStore()
+	fs.failMarkers = 1
+	s := testStore(t, fs, StoreOpts{BatchSize: 1, FlushInterval: time.Hour})
+	s.Record(context.Background(), Entry{Kind: KindMT})
+	waitFor(t, "the marker", func() bool { return len(fs.markers()) == 1 })
+	if st := s.Stats(); st.MarkersFailed != 0 || st.Written != 1 {
+		t.Errorf("after one failed try: %+v, want the marker written and nothing counted", st)
+	}
+
+	fs2 := newFakeStore()
+	fs2.failMarkers = markerTries
+	s2 := testStore(t, fs2, StoreOpts{BatchSize: 1, FlushInterval: time.Hour})
+	s2.Record(context.Background(), Entry{Kind: KindMT})
+	waitFor(t, "the failure counted", func() bool { return s2.Stats().MarkersFailed == 1 })
+	if st := s2.Stats(); st.Written != 1 || len(fs2.markers()) != 0 {
+		t.Errorf("after every try failed: %+v with %d markers, want the object written and no marker", st, len(fs2.markers()))
+	}
+}
+
+// A store that is closing tries a failing marker once and does not wait out
+// the retry pauses, so shutdown is not held up.
+func TestStore_ClosingStoreDoesNotRetryTheMarker(t *testing.T) {
+	fs := newFakeStore()
+	fs.failMarkers = 100
+	s := pausedStore(t, fs, StoreOpts{BatchSize: 10, FlushInterval: time.Hour})
+	s.Record(context.Background(), Entry{Kind: KindMT})
+
+	closed := make(chan time.Duration)
+	go func() {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.Close(ctx); err != nil {
+			t.Errorf("close: %v", err)
+		}
+		closed <- time.Since(start)
+	}()
+	waitFor(t, "close to begin", func() bool { return s.closed.Load() })
+	go s.run()
+	if took := <-closed; took >= markerBackoff {
+		t.Errorf("close took %v, want under the first retry pause %v", took, markerBackoff)
+	}
+	fs.mu.Lock()
+	tries := fs.markerTries
+	fs.mu.Unlock()
+	if st := s.Stats(); tries != 1 || st.MarkersFailed != 1 || st.Written != 1 {
+		t.Errorf("%d marker tries, stats %+v; want 1 try, the object written and the marker counted", tries, st)
 	}
 }
 

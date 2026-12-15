@@ -2,9 +2,9 @@
 // labels and the extensions they cover. Kept in step with
 // internal/filterprofile.Formats.
 
-export type FilterFormat = 'html' | 'xlsx' | 'json_i18n' | 'po' | 'txt' | 'xml'
+export type FilterFormat = 'html' | 'xlsx' | 'json_i18n' | 'po' | 'txt' | 'markdown' | 'mdx' | 'xml' | 'svg'
 
-export const FILTER_FORMATS: readonly FilterFormat[] = ['html', 'xlsx', 'json_i18n', 'po', 'txt', 'xml']
+export const FILTER_FORMATS: readonly FilterFormat[] = ['html', 'xlsx', 'json_i18n', 'po', 'txt', 'markdown', 'mdx', 'xml', 'svg']
 
 export const FILTER_FORMAT_LABELS: Record<FilterFormat, string> = {
   html: 'HTML',
@@ -12,8 +12,14 @@ export const FILTER_FORMAT_LABELS: Record<FilterFormat, string> = {
   json_i18n: 'JSON',
   po: 'PO',
   txt: 'Plain text',
+  markdown: 'Markdown',
+  mdx: 'MDX',
   xml: 'XML',
+  svg: 'SVG',
 }
+
+/** The help page that lists every supported file format, with or without configurations. */
+export const SUPPORTED_FORMATS_DOC_PATH = '/docs/reference/file-formats'
 
 /** Extensions per format, for the picker's hint. */
 export const FILTER_FORMAT_EXTENSIONS: Record<FilterFormat, string> = {
@@ -22,12 +28,15 @@ export const FILTER_FORMAT_EXTENSIONS: Record<FilterFormat, string> = {
   json_i18n: '.json',
   po: '.po, .pot',
   txt: '.txt',
+  markdown: '.md',
+  mdx: '.mdx',
   xml: '.xml',
+  svg: '.svg',
 }
 
 /** What a format's extensions leave out, where it matters. */
 export const FILTER_FORMAT_NOTES: Partial<Record<FilterFormat, string>> = {
-  xml: 'Not Android string resources: those are read on their own and have no filter profiles.',
+  xml: 'Not Android string resources: those are read on their own and have no file configurations.',
 }
 
 /** The extensions with the format's note, for a one-line hint. */
@@ -38,6 +47,9 @@ export function filterFormatHint(format: FilterFormat): string {
 
 /** Formats whose strings may hold HTML ("Strings contain HTML"). */
 export const INLINE_HTML_FORMATS: readonly FilterFormat[] = ['json_i18n', 'po', 'txt', 'xlsx']
+
+/** Formats whose profiles have tag patterns (internal/parser TagPatternFormat). */
+export const TAG_PATTERN_FORMATS: readonly FilterFormat[] = ['json_i18n', 'po', 'txt', 'xlsx', 'markdown', 'mdx', 'svg']
 
 export function isFilterFormat(v: string): v is FilterFormat {
   return (FILTER_FORMATS as readonly string[]).includes(v)
@@ -61,8 +73,14 @@ export function filterFormatOfFilename(name: string): FilterFormat | null {
       return 'po'
     case 'txt':
       return 'txt'
+    case 'md':
+      return 'markdown'
+    case 'mdx':
+      return 'mdx'
     case 'xml':
       return 'xml'
+    case 'svg':
+      return 'svg'
     default:
       return null
   }

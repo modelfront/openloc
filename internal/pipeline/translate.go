@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,14 +23,20 @@ import (
 	"openloc/internal/enginehealth"
 	"openloc/internal/extension"
 	"openloc/internal/httputil"
+	"openloc/internal/label"
 	"openloc/internal/langcode"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
 	"openloc/internal/mt"
+	"openloc/internal/mtdefaults"
 	"openloc/internal/mtengine"
 	"openloc/internal/mtrouter"
+	"openloc/internal/placeable"
+	"openloc/internal/planlimit"
 	"openloc/internal/ptr"
+	"openloc/internal/segmentprompt"
 	"openloc/internal/settings"
+	"openloc/internal/stepdef"
 	"openloc/internal/timing"
 	"openloc/internal/translationmemory"
 )
@@ -49,14 +56,18 @@ const llmPredictBatchSize = 30
 
 // mtChunkSize is the maximum number of segments per MT engine call.
 // Chunking enables incremental DB saves and progress tracking. 30 keeps
-// progress updates responsive; bigger chunks don't help because LibreTranslate
-// works through a batch one segment at a time, so they only delay progress.
-// For throughput, scale horizontally (multiple LibreTranslate replicas).
+// progress updates responsive; a classic engine may work through a batch one
+// segment at a time, and a bigger chunk then only delays progress.
 const mtChunkSize = 30
+
+// mtLLMMaxInFlight is how many chunks an AI MT engine is sent at once: each
+// is an independent provider request, as in a QE+APE step. Classic engines
+// get one at a time.
+const mtLLMMaxInFlight = aiPredictMaxInFlight
 
 // tmEngineName is the marker stored in translations.mt_engine for TM-sourced
 // matches (exact or fuzzy) so the UI / analytics can distinguish them from
-// MT-sourced ones ("mock", "libretranslate", …).
+// MT-sourced ones ("mock", "deepl", …).
 const tmEngineName = "tm"
 
 // tmExactBatchSize bounds the source-text array passed to LookupTMBatch.
@@ -116,12 +127,15 @@ type Service struct {
 	txr     TxRunner // SaveSegmentToTM uses this to wrap upsert + history insert in one tx
 	storage FileStorage
 
-	// engineFactory creates an mt.Engine from a (type, apiKey, apiURL, settings) tuple.
-	// Production wires mt.NewFromDB. In-package tests use newService to swap
-	// in instrumented engines (callCountEngine, failAfterNEngine) without
-	// round-tripping through the DB factory. Never nil — constructors
-	// initialize it.
-	engineFactory func(engineType, apiKey, apiURL string, settings map[string]any) (mt.Engine, error)
+	// engineFactory builds the mt.Engine for an engine row. Production calls
+	// the row's integration (integrationEngine). In-package tests use
+	// newService to swap in instrumented engines (callCountEngine,
+	// failAfterNEngine). Never nil — constructors initialize it.
+	engineFactory engineFactory
+
+	// The MT integrations behind engine rows (SetMTIntegrations). Nil until
+	// wired: an engine row then cannot translate.
+	mtIntegrations mt.Integrations
 
 	// Must be the same Scorer the sidebar uses or pipeline-applied and
 	// sidebar percents will disagree on the same TM hit.
@@ -134,14 +148,32 @@ type Service struct {
 	aiPredictor  ai.Predictor
 	aiDecryptor  Decryptor
 
-	// Dev-only LLM request-response recorder (internal/llmdebug). Nil in
-	// production and tests; wired onto the shared HTTPTranslator at the
-	// construction sites. Set via SetLLMDebugRecorder.
-	llmRec llmdebug.Recorder
-
 	// Extensions run QE+APE for engine rows without a system prompt. Nil
 	// until wired (SetExtensions).
 	extensions ExtensionPredictors
+
+	// The TM search index (SetTMSearch). A nil finder makes every fuzzy
+	// lookup unavailable; a nil waiter skips the wait for the outbox.
+	tmFinder translationmemory.CandidateFinder
+	tmIndex  IndexWaiter
+
+	// The QA checks behind a prompt's qa context (SetQAFindings).
+	qaFindings QAFindingsSource
+
+	// The plan's allowance of words a day (SetAllowance). Nil limits nothing.
+	allowance planlimit.Allowance
+}
+
+// QAFindingsSource runs a job's QA checks for a prompt's qa context
+// (implemented by *qa.Service, which the pipeline cannot import).
+type QAFindingsSource interface {
+	PromptFindings(ctx context.Context, jobID, tenantID int64) (segmentprompt.QAFindingsFunc, error)
+}
+
+// SetQAFindings wires the QA checks. Returns s for chaining.
+func (s *Service) SetQAFindings(q QAFindingsSource) *Service {
+	s.qaFindings = q
+	return s
 }
 
 // ExtensionPredictors resolves the extension behind a saved key
@@ -156,6 +188,22 @@ func (s *Service) SetExtensions(e ExtensionPredictors) *Service {
 	return s
 }
 
+// SetMTIntegrations wires the integrations MT engine rows translate with
+// (mt.FromExtensions in production). Returns s for chaining.
+func (s *Service) SetMTIntegrations(i mt.Integrations) *Service {
+	s.mtIntegrations = i
+	return s
+}
+
+// engineFactory builds the engine for an MT engine row: provider is its
+// type, settings its request options.
+type engineFactory func(ctx context.Context, tenantID int64, provider, apiKey, apiURL string, settings map[string]any) (mt.Engine, error)
+
+// integrationEngine is the production engineFactory: the row's integration.
+func (s *Service) integrationEngine(ctx context.Context, tenantID int64, provider, apiKey, apiURL string, settings map[string]any) (mt.Engine, error) {
+	return mt.NewIntegration(ctx, s.mtIntegrations, tenantID, provider, apiKey, apiURL, settings)
+}
+
 // Decryptor decrypts an at-rest provider secret (implemented by
 // *secrets.Encryptor). Kept as a one-method interface so the pipeline doesn't
 // import internal/secrets and tests can inject a trivial fake.
@@ -165,19 +213,12 @@ type Decryptor interface {
 
 // SetAIProvider wires the LLM dependencies: translator (AI-as-MT),
 // predictor (LLM QE+APE) and the secret decryptor. Production passes
-// the same *ai.HTTPTranslator for both roles; tests that exercise AI engines
+// the same *ai.EngineClient for both roles; tests that exercise AI engines
 // inject fakes (nil for the roles they don't touch). Returns s for chaining.
 func (s *Service) SetAIProvider(t ai.Translator, p ai.Predictor, d Decryptor) *Service {
 	s.aiTranslator = t
 	s.aiPredictor = p
 	s.aiDecryptor = d
-	return s
-}
-
-// SetLLMDebugRecorder wires the dev-only request/response recorder
-// (DEV_AUTO_LOGIN gate — see cmd/server/main.go). Returns s for chaining.
-func (s *Service) SetLLMDebugRecorder(r llmdebug.Recorder) *Service {
-	s.llmRec = r
 	return s
 }
 
@@ -191,14 +232,17 @@ func (s *Service) SetLLMDebugRecorder(r llmdebug.Recorder) *Service {
 // Tests: pass a passthroughTxRunner (defined in mock_querier_test.go) that
 // runs the callback against the mockQuerier without opening a real tx.
 func NewService(q db.Querier, txr TxRunner, storage FileStorage) *Service {
-	return newService(q, txr, storage, mt.NewFromDB)
+	s := newService(q, txr, storage, nil)
+	s.engineFactory = s.integrationEngine
+	return s
 }
 
 // newService is the internal constructor that lets in-package tests inject
 // a custom engine factory (call-counters, fault-injectors). External callers
-// go through NewService, which always wires mt.NewFromDB. Keeping this
-// unexported means there's no public test-only surface on Service.
-func newService(q db.Querier, txr TxRunner, storage FileStorage, engineFactory func(engineType, apiKey, apiURL string, settings map[string]any) (mt.Engine, error)) *Service {
+// go through NewService, which always builds engines from integrations.
+// Keeping this unexported means there's no public test-only surface on
+// Service.
+func newService(q db.Querier, txr TxRunner, storage FileStorage, engineFactory engineFactory) *Service {
 	if txr == nil {
 		panic("pipeline.NewService: txr must be non-nil")
 	}
@@ -216,13 +260,14 @@ func newService(q db.Querier, txr TxRunner, storage FileStorage, engineFactory f
 // labels. Empty when the project has no pick or the lookup fails — both mean
 // "unset" to every caller.
 func (s *Service) systemLabelValue(ctx context.Context, tenantID int64, project db.Project, key string) string {
-	v, err := s.queries.GetProjectSystemLabelValue(ctx, db.GetProjectSystemLabelValueParams{
-		ProjectID: project.ID, TenantID: tenantID, SystemKey: &key,
-	})
+	if project.ID == 0 {
+		return "" // a text translated without a project has no labels
+	}
+	v, err := label.ProjectSystemValue(ctx, s.queries, tenantID, project.ID, key)
 	if err != nil {
 		return ""
 	}
-	return v.Value
+	return v
 }
 
 // TranslatePhases controls which phases of the pipeline run when calling
@@ -272,7 +317,7 @@ const (
 	// but its provider isn't connected (no stored/verified credentials), the
 	// AI translator isn't wired, or the provider key can't be decrypted.
 	// Handler-driven Apply MT should map this to a 400 pointing the user at the
-	// AI settings page; async paths treat it as a no-op.
+	// Integrations page; async paths treat it as a no-op.
 	PhaseSkipNoProvider PhaseSkipReason = "no_provider"
 	// PhaseSkipNoRoute — the project has an MT router, but it has no rule for
 	// the target language and no default engine. Unlike PhaseSkipNoAssignment
@@ -295,6 +340,10 @@ func PhaseDescription(p TranslatePhases) string {
 		return "Pipeline running (no phases enabled)"
 	}
 }
+
+// IdleStep is a job's step label once its automation has finished and the
+// job waits for people.
+const IdleStep = "Pipeline complete"
 
 // IsPipelineRunning is the Go counterpart of the FE helper of the same name.
 // `jobs.status='in_progress'` covers two situations:
@@ -340,7 +389,7 @@ func (s *Service) TranslateFile(ctx context.Context, tenantID, fileID int64, sou
 	if err != nil {
 		return outcome, fmt.Errorf("get project: %w", err)
 	}
-	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{Project: project.Name})
+	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{TenantID: tenantID, Project: project.Name})
 	// TM-scope row: the linked TM profile's settings when the project follows
 	// one, else the project's own. Only match scoring is read from it.
 	profile, err := s.queries.GetTMScopeSettingsProfile(ctx, project.SettingsProfileID)
@@ -349,16 +398,40 @@ func (s *Service) TranslateFile(ctx context.Context, tenantID, fileID int64, sou
 	}
 	fuzzyThreshold := translationmemory.FuzzyThreshold(profile.FuzzyThreshold)
 
+	// A tag-only segment's target is its source tags; no engine runs for it.
+	if err := CopyTagOnlyTargets(ctx, s.queries, fileID, targetLang, phases.TranslationIDs, nil, TriggeredByFromContext(ctx)); err != nil {
+		return outcome, err
+	}
+
 	held := heldSet{}
 	if phases.UseTM {
+		// The job's step decides which clean exact matches arrive approved or
+		// locked.
+		rawScope, err := s.queries.GetPretranslateStepScope(ctx, db.GetPretranslateStepScopeParams{FileID: fileID, TargetLanguage: targetLang})
+		if err != nil {
+			return outcome, fmt.Errorf("get step scope: %w", err)
+		}
+		stepScope, err := stepdef.ParseScope(rawScope)
+		if err != nil {
+			return outcome, err
+		}
 		cfg := tmMatchConfig{
+			stepScope:      stepScope,
+			tenantID:       tenantID,
 			sourceLang:     sourceLang,
 			targetLang:     targetLang,
+			projectID:      project.ID,
 			fuzzyThreshold: fuzzyThreshold,
 			penalties:      translationmemory.PenaltiesFromProfile(profile),
 			lookupOrder:    profile.TmLookupOrder,
+			terms: translationmemory.TermScope{
+				SettingsProfileID: project.SettingsProfileID,
+				SourceLang:        sourceLang,
+				TargetLang:        targetLang,
+				ProjectDomain:     s.systemLabelValue(ctx, tenantID, project, label.DomainKey),
+			},
 		}
-		filled, names, reason, err := s.runTMPhase(ctx, fileID, project.SettingsProfileID, cfg, phases, held, onProgress)
+		filled, names, reason, err := s.runTMPhase(ctx, tenantID, fileID, project.SettingsProfileID, cfg, phases, held, onProgress)
 		if err != nil {
 			return outcome, err
 		}
@@ -383,14 +456,13 @@ func (s *Service) TranslateFile(ctx context.Context, tenantID, fileID int64, sou
 // or the skip reason when it was a no-op (empty when it ran).
 // PhaseSkipNoAssignment when the settings profile has no TM assigned for this
 // lang pair; PhaseSkipNoSegments when there's nothing to operate on.
-func (s *Service) runTMPhase(ctx context.Context, fileID, settingsProfileID int64, cfg tmMatchConfig, phases TranslatePhases, held heldSet, onProgress ProgressFunc) (tmFilled, []string, PhaseSkipReason, error) {
+func (s *Service) runTMPhase(ctx context.Context, tenantID, fileID, settingsProfileID int64, cfg tmMatchConfig, phases TranslatePhases, held heldSet, onProgress ProgressFunc) (tmFilled, []string, PhaseSkipReason, error) {
 	sourceLang, targetLang := cfg.sourceLang, cfg.targetLang
 	tmIDs, assignments := s.resolveAssignedTMs(ctx, settingsProfileID, sourceLang, targetLang)
 	if len(tmIDs) == 0 {
 		return tmFilled{}, nil, PhaseSkipNoAssignment, nil
 	}
-	// Per-TM penalties ride along the assignment rows.
-	cfg.penalties = cfg.penalties.WithTMs(assignments)
+	cfg = cfg.withTMs(assignments)
 
 	rows, err := s.queries.ListTMTargetableByFile(ctx, db.ListTMTargetableByFileParams{
 		FileID: fileID, TargetLanguage: targetLang, Ids: phases.TranslationIDs, ActorID: TriggeredByFromContext(ctx),
@@ -413,7 +485,12 @@ func (s *Service) runTMPhase(ctx context.Context, fileID, settingsProfileID int6
 	// Per-segment neighbor-context hashes for 101% promotion. nil on
 	// read failure → the phase scores plain 100% (no 101%).
 	neighborHashes := s.buildNeighborHashes(ctx, fileID, targetLang)
-	filled, err := s.applyTMMatches(ctx, tmIDs, cfg, input, neighborHashes, onProgress)
+	if cfg.fuzzyThreshold < 1.0 {
+		if err := s.waitForTMIndex(ctx, tmIDs); err != nil {
+			return tmFilled{}, nil, "", err
+		}
+	}
+	filled, err := s.applyTMMatches(ctx, tenantID, tmIDs, cfg, input, neighborHashes, onProgress)
 	if err != nil {
 		return tmFilled{}, nil, "", err
 	}
@@ -431,8 +508,12 @@ func (s *Service) runTMPhase(ctx context.Context, fileID, settingsProfileID int6
 // runs first — "MT missing for en→de" is a project-level fact independent
 // of whether the file happens to have untranslated segments right now.
 func (s *Service) runMTPhase(ctx context.Context, tenantID, fileID int64, project db.Project, sourceLang, targetLang string, phases TranslatePhases, held heldSet, onProgress ProgressFunc) (mtRun, PhaseSkipReason, error) {
-	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{FileID: fileID})
-	mtc := &aiMTContext{project: project}
+	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{TenantID: tenantID, FileID: fileID})
+	file, err := s.queries.GetFileTenant(ctx, db.GetFileTenantParams{ID: fileID, TenantID: tenantID})
+	if err != nil {
+		return mtRun{}, "", fmt.Errorf("get file: %w", err)
+	}
+	mtc := &aiMTContext{project: project, file: file}
 	engine, _, source, attributed, skip, resolveErr := s.resolveMTEngine(ctx, tenantID, project.SettingsProfileID, sourceLang, targetLang, mtc)
 	// A router that points at a broken engine is a misconfiguration, not an
 	// absence — fail loudly instead of returning a job that looks complete.
@@ -441,6 +522,10 @@ func (s *Service) runMTPhase(ctx context.Context, tenantID, fileID int64, projec
 		return mtRun{}, "", mtUnusable(unusable)
 	}
 	if engine == nil {
+		// An error with no skip reason is a run error, retried by the worker.
+		if resolveErr != nil && skip == "" {
+			return mtRun{}, "", fmt.Errorf("resolve MT engine: %w", resolveErr)
+		}
 		// Skip MT entirely when no engine is assigned — do NOT fall back to
 		// a default: a mock fallback would silently write "[%s] <source>"
 		// into every target of a project that lacks an assignment.
@@ -453,9 +538,19 @@ func (s *Service) runMTPhase(ctx context.Context, tenantID, fileID int64, projec
 		return mtRun{}, skip, nil
 	}
 
-	rows, err := s.queries.ListUntranslatedByFile(ctx, db.ListUntranslatedByFileParams{
+	// A plan whose day's allowance is used sends nothing: one row is enough
+	// to tell a run that waits from a run with nothing to do.
+	day, room, err := planlimit.RoomToday(ctx, s.allowance, tenantID)
+	if err != nil {
+		return mtRun{}, "", err
+	}
+	list := db.ListUntranslatedByFileParams{
 		FileID: fileID, TargetLanguage: targetLang, Ids: phases.TranslationIDs, ActorID: TriggeredByFromContext(ctx),
-	})
+	}
+	if !room {
+		list.MaxRows = ptr.To(int32(1))
+	}
+	rows, err := s.queries.ListUntranslatedByFile(ctx, list)
 	if err != nil {
 		return mtRun{}, "", fmt.Errorf("list untranslated: %w", err)
 	}
@@ -468,7 +563,9 @@ func (s *Service) runMTPhase(ctx context.Context, tenantID, fileID int64, projec
 			input = append(input, r)
 		}
 	}
-	if len(input) == 0 {
+	// The one row read on a used day may be one another person holds, which
+	// says nothing about the rows after it: any row means the run waits.
+	if len(input) == 0 && (room || len(rows) == 0) {
 		return mtRun{}, PhaseSkipNoSegments, nil
 	}
 
@@ -490,9 +587,25 @@ func (s *Service) runMTPhase(ctx context.Context, tenantID, fileID int64, projec
 	}
 	resolvedSourceLang, resolvedTargetLang := mt.ResolveLocalePair(ctx, sourceLang, targetLang, engine)
 
-	saved, err := s.translateMTChunks(ctx, engine, attributed, source, resolvedSourceLang, targetLang, resolvedTargetLang, input, onProgress)
+	if !room {
+		return mtRun{}, "", planlimit.ErrWaits
+	}
+	saved, err := s.translateMTChunks(ctx, engine, attributed, source, resolvedSourceLang, targetLang, resolvedTargetLang, input, day, onProgress)
 	// A failed run still reports the chunks it saved before the failure.
 	run := mtRun{translated: saved, engine: attributed.Name}
+	// A run that waits for the next day did not fail: the key worked.
+	if errors.Is(err, planlimit.ErrWaits) {
+		ai.NoteKeyResult(ctx, s.queries, attributed.Key, nil)
+		return run, "", err
+	}
+	ai.NoteKeyResult(ctx, s.queries, attributed.Key, err)
+	// An AI engine finds its integration missing only when it calls it.
+	if errors.As(err, &unusable) {
+		return run, "", mtUnusable(unusable)
+	}
+	if stopped := refusedEngine(err, attributed.Name); stopped != nil {
+		return run, "", mtUnusable(stopped)
+	}
 	if err != nil {
 		// A vendor's failure gets a message the user can act on, not an
 		// opaque 500.
@@ -528,33 +641,29 @@ func aiStepProviderMessage(e *ai.ProviderError) string {
 // classified AI-provider failure. The provider's own message text is shown
 // neither here nor in the logs, which carry its kind, status and error code.
 func providerFailureReason(e *ai.ProviderError) string {
-	// The server provides LibreTranslate, key and endpoint both: the user has
-	// nothing to check, only someone to tell.
-	if e.Provider == mt.ProviderLibreTranslate {
-		if e.Kind == ai.ProviderErrUnreachable {
-			return "Could not reach LibreTranslate, which this server provides. If it keeps failing, tell your administrator."
-		}
-		return fmt.Sprintf("LibreTranslate, which this server provides, failed (error %d). If it keeps failing, tell your administrator.", e.Status)
-	}
 	name := ai.DisplayName(e.Provider)
 	switch {
 	case e.Kind == ai.ProviderErrAuth:
-		return fmt.Sprintf("%s rejected the API key. Check the key in AI settings → Providers.", name)
+		return fmt.Sprintf("%s rejected the API key. Check the key under Integrations.", name)
 	case e.Kind == ai.ProviderErrQuota:
 		return fmt.Sprintf("The %s account has no credit left. Check your plan and billing.", name)
 	case e.Kind == ai.ProviderErrRateLimit:
 		return fmt.Sprintf("%s is limiting requests. Wait a minute and try again.", name)
+	case e.Kind == ai.ProviderErrBlocked:
+		return fmt.Sprintf("%s refused this content (%s). Change the engine's instruction or the source text, or use another engine.", name, e.Code)
+	case e.Kind == ai.ProviderErrUnreachable && e.TimedOut:
+		return fmt.Sprintf("%s did not answer in time. Try again in a minute; if it keeps happening, check this server's internet connection.", name)
 	case e.Kind == ai.ProviderErrUnreachable:
 		return fmt.Sprintf("Could not reach %s. Try again in a few minutes.", name)
 	case e.Status >= 500:
 		return fmt.Sprintf("%s is having a problem right now. Try again in a few minutes.", name)
 	default:
-		return fmt.Sprintf("%s did not accept the request (error %d). Check the engine settings in AI settings.", name, e.Status)
+		return fmt.Sprintf("%s did not accept the request (error %d). Check the engine's settings and its key on Integrations.", name, e.Status)
 	}
 }
 
 // EngineUnusableError is a router pointing at an engine that cannot translate:
-// switched off, or its AI settings key was deleted.
+// switched off, or its provider key was deleted.
 //
 // Distinct from the skip reasons on purpose. "No engine assigned" is a
 // configuration a user may legitimately have — MT is optional — and skipping is
@@ -596,6 +705,30 @@ func aiStepUnusable(e *EngineUnusableError) error {
 	return Permanent(fmt.Errorf("The AI step could not complete: %w", e))
 }
 
+// notLanguageModel is the failure of an engine whose provider is no language
+// model for the organization (ai.ErrNotLanguageModel): its own integration
+// after an update dropped ai_engine. step leads the message, page is where
+// the engine is edited.
+func notLanguageModel(step, engineName, page string) error {
+	return Permanent(httputil.NewClientError(fmt.Sprintf(
+		"%s: the provider of the engine %q is no longer a language model. Choose another provider for it in %s.", step, engineName, page)))
+}
+
+// refusedEngine is err as the engine's unusable state when the server
+// refused the integration it runs: it comes from the Store and Store access
+// has stopped, or it needs a newer OpenLoc; nil otherwise.
+func refusedEngine(err error, engineName string) *EngineUnusableError {
+	var stopped *extension.StoreAccessError
+	var level *extension.LevelError
+	switch {
+	case errors.As(err, &stopped):
+		return &EngineUnusableError{EngineName: engineName, Reason: enginehealth.StoreStopped}
+	case errors.As(err, &level):
+		return &EngineUnusableError{EngineName: engineName, Reason: enginehealth.NeedsNewerOpenLoc}
+	}
+	return nil
+}
+
 // engineRef says WHICH engine produced a translation, in the two mutually
 // exclusive forms history records. A vendor engine has an mt_engines row; an AI
 // engine has none and is attributed by AIEngineID instead, so the two never mix
@@ -604,6 +737,9 @@ type engineRef struct {
 	MTEngineID int64  // mt_engines.id, or 0 for an AI engine
 	AIEngineID int64  // ai_engines.id, or 0 for a vendor engine
 	Name       string // the engine row's name, as the organization named it
+	// Key is the stored key the engine spends, so a run can record what the
+	// provider said about it. Zero for an engine the server supplies.
+	Key ai.KeyUse
 }
 
 // mtPtr / aiPtr give the nullable FKs history stores; 0 means "not this kind".
@@ -664,7 +800,7 @@ func (s *Service) resolveMTEngine(ctx context.Context, tenantID, settingsProfile
 		// Switched off, or the key it spent was deleted. Either way the router
 		// routes to something that cannot run, which fails the job rather than
 		// silently leaving the segments alone.
-		if reason := enginehealth.Of(eng.Enabled, mtengine.NeedsToken(eng.EngineType), eng.TokenID != nil); !reason.Usable() {
+		if reason := enginehealth.Of(eng.Enabled, mtengine.NeedsKey(eng.EngineType), eng.TokenID != nil); !reason.Usable() {
 			return nil, "", "", engineRef{}, "", &EngineUnusableError{EngineName: eng.Name, Reason: reason}
 		}
 		apiKey, apiURL, credErr := mtengine.Credential(eng, s.aiDecryptor)
@@ -675,11 +811,28 @@ func (s *Service) resolveMTEngine(ctx context.Context, tenantID, settingsProfile
 		if settingsErr != nil {
 			return nil, "", "", engineRef{}, PhaseSkipNoAssignment, fmt.Errorf("settings for MT engine %d: %w", eng.ID, settingsErr)
 		}
-		resolved, factoryErr := s.engineFactory(eng.EngineType, apiKey, apiURL, settings)
-		if factoryErr != nil {
-			return nil, "", "", engineRef{}, PhaseSkipNoAssignment, fmt.Errorf("create engine %s (id=%d): %w", eng.EngineType, eng.ID, factoryErr)
+		resolved, factoryErr := s.engineFactory(ctx, tenantID, eng.EngineType, apiKey, apiURL, settings)
+		// The organization re-adds its own integration. A type with no
+		// integration in OpenLoc is fixed by giving the router another
+		// engine. Anything else (a pre-installed one missing, no integrations
+		// on this server) only the server's administrator fixes.
+		if errors.Is(factoryErr, extension.ErrNotInstalled) || errors.Is(factoryErr, extension.ErrNotMTEngine) ||
+			errors.Is(factoryErr, extension.ErrNotConfigured) {
+			reason := enginehealth.NotInstalled
+			if strings.HasPrefix(eng.EngineType, extension.ProviderPrefix) && !errors.Is(factoryErr, extension.ErrNotConfigured) {
+				reason = enginehealth.NoExtension
+			}
+			if mtdefaults.NoIntegration(eng.EngineType) {
+				reason = enginehealth.NoIntegration
+			}
+			return nil, "", "", engineRef{}, "", &EngineUnusableError{EngineName: eng.Name, Reason: reason}
 		}
-		return resolved, apiURL, fmt.Sprintf("%s (id=%d, url=%s)", eng.EngineType, eng.ID, apiURL), engineRef{MTEngineID: eng.ID, Name: eng.Name}, "", nil
+		if factoryErr != nil {
+			// No skip reason: a failure to build an assigned engine (a
+			// database error) is a run error the worker retries.
+			return nil, "", "", engineRef{}, "", fmt.Errorf("create engine %s (id=%d): %w", eng.EngineType, eng.ID, factoryErr)
+		}
+		return resolved, apiURL, fmt.Sprintf("%s (id=%d, url=%s)", eng.EngineType, eng.ID, apiURL), engineRef{MTEngineID: eng.ID, Name: eng.Name, Key: mtengine.KeyUse(tenantID, eng)}, "", nil
 	}
 
 	if row.AIEngineID != nil {
@@ -734,7 +887,19 @@ func matchAIEngineRow(rows []db.AiEngineRow, sourceLang, targetLang string) *db.
 // placeholders. Classic MT engines ignore it; nil means the system falls back
 // to sending the bare source text per segment.
 type aiMTContext struct {
+	// project is a zero-ID value carrying only the settings profile and the
+	// source language for a text translated without a project (textMTContext):
+	// its labels, names and document context are then left out.
 	project db.Project
+	// file is the file being translated: its name fills the prompt's
+	// <file_name>, and its segments are the prompt's document context.
+	file db.File
+	// preview: an editor's MT preview, which searches the TM index without
+	// waiting for it.
+	preview bool
+	// domain stands in for the project's domain label when there is no
+	// project: the template's domain, which narrows the term lookup.
+	domain string
 }
 
 // resolveAIMTEngine builds an mt.Engine backed by an AI provider from the
@@ -775,16 +940,16 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 		return nil, "", "", engineRef{}, PhaseSkipNoProvider,
 			fmt.Errorf("AI engine %d has no row for %s→%s", aiEngineID, sourceLang, targetLang)
 	}
-	// The key this row ran with was deleted from AI settings. A row's token is
+	// The key this row ran with was deleted from Integrations. A row's token is
 	// required at save, so a null one can only mean that.
 	if matched.TokenID == nil {
 		return nil, "", "", engineRef{}, "", &EngineUnusableError{EngineName: engine.Name, Reason: enginehealth.NoKey}
 	}
-	// A row without a system prompt runs an extension, which reviews
-	// translations and cannot produce them. Skip cleanly.
+	// A row without a system prompt runs a reviewing integration, which
+	// reviews translations and cannot produce them. Skip cleanly.
 	if matched.SystemPromptID == nil {
 		return nil, "", "", engineRef{}, PhaseSkipNoProvider,
-			fmt.Errorf("AI engine %d row for %s→%s runs an extension (not usable as MT)", aiEngineID, sourceLang, targetLang)
+			fmt.Errorf("AI engine %d row for %s→%s runs an integration (not usable as MT)", aiEngineID, sourceLang, targetLang)
 	}
 	prompt, err := s.queries.GetAIPrompt(ctx, db.GetAIPromptParams{ID: *matched.SystemPromptID, TenantID: tenantID})
 	if err != nil {
@@ -795,12 +960,16 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 	if matched.TokenID == nil {
 		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("AI engine %d row for %s→%s has no model configured", aiEngineID, sourceLang, targetLang)
 	}
-	tok, err := s.queries.GetVendorToken(ctx, db.GetVendorTokenParams{ID: *matched.TokenID, TenantID: tenantID})
+	tok, err := s.queries.GetEngineVendorToken(ctx, db.GetEngineVendorTokenParams{ID: *matched.TokenID, TenantID: tenantID})
 	if err != nil {
 		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("load token %d: %w", *matched.TokenID, err)
 	}
 	provider := strings.TrimSpace(tok.Provider)
 	model := strings.TrimSpace(matched.Model)
+	baseModel, err := ai.BaseModelFor(ctx, s.queries, tenantID, provider, tok.ConnectionID, model)
+	if err != nil {
+		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("resolve model: %w", err)
+	}
 	apiKey, err := s.aiDecryptor.Decrypt(tok.ApiKeyEncrypted)
 	if err != nil {
 		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("decrypt provider %q key: %w", provider, err)
@@ -819,8 +988,26 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 	// prompt asks for. Built here (once per run) rather than per chunk so any
 	// TM assignment is resolved a single time.
 	var renderer *segPromptRenderer
+	var vars ai.PromptVars
+	var document ai.Document
 	if mtc != nil {
-		renderer = s.newSegPromptRenderer(ctx, tenantID, prompt, aiprompt.Mode(prompt), mtc.project, targetLang)
+		renderer = s.newSegPromptRenderer(ctx, tenantID, 0, prompt, aiprompt.Mode(prompt), mtc.project, targetLang)
+		if mtc.preview {
+			renderer.indexWait = nil
+		}
+		if mtc.project.ID != 0 {
+			vars = s.promptVars(ctx, tenantID, mtc.project, mtc.file.Name)
+		} else {
+			renderer.projectDomain = mtc.domain
+			vars = ai.PromptVars{Domain: mtc.domain}
+		}
+		// Without its context the translation still runs, as it would for a
+		// prompt that asks for none; a failed read must not skip MT.
+		if mtc.file.ID != 0 {
+			if document, err = s.loadDocument(ctx, tenantID, mtc.file.ID, targetLang, prompt, mtContextID); err != nil {
+				logging.Warn(ctx, err, "document context unavailable; translating without it", "llm-document-context-failed", logging.FileID(mtc.file.ID))
+			}
+		}
 	}
 	// Without a project the tokens are recorded but cannot be charted.
 	var usageProjectID int64
@@ -828,15 +1015,17 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 		usageProjectID = mtc.project.ID
 	}
 	fn := func(ctx context.Context, req mt.TranslateRequest) ([]mt.TranslateResult, error) {
-		ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{Engine: engine.Name})
+		ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{TenantID: tenantID, Engine: engine.Name})
 		// The job, when there is one, is set on the debug meta by the worker.
 		ctx = aiusage.WithMeta(ctx, aiusage.Meta{
 			TenantID: tenantID, AIEngineID: engine.ID, AIEngineName: engine.Name, Purpose: engine.Purpose,
 			ProjectID: usageProjectID, JobID: llmdebug.MetaFromContext(ctx).JobID,
 		})
 		cfg := ai.TranslateConfig{
+			TenantID:   tenantID,
 			Provider:   provider,
 			Model:      model,
+			BaseModel:  baseModel,
 			APIKey:     apiKey,
 			BaseURL:    baseURL,
 			PromptText: applyLanguageAdditions(promptText, langAdditions, req.TargetLang),
@@ -847,7 +1036,9 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 			Settings:       settings,
 			// Set by LLMEngine.TranslateTagged for the rich sub-batch, so the
 			// tag contract rides only on requests that actually carry chips.
-			Tagged: req.Tagged,
+			Tagged:   req.Tagged,
+			Vars:     vars,
+			Document: document,
 		}
 		rows := make([]ai.TranslateInput, len(req.Texts))
 		for i, text := range req.Texts {
@@ -866,12 +1057,22 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 					rows[i].ID = strconv.FormatInt(req.Rows[i].TranslationID, 10)
 				}
 			}
-			for i, content := range renderer.RenderBatch(ctx, segRows) {
+			contents, err := renderer.RenderBatch(ctx, segRows)
+			if err != nil {
+				return nil, err
+			}
+			for i, content := range contents {
 				rows[i].Content = content
 			}
 		}
 
 		results, err := s.aiTranslator.TranslateBatch(ctx, cfg, rows)
+		if errors.Is(err, extension.ErrNotInstalled) {
+			return nil, &EngineUnusableError{EngineName: engine.Name, Reason: enginehealth.NotInstalled}
+		}
+		if errors.Is(err, ai.ErrNotLanguageModel) {
+			return nil, notLanguageModel("Machine translation failed", engine.Name, enginehealth.PageMT)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -884,69 +1085,10 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 	llm := mt.LLMEngine{EngineName: "ai:" + engine.Name, Fn: fn}
 	// Attributed by ai_engine_id, not mt_engine_id: an AI engine has no
 	// mt_engines row, and the two are charted separately.
-	return llm, baseURL, fmt.Sprintf("ai-mt %q (provider=%s, model=%s)", engine.Name, provider, model), engineRef{AIEngineID: engine.ID, Name: engine.Name}, "", nil
-}
-
-// translateMTChunks calls the engine in batches of mtChunkSize, saving each
-// chunk's results before moving on, and returns how many segments it saved.
-// Cancellation is checked at chunk boundaries so prior chunks remain persisted
-// on abort (cooperative cancellation when a job is deleted mid-flight).
-func (s *Service) translateMTChunks(ctx context.Context, engine mt.Engine, attributed engineRef, engineSource, sourceLang, targetLang, resolvedTargetLang string, input []db.ListUntranslatedByFileRow, onProgress ProgressFunc) (int, error) {
-	engineName := engine.Name()
-	total := len(input)
-	translated, saved := 0, 0
-
-	// When the engine handles inline tags natively, tagged
-	// segments are sent as rich text and come back with tags already placed —
-	// no TransferTags projection. Detected once via type assertion.
-	tagEngine, tagAware := engine.(mt.TagPreservingEngine)
-
-	for i := 0; i < total; i += mtChunkSize {
-		if ctx.Err() != nil {
-			return saved, fmt.Errorf("mt translate aborted (translated %d/%d): %w", translated, total, ctx.Err())
-		}
-		end := i + mtChunkSize
-		if end > total {
-			end = total
-		}
-		chunk := input[i:end]
-
-		// One span per chunk — n ends up as the number of engine round trips
-		// (segments / mtChunkSize), which is the unit that actually costs
-		// latency. Tagged by engine so a job re-run on a different provider
-		// stays attributable.
-		chunkCtx, doneChunk := timing.Start(ctx, timing.StageMTEngineCall,
-			timing.Meta("engine", engineSource), timing.Meta("tag_aware", strconv.FormatBool(tagAware)))
-		results, tagged, err := s.translateChunk(chunkCtx, engine, tagEngine, sourceLang, targetLang, resolvedTargetLang, chunk, i+1, end, total)
-		doneChunk(err)
-		if err != nil {
-			return saved, fmt.Errorf("mt translate (translated %d/%d before failure): %w", translated, total, err)
-		}
-
-		// The engine round trip above is already paid for; a cancellation
-		// landing between it and the save must not drop the chunk
-		// (saveMTChunk logs-and-continues on write errors, so the loss would
-		// be silent). Detached via WithoutCancel, bounded so a hung
-		// DB can't wedge shutdown. 30s, not tighter: a tag-heavy chunk is up
-		// to ~90 writes plus TransferTags CPU, and an expired bound here
-		// silently drops the remaining rows while the handler reports success.
-		func() {
-			persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancelPersist()
-			// saveCtx, not ctx: mt.tag_transfer starts inside saveMTChunk and
-			// must land as a CHILD of this span so its time is subtracted from
-			// db_save's self rather than counted under both.
-			saveCtx, doneSave := timing.Start(persistCtx, timing.StageMTDBSave)
-			saved += s.saveMTChunk(saveCtx, chunk, results, tagged, engineName, attributed)
-			doneSave(nil)
-		}()
-
-		translated += len(chunk)
-		if onProgress != nil {
-			onProgress("mt", translated, total)
-		}
-	}
-	return saved, nil
+	return llm, baseURL, fmt.Sprintf("ai-mt %q (provider=%s, model=%s)", engine.Name, provider, model), engineRef{
+		AIEngineID: engine.ID, Name: engine.Name,
+		Key: ai.KeyUse{TenantID: tenantID, TokenID: tok.ID, Ciphertext: tok.ApiKeyEncrypted},
+	}, "", nil
 }
 
 // translateChunk translates one chunk. When tagEngine is non-nil it
@@ -970,15 +1112,22 @@ func (s *Service) translateChunk(ctx context.Context, engine mt.Engine, tagEngin
 		}
 	}
 
-	// Plain sub-batch — stripped source text through the standard path.
+	// Plain sub-batch — stripped source text through the standard path. A
+	// classic engine gets placeholders as tokens (maskPlaceholders); an AI
+	// engine reads them as they are.
+	_, aiEngine := engine.(mt.ParallelEngine)
 	if len(plainIdx) > 0 {
 		texts := make([]string, len(plainIdx))
+		masks := make([][]string, len(plainIdx))
 		// Rows lets an AI engine render each segment's prompt;
 		// classic engines ignore it. Index-aligned with texts, so the sub-batch
 		// keeps its document order.
 		refs := make([]mt.SegmentRef, len(plainIdx))
 		for k, j := range plainIdx {
 			texts[k] = chunk[j].SourceText
+			if !aiEngine {
+				texts[k], masks[k] = maskPlaceholders(texts[k])
+			}
 			refs[k] = mt.SegmentRef{TranslationID: chunk[j].ID, SegmentID: chunk[j].SegmentID, PlainSource: chunk[j].SourceText}
 		}
 		res, err := engine.Translate(ctx, mt.TranslateRequest{SourceLang: sourceLang, TargetLang: resolvedTargetLang, Texts: texts, Rows: refs})
@@ -990,6 +1139,7 @@ func (s *Service) translateChunk(ctx context.Context, engine mt.Engine, tagEngin
 		}
 		for k, j := range plainIdx {
 			results[j] = res[k]
+			results[j].Text = unmaskPlaceholders(res[k].Text, masks[k])
 		}
 	}
 
@@ -1087,6 +1237,11 @@ func (s *Service) saveMTChunk(ctx context.Context, chunk []db.ListUntranslatedBy
 			// No tags either way — plain text.
 			activeText = out
 		}
+		// Tags with no text translate nothing of a source that has text.
+		if strings.TrimSpace(activeText) == "" {
+			logging.Warn(ctx, nil, "MT engine returned no text; segment left untranslated", "pipeline-mt-empty-result", logging.TranslationID(row.ID))
+			continue
+		}
 
 		if _, err := s.queries.UpdateTranslationMT(ctx, db.UpdateTranslationMTParams{
 			ID:             row.ID,
@@ -1159,9 +1314,9 @@ func (s *Service) MTPreview(ctx context.Context, tenantID, fileID int64, sourceL
 	if err != nil {
 		return MTPreviewOutput{}, fmt.Errorf("get project: %w", err)
 	}
-	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{FileID: fileID, Project: project.Name})
+	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{TenantID: tenantID, FileID: fileID, Project: project.Name})
 
-	engine, _, _, attributed, _, _ := s.resolveMTEngine(ctx, tenantID, project.SettingsProfileID, sourceLang, targetLang, &aiMTContext{project: project})
+	engine, _, _, attributed, _, _ := s.resolveMTEngine(ctx, tenantID, project.SettingsProfileID, sourceLang, targetLang, &aiMTContext{project: project, file: f, preview: true})
 	if engine == nil {
 		return MTPreviewOutput{}, nil
 	}
@@ -1187,6 +1342,14 @@ func (s *Service) MTPreview(ctx context.Context, tenantID, fileID int64, sourceL
 		results, err = tagEngine.TranslateTagged(ctx, req)
 	} else {
 		results, err = engine.Translate(ctx, req)
+	}
+	ai.NoteKeyResult(ctx, s.queries, attributed.Key, err)
+	var unusable *EngineUnusableError
+	if errors.As(err, &unusable) {
+		return out, httputil.NewClientError(unusable.Error())
+	}
+	if stopped := refusedEngine(err, attributed.Name); stopped != nil {
+		return out, httputil.NewClientError(stopped.Error())
 	}
 	if err != nil {
 		if vErr, ok := vendorFailure(err, mtProviderMessage); ok {
@@ -1216,6 +1379,7 @@ func (s *Service) MTPreview(ctx context.Context, tenantID, fileID int64, sourceL
 // is shared, so a segment filled once is never filled again.
 func (s *Service) applyTMMatches(
 	ctx context.Context,
+	tenantID int64,
 	tmIDs []int64,
 	cfg tmMatchConfig,
 	tmInput []db.ListTMTargetableByFileRow,
@@ -1234,7 +1398,11 @@ func (s *Service) applyTMMatches(
 	for _, pass := range passes {
 		filled = filled.add(s.applyExactTMMatches(ctx, pass, cfg, tmInput, neighborHashes, matched, filled.total(), onProgress))
 		if cfg.fuzzyThreshold < 1.0 {
-			filled = filled.add(s.applyFuzzyTMMatches(ctx, pass, cfg, tmInput, matched, filled.total(), onProgress))
+			fuzzy, err := s.applyFuzzyTMMatches(ctx, tenantID, pass, cfg, tmInput, matched, filled.total(), onProgress)
+			filled = filled.add(fuzzy)
+			if err != nil {
+				return filled, err
+			}
 		}
 	}
 
@@ -1304,7 +1472,6 @@ func (s *Service) applyExactTMMatches(
 	progressBase int,
 	onProgress ProgressFunc,
 ) tmFilled {
-	sourceLang, targetLang := cfg.sourceLang, cfg.targetLang
 	sourceTexts := make([]string, len(tmInput))
 	for i, row := range tmInput {
 		sourceTexts[i] = row.SourceText
@@ -1316,38 +1483,23 @@ func (s *Service) applyExactTMMatches(
 			// n counts batched lookups issued (one per TM per 500 sources),
 			// not segments — see internal/timing/stages.go.
 			lookupCtx, doneLookup := timing.Start(ctx, timing.StageTMExactLookup)
-			hits, err := s.queries.LookupTMBatch(lookupCtx, db.LookupTMBatchParams{
-				TmID:           tmID,
-				SourceLanguage: sourceLang,
-				TargetLanguage: targetLang,
-				SourceTexts:    sourceTexts[start:end],
-			})
+			hitBySource, err := s.lookupExactTM(lookupCtx, tmID, cfg, sourceTexts[start:end])
 			doneLookup(err)
 			if err != nil {
 				logging.Warn(ctx, err, "TM batch lookup failed", "pipeline-tm-batch-lookup-failed", logging.TMID(tmID), logging.Label("batch", fmt.Sprintf("%d-%d", start, end)))
 				continue
 			}
-			hitBySource := firstHitBySource(hits)
 			for i := start; i < end; i++ {
 				row := tmInput[i]
 				if matched[row.ID] {
 					continue
 				}
-				hit, ok := hitBySource[row.SourceText]
-				if !ok || hit.TargetText == "" {
+				found, ok := hitBySource[row.SourceText]
+				if !ok {
 					continue
 				}
-				// A penalised hit is never a true exact match, even when the
-				// source text is byte-identical: it forfeits the in-context
-				// bonus and is left for a human instead of being auto-confirmed.
-				// Deduction 0 — no locale mismatch, no per-TM penalty — is what
-				// earns the 100/101 and the auto-confirm.
-				deduction := cfg.penalties.Deduction(translationmemory.MatchInfo{
-					TMID:    tmID,
-					WantSrc: sourceLang, GotSrc: hit.SourceLanguage,
-					WantTgt: targetLang, GotTgt: hit.TargetLanguage,
-				})
-				exact := deduction == 0
+				hit, deduction := found.hit, found.deduction
+				exact := found.clean()
 				// 101% when the hit's stored neighbor context matches
 				// this segment's neighbors, else plain 100%.
 				percent := translationmemory.ScoreToPercent(1.0 - deduction)
@@ -1363,7 +1515,8 @@ func (s *Service) applyExactTMMatches(
 				rich := tmTargetRichText(
 					ptr.Deref(row.SourceRichText), row.SourceText,
 					hit.TargetText, ptr.Deref(hit.TargetRichText))
-				if s.applyTMFill(ctx, row.ID, tmID, hit.ID, hit.TargetText, rich, percent, exact) {
+				confirm, lock := cfg.exactRule(exact, percent)
+				if s.applyTMFill(ctx, row.ID, tmID, hit.ID, hit.TargetText, rich, percent, confirm, lock, 0) {
 					matched[row.ID] = true
 					filled.record(tmID, exact)
 				}
@@ -1374,6 +1527,95 @@ func (s *Service) applyExactTMMatches(
 		}
 	}
 	return filled
+}
+
+// exactTMHit is a TM's best entry for a source text, and the penalty it
+// pays (locale mismatch, the TM's own penalty, a reversed TM's).
+type exactTMHit struct {
+	hit       db.LookupTMBatchRow
+	deduction float64
+	reversed  bool
+}
+
+// clean reports a true exact match, the only one that may be confirmed or
+// locked automatically: nothing docked it, and it is not from a TM used in the
+// reverse pair, which never is, whatever its penalty.
+func (h exactTMHit) clean() bool { return h.deduction == 0 && !h.reversed }
+
+// lookupExactTM looks up the source texts in one TM and returns the best
+// entry with a translation for each text found. A penalised hit is never a
+// true exact match, even when the source text is byte-identical: deduction 0
+// (no locale mismatch, no per-TM penalty) is what earns the 100/101 and the
+// auto-confirm.
+func (s *Service) lookupExactTM(ctx context.Context, tmID int64, cfg tmMatchConfig, sourceTexts []string) (map[string]exactTMHit, error) {
+	// A text translated on the spot has no project: confirmed entries only.
+	var project *int64
+	if cfg.projectID != 0 {
+		project = &cfg.projectID
+	}
+	reversed := cfg.reversed[tmID]
+	var hits []db.LookupTMBatchRow
+	var err error
+	if reversed {
+		hits, err = s.lookupExactTMReversed(ctx, tmID, cfg, sourceTexts, project)
+	} else {
+		hits, err = s.queries.LookupTMBatch(ctx, db.LookupTMBatchParams{
+			TmID:           tmID,
+			SourceLanguage: cfg.sourceLang,
+			TargetLanguage: cfg.targetLang,
+			SourceTexts:    sourceTexts,
+			ProjectID:      project,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]exactTMHit)
+	for source, hit := range firstHitBySource(hits) {
+		if hit.TargetText == "" {
+			continue
+		}
+		out[source] = exactTMHit{hit: hit, reversed: reversed, deduction: cfg.penalties.Deduction(translationmemory.MatchInfo{
+			TMID:    tmID,
+			WantSrc: cfg.sourceLang, GotSrc: hit.SourceLanguage,
+			WantTgt: cfg.targetLang, GotTgt: hit.TargetLanguage,
+			Reversed: reversed,
+		})}
+	}
+	return out, nil
+}
+
+// lookupExactTMReversed is lookupExactTM's query for a TM used in the reverse
+// pair: the texts are matched against the entries' target text, and the rows
+// come back in the job's direction, with no neighbour hashes (never 101%).
+func (s *Service) lookupExactTMReversed(ctx context.Context, tmID int64, cfg tmMatchConfig, sourceTexts []string, project *int64) ([]db.LookupTMBatchRow, error) {
+	hashes := make([]string, len(sourceTexts))
+	for i, t := range sourceTexts {
+		sum := md5.Sum([]byte(t))
+		hashes[i] = hex.EncodeToString(sum[:])
+	}
+	rows, err := s.queries.LookupTMBatchReversed(ctx, db.LookupTMBatchReversedParams{
+		TenantID:       cfg.tenantID,
+		TmID:           tmID,
+		SourceLanguage: cfg.sourceLang,
+		TargetLanguage: cfg.targetLang,
+		TargetHashes:   hashes,
+		SourceTexts:    sourceTexts,
+		ProjectID:      project,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]db.LookupTMBatchRow, len(rows))
+	for i, r := range rows {
+		out[i] = db.LookupTMBatchRow{
+			ID: r.ID, TmID: r.TmID, CreatedAt: r.CreatedAt, Status: r.Status,
+			SourceLanguage: r.TargetLanguage, TargetLanguage: r.SourceLanguage,
+			SourceText: r.TargetText, TargetText: r.SourceText,
+			SourceRichText: r.TargetRichText, TargetRichText: r.SourceRichText,
+		}
+	}
+	return out, nil
 }
 
 // firstHitBySource: LookupTMBatch orders by best-locale-first (target locale
@@ -1402,15 +1644,24 @@ func firstHitBySource(hits []db.LookupTMBatchRow) map[string]db.LookupTMBatchRow
 // the same conceptual event (no separate 'human' history row — exact-match
 // auto-approval is a pipeline action, not a user action).
 //
-// autoConfirm is true only for a true exact match — same source text AND the
-// same locale on both sides. A sublanguage variant (an `en` entry matched on an
-// `en-us` project) is filled but left for a human, since nobody asked us to
-// approve a translation written for a different locale.
-func (s *Service) applyTMFill(ctx context.Context, translationID, tmID, tmEntryID int64, targetText, targetRichText string, percent int16, autoConfirm bool) bool {
+// confirm and lock come from exactRule: only a true exact match — same source
+// text AND the same locale on both sides — of a type the job's step approves
+// or locks. A sublanguage variant (an `en` entry matched on an `en-us`
+// project) is filled but left for a human, since nobody asked us to approve a
+// translation written for a different locale.
+//
+// placeablesReplaced is how many of the match's placeables and terms were
+// swapped for the segment's (placeable.Adapt); the row and its history row
+// record it.
+func (s *Service) applyTMFill(ctx context.Context, translationID, tmID, tmEntryID int64, targetText, targetRichText string, percent int16, confirm, lock bool, placeablesReplaced int) bool {
 	// n = matches actually written to translations (both the fill and its
 	// auto-approval), the number that pairs with tm.exact_lookup's query count.
 	ctx, done := timing.Start(ctx, timing.StageTMApply)
 	defer func() { done(nil) }()
+	// A TM entry with no target text fills nothing.
+	if strings.TrimSpace(targetText) == "" {
+		return false
+	}
 	// The fill and the confirm pass the same user's holds, so a row the fill
 	// wrote is not refused by the confirm.
 	runner := TriggeredByFromContext(ctx)
@@ -1431,7 +1682,7 @@ func (s *Service) applyTMFill(ctx context.Context, translationID, tmID, tmEntryI
 		logging.Error(ctx, err, "failed to store TM batch match", "pipeline-tm-match-store-failed", logging.TranslationID(translationID))
 		return false
 	}
-	if autoConfirm {
+	if confirm {
 		if _, err := s.queries.UpdateTranslationHuman(ctx, db.UpdateTranslationHumanParams{
 			ID:        translationID,
 			HumanText: &targetText,
@@ -1440,6 +1691,7 @@ func (s *Service) applyTMFill(ctx context.Context, translationID, tmID, tmEntryI
 			// Carry them through.
 			HumanRichText: ptr.NilIfZero(targetRichText),
 			ActorID:       runner,
+			Lock:          lock,
 		}); errors.Is(err, pgx.ErrNoRows) {
 			// Another user opened the segment between the fill and the
 			// confirm: the fill stands unconfirmed and keeps its provenance.
@@ -1453,115 +1705,143 @@ func (s *Service) applyTMFill(ctx context.Context, translationID, tmID, tmEntryI
 	tmIDLocal := tmID
 	tmEntryIDLocal := tmEntryID
 	s.EmitAutomationHistory(ctx, AutomationEmitOpts{
-		TranslationID:  translationID,
-		Kind:           db.TranslationHistoryKindTm,
-		Origin:         db.TranslationOriginTm,
-		Text:           &targetText,
-		CreatedBy:      runner,
-		TmID:           &tmIDLocal,
-		TmEntryID:      &tmEntryIDLocal,
-		TmMatchPercent: &matchPercent,
-		Details:        map[string]any{"source": "pipeline"},
+		TranslationID:      translationID,
+		Kind:               db.TranslationHistoryKindTm,
+		Origin:             db.TranslationOriginTm,
+		Text:               &targetText,
+		RichText:           ptr.NilIfZero(targetRichText),
+		CreatedBy:          runner,
+		TmID:               &tmIDLocal,
+		TmEntryID:          &tmEntryIDLocal,
+		TmMatchPercent:     &matchPercent,
+		PlaceablesReplaced: placeablesReplaced,
+		Details:            map[string]any{"source": "pipeline"},
 	})
 	return true
 }
-
-// Mirrors the sidebar handler's limit so both surfaces pick the same hit
-// when the Lev winner ranks outside the top few in pg_trgm DESC order.
-const pipelineFuzzyCandidateLimit = 30
 
 // tmMatchConfig is one run's TM matching configuration: the language pair being
 // matched plus every knob that decides whether a candidate survives and at what
 // score. Bundled rather than passed as five parallel arguments because it
 // threads through the whole phase (exact → fuzzy → rescore) unchanged.
+// exactRule says whether an exact match of percent (101 is ICE, else 100%)
+// is confirmed and locked: only a clean one, and only as the step scope says.
+func (c tmMatchConfig) exactRule(clean bool, percent int16) (confirm, lock bool) {
+	if !clean {
+		return false, false
+	}
+	typ := "exact_tm"
+	if percent >= 101 {
+		typ = "ice"
+	}
+	lock = slices.Contains(c.stepScope.LockTypes, typ)
+	return lock || slices.Contains(c.stepScope.ApproveTypes, typ), lock
+}
+
 type tmMatchConfig struct {
+	// The tenant whose TMs are read; the reverse exact lookup checks it.
+	tenantID               int64
 	sourceLang, targetLang string
-	fuzzyThreshold         float32
-	penalties              translationmemory.Penalties
+	// The project matched for: its own pending entries are leverage too.
+	projectID      int64
+	fuzzyThreshold float32
+	penalties      translationmemory.Penalties
+	// The job's step scope: a clean exact match whose type it approves is
+	// confirmed, one whose type it locks is confirmed and locked.
+	stepScope stepdef.Scope
 	// settings.TMLookupOrder*: whether TM priority or match class decides
 	// which TM fills a segment. Only the TM phase reads it; the <tm_match>
 	// placeholder is fuzzy-only, where both orders agree.
 	lookupOrder string
+	// The TMs used in the reverse language pair, read with their sides
+	// swapped (withTMs).
+	reversed map[int64]bool
+	// Whose termbases a fuzzy fill swaps terms from (placeable.Adapt); zero
+	// swaps none.
+	terms translationmemory.TermScope
+}
+
+// withTMs adds what the resolved TM assignments carry: each TM's own penalty
+// and whether it is used in the reverse pair.
+func (c tmMatchConfig) withTMs(rows []db.LookupSettingsTMsRow) tmMatchConfig {
+	c.penalties = c.penalties.WithTMs(rows)
+	c.reversed = nil
+	for _, r := range rows {
+		if r.Reversed {
+			if c.reversed == nil {
+				c.reversed = make(map[int64]bool, len(rows))
+			}
+			c.reversed[r.TmID] = true
+		}
+	}
+	return c
 }
 
 // First TM with a passing rescored candidate wins — keeps user-configured
 // TM priority over best-score-across-TMs. Does NOT auto-approve.
 // `progressBase` keeps the reported total monotonic across exact + fuzzy.
+// A window's search runs before its matches are written. A search that
+// cannot run fails the phase with what the windows before it filled: the
+// job is retried, never finished with fuzzy matches silently missing.
 func (s *Service) applyFuzzyTMMatches(
 	ctx context.Context,
+	tenantID int64,
 	tmIDs []int64,
 	cfg tmMatchConfig,
 	tmInput []db.ListTMTargetableByFileRow,
 	matched map[int64]bool,
 	progressBase int,
 	onProgress ProgressFunc,
-) tmFilled {
+) (tmFilled, error) {
 	var filled tmFilled
-	// Each window's lookups run in one session; its matches are written
-	// after the session ends, so the phase never holds two connections.
-	type fuzzyHit struct {
-		row   db.ListTMTargetableByFileRow
-		best  db.FuzzyLookupTMRow
-		score float64
-	}
-	for window := range slices.Chunk(tmInput, fuzzySessionSize) {
-		var hits []fuzzyHit
-		s.withFuzzySession(ctx, func(lookups *fuzzySession) {
-			for _, row := range window {
-				if matched[row.ID] {
-					continue
-				}
-				if best, score, found := lookups.findBest(tmIDs, cfg, row.SourceText); found {
-					hits = append(hits, fuzzyHit{row, best, score})
-				}
+	for window := range slices.Chunk(tmInput, fuzzyWindow) {
+		var rows []db.ListTMTargetableByFileRow
+		var queries []string
+		for _, row := range window {
+			if !matched[row.ID] {
+				rows, queries = append(rows, row), append(queries, row.SourceText)
 			}
-		})
-		for _, h := range hits {
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		passing, err := s.fuzzyPassing(ctx, tenantID, tmIDs, cfg, queries)
+		if err != nil {
+			logging.Error(ctx, err, "fuzzy TM search failed; the TM phase stops", "tm-search-unavailable",
+				append(logging.Langs(cfg.sourceLang, cfg.targetLang), logging.Count(len(tmIDs)))...)
+			return filled, err
+		}
+		terms := s.fuzzySwapTerms(ctx, cfg, rows, passing)
+		for i, row := range rows {
+			best, found := bestHit(passing[i])
+			if !found {
+				continue
+			}
+			// A hit that differs only in placeables and terms takes the
+			// segment's.
+			adapted := placeable.Adapt(ctx, best.hit.SourceText, row.SourceText, cfg.sourceLang,
+				best.hit.TargetText, ptr.Deref(best.hit.TargetRichText), terms)
 			// Tag re-anchoring, same as the exact path. A fuzzy hit's text
 			// differs from the source, so this usually lands on the
 			// TransferTags projection rather than a positional remap.
 			fuzzyRich := tmTargetRichText(
-				ptr.Deref(h.row.SourceRichText), h.row.SourceText,
-				h.best.TargetText, ptr.Deref(h.best.TargetRichText))
-			if s.applyFuzzyMatch(ctx, h.row.ID, h.best, fuzzyRich, h.score) {
-				matched[h.row.ID] = true
-				filled.record(h.best.TmID, false)
+				ptr.Deref(row.SourceRichText), row.SourceText,
+				adapted.Text, adapted.RichText)
+			if s.applyFuzzyMatch(ctx, row.ID, best.hit, adapted, fuzzyRich, best.score) {
+				matched[row.ID] = true
+				filled.record(best.hit.TmID, false)
 			}
 		}
 		if onProgress != nil {
 			onProgress("tm", progressBase+filled.total(), len(tmInput))
 		}
 	}
-	return filled
-}
-
-// Scores through translationmemory.HitScore, the scoring the editor's TM
-// panel uses too.
-//
-// Penalties are charged before the threshold test, so a penalised candidate has
-// to clear a slightly higher bar than a clean one — and loses the tiebreak
-// against an equally-similar unpenalised hit.
-func (s *Service) bestRescoredCandidate(query string, cfg tmMatchConfig, tmID int64, candidates []db.FuzzyLookupTMRow) (db.FuzzyLookupTMRow, float64, bool) {
-	var best db.FuzzyLookupTMRow
-	var bestScore float64
-	found := false
-	for _, hit := range candidates {
-		score := translationmemory.HitScore(s.scorer, cfg.penalties, query, tmID, cfg.sourceLang, cfg.targetLang, hit)
-		if score < float64(cfg.fuzzyThreshold) {
-			continue
-		}
-		if !found || score > bestScore {
-			best = hit
-			bestScore = score
-			found = true
-		}
-	}
-	return best, bestScore, found
+	return filled, nil
 }
 
 // A fuzzy hit is never auto-confirmed — it's a suggestion, not an answer.
-func (s *Service) applyFuzzyMatch(ctx context.Context, translationID int64, hit db.FuzzyLookupTMRow, targetRichText string, score float64) bool {
-	return s.applyTMFill(ctx, translationID, hit.TmID, hit.ID, hit.TargetText, targetRichText, translationmemory.ScoreToPercent(score), false)
+func (s *Service) applyFuzzyMatch(ctx context.Context, translationID int64, hit translationmemory.Candidate, adapted placeable.Adapted, targetRichText string, score float64) bool {
+	return s.applyTMFill(ctx, translationID, hit.TmID, hit.ID, adapted.Text, targetRichText, translationmemory.ScoreToPercent(score), false, false, adapted.Replaced)
 }
 
 // decodeEngineSettings reads an engine's stored options. An empty column is a

@@ -25,6 +25,9 @@ type sentenceSegmenter struct {
 	richExport bool
 	// seg splits each block; nil is the conservative built-in set.
 	seg *segmentation.Segmenter
+	// splitMarkers lets a list marker that opens a block end a sentence of
+	// its own (ParseOptions.SplitListMarkers).
+	splitMarkers bool
 }
 
 func (s sentenceSegmenter) Parse(content []byte) ([]Segment, error) {
@@ -32,7 +35,7 @@ func (s sentenceSegmenter) Parse(content []byte) ([]Segment, error) {
 	if err != nil {
 		return nil, err
 	}
-	plans, err := sentencePlans(segmenterOr(s.seg), blocks)
+	plans, err := s.plans(blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -67,13 +70,16 @@ func (s sentenceSegmenter) Reconstruct(original []byte, translations map[string]
 	if err != nil {
 		return nil, err
 	}
-	plans, err := sentencePlans(segmenterOr(s.seg), blocks)
+	plans, err := s.plans(blocks)
 	if err != nil {
 		return nil, err
 	}
 	merged := make(map[string]string, len(translations))
 	for k, v := range translations {
 		merged[k] = v
+	}
+	if w, ok := s.inner.(blockWriter); ok && hasCrossKey(translations) {
+		return s.reconstructCross(original, translations, merged, blocks, plans, w)
 	}
 	joined := map[string][]sentencePiece{}
 	ranges := numberedRanges(translations)
@@ -85,48 +91,9 @@ func (s sentenceSegmenter) Reconstruct(original []byte, translations map[string]
 		if _, whole := translations[b.Key]; whole {
 			continue
 		}
-		rich := s.richExport && b.RichText != ""
-		gaps := plan.plainGaps
-		if rich {
-			gaps = plan.richGaps
-		}
-		pieces := []sentencePiece{{text: gaps[0]}}
-		translated := false
-		// A joined run of sentences is written over them and the gaps
-		// between them; its chips are numbered as plan.run numbers them.
-		runs := runsByStart(ranges[b.Key], len(plan.parts))
-		for i := 0; i < len(plan.parts); i++ {
-			if r, ok := runs[i]; ok {
-				t := translations[r.key]
-				delete(merged, r.key)
-				if rich {
-					_, runRich := plan.joinParts(r.i, r.j)
-					_, base := renumberChipIDs(runRich)
-					t = shiftChipIDs(t, base)
-				}
-				translated = true
-				pieces = append(pieces, sentencePiece{text: t, translated: true}, sentencePiece{text: gaps[r.j+1]})
-				i = r.j
-				continue
-			}
-			part := plan.parts[i]
-			key := sentenceKey(b.Key, i)
-			piece := sentencePiece{}
-			if t, ok := translations[key]; ok {
-				translated = true
-				delete(merged, key)
-				if rich {
-					t = shiftChipIDs(t, part.idBase)
-				}
-				piece = sentencePiece{text: t, translated: true}
-			} else if rich && part.sourceRich != "" {
-				piece.text = part.sourceRich
-			} else {
-				piece.text = part.text
-			}
-			pieces = append(pieces, piece, sentencePiece{text: gaps[i+1]})
-		}
-		if translated {
+		w := s.blockWriting(b, plan, true, translations, merged, ranges[b.Key])
+		pieces := []sentencePiece{{text: w.gaps[0]}}
+		if pieces, translated := w.sentences(pieces, 0, len(plan.parts)-1); translated {
 			joined[b.Key] = pieces
 		}
 	}
@@ -163,11 +130,96 @@ type pieceJoiner interface {
 
 func hasSentenceKey(translations map[string]string) bool {
 	for k := range translations {
-		if strings.Contains(k, "#") {
+		if strings.Contains(k, "#") || strings.Contains(k, crossRangeSep) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasCrossKey(translations map[string]string) bool {
+	for k := range translations {
+		if _, _, ok := splitCrossRangeKey(k); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// blockWriting is one block of a file on export, split into sentences.
+type blockWriting struct {
+	plan         sentencePlan
+	rich         bool // the block's pieces are written with their chips
+	keyOf        func(i int) string
+	gaps         []string
+	translations map[string]string
+	merged       map[string]string // the keys it writes are deleted from it
+	runs         map[int]keyedRun
+	// chipOffset is added to every chip id the block writes: the chips of
+	// the blocks before it when a join writes it into an earlier block.
+	chipOffset int
+}
+
+func (s sentenceSegmenter) blockWriting(b Segment, plan sentencePlan, split bool, translations, merged map[string]string, ranges []keyedRun) blockWriting {
+	w := blockWriting{
+		plan: plan, rich: s.richExport && b.RichText != "",
+		keyOf:        func(int) string { return b.Key },
+		translations: translations, merged: merged,
+		runs: runsByStart(ranges, len(plan.parts)),
+	}
+	if split {
+		w.keyOf = func(i int) string { return sentenceKey(b.Key, i) }
+	}
+	w.gaps = plan.plainGaps
+	if w.rich {
+		w.gaps = plan.richGaps
+	}
+	return w
+}
+
+// gap is the text before sentence i (after the last one for i == len(parts)).
+func (w blockWriting) gap(i int) string {
+	return shiftChipIDs(w.gaps[i], w.chipOffset)
+}
+
+// sentences appends sentences from..to of the block to pieces, each
+// translated or as in the source and followed by the text after it. A joined
+// run of sentences inside from..to is written over them and the gaps between
+// them; its chips are numbered as plan.run numbers them. translated reports
+// whether any sentence had a translation.
+func (w blockWriting) sentences(pieces []sentencePiece, from, to int) (_ []sentencePiece, translated bool) {
+	for i := from; i <= to; i++ {
+		if r, ok := w.runs[i]; ok && r.j <= to {
+			t := w.translations[r.key]
+			delete(w.merged, r.key)
+			if w.rich {
+				_, runRich := w.plan.joinParts(r.i, r.j)
+				_, base := renumberChipIDs(runRich)
+				t = shiftChipIDs(t, base+w.chipOffset)
+			}
+			translated = true
+			pieces = append(pieces, sentencePiece{text: t, translated: true}, sentencePiece{text: w.gap(r.j + 1)})
+			i = r.j
+			continue
+		}
+		part := w.plan.parts[i]
+		key := w.keyOf(i)
+		piece := sentencePiece{}
+		if t, ok := w.translations[key]; ok {
+			translated = true
+			delete(w.merged, key)
+			if w.rich {
+				t = shiftChipIDs(t, part.idBase+w.chipOffset)
+			}
+			piece = sentencePiece{text: t, translated: true}
+		} else if w.rich && part.sourceRich != "" {
+			piece.text = shiftChipIDs(part.sourceRich, w.chipOffset)
+		} else {
+			piece.text = part.text
+		}
+		pieces = append(pieces, piece, sentencePiece{text: w.gap(i + 1)})
+	}
+	return pieces, translated
 }
 
 func sentenceKey(blockKey string, i int) string {
@@ -192,6 +244,45 @@ type sentencePart struct {
 	idBase int
 }
 
+// plans is sentencePlans with s's segmenter and marker choice.
+func (s sentenceSegmenter) plans(blocks []Segment) (map[string]sentencePlan, error) {
+	split := segmenterOr(s.seg).Split
+	if !s.splitMarkers {
+		split = keepLeadingMarker(split)
+	}
+	return sentencePlans(split, blocks)
+}
+
+// leadingMarker is a list marker alone: a number, a letter or a roman
+// numeral up to 39 (one case) with "." or ")", a bullet, or Markdown heading
+// hashes. Roman numerals stop at 39 so a one-word sentence of numeral letters
+// ("MIX.", "CIVIL.") still ends where it ends.
+var leadingMarker = regexp.MustCompile(`^(?:\(?(?:\d{1,4}|[A-Za-z]|` + romanUpTo39("i", "v", "x") + `|` + romanUpTo39("I", "V", "X") + `)[.)]|[-*+•]|#{1,6})$`)
+
+// romanUpTo39 matches the roman numerals 1 to 39 written with the given
+// one, five and ten letters, never the empty string.
+func romanUpTo39(i, v, x string) string {
+	units := `(?:` + i + x + `|` + i + v + `|` + v + i + `{0,3}|` + i + `{1,3})`
+	return `(?:` + x + `{0,3}` + units + `|` + x + `{1,3})`
+}
+
+// IsLeadingListMarker reports text that is only a list marker ("1.", "a)",
+// "iv.", "-", "##"), so the sentence it opens keeps it.
+func IsLeadingListMarker(text string) bool {
+	return leadingMarker.MatchString(strings.TrimSpace(text))
+}
+
+// keepLeadingMarker wraps split so no sentence ends right after a list marker
+// that opens the text ("1." in "1. First step."): the marker stays with the
+// sentence it introduces.
+func keepLeadingMarker(split splitFunc) splitFunc {
+	return func(text string, canBreak func(int) bool) ([]segmentation.TextRange, error) {
+		return split(text, func(p int) bool {
+			return canBreak(p) && !IsLeadingListMarker(text[:p])
+		})
+	}
+}
+
 // sentencePlans returns the plan of every block that splits into two or more
 // sentences, by block key. Parse and Reconstruct both call it on a parse of
 // the same file, so they agree on every key.
@@ -200,7 +291,7 @@ type sentencePart struct {
 // not line up with its chips, a sentence or the space between two would hold
 // half of an inline element, or a sentence key would clash with a key the
 // file already has. No sentence ends inside "{…}".
-func sentencePlans(seg *segmentation.Segmenter, blocks []Segment) (map[string]sentencePlan, error) {
+func sentencePlans(split splitFunc, blocks []Segment) (map[string]sentencePlan, error) {
 	keys := make(map[string]bool, len(blocks))
 	for _, b := range blocks {
 		keys[b.Key] = true
@@ -210,7 +301,7 @@ func sentencePlans(seg *segmentation.Segmenter, blocks []Segment) (map[string]se
 		if b.Key == "" || b.Target != "" || b.TargetRichText != "" {
 			continue
 		}
-		plan, ok, err := planSentences(seg.Split, b.Text, b.RichText)
+		plan, ok, err := planSentences(split, b.Text, b.RichText)
 		if err != nil {
 			return nil, err
 		}
@@ -232,11 +323,22 @@ func sentencePlans(seg *segmentation.Segmenter, blocks []Segment) (map[string]se
 }
 
 // richToken matches the chips a rich text holds: a <g …> opener, its </g>
-// closer, and a self-closing <x …/>. Attribute values are XML-escaped, so a
-// tag never contains a raw '>'.
-var richToken = regexp.MustCompile(`<g(?:\s[^>]*)?>|</g>|<x(?:\s[^>]*)?/>`)
+// closer, a self-closing <x …/>, and an empty <x …></x>, the form the XLIFF
+// 1.2 parser stores an <x/> in. Attribute values are XML-escaped, so a tag
+// never contains a raw '>'.
+var richToken = regexp.MustCompile(`<g(?:\s[^>]*)?>|</g>|<x(?:\s[^>]*)?/>|<x(?:\s[^>]*)?></x>`)
 
 var lineBreakChip = regexp.MustCompile(`\sctype="lb"`)
+
+// lineBreakText is the plain text a chip stands for, as the parsers write it:
+// "\n" for a self-closing line-break chip, nothing for any other chip. The
+// XLIFF 1.2 parser writes nothing for its <x ctype="lb"></x>.
+func lineBreakText(tag string) string {
+	if strings.HasSuffix(tag, "/>") && lineBreakChip.MatchString(tag) {
+		return "\n"
+	}
+	return ""
+}
 
 // braceFree reports, for a break at byte p of text, whether no "{" is open
 // there: an ICU plural or select, or a placeholder, is never cut in half.
@@ -283,7 +385,7 @@ func planSentences(split splitFunc, text, rich string) (sentencePlan, bool, erro
 	}
 
 	// The plain text of rich, byte by byte, with where each byte sits in rich
-	// and how many <g> are open there. A line-break chip reads as "\n", as the
+	// and how many <g> are open there. A chip reads as lineBreakText, as the
 	// parsers write it in the plain text.
 	var view strings.Builder
 	var start, end, depth []int
@@ -308,7 +410,7 @@ func planSentences(split splitFunc, text, rich string) (sentencePlan, bool, erro
 			}
 		case strings.HasPrefix(tag, "<g"):
 			open++
-		case lineBreakChip.MatchString(tag):
+		case lineBreakText(tag) != "":
 			add('\n', m[0], m[1])
 		}
 		pos = m[1]

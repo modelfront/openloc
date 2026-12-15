@@ -2,6 +2,7 @@ import { request } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 import { SEED_ORG_SLUG } from "./seed-identity";
+import { warmUpFirstPage } from "./warm-up";
 
 // Auth reuse. Log in once as the seed owner and persist a Playwright
 // storageState (the tenant-scoped JWT in localStorage, plus the auth cookies).
@@ -47,6 +48,16 @@ export default async function globalSetup() {
     if (!sel.ok()) throw new Error(`global-setup org select failed: ${sel.status()}`);
     token = (await sel.json()).token;
   }
+  // Event themes switch on by themselves on their days (Halloween, New year,
+  // …); off for the seed owner, so a run gives the same colors and wordmark
+  // on any date. appearance.spec turns themes on explicitly where it tests them.
+  const auth = { Authorization: `Bearer ${token}` };
+  const current = await ctx.get("/api/appearance", { headers: auth });
+  if (!current.ok()) throw new Error(`global-setup appearance read failed: ${current.status()}`);
+  const appearance = (await current.json()).data;
+  const off = await ctx.put("/api/appearance", { headers: auth, data: { ...appearance, event_auto: false } });
+  if (!off.ok()) throw new Error(`global-setup appearance save failed: ${off.status()}`);
+
   // Capture the auth COOKIES the server set during dev-login + org-select.
   // Some flows —
   // e.g. the TMX export download — authenticate by cookie, not the localStorage
@@ -59,4 +70,6 @@ export default async function globalSetup() {
   state.origins = [{ origin, localStorage: [{ name: "token", value: token }] }];
   mkdirSync(path.dirname(STORAGE_STATE), { recursive: true });
   writeFileSync(STORAGE_STATE, JSON.stringify(state));
+
+  await warmUpFirstPage(BASE, STORAGE_STATE);
 }

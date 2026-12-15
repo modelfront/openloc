@@ -53,8 +53,17 @@ type Palette struct {
 	Mode string `json:"mode"`
 	// Builtin is omitted for customs so stored custom palettes carry no
 	// builtin key.
-	Builtin bool              `json:"builtin,omitempty"`
-	Anchors map[string]string `json:"anchors"`
+	Builtin bool `json:"builtin,omitempty"`
+	// Event marks a built-in event theme (Halloween, New year, …). It is not
+	// a light or dark palette: picked on its own, it shows in place of both,
+	// in its Mode. Only built-ins are events.
+	Event bool `json:"event,omitempty"`
+	// EventFrom and EventTo ("MM-DD", both days included) are when an event
+	// theme switches on by itself; EventTo before EventFrom runs over the new
+	// year. Built-in only, so never stored or sent.
+	EventFrom string            `json:"-"`
+	EventTo   string            `json:"-"`
+	Anchors   map[string]string `json:"anchors"`
 }
 
 // BuiltinPalettes ships with the app and cannot be edited or deleted. The
@@ -102,6 +111,36 @@ var BuiltinPalettes = []Palette{
 			"text": "#f3f4f6", "muted": "#9ca3af", "accent": "#3b82f6",
 		},
 	},
+	// Event themes. Each also swaps the app's wordmark for its own version
+	// (web/src/components/layout/wordmark-themes.tsx, keyed by id).
+	{
+		// Desert sand with a terracotta accent.
+		// Launch day.
+		ID: "eltiemeso", Name: "el Tiemeso", Mode: "light", Builtin: true, Event: true,
+		EventFrom: "10-19", EventTo: "10-19",
+		Anchors: map[string]string{
+			"bg": "#fbf5ea", "surface": "#f5ead8", "elevated": "#ebdbc1", "border": "#dcc5a3",
+			"text": "#2a1d12", "muted": "#84694f", "accent": "#c2410c",
+		},
+	},
+	{
+		// A snowy night: midnight blue with an ice-blue accent.
+		ID: "new-year", Name: "New year", Mode: "dark", Builtin: true, Event: true,
+		EventFrom: "12-25", EventTo: "01-02",
+		Anchors: map[string]string{
+			"bg": "#070b1a", "surface": "#0f1631", "elevated": "#1a2343", "border": "#2a3560",
+			"text": "#f1f4fb", "muted": "#9aa6c6", "accent": "#7cc4f5",
+		},
+	},
+	{
+		// Night purple with a pumpkin-orange accent.
+		ID: "halloween", Name: "Halloween", Mode: "dark", Builtin: true, Event: true,
+		EventFrom: "10-29", EventTo: "10-31",
+		Anchors: map[string]string{
+			"bg": "#0c0910", "surface": "#17111e", "elevated": "#241a2f", "border": "#372942",
+			"text": "#f7efe6", "muted": "#a999b5", "accent": "#f97316",
+		},
+	},
 }
 
 // BuiltinByID returns the built-in with this id, or false. Used to stop a
@@ -114,6 +153,56 @@ func BuiltinByID(id string) (Palette, bool) {
 		}
 	}
 	return Palette{}, false
+}
+
+// ValidateModePalette checks that id can be the user's palette for mode: a
+// built-in or one of their customs, in that mode, and not an event theme.
+// Returns a user-facing message.
+func ValidateModePalette(id, mode string, customs []Palette) error {
+	if p, ok := BuiltinByID(id); ok {
+		if p.Event {
+			return fmt.Errorf("%q is an event theme, so it cannot be the %s palette", id, mode)
+		}
+		if p.Mode != mode {
+			return fmt.Errorf("%q is a %s palette, so it cannot be the %s one", id, p.Mode, mode)
+		}
+		return nil
+	}
+	for _, c := range customs {
+		if c.ID == id {
+			if c.Mode != mode {
+				return fmt.Errorf("%q is a %s palette, so it cannot be the %s one", id, c.Mode, mode)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("no palette %q — create it first, or pick a built-in", id)
+}
+
+// ValidateEventPalette checks that id is an event theme, or empty for none.
+func ValidateEventPalette(id string) error {
+	if id == "" {
+		return nil
+	}
+	if p, ok := BuiltinByID(id); ok && p.Event {
+		return nil
+	}
+	return fmt.Errorf("%q is not an event theme", id)
+}
+
+var eventAutoOffRe = regexp.MustCompile(`^([a-z0-9-]+):(\d{4})$`)
+
+// ValidateEventAutoOff checks the one turned-off occurrence of an automatic
+// event theme: "<event theme id>:<year it starts>", or empty for none.
+func ValidateEventAutoOff(v string) error {
+	if v == "" {
+		return nil
+	}
+	m := eventAutoOffRe.FindStringSubmatch(v)
+	if m == nil || ValidateEventPalette(m[1]) != nil {
+		return fmt.Errorf("event_auto_off must be '<event theme id>:<year>'")
+	}
+	return nil
 }
 
 // ValidatePalette checks one palette in isolation. Shared by the HTTP handler
@@ -157,9 +246,11 @@ func ValidateCustomPalettes(customs []Palette) error {
 	seen := map[string]bool{}
 	for i := range customs {
 		p := &customs[i]
-		// Customs are never builtin, whatever the caller claimed — otherwise a
-		// client could mark its own palette undeletable.
+		// Customs are never builtin or events, whatever the caller claimed —
+		// otherwise a client could mark its own palette undeletable.
 		p.Builtin = false
+		p.Event = false
+		p.EventFrom, p.EventTo = "", ""
 		if err := ValidatePalette(p); err != nil {
 			return err
 		}

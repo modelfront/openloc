@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // scopePropagateFixture: four German files with "Save" in each. A, B and C
@@ -33,7 +34,7 @@ func newScopePropagateFixture(t *testing.T) *scopePropagateFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &scopePropagateFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool),
+	f := &scopePropagateFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool),
 		jobs: map[string]db.Job{}, save: map[string]db.Translation{}}
 	f.userID, f.tenant = testutil.RegisterUser(t, q, "scope-propagate")
 	f.linguist = testutil.SeedUserWithRole(t, q, f.tenant, "scope-prop-ling@test.com", "pw", "linguist")

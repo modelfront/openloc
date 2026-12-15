@@ -12,6 +12,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // An organization being deleted is gone for its members at once: it is not
@@ -23,7 +24,7 @@ func TestIntegrationDeleteTenant_ClosedOrgIsHidden(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantID, ownerID := seedOrg(t, pool, q, "closing", 0, 0, 0)
 	live := testutil.SeedTenant(t, q, "Live Org")
 	testutil.SeedMembership(t, q, ownerID, live.ID, "owner")
@@ -56,7 +57,7 @@ func TestIntegrationDeleteTenant_ClosedOrgIsHidden(t *testing.T) {
 
 	// An operator viewing the org keeps the impersonation flag, so the app
 	// still shows the way back.
-	impToken, err := auth.GenerateImpersonationToken(ownerID, tenantID, "owner", testutil.TestJWTSecret, time.Hour)
+	impToken, err := auth.GenerateImpersonationToken(auth.Session{}, ownerID, tenantID, "owner", testutil.TestJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

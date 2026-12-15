@@ -31,6 +31,7 @@ function prompt(overrides: Partial<AIPromptWithAdditions> = {}): AIPromptWithAdd
     is_default: false,
     language_additions: [],
     segment_context: [],
+    document_context: 'none', neighbor_count: 2, tm_match_limit: 1,
     ...overrides,
   }
 }

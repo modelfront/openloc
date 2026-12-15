@@ -27,7 +27,7 @@ const inspection: XLSXInspection = {
 }
 
 const choice = (patch: Partial<SheetChoice>): SheetChoice => ({
-  name: 'Products', header_row: true, columns: ['B'], target_columns: [], included: true, ...patch,
+  name: 'Products', header_row: true, columns: ['B'], target_columns: [], context_column: '', limit_column: '', included: true, ...patch,
 })
 
 describe('columnNumber', () => {
@@ -62,8 +62,8 @@ describe('sheetChoices', () => {
   it('offers every suggested sheet in workbook order, the chosen ones included', () => {
     const stored = { sheets: [{ name: 'Notes', header_row: true }] }
     expect(sheetChoices(inspection, stored)).toEqual([
-      { name: 'Products', header_row: true, columns: ['B'], target_columns: [], included: false },
-      { name: 'Notes', header_row: true, columns: [], target_columns: [], included: true },
+      { name: 'Products', header_row: true, columns: ['B'], target_columns: [], context_column: '', limit_column: '', included: false },
+      { name: 'Notes', header_row: true, columns: [], target_columns: [], context_column: '', limit_column: '', included: true },
     ])
   })
 
@@ -132,5 +132,54 @@ describe('isXLSXFile', () => {
   it('goes by the extension', () => {
     expect(isXLSXFile(new File([''], 'Catalog.XLSX'))).toBe(true)
     expect(isXLSXFile(new File([''], 'catalog.xls'))).toBe(false)
+  })
+})
+
+describe('context column', () => {
+  it('is read from the stored layout and written back only when chosen', () => {
+    const stored = { sheets: [{ name: 'Products', header_row: true, columns: ['B'], context_column: 'C' }] }
+    expect(sheetChoices(inspection, stored)[0].context_column).toBe('C')
+    expect(choicesToLayout([choice({ context_column: 'C' }), choice({ name: 'Notes' })]).sheets).toEqual([
+      { name: 'Products', header_row: true, columns: ['B'], context_column: 'C' },
+      { name: 'Notes', header_row: true, columns: ['B'] },
+    ])
+  })
+
+  it('shows in the summary', () => {
+    expect(sheetSummary(choice({ context_column: 'C' }), 4)).toBe('Column B · context in C')
+    expect(sheetSummary(choice({ columns: [], context_column: 'C' }), 4)).toBe('Whole sheet · context in C')
+  })
+
+  it('may not be a column to translate', () => {
+    expect(layoutProblem([choice({ context_column: 'C' })])).toBeNull()
+    expect(layoutProblem([choice({ context_column: 'B' })])).toBe('Sheet Products: Column B is both translated and context. Choose one.')
+  })
+})
+
+describe('character limit column', () => {
+  it('is read from the stored layout and written back only when chosen', () => {
+    const stored = { sheets: [{ name: 'Products', header_row: true, columns: ['B'], limit_column: 'D' }] }
+    expect(sheetChoices(inspection, stored)[0].limit_column).toBe('D')
+    expect(choicesToLayout([choice({ context_column: 'C', limit_column: 'D' }), choice({ name: 'Notes' })]).sheets).toEqual([
+      { name: 'Products', header_row: true, columns: ['B'], context_column: 'C', limit_column: 'D' },
+      { name: 'Notes', header_row: true, columns: ['B'] },
+    ])
+  })
+
+  it('shows in the summary, after the context column', () => {
+    expect(sheetSummary(choice({ limit_column: 'D' }), 4)).toBe('Column B · limit in D')
+    expect(sheetSummary(choice({ context_column: 'C', limit_column: 'D' }), 4)).toBe('Column B · context in C · limit in D')
+    expect(sheetSummary(choice({ columns: [], limit_column: 'D' }), 4)).toBe('Whole sheet · limit in D')
+    expect(sheetSummary(choice({ columns: ['A', 'B', 'C', 'D'], limit_column: 'E' }), 4)).toBe('All columns · limit in E')
+  })
+
+  it('may not be a column to translate or the context column', () => {
+    expect(layoutProblem([choice({ context_column: 'C', limit_column: 'D' })])).toBeNull()
+    expect(layoutProblem([choice({ limit_column: 'B' })])).toBe('Sheet Products: Column B is both translated and the character limit. Choose one.')
+    expect(layoutProblem([choice({ context_column: 'C', limit_column: 'C' })]))
+      .toBe('Sheet Products: Column C is both context and the character limit. Choose one.')
+    // The context problem comes first.
+    expect(layoutProblem([choice({ context_column: 'B', limit_column: 'B' })]))
+      .toBe('Sheet Products: Column B is both translated and context. Choose one.')
   })
 })

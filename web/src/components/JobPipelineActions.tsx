@@ -3,16 +3,18 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2Icon } from 'lucide-react'
 
-import { advanceJobStep, completeJob, getMe, type Job } from '../api'
+import { advanceJobStep, completeJob, getMe, saveJobToTM, type Job } from '../api'
 import { useJobPipelineActions } from '../hooks/useJobPipelineActions'
+import { useProjectMTRouter } from '../hooks/useProjectMTRouter'
 import { useClearJobTranslations } from '../hooks/useClearTranslations'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import { queryKeys } from '../lib/query-keys'
 import { invalidateJobContext, invalidateProjectStatus, invalidateTMContext } from '../lib/query-invalidation'
-import { isManagerRole } from '../lib/roles'
-import { isPipelineRunning, jobInClearWindow } from '../lib/project-logic'
+import { editorRole, isManagerRole, isCustomerRole, isVendorOrg } from '../lib/roles'
+import { isPipelineRunning, jobInClearWindow, jobInFirstStep } from '../lib/project-logic'
 import { finalStepSentence } from '../lib/completion-copy'
 import { Button } from './ui/button'
+import { LanguageCode } from './ui/language-code'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,6 +24,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import ClearTranslationsDialog from './ClearTranslationsDialog'
 import ConfirmDialog from './ConfirmDialog'
+import SaveToTMDialog from './SaveToTMDialog'
 
 // One row of the Pre-translate menu. Both rows carry the same three concerns
 // (label, description, running state); writing them inline twice is what lets
@@ -60,7 +63,7 @@ interface Props {
   // Override for "first workflow step" gating. CATEditor computes this from
   // its loaded steps list + current task and passes the answer in. When
   // omitted, we derive from `job.workflow_step`: first step ⇔ no workflow OR
-  // the step has step_order 0.
+  // the step is the job's own first step (`is_first_step`).
   inFirstStep?: boolean
   // Override for the Clear gate (`jobInClearWindow` from the job when unset):
   // the CAT editor passes its current task's answer.
@@ -97,6 +100,8 @@ export const NOTHING_TO_CLEAR_REASON = 'Nothing to clear. Every segment is empty
 //     is a QE+APE step (workflow_step.is_ai_step). The step
 //     normally auto-runs when the step starts; this button lets
 //     a manager re-run it (e.g. after fixing MT output or the engine key).
+//   - Apply MT and Clear: never for a vendor org's member, whom the server
+//     refuses both.
 //   - Clear: anyone who may edit the task (the server lets managers and the
 //     assigned linguist clear), up to the workflow's first human or hybrid step
 //     (automated steps before it don't count). With nothing to clear it
@@ -104,6 +109,8 @@ export const NOTHING_TO_CLEAR_REASON = 'Nothing to clear. Every segment is empty
 //   - Apply TM / Apply MT, Re-run AI step and Clear write translations, so
 //     they are hidden while the task cannot be edited (`canEdit`) and while
 //     the job is failed — the CAT editor's task controls own Re-run then.
+//   - A job of an archived project shows none of them, nor Complete or
+//     Save to TM: the project is read-only until it is unarchived.
 // Every other button is disabled while any action is in flight or a pipeline
 // task is queued/running on the job — prevents stacking concurrent runs.
 export function JobPipelineActions({
@@ -120,9 +127,18 @@ export function JobPipelineActions({
   const clearMut = useClearJobTranslations({ jobId: job.id, projectId })
   const [clearDialogOpen, setClearDialogOpen] = useState(false)
   const [completeDialogOpen, setCompleteDialogOpen] = useState(false)
+  const [saveToTMOpen, setSaveToTMOpen] = useState(false)
   const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
-  const isManager = isManagerRole(me?.role)
+  const isManager = isManagerRole(editorRole(me))
+  // A vendor's member works the client's job without machine translation or
+  // the job-wide Clear: the server refuses both to them.
+  const vendorMember = isVendorOrg(me)
+  // A customer corrects their own portal request by hand: Apply TM/MT is
+  // closed to them on the server.
+  const customer = isCustomerRole(editorRole(me))
   const queryClient = useQueryClient()
+  // A vendor's member is never offered Apply MT, so the settings are not read.
+  const mtRouter = useProjectMTRouter(projectId, me !== undefined && !vendorMember)
 
   // Per-job Complete button, same flow as the CAT editor's "Complete final
   // step ✓": advance the current workflow step; if the
@@ -154,12 +170,13 @@ export function JobPipelineActions({
     },
   })
 
-  const computedInFirstStep =
-    inFirstStep ?? (!job.workflow_step || job.workflow_step.step_order === 0)
+  const computedInFirstStep = inFirstStep ?? jobInFirstStep(job)
 
   const pipelineRunning = isPipelineRunning(job)
   const counts = job.counts
-  const writable = canEdit && job.pipeline_status !== 'failed'
+  // A job of an archived project is read-only: nothing here writes to it.
+  const archived = !!job.project_archived
+  const writable = canEdit && !archived && job.pipeline_status !== 'failed'
 
   // Stop renders alone while a run is live (the Apply/Clear/Complete gates
   // all go dark then), so it must count towards the early return below.
@@ -170,11 +187,11 @@ export function JobPipelineActions({
   // pre-translation source?"), so they're one menu rather than two buttons —
   // the CAT editor toolbar and the project bulk bar both ran out of horizontal
   // room otherwise.
-  const showPretranslate = writable && computedInFirstStep
+  const showPretranslate = writable && computedInFirstStep && !customer
   // Manager re-run of the active QE+APE step. Backend re-checks the
   // engine + role and 400s if the step isn't a connected QE+APE step.
   const showRunAIStep = writable && isManager && job.workflow_step?.is_ai_step === true && !pipelineRunning
-  const showClear = writable && (inClearWindow ?? jobInClearWindow(job))
+  const showClear = writable && !vendorMember && (inClearWindow ?? jobInClearWindow(job))
   // Same predicate as the clear itself: a row with text that is not locked.
   const nothingToClear = counts.clearable_all === 0
   // Complete button shows whenever the job has an active workflow
@@ -188,6 +205,7 @@ export function JobPipelineActions({
     job.workflow_step.is_last_step === true
   const showComplete =
     !hideComplete &&
+    !archived &&
     job.workflow_step != null &&
     job.pipeline_status !== 'completed' &&
     !pipelineRunning
@@ -198,7 +216,11 @@ export function JobPipelineActions({
     all: counts.clearable_all,
   }
 
-  if (!showStop && !showPretranslate && !showRunAIStep && !showClear && !showComplete) return null
+  // Managers save the job to the write TMs in any step; it never touches the
+  // workflow, so it stays available on a completed job.
+  const showSaveToTM = isManager && !archived && !pipelineRunning
+
+  if (!showStop && !showPretranslate && !showRunAIStep && !showClear && !showComplete && !showSaveToTM) return null
 
   const advancing = advanceMut.isPending || completeJobMut.isPending
   const disabled = isAnyApplying || pipelineRunning || clearMut.isPending || advancing
@@ -275,7 +297,7 @@ export function JobPipelineActions({
                 disabled={triggerDisabled}
                 variant="outline"
                 size={size}
-                title="Fill this job from translation memory or machine translation"
+                tooltip="Fill this job from translation memory or machine translation"
                 data-testid="pretranslate-btn"
               >
                 {/* Bare icon: Button's size variant sets both the gap and the
@@ -299,14 +321,18 @@ export function JobPipelineActions({
               onClick={wrap(() => applyTM.mutate())}
               testId="apply-tm-btn"
             />
-            <PretranslateItem
-              label="Apply MT"
-              description="Translate empty segments with the configured MT engine (skips TM lookup)"
-              running={mtRunning}
-              disabled={disabled}
-              onClick={wrap(() => applyMT.mutate())}
-              testId="apply-mt-btn"
-            />
+            {!vendorMember && (
+              <PretranslateItem
+                label="Apply MT"
+                description={mtRouter.noRouter
+                  ? mtRouter.noRouterMessage
+                  : `Translate empty segments with ${mtRouter.using} (skips TM lookup)`}
+                running={mtRunning}
+                disabled={disabled || mtRouter.noRouter}
+                onClick={wrap(() => applyMT.mutate())}
+                testId="apply-mt-btn"
+              />
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -338,6 +364,26 @@ export function JobPipelineActions({
           </TooltipContent>
         </Tooltip>
       ))}
+      {showSaveToTM && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                onClick={wrap(() => setSaveToTMOpen(true))}
+                disabled={disabled}
+                variant="outline"
+                size={size}
+                data-testid="save-to-tm-btn"
+              />
+            }
+          >
+            Save to TM
+          </TooltipTrigger>
+          <TooltipContent>
+            Save this job's approved segments to translation memory without completing the step
+          </TooltipContent>
+        </Tooltip>
+      )}
       {showComplete && (
         <Tooltip>
           <TooltipTrigger
@@ -368,6 +414,15 @@ export function JobPipelineActions({
         counts={clearCounts}
         onConfirm={(scope) => clearMut.mutate(scope)}
       />
+      {showSaveToTM && (
+        <SaveToTMDialog
+          open={saveToTMOpen}
+          onOpenChange={setSaveToTMOpen}
+          projectId={projectId}
+          subject={<>{job.file_name} → <LanguageCode code={job.target_language} /></>}
+          save={opts => saveJobToTM(job.id, opts)}
+        />
+      )}
       <ConfirmDialog
         open={completeDialogOpen}
         onOpenChange={setCompleteDialogOpen}

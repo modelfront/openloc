@@ -24,7 +24,8 @@ import (
 
 // mayHandle reports whether a member with actorRole may invite someone as
 // inviteRole, or see, revoke or resend an invite for it. Nobody handles a role
-// above their own, and project managers handle only linguist invites.
+// above their own, project managers handle only linguist invites, and only
+// owners and admins invite customers (portal users).
 func mayHandle(actorRole, inviteRole string) bool {
 	switch actorRole {
 	case auth.RoleOwner, auth.RoleAdmin:
@@ -46,6 +47,19 @@ type RuleError struct {
 
 func (e RuleError) Error() string { return e.Msg }
 
+// CustomerMember is a member invite for someone who is a customer of the
+// organization already: adding them to the team is a role change, not an
+// invite. Callers that can change roles do so; to the others it reads as the
+// RuleError it wraps.
+type CustomerMember struct {
+	RuleError
+	UserID int64
+	// Role is the team role asked for.
+	Role string
+}
+
+func (e CustomerMember) Unwrap() error { return e.RuleError }
+
 // View is an invite as API callers see it. It never carries the token: only
 // the invite email does, so holding a token proves that someone reads the
 // invited mailbox.
@@ -65,7 +79,7 @@ type View struct {
 
 func viewOf(inv db.Invite) View {
 	return View{
-		ID: inv.ID, TenantID: inv.TenantID, Email: inv.Email, Role: inv.Role,
+		ID: inv.ID, TenantID: inv.TenantID, Email: inv.Email, Role: auth.NormalizeRole(inv.Role),
 		Kind: inv.Kind, VendorOrgName: inv.VendorOrgName, InvitedBy: inv.InvitedBy,
 		AcceptedAt: inv.AcceptedAt, ExpiresAt: inv.ExpiresAt, CreatedAt: inv.CreatedAt,
 	}
@@ -126,6 +140,7 @@ func CheckCreate(ctx context.Context, q db.Querier, actor auth.MemberActor, in N
 	if in.Role == "" {
 		in.Role = auth.RoleLinguist
 	}
+	in.Role = auth.NormalizeRole(in.Role)
 	return in, checkMemberRole(actor.Role, tenant.Kind, in.Role)
 }
 
@@ -143,8 +158,8 @@ func checkMemberRole(callerRole, tenantKind, role string) error {
 		if role != auth.RoleProjectManager && role != auth.RoleLinguist {
 			return RuleError{Status: http.StatusBadRequest, Msg: "in a vendor organization, role must be 'project_manager' or 'linguist'"}
 		}
-	} else if role != auth.RoleAdmin && role != auth.RoleProjectManager && role != auth.RoleLinguist {
-		return RuleError{Status: http.StatusBadRequest, Msg: "role must be 'admin', 'project_manager', or 'linguist'"}
+	} else if role != auth.RoleAdmin && role != auth.RoleProjectManager && role != auth.RoleLinguist && role != auth.RoleCustomer {
+		return RuleError{Status: http.StatusBadRequest, Msg: "role must be 'admin', 'project_manager', 'linguist', or 'customer'"}
 	}
 	if !mayHandle(callerRole, role) {
 		msg := "your role can't invite someone as " + role
@@ -190,7 +205,7 @@ func (s *Service) Create(ctx context.Context, actor auth.MemberActor, in NewInvi
 	if err != nil {
 		return View{}, err
 	}
-	email, role := in.Email, in.Role
+	email, role := in.Email, auth.StoredRole(in.Role)
 	tenantID := actor.TenantID
 
 	_, err = s.q.GetPendingInviteByEmailAndTenant(ctx, db.GetPendingInviteByEmailAndTenantParams{Email: email, TenantID: tenantID})
@@ -204,9 +219,19 @@ func (s *Service) Create(ctx context.Context, actor auth.MemberActor, in NewInvi
 	existing, err := s.q.GetUserByEmail(ctx, email)
 	switch {
 	case err == nil:
-		_, mErr := s.q.GetMembership(ctx, db.GetMembershipParams{UserID: existing.ID, TenantID: tenantID})
+		m, mErr := s.q.GetMembership(ctx, db.GetMembershipParams{UserID: existing.ID, TenantID: tenantID})
 		if mErr == nil {
-			return View{}, RuleError{Status: http.StatusConflict, Msg: "user is already a member of this organization"}
+			if auth.NormalizeRole(m.Role) == auth.RoleCustomer && in.VendorOrgName == nil && in.Role != auth.RoleCustomer {
+				return View{}, CustomerMember{
+					RuleError: RuleError{Status: http.StatusConflict, Msg: "this person is a customer of this organization: change their role to add them to the team"},
+					UserID:    existing.ID,
+					Role:      in.Role,
+				}
+			}
+			if auth.NormalizeRole(m.Role) == auth.RoleCustomer {
+				return View{}, RuleError{Status: http.StatusConflict, Msg: "they are already a customer of this organization"}
+			}
+			return View{}, RuleError{Status: http.StatusConflict, Msg: "they are already on the team"}
 		}
 		if !errors.Is(mErr, pgx.ErrNoRows) {
 			return View{}, fmt.Errorf("check membership: %w", mErr)
@@ -318,9 +343,9 @@ func handlerRole(ctx context.Context, q db.Querier, actor auth.MemberActor) (str
 // filter by role.
 func handledRoles(actorRole string) []string {
 	var out []string
-	for _, role := range []string{auth.RoleOwner, auth.RoleAdmin, auth.RoleProjectManager, auth.RoleLinguist} {
+	for _, role := range []string{auth.RoleOwner, auth.RoleAdmin, auth.RoleProjectManager, auth.RoleLinguist, auth.RoleCustomer} {
 		if mayHandle(actorRole, role) {
-			out = append(out, role)
+			out = append(out, auth.StoredRole(role))
 		}
 	}
 	return out
@@ -330,27 +355,28 @@ func handledRoles(actorRole string) []string {
 // newest first, with the inviter's name. The role filter runs in SQL, so a
 // page of results is a page of invites the actor may see.
 func List(ctx context.Context, q db.Querier, actor auth.MemberActor) ([]View, error) {
-	return list(ctx, q, actor, false)
+	return list(ctx, q, actor, "", false)
 }
 
-// list is List; pendingOnly leaves out the accepted invites.
-func list(ctx context.Context, q db.Querier, actor auth.MemberActor, pendingOnly bool) ([]View, error) {
+// list is List for one People list (group, "" for all); pendingOnly leaves
+// out the accepted invites.
+func list(ctx context.Context, q db.Querier, actor auth.MemberActor, group Group, pendingOnly bool) ([]View, error) {
 	out := make([]View, 0)
 	role, err := handlerRole(ctx, q, actor)
 	if err != nil {
 		return nil, err
 	}
-	roles := handledRoles(role)
+	roles, kind := group.narrow(handledRoles(role))
 	if len(roles) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListInvitesByTenant(ctx, db.ListInvitesByTenantParams{TenantID: actor.TenantID, Roles: roles, PendingOnly: pendingOnly})
+	rows, err := q.ListInvitesByTenant(ctx, db.ListInvitesByTenantParams{TenantID: actor.TenantID, Roles: roles, Kind: kind, PendingOnly: pendingOnly})
 	if err != nil {
 		return nil, fmt.Errorf("list invites: %w", err)
 	}
 	for _, r := range rows {
 		out = append(out, View{
-			ID: r.ID, TenantID: r.TenantID, Email: r.Email, Role: r.Role,
+			ID: r.ID, TenantID: r.TenantID, Email: r.Email, Role: auth.NormalizeRole(r.Role),
 			Kind: r.Kind, VendorOrgName: r.VendorOrgName,
 			InvitedBy: r.InvitedBy, InvitedByName: r.InvitedByName,
 			AcceptedAt: r.AcceptedAt, ExpiresAt: r.ExpiresAt, CreatedAt: r.CreatedAt,

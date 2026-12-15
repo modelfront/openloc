@@ -3,14 +3,15 @@
 // the workflow step are hidden, not disabled.
 
 import { useState, type ReactNode } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import { bulkSegmentAction, getQAReport, runQA, type QAReport } from '../api'
+import { bulkSegmentAction, getMe, getQAReport, runQA, type QAReport } from '../api'
 import type { IndexRow } from '../lib/editor-index'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import { useJobPipelineActions } from '../hooks/useJobPipelineActions'
 import { qaSelectionToast } from '../lib/qa-findings'
+import { isVendorOrg } from '../lib/roles'
 import { invalidateJobContext } from '../lib/query-invalidation'
 import { queryKeys } from '../lib/query-keys'
 import {
@@ -26,6 +27,9 @@ import { PretranslateItem } from './JobPipelineActions'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SelectionBar, SelectionBarDivider } from '@/components/list/SelectionBar'
 import { Button } from '@/components/ui/button'
+import { useProjectMTRouter } from '../hooks/useProjectMTRouter'
+import { useSpellLanguageNote } from '@/hooks/useSpellLanguageNote'
+import { spellCheckOffReason } from '@/lib/spellcheck-language'
 
 interface Props {
   jobId: number
@@ -57,6 +61,8 @@ interface Props {
   beforeRun: () => Promise<void>
   /** Opens the spell check dialog on the selection. */
   onSpellCheck: () => void
+  /** The job's target language: Spell check is off when it has no spell check. */
+  targetLanguage: string | undefined
   /** Opens Find & replace limited to the selection. */
   onFindReplace: () => void
   onClearSelection: () => void
@@ -147,8 +153,9 @@ export function SegmentEditButtons({ canConfirm, canLock, canUnlock, shown, lock
 }
 
 export function SegmentSelectionBar({
-  jobId, projectId, picked, selectedCount, translationsById, canConfirm, canLock, canUnlock, canClear, canPretranslate, qaDisabledReason, onJoin, joinRefusal = null, beforeRun, onSpellCheck, onFindReplace, onClearSelection,
+  jobId, projectId, picked, selectedCount, translationsById, canConfirm, canLock, canUnlock, canClear, canPretranslate, qaDisabledReason, onJoin, joinRefusal = null, beforeRun, onSpellCheck, targetLanguage, onFindReplace, onClearSelection,
 }: Props) {
+  const spellCheckOff = spellCheckOffReason(useSpellLanguageNote(targetLanguage))
   const queryClient = useQueryClient()
   const [clearOpen, setClearOpen] = useState(false)
   const lockFailure = taskLockFailure(queryClient, projectId, jobId)
@@ -175,21 +182,25 @@ export function SegmentSelectionBar({
   })
 
   // QA reads the stored text, so the open segment's draft is saved first.
-  const qaMut = useMutationWithToast<QAReport, number[]>({
+  const qaMut = useMutationWithToast<{ report: QAReport; excluded: number }, number[]>({
     mutationFn: async (ids) => {
       await beforeRun()
-      await mapChunks(ids, part => runQA(jobId, part))
-      return getQAReport(jobId)
+      const runs = await mapChunks(ids, part => runQA(jobId, { translationIds: part }))
+      return { report: await getQAReport(jobId), excluded: runs.reduce((n, r) => n + r.excluded, 0) }
     },
-    successMessage: report => qaSelectionToast(report.results, picked),
+    successMessage: ({ report, excluded }) => qaSelectionToast(report.results, picked, excluded),
     errorMessage: 'QA failed',
-    onSuccess: report => {
+    onSuccess: ({ report }) => {
       queryClient.setQueryData(queryKeys.job.qaReport(jobId), report)
       queryClient.invalidateQueries({ queryKey: queryKeys.job.analysis(jobId) })
     },
   })
   // Apply TM / MT on the selection: the job's own pre-translate path, with ids.
   const { applyTM, applyMT } = useJobPipelineActions(jobId, projectId)
+  // A vendor's member gets no machine translation: the server refuses it.
+  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
+  const offersMT = !isVendorOrg(me)
+  const mtRouter = useProjectMTRouter(projectId, me !== undefined && offersMT)
   const applying = applyTM.isPending || applyMT.isPending
   const pretranslate = async (apply: typeof applyTM) => {
     await beforeRun()
@@ -236,7 +247,7 @@ export function SegmentSelectionBar({
         {onJoin && actionButton('segment-bulk-join', 'Join', onJoin, 'outline', joinRefusal ?? undefined)}
         <SelectionBarDivider />
         {actionButton('segment-bulk-qa', qaMut.isPending ? 'Checking…' : 'Run QA', () => qaMut.mutate(picked), 'outline', qaDisabledReason)}
-        {actionButton('segment-bulk-spellcheck', 'Spell check', onSpellCheck)}
+        {actionButton('segment-bulk-spellcheck', 'Spell check', onSpellCheck, 'outline', spellCheckOff)}
         {actionButton('segment-bulk-find-replace', 'Find & replace', onFindReplace)}
         {(canPretranslate || canClear) && <SelectionBarDivider />}
         {/* A menu trigger can't carry a disabled reason (its tooltip wraps
@@ -260,14 +271,18 @@ export function SegmentSelectionBar({
                 onClick={() => void pretranslate(applyTM)}
                 testId="segment-bulk-apply-tm"
               />
-              <PretranslateItem
-                label="Apply MT"
-                description="Translate the selected empty segments with the configured MT engine (skips locked segments)"
-                running={applyMT.isPending}
-                disabled={busy}
-                onClick={() => void pretranslate(applyMT)}
-                testId="segment-bulk-apply-mt"
-              />
+              {offersMT && (
+                <PretranslateItem
+                  label="Apply MT"
+                  description={mtRouter.noRouter
+                    ? mtRouter.noRouterMessage
+                    : `Translate the selected empty segments with ${mtRouter.using} (skips locked segments)`}
+                  running={applyMT.isPending}
+                  disabled={busy || mtRouter.noRouter}
+                  onClick={() => void pretranslate(applyMT)}
+                  testId="segment-bulk-apply-mt"
+                />
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}

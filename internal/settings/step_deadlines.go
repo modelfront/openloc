@@ -28,6 +28,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
+	"openloc/internal/notification"
 	"openloc/internal/stepdef"
 )
 
@@ -188,25 +189,33 @@ func resolveLanguageDeadlines(stepPos int, stepType string, allowedLangs map[str
 	return out, nil
 }
 
-// profileTargetLanguages returns the set a profile's deadlines may name, and
-// whether the profile belongs to a project at all. A template profile does
-// not, and carries no dates: "Save as template" sends the wizard's step draft
-// verbatim, dates included, and a template has no screen to show them on and
-// hands none to the projects it creates (CopyAssignments drops them).
-// Dropping them here keeps the stored rows equal to what the product says.
-func profileTargetLanguages(ctx context.Context, q db.Querier, profileID int64) (langs map[string]bool, isProject bool, err error) {
+// profileProject is the project a profile's steps resolve against.
+type profileProject struct {
+	// langs is the set a step's per-language settings may name.
+	langs map[string]bool
+	// draft: the project is still in the New project form.
+	draft bool
+}
+
+// projectForProfile returns the project a profile belongs to, nil for a
+// template profile. A template carries no dates: "Save as template" sends the
+// wizard's step draft verbatim, dates included, and a template has no screen
+// to show them on and hands none to the projects it creates (CopyAssignments
+// drops them). Dropping them here keeps the stored rows equal to what the
+// product says.
+func projectForProfile(ctx context.Context, q db.Querier, profileID int64) (*profileProject, error) {
 	proj, err := q.GetProjectForProfile(ctx, profileID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, false, nil
+			return nil, nil
 		}
-		return nil, false, fmt.Errorf("get project for profile: %w", err)
+		return nil, fmt.Errorf("get project for profile: %w", err)
 	}
-	out := make(map[string]bool, len(proj.TargetLanguages))
+	out := &profileProject{langs: make(map[string]bool, len(proj.TargetLanguages)), draft: proj.Status == db.ProjectStatusDraft}
 	for _, l := range proj.TargetLanguages {
-		out[langcode.Normalize(l)] = true
+		out.langs[langcode.Normalize(l)] = true
 	}
-	return out, true, nil
+	return out, nil
 }
 
 // deadlineInputsChanged reports whether an edit changes anything a step's
@@ -239,12 +248,13 @@ func sameTimestamptz(a, b pgtype.Timestamptz) bool {
 }
 
 // writeLanguageDeadlines rewrites one step's per-language rows as a set and
-// pushes the result onto the jobs already sitting on that step. Call inside
-// the same transaction as the step write.
+// pushes the result onto the jobs already sitting on that step, counting in
+// moves the tasks whose vendor due date the new deadline moved back. Call
+// inside the same transaction as the step write.
 //
 // Wholesale delete + insert, so it will need revisiting once the table carries
 // an assignee: a deadline edit must not drop a language's assignee with it.
-func writeLanguageDeadlines(ctx context.Context, q db.Querier, tenantID, stepID int64, lds []resolvedLanguageDeadline) error {
+func writeLanguageDeadlines(ctx context.Context, q db.Querier, tenantID, stepID int64, lds []resolvedLanguageDeadline, moves notification.VendorDeadlineMoves) error {
 	if err := q.DeleteWorkflowStepAssignments(ctx, stepID); err != nil {
 		return fmt.Errorf("delete step language deadlines: %w", err)
 	}
@@ -255,10 +265,16 @@ func writeLanguageDeadlines(ctx context.Context, q db.Querier, tenantID, stepID 
 			return fmt.Errorf("create step language deadline: %w", err)
 		}
 	}
-	if err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
+	rows, err := q.RefreshJobStepAssignmentDeadlines(ctx, db.RefreshJobStepAssignmentDeadlinesParams{
 		WorkflowStepID: stepID, TenantID: tenantID,
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("refresh step assignment deadlines: %w", err)
+	}
+	for _, r := range rows {
+		if r.VendorDeadlineMoved && r.VendorTenantID != nil {
+			moves.Add(*r.VendorTenantID, r.ProjectID, r.ProjectName)
+		}
 	}
 	return nil
 }

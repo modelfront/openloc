@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/label"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type templateMeta struct {
@@ -18,7 +20,6 @@ type templateMeta struct {
 		SourceLanguage  *string  `json:"source_language"`
 		TargetLanguages []string `json:"target_languages"`
 		CustomerID      *int64   `json:"customer_id"`
-		Domain          *string  `json:"domain"`
 	} `json:"data"`
 }
 
@@ -31,22 +32,49 @@ func seedCustomer(t *testing.T, q db.Querier, tenantID int64, name string) db.Cu
 	return c
 }
 
-// A template carries a customer and a domain: set on create, changed with the
-// same tri-state PATCH semantics as the other scalars, copied by duplicate, and
-// never a customer of another tenant.
+// seedDomainValue adds a value to the tenant's built-in Domain label.
+func seedDomainValue(t *testing.T, q db.Querier, tenantID int64, value string) {
+	t.Helper()
+	defs, err := q.ListLabelDefinitions(context.Background(), tenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range defs {
+		if d.SystemKey != nil && *d.SystemKey == label.DomainKey {
+			if _, err := q.CreateLabelValue(context.Background(), db.CreateLabelValueParams{LabelDefinitionID: d.ID, Value: value}); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("tenant %d has no Domain label", tenantID)
+}
+
+// A template carries a customer and a domain, the domain as its Domain label
+// pick: set on create, changed with the same tri-state PATCH semantics as the
+// other scalars, copied by duplicate, and never a customer of another tenant.
 func TestIntegrationTemplateCustomerAndDomain(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MetaCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "meta@test.com", "pass")
 	customer := seedCustomer(t, q, tenant.ID, "Nordwind")
 	other := testutil.SeedTenant(t, q, "OtherCorp")
 	foreign := seedCustomer(t, q, other.ID, "Foreign")
 	standard := testutil.LibraryWorkflow(t, q, tenant.ID)
+	seedDomainValue(t, q, tenant.ID, "Travel")
+	domainOf := func(id int64) string {
+		t.Helper()
+		d, err := label.TemplateDomain(context.Background(), q, tenant.ID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
 
-	// Create with all three; free text is stored trimmed.
+	// Create with all three; the domain is matched to the label's value.
 	rec := testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
 		"name": "Travel", "project_name": " Summer campaign ", "customer_id": customer.ID, "domain": "  travel  ",
 		"workflow_id":     standard,
@@ -70,10 +98,15 @@ func TestIntegrationTemplateCustomerAndDomain(t *testing.T) {
 	if created.Data.CustomerID == nil || *created.Data.CustomerID != customer.ID {
 		t.Fatalf("customer_id: got %v, want %d", created.Data.CustomerID, customer.ID)
 	}
-	if created.Data.Domain == nil || *created.Data.Domain != "travel" {
-		t.Fatalf("domain: got %v, want %q", created.Data.Domain, "travel")
-	}
 	id := created.Data.ID
+	if got := domainOf(id); got != "Travel" {
+		t.Fatalf("domain: got %q, want Travel", got)
+	}
+	// A domain the Domain label does not have is refused.
+	rec = testutil.DoRequest(t, router, "POST", "/api/templates", map[string]any{
+		"name": "Unknown domain", "domain": "Medicine", "workflow_id": standard,
+	}, user.ID, tenant.ID)
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 
 	// GET returns them too (the response is built from the template row).
 	rec = testutil.DoRequest(t, router, "GET", fmt.Sprintf("/api/templates/%d", id), nil, user.ID, tenant.ID)
@@ -82,13 +115,12 @@ func TestIntegrationTemplateCustomerAndDomain(t *testing.T) {
 	var detail struct {
 		Data struct {
 			Template struct {
-				CustomerID *int64  `json:"customer_id"`
-				Domain     *string `json:"domain"`
+				CustomerID *int64 `json:"customer_id"`
 			} `json:"template"`
 		} `json:"data"`
 	}
 	testutil.DecodeJSON(t, rec, &detail)
-	if detail.Data.Template.CustomerID == nil || *detail.Data.Template.CustomerID != customer.ID || detail.Data.Template.Domain == nil || *detail.Data.Template.Domain != "travel" {
+	if detail.Data.Template.CustomerID == nil || *detail.Data.Template.CustomerID != customer.ID {
 		t.Fatalf("detail lost metadata: %+v", detail.Data.Template)
 	}
 
@@ -99,8 +131,8 @@ func TestIntegrationTemplateCustomerAndDomain(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	var patched templateMeta
 	testutil.DecodeJSON(t, rec, &patched)
-	if patched.Data.CustomerID == nil || patched.Data.Domain == nil || patched.Data.ProjectName == nil || patched.Data.SourceLanguage == nil || len(patched.Data.TargetLanguages) != 2 {
-		t.Fatalf("partial PATCH cleared metadata: %+v", patched.Data)
+	if patched.Data.CustomerID == nil || patched.Data.ProjectName == nil || patched.Data.SourceLanguage == nil || len(patched.Data.TargetLanguages) != 2 || domainOf(id) != "Travel" {
+		t.Fatalf("partial PATCH cleared metadata: %+v, domain %q", patched.Data, domainOf(id))
 	}
 	// Changing only the source is checked against the stored targets.
 	rec = testutil.DoRequest(t, router, "PATCH", fmt.Sprintf("/api/templates/%d", id), map[string]any{
@@ -130,7 +162,7 @@ func TestIntegrationTemplateCustomerAndDomain(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var dup templateMeta
 	testutil.DecodeJSON(t, rec, &dup)
-	if dup.Data.CustomerID == nil || *dup.Data.CustomerID != customer.ID || dup.Data.Domain == nil || *dup.Data.Domain != "travel" || dup.Data.ProjectName == nil || *dup.Data.ProjectName != "Summer campaign" || dup.Data.SourceLanguage == nil || len(dup.Data.TargetLanguages) != 2 {
+	if dup.Data.CustomerID == nil || *dup.Data.CustomerID != customer.ID || domainOf(dup.Data.ID) != "Travel" || dup.Data.ProjectName == nil || *dup.Data.ProjectName != "Summer campaign" || dup.Data.SourceLanguage == nil || len(dup.Data.TargetLanguages) != 2 {
 		t.Fatalf("duplicate dropped metadata: %+v", dup.Data)
 	}
 
@@ -141,7 +173,7 @@ func TestIntegrationTemplateCustomerAndDomain(t *testing.T) {
 	}, user.ID, tenant.ID)
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	testutil.DecodeJSON(t, rec, &patched)
-	if patched.Data.CustomerID != nil || patched.Data.Domain != nil || patched.Data.ProjectName != nil || patched.Data.SourceLanguage != nil || len(patched.Data.TargetLanguages) != 0 {
+	if patched.Data.CustomerID != nil || domainOf(id) != "" || patched.Data.ProjectName != nil || patched.Data.SourceLanguage != nil || len(patched.Data.TargetLanguages) != 0 {
 		t.Fatalf("clear did not clear: %+v", patched.Data)
 	}
 

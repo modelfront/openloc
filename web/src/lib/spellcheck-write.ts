@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { batchDraftTranslations } from '../api/spellcheck'
 import { buildSpellFixes, type TranslationTextRow } from './spellcheck-apply'
 import type { SpellError } from './spellcheck-run'
+import type { ChangedSegment, FileChanges } from './bulk-undo'
 import { warnHeldSkipped } from './segment-bulk'
 import type { ApiError } from '../api/request'
 import { isTaskLockedError } from './task-edit'
@@ -24,16 +25,24 @@ export interface WriteSpellFixesArgs {
   onTaskReopened: (jobId: number) => void
 }
 
+/** What a write of corrections did. */
+export interface SpellWrite {
+  /** Segments corrected. */
+  applied: number
+  /** The corrected segments of each file, as they were before: what Undo saves back. */
+  changed: FileChanges[]
+}
+
 /**
  * Writes the corrections as drafts, one request per file, and warns about the
  * ones left out: a correction across an inline tag or on text changed since
  * the check, a segment changed meanwhile, locked, or open in someone else's
- * editor. Resolves to the number of segments corrected, or null when every
- * file's task refused the write (`onTaskLocked` has reported each).
+ * editor. Resolves to what was corrected, or null when every file's task
+ * refused the write (`onTaskLocked` has reported each).
  */
 export async function writeSpellFixes({
   fileOf, errors, replacement, includeLocked, lookup, onTaskLocked, onTaskReopened,
-}: WriteSpellFixesArgs): Promise<number | null> {
+}: WriteSpellFixesArgs): Promise<SpellWrite | null> {
   const { fixes, unfixable } = buildSpellFixes(errors, replacement, lookup)
   if (unfixable.length > 0) {
     toast.warning(
@@ -41,7 +50,7 @@ export async function writeSpellFixes({
       'the text spans an inline tag or changed since the check',
     )
   }
-  if (fixes.length === 0) return 0
+  if (fixes.length === 0) return { applied: 0, changed: [] }
 
   const byFile = new Map<number, { jobId: number; fixes: typeof fixes }>()
   for (const fix of fixes) {
@@ -57,6 +66,7 @@ export async function writeSpellFixes({
   let refused = false
   const failed: unknown[] = []
   let applied = 0, conflicts = 0, locked = 0, held = 0
+  const changed: FileChanges[] = []
   for (const [fileId, { jobId, fixes: part }] of byFile) {
     const result = await batchDraftTranslations(fileId, part, { includeLocked })
       .catch((err: unknown) => {
@@ -72,6 +82,16 @@ export async function writeSpellFixes({
     written = true
     if (result.taskReopened) onTaskReopened(jobId)
     applied += result.applied.length
+    const segments = result.applied.flatMap((row): ChangedSegment[] => {
+      const before = lookup(row.id)
+      // Undo saves against the updated_at this write gave the row.
+      if (!before || !row.updated_at) return []
+      return [{
+        translation_id: row.id, text: before.active_text ?? '', rich_text: before.active_rich_text ?? null,
+        updated_at: row.updated_at,
+      }]
+    })
+    if (segments.length > 0) changed.push({ jobId, fileId, segments })
     conflicts += result.conflicts.length
     locked += result.locked.length
     held += result.held.length
@@ -92,5 +112,5 @@ export async function writeSpellFixes({
     toast.warning(`${count(locked, 'locked segment')} skipped`)
   }
   warnHeldSkipped(held)
-  return applied
+  return { applied, changed }
 }

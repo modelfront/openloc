@@ -164,7 +164,7 @@ func (h *Handler) HandlePropagateScope(w http.ResponseWriter, r *http.Request) {
 	if len(refusedFiles) > 0 {
 		actorID := auth.UserIDFromContext(ctx)
 		skipped, err := h.queries.CountPropagationTargets(ctx, db.CountPropagationTargetsParams{
-			ActorID: &actorID, FileIds: refusedFiles, SourceText: req.SourceText,
+			ActorID: &actorID, PartActor: auth.PartActor(ctx), FileIds: refusedFiles, SourceText: req.SourceText,
 			TargetLanguage: lang, ExcludeID: req.ExcludeID,
 		})
 		if httputil.ServiceError(w, err, "count", "propagation targets") {
@@ -192,6 +192,7 @@ func (h *Handler) propagate(ctx context.Context, tenantID int64, req propagateRe
 	propagatedBy := auth.UserIDFromContext(ctx)
 	count, err := h.queries.CountPropagationTargets(ctx, db.CountPropagationTargetsParams{
 		ActorID:        &propagatedBy,
+		PartActor:      auth.PartActor(ctx),
 		FileIds:        fileIDs,
 		SourceText:     req.SourceText,
 		TargetLanguage: lang,
@@ -213,6 +214,7 @@ func (h *Handler) propagate(ctx context.Context, tenantID int64, req propagateRe
 	err = database.InJobsTx(ctx, h.pool, tenantID, jobIDs, func(_ pgx.Tx, q db.Querier) error {
 		var err error
 		siblings, err = q.PropagateTranslation(ctx, db.PropagateTranslationParams{
+			PartActor:      auth.PartActor(ctx),
 			FileIds:        fileIDs,
 			SourceText:     req.SourceText,
 			TargetLanguage: lang,
@@ -258,7 +260,7 @@ func (h *Handler) recordPropagationHistory(ctx context.Context, req propagateReq
 	if err == nil {
 		err = h.queries.InsertPropagationHistoryBatch(ctx, db.InsertPropagationHistoryBatchParams{
 			TranslationIds: siblingIDs, Text: &req.HumanText, RichText: req.HumanRichText,
-			CreatedBy: &by, Details: details,
+			CreatedBy: &by, Details: details, VendorTenantID: auth.ActingVendorID(ctx),
 		})
 	}
 	if err != nil {

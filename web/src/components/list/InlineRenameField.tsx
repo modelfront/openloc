@@ -40,7 +40,7 @@ type Props = {
  *
  * Key behaviors:
  * - Enter → `onSubmit`, Escape → `onCancel`, blur → `onSubmit`
- * - `autoFocus` so the user can type immediately on mount
+ * - `autoFocus` with the old name selected, so typing replaces it at once
  * - Calls BOTH `preventDefault()` and `stopPropagation()` on click so clicks
  *   inside the field don't navigate a parent `<Link>` or trigger a parent card
  *   click handler
@@ -83,6 +83,7 @@ export function InlineRenameField({
         onKeyDown={handleKeyDown}
         className={cn('font-medium text-gray-900 dark:text-gray-100 h-7 w-auto', className)}
         autoFocus
+        onFocus={e => e.currentTarget.select()}
         maxLength={maxLength}
         aria-label={ariaLabel}
         placeholder={placeholder}

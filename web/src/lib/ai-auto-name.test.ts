@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { engineAutoName, uniqueName } from './ai-auto-name'
+import { engineAutoName, providerWithModel, uniqueName } from './ai-auto-name'
 
 describe('engineAutoName', () => {
   it('leads with what the engine does and parenthesizes the provider', () => {
@@ -48,5 +48,22 @@ describe('uniqueName', () => {
 
   it('passes an empty base through untouched', () => {
     expect(uniqueName('', ['X'])).toBe('')
+  })
+})
+
+// A model's display name often starts with its vendor ("Claude Haiku 5.5"),
+// and the vendor is said once.
+describe('providerWithModel', () => {
+  it('drops the vendor when the model name already starts with it', () => {
+    expect(providerWithModel('Claude', 'Claude Haiku 5.5')).toBe('Claude Haiku 5.5')
+    expect(providerWithModel('OpenAI', 'openai-gpt-x')).toBe('openai-gpt-x')
+  })
+  it('keeps the vendor in front of a model name that does not say it', () => {
+    expect(providerWithModel('OpenAI', 'GPT-4o mini')).toBe('OpenAI GPT-4o mini')
+    expect(providerWithModel('Microsoft Azure', 'gpt-4o')).toBe('Microsoft Azure gpt-4o')
+  })
+  it('works with either part missing', () => {
+    expect(providerWithModel('', 'GPT-4o')).toBe('GPT-4o')
+    expect(providerWithModel('Claude', '')).toBe('Claude')
   })
 })

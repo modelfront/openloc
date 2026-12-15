@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,11 +24,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"openloc/internal/api"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
-	"openloc/internal/notification"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // patTransport injects a personal access token on every MCP request.
@@ -45,19 +47,25 @@ func (p *patTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // connect opens an MCP session against the given test server using a PAT.
 func connect(t *testing.T, serverURL, token string) *sdk.ClientSession {
 	t.Helper()
+	session, err := dial(serverURL, token)
+	if err != nil {
+		t.Fatalf("connect to /mcp: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+// dial opens an MCP session against the given test server using a PAT; the
+// caller closes it.
+func dial(serverURL, token string) (*sdk.ClientSession, error) {
 	client := sdk.NewClient(&sdk.Implementation{Name: "openloc-test", Version: "1"}, nil)
-	session, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{
+	return client.Connect(context.Background(), &sdk.StreamableClientTransport{
 		Endpoint:   serverURL + "/mcp",
 		HTTPClient: &http.Client{Transport: &patTransport{token: token, base: http.DefaultTransport}},
 		// Stateless servers return 405 for GET, so the standalone SSE stream
 		// (used only for server-initiated messages) must be off.
 		DisableStandaloneSSE: true,
 	}, nil)
-	if err != nil {
-		t.Fatalf("connect to /mcp: %v", err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	return session
 }
 
 // callTool invokes a tool and returns the decoded structured output plus whether
@@ -105,8 +113,6 @@ type fixture struct {
 	tokenA     string
 	tokenLingA string
 	tokenB     string
-	// outbox holds the emails an issue fixture's server sent.
-	outbox *notification.Outbox
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -118,18 +124,45 @@ func newFixture(t *testing.T) *fixture {
 // tools that read an assistant attachment or store a project file.
 func newFixtureWithStore(t *testing.T, store file.BlobStore) *fixture {
 	t.Helper()
+	return newFixtureWithRouter(t, func(pool *pgxpool.Pool) http.Handler {
+		return apptest.NewTestRouterWithStorage(pool, nil, store)
+	})
+}
+
+// newFixtureWithTMSearch is newFixtureWithStore with the fuzzy TM search
+// index, for the tools that read TM matches.
+func newFixtureWithTMSearch(t *testing.T, store file.BlobStore) *fixture {
+	t.Helper()
+	return newFixtureWithRouter(t, func(pool *pgxpool.Pool) http.Handler {
+		return apptest.NewTestRouterWith(pool, func(d *api.Deps) {
+			d.Storage = store
+			apptest.SetupTMSearch(t, pool).Wire(d)
+		})
+	})
+}
+
+func newFixtureWithRouter(t *testing.T, newRouter func(*pgxpool.Pool) http.Handler) *fixture {
+	t.Helper()
+	f := newDBFixture(t)
+	srv := httptest.NewServer(newRouter(f.pool))
+	t.Cleanup(srv.Close)
+	f.url = srv.URL
+	return f
+}
+
+// newDBFixture seeds the two tenants on a new test database, with no HTTP
+// server (url stays empty), for tests that call the MCP server in process.
+func newDBFixture(t *testing.T) *fixture {
+	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 
-	router := testutil.NewTestRouterWithStorage(pool, nil, store)
-	srv := httptest.NewServer(router)
-	t.Cleanup(srv.Close)
-
-	f := &fixture{q: q, pool: pool, url: srv.URL}
+	f := &fixture{q: q, pool: pool}
 	f.tenantA = testutil.SeedTenant(t, q, "McpTenantA")
 	f.tenantB = testutil.SeedTenant(t, q, "McpTenantB")
 	f.ownerA = testutil.SeedUserWithRole(t, q, f.tenantA.ID, "mcp-a@test.com", "pass", "owner")
 	f.linguistA = testutil.SeedUserWithRole(t, q, f.tenantA.ID, "mcp-l@test.com", "pass", "linguist")
+	testutil.SeedLanguagePair(t, q, f.tenantA.ID, f.linguistA.ID, "en", "de")
 	f.ownerB = testutil.SeedUserWithRole(t, q, f.tenantB.ID, "mcp-b@test.com", "pass", "owner")
 
 	f.projectA = testutil.SeedProject(t, q, f.tenantA.ID, "Alpha Project", "en", []string{"de"})
@@ -146,6 +179,16 @@ func newFixtureWithStore(t *testing.T, store file.BlobStore) *fixture {
 	f.tokenLingA = testutil.SeedAPIToken(t, q, f.tenantA.ID, f.linguistA.ID, auth.CapabilityRead, time.Hour)
 	f.tokenB = testutil.SeedAPIToken(t, q, f.tenantB.ID, f.ownerB.ID, auth.CapabilityRead, time.Hour)
 	return f
+}
+
+// withNewTokens is a copy of f whose read tokens are new.
+func withNewTokens(t *testing.T, f *fixture) *fixture {
+	t.Helper()
+	c := *f
+	c.tokenA = testutil.SeedAPIToken(t, c.q, c.tenantA.ID, c.ownerA.ID, auth.CapabilityRead, time.Hour)
+	c.tokenLingA = testutil.SeedAPIToken(t, c.q, c.tenantA.ID, c.linguistA.ID, auth.CapabilityRead, time.Hour)
+	c.tokenB = testutil.SeedAPIToken(t, c.q, c.tenantB.ID, c.ownerB.ID, auth.CapabilityRead, time.Hour)
+	return &c
 }
 
 // seedJobWithSegments creates a file with segments + translations and a job.
@@ -168,14 +211,34 @@ func seedJobWithSegments(t *testing.T, q db.Querier, projectID int64, fileName, 
 	return job
 }
 
+// TestIntegrationMCPReadOnly runs the cases that change nothing another case
+// reads on one fixture. ReadTools goes last: it adds a TM and a term base to
+// project A. Each case gets new tokens: /mcp rate-limits per token.
+func TestIntegrationMCPReadOnly(t *testing.T) {
+	shared := newFixture(t)
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T, *fixture)
+	}{
+		{"ToolListByRole", mcpToolListByRole},
+		{"CrossTenantIsolation", mcpCrossTenantIsolation},
+		{"LinguistDeniedManagerTools", mcpLinguistDeniedManagerTools},
+		{"RequiresAuth", mcpRequiresAuth},
+		{"MissingResourceIsToolError", mcpMissingResourceIsToolError},
+		{"UnsetFieldsAreStillPresent", mcpUnsetFieldsAreStillPresent},
+		{"ReadTools", mcpReadTools},
+	} {
+		t.Run(c.name, func(t *testing.T) { c.run(t, withNewTokens(t, shared)) })
+	}
+}
+
 // --- tools/list -------------------------------------------------------------
 
 // The tool surface per role tier is pinned in testdata/tools_<tier>.golden:
 // one line per tool with its gate (read / write / destructive). Adding,
 // removing or re-gating a tool shows up as a readable diff in review.
-// Regenerate with: go test ./internal/mcp/ -run TestIntegrationMCPToolListByRole -update
-func TestIntegrationMCPToolListByRole(t *testing.T) {
-	f := newFixture(t)
+// Regenerate with: go test ./internal/mcp/ -run TestIntegrationMCPReadOnly/ToolListByRole -update
+func mcpToolListByRole(t *testing.T, f *fixture) {
 
 	managerTools := listToolNames(t, connect(t, f.url, f.tokenA))
 	// Every tool is namespaced: a user may have a dozen servers connected, and
@@ -200,66 +263,6 @@ func TestIntegrationMCPToolListByRole(t *testing.T) {
 	checkToolGolden(t, "linguist", connect(t, f.url, f.tokenLingA))
 }
 
-// Pins that every tool's outputSchema is an OBJECT. A bare Go slice infers
-// `type: "array"`, which the negotiated protocol version forbids, and a real
-// client then rejects the WHOLE tools/list — one bad schema makes no tool
-// usable.
-//
-// This asserts on the emitted schema rather than on a successful round-trip:
-// the Go SDK permits slices (SEP-2106 loosened it for 2026-07-28) and its own
-// client doesn't validate the constraint, so a round-trip passes locally.
-func TestIntegrationMCPOutputSchemasAreObjects(t *testing.T) {
-	f := newFixture(t)
-	s := connect(t, f.url, f.tokenA)
-
-	res, err := s.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	if len(res.Tools) == 0 {
-		t.Fatal("no tools returned")
-	}
-
-	for _, tool := range res.Tools {
-		if tool.OutputSchema == nil {
-			t.Errorf("tool %q has no outputSchema", tool.Name)
-			continue
-		}
-		raw, err := json.Marshal(tool.OutputSchema)
-		if err != nil {
-			t.Fatalf("marshal outputSchema for %q: %v", tool.Name, err)
-		}
-		var schema struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &schema); err != nil {
-			t.Fatalf("unmarshal outputSchema for %q: %v", tool.Name, err)
-		}
-		if schema.Type != "object" {
-			t.Errorf("tool %q has outputSchema.type=%q, want \"object\" "+
-				"— wrap the result in a struct (see the note in backend.go)",
-				tool.Name, schema.Type)
-		}
-		// Same rule applies to inputSchema; the SDK enforces it for AddTool, so
-		// this is belt-and-braces against a hand-written schema slipping in.
-		if tool.InputSchema != nil {
-			inRaw, err := json.Marshal(tool.InputSchema)
-			if err != nil {
-				t.Fatalf("marshal inputSchema for %q: %v", tool.Name, err)
-			}
-			var inSchema struct {
-				Type string `json:"type"`
-			}
-			if err := json.Unmarshal(inRaw, &inSchema); err != nil {
-				t.Fatalf("unmarshal inputSchema for %q: %v", tool.Name, err)
-			}
-			if inSchema.Type != "object" {
-				t.Errorf("tool %q has inputSchema.type=%q, want \"object\"", tool.Name, inSchema.Type)
-			}
-		}
-	}
-}
-
 func listToolNames(t *testing.T, s *sdk.ClientSession) []string {
 	t.Helper()
 	res, err := s.ListTools(context.Background(), nil)
@@ -278,8 +281,7 @@ func listToolNames(t *testing.T, s *sdk.ClientSession) []string {
 
 // --- Happy paths ------------------------------------------------------------
 
-func TestIntegrationMCPReadTools(t *testing.T) {
-	f := newFixture(t)
+func mcpReadTools(t *testing.T, f *fixture) {
 	s := connect(t, f.url, f.tokenA)
 
 	t.Run("list_projects", func(t *testing.T) {
@@ -428,6 +430,37 @@ func TestIntegrationMCPReadTools(t *testing.T) {
 		}
 	})
 
+	t.Run("search_tm whole_word", func(t *testing.T) {
+		tm := testutil.SeedTM(t, f.q, f.tenantA.ID, "Whole Word TM")
+		testutil.SeedTMEntry(t, f.q, tm.ID, "en", "de", "Continue watching", "Weiterschauen")
+		testutil.SeedTMEntry(t, f.q, tm.ID, "en", "de", "Keep your chin up", "Kopf hoch")
+		testutil.SeedTMAssignment(t, f.q, f.projectA.SettingsProfileID, tm.ID, "read", 9)
+		search := func(wholeWord bool) []string {
+			var out struct {
+				Matches []struct {
+					SourceText string `json:"source_text"`
+				} `json:"matches"`
+			}
+			isErr, text := callTool(t, s, "openloc_search_tm", map[string]any{
+				"project_id": f.projectA.ID, "query": "chin", "target_language": "de", "whole_word": wholeWord,
+			}, &out)
+			if isErr {
+				t.Fatalf("unexpected tool error: %s", text)
+			}
+			var got []string
+			for _, m := range out.Matches {
+				got = append(got, m.SourceText)
+			}
+			return got
+		}
+		if got := search(false); len(got) != 2 {
+			t.Errorf("substring search = %q, want both entries", got)
+		}
+		if got := search(true); len(got) != 1 || got[0] != "Keep your chin up" {
+			t.Errorf("whole-word search = %q, want only %q", got, "Keep your chin up")
+		}
+	})
+
 	t.Run("lookup_term", func(t *testing.T) {
 		ctx := context.Background()
 		base := testutil.SeedTermBase(t, f.q, f.tenantA.ID, "Greetings", "en", "de")
@@ -487,8 +520,7 @@ func TestIntegrationMCPReadTools(t *testing.T) {
 // middleware chain that normally enforces access (RequireJobOwnership,
 // RequireFileOwnership, RequireManager), so every tool taking an id needs its own
 // proof that a foreign id is refused.
-func TestIntegrationMCPCrossTenantIsolation(t *testing.T) {
-	f := newFixture(t)
+func mcpCrossTenantIsolation(t *testing.T, f *fixture) {
 	// Tenant B's token, pointed at tenant A's resources.
 	s := connect(t, f.url, f.tokenB)
 
@@ -574,8 +606,7 @@ func assertOpaqueNotFound(t *testing.T, text string) {
 
 // --- Role gating ------------------------------------------------------------
 
-func TestIntegrationMCPLinguistDeniedManagerTools(t *testing.T) {
-	f := newFixture(t)
+func mcpLinguistDeniedManagerTools(t *testing.T, f *fixture) {
 	s := connect(t, f.url, f.tokenLingA)
 
 	// The tool isn't registered on the linguist server, so the SDK itself refuses
@@ -595,8 +626,7 @@ func TestIntegrationMCPLinguistDeniedManagerTools(t *testing.T) {
 
 // --- Auth boundary ----------------------------------------------------------
 
-func TestIntegrationMCPRequiresAuth(t *testing.T) {
-	f := newFixture(t)
+func mcpRequiresAuth(t *testing.T, f *fixture) {
 
 	// Unauthenticated must be 401, NOT 500. /mcp is mounted inside the
 	// authenticated group precisely because the tool layer reads claims from
@@ -735,8 +765,7 @@ func TestIntegrationMCPSegmentPaginationCap(t *testing.T) {
 
 // --- Error mapping ----------------------------------------------------------
 
-func TestIntegrationMCPMissingResourceIsToolError(t *testing.T) {
-	f := newFixture(t)
+func mcpMissingResourceIsToolError(t *testing.T, f *fixture) {
 	s := connect(t, f.url, f.tokenA)
 
 	// A missing job must come back as a TOOL error (isError), not a protocol
@@ -895,7 +924,7 @@ func TestIntegrationMCPReadOnlyTokenCannotWrite(t *testing.T) {
 	if after.ActiveText != nil && *after.ActiveText != "" {
 		t.Errorf("read-only token managed to write text: %q", *after.ActiveText)
 	}
-	comments, err := f.q.ListCommentsByTranslation(context.Background(), translationID)
+	comments, err := f.q.ListCommentsByTranslation(context.Background(), db.ListCommentsByTranslationParams{TranslationID: translationID})
 	if err != nil {
 		t.Fatalf("list comments: %v", err)
 	}
@@ -923,7 +952,7 @@ func TestIntegrationMCPWriteTools(t *testing.T) {
 			t.Fatal("no comment_id returned")
 		}
 		// Assert on DB state, not just the response.
-		comments, err := f.q.ListCommentsByTranslation(ctx, translationID)
+		comments, err := f.q.ListCommentsByTranslation(ctx, db.ListCommentsByTranslationParams{TranslationID: translationID})
 		if err != nil {
 			t.Fatalf("list comments: %v", err)
 		}
@@ -1077,6 +1106,23 @@ func TestIntegrationMCPLockRoles(t *testing.T) {
 			got.Locked, got.Status, got.ConfirmedVia)
 	}
 
+	// A lock and an unlock each mark the job as a person's write, which keeps
+	// a machine-only project.
+	marked := func(after string) {
+		t.Helper()
+		var ok bool
+		if err := f.pool.QueryRow(ctx, `SELECT person_write_at IS NOT NULL FROM jobs WHERE id = $1`, f.jobA.ID).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			t.Errorf("after %s: the job is not marked as a person's write", after)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE jobs SET person_write_at = NULL WHERE id = $1`, f.jobA.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked("the assistant's lock")
+
 	if isErr, text := callTool(t, lingSession, "openloc_lock_segment",
 		map[string]any{"translation_id": translationID, "unlock": true}, nil); isErr {
 		t.Fatalf("assigned linguist unlock failed: %s", text)
@@ -1084,6 +1130,7 @@ func TestIntegrationMCPLockRoles(t *testing.T) {
 	if got := read(); got.Locked || got.Status != db.TranslationStatusApproved {
 		t.Errorf("after unlock: locked=%v status=%s, want unlocked, still approved", got.Locked, got.Status)
 	}
+	marked("the assistant's unlock")
 }
 
 // Cross-tenant proof for every write tool. directBackend bypasses the ownership
@@ -1155,8 +1202,11 @@ func TestIntegrationMCPListMembersOmitsEmail(t *testing.T) {
 	allowed := map[string]bool{
 		"user_id": true, "name": true, "role": true,
 		// Vendor questions ("who translates en→es?",
-		// "who's busy right now?") need these on the enumeration.
-		"language_pairs": true, "active_jobs": true,
+		// "who's busy right now?", "who may review?") need these on the
+		// enumeration.
+		"language_pairs": true, "active_jobs": true, "limits": true,
+		// A disabled member gets no work, so assignment needs to know.
+		"disabled": true,
 	}
 	for _, m := range out.Members {
 		for k := range m {
@@ -1242,7 +1292,7 @@ func TestIntegrationMCPJobDeadlineComesFromStepNotProject(t *testing.T) {
 
 	// Active step assignment with its own, different deadline.
 	assignmentID := testutil.SeedJobStep(t, f.q, f.projectA.SettingsProfileID, f.jobA.ID, &f.linguistA.ID)
-	if err := f.q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+	if _, err := f.q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 		ID:       assignmentID,
 		Deadline: pgtype.Timestamptz{Time: stepDue, Valid: true},
 	}); err != nil {
@@ -1443,6 +1493,20 @@ func TestIntegrationMCPMembersCarryPairsAndActiveJobs(t *testing.T) {
 	testutil.SeedWorkflow(t, f.q, project.SettingsProfileID, f.jobA.ID, testutil.WorkflowStepSpec{
 		Name: "Translate", Assignee: &f.linguistA.ID, Status: "in_progress",
 	})
+	// A second job that a vendor org holds and gave to the owner, as one of
+	// its own people: who the vendor chose is not the client's to know, so
+	// the job is not counted.
+	steps, err := f.q.ListSettingsWorkflowSteps(ctx, project.SettingsProfileID)
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("workflow steps: %v %v", steps, err)
+	}
+	vendor := testutil.SeedVendorTenant(t, f.q, f.tenantA.ID, "Vendor One")
+	file := testutil.SeedFile(t, f.q, f.projectA.ID, "outsourced.txt", db.FileFormatTxt)
+	vendorHeld := testutil.AssignStep(t, f.q, testutil.SeedJob(t, f.q, file.ID, "de").ID, steps[0].ID,
+		testutil.WorkflowStepSpec{Assignee: &f.ownerA.ID, Status: "in_progress"})
+	if _, err := f.pool.Exec(ctx, `UPDATE job_step_assignments SET vendor_tenant_id = $1, vendor_answer = 'accepted' WHERE id = $2`, vendor.ID, vendorHeld); err != nil {
+		t.Fatalf("hand the job to the vendor: %v", err)
+	}
 
 	s := connect(t, f.url, f.tokenA)
 	var out struct {
@@ -1475,8 +1539,9 @@ func TestIntegrationMCPMembersCarryPairsAndActiveJobs(t *testing.T) {
 		t.Fatalf("seeded members missing from list: %+v", out.Members)
 	}
 
-	if len(linguist.LanguagePairs) != 1 || linguist.LanguagePairs[0] != "en→es" {
-		t.Fatalf("linguist language_pairs = %v, want [en→es]", linguist.LanguagePairs)
+	// The fixture gives the linguist en→de, for its Alpha Project tasks.
+	if !slices.Equal(linguist.LanguagePairs, []string{"en→de", "en→es"}) {
+		t.Fatalf("linguist language_pairs = %v, want [en→de en→es]", linguist.LanguagePairs)
 	}
 	if linguist.ActiveJobs != 1 {
 		t.Fatalf("linguist active_jobs = %d, want 1 (assigned to jobA's current step)", linguist.ActiveJobs)
@@ -1488,7 +1553,7 @@ func TestIntegrationMCPMembersCarryPairsAndActiveJobs(t *testing.T) {
 		t.Fatalf("owner language_pairs = %v, want []", owner.LanguagePairs)
 	}
 	if owner.ActiveJobs != 0 {
-		t.Fatalf("owner active_jobs = %d, want 0", owner.ActiveJobs)
+		t.Fatalf("owner active_jobs = %d, want 0: a job a vendor org holds is not counted", owner.ActiveJobs)
 	}
 }
 
@@ -1658,7 +1723,7 @@ func TestIntegrationMCPResultsValidateAgainstAdvertisedSchema(t *testing.T) {
 		t.Fatalf("attach customer: %v", err)
 	}
 	assignmentID := testutil.SeedJobStep(t, f.q, f.projectA.SettingsProfileID, f.jobA.ID, &f.linguistA.ID)
-	if err := f.q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+	if _, err := f.q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 		ID:       assignmentID,
 		Deadline: pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
 	}); err != nil {
@@ -1770,8 +1835,7 @@ func TestIntegrationMCPResultsValidateAgainstAdvertisedSchema(t *testing.T) {
 // concludes jobs have no deadlines at all.
 //
 // A human reading a UI sees an empty column. A model sees nothing at all.
-func TestIntegrationMCPUnsetFieldsAreStillPresent(t *testing.T) {
-	f := newFixture(t)
+func mcpUnsetFieldsAreStillPresent(t *testing.T, f *fixture) {
 	s := connect(t, f.url, f.tokenA)
 
 	// jobA deliberately has NO step assignment and its project has NO deadline —
@@ -1844,63 +1908,6 @@ func TestIntegrationMCPUnsetFieldsAreStillPresent(t *testing.T) {
 			t.Errorf("`customer_name` key absent for a project with no customer. Payload: %s", raw)
 		}
 	})
-}
-
-// Output schemas must NOT be closed objects.
-//
-// `additionalProperties: false` (which Go-struct inference emits by default)
-// makes any added field a breaking change for clients holding a cached
-// tools/list: they validate the new payload against the old schema and reject
-// the entire response.
-//
-// Input schemas are intentionally exempt — there, rejecting an unknown argument
-// catches a model's typo and is worth keeping.
-func TestIntegrationMCPOutputSchemasAreForwardCompatible(t *testing.T) {
-	f := newFixture(t)
-	s := connect(t, f.url, f.tokenA)
-
-	res, err := s.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	for _, tool := range res.Tools {
-		if tool.OutputSchema == nil {
-			t.Errorf("%s has no outputSchema", tool.Name)
-			continue
-		}
-		raw, err := json.Marshal(tool.OutputSchema)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", tool.Name, err)
-		}
-		// A literal `false` closes the object; nested occurrences matter too,
-		// because a field added to a nested type breaks clients identically.
-		if strings.Contains(string(raw), `"additionalProperties":false`) {
-			t.Errorf("%s advertises a CLOSED output schema — adding any field later "+
-				"will break clients with a cached schema. Schema: %s", tool.Name, raw)
-		}
-	}
-}
-
-// Every tool must carry a non-empty annotations title — MCP connector
-// directories flag untitled tools (addTool also panics at registration; this
-// pins the requirement on the WIRE, where reviewers see it).
-func TestIntegrationMCPEveryToolHasTitle(t *testing.T) {
-	f := newFixture(t)
-	s := connect(t, f.url, f.tokenA)
-	res, err := s.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	// Guard against the vacuous pass: an empty list satisfies the range below
-	// while meaning tool registration is entirely broken.
-	if len(res.Tools) == 0 {
-		t.Fatal("ListTools returned no tools — registration is broken")
-	}
-	for _, tool := range res.Tools {
-		if tool.Annotations == nil || tool.Annotations.Title == "" {
-			t.Errorf("tool %q has no annotations title (directory requirement)", tool.Name)
-		}
-	}
 }
 
 // openloc_search_tm scopes by the project's settings row; when that row

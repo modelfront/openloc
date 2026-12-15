@@ -102,8 +102,8 @@ test.describe.serial("J3 — Multi-Language", () => {
 
     // OBSERVABLE OUTCOME: segments should have MT text WITH the [ES-MX] mock
     // prefix. A bare "length > 0" would pass even if the project silently fell
-    // back to a different engine (e.g., LibreTranslate returning real Spanish
-    // without the prefix), so the prefix locks down locale isolation end-to-end.
+    // back to a different engine (one whose output carries no such prefix),
+    // so the prefix locks down locale isolation end-to-end.
     const translationCells = page.locator("[data-translation-cell]");
     const firstCellText = await translationCells.first().textContent();
     expect(firstCellText, "es-mx cell text should be non-null").toBeTruthy();

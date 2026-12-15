@@ -1,7 +1,9 @@
 // Package analysis implements saved leverage analyses. The worker reads stored
 // `translations.tm_match_percent` + `translations.status` per job ×
-// target_language, buckets into 6 bands with auto_approved subsets, and
-// writes immutable `job_analysis` rows.
+// target_language, buckets into Repetitions, 101%, 100%, the project's fuzzy
+// bands (analysisbands) and New, with auto_approved subsets, and writes
+// immutable `job_analysis` rows. Each row stores its fuzzy bands, so a later
+// change of the bands leaves it as it was.
 //
 // `tm_101` (101% in-context exact) is populated from
 // translations.tm_match_percent=101. Repetitions are computed
@@ -12,9 +14,11 @@ package analysis
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
 	"openloc/internal/pipeline"
@@ -58,7 +62,7 @@ func NewService(q db.Querier, txr pipeline.TxRunner) *Service {
 // longer pending and returns nil without writing anything. A worker that
 // dies mid-run rolls back to pending, so the asynq retry runs it again.
 func (s *Service) Run(ctx context.Context, analysisID, tenantID int64) error {
-	a, err := s.queries.GetAnalysis(ctx, db.GetAnalysisParams{
+	a, err := s.queries.GetAnalysisToRun(ctx, db.GetAnalysisToRunParams{
 		ID:       analysisID,
 		TenantID: tenantID,
 	})
@@ -129,7 +133,12 @@ func (s *Service) compute(ctx context.Context, q db.Querier, a db.Analysis) (int
 	// are project-wide, so the window must span every job in the set — a per-job
 	// query can't see cross-file repeats. Group the flat rows back by job so each
 	// job's job_analysis row is written from its own slice.
-	bandRows, err := q.GetSavedAnalysisRepetitionBands(ctx, jobIDs)
+	setup, err := ProjectSetup(ctx, q, a.ProjectID, a.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	cuts := setup.Cuts()
+	bandRows, err := q.GetSavedAnalysisRepetitionBands(ctx, db.GetSavedAnalysisRepetitionBandsParams{FuzzyCuts: cuts, JobIds: jobIDs})
 	if err != nil {
 		return 0, fmt.Errorf("aggregate bands: %w", err)
 	}
@@ -139,12 +148,16 @@ func (s *Service) compute(ctx context.Context, q db.Querier, a db.Analysis) (int
 	}
 
 	for _, jobID := range jobIDs {
-		if err := computeOneJob(ctx, q, a, jobID, rowsByJob[jobID]); err != nil {
+		if err := computeOneJob(ctx, q, a, jobID, setup, rowsByJob[jobID]); err != nil {
 			return 0, fmt.Errorf("job %d: %w", jobID, err)
 		}
 	}
 
-	if err := q.UpdateAnalysisCompleted(ctx, a.ID); err != nil {
+	rawSetup, err := json.Marshal(setup)
+	if err != nil {
+		return 0, fmt.Errorf("encode analysis bands: %w", err)
+	}
+	if err := q.UpdateAnalysisCompleted(ctx, db.UpdateAnalysisCompletedParams{ID: a.ID, AnalysisBands: rawSetup}); err != nil {
 		return 0, fmt.Errorf("transition to completed: %w", err)
 	}
 	return len(jobIDs), nil
@@ -156,7 +169,7 @@ func (s *Service) compute(ctx context.Context, q db.Querier, a db.Analysis) (int
 // with no segments — a zero row is still written).
 // Tenant isolation: we re-read job context via GetJobForAnalysis and
 // compare its tenant_id to the analysis's; mismatch is a poison condition.
-func computeOneJob(ctx context.Context, q db.Querier, a db.Analysis, jobID int64, bandRows []db.GetSavedAnalysisRepetitionBandsRow) error {
+func computeOneJob(ctx context.Context, q db.Querier, a db.Analysis, jobID int64, setup analysisbands.Setup, bandRows []db.GetSavedAnalysisRepetitionBandsRow) error {
 	ctxJob, err := q.GetJobForAnalysis(ctx, jobID)
 	if err != nil {
 		return fmt.Errorf("load job context: %w", err)
@@ -172,12 +185,48 @@ func computeOneJob(ctx context.Context, q db.Querier, a db.Analysis, jobID int64
 		TargetLanguage:  ctxJob.TargetLanguage,
 		JobNameSnapshot: ctxJob.FileName,
 	}
+	fuzzy := analysisbands.Empty(setup.Cuts())
 	for _, b := range bandRows {
-		applyBand(&row, b)
+		if err := applyBand(&row, fuzzy, b); err != nil {
+			return err
+		}
+	}
+	applyWeights(&row, fuzzy, setup)
+	if row.FuzzyBands, err = json.Marshal(fuzzy); err != nil {
+		return fmt.Errorf("encode fuzzy bands: %w", err)
 	}
 
 	if err := q.InsertJobAnalysis(ctx, row); err != nil {
 		return fmt.Errorf("insert breakdown: %w", err)
+	}
+	return saveAIStepWords(ctx, q, a.ID, jobID)
+}
+
+// AIStepWords is one AI or hybrid step's entry in job_analysis.ai_step_words.
+type AIStepWords struct {
+	WorkflowStepID int64  `json:"workflow_step_id"`
+	Name           string `json:"name"`
+	StepOrder      int32  `json:"step_order"`
+	Words          int64  `json:"words"`
+}
+
+// saveAIStepWords records, on the job's breakdown row, the words each AI step
+// of its workflow would send to the AI. A workflow with no AI step stores [].
+func saveAIStepWords(ctx context.Context, q db.Querier, analysisID, jobID int64) error {
+	rows, err := q.GetJobAIStepWords(ctx, jobID)
+	if err != nil {
+		return fmt.Errorf("ai step words: %w", err)
+	}
+	out := make([]AIStepWords, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, AIStepWords{WorkflowStepID: r.WorkflowStepID, Name: r.Name, StepOrder: r.StepOrder, Words: r.Words})
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return fmt.Errorf("marshal ai step words: %w", err)
+	}
+	if err := q.SetJobAnalysisAIStepWords(ctx, db.SetJobAnalysisAIStepWordsParams{AiStepWords: raw, AnalysisID: analysisID, JobID: &jobID}); err != nil {
+		return fmt.Errorf("save ai step words: %w", err)
 	}
 	return nil
 }
@@ -193,8 +242,9 @@ func computeOneJob(ctx context.Context, q db.Querier, a db.Analysis, jobID int64
 // the repetitions columns, never also to tm_101/…/new — this "subtraction"
 // keeps the per-job band counts summing to the segment total.
 //
-// `weighted_words` stays zero — weights are not applied to saved analyses.
-func applyBand(row *db.InsertJobAnalysisParams, b db.GetSavedAnalysisRepetitionBandsRow) {
+// A fuzzy row goes to the band of fuzzy that starts at its fuzzy_min; the
+// tm_85_99 and tm_65_84 columns stay zero.
+func applyBand(row *db.InsertJobAnalysisParams, fuzzy []analysisbands.Band, b db.GetSavedAnalysisRepetitionBandsRow) error {
 	if b.IsRepetition {
 		row.RepetitionsSegments += b.Segments
 		row.RepetitionsWords += b.Words
@@ -204,7 +254,7 @@ func applyBand(row *db.InsertJobAnalysisParams, b db.GetSavedAnalysisRepetitionB
 			row.RepetitionsWordsAutoApproved += b.Words
 			row.RepetitionsCharactersAutoApproved += b.Characters
 		}
-		return
+		return nil
 	}
 	// Switch on band name; assign segments/words/characters into both the
 	// totals and (when is_auto_approved) the subset columns. Verbose but
@@ -228,23 +278,19 @@ func applyBand(row *db.InsertJobAnalysisParams, b db.GetSavedAnalysisRepetitionB
 			row.Tm100WordsAutoApproved += b.Words
 			row.Tm100CharactersAutoApproved += b.Characters
 		}
-	case "tm_85_99":
-		row.Tm8599Segments += b.Segments
-		row.Tm8599Words += b.Words
-		row.Tm8599Characters += b.Characters
-		if b.IsAutoApproved {
-			row.Tm8599SegmentsAutoApproved += b.Segments
-			row.Tm8599WordsAutoApproved += b.Words
-			row.Tm8599CharactersAutoApproved += b.Characters
+	case "fuzzy":
+		i := analysisbands.Find(fuzzy, b.FuzzyMin)
+		if i < 0 {
+			return fmt.Errorf("no fuzzy band starts at %d%%", b.FuzzyMin)
 		}
-	case "tm_65_84":
-		row.Tm6584Segments += b.Segments
-		row.Tm6584Words += b.Words
-		row.Tm6584Characters += b.Characters
+		f := &fuzzy[i]
+		f.Segments += b.Segments
+		f.Words += b.Words
+		f.Characters += b.Characters
 		if b.IsAutoApproved {
-			row.Tm6584SegmentsAutoApproved += b.Segments
-			row.Tm6584WordsAutoApproved += b.Words
-			row.Tm6584CharactersAutoApproved += b.Characters
+			f.SegmentsAutoApproved += b.Segments
+			f.WordsAutoApproved += b.Words
+			f.CharactersAutoApproved += b.Characters
 		}
 	case "new":
 		row.NewSegments += b.Segments
@@ -256,6 +302,29 @@ func applyBand(row *db.InsertJobAnalysisParams, b db.GetSavedAnalysisRepetitionB
 			row.NewCharactersAutoApproved += b.Characters
 		}
 	}
+	return nil
+}
+
+// applyWeights fills the weighted words of a job's row from its counts:
+// each band's words at its weight. The QE approved weight is not applied:
+// the analysis sees QE approvals only while the step that made them is
+// active. fuzzy is the row's bands, in setup's order.
+func applyWeights(row *db.InsertJobAnalysisParams, fuzzy []analysisbands.Band, setup analysisbands.Setup) {
+	w := analysisbands.Weighted
+	row.RepetitionsWeightedWords = w(row.RepetitionsWords, setup.Repetitions)
+	row.RepetitionsWeightedWordsAutoApproved = w(row.RepetitionsWordsAutoApproved, setup.Repetitions)
+	row.Tm101WeightedWords = w(row.Tm101Words, setup.TM101)
+	row.Tm101WeightedWordsAutoApproved = w(row.Tm101WordsAutoApproved, setup.TM101)
+	row.Tm100WeightedWords = w(row.Tm100Words, setup.TM100)
+	row.Tm100WeightedWordsAutoApproved = w(row.Tm100WordsAutoApproved, setup.TM100)
+	for i := range fuzzy {
+		pct := setup.Fuzzy[i].WeightPct
+		fuzzy[i].WeightPct = pct
+		fuzzy[i].WeightedWords = w(fuzzy[i].Words, pct)
+		fuzzy[i].WeightedWordsAutoApproved = w(fuzzy[i].WordsAutoApproved, pct)
+	}
+	row.NewWeightedWords = w(row.NewWords, setup.New)
+	row.NewWeightedWordsAutoApproved = w(row.NewWordsAutoApproved, setup.New)
 }
 
 // markFailed marks the analysis failed with FailedMessage. Every failure path

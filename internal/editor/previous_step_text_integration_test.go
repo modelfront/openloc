@@ -11,6 +11,7 @@ import (
 	"openloc/internal/editor"
 	"openloc/internal/stepround"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Each editor row carries its track-changes baseline: the text the segment held
@@ -21,7 +22,7 @@ func TestIntegrationEditor_RowsCarryThePreviousStepText(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "TrackChangesCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@trackchanges.test", "pass", "owner")

@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/pkg/extsdk"
 )
 
@@ -27,15 +28,20 @@ func TestIntegrationAIStep_NoSegments_ReturnsSkipReason(t *testing.T) {
 	defer cleanup()
 
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithExtensions(pool, store, nil)
+	router := apptest.NewTestRouterWithExtensions(pool, store, nil)
 	tenant := testutil.SeedTenant(t, q, "AIStepNoSegCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@aistepskip.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "AIStep NoSeg Project", "en", []string{"de"})
 	f := testutil.SeedFile(t, q, project.ID, "f.txt", db.FileFormatTxt)
 	job := testutil.SeedJob(t, q, f.ID, "de")
-	testutil.InstallMockExtension(t, q, store, tenant.ID)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	apptest.InstallMockExtension(t, q, store, tenant.ID)
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 	seedActiveAIStep(t, q, tenant.ID, project.SettingsProfileID, job.ID, &owner.ID, &token)
+	// One approved segment: nothing to send, and the answer says why.
+	tr := testutil.SeedTranslation(t, q, testutil.SeedSegment(t, q, f.ID, "Hello", 0).ID, "de", db.TranslationStatusApproved)
+	if _, err := pool.Exec(context.Background(), `UPDATE translations SET active_text = 'Hallo', origin = 'mt' WHERE id = $1`, tr.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := testutil.DoRequestWithRole(t, router, "POST",
 		fmt.Sprintf("/api/jobs/%d/ai-step", job.ID),
@@ -43,6 +49,32 @@ func TestIntegrationAIStep_NoSegments_ReturnsSkipReason(t *testing.T) {
 	)
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	assertSkipReasonNoSegments(t, rec)
+	var body struct {
+		Summary struct {
+			Sent    int `json:"sent"`
+			Skipped []struct {
+				Reason string `json:"reason"`
+				Type   string `json:"type"`
+				Count  int    `json:"count"`
+			} `json:"skipped"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Summary.Sent != 0 || len(body.Summary.Skipped) != 1 ||
+		body.Summary.Skipped[0].Reason != "approved" || body.Summary.Skipped[0].Type != "mt" || body.Summary.Skipped[0].Count != 1 {
+		t.Errorf("summary = %+v, want 0 sent and 1 approved mt", body.Summary)
+	}
+	// The project history keeps the same summary.
+	var details []byte
+	if err := pool.QueryRow(context.Background(),
+		`SELECT details FROM project_events WHERE project_id = $1 AND event_type = 'job.ai_apply_started'`, project.ID).Scan(&details); err != nil {
+		t.Fatalf("read ai_apply_started event: %v", err)
+	}
+	if !strings.Contains(string(details), `"skipped": [{"type": "mt", "count": 1, "reason": "approved"}]`) {
+		t.Errorf("event details = %s, want the skip row", details)
+	}
 }
 
 // A server without the extension runtime cannot run an extension step. The
@@ -55,13 +87,13 @@ func TestIntegrationAIStep_NoExtensionRuntime_Returns400(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool) // no storage ⇒ no extension runtime
+	router := apptest.NewTestRouter(pool) // no storage ⇒ no extension runtime
 	tenant := testutil.SeedTenant(t, q, "AIStepNoExtCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@aistepnoext.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "No Ext Project", "en", []string{"de"})
 	f := testutil.SeedFile(t, q, project.ID, "f.json", db.FileFormatJsonI18n)
 	job := testutil.SeedJob(t, q, f.ID, "de")
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 	seedActiveAIStep(t, q, tenant.ID, project.SettingsProfileID, job.ID, &owner.ID, &token)
 
 	rec := testutil.DoRequestWithRole(t, router, "POST",
@@ -91,7 +123,7 @@ func TestIntegrationAIStep_RemovedExtension_FailsWithReason(t *testing.T) {
 	ctx := context.Background()
 
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithExtensions(pool, store, nil)
+	router := apptest.NewTestRouterWithExtensions(pool, store, nil)
 	tenant := testutil.SeedTenant(t, q, "AIStepRemovedExtCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@removedext.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "Removed Ext Project", "en", []string{"de"})
@@ -102,11 +134,11 @@ func TestIntegrationAIStep_RemovedExtension_FailsWithReason(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE translations SET active_text = 'Hallo Welt', origin = 'mt' WHERE id = $1`, tr.ID); err != nil {
 		t.Fatalf("seed MT text: %v", err)
 	}
-	testutil.InstallMockExtension(t, q, store, tenant.ID)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	apptest.InstallMockExtension(t, q, store, tenant.ID)
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 	seedActiveAIStep(t, q, tenant.ID, project.SettingsProfileID, job.ID, &owner.ID, &token)
 
-	rec := testutil.DoRequestWithRole(t, router, "DELETE", "/api/ai/extensions/"+testutil.MockExtensionID, nil, owner.ID, tenant.ID, "owner")
+	rec := testutil.DoRequestWithRole(t, router, "DELETE", "/api/ai/extensions/"+apptest.MockExtensionID, nil, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusNoContent)
 
 	rec = testutil.DoRequestWithRole(t, router, "POST",
@@ -132,7 +164,7 @@ func TestIntegrationAIStep_ExtensionVerdictsLand(t *testing.T) {
 	ctx := context.Background()
 
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithExtensions(pool, store, nil)
+	router := apptest.NewTestRouterWithExtensions(pool, store, nil)
 	tenant := testutil.SeedTenant(t, q, "AIStepVerdictCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@verdict.test", "pass", "owner")
 	project := testutil.SeedProject(t, q, tenant.ID, "Verdict Project", "en", []string{"de"})
@@ -147,8 +179,8 @@ func TestIntegrationAIStep_ExtensionVerdictsLand(t *testing.T) {
 		}
 		ids[mt] = tr.ID
 	}
-	testutil.InstallMockExtension(t, q, store, tenant.ID)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	apptest.InstallMockExtension(t, q, store, tenant.ID)
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 	seedActiveAIStep(t, q, tenant.ID, project.SettingsProfileID, job.ID, &owner.ID, &token)
 
 	rec := testutil.DoRequestWithRole(t, router, "POST",
@@ -235,9 +267,9 @@ func TestIntegrationAIStep_ManualRerun_LocksEditor(t *testing.T) {
 	defer srv.Close()
 
 	store := file.NewMemoryStore()
-	router = testutil.NewTestRouterWithExtensions(pool, store, srv.Client())
-	testutil.InstallMockExtension(t, q, store, tenant.ID)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, srv.URL)
+	router = apptest.NewTestRouterWithExtensions(pool, store, srv.Client())
+	apptest.InstallMockExtension(t, q, store, tenant.ID)
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, srv.URL)
 	seedActiveAIStep(t, q, tenant.ID, project.SettingsProfileID, job.ID, &linguist.ID, &token)
 
 	rec := testutil.DoRequestWithRole(t, router, "POST",
@@ -273,7 +305,7 @@ func TestIntegrationAIStep_ManualRerun_LocksEditor(t *testing.T) {
 // step. Bypasses ValidateStepAIFields — these tests seed directly
 // to exercise RunAIStep, not the save path.
 //
-// tokenID is the extension key the row spends (testutil.ConnectExtension).
+// tokenID is the extension key the row spends (apptest.ConnectExtension).
 // nil is the engine whose key was DELETED, which RunAIStep refuses to run.
 func seedActiveAIStep(t *testing.T, q db.Querier, tenantID, settingsProfileID, jobID int64, assignee *int64, tokenID *int64) {
 	t.Helper()
@@ -297,7 +329,7 @@ func seedQEAPEEngine(t *testing.T, q db.Querier, tenantID, jobID int64, tokenID 
 	}
 	if _, err := q.CreateAIEngineRow(ctx, db.CreateAIEngineRowParams{
 		EngineID: engine.ID, SourceLang: "en", TargetLangs: []string{"de"}, TokenID: tokenID,
-		Model: testutil.MockExtensionID,
+		Model: apptest.MockExtensionID,
 	}); err != nil {
 		t.Fatalf("seedQEAPEEngine CreateAIEngineRow: %v", err)
 	}

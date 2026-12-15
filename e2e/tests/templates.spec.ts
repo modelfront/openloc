@@ -24,6 +24,7 @@ import {
   pickComboboxOption,
   standardWorkflow,
   authHeaders,
+  deleteProjectForGood,
 } from "./helpers";
 
 test.describe("Templates", () => {
@@ -48,15 +49,6 @@ test.describe("Templates", () => {
     } finally {
       if (templateId) await page.request.delete(`/api/templates/${templateId}`, { headers });
     }
-  });
-
-  test("template list shows Default Template", async ({ page }) => {
-    await page.getByRole("link", { name: /templates/i }).click();
-    await expect(page).toHaveURL(/\/templates/);
-    await expect(
-      page.getByRole("heading", { name: /templates/i })
-    ).toBeVisible();
-    await expect(page.getByText(/default template/i)).toBeVisible();
   });
 
   test("template detail shows TM and MT assignments", async ({ page }) => {
@@ -302,7 +294,7 @@ test.describe("Templates", () => {
       expect(created.source_language).toBe("en");
       expect(created.target_languages).toEqual(["fr"]);
     } finally {
-      if (projectId) await page.request.delete(`/api/projects/${projectId}`, { headers });
+      if (projectId) await deleteProjectForGood(page.request, projectId, headers);
       if (templateId) await page.request.delete(`/api/templates/${templateId}`, { headers });
     }
   });

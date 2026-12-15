@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +11,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"openloc/internal/extension"
 	"openloc/internal/logging"
 )
 
@@ -19,9 +19,10 @@ import (
 // reach at each vendor, fetched from the vendor's API and held in memory. Entries
 // arrive on first use and Refresher renews the ones still being read.
 //
-// Scope: the catalog decides which model ids are OFFERED. It never decides how a
-// request is built — that comes from familyFromID, a pure function of the id, so
-// a stale or failed refresh can't change the shape of an outbound call.
+// Scope: the catalog decides which model ids are OFFERED, with their
+// parameters and whether they take a reply schema. How a request is built is
+// the integration's, from the model id, so a stale or failed refresh can't
+// change the shape of an outbound call.
 
 // DefaultModelLimit is how many models a vendor shows in a picker. The full
 // fetched list is kept for validation; only display is capped.
@@ -31,7 +32,7 @@ const DefaultModelLimit = 8
 const DefaultRefreshInterval = 30 * time.Minute
 
 // lazyFetchTimeout bounds the on-demand fetch a cache miss triggers. Tight,
-// because it runs INSIDE an HTTP request and the AI settings page fetches two
+// because it runs INSIDE an HTTP request and the Integrations page fetches two
 // vendors in sequence — the page's worst case is twice this. A healthy vendor
 // answers /v1/models in well under a second; an unreachable one should give the
 // page an empty dropdown rather than hold it open. The periodic refresh runs in
@@ -42,7 +43,7 @@ const lazyFetchTimeout = 3 * time.Second
 // Without it, a key the vendor rejects makes every page load pay the full
 // lazyFetchTimeout for each vendor — a dev seed with a placeholder key, or a
 // revoked key in production, would put a multi-second stall on every open of the
-// AI settings page. The periodic refresh retries on its own schedule regardless.
+// Integrations page. The periodic refresh retries on its own schedule regardless.
 const failCooldown = time.Minute
 
 // Credential is one usable key for a vendor, with the endpoint it authenticates
@@ -51,6 +52,8 @@ type Credential struct {
 	TokenID int64
 	APIKey  string
 	BaseURL string
+	// Ciphertext is the stored key as loaded, for recording its status.
+	Ciphertext string
 }
 
 // KeyLoader resolves the credentials a tenant reaches one vendor with, best
@@ -93,7 +96,7 @@ func (e *entry) idle() time.Duration {
 }
 
 // failure is the last fetch failure for a pair. reason is client-safe (see
-// callFailure.Reason) and is what the AI settings page shows instead of an
+// callFailure.Reason) and is what the Integrations page shows instead of an
 // unexplained empty dropdown; at gates the retry cooldown.
 type failure struct {
 	at     time.Time
@@ -102,15 +105,25 @@ type failure struct {
 
 // Catalog caches per-tenant model lists.
 type Catalog struct {
-	lister ModelLister
-	keys   KeyLoader
-	limit  int
+	// engines lists the models through the vendors' integrations; nil lists
+	// nothing.
+	engines Engines
+	keys    KeyLoader
+	limit   int
+	// status records what each fetch said about the key it used; nil records
+	// nothing.
+	status KeyStatusWriter
 
 	mu      sync.RWMutex
 	entries map[catalogKey]*entry
 	// failures records why a pair last failed, for the cooldown and for the
 	// message the UI shows in place of an empty list.
 	failures map[catalogKey]failure
+	// bases holds the Azure base models' entries by base model
+	// (catalog_engines.go). They come from the server-wide Azure integration,
+	// not from a key or an organization, so every tenant shares them and
+	// Forget keeps them.
+	bases map[string]Model
 
 	// group coalesces concurrent misses for the same tenant+vendor into one
 	// provider call. Without it, a page that renders five vendor sections on a
@@ -125,22 +138,31 @@ type Catalog struct {
 	forgetAll uint64
 }
 
-func NewCatalog(lister ModelLister, keys KeyLoader, limit int) *Catalog {
+func NewCatalog(engines Engines, keys KeyLoader, limit int) *Catalog {
 	if limit <= 0 {
 		limit = DefaultModelLimit
 	}
 	return &Catalog{
-		lister:   lister,
+		engines:  engines,
 		keys:     keys,
 		limit:    limit,
 		entries:  make(map[catalogKey]*entry),
 		failures: make(map[catalogKey]failure),
+		bases:    make(map[string]Model),
 		forgets:  make(map[catalogKey]uint64),
 	}
 }
 
+// WithKeyStatus makes every fetch record what the vendor said about each key
+// it tried, so Integrations shows a key the vendor refuses.
+func (c *Catalog) WithKeyStatus(w KeyStatusWriter) *Catalog {
+	c.status = w
+	return c
+}
+
 // Models returns the models tenantID can pick at provider, newest first, capped
-// at the display limit. Never nil — the frontend reads `.models.length`.
+// at the display limit, except on a gateway (Langdock), whose list is the set
+// its workspace admin chose. Never nil — the frontend reads `.models.length`.
 //
 // A miss fetches synchronously so a cold process (or a tenant who connected a
 // key seconds ago) still renders a populated dropdown. A fetch failure with a
@@ -148,16 +170,12 @@ func NewCatalog(lister ModelLister, keys KeyLoader, limit int) *Catalog {
 func (c *Catalog) Models(ctx context.Context, tenantID int64, provider string) []Model {
 	out := make([]Model, 0, c.limit)
 	for _, m := range c.full(ctx, tenantID, provider) {
-		// A retired model is not offered, but Valid still accepts it: hiding it
-		// from the picker should not block saving a system already pinned to it.
-		if m.deprecated {
-			continue
-		}
-		if len(out) == c.limit {
+		if len(out) == c.limit && provider != ProviderLangdock {
 			break
 		}
-		m.Params = ParamsFor(provider, m.ID)
-		out = append(out, m)
+		if !m.deprecated {
+			out = append(out, m)
+		}
 	}
 	return out
 }
@@ -171,7 +189,7 @@ func (c *Catalog) Models(ctx context.Context, tenantID int64, provider string) [
 // validation is strict.
 func (c *Catalog) Valid(ctx context.Context, tenantID int64, provider, modelID string) bool {
 	modelID = strings.TrimSpace(modelID)
-	if modelID == "" || !HasModelList(provider) {
+	if modelID == "" || !c.hasModelList(ctx, tenantID, provider) {
 		// A vendor with no model list has no valid model either — an MT vendor
 		// can't back a model-driven AI engine.
 		return false
@@ -188,16 +206,40 @@ func (c *Catalog) Valid(ctx context.Context, tenantID int64, provider, modelID s
 	return false
 }
 
-// HasModelList reports whether a vendor publishes a model list worth fetching.
-// Extensions have no models, and the MT vendors are reached as engines, not
-// as an LLM with a chosen model.
+// HasModelList reports whether a pre-installed vendor publishes a model list
+// worth fetching. Azure's models are a connection's deployments, and the MT
+// vendors are reached as engines, not as an LLM with a chosen model.
 func HasModelList(provider string) bool {
-	return provider == ProviderOpenAI || provider == ProviderClaude
+	return provider == ProviderOpenAI || provider == ProviderClaude || provider == ProviderGemini || provider == ProviderLangdock
+}
+
+// isOwnLanguageModel reports whether provider is the organization's own
+// integration with the ai_engine capability. A failed lookup is logged and
+// lists no models: the catalog has no error to return.
+func (c *Catalog) isOwnLanguageModel(ctx context.Context, tenantID int64, provider string) bool {
+	if c == nil || c.engines == nil {
+		return false
+	}
+	ok, err := c.engines.IsOwnLanguageModel(ctx, tenantID, provider)
+	if err != nil {
+		if !errors.Is(err, extension.ErrNotInstalled) {
+			logging.Warn(ctx, err, "integration lookup failed", "ai-language-model-lookup-failed",
+				logging.TenantID(tenantID), logging.Provider(provider))
+		}
+		return false
+	}
+	return ok
+}
+
+// hasModelList is HasModelList for tenantID, with its own language models:
+// their integration's models function lists them.
+func (c *Catalog) hasModelList(ctx context.Context, tenantID int64, provider string) bool {
+	return HasModelList(provider) || c.isOwnLanguageModel(ctx, tenantID, provider)
 }
 
 // full returns the uncapped cached list, fetching on a miss.
 func (c *Catalog) full(ctx context.Context, tenantID int64, provider string) []Model {
-	if !HasModelList(provider) {
+	if !c.hasModelList(ctx, tenantID, provider) {
 		return nil
 	}
 	key := catalogKey{tenantID: tenantID, provider: provider}
@@ -208,7 +250,7 @@ func (c *Catalog) full(ctx context.Context, tenantID int64, provider string) []M
 		e.touch()
 		return e.models
 	}
-	if c.lister == nil || c.keys == nil || c.cooling(key) {
+	if c.engines == nil || c.keys == nil || c.cooling(key) {
 		return nil
 	}
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lazyFetchTimeout)
@@ -225,7 +267,7 @@ func (c *Catalog) full(ctx context.Context, tenantID int64, provider string) []M
 }
 
 // FailureReason is the client-safe explanation for an empty model list, or ""
-// when nothing failed. Surfaced on the vendor status so the AI settings page can
+// when nothing failed. Surfaced on the vendor status so the Integrations page can
 // say WHY there are no models instead of rendering a bare empty dropdown.
 func (c *Catalog) FailureReason(tenantID int64, provider string) string {
 	c.mu.RLock()
@@ -287,14 +329,16 @@ func (c *Catalog) fetch(ctx context.Context, tenantID int64, provider string, us
 		// the tenant can genuinely reach with another.
 		var firstErr error
 		for _, cred := range creds {
-			remote, err := c.lister.List(ctx, provider, cred.APIKey, cred.BaseURL)
+			models, err := c.listFor(ctx, tenantID, provider, cred)
+			if !listsWithoutCall(provider, cred.BaseURL) {
+				NoteKeyResult(ctx, c.status, KeyUse{TenantID: tenantID, TokenID: cred.TokenID, Ciphertext: cred.Ciphertext}, err)
+			}
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
 				continue
 			}
-			models := classifyAll(provider, remote)
 			c.store(key, ver, models)
 			return models, nil
 		}
@@ -415,24 +459,4 @@ func (c *Catalog) Len() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return len(c.entries)
-}
-
-// classifyAll turns a provider response into the selectable catalog: drop
-// non-text models, collapse dated snapshots onto their alias, newest first with
-// fine-tunes last (a tenant's own fine-tune is niche, and its creation date
-// would otherwise push the vendor's real models out of the display cap).
-func classifyAll(provider string, remote []RemoteModel) []Model {
-	out := make([]Model, 0, len(remote))
-	for _, r := range remote {
-		if m, ok := classifyRemote(provider, r); ok {
-			out = append(out, m)
-		}
-	}
-	out = dropDatedDuplicates(out)
-	sort.SliceStable(out, func(i, j int) bool {
-		iFT := strings.HasPrefix(out[i].ID, ftPrefix)
-		jFT := strings.HasPrefix(out[j].ID, ftPrefix)
-		return !iFT && jFT
-	})
-	return out
 }

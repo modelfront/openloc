@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/segtarget"
 	"openloc/internal/stepround"
 	"openloc/internal/translation"
 )
@@ -162,7 +163,9 @@ func firstPositions(rows []db.ListJobSegmentsPageRow, limit int32) ([]db.ListJob
 
 // segmentWrite is the body of a draft save and of a confirm.
 type segmentWrite struct {
-	Text              *string    `json:"text"`
+	Text *string `json:"text"`
+	// RichText is only a tag-only segment's target: its tags, with text "".
+	RichText          *string    `json:"rich_text"`
 	ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
 }
 
@@ -187,10 +190,14 @@ func (h Handlers) saveSegmentDraft(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenantID := auth.TenantIDFromContext(ctx)
 	id := ref.translation.ID
+	rich, ok := h.writeRichText(ctx, w, ref.translation, *req.Text, req.RichText)
+	if !ok {
+		return
+	}
 	res, err := h.Translations.BatchDraft(ctx, tenantID, auth.UserIDFromContext(ctx), ref.job.FileID, []translation.DraftFix{{
 		TranslationID:     id,
 		HumanText:         *req.Text,
-		HumanRichText:     translation.KeptRichText(ref.translation, *req.Text),
+		HumanRichText:     rich,
 		ExpectedUpdatedAt: req.expected(),
 	}}, false)
 	switch {
@@ -217,23 +224,28 @@ func (h Handlers) confirmSegment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No text confirms the segment as it stands.
+	// A tag-only segment's target is its tags: '' as text.
 	text := ref.translation.ActiveText
 	if req.Text != nil {
 		text = req.Text
 	}
-	if text == nil || *text == "" {
+	if !segtarget.Has(text) || (req.Text != nil && *req.Text == "" && req.RichText == nil) {
 		httputil.FieldError(w, http.StatusBadRequest, "text", "the segment has no translation to confirm; send text")
 		return
 	}
 	ctx := r.Context()
 	tenantID := auth.TenantIDFromContext(ctx)
 	id := ref.translation.ID
+	rich, ok := h.writeRichText(ctx, w, ref.translation, *text, req.RichText)
+	if !ok {
+		return
+	}
 	res, err := h.Translations.Confirm(ctx, translation.ConfirmParams{
 		ID:                id,
 		TenantID:          tenantID,
 		UserID:            auth.UserIDFromContext(ctx),
 		HumanText:         *text,
-		HumanRichText:     translation.KeptRichText(ref.translation, *text),
+		HumanRichText:     rich,
 		ExpectedUpdatedAt: req.expected(),
 		Via:               translation.ConfirmedViaUser,
 	})
@@ -242,6 +254,30 @@ func (h Handlers) confirmSegment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httputil.Data(w, segmentStateDTO(res.Translation))
+}
+
+// writeRichText is the rich text a v1 write of text stores (APIRichText):
+// rich_text only as a tag-only segment's tags, with text "", else the
+// segment's own tags when the text is unchanged. A write with no text that
+// is not a tag-only segment's tags is a 400 on text; rich_text with words a
+// 400 on rich_text.
+func (h Handlers) writeRichText(ctx context.Context, w http.ResponseWriter, t db.Translation, text string, rich *string) (*string, bool) {
+	out, err := translation.APIRichText(text, rich, translation.KeptRichText(t, text))
+	if err != nil {
+		httputil.FieldError(w, http.StatusBadRequest, "rich_text", err.Error())
+		return nil, false
+	}
+	if strings.TrimSpace(text) != "" {
+		return out, true
+	}
+	if _, err := h.Translations.CheckTarget(ctx, t, text, out); errors.Is(err, translation.ErrEmptyTarget) {
+		httputil.FieldError(w, http.StatusBadRequest, "text", "text is required: only a segment made only of tags takes a target of tags alone")
+		return nil, false
+	} else if err != nil {
+		httputil.ServiceError(w, err, "save", "segment")
+		return nil, false
+	}
+	return out, true
 }
 
 // writeSegmentError answers a failed segment write. A conflict is a plain

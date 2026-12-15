@@ -51,4 +51,13 @@ describe('mergeApplyResponses', () => {
     ])
     expect(merged.held).toBe(3)
   })
+
+  it('waits when any chunk used up the day\'s allowance', () => {
+    const merged = mergeApplyResponses([
+      { message: 'ok', job_id: 7 },
+      { message: 'ok', job_id: 7, waiting: true },
+    ])
+    expect(merged.waiting).toBe(true)
+    expect(mergeApplyResponses([{ message: 'ok', job_id: 7 }]).waiting).toBeUndefined()
+  })
 })

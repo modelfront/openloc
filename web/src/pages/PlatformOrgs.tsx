@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ShieldCheck, Building2, Check, X, Power, LogIn, Copy } from 'lucide-react'
 import {
-  listPlatformOrgs, setOrgStatus, loginAsOrg, platformCreateOrg,
+  listPlatformOrgs, setOrgStatus, deletePlatformOrg, deleteOrgWarning, platformCreateOrg,
   type PlatformOrg, type OrgStatus, type PlatformCreateOrgResponse,
 } from '../api'
 import { queryKeys } from '../lib/query-keys'
@@ -20,17 +20,20 @@ import { FormField } from '@/components/ui/form-field'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { Chip, type ChipColor } from '@/components/ui/chip'
+import { RowActionSlot, RowDeleteAction } from '@/components/list/RowAction'
+import { PlatformLoginAsDialog, type LoginAsOrg } from './PlatformLoginAsDialog'
 
-// Copy for the confirmation popup on the consequential status actions. Keyed by
-// UI verb (each maps to the target `status` sent to the backend) so approve and
-// re-enable — both → 'approved' — can carry distinct wording.
-type ConfirmAction = 'approve' | 'reject' | 'disable' | 'enable'
+// Copy for the confirmation popup on the consequential actions. Keyed by UI
+// verb: each status action maps to the target `status` sent to the backend, so
+// approve and re-enable — both → 'approved' — can carry distinct wording.
+// Delete has no status: it deletes the organization.
+type ConfirmAction = 'approve' | 'reject' | 'disable' | 'enable' | 'delete'
 const CONFIRM_COPY: Record<ConfirmAction, {
   title: string
   body: (org: string) => string
   label: string
   variant: 'destructive' | 'default'
-  status: Exclude<OrgStatus, 'pending'>
+  status: Exclude<OrgStatus, 'pending'> | null
 }> = {
   approve: {
     title: 'Approve organization?',
@@ -60,7 +63,19 @@ const CONFIRM_COPY: Record<ConfirmAction, {
     variant: 'default',
     status: 'approved',
   },
+  delete: {
+    title: 'Delete organization?',
+    body: deleteOrgWarning,
+    label: 'Delete',
+    variant: 'destructive',
+    status: null,
+  },
 }
+
+// Only a disabled or rejected customer org, never the operator's own, can be
+// deleted; the backend refuses the rest.
+const deletable = (o: PlatformOrg) =>
+  (o.status === 'suspended' || o.status === 'rejected') && o.kind === 'customer' && !o.is_self
 
 // Approved = live, pending = needs action, the rest are blocked (gated out of
 // the app by auth.Middleware).
@@ -82,6 +97,8 @@ export default function PlatformOrgs() {
   })
 
   const invalidate = () => qc.invalidateQueries({ queryKey: queryKeys.platform.orgs })
+  // Rows keep the delete slot only while some row has a delete.
+  const anyDeletable = orgs?.some(deletable) ?? false
 
   const setStatus = useMutationWithToast({
     mutationFn: ({ tenantId, status }: { tenantId: number; status: Exclude<OrgStatus, 'pending'> }) =>
@@ -91,19 +108,28 @@ export default function PlatformOrgs() {
     onSuccess: invalidate,
   })
 
-  const openOrg = useMutationWithToast({
-    mutationFn: (tenantId: number) => loginAsOrg(tenantId),
-    successMessage: 'Opening organization…',
-    errorMessage: 'Could not open organization',
-    // Full reload so every cached query refetches under the target org's token.
-    onSuccess: () => { window.location.href = '/' },
+  const deleteOrg = useMutationWithToast({
+    mutationFn: (tenantId: number) => deletePlatformOrg(tenantId),
+    successMessage: 'Organization deleted',
+    errorMessage: 'Could not delete organization',
+    onSuccess: invalidate,
   })
-  const busy = setStatus.isPending || openOrg.isPending
+
+  const busy = setStatus.isPending || deleteOrg.isPending
+  // The org the operator is logging in to: as themselves or as a member.
+  const [loginOrg, setLoginOrg] = useState<LoginAsOrg | null>(null)
 
   // Pending confirmation for a consequential status change (approve/reject/disable).
   const [confirm, setConfirm] = useState<{ tenantId: number; org: string; action: ConfirmAction } | null>(null)
-  const askConfirm = (o: PlatformOrg, action: ConfirmAction) =>
+  const askConfirm = (o: PlatformOrg, action: ConfirmAction) => {
     setConfirm({ tenantId: o.tenant_id, org: o.name, action })
+  }
+  const runConfirmed = () => {
+    if (!confirm) return
+    const status = CONFIRM_COPY[confirm.action].status
+    if (status) setStatus.mutate({ tenantId: confirm.tenantId, status })
+    else deleteOrg.mutate(confirm.tenantId)
+  }
 
   // Create-org dialog: provision an org for a customer and invite
   // its owner. On success the dialog switches to showing the invite link.
@@ -173,9 +199,16 @@ export default function PlatformOrgs() {
                 {o.status}
               </Chip>
               <div className="flex items-center gap-2 shrink-0">
+                {o.status === 'approved' && (
+                  <Button size="sm" variant="outline" disabled={busy} startIcon={<LogIn />}
+                    onClick={() => setLoginOrg({ tenantId: o.tenant_id, name: o.name, isSelf: o.is_self })}>
+                    Log in as
+                  </Button>
+                )}
                 {o.is_self ? (
-                  // Your own org: no Open (use the switcher) and no Disable
-                  // (self-lockout). Backend enforces both with 409 own_org.
+                  // Your own org: no Disable (self-lockout), and Log in as
+                  // lists only its members (the switcher opens it as you).
+                  // The backend enforces both with 409 own_org.
                   <span className="text-xs text-gray-400 dark:text-gray-500 italic">Your organization</span>
                 ) : (
                   <>
@@ -193,10 +226,6 @@ export default function PlatformOrgs() {
                     )}
                     {o.status === 'approved' && (
                       <>
-                        <Button size="sm" variant="outline" disabled={busy} startIcon={<LogIn />}
-                          onClick={() => openOrg.mutate(o.tenant_id)}>
-                          Log in as
-                        </Button>
                         <Button size="sm" variant="outline" disabled={busy} startIcon={<Power />}
                           onClick={() => askConfirm(o, 'disable')}>
                           Disable
@@ -212,6 +241,10 @@ export default function PlatformOrgs() {
                   </>
                 )}
               </div>
+              {anyDeletable && (deletable(o) ? (
+                <RowDeleteAction label={`Delete ${o.name}`} disabled={busy}
+                  onClick={() => askConfirm(o, 'delete')} testId={`platform-org-delete-${o.tenant_id}`} />
+              ) : <RowActionSlot />)}
             </li>
           ))}
         </ul>
@@ -276,6 +309,8 @@ export default function PlatformOrgs() {
         </DialogContent>
       </Dialog>
 
+      <PlatformLoginAsDialog org={loginOrg} onClose={() => setLoginOrg(null)} />
+
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(o) => { if (!o) setConfirm(null) }}
@@ -283,7 +318,7 @@ export default function PlatformOrgs() {
         description={confirm ? CONFIRM_COPY[confirm.action].body(confirm.org) : ''}
         actionLabel={confirm ? CONFIRM_COPY[confirm.action].label : ''}
         variant={confirm ? CONFIRM_COPY[confirm.action].variant : 'destructive'}
-        onConfirm={() => { if (confirm) setStatus.mutate({ tenantId: confirm.tenantId, status: CONFIRM_COPY[confirm.action].status }) }}
+        onConfirm={runConfirmed}
       />
     </PageContainer>
   )

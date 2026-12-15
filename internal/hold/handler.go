@@ -63,18 +63,25 @@ func (h *Handler) HandleRelease(w http.ResponseWriter, r *http.Request) {
 	httputil.NoContent(w)
 }
 
-// Jobs resolves the jobs a request reads holds for, already checked for the
+// Scope is the jobs a request reads holds for, and the filtered view tasks
+// whose rows it keeps to (nil for every row).
+type Scope struct {
+	JobIDs    []int64
+	ViewTasks []int64
+}
+
+// Jobs resolves the scope a request reads holds for, already checked for the
 // caller. On failure it writes the response and returns false.
-type Jobs func(w http.ResponseWriter, r *http.Request) ([]int64, bool)
+type Jobs func(w http.ResponseWriter, r *http.Request) (Scope, bool)
 
 // JobFromURL is the route's {jobID}, which the job route group checked.
-func JobFromURL(w http.ResponseWriter, r *http.Request) ([]int64, bool) {
+func JobFromURL(w http.ResponseWriter, r *http.Request) (Scope, bool) {
 	jobID, err := httputil.ParseID(r, "jobID")
 	if err != nil {
 		httputil.BadRequest(w, "invalid job ID")
-		return nil, false
+		return Scope{}, false
 	}
-	return []int64{jobID}, true
+	return Scope{JobIDs: []int64{jobID}}, true
 }
 
 // HandleList returns the job's live holds with the holders' names.
@@ -87,12 +94,12 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 // with the holders' names.
 func (h *Handler) List(jobs Jobs) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		jobIDs, ok := jobs(w, r)
+		scope, ok := jobs(w, r)
 		if !ok {
 			return
 		}
 		ctx := r.Context()
-		holds, err := h.svc.List(ctx, auth.TenantIDFromContext(ctx), jobIDs)
+		holds, err := h.svc.List(ctx, auth.TenantIDFromContext(ctx), scope)
 		if httputil.ServiceError(w, err, "list", "segment holds") {
 			return
 		}

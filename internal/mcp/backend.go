@@ -30,6 +30,7 @@ import (
 
 	"openloc/internal/metrics"
 	"openloc/internal/productdocs"
+	"openloc/internal/projectarchive"
 )
 
 // Backend is everything the MCP tools need from OpenLoc.
@@ -37,10 +38,9 @@ import (
 // Every method is implicitly scoped to one tenant and one user: implementations
 // read them from the auth claims in ctx. No method takes a tenantID parameter,
 // and no tool argument carries one, so there is no path by which a model can
-// name a tenant it doesn't already hold a token for. The exceptions are
-// supportIssueTools and SupportListLLMCalls: the support team's queue and the
-// LLM call log hold every organization's data, and those tools are served to
-// platform operators only.
+// name a tenant it doesn't already hold a token for. The exception is
+// SupportListLLMCalls: the LLM call log holds every organization's data, and
+// its tool is served to platform operators only.
 type Backend interface {
 	projectOpsTools
 	jobOpsTools
@@ -49,9 +49,15 @@ type Backend interface {
 	segmentationTools
 	filterProfileTools
 	insightTools
-	supportIssueTools
 	llmLogTools
+	portalTools
+	vendorWorkTools
+	vendorStatusTools
+	filteredViewTools
 
+	// CheckArchived refuses a write to an archived project with
+	// projectarchive.ErrArchived.
+	CheckArchived(ctx context.Context, t projectarchive.Target) error
 	ListProjects(ctx context.Context, in ListProjectsIn) (ProjectList, error)
 	GetProject(ctx context.Context, in GetProjectIn) (ProjectDetail, error)
 	ListJobs(ctx context.Context, in ListJobsIn) (JobList, error)
@@ -65,6 +71,7 @@ type Backend interface {
 	ListMyTasks(ctx context.Context, in ListMyTasksIn) (TaskList, error)
 	ListFiles(ctx context.Context, in ListFilesIn) (FileList, error)
 	ListMembers(ctx context.Context, in ListMembersIn) (MemberList, error)
+	ListVendorOrgs(ctx context.Context, in ListVendorOrgsIn) (VendorOrgList, error)
 	ListCustomers(ctx context.Context, in ListCustomersIn) (CustomerList, error)
 	QueryMetrics(ctx context.Context, in QueryMetricsIn) (metrics.Result, error)
 
@@ -174,17 +181,23 @@ type Backend interface {
 	PreviewDeleteCustomPalette(ctx context.Context, in DeleteCustomPaletteIn) (Preview, error)
 	DeleteCustomPalette(ctx context.Context, in DeleteCustomPaletteIn) (AppearanceResult, error)
 
+	// IsOperator reports whether the caller is a platform operator
+	// (PLATFORM_ADMIN_EMAILS, WireOperators), who gets the support tools.
+	IsOperator(ctx context.Context) (bool, error)
+
 	// --- Issue reports ---
 	//
-	// Any role, and allowed in read-only mode: a report to the platform
-	// operators changes none of the org's data. Guarded, so the user confirms.
+	// Any role, and allowed in read-only mode: a report to the issue tracker
+	// changes none of the org's data. Guarded, so the user confirms.
 	PreviewReportIssue(ctx context.Context, in ReportIssueIn) (Preview, error)
 	ReportIssue(ctx context.Context, in ReportIssueIn) (ReportIssueResult, error)
 	ListIssues(ctx context.Context, in ListIssuesIn) (IssueList, error)
 	GetIssue(ctx context.Context, in IssueIDIn) (IssueThread, error)
 	ReplyToIssue(ctx context.Context, in ReplyToIssueIn) (IssueThread, error)
 	ConfirmIssueFix(ctx context.Context, in IssueIDIn) (IssueThread, error)
-	ChangeIssueKind(ctx context.Context, in ChangeIssueKindIn) (IssueThread, error)
+	ReopenIssue(ctx context.Context, in IssueIDIn) (IssueThread, error)
+	AnswerIssueQuestions(ctx context.Context, in AnswerIssueQuestionsIn) (IssueThread, error)
+	UpdateIssue(ctx context.Context, in UpdateIssueIn) (IssueThread, error)
 
 	// --- User documentation ---
 	//

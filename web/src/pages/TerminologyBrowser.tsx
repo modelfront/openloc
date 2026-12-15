@@ -15,18 +15,19 @@ import { LoadFailed } from '@/components/layout/LoadFailed'
 import { InlineRenameField } from '@/components/list/InlineRenameField'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { hoverActionClass } from '@/components/list/hover-action'
-import { TooltipProvider, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { TooltipProvider, Tooltip, TooltipContent, TooltipTrigger, Hint } from '@/components/ui/tooltip'
 import { VirtualDataTable } from '@/components/ui/virtual-data-table'
 import { Upload, Download, Plus, Pencil, ChevronDown, Loader2 } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { useTerminologyMutations } from './terminology-browser/use-terminology-mutations'
 import { useTerminologyImportExport } from './terminology-browser/use-terminology-import-export'
+import { TermImportMappingDialog } from './terminology-browser/TermImportMappingDialog'
 import { ConceptTermsGrid, TERMS_GRID, TermLanguagesContext, focusOnMount } from './terminology-browser/ConceptTermsGrid'
 import { useConceptInlineEdit, type EditApi } from './terminology-browser/use-inline-edit'
 import { LanguageFilter } from './terminology-browser/LanguageFilter'
 import ConceptEditorDialog from './terminology-browser/ConceptEditorDialog'
 import { useDebounce } from '../hooks/useDebounce'
-import { formatDate } from '../utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { ChipButton } from '@/components/ui/chip'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { LanguagePair } from '@/components/ui/language-code'
@@ -42,8 +43,8 @@ function UpdatesCell({ c }: { c: Concept }) {
   // acting user, when known, sits on its own muted line.
   const row = (label: string, at: string, by: string) => (
     <div>
-      <div className="text-xs text-gray-400 dark:text-gray-500">{label} {at ? formatDate(at) : '—'}</div>
-      {by && <div className="text-xs text-gray-400 dark:text-gray-600 truncate" title={by}>{by}</div>}
+      <div className="text-xs text-gray-400 dark:text-gray-500">{label} {at ? formatRecent(at) : '—'}</div>
+      {by && <Hint label={by}><div className="text-xs text-gray-400 dark:text-gray-600 truncate">{by}</div></Hint>}
     </div>
   )
   return (
@@ -226,7 +227,7 @@ export default function TerminologyBrowser() {
   }, [hasNextPage, isFetchingNextPage, fetchNextPage])
 
   const { renameMut } = useTerminologyMutations(gid)
-  const { fileInputRef, uploadProgress, importing, handleImport, handleExport, cancelUpload } = useTerminologyImportExport(gid, base?.name ?? `term-base-${gid}`)
+  const { fileInputRef, uploadProgress, importing, handleImport, handleExport, cancelUpload, mappingDialog } = useTerminologyImportExport(gid, base?.name ?? `term-base-${gid}`)
 
   // Inline editing controller (stable identity); the add-term picker's languages
   // come through TermLanguagesContext. Keeping the columns' inputs stable keeps
@@ -341,13 +342,14 @@ export default function TerminologyBrowser() {
         <div className="flex items-center justify-between mb-1">
           <LanguagePair source={langSource} targets={langTargets} separator="|" max={TM_LANGS_SHOWN} className="text-gray-500 dark:text-gray-400" />
           <div className="flex items-center gap-2">
-            <input ref={fileInputRef} type="file" accept=".csv,.tbx,.xml" onChange={handleImport} className="hidden" />
+            <input ref={fileInputRef} type="file" accept=".xlsx,.csv,.tbx,.xml" onChange={handleImport} className="hidden" data-testid="term-import-input" />
+            <TermImportMappingDialog {...mappingDialog} sourceLanguage={langSource} />
             <Tooltip>
               <TooltipTrigger render={<Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} data-guide="term_base.import" />}>
                 <Upload className="w-4 h-4 mr-1" />
                 Import
               </TooltipTrigger>
-              <TooltipContent>Import a CSV (bilingual rows) or TBX (multilingual concepts) file</TooltipContent>
+              <TooltipContent>Import an Excel or CSV file (one column per language) or a TBX file (multilingual concepts)</TooltipContent>
             </Tooltip>
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -414,14 +416,15 @@ export default function TerminologyBrowser() {
               maxLength={500}
             />
           ) : (
-            <p
-              className="text-sm text-gray-500 dark:text-gray-400 cursor-pointer hover:text-primary inline-flex items-center gap-1"
-              onClick={startEditDesc}
-              title="Click to edit description"
-            >
-              {base?.description || <span className="italic text-gray-300 dark:text-gray-600">Add a description...</span>}
-              <Pencil className="w-3 h-3 text-gray-300 dark:text-gray-600 opacity-0 group-hover/desc:opacity-100 transition-opacity" />
-            </p>
+            <Hint label="Click to edit description">
+              <p
+                className="text-sm text-gray-500 dark:text-gray-400 cursor-pointer hover:text-primary inline-flex items-center gap-1"
+                onClick={startEditDesc}
+              >
+                {base?.description || <span className="italic text-gray-300 dark:text-gray-600">Add a description...</span>}
+                <Pencil className="w-3 h-3 text-gray-300 dark:text-gray-600 opacity-0 group-hover/desc:opacity-100 transition-opacity" />
+              </p>
+            </Hint>
           )}
         </div>
 
@@ -478,7 +481,7 @@ export default function TerminologyBrowser() {
                 isLoadingMore={isFetchingNextPage}
                 emptyMessage={filtered
                   ? 'No concepts match your filters.'
-                  : 'No concepts yet. Create one or import a CSV/TBX file.'}
+                  : 'No concepts yet. Create one or import an Excel, CSV or TBX file.'}
                 // Concepts get a thicker (4px) divider than the 1px term dividers
                 // inside a concept — same color, so thickness alone signals the
                 // concept boundary. Scoped here so other tables keep their default.

@@ -12,7 +12,7 @@
 
 import { describe, it, expect } from 'vitest'
 import type { JobStepAssignment } from '../api'
-import { canEditTask, canRerunTask, canSkipAIStep, currentStep, currentTask, sentBack, type TaskMode } from './current-task'
+import { canEditTask, canRerunTask, canSkipAIStep, currentStep, currentTask, sentBack, stepBounds, type TaskMode } from './current-task'
 
 function step(id: number, step_order: number, status: string, overrides: Partial<JobStepAssignment> = {}): JobStepAssignment {
   return {
@@ -30,6 +30,8 @@ const aiDone = { pipeline_status: 'in_progress', current_step: 'AI step complete
 const preQueued = { pipeline_status: 'queued', current_step: 'Queued for pre-translation' }
 const preRunning = { pipeline_status: 'in_progress', current_step: 'MT: 3 / 9 segments' }
 const preStep = (status: string) => step(9, 0, status, { step_type: 'pretranslate', step_name: 'Pre-translation' })
+type JobLike = typeof idle & { project_archived?: boolean }
+const archived = (job: typeof idle): JobLike => ({ ...job, project_archived: true })
 
 describe('currentStep', () => {
   it.each([
@@ -66,7 +68,7 @@ describe('currentTask', () => {
   const allDone = [step(1, 0, 'completed'), step(2, 1, 'completed')]
   const notStarted = [step(1, 0, 'pending'), step(2, 1, 'pending')]
 
-  it.each<[string, JobStepAssignment[] | undefined, typeof idle | undefined, boolean, TaskMode, number | null]>([
+  it.each<[string, JobStepAssignment[] | undefined, JobLike | undefined, boolean, TaskMode, number | null]>([
     ['steps still loading', undefined, idle, true, 'loading', null],
     ['job still loading', inProgress, undefined, true, 'loading', null],
     ['no workflow steps', [], idle, false, 'editable', null],
@@ -88,6 +90,13 @@ describe('currentTask', () => {
     ['Pre-translation step reopened by a manager', [preStep('in_progress')], idle, true, 'editable', 9],
     ['Pre-translation step completed, manager reopens by editing', [preStep('completed')], idle, true, 'reopenable', 9],
     ['Pre-translation step completed, linguist reads only', [preStep('completed')], idle, false, 'read_only', 9],
+    // An archived project is read-only whatever its task's state: the server
+    // refuses every write, and a manager's edit would not reopen anything.
+    ['archived project, task in progress', inProgress, archived(idle), true, 'archived', 2],
+    ['archived project, completed task a manager would reopen', allDone, archived(idle), true, 'archived', 2],
+    ['archived project, failed job', inProgress, archived(failed), true, 'archived', 2],
+    ['archived project with no workflow steps', [], archived(idle), true, 'archived', null],
+    ['archived project, steps still loading', undefined, archived(idle), true, 'loading', null],
   ])('%s', (_name, steps, job, isManager, wantMode, wantStepId) => {
     const task = currentTask(steps, job, isManager)
     expect(task.mode).toBe(wantMode)
@@ -103,24 +112,41 @@ describe('canEditTask', () => {
     ['errored', false],
     ['automation_running', false],
     ['read_only', false],
+    ['archived', false],
     ['none', false],
   ])('%s → %s', (mode, want) => {
     expect(canEditTask(mode)).toBe(want)
   })
 })
 
+// A job has no task for a step that does not run for its language, so its
+// first step need not be order 0 and its last need not be the project's last.
+describe('stepBounds', () => {
+  it("gives the job's own first and last step, whatever their order numbers", () => {
+    const steps = [step(2, 3, 'pending'), step(1, 1, 'in_progress')]
+    expect(stepBounds(steps)).toEqual({ first: steps[1], last: steps[0] })
+  })
+  it('one step is both; no steps is neither', () => {
+    const only = step(1, 2, 'in_progress')
+    expect(stepBounds([only])).toEqual({ first: only, last: only })
+    expect(stepBounds([])).toEqual({ first: null, last: null })
+  })
+})
+
 describe('canRerunTask', () => {
-  it.each<[string, { pipeline_status: string; failed_phase?: 'ai_step' | 'pretranslation'; workflow_step?: { step_order: number } }, boolean, boolean]>([
+  it.each<[string, { pipeline_status: string; failed_phase?: 'ai_step' | 'pretranslation'; workflow_step?: { is_first_step: boolean }; project_archived?: boolean }, boolean, boolean]>([
     ['AI-step error, manager', { pipeline_status: 'failed', failed_phase: 'ai_step' }, true, true],
-    ['AI-step error on a later step, manager', { pipeline_status: 'failed', failed_phase: 'ai_step', workflow_step: { step_order: 1 } }, true, true],
+    ['AI-step error on a later step, manager', { pipeline_status: 'failed', failed_phase: 'ai_step', workflow_step: { is_first_step: false } }, true, true],
     // Re-running pre-translation has Apply TM/MT's first-step gate (server 403s otherwise).
-    ['pre-translation error in the first step', { pipeline_status: 'failed', failed_phase: 'pretranslation', workflow_step: { step_order: 0 } }, true, true],
-    ['pre-translation error on a later step', { pipeline_status: 'failed', failed_phase: 'pretranslation', workflow_step: { step_order: 1 } }, true, false],
+    ['pre-translation error in the first step', { pipeline_status: 'failed', failed_phase: 'pretranslation', workflow_step: { is_first_step: true } }, true, true],
+    ['pre-translation error on a later step', { pipeline_status: 'failed', failed_phase: 'pretranslation', workflow_step: { is_first_step: false } }, true, false],
     ['AI-step error, linguist', { pipeline_status: 'failed', failed_phase: 'ai_step' }, false, false],
     ['pre-translation error, linguist', { pipeline_status: 'failed', failed_phase: 'pretranslation' }, false, true],
     ['pre-translation error, manager', { pipeline_status: 'failed', failed_phase: 'pretranslation' }, true, true],
     ['failed without a phase', { pipeline_status: 'failed' }, true, false],
     ['not failed', { pipeline_status: 'in_progress', failed_phase: 'ai_step' }, true, false],
+    ['pre-translation error on an archived project', { pipeline_status: 'failed', failed_phase: 'pretranslation', project_archived: true }, true, false],
+    ['AI-step error on an archived project, manager', { pipeline_status: 'failed', failed_phase: 'ai_step', project_archived: true }, true, false],
   ])('%s → %s', (_name, job, isManager, want) => {
     expect(canRerunTask(job, isManager)).toBe(want)
   })
@@ -139,5 +165,9 @@ describe('canSkipAIStep', () => {
     ['no current step', null, 'ai_step', true, false],
   ])('%s', (_name, s, failed_phase, isManager, want) => {
     expect(canSkipAIStep({ failed_phase }, s, isManager)).toBe(want)
+  })
+
+  it('is not offered on an archived project', () => {
+    expect(canSkipAIStep({ failed_phase: 'ai_step', project_archived: true }, hybrid, true)).toBe(false)
   })
 })

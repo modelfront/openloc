@@ -35,14 +35,14 @@ func (h *Handler) Routes(r chi.Router, manager func(http.Handler) http.Handler) 
 	})
 }
 
-const resource = "filter profile"
+const resource = "file configuration"
 
 // profileIDParam reads the {profileID} path parameter; false means a 400 was
 // written.
 func profileIDParam(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := httputil.ParseID(r, "profileID")
 	if err != nil {
-		httputil.BadRequest(w, "invalid filter profile id")
+		httputil.BadRequest(w, "invalid file configuration id")
 		return 0, false
 	}
 	return id, true

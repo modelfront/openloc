@@ -9,9 +9,11 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // The migrations ship inside the binary so `server migrate` works from the
@@ -30,16 +32,52 @@ func MigrationsFS() fs.FS {
 	return sub
 }
 
-// Migrate applies every pending migration embedded in the binary and returns
-// how many it applied. Out-of-order versions are allowed, as with
-// `make migrate-up -allow-missing`: timestamped migrations from different
-// branches merge in any order.
-func Migrate(ctx context.Context, sqlDB *sql.DB) (int, error) {
-	return migrate(ctx, sqlDB, MigrationsFS())
+// Migrate applies every pending migration embedded in the binary to the
+// database at databaseURL and returns how many it applied. Out-of-order
+// versions are allowed, as with `make migrate-up -allow-missing`: timestamped
+// migrations from different branches merge in any order.
+func Migrate(ctx context.Context, databaseURL string) (int, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return 0, fmt.Errorf("parse database URL: %w", err)
+	}
+	return migrateConfig(ctx, cfg, MigrationsFS())
+}
+
+// migrateConfig opens its own connections, so every migrate run watches its
+// client (watchClient).
+func migrateConfig(ctx context.Context, cfg *pgx.ConnConfig, migrations fs.FS) (int, error) {
+	sqlDB := stdlib.OpenDB(*cfg, stdlib.OptionAfterConnect(watchClient))
+	defer sqlDB.Close()
+	return migrate(ctx, sqlDB, migrations)
+}
+
+// watchClient has Postgres end the session of a runner that is gone, and the
+// migration lock with it, even in the middle of a long statement (a
+// concurrent index build), which would otherwise run on to its end with the
+// lock held. The socket check sees a killed runner, whose kernel closes its
+// sockets, within 5 s; the keepalives, and the user timeout for data the
+// runner never acknowledges, make a runner lost with its node look the same
+// within about a minute. They are session SETs, not startup
+// parameters: a pooler in front of Postgres may refuse startup parameters it
+// does not know.
+func watchClient(ctx context.Context, conn *pgx.Conn) error {
+	for _, set := range []string{
+		"SET client_connection_check_interval = '5s'",
+		"SET tcp_keepalives_idle = 30",
+		"SET tcp_keepalives_interval = 10",
+		"SET tcp_keepalives_count = 3",
+		"SET tcp_user_timeout = '60s'",
+	} {
+		if _, err := conn.Exec(ctx, set); err != nil {
+			return fmt.Errorf("%s: %w", set, err)
+		}
+	}
+	return nil
 }
 
 func migrate(ctx context.Context, sqlDB *sql.DB, migrations fs.FS) (int, error) {
-	provider, err := newProvider(sqlDB, migrations)
+	provider, err := newProvider(sqlDB, migrations, true)
 	if err != nil {
 		return 0, err
 	}
@@ -58,7 +96,7 @@ func migrate(ctx context.Context, sqlDB *sql.DB, migrations fs.FS) (int, error) 
 func VerifyMigrated(ctx context.Context, pool *pgxpool.Pool) error {
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer sqlDB.Close()
-	provider, err := newProvider(sqlDB, MigrationsFS())
+	provider, err := newProvider(sqlDB, MigrationsFS(), false)
 	if err != nil {
 		return err
 	}
@@ -83,10 +121,35 @@ func VerifyMigrated(ctx context.Context, pool *pgxpool.Pool) error {
 		len(names), strings.Join(names, ", "))
 }
 
+// Migration runs on one database take turns. Two runs of `server migrate` can
+// overlap (two deploys at once, a run by hand during a deploy); the runner
+// holding the lock applies what is pending, the others wait and then find
+// nothing to apply. A
+// runner that dies releases the lock with its session (watchClient). The
+// wait covers a slow migration such as a concurrent index build on a large
+// table.
+const (
+	migrateLockProbeSeconds = 1
+	migrateLockProbes       = 30 * 60
+)
+
 // newProvider is the one goose setup Migrate and VerifyMigrated share, so the
-// check counts as pending exactly what a migrate run would apply.
-func newProvider(sqlDB *sql.DB, migrations fs.FS) (*goose.Provider, error) {
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations, goose.WithAllowOutofOrder(true))
+// check counts as pending exactly what a migrate run would apply. A migrate
+// run takes the lock: a Postgres session-level advisory lock on a connection
+// of its own, so it also covers migrations that run outside a transaction.
+// The check runs without it: goose takes the lock for Status as well as for
+// Up, and a startup or health check must answer at once while a migrate run
+// holds it.
+func newProvider(sqlDB *sql.DB, migrations fs.FS, withLock bool) (*goose.Provider, error) {
+	opts := []goose.ProviderOption{goose.WithAllowOutofOrder(true)}
+	if withLock {
+		locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(migrateLockProbeSeconds, migrateLockProbes))
+		if err != nil {
+			return nil, fmt.Errorf("migration lock: %w", err)
+		}
+		opts = append(opts, goose.WithSessionLocker(locker))
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("load migrations: %w", err)
 	}

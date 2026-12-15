@@ -3,7 +3,7 @@ import { useOnChange } from '@/hooks/useOnChange'
 import { Check, Search } from 'lucide-react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { listTemplatesPage } from '../../api'
-import { formatDate } from '../../utils'
+import { formatRecent } from '@/lib/datetime-format'
 import { queryKeys } from '../../lib/query-keys'
 import { useDebounce } from '../../hooks/useDebounce'
 import { cn } from '@/lib/utils'
@@ -121,7 +121,7 @@ export function TemplatePickerDialog({ open, onOpenChange, selectedId, onPick }:
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-medium text-gray-900 dark:text-gray-100">{t.name}</span>
                       <span className="block text-xs text-gray-400 dark:text-gray-500">
-                        {t.workflow_name ? `${t.workflow_name} workflow` : 'Custom workflow'} · Created {formatDate(t.created_at)}
+                        {t.workflow_name ? `${t.workflow_name} workflow` : 'Custom workflow'} · Created {formatRecent(t.created_at)}
                       </span>
                     </span>
                     {selected && <Check className="size-4 shrink-0 text-primary" aria-hidden="true" />}

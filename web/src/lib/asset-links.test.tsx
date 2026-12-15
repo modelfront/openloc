@@ -1,15 +1,14 @@
-// The links from a project's settings to QA profiles and MT routers point at a
-// row on a list page. These render the real list page at the link the settings
-// build, so a key that drifts on either side fails here.
+// The link from a project's settings to an MT router points at a row on a
+// list page. This renders the real list page at the link the settings build,
+// so a key that drifts on either side fails here.
 import { describe, it, expect, vi } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { AttentionProvider } from '@/hooks/useAttention'
 import { MTRoutersSection } from '@/components/mt/MTRoutersSection'
-import QAProfiles from '@/pages/QAProfiles'
-import { mtRouterPath, qaProfilePath } from './asset-links'
+import { mtRouterPath } from './asset-links'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -26,20 +25,6 @@ vi.mock('../api', () => ({
   listAIPrompts: () => Promise.resolve([]),
   listAIVendors: () => Promise.resolve([]),
   listLanguages: () => Promise.resolve([]),
-  listQAProfiles: () => Promise.resolve([
-    { id: 1, name: 'Standard', description: '', created_at: '2026-10-01T00:00:00Z' },
-    { id: 2, name: 'Strict', description: '', created_at: '2026-10-01T00:00:00Z' },
-  ]),
-  getQAProfile: (id: number) => Promise.resolve({ profile: { id, name: id === 2 ? 'Strict' : 'Standard' }, rules: [] }),
-  createQAProfile: vi.fn(),
-  updateQAProfile: vi.fn(),
-  deleteQAProfile: vi.fn(),
-  exportQAProfile: vi.fn(),
-  importQAProfile: vi.fn(),
-  replaceQAProfileRules: vi.fn(),
-  saveQARegexRule: vi.fn(),
-  upsertQARule: vi.fn(),
-  deleteQARule: vi.fn(),
 }))
 
 function renderAt(url: string, page: ReactNode) {
@@ -58,15 +43,5 @@ describe('asset links to list rows', () => {
     const card = await screen.findByTestId('mt-router-2')
     await waitFor(() => expect(card.dataset.attention).toBe(''))
     expect(screen.getByTestId('mt-router-1').dataset.attention).toBeUndefined()
-  })
-
-  it('a QA profile link rings that profile and opens its rules', async () => {
-    renderAt(qaProfilePath(2), <QAProfiles />)
-    const card = await screen.findByTestId('qa-profile-2')
-    await waitFor(() => expect(card.dataset.attention).toBe(''))
-    expect(screen.getByTestId('qa-profile-1').dataset.attention).toBeUndefined()
-    // Only the linked profile is expanded: its rules load into the card.
-    await within(card).findByTestId('qa-rules-panel')
-    expect(within(screen.getByTestId('qa-profile-1')).queryByTestId('qa-rules-panel')).toBeNull()
   })
 })

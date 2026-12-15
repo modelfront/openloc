@@ -1,0 +1,9 @@
+# Findings `make scan-secrets` accepts, one gitleaks fingerprint per line.
+# Only for files that cannot carry a `gitleaks:allow` comment (JSON).
+#
+# The signature contract golden file: a throwaway test key's public key and
+# a signed statement, no secret.
+pkg/extsign/testdata/contract.json:generic-api-key:5
+pkg/extsign/testdata/contract.json:generic-api-key:12
+pkg/extsign/testdata/contract.json:generic-api-key:26
+pkg/extsign/testdata/contract.json:generic-api-key:47

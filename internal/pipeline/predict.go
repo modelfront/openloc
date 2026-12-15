@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"strings"
+
 	db "openloc/internal/database/sqlcgen"
 )
 
@@ -17,7 +19,9 @@ func routePredictOutcome(row db.ListPreTranslatedByFileRow, result aiPredictResu
 		ID: row.ID,
 	}
 
-	if result.Postedit != nil {
+	// A postedit with no text is no postedit: an empty target is never a
+	// fix, and a text segment's target is never '' (segtarget).
+	if result.Postedit != nil && strings.TrimSpace(*result.Postedit) != "" {
 		// The postedit becomes active_text (history keeps it as kind='ape').
 		params.ActiveText = result.Postedit
 		params.ActiveRichText = posteditRichText(row, result)

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { login, authHeaders, createIsolatedCATJob, seedDrafts, segmentEditor } from "./helpers";
+import { login, authHeaders, createIsolatedCATJob, seedDrafts, segmentEditor, deleteProjectForGood } from "./helpers";
 
 // The segment list is virtualized: every row is placed from its measured
 // height, and the open row's action bar reaches above the row, under the
@@ -33,7 +33,7 @@ test.describe("CAT editor row geometry", () => {
 
   test.afterEach(async ({ request, page }) => {
     const headers = await authHeaders(page).catch(() => ({}));
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 

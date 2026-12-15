@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"openloc/internal/database"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
@@ -18,8 +18,8 @@ import (
 
 // Update replaces a router's name, default and rules. Profiles keep pointing
 // at the router, so the change reaches every job translated from now on.
-func Update(ctx context.Context, q db.Querier, pool *pgxpool.Pool, dec mtengine.Decryptor, tenantID, id int64, in Input) (db.MtRouter, []db.MtRouterRule, error) {
-	if _, err := ValidateUpdate(ctx, q, dec, tenantID, id, &in); err != nil {
+func Update(ctx context.Context, q db.Querier, pool database.TxBeginner, langs mtengine.Languages, tenantID, id int64, in Input) (db.MtRouter, []db.MtRouterRule, error) {
+	if _, err := ValidateUpdate(ctx, q, langs, tenantID, id, &in); err != nil {
 		return db.MtRouter{}, nil, err
 	}
 	tx, err := pool.Begin(ctx)
@@ -54,12 +54,12 @@ func Update(ctx context.Context, q db.Querier, pool *pgxpool.Pool, dec mtengine.
 
 // ValidateUpdate normalizes and checks an edit exactly as Update does, without
 // writing it, and returns the router as it is now.
-func ValidateUpdate(ctx context.Context, q db.Querier, dec mtengine.Decryptor, tenantID, id int64, in *Input) (db.MtRouter, error) {
+func ValidateUpdate(ctx context.Context, q db.Querier, langs mtengine.Languages, tenantID, id int64, in *Input) (db.MtRouter, error) {
 	rt, err := q.GetMTRouter(ctx, db.GetMTRouterParams{ID: id, TenantID: tenantID})
 	if err != nil {
 		return db.MtRouter{}, err
 	}
-	if msg := Validate(ctx, q, dec, tenantID, in); msg != "" {
+	if msg := Validate(ctx, q, langs, tenantID, in); msg != "" {
 		return db.MtRouter{}, httputil.NewClientError(msg)
 	}
 	return rt, nil

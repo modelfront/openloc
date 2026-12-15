@@ -97,6 +97,7 @@ func TestPPTXGuards_RejectBadFiles(t *testing.T) {
 		{"a Word file renamed", wordDocument(t), ErrPPTXMalformed},
 		{"groups nested past the limit", nestedGroups(maxPPTXShapeDepth + 1), ErrPPTXMalformed},
 		{"groups nested very deep", nestedGroups(20_000), ErrPPTXMalformed},
+		{"elements nested past the XML depth limit", pt.Build(slide(strings.Repeat("<a:x>", maxXMLDepth) + strings.Repeat("</a:x>", maxXMLDepth))), ErrPPTXMalformed},
 	}
 	for _, tc := range cases {
 		for name, fn := range pptxEntryPoints {
@@ -166,6 +167,7 @@ func TestImportMessage(t *testing.T) {
 		{ErrXLSXOutOfGrid, "not a valid Excel workbook"},
 		{ErrXLSXEmpty, "no text to translate"},
 		{ErrXLSXLegacy, "save it as .xlsx"},
+		{ErrXMLTooDeep, "nested too deeply"},
 		{fmt.Errorf("pptx: %w (panic: boom)", ErrPPTXMalformed), "not a valid PowerPoint presentation"},
 	}
 	for _, tc := range cases {

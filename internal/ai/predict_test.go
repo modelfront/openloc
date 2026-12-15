@@ -4,30 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"openloc/internal/extension"
+	"openloc/internal/llmdebug"
+	"openloc/pkg/extsdk"
 )
 
-// predictStub is an OpenAI-shaped server whose reply content is produced by
+// predictStub is a fake integration whose reply text is
 // respond(batchedSegments, systemPrompt) — tests script per-segment outputs
-// and can capture the prompts. The reply must be the
-// {"results":[…]} envelope; verdictReply builds it.
-func predictStub(t *testing.T, respond func(segs []reqSegment, system string) string) *httptest.Server {
+// and can capture the prompts. The reply must be the {"results":[…]}
+// envelope; verdictReply builds it.
+func predictStub(t *testing.T, respond func(segs []reqSegment, system string) string) *fakeEngines {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		system, segs := decodeRequest(t, body)
-		resp := map[string]any{
-			"choices": []map[string]any{
-				{"message": map[string]string{"content": respond(segs, system)}},
-			},
-		}
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
+	return answering(t, func(segs []reqSegment, in extsdk.CompleteRequest) string {
+		return respond(segs, in.System)
+	})
 }
 
 // verdictReply answers each segment with verdict(seg), injecting its id.
@@ -39,16 +32,14 @@ func verdictReply(segs []reqSegment, verdict func(reqSegment) string) string {
 	return resultsReply(objects...)
 }
 
-// The model is pinned to one WITHOUT structured-output support, because these
-// tests are about the prose contract — on a schema-capable model the provider
-// enforces the shape and the prose half is deliberately omitted
+// With no model list the model gets the prose contract: these tests are about
+// it. On a model that takes the schema the prose half is left out
 // (TestAssemblePrompt_SchemaModelDropsTheRedundantHalf covers that side).
-func predictCfg(baseURL, mode string) PredictConfig {
+func predictCfg(mode string) PredictConfig {
 	return PredictConfig{
 		Provider:   ProviderOpenAI,
 		Model:      "gpt-4-turbo",
 		APIKey:     "sk-test",
-		BaseURL:    baseURL,
 		PromptText: "Judge strictly.",
 		SourceLang: "en",
 		TargetLang: "de",
@@ -61,7 +52,7 @@ func predictCfg(baseURL, mode string) PredictConfig {
 // parsed on the aligned result — the original's verdict and the postedit's
 // verdict stay separate.
 func TestPredictBatch_ParsesContract(t *testing.T) {
-	srv := predictStub(t, func(segs []reqSegment, _ string) string {
+	fe := predictStub(t, func(segs []reqSegment, _ string) string {
 		// Script verdicts off the segment content: the good segment approves,
 		// the bad one gets an approved postedit + comment.
 		return verdictReply(segs, func(s reqSegment) string {
@@ -71,10 +62,8 @@ func TestPredictBatch_ParsesContract(t *testing.T) {
 			return `{"postedit": "Welt", "approved": false, "score": 41.5, "postedit_approved": true, "postedit_score": 92, "comment": "typo in target"}`
 		})
 	})
-	defer srv.Close()
-
-	tr := NewHTTPTranslator()
-	out, err := tr.PredictBatch(context.Background(), predictCfg(srv.URL, ModeQEAPE), []PredictInput{
+	tr := newTestClient(fe)
+	out, err := tr.PredictBatch(context.Background(), predictCfg(ModeQEAPE), []PredictInput{
 		{ID: "1", Source: "Hello", Translation: "Hallo"},
 		{ID: "2", Source: "World", Translation: "Wlt"},
 	})
@@ -116,16 +105,14 @@ func TestPredictBatch_ParsesContract(t *testing.T) {
 // A chatty model that wraps the JSON in a code fence + preamble still parses;
 // out-of-range scores clamp to 0-100; empty-string postedit/comment → nil.
 func TestPredictBatch_TolerantParsing(t *testing.T) {
-	srv := predictStub(t, func(segs []reqSegment, _ string) string {
+	fe := predictStub(t, func(segs []reqSegment, _ string) string {
 		return "Here is my assessment:\n```json\n" +
 			verdictReply(segs, func(reqSegment) string {
 				return `{"approved": true, "postedit": "", "score": 250, "comment": "  "}`
 			}) + "\n```"
 	})
-	defer srv.Close()
-
-	tr := NewHTTPTranslator()
-	out, err := tr.PredictBatch(context.Background(), predictCfg(srv.URL, ModeQEAPE), []PredictInput{
+	tr := newTestClient(fe)
+	out, err := tr.PredictBatch(context.Background(), predictCfg(ModeQEAPE), []PredictInput{
 		{ID: "1", Source: "Hello", Translation: "Hallo"},
 	})
 	if err != nil {
@@ -133,7 +120,7 @@ func TestPredictBatch_TolerantParsing(t *testing.T) {
 	}
 	r := out[0]
 	if r.Invalid {
-		t.Fatalf("fenced output should parse, got Invalid (raw %q)", r.Raw)
+		t.Fatalf("fenced output should parse, got Invalid")
 	}
 	if !r.Approved {
 		t.Errorf("want approved=true, got %+v", r)
@@ -150,28 +137,22 @@ func TestPredictBatch_TolerantParsing(t *testing.T) {
 }
 
 // Output that doesn't match the contract — including a missing or non-boolean
-// "approved" — flags Invalid and preserves the raw text so the pipeline can
-// apply the row's bad-output action.
+// "approved" — flags Invalid.
 func TestPredictBatch_InvalidOutput(t *testing.T) {
 	for _, garbage := range []string{
 		"The translation looks fine to me!",
 		`{"approved": "maybe", "score": 50}`,
 		`{"score": 50, "comment": "no verdict"}`,
 	} {
-		srv := predictStub(t, func([]reqSegment, string) string { return garbage })
-		tr := NewHTTPTranslator()
-		out, err := tr.PredictBatch(context.Background(), predictCfg(srv.URL, ModeQE), []PredictInput{
+		fe := predictStub(t, func([]reqSegment, string) string { return garbage })
+		out, err := newTestClient(fe).PredictBatch(context.Background(), predictCfg(ModeQE), []PredictInput{
 			{ID: "1", Source: "Hello", Translation: "Hallo"},
 		})
-		srv.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !out[0].Invalid {
 			t.Errorf("output %q should be Invalid", garbage)
-		}
-		if out[0].Raw != garbage {
-			t.Errorf("Raw should carry the offending output, got %q", out[0].Raw)
 		}
 	}
 }
@@ -182,17 +163,16 @@ func TestPredictBatch_InvalidOutput(t *testing.T) {
 func TestPredictBatch_ContractPerMode(t *testing.T) {
 	var system string
 	var segments []reqSegment
-	srv := predictStub(t, func(segs []reqSegment, s string) string {
+	fe := predictStub(t, func(segs []reqSegment, s string) string {
 		segments, system = segs, s
 		return verdictReply(segs, func(reqSegment) string {
 			return `{"approved": true, "score": 90, "comment": null}`
 		})
 	})
-	defer srv.Close()
-	tr := NewHTTPTranslator()
+	tr := newTestClient(fe)
 
 	in := []PredictInput{{ID: "1", Source: "Hello", Translation: "Hallo"}}
-	if _, err := tr.PredictBatch(context.Background(), predictCfg(srv.URL, ModeQE), in); err != nil {
+	if _, err := tr.PredictBatch(context.Background(), predictCfg(ModeQE), in); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(system, `"postedit"`) {
@@ -215,7 +195,7 @@ func TestPredictBatch_ContractPerMode(t *testing.T) {
 		t.Errorf("a segment should carry its text beside its id, got %q (err %v)", segments[0].text(), err)
 	}
 
-	if _, err := tr.PredictBatch(context.Background(), predictCfg(srv.URL, ModeQEAPE), in); err != nil {
+	if _, err := tr.PredictBatch(context.Background(), predictCfg(ModeQEAPE), in); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{`"postedit"`, `"approved"`, `"score"`, `"postedit_approved"`, `"postedit_score"`, `"comment"`} {
@@ -223,53 +203,34 @@ func TestPredictBatch_ContractPerMode(t *testing.T) {
 			t.Errorf("APE contract must include %s", key)
 		}
 	}
-}
 
-// Claude transport: same contract through the /v1/messages shape.
-func TestPredictBatch_Claude(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/v1/messages") {
-			http.Error(w, "wrong path", http.StatusNotFound)
-			return
-		}
-		if r.Header.Get("x-api-key") != "sk-ant" {
-			http.Error(w, "bad auth", http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"content": []map[string]string{
-				{"type": "text", "text": `{"postedit": "Besser", "approved": true, "score": 55, "comment": "minor fix"}`},
-			},
-		})
-	}))
-	defer srv.Close()
-
-	tr := NewHTTPTranslator()
-	out, err := tr.PredictBatch(context.Background(), PredictConfig{
-		Provider: ProviderClaude, APIKey: "sk-ant", BaseURL: srv.URL,
-		SourceLang: "en", TargetLang: "de", Mode: ModeQEAPE,
-	}, []PredictInput{{ID: "7", Source: "Hello", Translation: "Hallo"}})
-	if err != nil {
-		t.Fatal(err)
+	// Each call's LLM call log entry names its mode and holds what was sent.
+	reqs := fe.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("want 2 requests, got %d", len(reqs))
 	}
-	r := out[0]
-	if r.ID != "7" || !r.Approved || r.Postedit == nil || *r.Postedit != "Besser" ||
-		r.Score == nil || *r.Score != 55 || r.Comment == nil || *r.Comment != "minor fix" {
-		t.Errorf("unexpected claude result: %+v", r)
+	for i, want := range []string{llmdebug.KindQE, llmdebug.KindAPE} {
+		r := reqs[i]
+		l := r.log
+		if l.Kind != want || l.Provider != ProviderOpenAI || l.Model != "gpt-4-turbo" {
+			t.Errorf("call %d logged as %s %s/%s, want %s openai/gpt-4-turbo", i, l.Kind, l.Provider, l.Model, want)
+		}
+		if l.System != r.in.System || !strings.Contains(l.System, "Judge strictly.") {
+			t.Errorf("call %d log system = %q, want the sent system prompt", i, l.System)
+		}
+		if l.User != r.in.User || l.User == "" {
+			t.Errorf("call %d log user = %q, want the batch sent: %q", i, l.User, r.in.User)
+		}
 	}
 }
 
-// Provider failures classify into ProviderError so the pipeline can surface
-// an actionable message (same mapping as TranslateBatch).
+// An integration failure classifies into ProviderError so the pipeline can
+// surface an actionable message (same mapping as TranslateBatch).
 func TestPredictBatch_ProviderErrorClassified(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"error":{"message":"bad key","type":"invalid_request_error"}}`)
-	}))
-	defer srv.Close()
-
-	tr := NewHTTPTranslator()
-	_, err := tr.PredictBatch(context.Background(), predictCfg(srv.URL, ModeQE), []PredictInput{
+	fe := &fakeEngines{reply: func(context.Context, string, extsdk.CompleteRequest) (extsdk.CompleteResponse, error) {
+		return extsdk.CompleteResponse{}, &extension.CallError{Kind: extsdk.ErrorAuth, VendorStatus: 401, Msg: "bad key"}
+	}}
+	_, err := newTestClient(fe).PredictBatch(context.Background(), predictCfg(ModeQE), []PredictInput{
 		{ID: "1", Source: "Hello", Translation: "Hallo"},
 	})
 	var provErr *ProviderError
@@ -284,8 +245,8 @@ func TestPredictBatch_ProviderErrorClassified(t *testing.T) {
 // An extension can't run the LLM contract — its QE+APE goes through its own
 // predict function, never through PredictBatch.
 func TestPredictBatch_RejectsExtension(t *testing.T) {
-	tr := NewHTTPTranslator()
-	_, err := tr.PredictBatch(context.Background(), PredictConfig{Provider: testExtProvider}, []PredictInput{
+	tr := newTestClient(&fakeEngines{})
+	_, err := tr.PredictBatch(context.Background(), PredictConfig{Provider: testExtProvider, Model: "m"}, []PredictInput{
 		{ID: "1", Source: "a", Translation: "b"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "cannot run LLM QE+APE") {

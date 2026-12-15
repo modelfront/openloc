@@ -15,6 +15,7 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/project"
 	"openloc/internal/ptr"
+	"openloc/internal/workflow"
 )
 
 func (b *directBackend) ListProjects(ctx context.Context, in ListProjectsIn) (ProjectList, error) {
@@ -61,6 +62,7 @@ func (b *directBackend) ListProjects(ctx context.Context, in ListProjectsIn) (Pr
 			ID:              p.ID,
 			Name:            p.Name,
 			Status:          string(p.Status),
+			Archived:        p.ArchivedAt.Valid,
 			SourceLanguage:  p.SourceLanguage,
 			TargetLanguages: p.TargetLanguages,
 			Deadline:        tsString(p.Deadline),
@@ -106,6 +108,7 @@ func (b *directBackend) projectDetail(ctx context.Context, p db.Project) (Projec
 		ID:              p.ID,
 		Name:            p.Name,
 		Status:          string(p.Status),
+		Archived:        p.ArchivedAt.Valid,
 		SourceLanguage:  p.SourceLanguage,
 		TargetLanguages: p.TargetLanguages,
 		CreatedAt:       tsString(p.CreatedAt),
@@ -159,12 +162,23 @@ func (b *directBackend) jobSteps(ctx context.Context, tenantID int64, jobIDs []i
 	if err != nil {
 		return nil, fmt.Errorf("list job steps: %w", err)
 	}
+	dates := workflow.DueDateViewerFrom(ctx)
 	for _, r := range rows {
-		out[r.JobID] = append(out[r.JobID], JobStepBrief{
+		deadline, vendorDeadline := dates.DueDates(r.VendorOrgID, r.Deadline, r.VendorDeadline)
+		step := JobStepBrief{
 			Name: r.Name, Type: r.StepType, Status: r.Status,
 			AssigneeID: r.AssignedTo, AssigneeName: ptr.Deref(r.AssigneeName),
-			Deadline: tsString(r.Deadline),
-		})
+			VendorOrgID: r.VendorOrgID, VendorOrgName: ptr.Deref(r.VendorOrgName),
+			Deadline: tsString(deadline), VendorDeadline: tsString(vendorDeadline),
+		}
+		if dates.SeesVendorAnswer(r.VendorOrgID) {
+			step.VendorAnswerView = VendorAnswerView{
+				VendorAnswer: ptr.Deref(r.VendorAnswer), VendorSentAt: tsString(r.VendorSentAt),
+				VendorProposedDeadline: tsString(r.VendorProposedDeadline),
+				DeclinedByVendorName:   ptr.Deref(r.DeclinedByVendorName), VendorDeclineReason: ptr.Deref(r.VendorDeclineReason),
+			}
+		}
+		out[r.JobID] = append(out[r.JobID], step)
 	}
 	return out, nil
 }

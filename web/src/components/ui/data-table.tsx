@@ -1,4 +1,4 @@
-import { useMemo, useRef, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { flushSync } from 'react-dom'
 import {
   type ColumnDef,
@@ -18,6 +18,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tool
 import { usePageRowVirtualizer } from './use-page-row-virtualizer'
 import { tableHeaderRowClass } from '@/components/list/list-row'
 
+/** A table's `meta`, typed as what its columns read: the object passed as `DataTable`'s `meta`. */
+export function tableMeta<M, TData = unknown>(table: Table<TData>): M {
+  return table.options.meta as unknown as M
+}
+
 /**
  * Optional `meta` on a column. `onCellClick` / `onHeaderClick` make the whole
  * cell the click target — a checkbox column, where aiming at the box itself is
@@ -27,9 +32,12 @@ import { tableHeaderRowClass } from '@/components/list/list-row'
 export interface DataTableColumnMeta<TData> {
   onCellClick?: (row: TData, table: Table<TData>) => void
   onHeaderClick?: (table: Table<TData>) => void
-  /** Classes for the column's header and body cells alike — e.g. a container
-   *  query that drops a low-priority column when the table is narrow. */
+  /** Classes for the column's header and body cells alike. */
   className?: string
+  /** Leaves a low-priority column out while the table's box is narrower than
+   *  this many px. Left out, it takes no share of the width, so the other
+   *  columns fill each row to its end; a CSS-hidden column would still count. */
+  hideBelow?: number
   /**
    * The column is sortable: its header becomes a button that calls `onToggle`
    * with whether Shift was held. `direction` is how the list is sorted by this
@@ -42,6 +50,16 @@ export interface DataTableColumnMeta<TData> {
    * server, since lists load in pages).
    */
   sort?: SortMeta
+  /**
+   * A flexible column's floor in px, above the 120 every flexible column
+   * gets (a lower value changes nothing): the narrowest it gets on a phone,
+   * where the table scrolls sideways, and when another column is dragged
+   * wider. For a column whose
+   * content needs more room, such as a title with a number, an icon and a chip
+   * beside it. A resizable column also sets `minSize` to it: its own drag
+   * stops at `minSize`.
+   */
+  minWidth?: number
 }
 
 export interface SortMeta {
@@ -99,15 +117,27 @@ const cellClickHandler = (run: (() => void) | undefined) => run && ((e: React.Mo
   run()
 })
 
+/** Rows that share a key sit under one full-width group row. */
+export interface DataTableGroupBy<TData> {
+  key: (row: TData) => string
+  /** The group row's content; `rows` are the group's rows. */
+  header: (key: string, rows: TData[]) => ReactNode
+  /** A closed group keeps its group row and hides its rows. */
+  closed?: (key: string) => boolean
+  /** A click on the group row, outside its own buttons and links. */
+  onToggle?: (key: string) => void
+}
+
 interface DataTableProps<TData, TValue> {
   columns: ColumnDef<TData, TValue>[]
   data: TData[]
-  /** Optional: render when no data */
-  emptyMessage?: string
+  /** Optional: render when no data — a sentence, or one with links out of the empty list */
+  emptyMessage?: ReactNode
   /** Optional: className for the wrapper */
   className?: string
   /** Optional: row click handler. It gets the event too, for a click with a
-   *  modifier key (see openRowLink). */
+   *  modifier key (see openRowLink). A click on a menu or dialog a cell opened
+   *  is not the row's. */
   onRowClick?: (row: TData, event: React.MouseEvent) => void
   /** Optional: a middle click on a row, outside its links and controls — for a
    *  row that opens a page, the new tab a link would open (see openRowLink). */
@@ -139,11 +169,11 @@ interface DataTableProps<TData, TValue> {
    */
   virtualRows?: { rowHeight: number }
   /**
-   * Optional: keep the column headers for screen readers only, for a table
-   * whose surroundings already say what its columns are (a table repeated
-   * under one heading per group).
+   * Optional: group rows. The rows must already be ordered by group. Not
+   * applied with `virtualRows`: a group row adds height the row window does
+   * not count.
    */
-  hideHeader?: boolean
+  groupBy?: DataTableGroupBy<TData>
 }
 
 /**
@@ -157,6 +187,30 @@ const MIN_FLEX_WIDTH = 120
  * default size on every column, so the declaration is the only place that
  * says a column is flexible.
  */
+/** The columns that leave themselves out on a narrow box, with their width. */
+function narrowHiddenColumns<TData, TValue>(columns: ColumnDef<TData, TValue>[]): [string, number][] {
+  return columns.flatMap(c => {
+    const below = (c.meta as DataTableColumnMeta<TData> | undefined)?.hideBelow
+    return c.id && below ? [[c.id, below] as [string, number]] : []
+  })
+}
+
+/** The width of the element `ref` holds, kept current; 0 until measured, or
+ *  when `enabled` is false. */
+function useBoxWidth(ref: { current: HTMLElement | null }, enabled: boolean): number {
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!enabled || !el) return undefined
+    const measure = () => setWidth(el.clientWidth)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref, enabled])
+  return width
+}
+
 function flexibleColumnIds<TData, TValue>(columns: ColumnDef<TData, TValue>[]): Set<string> {
   const ids = columns.filter(c => c.size === undefined).map(c => c.id ?? ('accessorKey' in c ? String(c.accessorKey) : undefined))
   return new Set(ids.filter(id => id !== undefined))
@@ -171,10 +225,19 @@ function widthOf<TData>(table: Table<TData>, id: string, sizing: ColumnSizingSta
   return w === undefined ? undefined : Math.min(maxSize, Math.max(minSize, w))
 }
 
-/** What the visible columns need: their widths, and the floor of each flexible one. */
+/**
+ * What the visible columns need: their widths, and a floor for each flexible
+ * one. The fixed layout splits the spare width equally between the flexible
+ * columns, so each counts at the highest floor among them: that way none ends
+ * up below its own.
+ */
 function neededWidth<TData>(table: Table<TData>, sizing: ColumnSizingState, flexible: Set<string>): number {
-  return table.getVisibleLeafColumns()
-    .reduce((n, c) => n + (widthOf(table, c.id, sizing, flexible) ?? MIN_FLEX_WIDTH), 0)
+  const columns = table.getVisibleLeafColumns()
+  const widths = columns.map(c => widthOf(table, c.id, sizing, flexible))
+  const floor = Math.max(MIN_FLEX_WIDTH, ...columns
+    .filter((_, i) => widths[i] === undefined)
+    .map(c => (c.columnDef.meta as DataTableColumnMeta<TData> | undefined)?.minWidth ?? MIN_FLEX_WIDTH))
+  return widths.reduce<number>((n, w) => n + (w ?? floor), 0)
 }
 
 /**
@@ -214,11 +277,18 @@ export function DataTable<TData, TValue>({
   columnSizing,
   onColumnSizingChange,
   virtualRows,
-  hideHeader = false,
+  groupBy,
 }: DataTableProps<TData, TValue>) {
   const boxRef = useRef<HTMLDivElement>(null)
   const sizing = columnSizing ?? {}
   const flexibleIds = useMemo(() => flexibleColumnIds(columns), [columns])
+  const narrowHidden = useMemo(() => narrowHiddenColumns(columns), [columns])
+  const boxWidth = useBoxWidth(boxRef, narrowHidden.length > 0)
+  // Unmeasured (0), every column shows.
+  const columnVisibility = useMemo(
+    () => Object.fromEntries(narrowHidden.map(([id, below]) => [id, boxWidth === 0 || boxWidth >= below])),
+    [narrowHidden, boxWidth],
+  )
   // A drag stops where the table would get wider than its box. A box with no
   // layout (width 0) is not measured.
   const fitSizing = (updater: Updater<ColumnSizingState>) => onColumnSizingChange?.(prev => {
@@ -235,8 +305,8 @@ export function DataTable<TData, TValue>({
     // when the caller keeps the widths.
     defaultColumn: { enableResizing: false },
     enableColumnResizing: onColumnSizingChange !== undefined,
+    state: { columnVisibility, ...(onColumnSizingChange && { columnSizing: sizing }) },
     ...(onColumnSizingChange && {
-      state: { columnSizing: sizing },
       onColumnSizingChange: fitSizing,
       columnResizeMode: 'onChange' as const,
     }),
@@ -248,6 +318,16 @@ export function DataTable<TData, TValue>({
   const padTop = items?.length ? items[0].start : 0
   const padBottom = items?.length ? virtualizer!.getTotalSize() - items[items.length - 1].end : 0
   const shown = items ? items.map(i => ({ row: rows[i.index], index: i.index })) : rows.map((row, index) => ({ row, index }))
+  const grouping = virtualRows ? undefined : groupBy
+  const groups = useMemo(() => {
+    const byKey = new Map<string, TData[]>()
+    if (!grouping) return byKey
+    for (const { original } of rows) {
+      const key = grouping.key(original)
+      byKey.set(key, [...(byKey.get(key) ?? []), original])
+    }
+    return byKey
+  }, [grouping, rows])
   const spacer = (height: number) => height > 0 && (
     <tr aria-hidden style={{ height }}><td colSpan={columns.length} className="p-0" /></tr>
   )
@@ -260,16 +340,7 @@ export function DataTable<TData, TValue>({
         className="w-full table-fixed max-md:min-w-(--table-min-width)"
         style={{ '--table-min-width': `${neededWidth(table, sizing, flexibleIds)}px` } as CSSProperties}
       >
-        {/* A hidden header leaves the layout, so its widths move to the columns. */}
-        {hideHeader && (
-          <colgroup>
-            {table.getVisibleLeafColumns().map(column => (
-              <col key={column.id}
-                style={{ width: flexibleIds.has(column.id) && sizing[column.id] === undefined ? undefined : column.getSize() }} />
-            ))}
-          </colgroup>
-        )}
-        <thead className={hideHeader ? 'sr-only' : undefined}>
+        <thead>
           {table.getHeaderGroups().map(headerGroup => (
             <tr
               key={headerGroup.id}
@@ -336,9 +407,28 @@ export function DataTable<TData, TValue>({
             {spacer(padTop)}
             {shown.map(({ row, index }) => {
               const rClassName = typeof rowClassName === 'function' ? rowClassName(row.original) : rowClassName
-              return (
+              const groupKey = grouping?.key(row.original)
+              const startsGroup = groupKey !== undefined && (index === 0 || grouping!.key(rows[index - 1].original) !== groupKey)
+              const onToggle = grouping?.onToggle
+              const closed = groupKey !== undefined && grouping!.closed?.(groupKey) === true
+              return (<Fragment key={row.id}>
+                {startsGroup && (
+                  <tr
+                    // A closed group sits on the rows' own background; open, it is tinted, to head its rows.
+                    className={cn('border-b border-gray-100 dark:border-gray-800', !closed && 'bg-muted/50', onToggle && 'cursor-pointer')}
+                    onClick={onToggle ? e => {
+                      if ((e.target as HTMLElement).closest('button, a, [tabindex]')) return
+                      onToggle(groupKey)
+                    } : undefined}
+                    data-testid={`data-table-group-${groupKey}`}
+                  >
+                    <th scope="colgroup" colSpan={table.getVisibleLeafColumns().length} className="px-3 py-2 text-left font-normal">
+                      {grouping!.header(groupKey, groups.get(groupKey) ?? [])}
+                    </th>
+                  </tr>
+                )}
+                {!closed && (
                 <tr
-                  key={row.id}
                   data-index={virtualizer ? index : undefined}
                   style={virtualRows && { height: virtualRows.rowHeight }}
                   className={cn(
@@ -346,8 +436,14 @@ export function DataTable<TData, TValue>({
                     onRowClick && 'cursor-pointer',
                     rClassName,
                   )}
-                  onClick={onRowClick ? e => onRowClick(row.original, e) : undefined}
+                  onClick={onRowClick ? e => {
+                    // A menu or dialog a cell opened is drawn elsewhere in the
+                    // page; React still passes its clicks up through the row.
+                    if (!e.currentTarget.contains(e.target as Node)) return
+                    onRowClick(row.original, e)
+                  } : undefined}
                   onAuxClick={onRowAuxClick ? e => {
+                    if (!e.currentTarget.contains(e.target as Node)) return
                     if (e.button !== 1 || (e.target as HTMLElement).closest('a, button, input, label')) return
                     onRowAuxClick(row.original, e)
                   } : undefined}
@@ -367,7 +463,8 @@ export function DataTable<TData, TValue>({
                     )
                   })}
                 </tr>
-              )
+                )}
+              </Fragment>)
             })}
             {spacer(padBottom)}
           </>)}

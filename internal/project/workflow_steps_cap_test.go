@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 	"openloc/internal/workflow"
 )
 
@@ -28,7 +29,7 @@ func TestIntegrationWorkflowSteps_MaxCapEnforced(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "StepCapCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@stepcap.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Step Cap", "en", []string{"de"})

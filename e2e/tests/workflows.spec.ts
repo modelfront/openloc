@@ -165,11 +165,11 @@ test.describe("Workflow libraries", () => {
       expect(created.map((s) => `${s.name}:${s.step_type}`)).toEqual(["Translation:human", "Review:human", "Auto APE:ai"]);
       await expect(create).toHaveCount(0);
 
-      // The row carries the steps; its pencil opens the edit dialog, which
+      // The row carries the steps; a click on it opens the edit dialog, which
       // drops one and saves.
       const row = page.getByTestId(`workflow-${workflowId}`);
       await expect(row).toContainText("Auto APE");
-      await row.getByTestId(`edit-workflow-${workflowId}`).click();
+      await row.click();
       const edit = page.getByTestId("workflow-edit-dialog");
       await expect(edit.getByTestId("workflow-edit-name")).toHaveValue(name);
       await edit.getByTestId("workflow-step-remove-2").click();

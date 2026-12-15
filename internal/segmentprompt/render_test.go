@@ -54,10 +54,37 @@ func TestFieldsFor_DropsRetiredKeys(t *testing.T) {
 	}
 }
 
-// Both optional fields describe the source, so every mode offers both.
 func TestOptional(t *testing.T) {
-	if len(Optional) != 2 || Optional[0] != KeyTMMatch || Optional[1] != KeyTerms {
-		t.Errorf("Optional = %v, want [tm_match terms]", Optional)
+	if len(Optional) != 3 || Optional[0] != KeyTMMatch || Optional[1] != KeyTerms || Optional[2] != KeyQA {
+		t.Errorf("Optional = %v, want [tm_match terms qa]", Optional)
+	}
+}
+
+// QA findings describe the translation, which MT has not written yet: an MT
+// prompt never sends them, every reviewing mode does.
+func TestFieldsFor_QAFindingsNeedATranslation(t *testing.T) {
+	stored := []string{KeyQA, KeyTerms}
+	assertFields(t, FieldsFor("mt", stored), Fields{KeySourceText, KeyTerms})
+	for _, mode := range []string{"qe", "ape", "qe_ape", "comment"} {
+		assertFields(t, FieldsFor(mode, stored), Fields{KeySourceText, KeyTargetText, KeyTerms, KeyQA})
+	}
+	if Offered("mt", KeyQA) || !Offered("mt", KeyTerms) || !Offered("qe", KeyQA) {
+		t.Error("Offered must refuse qa on MT only")
+	}
+}
+
+func TestBuild_QAFindings(t *testing.T) {
+	fields := FieldsFor("qe", []string{KeyQA})
+	body := Build(fields, Values{SourceText: "42 items", TargetText: "Artikel",
+		QAFindings: []QAFinding{{Check: "number_consistency", Severity: "error", Message: "Number 42 missing"}}})
+	want := `{"source":"42 items","translation":"Artikel","qa":[{"check":"number_consistency","severity":"error","message":"Number 42 missing"}]}`
+	if string(body) != want {
+		t.Errorf("body = %s, want %s", body, want)
+	}
+	// A translation that passes every check carries no key.
+	clean := Build(fields, Values{SourceText: "a", TargetText: "b"})
+	if string(clean) != `{"source":"a","translation":"b"}` {
+		t.Errorf("clean body = %s", clean)
 	}
 }
 

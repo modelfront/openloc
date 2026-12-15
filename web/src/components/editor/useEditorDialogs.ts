@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import type { FocusRequest } from '@/components/editor-toolbar/EditorToolbar'
 import type { RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -13,6 +14,8 @@ import type { ActiveSegment } from './useActiveSegment'
 interface Options {
   jid: number
   isManager: boolean
+  /** A customer's role adds no terms. */
+  isCustomer?: boolean
   segmentScrollRef: RefObject<HTMLDivElement | null>
   active: Pick<ActiveSegment, 'activeSegmentIdxRef' | 'activeInsertRef'>
 }
@@ -21,7 +24,7 @@ interface Options {
  * Open state of the editor's job-level tools: Concordance, Find & replace,
  * Spell check, Jump to segment and term quick-add.
  */
-export function useEditorDialogs({ jid, isManager, segmentScrollRef, active }: Options) {
+export function useEditorDialogs({ jid, isManager, isCustomer = false, segmentScrollRef, active }: Options) {
   const { activeSegmentIdxRef, activeInsertRef } = active
 
   const [concordanceOpen, setConcordanceOpen] = useState(false)
@@ -41,17 +44,15 @@ export function useEditorDialogs({ jid, isManager, segmentScrollRef, active }: O
     setConcordanceOpen(true)
   }, [getSelectionText])
 
-  const [findReplaceOpen, setFindReplaceOpen] = useState(false)
-  // Whether Find & replace opens limited to the segment selection (its bar button).
-  const [findInSelection, setFindInSelection] = useState(false)
+  // The find strip opens on request (Ctrl/Cmd+F on Find, Ctrl/Cmd+H on
+  // Replace, the selection bar's button), and the selection bar's request
+  // also ticks In selection.
+  const [findFocusRequest, setFindFocusRequest] = useState<FocusRequest | null>(null)
+  const [findInSelectionRequest, setFindInSelectionRequest] = useState(0)
   const [findHighlightTerm, setFindHighlightTerm] = useState<string | null>(null)
-  const openFindReplace = useCallback((inSelection: boolean) => {
-    setFindInSelection(inSelection)
-    setFindReplaceOpen(true)
-  }, [])
-  const closeFindReplace = useCallback(() => {
-    setFindReplaceOpen(false)
-    setFindHighlightTerm(null)
+  const openFindReplace = useCallback((inSelection: boolean, field: FocusRequest['field'] = 'replace') => {
+    if (inSelection) setFindInSelectionRequest(n => n + 1)
+    setFindFocusRequest(r => ({ field, n: (r?.n ?? 0) + 1 }))
   }, [])
 
   // Spell check review dialog, and the scope it opens on.
@@ -83,32 +84,31 @@ export function useEditorDialogs({ jid, isManager, segmentScrollRef, active }: O
     enabled: Number.isFinite(jid),
     refetchOnWindowFocus: true,
   })
-  const quickAddOpen = jobTermBasesFailed || quickAddBlockedReason(jobTermBases, { isManager }) === null
+  const quickAddOpen = jobTermBasesFailed || quickAddBlockedReason(jobTermBases, { isManager, isCustomer }) === null
   const openQuickAddTerm = useCallback(async () => {
     if (activeSegmentIdxRef.current === null) return
     // The selection first, then a fresh list: a manager may have changed the
     // setting since the editor opened.
     const selection = activeInsertRef.current.getTermSelection?.() ?? { source: '', target: '' }
     const fresh = await refetchJobTermBases()
-    const reason = quickAddBlockedReason(fresh.data, { failed: fresh.isError, isManager })
+    const reason = quickAddBlockedReason(fresh.data, { failed: fresh.isError, isManager, isCustomer })
     if (reason !== null) {
       if (reason) (fresh.isError ? toast.error : toast.warning)(reason)
       return
     }
     setQuickAddTerm(selection)
-  }, [refetchJobTermBases, isManager, activeSegmentIdxRef, activeInsertRef])
+  }, [refetchJobTermBases, isManager, isCustomer, activeSegmentIdxRef, activeInsertRef])
 
   return {
     concordanceOpen,
     setConcordanceOpen,
     concordanceQuery,
     openConcordance,
-    findReplaceOpen,
-    findInSelection,
+    findFocusRequest,
+    findInSelectionRequest,
     findHighlightTerm,
     setFindHighlightTerm,
     openFindReplace,
-    closeFindReplace,
     spellCheckOpen,
     setSpellCheckOpen,
     spellCheckScope,

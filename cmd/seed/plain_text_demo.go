@@ -160,7 +160,7 @@ func createPlainTextProject(ctx context.Context, q *db.Queries, tx pgx.Tx, tenan
 	}
 	words := 0
 	for pos, s := range plainTextSegments {
-		wc := wordcount.CountWords(s.source)
+		wc := wordcount.CountWords(s.source, wordcount.Options{})
 		words += wc
 		// No source_rich_text: the file is plain text, so no tag chips.
 		var segID int64

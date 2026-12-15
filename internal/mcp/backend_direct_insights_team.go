@@ -11,8 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/assignlimit"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/httputil"
 	"openloc/internal/invite"
 	"openloc/internal/notification"
 	"openloc/internal/userpair"
@@ -116,7 +118,7 @@ func memberInvite(in InviteMemberIn) invite.NewInvite {
 // inviteView is an invite as the tools show it.
 func inviteView(v invite.View, now time.Time) InviteView {
 	return InviteView{
-		ID: v.ID, Email: v.Email, Role: v.Role, Kind: v.Kind, VendorOrgName: v.VendorOrgName,
+		ID: v.ID, Email: v.Email, Role: auth.NormalizeRole(v.Role), Kind: v.Kind, VendorOrgName: v.VendorOrgName,
 		Status: inviteStatus(v.AcceptedAt, v.ExpiresAt, now), InvitedByName: v.InvitedByName,
 		CreatedAt: tsString(v.CreatedAt), ExpiresAt: tsString(v.ExpiresAt), AcceptedAt: tsString(v.AcceptedAt),
 	}
@@ -167,6 +169,32 @@ func (b *directBackend) SetMemberLanguagePairs(ctx context.Context, in SetMember
 	return MemberLanguagePairs{UserID: in.UserID, Pairs: pairViews(stored)}, nil
 }
 
+func (b *directBackend) SetMemberLimits(ctx context.Context, in SetMemberLimitsIn) (MemberLimits, error) {
+	tenantID, _ := scope(ctx)
+	view, err := assignlimit.SetMember(ctx, b.pool, tenantID, in.UserID, assignlimit.Input{StepIDs: in.StepIDs, DomainIDs: in.DomainIDs})
+	if err != nil {
+		return MemberLimits{}, limitError(err)
+	}
+	return MemberLimits{UserID: in.UserID, Limits: view}, nil
+}
+
+func (b *directBackend) SetVendorLimits(ctx context.Context, in SetVendorLimitsIn) (VendorLimits, error) {
+	tenantID, _ := scope(ctx)
+	view, err := assignlimit.SetVendor(ctx, b.pool, tenantID, in.VendorOrgID, assignlimit.Input{StepIDs: in.StepIDs, DomainIDs: in.DomainIDs})
+	if err != nil {
+		return VendorLimits{}, limitError(err)
+	}
+	return VendorLimits{VendorOrgID: in.VendorOrgID, Limits: view}, nil
+}
+
+// limitError maps a limit write's refusals onto MCP errors.
+func limitError(err error) error {
+	if msg, ok := httputil.AsClientError(err); ok {
+		return invalidf("%s", msg)
+	}
+	return insightNotFound(err)
+}
+
 // memberError maps the shared membership rules onto MCP errors.
 func memberError(err error) error {
 	var rule auth.MemberRuleError
@@ -204,7 +232,14 @@ func (b *directBackend) activeJobCount(ctx context.Context, userID int64) (int64
 }
 
 func (b *directBackend) PreviewChangeMemberRole(ctx context.Context, in ChangeMemberRoleIn) (Preview, error) {
-	target, err := auth.CheckRoleChange(ctx, b.q, auth.ActorFromContext(ctx), in.UserID, in.Role)
+	actor := auth.ActorFromContext(ctx)
+	// Your own role kept as it is: the change only drops an extra role.
+	if _, kept, err := auth.OwnMainRoleKept(ctx, b.q, actor, in.UserID, in.Role); err != nil {
+		return Preview{}, memberError(err)
+	} else if kept {
+		return Preview{Summary: fmt.Sprintf("Keep your role %s, with no extra role.", auth.NormalizeRole(in.Role))}, nil
+	}
+	target, err := auth.CheckRoleChange(ctx, b.q, actor, in.UserID, in.Role)
 	if err != nil {
 		return Preview{}, memberError(err)
 	}
@@ -212,7 +247,7 @@ func (b *directBackend) PreviewChangeMemberRole(ctx context.Context, in ChangeMe
 	if err != nil {
 		return Preview{}, err
 	}
-	p := Preview{Summary: fmt.Sprintf("Change %s from %s to %s.", name, target.Role, in.Role)}
+	p := Preview{Summary: fmt.Sprintf("Change %s from %s to %s.", name, auth.NormalizeRole(target.Role), auth.NormalizeRole(in.Role))}
 	switch {
 	case in.Role == auth.RoleLinguist:
 		p.Effects = append(p.Effects, "As a linguist they only see their own tasks and the jobs assigned to them.")
@@ -232,11 +267,14 @@ func (b *directBackend) PreviewChangeMemberRole(ctx context.Context, in ChangeMe
 }
 
 func (b *directBackend) ChangeMemberRole(ctx context.Context, in ChangeMemberRoleIn) (MemberRoleChanged, error) {
-	target, err := auth.ChangeMemberRole(ctx, b.q, auth.ActorFromContext(ctx), in.UserID, in.Role)
+	if err := b.needPool("changing a member's role"); err != nil {
+		return MemberRoleChanged{}, err
+	}
+	target, err := auth.ChangeMemberRole(ctx, b.pool, auth.ActorFromContext(ctx), in.UserID, in.Role)
 	if err != nil {
 		return MemberRoleChanged{}, memberError(err)
 	}
-	return MemberRoleChanged{UserID: in.UserID, PreviousRole: target.Role, Role: in.Role}, nil
+	return MemberRoleChanged{UserID: in.UserID, PreviousRole: auth.NormalizeRole(target.Role), Role: in.Role}, nil
 }
 
 func (b *directBackend) PreviewRemoveMember(ctx context.Context, in RemoveMemberIn) (Preview, error) {
@@ -249,8 +287,12 @@ func (b *directBackend) PreviewRemoveMember(ctx context.Context, in RemoveMember
 		return Preview{}, err
 	}
 	p := Preview{
-		Summary: fmt.Sprintf("Remove %s (%s) from this organization.", name, target.Role),
+		Summary: fmt.Sprintf("Remove %s (%s) from this organization.", name, auth.NormalizeRole(target.Role)),
 		Effects: []string{"They lose access to this organization. Their account and their other organizations stay."},
+	}
+	if _, vendor := auth.VendorOrgFromContext(ctx); vendor {
+		p.Effects = append(p.Effects, "Their open tasks go back to your organization's queue.")
+		return p, nil
 	}
 	n, err := b.activeJobCount(ctx, in.UserID)
 	if err != nil {
@@ -270,6 +312,50 @@ func (b *directBackend) RemoveMember(ctx context.Context, in RemoveMemberIn) (Me
 		return MemberRemoved{}, memberError(err)
 	}
 	return MemberRemoved{UserID: in.UserID, Removed: true}, nil
+}
+
+func (b *directBackend) PreviewDisableMember(ctx context.Context, in DisableMemberIn) (Preview, error) {
+	clientID, err := auth.CheckDisableMember(ctx, b.q, auth.ActorFromContext(ctx), in.UserID)
+	if err != nil {
+		return Preview{}, memberError(err)
+	}
+	name, err := b.memberName(ctx, in.UserID)
+	if err != nil {
+		return Preview{}, err
+	}
+	work := "Their open tasks go back to the unassigned queue, and no workflow step keeps them as default assignee."
+	if clientID != 0 {
+		work = "Their open tasks go back to your organization's queue; a task they handed in still waits for delivery."
+	}
+	return Preview{
+		Summary: fmt.Sprintf("Disable %s in this organization.", name),
+		Effects: []string{
+			"They lose access to this organization at once. Their account, their other organizations and their past work stay.",
+			work,
+			"They can be enabled again.",
+		},
+	}, nil
+}
+
+func (b *directBackend) DisableMember(ctx context.Context, in DisableMemberIn) (MemberDisabled, error) {
+	if err := b.needPool("disabling a member"); err != nil {
+		return MemberDisabled{}, err
+	}
+	n, err := auth.DisableMember(ctx, b.pool, auth.ActorFromContext(ctx), in.UserID)
+	if err != nil {
+		return MemberDisabled{}, memberError(err)
+	}
+	return MemberDisabled{UserID: in.UserID, Disabled: true, ReturnedTasks: n}, nil
+}
+
+func (b *directBackend) EnableMember(ctx context.Context, in EnableMemberIn) (MemberEnabled, error) {
+	if err := b.needPool("enabling a member"); err != nil {
+		return MemberEnabled{}, err
+	}
+	if err := auth.EnableMember(ctx, b.pool, auth.ActorFromContext(ctx), in.UserID); err != nil {
+		return MemberEnabled{}, memberError(err)
+	}
+	return MemberEnabled{UserID: in.UserID, Enabled: true}, nil
 }
 
 // --- Notifications ----------------------------------------------------------
@@ -334,13 +420,13 @@ func (b *directBackend) MarkNotificationsRead(ctx context.Context, in MarkNotifi
 
 func (b *directBackend) UpdateNotificationPreferences(ctx context.Context, in UpdateNotificationPreferencesIn) (notification.Preferences, error) {
 	_, userID := scope(ctx)
-	if in.EmailAssignment == nil && in.EmailRejection == nil && in.EmailCompletion == nil && in.EmailDeadline == nil && in.EmailIssueUpdates == nil {
+	if in.EmailAssignment == nil && in.EmailRejection == nil && in.EmailCompletion == nil && in.EmailDeadline == nil && in.EmailIssueUpdates == nil && in.EmailComments == nil {
 		return notification.Preferences{}, invalidf("set at least one preference")
 	}
 	return notification.UpdatePreferences(ctx, b.q, userID, notification.PreferencesPatch{
 		EmailAssignment: in.EmailAssignment, EmailRejection: in.EmailRejection,
 		EmailCompletion: in.EmailCompletion, EmailDeadline: in.EmailDeadline,
-		EmailIssueUpdates: in.EmailIssueUpdates,
+		EmailIssueUpdates: in.EmailIssueUpdates, EmailComments: in.EmailComments,
 	})
 }
 

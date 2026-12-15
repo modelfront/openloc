@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getFilterOptions, getPinnedFilterOptions, type DashboardFilterValues, type DashboardFilterOptions } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { DASHBOARDS_PATH, MY_DASHBOARDS_PATH, ORG_DASHBOARDS_PATH } from './dashboard-paths'
+import { isLabelKey } from '@/lib/metric-labels'
 import { DashboardFilterBar, DIMENSION_LABELS, FILTER_DEFAULTS } from './DashboardFilterBar'
 
 /** Controls that never narrow a query — they reshape what the card plots. */
@@ -47,6 +48,9 @@ export function useFilterValues(): [DashboardFilterValues, (next: DashboardFilte
     // Every dimension the bar can offer, read from the same list the bar
     // renders from: one missing here is a dropdown that snaps back to "All".
     ...Object.fromEntries(Object.keys(DIMENSION_LABELS).map(k => [k, params.get(k) ?? undefined])),
+    // Labels are the organization's own, so they are read off whatever the
+    // URL carries rather than a fixed list.
+    ...Object.fromEntries([...params].filter(([k]) => isLabelKey(k))),
   }
   const setValues = (next: DashboardFilterValues) => setParams(toSearchParams(next, params), { replace: true })
   return [values, setValues]

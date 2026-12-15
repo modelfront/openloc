@@ -89,7 +89,7 @@ exceptions() {
     function flush() {
       if (!open) return
       if (pkg == "" || lic == "" || until == "" || reason == "") fail("entry " n " needs package, license, reason and expires")
-      if (pkg !~ /^(go|npm|py):./) fail("entry " n ": package must be go:<name>, npm:<name> or py:<name>, as the notices print it")
+      if (pkg !~ /^(go|npm|py|rust):./) fail("entry " n ": package must be go:<name>, npm:<name>, py:<name> or rust:<name>, as the notices print it")
       if (until !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) fail("entry " n ": expires must be YYYY-MM-DD")
       print pkg "\t" lic "\t" until "\t" reason
       pkg = lic = until = reason = ""; open = 0
@@ -117,10 +117,11 @@ exception_for() { printf '%s\n' "$exception_list" | awk -F'\t' -v k="$1" '$1 == 
 entries() {
   awk -v go="$("$generator" section go | head -n 1)" \
       -v npm="$("$generator" section npm | head -n 1)" \
-      -v py="$("$generator" section py | head -n 1)" '
+      -v py="$("$generator" section py | head -n 1)" \
+      -v rust="$("$generator" section rust | head -n 1)" '
     /^````+$/ { if (fence == "") fence = $0; else if ($0 == fence) fence = ""; next }
     fence != "" { next }
-    /^## / { eco = ""; if ($0 == go) eco = "go"; else if ($0 == npm) eco = "npm"; else if ($0 == py) eco = "py"; next }
+    /^## / { eco = ""; if ($0 == go) eco = "go"; else if ($0 == npm) eco = "npm"; else if ($0 == py) eco = "py"; else if ($0 == rust) eco = "rust"; next }
     /^### / && eco != "" {
       entry = substr($0, 5); name = entry; version = ""
       if (match(entry, / [^ ]+$/)) { name = substr(entry, 1, RSTART - 1); version = substr(entry, RSTART + 1) }
@@ -157,7 +158,7 @@ else
 fi
 labels="$(entries "${files[@]}")"
 count() { printf '%s\n' "$labels" | grep -c "^$1	" || true; }
-for eco in go npm py; do
+for eco in go npm py rust; do
   [ "$(count "$eco")" -gt 0 ] || die "the notices list no $eco packages: the section is missing or empty"
 done
 
@@ -194,7 +195,7 @@ while IFS=$'\t' read -r key _; do
   printf '%s' "$used" | grep -qxF -- "$key" \
     || echo "check-licenses: $exceptions_file names $key, which no image ships or whose license the allowlist already covers; remove the entry" >&2
 done <<< "$exception_list"
-summary="$(printf '%s\n' "$labels" | grep -c . || true) packages ($(count go) go, $(count npm) npm, $(count py) py)"
+summary="$(printf '%s\n' "$labels" | grep -c . || true) packages ($(count go) go, $(count npm) npm, $(count py) py, $(count rust) rust)"
 if [ "${#accepted[@]}" -gt 0 ]; then
   echo "check-licenses: accepted by $exceptions_file:"
   printf '%s\n' "${accepted[@]}"

@@ -3,8 +3,8 @@ package mcp
 import sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 // registerProjects registers the projects tools.
-func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
-	addTool(s, srv, managerTier, toolSpec{
+func registerProjects(s *Server, srv *sdk.Server, tr tier, b Backend) {
+	addTool(s, srv, tr, toolSpec{
 		name:  toolGetProject,
 		title: "Get project details",
 		description: "Get one project's details: name, status, source and target languages, " +
@@ -17,7 +17,7 @@ func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.GetProject)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListCustomers,
 		title: "List customers",
 		description: "List the customers translation memories can be tagged with, with their " +
@@ -27,7 +27,7 @@ func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListCustomers)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListFiles,
 		title: "List project files",
 		description: "List the files in a project, newest first, with format and segment count. " +
@@ -37,13 +37,15 @@ func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListFiles)
 
-	addTool(s, srv, managerTier, toolSpec{
-		name:  toolListMembers,
-		title: "List organization members",
+	addTool(s, srv, tr, toolSpec{
+		name:   toolListMembers,
+		vendor: vendorOwn,
+		title:  "List organization members",
 		description: "List the people in your organization who can be assigned work — " +
 			"vendors/linguists, project managers, admins — with their role, their " +
 			"language pairs (as \"source→target\", e.g. \"en→es\"), and active_jobs " +
-			"(jobs they are working on RIGHT NOW). One call answers \"which vendors " +
+			"(jobs they are working on RIGHT NOW; a job a vendor organization " +
+			"holds is not counted). One call answers \"which vendors " +
 			"translate English into Spanish?\" (filter language_pairs) and \"who is " +
 			"currently busy?\" (active_jobs > 0). Linguists here are this " +
 			"organization's own members; a vendor organization (a separate, linked " +
@@ -54,7 +56,18 @@ func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListMembers)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
+		name:  toolListVendorOrgs,
+		title: "List vendor organizations",
+		description: "List the vendor organizations of your organization that can take tasks, " +
+			"with the language pairs their people cover (as \"source→target\"). Pass a " +
+			"vendor's id as vendor_org_id to openloc_assign_job or openloc_assign_step: the task " +
+			"goes to the vendor's queue and its admins hand it to their own people, whom " +
+			"your organization does not see.",
+		requireManager: true,
+	}, b.ListVendorOrgs)
+
+	addTool(s, srv, tr, toolSpec{
 		name:  toolListProjects,
 		title: "List projects",
 		description: "List translation projects in your organization, newest first, each with " +
@@ -73,7 +86,7 @@ func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireManager: true,
 	}, b.ListProjects)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateProject,
 		title: "Create project",
 		description: "Create a translation project. If the name, source language, or target " +
@@ -90,7 +103,7 @@ func registerProjects(s *Server, srv *sdk.Server, managerTier bool, b Backend) {
 		requireWrite:   true,
 	}, b.CreateProject)
 
-	addTool(s, srv, managerTier, toolSpec{
+	addTool(s, srv, tr, toolSpec{
 		name:  toolCreateCustomer,
 		title: "Create customer",
 		description: "Create a customer that translation memories can be tagged with. Just a " +

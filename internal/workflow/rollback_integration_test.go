@@ -325,3 +325,147 @@ func TestIntegrationRollback_ReenteredStepGetsItsWorkBack(t *testing.T) {
 		t.Errorf("Review is %s, want in_progress", got)
 	}
 }
+
+// A step the job comes back to forgets that its AI sent a segment whose text
+// changed since, so its next run sends it again; a segment nobody changed
+// stays sent.
+func TestIntegrationRollback_ChangedSegmentIsSentAgain(t *testing.T) {
+	f := setupRounds(t, "Translation", "Review", "Proofreading")
+	f.advance(t)
+	review := f.steps[1]
+	for i := range 2 {
+		tr := f.tr(t, i)
+		if _, err := f.q.UpdateTranslationPredict(f.ctx, db.UpdateTranslationPredictParams{
+			ID: tr.ID, ActiveText: tr.ActiveText, AssignmentID: &review,
+			PredictOutcome: db.NullPredictOutcome{PredictOutcome: db.PredictOutcomeApproved, Valid: true},
+			Status:         db.TranslationStatusAutoApproved,
+		}); err != nil {
+			t.Fatalf("predict %d: %v", i, err)
+		}
+	}
+	f.advance(t)
+	f.draft(t, 0, "cambiado en la corrección")
+	if _, err := f.rejectTo(t, f.owner(), 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tr(t, 0).AiSentStepID; got != nil {
+		t.Errorf("changed segment still marked sent by task %d", *got)
+	}
+	if got := f.tr(t, 1).AiSentStepID; got == nil || *got != review {
+		t.Errorf("unchanged segment sent by %v, want Review's task %d", got, review)
+	}
+}
+
+// Chained AI steps through a real advance: the next step's start puts the
+// first step's auto-approval back to waiting with its verdict. A next step
+// that scores or rewrites confirmed segments still sends it, once; when the
+// job goes back to the first step, that step's own verdict and approval
+// come back.
+func TestIntegrationRollback_ChainedAIStepsSendAnEarlierVerdict(t *testing.T) {
+	f := setupRounds(t, "AI check", "Tag check", "Review")
+	first, second := f.steps[0], f.steps[1]
+	tr := f.tr(t, 0)
+	if _, err := f.q.UpdateTranslationPredict(f.ctx, db.UpdateTranslationPredictParams{
+		ID: tr.ID, ActiveText: tr.ActiveText, AssignmentID: &first,
+		PredictOutcome: db.NullPredictOutcome{PredictOutcome: db.PredictOutcomeApproved, Valid: true},
+		Status:         db.TranslationStatusAutoApproved,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(t)
+	wantStatus(t, "auto-approval after the next step starts", f.tr(t, 0).Status, db.TranslationStatusNeedsReview)
+
+	listed := func(scope string) bool {
+		t.Helper()
+		rows, err := f.q.ListPreTranslatedByFile(f.ctx, db.ListPreTranslatedByFileParams{
+			FileID: f.fileID, TargetLanguage: "es", Scope: []byte(scope), AssignmentID: &second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == tr.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if listed(`{}`) {
+		t.Error("a step that skips confirmed segments sent a segment an earlier AI step judged")
+	}
+	if !listed(`{"confirmed": "score"}`) {
+		t.Fatal("a step that scores confirmed segments left out a segment an earlier AI step approved")
+	}
+	cur := f.tr(t, 0)
+	write := func(resend bool) error {
+		_, err := f.q.UpdateTranslationPredict(f.ctx, db.UpdateTranslationPredictParams{
+			ID: tr.ID, ActiveText: cur.ActiveText, AssignmentID: &second, ResendScored: resend,
+			ListedStatus:   db.NullTranslationStatus{TranslationStatus: db.TranslationStatusNeedsReview, Valid: true},
+			ListedText:     cur.ActiveText,
+			PredictOutcome: db.NullPredictOutcome{PredictOutcome: db.PredictOutcomeRejected, Valid: true},
+			Status:         db.TranslationStatusNeedsReview,
+		})
+		return err
+	}
+	if err := write(false); err == nil {
+		t.Error("a step that skips confirmed segments replaced an earlier step's verdict")
+	}
+	if err := write(true); err != nil {
+		t.Fatalf("second step's verdict: %v", err)
+	}
+	if listed(`{"confirmed": "score"}`) {
+		t.Error("the second step's task sent the segment a second time")
+	}
+
+	f.advance(t)
+	if _, err := f.rejectTo(t, f.owner(), 0, false); err != nil {
+		t.Fatal(err)
+	}
+	got := f.tr(t, 0)
+	wantStatus(t, "back at the first step", got.Status, db.TranslationStatusAutoApproved)
+	if got.PredictOutcome.PredictOutcome != db.PredictOutcomeApproved {
+		t.Errorf("verdict = %q, want the first step's approved back", got.PredictOutcome.PredictOutcome)
+	}
+	// The score is not recorded per round, so the first step's task may send
+	// the segment again for a new one.
+	if got.AiSentStepID != nil {
+		t.Errorf("sent by task %d, want no mark after the rollback", *got.AiSentStepID)
+	}
+}
+
+// A score-only write marks the segment sent but gives no verdict, so the
+// round that started with an earlier step's verdict records none as its own.
+func TestIntegrationRound_ScoreOnlyRecordsNoVerdict(t *testing.T) {
+	f := setupRounds(t, "AI check", "Term check", "Review")
+	first, second := f.steps[0], f.steps[1]
+	tr := f.tr(t, 0)
+	if _, err := f.q.UpdateTranslationPredict(f.ctx, db.UpdateTranslationPredictParams{
+		ID: tr.ID, ActiveText: tr.ActiveText, AssignmentID: &first,
+		PredictOutcome: db.NullPredictOutcome{PredictOutcome: db.PredictOutcomeApproved, Valid: true},
+		Status:         db.TranslationStatusAutoApproved,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(t)
+	// The second step's scope approves it again at its start.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE translations SET status = 'approved', confirmed_via = 'step' WHERE id = $1`, tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	cur := f.tr(t, 0)
+	note := "33"
+	if _, err := f.q.UpdateTranslationAIScore(f.ctx, db.UpdateTranslationAIScoreParams{
+		ID: tr.ID, QeNote: &note, AssignmentID: &second, ListedStatus: db.TranslationStatusApproved,
+		ListedText: cur.ActiveText, ListedRichText: cur.ActiveRichText,
+	}); err != nil {
+		t.Fatalf("score: %v", err)
+	}
+	f.advance(t)
+	var recorded *string
+	if err := f.pool.QueryRow(f.ctx, `SELECT predict_outcome::text FROM translation_step_statuses
+		WHERE translation_id = $1 AND job_step_assignment_id = $2 AND ended_at IS NOT NULL`, tr.ID, second).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != nil {
+		t.Errorf("the scoring round recorded verdict %q as its own, want none", *recorded)
+	}
+}

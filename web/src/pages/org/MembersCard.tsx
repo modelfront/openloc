@@ -1,20 +1,25 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Users } from 'lucide-react'
 import { SettingsCard } from '@/components/layout/SettingsCard'
 import type { ColumnDef } from '@tanstack/react-table'
-import { PagedTable } from '@/components/list'
+import { NameCell, PagedTable } from '@/components/list'
 import { Chip, type ChipColor } from '@/components/ui/chip'
-import { listMembersPage, type MemberPageItem } from '../../api'
-import { MemberDisabledChip } from '@/components/ui/chip-presets'
+import { TruncatedText } from '@/components/ui/truncated-text'
+import { listMembersPage, type LimitValue, type MemberFilters, type MemberPageItem } from '../../api'
+import { MemberStateChip, VendorStatusChip } from '@/components/ui/chip-presets'
 import { queryKeys } from '../../lib/query-keys'
 import { count, matchCount } from '../../lib/plural'
-import { memberRoles, roleLabel } from '../../lib/roles'
+import { isAdminOnly, roleLabel } from '../../lib/roles'
 import { rowsFromPairs, PairRowChip } from '../../components/userpair/LanguagePairsEditor'
-import MemberDialog from './MemberDialog'
+import { orgTeamMemberPath } from './org-paths'
+import { PeopleInvites } from './people/PeopleInvites'
+import { usePeopleNav } from './people/people-nav'
+import { parsePeopleStatus } from './people/PeopleStatusFilter'
 import { MembersFilterBar, parseMemberFilters, MEMBER_PAGE_KEY } from './MembersFilterBar'
 import { usePagedQuery } from '../../hooks/usePagedQuery'
+import { formatDate } from '@/lib/datetime-format'
 
 // Owner is yellow because it's the role you should notice before changing
 // anything; admin blue; the rest neutral. Labels live in lib/roles,
@@ -24,25 +29,36 @@ export const ROLE_COLORS: Record<string, ChipColor> = {
   admin: 'blue',
 }
 
-// The member table. A row opens the member dialog; the name is also a button,
+/** One line of a member's limits: the steps or domains, or Any when there is no list. */
+function LimitLine({ label, values, any, testId }: { label: string; values: LimitValue[]; any: string; testId: string }) {
+  return (
+    <span className="flex min-w-0 gap-1 text-xs" data-testid={testId}>
+      <span className="shrink-0 text-gray-400">{label}:</span>
+      {values.length === 0
+        ? <span className="text-gray-400">{any}</span>
+        : <TruncatedText className="min-w-0 text-gray-700 dark:text-gray-300">{values.map(v => v.name).join(', ')}</TruncatedText>}
+    </span>
+  )
+}
+
+// The member table. A row opens the member's page; the name is also a button,
 // so Tab + Enter opens it (the click reaches the row).
-const MEMBER_COLUMNS: ColumnDef<MemberPageItem>[] = [
+const memberColumns = (vendor: boolean): ColumnDef<MemberPageItem>[] => [
   {
     id: 'member',
     header: 'Member',
     cell: ({ row: { original: m } }) => (
       // eslint-disable-next-line no-restricted-syntax -- a row target: keyboard focus for opening the row, styled as plain text
-      <button type="button" aria-label={`Edit ${m.name}`} className="block min-w-0 max-w-full text-left">
-        <span className="block truncate text-sm font-medium text-gray-900 dark:text-gray-100">{m.name}</span>
-        <span className="block truncate text-xs text-gray-500 dark:text-gray-400">{m.email}</span>
+      <button type="button" aria-label={`Open ${m.name}`} className="block min-w-0 max-w-full text-left">
+        <NameCell name={m.name} sub={m.email} />
       </button>
     ),
   },
   {
     id: 'languages',
     header: 'Languages',
-    size: 220,
-    cell: ({ row: { original: m } }) => m.language_pairs.length > 0 ? (
+    size: 180,
+    cell: ({ row: { original: m } }) => !isAdminOnly(m.roles, vendor) && m.language_pairs.length > 0 ? (
       <div className="flex flex-wrap gap-1" data-testid={`pairs-display-${m.id}`}>
         {/* One chip per row (grouped by source), matching the editor. */}
         {rowsFromPairs(m.language_pairs).map((row, i) => <PairRowChip key={i} row={row} />)}
@@ -52,100 +68,125 @@ const MEMBER_COLUMNS: ColumnDef<MemberPageItem>[] = [
     ),
   },
   {
+    id: 'limits',
+    header: 'Steps and domains',
+    size: 200,
+    // An owner or admin of a client org takes no tasks: nothing limits them.
+    cell: ({ row: { original: m } }) => isAdminOnly(m.roles, vendor) ? (
+      <span className="text-xs text-gray-400" data-testid={`member-limits-none-${m.id}`}>—</span>
+    ) : (
+      <div className="min-w-0 space-y-0.5">
+        <LimitLine label="Steps" values={m.limits.steps} any="Any step" testId={`member-steps-${m.id}`} />
+        <LimitLine label="Domains" values={m.limits.domains} any="Any domain" testId={`member-domains-${m.id}`} />
+      </div>
+    ),
+  },
+  {
     id: 'role',
-    header: 'Role',
-    size: 220,
+    header: 'Roles',
+    size: 170,
     cell: ({ row: { original: m } }) => (
       <div className="flex flex-wrap items-center gap-1.5">
-        <Chip color={ROLE_COLORS[m.role] ?? 'grey'} data-testid={`member-role-${m.id}`}>{roleLabel(m.role)}</Chip>
-        {/* Only a vendor org disables members; the member's dialog enables them. */}
-        {m.disabled_at && <MemberDisabledChip />}
+        {/* The main role first, then the extra ones. */}
+        {m.roles.map((r, i) => (
+          <Chip key={r} color={ROLE_COLORS[r] ?? 'grey'} data-testid={i === 0 ? `member-role-${m.id}` : `member-extra-role-${m.id}`}>{roleLabel(r)}</Chip>
+        ))}
+        {/* The member's page changes their access and status. */}
+        {m.disabled_at && <MemberStateChip reason={m.disabled_reason} />}
+        {/* A vendor org's member who is not simply Active. */}
+        {!m.disabled_at && (m.status.status === 'testing' || m.status.status === 'on_hold') && <VendorStatusChip status={m.status.status} />}
       </div>
     ),
   },
   {
     id: 'joined',
     header: 'Joined',
-    size: 110,
+    size: 100,
     cell: ({ row: { original: m } }) => (
-      <span className="text-xs text-gray-400">{new Date(m.created_at).toLocaleDateString()}</span>
+      <span className="text-xs text-gray-400">{formatDate(m.created_at)}</span>
     ),
   },
 ]
 
-/** "59 members", and how many the filters leave. */
-function MembersSummary({ filteredTotal }: { filteredTotal?: number }) {
-  // Every member, filtered or not: one row, read for its total.
+/** The Team list: members who are not customers. */
+const TEAM = { group: 'team' } as const
+
+/** "59 members" in a People card's header, and how many the filters leave. */
+export function MembersSummary({ group = TEAM, noun = 'member', testId = 'members-total', filteredTotal }: {
+  group?: MemberFilters
+  noun?: string
+  testId?: string
+  filteredTotal?: number
+}) {
+  // Everyone in the group, filtered or not: one row, read for its total.
   const { data } = useQuery({
-    queryKey: queryKeys.members.count({}),
-    queryFn: () => listMembersPage({}, 0, 1),
+    queryKey: queryKeys.members.count(group),
+    queryFn: () => listMembersPage(group, 0, 1),
   })
   const all = data?.total
   if (all == null) return null
   return (
     <>
-      <span data-testid="members-total">{count(all, 'member')}</span>
+      <span data-testid={testId}>{count(all, noun)}</span>
       {filteredTotal != null && filteredTotal !== all && ` · ${matchCount(filteredTotal)} the filters`}
     </>
   )
 }
 
 /**
- * The Members tab's member list: searched, filtered and split into numbered
+ * The People tab's Team list: searched, filtered and split into numbered
  * pages on the server, the most powerful role first. The page number sits in
- * the URL (`?page=`). A row opens the member dialog. Owner/admin.
+ * the URL (`?page=`). A row opens the member's page. The Show filter shows
+ * the team's pending or accepted invites instead. Owner/admin.
  */
-export function MembersCard({ vendor, actions }: {
-  vendor: boolean
+export function MembersCard({ roles, vendor = false, actions }: {
+  /** The roles the Role filter offers; none or one hides it. */
+  roles: string[]
+  /** The list is a vendor org's: its admins take tasks, so they keep their languages, steps and domains. */
+  vendor?: boolean
   /** The header's buttons: the invite popups. */
   actions?: ReactNode
 }) {
   const [params] = useSearchParams()
-  const filters = useMemo(() => parseMemberFilters(params), [params])
+  const { go } = usePeopleNav()
+  const urlFilters = useMemo(() => parseMemberFilters(params), [params])
+  const filters = useMemo(() => ({ ...urlFilters, ...TEAM }), [urlFilters])
+  const columns = useMemo(() => memberColumns(vendor), [vendor])
+  const status = parsePeopleStatus(params)
+  const people = status === 'members'
   const paged = usePagedQuery({
     pageKey: MEMBER_PAGE_KEY,
     queryKey: page => queryKeys.members.page(filters, page),
     queryFn: (offset, limit) => listMembersPage(filters, offset, limit),
+    enabled: people,
   })
-  const queryClient = useQueryClient()
-  const filtered = Object.keys(filters).length > 0
-  // The member whose dialog is open. null = closed.
-  const [openMember, setOpenMember] = useState<MemberPageItem | null>(null)
+  const filtered = Object.keys(urlFilters).length > 0
 
   return (
-    <>
-      <SettingsCard
-        title="Members"
-        icon={<Users />}
-        id="members"
-        flush
-        action={actions}
-        summary={<MembersSummary filteredTotal={filtered ? paged.total : undefined} />}
-        toolbar={<MembersFilterBar filters={filters} roles={memberRoles(vendor)} />}
-        data-guide="org.members"
-      >
+    <SettingsCard
+      title="Team"
+      icon={<Users />}
+      id="members"
+      flush
+      action={actions}
+      summary={people ? <MembersSummary filteredTotal={filtered ? paged.total : undefined} /> : undefined}
+      toolbar={<MembersFilterBar filters={filters} roles={roles} status={status} membersLabel="Members" />}
+      data-guide="org.members"
+    >
+      {people ? (
         <PagedTable
           paged={paged}
           what="members"
           emptyMessage={filtered ? 'No members match these filters.' : 'No members yet.'}
-          columns={MEMBER_COLUMNS}
-          onRowClick={m => setOpenMember(m)}
+          columns={columns}
+          onRowClick={m => go(orgTeamMemberPath(m.id))}
           rowTestId={m => `member-row-${m.id}`}
           rowClassName="cursor-pointer"
           testId="members-pages"
         />
-      </SettingsCard>
-      {/* key={id}: a fresh dialog per member, so no edits carry over. The list
-          reloads after each saved part: a role change can move the row. */}
-      {openMember && (
-        <MemberDialog
-          key={openMember.id}
-          member={openMember}
-          roles={memberRoles(vendor)}
-          onClose={() => setOpenMember(null)}
-          onSaved={() => void queryClient.invalidateQueries({ queryKey: queryKeys.members.all })}
-        />
+      ) : (
+        <PeopleInvites group="team" status={status} />
       )}
-    </>
+    </SettingsCard>
   )
 }

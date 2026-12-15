@@ -9,16 +9,18 @@ import (
 
 	"openloc/internal/api"
 	"openloc/internal/auth"
+	"openloc/internal/config"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/seedid"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestHandleDevLogin_Enabled(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DevLoginCo")
 	testutil.SeedUser(t, q, tenant.ID, seedid.OwnerEmail, "pass")
 
@@ -63,7 +65,7 @@ func TestHandleDevLogin_VendorIdentity(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	client := testutil.SeedTenant(t, q, "DevLoginClient")
 	vendor := testutil.SeedVendorTenant(t, q, client.ID, seedid.VendorOrgName)
 	testutil.SeedUserWithRole(t, q, vendor.ID, seedid.VendorAdminEmail, "pass", "admin")
@@ -98,7 +100,7 @@ func TestHandleDevLogin_UnknownIdentity(t *testing.T) {
 	pool, _, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", "/api/auth/dev-login", strings.NewReader(`{"identity":"nobody"}`))
 	router.ServeHTTP(rec, req)
@@ -135,7 +137,7 @@ func TestHandleAuthConfig(t *testing.T) {
 	pool, _, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/auth/config", nil)
@@ -162,6 +164,50 @@ func TestHandleAuthConfig(t *testing.T) {
 	}
 	if !resp.DevLoginEnabled {
 		t.Error("expected dev_login_enabled=true (test router has it enabled)")
+	}
+}
+
+func TestHandleAuthConfig_Hosting(t *testing.T) {
+	pool, _, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+
+	for _, c := range []struct {
+		region    string
+		instances []config.HostingInstance
+		want      string // of hosting_instances
+	}{
+		{"", nil, `[]`},
+		{"eu", []config.HostingInstance{{Region: "us", URL: "https://app.example.com"}, {Region: "apac", URL: "https://apac.example.com"}},
+			`[{"region":"us","url":"https://app.example.com"},{"region":"apac","url":"https://apac.example.com"}]`},
+	} {
+		t.Run("region="+c.region, func(t *testing.T) {
+			router := api.NewRouter(api.Deps{
+				Queries:          db.New(pool),
+				DB:               pool,
+				JWTSecret:        testutil.TestJWTSecret,
+				BaseURL:          "http://localhost:5173",
+				HostingRegion:    c.region,
+				HostingInstances: c.instances,
+			})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest("GET", "/api/auth/config", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				HostingRegion    *string         `json:"hosting_region"`
+				HostingInstances json.RawMessage `json:"hosting_instances"`
+			}
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.HostingRegion == nil || *resp.HostingRegion != c.region {
+				t.Errorf("hosting_region = %v, want %q", resp.HostingRegion, c.region)
+			}
+			if got := string(resp.HostingInstances); got != c.want {
+				t.Errorf("hosting_instances = %s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
@@ -228,7 +274,7 @@ func TestHandleGoogleLogin_NotConfigured(t *testing.T) {
 	defer cleanup()
 
 	// No Google credentials → GoogleOAuthConfig returns nil
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/auth/google", nil)

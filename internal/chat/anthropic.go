@@ -23,6 +23,15 @@ const FallbackModel = "claude-sonnet-5"
 type anthropicLLM struct {
 	client anthropic.Client
 	model  string
+	// provider names the vendor in errors: Claude, or Langdock on its
+	// Anthropic route.
+	provider string
+	// noAutoCache leaves out the top-level cache breakpoint, which Langdock
+	// refuses; the system and tool breakpoints stay.
+	noAutoCache bool
+	// onUsage, when set, gets each call's tokens, also those a cut stream
+	// reported before the cut. Cache tokens count as input.
+	onUsage func(inputTokens, outputTokens int64)
 }
 
 // NewAnthropic returns an LLM backed by the Anthropic Messages API. baseURL
@@ -40,8 +49,27 @@ func NewAnthropic(apiKey, baseURL, model string) LLM {
 		opts = append(opts, option.WithBaseURL(strings.TrimRight(baseURL, "/")+"/"))
 	}
 	return &anthropicLLM{
-		client: anthropic.NewClient(opts...),
-		model:  model,
+		client:   anthropic.NewClient(opts...),
+		model:    model,
+		provider: ai.ProviderClaude,
+	}
+}
+
+// newLangdockAnthropic returns an LLM on Langdock's Anthropic route. baseURL is
+// the connection's OpenAI route; the key travels as a bearer token.
+func newLangdockAnthropic(apiKey, baseURL, model string) LLM {
+	return &anthropicLLM{
+		client: anthropic.NewClient(
+			// Without this the SDK adds ANTHROPIC_API_KEY from the server's
+			// environment as x-api-key, sending the operator's key to Langdock.
+			option.WithoutEnvironmentDefaults(),
+			option.WithAuthToken(apiKey),
+			option.WithHTTPClient(llmClient),
+			option.WithBaseURL(strings.TrimRight(langdockAnthropicBase(baseURL), "/")+"/"),
+		),
+		model:       model,
+		provider:    ai.ProviderLangdock,
+		noAutoCache: true,
 	}
 }
 
@@ -60,14 +88,17 @@ func (a *anthropicLLM) buildAnthropicParams(req Request) anthropic.MessageNewPar
 	if n := len(tools); n > 0 {
 		tools[n-1].OfTool.CacheControl = anthropic.NewCacheControlEphemeralParam()
 	}
-	return anthropic.MessageNewParams{
-		Model:        anthropic.Model(a.model),
-		MaxTokens:    int64(req.MaxTokens),
-		System:       system,
-		Messages:     toAnthropicMessages(req.Messages),
-		Tools:        tools,
-		CacheControl: anthropic.NewCacheControlEphemeralParam(),
+	params := anthropic.MessageNewParams{
+		Model:     anthropic.Model(a.model),
+		MaxTokens: int64(req.MaxTokens),
+		System:    system,
+		Messages:  toAnthropicMessages(req.Messages),
+		Tools:     tools,
 	}
+	if !a.noAutoCache {
+		params.CacheControl = anthropic.NewCacheControlEphemeralParam()
+	}
+	return params
 }
 
 func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(string)) (*Turn, error) {
@@ -75,6 +106,9 @@ func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(str
 
 	stream := a.client.Messages.NewStreaming(ctx, params)
 	acc := anthropic.Message{}
+	if a.onUsage != nil {
+		defer func() { a.onUsage(inputTokens(acc.Usage), acc.Usage.OutputTokens) }()
+	}
 	for stream.Next() {
 		event := stream.Current()
 		if err := acc.Accumulate(event); err != nil {
@@ -87,12 +121,18 @@ func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(str
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return nil, classifyAnthropicErr(err)
+		err = classifyAnthropicErr(err)
+		// The classifier names Claude; on Langdock the error belongs to Langdock.
+		var pe *ai.ProviderError
+		if errors.As(err, &pe) && a.provider != "" {
+			pe.Provider = a.provider
+		}
+		return nil, err
 	}
 
 	turn := &Turn{
 		StopReason:   string(acc.StopReason),
-		InputTokens:  acc.Usage.InputTokens + acc.Usage.CacheReadInputTokens + acc.Usage.CacheCreationInputTokens,
+		InputTokens:  inputTokens(acc.Usage),
 		OutputTokens: acc.Usage.OutputTokens,
 	}
 	for _, block := range acc.Content {
@@ -112,6 +152,11 @@ func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(str
 		turn.StopReason = StopToolUse
 	}
 	return turn, nil
+}
+
+// inputTokens counts every input token, cached or not.
+func inputTokens(u anthropic.Usage) int64 {
+	return u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
 }
 
 // toAnthropicMessages converts neutral history to SDK params. Tool results
@@ -157,7 +202,7 @@ func toAnthropicTools(defs []ToolDef) []anthropic.ToolUnionParam {
 			Required   []string       `json:"required"`
 		}
 		// A schema that doesn't unmarshal would have failed
-		// TestInProcessToolSchemasMarshal first; guard anyway.
+		// the mcp package's TestOutputSchemasAreObjectsAndOpen first; guard anyway.
 		if err := json.Unmarshal(d.InputSchema, &schema); err != nil {
 			continue
 		}
@@ -185,10 +230,12 @@ func classifyAnthropicErr(err error) error {
 		return &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrUnreachable, Detail: err.Error()}
 	}
 	kind := ai.ProviderErrProvider
-	switch apierr.StatusCode {
-	case 401, 403:
+	switch {
+	case apierr.StatusCode == 401 || apierr.StatusCode == 403:
 		kind = ai.ProviderErrAuth
-	case 429:
+	case outOfCredit(apierr.StatusCode, "", apierr.Error()):
+		kind = ai.ProviderErrQuota
+	case apierr.StatusCode == 429:
 		kind = ai.ProviderErrRateLimit
 	}
 	return &ai.ProviderError{

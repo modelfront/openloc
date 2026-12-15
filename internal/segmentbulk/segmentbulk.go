@@ -8,8 +8,10 @@ import (
 	"context"
 	"fmt"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/segtarget"
 )
 
 // MaxIDs caps the translation ids one bulk request may carry. The editor sends
@@ -41,6 +43,9 @@ const (
 	// AutoApproved: approved by quality prediction; a bulk confirm leaves it
 	// for a person to confirm one by one.
 	AutoApproved SkipReason = "auto_approved"
+	// OutsidePart: the task is split into parts and the row is in no open
+	// part of the user the action runs as.
+	OutsidePart SkipReason = "outside_part"
 )
 
 // BlocksStepCompletion reports whether a row "Approve all and complete" left
@@ -111,23 +116,35 @@ type Row = db.ListJobTranslationsByIDsRow
 // The job must come from a tenant-scoped lookup; its file is then the tenant
 // scope. An id missing from the map is not a row of this job. A row's
 // HeldByOther is relative to actorID, the user the action runs as.
-func JobRows(ctx context.Context, q db.Querier, job db.Job, actorID int64, ids []int64) (map[int64]Row, error) {
-	rows, err := q.ListJobTranslationsByIDs(ctx, db.ListJobTranslationsByIDsParams{
+//
+// writable is ids without the rows the caller in ctx may not write: on a task
+// split into parts, a linguist writes only inside their open parts
+// (auth.PartActor). The action writes writable only; Split reports the rows
+// left out as OutsidePart.
+func JobRows(ctx context.Context, q db.Querier, job db.Job, actorID int64, ids []int64) (rows map[int64]Row, writable []int64, err error) {
+	list, err := q.ListJobTranslationsByIDs(ctx, db.ListJobTranslationsByIDsParams{
 		ActorID: &actorID, FileID: job.FileID, TargetLanguage: job.TargetLanguage, Ids: ids,
+		PartActor: auth.PartActor(ctx),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("resolve translations: %w", err)
+		return nil, nil, fmt.Errorf("resolve translations: %w", err)
 	}
-	out := make(map[int64]Row, len(rows))
-	for _, r := range rows {
-		out[r.ID] = r
+	rows = make(map[int64]Row, len(list))
+	for _, r := range list {
+		rows[r.ID] = r
 	}
-	return out, nil
+	writable = make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !rows[id].OutsidePart {
+			writable = append(writable, id)
+		}
+	}
+	return rows, writable, nil
 }
 
-// IsEmpty reports whether the row has no target text to act on.
+// IsEmpty reports whether the row has no target to act on.
 func IsEmpty(r Row) bool {
-	return r.ActiveText == nil || *r.ActiveText == ""
+	return !segtarget.Has(r.ActiveText)
 }
 
 // Split sorts ids into applied (the written set) and skipped. A skipped id
@@ -145,6 +162,8 @@ func Split(ids, written []int64, rows map[int64]Row, reason func(Row) SkipReason
 			res.Applied = append(res.Applied, id)
 		case !ok:
 			res.Skipped = append(res.Skipped, Skip{ID: id, Reason: NotFound})
+		case row.OutsidePart:
+			res.Skipped = append(res.Skipped, Skip{ID: id, Reason: OutsidePart})
 		default:
 			res.Skipped = append(res.Skipped, Skip{ID: id, Reason: reason(row)})
 		}

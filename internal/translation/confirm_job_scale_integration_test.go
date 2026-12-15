@@ -7,6 +7,7 @@ import (
 
 	"openloc/internal/segmentbulk"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // "Approve all" confirms a job's rows in a few statements per batch: the
@@ -17,7 +18,7 @@ func TestIntegrationConfirmAll_StatementsDoNotGrowWithRows(t *testing.T) {
 		t.Helper()
 		f = newConfirmFixture(t)
 		countPool, log := testutil.CountingPool(t)
-		router := testutil.NewTestRouter(countPool)
+		router := apptest.NewTestRouter(countPool)
 		testutil.SeedSegmentsBulk(t, f.pool, f.job.FileID, "es", 100, extra, "Texto")
 		log.Reset()
 		rec := testutil.DoRequestWithRole(t, router, "POST",
@@ -32,9 +33,7 @@ func TestIntegrationConfirmAll_StatementsDoNotGrowWithRows(t *testing.T) {
 
 	small, _ := run(20)
 	large, f := run(320)
-	if extra := large - small; extra > 60 {
-		t.Errorf("320 rows sent %d statements, 20 rows %d: %d more for 300 rows, want at most 60", large, small, extra)
-	}
+	testutil.AssertBoundedGrowth(t, small, large, 60, "320 rows vs 20")
 
 	approved := testutil.CountRows(t, f.pool, `
 		SELECT count(*) FROM translations t JOIN segments s ON s.id = t.segment_id
@@ -49,18 +48,32 @@ func TestIntegrationConfirmAll_StatementsDoNotGrowWithRows(t *testing.T) {
 	}
 }
 
-// "Approve all" goes through the job in batches; the job's QA scope (project,
-// rules, glossary) is loaded once for the whole run, not once per batch.
+// "Approve all" goes through the job in batches and approves all of it: the
+// route is not held to the 500-id cap of the selection routes. The job's QA
+// scope (project, rules, glossary) is loaded once for the whole run, not once
+// per batch.
 func TestIntegrationConfirmAll_LoadsTheQAScopeOnce(t *testing.T) {
 	f := newConfirmFixture(t)
 	countPool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(countPool)
-	testutil.SeedSegmentsBulk(t, f.pool, f.job.FileID, "es", 100, 2*segmentbulk.MaxIDs+1, "Texto")
+	router := apptest.NewTestRouter(countPool)
+	n := 2*segmentbulk.MaxIDs + 1
+	testutil.SeedSegmentsBulk(t, f.pool, f.job.FileID, "es", 100, n, "Texto")
 	log.Reset()
 	rec := testutil.DoRequestWithRole(t, router, "POST",
 		fmt.Sprintf("/api/jobs/%d/translations/confirm-all", f.job.ID), nil, f.userID, f.tenantID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-	if n := log.Count("ListQARules"); n != 1 {
-		t.Errorf("a three-batch approve-all loaded the QA rules %d times, want once", n)
+	if c := log.Count("ListQARules"); c != 1 {
+		t.Errorf("a three-batch approve-all loaded the QA rules %d times, want once", c)
+	}
+
+	if res := decodeResult(t, rec); len(res.Applied) != n+1 { // the bulk rows and the fixture's draft
+		t.Errorf("applied %d rows, want %d", len(res.Applied), n+1)
+	}
+	left := testutil.CountRows(t, f.pool, `
+		SELECT count(*) FROM translations t JOIN segments s ON s.id = t.segment_id
+		WHERE s.file_id = $1 AND t.target_language = 'es' AND t.status = 'needs_review'
+		  AND coalesce(t.active_text, '') <> '' AND NOT t.locked`, f.job.FileID)
+	if left != 1 { // only the QA-error row
+		t.Errorf("%d translated segments left unapproved, want 1", left)
 	}
 }

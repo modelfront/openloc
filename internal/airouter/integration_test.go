@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/langcode"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type routerResp struct {
@@ -53,7 +55,7 @@ func seedEngine(t *testing.T, q db.Querier, tenantID int64, name, purpose string
 func TestIntegrationAIRouterCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "A")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@a.com", "pass", "owner")
@@ -202,10 +204,62 @@ func TestIntegrationAIRouterCRUD(t *testing.T) {
 	}
 }
 
+// A router lists the providers behind its engines, for their logos: the
+// default's and the rules', once per provider, leaving out an engine that is
+// switched off.
+func TestIntegrationAIRouterListsItsEngineProviders(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+
+	tenant := testutil.SeedTenant(t, q, "AIProvidersTenant")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@aiproviders.test", "pass", "owner")
+	engine := func(name, provider string, enabled bool) int64 {
+		t.Helper()
+		e := testutil.SeedAIEngine(t, q, tenant.ID, name, "qe_ape")
+		if _, err := pool.Exec(t.Context(), `INSERT INTO ai_engine_rows (engine_id, source_lang, target_langs, model, provider)
+			VALUES ($1, 'en', '{de}', 'test-model', $2)`, e.ID, provider); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `UPDATE ai_engines SET enabled = $2 WHERE id = $1`, e.ID, enabled); err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	claude := engine("Claude review", "claude", true)
+	openai := engine("GPT review", "openai", true)
+	off := engine("Off review", "gemini", false)
+	rt := testutil.SeedAIRouter(t, q, tenant.ID, "Review", &claude)
+	testutil.SeedAIRouterRule(t, q, rt.ID, "fr", openai)
+	testutil.SeedAIRouterRule(t, q, rt.ID, "it", off)
+
+	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/ai/routers", nil, owner.ID, tenant.ID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	var listed struct {
+		Data []struct {
+			Engines []struct {
+				Provider string `json:"provider"`
+				Name     string `json:"name"`
+			} `json:"engines"`
+		} `json:"data"`
+	}
+	testutil.DecodeJSON(t, rec, &listed)
+	if len(listed.Data) != 1 {
+		t.Fatalf("listed %d routers, want 1", len(listed.Data))
+	}
+	got := []string{}
+	for _, e := range listed.Data[0].Engines {
+		got = append(got, e.Provider+":"+e.Name)
+	}
+	if want := []string{"claude:Claude review", "openai:GPT review"}; !slices.Equal(got, want) {
+		t.Fatalf("engines = %v, want %v", got, want)
+	}
+}
+
 func TestIntegrationAIRouterTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "A")
 	tenantB := testutil.SeedTenant(t, q, "B")
@@ -301,7 +355,7 @@ func TestIntegrationValidateStepRouter(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	httpRouter := testutil.NewTestRouter(pool)
+	httpRouter := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "StepRouters")
 	other := testutil.SeedTenant(t, q, "OtherTenant")

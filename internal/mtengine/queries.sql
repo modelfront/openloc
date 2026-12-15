@@ -87,3 +87,13 @@ WHERE id = @id AND tenant_id = @tenant_id AND deleted_at IS NULL
 SELECT id, name FROM mt_engines
 WHERE tenant_id = @tenant_id AND deleted_at IS NULL AND token_id = @token_id
 ORDER BY name, id;
+
+-- name: ListMTProvidersNotInstalled :many
+-- Internal: the server checks, at start and after `server migrate`, that every
+-- pre-installed provider an MT engine in use names is installed; it reads
+-- every organization's engines and returns only provider ids.
+SELECT DISTINCT e.engine_type FROM mt_engines e
+JOIN tenants tn ON tn.id = e.tenant_id AND tn.status <> 'deleting'
+WHERE e.deleted_at IS NULL AND e.engine_type = ANY(@providers::text[])
+  AND NOT EXISTS (SELECT 1 FROM server_extensions s WHERE s.ext_id = e.engine_type)
+ORDER BY e.engine_type;

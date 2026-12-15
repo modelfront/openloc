@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
 import { getMissingTerms } from './missing-terms'
+import { loadWordSegFromDisk } from '../test/wordseg'
 import { isTermApplied } from './cat-editor-logic'
 import type { TermLookupResult } from '../api/terminology'
 
@@ -86,5 +87,25 @@ describe('getMissingTerms: a multi-word term the source spaces differently', () 
   it('still offers it at its underlined place', () => {
     const terms = [term({ id: 2, concept_id: 2, source_term: 'email address', target_term: 'E-Mail-Adresse' })]
     expect(missing('Enter your email\u00a0address', terms)).toEqual(['E-Mail-Adresse@11'])
+  })
+})
+
+// F8 decides by the same word boundaries as the underlines and the ✓.
+describe('getMissingTerms in text without spaces between words', () => {
+  beforeAll(loadWordSegFromDisk)
+  const win = term({ source_term: 'window', target_term: 'ウィンドウ' })
+
+  it('does not offer a ja term the target already has between other words', () => {
+    expect(missing('Click here to open a new window', [win], 'ここをクリックして新しいウィンドウを開く')).toEqual([])
+  })
+
+  it('offers it when the target has the word only inside a compound', () => {
+    expect(missing('Change the window size', [win], 'ウィンドウサイズを変更')).toEqual(['ウィンドウ@11'])
+  })
+
+  it('offers the target of a ja source term at its place', () => {
+    const src = 'ここをクリックして新しいウィンドウを開く'
+    expect(missing(src, [term({ source_term: 'ウィンドウ', target_term: 'window' })], 'Click here to open a new')).toEqual(['window@12'])
+    expect(missing('窓口に行く', [term({ source_term: '窓', target_term: 'window' })], 'Go there')).toEqual([])
   })
 })

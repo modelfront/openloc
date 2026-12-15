@@ -1,11 +1,12 @@
 import type { Table } from '@tanstack/react-table'
-import { Copy, Download } from 'lucide-react'
+import { Download } from 'lucide-react'
 import type { ColumnDef } from '@/components/ui/data-table'
 import type { SegmentationProfile } from '@/api'
 import { EditableTitle } from '@/components/list/EditableTitle'
-import { RowAction, RowDeleteAction } from '@/components/list/RowAction'
+import { RowAction, RowActionSlot, RowDeleteAction, RowDuplicateAction } from '@/components/list/RowAction'
+import { Chip } from '@/components/ui/chip'
 import { LanguageCode } from '@/components/ui/language-code'
-import { modeLabel, profileLabel } from '@/lib/segmentation'
+import { modeLabel } from '@/lib/segmentation'
 
 export interface ProfileTableMeta {
   canWrite: boolean
@@ -23,7 +24,10 @@ export const PROFILE_COLUMNS: ColumnDef<SegmentationProfile>[] = [
     header: 'Name',
     cell: ({ row: { original: s } }) => (
       <div className="flex min-w-0 flex-col">
-        <EditableTitle name={profileLabel(s)} canEdit={false} className="flex font-medium" />
+        <div className="flex min-w-0 items-center gap-2">
+          <EditableTitle name={s.name} canEdit={false} className="flex font-medium" />
+          {s.builtin && <Chip data-testid={`segmentation-builtin-${s.id}`}>Built-in</Chip>}
+        </div>
         {s.description && <span className="truncate text-xs text-muted-foreground">{s.description}</span>}
       </div>
     ),
@@ -34,13 +38,13 @@ export const PROFILE_COLUMNS: ColumnDef<SegmentationProfile>[] = [
     size: 160,
     cell: ({ row: { original: s } }) => s.source_languages.length === 0
       ? <span className="text-muted-foreground">Any</span>
-      : <span className="flex flex-wrap gap-1">{s.source_languages.map(l => <LanguageCode key={l} code={l} />)}</span>,
+      : <span className="flex flex-wrap gap-1 text-muted-foreground">{s.source_languages.map(l => <LanguageCode key={l} code={l} />)}</span>,
   },
   {
     id: 'mode',
     header: 'Mode',
     size: 110,
-    cell: ({ row: { original: s } }) => modeLabel(s.definition.mode),
+    cell: ({ row: { original: s } }) => <Chip>{modeLabel(s.definition.mode)}</Chip>,
   },
   {
     id: 'actions',
@@ -51,17 +55,16 @@ export const PROFILE_COLUMNS: ColumnDef<SegmentationProfile>[] = [
       return (
         <div className="flex justify-end gap-1">
           {m.canWrite && (
-            <RowAction label="Copy" onClick={() => m.onCopy(s)} testId={`segmentation-copy-${s.id}`}>
-              <Copy />
-            </RowAction>
+            <RowDuplicateAction onClick={() => m.onCopy(s)} testId={`segmentation-copy-${s.id}`} />
           )}
           <RowAction label="Export SRX" onClick={() => m.onExport(s)} testId={`segmentation-export-${s.id}`}>
             <Download />
           </RowAction>
-          {m.canWrite && !s.builtin && (
+          {/* A row without delete keeps its slot, so every row's actions line up. */}
+          {m.canWrite && (s.builtin ? <RowActionSlot /> : (
             <RowDeleteAction label={`Delete ${s.name}`} disabled={m.busy} testId={`segmentation-delete-${s.id}`}
               onClick={() => m.onDelete(s)} />
-          )}
+          ))}
         </div>
       )
     },

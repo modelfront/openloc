@@ -7,31 +7,30 @@
  * - Easy to find all usages via "queryKeys.xxx"
  */
 
-import type { EditorSearch, IssueScope, MemberFilters, VendorOrgFilters } from '@/api'
+import type { EditorSearch, MemberFilters, TMEntryStatus, VendorOrgFilters } from '@/api'
 import type { TextSearchOptions } from './text-search'
 import type { EditorId } from './editor-scope'
 
 export const queryKeys = {
   // --- Auth (current user) ---
-  auth:              { me: ['auth', 'me'] as const, orgs: ['auth', 'orgs'] as const },
+  auth:              { me: ['auth', 'me'] as const, orgs: ['auth', 'orgs'] as const, emailChange: ['auth', 'email-change'] as const, config: ['auth', 'config'] as const, twoStep: ['auth', 'two-step'] as const, twoStepSetup: ['auth', 'two-step-setup'] as const },
 
   // --- Platform operator surface (org list + lifecycle) ---
   platform:          {
     orgs: ['platform', 'orgs'] as const,
-    issues: ['platform', 'issues'] as const,
-    issue: (id: number) => ['platform', 'issues', id] as const,
-    issueOrgs: ['platform', 'issues', 'orgs'] as const,
-    issueReporters: ['platform', 'issues', 'reporters'] as const,
-    issueAssignees: ['platform', 'issue-assignees'] as const,
-    issueTags: ['platform', 'issue-tags'] as const,
+    orgMembers: (tenantId: number, q: string) => ['platform', 'orgs', tenantId, 'members', q] as const,
   },
+
+  // --- The issue tracker's pages: a single-use pass per frame load ---
   issues:            {
-    all: ['issues'] as const,
-    detail: (id: number) => ['issues', id] as const,
+    embedPass: (view: string, look: string, load: number) => ['issues', 'embed-pass', view, look, load] as const,
   },
 
   // --- Appearance (per-user palettes) ---
   appearance:        { current: ['appearance'] as const },
+
+  // --- Date and time format (org default + the person's own choice) ---
+  dateTimeFormat:    { current: ['datetime-format'] as const },
 
   // --- Tasks page. `all` is the prefix: invalidating it refreshes every
   // filtered page and the Step filter's options. ---
@@ -45,7 +44,9 @@ export const queryKeys = {
   invites:           {
     all: ['invites'] as const,
     // One page of the Accepted invites list; under `all`, so resend/revoke refresh it.
-    accepted: (q: string, page: number) => ['invites', 'accepted', q, page] as const,
+    accepted: (group: string, q: string, page: number) => ['invites', 'accepted', group, q, page] as const,
+    // One People list's pending invites; under `all`.
+    pending: (group: string) => ['invites', 'pending', group] as const,
   },
 
   // --- Projects ---
@@ -70,6 +71,10 @@ export const queryKeys = {
      * bothers invalidating it.
      */
     creators: ['project-creators'] as const,
+    /** Trash: deleted projects an owner or admin may restore, by search. */
+    trash: ['projects-trash'] as const,
+    /** One searched page of `creators`; the prefix above invalidates every page. */
+    creatorsPage: (q: string, selected: number | null) => ['project-creators', q, selected] as const,
   },
   project:           {
     /** Prefix key: every project's settings. */
@@ -82,14 +87,20 @@ export const queryKeys = {
     pages: (pid: number) => ['files', pid, 'pages'] as const,
     /** Under byProject, so a project's file invalidation reaches it. */
     xlsxLayout: (pid: number, fileId: number) => ['files', pid, 'xlsx-layout', fileId] as const,
+    /** Under byProject, like xlsxLayout. */
+    xmlLimit: (pid: number, fileId: number) => ['files', pid, 'xml-limit', fileId] as const,
   },
   /** An .xlsx read before upload; `file` names the local file (name, size, date). */
   xlsxInspect:       { byFile: (pid: number, file: string) => ['xlsx-inspect', pid, file] as const },
+  /** An .xml read before upload, keyed like xlsxInspect. */
+  xmlLimitInspect:   { byFile: (pid: number, file: string) => ['xml-limit-inspect', pid, file] as const },
 
   // --- Re-import history ---
   // Per-file audit log of past XLIFF re-imports. ANY mutation that adds a row
   // (i.e., a successful applied re-import) must invalidate the file's key.
   projectEvents:     {
+    // Every project's History: for a change that writes to many at once.
+    all: ['project-events'] as const,
     byProject: (projectId: number) => ['project-events', projectId] as const,
     // Filter variants share the byProject prefix so a prefix invalidation
     // refreshes every filtered view at once.
@@ -97,10 +108,28 @@ export const queryKeys = {
       ['project-events', projectId, type, actorId] as const,
   },
   jobs: {
+    // Every project's jobs and task matrix: for a change across projects.
+    all: ['jobs'] as const,
     byProject: (pid: number) => ['jobs', pid] as const,
     // Under the byProject prefix, so every invalidation of a project's jobs
     // refreshes its task matrix too.
     tasks: (pid: number) => ['jobs', pid, 'tasks'] as const,
+    /** Under tasks(pid): whatever refreshes the tasks after a change refreshes these too.
+     *  `splits` names the project's splits and their borders. */
+    partWords: (pid: number, splits: string) => ['jobs', pid, 'tasks', 'part-words', splits] as const,
+  },
+
+  // --- Filtered views ---
+  filteredView: {
+    /** One view; under all, so a view change refreshes every read of it. */
+    all:    ['filtered-view'] as const,
+    detail: (viewId: number, read: 'plain' | 'progress') => ['filtered-view', viewId, read] as const,
+    /** A project's views with their tasks' counts (the Tasks tab's Views list). */
+    byProject: (projectId: number) => ['filtered-view', 'project', projectId] as const,
+    /** What each filter would take, for the dialog. */
+    preview: (projectId: number, key: string) => ['filtered-view-preview', projectId, key] as const,
+    /** The dialog's words bar: one read per selection of tasks. */
+    matchSpread: (projectId: number, taskIds: readonly number[]) => ['filtered-view-match-spread', projectId, taskIds.join(',')] as const,
   },
 
   // --- Single Job ---
@@ -116,24 +145,35 @@ export const queryKeys = {
     /** One page of rows, keyed on the segments it holds (editorPageKey): a
      *  split or join changes them, and the page is fetched again. */
     editorPage:   (id: EditorId, page: number, segmentIds: string) => ['job-translations', id, 'rows', page, segmentIds] as const,
+    /** One page of a sorted grid: rows in the order the grid shows them,
+     *  keyed on the segments it holds. */
+    editorSortedPage: (id: EditorId, segmentIds: string) => ['job-translations', id, 'rows', 'sorted', segmentIds] as const,
     editorSearch: (id: EditorId, search: EditorSearch) => ['job-translations', id, 'search', search] as const,
     editorRefs:   (id: EditorId) => ['job-translations', id, 'refs'] as const,
+    editorEdits:  (id: EditorId) => ['job-translations', id, 'edits'] as const,
     editorWord:   (id: EditorId, word: string) => ['job-translations', id, 'word', word] as const,
     /** Internal fuzzy matches of one segment, from the editor's files. */
     editorFuzzy:  (id: EditorId, segmentId: number) => ['job-translations', id, 'fuzzy', segmentId] as const,
+    /** The document preview: under the prefix, so a bulk change refetches it. */
+    editorPreview: (id: number, side: string, sheet: string) => ['job-translations', id, 'preview', side, sheet] as const,
     steps:        (id: number) => ['job-steps', id] as const,
+    /** The parts of one of the job's tasks: under steps(id), so a step
+     *  change refreshes them. */
+    parts:        (id: number, taskId: number) => ['job-steps', id, 'parts', taskId] as const,
     /** Mutation key of a request that runs a phase on the job (Apply TM/MT,
      *  AI step): the request stays open until the run ends. */
     runRequest:   (id: number) => ['job-run-request', id] as const,
     /** Prefix key for invalidating the step panels of every job at once. */
     allSteps:     ['job-steps'] as const,
     analysis:     (id: number) => ['job-analysis', id] as const,
-    // Live 6-band leverage breakdown driving the CAT-editor status bar
+    // Live band leverage breakdown driving the CAT-editor status bar
     // (planning doc §"Live job-level view"). Invalidated by
     // invalidateJobContext on every confirm/save so the bar reflects the
     // segment status change immediately, without waiting for the 15s
     // refetchInterval.
     leverage:     (id: number) => ['job-leverage', id] as const,
+    /** Prefix key for the leverage bars of every job, when the bands change. */
+    allLeverage:  ['job-leverage'] as const,
     // Persisted QA findings of an editor (GET /jobs/{id}/qa-report, or the
     // multi-file editor's …/editor/qa-report). Loaded when the editor opens so
     // dots show without a manual Run QA; per-segment refreshes and
@@ -151,12 +191,26 @@ export const queryKeys = {
   tms:               { all: ['tms'] as const },
   tm: {
     langPairs: (id: number) => ['tm-lang-pairs', id] as const,
-    entries:   (id: number, src?: string, tgt?: string, search?: string, searchOptions?: TextSearchOptions) =>
-      ['tm-entries', id, src, tgt, search, searchOptions] as const,
+    /** The labels a TM's entries were last edited under. */
+    editors:   (id: number) => ['tm-editors', id] as const,
+    entries:   (id: number, src?: string, tgt?: string, editor?: string, search?: string, searchOptions?: TextSearchOptions, status?: TMEntryStatus) =>
+      ['tm-entries', id, src, tgt, editor, search, searchOptions, status] as const,
     /** Prefix key for invalidating all entries of a TM (any language/search). */
     allEntries: (id: number) => ['tm-entries', id] as const,
     /** Per-entry edit history, read by the history viewer. */
     entryHistory: (tmId: number, entryId: number) => ['tm-entry-history', tmId, entryId] as const,
+    /** The TM's latest imports, with their breakdowns. */
+    imports: (id: number) => ['tm-imports', id] as const,
+    /** The unit counts of one XLIFF file picked for import, by what tells
+     *  two picked files apart. */
+    xliffPreview: (id: number, file: File | null) =>
+      ['tm-xliff-preview', id, file?.name, file?.size, file?.lastModified] as const,
+    /** Prefix key for the conflicts a TM's imports held for review. */
+    allConflicts: (id: number) => ['tm-conflicts', id] as const,
+    /** How many held conflicts wait. */
+    conflictCount: (id: number) => ['tm-conflicts', id, 'count'] as const,
+    /** The held conflicts, page by page. */
+    conflicts: (id: number) => ['tm-conflicts', id, 'pages'] as const,
   },
   tmMatches:         {
     all: ['tm-matches'] as const,
@@ -251,7 +305,7 @@ export const queryKeys = {
   languages:         { all: ['languages'] as const },
 
   // --- Notifications ---
-  notifications:     { all: ['notifications'] as const, count: ['notification-count'] as const },
+  notifications:     { all: ['notifications'] as const, count: ['notification-count'] as const, page: (unreadOnly: boolean) => ['notifications', 'page', unreadOnly] as const },
 
   // --- Comments ---
   comments: {
@@ -262,6 +316,9 @@ export const queryKeys = {
      */
     all: ['comments'] as const,
     byTranslation: (id: number) => ['comments', id] as const,
+    /** Who a comment on the translation may mention; `internal` for a
+     *  comment in an internal thread of the viewer's vendor. */
+    mentionable: (id: number, internal = false) => ['comments', id, 'mentionable', internal] as const,
     // Per-file comment counts powering the segment-grid indicator + filter.
     // `allCounts` is the invalidation prefix: CommentPanel adds/deletes a
     // comment knowing only the translation, so it invalidates every file's
@@ -283,12 +340,6 @@ export const queryKeys = {
     stepStatuses: (id: number) => ['segment-history', id, 'step-statuses'] as const,
   },
 
-  // --- Analysis ---
-  projectAnalysis:   {
-    /** Prefix key: every project's analysis. Weights feed it. */
-    all: ['project-analysis-v2'] as const,
-    v2: (pid: number) => ['project-analysis-v2', pid] as const,
-  },
   projectProductivity: {
     byProject: (pid: number) => ['project-productivity', pid] as const,
     byStep: (pid: number) => ['project-productivity-by-step', pid] as const,
@@ -314,6 +365,21 @@ export const queryKeys = {
     keylessEngines: (provider: string, tokenId: number) => ['ai-vendors', 'keyless-engines', provider, tokenId] as const,
     enginesUsing: (provider: string, tokenId: number) => ['ai-vendors', 'engines-using', provider, tokenId] as const,
   },
+  extensionPolicy:   { all: ['extension-policy'] as const },
+  appStore:          { status: ['app-store', 'status'] as const, report: ['app-store', 'report'] as const, catalog: ['app-store', 'catalog'] as const },
+  storeTerms:        ['store-terms'] as const,
+
+  // --- Integrations: content connectors and their connections. A
+  // connection's items and runs sit under its key, so invalidating
+  // `connections` refreshes every connection page too. ---
+  integrations:      {
+    connectors: ['integrations', 'connectors'] as const,
+    preinstalled: ['integrations', 'preinstalled'] as const,
+    connections: ['integrations', 'connections'] as const,
+    connection: (id: number) => ['integrations', 'connections', id] as const,
+    items: (id: number) => ['integrations', 'connections', id, 'items'] as const,
+    runs: (id: number) => ['integrations', 'connections', id, 'runs'] as const,
+  },
 
   // --- AI prompts + engines ---
   aiPrompts:         {
@@ -329,6 +395,10 @@ export const queryKeys = {
 
   // --- Current user (getMe) ---
   me:                { all: ['me'] as const },
+
+  // --- The Get started page and its strip ---
+  getStarted:        ['get-started'] as const,
+  trialAICredit:     ['trial-ai-credit'] as const,
 
   // --- Personal access tokens ---
   // Two distinct scopes: the caller's own tokens, and the org-wide manager view.
@@ -370,23 +440,71 @@ export const queryKeys = {
     facets: (filters: MemberFilters) => ['members', 'facets', filters] as const,
     // How many members match, for the Members section's summary line.
     count: (filters: MemberFilters) => ['members', 'count', filters] as const,
+    // The linguists with no language pair, for the Members tab's banner.
+    withoutPairs: ['members', 'without-pairs'] as const,
+    // One member's page; under `all`, so a member change refreshes it.
+    detail: (userId: number) => ['members', 'detail', userId] as const,
+  },
+  // Who a task (or a step's default) may go to, with each one's limits judged:
+  // a member's pairs, steps or domains, or a vendor org's limits, change it.
+  assignCandidates: {
+    all: ['assign-candidates'] as const,
+    tasks: (taskIds: number[]) => ['assign-candidates', 'tasks', taskIds.join(',')] as const,
+    step: (stepDefinitionId: number) => ['assign-candidates', 'step', stepDefinitionId] as const,
   },
   // The vendor orgs this org invited (Members tab → Vendors).
   vendorOrgs:        {
     all: ['vendor-orgs'] as const,
     page: (filters: VendorOrgFilters, page: number) => ['vendor-orgs', 'page', filters, page] as const,
     facets: (filters: VendorOrgFilters) => ['vendor-orgs', 'facets', filters] as const,
+    // One vendor org's page; under `all`, so every vendor change refreshes it.
+    detail: (vendorId: number) => ['vendor-orgs', 'detail', vendorId] as const,
+    // The vendor orgs a task may go to, for the assign pickers; under `all`.
+    assignable: ['vendor-orgs', 'assignable'] as const,
+  },
+  // A vendor org's side of its client's work. Every assignment invalidates `all`.
+  vendorWork:        {
+    all: ['vendor-work'] as const,
+    projects: ['vendor-work', 'projects'] as const,
+    project: (pid: number) => ['vendor-work', 'project', pid] as const,
+    // The vendor's view of a project's saved analyses; under `all`.
+    analyses: (pid: number) => ['vendor-work', 'analyses', pid] as const,
+    analysis: (id: number) => ['vendor-work', 'analysis', id] as const,
+    tasks: (view: string) => ['vendor-work', 'tasks', view] as const,
+    readyCount: ['vendor-work', 'ready-count'] as const,
+    returnedCount: ['vendor-work', 'returned-count'] as const,
+    // The vendor's open internal comment threads per job, for a delivery's share choice.
+    internalThreads: (jobIds: number[]) => ['vendor-work', 'internal-threads', jobIds.join(',')] as const,
+    answerCount: ['vendor-work', 'answer-count'] as const,
+    candidates: (taskIds: number[]) => ['vendor-work', 'candidates', taskIds.join(',')] as const,
+    // The client's steps and domains the vendor's admins may pick, and what nobody can take.
+    limitOptions: ['vendor-work', 'limit-options'] as const,
   },
 
   // --- Organization settings tab: one key per section ---
   orgSettings: {
-    registration:      ['org-settings'] as const,
+    // /org/settings: the Registration, Word count and Analysis bands sections share it.
+    general:           ['org-settings'] as const,
     notificationRules: ['org-notification-rules'] as const,
-    analysisWeights:   ['analytics-weights'] as const,
+    signInRules:       ['org-sign-in-rules'] as const,
+  },
+  // /org/usage: the numbers the daily report sends the Store.
+  orgUsage: ['org-usage'] as const,
+
+  // --- Translation portal. `requests` is the prefix of the list and every
+  // request, so a new request refreshes both. ---
+  portal: {
+    config:   ['portal', 'config'] as const,
+    setups:   ['portal', 'setups'] as const,
+    requests: ['portal', 'requests'] as const,
+    request:  (id: number) => ['portal', 'requests', 'detail', id] as const,
+    recent:   ['portal', 'requests', 'recent'] as const,
+    draft:    ['portal', 'requests', 'draft'] as const,
+    settings: ['portal', 'settings'] as const,
   },
 
   // --- Built-in chat ---
-  chat: { models: ['chat-models'] as const, conversations: ['chat-conversations'] as const, playbooks: ['chat-playbooks'] as const },
+  chat: { models: ['chat-models'] as const, ready: ['chat-ready'] as const, conversations: ['chat-conversations'] as const, playbooks: ['chat-playbooks'] as const },
 
   // --- Connected apps ---
   oauthConnections: { list: ['oauth-connections'] as const },
@@ -420,6 +538,10 @@ export const queryKeys = {
     sharedChartData: (token: string, query = '') => ['dashboards', 'shared-chart-data', token, query] as const,
   },
 
+  // --- The About page. Connecting the Store ends in a full page load;
+  // Disconnect invalidates it. ---
+  about: ['about'] as const,
+
   // --- In-app user documentation. Keyed by API base so a
   // second doc set never shares a cache entry with this one. Read-only content;
   // nothing invalidates these — a deploy changes the bundle, not the cache. ---
@@ -431,6 +553,13 @@ export const queryKeys = {
     appConfig: () => ['docs', 'app-config'] as const,
   },
 
+  // --- The org's own LLM calls (AI and MT Logs tabs). Read-only log; refreshed by
+  // hand or on a timer, never invalidated. ---
+  llmCalls: {
+    list: (kinds: readonly string[], jobId?: number, fileId?: number) => ['llm-calls', [...kinds], jobId ?? null, fileId ?? null] as const,
+    detail: (id: string) => ['llm-calls', 'call', id] as const,
+  },
+
   // --- User language pairs ---
   userLanguagePairs: { byUser: (userId: number) => ['user-language-pairs', userId] as const },
   usersByPair: {
@@ -440,12 +569,9 @@ export const queryKeys = {
   },
 } as const
 
-/** The prefix of every issue query of a scope: its lists and its issues' pages. */
-export const issuesKey = (scope: IssueScope) => (scope === 'mine' ? queryKeys.issues.all : queryKeys.platform.issues)
-
 /**
  * Every query a change to an AI vendor's keys or connections can make stale:
- * the vendor list, and the chat model list (cached for minutes), which fills
- * only once a vendor holds a working key.
+ * the vendor list, the chat model list (cached for minutes), which fills
+ * only once a vendor holds a working key, and whether the assistant has a key.
  */
-export const aiKeyChangeKeys = [queryKeys.aiVendors.all, queryKeys.chat.models] as const
+export const aiKeyChangeKeys = [queryKeys.aiVendors.all, queryKeys.chat.models, queryKeys.chat.ready] as const

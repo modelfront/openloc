@@ -26,7 +26,7 @@ func TestCheckTenantActiveSeparatesOutagesFromRefusals(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest("GET", "/api/projects", nil)
 			gate := func(context.Context, int64, int64) (TenantGate, error) { return TenantGate{}, tc.err }
-			if _, ok := checkTenantActive(rec, req, gate, 1, 2, false); ok {
+			if _, ok := checkTenantActive(rec, req, gate, &Claims{TenantID: 1, UserID: 2, Role: RoleOwner}, false, false, nil); ok {
 				t.Fatal("the gate let the request through")
 			}
 			if rec.Code != tc.want {

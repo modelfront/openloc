@@ -270,7 +270,7 @@ function RouterCard({ router, unusable, testId, canWrite, onEdit, onDelete }: {
         <DeleteButton
           className="shrink-0"
           aria-label="Delete"
-          title="Delete"
+          tooltip="Delete"
           onClick={e => { e.stopPropagation(); onDelete() }}
         />
       )}
@@ -425,7 +425,7 @@ function RouterDialog<R extends RouterLike, I>({ open, initial, adapter, languag
                     size="icon-xs"
                     className="shrink-0"
                     aria-label="Remove route"
-                    title={fields.length === 1 ? 'A router needs at least one route' : 'Remove route'}
+                    tooltip={fields.length === 1 ? 'A router needs at least one route' : 'Remove route'}
                     disabled={fields.length === 1}
                     onClick={() => remove(i)}
                     data-testid={`${p}-rule-${i}-remove`}

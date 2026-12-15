@@ -114,7 +114,7 @@ const STAGE_LABELS: Record<string, string> = {
   'mt.tag_transfer': 'Tag transfer',
   'mt.db_save': 'Save translations',
 
-  'ai.predict_extension': 'Extension predict',
+  'ai.predict_extension': 'Integration predict',
   'ai.predict_llm': 'LLM predict',
   'ai.route_apply': 'Route + apply',
 

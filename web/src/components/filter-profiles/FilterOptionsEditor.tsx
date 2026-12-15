@@ -7,12 +7,14 @@ import { listLanguages } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { langPickerProps, toLangOptions } from '@/components/lang-options'
 import { CheckboxField } from '@/components/ui/checkbox-field'
+import { ChoiceToggle } from '@/components/ui/choice-toggle'
 import { Combobox, MultiCombobox, type ComboboxOption } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { RowDeleteAction } from '@/components/list/RowAction'
+import { TagPatternsField } from './TagPatternsField'
 import type { FilterFormat } from '@/lib/filter-formats'
 import { columnNumber, type FilterOptionValues } from '@/lib/filter-options'
 
@@ -20,12 +22,18 @@ export interface FilterOptionErrors {
   sheets?: string
   columns?: string
   targetColumns?: string
+  contextColumn?: string
+  limitColumn?: string
   htmlAttributes?: string
   xmlInline?: string
   xmlNoTranslate?: string
   xmlRefElements?: string
   xmlRefAttributes?: string
   xmlSkip?: string
+  xmlLimit?: string
+  svgSkip?: string
+  svgNoTranslate?: string
+  tagPatterns?: string
 }
 
 interface Props {
@@ -37,15 +45,28 @@ interface Props {
 }
 
 export function FilterOptionsEditor({ format, value, onChange, readOnly, errors }: Props) {
+  const tagPatterns = (
+    <TagPatternsField value={value.tagPatterns} onChange={tagPatterns => onChange({ tagPatterns })} readOnly={readOnly}
+      error={errors?.tagPatterns} />
+  )
   switch (format) {
     case 'json_i18n':
     case 'po':
     case 'txt':
-      return <InlineHTMLField value={value} onChange={onChange} readOnly={readOnly} />
+      return (
+        <div className="grid gap-4">
+          <InlineHTMLField value={value} onChange={onChange} readOnly={readOnly} />
+          {tagPatterns}
+        </div>
+      )
+    case 'markdown':
+    case 'mdx':
+      return tagPatterns
     case 'xlsx':
       return (
         <div className="grid gap-4">
           <InlineHTMLField value={value} onChange={onChange} readOnly={readOnly} />
+          {tagPatterns}
           <XLSXRulesFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
         </div>
       )
@@ -53,6 +74,13 @@ export function FilterOptionsEditor({ format, value, onChange, readOnly, errors 
       return <HTMLFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
     case 'xml':
       return <XMLFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
+    case 'svg':
+      return (
+        <div className="grid gap-4">
+          <SVGFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
+          {tagPatterns}
+        </div>
+      )
   }
 }
 
@@ -66,13 +94,20 @@ function InlineHTMLField({ value, onChange, readOnly }: FieldProps) {
       disabled={readOnly}
       data-testid="filter-inline-html"
       label="Strings contain HTML"
-      description="Tags in the strings, such as <b>, become protected tags. Only tags: HTML profile options such as attributes do not apply here. Turn off for plain text."
+      description="Tags in the strings, such as <b>, become protected tags. Only tags: the options of an HTML file configuration, such as attributes, do not apply here. Turn off for plain text."
     />
   )
 }
 
 /** A–Z to pick from; any other letter is typed in. */
 const BASE_COLUMNS = Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i))
+
+/** None, then A–Z and the chosen letter, for a field that holds one column. */
+function oneColumnOptions(chosen: string): ComboboxOption[] {
+  const letters = [...new Set([...BASE_COLUMNS, ...(chosen ? [chosen] : [])])]
+  letters.sort((a, b) => (columnNumber(a) || Infinity) - (columnNumber(b) || Infinity))
+  return [{ value: '', label: 'None' }, ...letters.map(l => ({ value: l, label: l }))]
+}
 
 function XLSXRulesFields({ value, onChange, readOnly, errors }: FieldProps) {
   const columnOptions: ComboboxOption[] = useMemo(() => {
@@ -81,6 +116,8 @@ function XLSXRulesFields({ value, onChange, readOnly, errors }: FieldProps) {
     letters.sort((a, b) => (columnNumber(a) || Infinity) - (columnNumber(b) || Infinity))
     return letters.map(l => ({ value: l, label: l }))
   }, [value.columns])
+  const contextOptions = useMemo(() => oneColumnOptions(value.contextColumn), [value.contextColumn])
+  const limitOptions = useMemo(() => oneColumnOptions(value.limitColumn), [value.limitColumn])
   const sheetOptions: ComboboxOption[] = value.sheets.map(s => ({ value: s, label: s }))
   const add = (list: string[], text: string, upper: boolean) => {
     const v = upper ? text.trim().toUpperCase() : text.trim()
@@ -119,6 +156,30 @@ function XLSXRulesFields({ value, onChange, readOnly, errors }: FieldProps) {
         </div>
       </FormField>
       <TargetColumnsFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
+      <FormField label="Context column" error={errors?.contextColumn}>
+        <div data-field="contextColumn">
+          <Combobox value={value.contextColumn} options={contextOptions} disabled={readOnly}
+            placeholder="None" searchPlaceholder="Search or type a column letter" createOptionLabel={'Use "{}"'}
+            onCreateOption={text => onChange({ contextColumn: text.trim().toUpperCase() })}
+            onChange={contextColumn => onChange({ contextColumn })} aria-label="Context column"
+            aria-invalid={!!errors?.contextColumn} data-testid="filter-xlsx-context-column" />
+          <p className="mt-1 text-xs text-muted-foreground">
+            Each cell describes the text in its row: the editor shows it as the segment's context. It is never translated.
+          </p>
+        </div>
+      </FormField>
+      <FormField label="Character limit column" error={errors?.limitColumn}>
+        <div data-field="limitColumn">
+          <Combobox value={value.limitColumn} options={limitOptions} disabled={readOnly}
+            placeholder="None" searchPlaceholder="Search or type a column letter" createOptionLabel={'Use "{}"'}
+            onCreateOption={text => onChange({ limitColumn: text.trim().toUpperCase() })}
+            onChange={limitColumn => onChange({ limitColumn })} aria-label="Character limit column"
+            aria-invalid={!!errors?.limitColumn} data-testid="filter-xlsx-limit-column" />
+          <p className="mt-1 text-xs text-muted-foreground">
+            The cell holds the most characters the translation of its row may have. Never translated.
+          </p>
+        </div>
+      </FormField>
     </div>
   )
 }
@@ -262,6 +323,46 @@ function XMLFields({ value, onChange, readOnly, errors }: FieldProps) {
       <NameList label="Reference attributes" field="xmlRefAttributes" testId="filter-xml-ref-attributes" readOnly={readOnly}
         value={value.xmlRefAttributes} onChange={xmlRefAttributes => onChange({ xmlRefAttributes })} error={errors?.xmlRefAttributes}
         placeholder="None" hint="An element with one of these attributes set is a cross-reference too." />
+      <FormField label="Character limit" error={errors?.xmlLimit}>
+        <div data-field="xmlLimitName" className="flex flex-wrap items-center gap-2">
+          <ChoiceToggle size="sm" aria-label="Where the character limit is stored" data-testid="filter-xml-limit-kind"
+            value={value.xmlLimitKind} onChange={xmlLimitKind => { if (!readOnly) onChange({ xmlLimitKind }) }}
+            options={XML_LIMIT_KINDS.map(o => ({ ...o, disabled: readOnly && o.value !== value.xmlLimitKind }))} />
+          {value.xmlLimitKind !== '' && (
+            <Input className="w-48" value={value.xmlLimitName} disabled={readOnly} aria-invalid={!!errors?.xmlLimit}
+              onChange={e => onChange({ xmlLimitName: e.target.value })}
+              placeholder={value.xmlLimitKind === 'tag' ? 'Tag name' : 'Attribute name'}
+              aria-label={`Name of the character limit ${value.xmlLimitKind}`} data-testid="filter-xml-limit-name" />
+          )}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          The most characters a translation may have. An attribute is read on the element that holds the text, or on
+          its nearest parent that has it; a tag is read next to the text and is never translated. An element with a
+          limit stays one segment.
+        </p>
+      </FormField>
+    </div>
+  )
+}
+
+const XML_LIMIT_KINDS = [
+  { value: '', label: 'None' },
+  { value: 'attribute', label: 'Attribute' },
+  { value: 'tag', label: 'Tag' },
+]
+
+function SVGFields({ value, onChange, readOnly, errors }: FieldProps) {
+  return (
+    <div className="grid gap-4" data-testid="filter-svg-options">
+      <CheckboxField checked={value.svgTitleDesc} onChange={svgTitleDesc => onChange({ svgTitleDesc })}
+        disabled={readOnly} data-testid="filter-svg-title-desc" label="Translate the title and description"
+        description="The drawing's <title> and <desc>, which screen readers read. They are not drawn." />
+      <NameList label="Elements to skip" field="svgSkip" testId="filter-svg-skip" readOnly={readOnly}
+        value={value.svgSkip} onChange={svgSkip => onChange({ svgSkip })} error={errors?.svgSkip} placeholder="None"
+        hint="Not translated, with everything inside them; kept as they are in the translated file. Names are case-sensitive." />
+      <NameList label="Do-not-translate markers" field="svgNoTranslate" testId="filter-svg-no-translate" readOnly={readOnly}
+        value={value.svgNoTranslate} onChange={svgNoTranslate => onChange({ svgNoTranslate })} error={errors?.svgNoTranslate}
+        placeholder="None" hint="attribute=value, such as class=logo: an element that has it is not translated." />
     </div>
   )
 }

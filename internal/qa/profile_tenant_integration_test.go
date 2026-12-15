@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Rules are stored and listed by profile id alone, so the profile lookup by id
@@ -19,7 +20,7 @@ import (
 func TestIntegrationQAProfile_OtherTenantGets404(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	victimUser, victim := testutil.RegisterUser(t, q, "qaprof-victim")

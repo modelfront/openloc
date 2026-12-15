@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Public invite-token lookup for the accept page.
@@ -38,7 +39,7 @@ func seedLookupInvite(t *testing.T, q db.Querier, tenantID, invitedBy int64, ema
 func TestIntegrationInviteLookup_Valid(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Lookup Corp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 
@@ -78,7 +79,7 @@ func TestIntegrationInviteLookup_Valid(t *testing.T) {
 func TestIntegrationInviteLookup_FlatNotFound(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Oracle2 Corp")
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 

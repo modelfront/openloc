@@ -10,10 +10,12 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/qa"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // nbspRule flags a number followed by a regular space and a unit, where French
@@ -40,6 +42,7 @@ type ruleResp struct {
 
 type regexFixture struct {
 	router            chi.Router
+	pool              *pgxpool.Pool
 	q                 db.Querier
 	user, tenant      int64
 	profileID         int64
@@ -49,7 +52,7 @@ type regexFixture struct {
 func newRegexFixture(t *testing.T, prefix, targetLang string) (regexFixture, func()) {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
-	f := regexFixture{router: testutil.NewTestRouter(pool), q: q}
+	f := regexFixture{router: apptest.NewTestRouter(pool), pool: pool, q: q}
 	f.user, f.tenant = testutil.RegisterUser(t, q, prefix)
 
 	rec := testutil.DoRequest(t, f.router, "POST", "/api/qa-profiles", map[string]string{"name": "Regex profile"}, f.user, f.tenant)

@@ -120,7 +120,7 @@ func TestIntegrationMCPAttachXLSXBatchLayoutPerFile(t *testing.T) {
 		{"Sheet1!A2=Blue chair", "Sheet1!A3=Red table"},
 		{"Sheet1!B2=Made of oak", "Sheet1!B3=Seats four"},
 	} {
-		got := segmentKeys(t, f, out.Files[i].File.ID)
+		got := segmentKeys(t, f, *out.Files[i].FileID)
 		if strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("file %d segments = %q, want %q", i, got, want)
 		}

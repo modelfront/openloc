@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/tracker"
 )
 
 // Per-call confirmation for guarded MCP tools.
@@ -200,7 +201,8 @@ func resultText(res *sdk.CallToolResult) string {
 // assistant's issue report from the report form instead of the confirm card.
 // The outcome goes into the conversation, as HandleConfirm records a card's,
 // so the model does not ask again. The issue must be one the caller reported
-// in this org; the message is written here, never taken from the client.
+// in this org, as the tracker says; the message is written here, never taken
+// from the client.
 func (h *Handler) HandleIssueReported(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	claims, ok := auth.ClaimsFromContext(ctx)
@@ -227,14 +229,36 @@ func (h *Handler) HandleIssueReported(w http.ResponseWriter, r *http.Request) {
 		httputil.DBError(w, err, "conversation")
 		return
 	}
-	if _, err := h.q.GetMemberIssue(ctx, db.GetMemberIssueParams{
-		ID: req.IssueID, TenantID: claims.TenantID, ViewerID: claims.UserID,
-	}); err != nil {
-		httputil.DBError(w, err, "issue")
+	if !h.tracker.Configured() {
+		httputil.NotFound(w, "issue")
+		return
+	}
+	m, err := tracker.SessionMember(claims)
+	if tracker.WriteError(w, r, err, "load", "issue") {
+		return
+	}
+	issue, err := h.tracker.Get(ctx, m, req.IssueID)
+	if tracker.WriteError(w, r, err, "load", "issue") {
+		return
+	}
+	// Only the reporter may edit an issue's text: the caller reported it.
+	if !issue.Issue.CanEdit {
+		httputil.NotFound(w, "issue")
 		return
 	}
 	message := fmt.Sprintf("The user reviewed the report in the form and sent it as issue #%d (/issues/%d).",
 		req.IssueID, req.IssueID)
+	// A retried call finds the note already there and adds no second one.
+	noted, err := h.conversationHolds(r, conv, message)
+	if err != nil {
+		logging.Error(ctx, err, "reading the conversation for the reported issue failed", "chat-issue-reported-read-failed", conversationIDAttr(conv.ID))
+		httputil.ServerError(w, "load", "conversation")
+		return
+	}
+	if noted {
+		httputil.Data(w, map[string]any{"ok": true, "message": message})
+		return
+	}
 	if _, err := h.persistAssistant(r, conv, &Result{
 		Text:      message,
 		ToolCalls: []ToolCallSummary{{Name: "openloc_report_issue", OK: true}},
@@ -244,4 +268,22 @@ func (h *Handler) HandleIssueReported(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httputil.Data(w, map[string]any{"ok": true, "message": message})
+}
+
+// conversationHolds reports whether the conversation has an assistant message
+// with exactly this text.
+func (h *Handler) conversationHolds(r *http.Request, conv db.ChatConversation, text string) (bool, error) {
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	rows, err := h.q.ListChatMessages(r.Context(), db.ListChatMessagesParams{
+		ConversationID: conv.ID, TenantID: claims.TenantID, UserID: claims.UserID,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.Role == "assistant" && row.Content == text {
+			return true, nil
+		}
+	}
+	return false, nil
 }

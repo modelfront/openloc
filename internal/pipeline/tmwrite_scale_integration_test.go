@@ -175,10 +175,11 @@ func TestIntegrationSaveTranslationsToTM_OnlyHumanApprovedBounded(t *testing.T) 
 	_, otherFile, _ := approvedFile(t, pool, q, 1)
 	testutil.Exec(t, pool, `UPDATE translations t SET confirmed_via = 'assistant' FROM segments s
 		WHERE s.id = t.segment_id AND s.file_id = $1 AND s.position = 7`, fileA)
-	// An existing entry for "Source 3" with another target is overwritten.
+	// The project's pending entry for "Source 3" with another target is
+	// overwritten.
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO translation_memory (tm_id, source_language, target_language, source_text, target_text, source_hash, target_hash, created_by, updated_by, tu_id)
-		VALUES ($1, 'en', 'fr', 'Source 3', 'Ancienne', md5('Source 3'), md5('Ancienne'), 'human', 'human', '')`, tms[0].ID); err != nil {
+		INSERT INTO translation_memory (tm_id, source_language, target_language, source_text, target_text, source_hash, target_hash, created_by, updated_by, tu_id, status, project_id, origin)
+		VALUES ($1, 'en', 'fr', 'Source 3', 'Ancienne', md5('Source 3'), md5('Ancienne'), '', '', '', 'pending', $2, 'editor')`, tms[0].ID, projectID); err != nil {
 		t.Fatal(err)
 	}
 

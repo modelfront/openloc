@@ -1,0 +1,47 @@
+{
+  "function": "languages",
+  "note": "The key's last characters reach the module as key_hint.",
+  "input": {
+    "context": {
+      "source_lang": "",
+      "target_lang": "",
+      "settings": {
+        "base_url": "https://mt.example.com"
+      },
+      "key_hint": "ab12"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://mt.example.com/languages",
+        "headers": {
+          "authorization": "Bearer {{secret.token}}",
+          "x-key-hint": "ab12"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "sources": [
+            "en"
+          ],
+          "targets": [
+            "de",
+            "fr"
+          ]
+        }
+      }
+    }
+  ],
+  "output": {
+    "sources": [
+      "en"
+    ],
+    "targets": [
+      "de",
+      "fr"
+    ]
+  }
+}

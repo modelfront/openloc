@@ -21,6 +21,15 @@ type AIPrompt struct {
 	SegmentContext []string `json:"segment_context"`
 	// LanguageAdditions is extra instruction text applied by target language.
 	LanguageAdditions []MCPLanguageAddition `json:"language_additions"`
+	MCPDocumentContext
+}
+
+// MCPDocumentContext is what a prompt sends besides the segments it asks
+// about. Zero values mean the defaults: none, 2 neighbors, 1 TM match.
+type MCPDocumentContext struct {
+	DocumentContext string `json:"document_context,omitempty" jsonschema:"read-only context sent with every request: none (default), neighbors (the segments around the batch) or file (every segment of the file; a very large file is sent in sections)"`
+	NeighborCount   int    `json:"neighbor_count,omitempty" jsonschema:"for neighbors: how many segments before and after the batch, 1-10 (default 2)"`
+	TMMatchLimit    int    `json:"tm_match_limit,omitempty" jsonschema:"how many TM matches each segment carries when tm_match is on, 1-5 (default 1)"`
 }
 
 // MCPLanguageAddition is extra instruction text that applies only when a job's
@@ -127,8 +136,9 @@ type CreateAIPromptIn struct {
 	// without it still parses — the field names reach the model from the schema —
 	// but the model is told nothing about what to put in them.
 	Text              string                `json:"text" jsonschema:"the instruction text, including what each reply field should contain. Do NOT restate the JSON structure itself — the field names, types and the results envelope are appended automatically at send time."`
-	SegmentContext    []string              `json:"segment_context,omitempty" jsonschema:"optional per-segment context to send: tm_match (the closest translation memory entry) and/or terms (the glossary entries found in the segment). The source text, and the translation for a reviewing mode, always travel."`
+	SegmentContext    []string              `json:"segment_context,omitempty" jsonschema:"optional per-segment context to send: tm_match (the closest translation memory entry) terms (the glossary entries found in the segment) and qa (the rule-based QA findings on the translation; not for MT), in any combination. The source text, and the translation for a reviewing mode, always travel."`
 	LanguageAdditions []MCPLanguageAddition `json:"language_additions,omitempty" jsonschema:"extra instruction text that applies only to jobs into some target languages"`
+	MCPDocumentContext
 }
 
 // UpdateAIPromptIn replaces a prompt's editable fields. The mode is absent on
@@ -137,8 +147,10 @@ type UpdateAIPromptIn struct {
 	PromptID          int64                 `json:"prompt_id" jsonschema:"the prompt to update, from openloc_list_ai_prompts"`
 	Name              string                `json:"name" jsonschema:"a short name for the prompt, unique in the organization"`
 	Text              string                `json:"text" jsonschema:"the instruction text, including what each reply field should contain"`
-	SegmentContext    []string              `json:"segment_context,omitempty" jsonschema:"optional per-segment context: tm_match and/or terms. Omit to send neither."`
+	SegmentContext    []string              `json:"segment_context,omitempty" jsonschema:"optional per-segment context: any of tm_match, terms, qa (not for MT). Omit to send none."`
 	LanguageAdditions []MCPLanguageAddition `json:"language_additions,omitempty" jsonschema:"the full set of language rules — this replaces the stored ones rather than adding to them"`
+	// Replaces the stored settings too: omitted fields go back to the defaults.
+	MCPDocumentContext
 }
 
 type UpdateAIPromptResult struct {
@@ -160,10 +172,9 @@ type CreateAIEngineIn struct {
 	Purpose string `json:"purpose" jsonschema:"mt for an engine that translates, qe_ape for one that reviews or post-edits. Must match the system prompt's mode: an mt prompt makes an mt engine, anything else makes a qe_ape engine."`
 	TokenID int64  `json:"token_id" jsonschema:"the provider connection to run on, from openloc_list_ai_connections"`
 	Model   string `json:"model" jsonschema:"the provider model id, from that connection's models list"`
-	// The system prompt is required for an LLM connection and ignored for an
-	// extension one, which runs its own quality prediction.
-	SystemPromptID  int64  `json:"system_prompt_id,omitempty" jsonschema:"the system prompt, from openloc_list_ai_prompts. Required unless the connection is an extension (provider ext:<id>)."`
-	BadOutputAction string `json:"bad_output_action,omitempty" jsonschema:"what to do when the model returns output that does not parse: reject (default, drops the segment to a human), comment (reject and attach the raw output as a comment), or ignore (leave the segment untouched)"`
+	// The system prompt is required for a language model and ignored for a
+	// reviewing integration, which runs its own quality prediction.
+	SystemPromptID int64 `json:"system_prompt_id,omitempty" jsonschema:"the system prompt, from openloc_list_ai_prompts. Required unless the connection is a reviewing integration (provider ext:<id> whose model is its id)."`
 }
 
 type CreateAIEngineResult struct {

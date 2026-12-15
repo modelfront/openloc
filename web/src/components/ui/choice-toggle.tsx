@@ -21,7 +21,7 @@ interface Props<V extends string> {
   /** `sm` fits a row of small controls, such as the search options. */
   size?: 'default' | 'sm'
   /** `primary` outlines the checked option in the primary colour — only for
-   *  the choice that heads a card (the Workflow card's Workflow / Raw MT
+   *  the choice that heads a card (the Workflow card's Workflow / Raw MT/AI
    *  mode). Never a fill. */
   tone?: 'default' | 'primary'
   /** Stretches the pill to its container and shares the width among the
@@ -71,7 +71,7 @@ export function ChoiceToggle<V extends string>({ value, onChange, options, size 
             disabled={opt.disabled}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'inline-flex items-center justify-center border border-transparent font-medium whitespace-nowrap transition-all',
+              'inline-flex cursor-pointer items-center justify-center border border-transparent font-medium whitespace-nowrap transition-all',
               fill && 'flex-1',
               sm ? 'h-6 gap-1 rounded-sm px-2 text-xs' : 'h-9 gap-2 rounded-md px-4 text-sm',
               'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',

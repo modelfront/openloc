@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type tmListRow struct {
@@ -34,7 +35,7 @@ func TestIntegrationTMCreatorAttribution(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AttribCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "tm-creator@test.com", "pass")
 
@@ -63,7 +64,7 @@ func TestIntegrationTMCreatorUnattributed(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LegacyCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "tm-viewer@test.com", "pass")
 

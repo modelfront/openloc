@@ -5,9 +5,11 @@ import { useLatestRef } from './useLatestRef'
  * Drag-to-resize width for an element the user sizes on its own. By default
  * the grab handle sits on its left edge (a right-hand panel): dragging left
  * widens it. With `edge: 'right'` the handle is on its right edge (a table
- * column that may grow past the table): dragging right widens it. The width is
- * clamped to [min, max] and persisted in localStorage, so the arrangement
- * survives a reload.
+ * column that may grow past the table): dragging right widens it. With
+ * `edge: 'top'` the handle is on the top edge of a bottom panel and the size
+ * is its height: dragging up grows it. The size is clamped to [min, max] and
+ * persisted in localStorage, so the arrangement survives a reload. `max` may
+ * change while mounted: the size shown follows it, the stored one stays.
  *
  * The pure helpers below are exported so the clamping and the storage
  * round-trip are testable without a DOM.
@@ -46,8 +48,11 @@ export interface PanelResizeOptions {
   fallback: number
   /** Accessible name of the handle, e.g. "Resize resources panel". */
   label: string
-  /** Which edge the handle sits on. `left` (default): dragging left widens. */
-  edge?: 'left' | 'right'
+  /**
+   * Which edge the handle sits on. `left` (default): dragging left widens.
+   * `top`: a bottom panel; `width` is its height and dragging up grows it.
+   */
+  edge?: 'left' | 'right' | 'top'
   /**
    * Called when a drag or a key press reaches `min`, so the owner can close the
    * panel instead of leaving a sliver nothing fits in. The width reverts to what
@@ -69,7 +74,7 @@ export interface PanelResize {
   /** Spread onto the grab handle element. */
   separatorProps: {
     role: 'separator'
-    'aria-orientation': 'vertical'
+    'aria-orientation': 'vertical' | 'horizontal'
     'aria-label': string
     'aria-valuenow': number
     'aria-valuemin': number
@@ -98,13 +103,21 @@ export interface PanelResize {
 }
 
 export function usePanelResize({ storageKey, min, max, fallback, label, edge = 'left', onCollapse, onExpand }: PanelResizeOptions): PanelResize {
-  // +1: moving the pointer left widens (a left-edge handle); -1: moving right does.
-  const direction = edge === 'left' ? 1 : -1
-  const [width, setWidth] = useState(() => loadWidth(storageKey, fallback, min, max))
+  // +1: moving the pointer left (up, for a top edge) grows the panel; -1: moving right does.
+  const direction = edge === 'right' ? -1 : 1
+  const vertical = edge === 'top'
+  const pointerAt = useCallback((e: { clientX: number; clientY: number }) => (vertical ? e.clientY : e.clientX), [vertical])
+  // The width the user chose; `max` can drop below it (a bottom panel in a
+  // shorter window) and rise again, so the shown width is clamped each render
+  // and the choice comes back when there is room.
+  const [chosen, setWidth] = useState(() => loadWidth(storageKey, fallback, min, Infinity))
+  const width = clampWidth(chosen, min, max)
   // `reopen` marks a drag that started on the closed panel's affordance: it
-  // measures from zero and opens the panel on the way out.
-  const [drag, setDrag] = useState<{ x: number; width: number; reopen?: boolean } | null>(null)
+  // measures from zero and opens the panel on the way out. `chosen` is the
+  // width chosen before the drag, which a drag shut keeps.
+  const [drag, setDrag] = useState<{ at: number; width: number; chosen: number; reopen?: boolean } | null>(null)
   const widthRef = useLatestRef(width)
+  const chosenRef = useLatestRef(chosen)
   // Read through refs so a caller's inline callback doesn't resubscribe the
   // drag listeners on every render.
   const collapseRef = useLatestRef(onCollapse)
@@ -123,17 +136,21 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
     // Which side of `min` the last move left the panel on, so opening and
     // closing fire once per crossing instead of once per pointer event.
     let open = !drag.reopen
+    // The width this drag last set, saved when it ends. A press with no move
+    // (a click) sets none and saves nothing: the shown width can be a capped one.
+    let set: number | null = null
+    const resize = (next: number) => { set = next; setWidth(next) }
     const onMove = (e: PointerEvent) => {
       movedRef.current = true
-      const raw = drag.width + direction * (drag.x - e.clientX)
+      const raw = drag.width + direction * (drag.at - pointerAt(e))
       const next = clampWidth(raw, min, max)
       if (raw > min) {
         if (!open) { open = true; expandRef.current?.() }
-        setWidth(next)
+        resize(next)
         return
       }
       // No collapse behaviour asked for: the minimum is just a floor.
-      if (!collapseRef.current) { setWidth(next); return }
+      if (!collapseRef.current) { resize(next); return }
       if (!open) return
       open = false
       collapseRef.current()
@@ -141,10 +158,10 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
       // the one the panel will show next time) and let the drag continue, so
       // pulling out again reopens.
       if (drag.reopen) return
-      // Dragged shut from the open handle. Keep the width the panel had, so
+      // Dragged shut from the open handle. Keep the width chosen before, so
       // reopening it is a reopen and not a 30px sliver to widen again, and end
       // the drag — the handle it started on is gone.
-      commit(drag.width)
+      resize(drag.chosen)
       setDrag(null)
     }
     const stop = () => setDrag(null)
@@ -155,7 +172,7 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
     // cursor and the selection block live on <body>: the whole window behaves
     // like the handle until the button comes up.
     const { style } = document.body
-    style.cursor = 'col-resize'
+    style.cursor = vertical ? 'row-resize' : 'col-resize'
     style.userSelect = 'none'
     return () => {
       window.removeEventListener('pointermove', onMove)
@@ -163,12 +180,12 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
       window.removeEventListener('pointercancel', stop)
       style.cursor = ''
       style.userSelect = ''
-      saveWidth(storageKey, widthRef.current)
+      if (set !== null) saveWidth(storageKey, set)
     }
-  }, [drag, min, max, storageKey, commit, direction, widthRef, collapseRef, expandRef])
+  }, [drag, min, max, storageKey, direction, vertical, pointerAt, collapseRef, expandRef])
 
-  const widenKey = edge === 'left' ? 'ArrowLeft' : 'ArrowRight'
-  const narrowKey = edge === 'left' ? 'ArrowRight' : 'ArrowLeft'
+  const widenKey = { left: 'ArrowLeft', right: 'ArrowRight', top: 'ArrowUp' }[edge]
+  const narrowKey = { left: 'ArrowRight', right: 'ArrowLeft', top: 'ArrowDown' }[edge]
   const onKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === widenKey) { e.preventDefault(); commit(widthRef.current + KEY_STEP) }
     else if (e.key === narrowKey) {
@@ -185,7 +202,8 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
     isResizing: drag !== null,
     separatorProps: {
       role: 'separator',
-      'aria-orientation': 'vertical',
+      // The separator line runs across the drag direction.
+      'aria-orientation': vertical ? 'horizontal' : 'vertical',
       'aria-label': label,
       'aria-valuenow': width,
       'aria-valuemin': min,
@@ -193,7 +211,7 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
       tabIndex: 0,
       onPointerDown: (e: React.PointerEvent) => {
         e.preventDefault()
-        setDrag({ x: e.clientX, width: widthRef.current })
+        setDrag({ at: pointerAt(e), width: widthRef.current, chosen: chosenRef.current })
       },
       onKeyDown,
       onDoubleClick: () => commit(fallback),
@@ -201,7 +219,7 @@ export function usePanelResize({ storageKey, min, max, fallback, label, edge = '
     reopenDragProps: {
       onPointerDown: (e: React.PointerEvent) => {
         movedRef.current = false
-        setDrag({ x: e.clientX, width: 0, reopen: true })
+        setDrag({ at: pointerAt(e), width: 0, chosen: chosenRef.current, reopen: true })
       },
     },
     setWidth: commit,

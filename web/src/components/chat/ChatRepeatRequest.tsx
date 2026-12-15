@@ -36,7 +36,7 @@ export function ChatRepeatRequest({ reason, disabledReason: waitReason, onSend }
   const stopRef = useRef<(() => void) | null>(null)
   const closedRef = useRef(false)
 
-  // The card goes away with its conversation (the panel closed, another
+  // The card goes away with its conversation (New chat, another
   // conversation opened): a recording in progress stops, nothing is sent, and
   // no report takes it. Set on every mount, since React may mount a component
   // twice in development.

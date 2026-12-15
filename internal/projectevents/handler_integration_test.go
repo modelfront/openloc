@@ -14,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/projectevents"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type eventsPage struct {
@@ -49,7 +50,7 @@ func TestIntegrationProjectEventsList(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EventsCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@events.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Audited", "en", []string{"de"})
@@ -84,7 +85,7 @@ func TestIntegrationProjectEventsCursorPagination(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "PageCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@page.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Paged", "en", []string{"de"})
@@ -136,7 +137,7 @@ func TestIntegrationProjectEventsFilters(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FilterCorp")
 	alice := testutil.SeedUser(t, q, tenant.ID, "alice@filter.test", "pass")
 	bob := testutil.SeedUser(t, q, tenant.ID, "bob@filter.test", "pass")
@@ -201,7 +202,7 @@ func TestIntegrationProjectEventsTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
 	userA := testutil.SeedUser(t, q, tenantA.ID, "a@iso.test", "pass")
 	projectA := testutil.SeedProject(t, q, tenantA.ID, "A-Project", "en", []string{"de"})
@@ -220,7 +221,7 @@ func TestIntegrationProjectEventsSystemActorAndSnapshot(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "SnapCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@snap.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Snapped", "en", []string{"de"})

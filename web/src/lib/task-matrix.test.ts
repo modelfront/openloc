@@ -51,7 +51,7 @@ const tasks = [
 ]
 
 function step(id: number) {
-  return { id, step_name: 'x', step_order: 0, status: 'in_progress', is_last_step: false, is_ai_step: false, deadline: null }
+  return { id, step_name: 'x', step_order: 0, status: 'in_progress', is_last_step: false, is_first_step: true, is_ai_step: false, deadline: null }
 }
 
 const build = (filters: TaskMatrixFilters = {}) =>
@@ -66,6 +66,12 @@ describe('taskState', () => {
 
   it('reads a step sent back by a reviewer as not started', () => {
     expect(taskState(makeProjectTask({ status: 'rejected' }), makeJob())).toBe('not_started')
+  })
+
+  it("reads a vendor's handed-in task as handed in, and the same task without its hand-in as in progress", () => {
+    const handedIn = makeProjectTask({ status: 'in_progress', vendor_ready_at: '2026-09-24T10:00:00Z' })
+    expect(taskState(handedIn, makeJob())).toBe('handed_in')
+    expect(taskState({ ...handedIn, vendor_ready_at: null }, makeJob())).toBe('in_progress')
   })
 })
 
@@ -251,6 +257,15 @@ describe('step tones — the colour of a step\'s header', () => {
     expect(stepTones(m).size).toBe(0)
   })
 
+  it("takes a vendor's colours: handed in once every task is at least handed in, delivered once all are", () => {
+    const vendor = { not_started: { color: 'grey' }, in_progress: { color: 'yellow' }, handed_in: { color: 'green' }, completed: { color: 'blue' }, error: { color: 'red' } } as const
+    // api/fr: translation delivered, review handed in.
+    const handedIn = tasks.map(t => (t.id === 42 ? { ...t, status: 'in_progress' as const, completed_at: null, vendor_ready_at: '2026-09-05T00:00:00Z' } : t))
+    const m = buildTaskMatrix(jobs, handedIn, { file: 20, target: 'fr' }, NOW)
+    expect(m.rows[0].cells[200]!.state).toBe('handed_in')
+    expect(Object.fromEntries(stepTones(m, vendor))).toEqual({ 100: 'blue', 200: 'green' })
+  })
+
   it('reads only the rows the filters keep', () => {
     // api/fr alone: both its steps are completed.
     expect(Object.fromEntries(stepTones(build({ file: 20, target: 'fr' })))).toEqual({ 100: 'green', 200: 'green' })
@@ -319,5 +334,99 @@ describe('notes — the third line a cell adds beyond its colour', () => {
     const rows = build().rows
     expect(rowHasNotes(rows.find(r => r.key === 'job:3')!)).toBe(true) // failed
     expect(rowHasNotes(rows.find(r => r.key === 'job:1')!)).toBe(false)
+  })
+})
+
+describe('split tasks', () => {
+  it("names a split task's part linguists, each once, and counts a split task with nobody as unassigned", () => {
+    const splitTasks = tasks.map(t => t.id === 31
+      ? { ...t, part_assignee_ids: [7, 9, 7], part_assignee_names: ['Ann', 'Cat', 'Ann'] }
+      : t.id === 22 ? { ...t, part_assignee_ids: [0, 0], part_assignee_names: ['', ''] } : t)
+    const m = buildTaskMatrix(jobs, splitTasks, {}, NOW)
+    const api = m.rows.find(r => r.job.id === 3)!
+    const translate = api.cells[100]!
+    expect(translate.assignees.map(a => a.name)).toEqual(['Ann', 'Cat'])
+    expect(translate.unassigned).toBe(0)
+    const guideFr = m.rows.find(r => r.job.id === 2)!
+    expect(guideFr.cells[200]!.unassigned).toBe(1)
+  })
+})
+
+describe('a split task — its parts in the cell', () => {
+  // job 1's review split in two: Zoe has segments 1–20 (done), Bob 21 to the
+  // end (due 2026-09-27); the task itself has no due date.
+  const split = tasks.map(t => (t.id === 12
+    ? makeProjectTask({
+        ...t, assigned_to: null, assignee_name: null, deadline: null,
+        part_assignee_ids: [5, 8], part_assignee_names: ['Zoe', 'Bob'],
+        part_starts: [0, 20], part_statuses: ['completed', 'open'], part_deadlines: ['', '2026-09-27T09:00:00Z'],
+        part_words: [134, 1250],
+      })
+    : t))
+  const cell = () => buildTaskMatrix(jobs, split, {}, NOW).rows.find(r => r.key === 'job:1')!.cells[200]!
+
+  it('lists the parts in file order with their segments, linguist, state, due date and words', () => {
+    expect(cell().parts).toEqual([
+      { from: 1, to: 20, name: 'Zoe', completed: true, deadline: null, words: 134 },
+      { from: 21, to: null, name: 'Bob', completed: false, deadline: '2026-09-27T09:00:00Z', words: 1250 },
+    ])
+  })
+
+  it('leads with the linguist of part 1, not the first name in the alphabet', () => {
+    expect(cell().assignees.map(a => a.name)).toEqual(['Zoe', 'Bob'])
+  })
+
+  it('takes its due date from the earliest open part', () => {
+    // The completed part's date is earlier and the last open part's later:
+    // neither counts.
+    const three = split.map(t => (t.id === 12
+      ? { ...t, part_assignee_ids: [5, 8, 9], part_assignee_names: ['Zoe', 'Bob', 'Cat'], part_starts: [0, 20, 30],
+          part_statuses: ['completed', 'open', 'open'],
+          part_deadlines: ['2026-09-25T09:00:00Z', '2026-09-27T09:00:00Z', '2026-09-29T09:00:00Z'] }
+      : t))
+    const due = buildTaskMatrix(jobs, three, {}, NOW).rows.find(r => r.key === 'job:1')!.cells[200]!.deadline
+    expect(due).toBe('2026-09-27T09:00:00Z')
+  })
+
+  it('the Due filter reads the same due date as the cell', () => {
+    // NOW is 2026-09-24: Bob's open part is overdue; the task has no date.
+    const late = split.map(t => (t.id === 12 ? { ...t, part_deadlines: ['', '2026-09-20T09:00:00Z'] } : t))
+    const has = (due: 'overdue' | 'none') => {
+      const c = buildTaskMatrix(jobs, late, { due }, NOW).rows.find(r => r.key === 'job:1')?.cells[200]
+      return !!c && !c.dimmed
+    }
+    expect(has('overdue')).toBe(true)
+    expect(has('none')).toBe(false)
+  })
+
+  it('keeps the parts when the filters dim the cell', () => {
+    // Ann holds job 1's translation, so the row stays and the split review cell is dimmed.
+    const c = buildTaskMatrix(jobs, split, { assignee: 7 }, NOW).rows.find(r => r.key === 'job:1')!.cells[200]!
+    expect(c.dimmed).toBe(true)
+    expect(c.parts?.map(p => p.name)).toEqual(['Zoe', 'Bob'])
+  })
+
+  it('has no parts on a task that is not split', () => {
+    expect(build().rows.find(r => r.key === 'job:1')!.cells[200]!.parts).toBeNull()
+  })
+})
+
+describe('view numbers', () => {
+  // Two views on Translate: ids grow, so view 3 was made first and is View 1,
+  // view 7 is View 2, whatever order the list gives them in.
+  const inView = (viewId: number) => ({ task_view_id: viewId, task_view_assignee_names: ['Ann'], task_view_done: 0, task_view_state: 'ready', task_view_failure: '' })
+  const viewTasks = tasks.map(t =>
+    t.id === 21 ? { ...t, ...inView(7) } : t.id === 31 ? { ...t, ...inView(3) } : t)
+
+  it('numbers a step\'s views in the order they were made, on every cell of the view', () => {
+    const m = buildTaskMatrix(jobs, viewTasks, {}, NOW)
+    const viewOf = (jobId: number) => m.rows.find(r => r.job.id === jobId)!.cells[100]!.view!
+    expect(viewOf(3)).toMatchObject({ id: 3, number: 1 })
+    expect(viewOf(2)).toMatchObject({ id: 7, number: 2 })
+  })
+
+  it('keeps a view\'s number when a filter hides the other view', () => {
+    const m = buildTaskMatrix(jobs, viewTasks, { file: 10 }, NOW)
+    expect(m.rows.find(r => r.job.id === 2)!.cells[100]!.view).toMatchObject({ id: 7, number: 2 })
   })
 })

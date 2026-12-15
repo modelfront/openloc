@@ -10,6 +10,7 @@ import (
 	"openloc/internal/extension/exttest"
 	"openloc/internal/file"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationRBACRoleMatrix verifies the four-role model:
@@ -20,7 +21,7 @@ import (
 func TestIntegrationRBACRoleMatrix(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RBACCorp")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
@@ -236,12 +237,16 @@ func TestIntegrationRBACRoleMatrix(t *testing.T) {
 	// --- Extensions: managers list, owner/admin upload and delete ---
 	// Extension routes need storage, so this uses a router that has it.
 	t.Run("extensions: manager lists, owner/admin upload + delete", func(t *testing.T) {
-		extRouter := testutil.NewTestRouterWithExtensions(pool, file.NewMemoryStore(), nil)
+		extRouter := apptest.NewTestRouterWithExtensions(pool, file.NewMemoryStore(), nil)
 		zip := string(exttest.Zip(t, nil))
 
 		rec := testutil.DoRequestWithRole(t, extRouter, "GET", "/api/ai/extensions", nil, linguist.ID, tenant.ID, "linguist")
 		testutil.AssertStatus(t, rec, http.StatusForbidden)
 		rec = testutil.DoRequestWithRole(t, extRouter, "GET", "/api/ai/extensions", nil, pm.ID, tenant.ID, "project_manager")
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		rec = testutil.DoRequestWithRole(t, extRouter, "GET", "/api/ai/extensions/preinstalled", nil, linguist.ID, tenant.ID, "linguist")
+		testutil.AssertStatus(t, rec, http.StatusForbidden)
+		rec = testutil.DoRequestWithRole(t, extRouter, "GET", "/api/ai/extensions/preinstalled", nil, pm.ID, tenant.ID, "project_manager")
 		testutil.AssertStatus(t, rec, http.StatusOK)
 
 		for _, who := range []struct {
@@ -391,7 +396,7 @@ func TestIntegrationRBACRoleMatrix(t *testing.T) {
 func TestIntegrationRBACSegmentationProfiles(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RBACSegmentation")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@seg-rbac.test", "pass", "project_manager")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@seg-rbac.test", "pass", "linguist")
@@ -457,7 +462,7 @@ func TestIntegrationRBACSegmentationProfiles(t *testing.T) {
 func TestIntegrationRBACFilterProfiles(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RBACFilterProfiles")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@filter-rbac.test", "pass", "project_manager")
 	linguist := testutil.SeedUserWithRole(t, q, tenant.ID, "ling@filter-rbac.test", "pass", "linguist")

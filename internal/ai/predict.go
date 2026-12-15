@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 
-	"openloc/internal/errtrack"
 	"openloc/internal/jsonutil"
 	"openloc/internal/llmdebug"
 )
@@ -40,13 +38,18 @@ import (
 // The prompt editor previews this contract by asking the server to assemble it
 // (internal/aiprompt preview), so there is no second copy to keep in sync.
 //
-// Those per-segment objects travel batched — llmBatchSize
+// Those per-segment objects travel batched — up to the row's batch size
 // segments per request, wrapped in {"results":[…]} and matched back by id.
 
 // PredictConfig is everything needed to run one LLM QE+APE batch.
 type PredictConfig struct {
-	Provider   string // openai | claude
-	Model      string // provider model id; falls back to the provider default when empty
+	// TenantID is the organization the run belongs to.
+	TenantID int64
+	Provider string // openai | claude | azure | gemini | langdock
+	Model    string // provider model id (an Azure deployment name)
+	// BaseModel is the OpenAI model an Azure deployment runs. It decides the
+	// request parameters and schema support; empty for every other vendor.
+	BaseModel  string
 	APIKey     string
 	BaseURL    string // optional provider base URL override
 	PromptText string // the engine row's system-prompt instruction text
@@ -71,6 +74,12 @@ type PredictConfig struct {
 	// contract to the system prompt. Per-request, not per-engine: one file mixes
 	// tagged and untagged segments.
 	Tagged bool
+	// Vars fill the project and file tokens of PromptText.
+	Vars PromptVars
+	// Document is the read-only context sent beside each batch.
+	Document Document
+	// SchemaEnforced: see TranslateConfig.SchemaEnforced.
+	SchemaEnforced bool
 }
 
 // mode resolves the config's output mode, defaulting an unset or unknown one
@@ -103,8 +112,7 @@ type PredictInput struct {
 
 // PredictResult is the model's verdict for one segment, in our expected
 // format. Invalid=true means the model's output didn't match the contract —
-// the caller applies the engine row's bad-output action; Raw carries the
-// offending output for logging.
+// the caller rejects the segment to a person.
 type PredictResult struct {
 	ID       string
 	Approved bool     // verdict on the ORIGINAL translation
@@ -116,7 +124,6 @@ type PredictResult struct {
 	PosteditApproved *bool
 	PosteditScore    *float64
 	Invalid          bool
-	Raw              string
 }
 
 // Predictor runs LLM QE+APE batches. Injected (like Translator) so the
@@ -128,15 +135,15 @@ type Predictor interface {
 // PredictBatch evaluates rows in order, preserving index alignment (result i
 // is the verdict on rows i, carrying the same ID).
 //
-// Rows are chunked into llmBatchSize-sized provider requests instead
+// Rows are chunked into batch-sized provider requests (batchlimits.go) instead
 // of one request per segment, and results are matched back by id (not
 // position) so a model that reorders its array can't misattribute a verdict.
 // Segments the model omitted are retried once as single-segment requests
 // before being marked Invalid — one chatty reply must not reject nine good
 // segments. The first provider error still aborts everything.
-func (t *HTTPTranslator) PredictBatch(ctx context.Context, cfg PredictConfig, rows []PredictInput) ([]PredictResult, error) {
-	if !CanPredict(cfg.Provider) {
-		return nil, fmt.Errorf("provider %q cannot run LLM QE+APE", cfg.Provider)
+func (t *EngineClient) PredictBatch(ctx context.Context, cfg PredictConfig, rows []PredictInput) ([]PredictResult, error) {
+	if err := t.requireLanguageModel(ctx, cfg.TenantID, cfg.Provider, "cannot run LLM QE+APE"); err != nil {
+		return nil, err
 	}
 	out := make([]PredictResult, len(rows))
 	pos := make(map[string]int, len(rows))
@@ -147,6 +154,7 @@ func (t *HTTPTranslator) PredictBatch(ctx context.Context, cfg PredictConfig, ro
 		out[i].ID = r.ID
 	}
 
+	cfg.SchemaEnforced = t.schemaEnforced(ctx, cfg.TenantID, cfg.Provider, cfg.Model, cfg.BaseModel)
 	system := predictSystemPrompt(cfg)
 	kind := llmdebug.KindQE
 	if cfg.wantsPostedit() {
@@ -155,18 +163,28 @@ func (t *HTTPTranslator) PredictBatch(ctx context.Context, cfg PredictConfig, ro
 		kind = llmdebug.KindAPE
 	}
 	cc := callConfig{
-		provider: cfg.Provider, model: cfg.Model, apiKey: cfg.APIKey,
-		baseURL: cfg.BaseURL, kind: kind, mode: cfg.mode(), settings: cfg.Settings,
+		tenantID: cfg.TenantID, provider: cfg.Provider, model: cfg.Model, baseModel: cfg.BaseModel, apiKey: cfg.APIKey,
+		baseURL: cfg.BaseURL, kind: kind, mode: cfg.mode(), settings: cfg.Settings, document: cfg.Document,
 	}
 
-	apply := func(item batchItem, raw json.RawMessage) {
+	// A placeholder post-edit is refused where the pipeline would apply it (see
+	// pipeline mapLLMPredictResult): every post-edit in APE; in QE+APE only an
+	// approved post-edit of a rejected translation. One the pipeline ignores
+	// is not worth a retry.
+	apply := func(item batchItem, raw json.RawMessage) bool {
 		i := pos[item.ID]
 		res := parsePredictOutput(string(raw), cfg.mode())
+		used := cfg.mode() == ModeAPE || (cfg.mode() == ModeQEAPE && !res.Approved &&
+			res.PosteditApproved != nil && *res.PosteditApproved)
+		if used && res.Postedit != nil && placeholderText(rows[i].Source, *res.Postedit) {
+			return false
+		}
 		res.ID = item.ID
 		out[i] = res
+		return true
 	}
 
-	missing, err := t.runBatches(ctx, cc, system, chunkBatches(items, batchItemContent), apply)
+	missing, err := t.runBatches(ctx, cc, system, chunkBatches(items, batchItemContent, cfg.Settings.batchLimits()), apply)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +201,7 @@ func (t *HTTPTranslator) PredictBatch(ctx context.Context, cfg PredictConfig, ro
 			return nil, err
 		}
 		for _, m := range stillMissing {
-			out[pos[m.item.ID]] = PredictResult{ID: m.item.ID, Invalid: true, Raw: m.raw}
+			out[pos[m.item.ID]] = PredictResult{ID: m.item.ID, Invalid: true}
 		}
 	}
 	return out, nil
@@ -207,95 +225,6 @@ func predictContent(r PredictInput) json.RawMessage {
 
 func batchItemContent(b batchItem) string { return string(b.Content) }
 
-// batchMiss is a segment the model didn't answer for, with the raw reply that
-// omitted it (kept for the bad-output action's log/comment).
-type batchMiss struct {
-	item batchItem
-	raw  string
-}
-
-// completeInKeySlot runs one provider request inside a slot of the key's
-// process-wide limit; the slot is returned even if the request panics.
-func (t *HTTPTranslator) completeInKeySlot(ctx context.Context, cc, bcc callConfig, system, user string) (string, error) {
-	release, err := keySlots.acquire(ctx, cc)
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	return t.complete(ctx, bcc, system, user)
-}
-
-// runBatches issues one provider request per batch, llmConcurrency at a time
-// and within the key's process-wide limit (keySlots), and hands each matched
-// per-segment object to apply. Returns the segments no batch answered for.
-// The first provider error aborts (nothing partial is reported as success).
-func (t *HTTPTranslator) runBatches(
-	ctx context.Context, cc callConfig, system string,
-	batches [][]batchItem, apply func(batchItem, json.RawMessage),
-) ([]batchMiss, error) {
-	misses := make([][]batchMiss, len(batches))
-	errs := make([]error, len(batches))
-
-	sem := make(chan struct{}, llmConcurrency)
-	var wg sync.WaitGroup
-	for bi, batch := range batches {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(bi int, batch []batchItem) {
-			// See spellcheck.CheckBatch: a panic in this goroutine cannot be
-			// recovered by the request that spawned it, so without this it takes
-			// the process down unreported.
-			defer errtrack.Monitor(ctx, "ai", cc.kind+"-batch")
-			defer wg.Done()
-			defer func() { <-sem }()
-
-			user, err := batchUserMessage(batch)
-			if err != nil {
-				errs[bi] = err
-				return
-			}
-			bcc := cc
-			bcc.segments = len(batch)
-			bcc.maxTokens = batchMaxTokens(len(batch), cc.settings.thinkingEnabled(cc.provider, cc.model))
-			raw, err := t.completeInKeySlot(ctx, cc, bcc, system, user)
-			if err != nil {
-				errs[bi] = err
-				return
-			}
-			found, envelope := parseBatchResults(raw)
-			// A one-segment batch (which is what the split-retry sends) has an
-			// unambiguous answer even when the model skips the envelope and
-			// replies with a bare object — or, for MT, bare text. Treating that
-			// as the segment's result is what makes the retry pass reliable.
-			// Only when the model ignored the format entirely, though: an empty
-			// results array is a deliberate "no answer for this one".
-			if len(batch) == 1 && len(found) == 0 && !envelope {
-				apply(batch[0], json.RawMessage(raw))
-				return
-			}
-			for _, item := range batch {
-				if obj, ok := found[item.ID]; ok {
-					apply(item, obj)
-					continue
-				}
-				misses[bi] = append(misses[bi], batchMiss{item: item, raw: raw})
-			}
-		}(bi, batch)
-	}
-	wg.Wait()
-
-	for _, err := range errs {
-		if err != nil {
-			return nil, err
-		}
-	}
-	var all []batchMiss
-	for _, m := range misses {
-		all = append(all, m...)
-	}
-	return all, nil
-}
-
 // predictSystemPrompt combines the engine row's instruction text with the
 // batched output contract.
 func predictSystemPrompt(cfg PredictConfig) string {
@@ -309,7 +238,7 @@ func predictInstruction(cfg PredictConfig) string {
 	if instruction == "" {
 		instruction = "You are an expert translation quality evaluator."
 	}
-	return substituteLanguages(instruction, cfg.SourceLang, cfg.TargetLang)
+	return substituteVariables(instruction, cfg.SourceLang, cfg.TargetLang, cfg.Vars)
 }
 
 // predictSuffix is everything the platform appends to the instruction: the
@@ -327,19 +256,19 @@ func predictFormats(cfg PredictConfig) promptFormats {
 	var fields string
 	switch cfg.mode() {
 	case ModeQE:
-		fields = `"approved": true or false, "score": number, "comment": string or null`
+		fields = `"approved": true or false, "score": number, "comment": string in English or null`
 	case ModeAPE:
 		// No verdict and no score: an APE prompt declares no status output, so
 		// it never decides whether a segment ships, and scoring is that same
 		// judgement by another name.
-		fields = `"postedit": string or null, "comment": string or null`
+		fields = `"postedit": string or null, "comment": string in English or null`
 	case ModeComment:
-		fields = `"comment": string or null`
+		fields = `"comment": string in English or null`
 	default:
-		fields = `"postedit": string or null, "approved": true or false, "score": number, "postedit_approved": true or false or null, "postedit_score": number or null, "comment": string or null`
+		fields = `"postedit": string or null, "approved": true or false, "score": number, "postedit_approved": true or false or null, "postedit_score": number or null, "comment": string in English or null`
 	}
 	return batchFormats(
-		fields, SchemaEnforced(cfg.Provider, cfg.Model))
+		fields, cfg.SchemaEnforced, cfg.Document.active())
 }
 
 // parsePredictOutput maps one raw per-segment object to a PredictResult for
@@ -352,7 +281,7 @@ func predictFormats(cfg PredictConfig) promptFormats {
 // "comment" for comment-only. Postedit and comment may be null — an explicit
 // null is an answer ("nothing to fix", "nothing to flag"), an absent key is not.
 func parsePredictOutput(raw, mode string) PredictResult {
-	res := PredictResult{Raw: raw}
+	var res PredictResult
 	payload := extractJSONObject(raw)
 	if payload == "" {
 		res.Invalid = true

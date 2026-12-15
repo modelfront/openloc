@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { isFollowLink } from './useActiveSegmentUrl'
 import { writeStorage } from '@/lib/safe-storage'
 import { panelInsertApproves, panelInsertText, type PanelInsert } from '@/lib/panel-insert'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -29,7 +31,23 @@ export function useEditorSidebar({ active, activeSourceRich, canEdit, plainTextF
   const canEditRef = useLatestRef(canEdit)
   const plainTextFileRef = useLatestRef(plainTextFile)
 
-  const [sidebarOpen, setSidebarOpen] = useState(() => { try { return localStorage.getItem('cat-sidebar-open') !== 'false' } catch { return true } })
+  // A link to a comment (?comment=, from a mention or reply notice) opens the
+  // panel that shows it, at any width and whatever the stored choice; this
+  // is not saved.
+  const [openForComment] = useState(() => new URLSearchParams(window.location.search).has('comment'))
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    if (openForComment) return true
+    try { return localStorage.getItem('cat-sidebar-open') !== 'false' } catch { return true }
+  })
+  // The same for a comment link followed while the editor is open (the bell
+  // navigates with FOLLOW_LINK_STATE). Keyed on the navigation, so a later
+  // close by the user stands until the next followed link.
+  const location = useLocation()
+  const followsComment = isFollowLink(location.state) && new URLSearchParams(location.search).has('comment')
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- follows the URL, an outside value
+    if (followsComment) setSidebarOpen(true)
+  }, [location.key, followsComment])
 
   // A Resources-panel insert: the click on a TM match or MT suggestion, and
   // Ctrl+1..5. An exact TM match is approved too. It depends only on refs, so
@@ -43,9 +61,15 @@ export function useEditorSidebar({ active, activeSourceRich, canEdit, plainTextF
     )
   }, [activeInsertRef, activeSourceRichRef, canEditRef, plainTextFileRef])
 
+  // Restore on a History row: the open row saves the past version as a draft.
+  const handleRestore = useCallback((text: string) => {
+    if (!canEditRef.current) return
+    activeInsertRef.current.restore?.(text)
+  }, [activeInsertRef, canEditRef])
+
   // Stable sidebar callbacks: they depend only on refs.
-  const handleTermClick = useCallback((src: string, tgt: string, mt?: string) => activeInsertRef.current.selectAndReplace(src, tgt, mt), [activeInsertRef])
-  const handleTermHover = useCallback((src: string, tgt: string, mt?: string) => activeInsertRef.current.selectTerm?.(src, tgt, mt), [activeInsertRef])
+  const handleTermClick = useCallback((src: string, tgt: string) => activeInsertRef.current.selectAndReplace(src, tgt), [activeInsertRef])
+  const handleTermHover = useCallback((src: string, tgt: string) => activeInsertRef.current.selectTerm?.(src, tgt), [activeInsertRef])
   const handleSidebarClose = useCallback(() => {
     setSidebarOpen(false)
     writeStorage('cat-sidebar-open', 'false')
@@ -80,13 +104,14 @@ export function useEditorSidebar({ active, activeSourceRich, canEdit, plainTextF
   // temporary manual override while narrow (it does persist, via handleSidebarOpen).
   const isNarrow = useMediaQuery('(max-width: 1199px)')
   useEffect(() => {
+    if (openForComment) return
     if (isNarrow) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- follows the viewport width, an outside value
       setSidebarOpen(false)
     } else {
       try { setSidebarOpen(localStorage.getItem('cat-sidebar-open') !== 'false') } catch { setSidebarOpen(true) }
     }
-  }, [isNarrow])
+  }, [isNarrow, openForComment])
 
   return {
     sidebarOpen,
@@ -94,6 +119,7 @@ export function useEditorSidebar({ active, activeSourceRich, canEdit, plainTextF
     openSidebarByClick,
     handleSidebarClose,
     handleSidebarInsert,
+    handleRestore,
     handleTermClick,
     handleTermHover,
   }

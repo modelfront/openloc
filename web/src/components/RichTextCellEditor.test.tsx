@@ -36,9 +36,21 @@ describe('RichTextCellEditor', () => {
     const ref = trackedRef()
     const { container } = render(<RichTextCellEditor {...defaultProps} ref={ref} />)
     // No data-testid attribute on the outer wrapper
-    const div = container.querySelector('div[dir="auto"]')
+    const div = container.firstElementChild
     expect(div).toBeInTheDocument()
     expect(div?.getAttribute('data-testid')).toBeNull()
+  })
+
+  it('runs right to left for a right-to-left language, whatever the first letter', () => {
+    const ref = trackedRef()
+    render(<RichTextCellEditor {...defaultProps} initialText="Acme שלום" language="he-il" dataTestId="he-cell" ref={ref} />)
+    expect(screen.getByTestId('he-cell').getAttribute('dir')).toBe('rtl')
+  })
+
+  it('runs left to right for a left-to-right language', () => {
+    const ref = trackedRef()
+    render(<RichTextCellEditor {...defaultProps} initialText="שלום Acme" language="de" dataTestId="de-cell" ref={ref} />)
+    expect(screen.getByTestId('de-cell').getAttribute('dir')).toBe('ltr')
   })
 
   it('renders with a dataTestId when provided', () => {
@@ -98,6 +110,41 @@ describe('RichTextCellEditor', () => {
     await waitFor(() => expect(ref.current).not.toBeNull())
 
     expect(ref.current!.getRichText()).toBe(rich)
+  })
+
+  // A segment whose only tags are line breaks (`<br />` in an XML file) is
+  // still tagged: saving it as plain text would drop every break on export.
+  it('getRichText keeps line-break tags when they are the only tags', async () => {
+    const ref = trackedRef()
+    const rich = 'Line one<x id="3" ctype="lb"/>Line two'
+    render(<RichTextCellEditor {...defaultProps} initialText={rich} ref={ref} />)
+    await waitFor(() => expect(ref.current).not.toBeNull())
+
+    expect(ref.current!.getRichText()).toBe(rich)
+  })
+
+  // getText is what the TM browser compares with the stored text to skip an
+  // unchanged save, so a line-break tag gives what its stored plain text has.
+  it('getText gives a line-break tag the plain text its stored form has', async () => {
+    const ref = trackedRef()
+    const { rerender } = render(<RichTextCellEditor {...defaultProps} initialText={'A<x id="1" ctype="lb"/>B'} ref={ref} />)
+    await waitFor(() => expect(ref.current?.getText()).toBe('A\nB'))
+    rerender(<RichTextCellEditor {...defaultProps} key="xliff12" initialText={'A<x id="1" ctype="lb"></x>B'} ref={ref} />)
+    await waitFor(() => expect(ref.current?.getText()).toBe('AB'))
+  })
+
+  // A loaded break is a source tag and shows its chip; a break the user types
+  // is not a tag yet and shows none.
+  it('shows a chip on a loaded line-break tag, not on a typed break', async () => {
+    const ref = trackedRef()
+    const { container } = render(<RichTextCellEditor {...defaultProps} initialText={'A<x id="3" ctype="lb"/>B'} ref={ref} />)
+    await waitFor(() => expect(ref.current).not.toBeNull())
+
+    const chips = () => [...container.querySelectorAll('.xliff-tag[data-ctype="lb"]')].map(c => c.textContent)
+    expect(chips()).toEqual(['{3}'])
+
+    act(() => { ref.current!.getEditor()!.chain().focus('end').setHardBreak().run() })
+    expect(chips()).toEqual(['{3}'])
   })
 
   it('getRichText returns null for plain text', async () => {
@@ -376,7 +423,7 @@ describe('RichTextCellEditor', () => {
     const { container } = render(
       <RichTextCellEditor {...defaultProps} className="my-tm-cell" ref={ref} />,
     )
-    const div = container.querySelector('div[dir="auto"]')
+    const div = container.firstElementChild
     expect(div).toHaveClass('my-tm-cell')
     // Confirm RichTextCellEditor doesn't inject its own base class
     expect(div?.className).toBe('my-tm-cell')

@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"openloc/internal/analysis"
+	"openloc/internal/assignlimit"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/notification"
 	"openloc/internal/parser"
 	"openloc/internal/pipeline"
 	"openloc/internal/projectevents"
@@ -40,6 +42,10 @@ type ingest struct {
 	segments   []parser.Segment
 	segmentIDs []int64 // one per segment, same order
 	wordCount  int
+	// vendorJobs, when set, collects the new jobs for the caller, which tells
+	// the vendors once every file is done (a draft's publish); this file then
+	// tells them nothing.
+	vendorJobs *[]int64
 }
 
 // langJob is one job the ingest created, by target language.
@@ -59,8 +65,14 @@ func (h *Handler) materializeInTx(ctx context.Context, tx pgx.Tx, in ingest) (jo
 	if warning != "" {
 		warnings = append(warnings, warning)
 	}
-	if err := h.batchInsertTranslations(ctx, tx, in.segmentIDs, in.segments, in.project.TargetLanguages, stampLang); err != nil {
+	if err := h.batchInsertTranslations(ctx, tx, in.segmentIDs, in.project.TargetLanguages); err != nil {
 		return nil, nil, nil, fmt.Errorf("create translations: %w", err)
+	}
+	if err := importFileTargets(ctx, txq, in, stampLang); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := copyTagOnlyTargets(ctx, txq, in, stampLang); err != nil {
+		return nil, nil, nil, err
 	}
 	if in.format == "xlsx" {
 		if err := h.importXLSXTargets(ctx, txq, in); err != nil {
@@ -87,6 +99,22 @@ func (h *Handler) materializeInTx(ctx context.Context, tx pgx.Tx, in ingest) (jo
 	return jobs, wfSteps, warnings, nil
 }
 
+// importFileTargets stamps a bilingual file's own targets (XLIFF, PO) onto
+// the lang translations, with what the file says about each one; "" imports
+// none (see bilingualTarget).
+func importFileTargets(ctx context.Context, txq db.Querier, in ingest, lang string) error {
+	if lang == "" {
+		return nil
+	}
+	var rows []importRow
+	for i, seg := range in.segments {
+		if seg.HasTarget() {
+			rows = append(rows, newImportRow(in.segmentIDs[i], seg.Target, seg.TargetRichText, seg.Meta))
+		}
+	}
+	return importTargets(ctx, txq, lang, auth.UserIDFromContext(ctx), rows)
+}
+
 // importXLSXTargets copies the spreadsheet's per-language target columns onto
 // the freshly inserted translations, with file_import lineage and history, in
 // one statement per language inside the upload transaction. An unreadable
@@ -105,34 +133,26 @@ func (h *Handler) importXLSXTargets(ctx context.Context, txq *db.Queries, in ing
 	}
 	uploader := auth.UserIDFromContext(ctx)
 	for lang, targets := range xlsxTargets {
-		var segIDs []int64
-		var texts, richTexts []string
+		var rows []importRow
 		for i, seg := range in.segments {
 			target, ok := targets[seg.Key]
 			if !ok || target.Text == "" {
 				continue
 			}
-			segIDs = append(segIDs, in.segmentIDs[i])
-			texts = append(texts, target.Text)
-			richTexts = append(richTexts, target.RichText)
+			rows = append(rows, newImportRow(in.segmentIDs[i], target.Text, target.RichText, nil))
 		}
-		if len(segIDs) == 0 {
-			continue
-		}
-		if _, err := txq.ImportBilingualTargets(ctx, db.ImportBilingualTargetsParams{
-			SegmentIds: segIDs, Texts: texts, RichTexts: richTexts,
-			TargetLanguage: lang, CreatedBy: uploader,
-		}); err != nil {
-			return fmt.Errorf("import %s targets: %w", lang, err)
+		if err := importTargets(ctx, txq, lang, uploader, rows); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 // assignWorkflowSteps creates each job's step assignments from the project's
-// workflow steps and records a workflow.step_assigned event for every
-// assignment that carries a configured assignee or deadline. Returns the
-// steps so the dispatcher can see whether the first one is an AI step.
+// workflow steps that run for its language, and records a
+// workflow.step_assigned event for every assignment that carries a configured
+// assignee or deadline. Returns the steps so the dispatcher can see whether a
+// job's first one is an AI step.
 func (h *Handler) assignWorkflowSteps(ctx context.Context, txq *db.Queries, in ingest, jobs []langJob) ([]db.WorkflowStep, error) {
 	wfSteps, err := txq.ListSettingsWorkflowSteps(ctx, in.project.SettingsProfileID)
 	if err != nil || len(wfSteps) == 0 {
@@ -145,25 +165,82 @@ func (h *Handler) assignWorkflowSteps(ctx context.Context, txq *db.Queries, in i
 	userID := auth.UserIDFromContext(ctx)
 	actorID, actorName := projectevents.ActorFromContext(ctx)
 	assignees := map[int64]db.User{}
+	vendorTasks := map[int64]int{}
+	vendorNames := map[int64]string{}
+	// A default assignee who left the org counts as no default, and so does
+	// a default vendor that takes no new work (on hold).
+	defaults := make([]*int64, len(wfSteps))
+	defaultVendors := make([]*int64, len(wfSteps))
+	for i, step := range wfSteps {
+		if step.DefaultVendorTenantID != nil {
+			ok, err := auth.VendorUsable(ctx, txq, *step.DefaultVendorTenantID)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				defaultVendors[i] = step.DefaultVendorTenantID
+			}
+		}
+		if step.DefaultAssignee == nil {
+			continue
+		}
+		ok, err := auth.MayHoldTask(ctx, txq, in.project.TenantID, nil, *step.DefaultAssignee)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			defaults[i] = step.DefaultAssignee
+		}
+	}
+	// A default the job's pair or the project's domain refuses counts as no
+	// default either.
+	gate, err := defaultsGate(ctx, txq, in.project.TenantID, wfSteps, defaults, jobs)
+	if err != nil {
+		return nil, err
+	}
 
 	for _, lj := range jobs {
 		var firstAssignmentID int64
+		// The job's first step: the first one that runs for its language.
+		first := true
 		for i, step := range wfSteps {
+			if !settings.StepRunsFor(step, lj.lang) {
+				continue
+			}
+			isFirst := first
+			first = false
 			status := "pending"
-			var assignedTo *int64
-			if i == 0 {
+			// The step's default, unless the job's pair or the project's
+			// domain refuses it: then the step has none.
+			defAssignee, defVendor := defaults[i], defaultVendors[i]
+			if to, ok := assignlimit.Default(defAssignee, defVendor); ok {
+				allowed, err := gate.Allows(ctx, to, lj.jobID, step.ID)
+				if err != nil {
+					return nil, err
+				}
+				if !allowed {
+					defAssignee, defVendor = nil, nil
+				}
+			}
+			var assignedTo, vendorID *int64
+			if isFirst {
 				status = "in_progress"
-				// First step: the blueprint's default assignee, else the
-				// uploader — unless it is an automated step, which nobody works.
+				// First step: the blueprint's default assignee or vendor, else
+				// the uploader — unless it is an automated step, which nobody works.
 				switch {
 				case stepdef.IsAutomated(step.StepType):
-				case step.DefaultAssignee != nil:
-					assignedTo = step.DefaultAssignee
+				case defVendor != nil:
+					vendorID = defVendor
+				case defAssignee != nil:
+					assignedTo = defAssignee
 				default:
 					assignedTo = &userID
 				}
-			} else if !stepdef.IsAutomated(step.StepType) && step.DefaultAssignee != nil {
-				assignedTo = step.DefaultAssignee
+			} else if !stepdef.IsAutomated(step.StepType) {
+				assignedTo, vendorID = defAssignee, defVendor
+			}
+			if vendorID != nil {
+				vendorTasks[*vendorID]++
 			}
 			deadline := blueprint.For(step, lj.lang)
 			assignment, err := txq.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
@@ -172,19 +249,20 @@ func (h *Handler) assignWorkflowSteps(ctx context.Context, txq *db.Queries, in i
 				AssignedTo:     assignedTo,
 				Status:         status,
 				Deadline:       deadline,
+				VendorTenantID: vendorID,
 			})
 			if err != nil {
 				logging.Warn(ctx, err, "step assignment not created", "upload-step-assignment-failed",
 					logging.JobID(lj.jobID))
 				continue
 			}
-			if i == 0 {
+			if isFirst {
 				firstAssignmentID = assignment.ID
 			}
 			// Audit-worthy = explicitly configured: a default assignee on the
 			// step, or a deadline. The first-step fallback to the uploader is
 			// bookkeeping, not a configured choice.
-			if step.DefaultAssignee == nil && !deadline.Valid {
+			if defAssignee == nil && vendorID == nil && !deadline.Valid {
 				continue
 			}
 			details := map[string]any{
@@ -203,6 +281,21 @@ func (h *Handler) assignWorkflowSteps(ctx context.Context, txq *db.Queries, in i
 				if assignee.Email != "" {
 					details["assignee_email"] = assignee.Email
 					details["assignee_name"] = projectevents.PersonName(assignee)
+				}
+			}
+			if vendorID != nil {
+				details["vendor_org_id"] = *vendorID
+				name, cached := vendorNames[*vendorID]
+				if !cached {
+					t, tErr := txq.GetTenant(ctx, *vendorID)
+					if tErr != nil && !errors.Is(tErr, pgx.ErrNoRows) {
+						return nil, fmt.Errorf("get vendor %d: %w", *vendorID, tErr)
+					}
+					name = t.Name
+					vendorNames[*vendorID] = name
+				}
+				if name != "" {
+					details["vendor_org_name"] = name
 				}
 			}
 			if deadline.Valid {
@@ -241,8 +334,16 @@ func (h *Handler) assignWorkflowSteps(ctx context.Context, txq *db.Queries, in i
 // project settings, predict-on-start for a QE+APE first step, the auto
 // analysis — and copies the ingest timings onto every job. Runs after commit;
 // returns the warnings for the response.
-func (h *Handler) dispatch(ctx context.Context, in ingest, jobs []langJob, wfSteps []db.WorkflowStep, profile db.SettingsProfile, analyze bool, rec *timing.Recorder) []string {
+// dispatched is what dispatch could not queue: a warning per item, and the
+// jobs whose pre-translation was not queued.
+type dispatched struct {
+	warnings  []string
+	notQueued []int64
+}
+
+func (h *Handler) dispatch(ctx context.Context, in ingest, jobs []langJob, wfSteps []db.WorkflowStep, profile db.SettingsProfile, analyze bool, rec *timing.Recorder) dispatched {
 	var warnings []string
+	var notQueued []int64
 	tenantID := in.project.TenantID
 	uploader := auth.UserIDFromContext(ctx)
 
@@ -257,6 +358,7 @@ func (h *Handler) dispatch(ctx context.Context, in ingest, jobs []langJob, wfSte
 				logging.Warn(ctx, err, "pre-translation not queued", "upload-pretranslate-enqueue-failed",
 					logging.FileID(in.file.ID), logging.JobID(lj.jobID))
 				warnings = append(warnings, fmt.Sprintf("pre-translation could not be queued for %s", lj.lang))
+				notQueued = append(notQueued, lj.jobID)
 			}
 		}
 	}
@@ -264,8 +366,11 @@ func (h *Handler) dispatch(ctx context.Context, in ingest, jobs []langJob, wfSte
 	// A running pre-translation chains the AI step on
 	// completion; enqueuing here too would race MT. Only when nothing else
 	// will trigger it.
-	if h.aiEnqueuer != nil && !pipelineEnqueued && len(wfSteps) > 0 && wfSteps[0].AiRouterID != nil {
+	if h.aiEnqueuer != nil && !pipelineEnqueued {
 		for _, lj := range jobs {
+			if own := settings.StepsFor(wfSteps, lj.lang); len(own) == 0 || own[0].AiRouterID == nil {
+				continue
+			}
 			if err := h.aiEnqueuer.EnqueueAIStep(lj.jobID, tenantID, &uploader); err != nil {
 				logging.Warn(ctx, err, "AI step not queued", "upload-ai-step-enqueue-failed",
 					logging.FileID(in.file.ID), logging.JobID(lj.jobID))
@@ -280,11 +385,44 @@ func (h *Handler) dispatch(ctx context.Context, in ingest, jobs []langJob, wfSte
 		analysis.PromoteProjectAutoAnalysisIfReady(ctx, h.queries, h.analysisEnqueuer, tenantID, in.project.ID)
 	}
 
+	h.notifyVendorTasks(ctx, in, jobs)
+
 	// job_timings.job_id is an FK, so this has to follow the commit.
 	for _, lj := range jobs {
 		rec.Flush(ctx, h.queries, tenantID, lj.jobID)
 	}
-	return warnings
+	return dispatched{warnings: warnings, notQueued: notQueued}
+}
+
+// notifyVendorTasks tells each vendor whose queue the new jobs' tasks went
+// to (a step's default vendor), or hands the jobs to the caller that tells
+// them later (in.vendorJobs).
+func (h *Handler) notifyVendorTasks(ctx context.Context, in ingest, jobs []langJob) {
+	ids := make([]int64, len(jobs))
+	for i, lj := range jobs {
+		ids[i] = lj.jobID
+	}
+	if in.vendorJobs != nil {
+		*in.vendorJobs = append(*in.vendorJobs, ids...)
+		return
+	}
+	h.notifyVendorJobs(ctx, in.project, ids)
+}
+
+// notifyVendorJobs tells each vendor once how many of the jobs' tasks went to
+// its queue. Best effort.
+func (h *Handler) notifyVendorJobs(ctx context.Context, project db.Project, jobIDs []int64) {
+	if h.notify == nil || len(jobIDs) == 0 {
+		return
+	}
+	counts, err := h.queries.CountVendorTasksForJobs(ctx, jobIDs)
+	if err != nil {
+		logging.Warn(ctx, err, "vendor tasks not counted", "vendor-notice-failed", logging.ProjectID(project.ID))
+		return
+	}
+	for _, c := range counts {
+		notification.NotifyVendorQueue(ctx, h.queries, h.notify, project.TenantID, c.VendorTenantID, project.ID, project.Name, int(c.Tasks))
+	}
 }
 
 // MaterializeProjectFiles finishes every file the project collected while it
@@ -305,8 +443,14 @@ func (h *Handler) MaterializeProjectFiles(ctx context.Context, tenantID, project
 	if err != nil {
 		return fmt.Errorf("get settings profile: %w", err)
 	}
+	// The vendors hear once about the jobs this call made, on the way out
+	// even when a later file fails: each file commits its own jobs, and a
+	// retry skips them, so it would never tell. A retried or concurrent
+	// publish that makes no jobs tells nobody again.
+	var vendorJobs []int64
+	defer func() { h.notifyVendorJobs(ctx, project, vendorJobs) }()
 	for _, f := range files {
-		if err := h.materializeStoredFile(ctx, project, profile, f, analyze); err != nil {
+		if err := h.materializeStoredFile(ctx, project, profile, f, analyze, &vendorJobs); err != nil {
 			return fmt.Errorf("file %d (%s): %w", f.ID, f.Name, err)
 		}
 	}
@@ -332,12 +476,12 @@ func storedMatchesParse(stored []db.Segment, segments []parser.Segment) bool {
 // replaceDraftSegments swaps a draft file's stored segments for segments, in
 // tx, and returns their ids. A draft file has no jobs, so nothing else points
 // at the rows it drops.
-func (h *Handler) replaceDraftSegments(ctx context.Context, tx pgx.Tx, fileID int64, segments []parser.Segment) ([]int64, error) {
+func (h *Handler) replaceDraftSegments(ctx context.Context, tx pgx.Tx, fileID int64, segments []parser.Segment, words wordcount.Options) ([]int64, error) {
 	txq := db.New(tx)
 	if err := txq.DeleteSegmentsByFile(ctx, fileID); err != nil {
 		return nil, fmt.Errorf("clear draft segments: %w", err)
 	}
-	ids, err := h.batchInsertSegments(ctx, tx, fileID, segments)
+	ids, err := h.batchInsertSegments(ctx, tx, fileID, segments, words)
 	if err != nil {
 		return nil, err
 	}
@@ -356,10 +500,10 @@ var ErrFileChanged = errors.New("file changed while publishing")
 func parseInputsChanged(read, locked db.File) bool {
 	return read.Format != locked.Format || read.StoragePath != locked.StoragePath ||
 		read.InlineHtml != locked.InlineHtml || !bytes.Equal(read.XlsxLayout, locked.XlsxLayout) ||
-		!bytes.Equal(read.Segmentation, locked.Segmentation)
+		!bytes.Equal(read.XmlLimit, locked.XmlLimit) || !bytes.Equal(read.Segmentation, locked.Segmentation)
 }
 
-func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project, profile db.SettingsProfile, f db.File, analyze bool) error {
+func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project, profile db.SettingsProfile, f db.File, analyze bool, vendorJobs *[]int64) error {
 	timedCtx, rec := timing.WithRecorder(ctx)
 	ingestCtx, doneIngest := timing.Start(timedCtx, timing.StageIngest, timing.Meta("format", string(f.Format)))
 
@@ -376,7 +520,9 @@ func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project,
 		doneIngest(err)
 		return err
 	}
-	opts, err := parser.FileOptions(f.InlineHtml, f.XlsxLayout, segmentationJSON, f.FilterProfile)
+	source := pipeline.StoredFile(f)
+	source.Segmentation = segmentationJSON
+	opts, err := parser.FileOptions(source)
 	if err != nil {
 		doneIngest(err)
 		return err
@@ -386,7 +532,7 @@ func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project,
 		doneIngest(err)
 		return err
 	}
-	segments, err := p.Parse(content)
+	segments, err := parser.ParseContext(ingestCtx, p, content, project.TenantID)
 	if err != nil {
 		doneIngest(err)
 		if msg, ok := parser.ImportMessage(err); ok {
@@ -402,15 +548,20 @@ func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project,
 		doneIngest(err)
 		return fmt.Errorf("list segments: %w", err)
 	}
-	in := ingest{project: project, file: f, format: string(f.Format), content: content, segments: segments}
-	for _, seg := range segments {
-		in.wordCount += wordcount.CountWords(seg.Text)
-	}
+	in := ingest{project: project, file: f, format: string(f.Format), content: content, segments: segments, vendorJobs: vendorJobs}
+	// Kept segments keep the counts they got at upload; a fresh parse is
+	// counted the way the file was.
 	reparse := !storedMatchesParse(stored, segments)
-	if !reparse {
+	words := wordcount.FileOptions(f.CountNumbersAsWords)
+	if reparse {
+		for _, seg := range segments {
+			in.wordCount += wordcount.CountWords(seg.Text, words)
+		}
+	} else {
 		in.segmentIDs = make([]int64, len(stored))
 		for i, s := range stored {
 			in.segmentIDs[i] = s.ID
+			in.wordCount += int(s.WordCount)
 		}
 	}
 
@@ -455,7 +606,7 @@ func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project,
 	}
 	in.file = locked
 	if reparse {
-		if in.segmentIDs, err = h.replaceDraftSegments(ingestCtx, tx, f.ID, segments); err != nil {
+		if in.segmentIDs, err = h.replaceDraftSegments(ingestCtx, tx, f.ID, segments, words); err != nil {
 			doneIngest(err)
 			return err
 		}
@@ -474,6 +625,23 @@ func (h *Handler) materializeStoredFile(ctx context.Context, project db.Project,
 		return fmt.Errorf("commit: %w", err)
 	}
 	doneIngest(nil)
-	h.dispatch(timedCtx, in, jobs, wfSteps, profile, analyze, rec)
+	d := h.dispatch(timedCtx, in, jobs, wfSteps, profile, analyze, rec)
+	RecordNotQueued(ctx, d.notQueued)
 	return nil
+}
+
+// defaultsGate reads, for the steps with a default, the tasks the jobs get, so
+// each default can be judged by its limits.
+func defaultsGate(ctx context.Context, q db.Querier, tenantID int64, steps []db.WorkflowStep, defaults []*int64, jobs []langJob) (*assignlimit.Gate, error) {
+	var stepIDs []int64
+	for i, step := range steps {
+		if _, ok := assignlimit.Default(defaults[i], step.DefaultVendorTenantID); ok {
+			stepIDs = append(stepIDs, step.ID)
+		}
+	}
+	jobIDs := make([]int64, len(jobs))
+	for i, lj := range jobs {
+		jobIDs[i] = lj.jobID
+	}
+	return assignlimit.NewGate(ctx, q, tenantID, jobIDs, stepIDs)
 }

@@ -1,12 +1,15 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +18,8 @@ import (
 	"openloc/internal/file"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/mcp"
+	"openloc/internal/tracker"
 )
 
 // Assistant uploads: the user attaches a file in the panel,
@@ -56,6 +61,21 @@ func (h *Handler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	// A vendor org has no import tools: its uploads are screenshots for an
+	// issue report, so only an image the report takes.
+	var body io.Reader = f
+	if _, vendor := auth.VendorOrgFromContext(r.Context()); vendor {
+		data, err := io.ReadAll(io.LimitReader(f, maxScreenshotBytes+1))
+		if err != nil {
+			httputil.BadRequest(w, "The upload is malformed.")
+			return
+		}
+		if _, image := tracker.SniffImage(data); !image || len(data) > maxScreenshotBytes {
+			httputil.BadRequest(w, "Only a screenshot can be attached here.")
+			return
+		}
+		body = bytes.NewReader(data)
+	}
 
 	name := cleanUploadName(header.Filename)
 	key, err := uploadKey(claims.TenantID, claims.UserID, name)
@@ -63,7 +83,7 @@ func (h *Handler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "store", "file")
 		return
 	}
-	if err := h.storage.Put(r.Context(), key, f); err != nil {
+	if err := h.storage.Put(r.Context(), key, body); err != nil {
 		logging.Error(r.Context(), err, "storing an assistant upload failed", "chat-upload-store-failed")
 		httputil.ServerError(w, "store", "file")
 		return
@@ -115,4 +135,25 @@ func uploadKey(tenantID, userID int64, name string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("chat-uploads/%d/%d/%s-%s", tenantID, userID, hex.EncodeToString(b), name), nil
+}
+
+// maxTypedChars caps what the user typed into one message.
+const maxTypedChars = 8000
+
+// attachmentNoteRE matches the note the assistant panel adds per attached file
+// (attachmentNote in web/src/api/chat.ts); cleanUploadName keeps a name to 200
+// bytes.
+var attachmentNoteRE = regexp.MustCompile(`\[Attached file: [^\n]{1,200} \(upload_id: [0-9a-fA-F-]{36}\)\]`)
+
+// messageLengthError says why a message is too long, or "" when it fits. The
+// attachment notes count apart from the typed text, so a message may carry
+// mcp.MaxAttachFiles of them on top of maxTypedChars.
+func messageLengthError(msg string) string {
+	if n := len(attachmentNoteRE.FindAllStringIndex(msg, mcp.MaxAttachFiles+1)); n > mcp.MaxAttachFiles {
+		return fmt.Sprintf("too many attached files (max %d)", mcp.MaxAttachFiles)
+	}
+	if len(strings.TrimSpace(attachmentNoteRE.ReplaceAllString(msg, ""))) > maxTypedChars {
+		return fmt.Sprintf("message too long (max %d characters)", maxTypedChars)
+	}
+	return ""
 }

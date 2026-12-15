@@ -327,6 +327,87 @@ func TestIntegrationMCPCommentsHistoryAndDelete(t *testing.T) {
 		t.Errorf("a deleted comment is still listed: %+v", list.Comments)
 	}
 
+	// The linguist replies to the owner's thread and resolves it; the owner
+	// sees the reply in the thread and the thread resolved.
+	var reply struct {
+		CommentID int64 `json:"comment_id"`
+		ThreadID  int64 `json:"thread_id"`
+	}
+	if isErr, text := callTool(t, ling, "openloc_add_comment",
+		map[string]any{"translation_id": translationID, "content": "done", "reply_to": added.CommentID}, &reply); isErr {
+		t.Fatalf("reply: %s", text)
+	}
+	if reply.ThreadID != added.CommentID {
+		t.Fatalf("reply: want thread %d, got %+v", added.CommentID, reply)
+	}
+	if isErr, text := callTool(t, ling, "openloc_resolve_comment",
+		map[string]any{"translation_id": translationID, "comment_id": reply.CommentID}, nil); !isErr {
+		t.Errorf("only a thread's first comment can be resolved, got %q", text)
+	}
+	if isErr, text := callTool(t, ling, "openloc_resolve_comment",
+		map[string]any{"translation_id": translationID, "comment_id": added.CommentID}, nil); isErr {
+		t.Fatalf("resolve: %s", text)
+	}
+	var threads struct {
+		Comments []struct {
+			CommentID int64 `json:"comment_id"`
+			ThreadID  int64 `json:"thread_id"`
+			Resolved  bool  `json:"resolved"`
+		} `json:"comments"`
+	}
+	if isErr, text := callTool(t, owner, "openloc_list_comments", map[string]any{"translation_id": translationID}, &threads); isErr {
+		t.Fatalf("list_comments: %s", text)
+	}
+	if len(threads.Comments) != 2 || !threads.Comments[0].Resolved ||
+		threads.Comments[1].ThreadID != added.CommentID || threads.Comments[1].Resolved {
+		t.Errorf("want the resolved thread and its reply, got %+v", threads.Comments)
+	}
+
+	// A thread on source words that mentions the owner reads with the owner's
+	// name and the words; a deleted first comment kept for its reply reads as
+	// deleted, not as an AI comment.
+	ctx := context.Background()
+	side, start, end, quote := "source", int32(0), int32(5), "Hello"
+	onWords, err := f.q.CreateComment(ctx, db.CreateCommentParams{TranslationID: translationID, UserID: &f.ownerA.ID,
+		Content: fmt.Sprintf("@[user:%d] check this", f.ownerA.ID), AnchorSide: &side, AnchorStart: &start, AnchorEnd: &end, AnchorQuote: &quote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := f.q.CreateComment(ctx, db.CreateCommentParams{TranslationID: translationID, UserID: &f.ownerA.ID, Content: "first words"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.CreateComment(ctx, db.CreateCommentParams{TranslationID: translationID, UserID: &f.ownerA.ID, Content: "kept", ParentID: &gone.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE segment_comments SET deleted_at = now() WHERE id = $1`, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	var shown struct {
+		Comments []struct {
+			CommentID int64  `json:"comment_id"`
+			Content   string `json:"content"`
+			IsAI      bool   `json:"is_ai"`
+			Deleted   bool   `json:"deleted"`
+			OnSource  string `json:"on_source"`
+		} `json:"comments"`
+	}
+	if isErr, text := callTool(t, owner, "openloc_list_comments", map[string]any{"translation_id": translationID}, &shown); isErr {
+		t.Fatalf("list_comments: %s", text)
+	}
+	byID := map[int64]int{}
+	for i, c := range shown.Comments {
+		byID[c.CommentID] = i
+	}
+	w, ok := byID[onWords.ID]
+	if !ok || shown.Comments[w].Content != "@"+f.ownerA.Name+" check this" || shown.Comments[w].OnSource != "Hello" {
+		t.Errorf("a mention reads as @Name and the thread carries its words: %+v", shown.Comments)
+	}
+	gi, ok := byID[gone.ID]
+	if !ok || !shown.Comments[gi].Deleted || shown.Comments[gi].IsAI || shown.Comments[gi].Content != "" {
+		t.Errorf("a deleted first comment kept for its reply reads deleted, not AI: %+v", shown.Comments)
+	}
+
 	// History: a confirm through REST shows up with its author.
 	restConfirm(t, f, f.ownerA.ID, f.tenantA.ID, f.jobA.FileID, translationID, "Hallo Welt")
 	var hist struct {

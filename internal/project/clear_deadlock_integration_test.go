@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationProjectClear_QueuesBehindStepChange pins that a
@@ -15,7 +16,7 @@ import (
 func TestIntegrationProjectClear_QueuesBehindStepChange(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	j := testutil.SeedRecountJob(t, pool, q, "ProjectDeadlockCo", 3)
 
 	testutil.ExpectQueuedBehindStepChange(t, pool, j.JobID, j.IDs[len(j.IDs)-1], func() error {

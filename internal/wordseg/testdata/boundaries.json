@@ -1,0 +1,672 @@
+{
+  "about": "Shared by go test (internal/wordseg) and vitest (web/src/lib/word-boundary.test.ts): the folding, whole-word and chunking rules both sides must give. Offsets are code points of the ORIGINAL text; ranges are the whole-word occurrences of term, left to right, non-overlapping. chunk: the text is the parts joined (each string repeated n times), end is where the first chunk from 0 ends. long: the text is unit repeated n times, count is the whole-word occurrences of term in it.",
+  "fold": [
+    {
+      "id": "fold-latin-case",
+      "in": "Hello World",
+      "out": "hello world"
+    },
+    {
+      "id": "fold-fullwidth-latin",
+      "in": "Ｗｉｎｄｏｗｓ",
+      "out": "windows"
+    },
+    {
+      "id": "fold-halfwidth-katakana-voiced",
+      "in": "ｳｨﾝﾄﾞｳ",
+      "out": "ウィンドウ"
+    },
+    {
+      "id": "fold-ligature",
+      "in": "ﬁle",
+      "out": "file"
+    },
+    {
+      "id": "fold-marks-kept-latin",
+      "in": "Schön",
+      "out": "schön"
+    },
+    {
+      "id": "fold-marks-kept-kana",
+      "in": "ガラス",
+      "out": "ガラス"
+    },
+    {
+      "id": "fold-decomposed-accent-composes",
+      "in": "Schö",
+      "out": "schö"
+    },
+    {
+      "id": "fold-turkish-dotted-capital",
+      "in": "İSTANBUL",
+      "out": "istanbul"
+    },
+    {
+      "id": "fold-no-final-sigma",
+      "in": "ΟΔΟΣ",
+      "out": "οδοσ"
+    },
+    {
+      "id": "fold-thai-sara-am-kept",
+      "in": "น้ำ",
+      "out": "น้ำ"
+    },
+    {
+      "id": "fold-lao-am-kept",
+      "in": "ນ້ຳ",
+      "out": "ນ້ຳ"
+    },
+    {
+      "id": "fold-hangul-jamo-compose",
+      "in": "가",
+      "out": "가"
+    },
+    {
+      "id": "fold-vulgar-fraction",
+      "in": "½",
+      "out": "1⁄2"
+    }
+  ],
+  "match": [
+    {
+      "id": "latin-whole",
+      "text": "Click the table.",
+      "term": "table",
+      "ranges": [
+        [
+          10,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "latin-inside-longer-word",
+      "text": "Add a tablespoon.",
+      "term": "table",
+      "ranges": []
+    },
+    {
+      "id": "latin-case-insensitive",
+      "text": "TABLE and Table",
+      "term": "table",
+      "ranges": [
+        [
+          0,
+          5
+        ],
+        [
+          10,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "latin-possessive-glues",
+      "text": "the company's policy",
+      "term": "company",
+      "ranges": []
+    },
+    {
+      "id": "latin-possessive-fragment",
+      "text": "the company's policy",
+      "term": "s",
+      "ranges": []
+    },
+    {
+      "id": "latin-quote-is-not-glue",
+      "text": "say 'yes' now",
+      "term": "yes",
+      "ranges": [
+        [
+          5,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "latin-dot-ends-word",
+      "text": "Install Node.js now",
+      "term": "Node",
+      "ranges": [
+        [
+          8,
+          12
+        ]
+      ]
+    },
+    {
+      "id": "latin-term-with-dot",
+      "text": "Install Node.js now",
+      "term": "Node.js",
+      "ranges": [
+        [
+          8,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "latin-marks-kept",
+      "text": "Das ist schön.",
+      "term": "schon",
+      "ranges": []
+    },
+    {
+      "id": "latin-ligature-in-text",
+      "text": "Open the ﬁle now",
+      "term": "file",
+      "ranges": [
+        [
+          9,
+          12
+        ]
+      ]
+    },
+    {
+      "id": "latin-turkish-capital",
+      "text": "İSTANBUL",
+      "term": "istanbul",
+      "ranges": [
+        [
+          0,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "latin-fraction-expansion",
+      "text": "Add ½ cup",
+      "term": "1",
+      "ranges": []
+    },
+    {
+      "id": "latin-typographic-apostrophe-glues",
+      "text": "the company’s policy",
+      "term": "company",
+      "ranges": []
+    },
+    {
+      "id": "latin-typographic-apostrophe-fragment",
+      "text": "the company’s policy",
+      "term": "s",
+      "ranges": []
+    },
+    {
+      "id": "latin-apostrophe-after-an-expanding-fold",
+      "text": "½ the company's policy",
+      "term": "company",
+      "ranges": []
+    },
+    {
+      "id": "latin-apostrophe-quote-after-an-expanding-fold",
+      "text": "½ say 'yes' now",
+      "term": "yes",
+      "ranges": [
+        [
+          7,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "fold-symbol-expands-to-letters",
+      "text": "Office™ 2026",
+      "term": "Office",
+      "ranges": [
+        [
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "fold-subscript-digit",
+      "text": "Install CO₂ sensors",
+      "term": "CO",
+      "ranges": [
+        [
+          8,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "fold-superscript-digit",
+      "text": "Gerät¹ prüfen",
+      "term": "Gerät",
+      "ranges": [
+        [
+          0,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "fold-unit-symbol-after-number",
+      "text": "10㎏の荷物",
+      "term": "10",
+      "ranges": [
+        [
+          0,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "fold-letters-still-glue",
+      "text": "Officetm 2026",
+      "term": "Office",
+      "ranges": []
+    },
+    {
+      "id": "astral-emoji-before-katakana",
+      "text": "😀ウィンドウを開く",
+      "term": "ウィンドウ",
+      "ranges": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "mark-hindi-start-after-vowel-sign",
+      "text": "यह किताब है",
+      "term": "ताब",
+      "ranges": []
+    },
+    {
+      "id": "mark-hindi-whole-word",
+      "text": "यह किताब है",
+      "term": "किताब",
+      "ranges": [
+        [
+          3,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "mark-hindi-vowel-sign-after-end",
+      "text": "ये किताबें हैं",
+      "term": "किताब",
+      "ranges": []
+    },
+    {
+      "id": "mark-arabic-start-after-kasra",
+      "text": "اقرأ الكِتاب الآن",
+      "term": "تاب",
+      "ranges": []
+    },
+    {
+      "id": "mark-arabic-whole-word",
+      "text": "اقرأ الكِتاب الآن",
+      "term": "الكِتاب",
+      "ranges": [
+        [
+          5,
+          12
+        ]
+      ]
+    },
+    {
+      "id": "ja-required-window",
+      "text": "ここをクリックして新しいウィンドウを開く",
+      "term": "ウィンドウ",
+      "ranges": [
+        [
+          12,
+          17
+        ]
+      ]
+    },
+    {
+      "id": "ja-required-madoguchi",
+      "text": "窓口に行く",
+      "term": "窓",
+      "ranges": []
+    },
+    {
+      "id": "ja-required-katakana-compound",
+      "text": "ウィンドウサイズを変更",
+      "term": "ウィンドウ",
+      "ranges": []
+    },
+    {
+      "id": "ja-required-mt-part",
+      "text": "機械翻訳エンジン",
+      "term": "翻訳",
+      "ranges": [
+        [
+          2,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "ja-required-mt-span",
+      "text": "機械翻訳エンジン",
+      "term": "機械翻訳",
+      "ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "ja-middle-dot",
+      "text": "ウィンドウ・サイズを変更する",
+      "term": "ウィンドウ",
+      "ranges": [
+        [
+          0,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "ja-single-kanji-word",
+      "text": "患者は医師の指示に従って薬を服用する。",
+      "term": "薬",
+      "ranges": [
+        [
+          12,
+          13
+        ]
+      ]
+    },
+    {
+      "id": "ja-kanji-inside-word",
+      "text": "患者は医師の指示に従って薬を服用する。",
+      "term": "医",
+      "ranges": []
+    },
+    {
+      "id": "ja-long-vowel-mark",
+      "text": "サーバーに接続できません。",
+      "term": "サーバ",
+      "ranges": []
+    },
+    {
+      "id": "ja-brackets",
+      "text": "「設定」を開いて、言語を選択します。",
+      "term": "設定",
+      "ranges": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "ja-halfwidth-in-text",
+      "text": "ｳｨﾝﾄﾞｳを閉じる",
+      "term": "ウィンドウ",
+      "ranges": [
+        [
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "ja-fullwidth-latin-in-text",
+      "text": "Ｗｉｎｄｏｗｓを再起動する",
+      "term": "Windows",
+      "ranges": [
+        [
+          0,
+          7
+        ]
+      ]
+    },
+    {
+      "id": "ja-latin-edge",
+      "text": "Windowsを開く",
+      "term": "Windows",
+      "ranges": [
+        [
+          0,
+          7
+        ]
+      ]
+    },
+    {
+      "id": "ja-latin-with-dot-edge",
+      "text": "Node.jsをインストールする",
+      "term": "インストール",
+      "ranges": [
+        [
+          8,
+          14
+        ]
+      ]
+    },
+    {
+      "id": "ja-latin-inside-latin",
+      "text": "JavaScriptを有効にする",
+      "term": "Java",
+      "ranges": []
+    },
+    {
+      "id": "ja-two-occurrences",
+      "text": "ファイルを保存してからファイルを閉じる",
+      "term": "ファイル",
+      "ranges": [
+        [
+          0,
+          4
+        ],
+        [
+          11,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "zh-latin-between-han",
+      "text": "调用API获取用户数据。",
+      "term": "API",
+      "ranges": [
+        [
+          2,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "zh-word",
+      "text": "调用API获取用户数据。",
+      "term": "用户",
+      "ranges": [
+        [
+          7,
+          9
+        ]
+      ]
+    },
+    {
+      "id": "zh-mt-span",
+      "text": "机器翻译引擎",
+      "term": "机器翻译",
+      "ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "zh-window-part",
+      "text": "请点击这里打开新窗口。",
+      "term": "窗",
+      "ranges": []
+    },
+    {
+      "id": "th-word",
+      "text": "เปิดคอมพิวเตอร์ของคุณ",
+      "term": "คอมพิวเตอร์",
+      "ranges": [
+        [
+          4,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "th-after-digit",
+      "text": "รอ5นาทีแล้วลองใหม่",
+      "term": "นาที",
+      "ranges": [
+        [
+          3,
+          7
+        ]
+      ]
+    },
+    {
+      "id": "th-part-of-word",
+      "text": "ฉันนั่งรถไฟไปเชียงใหม่",
+      "term": "รถ",
+      "ranges": []
+    },
+    {
+      "id": "th-latin-name",
+      "text": "ติดตั้งAndroid Studioบนคอมพิวเตอร์",
+      "term": "Android Studio",
+      "ranges": [
+        [
+          7,
+          21
+        ]
+      ]
+    },
+    {
+      "id": "th-sara-am-not-split",
+      "text": "กดปุ่มตกลงเพื่อดำเนินการต่อ",
+      "term": "เนิน",
+      "ranges": []
+    },
+    {
+      "id": "ko-particle-follows",
+      "text": "윈도우를 여세요",
+      "term": "윈도우",
+      "ranges": [
+        [
+          0,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "ko-latin-then-particle",
+      "text": "Windows를 설치하세요",
+      "term": "Windows",
+      "ranges": [
+        [
+          0,
+          7
+        ]
+      ]
+    },
+    {
+      "id": "ko-start-is-strict",
+      "text": "윈도우를 여세요",
+      "term": "도우",
+      "ranges": []
+    },
+    {
+      "id": "ko-prefix-glued-before",
+      "text": "새윈도우를 여세요",
+      "term": "윈도우",
+      "ranges": []
+    }
+  ],
+  "chunk": [
+    {
+      "id": "chunk-fits",
+      "parts": [
+        [
+          "新しいウィンドウ",
+          10
+        ]
+      ],
+      "end": 80
+    },
+    {
+      "id": "chunk-after-last-space",
+      "parts": [
+        [
+          "ウィンドウを開く ",
+          1000
+        ]
+      ],
+      "end": 8190
+    },
+    {
+      "id": "chunk-after-last-ideographic-full-stop",
+      "parts": [
+        [
+          "ウィンドウを開く。",
+          1000
+        ]
+      ],
+      "end": 8190
+    },
+    {
+      "id": "chunk-after-last-no-break-space",
+      "parts": [
+        [
+          "ウィンドウ ",
+          2000
+        ]
+      ],
+      "end": 8190
+    },
+    {
+      "id": "chunk-forced-at-limit",
+      "parts": [
+        [
+          "ウィンドウ",
+          2000
+        ]
+      ],
+      "end": 8192
+    },
+    {
+      "id": "chunk-never-splits-a-surrogate-pair",
+      "parts": [
+        [
+          "あ",
+          8191
+        ],
+        [
+          "𠮷",
+          1
+        ],
+        [
+          "あ",
+          10
+        ]
+      ],
+      "end": 8191
+    }
+  ],
+  "long": [
+    {
+      "id": "long-sentence-past-the-limit",
+      "unit": "ここをクリックして新しいウィンドウを開く",
+      "n": 600,
+      "term": "ウィンドウ",
+      "count": 600
+    },
+    {
+      "id": "long-spaced-past-the-limit",
+      "unit": "ウィンドウを開く ",
+      "n": 2000,
+      "term": "ウィンドウ",
+      "count": 2000
+    }
+  ]
+}

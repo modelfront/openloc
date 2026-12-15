@@ -6,7 +6,9 @@
 
 -- name: GetTaskEditStateForTranslation :one
 -- Keyed by the translation, so the job comes from the translation's own
--- segment and language, never from a client-supplied file id.
+-- segment and language, never from a client-supplied file id. outside_part:
+-- the row is outside every open part @part_actor holds of a split task
+-- (always false for a NULL @part_actor).
 SELECT j.id AS job_id, j.status AS job_status, j.current_step AS job_current_step,
        j.target_language, f.id AS file_id, f.name AS file_name, f.project_id,
        EXISTS (SELECT 1 FROM job_step_assignments x WHERE x.job_id = j.id)::bool AS has_workflow,
@@ -18,7 +20,11 @@ SELECT j.id AS job_id, j.status AS job_status, j.current_step AS job_current_ste
        COALESCE(lc.step_order, 0)::int AS last_completed_order,
        COALESCE(lc.name, '')::text AS last_completed_name,
        COALESCE(lc.step_type, '')::text AS last_completed_type,
-       job_last_clear_step_order(j.id) AS last_clear_step_order
+       job_first_step_order(j.id) AS first_step_order,
+       job_last_clear_step_order(j.id) AS last_clear_step_order,
+       task_is_shared(cur.id)::bool AS active_split,
+       translation_outside_part(t.id, sqlc.narg('part_actor')::bigint)::bool AS outside_part,
+       (p.archived_at IS NOT NULL)::bool AS project_archived
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
 JOIN jobs j ON j.file_id = s.file_id AND j.target_language = t.target_language
@@ -44,6 +50,8 @@ WHERE t.id = @translation_id AND p.tenant_id = @tenant_id AND p.deleted_at IS NU
 
 -- name: ListTaskEditStates :many
 -- The jobs of @job_ids, one row each; a job outside the tenant is left out.
+-- outside_part is the translation read's column, false here: a job-wide
+-- write reads active_split instead.
 SELECT j.id AS job_id, j.status AS job_status, j.current_step AS job_current_step,
        j.target_language, f.id AS file_id, f.name AS file_name, f.project_id,
        EXISTS (SELECT 1 FROM job_step_assignments x WHERE x.job_id = j.id)::bool AS has_workflow,
@@ -55,7 +63,11 @@ SELECT j.id AS job_id, j.status AS job_status, j.current_step AS job_current_ste
        COALESCE(lc.step_order, 0)::int AS last_completed_order,
        COALESCE(lc.name, '')::text AS last_completed_name,
        COALESCE(lc.step_type, '')::text AS last_completed_type,
-       job_last_clear_step_order(j.id) AS last_clear_step_order
+       job_first_step_order(j.id) AS first_step_order,
+       job_last_clear_step_order(j.id) AS last_clear_step_order,
+       task_is_shared(cur.id)::bool AS active_split,
+       false::bool AS outside_part,
+       (p.archived_at IS NOT NULL)::bool AS project_archived
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
@@ -125,6 +137,13 @@ WHERE p.tenant_id = @tenant_id AND p.deleted_at IS NULL
   )
 ORDER BY j.id
 FOR NO KEY UPDATE OF j;
+
+-- name: ClaimReopenedTask :exec
+-- Internal: the caller read the task under LockJobForTaskEdit (tenant-scoped).
+-- A customer who reopens their own portal request's task becomes its
+-- assignee, so they may complete it. A task someone holds keeps them.
+UPDATE job_step_assignments SET assigned_to = @user_id
+WHERE id = @id AND assigned_to IS NULL;
 
 -- name: ReopenCompletedStepAssignment :execrows
 -- Puts a completed task back in progress. Refuses (0 rows) when the task is no

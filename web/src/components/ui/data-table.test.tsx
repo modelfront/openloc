@@ -4,11 +4,13 @@
 // by e2e/tests/task-matrix.spec.ts.
 
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ColumnSizingState } from '@tanstack/react-table'
 
 import { DataTable, type ColumnDef } from './data-table'
+import { mockVirtualViewport } from '@/test/virtual-viewport'
 
 interface Row { name: string }
 
@@ -20,11 +22,15 @@ const COLUMNS: ColumnDef<Row>[] = [
   { id: 'rest', header: 'Rest', cell: () => 'x' },
 ]
 
-function Harness({ initial = {}, resizable = true }: { initial?: ColumnSizingState; resizable?: boolean }) {
+function Harness({ initial = {}, resizable = true, columns = COLUMNS }: {
+  initial?: ColumnSizingState
+  resizable?: boolean
+  columns?: ColumnDef<Row>[]
+}) {
   const [sizing, setSizing] = useState<ColumnSizingState>(initial)
   return (
     <DataTable
-      columns={COLUMNS}
+      columns={columns}
       data={[{ name: 'a' }]}
       {...(resizable && { columnSizing: sizing, onColumnSizingChange: setSizing })}
     />
@@ -86,6 +92,14 @@ describe('DataTable column resizing', () => {
     expect(width('wide')).toBe('580px')
   })
 
+  it("a drag stops at a shared column's own floor when it sets one", () => {
+    // 800px box: fixed 100 + rest's 260 floor leaves wide at most 440.
+    stubLayout({ shown: 300, box: 800 })
+    render(<Harness columns={[COLUMNS[0], COLUMNS[1], { ...COLUMNS[2], meta: { minWidth: 260 } }]} />)
+    drag('wide', 1000)
+    expect(width('wide')).toBe('440px')
+  })
+
   it('a table that no longer fits its box can still be narrowed', () => {
     // wide 900 already overflows an 800px box; narrowing by 100 still does.
     stubLayout({ box: 800 })
@@ -129,8 +143,9 @@ describe('DataTable sorted column', () => {
 })
 
 describe('DataTable phone min width', () => {
-  // A flexible column counts with its 120px floor, a sized or dragged one with
-  // its width. Below md the table may not get narrower than that.
+  // A flexible column counts with its 120px floor, or the highest one a
+  // flexible column sets with meta.minWidth; a sized or dragged one counts
+  // with its width. Below md the table may not get narrower than that.
   const minWidth = () => screen.getByRole('table').style.getPropertyValue('--table-min-width')
 
   it('sums the fixed widths and a floor per flexible column', () => {
@@ -138,9 +153,51 @@ describe('DataTable phone min width', () => {
     expect(minWidth()).toBe('340px')
   })
 
+  it('counts every flexible column at the highest floor one sets, since they share the spare width equally', () => {
+    const columns: ColumnDef<Row>[] = [COLUMNS[0], { ...COLUMNS[1], meta: { minWidth: 260 } }, COLUMNS[2]]
+    render(<DataTable columns={columns} data={[{ name: 'a' }]} />)
+    expect(minWidth()).toBe('620px')
+  })
+
+  it('counts a lone flexible column at its own floor', () => {
+    const columns: ColumnDef<Row>[] = [COLUMNS[0], { ...COLUMNS[1], meta: { minWidth: 260 } }]
+    render(<DataTable columns={columns} data={[{ name: 'a' }]} />)
+    expect(minWidth()).toBe('360px')
+  })
+
   it('counts a dragged column at its dragged width', () => {
     render(<Harness initial={{ wide: 300 }} />)
     expect(minWidth()).toBe('520px')
+  })
+})
+
+describe('DataTable column left out on a narrow box', () => {
+  // A column with meta.hideBelow is left out while the table's box is
+  // narrower: no header, no cells, and no share of the phone min width, so the
+  // other columns fill the row to its end.
+  const columns: ColumnDef<Row>[] = [COLUMNS[0], COLUMNS[2], { id: 'extra', header: 'Extra', size: 104, meta: { hideBelow: 680 }, cell: () => 'e' }]
+  let resized = () => {}
+  const stubBox = (width: number) => {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resized = cb }
+      observe() {}
+      disconnect() {}
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+  }
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('leaves the column out below its width and brings it back once the box is wide enough', () => {
+    stubBox(627)
+    render(<DataTable columns={columns} data={[{ name: 'a' }]} />)
+    expect(screen.queryByRole('columnheader', { name: 'Extra' })).not.toBeInTheDocument()
+    expect(screen.queryByText('e')).not.toBeInTheDocument()
+    expect(screen.getByRole('table').style.getPropertyValue('--table-min-width')).toBe('220px')
+
+    stubBox(900)
+    act(() => resized())
+    expect(screen.getByRole('columnheader', { name: 'Extra' })).toBeInTheDocument()
+    expect(screen.getByRole('table').style.getPropertyValue('--table-min-width')).toBe('324px')
   })
 })
 
@@ -205,6 +262,21 @@ describe('DataTable row clicks', () => {
     expect(onRowClick.mock.calls[0][1].metaKey).toBe(true)
   })
 
+  // A menu or dialog a cell opens is drawn elsewhere in the page, but React
+  // still passes its clicks up through the row.
+  it('ignores a click on something a cell drew elsewhere in the page', () => {
+    const onRowClick = vi.fn()
+    const portaled: ColumnDef<Row>[] = [
+      { id: 'name', header: 'Name', cell: ({ row }) => row.original.name },
+      { id: 'menu', header: 'Menu', cell: () => createPortal(<div data-testid="menu-item">Make default</div>, document.body) },
+    ]
+    render(<DataTable columns={portaled} data={[{ name: 'a' }]} onRowClick={onRowClick} rowTestId={r => `row-${r.name}`} />)
+    fireEvent.click(screen.getByTestId('menu-item'))
+    expect(onRowClick).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('row-a'))
+    expect(onRowClick).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves a middle click alone unless the table takes it', () => {
     const onRowClick = vi.fn()
     render(<DataTable columns={columns} data={[{ name: 'a' }]} onRowClick={onRowClick} rowTestId={r => `row-${r.name}`} />)
@@ -232,17 +304,13 @@ describe('DataTable virtual rows', () => {
   const nameColumn: ColumnDef<{ name: string }>[] = [{ id: 'name', header: 'Name', cell: ({ row }) => row.original.name }]
 
   function renderInScroller(props: Partial<Parameters<typeof DataTable<{ name: string }, unknown>>[0]>) {
-    // jsdom has no layout: give the scroller a 400px viewport.
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return { top: 0, left: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
-    })
-    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    const undo = mockVirtualViewport(800, 400)
     render(
       <div style={{ overflowY: 'auto', height: 400 }} data-testid="scroller">
         <DataTable columns={nameColumn} data={many} {...props} />
       </div>,
     )
-    return () => { rect.mockRestore(); height.mockRestore() }
+    return undo
   }
 
   it('mounts only a window of rows', () => {
@@ -261,18 +329,47 @@ describe('DataTable virtual rows', () => {
   })
 })
 
-describe('DataTable hideHeader', () => {
-  it('keeps the column headers for screen readers and moves their widths to the columns', () => {
-    const { container } = render(<DataTable columns={COLUMNS} data={[{ name: 'a' }]} hideHeader />)
-    expect(screen.getAllByRole('columnheader').map(h => h.textContent)).toEqual(['Fixed', 'Wide', 'Rest'])
-    expect(container.querySelector('thead')).toHaveClass('sr-only')
-    // A sized column keeps its width; the others share what is left.
-    expect([...container.querySelectorAll('col')].map(c => (c as HTMLElement).style.width)).toEqual(['100px', '', ''])
+describe('DataTable group rows', () => {
+  interface Item { name: string; kind: string }
+  const ITEM_COLUMNS: ColumnDef<Item>[] = [
+    { id: 'name', header: 'Name', cell: ({ row }) => row.original.name },
+    { id: 'kind', header: 'Kind', cell: ({ row }) => row.original.kind },
+  ]
+  const ITEMS: Item[] = [{ name: 'a1', kind: 'a' }, { name: 'a2', kind: 'a' }, { name: 'b1', kind: 'b' }]
+  const key = (item: Item) => item.kind
+  const header = (kind: string, items: Item[]) => (
+    <><span>{`${kind}: ${items.length}`}</span><button type="button">About {kind}</button></>
+  )
+  const bodyText = () => screen.getAllByRole('row').slice(1).map(r => r.textContent)
+
+  it('puts one row that spans every column before each group', () => {
+    render(<DataTable columns={ITEM_COLUMNS} data={ITEMS} groupBy={{ key, header }} />)
+    expect(bodyText()).toEqual(['a: 2About a', 'a1a', 'a2a', 'b: 1About b', 'b1b'])
+    const groupCell = screen.getByTestId('data-table-group-a').querySelector('th')
+    expect(groupCell).toHaveAttribute('colspan', '2')
+    expect(groupCell).toHaveAttribute('scope', 'colgroup')
   })
 
-  it('shows the header, with no column group, by default', () => {
-    const { container } = render(<DataTable columns={COLUMNS} data={[{ name: 'a' }]} />)
-    expect(container.querySelector('thead')).not.toHaveClass('sr-only')
-    expect(container.querySelector('colgroup')).toBeNull()
+  it('hides the rows of a closed group and keeps its group row', () => {
+    render(<DataTable columns={ITEM_COLUMNS} data={ITEMS} groupBy={{ key, header, closed: kind => kind === 'a' }} />)
+    expect(bodyText()).toEqual(['a: 2About a', 'b: 1About b', 'b1b'])
+  })
+
+  it('toggles on a click on the group row, not on a button inside it or on a data row', () => {
+    const onToggle = vi.fn()
+    const onRowClick = vi.fn()
+    render(<DataTable columns={ITEM_COLUMNS} data={ITEMS} groupBy={{ key, header, onToggle }} onRowClick={onRowClick} />)
+    fireEvent.click(screen.getByRole('button', { name: 'About b' }))
+    expect(onToggle).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('b: 1'))
+    expect(onToggle).toHaveBeenCalledExactlyOnceWith('b')
+    expect(onRowClick).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('b1'))
+    expect(onToggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('has no group row without groupBy', () => {
+    render(<DataTable columns={ITEM_COLUMNS} data={ITEMS} />)
+    expect(bodyText()).toEqual(['a1a', 'a2a', 'b1b'])
   })
 })

@@ -9,7 +9,8 @@
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
 import type { ChartData, ChartSpec, DashboardChart, DashboardFilterOptions, DashboardFilterValues } from '@/api'
-import { metricLabel } from '@/lib/metric-labels'
+import { isLabelKey, metricLabel } from '@/lib/metric-labels'
+import { useDimensionLabel } from './label-names'
 
 /** Relative windows, spanning days to months. The server caps last_days at 365. */
 export const DATE_RANGES: ComboboxOption[] = [
@@ -74,13 +75,45 @@ export const DIMENSION_LABELS: Record<string, { label: string; allLabel: string 
 }
 
 /**
+ * A dimension control's field label and "no filter" row: the fixed ones above,
+ * or a project label named by `name`.
+ */
+export function dimensionMeta(key: string, name: (key: string) => string): { label: string; allLabel: string } | undefined {
+  if (DIMENSION_LABELS[key]) return DIMENSION_LABELS[key]
+  if (!isLabelKey(key)) return undefined
+  const label = name(key)
+  return { label, allLabel: `Any ${label}` }
+}
+
+/**
+ * A dimension control's choices: "no filter", the values with data in the
+ * window, and the selected value when it has none there (a link can carry one),
+ * so the control always names what it filters by.
+ */
+export function dimensionChoices(allLabel: string, options: string[] | undefined, value: string): ComboboxOption[] {
+  const list = options ?? []
+  const extra = value && !list.includes(value) ? [value] : []
+  return [{ value: '', label: allLabel }, ...[...list, ...extra].map(v => ({ value: v, label: v }))]
+}
+
+/** The dimension controls in `controls`, fixed ones first in their usual order. */
+export const dimensionControls = (controls: string[]): string[] => [
+  ...Object.keys(DIMENSION_LABELS).filter(k => controls.includes(k)),
+  ...controls.filter(isLabelKey),
+]
+
+const UNIT_COLUMNS = new Set(UNITS.map(u => u.value))
+
+/**
  * Which value column a card plots under the unit control. The control is a
- * column swap, not a query change, so it applies only where the measure
- * actually returns that column — "QA issues" has no words, and must keep
- * plotting issues rather than render an empty axis.
+ * column swap, not a query change, so it applies only to a chart that plots a
+ * unit ("Words" becomes "Characters") and only where the measure returns that
+ * column. "QA issues" has no words and keeps plotting issues; "Words per hour"
+ * returns words too, but plots a rate and keeps it.
  */
 export function seriesForUnit(unit: string | undefined, columns: string[], fallback: string[]): string[] {
-  return unit && columns.includes(unit) ? [unit] : fallback
+  const plotsAUnit = fallback.length > 0 && fallback.every(s => UNIT_COLUMNS.has(s))
+  return unit && plotsAUnit && columns.includes(unit) ? [unit] : fallback
 }
 
 /**
@@ -133,6 +166,7 @@ export function describeFilters(
   values: DashboardFilterValues,
   applicable: string[],
   fixed: Record<string, string> = {},
+  name: (key: string) => string = metricLabel,
 ): [string, string][] {
   const named = (options: ComboboxOption[], raw: string) => options.find(o => o.value === raw)?.label ?? raw
   const out: [string, string][] = []
@@ -144,19 +178,20 @@ export function describeFilters(
       : control === 'unit' ? named(UNITS, raw)
       : control === 'granularity' ? named(GRAINS, raw)
       : raw
-    out.push([CONTROL_LABELS[control] ?? metricLabel(control), shown])
+    out.push([CONTROL_LABELS[control] ?? name(control), shown])
   }
   for (const [dimension, value] of Object.entries(fixed)) {
-    out.push([CONTROL_LABELS[dimension] ?? metricLabel(dimension), `${value} (fixed on this chart)`])
+    out.push([CONTROL_LABELS[dimension] ?? name(dimension), `${value} (fixed on this chart)`])
   }
   return out
 }
 
 export function DashboardFilterBar({ controls, values, options, onChange }: Props) {
+  const name = useDimensionLabel()
   // No controls, no bar — the edit menu is where the first one is added.
   if (controls.length === 0) return null
 
-  const has = (name: string) => controls.includes(name)
+  const has = (control: string) => controls.includes(control)
   const set = (patch: DashboardFilterValues) => onChange({ ...values, ...patch })
 
   return (
@@ -197,23 +232,22 @@ export function DashboardFilterBar({ controls, values, options, onChange }: Prop
           />
         </FormField>
       )}
-      {Object.entries(DIMENSION_LABELS).map(([key, meta]) =>
-        has(key) ? (
+      {dimensionControls(controls).map(key => {
+        const meta = dimensionMeta(key, name)
+        if (!meta) return null
+        return (
           <FormField key={key} label={meta.label} className={CONTROL_WIDTH}>
             <Combobox
-              data-testid={`dashboard-filter-${key.replace(/_/g, '-')}`}
+              data-testid={`dashboard-filter-${key.replace(/[_:]/g, '-')}`}
               aria-label={meta.label}
               className={FIELD_WIDTH}
-              options={[
-                { value: '', label: meta.allLabel },
-                ...(options?.[key] ?? []).map(v => ({ value: v, label: v })),
-              ]}
+              options={dimensionChoices(meta.allLabel, options?.[key], String(values[key as keyof DashboardFilterValues] ?? ''))}
               value={String(values[key as keyof DashboardFilterValues] ?? '')}
               onChange={v => set({ [key]: v || undefined })}
             />
           </FormField>
-        ) : null,
-      )}
+        )
+      })}
     </div>
   )
 }

@@ -126,6 +126,18 @@ export function LockGlyph({ className }: { className?: string }) {
 }
 
 /**
+ * The approved check on its own, in the current text colour, for places that
+ * name the approved state outside a segment row (the step scope table).
+ */
+export function ApprovedGlyph({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" overflow="visible" aria-hidden="true" data-status-icon="approved" className={cn('shrink-0', className)}>
+      <CheckGlyph sparkle={false} />
+    </svg>
+  )
+}
+
+/**
  * A pencil like Material's "edit" icon: a solid eraser on a hollow body that
  * narrows into a short tip, drawn upright and turned 45° so the tip points to
  * the bottom left.

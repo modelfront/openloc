@@ -23,6 +23,7 @@ type PaletteView struct {
 	Name    string            `json:"name"`
 	Mode    string            `json:"mode"`
 	Builtin bool              `json:"builtin"`
+	Event   bool              `json:"event,omitempty"`
 	Anchors map[string]string `json:"anchors"`
 }
 
@@ -30,8 +31,11 @@ type PaletteView struct {
 // a model always sees the resulting state and doesn't need a follow-up read to
 // know what it just did.
 type AppearanceResult struct {
-	LightPalette   string        `json:"light_palette"`
-	DarkPalette    string        `json:"dark_palette"`
+	LightPalette string `json:"light_palette"`
+	DarkPalette  string `json:"dark_palette"`
+	// EventPalette is the event theme shown in place of both, '' for none.
+	// The user picks it in Settings; the theme tools leave it as it is.
+	EventPalette   string        `json:"event_palette"`
 	CustomPalettes []PaletteView `json:"custom_palettes"`
 	// Builtins are included so a caller can derive from one ("like Paper but
 	// darker") without a second call or hardcoded colour guesses.

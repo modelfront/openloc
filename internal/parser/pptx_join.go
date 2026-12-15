@@ -14,10 +14,16 @@ func (p PPTX) SentenceBlocks(original []byte) (_ []SentenceBlock, err error) {
 	if err != nil {
 		return nil, err
 	}
-	units, err := collectPPTX(pkg, segmenterOr(p.Segmenter))
+	units, err := collectPPTX(pkg, segmenterOr(p.Segmenter), false)
 	if err != nil {
 		return nil, err
 	}
+	return unitSentenceBlocks(units), nil
+}
+
+// unitSentenceBlocks lists the units that split into sentences; IDML
+// paragraphs are units too.
+func unitSentenceBlocks(units []*pptxUnit) []SentenceBlock {
 	var out []SentenceBlock
 	for _, u := range units {
 		sentences := u.sentences()
@@ -43,7 +49,7 @@ func (p PPTX) SentenceBlocks(original []byte) (_ []SentenceBlock, err error) {
 			locate: locateNumbered(u.key, len(keys)),
 		})
 	}
-	return out, nil
+	return out
 }
 
 // mergeSentences is sentences i..j of the unit as one sentence over their

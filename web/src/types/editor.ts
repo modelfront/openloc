@@ -49,12 +49,44 @@ export interface Index {
    */
   qe_note_heads: string[];
   /**
-   * JoinsNext: the next row is a piece of the same split segment or, by
-   * its key, a sentence of the same block in a format whose sentences
-   * join, so the editor offers a join with it. The join itself checks.
+   * HasNotes: the segment carries notes from the source file.
+   */
+  has_notes: boolean[];
+  /**
+   * JoinsNext: the next row is a piece of the same split segment, by its
+   * key a sentence of the same block in a format whose sentences join, or
+   * the next row of a Word or PDF file, whose paragraphs may join; the
+   * editor offers a join with it. The join itself checks.
    */
   joins_next: boolean[];
+  /**
+   * JoinsNextParagraph: a join with the next row would join two
+   * paragraphs (Word, PDF), so the editor warns before it.
+   */
+  joins_next_paragraph: boolean[];
   repetition: number /* int8 */[];
+  /**
+   * SourceRanks orders the rows by source text under the source language's
+   * collation: equal sources share a rank. The editor sorts on it without
+   * loading the text.
+   */
+  source_ranks: number /* int32 */[];
+  /**
+   * TargetRanks does the same for the translations under the target
+   * language's collation; a row without target text is -1.
+   */
+  target_ranks: number /* int32 */[];
+  /**
+   * SourceLengths counts each source's characters in UTF-16 code units, as
+   * the leverage bar does.
+   */
+  source_lengths: number /* int32 */[];
+  /**
+   * ViewTasks names, per row, the created task of a ready filtered view
+   * that holds it, 0 for none; absent when no row is in one. The editor
+   * keeps a linguist's writes inside their own task with it.
+   */
+  view_tasks?: number /* int64 */[];
   repetition_stats: RepetitionStats;
   files: ScopeFile[];
 }
@@ -79,6 +111,16 @@ export interface ScopeFile {
    */
   step_id?: number /* int64 */;
   /**
+   * StepHandedIn: the step waits for the caller's vendor to deliver it.
+   * Only a caller acting for the step's vendor ever sees it true.
+   */
+  step_handed_in: boolean;
+  /**
+   * StepTaskViewID is the filtered view the step in progress is joined
+   * in, nil when none: the view's tasks complete it, never Complete step.
+   */
+  step_task_view_id?: number /* int64 */;
+  /**
    * EditBlock is why the caller may not edit the file's rows, nil when
    * they may.
    */
@@ -95,6 +137,24 @@ export interface ScopeFile {
 export interface EditBlock {
   code: string;
   message: string;
+}
+/**
+ * Edits holds the last human edit of each row that has one, in document
+ * order (ListEditorEdits says what counts), and the name of each editor.
+ */
+export interface Edits {
+  segment_ids: number /* int64 */[];
+  user_ids: number /* int64 */[];
+  edited_at: string[];
+  editors: Editor[];
+}
+/**
+ * Editor is a person who made one of the edits, or the vendor org whose
+ * member made them, keyed by the vendor org's id negated.
+ */
+export interface Editor {
+  id: number /* int64 */;
+  name: string;
 }
 /**
  * RepetitionStats totals the later occurrences of repeated source texts.

@@ -8,7 +8,10 @@
 // consistently regardless of how users or MT engines format their codes.
 package langcode
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Wildcard is the sentinel language code meaning "any language" in routing rules
 // (AI engine rows). A row with Wildcard as its source and/or a target matches any
@@ -98,4 +101,22 @@ func BaseLang(code string) string {
 //	"en", "fr"         → false
 func SameBase(a, b string) bool {
 	return BaseLang(a) == BaseLang(b)
+}
+
+// Names reports whether a file's language code names lang among a project's
+// target languages: the same code, or, when lang is a bare language, a
+// regional or script form of it that is not itself one of the targets.
+// "de-DE" names "de"; "de-AT" names "de" only when de-AT is not a target;
+// nothing names "de-DE" but de-DE. The form WithRegion writes for lang
+// ("zh-CN" for "zh-hans") names it too, unless it is a target itself.
+// Targets are expected normalized.
+func Names(fileCode, lang string, targets []string) bool {
+	have, want := Normalize(fileCode), Normalize(lang)
+	if have == want {
+		return true
+	}
+	if slices.Contains(targets, have) {
+		return false
+	}
+	return have == Normalize(WithRegion(want)) || (want == BaseLang(want) && SameBase(have, want))
 }

@@ -2,7 +2,7 @@
 -- Internal: caller must have tenant-verified the job of @current_step_id. The
 -- step assignment @target_id, if it belongs to the same job and comes before
 -- the current step in the same workflow.
-SELECT jsa.id, jsa.workflow_step_id, jsa.assigned_to, ws.name AS step_name, ws.step_type,
+SELECT jsa.id, jsa.workflow_step_id, jsa.assigned_to, jsa.vendor_tenant_id, ws.name AS step_name, ws.step_type,
        ws.step_order, (ws.ai_router_id IS NOT NULL)::bool AS has_ai
 FROM job_step_assignments jsa
 JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
@@ -30,15 +30,20 @@ WHERE cur.id = @current_step_id
 
 -- name: ClearUndoneVerdicts :exec
 -- Internal: caller must have tenant-verified the job. Before a step reopens,
--- drops the AI verdict (and its QE score) of every unlocked segment where it
--- no longer describes the segment as that step left it: the text changed
--- since, or a later step's AI gave the verdict. A later AI step only scores
--- segments without a verdict, so clearing it leaves what the step had.
+-- settles the AI verdict (and its QE score) of every unlocked segment where it
+-- no longer describes the segment as that step left it. Text changed since:
+-- the verdict goes. Same text, but a later step's AI gave the verdict (only a
+-- scope that sends scored or confirmed segments replaces one): the verdict
+-- the step's own round recorded comes back, else none. The score is not
+-- recorded and goes, so ai_sent_step_id goes too: a re-run of a step that
+-- sends scored or confirmed segments scores it again.
 UPDATE translations t
-SET predict_outcome = NULL, qe_note = NULL
+SET predict_outcome = CASE WHEN md5(coalesce(t.active_text, '') || chr(31) || coalesce(t.active_rich_text, '')) = last.end_text_md5 THEN last.predict_outcome END,
+    qe_note = NULL,
+    ai_sent_step_id = NULL
 FROM (
     SELECT DISTINCT ON (tss.translation_id)
-           tss.translation_id, tss.ended_at, tss.end_text_md5
+           tss.translation_id, tss.ended_at, tss.end_text_md5, tss.predict_outcome
     FROM translation_step_statuses tss
     WHERE tss.job_step_assignment_id = @assignment_id
       AND tss.ended_at IS NOT NULL
@@ -81,4 +86,4 @@ WHERE j.id = @job_id
   AND t.segment_id = s.id
   AND t.target_language = j.target_language
   AND NOT t.locked
-  AND coalesce(t.active_text, '') <> '';
+  AND t.active_text IS NOT NULL;

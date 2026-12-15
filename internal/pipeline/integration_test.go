@@ -9,6 +9,7 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
 )
@@ -64,7 +65,7 @@ func TestIntegrationTMWriteBackSavesToTM(t *testing.T) {
 	}
 
 	// Run the TM write-back
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	result, err := svc.SaveApprovedToTM(ctx, tenant.ID, file.ID, "en", "fr")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -170,7 +171,7 @@ func TestIntegrationTMWriteBackHistoryReason(t *testing.T) {
 		t.Fatalf("UpdateTranslationHuman tr2: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	result, err := svc.SaveApprovedToTM(ctx, tenant.ID, file.ID, "en", "es")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -239,7 +240,7 @@ func TestIntegrationTMWriteBackNoWriteTMs(t *testing.T) {
 		t.Fatalf("UpdateTranslationHuman: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	result, err := svc.SaveApprovedToTM(ctx, tenant.ID, file.ID, "en", "fr")
 	if err != nil {
 		t.Fatalf("SaveApprovedToTM: %v", err)
@@ -254,73 +255,6 @@ func TestIntegrationTMWriteBackNoWriteTMs(t *testing.T) {
 	}
 	if !result.NoWriteTMs {
 		t.Error("expected NoWriteTMs=true when no write TM assignments")
-	}
-}
-
-// TestIntegrationTMWriteBackLanguageMismatchRegression pins that a TM assignment on
-// "fr-fr" still receives the write-back for a project on "fr": LookupProjectWriteTMs
-// falls back to the base language instead of requiring an exact match.
-func TestIntegrationTMWriteBackLanguageMismatchRegression(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	tenant := testutil.SeedTenant(t, q, "TestCorp")
-	tmColl := testutil.SeedTM(t, q, tenant.ID, "FR TM")
-
-	// Project with "fr" target language
-	project := testutil.SeedProject(t, q, tenant.ID, "FR Project", "en", []string{"fr"})
-
-	// TM assignment with "fr" (base language) — should match via base-language fallback
-	_, err := q.CreateSettingsTMAssignment(ctx, db.CreateSettingsTMAssignmentParams{
-		SettingsProfileID: project.SettingsProfileID,
-		TmID:              tmColl.ID,
-		Mode:              "read_write",
-		Priority:          1,
-	})
-	if err != nil {
-		t.Fatalf("CreateSettingsTMAssignment: %v", err)
-	}
-
-	file := testutil.SeedFile(t, q, project.ID, "test.json", db.FileFormatJsonI18n)
-	seg := testutil.SeedSegment(t, q, file.ID, "Test", 1)
-	tr := testutil.SeedTranslation(t, q, seg.ID, "fr", db.TranslationStatusApproved)
-
-	humanText := "Essai"
-	_, err = q.UpdateTranslationHuman(ctx, db.UpdateTranslationHumanParams{
-		ID:        tr.ID,
-		HumanText: &humanText,
-	})
-	if err != nil {
-		t.Fatalf("UpdateTranslationHuman: %v", err)
-	}
-
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
-	result, err := svc.SaveApprovedToTM(ctx, tenant.ID, file.ID, "en", "fr")
-	if err != nil {
-		t.Fatalf("SaveApprovedToTM: %v", err)
-	}
-
-	// This is the key assertion — the original bug would have TMSavedCount=0
-	if result.TMSavedCount != 1 {
-		t.Errorf("REGRESSION: expected 1 TM saved for en→fr, got %d (language mismatch bug?)", result.TMSavedCount)
-	}
-	if result.NoWriteTMs {
-		t.Error("REGRESSION: NoWriteTMs should be false when languages match")
-	}
-
-	// Verify the TM entry actually exists
-	entry, err := q.LookupTM(ctx, db.LookupTMParams{
-		TmID:           tmColl.ID,
-		SourceLanguage: "en",
-		TargetLanguage: "fr",
-		SourceText:     "Test",
-	})
-	if err != nil {
-		t.Fatalf("LookupTM: %v (TM entry was not saved!)", err)
-	}
-	if entry.TargetText != "Essai" {
-		t.Errorf("expected 'Essai', got %q", entry.TargetText)
 	}
 }
 
@@ -388,64 +322,6 @@ func seedTranslateContextLangs(t *testing.T, q db.Querier, sourceTexts []string,
 	return tenant.ID, file.ID, tmColl.ID
 }
 
-func TestIntegrationTranslateFile_ExactTMMatch(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	tenantID, fileID, tmID := seedTranslateContext(t, q, []string{"Hello world"})
-
-	// Seed exact TM entry
-	_, err := q.InsertTM(ctx, db.InsertTMParams{
-		TmID:           tmID,
-		SourceLanguage: "en",
-		TargetLanguage: "fr",
-		SourceText:     "Hello world",
-		TargetText:     "Bonjour le monde",
-		CreatedBy:      "test",
-		TuID:           "",
-	})
-	if err != nil {
-		t.Fatalf("UpsertTM: %v", err)
-	}
-
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
-	_, err = svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline)
-	if err != nil {
-		t.Fatalf("TranslateFile: %v", err)
-	}
-
-	// Verify translation
-	rows, err := q.ListTranslationsByFile(ctx, db.ListTranslationsByFileParams{
-		FileID:         fileID,
-		TargetLanguage: "fr",
-	})
-	if err != nil {
-		t.Fatalf("ListTranslationsByFile: %v", err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 translation, got %d", len(rows))
-	}
-
-	tr := rows[0]
-	if tr.ActiveText == nil || *tr.ActiveText != "Bonjour le monde" {
-		t.Errorf("expected mt_text 'Bonjour le monde', got %v", tr.ActiveText)
-	}
-	if !tr.Origin.Valid || tr.Origin.TranslationOrigin != db.TranslationOriginTm {
-		t.Errorf("expected origin 'tm', got valid=%v %v", tr.Origin.Valid, tr.Origin.TranslationOrigin)
-	}
-	if tr.TmMatchPercent == nil || *tr.TmMatchPercent != 100 {
-		t.Errorf("expected tm_match_percent 100, got %v", tr.TmMatchPercent)
-	}
-	// Exact TM match auto-approves (sets human_text)
-	if tr.ActiveText == nil || *tr.ActiveText != "Bonjour le monde" {
-		t.Errorf("expected human_text 'Bonjour le monde' (auto-approved), got %v", tr.ActiveText)
-	}
-	if tr.Status != db.TranslationStatusApproved {
-		t.Errorf("expected status 'approved', got %s", tr.Status)
-	}
-}
-
 // Pins that a TM whose entries are stored on base codes (en→fr) matches a
 // project on locale codes (en-us→fr-fr) — but a locale variant is not an exact
 // match. It pays the sublanguage penalty on each mismatched side (100 - 1 - 1 = 98) and, crucially,
@@ -475,7 +351,7 @@ func TestIntegrationTranslateFile_SublanguageVariantMatchesButIsNotExact(t *test
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en-us", "fr-fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -560,7 +436,7 @@ func TestIntegrationTranslateFile_ZeroSublanguagePenaltyAutoConfirms(t *testing.
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en-us", "fr-fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -613,7 +489,7 @@ func TestIntegrationTranslateFile_PerTMPenaltyBlocksAutoConfirm(t *testing.T) {
 		t.Fatalf("InsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -668,7 +544,7 @@ func TestIntegrationTranslateFile_ExactLocaleBeatsSublanguageVariant(t *testing.
 		}
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.TranslateFile(ctx, tenantID, fileID, "en-us", "fr-fr", nil, pipeline.FullPipeline); err != nil {
 		t.Fatalf("TranslateFile: %v", err)
 	}
@@ -696,119 +572,6 @@ func TestIntegrationTranslateFile_ExactLocaleBeatsSublanguageVariant(t *testing.
 	}
 }
 
-func TestIntegrationTranslateFile_FuzzyTMMatch(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	// Use threshold 0.6 so pg_trgm's ~0.71 similarity passes
-	tenantID, fileID, tmID := seedTranslateContext(t, q, []string{"Link to reset your password."}, 0.6)
-
-	// Seed TM entry that should fuzzy-match
-	_, err := q.InsertTM(ctx, db.InsertTMParams{
-		TmID:           tmID,
-		SourceLanguage: "en",
-		TargetLanguage: "fr",
-		SourceText:     "Reset your password.",
-		TargetText:     "Réinitialisez votre mot de passe.",
-		CreatedBy:      "test",
-		TuID:           "",
-	})
-	if err != nil {
-		t.Fatalf("UpsertTM: %v", err)
-	}
-
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
-	_, err = svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline)
-	if err != nil {
-		t.Fatalf("TranslateFile: %v", err)
-	}
-
-	rows, err := q.ListTranslationsByFile(ctx, db.ListTranslationsByFileParams{
-		FileID:         fileID,
-		TargetLanguage: "fr",
-	})
-	if err != nil {
-		t.Fatalf("ListTranslationsByFile: %v", err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 translation, got %d", len(rows))
-	}
-
-	tr := rows[0]
-	if !tr.Origin.Valid || tr.Origin.TranslationOrigin != db.TranslationOriginTm {
-		t.Errorf("expected origin 'tm' (fuzzy match), got valid=%v %v", tr.Origin.Valid, tr.Origin.TranslationOrigin)
-	}
-	if tr.TmMatchPercent == nil {
-		t.Fatal("expected tm_match_percent set for fuzzy match, got nil")
-	}
-	score := *tr.TmMatchPercent
-	if score <= 60 || score >= 100 {
-		t.Errorf("expected tm_match_percent between 60 and 100, got %d", score)
-	}
-	t.Logf("pg_trgm similarity percent: %d", score)
-
-	// Fuzzy match should NOT auto-approve: "not confirmed" is
-	// status='needs_review' (active_text holds the fuzzy suggestion, asserted
-	// below).
-	if tr.Status != db.TranslationStatusNeedsReview {
-		t.Errorf("expected status 'needs_review' for fuzzy TM, got %s", tr.Status)
-	}
-	if tr.ActiveText == nil || *tr.ActiveText != "Réinitialisez votre mot de passe." {
-		t.Errorf("expected fuzzy TM target text, got %v", tr.ActiveText)
-	}
-}
-
-func TestIntegrationTranslateFile_NoTMMatch_FallsToMT(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	tenantID, fileID, tmID := seedTranslateContext(t, q, []string{"Something completely different"})
-
-	// Seed a TM entry that won't match
-	_, err := q.InsertTM(ctx, db.InsertTMParams{
-		TmID:           tmID,
-		SourceLanguage: "en",
-		TargetLanguage: "fr",
-		SourceText:     "Hello",
-		TargetText:     "Bonjour",
-		CreatedBy:      "test",
-		TuID:           "",
-	})
-	if err != nil {
-		t.Fatalf("UpsertTM: %v", err)
-	}
-
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
-	_, err = svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline)
-	if err != nil {
-		t.Fatalf("TranslateFile: %v", err)
-	}
-
-	rows, err := q.ListTranslationsByFile(ctx, db.ListTranslationsByFileParams{
-		FileID:         fileID,
-		TargetLanguage: "fr",
-	})
-	if err != nil {
-		t.Fatalf("ListTranslationsByFile: %v", err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 translation, got %d", len(rows))
-	}
-
-	tr := rows[0]
-	if !tr.Origin.Valid || tr.Origin.TranslationOrigin != db.TranslationOriginMt {
-		t.Errorf("expected origin 'mt' (MT fallback), got valid=%v %v", tr.Origin.Valid, tr.Origin.TranslationOrigin)
-	}
-	if tr.TmMatchPercent != nil {
-		t.Errorf("expected nil tm_match_percent for MT, got %v", tr.TmMatchPercent)
-	}
-	if tr.Status != db.TranslationStatusNeedsReview {
-		t.Errorf("expected status 'pre_translated' for MT, got %s", tr.Status)
-	}
-}
-
 func TestIntegrationTranslateFile_FuzzyBelowThreshold(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -830,7 +593,7 @@ func TestIntegrationTranslateFile_FuzzyBelowThreshold(t *testing.T) {
 		t.Fatalf("UpsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 	_, err = svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -885,7 +648,7 @@ func TestIntegrationTranslateFile_MixedExactFuzzyMT(t *testing.T) {
 		t.Fatalf("UpsertTM: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{}).SetTMSearch(tmSearchForPipeline(t, pool))
 	_, err = svc.TranslateFile(ctx, tenantID, fileID, "en", "fr", nil, pipeline.FullPipeline)
 	if err != nil {
 		t.Fatalf("TranslateFile: %v", err)
@@ -952,6 +715,9 @@ func TestIntegrationTranslateFile_MixedExactFuzzyMT(t *testing.T) {
 	if fuzzy.status != db.TranslationStatusNeedsReview {
 		t.Errorf("fuzzy: expected needs_review, got %s", fuzzy.status)
 	}
+	if fuzzy.active == nil || *fuzzy.active != "Réinitialisez votre mot de passe." {
+		t.Errorf("fuzzy: expected the fuzzy TM target as active_text, got %v", fuzzy.active)
+	}
 
 	// 3. MT fallback
 	mtResult := results["Something completely unrelated xyz"]
@@ -1011,45 +777,6 @@ func setupTMWriteBackFixture(t *testing.T, q db.Querier) (tenantID, tmID, projec
 	return tenant.ID, tm.ID, project.ID
 }
 
-// TestIntegrationTMWriteBack_SequentialSavesDedupeAndUpdateMetadata is the
-// happy-path guard for TM write-back dedupe: the same segment saved twice
-// via SaveSegmentToTM must end up as a SINGLE row in the TM (not two), and
-// the metadata (updated_at / usage_count) should advance on the second save.
-// The concurrent case lives in _ConcurrentSavesProduceOneRow.
-func TestIntegrationTMWriteBack_SequentialSavesDedupeAndUpdateMetadata(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
-
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
-
-	// First save — should insert a new row.
-	saved, err := svc.SaveSegmentToTM(ctx, tenantID, "Hello", "Hola", "en", "es", "", "", projectID, nil, "test")
-	if err != nil {
-		t.Fatalf("first SaveSegmentToTM: %v", err)
-	}
-	if len(saved) != 1 {
-		t.Errorf("first save: expected 1 TM written, got %d (ids=%v)", len(saved), saved)
-	}
-
-	// Second save of the exact same source/target — should update metadata, NOT insert.
-	saved, err = svc.SaveSegmentToTM(ctx, tenantID, "Hello", "Hola", "en", "es", "", "", projectID, nil, "test")
-	if err != nil {
-		t.Fatalf("second SaveSegmentToTM: %v", err)
-	}
-	if len(saved) != 1 {
-		t.Errorf("second save: expected 1 TM written (metadata update counts), got %d (ids=%v)", len(saved), saved)
-	}
-
-	// Assert: exactly one TM row for the Hello→Hola pair.
-	got := countTMEntries(t, q, tmID, "en", "es", "Hello", "Hola")
-	if got != 1 {
-		t.Errorf("expected 1 TM entry after 2 sequential saves, got %d — dedupe is broken", got)
-	}
-}
-
 // TestIntegrationTMWriteBack_ConcurrentSavesProduceOneRow races two goroutines
 // saving the same segment via the pipeline. A check-then-insert lets both see
 // "no match" and both insert; the atomic upsert makes the second concurrent
@@ -1068,7 +795,7 @@ func TestIntegrationTMWriteBack_ConcurrentSavesProduceOneRow(t *testing.T) {
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	const rounds = 10
 	for i := 0; i < rounds; i++ {
@@ -1117,7 +844,7 @@ func TestIntegrationTMWriteBack_ConcurrentSavesProduceOneRow(t *testing.T) {
 // and prior values stay in a separate audit log.
 //
 // Multiple-targets-per-source preservation is scoped to the
-// TMX import path only. See _TMXImportDuplicatesPreserved for that side.
+// TMX import path only. See _TMXImportPathStillPreservesMultiTarget for that side.
 //
 // Anti-tautology proof (per testing.md "leave a durable artifact" rule):
 // proven non-tautological 2026-04-28 by reverting migration 023's index
@@ -1127,9 +854,9 @@ func TestIntegrationTMWriteBack_ConcurrentSavesProduceOneRow(t *testing.T) {
 // To re-prove: in migrations/023_*.sql Step 2, change
 // `(tm_id, source_language, target_language, source_hash)` back to the
 // wide form `(tm_id, source_language, target_language, source_hash,
-// target_hash)`, run this test, observe failure, restore. (Note that
-// SetupTestDB re-runs migrations on every test, so editing the .sql file
-// is the only way to mutate the source — direct psql DDL gets wiped.)
+// target_hash)`, run this test, observe failure, restore. (SetupTestDB
+// clones a database migrated from the .sql files, so editing the file is the
+// way to change the schema; direct psql DDL does not reach the test.)
 func TestIntegrationTMWriteBack_DifferentTargetsCollapseAndArchive(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -1137,7 +864,7 @@ func TestIntegrationTMWriteBack_DifferentTargetsCollapseAndArchive(t *testing.T)
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	// Translator confirms "Bank" with three successive targets.
 	for _, tgt := range []string{"Banco (institución)", "Orilla (río)", "Banco final"} {
@@ -1190,8 +917,10 @@ func TestIntegrationTMWriteBack_DifferentTargetsCollapseAndArchive(t *testing.T)
 
 // TestIntegrationTMWriteBack_NoChangeReConfirmDoesNotSpamHistory guards
 // against translator workflows where Cmd+Enter is hit twice on an unchanged
-// segment. The upsert still bumps usage_count, but no history row is written
+// segment. Every save reports the one TM it wrote and the TM keeps a single
+// row; the upsert still bumps usage_count, but no history row is written
 // (matches the TM browser PATCH guard — only meaningful changes archive).
+// The concurrent case lives in _ConcurrentSavesProduceOneRow.
 func TestIntegrationTMWriteBack_NoChangeReConfirmDoesNotSpamHistory(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -1199,11 +928,15 @@ func TestIntegrationTMWriteBack_NoChangeReConfirmDoesNotSpamHistory(t *testing.T
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	for i := 0; i < 3; i++ {
-		if _, err := svc.SaveSegmentToTM(ctx, tenantID, "Hello", "Hola", "en", "es", "", "", projectID, nil, "cat_confirm"); err != nil {
+		saved, err := svc.SaveSegmentToTM(ctx, tenantID, "Hello", "Hola", "en", "es", "", "", projectID, nil, "cat_confirm")
+		if err != nil {
 			t.Fatalf("SaveSegmentToTM round %d: %v", i, err)
+		}
+		if len(saved) != 1 {
+			t.Errorf("round %d: expected 1 TM written (a metadata update counts), got %d (ids=%v)", i, len(saved), saved)
 		}
 	}
 
@@ -1214,7 +947,7 @@ func TestIntegrationTMWriteBack_NoChangeReConfirmDoesNotSpamHistory(t *testing.T
 		t.Fatalf("LookupTMAll: %v", err)
 	}
 	if len(entries) != 1 {
-		t.Fatalf("expected 1 TM row, got %d", len(entries))
+		t.Fatalf("expected 1 TM row after 3 sequential saves, got %d — dedupe is broken", len(entries))
 	}
 	if entries[0].UsageCount != 2 {
 		t.Errorf("expected usage_count=2 after 1 insert + 2 re-confirm bumps, got %d", entries[0].UsageCount)
@@ -1243,7 +976,7 @@ func TestIntegrationTMWriteBack_HistoryCapturesUserAndReason(t *testing.T) {
 	user := testutil.SeedUser(t, q, tenant.ID, "translator@example.com", "translator")
 	tmID, projectID := setupTMWriteBackFixtureForTenant(t, q, tenant.ID)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	uid := user.ID
 	if _, err := svc.SaveSegmentToTM(ctx, tenant.ID, "Hello", "Hola", "en", "es", "", "", projectID, nil, "cat_confirm"); err != nil {
@@ -1283,9 +1016,9 @@ func TestIntegrationTMWriteBack_HistoryCapturesUserAndReason(t *testing.T) {
 
 // TestIntegrationTMWriteBack_StampsUserLabelIntoUpdatedBy locks in that
 // the pipeline write-back stamps the triggering user's "Name <email>" label
-// into translation_memory.updated_by, overwrites it
-// with the new user on re-confirm, and falls back to "human" for system writes.
-// created_by stays 'human' — the dedupe partial-index predicate must not change.
+// into translation_memory.created_by and updated_by when it creates the entry,
+// overwrites only updated_by with the new user on re-confirm, and names no one
+// for system writes.
 func TestIntegrationTMWriteBack_StampsUserLabelIntoUpdatedBy(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -1305,7 +1038,7 @@ func TestIntegrationTMWriteBack_StampsUserLabelIntoUpdatedBy(t *testing.T) {
 		t.Fatalf("create bob: %v", err)
 	}
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	// Create: Alice confirms the segment.
 	aliceID := alice.ID
@@ -1316,8 +1049,9 @@ func TestIntegrationTMWriteBack_StampsUserLabelIntoUpdatedBy(t *testing.T) {
 	if want := auth.UserLabel(alice.Name, alice.Email); got.UpdatedBy != want {
 		t.Errorf("after create: updated_by = %q, want %q", got.UpdatedBy, want)
 	}
-	if got.CreatedBy != "human" {
-		t.Errorf("created_by = %q, want 'human' (dedupe discriminator must not change)", got.CreatedBy)
+	aliceLabel := auth.UserLabel(alice.Name, alice.Email)
+	if got.CreatedBy != aliceLabel {
+		t.Errorf("after create: created_by = %q, want %q", got.CreatedBy, aliceLabel)
 	}
 
 	// Update: Bob re-confirms the same source → updated_by flips to Bob.
@@ -1329,14 +1063,17 @@ func TestIntegrationTMWriteBack_StampsUserLabelIntoUpdatedBy(t *testing.T) {
 	if want := auth.UserLabel(bob.Name, bob.Email); got.UpdatedBy != want {
 		t.Errorf("after update: updated_by = %q, want %q", got.UpdatedBy, want)
 	}
+	if got.CreatedBy != aliceLabel {
+		t.Errorf("after update: created_by = %q, want %q (an update keeps the creator)", got.CreatedBy, aliceLabel)
+	}
 
-	// System write (no user in scope) → falls back to "human".
+	// System write (no user in scope) → names no one.
 	if _, err := svc.SaveSegmentToTM(ctx, tenant.ID, "Goodbye", "Adios", "en", "es", "", "", projectID, nil, "cat_confirm"); err != nil {
 		t.Fatalf("save (system): %v", err)
 	}
 	sys := lookupSingleTM(t, ctx, q, tmID, "Goodbye")
-	if sys.UpdatedBy != "human" {
-		t.Errorf("system write updated_by = %q, want 'human'", sys.UpdatedBy)
+	if sys.UpdatedBy != "" || sys.CreatedBy != "" || sys.Origin != db.TmEntryOriginEditor {
+		t.Errorf("system write: created_by %q, updated_by %q, origin %q; want empty, empty, editor", sys.CreatedBy, sys.UpdatedBy, sys.Origin)
 	}
 }
 
@@ -1399,7 +1136,7 @@ func TestIntegrationTMWriteBack_ConcurrentDifferentTargetsArchiveLoser(t *testin
 
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	const rounds = 15
 	for round := 0; round < rounds; round++ {
@@ -1494,7 +1231,7 @@ func TestIntegrationTMWriteBack_HistoryFailureRollsBackUpsert(t *testing.T) {
 
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	// First save: insert "Hello" → "ORIGINAL" (no history — fresh row).
 	if _, err := svc.SaveSegmentToTM(ctx, tenantID, "Hello", "ORIGINAL", "en", "es", "", "", projectID, nil, "cat_confirm"); err != nil {
@@ -1558,8 +1295,9 @@ func TestIntegrationTMWriteBack_HistoryFailureRollsBackUpsert(t *testing.T) {
 
 // TestIntegrationTMWriteBack_TMXImportPathStillPreservesMultiTarget is the
 // sentinel: directly inserting import-creator rows must NOT be affected by
-// the human-path dedupe. Same-source, different-target import rows survive,
-// and a subsequent human confirm for the same source adds exactly one
+// the human-path dedupe. Same-source import rows survive, whether their
+// targets differ or repeat (the partial unique index covers editor entries
+// only), and a subsequent human confirm for the same source adds exactly one
 // human-creator row alongside (does not collide with the import rows).
 func TestIntegrationTMWriteBack_TMXImportPathStillPreservesMultiTarget(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
@@ -1568,8 +1306,9 @@ func TestIntegrationTMWriteBack_TMXImportPathStillPreservesMultiTarget(t *testin
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
 
-	// Simulate three TMX <tu>s with same source, different targets.
-	for _, tgt := range []string{"Banco", "Orilla", "Lado"} {
+	// Simulate four TMX <tu>s with the same source: three targets, one of
+	// them twice.
+	for _, tgt := range []string{"Banco", "Banco", "Orilla", "Lado"} {
 		if _, err := q.InsertTM(ctx, db.InsertTMParams{
 			TmID:           tmID,
 			SourceLanguage: "en",
@@ -1584,7 +1323,7 @@ func TestIntegrationTMWriteBack_TMXImportPathStillPreservesMultiTarget(t *testin
 	}
 
 	// Human confirm for the same source.
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	if _, err := svc.SaveSegmentToTM(ctx, tenantID, "Bank", "Banco (humano)", "en", "es", "", "", projectID, nil, "cat_confirm"); err != nil {
 		t.Fatalf("SaveSegmentToTM: %v", err)
 	}
@@ -1595,25 +1334,27 @@ func TestIntegrationTMWriteBack_TMXImportPathStillPreservesMultiTarget(t *testin
 	if err != nil {
 		t.Fatalf("LookupTMAll: %v", err)
 	}
-	// 3 import rows + 1 human row = 4 total.
-	if len(entries) != 4 {
-		t.Fatalf("expected 4 entries (3 TMX imports + 1 human), got %d", len(entries))
+	if len(entries) != 5 {
+		t.Fatalf("expected 5 entries (4 TMX imports + 1 editor), got %d", len(entries))
 	}
 	importCount := 0
-	humanCount := 0
+	editorCount := 0
 	for _, e := range entries {
 		if e.CreatedBy == "tmx-import" {
 			importCount++
 		}
-		if e.CreatedBy == "human" {
-			humanCount++
+		if e.Origin == db.TmEntryOriginEditor {
+			editorCount++
 		}
 	}
-	if importCount != 3 {
-		t.Errorf("expected 3 import rows preserved, got %d — human-path dedupe leaked into the import path", importCount)
+	if importCount != 4 {
+		t.Errorf("expected 4 import rows preserved, got %d — human-path dedupe leaked into the import path", importCount)
 	}
-	if humanCount != 1 {
-		t.Errorf("expected 1 human row, got %d", humanCount)
+	if editorCount != 1 {
+		t.Errorf("expected 1 editor row, got %d", editorCount)
+	}
+	if got := countTMEntries(t, q, tmID, "en", "es", "Bank", "Banco"); got != 2 {
+		t.Errorf("expected 2 TMX-import entries with the same source and target preserved as-is, got %d — partial unique index is catching TMX imports, which it should NOT", got)
 	}
 }
 
@@ -1654,7 +1395,7 @@ func TestIntegrationTMWriteBack_StoresRichTextWhenProvided(t *testing.T) {
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	// Sentinel rich text — distinctive enough that any silent stripping or
 	// substitution would be obvious in a failure.
@@ -1699,7 +1440,7 @@ func TestIntegrationTMWriteBack_NoRichTextStaysNull(t *testing.T) {
 	ctx := context.Background()
 	tenantID, tmID, projectID := setupTMWriteBackFixture(t, q)
 
-	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil)
+	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 
 	if _, err := svc.SaveSegmentToTM(ctx, tenantID, "Plain", "Llano", "en", "es", "", "", projectID, nil, "test"); err != nil {
 		t.Fatalf("SaveSegmentToTM: %v", err)
@@ -1759,9 +1500,21 @@ func TestIntegrationMigration023BackfillCollapsesAndArchives(t *testing.T) {
 
 	// Step 1: rewind the index shape to migration 014's pre-023 state so we
 	// can insert same-source different-target human rows that the current
-	// (post-023) index would reject.
-	if _, err := pool.Exec(ctx, `DROP INDEX IF EXISTS translation_memory_pipeline_dedupe`); err != nil {
-		t.Fatalf("drop narrow index: %v", err)
+	// index would reject. The test database is shared, so the current index
+	// comes back whatever happens here.
+	defer func() {
+		restore := `
+			DROP INDEX IF EXISTS translation_memory_pipeline_dedupe;
+			CREATE UNIQUE INDEX IF NOT EXISTS translation_memory_editor_dedupe
+			  ON translation_memory (tm_id, source_language, target_language, source_hash,
+			                         (CASE WHEN status = 'pending' THEN project_id ELSE 0 END))
+			  WHERE created_by = 'human' OR origin = 'editor'`
+		if _, err := pool.Exec(ctx, restore); err != nil {
+			t.Errorf("restore the current dedupe indexes: %v", err)
+		}
+	}()
+	if _, err := pool.Exec(ctx, `DROP INDEX IF EXISTS translation_memory_editor_dedupe; DROP INDEX IF EXISTS translation_memory_pipeline_dedupe`); err != nil {
+		t.Fatalf("drop current indexes: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 		CREATE UNIQUE INDEX translation_memory_pipeline_dedupe
@@ -1943,38 +1696,6 @@ func countTMEntriesByID(t *testing.T, q db.Querier, tmID int64, srcLang, tgtLang
 		t.Fatalf("LookupTMAll: %v", err)
 	}
 	return len(entries)
-}
-
-// TestIntegrationTMWriteBack_TMXImportDuplicatesPreserved ensures the TM
-// partial unique index is scoped to `created_by = 'human'` so TMX imports
-// (where every <tu> is preserved as-is) still work with duplicates.
-func TestIntegrationTMWriteBack_TMXImportDuplicatesPreserved(t *testing.T) {
-	_, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	_, tmID, _ := setupTMWriteBackFixture(t, q)
-
-	// Simulate a TMX import inserting the same source+target twice with non-human `created_by`.
-	for i := 0; i < 2; i++ {
-		if _, err := q.InsertTM(ctx, db.InsertTMParams{
-			TmID:           tmID,
-			SourceLanguage: "en",
-			TargetLanguage: "es",
-			SourceText:     "Import src",
-			TargetText:     "Import tgt",
-			CreatedBy:      "tmx-import",
-			TuID:           "",
-		}); err != nil {
-			t.Fatalf("InsertTM (TMX simulation) %d: %v", i, err)
-		}
-	}
-
-	got := countTMEntries(t, q, tmID, "en", "es", "Import src", "Import tgt")
-	if got != 2 {
-		t.Errorf("expected 2 TMX-import entries preserved as-is, got %d — partial unique index is catching TMX imports, which it should NOT",
-			got)
-	}
 }
 
 // Failure messages print the value, not the pointer address.

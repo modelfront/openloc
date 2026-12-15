@@ -19,12 +19,13 @@ import (
 	"openloc/internal/filterprofile"
 	"openloc/internal/parser"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 func TestIntegrationUploadFilterProfile(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := testutil.Ctx()
 	tenant := testutil.SeedTenant(t, q, "FilterUpload")
 	other := testutil.SeedTenant(t, q, "FilterUploadOther")
@@ -117,13 +118,13 @@ func TestIntegrationUploadFilterProfile(t *testing.T) {
 		}{
 			"other tenant":   {"strings.json", strconv.FormatInt(theirs.ID, 10)},
 			"wrong format":   {"strings.json", strconv.FormatInt(columnB.ID, 10)},
-			"no profiles":    {"notes.md", strconv.FormatInt(plainJSON.ID, 10)},
+			"no profiles":    {"Localizable.strings", strconv.FormatInt(plainJSON.ID, 10)},
 			"not an id":      {"strings.json", "abc"},
 			"not a positive": {"strings.json", "0"},
 		} {
 			content := []byte(taggedJSON)
-			if c.file == "notes.md" {
-				content = []byte("# Notes\n\nSome text.\n")
+			if c.file == "Localizable.strings" {
+				content = []byte(`"greeting" = "Hello";` + "\n")
 			}
 			if code, _ := upload(t, project.ID, c.file, content, map[string]string{"filter_profile_id": c.id}); code != http.StatusBadRequest {
 				t.Errorf("%s: status = %d, want 400", name, code)

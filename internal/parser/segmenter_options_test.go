@@ -283,7 +283,7 @@ func TestParseOptions_HTMLAndXMLExportWithTheFilesRuleSet(t *testing.T) {
 		for _, s := range segs {
 			stored[s.Key] = StoredSource{Text: s.Text, RichText: s.RichText}
 		}
-		out, err := HTMLWithStoredSource(stored, breakOnBang).Reconstruct(content, translate(segs))
+		out, err := HTMLWithStoredSource(stored, ParseOptions{Segmenter: breakOnBang}).Reconstruct(content, translate(segs))
 		if err != nil {
 			t.Fatal(err)
 		}

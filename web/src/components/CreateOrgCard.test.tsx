@@ -4,9 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CreateOrgCard } from './CreateOrgCard'
 // Resolves to the mocked class defined in the vi.mock factory below.
+import { TEST_PAPERS } from '../test/fixtures/papers'
 import { ApiError } from '../api'
 
 const mockCreateOrg = vi.fn()
+const mockGetAuthConfig = vi.fn()
 vi.mock('../api', () => {
   // Defined inside the factory (hoisted) so `instanceof ApiError` works in the
   // component. Re-exported for the test to construct rejections.
@@ -22,6 +24,7 @@ vi.mock('../api', () => {
   }
   return {
     createOrg: (...args: unknown[]) => mockCreateOrg(...args),
+    getAuthConfig: () => mockGetAuthConfig(),
     ApiError,
   }
 })
@@ -29,6 +32,8 @@ vi.mock('../api', () => {
 // jsdom has no navigation; stub window.location so the success redirect is inert.
 beforeEach(() => {
   mockCreateOrg.mockReset()
+  mockGetAuthConfig.mockReset()
+  mockGetAuthConfig.mockResolvedValue({ google_enabled: false, dev_login_enabled: false })
   Object.defineProperty(window, 'location', { value: { href: '' }, writable: true })
 })
 
@@ -78,5 +83,35 @@ describe('CreateOrgCard', () => {
     await waitFor(() =>
       expect(screen.getByText(/personal email addresses can.t create an organization/i)).toBeInTheDocument(),
     )
+  })
+
+  it('on a shared server, creates only after the one tick, and sends the papers it showed', async () => {
+    mockGetAuthConfig.mockResolvedValue({ google_enabled: false, dev_login_enabled: false, papers: TEST_PAPERS })
+    mockCreateOrg.mockResolvedValue({ token: 't', status: 'approved', tenant: {} })
+    const user = userEvent.setup()
+    renderCard('owner@acmecorp.com')
+
+    const tick = await screen.findByTestId('accept-papers')
+    expect(screen.getByRole('link', { name: /Hosted Terms/ })).toHaveAttribute('href', 'https://store.example.com/hosted-terms')
+    const create = screen.getByRole('button', { name: /create organization/i })
+    expect(create).toHaveAttribute('aria-disabled', 'true')
+    await user.click(create)
+    expect(mockCreateOrg).not.toHaveBeenCalled()
+    await user.click(tick)
+    await user.click(screen.getByRole('button', { name: /create organization/i }))
+    await waitFor(() => expect(mockCreateOrg).toHaveBeenCalledWith(undefined, TEST_PAPERS))
+  })
+
+  it('on a shared server, a changed list unticks the box and loads the list again', async () => {
+    mockGetAuthConfig.mockResolvedValue({ google_enabled: false, dev_login_enabled: false, papers: TEST_PAPERS })
+    mockCreateOrg.mockRejectedValue(new ApiError(409, 'The terms changed.', { error: { code: 'papers_changed' } }))
+    const user = userEvent.setup()
+    renderCard('owner@acmecorp.com')
+
+    await user.click(await screen.findByTestId('accept-papers'))
+    await user.click(screen.getByRole('button', { name: /create organization/i }))
+    await waitFor(() => expect(mockGetAuthConfig).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('accept-papers')).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /create organization/i })).toHaveAttribute('aria-disabled', 'true')
   })
 })

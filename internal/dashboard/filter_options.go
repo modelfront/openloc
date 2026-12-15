@@ -16,8 +16,10 @@ import (
 
 // HandleFilterOptions lists the values each enabled dimension control has data
 // for in the requested window, so the dropdowns offer what exists rather than
-// every value the tenant has ever produced. One query per control (at most
-// five); the special controls have fixed option sets and need none.
+// every value the tenant has ever produced. One query per fixed dimension control
+// on the row or on one of its charts, and one for all their labels together
+// (metrics.LabelOptions). The special controls have fixed option sets and need
+// none.
 func (h *Handler) HandleFilterOptions(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	id, err := httputil.ParseID(r, "dashboardID")
@@ -49,7 +51,7 @@ func (h *Handler) HandleFilterOptions(w http.ResponseWriter, r *http.Request) {
 // serveFilterOptions answers a filter-options request for a page whose filter
 // row shows rowControls and whose charts carry chartControls of their own.
 func (h *Handler) serveFilterOptions(w http.ResponseWriter, r *http.Request, rowControls []string, chartControls [][]byte, subject slog.Attr) {
-	claims, _ := auth.ClaimsFromContext(r.Context())
+	sc := readScope(r.Context())
 	lastDays := DefaultLastDays
 	if n := parseOverrides(r).lastDays; n > 0 {
 		lastDays = n
@@ -78,11 +80,16 @@ func (h *Handler) serveFilterOptions(w http.ResponseWriter, r *http.Request, row
 	}
 
 	out := make(map[string][]string, len(wanted))
+	var labelIDs []int64
 	for _, name := range wanted {
-		if !slices.Contains(filterableDims, name) {
+		if id, ok := metrics.ParseLabelDim(name); ok {
+			labelIDs = append(labelIDs, id)
+			continue // every label in the one query below
+		}
+		if !isDimControl(name) {
 			continue // date_range / unit / granularity carry fixed options
 		}
-		vals, err := dimensionOptions(r.Context(), h.pool, claims.TenantID, name, from, to)
+		vals, err := dimensionOptions(r.Context(), h.pool, sc, name, from, to)
 		if err != nil {
 			// One unavailable list must not blank the whole bar — that control
 			// falls back to an empty dropdown, the others still work.
@@ -90,6 +97,20 @@ func (h *Handler) serveFilterOptions(w http.ResponseWriter, r *http.Request, row
 			vals = []string{}
 		}
 		out[name] = vals
+	}
+	// A vendor reads no labels: they are the client's.
+	if len(labelIDs) > 0 && sc.VendorID == 0 {
+		byLabel, err := metrics.LabelOptions(r.Context(), h.pool, sc.TenantID, optionsMeasure, labelIDs, from, to, maxOptionsPerDimension)
+		if err != nil {
+			logging.Warn(r.Context(), err, "dashboard label options query failed", "dashboard-label-options-failed", subject)
+		}
+		for _, id := range labelIDs {
+			vals := byLabel[id]
+			if vals == nil {
+				vals = []string{}
+			}
+			out[metrics.LabelDimKey(id)] = vals
+		}
 	}
 	httputil.Data(w, out)
 }

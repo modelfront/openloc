@@ -42,14 +42,14 @@ function PageCards({ pages, routeBase }: { pages: DocPageMeta[]; routeBase: stri
 // Landing page for one section: the breadcrumb names it (no h1 — that is the
 // convention for a titled entity), then its intro and page cards.
 export function DocsSectionIndex({ section, routeBase }: { section: DocSection; routeBase: string }) {
-  const { label } = useDocsSet()
+  const { label, sectionSummaries } = useDocsSet()
   usePageTitle(section.title, label)
   return (
     <div className="max-w-3xl" data-testid="docs-section">
       <Breadcrumbs items={[{ label, to: routeBase || '/' }, { label: section.title }]} />
-      <p className="text-base text-gray-500 dark:text-gray-400">{section.summary}</p>
+      {sectionSummaries && <p className="text-base text-gray-500 dark:text-gray-400">{section.summary}</p>}
       {section.body && (
-        <Markdown variant="docs" className="mt-2">
+        <Markdown variant="docs" className={sectionSummaries ? 'mt-2' : undefined}>
           {section.body}
         </Markdown>
       )}
@@ -65,7 +65,7 @@ export const docsSectionId = (slug: string) => `docs-section-${slug}`
 
 // A set's root: every section the caller may see, with its pages.
 export function DocsHome({ tree, routeBase }: { tree: DocSection[]; routeBase: string }) {
-  const { homeHeader } = useDocsSet()
+  const { homeHeader, sectionSummaries } = useDocsSet()
   return (
     <div data-testid="docs-home">
       <PageHeader title={homeHeader.title} subtitle={homeHeader.subtitle} />
@@ -76,7 +76,7 @@ export function DocsHome({ tree, routeBase }: { tree: DocSection[]; routeBase: s
               <h2 id={docsSectionId(section.slug)} className="text-lg font-medium text-gray-900 dark:text-gray-100">
                 <Link to={`${routeBase}/${section.slug}`} className="hover:underline">{section.title}</Link>
               </h2>
-              <span className="text-sm text-gray-500 dark:text-gray-400">{section.summary}</span>
+              {sectionSummaries && <span className="text-sm text-gray-500 dark:text-gray-400">{section.summary}</span>}
             </div>
             <PageCards pages={section.pages} routeBase={routeBase} />
           </section>

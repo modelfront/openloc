@@ -1,10 +1,15 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"openloc/internal/tracker"
 )
 
 var knownRoles = map[string]bool{"owner": true, "admin": true, "project_manager": true, "linguist": true}
@@ -199,5 +204,101 @@ func TestReportPlaybookNeedsIssueReports(t *testing.T) {
 	}
 	if body, isErr := executeGetPlaybook(args, RunOptions{IssueReports: true}); isErr || !strings.Contains(body, "openloc_report_issue") {
 		t.Errorf("get_playbook = %q (err=%v)", body, isErr)
+	}
+}
+
+// The report playbook offers the support team's answer options as reply
+// buttons, with "Other", only while the buttons can hold them: the limits it
+// states are the ones suggest_replies enforces.
+func TestReportPlaybookAnswerOptionsFitTheReplyButtons(t *testing.T) {
+	body, isErr := executeGetPlaybook(json.RawMessage(`{"name":"report-an-issue"}`), RunOptions{IssueReports: true})
+	if isErr {
+		t.Fatal(body)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("at most %d options and none is longer than %d characters", maxReplies-1, maxReplyLen),
+		fmt.Sprintf("more than %d options, or an option is longer than %d characters", maxReplies-1, maxReplyLen),
+		"numbered list",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the playbook does not say %q", want)
+		}
+	}
+}
+
+// A playbook that tells the model to call a chat-layer tool works only where
+// that tool is offered: the report playbook's Skip button is suggest_replies,
+// its screenshot ask is ask_for_screenshot. Each playbook is checked in every
+// assistant it is offered in, the vendor org's included.
+func TestPlaybookToolsAreOffered(t *testing.T) {
+	named := regexp.MustCompile("`([a-z_]+)`")
+	// The check below sees only names isChatLayerTool knows, so the report
+	// playbook's chat tools are pinned by name: a renamed tool or a misspelled
+	// name in the playbook fails here instead of dropping out of the check.
+	var report string
+	for _, pb := range playbooks {
+		if pb.Name == "report-an-issue" {
+			report = pb.Body
+		}
+	}
+	for _, name := range []string{"suggest_replies", "ask_for_screenshot", "ask_to_repeat"} {
+		if !strings.Contains(report, "`"+name+"`") || !isChatLayerTool(name) {
+			t.Errorf("report-an-issue: %s is not named in the playbook, or is not a chat tool", name)
+		}
+	}
+	for _, vendor := range []bool{false, true} {
+		llm := &fakeLLM{turns: []*Turn{{Text: "ok", StopReason: "end_turn"}}}
+		opts := RunOptions{IssueReports: true, SavedTours: true, PagePath: "/projects", Vendor: vendor}
+		if _, err := Run(context.Background(), llm, newFakeSession(), SystemPrompt{Stable: "sys"}, nil, opts, func(Event) {}); err != nil {
+			t.Fatal(err)
+		}
+		offered := map[string]bool{}
+		for _, d := range llm.requests[0].Tools {
+			offered[d.Name] = true
+		}
+		for _, pb := range playbooks {
+			if !pb.offeredIn(true, vendor) {
+				continue
+			}
+			for _, m := range named.FindAllStringSubmatch(pb.Body, -1) {
+				if isChatLayerTool(m[1]) && !offered[m[1]] {
+					t.Errorf("%s (vendor=%v) names %s, which is not offered there", pb.Name, vendor, m[1])
+				}
+			}
+		}
+	}
+}
+
+// The priority and severity questions offer fixed replies, the form's labels,
+// and no "Skip": the report needs both. Each list fits the reply buttons.
+func TestReportPlaybookPriorityAndSeverityReplies(t *testing.T) {
+	body, isErr := executeGetPlaybook(json.RawMessage(`{"name":"report-an-issue"}`), RunOptions{IssueReports: true})
+	if isErr {
+		t.Fatal(body)
+	}
+	if !strings.Contains(body, `The priority and the severity are the exception: the report needs them, so their replies are fixed and have no "Skip".`) {
+		t.Error("the playbook does not exempt the priority and severity from the Skip reply")
+	}
+	for question, replies := range map[string][]string{
+		"priority": {"Low", "Medium", "High"},
+		"severity": {"Minor", "Major", "Critical", "Blocker"},
+	} {
+		quoted := make([]string, len(replies))
+		for i, r := range replies {
+			quoted[i] = fmt.Sprintf("%q", r)
+		}
+		want := fmt.Sprintf("Ask for the %s with exactly the replies %s.", question,
+			strings.Join(quoted[:len(quoted)-1], ", ")+", "+quoted[len(quoted)-1])
+		if !strings.Contains(body, want) {
+			t.Errorf("the playbook does not say %q", want)
+		}
+		if len(replies) > maxReplies {
+			t.Errorf("%s: %d replies, the buttons hold %d", question, len(replies), maxReplies)
+		}
+	}
+	for _, p := range []string{"low", "medium", "high"} {
+		if !strings.Contains(body, fmt.Sprintf("%q", tracker.PriorityLabel(p))) {
+			t.Errorf("priority %s: the reply is not the form's label %q", p, tracker.PriorityLabel(p))
+		}
 	}
 }

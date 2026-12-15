@@ -13,13 +13,13 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { LoadFailed } from '@/components/layout/LoadFailed'
-import { hoverActionClass } from '@/components/list/hover-action'
+import { listCardClass } from '@/components/list/list-row'
+import { rowButtonProps } from '@/components/list/row-button'
+import { RowDeleteAction } from '@/components/list/RowAction'
 import { EditableTitle } from '@/components/list/EditableTitle'
-import { Button } from '@/components/ui/button'
 import { CreateButton } from '@/components/ui/create-button'
-import { DeleteButton } from '@/components/ui/delete-button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Pencil } from 'lucide-react'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 import type { WorkflowStep } from '../../components/WorkflowStepsEditor'
 import { WorkflowStepChips } from '../../components/workflow/WorkflowStepChips'
 import { WorkflowEditDialog } from '../../components/workflow/WorkflowEditDialog'
@@ -100,44 +100,19 @@ export default function WorkflowList() {
           {workflows?.map(w => (
             <div
               key={w.id}
-              className="p-4 bg-card rounded-lg border border-gray-200 dark:border-gray-800 flex items-center justify-between group"
+              className={cn(listCardClass, 'flex cursor-pointer items-center justify-between')}
+              {...rowButtonProps(() => openEdit(w.id))}
               data-testid={`workflow-${w.id}`}
             >
               {/* flex column, not a plain block: the name only truncates while
-                  it is a flex item that may shrink. */}
-              <div className="flex min-w-0 flex-col">
+                  it is a flex item that may shrink. It fills the card, so the
+                  steps lay out against the card's width, not their own. */}
+              <div className="flex min-w-0 flex-1 flex-col">
                 <EditableTitle name={w.name} canEdit={false} className="font-medium text-gray-900 dark:text-gray-100" />
                 <WorkflowStepChips steps={w.steps} className="mt-2" />
               </div>
-              <div className="flex items-center gap-1">
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button variant="ghost" size="icon"
-                        aria-label="Edit"
-                        onClick={() => openEdit(w.id)}
-                        className={hoverActionClass('muted')}
-                        data-testid={`edit-workflow-${w.id}`}
-                      />
-                    }
-                  >
-                    <Pencil />
-                  </TooltipTrigger>
-                  <TooltipContent>Edit workflow</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <DeleteButton
-                        aria-label="Delete"
-                        onClick={() => setDeleteTarget({ id: w.id, name: w.name })}
-                        data-testid={`delete-workflow-${w.id}`}
-                      />
-                    }
-                  />
-                  <TooltipContent>Delete workflow</TooltipContent>
-                </Tooltip>
-              </div>
+              <RowDeleteAction label={`Delete ${w.name}`} onClick={() => setDeleteTarget({ id: w.id, name: w.name })}
+                testId={`delete-workflow-${w.id}`} />
             </div>
           ))}
           {workflows?.length === 0 && !libraryEmpty && (

@@ -20,12 +20,14 @@ export interface ListPage<T> {
  * `goToPage` leaves the scroll where it is: every page is about as tall, so
  * the page numbers stay under the pointer for the next click.
  */
-export function usePagedQuery<T>({ pageKey, queryKey, queryFn, pageSize = PAGE_SIZE }: {
+export function usePagedQuery<T>({ pageKey, queryKey, queryFn, pageSize = PAGE_SIZE, enabled = true }: {
   pageKey: string
   /** The cache key of one page; it carries the filters and the page number. */
   queryKey: (page: number) => QueryKey
   queryFn: (offset: number, limit: number) => Promise<ListPage<T>>
   pageSize?: number
+  /** False while the list is not on screen: nothing loads. */
+  enabled?: boolean
 }) {
   const [params] = useSearchParams()
   const page = Math.max(1, Number.parseInt(params.get(pageKey) ?? '', 10) || 1)
@@ -34,6 +36,7 @@ export function usePagedQuery<T>({ pageKey, queryKey, queryFn, pageSize = PAGE_S
     queryKey: queryKey(page),
     queryFn: () => queryFn((page - 1) * pageSize, pageSize),
     placeholderData: keepPreviousData,
+    enabled,
   })
   const rows = query.data?.data ?? []
   const total = query.data?.total

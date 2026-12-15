@@ -1,25 +1,24 @@
 import { type QueryClient } from '@tanstack/react-query'
 import type { Translation } from '../api/projects'
-import type { EditorRow } from '../api/editor'
+import { loadedVersion } from './segment-edit'
 import type { EditorIndexData, IndexRow } from './editor-index'
 import type { JobLeverage, LeverageBand } from '../api/analyses'
 import { advanceTranslationInCache } from './query-invalidation'
 import { queryKeys } from './query-keys'
 import { editorIdsHolding } from './editor-scope'
 
-// Band keys mirror the GetSavedAnalysisBands SQL CASE in
-// internal/analysis/queries.sql. Keep these in sync — if the SQL bands
-// ever change, the optimistic helper below will silently drift otherwise.
-type LeverageBandKey = 'tm_101' | 'tm_100' | 'tm_85_99' | 'tm_65_84' | 'new' | 'repetitions'
-
-function pickLeverageBand(origin: string | null | undefined, tmPct: number | null | undefined): LeverageBandKey {
-  if (origin === 'tm') {
-    if (tmPct === 101) return 'tm_101'
-    if (tmPct === 100) return 'tm_100'
-    if (tmPct != null && tmPct >= 85) return 'tm_85_99'
-    if (tmPct != null && tmPct >= 65) return 'tm_65_84'
+// The band a segment counts in mirrors the GetSavedAnalysisBands SQL CASE in
+// internal/analysis/queries.sql: 101, 100, the fuzzy band whose range holds
+// the match (the job's bands, from the cached leverage), else New. Keep the
+// two in sync, or the optimistic helper below drifts until the next poll.
+function pickLeverageBand(l: JobLeverage, origin: string | null | undefined, tmPct: number | null | undefined): LeverageBand {
+  if (origin === 'tm' && tmPct != null) {
+    if (tmPct === 101) return l.tm_101
+    if (tmPct === 100) return l.tm_100
+    const fuzzy = l.fuzzy.find(b => tmPct >= b.min && tmPct <= b.max)
+    if (fuzzy) return fuzzy
   }
-  return 'new'
+  return l.new
 }
 
 // extractOrigin pulls the string out of Translation.origin (sqlc wraps it
@@ -78,16 +77,24 @@ export function optimisticAdjustLeverage(
   charCount: number,
 ): void {
   if (!prior || !saved) return
-  const from = pickLeverageBand(prior.origin, prior.tmMatch)
-  const to = pickLeverageBand(saved.origin, saved.tmMatch)
-  if (from === to && prior.status === saved.status) return
 
   queryClient.setQueryData<JobLeverage>(queryKeys.job.leverage(jobId), old => {
     if (!old) return old
-    const next: JobLeverage = { ...old, [from]: { ...old[from] }, [to]: { ...old[to] } }
+    if (pickLeverageBand(old, prior.origin, prior.tmMatch) === pickLeverageBand(old, saved.origin, saved.tmMatch)
+      && prior.status === saved.status) return old
+    // A copy of every band, so the shifts below leave the cached object alone.
+    const next: JobLeverage = {
+      ...old,
+      tm_101: { ...old.tm_101 },
+      tm_100: { ...old.tm_100 },
+      fuzzy: old.fuzzy.map(b => ({ ...b })),
+      new: { ...old.new },
+    }
+    const from = pickLeverageBand(next, prior.origin, prior.tmMatch)
+    const to = pickLeverageBand(next, saved.origin, saved.tmMatch)
     const moveTotals = from !== to
-    shiftLeverage(next[from], prior.status, -1, moveTotals, wordCount, charCount)
-    shiftLeverage(next[to], saved.status, 1, moveTotals, wordCount, charCount)
+    shiftLeverage(from, prior.status, -1, moveTotals, wordCount, charCount)
+    shiftLeverage(to, saved.status, 1, moveTotals, wordCount, charCount)
     return next
   })
 }
@@ -241,12 +248,13 @@ function adjustLeverageForSiblings(
  * typing.
  */
 export function applyAcquiredRow(queryClient: QueryClient, jobId: number, row: Translation): void {
-  // The row sits in the job's own editor or in a multi-file editor holding it.
-  const current = editorIdsHolding(queryClient, jobId)
-    .flatMap(id => queryClient.getQueriesData<EditorRow[]>({ queryKey: queryKeys.job.editorRows(id) }))
-    .flatMap(([, rows]) => rows ?? [])
-    .find(r => r.translation?.id === row.id)?.translation
-  if (!current || !(Date.parse(row.updated_at ?? '') > Date.parse(current.updated_at ?? ''))) return
+  // The row sits in the job's own editor or in a multi-file editor holding
+  // it; each editor's newest copy must be older than the acquired row.
+  const loaded = editorIdsHolding(queryClient, jobId)
+    .map(id => loadedVersion(queryClient, id, row.id))
+    .filter((v): v is string => v !== undefined)
+  const at = Date.parse(row.updated_at ?? '')
+  if (loaded.length === 0 || !loaded.every(v => at > Date.parse(v))) return
   // The hold's own chokepoint into the row cache, like patchPropagatedSiblings.
   // eslint-disable-next-line no-restricted-syntax
   advanceTranslationInCache(queryClient, jobId, row)

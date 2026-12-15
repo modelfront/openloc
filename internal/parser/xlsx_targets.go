@@ -104,7 +104,7 @@ func layoutTargetColumns(l XLSXLayout, targetLang string) (map[string]int, error
 			if lang == "" || len(relatedLangs(cols, lang)) > 0 {
 				return nil, fmt.Errorf("sheet %q: %w", s.Name, err)
 			}
-			return nil, &ExportError{Msg: fmt.Sprintf("The file's Excel layout gives %s no column on sheet %q (target columns: %s). Upload the file again with a filter profile that maps %s to a column, or export as bilingual XLIFF.",
+			return nil, &ExportError{Msg: fmt.Sprintf("The file's Excel layout gives %s no column on sheet %q (target columns: %s). Upload the file again with a file configuration that maps %s to a column, or export as bilingual XLIFF.",
 				targetLang, s.Name, strings.Join(slices.Sorted(maps.Keys(cols)), ", "), targetLang)}
 		}
 		dest[s.Name] = col + 1
@@ -149,7 +149,7 @@ func (l XLSXLayout) CheckSeparateColumns(targetLangs []string) error {
 				if err != nil {
 					return fmt.Errorf("sheet %q: column %d: %w", sheet, col, err)
 				}
-				return &ExportError{Msg: fmt.Sprintf("%s and %s both go into column %s on sheet %q, so one would overwrite the other. Download them one at a time, or give each its own column in the filter profile.",
+				return &ExportError{Msg: fmt.Sprintf("%s and %s both go into column %s on sheet %q, so one would overwrite the other. Download them one at a time, or give each its own column in the file configuration.",
 					other, langcode.Normalize(lang), letter, sheet)}
 			}
 			owner[sheet][col] = langcode.Normalize(lang)

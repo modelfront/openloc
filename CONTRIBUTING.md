@@ -10,7 +10,7 @@ Docker with Docker Compose, and [sqlc](https://sqlc.dev) at the version named at
 the top of `internal/database/sqlcgen/db.go` (the gate checks the generated code).
 
 ```bash
-make dev          # Postgres, Redis, SeaweedFS, LibreTranslate, LanguageTool, parser sidecar
+make dev          # Postgres, Redis, Elasticsearch, SeaweedFS, LanguageTool, parser sidecar
 make migrate-up   # create the schema
 make seed         # demo data
 make fresh        # backend + frontend with live reload and the "Dev Login" button
@@ -105,6 +105,7 @@ What we expect from tests:
   `/debug` (`web/src/pages/DebugPage.tsx`) shows what exists; extend a component
   with a new variant rather than adding a near-duplicate.
 - Every colored label is a `Chip` (`@/components/ui/chip`).
+- Hover hints use the app's tooltip, never a native `title` attribute: `tooltip` on `Button` and `Chip`, `<Hint label=…>` (`@/components/ui/tooltip`) around anything else.
 - Pages wrap their content in `PageContainer`; sibling pages use `SubNav` tabs.
 - Mutations invalidate every query they can make stale.
 - Wrap `localStorage` access in `try/catch`. Never render raw HTML without
@@ -126,10 +127,13 @@ What we expect from tests:
 
 ## Pull requests
 
-Every pull request runs the same checks as `make ci-go ci-types ci-web ci-lint
-ci-images`: Go build and tests, the generated TypeScript types (run `make types`
-after changing a Go struct they mirror), frontend typecheck and tests, eslint
-(no errors or warnings) and the production images. The browser suites, `make ci-e2e` (e2e) and
+Every pull request runs the same checks as `make ci-go ci-types ci-web ci-web-build ci-lint
+ci-wordseg ci-images`: Go build and tests, the generated TypeScript types (run `make types`
+after changing a Go struct they mirror), frontend typecheck and tests, the production
+frontend build with source maps within the image build's Node heap (`ARG WEB_BUILD_HEAP_MB` in
+`dockerfiles/openloc.dockerfile`), eslint
+(no errors or warnings), the word segmenter's Rust unit tests and a rebuild of it
+compared byte for byte with the committed `internal/wordseg/wordseg.wasm`, and the production images. The browser suites, `make ci-e2e` (e2e) and
 `make ci-journeys` (journey tests), take most of an hour; a maintainer runs them
 when a change needs them, and you can run them locally. `make scan-secrets` (gitleaks) and
 `make scan-vulns` (known vulnerabilities in dependencies; accepted ones are
@@ -140,6 +144,10 @@ listed in `osv-scanner.toml`) are there to run locally.
   (or the full script for UI and pipeline changes) before opening it.
 - Run `make sqlc` / `make types` if you changed queries or shared types, and
   commit the generated files.
+- Run `make -C internal/wordseg` (needs Docker) if you changed the Rust source
+  in `internal/wordseg/rust/`, and commit `wordseg.wasm` and
+  `internal/wordseg/licenses/`; see
+  [docs/development.md](docs/development.md#word-segmenter-wordsegwasm).
 - Run `make check-licenses` if you added or updated a dependency; see
   [Dependency licenses](#dependency-licenses).
 - Update the docs in `docs/` when you change the behaviour they describe.
@@ -161,17 +169,20 @@ told from what it ships.
 
 `make check-licenses` (Docker) builds both production images, reads the
 `/app/THIRD_PARTY_NOTICES.md` each one writes during its build (the license
-texts of every Go module, production npm package and Python package it ships),
-and fails naming the packages whose license is not on that list. The
-maintainers' CI runs it on every change. There is nothing to regenerate or
-commit: the images write the notices from what they install.
+texts of every Go module, production npm package, Python package and Rust crate
+it ships), and fails naming the packages whose license is not on that list. The
+maintainers' CI runs it on every change. The images write the notices from
+what they install, so there is nothing to regenerate or commit, except for the
+Rust crates in the word segmenter: `make -C internal/wordseg` writes their
+records and texts to `internal/wordseg/licenses/` next to the wasm, and the
+images print them from there.
 
 When it fails on a package you added:
 
 1. Prefer another package with a permissive license.
 2. If there is none and a license review clears the package, add it to
-   `dependency-license-exceptions.toml`: the package as `<ecosystem>:<name>` (`go`, `npm`
-   or `py`, the name as the check prints it), the license label the check
+   `dependency-license-exceptions.toml`: the package as `<ecosystem>:<name>` (`go`, `npm`,
+   `py` or `rust`, the name as the check prints it), the license label the check
    printed, the reason, and an expiry date; from that day the check fails again.
    Say so in the pull request.
 3. If the license is permissive but the check cannot tell (no license file, an

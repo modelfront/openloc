@@ -45,11 +45,21 @@ type Ref struct {
 
 // Decision is a passed Check, to hand to Apply.
 type Decision struct {
-	verdict verdict
-	state   State
-	role    string
-	opts    Opts
-	found   bool
+	verdict   verdict
+	state     State
+	role      string
+	opts      Opts
+	found     bool
+	partActor *int64
+}
+
+// PartLimited reports whether the caller writes only inside their own parts
+// or filtered view tasks: the job's task in progress is shared and the caller
+// is not a manager. A write over the whole job refuses such a caller
+// (ErrSplitWholeFile); a write of chosen rows leaves the others alone
+// (translation_outside_part).
+func (d Decision) PartLimited() bool {
+	return d.found && d.state.ActiveSplit && d.partActor != nil
 }
 
 // JobID is the job the edit lands on, 0 when the edit has no job.
@@ -120,7 +130,7 @@ func (g *Guard) Check(ctx context.Context, tenantID int64, ref Ref, opts Opts) (
 	if lerr != nil {
 		return Decision{}, lerr
 	}
-	return Decision{verdict: v, state: st, role: role, opts: opts, found: true}, nil
+	return Decision{verdict: v, state: st, role: role, opts: opts, found: true, partActor: auth.PartActor(ctx)}, nil
 }
 
 // Apply carries out a Decision: nothing for an allowed edit, the reopen
@@ -151,7 +161,7 @@ func (g *Guard) AfterCommit(ctx context.Context, tenantID int64, res Result) {
 		return
 	}
 	if res.jobReopened {
-		project.Reevaluate(ctx, g.q, tenantID, res.projectID)
+		project.Reevaluate(ctx, g.pool, tenantID, res.projectID)
 	}
 	logging.Info(ctx, "task reopened by edit", "task-reopened-by-edit",
 		logging.JobID(res.JobID), logging.WorkflowStep(res.stepName))
@@ -223,6 +233,24 @@ func (g *Guard) reopenInTx(ctx context.Context, txq *db.Queries, tenantID int64,
 	if err := txq.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: jobID, CurrentStepID: &st.LastCompletedID}); err != nil {
 		return Result{}, fmt.Errorf("set current task: %w", err)
 	}
+	// A task joined in a filtered view is worked through the view's tasks:
+	// those holding the job's segments reopen with it, and it never gets an
+	// assignee of its own.
+	inView, err := txq.IsTaskInView(ctx, st.LastCompletedID)
+	if err != nil {
+		return Result{}, fmt.Errorf("check view: %w", err)
+	}
+	if inView {
+		if err := txq.ReopenTaskViewTasksOfJob(ctx, jobID); err != nil {
+			return Result{}, fmt.Errorf("reopen view tasks: %w", err)
+		}
+	}
+	if d.role == auth.RoleCustomer && !inView {
+		userID := auth.UserIDFromContext(ctx)
+		if err := txq.ClaimReopenedTask(ctx, db.ClaimReopenedTaskParams{ID: st.LastCompletedID, UserID: &userID}); err != nil {
+			return Result{}, fmt.Errorf("assign reopened task: %w", err)
+		}
+	}
 	if err := stepround.Open(ctx, txq, jobID, st.LastCompletedID, stepround.Restore); err != nil {
 		return Result{}, err
 	}
@@ -254,7 +282,7 @@ func (g *Guard) reopenInTx(ctx context.Context, txq *db.Queries, tenantID int64,
 func readState(ctx context.Context, q db.Querier, tenantID int64, ref Ref) (State, error) {
 	if ref.TranslationID != 0 {
 		r, err := q.GetTaskEditStateForTranslation(ctx, db.GetTaskEditStateForTranslationParams{
-			TranslationID: ref.TranslationID, TenantID: tenantID,
+			TranslationID: ref.TranslationID, TenantID: tenantID, PartActor: auth.PartActor(ctx),
 		})
 		if err != nil {
 			return State{}, err
@@ -291,4 +319,23 @@ func (g *Guard) CheckJobs(ctx context.Context, tenantID int64, jobIDs []int64, o
 		out[r.JobID] = lerr
 	}
 	return out, nil
+}
+
+// CheckPart refuses the caller in ctx a write to one translation outside
+// their open parts of a task split into parts (ErrOutsidePart), for a write
+// that needs no other task check: unlocking a segment. The translation must
+// come from a tenant-scoped lookup.
+func CheckPart(ctx context.Context, q db.Querier, translationID int64) error {
+	actor := auth.PartActor(ctx)
+	if actor == nil {
+		return nil
+	}
+	outside, err := q.TranslationOutsidePart(ctx, db.TranslationOutsidePartParams{TranslationID: translationID, PartActor: actor})
+	if err != nil {
+		return fmt.Errorf("check part: %w", err)
+	}
+	if outside {
+		return ErrOutsidePart
+	}
+	return nil
 }

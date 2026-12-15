@@ -18,16 +18,16 @@ func (s *Service) ClearSegments(ctx context.Context, job db.Job, ids []int64) (s
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
-	if err := s.preflightClearJob(ctx, job); err != nil {
+	if err := s.preflightClearJob(ctx, job, false); err != nil {
 		return segmentbulk.Result{}, err
 	}
 	userID := auth.UserIDFromContext(ctx)
-	rows, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
+	rows, writable, err := segmentbulk.JobRows(ctx, s.queries, job, userID, ids)
 	if err != nil {
 		return segmentbulk.Result{}, err
 	}
-	free := make([]int64, 0, len(ids))
-	for _, id := range ids {
+	free := make([]int64, 0, len(writable))
+	for _, id := range writable {
 		if !rows[id].HeldByOther {
 			free = append(free, id)
 		}
@@ -42,7 +42,7 @@ func (s *Service) ClearSegments(ctx context.Context, job db.Job, ids []int64) (s
 			return segmentbulk.Held
 		case r.Locked:
 			return segmentbulk.Locked
-		case r.ActiveText == nil:
+		case segmentbulk.IsEmpty(r):
 			return segmentbulk.Empty
 		default:
 			// Locked or emptied between the read and the write.

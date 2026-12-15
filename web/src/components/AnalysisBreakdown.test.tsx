@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import type { JobAnalysis } from '../api/analyses'
-import AnalysisBreakdown, { FILE_COLUMN_DEFAULT, NUMBER_COLUMN_MIN, NUMBER_COLUMNS } from './AnalysisBreakdown'
+import { expectTooltip } from '@/test/tooltip'
+import AnalysisBreakdown, { FILE_COLUMN_DEFAULT, NUMBER_COLUMN_MIN } from './AnalysisBreakdown'
 
 // Counts how often a file name renders, to tell a resize from a re-render of
 // the rows.
@@ -19,8 +20,15 @@ vi.mock('@/components/list/EditableTitle', async importOriginal => {
 
 const LONG = `${'quarterly-report-final-version'.repeat(4)}.docx`
 
+const FUZZY = [
+  { min: 85, max: 99, segments: 0, words: 0, characters: 0, segments_auto_approved: 0, words_auto_approved: 0, characters_auto_approved: 0 },
+  { min: 65, max: 84, segments: 0, words: 0, characters: 0, segments_auto_approved: 0, words_auto_approved: 0, characters_auto_approved: 0 },
+]
+// Repetitions, New, the two fuzzy bands, 100%, 101% and Total.
+const NUMBER_COLUMNS = 7
+
 const row = (id: number, name: string, lang = 'de'): JobAnalysis =>
-  ({ id, job_id: id, job_name_snapshot: name, target_language: lang, new_words: 100 }) as unknown as JobAnalysis
+  ({ id, job_id: id, job_name_snapshot: name, target_language: lang, new_words: 100, fuzzy_bands: FUZZY }) as unknown as JobAnalysis
 
 const table = () => screen.getAllByRole('table')[0]
 const handle = () => screen.getAllByRole('separator', { name: 'Resize file column' })[0]
@@ -34,10 +42,10 @@ describe('AnalysisBreakdown file column', () => {
     expect(screen.getByRole('heading', { name: /en → fr/i })).toBeInTheDocument()
   })
 
-  it('the file column shows it can be resized: a visible grip on its edge, with a hint', () => {
+  it('the file column shows it can be resized: a visible grip on its edge, with a hint', async () => {
     render(<AnalysisBreakdown rows={[row(1, 'a.txt')]} metric="words" sourceLanguage="en" />)
     expect(handle().querySelector('svg')).not.toBeNull()
-    expect(handle()).toHaveAttribute('title', 'Drag to resize, double-click to reset')
+    await expectTooltip(handle(), 'Drag to resize, double-click to reset')
   })
 
   it('starts narrow enough to fit: the table needs no more than the default file width plus the number columns', () => {

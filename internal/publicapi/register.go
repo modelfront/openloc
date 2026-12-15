@@ -4,6 +4,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"openloc/internal/auth"
+	"openloc/internal/projectarchive"
 )
 
 // Register mounts the v1 routes on r, which the caller has already placed
@@ -12,24 +13,36 @@ func Register(r chi.Router, h Handlers) {
 	r.Get("/openapi.json", h.Spec.ServeHTTP)
 
 	r.Route("/projects", func(r chi.Router) {
-		r.Use(auth.RequireManager())
-		r.Get("/", h.listProjects)
-		r.Post("/", h.createProject)
+		// A customer reads their own portal requests, as in the app.
+		customerReads := auth.RequireManagerOrCustomer(h.Queries)
+		r.With(customerReads).Get("/", h.listProjects)
+		r.With(auth.RequireManager()).Post("/", h.createProject)
 		r.Route("/{projectID}", func(r chi.Router) {
-			r.Get("/", h.getProject)
-			r.Patch("/", h.updateProject)
-			// Owner/admin, or a manager on a draft — the handler checks.
-			r.Delete("/", h.Projects.HandleDelete)
-			r.Get("/jobs", h.listProjectJobs)
-			r.Get("/labels", h.listProjectLabels)
-			r.Put("/labels", h.setProjectLabels)
-			r.Get("/files", h.listFiles)
-			r.Post("/files", h.uploadFile)
-			r.Route("/files/{fileID}", func(r chi.Router) {
-				r.Use(h.requireFileInProject)
-				r.Get("/", h.getFile)
+			r.With(customerReads).Get("/", h.getProject)
+			r.With(customerReads).Get("/jobs", h.listProjectJobs)
+			r.Group(func(r chi.Router) {
+				r.Use(auth.RequireManager())
 				// Owner/admin, or a manager on a draft — the handler checks.
-				r.Delete("/", h.Files.HandleDelete)
+				r.Delete("/", h.Projects.HandleDelete)
+				r.Post("/archive", h.archiveProject)
+				r.Post("/unarchive", h.unarchiveProject)
+				r.Get("/labels", h.listProjectLabels)
+				r.Get("/files", h.listFiles)
+				r.Get("/views", h.listFilteredViews)
+				// Every other write to a project is refused while it is archived.
+				r.Group(func(r chi.Router) {
+					r.Use(projectarchive.RefuseWrites(h.Queries, projectarchive.ByProject("projectID")))
+					r.Post("/views", h.Workflow.HandleCreateView)
+					r.Patch("/", h.updateProject)
+					r.Put("/labels", h.setProjectLabels)
+					r.Post("/files", h.uploadFile)
+					r.Route("/files/{fileID}", func(r chi.Router) {
+						r.Use(h.requireFileInProject)
+						r.Get("/", h.getFile)
+						// Owner/admin, or a manager on a draft — the handler checks.
+						r.Delete("/", h.Files.HandleDelete)
+					})
+				})
 			})
 		})
 	})
@@ -39,7 +52,24 @@ func Register(r chi.Router, h Handlers) {
 	r.Route("/files/{fileID}", func(r chi.Router) {
 		r.Use(auth.RequireFileOwnership(h.Queries))
 		r.Use(auth.RequireLinguistFileAccess(h.Queries))
+		r.Use(projectarchive.RefuseWrites(h.Queries, projectarchive.ByFile("fileID")))
 		r.Get("/source", h.Files.HandleDownloadSource)
+		r.With(auth.RequireManager()).Post("/save-to-tm", h.Jobs.HandleSaveFileToTM)
+	})
+
+	// Not under /projects: a filtered view task's linguist reads the view and
+	// completes their task, and never reaches the project routes. The
+	// service narrows both to the view's linguists and managers.
+	r.Route("/views/{viewID}", func(r chi.Router) {
+		r.Use(projectarchive.RefuseWrites(h.Queries, projectarchive.ByView("viewID")))
+		r.Get("/", h.Workflow.HandleGetView)
+		r.Post("/tasks/{taskID}/complete", h.Workflow.HandleCompleteViewTask)
+		r.Group(func(r chi.Router) {
+			r.Use(auth.RequireManager())
+			r.Post("/rollback", h.Workflow.HandleCancelView) // the path is the API's name for a cancel
+			r.Patch("/tasks/{taskID}", h.Workflow.HandleUpdateViewTask)
+			r.Post("/tasks/{taskID}/reopen", h.Workflow.HandleReopenViewTask)
+		})
 	})
 
 	r.Route("/tms", func(r chi.Router) {
@@ -119,8 +149,12 @@ func Register(r chi.Router, h Handlers) {
 			r.Use(auth.RequireRole("owner", "admin"))
 			r.Patch("/{userID}", h.changeMemberRole)
 			r.Delete("/{userID}", h.removeMember)
+			r.Put("/{userID}/limits", h.Auth.HandleSetMemberLimits)
 		})
 	})
+
+	r.With(auth.RequireRole("owner", "admin")).Put("/vendor-orgs/{vendorID}/limits", h.Auth.HandleSetVendorLimits)
+	r.With(auth.RequireManager()).Get("/assign-candidates", h.Workflow.HandleAssignCandidates)
 
 	r.Route("/invites", func(r chi.Router) {
 		r.Use(auth.RequireManager())
@@ -173,6 +207,7 @@ func Register(r chi.Router, h Handlers) {
 	r.Route("/jobs/{jobID}", func(r chi.Router) {
 		r.Use(auth.RequireJobOwnership(h.Queries))
 		r.Use(auth.RequireLinguistJobAccess(h.Queries))
+		r.Use(projectarchive.RefuseWrites(h.Queries, projectarchive.ByJob("jobID")))
 		r.Get("/", h.getJob)
 		r.Get("/export", h.Jobs.HandleExport)
 		r.Get("/segments", h.listSegments)
@@ -185,11 +220,15 @@ func Register(r chi.Router, h Handlers) {
 			r.Get("/comments", h.listComments)
 			r.Post("/comments", h.addComment)
 			r.Delete("/comments/{commentID}", h.deleteComment)
+			r.Post("/comments/{commentID}/resolve", h.resolveComment)
+			r.Post("/comments/{commentID}/reopen", h.reopenComment)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireManager())
 			r.Delete("/", h.Jobs.HandleDeleteJob)
 			r.Post("/assign", h.assignJob)
+			r.Post("/vendor-deadline", h.answerVendorDeadline)
+			r.Post("/save-to-tm", h.Jobs.HandleSaveJobToTM)
 		})
 	})
 }

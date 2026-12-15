@@ -28,6 +28,7 @@ func TestSPATokenPathNeverRecorded(t *testing.T) {
 	}{
 		{"invite page load", "GET", "/invite/" + token, logging.KeyURLPath, "/invite/" + errtrack.Redacted},
 		{"password reset page load", "GET", "/reset-password/" + token, logging.KeyURLPath, "/reset-password/" + errtrack.Redacted},
+		{"email change confirm page load", "GET", "/confirm-email/" + token, logging.KeyURLPath, "/confirm-email/" + errtrack.Redacted},
 		{"link scanner HEAD", "HEAD", "/invite/" + token, logging.KeyRoute, "/invite/" + errtrack.Redacted},
 		{"chart share page load", "GET", "/shared/charts/" + token, logging.KeyURLPath, "/shared/charts/" + errtrack.Redacted},
 		{"chart share API", "GET", "/api/shared/charts/" + token + "/data", logging.KeyURLPath, "/api/shared/charts/" + errtrack.Redacted + "/data"},

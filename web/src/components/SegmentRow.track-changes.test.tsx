@@ -16,7 +16,7 @@ import { HIGHLIGHT_TINT, SEARCH_HIT_TINT } from '../lib/text-highlight'
 import { markTexts } from '../test/text-marks'
 
 const segment: Segment = {
-  id: 1, file_id: 11, source_text: 'Report received', segment_key: null, position: 0, word_count: 2,
+  id: 1, file_id: 11, source_text: 'Report received', segment_key: null, context: '', string_id: '', notes: [], file_notes: [], max_length: null, position: 0, word_count: 2,
 }
 const translation: Translation = {
   id: 99, segment_id: 1, target_language: 'es', status: 'needs_review', tm_match_percent: null,

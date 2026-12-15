@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { createPortal } from 'react-dom'
 import userEvent from '@testing-library/user-event'
 import { Search } from 'lucide-react'
 import { Input } from './input'
@@ -159,8 +160,8 @@ describe('Input', () => {
   })
 
   it('clears without firing onBlur, so a commit-on-blur field never saves the old value', async () => {
-    // The X swallows mousedown for exactly this: SegmentFilterBar, the project
-    // domain and the TM profile description all commit on blur, and a blur
+    // The X swallows mousedown for exactly this: the CAT editor's Find field,
+    // the project domain and the TM profile description all commit on blur, and a blur
     // landing before the clear would save the text the user just discarded.
     const user = userEvent.setup()
     const onBlur = vi.fn()
@@ -205,6 +206,15 @@ describe('Input', () => {
 
     await user.click(screen.getByRole('textbox').closest('[data-slot="input"]')!)
     expect(screen.getByRole('textbox')).toHaveFocus()
+  })
+
+  it('leaves a mouse-down in a popup an action portals out of the box alone', () => {
+    // React bubbles the popup's events to the box although the popup is not
+    // inside it on the page: selecting text there must not move the focus.
+    render(<Input data-testid="f" action={createPortal(<p data-testid="popup">legal|medical</p>, document.body)} />)
+    const down = fireEvent.mouseDown(screen.getByTestId('popup'))
+    expect(down).toBe(true) // not prevented: the selection can start
+    expect(screen.getByTestId('f')).not.toHaveFocus()
   })
 
   it('leaves a static action clickable as part of the field', async () => {

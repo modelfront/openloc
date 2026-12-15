@@ -139,10 +139,15 @@ func (h *ScheduledHandler) runDeadlineCheck(ctx context.Context, tenantID *int64
 			continue
 		}
 
-		// tenant_id comes straight from the JOIN — no extra round-trip.
+		// tenant_id comes straight from the JOIN — no extra round-trip. A
+		// task with a vendor reminds its person in the vendor's bell.
+		noticeTenant := r.TenantID
+		if r.VendorTenantID != nil {
+			noticeTenant = *r.VendorTenantID
+		}
 		event := Event{
 			Type:        EventDeadline,
-			TenantID:    r.TenantID,
+			TenantID:    noticeTenant,
 			RecipientID: *r.AssignedTo,
 			ActorID:     0, // system-fired, no human actor
 			JobID:       r.JobID,
@@ -164,7 +169,16 @@ func (h *ScheduledHandler) runDeadlineCheck(ctx context.Context, tenantID *int64
 		dispatched++
 	}
 
-	// Record observability state so /health/scheduler can answer "has the
+	sent, err := h.remindVendorManagers(ctx, tenantID)
+	dispatched += sent
+	if err != nil {
+		// The job reminders above went out; the run as a whole failed, so
+		// asynq retries it (dedup keeps those reminders single) and
+		// /health/scheduler does not count it as a run.
+		return dispatched, err
+	}
+
+	// Record observability state so /health/scheduler can answer "has the"
 	// cron been firing?" Updated even when dispatched=0 (a successful run
 	// that found nothing to send is still a successful run).
 	h.obsMu.Lock()
@@ -173,6 +187,36 @@ func (h *ScheduledHandler) runDeadlineCheck(ctx context.Context, tenantID *int64
 	h.obsMu.Unlock()
 
 	return dispatched, nil
+}
+
+// remindVendorManagers tells each vendor's managers, once per client project,
+// how many of their open tasks the client wants within 24 hours. A vendor's
+// person works to the vendor's own date; its managers answer for the
+// client's. The cron scans every vendor org; the manual run of one client's
+// owner sends none, since the reminder goes to another org.
+func (h *ScheduledHandler) remindVendorManagers(ctx context.Context, tenantID *int64) (int, error) {
+	if tenantID != nil {
+		return 0, nil
+	}
+	rows, err := h.queries.ListVendorTasksDueSoon(ctx)
+	if err != nil {
+		logging.Error(ctx, err, "vendor deadline lookup failed", "notification-vendor-deadline-lookup-failed")
+		return 0, err
+	}
+	sent := 0
+	for _, r := range rows {
+		err := h.service.Send(ctx, Event{
+			Type: EventVendorDueSoon, TenantID: r.VendorTenantID, RecipientID: r.UserID,
+			ProjectID: r.ProjectID, ProjectName: r.ProjectName, ClientOrgName: r.ClientName,
+			TaskCount: int(r.TaskCount), DeadlineAt: r.Deadline.Time,
+		})
+		if err != nil {
+			logging.Warn(ctx, err, "vendor deadline notification not sent", "notification-vendor-deadline-send-failed", logging.TenantID(r.VendorTenantID))
+			continue
+		}
+		sent++
+	}
+	return sent, nil
 }
 
 // HandleDeadlineCheck is the asynq adapter — wraps RunDeadlineCheck in the

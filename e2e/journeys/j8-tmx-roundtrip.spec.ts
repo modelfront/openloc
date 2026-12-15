@@ -3,7 +3,7 @@
  *
  * Core purpose: TMX metadata (tuid, creationdate, creationid, changedate,
  * changeid) survives import → export. Multiple translations per source
- * preserved. UTF-16 encoded TMX imports without mojibake.
+ * preserved when imported with Keep both. UTF-16 encoded TMX imports without mojibake.
  *
  * NOT NEGOTIABLE: metadata fidelity is the whole point. If assertions
  * just check "export succeeded" without parsing the XML, this test is
@@ -66,7 +66,7 @@ test.describe.serial("J8 — TMX Round-Trip", () => {
 
   test("2: import metadata TMX — 4 TU entries (2 share same source)", async ({ page }) => {
     await login(page);
-    await importTMXViaAPI(page, tmId, metadataTMX, "metadata.tmx");
+    await importTMXViaAPI(page, tmId, metadataTMX, "metadata.tmx", "both");
 
     // Poll until the import is complete.
     await waitForLastImport(page, tmId);

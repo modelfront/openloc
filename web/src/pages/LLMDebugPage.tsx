@@ -8,11 +8,11 @@ import { useLLMDebugLog } from '@/hooks/useLLMDebugLog'
 import { LLMCallRow } from '@/components/debug/LLMCallRow'
 import { KIND_FILTERS, matchesKindFilter, type KindFilter } from '@/components/debug/format'
 
-// /debug/llm — dev-only live viewer of every outbound AI provider call
-// (OpenAI/Claude MT + QE+APE, extension calls): the assembled
-// prompts, literal request/response bodies, latency, status and pipeline
-// context. Hidden (not in nav), like /debug. Backed by the backend's
-// in-memory ring — nothing persists, keys are redacted at capture time.
+// /platform/logs — live viewer of every organization's integration requests
+// to external services (MT, QE, APE, extension calls): the assembled prompts, literal
+// request/response bodies, latency, status and pipeline context. Platform
+// owners only (any user on a dev server). Each org sees its own calls on
+// /logs and the AI and MT Logs tabs. Keys are redacted at capture time.
 
 export default function LLMDebugPage() {
   const { entries, paused, setPaused, clear, unavailable } = useLLMDebugLog()
@@ -26,7 +26,8 @@ export default function LLMDebugPage() {
   return (
     <PageContainer width="default">
       <PageHeader
-        title="LLM debug"
+        title="Logs"
+        subtitle="Requests sent by integrations of every organization to external services"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => setPaused(!paused)} disabled={unavailable !== null}>

@@ -260,12 +260,62 @@ func TestIntegrationMCPInsightsChangeMemberRole(t *testing.T) {
 	if got := membershipRole(t, f, f.ownerA.ID, f.tenantA.ID); got != "owner" {
 		t.Errorf("owner's role is now %q", got)
 	}
+	// Their own role kept as it is drops only an extra role: the preview says
+	// so, as the change itself does.
+	if _, err := f.pool.Exec(testutil.Ctx(), `UPDATE memberships SET extra_roles = '{linguist}' WHERE tenant_id = $1 AND user_id = $2`, f.tenantA.ID, f.ownerA.ID); err != nil {
+		t.Fatal(err)
+	}
+	var own guardedOut
+	if isErr, text := callTool(t, owner, "openloc_change_member_role", map[string]any{"user_id": f.ownerA.ID, "role": "owner"}, &own); isErr {
+		t.Fatalf("own role kept, preview: %s", text)
+	}
+	if !strings.Contains(own.Preview.Summary, "Keep your role owner") {
+		t.Errorf("own role kept, preview summary = %q", own.Preview.Summary)
+	}
+	if isErr, text := confirmedCall(t, owner, "openloc_change_member_role", map[string]any{"user_id": f.ownerA.ID, "role": "owner"}, nil); isErr {
+		t.Fatalf("own role kept, confirm: %s", text)
+	}
+	var extras []string
+	if err := f.pool.QueryRow(testutil.Ctx(), `SELECT extra_roles FROM memberships WHERE tenant_id = $1 AND user_id = $2`, f.tenantA.ID, f.ownerA.ID).Scan(&extras); err != nil {
+		t.Fatal(err)
+	}
+	if got := membershipRole(t, f, f.ownerA.ID, f.tenantA.ID); got != "owner" || len(extras) != 0 {
+		t.Errorf("after own role kept: %q %v, want owner with no extra role", got, extras)
+	}
 
 	// A member of another org is opaque not-found, whatever the role says.
 	if isErr, text := callTool(t, owner, "openloc_change_member_role", map[string]any{"user_id": f.ownerB.ID, "role": "bogus"}, nil); !isErr {
 		t.Fatal("changed a foreign member")
 	} else {
 		assertOpaqueNotFound(t, text)
+	}
+}
+
+// The role-change and remove previews name a member stored as "requester" as
+// a customer.
+func TestIntegrationMCPInsightsPreviewsNameCustomerRole(t *testing.T) {
+	f := newFixture(t)
+	customer := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, "portal-preview@test.com", "pass", "requester")
+	owner := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"openloc_change_member_role", map[string]any{"user_id": customer.ID, "role": "linguist"}, "from customer to linguist"},
+		{"openloc_remove_member", map[string]any{"user_id": customer.ID}, "(customer)"},
+	} {
+		var g guardedOut
+		if isErr, text := callTool(t, owner, tc.tool, tc.args, &g); isErr {
+			t.Fatalf("%s preview: %s", tc.tool, text)
+		}
+		if !strings.Contains(g.Preview.Summary, tc.want) {
+			t.Errorf("%s preview summary = %q, want %q in it", tc.tool, g.Preview.Summary, tc.want)
+		}
+	}
+	if got := membershipRole(t, f, customer.ID, f.tenantA.ID); got != "requester" {
+		t.Fatalf("a preview changed the stored role to %q", got)
 	}
 }
 

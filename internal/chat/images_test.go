@@ -101,11 +101,11 @@ func TestRunRetriesARefusedImageWithTheMarker(t *testing.T) {
 	}
 }
 
-// A pause tool the model calls where it is not offered shows no button.
-func TestRunPauseToolRefusedOnSupportPage(t *testing.T) {
+// The recording ask is refused on a support page and shows no button.
+func TestRunRecordingAskRefusedOnSupportPage(t *testing.T) {
 	llm := &fakeLLM{turns: []*Turn{
 		{StopReason: StopToolUse, ToolCalls: []ToolCall{
-			{ID: "a", Name: screenshotToolName, Args: json.RawMessage(`{"reason":"So the team sees it."}`)},
+			{ID: "a", Name: repeatToolName, Args: json.RawMessage(`{"reason":"So the team sees it."}`)},
 		}},
 		{Text: "I can't take one here.", StopReason: "end_turn"},
 	}}
@@ -203,8 +203,8 @@ func TestPauseToolsNeedIssueReports(t *testing.T) {
 		}
 	}
 	for _, path := range pages.Support {
-		if got := names(RunOptions{IssueReports: true, PagePath: path}); len(got) != 0 {
-			t.Errorf("offered on %s: %v", path, got)
+		if got := names(RunOptions{IssueReports: true, PagePath: path}); len(got) != 1 || got[0] != screenshotToolName {
+			t.Errorf("pause tools on %s = %v, want the screenshot ask alone", path, got)
 		}
 	}
 	for _, args := range []string{`{"reason":""}`, `{"reason":"` + strings.Repeat("x", maxPauseReason+1) + `"}`, `{`} {

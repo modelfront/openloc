@@ -9,9 +9,11 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"openloc/internal/emaillayout"
@@ -31,10 +33,22 @@ const (
 	TLSModeNone = "none"
 )
 
-// sendTimeout caps one delivery: dial, TLS, login and DATA together. Emails go
-// out inside the HTTP request that triggers them, so a server that stops
-// answering must not hold the request open.
+// sendTimeout caps one delivery: every attempt with its dial, TLS, login and
+// DATA, and the waits between attempts. Emails go out inside the HTTP request
+// that triggers them, so a server that stops answering must not hold the
+// request open.
 const sendTimeout = 30 * time.Second
+
+// A server that answers 4xx (Gmail's "421 Try again later") is asked again, up
+// to sendAttempts times in all, waiting retryWait, then twice as long. After a
+// delivery that used every attempt, the sender tries each email once for
+// backoffPeriod, so a server that refuses everything does not make a loop of
+// sends wait and reconnect three times per email.
+const (
+	sendAttempts  = 3
+	retryWait     = 2 * time.Second
+	backoffPeriod = time.Minute
+)
 
 // SMTPConfig is a generic SMTP server the deployment sends email through.
 type SMTPConfig struct {
@@ -57,11 +71,13 @@ type SMTPSender struct {
 
 // smtpServer is where a sender connects and how it secures the connection.
 type smtpServer struct {
-	host    string
-	port    int
-	tls     string
-	rootCAs *x509.CertPool // nil = the system roots
-	timeout time.Duration  // 0 = sendTimeout
+	host      string
+	port      int
+	tls       string
+	rootCAs   *x509.CertPool // nil = the system roots
+	timeout   time.Duration  // 0 = sendTimeout
+	retryWait time.Duration  // 0 = retryWait
+	backoff   *serverBackoff // shared by every send of one sender; nil = none
 }
 
 func (s smtpServer) addr() string {
@@ -103,7 +119,7 @@ func NewSMTPSender(cfg SMTPConfig) (*SMTPSender, error) {
 		return nil, errors.New("smtp: SMTP_TLS=none would send the password unencrypted; use starttls or tls, or a relay that needs no login")
 	}
 	return &SMTPSender{
-		server:   smtpServer{host: host, port: cfg.Port, tls: mode},
+		server:   smtpServer{host: host, port: cfg.Port, tls: mode, backoff: &serverBackoff{}},
 		username: cfg.Username,
 		password: cfg.Password,
 		from:     from,
@@ -135,17 +151,64 @@ func (s *SMTPSender) SendEmail(ctx context.Context, to, subject string, body ema
 	return deliver(ctx, s.server, auth, "smtp", s.from, to, msg)
 }
 
-// deliver sends one message: connect, secure the connection as srv.tls says,
-// log in when auth is set, then MAIL / RCPT / DATA. prefix names the sender in
-// errors.
+// deliver sends one message, within srv.limit() or the context's deadline,
+// whichever comes first. prefix names the sender in errors.
 //
 // Only the context's deadline applies, not its cancellation: an email whose
 // request the browser abandoned still goes out.
+//
+// A 4xx answer means the server did not take the message and asks to be asked
+// again later, so deliver tries up to sendAttempts times while the deadline
+// leaves room for the wait. A 5xx answer or a lost connection is not retried:
+// after DATA it could send the email twice.
 func deliver(ctx context.Context, srv smtpServer, auth smtp.Auth, prefix, from, to string, msg []byte) error {
 	deadline := time.Now().Add(srv.limit())
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
+	wait := srv.retryWait
+	if wait <= 0 {
+		wait = retryWait
+	}
+	attempts := sendAttempts
+	if srv.backoff.active() {
+		attempts = 1
+	}
+	for attempt := 1; ; attempt++ {
+		err := deliverOnce(ctx, srv, auth, prefix, from, to, msg, deadline)
+		if err == nil {
+			srv.backoff.clear()
+			return nil
+		}
+		if !isTemporary(err) {
+			return err
+		}
+		if attempt >= attempts {
+			var mailbox recipientError
+			if !errors.As(err, &mailbox) {
+				srv.backoff.start()
+			}
+			return err
+		}
+		if time.Now().Add(wait).After(deadline) {
+			return err
+		}
+		logging.Warn(ctx, err, "email refused for now, trying again", "email-send-retry",
+			logging.Label("email_sender", prefix))
+		time.Sleep(wait)
+		wait *= 2
+	}
+}
+
+// isTemporary reports whether the server answered with a 4xx code.
+func isTemporary(err error) bool {
+	var reply *textproto.Error
+	return errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 500
+}
+
+// deliverOnce makes one attempt: connect, secure the connection as srv.tls
+// says, log in when auth is set, then MAIL / RCPT / DATA.
+func deliverOnce(ctx context.Context, srv smtpServer, auth smtp.Auth, prefix, from, to string, msg []byte, deadline time.Time) error {
 	dialer := net.Dialer{Deadline: deadline}
 	conn, err := dialer.Dial("tcp", srv.addr())
 	if err != nil {
@@ -191,7 +254,12 @@ func deliver(ctx context.Context, srv smtpServer, auth smtp.Auth, prefix, from, 
 	// The recipient stays out of the error: it reaches error tracking, and
 	// every caller logs the address itself.
 	if err := c.Rcpt(to); err != nil {
-		return fmt.Errorf("%s: RCPT TO: %w", prefix, err)
+		err = fmt.Errorf("%s: RCPT TO: %w", prefix, err)
+		var reply *textproto.Error
+		if errors.As(err, &reply) && reply.Code == 421 {
+			return err
+		}
+		return recipientError{err}
 	}
 	w, err := c.Data()
 	if err != nil {
@@ -242,6 +310,8 @@ func (a *passwordAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
 		}
 		return false
 	}
+	// deliver reuses one auth across attempts, so each login starts afresh.
+	a.plain, a.step = nil, 0
 	switch {
 	case offers("PLAIN"):
 		a.plain = smtp.PlainAuth("", a.username, a.password, a.host)
@@ -274,4 +344,46 @@ func (a *passwordAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 		return []byte(a.password), nil
 	}
 	return nil, fmt.Errorf("unexpected LOGIN challenge %q", fromServer)
+}
+
+// recipientError is a refusal of one mailbox at RCPT TO (450, 452, ...). It
+// says nothing about the server, so it never starts the sender's backoff. A
+// 421 there refuses the whole server and is not one.
+type recipientError struct{ err error }
+
+func (e recipientError) Error() string { return e.err.Error() }
+func (e recipientError) Unwrap() error { return e.err }
+
+// serverBackoff remembers, across the sends of one sender, that the server
+// refused every attempt of a recent delivery. Its methods accept nil.
+type serverBackoff struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+func (b *serverBackoff) active() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return time.Now().Before(b.until)
+}
+
+func (b *serverBackoff) start() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.until = time.Now().Add(backoffPeriod)
+	b.mu.Unlock()
+}
+
+func (b *serverBackoff) clear() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.until = time.Time{}
+	b.mu.Unlock()
 }

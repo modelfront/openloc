@@ -108,7 +108,7 @@ export function LanguageAdditionsField({
                 <DeleteButton
                   className="shrink-0"
                   aria-label="Remove addition"
-                  title="Remove addition"
+                  tooltip="Remove addition"
                   onClick={() => remove(index)}
                 />
               )}

@@ -6,11 +6,12 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
-import type { UploadResult, XLSXInspection } from '../api'
+import type { UploadResult, XLSXInspection, XMLLimitInspection } from '../api'
 
 const api = vi.hoisted(() => ({
   uploadFile: vi.fn(),
   inspectXLSX: vi.fn(),
+  inspectXMLLimit: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number
     constructor(status: number, message: string) {
@@ -246,6 +247,114 @@ describe('useUploadQueue', () => {
       expect(api.inspectXLSX.mock.calls.map(c => c[2])).toEqual([60, undefined])
       expect(api.uploadFile.mock.calls[0][3]).toMatchObject({ filterProfileId: 60 })
       expect(api.uploadFile.mock.calls[1][3].filterProfileId).toBeUndefined()
+    })
+  })
+
+  describe('an .xml with a likely character limit', () => {
+    const xml = (name: string) => new File(['<strings/>'], name)
+    const maxlen = { kind: 'attribute', name: 'maxlen' }
+    const inspection: XMLLimitInspection = {
+      candidates: [{ ...maxlen, count: 2, samples: ['30'], likely: true }],
+      suggested: maxlen,
+    }
+
+    it('waits for where the limit is, then uploads with the answer', async () => {
+      api.inspectXMLLimit.mockResolvedValueOnce(inspection)
+      api.uploadFile.mockResolvedValueOnce(result('strings.xml'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [xml('strings.xml')]) })
+      await waitFor(() => expect(hook.current.limitQuestion?.file.name).toBe('strings.xml'))
+      expect(hook.current.limitQuestion?.inspection).toEqual(inspection)
+      expect(api.uploadFile).not.toHaveBeenCalled()
+
+      act(() => { hook.current.answerLimit(maxlen) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
+      expect(api.uploadFile.mock.calls[0][3]).toMatchObject({ xmlLimit: maxlen })
+      expect(hook.current.limitQuestion).toBeNull()
+    })
+
+    it('uploads with "no limit" when the uploader says so, and skips the file on skip', async () => {
+      api.inspectXMLLimit.mockResolvedValue(inspection)
+      api.uploadFile.mockResolvedValue(result('a.xml'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [xml('a.xml'), xml('b.xml')]) })
+      await waitFor(() => expect(hook.current.limitQuestion?.file.name).toBe('a.xml'))
+      act(() => { hook.current.answerLimit({ kind: '', name: '' }) })
+      await waitFor(() => expect(hook.current.limitQuestion?.file.name).toBe('b.xml'))
+      act(() => { hook.current.answerLimit('skip') })
+      await waitFor(() => expect(hook.current.progress).toBeNull())
+
+      expect(api.uploadFile).toHaveBeenCalledOnce()
+      expect(api.uploadFile.mock.calls[0][3].xmlLimit).toEqual({ kind: '', name: '' })
+    })
+
+    // An .xml with nothing to ask uploads at once: no dialog, no answer sent.
+    it.each<[string, XMLLimitInspection]>([
+      ['no number attribute or tag', { candidates: [] }],
+      ['numbers under a name that is no limit', { candidates: [{ kind: 'attribute', name: 'id', count: 4, samples: ['1'], likely: false }] }],
+      ['a limit its filter profile names', { ...inspection, configured: maxlen }],
+    ])('asks nothing for a file with %s', async (_what, read) => {
+      api.inspectXMLLimit.mockResolvedValueOnce(read)
+      api.uploadFile.mockResolvedValueOnce(result('plain.xml'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [xml('plain.xml')]) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
+      expect(hook.current.limitQuestion).toBeNull()
+      expect(api.uploadFile.mock.calls[0][3].xmlLimit).toBeUndefined()
+    })
+
+    it('takes an answer given with the batch without reading the file', async () => {
+      const file = xml('given.xml')
+      api.uploadFile.mockResolvedValueOnce(result('given.xml'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [file], { limits: new Map([[file, maxlen]]) }) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
+      expect(api.inspectXMLLimit).not.toHaveBeenCalled()
+      expect(api.uploadFile.mock.calls[0][3]).toMatchObject({ xmlLimit: maxlen })
+    })
+
+    // The question is optional: a read that fails, whatever the reason,
+    // never holds the file back. Its upload reports a file that is broken.
+    it.each<[string, Error]>([
+      ['the server refuses to read', new api.ApiError(400, 'could not read the xml file')],
+      ['the server fails to read', new api.ApiError(503, 'Service unavailable')],
+      ['the network drops', new TypeError('Failed to fetch')],
+    ])('uploads without asking a file that %s', async (_what, failure) => {
+      api.inspectXMLLimit.mockRejectedValue(failure)
+      api.uploadFile.mockResolvedValueOnce(result('strings.xml'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [xml('strings.xml')]) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
+      expect(api.inspectXMLLimit).toHaveBeenCalledOnce()
+      expect(hook.current.limitQuestion).toBeNull()
+      expect(api.uploadFile.mock.calls[0][3].xmlLimit).toBeUndefined()
+      await waitFor(() => expect(hook.current.progress).toBeNull())
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    it('reads the file with the filter profile picked for it', async () => {
+      const picked = xml('picked.xml')
+      api.inspectXMLLimit.mockResolvedValueOnce({ candidates: [] })
+      api.uploadFile.mockResolvedValueOnce(result('picked.xml'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [picked], { filterProfiles: new Map([[picked, 80]]) }) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
+      expect(api.inspectXMLLimit).toHaveBeenCalledWith(7, picked, 80)
+    })
+
+    it('reads no other format', async () => {
+      api.uploadFile.mockResolvedValue(result('x'))
+      const { result: hook } = renderHook(() => useUploadQueue())
+
+      act(() => { hook.current.start(7, [file('a.txt'), new File(['{}'], 'b.json')]) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledTimes(2))
+      expect(api.inspectXMLLimit).not.toHaveBeenCalled()
     })
   })
 })

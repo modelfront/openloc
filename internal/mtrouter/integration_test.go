@@ -8,14 +8,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"openloc/internal/aiengine"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mt/mttest"
 	"openloc/internal/mtrouter"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type ruleJSON struct {
@@ -57,7 +60,7 @@ func TestIntegrationMTRouterCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "A")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@a.com", "pass", "owner")
@@ -263,7 +266,7 @@ func TestIntegrationMTRouterGuardsMTEngineDelete(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "EngineGuard")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "o@g.com", "pass", "owner")
@@ -306,7 +309,7 @@ func TestIntegrationMTRouterTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenantA := testutil.SeedTenant(t, q, "A")
 	tenantB := testutil.SeedTenant(t, q, "B")
@@ -362,7 +365,7 @@ func TestIntegrationProjectMTRouterTriState(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "TriState")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@t.com", "pass")
@@ -525,11 +528,11 @@ func TestIntegrationMTRouter_RejectsALanguageTheEngineCannotWrite(t *testing.T) 
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithMTIntegrations(pool, mttest.Published{})
 
 	// An engine that publishes en and de, and nothing else.
 	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]},{"code":"de","name":"German","targets":["en"]}]`)
+		fmt.Fprint(w, `{"sources":["en","de"],"targets":["en","de"]}`)
 	}))
 	defer catalog.Close()
 
@@ -537,7 +540,7 @@ func TestIntegrationMTRouter_RejectsALanguageTheEngineCannotWrite(t *testing.T) 
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@routerlang.test", "pass", "project_manager")
 	url := catalog.URL
 	eng, err := q.CreateMTEngine(ctx, db.CreateMTEngineParams{
-		Name: "Catalog engine", EngineType: "libretranslate", ApiUrl: &url,
+		Name: "Catalog engine", EngineType: "ext:catalog", ApiUrl: &url,
 		Enabled: true, TenantID: tenant.ID,
 	})
 	if err != nil {
@@ -573,7 +576,7 @@ func TestIntegrationMTRouter_RejectsALanguageTheEngineCannotWrite(t *testing.T) 
 func TestIntegrationMTRouter_AcceptsAnyLanguageOnAnEngineWithNoCatalog(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RouterMockCo")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@routermock.test", "pass", "project_manager")
@@ -595,7 +598,7 @@ func TestIntegrationMTRouter_AcceptsAnyLanguageOnAnEngineWithNoCatalog(t *testin
 func TestIntegrationMTRouter_CapsTheRuleCount(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "RouterCapCo")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@routercap.test", "pass", "project_manager")
@@ -625,7 +628,7 @@ func TestIntegrationMTRouterReportsItsEngineHealth(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "HealthTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@health.test", "pass", "owner")
@@ -699,27 +702,75 @@ func TestIntegrationMTRouterReportsItsEngineHealth(t *testing.T) {
 	}
 }
 
+// A router lists the providers behind its engines, for their logos: the
+// default's and the rules', MT and AI alike, once per provider, leaving out
+// an engine that is switched off.
+func TestIntegrationMTRouterListsItsEngineProviders(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+
+	tenant := testutil.SeedTenant(t, q, "ProvidersTenant")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@providers.test", "pass", "owner")
+	deepl := testutil.SeedMTEngine(t, q, tenant.ID, "DeepL", "deepl")
+	deeplTwo := testutil.SeedMTEngine(t, q, tenant.ID, "DeepL two", "deepl")
+	off := testutil.SeedMTEngine(t, q, tenant.ID, "Google off", "google")
+	if _, err := pool.Exec(t.Context(), `UPDATE mt_engines SET enabled = false WHERE id = $1`, off.ID); err != nil {
+		t.Fatal(err)
+	}
+	llm := testutil.SeedAIEngine(t, q, tenant.ID, "Claude MT", "mt")
+	if _, err := pool.Exec(t.Context(), `INSERT INTO ai_engine_rows (engine_id, source_lang, target_langs, model, provider)
+		VALUES ($1, 'en', '{ja}', 'test-model', 'claude')`, llm.ID); err != nil {
+		t.Fatal(err)
+	}
+	id := testutil.SeedMTRouter(t, q, tenant.ID, "Mixed", &deepl.ID, nil)
+	testutil.SeedMTRouterRule(t, q, id, "fr", &deeplTwo.ID, nil)
+	testutil.SeedMTRouterRule(t, q, id, "ja", nil, &llm.ID)
+	testutil.SeedMTRouterRule(t, q, id, "it", &off.ID, nil)
+
+	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/mt-routers", nil, owner.ID, tenant.ID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	var listed struct {
+		Data []struct {
+			Engines []struct {
+				Provider string `json:"provider"`
+				Name     string `json:"name"`
+			} `json:"engines"`
+		} `json:"data"`
+	}
+	testutil.DecodeJSON(t, rec, &listed)
+	if len(listed.Data) != 1 {
+		t.Fatalf("listed %d routers, want 1", len(listed.Data))
+	}
+	got := []string{}
+	for _, e := range listed.Data[0].Engines {
+		got = append(got, e.Provider+":"+e.Name)
+	}
+	if want := []string{"deepl:DeepL", "claude:Claude MT"}; !slices.Equal(got, want) {
+		t.Fatalf("engines = %v, want %v", got, want)
+	}
+}
+
 // DeepL and Google authenticate with a vendor token: `mt_engines.api_key` is
 // always NULL for them, and the key lives encrypted on the token. A catalog
 // read that takes the key from the column gets an empty one, and an engine with
 // no key serves the static table — which refuses nothing, because a compiled-in
 // guess is never the engine's own word.
 //
-// LibreTranslate cannot catch this: it authenticates per instance and needs no
-// key at all.
+// An engine that needs no key cannot catch this.
 func TestIntegrationMTRouter_RefusesOnATokenBackedEngine(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithMTIntegrations(pool, mttest.Published{})
 
 	// A DeepL that reads en and de but writes only de.
 	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("type") == "source" {
-			fmt.Fprint(w, `[{"language":"EN","name":"English"},{"language":"DE","name":"German"}]`)
+		if r.Header.Get("Authorization") != "Bearer deepl-key" {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		fmt.Fprint(w, `[{"language":"DE","name":"German"}]`)
+		fmt.Fprint(w, `{"sources":["EN","DE"],"targets":["DE"]}`)
 	}))
 	defer catalog.Close()
 
@@ -777,11 +828,11 @@ func TestIntegrationMTRouter_DoesNotLanguageCheckTheDefaultEngine(t *testing.T) 
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouterWithMTIntegrations(pool, mttest.Published{})
 
 	// The same en/de engine a rule for Thai is refused on.
 	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]},{"code":"de","name":"German","targets":["en"]}]`)
+		fmt.Fprint(w, `{"sources":["en","de"],"targets":["en","de"]}`)
 	}))
 	defer catalog.Close()
 
@@ -789,7 +840,7 @@ func TestIntegrationMTRouter_DoesNotLanguageCheckTheDefaultEngine(t *testing.T) 
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@routerdefault.test", "pass", "project_manager")
 	url := catalog.URL
 	eng, err := q.CreateMTEngine(ctx, db.CreateMTEngineParams{
-		Name: "Catalog engine", EngineType: "libretranslate", ApiUrl: &url,
+		Name: "Catalog engine", EngineType: "ext:catalog", ApiUrl: &url,
 		Enabled: true, TenantID: tenant.ID,
 	})
 	if err != nil {

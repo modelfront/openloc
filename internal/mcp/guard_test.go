@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,9 @@ func TestConfirmTokenBinding(t *testing.T) {
 	s := &Server{confirmKey: []byte("k"), now: func() time.Time { return now }}
 	ctx := claimsCtx(1, 10)
 	args := []byte(`{"id":"ocean"}`)
-	tok := s.signConfirm(ctx, "tool_a", args, now.Add(confirmTTL))
+	tok := s.signConfirm(ctx, "tool_a", args, "", now.Add(confirmTTL))
 
-	if !s.verifyConfirm(ctx, "tool_a", args, tok) {
+	if _, ok := s.verifyConfirm(ctx, "tool_a", args, tok); !ok {
 		t.Fatal("a fresh token for the same call did not verify")
 	}
 	_, mac, _ := strings.Cut(tok, ".")
@@ -39,19 +40,19 @@ func TestConfirmTokenBinding(t *testing.T) {
 		{"tampered expiry", ctx, "tool_a", args, "9999999999." + mac},
 	}
 	for _, c := range cases {
-		if s.verifyConfirm(c.ctx, c.tool, c.args, c.token) {
+		if _, ok := s.verifyConfirm(c.ctx, c.tool, c.args, c.token); ok {
 			t.Errorf("%s: token verified but must not", c.name)
 		}
 	}
 
 	now = now.Add(confirmTTL + time.Second)
-	if s.verifyConfirm(ctx, "tool_a", args, tok) {
+	if _, ok := s.verifyConfirm(ctx, "tool_a", args, tok); ok {
 		t.Error("an expired token verified")
 	}
 
 	other := &Server{confirmKey: []byte("other-key"), now: s.now}
 	now = now.Add(-confirmTTL)
-	if other.verifyConfirm(ctx, "tool_a", args, tok) {
+	if _, ok := other.verifyConfirm(ctx, "tool_a", args, tok); ok {
 		t.Error("a token verified under a different key")
 	}
 }
@@ -71,5 +72,35 @@ func TestCanonicalArgsIgnoresToken(t *testing.T) {
 	c, _ := canonicalArgs(DeleteCustomPaletteIn{ID: "forest"})
 	if string(a) == string(c) {
 		t.Error("different arguments gave the same canonical args")
+	}
+}
+
+// A preview's state travels in the confirm token, signed: the confirmed call
+// gets it back, and a token whose state was swapped, dropped or added fails.
+func TestConfirmTokenCarriesThePreviewState(t *testing.T) {
+	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+	s := &Server{confirmKey: []byte("k"), now: func() time.Time { return now }}
+	ctx := claimsCtx(1, 10)
+	args := []byte(`{"file_id":7}`)
+	tok := s.signConfirm(ctx, "tool_a", args, "3f9a0c", now.Add(confirmTTL))
+
+	if state, ok := s.verifyConfirm(ctx, "tool_a", args, tok); !ok || state != "3f9a0c" {
+		t.Fatalf("verify = %q, %t; want the preview's state", state, ok)
+	}
+	_, signed, _ := strings.Cut(tok, stateSep)
+	plain := s.signConfirm(ctx, "tool_a", args, "", now.Add(confirmTTL))
+	for name, token := range map[string]string{
+		"state swapped":      base64.RawURLEncoding.EncodeToString([]byte("000000")) + stateSep + signed,
+		"state dropped":      signed,
+		"state added":        base64.RawURLEncoding.EncodeToString([]byte("3f9a0c")) + stateSep + plain,
+		"state not base64":   "%%" + stateSep + signed,
+		"empty state prefix": stateSep + signed,
+	} {
+		if _, ok := s.verifyConfirm(ctx, "tool_a", args, token); ok {
+			t.Errorf("%s: token verified but must not", name)
+		}
+	}
+	if state, ok := s.verifyConfirm(ctx, "tool_a", args, plain); !ok || state != "" {
+		t.Errorf("a token without state: %q, %t", state, ok)
 	}
 }

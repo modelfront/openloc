@@ -8,6 +8,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The bulk bar's Apply TM / Apply MT: one POST /pretranslate with job_ids and
@@ -18,7 +19,7 @@ func TestIntegrationProjectPretranslate_SelectionAndPhase(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	enq := &testutil.RecordingEnqueuer{}
-	router := testutil.NewTestRouterWithEnqueuer(pool, enq)
+	router := apptest.NewTestRouterWithEnqueuer(pool, enq)
 
 	tenant := testutil.SeedTenant(t, q, "PretranslateSelCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "pm@pretranslatesel.test", "pass")

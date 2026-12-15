@@ -1,7 +1,8 @@
 // A task state with its count — "In progress 3" — in that state's colour, for
 // the matrix legend. A toggle: on, the matrix shows only that state.
 
-import { TASK_STATE_DISPLAY, type TaskState } from '@/lib/task-matrix'
+import type { TaskState } from '@/lib/task-matrix'
+import { useTaskStateDisplay } from './task-state-display'
 import { ChipButton } from '@/components/ui/chip'
 
 interface Props {
@@ -14,13 +15,13 @@ interface Props {
 }
 
 export function TaskStateChip({ state, count, pressed, onClick, 'data-testid': testId }: Props) {
-  const { label, color } = TASK_STATE_DISPLAY[state]
+  const { label, color } = useTaskStateDisplay()[state]
   return (
     <ChipButton
       color={color}
       pressed={pressed}
       onClick={onClick}
-      title={pressed ? 'Show every state' : `Show only ${label.toLowerCase()} tasks`}
+      tooltip={pressed ? 'Show every state' : `Show only ${label.toLowerCase()} tasks`}
       data-testid={testId}
     >
       {label} {count.toLocaleString()}

@@ -24,7 +24,6 @@ describe('queryKeys', () => {
     expect(queryKeys.template.detail(3)).toEqual(['template', 3])
     expect(queryKeys.qaProfile.detail(7)).toEqual(['qa-profile', 7])
     expect(queryKeys.comments.byTranslation(99)).toEqual(['comments', 99])
-    expect(queryKeys.projectAnalysis.v2(1)).toEqual(['project-analysis-v2', 1])
   })
 
   it('terminology is the canonical name (not term-bases)', () => {

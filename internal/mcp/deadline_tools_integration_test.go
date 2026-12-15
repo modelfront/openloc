@@ -380,3 +380,82 @@ func TestIntegrationMCPSetProjectWorkflowStepsKeepsLanguageDeadlines(t *testing.
 		t.Errorf("an empty language_deadlines list did not clear them: %+v", tr.LanguageDeadlines)
 	}
 }
+
+// The target languages a step runs for survive the tools that rewrite the
+// step list without naming them (the deadline tool, and a workflow call that
+// leaves language_scope out), and a call that names them replaces them: a
+// scope dropped by accident would hand the step's task to every open job of
+// the languages it leaves out.
+func TestIntegrationMCPWorkflowStepToolsKeepLanguageScope(t *testing.T) {
+	f := newFixture(t)
+	p := seedTwoStepProject(t, f, "Kept scope")
+	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
+	ctx := context.Background()
+
+	var listed stepListOut
+	if isErr, text := callTool(t, s, "openloc_list_project_workflow_steps", map[string]any{"project_id": p.ID}, &listed); isErr {
+		t.Fatalf("list steps failed: %s", text)
+	}
+	translation, review := listed.step(t, "Translation"), listed.step(t, "Review")
+	setSteps := func(why string, steps ...map[string]any) {
+		t.Helper()
+		if isErr, text := confirmedCall(t, s, "openloc_set_project_workflow_steps", map[string]any{"project_id": p.ID, "steps": steps}, nil); isErr {
+			t.Fatalf("%s: set steps: %s", why, text)
+		}
+	}
+	// wantReviewScope reads the stored scope of Review, and its step definition.
+	wantReviewScope := func(why, scope string, langs ...string) []db.WorkflowStep {
+		t.Helper()
+		steps, err := f.q.ListSettingsWorkflowSteps(ctx, p.SettingsProfileID)
+		if err != nil || len(steps) != 2 {
+			t.Fatalf("%s: steps: %+v (err=%v)", why, steps, err)
+		}
+		if got := steps[1]; got.LanguageScope != scope || strings.Join(got.ScopeLanguages, ",") != strings.Join(langs, ",") {
+			t.Fatalf("%s: Review runs for %q %v, want %q %v", why, got.LanguageScope, got.ScopeLanguages, scope, langs)
+		}
+		return steps
+	}
+
+	setSteps("name the scope",
+		map[string]any{"existing_step_id": translation},
+		map[string]any{"existing_step_id": review, "language_scope": "only", "scope_languages": []string{"fr"}})
+	steps := wantReviewScope("after naming it", "only", "fr")
+
+	// The read tool reports it.
+	var out struct {
+		Items []struct {
+			Name           string   `json:"name"`
+			LanguageScope  string   `json:"language_scope"`
+			ScopeLanguages []string `json:"scope_languages"`
+		} `json:"items"`
+	}
+	if isErr, text := callTool(t, s, "openloc_list_project_workflow_steps", map[string]any{"project_id": p.ID}, &out); isErr {
+		t.Fatalf("list steps failed: %s", text)
+	}
+	if len(out.Items) != 2 || out.Items[0].LanguageScope != "all" || out.Items[1].LanguageScope != "only" || strings.Join(out.Items[1].ScopeLanguages, ",") != "fr" {
+		t.Errorf("listed scopes = %+v, want Translation all and Review only fr", out.Items)
+	}
+
+	if isErr, text := callTool(t, s, "openloc_set_workflow_step_deadlines", map[string]any{
+		"project_id": p.ID,
+		"deadlines":  []map[string]any{{"workflow_step_id": review, "deadline": "2027-06-01T17:00:00Z"}},
+	}, nil); isErr {
+		t.Fatalf("set deadlines failed: %s", text)
+	}
+	wantReviewScope("after the deadline tool", "only", "fr")
+
+	setSteps("leave the scope out, by step id",
+		map[string]any{"existing_step_id": translation, "default_assignee": f.ownerA.ID},
+		map[string]any{"existing_step_id": review, "default_assignee": f.ownerA.ID})
+	wantReviewScope("after a call that names the step by id", "only", "fr")
+
+	setSteps("leave the scope out, by library step",
+		map[string]any{"step_definition_id": *steps[0].StepDefinitionID},
+		map[string]any{"step_definition_id": *steps[1].StepDefinitionID})
+	wantReviewScope("after a call that names the same library step at its position", "only", "fr")
+
+	setSteps("name another scope",
+		map[string]any{"existing_step_id": translation},
+		map[string]any{"existing_step_id": review, "language_scope": "all"})
+	wantReviewScope("after naming all languages", "all")
+}

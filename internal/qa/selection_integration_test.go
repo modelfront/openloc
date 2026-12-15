@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Run QA on a selection checks exactly the selected rows of the job: a
@@ -19,7 +20,7 @@ func TestIntegration_RunQASelection_OnlySelectedJobRows(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	user, tenant := testutil.RegisterUser(t, q, "qasel")
 
 	rec := testutil.DoRequest(t, router, "POST", "/api/projects", map[string]any{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/xuri/excelize/v2"
@@ -30,6 +31,15 @@ type XLSXSheetLayout struct {
 	// one source column and the export writes each language into its own
 	// column (see xlsx_targets.go).
 	TargetColumns []XLSXTargetColumn `json:"target_columns,omitempty"`
+	// ContextColumn is the letter of a column whose cell describes the text
+	// of its row: it becomes the context of the row's segments and is never
+	// translated. Empty: no context column.
+	ContextColumn string `json:"context_column,omitempty"`
+	// LimitColumn is the letter of a column whose cell holds the most
+	// characters the translation of its row may have: a whole number above 0
+	// becomes the MaxLength of the row's segments, any other value means no
+	// limit. It is never translated. Empty: no limit column.
+	LimitColumn string `json:"limit_column,omitempty"`
 }
 
 // XLSXLayoutError is a layout the uploader can fix. Msg is shown as is and
@@ -74,6 +84,8 @@ func (l *XLSXLayout) Normalize() {
 			}
 		}
 		s.Columns = cols
+		s.ContextColumn = strings.ToUpper(strings.TrimSpace(s.ContextColumn))
+		s.LimitColumn = strings.ToUpper(strings.TrimSpace(s.LimitColumn))
 		if len(s.TargetColumns) > 0 {
 			s.TargetColumns = NormalizeXLSXTargets(s.TargetColumns)
 		}
@@ -82,8 +94,8 @@ func (l *XLSXLayout) Normalize() {
 
 // Validate checks the layout against the workbook: at least one sheet, every
 // sheet exists, is visible and is listed once, every column is a real one,
-// and its target columns pass ValidateXLSXTargets. It runs checkXLSX, which reads the sheet list, and never opens the
-// workbook.
+// and its target, context and limit columns pass their own checks. It runs
+// checkXLSX, which reads the sheet list, and never opens the workbook.
 func (l XLSXLayout) Validate(content []byte) (err error) {
 	defer recoverXLSX(context.Background(), "xlsx layout", &err)
 	if len(l.Sheets) == 0 {
@@ -118,6 +130,12 @@ func (l XLSXLayout) Validate(content []byte) (err error) {
 		if err := ValidateXLSXTargets(s.Columns, s.TargetColumns); err != nil {
 			return layoutErrorf("Sheet %q: %s", s.Name, err.Error())
 		}
+		if err := ValidateXLSXContextColumn(s.ContextColumn, s.Columns, s.TargetColumns); err != nil {
+			return layoutErrorf("Sheet %q: %s", s.Name, err.Error())
+		}
+		if err := ValidateXLSXLimitColumn(s.LimitColumn, s.ContextColumn, s.Columns, s.TargetColumns); err != nil {
+			return layoutErrorf("Sheet %q: %s", s.Name, err.Error())
+		}
 	}
 	return nil
 }
@@ -140,6 +158,7 @@ func parseXLSXLayout(f *excelize.File, content []byte, l XLSXLayout, plainText b
 	if err != nil {
 		return nil, err
 	}
+	comments := newXLSXComments(f, content)
 	var segments []Segment
 	for _, s := range l.Sheets {
 		cols := map[int]bool{}
@@ -153,7 +172,14 @@ func parseXLSXLayout(f *excelize.File, content []byte, l XLSXLayout, plainText b
 		keep := func(row, col int) bool {
 			return !(s.HeaderRow && row == 1) && (len(cols) == 0 || cols[col])
 		}
-		if segments, err = appendTextCells(segments, f, s.Name, stringCells[s.Name], keep, plainText); err != nil {
+		var info xlsxInfoColumns
+		if info.context, err = layoutColumn(s.Name, s.ContextColumn); err != nil {
+			return nil, err
+		}
+		if info.limit, err = layoutColumn(s.Name, s.LimitColumn); err != nil {
+			return nil, err
+		}
+		if segments, err = appendTextCells(segments, f, s.Name, stringCells[s.Name], comments.sheetNotes(s.Name), keep, info, plainText); err != nil {
 			return nil, err
 		}
 	}
@@ -161,6 +187,19 @@ func parseXLSXLayout(f *excelize.File, content []byte, l XLSXLayout, plainText b
 		return nil, &XLSXNoTextError{Msg: "The chosen sheets and columns hold no text to translate."}
 	}
 	return segments, nil
+}
+
+// layoutColumn is the 1-based number of a sheet's optional column letter; 0
+// when there is none.
+func layoutColumn(sheet, letter string) (int, error) {
+	if letter == "" {
+		return 0, nil
+	}
+	n, err := excelize.ColumnNameToNumber(letter)
+	if err != nil {
+		return 0, layoutErrorf("Sheet %q: %q is not a column.", sheet, letter)
+	}
+	return n, nil
 }
 
 // layoutReadsLanguageColumn reports a layout that would read a column headed
@@ -221,4 +260,49 @@ func xlsxFirstRow(f *excelize.File, sheet string) ([]string, error) {
 		return nil, fmt.Errorf("xlsx: row 1 of %q: %w", sheet, err)
 	}
 	return cols, nil
+}
+
+// ValidateXLSXContextColumn checks a sheet's context column: a real column,
+// and neither one of the columns to translate nor a target column. Empty is
+// no context column.
+func ValidateXLSXContextColumn(column string, columns []string, targets []XLSXTargetColumn) error {
+	if column == "" {
+		return nil
+	}
+	if !validColumn(column) {
+		return layoutErrorf("%q is not a column, such as D.", column)
+	}
+	if slices.Contains(columns, column) {
+		return layoutErrorf("Column %s is both translated and context. Choose one.", column)
+	}
+	for _, t := range targets {
+		if t.Column == column {
+			return layoutErrorf("Column %s is both a target and context. Choose one.", column)
+		}
+	}
+	return nil
+}
+
+// ValidateXLSXLimitColumn checks a sheet's limit column: a real column, and
+// none of the columns to translate, the target columns or the context column.
+// Empty is no limit column.
+func ValidateXLSXLimitColumn(column, contextColumn string, columns []string, targets []XLSXTargetColumn) error {
+	if column == "" {
+		return nil
+	}
+	if !validColumn(column) {
+		return layoutErrorf("%q is not a column, such as E.", column)
+	}
+	if slices.Contains(columns, column) {
+		return layoutErrorf("Column %s is both translated and the character limit. Choose one.", column)
+	}
+	for _, t := range targets {
+		if t.Column == column {
+			return layoutErrorf("Column %s is both a target and the character limit. Choose one.", column)
+		}
+	}
+	if column == contextColumn {
+		return layoutErrorf("Column %s is both context and the character limit. Choose one.", column)
+	}
+	return nil
 }

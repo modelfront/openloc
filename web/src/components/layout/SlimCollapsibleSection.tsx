@@ -112,7 +112,9 @@ export function SlimCollapsibleSection({
           so the header stays flush with the rows below. */}
       <div
         className={cn(
-          'flex items-center justify-between gap-2 px-3',
+          // Wraps only when the title and the actions do not fit on one line
+          // (a phone), so the title is never squeezed to nothing.
+          'flex flex-wrap items-center justify-between gap-2 px-3',
           compact ? 'py-1.5' : 'py-3',
           grouped
             // The group draws the lines between sections; an open header
@@ -147,7 +149,7 @@ export function SlimCollapsibleSection({
           {info}
           {chip}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="ml-auto flex items-center gap-2 shrink-0">
           {open && action && (
             <span onClick={e => e.stopPropagation()}>{action}</span>
           )}

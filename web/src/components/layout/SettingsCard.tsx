@@ -23,10 +23,13 @@ import { slugifyHeading } from '@/lib/markdown-headings'
  * them, a grid's gap in a multi-column editor), so a gap is never doubled.
  */
 export function SettingsCard({
-  title, id, icon, info, action, summary, toolbar, description, flush = false,
+  title, titleContent, id, icon, info, action, summary, toolbar, description, flush = false, hideHeader = false,
   className, 'data-testid': testId, 'data-guide': guide, ref, children,
 }: {
   title: string
+  /** What the header shows in place of `title`, such as a rename field;
+   *  `title` stays the anchor and the section's accessible name. */
+  titleContent?: ReactNode
   /** Anchor; defaults to the slug of the title. Keep it stable. */
   id?: string
   /** Leading icon left of the title (a lucide icon, sized by the row). */
@@ -43,13 +46,16 @@ export function SettingsCard({
   description?: ReactNode
   /** No body padding: a table fills the section edge to edge. */
   flush?: boolean
+  /** No header row: the page's own heading names the section. The title
+   *  stays for screen readers. */
+  hideHeader?: boolean
   /** Layout classes only (grid placement, sticky); the page spaces sections. */
   className?: string
   'data-testid'?: string
   /** Anchor for the in-app guide tour. */
   'data-guide'?: string
   ref?: Ref<HTMLElement>
-  children: ReactNode
+  children?: ReactNode
 }) {
   const key = id ?? slugifyHeading(title)
   const uid = useId()
@@ -63,12 +69,13 @@ export function SettingsCard({
       data-testid={testId}
       data-guide={guide}
     >
+      {hideHeader ? <h2 id={`${uid}-title`} className="sr-only">{title}</h2> : (
       <div className="flex min-h-11 items-center gap-x-2.5 px-3 py-1.5 max-md:flex-wrap">
         {icon != null && (
           <span className="flex shrink-0 text-gray-500 dark:text-gray-400 [&_svg]:size-4" aria-hidden="true">{icon}</span>
         )}
-        <h2 id={`${uid}-title`} className="shrink-0 text-sm font-medium text-gray-900 dark:text-gray-100">{title}</h2>
-        {info != null && <span className="shrink-0">{info}</span>}
+        <h2 id={`${uid}-title`} className="shrink-0 text-sm font-medium text-gray-900 dark:text-gray-100">{titleContent ?? title}</h2>
+        {info != null && <span className="flex shrink-0 items-center">{info}</span>}
         {summary != null && (
           <span
             className={cn(
@@ -89,6 +96,7 @@ export function SettingsCard({
           </span>
         )}
       </div>
+      )}
       {toolbar != null && (
         <div className="flex flex-wrap items-center gap-2 border-y border-gray-100 bg-muted/40 px-3 py-1.5 dark:border-gray-800">
           {toolbar}
@@ -97,11 +105,11 @@ export function SettingsCard({
       <div className={cn(
         !flush && 'px-3 pb-3',
         !flush && toolbar != null && 'pt-3',
-        toolbar == null && 'border-t border-gray-100 dark:border-gray-800',
+        toolbar == null && !hideHeader && 'border-t border-gray-100 dark:border-gray-800',
         !flush && toolbar == null && 'pt-3',
       )}>
         {description != null && (
-          <p className={cn('text-xs text-gray-500 dark:text-gray-400', flush ? 'px-3 py-2' : 'mb-3')}>{description}</p>
+          <p className={cn('text-xs text-gray-500 dark:text-gray-400', flush ? 'px-3 py-2' : 'not-last:mb-3')}>{description}</p>
         )}
         {children}
       </div>

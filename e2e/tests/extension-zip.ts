@@ -9,25 +9,51 @@ import { crc32 } from "zlib";
 // the first build takes a while, later ones hit Go's build cache.
 
 const REPO_ROOT = path.join(__dirname, "..", "..");
-const MOCKQE_DIR = path.join(REPO_ROOT, "internal", "extension", "testdata", "mockqe");
 
-/** The mock QE extension (id "mockqe", name "Mock QE") as a zip. */
-export function buildMockQEZip(): Buffer {
-  const out = mkdtempSync(path.join(tmpdir(), "mockqe-"));
+/**
+ * Builds the test extension in internal/extension/testdata/<name> as a zip.
+ * `manifest` changes its manifest.json first (another id or version).
+ */
+function buildMockZip(name: string, manifest?: (m: Record<string, unknown>) => void): Buffer {
+  const out = mkdtempSync(path.join(tmpdir(), `${name}-`));
   try {
     const wasm = path.join(out, "extension.wasm");
-    execFileSync("go", ["build", "-buildmode=c-shared", "-o", wasm, "./internal/extension/testdata/mockqe"], {
+    execFileSync("go", ["build", "-buildmode=c-shared", "-o", wasm, `./internal/extension/testdata/${name}`], {
       cwd: REPO_ROOT,
       env: { ...process.env, GOOS: "wasip1", GOARCH: "wasm" },
       stdio: "pipe",
     });
+    let manifestJSON = readFileSync(path.join(REPO_ROOT, "internal", "extension", "testdata", name, "manifest.json"));
+    if (manifest) {
+      const m = JSON.parse(manifestJSON.toString("utf8"));
+      manifest(m);
+      manifestJSON = Buffer.from(JSON.stringify(m));
+    }
     return zipStored({
-      "manifest.json": readFileSync(path.join(MOCKQE_DIR, "manifest.json")),
+      "manifest.json": manifestJSON,
       "extension.wasm": readFileSync(wasm),
     });
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+}
+
+/** The mock QE extension (id "mockqe", name "Mock QE") as a zip. */
+export function buildMockQEZip(): Buffer {
+  return buildMockZip("mockqe");
+}
+
+/** The mock QE extension under another id, name and version, as a zip. */
+export function buildMockQEZipAs(id: string, name: string, version: string): Buffer {
+  return buildMockZip("mockqe", (m) => Object.assign(m, { id, name, version }));
+}
+
+/**
+ * The mock content connector (id "mockcms", name "Mock CMS") as a zip. With
+ * no endpoint on the connection it is its own content system.
+ */
+export function buildMockCMSZip(): Buffer {
+  return buildMockZip("mockcms");
 }
 
 /** A zip with uncompressed (stored) entries — all an extension upload needs. */

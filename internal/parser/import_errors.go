@@ -20,12 +20,21 @@ var importMessages = []struct {
 	{ErrPPTXTooLarge, "This presentation is too large to translate: its slides and notes are more than 64 MB when unzipped, or hold too many shapes. Split it into smaller files and upload them separately."},
 	{ErrPPTXMalformed, "This file is not a valid PowerPoint presentation (.pptx). Open it in PowerPoint, save it again, and upload it."},
 	{ErrPPTXEmpty, "This presentation has no text to translate."},
+	{ErrIDMLTooLarge, "This InDesign file is too large to translate: its stories and spreads are more than 64 MB when unzipped, or hold too many elements. Split the document into smaller files and upload them separately."},
+	{ErrIDMLMalformed, "This file is not a valid InDesign Markup file (.idml). Open the document in InDesign, choose File → Save As, select InDesign CS4 or later (IDML) as the format, and upload the .idml file."},
+	{ErrIDMLEmpty, "This InDesign file has no text to translate."},
+	{ErrSVGMalformed, "This file is not a valid SVG file. Open the artwork in Illustrator, choose File → Save As, select SVG (svg) as the format, and upload the .svg file."},
+	{ErrSVGAllSkipped, "The file configuration leaves out every text of this SVG file. Upload it with another file configuration, or change the elements to skip and the do-not-translate markers of this one."},
+	{ErrSVGEmpty, "This SVG file has no text to translate. If the artwork shows text, it was converted to outlines: in Illustrator, save it as SVG again with the font type set to SVG, and upload the new file."},
+	{errXMLEntities, "This file declares entities that expand to more than 1 MB of text. Remove them from the file's DOCTYPE and upload it again."},
 	{ErrXLSXEncrypted, "This workbook is password-protected. Remove the password in Excel, save the file, and upload it again."},
 	{ErrXLSXTooLarge, "This workbook is too large: it is more than 256 MB when unzipped."},
 	{ErrXLSXMalformed, msgXLSXMalformed},
 	{ErrXLSXOutOfGrid, msgXLSXMalformed},
 	{ErrXLSXEmpty, "This workbook has no text to translate."},
 	{ErrXLSXLegacy, msgXLSXLegacy},
+	{errTooManyElements, "This file has too many elements or attributes to translate (more than 2,000,000 elements or 4,000,000 attributes). Split it into smaller files and upload them separately."},
+	{ErrXMLTooDeep, "This file's elements are nested too deeply (more than 1,000 levels). Check that the file is valid, fix it, and upload it again."},
 	{segmentation.ErrTooCostly, "The rules of this project's segmentation profile take too long to run on this file. An owner, admin or project manager can pick another profile in the project's settings, or make the profile's patterns more specific under File configurations → Segmentation profiles."},
 }
 
@@ -33,6 +42,9 @@ const (
 	msgPPTXLegacy    = "PowerPoint 97–2003 files (.ppt) are not supported. Open the file in PowerPoint, save it as .pptx, and upload it again."
 	msgXLSXMalformed = "This file is not a valid Excel workbook (.xlsx). Open it in Excel, save it again, and upload it."
 	msgXLSXLegacy    = "Excel 97–2003 files (.xls) are not supported. Open the file in Excel, save it as .xlsx, and upload it again."
+	msgInDesign      = "InDesign documents (.indd, .indt) cannot be read outside InDesign. Open the document in InDesign, choose File → Save As, select InDesign CS4 or later (IDML) as the format, and upload the .idml file."
+	msgIllustrator   = "Illustrator and EPS files (.ai, .eps) are not supported. Open the artwork in Illustrator, choose File → Save As, select SVG (svg) as the format, and upload the .svg file."
+	msgSVGZ          = "Compressed SVG files (.svgz) are not supported. Save the artwork as SVG (svg), not SVG Compressed, and upload the .svg file."
 )
 
 // ImportMessage returns the message to show when Parse failed for a reason
@@ -66,6 +78,12 @@ func UnsupportedFormatMessage(filename string) (msg string, ok bool) {
 		return msgPPTXLegacy, true
 	case strings.HasSuffix(lower, ".xls"):
 		return msgXLSXLegacy, true
+	case strings.HasSuffix(lower, ".indd"), strings.HasSuffix(lower, ".indt"), strings.HasSuffix(lower, ".inx"):
+		return msgInDesign, true
+	case strings.HasSuffix(lower, ".ai"), strings.HasSuffix(lower, ".ait"), strings.HasSuffix(lower, ".eps"):
+		return msgIllustrator, true
+	case strings.HasSuffix(lower, ".svgz"):
+		return msgSVGZ, true
 	}
 	return "", false
 }

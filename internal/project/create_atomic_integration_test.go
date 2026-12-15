@@ -8,6 +8,7 @@ import (
 	"openloc/internal/project"
 	"openloc/internal/settings"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A project create is one transaction: a setup refused after the row is
@@ -18,7 +19,7 @@ import (
 func TestIntegrationProjectCreate_RefusedSetupLeavesNothing(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "AtomicCorp")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@test.com", "pass", "project_manager")

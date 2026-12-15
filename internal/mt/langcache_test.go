@@ -5,15 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// ltStub serves a LibreTranslate catalog and counts requests. served is sent on
+// ltStub serves a language list in stubIntegration's shape and counts requests. served is sent on
 // after every response, so a test can wait for a background refetch instead of
 // sleeping for one.
 func ltStub(t *testing.T, hits *atomic.Int32, body func() string) (*httptest.Server, <-chan struct{}) {
@@ -35,7 +33,7 @@ func ltStub(t *testing.T, hits *atomic.Int32, body func() string) (*httptest.Ser
 func catalogOnly(cat Catalog, _ bool) Catalog { return cat }
 
 func oneLang(code string) string {
-	return fmt.Sprintf(`[{"code":%q,"name":%q,"targets":["de"]},{"code":"de","name":"German","targets":[%q]}]`, code, code, code)
+	return fmt.Sprintf(`{"sources":[%q,"de"],"targets":["de",%q]}`, code, code)
 }
 
 func TestLanguageCache_SecondReadDoesNotRefetch(t *testing.T) {
@@ -43,7 +41,7 @@ func TestLanguageCache_SecondReadDoesNotRefetch(t *testing.T) {
 	srv, _ := ltStub(t, &hits, func() string { return oneLang("en") })
 
 	cache := NewLanguageCache(time.Hour, languageFetchTimeout)
-	engine := LibreTranslate{APIURL: srv.URL}
+	engine := stubEngine(srv.URL)
 	for range 5 {
 		cache.Languages(context.Background(), engine)
 	}
@@ -60,7 +58,7 @@ func TestLanguageCache_ConcurrentMissesShareOneFetch(t *testing.T) {
 	})
 
 	cache := NewLanguageCache(time.Hour, languageFetchTimeout)
-	engine := LibreTranslate{APIURL: srv.URL}
+	engine := stubEngine(srv.URL)
 
 	var wg sync.WaitGroup
 	for range 20 {
@@ -90,7 +88,7 @@ func TestLanguageCache_StaleEntryServedWhileRefetching(t *testing.T) {
 	})
 
 	cache := NewLanguageCache(time.Millisecond, languageFetchTimeout)
-	engine := LibreTranslate{APIURL: srv.URL}
+	engine := stubEngine(srv.URL)
 	ctx := context.Background()
 
 	if !targetCodes(catalogOnly(cache.Languages(ctx, engine)))["en"] {
@@ -146,7 +144,7 @@ func TestLanguageCache_StaleSurvivesAFailedRefetch(t *testing.T) {
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Millisecond, languageFetchTimeout)
-	engine := LibreTranslate{APIURL: srv.URL}
+	engine := stubEngine(srv.URL)
 	ctx := context.Background()
 
 	cache.Languages(ctx, engine)
@@ -160,7 +158,7 @@ func TestLanguageCache_StaleSurvivesAFailedRefetch(t *testing.T) {
 	// The refetch runs synchronously here. Going through Languages would spawn
 	// it in a goroutine, and there is no signal for "the refetch finished" —
 	// `served` fires inside the handler, before the response is even flushed.
-	if _, err := cache.fetch(ctx, "libretranslate|"+srv.URL, engine); err == nil {
+	if _, err := cache.fetch(ctx, "google|"+srv.URL, engine.(LanguageLister)); err == nil {
 		t.Fatal("expected the refetch to fail")
 	}
 
@@ -181,9 +179,9 @@ func TestLanguageCache_FailedFetchFallsBackToStatic(t *testing.T) {
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Hour, languageFetchTimeout)
-	cat, _ := cache.Languages(context.Background(), LibreTranslate{APIURL: srv.URL})
-	if len(cat.Sources) != len(libreTranslateFallback().Sources) {
-		t.Errorf("got %d languages, want the %d-entry static table", len(cat.Sources), len(libreTranslateFallback().Sources))
+	cat, _ := cache.Languages(context.Background(), stubEngine(srv.URL))
+	if len(cat.Sources) != len(StaticLanguages("google").Sources) {
+		t.Errorf("got %d languages, want the %d-entry static table", len(cat.Sources), len(StaticLanguages("google").Sources))
 	}
 }
 
@@ -206,18 +204,6 @@ func TestWithBaseCodes(t *testing.T) {
 	}
 }
 
-// The language endpoint is tenant-settable, so an unbounded read would let a
-// hostile or broken host exhaust memory on a request any manager can trigger.
-func TestReadLanguageList_CapsTheBody(t *testing.T) {
-	body, err := readLanguageList(strings.NewReader(strings.Repeat("a", maxLanguageListBytes*2)))
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if len(body) != maxLanguageListBytes {
-		t.Errorf("buffered %d bytes, want the %d cap", len(body), maxLanguageListBytes)
-	}
-}
-
 // A failure is not remembered. The next caller tries again and caches its own
 // success — so one tenant's rejected key cannot hold another tenant's working
 // key on the static table.
@@ -225,25 +211,21 @@ func TestLanguageCache_FailureLeavesNothingBehind(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.Header.Get("Authorization") != "DeepL-Auth-Key good" {
+		if r.Header.Get("Authorization") != "good" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		if r.URL.Query().Get("type") == "source" {
-			fmt.Fprint(w, `[{"language":"EN","name":"English"}]`)
-			return
-		}
-		fmt.Fprint(w, `[{"language":"DE","name":"German"}]`)
+		fmt.Fprint(w, `{"sources":["EN"],"targets":["DE"]}`)
 	}))
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Hour, languageFetchTimeout)
 	ctx := context.Background()
 
-	if _, fromEngine := cache.Languages(ctx, DeepL{APIKey: "bad", BaseURL: srv.URL}); fromEngine {
+	if _, fromEngine := cache.Languages(ctx, stubEngineWithKey(srv.URL, "bad")); fromEngine {
 		t.Fatal("a rejected key must not produce a live catalog")
 	}
-	cat, fromEngine := cache.Languages(ctx, DeepL{APIKey: "good", BaseURL: srv.URL})
+	cat, fromEngine := cache.Languages(ctx, stubEngineWithKey(srv.URL, "good"))
 	if !fromEngine {
 		t.Fatal("the next caller must reach the engine, not inherit the failure")
 	}
@@ -262,9 +244,9 @@ func TestLanguageCache_EvictsTheOldestEntry(t *testing.T) {
 	cache := NewLanguageCache(time.Hour, languageFetchTimeout)
 	at := time.Now()
 	for i := range maxCacheEntries {
-		cache.entries[fmt.Sprintf("libretranslate|http://host-%d", i)] = &langEntry{fetchedAt: at.Add(time.Duration(i) * time.Second)}
+		cache.entries[fmt.Sprintf("google|http://host-%d", i)] = &langEntry{fetchedAt: at.Add(time.Duration(i) * time.Second)}
 	}
-	oldest, newest := "libretranslate|http://host-0", fmt.Sprintf("libretranslate|http://host-%d", maxCacheEntries-1)
+	oldest, newest := "google|http://host-0", fmt.Sprintf("google|http://host-%d", maxCacheEntries-1)
 
 	cache.mu.Lock()
 	cache.evictOldestLocked()
@@ -292,7 +274,7 @@ func TestLanguageCache_EntriesMapIsBounded(t *testing.T) {
 	ctx := context.Background()
 	// Distinct endpoints, all answering: only a real server can grow this map.
 	for i := range maxCacheEntries + 50 {
-		cache.Languages(ctx, LibreTranslate{APIURL: fmt.Sprintf("%s/?n=%d", srv.URL, i)})
+		cache.Languages(ctx, stubEngine(fmt.Sprintf("%s/?n=%d", srv.URL, i)))
 	}
 	if got := len(cache.entries); got > maxCacheEntries {
 		t.Errorf("entries grew to %d, cap is %d", got, maxCacheEntries)
@@ -318,7 +300,7 @@ func TestLanguageCache_RefreshOutlivesTheTriggeringRequest(t *testing.T) {
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Millisecond, languageFetchTimeout)
-	engine := LibreTranslate{APIURL: srv.URL}
+	engine := stubEngine(srv.URL)
 
 	cache.Languages(context.Background(), engine)
 	mu.Lock()
@@ -336,7 +318,7 @@ func TestLanguageCache_RefreshOutlivesTheTriggeringRequest(t *testing.T) {
 	// Read the entry directly. Polling through Languages would spawn a FRESH
 	// refetch on every iteration — with a background context — and those would
 	// land the new list whether or not refreshAsync detaches from its caller.
-	key := "libretranslate|" + srv.URL
+	key := "google|" + srv.URL
 	deadline := time.After(2 * time.Second)
 	for {
 		cache.mu.RLock()
@@ -355,34 +337,6 @@ func TestLanguageCache_RefreshOutlivesTheTriggeringRequest(t *testing.T) {
 	}
 }
 
-// A Go substring shares the backing array of the string it came from, so
-// truncating by slicing would keep the whole original alive for as long as the
-// catalog is cached — the cap would bound what you can read and nothing else.
-// 200 names of 100 KB retained 21 MB that way, for 25 KB of visible text.
-func TestTruncateName_DoesNotRetainTheOriginal(t *testing.T) {
-	const count, size = 200, 100_000
-
-	runtime.GC()
-	var before runtime.MemStats
-	runtime.ReadMemStats(&before)
-
-	kept := make([]string, 0, count)
-	for range count {
-		kept = append(kept, truncateName(strings.Repeat("x", size)))
-	}
-
-	runtime.GC()
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(kept)
-
-	retained := int64(after.HeapAlloc) - int64(before.HeapAlloc)
-	if retained > 1<<20 {
-		t.Errorf("retained %.1f MB to show %d bytes of names — truncateName is slicing, not cloning",
-			float64(retained)/1e6, count*maxLanguageNameLen)
-	}
-}
-
 // A cold read is a fetch its caller waits on, and singleflight hands the
 // leader's error to every waiter. The HTTP server and the asynq worker share
 // one process and one package-level cache, so a browser request that goes away
@@ -395,12 +349,12 @@ func TestLanguageCache_ColdFetchOutlivesTheTriggeringRequest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		once.Do(func() { close(entered) })
 		<-release
-		fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]}]`)
+		fmt.Fprint(w, `{"sources":["en"],"targets":["de"]}`)
 	}))
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Hour, 5*time.Second)
-	engine := LibreTranslate{APIURL: srv.URL}
+	engine := stubEngine(srv.URL)
 
 	type result struct {
 		cat        Catalog
@@ -421,7 +375,7 @@ func TestLanguageCache_ColdFetchOutlivesTheTriggeringRequest(t *testing.T) {
 	if !got.fromEngine {
 		t.Fatal("a cancelled caller dropped the fetch — the catalog fell back to the static table")
 	}
-	// The live list has one source; the static fallback has 26 including fr.
+	// The live list has one source; the static fallback has many including fr.
 	// Naming a language only the fallback carries keeps this from passing on a
 	// catalog that merely happened to be non-empty.
 	if codeSet(got.cat.Sources)["fr"] {
@@ -431,15 +385,15 @@ func TestLanguageCache_ColdFetchOutlivesTheTriggeringRequest(t *testing.T) {
 
 // A catalog with one empty half refuses every pair and reaches the wire as
 // `"targets": null`. The guard sits in the cache so no fetcher can forget it:
-// this instance publishes a source whose every target is unusable.
+// this endpoint publishes sources and no target.
 func TestLanguageCache_EmptyHalfFallsBackToStatic(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[{"code":"en","name":"English","targets":["","  "]}]`)
+		fmt.Fprint(w, `{"sources":["en"],"targets":[]}`)
 	}))
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Hour, 5*time.Second)
-	cat, fromEngine := cache.Languages(context.Background(), LibreTranslate{APIURL: srv.URL})
+	cat, fromEngine := cache.Languages(context.Background(), stubEngine(srv.URL))
 
 	if fromEngine {
 		t.Error("a half-empty catalog must not count as the engine's own word — it would refuse every pair")
@@ -448,7 +402,7 @@ func TestLanguageCache_EmptyHalfFallsBackToStatic(t *testing.T) {
 		t.Fatal("the fallback must still fill both halves")
 	}
 	if !codeSet(cat.Targets)["fr"] {
-		t.Errorf("expected the static LibreTranslate table, got %d targets", len(cat.Targets))
+		t.Errorf("expected the static Google table, got %d targets", len(cat.Targets))
 	}
 }
 
@@ -463,17 +417,17 @@ func TestLanguageCache_RetriesATransientFailure(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		fmt.Fprint(w, `[{"code":"en","name":"English","targets":["de"]}]`)
+		fmt.Fprint(w, `{"sources":["en"],"targets":["de"]}`)
 	}))
 	defer srv.Close()
 
 	cache := NewLanguageCache(time.Hour, 5*time.Second)
-	cat, fromEngine := cache.Languages(context.Background(), LibreTranslate{APIURL: srv.URL})
+	cat, fromEngine := cache.Languages(context.Background(), stubEngine(srv.URL))
 
 	if !fromEngine {
 		t.Fatalf("one 502 dropped the catalog to the static table after %d attempt(s)", hits.Load())
 	}
-	// fr is in the static fallback and not in what this instance published, so
+	// fr is in the static fallback and not in what this endpoint published, so
 	// it separates the live list from the compiled-in one.
 	if codeSet(cat.Sources)["fr"] {
 		t.Errorf("served the static table: %+v", cat.Sources)
@@ -496,7 +450,7 @@ func TestLanguageCache_RetryDoesNotOutlastTheFetchBudget(t *testing.T) {
 
 	cache := NewLanguageCache(time.Hour, 300*time.Millisecond)
 	start := time.Now()
-	_, fromEngine := cache.Languages(context.Background(), LibreTranslate{APIURL: srv.URL})
+	_, fromEngine := cache.Languages(context.Background(), stubEngine(srv.URL))
 	elapsed := time.Since(start)
 
 	if fromEngine {

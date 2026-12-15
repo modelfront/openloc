@@ -67,8 +67,11 @@ type BatchDraftResult struct {
 	Conflicts []int64          `json:"conflicts"`
 	Locked    []int64          `json:"locked"`
 	// Held: another user has the segment open.
-	Held     []int64 `json:"held"`
-	Rejected []int64 `json:"rejected"`
+	Held []int64 `json:"held"`
+	// OutsidePart: the task is split into parts and the segment is in no
+	// open part of the user.
+	OutsidePart []int64 `json:"outside_part"`
+	Rejected    []int64 `json:"rejected"`
 	// TaskReopened: the batch reopened a completed task. Sent beside the
 	// result (task_reopened), not inside it.
 	TaskReopened bool `json:"-"`
@@ -92,7 +95,7 @@ type DraftFix struct {
 // HandleBatchDraft applies a set of draft text updates.
 // PUT /api/files/{fileID}/translations/batch-draft
 //
-//	{ applied: [Translation], conflicts: [id], locked: [id], held: [id], rejected: [id] }
+//	{ applied: [Translation], conflicts: [id], locked: [id], held: [id], outside_part: [id], rejected: [id] }
 //
 // Open to every member who reaches the file (a linguist through an assigned
 // job); writing through a lock with `include_locked` is owner/admin only.
@@ -147,25 +150,27 @@ func (h *Handler) HandleBatchDraft(w http.ResponseWriter, r *http.Request) {
 // guard rejects the whole batch with no write.
 func (s *Service) BatchDraft(ctx context.Context, tenantID, userID, fileID int64, fixes []DraftFix, includeLocked bool) (BatchDraftResult, error) {
 	res := BatchDraftResult{
-		Applied:   make([]db.Translation, 0, len(fixes)),
-		Conflicts: make([]int64, 0),
-		Locked:    make([]int64, 0),
-		Held:      make([]int64, 0),
-		Rejected:  make([]int64, 0),
-		holders:   map[int64]*hold.HeldError{},
+		Applied:     make([]db.Translation, 0, len(fixes)),
+		Conflicts:   make([]int64, 0),
+		Locked:      make([]int64, 0),
+		Held:        make([]int64, 0),
+		OutsidePart: make([]int64, 0),
+		Rejected:    make([]int64, 0),
+		holders:     map[int64]*hold.HeldError{},
 	}
 	type pendingFix struct {
 		fix      DraftFix
 		existing db.Translation
 	}
 	pending := make([]pendingFix, 0, len(fixes))
-	// A linguist writes only the languages whose job they hold.
+	// A linguist writes only the languages whose job they hold, and on a
+	// task split into parts only inside their own open parts.
 	langAllowed := map[string]bool{}
+	outsidePart, err := s.outsidePart(ctx, fixes)
+	if err != nil {
+		return BatchDraftResult{}, err
+	}
 	for _, fix := range fixes {
-		if fix.HumanText == "" {
-			res.Rejected = append(res.Rejected, fix.TranslationID)
-			continue
-		}
 		existing, err := s.queries.GetTranslationInFileTenant(ctx, db.GetTranslationInFileTenantParams{
 			ID: fix.TranslationID, FileID: fileID, TenantID: tenantID,
 		})
@@ -173,6 +178,16 @@ func (s *Service) BatchDraft(ctx context.Context, tenantID, userID, fileID int64
 			res.Rejected = append(res.Rejected, fix.TranslationID)
 			continue
 		}
+		// No text: refused, unless it is a tag-only segment's tags.
+		text, err := s.CheckTarget(ctx, existing, fix.HumanText, fix.HumanRichText)
+		if errors.Is(err, ErrEmptyTarget) {
+			res.Rejected = append(res.Rejected, fix.TranslationID)
+			continue
+		}
+		if err != nil {
+			return BatchDraftResult{}, err
+		}
+		fix.HumanText = text
 		allowed, seen := langAllowed[existing.TargetLanguage]
 		if !seen {
 			allowed, err = auth.LinguistMayAccessFileLanguage(ctx, s.queries, fileID, existing.TargetLanguage)
@@ -187,6 +202,10 @@ func (s *Service) BatchDraft(ctx context.Context, tenantID, userID, fileID int64
 		}
 		if existing.Locked && !includeLocked {
 			res.Locked = append(res.Locked, fix.TranslationID)
+			continue
+		}
+		if outsidePart[fix.TranslationID] {
+			res.OutsidePart = append(res.OutsidePart, fix.TranslationID)
 			continue
 		}
 		// Held rows leave the batch before the task guard, so a batch that
@@ -259,4 +278,27 @@ func (s *Service) BatchDraft(ctx context.Context, tenantID, userID, fileID int64
 		res.Applied = append(res.Applied, t)
 	}
 	return res, nil
+}
+
+// outsidePart is the fixes' rows the caller in ctx may not write: on a task
+// split into parts, the rows in none of their open parts. Empty for a caller
+// who writes anywhere (auth.PartActor).
+func (s *Service) outsidePart(ctx context.Context, fixes []DraftFix) (map[int64]bool, error) {
+	actor := auth.PartActor(ctx)
+	if actor == nil || len(fixes) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, len(fixes))
+	for i, f := range fixes {
+		ids[i] = f.TranslationID
+	}
+	outside, err := s.queries.ListTranslationsOutsidePart(ctx, db.ListTranslationsOutsidePartParams{Ids: ids, PartActor: actor})
+	if err != nil {
+		return nil, fmt.Errorf("check parts: %w", err)
+	}
+	out := make(map[int64]bool, len(outside))
+	for _, id := range outside {
+		out[id] = true
+	}
+	return out, nil
 }

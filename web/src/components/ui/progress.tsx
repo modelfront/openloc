@@ -2,6 +2,7 @@ import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
 
 import { chipDotClass, chipSurfaceClass, type ChipColor } from '@/components/ui/chip'
 import { cn } from '@/lib/utils'
+import { Hint } from '@/components/ui/tooltip'
 
 const SIZE_CLASS = {
   sm: 'h-1.5',
@@ -45,33 +46,34 @@ export function Progress({
 }) {
   const clamped = value === null ? null : Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0))
   return (
-    <ProgressPrimitive.Root
-      value={clamped}
-      title={title}
-      aria-label={ariaLabel}
-      aria-labelledby={ariaLabelledBy}
-      aria-valuetext={ariaValueText}
-      data-testid={testId}
-      data-slot="progress"
-      className={cn('w-full', className)}
-    >
-      <ProgressPrimitive.Track
-        data-slot="progress-track"
-        className={cn(
-          'relative w-full overflow-hidden rounded-full',
-          SIZE_CLASS[size],
-          tone ? chipSurfaceClass(tone) : 'bg-muted',
-        )}
+    <Hint label={title}>
+      <ProgressPrimitive.Root
+        value={clamped}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        aria-valuetext={ariaValueText}
+        data-testid={testId}
+        data-slot="progress"
+        className={cn('w-full', className)}
       >
-        <ProgressPrimitive.Indicator
-          data-slot="progress-indicator"
+        <ProgressPrimitive.Track
+          data-slot="progress-track"
           className={cn(
-            'h-full rounded-full transition-[width] duration-300',
-            'data-[indeterminate]:w-full data-[indeterminate]:animate-pulse',
-            tone ? chipDotClass(tone) : 'bg-primary',
+            'relative w-full overflow-hidden rounded-full',
+            SIZE_CLASS[size],
+            tone ? chipSurfaceClass(tone) : 'bg-muted',
           )}
-        />
-      </ProgressPrimitive.Track>
-    </ProgressPrimitive.Root>
+        >
+          <ProgressPrimitive.Indicator
+            data-slot="progress-indicator"
+            className={cn(
+              'h-full rounded-full transition-[width] duration-300',
+              'data-[indeterminate]:w-full data-[indeterminate]:animate-pulse',
+              tone ? chipDotClass(tone) : 'bg-primary',
+            )}
+          />
+        </ProgressPrimitive.Track>
+      </ProgressPrimitive.Root>
+    </Hint>
   )
 }

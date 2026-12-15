@@ -14,7 +14,7 @@ var (
 
 func mustCompile(t *testing.T, req Request) *compiled {
 	t.Helper()
-	c, err := compile(42, req)
+	c, err := compile(Scope{TenantID: 42}, req)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -40,15 +40,16 @@ JOIN translations t ON t.id = th.translation_id
 JOIN segments s ON s.id = t.segment_id
 JOIN files f ON f.id = s.file_id
 JOIN projects p ON p.id = f.project_id
-LEFT JOIN users u ON u.id = th.created_by
+LEFT JOIN job_step_assignments jsa ON jsa.id = th.job_step_assignment_id
+LEFT JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
+LEFT JOIN users u ON u.id = th.created_by AND th.vendor_tenant_id IS NULL
+LEFT JOIN tenants vt ON vt.id = th.vendor_tenant_id
 LEFT JOIN mt_engines me ON me.id = th.mt_engine_id
 LEFT JOIN label_definitions ld_c ON ld_c.tenant_id = p.tenant_id
                                AND ld_c.system_key = 'customer' AND ld_c.deleted_at IS NULL
 LEFT JOIN project_labels pl_c ON pl_c.project_id = p.id AND pl_c.label_definition_id = ld_c.id
 LEFT JOIN label_values c ON c.id = pl_c.label_value_id AND c.deleted_at IS NULL
 LEFT JOIN ai_engines ais ON ais.id = th.ai_engine_id
-LEFT JOIN job_step_assignments jsa ON jsa.id = th.job_step_assignment_id
-LEFT JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
   WHERE p.tenant_id = $1 AND th.tenant_id = $1 AND p.deleted_at IS NULL AND th.created_at >= $2 AND th.created_at < $3 AND th.kind = 'mt' AND th.mt_engine_id IS NOT NULL AND LOWER(t.target_language) = $4
   ORDER BY COALESCE((th.details->>'translation_id')::bigint, t.id), me.name, date_trunc('month', th.created_at)::date, th.created_at
 ) sub
@@ -86,13 +87,24 @@ func TestCompileGoldenQAIssues(t *testing.T) {
 }
 
 // Every registered measure must carry the tenant pin and terminate its join
-// graph in projects. This is the whole security model; a measure that fails
-// here must not exist.
+// graph in projects, or, for a graph with no project, pin its own fact
+// table's tenant column. This is the whole security model; a measure that
+// fails here must not exist.
 func TestCompileEveryMeasureIsTenantPinned(t *testing.T) {
-	for name := range measures {
-		c, err := compile(7, Request{Measure: name, From: from, To: to})
+	for name, m := range measures {
+		c, err := compile(Scope{TenantID: 7}, Request{Measure: name, From: from, To: to})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
+		}
+		if m.tenantCol != "" {
+			// The pinned column belongs to the graph's first table: the fact
+			// table every row comes from.
+			alias, _, _ := strings.Cut(m.tenantCol, ".")
+			first, _, _ := strings.Cut(strings.TrimSpace(m.from), "\n")
+			if f := strings.Fields(first); !strings.Contains(c.sql, m.tenantCol+" = $1") || len(f) != 2 || f[1] != alias {
+				t.Errorf("%s: a graph without projects must pin its fact table's tenant:\n%s", name, c.sql)
+			}
+			continue
 		}
 		if !strings.Contains(c.sql, "p.tenant_id = $1") {
 			t.Errorf("%s: missing tenant pin:\n%s", name, c.sql)
@@ -117,7 +129,7 @@ func TestCompileInjectionAttemptsFailClosedOrBind(t *testing.T) {
 		{Measure: "words_processed", Filters: map[string]string{"tenant_id": "1"}, From: from, To: to},
 	}
 	for i, req := range hostile {
-		if _, err := compile(1, req); !errors.Is(err, ErrValidation) {
+		if _, err := compile(Scope{TenantID: 1}, req); !errors.Is(err, ErrValidation) {
 			t.Errorf("case %d: want ErrValidation, got %v", i, err)
 		}
 	}
@@ -158,7 +170,7 @@ func TestCompileValidationFailsClosed(t *testing.T) {
 		"filter foreign measure": {Measure: "qa_issues", Filters: map[string]string{"mt_engine": "DeepL"}, From: from, To: to},
 	}
 	for name, req := range cases {
-		if _, err := compile(1, req); !errors.Is(err, ErrValidation) {
+		if _, err := compile(Scope{TenantID: 1}, req); !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: want ErrValidation, got %v", name, err)
 		}
 	}

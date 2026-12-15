@@ -1,0 +1,1325 @@
+{
+ "entries": [
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive all settings and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Open all settings to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the template."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the template now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the invoice now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the template and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save your password and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the draft."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename this folder."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the template now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the invoice."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the selected rows before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the selected rows to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the selected rows before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the project."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the project and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import this folder and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the report now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the template before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete the draft."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the file."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore this folder now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the invoice before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share all settings before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print this folder before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move your password now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the invoice before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename this folder to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print your password now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the invoice before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename all settings."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the invoice."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename this folder now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the project to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the selected rows and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename all settings before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the template before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename the template now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the selected rows before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the project and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the template and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the draft now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the invoice before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Open the draft and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the project."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename the selected rows."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the template."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the report now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import your password before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the invoice to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Open this folder and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete this folder and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the draft to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the project to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the file to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the file."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move all settings to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the invoice before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete all settings before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the report before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive all settings to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print your password before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the report before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the invoice to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the invoice now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the report to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive this folder."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save your password before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share all settings now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive this folder now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save all settings and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the selected rows."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the selected rows and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename the invoice before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the selected rows before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete the template to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore this folder and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Open the project."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename the report now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the draft to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the file to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore all settings and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the file and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename the invoice to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the report to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the report."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the file now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete the report now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export your password before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the selected rows before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the template."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the invoice now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the selected rows."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the report and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename your password now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the draft now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the template."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save this folder before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the template to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the invoice now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export your password."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the project before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the project before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Restore the selected rows now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the draft to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the draft now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the invoice to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete all settings."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the report."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the report to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the file before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move your password to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename your password and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the project."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the project before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the template before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the report and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the template and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy the selected rows."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the file now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Copy your password to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the file now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Import the selected rows."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save your password."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the template to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the template and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the project to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export this folder to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the file to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete the template."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete this folder to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Export the template."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Open your password to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Share the invoice."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Delete the template now."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Print the selected rows before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Rename the draft and close the window."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Move the file."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the report before you leave."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Archive the report to continue."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Page 3 of 40"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Page 12 of 40"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Page 13 of 40"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Page 40 of 40"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Page 128 of 40"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Settings"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Settings:"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "OK"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Cancel"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Hello, world!"
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Hello world"
+  },
+  {
+   "tm": "main",
+   "src": "en-US",
+   "tgt": "de-DE",
+   "source": "Your session expires in 5 minutes."
+  },
+  {
+   "tm": "main",
+   "src": "en-GB",
+   "tgt": "de-AT",
+   "source": "Your session expires in 15 minutes."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "The quarterly report lists every open invoice, the customer who owes it, the amount due, the date it was sent and the person in the finance team who follows it up each week."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "The quarterly report lists every open invoice, the customer who owes it, the amount due, the date it was sent and the person in the finance team who follows it up every month."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "de",
+   "source": "Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and little more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more."
+  },
+  {
+   "tm": "main",
+   "src": "en",
+   "tgt": "fr",
+   "source": "Save the file now."
+  },
+  {
+   "tm": "other",
+   "src": "en",
+   "tgt": "de",
+   "source": "Save the file now."
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "保存文件"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "保存所有文件"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "删除项目"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "打开设置页面"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "导出报告"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "打印发票"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "重命名文件夹"
+  },
+  {
+   "tm": "main",
+   "src": "zh",
+   "tgt": "en",
+   "source": "复制所选行"
+  },
+  {
+   "tm": "main",
+   "src": "ja",
+   "tgt": "en",
+   "source": "ファイルを保存"
+  },
+  {
+   "tm": "main",
+   "src": "ja",
+   "tgt": "en",
+   "source": "ファイルを保存しますか"
+  },
+  {
+   "tm": "main",
+   "src": "ja",
+   "tgt": "en",
+   "source": "プロジェクトを削除"
+  },
+  {
+   "tm": "main",
+   "src": "ja",
+   "tgt": "en",
+   "source": "設定ページを開く"
+  },
+  {
+   "tm": "main",
+   "src": "ja",
+   "tgt": "en",
+   "source": "レポートをエクスポート"
+  },
+  {
+   "tm": "main",
+   "src": "ja",
+   "tgt": "en",
+   "source": "請求書を印刷"
+  },
+  {
+   "tm": "main",
+   "src": "th",
+   "tgt": "en",
+   "source": "บันทึกไฟล์"
+  },
+  {
+   "tm": "main",
+   "src": "th",
+   "tgt": "en",
+   "source": "บันทึกไฟล์ทั้งหมด"
+  },
+  {
+   "tm": "main",
+   "src": "th",
+   "tgt": "en",
+   "source": "ลบโครงการ"
+  },
+  {
+   "tm": "main",
+   "src": "th",
+   "tgt": "en",
+   "source": "เปิดหน้าการตั้งค่า"
+  },
+  {
+   "tm": "main",
+   "src": "th",
+   "tgt": "en",
+   "source": "ส่งออกรายงาน"
+  },
+  {
+   "tm": "main",
+   "src": "th",
+   "tgt": "en",
+   "source": "พิมพ์ใบแจ้งหนี้"
+  }
+ ],
+ "queries": [
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Archives all settings and close the window."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "open all settings to continue."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Saves the template."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Export the templates now."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "export the invoice now."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Copy the templates and close the window."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Save your password and close the window!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Exports the draft."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Rename this folders."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Restore the template now!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Print the invoices."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Restore the selected rows before you leave!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Copy the selected rows to continue!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Copy the selected rows before you leave!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Share the projects."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "archive the project and close the window."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Import this folder and close the window!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Imports the report now."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Restores the template before you leave."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Delete the draft!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Share the file!"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Restore this folders now."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Saves the invoice before you leave."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "share all settings before you leave."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Print this folder before you leave!"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Page 13 of 40"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Page 14 of 40"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Settings"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Setting"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "OK"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Hello world!"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Cancel?"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Your session expires in 6 minutes."
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Save"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Open file"
+  },
+  {
+   "src": "en-US",
+   "tgt": "de",
+   "query": "Delete the projects now"
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "The quarterly report lists every open invoice, the customer who owes it, the amount due, the date it was sent and the person in the finance team who follows it up each day."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and no more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more. Before you upload a document, check that every heading uses a style, that tables have a header row, and that images carry alternative text, because the import keeps the structure it finds and nothing more."
+  },
+  {
+   "src": "en",
+   "tgt": "de",
+   "query": "!!! ???"
+  },
+  {
+   "src": "zh",
+   "tgt": "en",
+   "query": "保存文件夹"
+  },
+  {
+   "src": "zh",
+   "tgt": "en",
+   "query": "删除所有项目"
+  },
+  {
+   "src": "zh",
+   "tgt": "en",
+   "query": "打开设置"
+  },
+  {
+   "src": "zh",
+   "tgt": "en",
+   "query": "打印发票单"
+  },
+  {
+   "src": "ja",
+   "tgt": "en",
+   "query": "ファイルの保存"
+  },
+  {
+   "src": "ja",
+   "tgt": "en",
+   "query": "プロジェクトの削除"
+  },
+  {
+   "src": "ja",
+   "tgt": "en",
+   "query": "設定を開く"
+  },
+  {
+   "src": "th",
+   "tgt": "en",
+   "query": "บันทึกไฟล์ใหม่"
+  },
+  {
+   "src": "th",
+   "tgt": "en",
+   "query": "ลบโครงการนี้"
+  },
+  {
+   "src": "th",
+   "tgt": "en",
+   "query": "พิมพ์ใบแจ้ง"
+  }
+ ]
+}

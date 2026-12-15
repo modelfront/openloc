@@ -18,7 +18,10 @@ import (
 	"openloc/internal/langcode"
 	"openloc/internal/logging"
 	"openloc/internal/parser"
+	"openloc/internal/projectevents"
+	"openloc/internal/reviewdoc"
 	"openloc/internal/taskedit"
+	"openloc/internal/textutil"
 )
 
 // langCodeMaxLen bounds raw `lang` input before normalization. BCP-47 codes are
@@ -27,11 +30,11 @@ import (
 const langCodeMaxLen = 35
 
 // MaxReimportSegments is the hard cap on segments per re-import request. A
-// re-import does one UPDATE per segment inside a single transaction; on
-// commodity Postgres this completes in ~1ms per row, so the cap targets a
-// worst-case ~50s sync run. Above this, requests are rejected with 413 to
-// avoid HTTP timeouts and to bound transaction-lock duration. Larger jobs
-// belong on the (deferred) async path
+// re-import writes its changes in two statements inside one transaction
+// (50,000 changed segments take about 8 s); the cap bounds the diff and how
+// long the transaction holds its locks. The body, and so the parse, is bounded
+// by MaxUploadSize. Above the cap, requests are rejected with 413; larger
+// files need an async path, which does not exist yet.
 const MaxReimportSegments = 50000
 
 // ReimportTarget is a file and target language a re-import may reconcile,
@@ -40,20 +43,44 @@ type ReimportTarget struct {
 	File           db.File
 	Project        db.Project
 	TargetLanguage string
+	// ViewTaskID: only that filtered view task's segments of the file.
+	ViewTaskID int64
 }
 
 // ReimportOptions: DryRun computes the report without applying; Force
-// overrides approved segments (locked ones never).
+// applies what waits for confirmation (overwriting approved segments,
+// unlocking the locked ones the file unlocks); KeepLocks leaves those locked
+// segments locked instead. ConfirmChanged confirms the changed segments the
+// file gives no status for (a review file never does) instead of sending
+// them back to review; Reviewer names the person outside OpenLoc who edited
+// the file.
 type ReimportOptions struct {
-	DryRun bool
-	Force  bool
+	DryRun         bool
+	Force          bool
+	KeepLocks      bool
+	ConfirmChanged bool
+	Reviewer       string
+	// IfSnapshot: apply only when the rows' approvals and locks are still as
+	// the preview with this Snapshot saw them.
+	IfSnapshot string
 }
 
-// TooManySegmentsError refuses an XLIFF over MaxReimportSegments.
+// TooManySegmentsError refuses a file over MaxReimportSegments.
 type TooManySegmentsError struct{ Count int }
 
 func (e *TooManySegmentsError) Error() string {
-	return fmt.Sprintf("XLIFF has %d segments; re-import is capped at %d. Split the file into smaller XLIFFs and re-import each.", e.Count, MaxReimportSegments)
+	return fmt.Sprintf("the file has %d segments; import is capped at %d. Split the file and import each part.", e.Count, MaxReimportSegments)
+}
+
+// importInput is what a file asks of the target's segments, in the shape the
+// re-import core takes.
+type importInput struct {
+	format            ImportFormat
+	segments          []parser.Segment
+	comments          []IncomingComment
+	rejected          []RejectedRow
+	suggestedReviewer string
+	sdlLineBreaks     map[string]bool
 }
 
 // ResolveReimportTarget checks that the file is the tenant's and that rawLang
@@ -107,34 +134,61 @@ func (h *Handler) requireLinguistLangAccess(ctx context.Context, fileID int64, t
 	return nil
 }
 
-// ReimportXLIFFFile parses an externally edited XLIFF and reconciles it
-// against the target's translations (no-op on empty target, status
-// flip to needs_review, atomic apply in one transaction). The XLIFF's own
-// target-language must match when present, so a German file cannot overwrite
-// French translations.
-func (h *Handler) ReimportXLIFFFile(ctx context.Context, t ReimportTarget, filename string, content []byte, opts ReimportOptions) (*ReimportXLIFFResult, error) {
-	format := parser.FormatFromFilename(filename)
-	if format != "xliff" {
-		return nil, httputil.NewClientError("re-import requires an XLIFF file (.xliff, .xlf, .sdlxliff, .mxliff, .mqxliff)")
+// ImportFile reads an externally edited XLIFF or review file (by its name)
+// and reconciles it against the target's translations (no-op on empty
+// target, the file's status where it gives one, atomic apply in one
+// transaction). Locking is a manager's decision, so only a manager's import
+// applies the file's locks. An XLIFF's own target-language must match when
+// present, so a German file cannot overwrite French translations, and its
+// units must be this file's (checkReimportMatchesFile), so another file's
+// export cannot either; a review file names its task in its properties.
+func (h *Handler) ImportFile(ctx context.Context, t ReimportTarget, filename string, content []byte, opts ReimportOptions) (*ReimportResult, error) {
+	var (
+		in  importInput
+		err error
+	)
+	review, isReview := reviewdoc.FormatFromName(filename)
+	switch {
+	case isReview:
+		in, err = h.reviewInput(ctx, t, review, content)
+	case parser.FormatFromFilename(filename) == "xliff":
+		in, err = h.xliffInput(ctx, t, content)
+	default:
+		return nil, httputil.NewClientError("import needs an XLIFF file (.xliff, .xlf, .sdlxliff, .mxliff, .mqxliff) or a review file (.docx, .xlsx)")
 	}
-	xliffParser, err := parser.GetParser(format)
+	if err != nil {
+		return nil, err
+	}
+	return h.importInput(ctx, t, in, opts)
+}
+
+// xliffInput parses an XLIFF. Its own target-language must match when
+// present, so a German file cannot overwrite French translations.
+func (h *Handler) xliffInput(ctx context.Context, t ReimportTarget, content []byte) (importInput, error) {
+	xliffParser, err := parser.GetParser("xliff")
 	if err != nil {
 		logging.Warn(ctx, err, "re-import parser lookup failed", "reimport-parser-lookup-failed", logging.FileID(t.File.ID))
-		return nil, httputil.NewClientError("re-import requires an XLIFF file")
+		return importInput{}, httputil.NewClientError("re-import requires an XLIFF file")
 	}
 	segments, err := xliffParser.Parse(content)
 	if err != nil {
 		logging.Warn(ctx, err, "re-import XLIFF parse failed", "reimport-parse-failed", logging.FileID(t.File.ID))
-		return nil, httputil.NewClientError("could not parse XLIFF — check that the file is well-formed")
+		return importInput{}, httputil.NewClientError("could not parse XLIFF — check that the file is well-formed")
 	}
 	if len(segments) > MaxReimportSegments {
-		return nil, &TooManySegmentsError{Count: len(segments)}
+		return importInput{}, &TooManySegmentsError{Count: len(segments)}
 	}
 	if xliffLang, langErr := parser.XLIFFTargetLanguage(content); langErr == nil && xliffLang != "" {
-		if normalized := langcode.Normalize(xliffLang); normalized != t.TargetLanguage {
-			return nil, httputil.NewClientError(fmt.Sprintf("XLIFF target-language %q does not match requested lang %q", normalized, t.TargetLanguage))
+		if !langcode.Names(xliffLang, t.TargetLanguage, t.Project.TargetLanguages) {
+			return importInput{}, httputil.NewClientError(fmt.Sprintf("XLIFF target-language %q does not match requested lang %q", langcode.Normalize(xliffLang), t.TargetLanguage))
 		}
 	}
+	return importInput{format: FormatXLIFF, segments: segments, sdlLineBreaks: parser.SDLLineBreakTagIDs(content)}, nil
+}
+
+// importInput runs the re-import of what a file asks, under the task edit
+// guard.
+func (h *Handler) importInput(ctx context.Context, t ReimportTarget, in importInput, opts ReimportOptions) (*ReimportResult, error) {
 
 	// A re-import writes text into the job's current task, so the task edit
 	// guard applies. The check refuses up front; the reopen of a completed
@@ -149,6 +203,9 @@ func (h *Handler) ReimportXLIFFFile(ctx context.Context, t ReimportTarget, filen
 		if err != nil {
 			return nil, err
 		}
+		if edit.PartLimited() {
+			return nil, taskedit.ErrSplitWholeFile
+		}
 		beforeWrite = func(ctx context.Context, tx pgx.Tx) (err error) {
 			task, err = h.guard.ApplyInTx(ctx, tx, t.Project.TenantID, edit)
 			return err
@@ -157,17 +214,29 @@ func (h *Handler) ReimportXLIFFFile(ctx context.Context, t ReimportTarget, filen
 		return nil, fmt.Errorf("resolve job: %w", err)
 	}
 
-	result, err := ReimportXLIFF(ctx, h.pool, ReimportXLIFFRequest{
+	actorID, actorName := projectevents.ActorFromContext(ctx)
+	result, err := Reimport(ctx, h.pool, ReimportRequest{
 		FileID:           t.File.ID,
 		TargetLanguage:   t.TargetLanguage,
-		IncomingSegments: segments,
+		ViewTaskID:       t.ViewTaskID,
+		IncomingSegments: in.segments,
+		Format:           in.format,
+		ConfirmChanged:   opts.ConfirmChanged,
+		IfSnapshot:       opts.IfSnapshot,
+		Reviewer:         textutil.ClipRunes(strings.TrimSpace(opts.Reviewer), maxExternalAuthorRunes),
+		Comments:         in.comments,
+		SDLLineBreaks:    in.sdlLineBreaks,
+		Rejected:         in.rejected,
 		DryRun:           opts.DryRun,
 		Force:            opts.Force,
+		KeepLocks:        opts.KeepLocks,
 		EditedBy:         auth.UserIDFromContext(ctx),
+		CanLock:          auth.IsManagerRole(auth.RoleFromContext(ctx)),
 		ProjectID:        t.Project.ID,
 		TenantID:         t.Project.TenantID,
 		FileName:         t.File.Name,
-		ActorEmail:       auth.UserEmailFromContext(ctx),
+		ActorID:          actorID,
+		ActorName:        actorName,
 		BeforeWrite:      beforeWrite,
 	})
 	if err != nil {
@@ -176,22 +245,32 @@ func (h *Handler) ReimportXLIFFFile(ctx context.Context, t ReimportTarget, filen
 		if errors.As(err, &dupErr) {
 			return nil, httputil.NewClientError(fmt.Sprintf("duplicate trans-unit IDs in upload — first occurrences would be lost. Keys: %v", dupErr.Keys))
 		}
-		return nil, fmt.Errorf("reimport xliff: %w", err)
+		var mismatch *FileMismatchError
+		if errors.As(err, &mismatch) {
+			return nil, httputil.NewClientError(mismatch.Message(t.File.Name))
+		}
+		return nil, fmt.Errorf("reimport %s: %w", in.format, err)
 	}
 	h.guard.AfterCommit(ctx, t.Project.TenantID, task)
 	result.TaskReopened = task.Reopened
+	result.Format = in.format
+	result.SuggestedReviewer = in.suggestedReviewer
 	return result, nil
 }
 
-// HandleReimportXLIFF re-imports an XLIFF file after external editing and
-// returns the conflict report. Open to every role; a linguist only into a
-// task assigned to them (requireLinguistLangAccess).
+// HandleReimport imports an XLIFF or a review file after external editing
+// and returns the conflict report, with the changed rows for a preview. Open
+// to every role; a linguist only into a task assigned to them
+// (requireLinguistLangAccess). Served at /reimport and /reimport-xliff.
 //
-// Query params: lang (required), dry_run, force (see ReimportOptions), and
-// revision — an optional optimistic lock echoed from
-// the export response; a mismatch with file.updated_at is a 409 carrying
-// current_revision. Body: multipart `file`.
-func (h *Handler) HandleReimportXLIFF(w http.ResponseWriter, r *http.Request) {
+// Query params: lang (required), dry_run, force, keep_locks,
+// confirm_changed (see ReimportOptions), and revision — an optional
+// optimistic lock echoed from the export response; a mismatch with
+// file.updated_at is a 409 carrying current_revision. Body: multipart `file`
+// and an optional `reviewer`, a person's name, so it stays out of the URL
+// (a `reviewer` query param is still read), and `if_snapshot`, the preview's
+// snapshot (see ReimportOptions).
+func (h *Handler) HandleReimport(w http.ResponseWriter, r *http.Request) {
 	fileID, err := httputil.ParseID(r, "fileID")
 	if err != nil {
 		httputil.BadRequest(w, "invalid file ID")
@@ -223,27 +302,51 @@ func (h *Handler) HandleReimportXLIFF(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	name, content, ok := readReimportUpload(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.ImportFile(r.Context(), target, name, content, reimportOptions(r))
+	writeReimportResult(w, r, fileID, result, err)
+}
+
+// readReimportUpload reads the multipart `file` of an import, answering the
+// request itself when it cannot.
+func readReimportUpload(w http.ResponseWriter, r *http.Request) (string, []byte, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxUploadSize)
 	if err := r.ParseMultipartForm(MaxUploadSize); err != nil {
 		httputil.BadRequest(w, "file too large or invalid multipart form")
-		return
+		return "", nil, false
 	}
 	f, header, err := r.FormFile("file")
 	if err != nil {
 		httputil.BadRequest(w, "missing file field")
-		return
+		return "", nil, false
 	}
 	defer f.Close()
 	content, err := io.ReadAll(f)
 	if err != nil {
 		httputil.ServerError(w, "read", "file")
-		return
+		return "", nil, false
 	}
+	return header.Filename, content, true
+}
 
-	result, err := h.ReimportXLIFFFile(r.Context(), target, header.Filename, content, ReimportOptions{
-		DryRun: strings.EqualFold(r.URL.Query().Get("dry_run"), "true"),
-		Force:  strings.EqualFold(r.URL.Query().Get("force"), "true"),
-	})
+// reimportOptions reads an import's options from its query and body.
+func reimportOptions(r *http.Request) ReimportOptions {
+	q := r.URL.Query()
+	return ReimportOptions{
+		DryRun:         strings.EqualFold(q.Get("dry_run"), "true"),
+		Force:          strings.EqualFold(q.Get("force"), "true"),
+		KeepLocks:      strings.EqualFold(q.Get("keep_locks"), "true"),
+		ConfirmChanged: strings.EqualFold(q.Get("confirm_changed"), "true"),
+		Reviewer:       r.FormValue("reviewer"),
+		IfSnapshot:     r.FormValue("if_snapshot"),
+	}
+}
+
+// writeReimportResult answers an import of fileID with its report or error.
+func writeReimportResult(w http.ResponseWriter, r *http.Request, fileID int64, result *ReimportResult, err error) {
 	if err != nil {
 		// 413: well-formed but past what one synchronous request may apply.
 		var tooMany *TooManySegmentsError
@@ -253,9 +356,9 @@ func (h *Handler) HandleReimportXLIFF(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, ok := httputil.AsClientError(err); !ok {
-			logging.Error(r.Context(), err, "reimport-xliff failed", "reimport-xliff-failed", logging.FileID(fileID))
+			logging.Error(r.Context(), err, "reimport failed", "reimport-xliff-failed", logging.FileID(fileID))
 		}
-		httputil.ServiceError(w, err, "reimport", "xliff")
+		httputil.ServiceError(w, err, "reimport", "file")
 		return
 	}
 	httputil.JSON(w, http.StatusOK, taskedit.WithReopened(map[string]any{"data": result}, result.TaskReopened))

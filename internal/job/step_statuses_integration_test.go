@@ -10,6 +10,7 @@ import (
 	"openloc/internal/job"
 	"openloc/internal/stepround"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // The editor's step-status reads: the job's previous step per segment and a
@@ -19,7 +20,7 @@ func TestIntegrationStepStatuses_Endpoints(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	tenant := testutil.SeedTenant(t, q, "StepStatusCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@stepstatus.test", "pass", "owner")

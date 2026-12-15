@@ -22,7 +22,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -137,6 +139,8 @@ type sharedChart struct {
 	// Controls that change this chart, so a download can say which of the
 	// selection actually narrowed it.
 	AvailableControls []string `json:"available_controls"`
+	// Names of the labels the chart and its dashboard use, by key ("label:12").
+	LabelNames map[string]string `json:"label_names"`
 }
 
 // HandleGetSharedChart resolves a share token. Mounted OUTSIDE the manager-tier
@@ -154,9 +158,23 @@ func (h *Handler) HandleGetSharedChart(w http.ResponseWriter, r *http.Request) {
 	if cfg.Controls == nil {
 		cfg.Controls = []string{}
 	}
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	offered, all, err := tenantLabels(r.Context(), h.q, claims.TenantID)
+	if err != nil {
+		logging.Error(r.Context(), err, "listing labels for a shared chart failed", "shared-chart-labels-failed", logging.ChartID(row.ID))
+		httputil.ServerError(w, "load", "chart")
+		return
+	}
+	names := map[string]string{}
+	for _, key := range slices.Concat(def.Dimensions, slices.Collect(maps.Keys(def.Filters)), cfg.Controls) {
+		if name, ok := all[key]; ok {
+			names[key] = name
+		}
+	}
 	httputil.Data(w, sharedChart{
 		Title: row.Title, Definition: def, Viz: viz,
-		Dashboard: row.DashboardName, Filters: cfg, AvailableControls: AvailableControls(def),
+		Dashboard: row.DashboardName, Filters: cfg,
+		AvailableControls: append(AvailableControls(readScope(r.Context()), def), labelControls(offered)...), LabelNames: names,
 	})
 }
 
@@ -164,28 +182,32 @@ func (h *Handler) HandleGetSharedChart(w http.ResponseWriter, r *http.Request) {
 // dashboard path, so the recipient can move the controls and the link can pin a
 // selection.
 func (h *Handler) HandleSharedChartData(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.ClaimsFromContext(r.Context())
 	row, def, viz, ok := h.sharedChartFor(w, r)
 	if !ok {
 		return
 	}
-	def, viz = parseOverrides(r).apply(def, viz)
+	sc := readScope(r.Context())
+	def, viz = parseOverrides(r).apply(sc, def, viz)
 
 	from, to, err := metrics.RangeFromLastDays(def.LastDays, time.Now())
 	if err != nil {
 		httputil.Error(w, http.StatusUnprocessableEntity, trimValidation(err))
 		return
 	}
-	// Tenant comes from the SESSION, never from the shared row: the token
-	// already had to match this tenant to resolve, and reading the id off the
+	// The scope comes from the SESSION, never from the shared row: the token
+	// already had to match this tenant to resolve, and reading it off the
 	// caller keeps the metrics pin identical to every other path.
-	res, err := metrics.Run(r.Context(), h.pool, claims.TenantID, metrics.Request{
+	res, err := sc.Run(r.Context(), h.pool, metrics.Request{
 		Measure: def.Measure, Dimensions: def.Dimensions, Filters: def.Filters, From: from, To: to,
 		RowBudget: metrics.ChartRowCap,
 	})
 	if err != nil {
 		if errors.Is(err, metrics.ErrValidation) {
 			httputil.Error(w, http.StatusUnprocessableEntity, trimValidation(err))
+			return
+		}
+		if errors.Is(err, metrics.ErrBusy) {
+			writeChartBusy(w)
 			return
 		}
 		logging.Error(r.Context(), err, "running a shared chart query failed", "shared-chart-data-failed", logging.ChartID(row.ID))

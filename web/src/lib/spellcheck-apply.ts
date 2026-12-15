@@ -179,6 +179,12 @@ export function buildSpellFixes(
     }))
 
     for (const { error, occurrence } of [...withOccurrence].sort((a, b) => b.error.offset - a.error.offset)) {
+      // The row is read fresh, so an offset from the check may no longer point
+      // at the flagged word; writing there would overwrite other characters.
+      if (originalPlain.slice(error.offset, error.offset + error.length) !== error.word) {
+        failed = error
+        break
+      }
       const nextPlain = applyPlainEdit(plain, error.offset, error.length, replacement)
       if (nextPlain === null) { failed = error; break }
 
@@ -213,4 +219,42 @@ export function buildSpellFixes(
   }
 
   return { fixes, unfixable }
+}
+
+/**
+ * The findings left after `fixed` were written with `replacement`, moved to
+ * match the new text: in each fixed segment, a later finding shifts by the
+ * length change of every fix before it, and `targetText` becomes the corrected
+ * text. Findings of other segments are returned as they are.
+ */
+export function shiftFindingsAfterFix(
+  remaining: SpellError[],
+  fixed: SpellError[],
+  replacement: string,
+): SpellError[] {
+  const fixedByTranslation = new Map<number, SpellError[]>()
+  for (const f of fixed) {
+    const list = fixedByTranslation.get(f.translationId)
+    if (list) list.push(f)
+    else fixedByTranslation.set(f.translationId, [f])
+  }
+
+  const newText = new Map<number, string>()
+  for (const [translationId, list] of fixedByTranslation) {
+    let text: string | null = list[0].targetText
+    for (const f of [...list].sort((a, b) => b.offset - a.offset)) {
+      text = applyPlainEdit(text, f.offset, f.length, replacement)
+      if (text === null) break
+    }
+    if (text !== null) newText.set(translationId, text)
+  }
+
+  return remaining.map(e => {
+    const list = fixedByTranslation.get(e.translationId)
+    if (!list) return e
+    const shift = list
+      .filter(f => f.offset < e.offset)
+      .reduce((sum, f) => sum + replacement.length - f.length, 0)
+    return { ...e, offset: e.offset + shift, targetText: newText.get(e.translationId) ?? e.targetText }
+  })
 }

@@ -3,8 +3,6 @@ package translationmemory
 import (
 	"crypto/md5"
 	"encoding/hex"
-
-	db "openloc/internal/database/sqlcgen"
 )
 
 // One scoring path for a TM candidate, shared by pre-translation and the
@@ -52,42 +50,45 @@ func ExactPercent(prevHash, nextHash *string, segment *NeighborContext) int16 {
 }
 
 // HitScore rescores a recall candidate for query: the Scorer's similarity
-// (the pg_trgm score when the Scorer declines an over-cap input), then the
-// penalties.
-func HitScore(scorer Scorer, p Penalties, query string, tmID int64, wantSrc, wantTgt string, hit db.FuzzyLookupTMRow) float64 {
+// (the trigram similarity when the Scorer declines an over-cap input), then
+// the penalties.
+func HitScore(scorer Scorer, p Penalties, query string, tmID int64, wantSrc, wantTgt string, hit Candidate) float64 {
 	score, _ := HitScoreInfo(scorer, p, query, tmID, wantSrc, wantTgt, hit)
 	return score
 }
 
 // HitScoreInfo is HitScore plus the MatchInfo the penalties were charged on,
 // for a caller that explains the score with Penalties.Breakdown.
-func HitScoreInfo(scorer Scorer, p Penalties, query string, tmID int64, wantSrc, wantTgt string, hit db.FuzzyLookupTMRow) (float64, MatchInfo) {
+func HitScoreInfo(scorer Scorer, p Penalties, query string, tmID int64, wantSrc, wantTgt string, hit Candidate) (float64, MatchInfo) {
 	score, ok := scorer.Score(query, hit.SourceText)
 	info := MatchInfo{
 		TMID:    tmID,
 		WantSrc: wantSrc, GotSrc: hit.SourceLanguage,
 		WantTgt: wantTgt, GotTgt: hit.TargetLanguage,
-		// A declined input fell back to pg_trgm; don't promote it into the
-		// near-exact band.
+		// A declined input falls back to the trigram similarity; don't promote
+		// it into the near-exact band.
 		NearExact: ok && IsNearExact(query, hit.SourceText),
+		Reversed:  hit.Reversed,
 	}
 	if !ok {
-		score = float64(hit.Score)
+		score = hit.Score
 	}
 	return p.Apply(score, info), info
 }
 
 // IsExactHit reports whether a candidate HitScore rated score is an exact
-// match: a byte-identical source with no penalty. A fuzzy hit can round to
-// 100% without being one.
-func IsExactHit(query string, hit db.FuzzyLookupTMRow, score float64) bool {
-	return hit.SourceText == query && score == 1
+// match: a byte-identical source with no penalty, from a TM used in its own
+// direction. A fuzzy hit can round to 100% without being one, and a reversed
+// hit is never one, whatever its penalty: a translation does not always read
+// back to its source.
+func IsExactHit(query string, hit Candidate, score float64) bool {
+	return !hit.Reversed && hit.SourceText == query && score == 1
 }
 
 // HitPercent is the Match-column percentage of a candidate HitScore rated
 // score: an exact match (IsExactHit) is 100, or 101 in context, anything else
 // ScoreToPercent.
-func HitPercent(query string, hit db.FuzzyLookupTMRow, score float64, segment *NeighborContext) int16 {
+func HitPercent(query string, hit Candidate, score float64, segment *NeighborContext) int16 {
 	if IsExactHit(query, hit, score) {
 		return ExactPercent(hit.PrevSourceHash, hit.NextSourceHash, segment)
 	}

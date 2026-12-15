@@ -144,7 +144,7 @@ func seedDeadlineTenant(t *testing.T, q db.Querier, name string, deadlineOffset 
 	// GetJobsApproachingDeadline keys on (the deadline lives on the
 	// assignment, reached via jobs.current_step_id).
 	deadlineAt := time.Now().Add(deadlineOffset)
-	if err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+	if _, err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 		ID:       assign.ID,
 		Deadline: pgtype.Timestamptz{Time: deadlineAt, Valid: true},
 	}); err != nil {
@@ -181,11 +181,10 @@ func allNotifsByUser(t *testing.T, q db.Querier, userID int64) []db.Notification
 		t.Fatalf("ListMembershipsWithTenant(%d): %v", userID, err)
 	}
 	rows, err := q.ListNotifications(context.Background(), db.ListNotificationsParams{
-		UserID:     userID,
-		TenantID:   memberships[0].TenantID,
-		UnreadOnly: false,
-		Cursor:     0,
-		PageLimit:  100,
+		UserID:    userID,
+		TenantID:  memberships[0].TenantID,
+		Cursor:    0,
+		PageLimit: 100,
 	})
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
@@ -248,34 +247,6 @@ func TestScheduled_HappyPath_DispatchesDeadlineNotification(t *testing.T) {
 	}
 }
 
-func TestScheduled_SQLDedup_TwoCallsDoNotDoubleFire(t *testing.T) {
-	_, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	userID, _ := seedDeadlineFixture(t, q, 12*time.Hour)
-
-	sender := &spySender{}
-	service := notif.NewService(q, sender)
-	handler := notif.NewScheduledHandler(q, service)
-	ctx := context.Background()
-
-	// First run: should fire once.
-	if err := handler.HandleDeadlineCheck(ctx, nil); err != nil {
-		t.Fatalf("first HandleDeadlineCheck: %v", err)
-	}
-	// Second run: SQL `NOT EXISTS … last 20 hours` should suppress.
-	if err := handler.HandleDeadlineCheck(ctx, nil); err != nil {
-		t.Fatalf("second HandleDeadlineCheck: %v", err)
-	}
-
-	if got := len(sender.Calls()); got != 1 {
-		t.Errorf("emails sent across 2 cron runs = %d, want 1 (SQL dedup)", got)
-	}
-	if got := countDeadlineNotifsForUser(t, q, userID); got != 1 {
-		t.Errorf("notification rows after 2 runs = %d, want 1 (SQL dedup)", got)
-	}
-}
-
 func TestScheduled_SkipsJobWithoutAssignee(t *testing.T) {
 	_, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -308,7 +279,7 @@ func TestScheduled_SkipsJobWithoutAssignee(t *testing.T) {
 	if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &assign.ID}); err != nil {
 		t.Fatalf("SetJobCurrentStep: %v", err)
 	}
-	if err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+	if _, err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 		ID:       assign.ID,
 		Deadline: pgtype.Timestamptz{Time: time.Now().Add(6 * time.Hour), Valid: true},
 	}); err != nil {
@@ -378,7 +349,7 @@ func TestScheduled_FailureMidLoop_DoesNotBlockOthers(t *testing.T) {
 		if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &assign.ID}); err != nil {
 			t.Fatalf("SetJobCurrentStep: %v", err)
 		}
-		if err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
+		if _, err := q.UpdateStepAssignmentDeadline(ctx, db.UpdateStepAssignmentDeadlineParams{
 			ID:       assign.ID,
 			Deadline: pgtype.Timestamptz{Time: time.Now().Add(8 * time.Hour), Valid: true},
 		}); err != nil {
@@ -466,13 +437,14 @@ func TestScheduled_ManualTrigger_ScopedToCallersTenant(t *testing.T) {
 // Pinned at the unit level here (no HTTP) — auth gating is enforced by the
 // route group in api.go, not the handler itself; pure handler test would be
 // tautological. What we DO need to pin: the response shape (`dispatched`)
-// and that subsequent calls return 0 (SQL dedup applies to manual triggers
-// too — admins can't accidentally re-spam users by clicking twice).
+// and that a second call sends nothing and writes no row (SQL dedup applies
+// to the cron and to manual triggers alike — admins can't accidentally
+// re-spam users by clicking twice).
 func TestScheduled_ManualTrigger_ReturnsCountAndDedups(t *testing.T) {
 	_, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	seedDeadlineFixture(t, q, 12*time.Hour)
+	userID, _ := seedDeadlineFixture(t, q, 12*time.Hour)
 
 	sender := &spySender{}
 	service := notif.NewService(q, sender)
@@ -495,6 +467,12 @@ func TestScheduled_ManualTrigger_ReturnsCountAndDedups(t *testing.T) {
 	}
 	if dispatched != 0 {
 		t.Errorf("second call dispatched = %d, want 0 (SQL dedup should suppress)", dispatched)
+	}
+	if got := len(sender.Calls()); got != 1 {
+		t.Errorf("emails sent across 2 runs = %d, want 1 (SQL dedup)", got)
+	}
+	if got := countDeadlineNotifsForUser(t, q, userID); got != 1 {
+		t.Errorf("notification rows after 2 runs = %d, want 1 (SQL dedup)", got)
 	}
 }
 
@@ -824,6 +802,26 @@ func TestService_NotificationReads_AreTenantScoped(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("CountUnreadNotifications = %d, want 1 (stray row leaked)", count)
+	}
+
+	// The unread-only list: a read row in tenantA stays out too.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO notifications (tenant_id, user_id, event_type, subject, body_preview, reference_type, reference_id, emailed, read)
+		 VALUES ($1, $2, 'deadline', 'already read', '', 'job', 2, false, true)`,
+		tenantA.ID, userA.ID,
+	); err != nil {
+		t.Fatalf("insert read row: %v", err)
+	}
+	page, err := notif.List(ctx, q, tenantA.ID, userA.ID, true, 0, 50)
+	if err != nil {
+		t.Fatalf("List unread: %v", err)
+	}
+	var subjects []string
+	for _, n := range page.Notifications {
+		subjects = append(subjects, n.Subject)
+	}
+	if len(subjects) != 1 || subjects[0] != "real" {
+		t.Errorf("unread list = %q, want only [real] (no read row, no other tenant's row)", subjects)
 	}
 }
 

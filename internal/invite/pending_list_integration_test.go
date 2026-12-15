@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationListPendingInvites: ?status=pending returns only the invites
@@ -16,7 +17,7 @@ func TestIntegrationListPendingInvites(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	org := testutil.SeedTenant(t, q, "Invite Org")
 	owner := testutil.SeedUser(t, q, org.ID, "owner@invites.test", "pw")
@@ -48,4 +49,41 @@ func TestIntegrationListPendingInvites(t *testing.T) {
 	}
 	rec := testutil.DoRequestWithRole(t, router, http.MethodGet, "/api/invites?status=bogus", nil, owner.ID, org.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+}
+
+// Another org's invites never show in the list, with or without the pending
+// filter. The other org's owner seeing its own invite is the positive control.
+func TestIntegrationListInvitesIsTenantScoped(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+
+	orgA := testutil.SeedTenant(t, q, "Invite Org A")
+	ownerA := testutil.SeedUser(t, q, orgA.ID, "owner-a@invites.test", "pw")
+	orgB := testutil.SeedTenant(t, q, "Invite Org B")
+	ownerB := testutil.SeedUser(t, q, orgB.ID, "owner-b@invites.test", "pw")
+	inviteB := seedInvite(t, q, orgB.ID, ownerB.ID, "pending-b@team.test", "linguist")
+
+	ids := func(query string, userID, tenantID int64) []int64 {
+		t.Helper()
+		rec := testutil.DoRequestWithRole(t, router, http.MethodGet, "/api/invites"+query, nil, userID, tenantID, "owner")
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		var body struct {
+			Data []struct{ ID int64 } `json:"data"`
+		}
+		testutil.DecodeJSON(t, rec, &body)
+		out := []int64{}
+		for _, i := range body.Data {
+			out = append(out, i.ID)
+		}
+		return out
+	}
+	for _, query := range []string{"", "?status=pending"} {
+		if got := ids(query, ownerB.ID, orgB.ID); len(got) != 1 || got[0] != inviteB.ID {
+			t.Errorf("org B list %q = %v, want its own invite %d", query, got, inviteB.ID)
+		}
+		if got := ids(query, ownerA.ID, orgA.ID); len(got) != 0 {
+			t.Errorf("org A list %q = %v, want none of org B's invites", query, got)
+		}
+	}
 }

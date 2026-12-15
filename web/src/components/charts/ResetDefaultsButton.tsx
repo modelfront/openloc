@@ -7,7 +7,7 @@
 // people's pins die with the charts they point at.
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { RotateCcw } from 'lucide-react'
+import { Plus, RotateCcw } from 'lucide-react'
 import { getSharedDashboardCount, resetSharedDashboards } from '@/api'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 import { queryKeys } from '@/lib/query-keys'
@@ -18,7 +18,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 
-export function ResetDefaultsButton() {
+/** `icon`: the quiet button at the end of the tab row. `button`: an outlined
+ *  "Add the standard dashboards", for the empty Organization dashboards tab. */
+export function ResetDefaultsButton({ look = 'icon' }: { look?: 'icon' | 'button' }) {
   const [open, setOpen] = useState(false)
   const { data: counts } = useQuery({
     queryKey: queryKeys.dashboards.sharedCount,
@@ -35,9 +37,12 @@ export function ResetDefaultsButton() {
 
   return (
     <>
-      {/* Icon only: a rare, destructive action should be reachable without
-          competing for attention with the one people press daily. The tooltip
-          carries the label rather than the button. */}
+      {look === 'button' ? (
+        <Button variant="outline" size="sm" className="ml-2" startIcon={<Plus />} onClick={() => setOpen(true)}>Add the standard dashboards</Button>
+      ) : (
+      /* Icon only: a rare, destructive action should be reachable without
+         competing for attention with the one people press daily. The tooltip
+         carries the label rather than the button. */
       <TooltipProvider delay={200}>
         <Tooltip>
           <TooltipTrigger
@@ -57,6 +62,7 @@ export function ResetDefaultsButton() {
           <TooltipContent>Reset organization dashboards to defaults</TooltipContent>
         </Tooltip>
       </TooltipProvider>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen} keepOpen={resetMut.isPending}>
         <DialogContent>

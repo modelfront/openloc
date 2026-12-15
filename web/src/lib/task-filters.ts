@@ -12,6 +12,9 @@ export const TASK_DEADLINE_LABELS: Record<TaskDeadlineFilter, string> = {
   none: 'No deadline',
 }
 
+/** The URL params the filters use; the order (sort) is not a filter. */
+export const TASK_FILTER_PARAMS = ['step', 'deadline', 'q'] as const
+
 export function parseTaskFilters(params: URLSearchParams): TaskListFilters {
   const f: TaskListFilters = {}
   const step = params.get('step')

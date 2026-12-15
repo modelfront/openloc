@@ -109,7 +109,7 @@ func TestRunAIStep_LLM_APENeverAutoApproves(t *testing.T) {
 	mq := newMockQuerier()
 	mq.addFileProject(1, 10, nil, "en", []string{"de"})
 	mq.setAIProviderConn(1, "openai", "sk-test")
-	mq.addLLMAIStepJob(5, 1, 1, "de", "ape", "LLM APE", "openai", "reject")
+	mq.addLLMAIStepJob(5, 1, 1, "de", "ape", "LLM APE", "openai")
 
 	mt := "Hallo"
 	mq.preTranslated[1] = []db.ListPreTranslatedByFileRow{

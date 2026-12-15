@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Case-insensitive replace cuts the stored text where the match is, even when
@@ -17,7 +18,7 @@ func TestIntegrationTMFindReplace_CaseInsensitiveKeepsNonASCIIText(t *testing.T)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FoldCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "fold@test.com", "pass")
 	tm := testutil.SeedTM(t, q, tenant.ID, "Fold TM")

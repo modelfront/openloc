@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, within, fireEvent, waitFor, act, cleanup } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -11,6 +11,8 @@ vi.mock('../api', async () => {
 import { getMe, listTasksPage, listTaskSteps, type Task, type TasksPage as Page, type UserProfile } from '../api'
 import TasksPage from './TasksPage'
 import { chipTextClass } from '@/components/ui/chip'
+import userEvent from '@testing-library/user-event'
+import { expectTooltip } from '@/test/tooltip'
 
 const listTasksPageMock = vi.mocked(listTasksPage)
 vi.mocked(listTaskSteps).mockResolvedValue(['Translation', 'Review'])
@@ -244,7 +246,7 @@ describe('TasksPage card content', () => {
 })
 
 describe('TasksPage filters and paging', () => {
-  afterEach(() => { listTasksPageMock.mockReset(); asRole('linguist') })
+  afterEach(() => { listTasksPageMock.mockReset(); asRole('linguist'); localStorage.removeItem('tasks.sort') })
 
   it('sends the URL filters to the API', async () => {
     listTasksPageMock.mockResolvedValue(page([task(13, null)]))
@@ -252,10 +254,43 @@ describe('TasksPage filters and paging', () => {
     renderPage('/tasks?q=manual&step=Review&deadline=overdue')
 
     await screen.findByTestId('task-row-13')
-    expect(listTasksPageMock).toHaveBeenCalledWith({ step: 'Review', deadline: 'overdue', q: 'manual' }, '', 50)
+    expect(listTasksPageMock).toHaveBeenCalledWith({ step: 'Review', deadline: 'overdue', q: 'manual' }, '', 50, null)
     expect(screen.getByTestId('filter-step')).toHaveTextContent('Review')
     expect(screen.getByTestId('filter-deadline')).toHaveTextContent('Overdue')
     expect(screen.getByTestId('task-search')).toHaveValue('manual')
+  })
+
+  it('sends the URL order to the API, apart from the filters', async () => {
+    listTasksPageMock.mockResolvedValue(page([task(13, null)]))
+
+    renderPage('/tasks?step=Review&sort=-words')
+
+    await screen.findByTestId('task-row-13')
+    expect(listTasksPageMock).toHaveBeenCalledWith({ step: 'Review' }, '', 50, '-words')
+    expect(screen.getByTestId('task-sort')).toHaveTextContent('Word count, largest first')
+  })
+
+  it('sends the order remembered in this browser when the URL has none', async () => {
+    localStorage.setItem('tasks.sort', 'project')
+    listTasksPageMock.mockResolvedValue(page([task(13, null)]))
+
+    renderPage('/tasks')
+
+    await screen.findByTestId('task-row-13')
+    expect(listTasksPageMock).toHaveBeenCalledWith({}, '', 50, 'project')
+  })
+
+  it('going back to the default order from a remembered one asks the server for the default order', async () => {
+    localStorage.setItem('tasks.sort', '-words')
+    listTasksPageMock.mockResolvedValue(page([task(13, null)]))
+
+    renderPage('/tasks')
+    await screen.findByTestId('task-row-13')
+    expect(listTasksPageMock).toHaveBeenLastCalledWith({}, '', 50, '-words')
+
+    fireEvent.click(screen.getByTestId('task-sort'))
+    fireEvent.click(await screen.findByText('Deadline'))
+    await waitFor(() => expect(listTasksPageMock).toHaveBeenLastCalledWith({}, '', 50, null))
   })
 
   it('Load more fetches the next page with the returned cursor and appends it', async () => {
@@ -268,7 +303,7 @@ describe('TasksPage filters and paging', () => {
     await screen.findByTestId('task-row-14')
     fireEvent.click(screen.getByTestId('load-more-tasks'))
     await screen.findByTestId('task-row-15')
-    expect(listTasksPageMock).toHaveBeenLastCalledWith({}, 'inf:14', 50)
+    expect(listTasksPageMock).toHaveBeenLastCalledWith({}, 'inf:14', 50, null)
     expect(screen.getByTestId('task-row-14')).toBeInTheDocument()
     expect(screen.queryByTestId('load-more-tasks')).not.toBeInTheDocument()
   })
@@ -358,12 +393,39 @@ describe('TasksPage open together', () => {
     expect(open).toHaveBeenCalledWith('/projects/1/edit?jobs=1,3', '_blank')
   })
 
-  it('offers nothing for files of two target languages', async () => {
+  it('offers nothing for files of two target languages, and says why', async () => {
     listTasksPageMock.mockResolvedValue(page([task(1, null), { ...task(2, null), target_language: 'de' }]))
+    const open = vi.spyOn(window, 'open').mockReturnValue({} as Window)
     renderPage()
 
     fireEvent.click(await screen.findByTestId('task-select-1'))
     fireEvent.click(screen.getByTestId('task-select-2'))
-    expect(screen.getByTestId('tasks-open-editor-btn')).toBeDisabled()
+    const btn = screen.getByTestId('tasks-open-editor-btn')
+    // Off but hoverable: a click or the keyboard opens nothing, and the hint
+    // says why.
+    expect(btn).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(btn)
+    btn.focus()
+    await userEvent.keyboard('{Enter}')
+    await userEvent.keyboard(' ')
+    expect(open).not.toHaveBeenCalled()
+    await expectTooltip(btn, 'Select files of one target language')
+  })
+})
+
+// A customer opens one task at a time: their editor is the single-file one.
+describe('TasksPage for a customer', () => {
+  it('offers no selection, and says where their tasks come from', async () => {
+    asRole('customer')
+    listTasksPageMock.mockResolvedValueOnce(page([task(1, null)]))
+    renderPage()
+    expect(await screen.findByTestId('task-row-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('task-select-1')).not.toBeInTheDocument()
+
+    cleanup()
+    listTasksPageMock.mockResolvedValueOnce(page([]))
+    renderPage()
+    expect(await screen.findByText(/When you edit one of your files in the editor/)).toBeInTheDocument()
+    asRole('linguist')
   })
 })

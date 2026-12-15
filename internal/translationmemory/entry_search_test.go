@@ -13,6 +13,8 @@ func TestSearchPattern(t *testing.T) {
 		{"regex passes through, grouped", EntryFilter{Query: "cancel|abort", Regex: true}, `(?:cancel|abort)`},
 		{"exact regex anchors the whole alternation", EntryFilter{Query: "cancel|abort", Regex: true, Exact: true}, `^(?:cancel|abort)$`},
 		{"non-ASCII letters are not escaped", EntryFilter{Query: "réduction"}, "réduction"},
+		{"whole word wraps plain text", EntryFilter{Query: "a.b", WholeWord: true}, `(?<![[:alnum:]_])a\.b(?![[:alnum:]_])`},
+		{"whole word wraps the whole regex group", EntryFilter{Query: "cancel|abort", Regex: true, WholeWord: true}, `(?<![[:alnum:]_])(?:cancel|abort)(?![[:alnum:]_])`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

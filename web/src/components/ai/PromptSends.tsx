@@ -1,8 +1,8 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import { Chip } from '@/components/ui/chip'
-import { LANGUAGE_TOKENS, isLanguageToken } from '@/lib/tiptap-language-token'
-import { previewAIPrompt, type AIPromptPreviewInput } from '../../api'
+import { PROMPT_TOKENS, isPromptToken } from '@/lib/tiptap-language-token'
+import { previewAIPrompt, type AIPromptPreviewInput, type DocumentContextMode } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { MODE_FLAGS, type OutputMode } from './output-mode'
 
@@ -16,18 +16,29 @@ import { MODE_FLAGS, type OutputMode } from './output-mode'
 // panel need no debounce while the author types.
 // `TestAssemblePrompt_AppendedIgnoresInstruction` pins that on the server side.
 
-function draft(mode: OutputMode, segmentContext: string[], model?: string, provider?: string): AIPromptPreviewInput {
+export interface PromptPreviewOptions {
+  model?: string
+  provider?: string
+  /** The prompt's document context: adds its line to the contract. */
+  documentContext?: DocumentContextMode
+  /** An engine row's settings, which decide the batch limits reported. */
+  settings?: Record<string, unknown>
+}
+
+function draft(mode: OutputMode, segmentContext: string[], o: PromptPreviewOptions): AIPromptPreviewInput {
   return {
     prompt_text: '',
     ...MODE_FLAGS[mode],
     segment_context: segmentContext,
-    ...(model ? { model } : {}),
-    ...(provider ? { provider } : {}),
+    ...(o.model ? { model: o.model } : {}),
+    ...(o.provider ? { provider: o.provider } : {}),
+    ...(o.documentContext && o.documentContext !== 'none' ? { document_context: o.documentContext } : {}),
+    ...(o.settings && Object.keys(o.settings).length ? { settings: o.settings } : {}),
   }
 }
 
-export function usePromptPreview(mode: OutputMode, segmentContext: string[], model?: string, provider?: string) {
-  const input = draft(mode, segmentContext, model, provider)
+export function usePromptPreview(mode: OutputMode, segmentContext: string[], options: PromptPreviewOptions = {}) {
+  const input = draft(mode, segmentContext, options)
   return useQuery({
     queryKey: queryKeys.aiPrompts.preview(input),
     queryFn: () => previewAIPrompt(input),
@@ -41,7 +52,7 @@ export function usePromptPreview(mode: OutputMode, segmentContext: string[], mod
 
 const preClass = 'whitespace-pre-wrap font-mono text-xs leading-relaxed'
 
-const TOKEN_SPLIT = new RegExp(`(${LANGUAGE_TOKENS.join('|')})`, 'g')
+const TOKEN_SPLIT = new RegExp(`(${PROMPT_TOKENS.join('|')})`, 'g')
 
 /**
  * Renders prompt text with the language tokens as chips, so the places that
@@ -59,7 +70,7 @@ const TOKEN_SPLIT = new RegExp(`(${LANGUAGE_TOKENS.join('|')})`, 'g')
  */
 function withTokenChips(text: string) {
   return text.split(TOKEN_SPLIT).map((part, i) =>
-    isLanguageToken(part)
+    isPromptToken(part)
       ? <Chip key={i} color="blue" size="small" className="mx-px font-mono">{part}</Chip>
       : part,
   )
@@ -86,15 +97,18 @@ function withTokenChips(text: string) {
  * none and that sentence is left off.
  */
 export function PromptSends({
-  mode, segmentContext, model, instruction,
+  mode, segmentContext, model, instruction, documentContext, settings,
 }: {
   mode: OutputMode
   /** What the segments carry — the previewed body is built from exactly these. */
   segmentContext: string[]
   model?: string
   instruction?: string
+  documentContext?: DocumentContextMode
+  /** The engine row's settings; given, the batch limits they set are shown. */
+  settings?: Record<string, unknown>
 }) {
-  const { data, isLoading, isError } = usePromptPreview(mode, segmentContext, model)
+  const { data, isLoading, isError } = usePromptPreview(mode, segmentContext, { model, documentContext, settings })
 
   if (isLoading) {
     return <p className="text-xs italic text-muted-foreground">Loading…</p>
@@ -122,7 +136,17 @@ export function PromptSends({
               : 'This model cannot be given a schema, so the format is requested in the prompt above.'}
           </p>
         )}
+        {settings && (
+          <p className="mt-1.5 text-[11px] text-muted-foreground" data-testid="prompt-batch-limits">
+            {`Each request carries up to ${data.batch_segments} segments and ${data.batch_chars.toLocaleString()} characters of segment content.`}
+          </p>
+        )}
       </div>
+      {data.document_preview && (
+        <pre data-testid="prompt-document-preview" className={cn(preClass, 'text-muted-foreground/90')}>
+          {data.document_preview}
+        </pre>
+      )}
     </div>
   )
 }

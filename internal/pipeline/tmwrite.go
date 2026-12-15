@@ -23,6 +23,7 @@ type TMWriteResult struct {
 type tmWriteGroup struct {
 	projectID, settingsProfileID, fileID int64
 	sourceLang, targetLang               string
+	status                               db.TmEntryStatus
 	rows                                 []tmEntryWrite
 }
 
@@ -61,9 +62,10 @@ func (s *Service) SaveApprovedToTM(ctx context.Context, tenantID, fileID int64, 
 	if err != nil {
 		return TMWriteResult{}, fmt.Errorf("list approved for TM: %w", err)
 	}
-	g := tmWriteGroup{projectID: project.ID, settingsProfileID: project.SettingsProfileID, fileID: fileID, sourceLang: sourceLang, targetLang: targetLang}
+	g := tmWriteGroup{projectID: project.ID, settingsProfileID: project.SettingsProfileID, fileID: fileID, sourceLang: sourceLang, targetLang: targetLang,
+		status: db.TmEntryStatusConfirmed}
 	for _, row := range rows {
-		if row.ActiveText == nil {
+		if row.ActiveText == nil || !tmPair(row.SourceText, *row.ActiveText) {
 			continue
 		}
 		g.rows = append(g.rows, newTMEntryWrite(row.ID, row.SegmentID, row.SourceText, *row.ActiveText, row.SourceRichText, row.ActiveRichText))
@@ -94,13 +96,17 @@ func (s *Service) SaveTranslationsToTM(ctx context.Context, tenantID int64, tran
 	// Rows come ordered by file and target language, in document order.
 	var groups []tmWriteGroup
 	for _, row := range rows {
-		if row.ActiveText == nil {
+		if row.ActiveText == nil || !tmPair(row.SourceText, *row.ActiveText) {
 			continue
 		}
 		if n := len(groups); n == 0 || groups[n-1].fileID != row.FileID || groups[n-1].targetLang != row.TargetLanguage {
+			status, err := s.confirmStatus(ctx, row.FileID, row.TargetLanguage)
+			if err != nil {
+				return 0, err
+			}
 			groups = append(groups, tmWriteGroup{
 				projectID: row.ProjectID, settingsProfileID: row.SettingsProfileID, fileID: row.FileID,
-				sourceLang: row.ProjectSourceLanguage, targetLang: row.TargetLanguage,
+				sourceLang: row.ProjectSourceLanguage, targetLang: row.TargetLanguage, status: status,
 			})
 		}
 		g := &groups[len(groups)-1]
@@ -130,7 +136,8 @@ func newTMEntryWrite(translationID, segmentID int64, source, target string, sour
 func (s *Service) writeGroupsToTM(ctx context.Context, groups []tmWriteGroup, reason string) (TMWriteResult, error) {
 	var result TMWriteResult
 	changedBy := userIDFromCtx(ctx)
-	updatedBy := ""
+	var updatedBy string
+	labelled := false
 	neighbors := s.neighborHashesFor(ctx, groups)
 	failed := make(map[int64]bool)
 	total := 0
@@ -153,8 +160,8 @@ func (s *Service) writeGroupsToTM(ctx context.Context, groups []tmWriteGroup, re
 				append(logging.Langs(g.sourceLang, g.targetLang), logging.ProjectID(g.projectID), logging.Count(len(g.rows)))...)
 			continue
 		}
-		if updatedBy == "" {
-			updatedBy = s.updatedByLabel(ctx, changedBy)
+		if !labelled {
+			updatedBy, labelled = s.updatedByLabel(ctx, changedBy), true
 		}
 		for i := range g.rows {
 			if c, ok := neighbors[neighborKey{g.rows[i].segmentID, g.targetLang}]; ok {
@@ -163,7 +170,8 @@ func (s *Service) writeGroupsToTM(ctx context.Context, groups []tmWriteGroup, re
 		}
 		for _, tmID := range writeTMs {
 			for chunk := range slices.Chunk(g.rows, tmWriteChunk) {
-				saved, refused := s.upsertTMChunk(ctx, tmID, g.sourceLang, g.targetLang, updatedBy, changedBy, reason, chunk)
+				m := tmWriteMeta{tmEntryOwner: tmEntryOwner{projectID: g.projectID, status: g.status}, updatedBy: updatedBy, changedBy: changedBy, reason: reason}
+				saved, refused := s.upsertTMChunk(ctx, tmID, g.sourceLang, g.targetLang, m, chunk)
 				// TMSavedCount is the count of (translation × TM) write
 				// operations, not the count of distinct TMs touched; the job
 				// Complete response relies on that meaning.

@@ -1,13 +1,35 @@
 import { request } from './request';
-import { downloadFrom, downloadJobExport } from './download';
+import { chunk } from '../lib/utils';
+import { downloadJobExport } from './download';
 // `ExportFormat` is defined once in api/projects.ts (the file-level export
 // path) and re-used here by the job-level path so both surfaces share
 // one enum and one mental model. See ExportFormat docstring there.
 import type { ExportFormat } from './projects';
 import type { StepType } from './workflows';
+import type { TMEntryStatus } from './tms';
+import type { AIRunSummary } from '../lib/ai-run-summary';
+import type { ListProjectPartWordsRow } from '../types/generated';
+import type { Setup as AnalysisBandsSetup } from '../types/analysisbands';
+
+/** Where a task sent to a vendor organization stands: waiting for its
+ *  answer, proposed (it asks for another deadline, the client approves or
+ *  rejects it), accepted, or declined (back with the client). */
+export type VendorAnswer = 'waiting' | 'proposed' | 'accepted' | 'declined'
+
+/** A task's vendor answer; all absent on a task never sent to a vendor. */
+export interface VendorAnswerFields {
+  vendor_answer?: VendorAnswer | '' | null;
+  /** When the task was sent to the vendor. */
+  vendor_sent_at?: string | null;
+  /** The deadline the vendor proposes, while vendor_answer is proposed. */
+  vendor_proposed_deadline?: string | null;
+  /** The vendor that declined the task, and why (client's views only). */
+  declined_by_vendor_name?: string | null;
+  vendor_decline_reason?: string | null;
+}
 
 // Jobs
-export interface JobWorkflowStep {
+export interface JobWorkflowStep extends VendorAnswerFields {
   // id is the active step ASSIGNMENT id — the target for deadline edits
   // (PATCH /api/jobs/{jobId}/workflow/steps/{id}/deadline).
   id: number;
@@ -19,8 +41,14 @@ export interface JobWorkflowStep {
   step_order: number;
   assigned_to?: number;
   assignee_name?: string;
+  /** The vendor organization the step is with; its people are not shown. */
+  vendor_org_id?: number;
+  vendor_org_name?: string;
   status: string;
   is_last_step: boolean;
+  /** The job's first step: the first of the project's steps that runs for
+   *  its language. Apply TM / MT are offered only in it. */
+  is_first_step: boolean;
   // True when the active step carries a QE+APE AI engine — gates the
   // manager "Re-run AI step" button in JobPipelineActions.
   is_ai_step: boolean;
@@ -29,9 +57,19 @@ export interface JobWorkflowStep {
   step_type?: StepType;
   // Deadline lives on the active assignment. ISO 8601 or null.
   deadline: string | null;
+  /** The filtered view the task is joined in: the view's tasks hold its
+   *  segments, so it opens read-only for a linguist. */
+  task_view_id?: number;
 }
 
 export type FailedPhase = 'ai_step' | 'pretranslation';
+
+export interface JobResources {
+  tm: boolean;
+  term_base: boolean;
+  mt: boolean;
+  qa_profile: boolean;
+}
 
 export interface Job {
   id: number;
@@ -42,6 +80,8 @@ export interface Job {
   // linguists too — they're barred from GET /api/projects (RequireManager).
   project_id: number;
   project_name: string;
+  // The project is archived: every task of it is read-only.
+  project_archived?: boolean;
   source_language: string;
   file_name: string;
   file_format: string;
@@ -71,6 +111,9 @@ export interface Job {
   // Order of the workflow's first human or hybrid step (0 without one):
   // Clear is offered while the current task's step_order is at or before it.
   last_clear_step_order: number;
+  // Which resources the project sets up for the job's language pair. The
+  // Resources panel names a missing one instead of saying "No matches".
+  resources?: JobResources;
   counts: {
     total: number;
     untranslated: number;
@@ -93,9 +136,7 @@ const LIST_JOB_IDS_MAX = 500
 // listJobs: every job of the project, or with `ids` only those jobs.
 export async function listJobs(projectId: number, opts: { ids?: number[] } = {}): Promise<Job[]> {
   if (!opts.ids) return request<{ data: Job[] }>(`/projects/${projectId}/jobs`).then(r => r.data)
-  const chunks: number[][] = []
-  for (let i = 0; i < opts.ids.length; i += LIST_JOB_IDS_MAX) chunks.push(opts.ids.slice(i, i + LIST_JOB_IDS_MAX))
-  const pages = await Promise.all(chunks.map(ids =>
+  const pages = await Promise.all(chunk(opts.ids, LIST_JOB_IDS_MAX).map(ids =>
     request<{ data: Job[] }>(`/projects/${projectId}/jobs?ids=${ids.join(',')}`).then(r => r.data)))
   return pages.flat()
 }
@@ -112,10 +153,15 @@ export interface ApplyPhaseResponse {
   // True when the run was stopped mid-way (POST /jobs/{id}/stop); the
   // segments translated so far are kept.
   stopped?: boolean;
+  // True when the run used up today's allowance of the plan: what it filled
+  // is kept and the rest runs by itself the next day (UTC).
+  waiting?: boolean;
   // See `TaskReopenedFlag` in api/projects.ts.
   task_reopened?: boolean;
   // Segments skipped because someone else has them open.
   held?: number;
+  // An AI step run's segments sent and left out.
+  summary?: AIRunSummary;
 }
 
 const applyPhase = (jobId: number, phase: 'tm' | 'mt', translationIds?: number[]) =>
@@ -130,13 +176,15 @@ export const applyJobTM = (jobId: number, translationIds?: number[]) => applyPha
 /** Apply MT on the whole job, or on the given rows (at most SEGMENT_BULK_MAX). */
 export const applyJobMT = (jobId: number, translationIds?: number[]) => applyPhase(jobId, 'mt', translationIds);
 
-/** One answer for a run sent in chunks: stopped or reopened if any chunk was,
- *  "nothing to do" only if every chunk had nothing to do, held added up. */
+/** One answer for a run sent in chunks: stopped, waiting or reopened if any
+ *  chunk was, "nothing to do" only if every chunk had nothing to do, held
+ *  added up. */
 export function mergeApplyResponses(parts: readonly ApplyPhaseResponse[]): ApplyPhaseResponse {
   return {
     message: parts[parts.length - 1]?.message ?? '',
     job_id: parts[0]?.job_id ?? 0,
     stopped: parts.some(p => p.stopped) || undefined,
+    waiting: parts.some(p => p.waiting) || undefined,
     task_reopened: parts.some(p => p.task_reopened) || undefined,
     skip_reason: parts.length > 0 && parts.every(p => p.skip_reason === 'no_segments') ? 'no_segments' : undefined,
     held: parts.reduce((n, p) => n + (p.held ?? 0), 0),
@@ -182,96 +230,11 @@ export const skipJobAIStep = (jobId: number) =>
 export const stopJob = (jobId: number) =>
   request<{ status: 'stopping'; job_id: number }>(`/jobs/${jobId}/stop`, { method: 'POST' });
 
-// --- Analysis ---
-
-export interface MatchBand {
-  segments: number;
-  words: number;
-  characters: number;
-  weighted_words: number;
-  weight_pct: number;
-}
-
-export interface QPBreakdown {
-  approved: MatchBand;
-  ape_approved: MatchBand;
-  ape_needs_review: MatchBand;
-  rejected: MatchBand;
-  not_run: MatchBand;
-  saved_from_review: MatchBand;
-}
-
-export interface AnalysisResponse {
-  tm_exact: MatchBand;
-  tm_fuzzy_95: MatchBand;
-  tm_fuzzy_85: MatchBand;
-  tm_fuzzy_75: MatchBand;
-  tm_fuzzy_50: MatchBand;
-  qe: MatchBand;
-  new: MatchBand;
-  total: MatchBand;
-  qp: QPBreakdown;
-}
-
-export interface ProjectAnalysisResponse {
-  languages: Record<string, AnalysisResponse>;
-  total: AnalysisResponse;
-}
-
-export interface FileAnalysis {
-  file_id: number;
-  file_name: string;
-  target_language: string;
-  analysis: AnalysisResponse;
-  repetitions: MatchBand;
-}
-
-export interface ProjectAnalysisV2Response {
-  files: FileAnalysis[];
-  languages: Record<string, AnalysisResponse>;
-  total: AnalysisResponse;
-  total_repetitions: MatchBand;
-}
-
-export const getJobAnalysis = (jobId: number) =>
-  request<{ data: AnalysisResponse }>(`/jobs/${jobId}/analysis`).then(r => r.data);
-
-export const getProjectAnalysis = (projectId: number) =>
-  request<{ data: ProjectAnalysisResponse }>(`/projects/${projectId}/analysis`).then(r => r.data);
-
-export const getProjectAnalysisV2 = (projectId: number) =>
-  request<{ data: ProjectAnalysisV2Response }>(`/projects/${projectId}/analysis/v2`).then(r => r.data);
-
-// CSV export of project analysis, in the standard CAT analysis layout
-// (one row per file × language).
-// Backend emits the same numbers the V2 endpoint serves — they share
-// `computeProjectAnalysis` so spreadsheet and on-screen tab can't drift.
-//
-// Filename comes from the Content-Disposition header (server-generated:
-// "<project>-analysis-<date>.csv").
-export const exportProjectAnalysisCSV = (projectId: number) =>
-  downloadFrom(`/projects/${projectId}/analysis.csv`, 'analysis.csv');
-
-// --- Analytics Weights ---
-
-export interface WeightEntry {
-  band: string;
-  weight_pct: number;
-}
-
-export const getAnalyticsWeights = () =>
-  request<{ data: WeightEntry[] }>('/analytics/weights').then(r => r.data);
-
-export const updateAnalyticsWeights = (weights: WeightEntry[]) =>
-  request<{ data: WeightEntry[] }>('/analytics/weights', {
-    method: 'PUT',
-    body: JSON.stringify({ weights }),
-  }).then(r => r.data);
-
 // --- Productivity ---
 
 export interface ProductivityEntry {
-  user_id: number;
+  /** null for a vendor organization's row: its work, never its people. */
+  user_id: number | null;
   user_name: string;
   target_language?: string;
   segments_edited: number;
@@ -299,7 +262,7 @@ export const getProjectStepProductivity = (projectId: number) =>
 
 // ─── Workflows ───
 
-export interface JobStepAssignment {
+export interface JobStepAssignment extends VendorAnswerFields {
   id: number;
   job_id: number;
   workflow_step_id: number;
@@ -314,22 +277,50 @@ export interface JobStepAssignment {
   step_type: StepType;
   /** The hybrid or AI step's AI router; null on other steps. */
   ai_router_id: number | null;
+  /** What the step's last AI run sent and left out; null before its first run. */
+  ai_last_run?: AIRunSummary | null;
   assignee_name: string | null;
   assignee_email: string | null;
+  /** The vendor organization the step is with; assigned_to is then the
+   *  viewer's own id or null, since the vendor's people stay private. */
+  vendor_tenant_id?: number | null;
+  vendor_org_name?: string;
+  /** When the vendor's linguist handed the step in; only the viewer acting
+   *  for that vendor sees it, anyone else gets null. */
+  vendor_ready_at?: string | null;
+  /** The comment it was handed in with, for that same viewer only. */
+  vendor_ready_note?: string | null;
+  /** When a later step sent the job back to this vendor's task, and the
+   *  comment for whoever has it; only the viewer acting for that vendor. */
+  vendor_returned_at?: string | null;
+  vendor_return_note?: string | null;
   rejection_reason: string;
   /** The comment written when the step before was completed, for whoever
    *  works this step; null when that hand-off came without one. */
   handoff_note: string | null;
   /** When this step is due for this job, ISO 8601 (the deadline lives
-   *  on the assignment, resolved for the job's target language). */
+   *  on the assignment, resolved for the job's target language). A
+   *  vendor's member other than its admins and project managers gets the
+   *  date they work to. */
   deadline: string | null;
+  /** The vendor's own due date; only the vendor's admins and project
+   *  managers get it. */
+  vendor_deadline?: string | null;
 }
+
+/** The client approves or rejects the deadlines its vendors proposed for up
+ *  to 200 tasks (job_step_assignments ids). All or none. */
+export const answerVendorDeadlines = (taskIds: number[], approve: boolean) =>
+  request<{ data: { answered: number; approved: boolean } }>('/vendor-deadlines', {
+    method: 'POST',
+    body: JSON.stringify({ task_ids: taskIds, approve }),
+  }).then(r => r.data);
 
 export const listJobSteps = (jobId: number) =>
   request<{ data: JobStepAssignment[] }>(`/jobs/${jobId}/workflow/steps`).then(r => r.data);
 
 /** One job's assignment for one workflow step — a cell of the project task matrix. */
-export interface ProjectTask {
+export interface ProjectTask extends VendorAnswerFields {
   /** job_step_assignments.id — the target for assign / deadline edits. */
   id: number;
   job_id: number;
@@ -338,6 +329,21 @@ export interface ProjectTask {
   deadline: string | null;
   assigned_to: number | null;
   assignee_name: string | null;
+  /** The vendor organization the task is with; its people stay private. */
+  vendor_org_id?: number | null;
+  vendor_org_name?: string | null;
+  /** When the vendor's linguist handed the task in; only the vendor's own
+   *  project page has it. */
+  vendor_ready_at?: string | null;
+  /** The vendor's own due date; only the vendor's own project page has it. */
+  vendor_deadline?: string | null;
+  /** A later step sent the job back to the task: when, who had it, why, and
+   *  the comment passed on; only the vendor's own project page has them. */
+  vendor_returned_at?: string | null;
+  vendor_returned_from?: number | null;
+  vendor_return_reason?: string | null;
+  /** The comment the task's member reads about it. */
+  vendor_return_note?: string | null;
   completed_at: string | null;
   rejection_reason: string;
   /** The comment this task was handed by the step before; null when none. */
@@ -345,11 +351,40 @@ export interface ProjectTask {
   step_name: string;
   step_order: number;
   step_type: StepType;
+  /** A task split into parts: each part's linguist, in file order (0 and ''
+   *  for a part with nobody on it). Empty when the task is not split. */
+  part_assignee_ids?: number[];
+  part_assignee_names?: string[];
+  /** Each part's start position, 'open' or 'completed', and due date
+   *  (RFC 3339, '' for none), in the same order. */
+  part_starts?: number[];
+  part_statuses?: string[];
+  part_deadlines?: string[];
+  /** The filtered view the task is joined in (0 for none), and the
+   *  linguists of the tasks it created, in task order ('' for nobody). */
+  task_view_id?: number;
+  task_view_assignee_names?: string[];
+  /** How many of the tasks it created are completed. */
+  task_view_done?: number;
+  /** The view's state (creating, ready, failed, cancelling) and why it failed. */
+  task_view_state?: string;
+  task_view_failure?: string;
+  /** Its files have begun to move on: the view is done. */
+  task_view_moved_on?: boolean;
+  /** Each part's words, in the same order: not sent with the task list, but
+   *  filled in from listProjectPartWords (withPartWords). */
+  part_words?: number[];
 }
 
 /** Every step assignment of every job in the project. Manager-only. */
 export const listProjectTasks = (projectId: number) =>
   request<{ data: ProjectTask[] }>(`/projects/${projectId}/tasks`).then(r => r.data);
+
+/** The words of each part of every split task in the project, one row per
+ *  part. A sum over each split file, so it is fetched apart from the task
+ *  list, which refetches while a pipeline runs. Manager-only. */
+export const listProjectPartWords = (projectId: number) =>
+  request<{ data: ListProjectPartWordsRow[] }>(`/projects/${projectId}/tasks/part-words`).then(r => r.data);
 
 /** The server refuses a hand-off comment or a rejection reason longer than this. */
 export const MAX_NOTE_LENGTH = 4000;
@@ -379,10 +414,18 @@ export const rejectJobStep = (jobId: number, input: RejectStepInput = {}) =>
     body: JSON.stringify({ reason: input.reason ?? '', to_step_id: input.toStepId, rerun_ai: input.rerunAI ?? false }),
   }).then(r => r.data);
 
-export const assignJobStep = (jobId: number, stepId: number, userId: number) =>
-  request<{ data: { assigned: boolean } }>(`/jobs/${jobId}/workflow/steps/${stepId}/assign`, {
+/** Who a task goes to: a member of the org, or a vendor organization's queue. */
+export type AssignTarget = { user_id: number } | { vendor_org_id: number };
+
+/** Most tasks one bulk assignment takes; a larger selection goes in several. */
+export const MAX_ASSIGN_TASKS = 1000;
+
+/** Gives tasks of one project to a member or a vendor's queue, all or
+ *  nothing; the person hears about them once. `changed` is how many changed hands. */
+export const assignProjectTasks = (projectId: number, taskIds: number[], to: AssignTarget) =>
+  request<{ data: { assigned: boolean; changed: number } }>(`/projects/${projectId}/tasks/assign`, {
     method: 'POST',
-    body: JSON.stringify({ user_id: userId }),
+    body: JSON.stringify({ task_ids: taskIds, ...to }),
   }).then(r => r.data);
 
 // ─── Notifications ───
@@ -399,6 +442,9 @@ export interface Notification {
   read: boolean;
   emailed: boolean;
   created_at: string;
+  /** Where the notice opens in the app, when it points inside a page (a
+   *  comment in the editor); otherwise reference_type decides. */
+  link_path?: string | null;
 }
 
 export interface NotificationPreferences {
@@ -407,6 +453,7 @@ export interface NotificationPreferences {
   email_completion: boolean;
   email_deadline: boolean;
   email_issue_updates: boolean;
+  email_comments: boolean;
 }
 
 export const listNotifications = (opts?: { unread?: boolean; cursor?: number; limit?: number }) => {
@@ -457,8 +504,17 @@ export const updateOrgNotificationRules = (rules: OrgNotificationRules) =>
 // ─── Org Settings ───
 
 export interface OrgSettings {
+  /** Everyone who signs in with an address on `domain` joins, as a customer. */
   open_registration: boolean;
   domain: string | null;
+  /** What those who join through the email domain (as customers) may use in
+   * the portal: workflows with a human step too, or without one only. */
+  domain_portal_human: boolean;
+  /** A standalone number counts as one word in files uploaded from now on. */
+  count_numbers_as_words: boolean;
+  /** The bands of a saved analysis with their weights; every project and
+   * template without fuzzy bands of its own follows them. */
+  analysis_bands: AnalysisBandsSetup;
 }
 
 export const getOrgSettings = () =>
@@ -484,6 +540,11 @@ export interface ConcordanceResult {
   source_language: string;
   target_language: string;
   tm_name: string;
+  // pending: confirmed in this project but not final yet.
+  status?: TMEntryStatus;
+  // From a TM used in the reverse language pair, shown in the searched
+  // direction.
+  reversed?: boolean;
 }
 
 export interface TermConcordanceResult {
@@ -500,5 +561,6 @@ export interface ConcordanceResponse {
   term_matches: TermConcordanceResult[];
 }
 
-export const concordanceSearch = (projectId: number, sourceLang: string, targetLang: string, query: string) =>
-  request<ConcordanceResponse>(`/tms/concordance?project_id=${projectId}&source_language=${sourceLang}&target_language=${targetLang}&q=${encodeURIComponent(query)}`);
+/** `wholeWord` matches the query only as a word of its own ("chin", not "watching"). */
+export const concordanceSearch = (projectId: number, sourceLang: string, targetLang: string, query: string, opts: { wholeWord?: boolean } = {}) =>
+  request<ConcordanceResponse>(`/tms/concordance?project_id=${projectId}&source_language=${sourceLang}&target_language=${targetLang}&q=${encodeURIComponent(query)}${opts.wholeWord ? '&whole_word=true' : ''}`);

@@ -17,13 +17,13 @@ test.describe("API docs", () => {
     await expect(page.getByTestId("nav-rail")).toHaveCount(0);
   });
 
-  test("API is in the account menu and lists guides and endpoint groups", async ({ page: app, context }) => {
+  test("Developers in the account menu opens the API docs, with guides and endpoint groups", async ({ page: app, context }) => {
     await login(app);
     await app.getByRole("button", { name: /account menu/i }).click();
     // The API docs open in a new tab.
     const [page] = await Promise.all([
       context.waitForEvent("page"),
-      app.getByRole("menuitem", { name: "API" }).click(),
+      app.getByRole("menuitem", { name: "Developers" }).click(),
     ]);
     await expect(page).toHaveURL(/\/api-docs$/);
     await expect(page.getByTestId("nav-rail")).toHaveCount(0);

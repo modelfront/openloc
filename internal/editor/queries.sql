@@ -3,9 +3,10 @@
 -- order of @file_ids, each in document order), without the text the grid
 -- renders: what the CAT editor counts, filters and navigates on. A job's rows
 -- are the segments that own a translation in its language, so a shared segment
--- a split or join replaced in this language is left out. The source text is
--- read only to find repetitions, and is not sent on. Tenant scoping is
--- structural via files→projects.
+-- a split or join replaced in this language is left out. The source and
+-- target texts are read only to find repetitions and to rank the rows
+-- alphabetically, and are not sent on. Tenant scoping is structural via
+-- files→projects.
 SELECT
     s.id                        AS segment_id,
     s.file_id                   AS file_id,
@@ -15,7 +16,8 @@ SELECT
     s.source_text               AS source_text,
     t.id                        AS translation_id,
     t.status                    AS status,
-    COALESCE(t.active_text, '') <> '' AS has_target,
+    (t.active_text IS NOT NULL)::bool AS has_target,
+    COALESCE(t.active_text, '')::text AS target_text,
     COALESCE(t.step_edited, false)::bool AS step_edited,
     t.predict_outcome           AS predict_outcome,
     t.origin                    AS origin,
@@ -28,16 +30,24 @@ SELECT
     COALESCE(left(t.qe_note, 6), '')::text AS qe_note_head,
     -- Read to tell which rows a join may be offered on; not sent.
     COALESCE(s.export_key, s.segment_key, '')::text AS unit_key,
-    f.format AS file_format
+    -- The notes themselves load with the segment when the grid shows it.
+    (cardinality(s.notes) > 0)::bool AS has_notes,
+    f.format AS file_format,
+    -- The created task of a ready filtered view that holds the row, when the
+    -- job's current task is joined in one (0 for none): its row, else the
+    -- view's rest task.
+    COALESCE(svt.view_task_id, 0)::bigint AS view_task_id
 FROM segments s
 JOIN files f ON f.id = s.file_id
 JOIN projects p ON p.id = f.project_id
 JOIN translations t ON t.segment_id = s.id AND t.target_language = sqlc.arg(target_language)::text
+LEFT JOIN segment_view_task svt ON svt.segment_id = s.id AND svt.target_language = sqlc.arg(target_language)::text
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
 ORDER BY array_position(sqlc.arg(file_ids)::bigint[], s.file_id), s.position, s.sub_position;
 
 -- name: ListEditorSegmentsByIDs :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 -- The segments of @ids that belong to the scope's files and language; others
 -- are not returned.
 SELECT s.* FROM segments s
@@ -46,6 +56,7 @@ JOIN projects p ON p.id = f.project_id
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND (s.target_language IS NULL OR s.target_language = sqlc.arg(target_language)::text)
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
   AND s.id = ANY(sqlc.arg(ids)::bigint[])
 ORDER BY array_position(sqlc.arg(file_ids)::bigint[], s.file_id), s.position, s.sub_position;
 
@@ -85,6 +96,7 @@ JOIN LATERAL (
 ) h ON true;
 
 -- name: ListEditorTexts :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 -- Source and target text of every segment of the scope, for the editor's
 -- text search.
 SELECT
@@ -97,9 +109,11 @@ JOIN projects p ON p.id = f.project_id
 JOIN translations t ON t.segment_id = s.id AND t.target_language = sqlc.arg(target_language)::text
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
 ORDER BY array_position(sqlc.arg(file_ids)::bigint[], s.file_id), s.position, s.sub_position;
 
 -- name: ListEditorRefSources :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 -- Tagged sources of the scope's segments that carry a cross-reference chip,
 -- with their file: a chip points at a key in its own file.
 SELECT s.file_id AS file_id, s.source_rich_text::text AS source_rich_text
@@ -109,9 +123,11 @@ JOIN projects p ON p.id = f.project_id
 JOIN translations t ON t.segment_id = s.id AND t.target_language = sqlc.arg(target_language)::text
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
   AND s.source_rich_text LIKE '%ref\_key="%';
 
 -- name: ListEditorSegmentsByKeys :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 -- The scope's segments with these original keys, and their translation. A
 -- key a split replaced in this language comes back once per piece, keyed by
 -- the original key, in document order. The caller keeps the keys each file's
@@ -128,10 +144,12 @@ JOIN projects p ON p.id = f.project_id
 JOIN translations t ON t.segment_id = s.id AND t.target_language = sqlc.arg(target_language)::text
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
   AND COALESCE(s.export_key, s.segment_key) = ANY(sqlc.arg(keys)::text[])
 ORDER BY array_position(sqlc.arg(file_ids)::bigint[], s.file_id), s.position, s.sub_position;
 
 -- name: ListEditorWordCandidates :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 -- Translations of the scope's files whose target contains @word anywhere
 -- (case sensitive). The caller narrows to whole words.
 SELECT t.id, t.segment_id, t.locked, t.active_text, t.active_rich_text, t.updated_at
@@ -142,6 +160,7 @@ JOIN projects p ON p.id = f.project_id
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND t.target_language = sqlc.arg(target_language)::text
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
   AND strpos(t.active_text, sqlc.arg(word)::text) > 0
 ORDER BY array_position(sqlc.arg(file_ids)::bigint[], s.file_id), s.position, s.sub_position;
 
@@ -162,13 +181,15 @@ WHERE f.id = @file_id;
 SELECT j.id AS job_id, j.file_id, j.target_language, f.project_id,
        f.name AS file_name, f.format AS file_format, f.inline_html,
        COALESCE(cur.name, '')::text AS step_name,
-       cur.assigned_to AS step_assignee,
-       COALESCE(cur.id, 0)::bigint AS step_id
+       cur.assigned_to AS step_assignee, cur.vendor_tenant_id AS step_vendor_id,
+       COALESCE(cur.id, 0)::bigint AS step_id,
+       (cur.vendor_ready_at IS NOT NULL)::bool AS step_handed_in,
+       COALESCE((SELECT m.task_view_id FROM task_view_members m WHERE m.job_step_assignment_id = cur.id), 0)::bigint AS step_task_view_id
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
 LEFT JOIN LATERAL (
-    SELECT jsa.id, ws.name, jsa.assigned_to
+    SELECT jsa.id, ws.name, jsa.assigned_to, jsa.vendor_tenant_id, jsa.vendor_ready_at
     FROM job_step_assignments jsa
     JOIN workflow_steps ws ON ws.id = jsa.workflow_step_id
     WHERE jsa.job_id = j.id AND jsa.status = 'in_progress'
@@ -196,20 +217,26 @@ WHERE j.id = ANY(sqlc.arg(job_ids)::bigint[])
   );
 
 -- name: CountEditorComments :many
--- Open comments per translation of the scope, for the grid's comment marks.
--- Translations without a comment are left out.
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
+-- Open threads per translation of the scope, for the grid's comment marks:
+-- counted as CountCommentsByFile does. Translations without one are left out.
 SELECT t.id AS translation_id, COUNT(sc.id)::int AS comment_count
 FROM translations t
-JOIN segment_comments sc ON sc.translation_id = t.id AND sc.deleted_at IS NULL
+JOIN segment_comments sc ON sc.translation_id = t.id
+  AND sc.parent_id IS NULL AND sc.resolved_at IS NULL
+  AND (sc.deleted_at IS NULL OR segment_comment_has_live_reply(sc.id, sqlc.narg('viewer_vendor_id')::bigint))
+  AND segment_comment_thread_visible(sc.vendor_tenant_id, sc.shared_at, sqlc.narg('viewer_vendor_id')::bigint)
 JOIN segments s ON s.id = t.segment_id
 JOIN files f ON f.id = s.file_id
 JOIN projects p ON p.id = f.project_id
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND t.target_language = sqlc.arg(target_language)::text
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
 GROUP BY t.id;
 
 -- name: ListEditorFuzzyCandidates :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
 -- Internal fuzzy matches: confirmed translations in the scope's files whose
 -- source looks like @query, best first. The segment itself and identical
 -- sources (repetitions, which propagation fills) are left out. `%` compares
@@ -225,6 +252,7 @@ JOIN projects p ON p.id = f.project_id
 JOIN translations t ON t.segment_id = s.id AND t.target_language = sqlc.arg(target_language)::text
 WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
   AND t.status = 'approved'
   AND COALESCE(t.active_text, '') <> ''
   AND s.id <> sqlc.arg(segment_id)::bigint
@@ -232,3 +260,78 @@ WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
   AND s.source_text % sqlc.arg(query)::text
 ORDER BY similarity(s.source_text, sqlc.arg(query)::text) DESC, s.id
 LIMIT sqlc.arg(candidate_limit)::int;
+
+-- name: ListEditorEdits :many
+-- @view_task_ids, when set, keeps the rows those filtered view tasks hold.
+-- The last human edit of each row of the editor's scope that has one: who wrote the
+-- text it holds and when. A pending draft (needs_review with an editor set,
+-- its text not the last text its history wrote) is that editor's, at its last
+-- save; drafts write no history. Otherwise the newest history entry that
+-- wrote text decides, and only a person's edit or propagation counts: TM, MT,
+-- APE, a file import or a clear after it means a person no longer wrote the
+-- text. An AI review that reopens a row leaves its text as history wrote it,
+-- so it is no draft. Approvals, splits and joins write no text of their own
+-- and are passed over. Tenant scoping is structural via files→projects.
+-- An edit a vendor org's member made names that vendor org, never the person,
+-- unless the viewer acts for that vendor (viewer_vendor_id), and its user_id
+-- is the vendor org's id negated: one key per vendor, never a person's id. A
+-- draft's vendor is the editor's vendor membership for this client when they
+-- are no member of the client, as the save conflict names them.
+SELECT
+    s.id AS segment_id,
+    (CASE WHEN wv.id IS NULL THEN who.person_id ELSE -wv.id END)::bigint AS user_id,
+    (CASE WHEN draft.is_draft THEN t.updated_at ELSE last.created_at END)::timestamptz AS edited_at,
+    COALESCE(wv.name, u.name, '')::text AS user_name
+FROM segments s
+JOIN files f ON f.id = s.file_id
+JOIN projects p ON p.id = f.project_id
+JOIN translations t ON t.segment_id = s.id AND t.target_language = sqlc.arg(target_language)::text
+LEFT JOIN LATERAL (
+    SELECT h.kind, h.text, h.created_by, h.created_at, h.vendor_tenant_id
+    FROM translation_history h
+    WHERE h.translation_id = t.id
+      AND h.kind IN ('tm', 'mt', 'ape', 'human', 'propagation', 'file_import', 'cleared')
+    ORDER BY h.created_at DESC, h.id DESC
+    LIMIT 1
+) last ON true
+CROSS JOIN LATERAL (
+    SELECT t.status = 'needs_review' AND t.edited_by IS NOT NULL
+       AND (last.kind IS NULL OR t.active_text IS DISTINCT FROM last.text) AS is_draft
+) draft
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN draft.is_draft THEN t.edited_by ELSE last.created_by END AS person_id,
+           CASE WHEN NOT draft.is_draft THEN last.vendor_tenant_id
+                WHEN EXISTS (SELECT 1 FROM memberships cm WHERE cm.user_id = t.edited_by AND cm.tenant_id = p.tenant_id) THEN NULL
+                ELSE (SELECT v.id FROM memberships vm
+                      JOIN tenants v ON v.id = vm.tenant_id AND v.kind = 'vendor'
+                      WHERE vm.user_id = t.edited_by AND v.client_tenant_id = p.tenant_id
+                      ORDER BY v.id LIMIT 1) END AS vendor_id
+) who
+LEFT JOIN tenants wv ON wv.id = who.vendor_id AND who.vendor_id IS DISTINCT FROM sqlc.narg('viewer_vendor_id')::bigint
+LEFT JOIN users u ON u.id = who.person_id AND wv.id IS NULL
+WHERE s.file_id = ANY(sqlc.arg(file_ids)::bigint[])
+  AND p.tenant_id = sqlc.arg(tenant_id)::bigint AND p.deleted_at IS NULL
+  AND (sqlc.narg('view_task_ids')::bigint[] IS NULL OR (SELECT x.view_task_id FROM segment_view_task x WHERE x.segment_id = s.id AND x.target_language = sqlc.arg(target_language)::text) = ANY(sqlc.narg('view_task_ids')::bigint[]))
+  AND (draft.is_draft OR (last.kind IN ('human', 'propagation') AND last.created_by IS NOT NULL))
+ORDER BY array_position(sqlc.arg(file_ids)::bigint[], s.file_id), s.position, s.sub_position;
+
+-- name: ListEditorViewTasks :many
+-- The created tasks of filtered views among @ids in the tenant's project,
+-- with their linguists and their views' states: the tasks an editor request
+-- names. An id outside the project is left out.
+SELECT vt.id, vt.assigned_to, tv.state
+FROM task_view_tasks vt
+JOIN task_views tv ON tv.id = vt.task_view_id
+WHERE vt.id = ANY(@ids::bigint[]) AND tv.tenant_id = @tenant_id AND tv.project_id = @project_id;
+
+-- name: ListUserOpenViewTasks :many
+-- The user's open created tasks of the ready filtered views the jobs' current
+-- tasks are joined in.
+SELECT DISTINCT vt.id
+FROM jobs j
+JOIN task_view_members m ON m.job_step_assignment_id = j.current_step_id
+JOIN task_views tv ON tv.id = m.task_view_id AND tv.state = 'ready'
+JOIN task_view_tasks vt ON vt.task_view_id = tv.id
+WHERE j.id = ANY(@job_ids::bigint[]) AND tv.tenant_id = @tenant_id
+  AND vt.assigned_to = @user_id AND vt.status = 'open'
+ORDER BY vt.id;

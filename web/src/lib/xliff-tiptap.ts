@@ -8,7 +8,7 @@
  * Output: TipTap-compatible content with xliffTag nodes + text nodes
  */
 
-interface TipTapNode {
+export interface TipTapNode {
   type: string
   text?: string
   // xliffTag chips carry a numeric ordinal (tagNum) and a boolean direction
@@ -61,7 +61,7 @@ const HTML_SELFCLOSE = 'br|hr|img'
 // subscript (TipTap's Subscript mark). XLIFF `<sub>` (sub-flow inline) is rare
 // and was deprecated in XLIFF 2.0; we accept losing chip rendering for it in
 // exchange for not over-chipping HTML subscripts.
-const XLIFF_TAGS = 'bpt|ept|ph|it|x|g|hi'
+const XLIFF_TAGS = 'bpt|ept|ph|it|x|bx|ex|g|hi'
 // ALL_OPEN must include HTML self-closing names too — HTML5 lets void elements
 // be written without `/>` (e.g. `<br>` not just `<br/>`). The tokenizer then
 // re-classifies them as `selfclose` tokens via the HTML_SELFCLOSE check below.
@@ -285,21 +285,6 @@ export function richTextToTipTapContent(richText: string): TipTapNode {
         const attrs = parseTagAttrs(token.attrs || '')
         const tagName = token.name || 'x'
 
-        // Line-break self-closing tags (XLIFF
-        // <x ctype="lb"/> — produced by parsers when they see HTML <br>)
-        // need to render as an actual visual line break in the editor,
-        // not as an inline `{id}` chip on a single line. We emit a
-        // hardBreak node. The WhitespaceMarkers extension adds the
-        // `¶` widget on hardBreaks when the toggle is on, so
-        // the hidden-character indicator works the same as for a
-        // user-typed Shift+Enter. The node keeps the tag's id and
-        // original_tag (XliffBreakAttrs) so `tipTapToRichText` writes the
-        // same tag back.
-        if (tagName === 'x' && attrs.ctype === 'lb') {
-          content.push({ type: 'hardBreak', attrs: { xliffId: attrs.id ?? null, originalTag: attrs.original_tag ?? null } })
-          break
-        }
-
         content.push({
           type: 'xliffTag',
           attrs: {
@@ -358,12 +343,11 @@ export function tipTapToRichText(doc: TipTapNode): string {
 
   let result = ''
   let breakId = 1
-  // A typed hardBreak gets an id past every tag and loaded break in the doc.
+  // A typed hardBreak gets an id past every tag in the doc.
   for (const paragraph of doc.content) {
     if (paragraph.type !== 'paragraph' || !paragraph.content) continue
     for (const node of paragraph.content) {
-      const raw = node.type === 'xliffTag' ? node.attrs?.tagId : node.type === 'hardBreak' ? node.attrs?.xliffId : null
-      const id = parseInt(String(raw ?? '0'), 10)
+      const id = node.type === 'xliffTag' ? parseInt(String(node.attrs?.tagId ?? '0'), 10) : 0
       if (id >= breakId) breakId = id + 1
     }
   }
@@ -376,14 +360,9 @@ export function tipTapToRichText(doc: TipTapNode): string {
       } else if (node.type === 'xliffTag') {
         result += node.attrs?.rawXml || ''
       } else if (node.type === 'hardBreak') {
-        // Serialize hardBreak as XLIFF <x ctype="lb"/>
-        // so the round-trip preserves the line break across save → reload,
-        // and the export-side `XLIFFInlineToHTML` can convert it back to
-        // its original element. A loaded break keeps its id and
-        // original_tag; a typed one is a new `<br>`.
-        const loadedId = node.attrs?.xliffId
-        const id = loadedId != null && loadedId !== '' ? String(loadedId) : String(breakId++)
-        result += `<x id="${id}" ctype="lb" original_tag="${node.attrs?.originalTag || 'br'}"/>`
+        // A typed line break saves as a new `<br>` line-break tag, so export
+        // (`XLIFFInlineToHTML`) writes it back as an element.
+        result += `<x id="${breakId++}" ctype="lb" original_tag="br"/>`
       }
     }
   }
@@ -391,24 +370,36 @@ export function tipTapToRichText(doc: TipTapNode): string {
 }
 
 /**
+ * The plain text a tag chip stands for, as the segment's stored plain text has
+ * it: a line-break tag (`<x ctype="lb"/>`) shows as a chip on its line but is
+ * a line break there, because the HTML, XML and PPTX parsers write one. The
+ * XLIFF 1.2 parser stores the tag as `<x …></x>` and writes none, so that form
+ * is no text, like any other chip.
+ */
+export function chipPlainText(attrs: Record<string, unknown> | undefined | null): string {
+  return attrs?.ctype === 'lb' && String(attrs.rawXml ?? '').endsWith('/>') ? '\n' : ''
+}
+
+/**
  * The plain text a reader sees in a paragraph's inline nodes, and the offset
  * where each node starts in it: a text node contributes its text, a hard
- * break a newline, a tag chip nothing.
+ * break a newline, a tag chip what chipText gives (chipPlainText by default).
  */
-export function flattenInlineNodes(nodes: TipTapNode[]): { flat: string; offsets: number[] } {
+export function flattenInlineNodes(nodes: TipTapNode[], chipText: (chip: TipTapNode) => string = (chip) => chipPlainText(chip.attrs)): { flat: string; offsets: number[] } {
   let flat = ''
   const offsets: number[] = []
   for (const node of nodes) {
     offsets.push(flat.length)
     if (node.type === 'text') flat += node.text ?? ''
     else if (node.type === 'hardBreak') flat += '\n'
+    else flat += chipText(node)
   }
   return { flat, offsets }
 }
 
 /** The plain text a reader sees when rich text renders as chips. */
-export function flattenRichText(richText: string): string {
-  return flattenInlineNodes(richTextToTipTapContent(richText).content?.[0]?.content ?? []).flat
+export function flattenRichText(richText: string, chipText?: (chip: TipTapNode) => string): string {
+  return flattenInlineNodes(richTextToTipTapContent(richText).content?.[0]?.content ?? [], chipText).flat
 }
 
 // HasXliffTags only detects XLIFF rich-text markers.
@@ -422,7 +413,7 @@ export function flattenRichText(richText: string): string {
 // containing literal markup"; typed text stays text by default. The tokenizer
 // below still understands HTML inline tags when they appear in proper
 // rich-text fields, so chips render correctly for imports that emit them.
-const XLIFF_TAG_DETECT_RE = /<\/?(bpt|ept|ph|it|x|g|hi)[\s>/]/
+const XLIFF_TAG_DETECT_RE = /<\/?(bpt|ept|ph|it|x|bx|ex|g|hi)[\s>/]/
 
 /**
  * Check if a rich-text string contains XLIFF inline tag wrappers. Returns

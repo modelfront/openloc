@@ -5,12 +5,12 @@
 /*
 Package llmdebug is the capture layer for outbound AI provider calls
 (OpenAI/Claude MT + QE+APE, extension HTTP calls). The transport
-clients record every request/response pair into a Recorder: the in-memory
-Ring in dev (bounded, lost on restart, DEV_AUTO_LOGIN only) and the Store in
-production (NDJSON in object storage). GET /api/debug/llm/calls streams the
-feed to the /debug/llm page via cursor polling — from the Ring in dev, and
-from Reader behind RequirePlatformAdmin in production. A nil recorder means
-capture is off.
+clients record every request/response pair into a Recorder: the
+Store (NDJSON in object storage, one folder per organization, the last calls
+of each kept) when LLM_DEBUG_PERSIST is on,
+else the in-memory Ring in dev (bounded, lost on restart, DEV_AUTO_LOGIN
+only). Reader reads the Store's objects back. A nil recorder means capture
+is off.
 
 Security invariant: API keys never enter the buffer. The LLM capture sites
 pass bodies but never headers (where OpenAI/Anthropic keys live); the
@@ -40,6 +40,11 @@ export const KindExtension = "extension";
  */
 export interface Entry {
   seq: number /* uint64 */;
+  /**
+   * ID names this one call for a link to it; Reader and Ring assign it when
+   * they read the call back, it is never written.
+   */
+  id: string;
   time: string;
   kind: string;
   provider: string; // openai | claude | ext:<extension id>
@@ -55,6 +60,11 @@ export interface Entry {
    * pre-marshaling — what the /debug/llm page renders as readable text.
    */
   system?: string;
+  /**
+   * Context is the read-only document context sent before the batch;
+   * empty when the request carried none. User is the batch itself.
+   */
+  context?: string;
   user?: string;
   /**
    * Host is the pod that WROTE this entry (persisted feed only; empty for the
@@ -74,8 +84,10 @@ export interface Entry {
   segments?: number /* int */;
   retry?: boolean;
   /**
-   * Pipeline context, copied from ctx (WithMeta) at record time.
+   * Pipeline context, copied from ctx (WithMeta) at record time. TenantID 0
+   * is a call made outside any organization.
    */
+  tenant_id?: number /* int64 */;
   job_id?: number /* int64 */;
   file_id?: number /* int64 */;
   project?: string;

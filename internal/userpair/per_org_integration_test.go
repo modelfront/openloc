@@ -9,6 +9,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationUserPairsPerOrg: a person in several orgs has separate pairs
@@ -19,7 +20,7 @@ func TestIntegrationUserPairsPerOrg(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	clientAdmin := testutil.SeedUserWithRole(t, q, client.ID, "admin@client.test", "pw", auth.RoleAdmin)

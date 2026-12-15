@@ -10,7 +10,17 @@ import {
   canStopJob,
   isStopRequested,
   stoppedNote,
+  isWaitingForAllowance,
 } from './project-logic'
+
+describe('isWaitingForAllowance', () => {
+  it('is a stopped job whose step starts with the waiting text', () => {
+    expect(isWaitingForAllowance({ pipeline_status: 'stopped', current_step: "Waiting — 60 / 100 segments translated; today's allowance of the plan is used" })).toBe(true)
+    expect(isWaitingForAllowance({ pipeline_status: 'stopped', current_step: 'Stopped — run Pre-translate again to resume' })).toBe(false)
+    expect(isWaitingForAllowance({ pipeline_status: 'in_progress', current_step: 'Waiting — started again' })).toBe(false)
+    expect(isWaitingForAllowance({ pipeline_status: 'stopped', current_step: null })).toBe(false)
+  })
+})
 
 // pipeline_status='in_progress' covers both "workers running" and
 // "workers done, awaiting human Complete". The helper distinguishes them via
@@ -157,6 +167,32 @@ describe('pipelineBadge', () => {
     })).toEqual(stopping)
   })
 
+  it('waiting for a retry → yellow, the retry label and the last attempt\'s error, beating the counter', () => {
+    const reason = 'Machine translation failed: OpenAI is limiting requests. Wait a minute and try again.'
+    expect(pipelineBadge({
+      pipeline_status: 'queued', current_step: 'Retrying TM + MT pre-translation after an error',
+      translated_count: 0, total_count: 21, error_message: reason,
+    })).toEqual({
+      label: 'Retrying TM + MT pre-translation after an error', color: 'yellow', pulse: true, retryReason: reason,
+    })
+    expect(pipelineBadge({
+      pipeline_status: 'queued', current_step: 'Retrying AI step after an error', error_message: reason,
+    })).toEqual({ label: 'Retrying AI step after an error', color: 'yellow', pulse: true, retryReason: reason })
+  })
+
+  it('a pending stop beats a waiting retry: the next attempt stops instead of running', () => {
+    expect(pipelineBadge({
+      pipeline_status: 'queued', current_step: 'Retrying AI step after an error',
+      error_message: 'The AI step could not complete.', stop_requested_at: '2026-09-07T10:00:00Z',
+    })).toEqual({ label: 'Stopping…', color: 'yellow', pulse: true })
+  })
+
+  it('a failed job\'s error is no retry: nothing is running', () => {
+    expect(pipelineBadge({
+      pipeline_status: 'failed', current_step: 'Retrying AI step after an error', error_message: 'The AI step could not complete.',
+    })).toBeNull()
+  })
+
   it('a stale stop_requested_at on a non-running job renders no badge', () => {
     expect(pipelineBadge({ pipeline_status: 'stopped', current_step: 'Stopped — 5 / 100', stop_requested_at: '2026-09-07T10:00:00Z' })).toBeNull()
   })
@@ -204,22 +240,25 @@ describe('bulk job-action eligibility', () => {
       expect(jobInFirstStep({})).toBe(true)
       expect(jobInFirstStep({ workflow_step: null })).toBe(true)
     })
-    it('true only when active step_order is 0', () => {
-      expect(jobInFirstStep({ workflow_step: { step_order: 0 } })).toBe(true)
-      expect(jobInFirstStep({ workflow_step: { step_order: 1 } })).toBe(false)
+    it("true only when the active step is the job's first", () => {
+      expect(jobInFirstStep({ workflow_step: { is_first_step: true } })).toBe(true)
+      expect(jobInFirstStep({ workflow_step: { is_first_step: false } })).toBe(false)
     })
   })
 
   describe('canApplyTMorMT', () => {
     it('eligible in first step and not running', () => {
       expect(canApplyTMorMT({ ...idle })).toBe(true)
-      expect(canApplyTMorMT({ ...idle, workflow_step: { step_order: 0 } })).toBe(true)
+      expect(canApplyTMorMT({ ...idle, workflow_step: { is_first_step: true } })).toBe(true)
     })
     it('blocked while pipeline runs', () => {
       expect(canApplyTMorMT({ ...running })).toBe(false)
     })
     it('blocked past the first step', () => {
-      expect(canApplyTMorMT({ ...idle, workflow_step: { step_order: 2 } })).toBe(false)
+      expect(canApplyTMorMT({ ...idle, workflow_step: { is_first_step: false } })).toBe(false)
+    })
+    it('blocked on an archived project', () => {
+      expect(canApplyTMorMT({ ...idle, project_archived: true })).toBe(false)
     })
   })
 
@@ -235,6 +274,9 @@ describe('bulk job-action eligibility', () => {
     it('blocked while running or past the first human or hybrid step', () => {
       expect(canClearJob({ ...running, ...clearable })).toBe(false)
       expect(canClearJob({ ...idle, ...clearable, workflow_step: { step_order: 1 } })).toBe(false)
+    })
+    it('blocked on an archived project', () => {
+      expect(canClearJob({ ...idle, ...clearable, project_archived: true })).toBe(false)
     })
     it('eligible on the first human or hybrid step after automated ones', () => {
       expect(canClearJob({ ...idle, ...clearable, workflow_step: { step_order: 2 }, last_clear_step_order: 2 })).toBe(true)
@@ -268,6 +310,9 @@ describe('bulk job-action eligibility', () => {
     it('blocked once the job is completed or while running', () => {
       expect(canCompleteJob({ pipeline_status: 'completed', current_step: 'completed', workflow_step: { step_order: 0 } })).toBe(false)
       expect(canCompleteJob({ ...running, workflow_step: { step_order: 0 } })).toBe(false)
+    })
+    it('blocked on an archived project', () => {
+      expect(canCompleteJob({ ...idle, workflow_step: { step_order: 0 }, project_archived: true })).toBe(false)
     })
   })
 })

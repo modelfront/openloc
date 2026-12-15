@@ -40,11 +40,12 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 // httputil.MaxStreamsPerUser hold streams.
 func (h *StreamHandler) Stream(jobs Jobs) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		jobIDs, ok := jobs(w, r)
+		scope, ok := jobs(w, r)
 		if !ok {
 			return
 		}
-		h.serve(w, r, jobIDs)
+		// The events name no row, so the view tasks narrow nothing here.
+		h.serve(w, r, scope.JobIDs)
 	}
 }
 
@@ -72,11 +73,15 @@ func (h *StreamHandler) serve(w http.ResponseWriter, r *http.Request, jobIDs []i
 		return
 	}
 
+	ended := auth.SessionEnded(r.Context())
 	keepalive := time.NewTicker(httputil.SSEKeepalive)
 	defer keepalive.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-ended:
+			// The session ended (removed member, changed password).
 			return
 		case <-h.draining:
 			return

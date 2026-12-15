@@ -1,5 +1,5 @@
 // /mt/engines — everything this org can translate with: provider engines
-// (a key from AI settings plus that provider's options) and
+// (a provider key from Integrations plus that provider's options) and
 // LLM translation engines (an AI engine with purpose 'mt').
 import { useCanWriteAI } from '../../hooks/useCanWriteAI'
 import { MTPageFrame } from './MTPageFrame'

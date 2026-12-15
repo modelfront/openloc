@@ -11,10 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/analysisbands"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/notification"
 	"openloc/internal/projectdelete"
 	"openloc/internal/settings"
 	"openloc/internal/workflow"
@@ -30,6 +32,12 @@ type Handler struct {
 	files FileMaterializer
 	// deleteQueue runs the purge of a deleted project. nil purges in the request.
 	deleteQueue projectdelete.TaskEnqueuer
+	// fileStore holds the stored files an in-request purge removes. nil
+	// removes none.
+	fileStore projectdelete.ObjectStore
+	// notify sends the notices a project write causes (a vendor told of the
+	// tasks it received). nil sends none.
+	notify workflow.OnEventFunc
 }
 
 func NewHandler(q db.Querier, pool *pgxpool.Pool) *Handler {
@@ -38,6 +46,20 @@ func NewHandler(q db.Querier, pool *pgxpool.Pool) *Handler {
 
 // SetAIStepEnqueuer wires predict-on-start for steps a workflow edit starts.
 func (h *Handler) SetAIStepEnqueuer(e workflow.AIStepEnqueuer) { h.aiEnqueuer = e }
+
+// SetNotifier wires the notices project writes send. Optional.
+func (h *Handler) SetNotifier(n workflow.OnEventFunc) { h.notify = n }
+
+// notifyVendorTasks tells each vendor how many tasks of the project a
+// committed write put in its queue.
+func (h *Handler) notifyVendorTasks(ctx context.Context, tenantID int64, project db.Project, counts map[int64]int) {
+	if h.notify == nil {
+		return
+	}
+	for vendorID, n := range counts {
+		notification.NotifyVendorQueue(ctx, h.queries, h.notify, tenantID, vendorID, project.ID, project.Name, n)
+	}
+}
 
 // createRequest is the body of POST /api/projects and of the draft autosave
 // PUT /api/projects/{id}/draft — the wizard sends its whole form either way.
@@ -54,8 +76,6 @@ type createRequest struct {
 	CustomerID      *int64   `json:"customer_id"`
 	Status          string   `json:"status"`
 	Deadline        string   `json:"deadline"`
-	Client          string   `json:"client"`
-	Domain          string   `json:"domain"`
 	// Optional: apply this template's settings + assignments at creation.
 	// Templates are create-time-only — there is no post-create apply. A draft
 	// save only re-stamps the provenance; the wizard has already resolved the
@@ -67,15 +87,20 @@ type createRequest struct {
 	// Absent lists keep the template values / defaults; present lists are
 	// full replaces (the PUT endpoints' semantics).
 	Settings *struct {
-		FuzzyThreshold *float32 `json:"fuzzy_threshold"`
-		MtOnUpload     *bool    `json:"mt_on_upload"`
-		TmOnUpload     *bool    `json:"tm_on_upload"`
-		AutoComplete   *bool    `json:"auto_complete"`
-		LinguistTerms  *string  `json:"linguist_terms"`
+		FuzzyThreshold     *float32 `json:"fuzzy_threshold"`
+		MtOnUpload         *bool    `json:"mt_on_upload"`
+		TmOnUpload         *bool    `json:"tm_on_upload"`
+		AutoComplete       *bool    `json:"auto_complete"`
+		TMSaveAutoApproved *bool    `json:"tm_save_auto_approved"`
+		LinguistTerms      *string  `json:"linguist_terms"`
 		// Match scoring; nil keeps the template's value or the column default.
 		SublanguagePenaltyPct *int32  `json:"sublanguage_penalty_pct"`
 		NearExactPenaltyPct   *int32  `json:"near_exact_penalty_pct"`
+		ReversePenaltyPct     *int32  `json:"reverse_penalty_pct"`
 		TMLookupOrder         *string `json:"tm_lookup_order"`
+		// Own analysis bands with their weights: absent keeps the template's
+		// (or follows the organization), null follows the organization.
+		AnalysisBands json.RawMessage `json:"analysis_bands"`
 		// Link the new project to a TM profile (its TMs + match scoring come
 		// from the profile). Mutually exclusive with tm_assignments.
 		TMProfileID *int64 `json:"tm_profile_id"`
@@ -111,8 +136,6 @@ func (req *createRequest) params() (CreateParams, SetupConfig, error) {
 		CustomerID:      req.CustomerID,
 		Status:          req.Status,
 		Deadline:        req.Deadline,
-		Client:          req.Client,
-		Domain:          req.Domain,
 	}
 	cfg := SetupConfig{
 		TMAssignments:   req.TMAssignments,
@@ -125,12 +148,17 @@ func (req *createRequest) params() (CreateParams, SetupConfig, error) {
 		cfg.MtOnUpload = req.Settings.MtOnUpload
 		cfg.TmOnUpload = req.Settings.TmOnUpload
 		cfg.AutoComplete = req.Settings.AutoComplete
+		cfg.TMSaveAutoApproved = req.Settings.TMSaveAutoApproved
 		cfg.LinguistTerms = req.Settings.LinguistTerms
 		cfg.SublanguagePenaltyPct = req.Settings.SublanguagePenaltyPct
 		cfg.NearExactPenaltyPct = req.Settings.NearExactPenaltyPct
+		cfg.ReversePenaltyPct = req.Settings.ReversePenaltyPct
 		cfg.TMLookupOrder = req.Settings.TMLookupOrder
 		routerID, routerSet, err := settings.ParseNullableIDPatch(req.Settings.MTRouterID, "settings.mt_router_id")
 		if err != nil {
+			return params, cfg, err
+		}
+		if cfg.AnalysisBands, err = analysisbands.ParsePatch(req.Settings.AnalysisBands); err != nil {
 			return params, cfg, err
 		}
 		cfg.MTRouterID, cfg.ClearMTRouter = routerID, routerSet && routerID == nil
@@ -249,66 +277,51 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 // invalidate every existing translation, so no endpoint edits them. Metadata
 // edits go through HandleUpdateMetadata (manager-level PATCH).
 
-// HandleDelete soft-deletes a project: every read leaves it out at once, and
-// projectdelete purges it and everything it owns on the worker. Without a
-// worker queue the purge runs in the request.
+// HandleDelete soft-deletes a project: every read leaves it out at once. A
+// published project goes to Trash for TrashDays, where an owner or admin may
+// restore it; the purge sweep removes it after. A draft is purged at once, by
+// projectdelete on the worker, or in the request without a worker queue.
 func (h *Handler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	id, err := httputil.ParseID(r, "projectID")
 	if err != nil {
 		httputil.BadRequest(w, "invalid project ID")
 		return
 	}
-
 	tenantID := auth.TenantIDFromContext(r.Context())
-	project, err := h.queries.GetProject(r.Context(), db.GetProjectParams{
-		ID:       id,
-		TenantID: tenantID,
-	})
-	if httputil.DBError(w, err, "project") {
+	purgeNow, err := h.Delete(r.Context(), tenantID, id, auth.IsAdmin(r))
+	if err != nil {
+		WriteServiceError(w, err, "delete", "project")
 		return
 	}
+	if purgeNow && !h.purge(w, r, tenantID, id) {
+		return
+	}
+	httputil.NoContent(w)
+}
 
-	// Deleting a project is owner/admin — except a draft, which the
-	// manager filling the wizard in may throw away with Discard.
-	// The route group only checks manager; this is the
-	// rest of the gate. The carve-out is the draft status, not authorship: a
-	// draft is unfinished wizard state, and managers manage projects
-	// collectively — same rule as deleting a file from a draft.
-	draftOnly := !auth.IsAdmin(r)
-	if draftOnly && project.Status != db.ProjectStatusDraft {
-		httputil.Error(w, http.StatusForbidden, "insufficient permissions")
-		return
-	}
-	n, err := h.queries.MarkProjectDeleted(r.Context(), db.MarkProjectDeletedParams{
-		ID: id, TenantID: tenantID, DraftOnly: draftOnly,
-	})
-	if httputil.ServiceError(w, err, "delete", "project") {
-		return
-	}
-	if n == 0 {
-		// Deleted, or published past the draft gate, since the read above.
-		if _, err := h.queries.GetProject(r.Context(), db.GetProjectParams{ID: id, TenantID: tenantID}); httputil.DBError(w, err, "project") {
-			return
-		}
-		httputil.Error(w, http.StatusForbidden, "insufficient permissions")
-		return
-	}
-
+// purge removes a project already due for its purge: on the worker, or in the
+// request without a worker queue. false when it wrote an error response.
+func (h *Handler) purge(w http.ResponseWriter, r *http.Request, tenantID, id int64) bool {
 	if h.deleteQueue != nil {
 		if err := projectdelete.Enqueue(h.deleteQueue, tenantID, id); err != nil {
 			// The sweep enqueues it again; the project is already gone for users.
 			logging.Error(r.Context(), err, "project purge not queued; the sweep retries it", "project-purge-enqueue-failed",
 				logging.ProjectID(id))
 		}
-	} else if err := projectdelete.New(h.pool, nil).Purge(r.Context(), tenantID, id); err != nil {
-		httputil.ServiceError(w, err, "delete", "project")
-		return
+		return true
 	}
-	httputil.NoContent(w)
+	if err := projectdelete.New(h.pool, nil).WithStore(h.fileStore).Purge(r.Context(), tenantID, id); err != nil {
+		httputil.ServiceError(w, err, "delete", "project")
+		return false
+	}
+	return true
 }
 
 // SetDeleteQueue makes project purges run on the worker.
 func (h *Handler) SetDeleteQueue(q projectdelete.TaskEnqueuer) { h.deleteQueue = q }
+
+// SetFileStore makes an in-request purge remove the project's stored files.
+func (h *Handler) SetFileStore(s projectdelete.ObjectStore) { h.fileStore = s }
 
 // HandleClearTranslations — POST /api/projects/{projectID}/clear-translations
 // {scope: "non_confirmed"|"all"}. Rules in ClearTranslations.

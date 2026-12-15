@@ -12,14 +12,18 @@ import { useAppConfig } from './DocsHost'
 import { useDocsSet } from './docs-set'
 import { usePageTitle } from '../../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
+import { formatDate } from '@/lib/datetime-format'
 
 type Props = { slug: string; apiBase: string; routeBase: string }
 
-/** `2026-09-08` → "8 Sept 2026", built from the parts so no timezone shifts the day. */
+/**
+ * `2026-09-08` → "Sep 8, 2026" in the app's date format. A date with no time:
+ * UTC midnight written in UTC, so no zone shifts the day.
+ */
 export function formatDocDate(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number)
   if (!y || !m || !d) return iso
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  return formatDate(Date.UTC(y, m - 1, d), { style: 'medium', timeZone: 'UTC' })
 }
 
 // One documentation page. The breadcrumb stops at the section (both crumbs are

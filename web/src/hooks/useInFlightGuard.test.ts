@@ -159,56 +159,46 @@ describe('useInFlightGuard', () => {
     expect(guard1, 'guard reference must be stable so consumers can use it as a useCallback dep').toBe(guard2)
   })
 
-  // Defensive — the production motivation for the identity check. The
-  // failure mode it prevents: caller B replaces the ref with its own
-  // sentinel; caller A's finally clause clobbers it; a later concurrent
-  // caller D observes ref=null instead of B's sentinel and doesn't wait.
-  // We can't observe the internal ref directly, but we can prove the
-  // serialisation order holds even when callers settle out-of-order:
-  // start A, B, C; resolve A LAST. The identity check ensures B's sentinel
-  // remains the gate for C's await even after A unwinds.
-  it('identity check: late-resolving prior call does not break later callers serialisation', async () => {
+  // The identity check in `finally` matters when a guarded fn calls `guard`
+  // before its first await. The inner call D finds the slot empty, claims it
+  // and runs; then the outer call A claims the slot over it. D's `finally`
+  // must leave A's sentinel in place, or a caller E that arrives while A is
+  // still running finds the slot empty and runs alongside A.
+  it('identity check: an inner call that settles first does not free the outer call\'s slot', async () => {
     const { result } = renderHook(() => useInFlightGuard())
     const guard = result.current
 
     let resolveA: () => void = () => {}
-    let resolveB: () => void = () => {}
-    let resolveC: () => void = () => {}
+    let resolveD: () => void = () => {}
     const aDone = new Promise<void>((r) => { resolveA = r })
-    const bDone = new Promise<void>((r) => { resolveB = r })
-    const cDone = new Promise<void>((r) => { resolveC = r })
+    const dDone = new Promise<void>((r) => { resolveD = r })
 
     const order: string[] = []
 
     let pA: Promise<string>
-    let pB: Promise<string>
-    let pC: Promise<string>
+    let pD: Promise<string>
+    let pE: Promise<string>
     await act(async () => {
-      pA = guard(async () => { await aDone; order.push('A'); return 'A' })
-      pB = guard(async () => { await bDone; order.push('B'); return 'B' })
-      pC = guard(async () => { await cDone; order.push('C'); return 'C' })
+      pA = guard(async () => {
+        pD = guard(async () => { await dDone; order.push('D'); return 'D' })
+        await aDone
+        order.push('A')
+        return 'A'
+      })
 
-      // Resolve B FIRST (out of order). C must still be gated; if the
-      // identity check is broken, A's finally would clobber B's sentinel
-      // before B's fn ever ran, then C would observe ref=null and start
-      // its fn ahead of B.
-      // (Note: in practice a guard CALLER would only B if A is done first,
-      // but the primitive must not assume that — it must serialise no
-      // matter the resolution order.)
+      resolveD()
+      expect(await pD!).toBe('D')
+
+      // A is still running and holds the slot, so E must queue behind it.
+      pE = guard(async () => { order.push('E'); return 'E' })
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect(order, 'E must not start while A is in flight').toEqual(['D'])
+
       resolveA()
-      await aDone
-      // After A resolves, B's fn starts (B was awaiting A's sentinel).
-      // We need B to actually run and update `ref.current` before C is
-      // examined. Yield enough times.
-      for (let i = 0; i < 5; i++) await Promise.resolve()
-      resolveB()
-      await bDone
-      for (let i = 0; i < 5; i++) await Promise.resolve()
-      resolveC()
     })
 
-    await Promise.all([pA!, pB!, pC!])
-    expect(order).toEqual(['A', 'B', 'C'])
+    await Promise.all([pA!, pE!])
+    expect(order).toEqual(['D', 'A', 'E'])
   })
 
   // Pinned from a usage perspective. The consumer-side

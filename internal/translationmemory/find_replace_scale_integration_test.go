@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 const (
@@ -54,7 +55,7 @@ func TestIntegrationTMFindReplace_PreviewIsPaged(t *testing.T) {
 	tenantID := tm.TenantID
 
 	cpool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(cpool)
+	router := apptest.NewTestRouter(cpool)
 	path := fmt.Sprintf("/api/tms/%d/find-replace", tm.ID)
 
 	log.Reset()
@@ -118,7 +119,7 @@ func TestIntegrationTMFindReplace_ReplaceAllIsSetBased(t *testing.T) {
 	_, user, tm := seedFRTM(t, pool, q)
 
 	cpool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(cpool)
+	router := apptest.NewTestRouter(cpool)
 
 	log.Reset()
 	rec := testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/tms/%d/find-replace", tm.ID),
@@ -188,7 +189,7 @@ func TestIntegrationTMFindReplace_TotalsMatchPagesForSpecialTerms(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	for _, tc := range []struct {
 		find                  string
 		entries, replacements int

@@ -2,7 +2,9 @@ package translation_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -53,22 +55,66 @@ func TestIntegrationHold_AutomationWritesRefuseAHeldRow(t *testing.T) {
 	}
 }
 
-// The re-import write refuses a row another user holds and reports zero rows.
+// The re-import's text write leaves out a row another user holds: it is not
+// among the ids written.
 func TestIntegrationHold_ReimportWriteRefusesAHeldRow(t *testing.T) {
 	f := newHoldFixture(t)
 	f.hold(t, f.held, f.holder)
-	text := "Importiert"
-	n, err := f.q.UpdateTranslationFromReimport(context.Background(), db.UpdateTranslationFromReimportParams{
-		ID: f.held.ID, HumanText: &text, EditedBy: &f.other.ID,
-	})
-	if err != nil || n != 0 {
-		t.Errorf("re-import write on a held row: rows %d, err %v; want 0, nil", n, err)
+	write := func(by int64) []int64 {
+		t.Helper()
+		rows, err := json.Marshal([]map[string]any{{
+			"id": f.held.ID, "text": "Importiert", "status": db.TranslationStatusNeedsReview, "confirmed_via": "user",
+			"locked": false, "unlock": false, "status_from_file": false,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := f.q.UpdateTranslationsFromReimport(context.Background(), db.UpdateTranslationsFromReimportParams{Rows: rows, EditedBy: &by})
+		if err != nil {
+			t.Fatalf("re-import write: %v", err)
+		}
+		return ids
+	}
+	if ids := write(f.other.ID); len(ids) != 0 {
+		t.Errorf("re-import write on a held row wrote %v; want none", ids)
 	}
 	f.assertUnchanged(t, f.held)
 
-	if n, err := f.q.UpdateTranslationFromReimport(context.Background(), db.UpdateTranslationFromReimportParams{
-		ID: f.held.ID, HumanText: &text, EditedBy: &f.holder.ID,
-	}); err != nil || n != 1 {
-		t.Errorf("re-import write by the holder: rows %d, err %v; want 1, nil", n, err)
+	if ids := write(f.holder.ID); !slices.Equal(ids, []int64{f.held.ID}) {
+		t.Errorf("re-import write by the holder wrote %v; want [%d]", ids, f.held.ID)
+	}
+}
+
+// The re-import's status-only write leaves out a row another user holds too,
+// and still writes the rest of the batch.
+func TestIntegrationHold_ReimportStatusWriteRefusesAHeldRow(t *testing.T) {
+	f := newHoldFixture(t)
+	f.hold(t, f.held, f.holder)
+	write := func(by int64, ids ...int64) []int64 {
+		t.Helper()
+		p := db.UpdateTranslationStatusesFromReimportParams{Ids: ids, EditedBy: &by}
+		for range ids {
+			p.Statuses = append(p.Statuses, string(db.TranslationStatusApproved))
+			p.ConfirmedVias = append(p.ConfirmedVias, "user")
+			p.Locked = append(p.Locked, false)
+			p.Unlocks = append(p.Unlocks, false)
+			p.StatusFromFile = append(p.StatusFromFile, false)
+		}
+		written, err := f.q.UpdateTranslationStatusesFromReimport(context.Background(), p)
+		if err != nil {
+			t.Fatalf("re-import status write: %v", err)
+		}
+		return written
+	}
+	if ids := write(f.other.ID, f.held.ID, f.free.ID); !slices.Equal(ids, []int64{f.free.ID}) {
+		t.Errorf("re-import status write over a held and a free row wrote %v; want only the free one [%d]", ids, f.free.ID)
+	}
+	f.assertUnchanged(t, f.held)
+	if free := f.get(t, f.free); free.Status != db.TranslationStatusApproved || free.EditedBy == nil || *free.EditedBy != f.other.ID {
+		t.Errorf("free row: status %s, edited_by %v; want approved by the importer (%d)", free.Status, free.EditedBy, f.other.ID)
+	}
+
+	if ids := write(f.holder.ID, f.held.ID); !slices.Equal(ids, []int64{f.held.ID}) {
+		t.Errorf("re-import status write by the holder wrote %v; want [%d]", ids, f.held.ID)
 	}
 }

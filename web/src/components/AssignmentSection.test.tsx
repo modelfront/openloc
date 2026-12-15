@@ -32,6 +32,7 @@ vi.mock('@/components/ui/tooltip', async () => {
     TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactElement }) => render ? cloneElement(render, {}, children) : children,
     TooltipContent: ({ children }: { children?: ReactNode }) => children,
     TooltipProvider: ({ children }: { children?: ReactNode }) => children,
+    Hint: ({ children }: { children?: ReactNode }) => children,
   }
 })
 
@@ -76,7 +77,7 @@ describe('AssignmentSection', () => {
   it('renders Add button disabled when form fields are empty', () => {
     renderSection()
     const addBtn = screen.getByRole('button', { name: /add/i })
-    expect(addBtn).toBeDisabled()
+    expect(addBtn).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('adds a new row and calls onSave (after debounce)', async () => {

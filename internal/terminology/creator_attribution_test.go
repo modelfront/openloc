@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // termBaseListRow is the slice of the list payload this test cares about.
@@ -35,7 +36,7 @@ func TestIntegrationTermBaseCreatorAttribution(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "AttribCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "creator@test.com", "pass")
 
@@ -63,7 +64,7 @@ func TestIntegrationTermBaseCreatorUnattributed(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "LegacyCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "viewer@test.com", "pass")
 
@@ -96,7 +97,7 @@ func TestIntegrationTermBaseCreatorNameFallsBackToEmail(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NamelessCorp")
 
 	// SeedUser sets name = email, so build the nameless identity directly.

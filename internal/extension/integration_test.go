@@ -21,6 +21,7 @@ import (
 	"openloc/internal/file"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type extensionResp struct {
@@ -73,7 +74,7 @@ func TestIntegrationExtensionLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithExtensions(pool, store, nil)
+	router := apptest.NewTestRouterWithExtensions(pool, store, nil)
 	tenant := testutil.SeedTenant(t, q, "ExtCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@ext.test", "pass", "owner")
 	pm := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@ext.test", "pass", "project_manager")
@@ -221,13 +222,13 @@ func TestIntegrationExtensionTenantIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithExtensions(pool, store, nil)
+	router := apptest.NewTestRouterWithExtensions(pool, store, nil)
 	tenantA := testutil.SeedTenant(t, q, "ExtTenantA")
 	tenantB := testutil.SeedTenant(t, q, "ExtTenantB")
 	ownerB := testutil.SeedUserWithRole(t, q, tenantB.ID, "ownerB@ext.test", "pass", "owner")
 
-	testutil.InstallMockExtension(t, q, store, tenantA.ID)
-	tokenA := testutil.ConnectExtension(t, q, tenantA.ID, testutil.MockExtensionID, "")
+	apptest.InstallMockExtension(t, q, store, tenantA.ID)
+	tokenA := apptest.ConnectExtension(t, q, tenantA.ID, apptest.MockExtensionID, "")
 
 	// Tenant B's API.
 	if got := listExtensions(t, router, ownerB.ID, tenantB.ID, "owner"); len(got) != 0 {
@@ -270,13 +271,13 @@ func TestIntegrationExtensionTenantIsolation(t *testing.T) {
 	}
 
 	// Tenant B installs its own mockqe: each tenant's key reaches only its own.
-	testutil.InstallMockExtension(t, q, store, tenantB.ID)
+	apptest.InstallMockExtension(t, q, store, tenantB.ID)
 	if _, err := svc.PredictorForToken(ctx, tenantB.ID, tokenA); err == nil {
 		t.Error("tenant B ran tenant A's key after installing the same extension id")
 	}
 
 	// Removing it in tenant A deletes only tenant A's keys.
-	tokenB := testutil.ConnectExtension(t, q, tenantB.ID, testutil.MockExtensionID, "")
+	tokenB := apptest.ConnectExtension(t, q, tenantB.ID, apptest.MockExtensionID, "")
 	if err := svc.Delete(ctx, tenantA.ID, "mockqe"); err != nil {
 		t.Fatalf("Delete from tenant A: %v", err)
 	}
@@ -299,8 +300,8 @@ func TestIntegrationExtensionDeletedCannotRun(t *testing.T) {
 
 	store := file.NewMemoryStore()
 	tenant := testutil.SeedTenant(t, q, "ExtDeletedCo")
-	testutil.InstallMockExtension(t, q, store, tenant.ID)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	apptest.InstallMockExtension(t, q, store, tenant.ID)
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {
@@ -325,8 +326,8 @@ func TestIntegrationExtensionStoredModuleDigest(t *testing.T) {
 
 	store := file.NewMemoryStore()
 	tenant := testutil.SeedTenant(t, q, "ExtDigestCo")
-	inst := testutil.InstallMockExtension(t, q, store, tenant.ID)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	inst := apptest.InstallMockExtension(t, q, store, tenant.ID)
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 
 	// Replace the stored zip with a valid one whose module differs by a byte.
 	wasm := append(append([]byte(nil), exttest.Wasm(t)...), 0)
@@ -358,13 +359,13 @@ func TestIntegrationExtensionReplaceInPlace(t *testing.T) {
 	ctx := context.Background()
 
 	store := file.NewMemoryStore()
-	router := testutil.NewTestRouterWithExtensions(pool, store, nil)
+	router := apptest.NewTestRouterWithExtensions(pool, store, nil)
 	tenant := testutil.SeedTenant(t, q, "ExtReplaceCo")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@extreplace.test", "pass", "owner")
 
 	rec := testutil.DoFileUploadWithRole(t, router, "/api/ai/extensions", "mockqe.zip", string(exttest.Zip(t, nil)), owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusCreated)
-	token := testutil.ConnectExtension(t, q, tenant.ID, testutil.MockExtensionID, "")
+	token := apptest.ConnectExtension(t, q, tenant.ID, apptest.MockExtensionID, "")
 
 	// v1.1.0: a new manifest (version, batch size) and a different module.
 	// A trailing custom section changes the module's digest, not its code.
@@ -450,7 +451,7 @@ func TestIntegrationExtensionIcon(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouterWithExtensions(pool, file.NewMemoryStore(), nil)
+	router := apptest.NewTestRouterWithExtensions(pool, file.NewMemoryStore(), nil)
 	tenant := testutil.SeedTenant(t, q, "ExtIconCo")
 	other := testutil.SeedTenant(t, q, "ExtIconOther")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@exticon.test", "pass", "owner")

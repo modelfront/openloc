@@ -7,16 +7,15 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { X } from 'lucide-react'
 import {
-  ApiError, createIssue, fetchChatScreenshot, type Issue, type IssueArea, type IssueCheck, type IssueKind, type IssueRecording,
-  type IssueSeverity, type TrailEvent,
+  ApiError, createIssue, fetchChatScreenshot, type ReportedIssue, type IssueArea, type IssueCheck, type IssueKind, type IssueRecording,
+  type IssuePriority, type IssueSeverity, type TrailEvent,
 } from '@/api'
 import { clearHeldRecording, heldRecording } from '@/lib/watch-recording'
 import { actionTrail } from '@/lib/action-trail'
-import { queryKeys } from '@/lib/query-keys'
 import { ISSUE_VIA_ASSISTANT, currentIssueContext } from '@/lib/issue-context'
 import {
   DEFAULT_ISSUE_SEVERITY, ISSUE_AREA_LABELS, ISSUE_AREA_OPTIONS, ISSUE_CONTEXT_LABELS, ISSUE_KIND_ICONS, ISSUE_KIND_LABELS,
-  ISSUE_SEVERITY_OPTIONS, ISSUE_SEVERITY_ORDER,
+  ISSUE_MARKDOWN_HINT, ISSUE_PRIORITY, ISSUE_PRIORITY_OPTIONS, ISSUE_PRIORITY_ORDER, ISSUE_SEVERITY_OPTIONS, ISSUE_SEVERITY_ORDER,
 } from '@/lib/issue-labels'
 import { useAppConfig } from '@/pages/docs/DocsHost'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -24,7 +23,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { FormField } from '@/components/ui/form-field'
 import { ChoiceToggle } from '@/components/ui/choice-toggle'
-import { Combobox } from '@/components/ui/combobox'
+import { MultiCombobox } from '@/components/ui/combobox'
 import { TextLink } from '@/components/ui/text-link'
 import { useChatAvailable } from '@/hooks/useChatAvailable'
 import { openChatWithPrompt } from '@/lib/chat-bus'
@@ -36,7 +35,9 @@ const AREAS = Object.keys(ISSUE_AREA_LABELS) as [IssueArea, ...IssueArea[]]
 const schema = z.object({
   kind: z.enum(['bug', 'enhancement', 'feature_request']),
   severity: z.enum(ISSUE_SEVERITY_ORDER as [IssueSeverity, ...IssueSeverity[]]),
-  area: z.enum(AREAS),
+  // No default: the reporter always picks one.
+  priority: z.enum(ISSUE_PRIORITY_ORDER as [IssuePriority, ...IssuePriority[]], { error: 'Pick a priority.' }),
+  areas: z.array(z.enum(AREAS)),
   title: z.string().trim().min(1, 'Add a short title.').max(200, 'Keep the title under 200 characters.'),
   description: z.string().trim().min(1, 'Describe what happened.').max(10000, 'Keep the description under 10,000 characters.'),
 })
@@ -55,7 +56,8 @@ const DESCRIPTION_PLACEHOLDER: Record<IssueKind, string> = {
 export interface ReportIssueDefaults {
   kind?: IssueKind
   severity?: IssueSeverity
-  area?: IssueArea
+  priority?: IssuePriority
+  areas?: IssueArea[]
   title?: string
   description?: string
   /** The AI assistant wrote it: the report says so, and the form does not offer the assistant. */
@@ -67,8 +69,8 @@ export interface ReportIssueDefaults {
 }
 
 /**
- * Reports an issue to the support team: a kind (with a severity for a bug), the
- * area, a title, what happened and any files. The page the user is on, their browser and their role go
+ * Reports an issue to the support team: a kind (with a severity for a bug), a priority, the
+ * areas (none is Other), a title, what happened and any files. The page the user is on, their browser and their role go
  * with it; the dialog shows exactly what.
  */
 export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
@@ -76,7 +78,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
   onClose: () => void
   defaults?: ReportIssueDefaults
   /** After the report is saved, before the dialog closes. */
-  onCreated?: (issue: Issue) => void
+  onCreated?: (issue: ReportedIssue) => void
 }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -86,9 +88,12 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
   // the steps the user made for the assistant.
   const [trail, setTrail] = useState<TrailEvent[]>([])
   const [recording, setRecording] = useState<IssueRecording | undefined>()
+  // The priority starts empty unless the assistant gave one; the schema
+  // refuses the empty value.
   const initial = (): Values => ({
     kind: defaults?.kind ?? 'bug', severity: defaults?.severity ?? DEFAULT_ISSUE_SEVERITY,
-    area: defaults?.area ?? 'other', title: defaults?.title ?? '', description: defaults?.description ?? '',
+    priority: defaults?.priority as IssuePriority,
+    areas: defaults?.areas ?? [], title: defaults?.title ?? '', description: defaults?.description ?? '',
   })
   const { control, register, handleSubmit, reset, watch, formState: { errors } } = useForm<Values>({
     resolver: zodResolver(schema),
@@ -147,8 +152,6 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
       }),
     // The thanks carries a View action, so it is shown here.
     successMessage: () => null,
-    // The operators' list too: an operator reports from it as well.
-    invalidateKeys: [queryKeys.issues.all, queryKeys.platform.issues],
     onSuccess: (issue) => {
       if (offeredRecording) clearHeldRecording()
       onCreated?.(issue)
@@ -160,6 +163,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
   })
 
   const kind = watch('kind')
+  const priority = watch('priority')
   const chatAvailable = useChatAvailable()
   // The assistant asks for what it needs, fills in the report and shows it for
   // confirmation; the page the user is on goes with the chat message.
@@ -175,7 +179,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
     <Dialog open={open} keepOpen={createMut.isPending} onOpenChange={o => { if (!o) onClose() }}>
       {/* A column capped at 90vh in which only the form scrolls: the header and
           the footer stay put, so Send report is always on screen. */}
-      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-lg" data-testid="report-issue-dialog">
+      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-2xl" data-testid="report-issue-dialog">
         <DialogHeader>
           <DialogTitle>Report an issue</DialogTitle>
           <DialogDescription>The support team reads every report. You can follow it under Reported issues.</DialogDescription>
@@ -210,13 +214,24 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
                 />
               </FormField>
             )}
+            <FormField label="Priority" error={errors.priority?.message} required
+              description={priority ? ISSUE_PRIORITY[priority].caption : undefined}>
+              <Controller
+                control={control}
+                name="priority"
+                render={({ field }) => (
+                  <ChoiceToggle value={field.value ?? null} onChange={field.onChange} options={ISSUE_PRIORITY_OPTIONS}
+                    aria-label="Priority" data-testid="report-issue-priority" size="sm" />
+                )}
+              />
+            </FormField>
             <FormField label="Area">
               <Controller
                 control={control}
-                name="area"
+                name="areas"
                 render={({ field }) => (
-                  <Combobox value={field.value} onChange={v => field.onChange(v as IssueArea)} options={ISSUE_AREA_OPTIONS}
-                    className="w-52" aria-label="Area" data-testid="report-issue-area" />
+                  <MultiCombobox value={field.value} onChange={v => field.onChange(v as IssueArea[])} options={ISSUE_AREA_OPTIONS}
+                    wrap placeholder="Other" className="w-52" contentClassName="min-w-72" aria-label="Area" data-testid="report-issue-area" />
                 )}
               />
             </FormField>
@@ -241,7 +256,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
                   placeholder={DESCRIPTION_PLACEHOLDER[kind]}
                   data-testid="report-issue-description"
                   filesTestId="report-issue-files"
-                  hint="Screenshots, logs, the file you were working on: up to 10 files of 25 MB. Paste or drop a screenshot where it belongs in the text."
+                  hint={`${ISSUE_MARKDOWN_HINT} Screenshots, logs, the file you were working on: up to 10 files of 25 MB. Paste or drop a screenshot where it belongs in the text.`}
                 />
               )}
             />
@@ -263,7 +278,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
               <div className="flex items-start gap-1">
                 <IssueTrail events={recording.events} label="The steps you recorded" testId="report-issue-recording" />
                 <Button variant="ghost" size="icon-xs" onClick={() => setRecording(undefined)}
-                  aria-label="Leave out the steps you recorded" title="Leave out the steps you recorded"
+                  aria-label="Leave out the steps you recorded" tooltip="Leave out the steps you recorded"
                   data-testid="report-issue-recording-remove">
                   <X />
                 </Button>

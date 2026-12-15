@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -21,8 +20,8 @@ const maxTextUpload = 1 << 20
 // textUploadFormats are the formats a model can send or read as text. Word, PDF and
 // Excel files are binary, and a model does not copy binary content reliably.
 var textUploadFormats = map[string]bool{
-	"txt": true, "html": true, "markdown": true, "json_i18n": true, "xliff": true,
-	"po": true, "pot": true, "apple_strings": true, "android_xml": true, "xml": true,
+	"txt": true, "html": true, "markdown": true, "mdx": true, "json_i18n": true, "xliff": true,
+	"po": true, "pot": true, "apple_strings": true, "android_xml": true, "xml": true, "svg": true,
 }
 
 func (b *directBackend) UploadTextFile(ctx context.Context, in UploadTextFileIn) (AttachedFileOut, error) {
@@ -89,7 +88,7 @@ func (b *directBackend) exportContent(ctx context.Context, f db.File, sourceLang
 		if msg, ok := pipeline.UserExportMessage(err); ok {
 			return "", msg, nil
 		}
-		return "", "", fmt.Errorf("export file: %w", err)
+		return "", "", serviceErr(err, "export file")
 	}
 	if len(data) > maxTextUpload {
 		return "", "the exported file is larger than the 1 MB limit for a document in a tool call; give the user the download_path link", nil

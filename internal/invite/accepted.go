@@ -15,20 +15,21 @@ import (
 const acceptedPageMax = 100
 
 // ListAccepted returns one page of the accepted invites in the actor's tenant
-// that the actor may handle, newest acceptance first, and how many match in
-// all. q matches the email or the vendor org's name.
-func ListAccepted(ctx context.Context, q db.Querier, actor auth.MemberActor, search *string, off, limit int32) ([]View, int64, error) {
+// that the actor may handle, in one People list (group, "" for all), newest
+// acceptance first, and how many match in all. q matches the email or the
+// vendor org's name.
+func ListAccepted(ctx context.Context, q db.Querier, actor auth.MemberActor, group Group, search *string, off, limit int32) ([]View, int64, error) {
 	out := make([]View, 0)
 	role, err := handlerRole(ctx, q, actor)
 	if err != nil {
 		return nil, 0, err
 	}
-	roles := handledRoles(role)
+	roles, kind := group.narrow(handledRoles(role))
 	if len(roles) == 0 {
 		return out, 0, nil
 	}
 	rows, err := q.ListAcceptedInvitesPage(ctx, db.ListAcceptedInvitesPageParams{
-		TenantID: actor.TenantID, Roles: roles, Q: search, Off: off, Lim: limit,
+		TenantID: actor.TenantID, Roles: roles, Kind: kind, Q: search, Off: off, Lim: limit,
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list accepted invites: %w", err)
@@ -39,7 +40,7 @@ func ListAccepted(ctx context.Context, q db.Querier, actor auth.MemberActor, sea
 			total = r.Total
 		}
 		out = append(out, View{
-			ID: r.ID, TenantID: r.TenantID, Email: r.Email, Role: r.Role,
+			ID: r.ID, TenantID: r.TenantID, Email: r.Email, Role: auth.NormalizeRole(r.Role),
 			Kind: r.Kind, VendorOrgName: r.VendorOrgName, InvitedBy: r.InvitedBy,
 			AcceptedAt: r.AcceptedAt, ExpiresAt: r.ExpiresAt, CreatedAt: r.CreatedAt,
 		})
@@ -56,7 +57,12 @@ func (h *Handler) HandleListAccepted(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, err.Error())
 		return
 	}
-	views, total, err := ListAccepted(r.Context(), h.queries, auth.ActorFromContext(r.Context()), page.Q, page.Off(), page.Limit+1)
+	group, err := parseGroup(r)
+	if err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
+	views, total, err := ListAccepted(r.Context(), h.queries, auth.ActorFromContext(r.Context()), group, page.Q, page.Off(), page.Limit+1)
 	if err != nil {
 		logging.Error(r.Context(), err, "listing accepted invites failed", "invite.list_accepted_failed")
 		httputil.ServerError(w, "list", "accepted invites")

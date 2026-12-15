@@ -39,7 +39,7 @@ func TestIntegrationAdvanceExpectingRefusesAStepThatMovedOn(t *testing.T) {
 	}
 
 	// Expecting a step that is not the active one.
-	if _, err := svc.AdvanceExpecting(ctx, tenantID, job.ID, steps[1], owner, ""); !errors.Is(err, workflow.ErrStepChanged) {
+	if _, err := svc.AdvanceExpecting(ctx, tenantID, job.ID, steps[1], owner, workflow.Completion{}); !errors.Is(err, workflow.ErrStepChanged) {
 		t.Fatalf("expecting the next step: err %v, want ErrStepChanged", err)
 	}
 	// Another advance moved the job's current step between the read and the
@@ -47,7 +47,7 @@ func TestIntegrationAdvanceExpectingRefusesAStepThatMovedOn(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE jobs SET current_step_id = $2 WHERE id = $1`, job.ID, steps[1]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AdvanceExpecting(ctx, tenantID, job.ID, steps[0], owner, ""); !errors.Is(err, workflow.ErrStepChanged) {
+	if _, err := svc.AdvanceExpecting(ctx, tenantID, job.ID, steps[0], owner, workflow.Completion{}); !errors.Is(err, workflow.ErrStepChanged) {
 		t.Fatalf("job moved on under the lock: err %v, want ErrStepChanged", err)
 	}
 	if got := status(steps[0]); got != "in_progress" {

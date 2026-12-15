@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { LanguageTokenNode, TOKEN_SERIALIZERS, toDoc, isLanguageToken } from './tiptap-language-token'
+import { LanguageTokenNode, TOKEN_SERIALIZERS, toDoc, isPromptToken, PROMPT_TOKENS, PROMPT_TOKEN_HINTS } from './tiptap-language-token'
 
 // The field's value is a plain string either side of the editor. Everything
 // here is the same question asked of different text: does it come back byte
@@ -73,12 +73,19 @@ describe('toDoc', () => {
   })
 })
 
-describe('isLanguageToken', () => {
-  it('accepts the two real tokens and nothing else', () => {
-    expect(isLanguageToken('<source_lang>')).toBe(true)
-    expect(isLanguageToken('<target_lang>')).toBe(true)
-    expect(isLanguageToken('<customer>')).toBe(false)
-    expect(isLanguageToken('source_lang')).toBe(false)
-    expect(isLanguageToken('')).toBe(false)
+describe('isPromptToken', () => {
+  it('accepts the runtime tokens and nothing else', () => {
+    expect(isPromptToken('<source_lang>')).toBe(true)
+    expect(isPromptToken('<target_lang>')).toBe(true)
+    expect(isPromptToken('<project_name>')).toBe(true)
+    expect(isPromptToken('<file_name>')).toBe(true)
+    expect(isPromptToken('<customer>')).toBe(true)
+    expect(isPromptToken('<client>')).toBe(false)
+    expect(isPromptToken('source_lang')).toBe(false)
+    expect(isPromptToken('')).toBe(false)
+  })
+
+  it('has a hint for every token', () => {
+    for (const t of PROMPT_TOKENS) expect(PROMPT_TOKEN_HINTS[t]).toMatch(/\.$/)
   })
 })

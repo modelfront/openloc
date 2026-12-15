@@ -24,7 +24,7 @@ func TestIntegrationTMImportSweepFailsStaleImports(t *testing.T) {
 
 	newImport := func(status, idle string) int64 {
 		t.Helper()
-		imp, err := q.CreateTMImport(ctx, db.CreateTMImportParams{TmID: tm.ID, TenantID: tenant.ID, FileName: status + ".tmx"})
+		imp, err := q.CreateTMImport(ctx, db.CreateTMImportParams{TmID: tm.ID, TenantID: tenant.ID, FileName: status + ".tmx", OnConflict: "both"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,9 @@ import (
 	"openloc/internal/extension"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
+	"openloc/internal/planlimit"
+	"openloc/internal/ptr"
+	"openloc/internal/stepdef"
 	"openloc/internal/timing"
 )
 
@@ -27,10 +31,20 @@ type AIStepResult struct {
 	NeedsReview  int `json:"needs_review"`
 	// Commented counts the segments that got a new AI comment.
 	Commented int `json:"commented"`
+	// Scored counts the confirmed segments a scope that scores them
+	// (stepdef.ConfirmedScore) scored without changing them.
+	Scored int `json:"scored"`
 	// Mode is the output mode the step ran, e.g. ai.ModeComment; empty on a
 	// skip before the engine resolved.
 	Mode       string          `json:"mode,omitempty"`
 	SkipReason PhaseSkipReason `json:"skip_reason,omitempty"`
+	// Skipped counts the segments the run left out, by reason and type;
+	// Total is the number it sent. Empty on a skip before the list was read.
+	Skipped []AIStepSkip `json:"skipped,omitempty"`
+	// Reviewed is how far a comment-only step got in its list: what
+	// WithReviewed takes when a run that waited for the plan's allowance goes
+	// on.
+	Reviewed Reviewed `json:"-"`
 }
 
 // PhaseSkipNoAIStep — the job's active workflow step carries no AI router, so
@@ -64,6 +78,12 @@ type aiPredictResult struct {
 	// PosteditRichText is the postedit with its inline tags decoded back to
 	// markup. Nil when the segment has no tags or there is no postedit.
 	PosteditRichText *string
+	// Suggested is the text the AI suggests, whether or not the verdict
+	// applies it; nil when it suggests none. TextNote is the 0-100 score of
+	// the row's text as it stands, where Note may be the postedit's. Both are
+	// read for a confirmed row the run may not change.
+	Suggested *string
+	TextNote  *string
 	// UnknownTags are chip labels the model returned that decode could not
 	// resolve. Nothing downstream can spot these — a leftover `{4}` is
 	// indistinguishable from a real placeholder — so they become a comment.
@@ -96,8 +116,8 @@ func aiComment(r aiPredictResult) *string {
 
 // aiPredictRunner scores one batch of pending rows. Implementations: the
 // extension closure (aistep_ext.go) and the LLM closure (aistep_llm.go). A
-// result may be missing for a row (e.g. bad-output action "ignore") — the
-// routing loop skips rows without a result.
+// result may be missing for a row — the routing loop skips rows without a
+// result.
 type aiPredictRunner func(ctx context.Context, batch []db.ListPreTranslatedByFileRow, batchIdx, totalBatches int) ([]aiPredictResult, error)
 
 // RunAIStep runs the QE+APE predict for the job's currently-active workflow
@@ -188,7 +208,7 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 	// Debug-recorder context for every provider call this step makes (both
 	// the extension and LLM runners receive this ctx via the batching loop).
 	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{
-		JobID: jobID, FileID: file.ID, Project: project.Name, Step: stepName,
+		TenantID: tenantID, JobID: jobID, FileID: file.ID, Project: project.Name, Step: stepName,
 	})
 	ctx = aiusage.WithMeta(ctx, aiusage.Meta{
 		TenantID: tenantID, AIEngineID: engine.ID, AIEngineName: engine.Name, Purpose: engine.Purpose,
@@ -208,7 +228,7 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 		res.SkipReason = PhaseSkipNoAIStep
 		return res, nil
 	}
-	// The key this row ran with was deleted from AI settings. A row's token is
+	// The key this row ran with was deleted from Integrations. A row's token is
 	// required at save, so a null one can only mean that.
 	if matchedRow.TokenID == nil {
 		return res, aiStepUnusable(&EngineUnusableError{EngineName: engine.Name, Reason: enginehealth.NoKey})
@@ -232,7 +252,7 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 			return res, err
 		}
 		if skip != "" {
-			logging.Info(ctx, "extensions not configured, predict skipped", "ai-step-extensions-unconfigured", logging.JobID(jobID))
+			logging.Info(ctx, "integrations not configured, predict skipped", "ai-step-extensions-unconfigured", logging.JobID(jobID))
 			res.SkipReason = skip
 			return res, nil
 		}
@@ -243,10 +263,11 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 		detailsSource = pred.Provider()
 		batchSize = pred.BatchSize()
 		predictStage = timing.StageAIPredictExtension
-		runPredict = s.extensionPredictRunner(pred, file, project, stepName, jobID, sourceLang, targetLang)
+		key := ai.KeyUse{TenantID: tenantID, TokenID: *matchedRow.TokenID, Ciphertext: pred.KeyCiphertext()}
+		runPredict = s.extensionPredictRunner(pred, key, file, project, stepName, jobID, sourceLang, targetLang)
 	} else {
 		var skip PhaseSkipReason
-		runPredict, mode, detailsSource, detailsModel, skip, err = s.resolveLLMPredictRunner(ctx, tenantID, matchedRow, stepName, jobID, project, sourceLang, targetLang)
+		runPredict, mode, detailsSource, detailsModel, skip, err = s.resolveLLMPredictRunner(ctx, tenantID, engine.Name, matchedRow, stepName, jobID, project, file, sourceLang, targetLang)
 		if err != nil {
 			return res, err
 		}
@@ -261,16 +282,52 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 	// A comment-only review changes nothing, so it reads every segment with
 	// text, people's and locked ones included. A round that re-runs its AI
 	// after a rollback reviews every unconfirmed, unlocked segment with text;
-	// any other run only the pre-translated ones.
+	// any other run the segments waiting for review whose type the step's
+	// scope keeps, and the confirmed ones when the scope scores or rewrites
+	// them.
 	commentOnly := mode == ai.ModeComment
-	pending, err := s.queries.ListPreTranslatedByFile(ctx, db.ListPreTranslatedByFileParams{
+	scope, err := stepdef.ParseScope(ws.Scope)
+	if err != nil {
+		return res, err
+	}
+	// A scope that keeps people's text lets the write guard take it too.
+	takesHuman := !slices.Contains(scope.ExcludeTypes, stepdef.ScopeHuman)
+	// A plan whose day's allowance is used sends nothing: one row is enough
+	// to tell a run that waits from a run with nothing to do.
+	day, room, err := planlimit.RoomToday(ctx, s.allowance, tenantID)
+	if err != nil {
+		return res, err
+	}
+	list := db.ListPreTranslatedByFileParams{
 		FileID: file.ID, TargetLanguage: targetLang, ReviewAll: step.AiReviewAll,
-		EveryTranslation: commentOnly,
-	})
+		EveryTranslation: commentOnly, Scope: ws.Scope, AssignmentID: &step.ID,
+	}
+	if !room {
+		list.MaxRows = ptr.To(int32(1))
+	}
+	pending, err := s.queries.ListPreTranslatedByFile(ctx, list)
 	if err != nil {
 		return res, fmt.Errorf("list pre-translated: %w", err)
 	}
+	res.Reviewed = ReviewedFrom(ctx)
+	// The one row read on a used day is the file's first, which says nothing
+	// about the rows after the reviewed one: the run waits and keeps its place.
+	if !room && len(pending) > 0 {
+		return res, planlimit.ErrWaits
+	}
+	listed := len(pending)
+	if commentOnly {
+		pending = afterReviewed(pending, res.Reviewed)
+	}
 	res.Total = len(pending)
+	if res.Skipped, err = s.aiStepSkips(ctx, list, listed-len(pending)); err != nil {
+		return res, err
+	}
+	// Saved before the first AI call: a failure here costs no call, and a run
+	// that stops or fails later still replaces the previous run's numbers.
+	if err := s.saveAILastRun(ctx, step.ID, res); err != nil {
+		return res, err
+	}
 	if len(pending) == 0 {
 		res.SkipReason = PhaseSkipNoSegments
 		return res, nil
@@ -291,7 +348,7 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 	// leaves nothing on a row, so a retry sends every segment again and only
 	// the wording check keeps its comments from repeating.
 	totalBatches := (len(pending) + batchSize - 1) / batchSize
-	predictions := predictConcurrently(ctx, runPredict, pending, batchSize, aiPredictMaxInFlight, predictStage, predictMeta)
+	predictions := predictConcurrently(ctx, runPredict, pending, day, batchSize, aiPredictMaxInFlight, predictStage, predictMeta)
 	defer predictions.stop()
 	var failed error
 	for batchIdx := 0; batchIdx < totalBatches; batchIdx++ {
@@ -348,83 +405,49 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 				}
 				continue
 			}
+			if leavesRowAlone(row, scope.Confirmed, mode, result) {
+				scored, commented := s.scoreConfirmed(routeCtx, jobID, step.ID, takesHuman, row, result)
+				if scored && scope.Confirmed == stepdef.ConfirmedScore {
+					res.Scored++
+				}
+				if commented {
+					res.Commented++
+				}
+				continue
+			}
 			var params db.UpdateTranslationPredictParams
 			if mode != "qe" {
 				params = routePredictOutcome(row, result)
 			} else {
 				params = routeQEOutcome(row, result)
 			}
+			keepConfirmedApproval(row, &params)
 			params.QeNote = result.Note
 			params.ReviewAll = step.AiReviewAll
+			params.ScopeTakesHuman = takesHuman
+			params.AssignmentID = &step.ID
+			params.ListedStatus = db.NullTranslationStatus{TranslationStatus: row.Status, Valid: true}
+			params.ListedText = row.ActiveText
+			params.ListedRichText = row.ActiveRichText
+			params.ResendScored = scope.Confirmed != stepdef.ConfirmedSkip
+			params.RewriteConfirmed = scope.Confirmed == stepdef.ConfirmedRewrite
 			if _, err := s.queries.UpdateTranslationPredict(routeCtx, params); err != nil {
-				// ErrNoRows = the row was human-confirmed between the
-				// fetch and this write. Skip it (and its history emission).
+				// ErrNoRows = a person confirmed or changed the row between
+				// the fetch and this write. Skip it (and its history emission).
 				if errors.Is(err, pgx.ErrNoRows) {
 					continue
 				}
 				logging.Error(ctx, err, "failed to save predict result", "ai-step-save-failed", logging.JobID(jobID), logging.TranslationID(row.ID))
 				continue
 			}
-			if params.Status == db.TranslationStatusAutoApproved {
-				res.AutoApproved++
-			} else {
+			if params.Status == db.TranslationStatusNeedsReview {
 				res.NeedsReview++
+			} else {
+				res.AutoApproved++
 			}
 			s.addAIComment(routeCtx, jobID, row.ID, result)
-			// Two mutually exclusive outcomes get a history row, and which one
-			// depends on whether the text moved:
-			//
-			//   ape_approved / ape_needs_review — APE rewrote the target, so an
-			//       `ape` row carries the new text and flips origin. Its
-			//       details.predict_outcome also records whether that rewrite was
-			//       approved, which is why an approving APE needs no second row.
-			//   approved — the target is accepted untouched (QE's only approval,
-			//       and APE outcome 1). Nothing to show as text, so an
-			//       `auto_approved` row records the approval on its own.
-			//
-			// `rejected` changes neither text nor approval and still writes
-			// nothing; it lives on as predict_outcome state.
-			details := map[string]any{
-				"predict_outcome": string(params.PredictOutcome.PredictOutcome),
-				"source":          detailsSource,
-			}
-			if detailsModel != "" {
-				details["model"] = detailsModel
-			}
-			if result.Note != nil {
-				details["note"] = *result.Note
-			}
-			switch {
-			case params.PredictOutcome.Valid &&
-				(params.PredictOutcome.PredictOutcome == db.PredictOutcomeApeApproved ||
-					params.PredictOutcome.PredictOutcome == db.PredictOutcomeApeNeedsReview):
-				s.EmitAutomationHistory(routeCtx, AutomationEmitOpts{
-					TranslationID: row.ID,
-					Kind:          db.TranslationHistoryKindApe,
-					Origin:        db.TranslationOriginApe,
-					Text:          params.ActiveText,
-					RichText:      params.ActiveRichText,
-					CreatedBy:     TriggeredByFromContext(routeCtx),
-					// Which AI system post-edited this, so APE volume charts
-					// separately from AI-MT and from vendor MT.
-					AIEngineID: &engine.ID,
-					// The step that ran it, which the History panel names.
-					JobStepAssignmentID: &step.ID,
-					Details:             details,
-				})
+			if s.emitPredictHistory(routeCtx, row, params, result, predictBy{source: detailsSource, model: detailsModel, engineID: engine.ID, stepID: step.ID}) {
 				rewritten = append(rewritten, row.ID)
-
-			case params.Status == db.TranslationStatusAutoApproved:
-				// Status-only: no Text, so this row never becomes the next
-				// confirm's edit-distance baseline.
-				EmitHumanHistory(routeCtx, s.queries, HumanEmitOpts{
-					TranslationID:       row.ID,
-					Kind:                db.TranslationHistoryKindAutoApproved,
-					CreatedBy:           TriggeredByFromContext(routeCtx),
-					JobStepAssignmentID: &step.ID,
-					AIEngineID:          &engine.ID,
-					Details:             details,
-				})
 			}
 		}
 		// The postedit replaced the target, so findings computed on the old
@@ -432,10 +455,13 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 		// is fingerprinted on a message derived from that text.
 		s.dropStaleQAResults(routeCtx, rewritten)
 		doneRoute(nil)
+		if failed == nil && commentOnly {
+			last := batch[len(batch)-1]
+			res.Reviewed = Reviewed{TranslationID: last.ID, Position: last.Position}
+		}
 		if onProgress != nil {
 			onProgress(AIStepLabel(mode), end, len(pending))
 		}
 	}
-
 	return res, failed
 }

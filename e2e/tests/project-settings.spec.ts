@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { login, authHeaders, getSeedProjectId, createProjectViaAPI, createTMViaAPI, deleteProjectViaAPI, standardWorkflowId, selectTargetLanguages, setDeadline } from "./helpers";
+import { login, authHeaders, getSeedProjectId, createProjectViaAPI, createTMViaAPI, deleteProjectViaAPI, standardWorkflowId, selectTargetLanguages, setDeadline, setProjectWorkflowStepsViaAPI, uploadFileViaAPI, deleteProjectForGood } from "./helpers";
 
 /**
  * Project as Core Entity — E2E tests
@@ -23,41 +23,11 @@ test.describe("Project settings", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    for (const id of projectIds) await request.delete(`/api/projects/${id}`, { headers }).catch(() => {});
+    for (const id of projectIds) await deleteProjectForGood(request, id, headers);
     projectIds = [];
   });
 
-  test("Settings tab shows project settings and assignments", async ({
-    page,
-  }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await page.getByRole("link", { name: /settings/i }).click();
-
-    await expect(page.getByText("Project settings")).toBeVisible();
-    await expect(page.getByText(/fuzzy match threshold/i)).toBeVisible();
-    await expect(page.getByRole('checkbox', { name: /machine translation.*start or upload/i })).toBeVisible();
-
-    // Should see assignment sections. Scope to headings so the assertions
-    // don't strict-mode-collide with the global nav link "Terminology" (or
-    // "Translation memory" → "Translation memories" nav link). The settings
-    // tab renders these as h3 section headings.
-    await expect(
-      // exact: the "Translation memories" sub-heading would otherwise match too.
-      page.getByRole("heading", { name: "Translation memory", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Machine translation" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Terminology" }),
-    ).toBeVisible();
-    // Workflow has its own tab — not in Settings.
-    await expect(page.getByRole("heading", { name: "Workflow steps" })).toHaveCount(0);
-    await page.getByRole("link", { name: /^workflow$/i }).click();
-    await expect(page.getByTestId("workflow-picker")).toBeVisible();
-  });
-
-  test("displays seed data assignments", async ({ page }) => {
+  test("Settings tab shows project settings and the seed assignments", async ({ page }) => {
     await page.getByRole("link", { name: /demo project/i }).click();
     await page.getByRole("link", { name: /settings/i }).click();
 
@@ -73,10 +43,21 @@ test.describe("Project settings", () => {
       page.locator('[data-testid^="tm-assignment-row-"]').first()
     ).toBeVisible();
 
+    await expect(page.getByText("Project settings")).toBeVisible();
+    await expect(page.getByText(/fuzzy match threshold/i)).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: /machine translation.*start or upload/i })).toBeVisible();
+    // Headings, not text: the nav links "Terminology" and "Translation
+    // memories" would match too.
+    await expect(page.getByRole("heading", { name: "Machine translation" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Terminology" })).toBeVisible();
+    // Workflow has its own tab, not a block in Settings.
+    await expect(page.getByRole("heading", { name: "Workflow steps" })).toHaveCount(0);
+
     // Workflow steps from seed (Translation + Review) live
     // on the Workflow tab. The seed project is based on
     // the "Standard" library workflow.
     await page.getByRole("link", { name: /^workflow$/i }).click();
+    await expect(page.getByTestId("workflow-picker")).toBeVisible();
     await expect(page.getByTestId("use-workflow-select")).toContainText("Standard");
     await expect(page.getByTestId("workflow-step-badge-0")).toContainText("Translation");
     await expect(page.getByTestId("workflow-step-badge-1")).toContainText("Review");
@@ -188,17 +169,6 @@ test.describe("Project settings", () => {
     expect(restore.ok(), "restore: PATCH penalties must succeed").toBe(true);
   });
 
-  test("no post-create apply-template control (templates are create-time-only)", async ({ page }) => {
-    await page.getByRole("link", { name: /demo project/i }).click();
-    await page.getByRole("link", { name: /settings/i }).click();
-
-    // Anchor on a block that IS there so the negative assertions below aren't
-    // trivially green on a broken/blank tab.
-    await expect(page.getByText("Project settings")).toBeVisible();
-    await expect(page.getByText("Apply template:")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /save as template/i })).toHaveCount(0);
-  });
-
   // Case-sensitive on purpose: the picker label is sentence case.
   test("the terminology picker reads 'Add term base'", async ({ page }) => {
     await page.getByRole("link", { name: /demo project/i }).click();
@@ -251,7 +221,7 @@ test.describe("Project settings", () => {
     // confirmation saves.
     await page.getByTestId("workflow-steps-save").click();
     const dialog = page.getByRole("alertdialog");
-    await expect(dialog).toContainText("This save changes assignees and deadlines only.");
+    await expect(dialog).toContainText("This save changes assignees, deadlines and languages only.");
     const [resp] = await Promise.all([
       page.waitForResponse(r => r.url().includes(`/projects/${projectId}/workflow-steps`) && r.request().method() === "PUT"),
       dialog.getByTestId("workflow-steps-confirm").click(),
@@ -271,11 +241,113 @@ test.describe("Project settings", () => {
       page.getByTestId("workflow-deadline-0"),
       "deadline was dropped by the settings read mapper",
     ).toHaveAttribute("data-value", new Date("2026-09-03T17:00").toISOString());
-    await page.getByTestId("workflow-deadline-langs-toggle-0").click();
-    await expect(page.getByTestId("workflow-deadline-override-value-0-0")).toHaveAttribute(
+    // The language's own date is behind the step's date chip.
+    await page.getByTestId("workflow-deadline-0").click();
+    await expect(page.getByTestId(`workflow-deadline-override-value-0-${lang}`)).toHaveAttribute(
       "data-value",
       new Date("2026-09-01T09:00").toISOString(),
     );
+  });
+
+  // A step can run for only some of the project's target languages. The
+  // choice is made in the step editor and saved through the preview; a job of
+  // another language then has no task for that step.
+  test("a step set to run for one language only leaves the other language's job without it", async ({ page }) => {
+    // A project, an upload, a language picker, a save through its preview and a reload.
+    test.slow();
+    const projectId = await createProjectViaAPI(page, `Step languages ${Date.now()}`, { target_languages: ["de", "fr"] });
+    projectIds.push(projectId);
+    await uploadFileViaAPI(page, projectId, "step-languages.txt", "Hello world.");
+    await page.goto(`/projects/${projectId}/workflow`);
+    await page.getByTestId("workflow-steps-edit").click();
+
+    // The second step runs for French only.
+    await page.getByTestId("workflow-step-languages-1").click();
+    await page.getByTestId("workflow-step-scope-1-only").click();
+    await page.getByTestId("workflow-step-scope-languages-1-fr").check();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("workflow-step-languages-1")).toHaveText(/Only\s+fr/i);
+
+    await page.getByTestId("workflow-steps-save").click();
+    const dialog = page.getByRole("alertdialog");
+    // The German job has not got to the step, so it loses its waiting task.
+    await expect(dialog.getByTestId("workflow-steps-preview")).toContainText("1 job no longer gets");
+    const [resp] = await Promise.all([
+      page.waitForResponse(r => r.url().includes(`/projects/${projectId}/workflow-steps`) && r.request().method() === "PUT"),
+      dialog.getByTestId("workflow-steps-confirm").click(),
+    ]);
+    expect(resp.ok()).toBe(true);
+    expect((await resp.json()).data[1]).toMatchObject({ language_scope: "only", scope_languages: ["fr"] });
+
+    // The read-only list names the languages after a reload.
+    await page.reload();
+    await expect(page.getByTestId("workflow-step-runs-for-1")).toHaveText(/only\s+fr/i);
+    await expect(page.getByTestId("workflow-step-runs-for-0")).toHaveCount(0);
+
+    // "Show steps for" German: the French-only step is left out of its workflow.
+    await page.getByTestId("workflow-language-view-de").click();
+    await expect(page.getByTestId("workflow-step-dot-0")).toHaveText("1");
+    await expect(page.getByTestId("workflow-step-dot-1")).toHaveCount(0);
+    await expect(page.getByTestId("workflow-step-badge-1")).toHaveCount(0);
+    await page.getByTestId("workflow-language-view-fr").click();
+    await expect(page.getByTestId("workflow-step-dot-1")).toHaveText("2");
+
+    // One task for the German job, two for the French one.
+    const jobs: { id: number; target_language: string }[] =
+      (await (await page.request.get(`/api/projects/${projectId}/jobs`, { headers })).json()).data;
+    const tasks: { job_id: number }[] =
+      (await (await page.request.get(`/api/projects/${projectId}/tasks`, { headers })).json()).data;
+    const taskCount = (lang: string) => {
+      const job = jobs.find(j => j.target_language === lang);
+      return tasks.filter(t => t.job_id === job?.id).length;
+    };
+    expect(taskCount("de"), "the German job keeps only the step that runs for it").toBe(1);
+    expect(taskCount("fr")).toBe(2);
+  });
+
+  // On a phone the due-date chip takes half of a step's row: the step's notes
+  // ("· only DE") still stay inside the row, clear of the chip and the next row.
+  test("on a phone, a step's notes stay inside its row, clear of its due date", async ({ page }) => {
+    const projectId = await createProjectViaAPI(page, `Narrow steps ${Date.now()}`, { target_languages: ["de", "fr"] });
+    projectIds.push(projectId);
+    await setProjectWorkflowStepsViaAPI(page, projectId, [
+      { name: "Translation" },
+      { name: "Review", language_scope: "only", scope_languages: ["de"] },
+      { name: "Review" },
+    ]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/projects/${projectId}/workflow`);
+    const note = page.getByTestId("workflow-step-runs-for-1");
+    await expect(note).toHaveText(/only\s+de/i);
+
+    const box = async (testId: string) => (await page.getByTestId(testId).boundingBox())!;
+    const rowOf = async (i: number) => (await page.getByTestId(`workflow-step-badge-${i}`).locator("xpath=..").boundingBox())!;
+    const [row, nextRow, noteBox, name, chip, nextChip] = await Promise.all([
+      rowOf(1),
+      rowOf(2),
+      box("workflow-step-runs-for-1"),
+      page.getByTestId("workflow-step-badge-1").getByText("Review").boundingBox().then(b => b!),
+      box("workflow-deadline-1"),
+      box("workflow-deadline-2"),
+    ]);
+    const apart = (a: typeof row, b: typeof row) =>
+      a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+    expect(noteBox.width, "the note has room to show").toBeGreaterThan(0);
+    expect(noteBox.y + noteBox.height, "the note ends above the next row").toBeLessThanOrEqual(nextRow.y + 0.5);
+    expect(noteBox.x + noteBox.width, "the note ends inside its row").toBeLessThanOrEqual(row.x + row.width + 0.5);
+    expect(apart(noteBox, chip), "the note is clear of its due date").toBe(true);
+    expect(apart(noteBox, nextChip), "the note is clear of the next row's due date").toBe(true);
+    expect(apart(name, chip), "the step name is clear of its due date").toBe(true);
+
+    // With room beside the name, the note stays there, in line with the others.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(async () => {
+      const [wideNote, wideName] = await Promise.all([
+        box("workflow-step-runs-for-1"),
+        page.getByTestId("workflow-step-badge-1").getByText("Review").boundingBox().then(b => b!),
+      ]);
+      expect(wideNote.x, "on a wide screen the note is beside the name").toBeGreaterThan(wideName.x + wideName.width);
+    }).toPass();
   });
 });
 
@@ -312,7 +384,7 @@ test.describe("TM row target-overlap warning", () => {
       await warn.hover();
       await expect(page.locator('[data-slot="tooltip-content"]')).toContainText(/no target language in common/i, { timeout: 3000 });
     } finally {
-      if (projectId) await page.request.delete(`/api/projects/${projectId}`, { headers }).catch(() => {});
+      if (projectId) await deleteProjectForGood(page.request, projectId, headers);
     }
   });
 });
@@ -416,7 +488,7 @@ test.describe("TM rows drag-to-reorder", () => {
       expect(bars, "no scroll bars while a row is held far outside the list").toEqual({ vertical: false, horizontal: false });
       await page.mouse.up();
     } finally {
-      if (projectId) await page.request.delete(`/api/projects/${projectId}`, { headers }).catch(() => {});
+      if (projectId) await deleteProjectForGood(page.request, projectId, headers);
       if (tm2) await page.request.delete(`/api/tms/${tm2}`, { headers }).catch(() => {});
     }
   });
@@ -477,7 +549,7 @@ test.describe("TM row with many target languages", () => {
   });
 
   test.afterEach(async ({ request }) => {
-    if (projectId) await request.delete(`/api/projects/${projectId}`, { headers }).catch(() => {});
+    if (projectId) await deleteProjectForGood(request, projectId, headers);
     if (tmId) await request.delete(`/api/tms/${tmId}`, { headers }).catch(() => {});
     projectId = null;
     tmId = null;

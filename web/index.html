@@ -13,12 +13,17 @@
         try {
           var el = document.documentElement
           var theme = localStorage.getItem('openloc-theme')
-          var mode = theme === 'light' || theme === 'dark'
-            ? theme
-            : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          var cached = {}
+          try { cached = JSON.parse(localStorage.getItem('openloc-palette-tokens') || '{}') || {} } catch (e) { /* corrupt: the app applies the colors once it loads */ }
+          // An event theme shows in its own mode, whatever the theme setting.
+          var mode = cached.event
+            ? cached.event.mode
+            : theme === 'light' || theme === 'dark'
+              ? theme
+              : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
           el.classList.add(mode)
           el.style.colorScheme = mode
-          var tokens = JSON.parse(localStorage.getItem('openloc-palette-tokens') || '{}')[mode] || {}
+          var tokens = (cached.event ? cached.event.tokens : cached[mode]) || {}
           for (var k in tokens) el.style.setProperty(k, tokens[k])
         } catch (e) { /* storage blocked: the app applies the colors once it loads */ }
       })()

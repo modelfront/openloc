@@ -11,8 +11,12 @@ import (
 	"openloc/internal/ai"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/parser"
 	"openloc/internal/pipeline"
+	"openloc/internal/planlimit"
 	"openloc/internal/qa"
+	"openloc/internal/testutil"
+	"openloc/internal/tmsearch"
 	"openloc/internal/translation"
 )
 
@@ -77,5 +81,43 @@ func TestServiceErrExtensionFailureIsWordedAndLogged(t *testing.T) {
 	}
 	if strings.Contains(logs, marker) {
 		t.Errorf("the extension's text reached the log: %q", logs)
+	}
+}
+
+// A TM search that could not run reaches the assistant as its worded message,
+// never as an empty match list, and the call is logged without the index's
+// answer.
+func TestServiceErrTMSearchUnavailableIsWordedAndLogged(t *testing.T) {
+	returned := serviceErr(fmt.Errorf("tm matches: %w", tmsearch.Unavailable(&tmsearch.ResponseError{Status: 503, Type: "cluster_block_exception"})), "tm matches")
+	var inv errInvalid
+	if !errors.As(returned, &inv) || inv.Error() != tmsearch.UnavailableMessage {
+		t.Fatalf("err = %T %q, want errInvalid carrying %q", returned, returned, tmsearch.UnavailableMessage)
+	}
+	var buf bytes.Buffer
+	prev := logging.L()
+	logging.Init(logging.Options{ECS: true, Writer: &buf})
+	t.Cleanup(func() { logging.SetLogger(prev) })
+	logReportedFailure(context.Background(), returned, "openloc_get_tm_matches")
+	if logs := buf.String(); strings.Count(logs, "mcp-tool-vendor-failed") != 1 || !strings.Contains(logs, "cluster_block_exception") {
+		t.Errorf("want one logged failure naming the cause, got %q", logs)
+	}
+}
+
+// A server too busy to read a spreadsheet is a load condition the assistant
+// may retry, not an internal error.
+func TestResourceErr_BusyIsLimited(t *testing.T) {
+	var limited errLimited
+	if err := resourceErr(fmt.Errorf("read: %w", parser.ErrBusy), "preview TM file"); !errors.As(err, &limited) {
+		t.Fatalf("resourceErr(busy) = %T %v, want errLimited", err, err)
+	}
+}
+
+// A plan with no room left in its storage keeps its message for the assistant.
+func TestServiceErrPlanLimitKeepsItsMessage(t *testing.T) {
+	const msg = testutil.PlanLimitMessage
+	err := serviceErr(fmt.Errorf("attach: %w", &planlimit.Error{Message: msg}), "attach file")
+	var inv errInvalid
+	if !errors.As(err, &inv) || inv.Error() != msg {
+		t.Fatalf("err = %T %q, want errInvalid carrying %q", err, err, msg)
 	}
 }

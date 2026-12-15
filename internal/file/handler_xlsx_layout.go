@@ -14,11 +14,13 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/parser"
+	"openloc/internal/pipeline"
 )
 
 // The column layout of an Excel workbook without language codes in row 1
-// (parser.XLSXLayout): the upload's inspect step and later changes. These
-// routes sit with the upload, in the project route group managers may use.
+// (parser.XLSXLayout): the upload's inspect step, which a generic XML file
+// shares, and later changes. These routes sit with the upload, in the project
+// route group managers may use.
 
 // layoutLockedMessage refuses a layout change once the file's segments sit
 // under jobs.
@@ -33,37 +35,61 @@ func layoutMessage(err error) string {
 	return "invalid Excel column layout"
 }
 
-// HandleInspectXLSX — POST /api/projects/{projectID}/files/inspect (multipart
-// `file`). Reads an .xlsx without storing it: whether it is bilingual, the
-// columns of each visible sheet that hold text, and a suggested layout.
-func (h *Handler) HandleInspectXLSX(w http.ResponseWriter, r *http.Request) {
+// HandleInspect — POST /api/projects/{projectID}/files/inspect (multipart
+// `file`, optional `filter_profile_id`). Reads a file without storing it, for
+// the question the upload asks about it: the columns of an .xlsx (whether it
+// is bilingual, the columns of each visible sheet that hold text, a suggested
+// layout), or where a generic .xml stores its character limit (`xml_limit`).
+func (h *Handler) HandleInspect(w http.ResponseWriter, r *http.Request) {
 	up, ok := h.readUpload(w, r)
 	if !ok {
 		return
 	}
-	if parser.DetectFormat(up.filename, up.content) != "xlsx" {
-		httputil.BadRequest(w, "only .xlsx files can be inspected")
-		return
+	switch parser.DetectFormat(up.filename, up.content) {
+	case "xlsx":
+		h.inspectXLSX(w, r, up)
+	case "xml":
+		h.inspectXML(w, r, up)
+	case "android_xml":
+		// An .xml is known to be Android string resources only once it is
+		// read: it has nothing to ask.
+		httputil.Data(w, xmlInspection{XMLLimit: xmlLimitInspection{XMLLimitScan: parser.XMLLimitScan{Candidates: []parser.XMLLimitCandidate{}}}})
+	default:
+		httputil.BadRequest(w, "only .xlsx and .xml files can be inspected")
 	}
+}
+
+// inspectFilter resolves the filter profile the upload would use for a file
+// of format (the form's pick, else the project's), and writes the error
+// response when it cannot.
+func (h *Handler) inspectFilter(w http.ResponseWriter, r *http.Request, up upload, format string) (*filterprofile.Snapshot, bool) {
+	filterID, err := formID(r, "filter_profile_id")
+	if err != nil {
+		httputil.BadRequest(w, "invalid filter_profile_id")
+		return nil, false
+	}
+	filter, err := filterprofile.Resolve(r.Context(), h.queries, up.project.TenantID, up.project.SettingsProfileID, format, filterID)
+	if httputil.ServiceError(w, err, "inspect", "file") {
+		return nil, false
+	}
+	return filter, true
+}
+
+func (h *Handler) inspectXLSX(w http.ResponseWriter, r *http.Request, up upload) {
 	in, err := parser.InspectXLSX(up.content)
 	if err != nil {
 		logging.Warn(r.Context(), err, "xlsx inspect failed", "upload-xlsx-inspect-failed")
 		httputil.BadRequest(w, "could not read the xlsx file — check that the file is well-formed")
 		return
 	}
-	// The Excel filter profile the upload would use (the form's pick, else
-	// the project's) suggests its rules' layout when they fit the workbook.
-	filterID, err := formID(r, "filter_profile_id")
-	if err != nil {
-		httputil.BadRequest(w, "invalid filter_profile_id")
-		return
-	}
-	filter, err := filterprofile.Resolve(r.Context(), h.queries, up.project.TenantID, up.project.SettingsProfileID, "xlsx", filterID)
-	if httputil.ServiceError(w, err, "inspect", "Excel file") {
+	// The Excel filter profile suggests its rules' layout when they fit the
+	// workbook.
+	filter, ok := h.inspectFilter(w, r, up, "xlsx")
+	if !ok {
 		return
 	}
 	if rules := filter.Options.XLSX; rules != nil && !rules.Empty() {
-		if l := in.LayoutFor(rules.Sheets, rules.HeaderRow, rules.Columns, rules.TargetColumns); l != nil {
+		if l := rules.Layout(in); l != nil {
 			in.Suggested = l
 		}
 	}
@@ -148,6 +174,13 @@ type xlsxLayoutView struct {
 // xlsxFile resolves the route's project and its .xlsx file, tenant-scoped,
 // and writes the error response when there is none.
 func (h *Handler) xlsxFile(w http.ResponseWriter, r *http.Request) (db.Project, db.File, bool) {
+	return h.routeFile(w, r, db.FileFormatXlsx, "an Excel column layout applies to .xlsx files only")
+}
+
+// routeFile resolves the route's project and its file of the given format,
+// tenant-scoped, and writes the error response when there is none; a file of
+// another format is refused with wrongFormat.
+func (h *Handler) routeFile(w http.ResponseWriter, r *http.Request, format db.FileFormat, wrongFormat string) (db.Project, db.File, bool) {
 	ctx := r.Context()
 	tenantID := auth.TenantIDFromContext(ctx)
 	projectID, err := httputil.ParseID(r, "projectID")
@@ -172,8 +205,8 @@ func (h *Handler) xlsxFile(w http.ResponseWriter, r *http.Request) (db.Project, 
 		httputil.NotFound(w, "file")
 		return db.Project{}, db.File{}, false
 	}
-	if f.Format != db.FileFormatXlsx {
-		httputil.BadRequest(w, "an Excel column layout applies to .xlsx files only")
+	if f.Format != format {
+		httputil.BadRequest(w, wrongFormat)
 		return db.Project{}, db.File{}, false
 	}
 	return project, f, true
@@ -195,52 +228,19 @@ func (h *Handler) storedContent(ctx context.Context, f db.File) ([]byte, error) 
 // relayoutDraftFile stores a draft file's new layout and replaces its
 // segments with the parse it gives, in one transaction.
 func (h *Handler) relayoutDraftFile(r *http.Request, f db.File, content []byte, layout *parser.XLSXLayout, stored []byte, tenantID int64) (db.File, error) {
-	ctx := r.Context()
-	opts, err := parser.FileOptions(f.InlineHtml, nil, f.Segmentation, f.FilterProfile)
+	source := pipeline.StoredFile(f)
+	source.XLSXLayout = nil
+	opts, err := parser.FileOptions(source)
 	if err != nil {
 		return db.File{}, err
 	}
 	opts.XLSXLayout = layout
-	p, err := parser.GetParserWith(string(f.Format), opts)
-	if err != nil {
-		return db.File{}, err
-	}
-	segments, err := p.Parse(content)
-	if err != nil {
-		if msg, ok := parser.ImportMessage(err); ok {
-			return db.File{}, httputil.NewClientError(msg)
-		}
-		logging.Warn(ctx, err, "xlsx relayout parse failed", "file-xlsx-layout-parse-failed", logging.FileID(f.ID))
-		return db.File{}, httputil.NewClientError("could not read the xlsx file — check that the file is well-formed")
-	}
-	tx, err := h.pool.Begin(ctx)
-	if err != nil {
-		return db.File{}, fmt.Errorf("begin: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
-	txq := db.New(tx)
-	// The handler's draft check ran before the lock; a publish may have
-	// created the file's jobs since.
-	if _, err := txq.LockFileTenant(ctx, db.LockFileTenantParams{ID: f.ID, TenantID: tenantID}); err != nil {
-		return db.File{}, fmt.Errorf("lock file: %w", err)
-	}
-	editable, err := txq.FileLayoutEditable(ctx, db.FileLayoutEditableParams{ID: f.ID, TenantID: tenantID})
-	if err != nil {
-		return db.File{}, fmt.Errorf("check file: %w", err)
-	}
-	if !editable {
-		return db.File{}, httputil.NewConflictError(layoutLockedMessage)
-	}
-	updated, err := txq.UpdateFileXLSXLayout(ctx, db.UpdateFileXLSXLayoutParams{ID: f.ID, XlsxLayout: stored, TenantID: tenantID})
-	if err != nil {
-		return db.File{}, fmt.Errorf("store layout: %w", err)
-	}
-	if _, err := h.replaceDraftSegments(ctx, tx, f.ID, segments); err != nil {
-		return db.File{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return db.File{}, fmt.Errorf("commit: %w", err)
-	}
-	updated.SegmentCount = int32(len(segments))
-	return updated, nil
+	return h.resegmentDraftFile(r.Context(), f, content, opts, tenantID, draftChange{
+		locked:     layoutLockedMessage,
+		unreadable: "could not read the xlsx file — check that the file is well-formed",
+		action:     "file-xlsx-layout-parse-failed",
+		store: func(ctx context.Context, txq *db.Queries) (db.File, error) {
+			return txq.UpdateFileXLSXLayout(ctx, db.UpdateFileXLSXLayoutParams{ID: f.ID, XlsxLayout: stored, TenantID: tenantID})
+		},
+	})
 }

@@ -11,6 +11,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/tenantdelete"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A delete is queued with a unique window, not a fixed task id: asynq keeps
@@ -45,7 +46,7 @@ func TestIntegrationDeleteTenant_SweepQueuesEveryClosedTenant(t *testing.T) {
 		}
 	}
 	rec := &taskRecorder{}
-	if err := tenantdelete.New(pool, rec).HandleSweep(ctx, tenantdelete.NewSweepTask()); err != nil {
+	if err := tenantdelete.New(pool, rec, nil).HandleSweep(ctx, tenantdelete.NewSweepTask()); err != nil {
 		t.Fatalf("HandleSweep: %v", err)
 	}
 	var got []string
@@ -83,7 +84,7 @@ func TestIntegrationDeleteTenant_StatusOfAClosedTenantIsFixed(t *testing.T) {
 func TestIntegrationDeleteTenant_WithoutAQueueTheRequestDeletes(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantID, ownerID := seedOrg(t, pool, q, "closing", 2, 100, 10)
 
 	resp := testutil.DoRequest(t, router, "DELETE", "/api/tenants/current", nil, ownerID, tenantID)

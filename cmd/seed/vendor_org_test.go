@@ -94,3 +94,106 @@ func TestSeedVendorOrg(t *testing.T) {
 		}
 	}
 }
+
+// The seed vendor org gets three of its client's English→German tasks, one in
+// its queue and two assigned to its linguist, who handed one in; a second run
+// adds none.
+func TestSeedVendorWork(t *testing.T) {
+	pool, _, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	q := db.New(pool)
+
+	healLanguages(ctx, pool)
+	clientID, _ := seedCoreData(ctx, q)
+	vendorID := seedVendorOrg(ctx, q, clientID)
+	project := testutil.SeedProject(t, q, clientID, "Vendor demo", "en", []string{"de"})
+	for range 3 {
+		file := testutil.SeedFile(t, q, project.ID, "file.txt", db.FileFormatTxt)
+		job := testutil.SeedJob(t, q, file.ID, "de")
+		testutil.SeedWorkflow(t, q, project.SettingsProfileID, job.ID,
+			testutil.WorkflowStepSpec{Name: "Translation", StepType: "human", Status: "in_progress"})
+	}
+
+	seedVendorWork(ctx, q, pool, clientID, vendorID)
+	seedVendorWork(ctx, q, pool, clientID, vendorID)
+
+	var queued, assigned, ready int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE assigned_to IS NULL), count(*) FILTER (WHERE assigned_to IS NOT NULL),
+		count(*) FILTER (WHERE vendor_ready_at IS NOT NULL AND vendor_ready_by = assigned_to)
+		FROM job_step_assignments WHERE vendor_tenant_id = $1`, vendorID).Scan(&queued, &assigned, &ready); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 1 || assigned != 2 || ready != 1 {
+		t.Errorf("vendor tasks: %d queued, %d assigned, %d ready; want 1, 2 and 1", queued, assigned, ready)
+	}
+}
+
+// The seed vendor org has five tasks waiting for its answer, each from its
+// own file, sent by the client's owner; a second run adds none. A task one
+// of the client's people works keeps its person: only unassigned tasks and
+// the owner's own go to the vendor.
+func TestSeedVendorAnswers(t *testing.T) {
+	pool, _, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	q := db.New(pool)
+
+	healLanguages(ctx, pool)
+	clientID, _ := seedCoreData(ctx, q)
+	vendorID := seedVendorOrg(ctx, q, clientID)
+	project := testutil.SeedProject(t, q, clientID, "Vendor answers", "en", []string{"de", "fr"})
+	for range 7 {
+		file := testutil.SeedFile(t, q, project.ID, "file.txt", db.FileFormatTxt)
+		for _, lang := range []string{"de", "fr"} {
+			job := testutil.SeedJob(t, q, file.ID, lang)
+			testutil.SeedWorkflow(t, q, project.SettingsProfileID, job.ID,
+				testutil.WorkflowStepSpec{Name: "Translation", StepType: "human", Status: "in_progress"})
+		}
+	}
+
+	owner, err := q.GetUserByEmail(ctx, seedid.OwnerEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linguist, err := ensureSeedUser(ctx, q, seedid.LinguistEmail, seedid.LinguistName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the seed has it: the owner holds every current task, and the
+	// in-house linguist the first one.
+	if _, err := pool.Exec(ctx, `
+		WITH t AS (
+			SELECT jsa.id FROM job_step_assignments jsa JOIN jobs j ON j.current_step_id = jsa.id
+			JOIN files f ON f.id = j.file_id WHERE f.project_id = $1)
+		UPDATE job_step_assignments SET assigned_to = CASE WHEN id = (SELECT min(id) FROM t) THEN $2::bigint ELSE $3::bigint END
+		WHERE id IN (SELECT id FROM t)`, project.ID, linguist.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	seedVendorAnswers(ctx, q, pool, clientID, vendorID)
+	seedVendorAnswers(ctx, q, pool, clientID, vendorID)
+
+	var held *int64
+	var sentToVendor bool
+	if err := pool.QueryRow(ctx, `
+		SELECT assigned_to, vendor_tenant_id IS NOT NULL FROM job_step_assignments
+		WHERE id = (SELECT min(jsa.id) FROM job_step_assignments jsa JOIN jobs j ON j.current_step_id = jsa.id
+		            JOIN files f ON f.id = j.file_id WHERE f.project_id = $1)`, project.ID).Scan(&held, &sentToVendor); err != nil {
+		t.Fatal(err)
+	}
+	if held == nil || *held != linguist.ID || sentToVendor {
+		t.Errorf("the linguist's task: assigned_to=%v, sent to the vendor=%v; want the linguist %d, not sent", held, sentToVendor, linguist.ID)
+	}
+	var waiting, files, byOwner int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*), count(DISTINCT j.file_id), count(*) FILTER (WHERE jsa.vendor_sent_by = $2)
+		FROM job_step_assignments jsa JOIN jobs j ON j.id = jsa.job_id
+		WHERE jsa.vendor_tenant_id = $1 AND jsa.vendor_answer = 'waiting' AND jsa.assigned_to IS NULL`,
+		vendorID, owner.ID).Scan(&waiting, &files, &byOwner); err != nil {
+		t.Fatal(err)
+	}
+	if waiting != vendorAnswerTasks || files != vendorAnswerTasks || byOwner != vendorAnswerTasks {
+		t.Errorf("tasks to answer: %d waiting from %d files, %d sent by the owner; want %d of each", waiting, files, byOwner, vendorAnswerTasks)
+	}
+}

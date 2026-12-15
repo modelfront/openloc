@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { Combobox, createAction, type ComboboxAction } from '@/components/ui/combobox'
 import { HelpTip } from '@/components/ui/help-tip'
-import { langPickerProps, toLangOptions } from './lang-options'
+import { langPickerProps, namedLanguages, toLangOptions } from './lang-options'
 import { DragHandle } from '@/components/ui/drag-handle'
 import { modeHasRead, modeHasWrite, toggleMode } from '@/lib/tm-mode'
 import { useDebouncedCallback } from '../hooks/useDebouncedCallback'
@@ -18,6 +18,7 @@ import { errorText } from '@/lib/error-text'
 import { useSavedFlash } from '@/hooks/useSavedFlash'
 import { capitalize, cn } from '@/lib/utils'
 import { tableHeaderRowClass } from '@/components/list/list-row'
+import { offersTermBase, termBasePairs } from './term-base-pairs'
 
 /**
  * Context passed to `onCreateNewResource` so the parent can pre-fill dialogs
@@ -53,8 +54,6 @@ export interface AssignmentItem {
   engineKind?: string
 }
 
-const baseEq = (a?: string, b?: string) => !!a && !!b && baseLanguage(a) === baseLanguage(b)
-
 // Resources may carry a `kind` (MT: 'mt' | 'ai'). When they do, the picker keys
 // options by `kind:id` so a classic engine and an AI engine with the same
 // numeric id don't collide. Without a kind it degrades to the plain id string,
@@ -66,7 +65,7 @@ export function parseResKey(v: string): { kind?: string; id: number } {
   return { kind: v.slice(0, i), id: Number(v.slice(i + 1)) }
 }
 
-export function AssignmentSection({ title, helpText, items, resources, resourcePath, resourceActions, resourceLabel, hasMode, hasPriority, onSave, initialEditing, onDraftChange, languages, fetchLanguagePairs, onCreateNewResource, createNewLabel, autoSourceLanguage, restrictTargetsTo, resourceLangs, headerContent, emptyStateText, variant = 'card' }: {
+export function AssignmentSection({ title, helpText, items, resources, resourcePath, resourceActions, resourceLabel, hasMode, hasPriority, onSave, initialEditing, onDraftChange, languages, fetchLanguagePairs, onCreateNewResource, createNewLabel, autoSourceLanguage, restrictTargetsTo, resourceLangs, headerContent, emptyStateText, variant = 'card', readOnly = false }: {
   title: string
   helpText?: string
   items: AssignmentItem[]
@@ -92,6 +91,8 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
    * and shows the title as the smaller subheading.
    */
   variant?: 'card' | 'embedded'
+  /** Shows the rows with no control: no add, reorder, mode change or remove. */
+  readOnly?: boolean
   hasMode?: boolean
   hasPriority?: boolean
   onSave?: (items: AssignmentItem[]) => Promise<void>
@@ -117,10 +118,10 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
   /** Terminology: the source + derived target languages of each resource (term
    *  base). When set, the section switches to "resource mode" — the add/create
    *  control moves to the title (like TM), languages are shown read-only, and
-   *  there's no in-table add-row. Picker is filtered to resources whose source
-   *  matches `autoSourceLanguage` (project source) AND whose target_languages
-   *  overlap the project targets (`restrictTargetsTo`); a just-created base with
-   *  no terms yet is still offered. */
+   *  there's no in-table add-row. Picker is filtered to resources that hold the
+   *  project source (`autoSourceLanguage`) and a project target
+   *  (`restrictTargetsTo`), in either direction (`term-base-pairs.ts`); a
+   *  just-created base with no terms yet is still offered. */
   resourceLangs?: Record<number, { source_language: string; target_languages: string[] }>
 }) {
   const [rows, setRows] = useState<AssignmentItem[]>(items)
@@ -185,16 +186,15 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
   // engine is picked. Non-MT sections pass no restriction and keep the full list.
   const addTargetLangs = useMemo(() => {
     if (!restrictTargetsTo) return filteredTargetLangs ?? languages ?? []
-    const byCode = new Map((languages ?? []).map(l => [l.code, l]))
     const assigned = new Set(rows.map(r => baseLanguage(r.targetLang)))
     // Engine-supported set (only meaningful once a resource is selected).
     const supported = fetchLanguagePairs && langPairs.length > 0
       ? new Set(langPairs.map(p => baseLanguage(p.target_language)))
       : null
-    return restrictTargetsTo
+    const open = restrictTargetsTo
       .filter(code => !assigned.has(baseLanguage(code)))
       .filter(code => !supported || supported.has(baseLanguage(code)))
-      .map(code => byCode.get(code) ?? { code, name: code })
+    return namedLanguages(open, languages)
   }, [restrictTargetsTo, filteredTargetLangs, languages, rows, fetchLanguagePairs, langPairs])
 
   // MT: once every project target has an engine there's nothing left to add, so
@@ -209,7 +209,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
 
   // Terminology "resource mode": the resource declares its own languages, so the
   // add/create control lives in the title (like TM) and rows show languages
-  // read-only. Picker offers source-matching, not-yet-assigned resources.
+  // read-only. Picker offers not-yet-assigned resources that serve a project pair.
   const resourceMode = !!resourceLangs
   const assignedResourceIds = useMemo(() => new Set(rows.map(r => r.resourceId)), [rows])
 
@@ -217,17 +217,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
     if (!resourceMode) return resources
     return resources
       .filter(r => !assignedResourceIds.has(r.id))
-      // Source must match the project source…
-      .filter(r => !autoSourceLanguage || baseEq(resourceLangs![r.id]?.source_language, autoSourceLanguage))
-      // …and at least one of the base's target languages must be a project
-      // target. A brand-new base with no terms yet (empty target_languages) is
-      // still offered so the create-then-assign flow works.
-      .filter(r => {
-        if (!restrictTargetsTo) return true
-        const tbTargets = resourceLangs![r.id]?.target_languages ?? []
-        if (tbTargets.length === 0) return true
-        return tbTargets.some(t => restrictTargetsTo.some(p => baseEq(p, t)))
-      })
+      .filter(r => offersTermBase(resourceLangs![r.id], autoSourceLanguage, restrictTargetsTo))
   }, [resourceMode, resources, assignedResourceIds, autoSourceLanguage, restrictTargetsTo, resourceLangs])
   // Resource mode rows read their name and size from here (no kinds there).
   const resourceById = useMemo(() => new Map(resources.map(r => [r.id, r])), [resources])
@@ -250,30 +240,13 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
     if (rows.some(r => r.resourceId === id)) return
     const lang = createdLangsRef.current[id] ?? resourceLangs?.[id]
     const resource = resources.find(r => r.id === id)
-    const src = (lang?.source_language ?? autoSourceLanguage ?? '').toLowerCase()
-    // Fan out: one assignment row per project target this base also covers, so a
-    // multilingual base enforces terminology across EVERY shared target — not just
-    // the first (a base covering de+fr assigned to an en→{de,fr,es} project gets
-    // both an en→de and an en→fr row). Targets are stored as the project's codes
-    // (lookup base-subtag-matches them against the job). A brand-new base with no
-    // terms yet could hold any of the project's targets once filled, so it fans
-    // out to ALL of them (create-then-fill); if a base has terms but none overlap,
-    // fall back to the base's first target.
-    const tbTargets = lang?.target_languages ?? []
-    const projTargets = restrictTargetsTo ?? []
-    let targets: string[]
-    if (tbTargets.length === 0) {
-      targets = projTargets.length ? projTargets : ['']
-    } else {
-      const overlap = projTargets.filter(p => tbTargets.some(t => baseEq(p, t)))
-      targets = overlap.length ? overlap : [tbTargets[0] ?? '']
-    }
-    const newRows = [...rows, ...targets.map((tgt, i) => ({
+    // One row per project pair the base serves (term-base-pairs.ts).
+    const pairs = termBasePairs(lang, autoSourceLanguage, restrictTargetsTo ?? [])
+    const newRows = [...rows, ...pairs.map((pair, i) => ({
       id: 0,
       resourceId: id,
       resourceName: resource?.name ?? '',
-      sourceLang: src,
-      targetLang: tgt.toLowerCase(),
+      ...pair,
       mode: hasMode ? 'read_write' : undefined,
       priority: hasPriority ? rows.length + i : undefined,
     }))]
@@ -423,7 +396,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
 
   const embedded = variant === 'embedded'
   return (
-    <div className={embedded ? '' : 'bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4'}>
+    <div className={embedded ? '' : 'bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4'} data-readonly={readOnly ? 'true' : undefined}>
       <div className="flex max-md:flex-wrap items-center justify-between gap-3 mb-3">
         <div className="flex items-center gap-1">
           {embedded
@@ -434,7 +407,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
         <div className="flex items-center gap-3">
           <SaveStatus saving={saving} saved={savedFlash} />
           {/* Resource mode (Terminology): add/create control lives here, like TM. */}
-          {resourceMode && (
+          {resourceMode && !readOnly && (
             <Combobox
               options={pickerResources.map(r => ({ value: String(r.id), label: r.name, chip: r.meta }))}
               value=""
@@ -501,17 +474,18 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                 hasPriority && dragIdx === idx ? 'opacity-50' : ''
               }`}
               style={{ display: 'grid', gridTemplateColumns: gridCols }}
-              draggable={hasPriority && dragArmed}
+              draggable={hasPriority && dragArmed && !readOnly}
               onDragStart={hasPriority ? (e) => { e.stopPropagation(); setDragIdx(idx); e.dataTransfer.effectAllowed = 'move' } : undefined}
               onDragEnter={hasPriority ? (e) => { e.preventDefault(); e.stopPropagation(); if (dragIdx === null || dragIdx === idx) return; reorder(dragIdx, idx); setDragIdx(idx) } : undefined}
               onDragOver={hasPriority ? (e) => { e.preventDefault(); e.stopPropagation() } : undefined}
               onDrop={hasPriority ? (e) => { e.preventDefault(); e.stopPropagation() } : undefined}
               onDragEnd={hasPriority ? (e) => { e.stopPropagation(); commitOrder(); setDragIdx(null); setDragArmed(false) } : undefined}
             >
-              {hasPriority && (
+              {hasPriority && readOnly && <div />}
+              {hasPriority && !readOnly && (
                 <div className="flex items-center justify-center py-2 pl-1">
                   <DragHandle
-                    title="Drag to reorder (top = checked first)"
+                    tooltip="Drag to reorder (top = checked first)"
                     onMouseDown={() => setDragArmed(true)}
                     onMouseUp={() => setDragArmed(false)}
                     data-testid={`assignment-drag-${item.resourceId}-${item.sourceLang}-${item.targetLang}`}
@@ -548,6 +522,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                     ]}
                     className="w-full px-1 py-0.5 text-xs"
                     contentClassName="w-[26rem]"
+                    disabled={readOnly}
                   />
                 )}
               </div>
@@ -564,6 +539,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                           options={toLangOptions(languages)}
                           value={item.sourceLang}
                           onChange={code => updateRow(idx, 'sourceLang', code)}
+                          disabled={readOnly}
                           placeholder="Source"
                           className="w-full"
                           {...langPickerProps}
@@ -572,6 +548,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                         <Input
                           value={item.sourceLang}
                           onChange={e => updateRow(idx, 'sourceLang', e.target.value)}
+                          disabled={readOnly}
                           placeholder="src"
                           // A clear X on a 2–5 character language code costs
                           // more width than it saves keystrokes.
@@ -588,6 +565,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                         options={toLangOptions(languages)}
                         value={item.targetLang}
                         onChange={code => updateRow(idx, 'targetLang', code)}
+                        disabled={readOnly}
                         placeholder="Target"
                         className="w-full"
                         {...langPickerProps}
@@ -596,6 +574,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                       <Input
                         value={item.targetLang}
                         onChange={e => updateRow(idx, 'targetLang', e.target.value)}
+                        disabled={readOnly}
                         placeholder="tgt"
                         clearable={false}
                         className="w-full h-7 px-1.5 uppercase"
@@ -612,6 +591,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                       type="checkbox"
                       checked={modeHasRead(item.mode ?? 'read_write')}
                       onChange={() => toggleModeRow(idx, 'read')}
+                      disabled={readOnly}
                       aria-label="Read"
                       data-testid={`assignment-read-${item.resourceId}-${item.sourceLang}-${item.targetLang}`}
                     />
@@ -621,6 +601,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                       type="checkbox"
                       checked={modeHasWrite(item.mode ?? 'read_write')}
                       onChange={() => toggleModeRow(idx, 'write')}
+                      disabled={readOnly}
                       aria-label="Write"
                       data-testid={`assignment-write-${item.resourceId}-${item.sourceLang}-${item.targetLang}`}
                     />
@@ -628,7 +609,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                 </>
               )}
               <div className="flex items-center justify-center py-2">
-                <DeleteButton size="icon-xs" onClick={() => removeRow(idx)} aria-label="Remove" />
+                {!readOnly && <DeleteButton size="icon-xs" onClick={() => removeRow(idx)} aria-label="Remove" />}
               </div>
             </div>
           ))}
@@ -637,7 +618,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
               every allowed target has an engine (MT), and entirely in resource
               mode (Terminology adds via the title control). No reorder handle
               here, never a drag target — a row can't be dropped below it. */}
-          {!resourceMode && canAddRow && (
+          {!resourceMode && canAddRow && !readOnly && (
           <div
             data-testid={`assignment-add-row-${resourceLabel.toLowerCase().replace(/\s/g, '-')}`}
             className="gap-0 items-center bg-muted border-t border-gray-200 dark:border-gray-800 rounded-b-lg"
@@ -714,7 +695,7 @@ export function AssignmentSection({ title, helpText, items, resources, resourceP
                 onClick={addRow}
                 disabled={!newResourceId || (!hideSource && !newSrc.trim()) || !newTgt.trim() || saving}
                 aria-label="Add"
-                title={`Add ${resourceLabel}`}
+                tooltip={`Add ${resourceLabel}`}
                 className="text-primary hover:text-primary disabled:text-gray-300 dark:disabled:text-gray-600"
               >
                 <Plus className="size-4" />

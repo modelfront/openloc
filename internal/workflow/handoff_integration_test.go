@@ -91,7 +91,7 @@ func (f handoffFixture) advance(t *testing.T, auto bool) {
 
 func (f handoffFixture) history(t *testing.T, translationID int64) []db.ListTranslationHistoryRow {
 	t.Helper()
-	rows, err := f.q.ListTranslationHistory(f.ctx, translationID)
+	rows, err := f.q.ListTranslationHistory(f.ctx, db.ListTranslationHistoryParams{TranslationID: translationID})
 	if err != nil {
 		t.Fatalf("list history: %v", err)
 	}

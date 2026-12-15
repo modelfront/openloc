@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A project delete that loses a deadlock (an open editor writing a segment
@@ -15,7 +16,7 @@ func TestIntegrationProjectDelete_RetriesALostDeadlock(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "DeadlockCorp")
 	user := testutil.SeedUserWithRole(t, q, tenant.ID, "deadlock@test.com", "pass", "admin")
 
@@ -26,6 +27,8 @@ func TestIntegrationProjectDelete_RetriesALostDeadlock(t *testing.T) {
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var created struct{ Data struct{ ID int64 } }
 	testutil.DecodeJSON(t, rec, &created)
+	// A draft, so the delete purges it in the request.
+	testutil.MakeDraft(t, pool, created.Data.ID)
 
 	// The first delete of a project fails as Postgres fails a deadlock victim
 	// (SQLSTATE 40P01); later ones go through. A sequence counts the attempts:

@@ -23,6 +23,7 @@ function settingsWith(partial: Partial<ProjectSettings>): ProjectSettings {
     tm_assignments: [],
     term_assignments: [],
     workflow_steps: [],
+    names: { tms: {}, term_bases: {}, qa_profiles: {}, templates: {}, users: {}, ai_routers: {}, vendors: {} },
     ...partial,
   }
 }
@@ -76,8 +77,8 @@ describe('projectSettingsToValues', () => {
       ],
     }))
     expect(v.workflowSteps).toEqual([
-      { id: 1, step_definition_id: null, name: 'translation', step_type: 'human', default_assignee: undefined, deadline: null, ai_router_id: null, language_deadlines: {}, locked: false, reached_jobs: 0 },
-      { id: 2, step_definition_id: null, name: 'ai review', step_type: 'hybrid', default_assignee: 5, deadline: null, ai_router_id: 12, language_deadlines: {}, locked: false, reached_jobs: 0 },
+      { id: 1, step_definition_id: null, name: 'translation', step_type: 'human', default_assignee: undefined, deadline: null, ai_router_id: null, language_deadlines: {}, language_scope: 'all', scope_languages: [], locked: false, reached_jobs: 0 },
+      { id: 2, step_definition_id: null, name: 'ai review', step_type: 'hybrid', default_assignee: 5, deadline: null, ai_router_id: 12, language_deadlines: {}, language_scope: 'all', scope_languages: [], locked: false, reached_jobs: 0 },
     ])
   })
 

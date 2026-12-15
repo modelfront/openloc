@@ -1,9 +1,11 @@
 // DateTimePicker — a field that opens a calendar in a popover, with optional
 // quick-pick presets ("1 day", "2 business days", …) on the left.
 //
-// It holds an instant (Date | null) shown in `timeZone` (the browser's by
-// default). Pass `onTimeZoneChange` to let the user pick the zone; switching
-// keeps the wall-clock time, so "17:00 Berlin" becomes "17:00 Tokyo".
+// It holds an instant (Date | null) shown in `timeZone` (the app's zone, from
+// Settings → Date and time, by default). Pass `onTimeZoneChange` to let the
+// user pick the zone; switching keeps the wall-clock time, so "17:00 Berlin"
+// becomes "17:00 Tokyo". The field adds the zone's offset only while it
+// differs from the app's zone.
 //
 // `trigger` swaps the field for custom content (DeadlinePicker's chip); the
 // clear X then moves into the popover as a "Clear" button.
@@ -16,13 +18,15 @@ import { DayPicker, getDefaultClassNames, type DayButtonProps, type DayPickerPro
 
 import { cn } from '@/lib/utils'
 import type { DatePreset } from '@/lib/date-presets'
-import { browserTimeZone, timeZoneOffsetLabel, timeZoneOptions } from '@/lib/time-zone'
+import { appTimeZone, timeZoneOffsetLabel, timeZoneOptions } from '@/lib/time-zone'
 import { Button, buttonVariants } from './button'
 import { ClearButton } from './clear-button'
 import { Combobox } from './combobox'
 import { controlFocusVisibleClasses, controlFrameClasses, controlHeightClass } from './control-box'
 import { TimeInput } from './time-input'
 import { Popover, PopoverContent, PopoverTrigger } from './popover'
+import { formatDateTime } from '@/lib/datetime-format'
+import { Hint } from '@/components/ui/tooltip'
 
 interface CommonProps {
   /** Quick picks shown beside the calendar. Picking one closes the popover. */
@@ -98,7 +102,7 @@ function PickerShell({
     setOpen(o)
     onOpenChange?.(o)
   }
-  const triggerProps = { disabled, title, 'aria-label': ariaLabel, 'data-testid': testId, 'data-value': value }
+  const triggerProps = { disabled, 'aria-label': ariaLabel, 'data-testid': testId, 'data-value': value }
   const clearInPanel = trigger !== undefined && (clearable === 'always' || (clearable && display !== ''))
   // In field mode the popover lines up with the frame, not the trigger button
   // inside its padding.
@@ -107,36 +111,46 @@ function PickerShell({
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       {triggerAs ? (
-        <PopoverTrigger {...triggerProps} render={triggerAs}>{trigger}</PopoverTrigger>
+        <Hint label={title}>
+          <span className="inline-flex">
+            <PopoverTrigger {...triggerProps} render={triggerAs}>{trigger}</PopoverTrigger>
+          </span>
+        </Hint>
       ) : trigger !== undefined ? (
-        <PopoverTrigger
-          {...triggerProps}
-          className={cn(
-            'inline-flex cursor-pointer items-center rounded-md hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50',
-            controlFocusVisibleClasses,
-            className,
-          )}
-        >
-          {trigger}
-        </PopoverTrigger>
+        <Hint label={title}>
+          <span className="inline-flex">
+            <PopoverTrigger
+              {...triggerProps}
+              className={cn(
+                'inline-flex cursor-pointer items-center rounded-md hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50',
+                controlFocusVisibleClasses,
+                className,
+              )}
+            >
+              {trigger}
+            </PopoverTrigger>
+          </span>
+        </Hint>
       ) : (
         // The frame wraps the trigger so the clear X can be a real button
         // beside it — a button inside the trigger would be nested buttons.
-        <div ref={frameRef} className={cn('flex w-56 shrink-0 items-center gap-1', controlHeightClass, controlFrameClasses, className)}>
-          <PopoverTrigger
-            {...triggerProps}
-            className={cn(
-              'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none disabled:cursor-not-allowed',
-              display ? 'text-foreground' : 'text-muted-foreground',
+        <Hint label={title}>
+          <div ref={frameRef} className={cn('flex w-56 shrink-0 items-center gap-1', controlHeightClass, controlFrameClasses, className)}>
+            <PopoverTrigger
+              {...triggerProps}
+              className={cn(
+                'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none disabled:cursor-not-allowed',
+                display ? 'text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              <CalendarIcon className="size-4 shrink-0 opacity-50" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{display || placeholder || 'Pick a date'}</span>
+            </PopoverTrigger>
+            {clearable && display && !disabled && (
+              <ClearButton onClear={onClear} data-testid={testId ? `${testId}-clear` : undefined} />
             )}
-          >
-            <CalendarIcon className="size-4 shrink-0 opacity-50" aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate">{display || placeholder || 'Pick a date'}</span>
-          </PopoverTrigger>
-          {clearable && display && !disabled && (
-            <ClearButton onClear={onClear} data-testid={testId ? `${testId}-clear` : undefined} />
-          )}
-        </div>
+          </div>
+        </Hint>
       )}
       <PopoverContent align="start" anchor={trigger === undefined ? frameRef : undefined} className="w-auto flex-row gap-0 p-0">
         {presets.length > 0 && (
@@ -260,7 +274,7 @@ function CalendarDayButton({ day, modifiers, className, color, ...props }: DayBu
 export interface DateTimePickerProps extends CommonProps {
   value: Date | null
   onChange: (value: Date | null) => void
-  /** IANA zone the value is shown and edited in. Defaults to the browser's. */
+  /** IANA zone the value is shown and edited in. Defaults to the app's zone. */
   timeZone?: string
   /** Shows the zone selector. Called with the new zone; `onChange` fires too when a value is set. */
   onTimeZoneChange?: (timeZone: string) => void
@@ -287,7 +301,8 @@ export function DateTimePicker({
   onOpenChange,
   ...rest
 }: DateTimePickerProps) {
-  const tz = timeZone ?? browserTimeZone()
+  const appZone = appTimeZone()
+  const tz = timeZone ?? appZone
   const [open, setOpen] = useState(false)
   const zoned = value ? new TZDate(value, tz) : undefined
   const time = zoned ? format(zoned, 'HH:mm') : ''
@@ -299,9 +314,9 @@ export function DateTimePicker({
 
   const display = useMemo(() => {
     if (!value) return ''
-    const text = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: tz }).format(value)
-    return onTimeZoneChange ? `${text} ${timeZoneOffsetLabel(tz, value)}` : text
-  }, [value, tz, onTimeZoneChange])
+    const text = formatDateTime(value, { timeZone: tz })
+    return tz !== appZone ? `${text} ${timeZoneOffsetLabel(tz, value)}` : text
+  }, [value, tz, appZone])
 
   const setTime = (next: string) => {
     if (!next) return

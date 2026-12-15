@@ -19,7 +19,7 @@ func TestOf(t *testing.T) {
 		{"switched off", false, true, true, Disabled},
 		{"key deleted", true, true, false, NoKey},
 		// A deployment engine needs no key, so a null token is correct there
-		// rather than broken — LibreTranslate must not read as unusable.
+		// rather than broken: the mock must not read as unusable.
 		{"needs no key", true, false, false, OK},
 		// Off wins: it is the state the user chose, and the one they undo first.
 		{"off and keyless", false, true, false, Disabled},
@@ -54,8 +54,8 @@ func TestNewLookup(t *testing.T) {
 	l := NewLookup(
 		[]db.MtEngine{
 			{ID: 1, EngineType: "deepl", Enabled: true, TokenID: ptr.To[int64](9)},
-			{ID: 2, EngineType: "deepl", Enabled: true},          // key deleted
-			{ID: 3, EngineType: "libretranslate", Enabled: true}, // needs none
+			{ID: 2, EngineType: "deepl", Enabled: true}, // key deleted
+			{ID: 3, EngineType: "mock", Enabled: true},  // needs none
 			{ID: 4, EngineType: "deepl", Enabled: false, TokenID: ptr.To[int64](9)},
 		},
 		[]db.AiEngine{{ID: 10, Enabled: true}, {ID: 11, Enabled: true}, {ID: 12, Enabled: false}},

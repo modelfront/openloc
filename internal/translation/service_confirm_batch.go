@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/hold"
@@ -31,7 +32,7 @@ func (s *Service) checkSelectedRows(ctx context.Context, checker *qa.JobChecker,
 	in := make([]qa.CheckRow, len(rows))
 	for i, r := range rows {
 		in[i] = qa.CheckRow{ID: r.ID, Source: r.SourceText, SourceRich: ptr.Deref(r.SourceRichText),
-			Target: *r.ActiveText, TargetRich: ptr.Deref(r.ActiveRichText)}
+			Target: *r.ActiveText, TargetRich: ptr.Deref(r.ActiveRichText), MaxLength: int(ptr.Deref(r.MaxLength))}
 	}
 	results, err := checker.CheckAndPersist(ctx, in)
 	if err != nil {
@@ -46,8 +47,8 @@ func (s *Service) checkSelectedRows(ctx context.Context, checker *qa.JobChecker,
 }
 
 // reapproveRows puts machine-approved rows of the job back to auto_approved in
-// one statement, under the job lock. A row changed since it was read is a
-// conflict.
+// one statement, under the job lock, and marks the job as a person's write. A
+// row changed since it was read is a conflict.
 func (s *Service) reapproveRows(ctx context.Context, job db.Job, tenantID int64, rows []segmentbulk.Row, reasons map[int64]segmentbulk.SkipReason) ([]int64, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -60,8 +61,10 @@ func (s *Service) reapproveRows(ctx context.Context, job db.Job, tenantID int64,
 	var written []int64
 	if err := database.InJobsTx(ctx, s.pool, tenantID, []int64{job.ID}, func(_ pgx.Tx, q db.Querier) error {
 		var err error
-		written, err = q.ReapproveMachineTranslations(ctx, db.ReapproveMachineTranslationsParams{Ids: ids, ExpectedUpdatedAt: expected})
-		return err
+		if written, err = q.ReapproveMachineTranslations(ctx, db.ReapproveMachineTranslationsParams{Ids: ids, ExpectedUpdatedAt: expected}); err != nil {
+			return err
+		}
+		return markPersonWrite(ctx, q, written)
 	}); err != nil {
 		return nil, fmt.Errorf("reapprove translations: %w", err)
 	}
@@ -97,7 +100,7 @@ func (s *Service) confirmRowsBatch(ctx context.Context, job db.Job, tenantID, us
 	}
 
 	up := db.ConfirmTranslationsHumanParams{EditedBy: userID}
-	hist := db.InsertHumanHistoryBatchParams{CreatedBy: userID, JobStepAssignmentID: activeStep(task)}
+	hist := db.InsertHumanHistoryBatchParams{CreatedBy: userID, JobStepAssignmentID: activeStep(task), VendorTenantID: auth.ActingVendorID(ctx)}
 	for _, r := range rows {
 		text := *r.ActiveText
 		// The baseline is the newest history text, else the text the row holds.
@@ -183,7 +186,7 @@ func (s *Service) confirmRowsBatch(ctx context.Context, job db.Job, tenantID, us
 
 // onlyWritten keeps the history rows of the ids the update wrote.
 func onlyWritten(h db.InsertHumanHistoryBatchParams, written map[int64]bool) db.InsertHumanHistoryBatchParams {
-	out := db.InsertHumanHistoryBatchParams{CreatedBy: h.CreatedBy, JobStepAssignmentID: h.JobStepAssignmentID}
+	out := db.InsertHumanHistoryBatchParams{CreatedBy: h.CreatedBy, JobStepAssignmentID: h.JobStepAssignmentID, VendorTenantID: h.VendorTenantID}
 	for i, id := range h.Ids {
 		if !written[id] {
 			continue

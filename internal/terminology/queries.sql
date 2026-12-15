@@ -80,13 +80,20 @@ WHERE term_base_id = $1 AND deleted_at IS NULL;
 -- ============================================================
 
 -- name: CreateTermConcept :one
-INSERT INTO term_concept (term_base_id, definition, domain, created_by, updated_by)
-VALUES (@term_base_id, @definition, @domain, @created_by, @updated_by)
+-- @vendor_tenant_id, on every concept and term write, is the vendor the writer
+-- acts for, if any: the client's termbase then names the vendor org, never
+-- the person.
+INSERT INTO term_concept (term_base_id, definition, domain, created_by, updated_by,
+                          created_by_vendor_tenant_id, updated_by_vendor_tenant_id)
+VALUES (@term_base_id, @definition, @domain, @created_by, @updated_by,
+        sqlc.narg('vendor_tenant_id'), sqlc.narg('vendor_tenant_id'))
 RETURNING *;
 
 -- name: CreateTerm :one
-INSERT INTO term (concept_id, language, text, status, part_of_speech, notes, mt_translation, created_by, updated_by)
-VALUES (@concept_id, @language, @text, @status, @part_of_speech, @notes, @mt_translation, @created_by, @updated_by)
+INSERT INTO term (concept_id, language, text, status, part_of_speech, notes, mt_translation, created_by, updated_by,
+                  created_by_vendor_tenant_id, updated_by_vendor_tenant_id)
+VALUES (@concept_id, @language, @text, @status, @part_of_speech, @notes, @mt_translation, @created_by, @updated_by,
+        sqlc.narg('vendor_tenant_id'), sqlc.narg('vendor_tenant_id'))
 RETURNING *;
 
 -- name: GetTerm :one
@@ -101,7 +108,8 @@ ORDER BY id LIMIT 1;
 
 -- name: SoftDeleteTerm :exec
 -- Soft delete: hide the term everywhere but keep the row for audit/restore.
-UPDATE term SET deleted_at = now(), updated_by = @updated_by, updated_at = now()
+UPDATE term SET deleted_at = now(), updated_by = @updated_by,
+    updated_by_vendor_tenant_id = sqlc.narg('vendor_tenant_id'), updated_at = now()
 WHERE id = @id AND deleted_at IS NULL;
 
 -- name: CountConceptTermsInLang :one
@@ -110,7 +118,8 @@ SELECT count(*) FROM term
 WHERE concept_id = @concept_id AND language = @language AND deleted_at IS NULL;
 
 -- name: SoftDeleteTermConcept :exec
-UPDATE term_concept SET deleted_at = now(), updated_by = @updated_by, updated_at = now()
+UPDATE term_concept SET deleted_at = now(), updated_by = @updated_by,
+    updated_by_vendor_tenant_id = sqlc.narg('vendor_tenant_id'), updated_at = now()
 WHERE id = @id AND deleted_at IS NULL;
 
 -- ============================================================
@@ -124,11 +133,14 @@ WHERE id = @id AND deleted_at IS NULL;
 -- otherwise matches domain, definition, or ANY live term's text. langs empty =
 -- no filter; otherwise only concepts with a live term in ANY of the languages.
 SELECT c.id, c.definition, c.domain, c.created_at, c.updated_at,
-       COALESCE(cu.name, '')::text AS created_by_name,
-       COALESCE(uu.name, '')::text AS updated_by_name
+       COALESCE(cv.name, cu.name, '')::text AS created_by_name,
+       COALESCE(uv.name, uu.name, '')::text AS updated_by_name
 FROM term_concept c
-LEFT JOIN users cu ON cu.id = c.created_by
-LEFT JOIN users uu ON uu.id = c.updated_by
+-- Work done for a vendor names the vendor org, never the person.
+LEFT JOIN users cu ON cu.id = c.created_by AND c.created_by_vendor_tenant_id IS NULL
+LEFT JOIN users uu ON uu.id = c.updated_by AND c.updated_by_vendor_tenant_id IS NULL
+LEFT JOIN tenants cv ON cv.id = c.created_by_vendor_tenant_id
+LEFT JOIN tenants uv ON uv.id = c.updated_by_vendor_tenant_id
 WHERE c.term_base_id = @term_base_id
   AND c.deleted_at IS NULL
   AND c.id > @cursor
@@ -185,11 +197,14 @@ WHERE c.term_base_id = @term_base_id
 -- Joins users for the creator/updater display names (concept dialog stamps).
 SELECT t.id, t.concept_id, t.language, t.text, t.status, t.part_of_speech, t.notes,
        t.created_at, t.updated_at,
-       COALESCE(cu.name, '')::text AS created_by_name,
-       COALESCE(uu.name, '')::text AS updated_by_name
+       COALESCE(cv.name, cu.name, '')::text AS created_by_name,
+       COALESCE(uv.name, uu.name, '')::text AS updated_by_name
 FROM term t
-LEFT JOIN users cu ON cu.id = t.created_by
-LEFT JOIN users uu ON uu.id = t.updated_by
+-- Work done for a vendor names the vendor org, never the person.
+LEFT JOIN users cu ON cu.id = t.created_by AND t.created_by_vendor_tenant_id IS NULL
+LEFT JOIN users uu ON uu.id = t.updated_by AND t.updated_by_vendor_tenant_id IS NULL
+LEFT JOIN tenants cv ON cv.id = t.created_by_vendor_tenant_id
+LEFT JOIN tenants uv ON uv.id = t.updated_by_vendor_tenant_id
 WHERE t.concept_id = ANY(@concept_ids::bigint[]) AND t.deleted_at IS NULL
 ORDER BY t.concept_id, t.language, t.id;
 
@@ -200,7 +215,8 @@ WHERE id = @id AND term_base_id = @term_base_id AND deleted_at IS NULL;
 
 -- name: UpdateTermConcept :exec
 UPDATE term_concept
-SET definition = @definition, domain = @domain, updated_by = @updated_by, updated_at = now()
+SET definition = @definition, domain = @domain, updated_by = @updated_by,
+    updated_by_vendor_tenant_id = sqlc.narg('vendor_tenant_id'), updated_at = now()
 WHERE id = @id;
 
 -- name: FindConceptsByTerm :many
@@ -243,7 +259,8 @@ LIMIT 1;
 -- Concept-editor term update: text + status + part-of-speech + notes.
 UPDATE term
 SET text = @text, status = @status, part_of_speech = @part_of_speech,
-    notes = @notes, updated_by = @updated_by, updated_at = now()
+    notes = @notes, updated_by = @updated_by,
+    updated_by_vendor_tenant_id = sqlc.narg('vendor_tenant_id'), updated_at = now()
 WHERE id = @id;
 
 -- name: ListTermBaseLanguages :many

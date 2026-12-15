@@ -135,7 +135,7 @@ func (o TranslateOutcome) UnactionableMessage(phases TranslatePhases, sourceLang
 		return fmt.Sprintf("The project's MT router has no engine for %s — add a route for it, or a default engine, in MT → Routers", targetLang)
 	}
 	if phases.UseMT && o.MTSkipReason == PhaseSkipNoProvider {
-		return fmt.Sprintf("The AI engine assigned for %s → %s has no connected provider — connect it in AI settings → Providers", sourceLang, targetLang)
+		return fmt.Sprintf("The AI engine assigned for %s → %s has no connected provider — add its key under Integrations", sourceLang, targetLang)
 	}
 	return ""
 }

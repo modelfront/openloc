@@ -4,6 +4,7 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { plainOffsetToPm, pmPlainText } from './pm-offset'
 import { trackChangeRanges } from './track-changes'
+import { DATA_TOOLTIP } from '@/components/ui/data-tooltip-layer'
 
 const trackChangesKey = new PluginKey<string | null>('trackChanges')
 
@@ -17,7 +18,7 @@ function removedText(text: string, className: string, title: string | undefined)
     const span = document.createElement('span')
     span.setAttribute('contenteditable', 'false')
     if (className) span.className = className
-    if (title) span.title = title
+    if (title) span.setAttribute(DATA_TOOLTIP, title)
     span.textContent = text
     return span
   }
@@ -36,7 +37,7 @@ function decorations(doc: PMNode, baseline: string | null): DecorationSet {
         side: -1, ignoreSelection: true, key: `${i}:${r.className}:${r.ghost}`,
       })
     }
-    return Decoration.inline(from, plainOffsetToPm(doc, r.end), { class: r.className, ...(r.title ? { title: r.title } : {}) })
+    return Decoration.inline(from, plainOffsetToPm(doc, r.end), { class: r.className, ...(r.title ? { [DATA_TOOLTIP]: r.title } : {}) })
   })
   return DecorationSet.create(doc, decos)
 }

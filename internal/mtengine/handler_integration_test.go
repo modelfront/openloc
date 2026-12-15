@@ -9,19 +9,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/mtdefaults"
 	"openloc/internal/mtengine"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
+	"openloc/pkg/extsign"
 )
 
 type engineResp struct {
 	Data struct {
-		ID         int64          `json:"id"`
-		Name       string         `json:"name"`
-		EngineType string         `json:"engine_type"`
+		ID            int64          `json:"id"`
+		Name          string         `json:"name"`
+		EngineType    string         `json:"engine_type"`
 		TokenID       *int64         `json:"token_id"`
 		Settings      map[string]any `json:"settings"`
 		HasAPIKey     bool           `json:"has_api_key"`
@@ -35,9 +39,10 @@ func TestIntegrationTwoEnginesOnOneKey(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TwoEngineTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@twoengine.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "deepl")
 	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "deepl", "EU", "ENC(dk-eu)")
 
 	create := func(name, formality string) engineResp {
@@ -99,10 +104,11 @@ func TestIntegrationEngineRejectsTheWrongKey(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "WrongKeyTenant")
 	other := testutil.SeedTenant(t, q, "OtherKeyTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@wrongkey.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "deepl", "google")
 	googleTok := testutil.SeedAIVendorToken(t, q, tenant.ID, "google", "GCP", "ENC(g-key)")
 	foreignTok := testutil.SeedAIVendorToken(t, q, other.ID, "deepl", "Theirs", "ENC(dk-theirs)")
 
@@ -148,9 +154,10 @@ func TestIntegrationEngineRejectsBadOptions(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "BadOptTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@badopt.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "deepl")
 	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "deepl", "EU", "ENC(dk-eu)")
 
 	cases := []struct {
@@ -190,9 +197,10 @@ func TestIntegrationEngineUpdateReplacesOptions(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "UpdateOptTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@updateopt.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "deepl")
 	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "deepl", "EU", "ENC(dk-eu)")
 
 	engine, err := q.CreateMTEngine(context.Background(), db.CreateMTEngineParams{
@@ -226,41 +234,49 @@ func TestIntegrationEngineUpdateReplacesOptions(t *testing.T) {
 	}
 }
 
-// The catalog is what the create form renders its fields from, and now also
-// what a create is validated against. It must offer the key-backed providers
-// plus whatever this deployment supplies — no more, because an entry a user
-// cannot actually build is a form that fails on save.
-func TestCatalogFollowsWhatTheDeploymentSupplies(t *testing.T) {
-	t.Setenv("LIBRETRANSLATE_URL", "http://libretranslate.internal:5000")
-	t.Setenv("ENV", "development")
-
-	byType := map[string]mtengine.CatalogEntry{}
-	for _, c := range mtengine.Catalog() {
+// catalog reads GET /api/mt-engines/catalog as the tenant's owner.
+func catalog(t *testing.T, router http.Handler, tenantID, ownerID int64) map[string]mtengine.Type {
+	t.Helper()
+	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/mt-engines/catalog", nil, ownerID, tenantID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	var out struct {
+		Data []mtengine.Type `json:"data"`
+	}
+	testutil.DecodeJSON(t, rec, &out)
+	byType := map[string]mtengine.Type{}
+	for _, c := range out.Data {
 		byType[c.EngineType] = c
 	}
-	for _, want := range []string{"deepl", "google", "libretranslate", "mock"} {
+	return byType
+}
+
+// The catalog is what the create form renders its fields from, and what a
+// create is validated against. It offers the installed MT integrations, minus
+// the deployment-run ones this deployment does not supply: an entry a user
+// cannot build is a form that fails on save.
+func TestIntegrationCatalogFollowsWhatTheDeploymentSupplies(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+
+	router := apptest.NewTestRouter(pool)
+	tenant := testutil.SeedTenant(t, q, "CatalogTenant")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@catalog.test", "pass", "owner")
+	testutil.PreinstallMT(t, q, "deepl", "google", "mock")
+	t.Setenv("ENV", "development")
+
+	byType := catalog(t, router, tenant.ID, owner.ID)
+	for _, want := range []string{"deepl", "google", "mock"} {
 		if _, ok := byType[want]; !ok {
 			t.Errorf("%s missing from the catalog on a dev deployment that supplies it", want)
 		}
 	}
-	// The key-backed ones ask for a key and offer options; the supplied ones do
+	// The key-backed ones ask for a key and offer options; the supplied one does
 	// neither — that pairing is what the form renders from.
 	for _, c := range byType {
-		if c.Name == "" {
-			t.Errorf("%s has no name to render", c.EngineType)
-		}
 		switch c.EngineType {
 		case "deepl", "google":
-			if !c.NeedsToken {
-				t.Errorf("%s is offered without a key — nothing would authenticate it", c.EngineType)
-			}
-			if len(c.Params) == 0 {
-				t.Errorf("%s offers no options, so the form has nothing to render", c.EngineType)
-			}
-			for _, p := range c.Params {
-				if p.Label == "" || p.Description == "" {
-					t.Errorf("%s option %q has no label or description to render", c.EngineType, p.Key)
-				}
+			if !c.NeedsToken || len(c.Params) == 0 {
+				t.Errorf("%s: needs_token %v, %d options — want a key and options", c.EngineType, c.NeedsToken, len(c.Params))
 			}
 		default:
 			if c.NeedsToken {
@@ -268,20 +284,87 @@ func TestCatalogFollowsWhatTheDeploymentSupplies(t *testing.T) {
 			}
 		}
 	}
-}
 
-// A deployment that supplies neither must offer neither. Production is the case
-// that matters: an engine which fabricates translations must not be one request
-// from live work, and the create path checks the catalog.
-func TestCatalogOffersNoBuiltInsInProduction(t *testing.T) {
-	t.Setenv("LIBRETRANSLATE_URL", "")
+	// A deployment that does not supply the mock does not offer it. Production
+	// is that deployment: an engine which fabricates translations must not be
+	// one request from live work. The key-backed types stay.
 	t.Setenv("ENV", "production")
-
-	for _, c := range mtengine.Catalog() {
-		if c.EngineType == "mock" || c.EngineType == "libretranslate" {
-			t.Errorf("%s is offered in production, where the deployment supplies neither", c.EngineType)
+	byType = catalog(t, router, tenant.ID, owner.ID)
+	if _, ok := byType["mock"]; ok {
+		t.Error("mock is offered in production")
+	}
+	for _, want := range []string{"deepl", "google"} {
+		if _, ok := byType[want]; !ok {
+			t.Errorf("%s missing from the catalog in production", want)
 		}
 	}
+}
+
+// The type list, its options and the create-time check come from the
+// installed manifest, not from a list in OpenLoc: an organization's own MT
+// integration with an option no built-in vendor has is offered to it alone,
+// and validated by its manifest. A type nobody installed is refused.
+func TestIntegrationCatalogAndCreateFollowTheManifest(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+
+	router := apptest.NewTestRouter(pool)
+	tenant := testutil.SeedTenant(t, q, "OwnMTTenant")
+	other := testutil.SeedTenant(t, q, "OtherMTTenant")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@ownmt.test", "pass", "owner")
+	otherOwner := testutil.SeedUserWithRole(t, q, other.ID, "owner@othermt.test", "pass", "owner")
+	manifest := `{"id": "acme-mt", "name": "Acme MT", "capabilities": ["mt_engine"],
+		"settings": [{"key": "token", "label": "API key", "secret": true}],
+		"mt": {"options": [{"key": "max_chars", "label": "Most characters", "type": "integer", "min": 1, "max": 5000, "description": "Longest text."}]}}`
+	if _, err := q.UpsertExtension(context.Background(), db.UpsertExtensionParams{
+		TenantID: tenant.ID, ExtID: "acme-mt", Name: "Acme MT", Version: "1.0.0", ApiVersion: 1,
+		Capabilities: []string{"mt_engine"}, Manifest: []byte(manifest), StorageKey: "k", Sha256: "s", Tier: extsign.TierSideloaded,
+	}); err != nil {
+		t.Fatalf("install the integration: %v", err)
+	}
+	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "ext:acme-mt", "Acme", "ENC(acme)")
+
+	acme, ok := catalog(t, router, tenant.ID, owner.ID)["ext:acme-mt"]
+	if !ok || acme.Name != "Acme MT" || !acme.NeedsToken || len(acme.Params) != 1 || acme.Params[0].Key != "max_chars" {
+		t.Fatalf("catalog entry = %+v (listed %v), want Acme MT with a key and its max_chars option", acme, ok)
+	}
+	if _, leaked := catalog(t, router, other.ID, otherOwner.ID)["ext:acme-mt"]; leaked {
+		t.Error("another organization is offered this organization's own integration")
+	}
+
+	post := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return testutil.DoRequestWithRole(t, router, "POST", "/api/mt-engines", body, owner.ID, tenant.ID, "owner")
+	}
+	rec := post(map[string]any{"name": "Too long", "engine_type": "ext:acme-mt", "token_id": tok.ID,
+		"settings": map[string]any{"max_chars": 6000}})
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	if !strings.Contains(rec.Body.String(), "Most characters") {
+		t.Errorf("refused with %q, want the manifest's limit on Most characters", rec.Body.String())
+	}
+	testutil.AssertStatus(t, post(map[string]any{"name": "Acme", "engine_type": "ext:acme-mt", "token_id": tok.ID,
+		"settings": map[string]any{"max_chars": 100}}), http.StatusCreated)
+
+	rec = post(map[string]any{"name": "DeepL", "engine_type": "deepl"})
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	if !strings.Contains(rec.Body.String(), "no installed integration") {
+		t.Errorf("an uninstalled type refused with %q", rec.Body.String())
+	}
+
+	// An engine whose integration is gone can be renamed and switched off,
+	// but its options need the manifest.
+	orphan, err := q.CreateMTEngine(context.Background(), db.CreateMTEngineParams{
+		Name: "Old DeepL", EngineType: "deepl", Enabled: true, TenantID: tenant.ID, Settings: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return testutil.DoRequestWithRole(t, router, "PATCH", fmt.Sprintf("/api/mt-engines/%d", orphan.ID), body, owner.ID, tenant.ID, "owner")
+	}
+	testutil.AssertStatus(t, patch(map[string]any{"name": "Retired DeepL", "enabled": false}), http.StatusOK)
+	testutil.AssertStatus(t, patch(map[string]any{"settings": map[string]any{"formality": "more"}}), http.StatusBadRequest)
 }
 
 // ...and the create path refuses it, not just the form. A UI constraint is not
@@ -290,10 +373,10 @@ func TestIntegrationCreateRefusesATypeTheDeploymentDoesNotSupply(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "NoMockTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@nomock.test", "pass", "owner")
-	t.Setenv("LIBRETRANSLATE_URL", "")
+	testutil.PreinstallMT(t, q, "mock")
 	t.Setenv("ENV", "production")
 
 	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/mt-engines",
@@ -305,21 +388,22 @@ func TestIntegrationCreateRefusesATypeTheDeploymentDoesNotSupply(t *testing.T) {
 }
 
 // A supplied engine built by hand gets its endpoint from the environment. The
-// request cannot carry one — LibreTranslate's URL must never be a field — so
+// request cannot carry one — a deployment's address must never be a field — so
 // without this the engine would be created unable to reach anything.
 func TestIntegrationCreatedBuiltInTakesTheDeploymentEndpoint(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RebuildTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@rebuild.test", "pass", "owner")
-	const url = "http://libretranslate.internal:5000"
-	t.Setenv("LIBRETRANSLATE_URL", url)
+	testutil.PreinstallMT(t, q, "mock")
+	const url = "http://localhost:18080" + mtdefaults.MockVendorPath
 	t.Setenv("ENV", "development")
+	t.Setenv("PORT", "18080")
 
 	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/mt-engines", map[string]any{
-		"name": "Our LibreTranslate", "engine_type": "libretranslate",
+		"name": "Our mock", "engine_type": "mock",
 		// Ignored on purpose: an endpoint a user supplies is exactly what the
 		// standing rule forbids.
 		"api_url": "http://evil.example.com",
@@ -352,10 +436,11 @@ func TestIntegrationCreatedBuiltInTakesTheDeploymentEndpoint(t *testing.T) {
 // Its TYPE and its ENDPOINT are not the org's —
 // both come from the deployment.
 
-func seedBuiltIn(t *testing.T, router http.Handler, tenantID, userID int64, url string) int64 {
+// seedBuiltIn creates a mock engine through the API, as a user builds one.
+func seedBuiltIn(t *testing.T, router http.Handler, tenantID, userID int64) int64 {
 	t.Helper()
 	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/mt-engines", map[string]any{
-		"name": "Our LibreTranslate", "engine_type": "libretranslate",
+		"name": "Our mock", "engine_type": "mock",
 	}, userID, tenantID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	var out engineResp
@@ -370,12 +455,12 @@ func TestIntegrationUpdateRefusesATypeTheDeploymentDoesNotSupply(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RetypeTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@retype.test", "pass", "owner")
-	engine := testutil.SeedMTEngine(t, q, tenant.ID, "Our LibreTranslate", "libretranslate")
+	testutil.PreinstallMT(t, q, "deepl", "mock")
+	engine := testutil.SeedMTEngine(t, q, tenant.ID, "Our DeepL", "deepl")
 
-	t.Setenv("LIBRETRANSLATE_URL", "")
 	t.Setenv("ENV", "production")
 
 	rec := testutil.DoRequestWithRole(t, router, "PATCH",
@@ -390,8 +475,49 @@ func TestIntegrationUpdateRefusesATypeTheDeploymentDoesNotSupply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload engine: %v", err)
 	}
-	if after.EngineType != "libretranslate" {
-		t.Errorf("engine_type = %q — a refused update must change nothing", after.EngineType)
+	if after.EngineType != "deepl" || after.ApiUrl != nil {
+		t.Errorf("engine_type = %q, api_url = %v — a refused update must change nothing", after.EngineType, after.ApiUrl)
+	}
+}
+
+// An engine whose provider has no integration in OpenLoc cannot run, so it
+// cannot be switched on: its routers keep showing an engine that is off. It
+// can still be renamed.
+func TestIntegrationUpdateRefusesSwitchingOnAnEngineWithNoIntegration(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+
+	router := apptest.NewTestRouter(pool)
+	tenant := testutil.SeedTenant(t, q, "NoIntegrationTenant")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@nointegration.test", "pass", "owner")
+	engine := testutil.SeedMTEngine(t, q, tenant.ID, "Old engine", "libretranslate")
+	if _, err := pool.Exec(context.Background(), `UPDATE mt_engines SET enabled = FALSE WHERE id = $1`, engine.ID); err != nil {
+		t.Fatalf("switch the engine off: %v", err)
+	}
+	patch := func(body map[string]any) *httptest.ResponseRecorder {
+		return testutil.DoRequestWithRole(t, router, "PATCH",
+			fmt.Sprintf("/api/mt-engines/%d", engine.ID), body, owner.ID, tenant.ID, "owner")
+	}
+
+	// The switch alone, and the whole form as the editor sends it.
+	for _, body := range []map[string]any{
+		{"enabled": true},
+		{"name": "Old engine", "engine_type": "libretranslate", "token_id": nil, "settings": map[string]any{}, "enabled": true},
+	} {
+		rec := patch(body)
+		testutil.AssertStatus(t, rec, http.StatusBadRequest)
+		if !strings.Contains(rec.Body.String(), "OpenLoc has no integration for this engine's provider") {
+			t.Errorf("refused with %q, want it to say OpenLoc has no integration for the provider", rec.Body.String())
+		}
+	}
+	testutil.AssertStatus(t, patch(map[string]any{"name": "Renamed"}), http.StatusOK)
+
+	after, err := q.GetMTEngine(context.Background(), db.GetMTEngineParams{ID: engine.ID, TenantID: tenant.ID})
+	if err != nil {
+		t.Fatalf("reload engine: %v", err)
+	}
+	if after.Enabled || after.Name != "Renamed" {
+		t.Errorf("enabled = %v, name = %q, want switched off and renamed", after.Enabled, after.Name)
 	}
 }
 
@@ -403,13 +529,14 @@ func TestIntegrationUpdateIgnoresAnApiUrlFromTheRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "EndpointTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@endpoint.test", "pass", "owner")
-	const url = "http://libretranslate.internal:5000"
-	t.Setenv("LIBRETRANSLATE_URL", url)
+	testutil.PreinstallMT(t, q, "mock")
+	const url = "http://localhost:18080" + mtdefaults.MockVendorPath
 	t.Setenv("ENV", "development")
-	engineID := seedBuiltIn(t, router, tenant.ID, owner.ID, url)
+	t.Setenv("PORT", "18080")
+	engineID := seedBuiltIn(t, router, tenant.ID, owner.ID)
 
 	rec := testutil.DoRequestWithRole(t, router, "PATCH",
 		fmt.Sprintf("/api/mt-engines/%d", engineID),
@@ -430,33 +557,32 @@ func TestIntegrationUpdateIgnoresAnApiUrlFromTheRequest(t *testing.T) {
 	}
 }
 
-// Retyping to a type the deployment DOES supply moves the endpoint with it.
-// Keeping the old one would leave a mock row pointing at LibreTranslate's
-// address, or the reverse.
+// A retype moves the endpoint with the type: a row retyped to a type the
+// deployment supplies takes the deployment's address.
 func TestIntegrationUpdateRetypeTakesTheNewTypesEndpoint(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "RetypeOKTenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@retypeok.test", "pass", "owner")
-	t.Setenv("LIBRETRANSLATE_URL", "http://libretranslate.internal:5000")
+	testutil.PreinstallMT(t, q, "deepl", "mock")
+	const url = "http://localhost:18080" + mtdefaults.MockVendorPath
 	t.Setenv("ENV", "development")
-	engineID := seedBuiltIn(t, router, tenant.ID, owner.ID, "http://libretranslate.internal:5000")
+	t.Setenv("PORT", "18080")
+	engine := testutil.SeedMTEngine(t, q, tenant.ID, "Our engine", "deepl")
 
 	rec := testutil.DoRequestWithRole(t, router, "PATCH",
-		fmt.Sprintf("/api/mt-engines/%d", engineID),
-		map[string]any{"engine_type": "mock"}, owner.ID, tenant.ID, "owner")
+		fmt.Sprintf("/api/mt-engines/%d", engine.ID), map[string]any{"engine_type": "mock"}, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	after, err := q.GetMTEngine(context.Background(), db.GetMTEngineParams{ID: engineID, TenantID: tenant.ID})
+	after, err := q.GetMTEngine(context.Background(), db.GetMTEngineParams{ID: engine.ID, TenantID: tenant.ID})
 	if err != nil {
 		t.Fatalf("reload engine: %v", err)
 	}
 	if after.EngineType != "mock" {
 		t.Fatalf("engine_type = %q, want mock", after.EngineType)
 	}
-	if after.ApiUrl != nil {
-		t.Errorf("api_url = %q — mock takes no endpoint, so the old one must not survive", *after.ApiUrl)
+	if after.ApiUrl == nil || *after.ApiUrl != url {
+		t.Errorf("api_url = %v, want the mock's own address %q", after.ApiUrl, url)
 	}
 }

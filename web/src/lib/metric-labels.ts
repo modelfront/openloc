@@ -22,6 +22,9 @@ const OVERRIDES: Record<string, string> = {
   // What the two history measures count, not their keys' wording.
   words_processed: 'Post-editing volume',
   segments_by_origin: 'Translation activity by type',
+  // The TM match band a translation was filled from (100%, 95-99%… No match).
+  tm_band: 'TM match',
+  avg_hours: 'Average hours',
 }
 
 /** `ai_token_usage` → `AI token usage`. */
@@ -31,4 +34,17 @@ export function metricLabel(slug: string): string {
     .split('_')
     .map((w, i) => ACRONYMS[w] ?? (i === 0 ? capitalize(w) : w))
     .join(' ')
+}
+
+/** Dimension keys that read a project label: `label:12`. */
+export const isLabelKey = (key: string): boolean => /^label:\d+$/.test(key)
+
+/**
+ * `metricLabel` that also names project labels. A label key names itself from
+ * `labelNames` (key → the label's name, from the catalog or a shared chart);
+ * one it cannot name, such as a deleted label, reads as "Label".
+ */
+export function dimensionLabel(key: string, labelNames: Record<string, string> = {}): string {
+  if (isLabelKey(key)) return labelNames[key] ?? 'Label'
+  return metricLabel(key)
 }

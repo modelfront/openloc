@@ -15,6 +15,15 @@ describe('InlineRenameField', () => {
     expect(getByDisplayValue('My TM')).toBeInTheDocument()
   })
 
+  it('opens with the old name selected, so typing replaces it', () => {
+    const { getByDisplayValue } = render(
+      <InlineRenameField value="My TM" onChange={() => {}} onSubmit={() => {}} onCancel={() => {}} />,
+    )
+    const input = getByDisplayValue('My TM') as HTMLInputElement
+    expect(input).toHaveFocus()
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'My TM'.length])
+  })
+
   it('calls onChange as the user types', () => {
     const onChange = vi.fn()
     const { getByDisplayValue } = render(

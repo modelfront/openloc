@@ -14,12 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"openloc/internal/airouter"
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
+	"openloc/internal/notification"
 	"openloc/internal/ptr"
 	"openloc/internal/stepdef"
-	"openloc/internal/stepround"
 )
 
 // StepInput is one position of a profile's workflow as a client submits it.
@@ -27,13 +28,21 @@ import (
 // pre-library row whose name is not in the library is ExistingStepID, which
 // carries that row's snapshot forward unchanged. Exactly one of the two is set.
 type StepInput struct {
-	StepDefinitionID *int64  `json:"step_definition_id"`
-	ExistingStepID   *int64  `json:"existing_step_id"`
-	DefaultAssignee  *int64  `json:"default_assignee"`
-	Deadline         *string `json:"deadline"` // ISO 8601, or null/empty
+	StepDefinitionID *int64 `json:"step_definition_id"`
+	ExistingStepID   *int64 `json:"existing_step_id"`
+	DefaultAssignee  *int64 `json:"default_assignee"`
+	// DefaultVendorID sends the step's tasks to a vendor organization's queue
+	// instead of a person; at most one of the two defaults is set.
+	DefaultVendorID *int64  `json:"default_vendor_tenant_id"`
+	Deadline        *string `json:"deadline"` // ISO 8601, or null/empty
 	// LanguageDeadlines override Deadline for named target languages; see
 	// step_deadlines.go. Sent as a set — a language left out has no override.
 	LanguageDeadlines []LanguageDeadlineInput `json:"language_deadlines"`
+	// LanguageScope and ScopeLanguages say which target languages the step
+	// runs for; see step_languages.go. Sent with every step: an empty scope
+	// is "all".
+	LanguageScope  string   `json:"language_scope"`
+	ScopeLanguages []string `json:"scope_languages"`
 	// AIRouterID swaps the AI router a hybrid/ai step runs, for this profile
 	// only (the library definition keeps its own). nil keeps the current
 	// snapshot; anything on a human step is refused.
@@ -42,14 +51,20 @@ type StepInput struct {
 
 // resolvedStep is a StepInput with its identity fields filled in.
 type resolvedStep struct {
-	name          string
-	stepType      string
-	role          string
-	aiRouterID    *int64
-	definitionID  *int64
+	name         string
+	stepType     string
+	role         string
+	aiRouterID   *int64
+	definitionID *int64
+	// scope is the step's scope (stepdef.Scope), copied from its definition.
+	scope         []byte
 	assignee      *int64
+	vendor        *int64
 	deadline      pgtype.Timestamptz
 	langDeadlines []resolvedLanguageDeadline
+	// Never nil: the column is NOT NULL.
+	languageScope  string
+	scopeLanguages []string
 }
 
 // ValidateStepInputs resolves each input against the library and the
@@ -63,8 +78,9 @@ func ValidateStepInputs(ctx context.Context, q db.Querier, tenantID int64, exist
 	return err
 }
 
-// allowedLangs bounds which target languages a per-language deadline may name;
-// nil skips that check.
+// allowedLangs bounds which target languages a per-language deadline or a
+// language scope may name, and each of them must keep at least one step; nil
+// skips both checks.
 func resolveSteps(ctx context.Context, q db.Querier, tenantID int64, existing []db.WorkflowStep, steps []StepInput, allowedLangs map[string]bool) ([]resolvedStep, error) {
 	if len(steps) == 0 {
 		return nil, httputil.NewClientError("at least one workflow step is required")
@@ -76,6 +92,7 @@ func resolveSteps(ctx context.Context, q db.Querier, tenantID int64, existing []
 	for _, e := range existing {
 		byID[e.ID] = e
 	}
+	kept := newKeptDefaults(existing)
 	out := make([]resolvedStep, 0, len(steps))
 	for i, s := range steps {
 		var r resolvedStep
@@ -90,13 +107,13 @@ func resolveSteps(ctx context.Context, q db.Querier, tenantID int64, existing []
 				}
 				return nil, fmt.Errorf("get step definition: %w", err)
 			}
-			r = resolvedStep{name: def.Name, stepType: def.StepType, role: def.RoleRequired, aiRouterID: def.AiRouterID, definitionID: &def.ID}
+			r = resolvedStep{name: def.Name, stepType: def.StepType, role: def.RoleRequired, aiRouterID: def.AiRouterID, definitionID: &def.ID, scope: def.Scope}
 		case s.ExistingStepID != nil:
 			e, ok := byID[*s.ExistingStepID]
 			if !ok {
 				return nil, httputil.NewClientError(fmt.Sprintf("step %d: existing step %d is not part of this workflow", i+1, *s.ExistingStepID))
 			}
-			r = resolvedStep{name: e.Name, stepType: e.StepType, role: e.RoleRequired, aiRouterID: e.AiRouterID, definitionID: e.StepDefinitionID}
+			r = resolvedStep{name: e.Name, stepType: e.StepType, role: e.RoleRequired, aiRouterID: e.AiRouterID, definitionID: e.StepDefinitionID, scope: e.Scope}
 		default:
 			return nil, httputil.NewClientError(fmt.Sprintf("step %d: step_definition_id is required — steps are created in the step library", i+1))
 		}
@@ -108,6 +125,11 @@ func resolveSteps(ctx context.Context, q db.Querier, tenantID int64, existing []
 		// not trip a rule the definition itself was never held to.
 		if i < len(existing) && s.StepDefinitionID != nil && ptr.Equal(existing[i].StepDefinitionID, s.StepDefinitionID) && stepdef.RunsAI(r.stepType) {
 			r.aiRouterID = existing[i].AiRouterID
+		}
+		// Scope: the same rule. A row that keeps its definition keeps the
+		// scope it copied, so a library edit never reaches a running project.
+		if i < len(existing) && s.StepDefinitionID != nil && ptr.Equal(existing[i].StepDefinitionID, s.StepDefinitionID) {
+			r.scope = existing[i].Scope
 		}
 		if s.AIRouterID != nil {
 			if !stepdef.RunsAI(r.stepType) {
@@ -123,13 +145,38 @@ func resolveSteps(ctx context.Context, q db.Querier, tenantID int64, existing []
 		if !stepdef.IsAutomated(r.stepType) && s.DefaultAssignee != nil {
 			// The assignee picker only offers members of this org; enforce it
 			// here too — the assignee is propagated onto real job assignments.
-			if _, err := q.GetMembership(ctx, db.GetMembershipParams{UserID: *s.DefaultAssignee, TenantID: tenantID}); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil, httputil.NewClientError(fmt.Sprintf("step %d: assignee is not a member of this organization", i+1))
-				}
+			ok, err := auth.MayHoldTask(ctx, q, tenantID, nil, *s.DefaultAssignee)
+			if err != nil {
 				return nil, fmt.Errorf("verify step assignee: %w", err)
 			}
+			if !ok {
+				return nil, httputil.NewClientError(fmt.Sprintf("step %d: assignee is not a member of this organization", i+1))
+			}
 			r.assignee = s.DefaultAssignee
+		}
+		if !stepdef.IsAutomated(r.stepType) && s.DefaultVendorID != nil {
+			if r.assignee != nil {
+				return nil, httputil.NewClientError(fmt.Sprintf("step %d: give a default assignee or a default vendor, not both", i+1))
+			}
+			// The row at this place keeping its step and its default vendor
+			// keeps it, also a vendor on hold (its defaults only skip it), and
+			// moves no task; any other default must be a vendor that takes
+			// work. Both share-lock the vendor, so a vendor turned off at the
+			// same moment is refused either way.
+			check := auth.CheckClientVendor
+			if keepsVendorDefault(i, existing, r, s.DefaultVendorID) {
+				check = auth.CheckClientVendorKept
+			}
+			if _, err := check(ctx, q, tenantID, *s.DefaultVendorID); err != nil {
+				if msg, ok := httputil.AsClientError(err); ok {
+					return nil, httputil.NewClientError(fmt.Sprintf("step %d: %s", i+1, msg))
+				}
+				return nil, err
+			}
+			r.vendor = s.DefaultVendorID
+		}
+		if err := checkDefaultStepLimit(ctx, q, tenantID, i+1, r, kept.keeps(s, r, byID)); err != nil {
+			return nil, err
 		}
 		deadline, ok := httputil.ParseDeadline(s.Deadline)
 		if !ok {
@@ -144,23 +191,41 @@ func resolveSteps(ctx context.Context, q db.Querier, tenantID int64, existing []
 			return nil, err
 		}
 		r.langDeadlines = lds
+		r.languageScope, r.scopeLanguages, err = resolveLanguageScope(i+1, allowedLangs, s.LanguageScope, s.ScopeLanguages)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, r)
 	}
 	if err := checkPretranslateAlone(out); err != nil {
 		return nil, err
 	}
+	if allowedLangs != nil {
+		if err := checkEveryLanguageHasStep(out, allowedLangs); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
 // ReplaceResult is what a step replace did: the rows before and after (for
-// audit diffs) and the jobs whose freshly appended step was started right
-// away because their workflow had already run out of steps — callers that own
-// an AI enqueuer kick off the QE+APE run for the ai/hybrid ones.
+// audit diffs) and the jobs whose new step was started right away because
+// their workflow had already run out of steps — callers that own an AI
+// enqueuer kick off the QE+APE run for the ai/hybrid ones.
 type ReplaceResult struct {
 	Before, After []db.WorkflowStep
 	StartedSteps  []StartedStep
+	// VendorTasks counts, per vendor org, the tasks the edit moved into its
+	// queue: callers tell the vendor once they commit.
+	VendorTasks map[int64]int
+	// VendorDeadlinesMoved counts the vendor tasks whose own due date an
+	// earlier deadline moved back: callers tell the vendor once they commit.
+	VendorDeadlinesMoved notification.VendorDeadlineMoves
 	// Changed counts the positions kept from Before that now hold another step.
 	Changed int
+	// TaskChanges says, per kept step whose language scope changed, what
+	// that did to the open jobs. In step order.
+	TaskChanges []StepTaskChange
 }
 
 // StepsEdited reports whether the replace changed which steps the workflow
@@ -169,11 +234,12 @@ func (r ReplaceResult) StepsEdited() bool {
 	return r.Changed > 0 || len(r.Before) != len(r.After)
 }
 
-// StartedStep is a job whose appended step went straight to in_progress.
+// StartedStep is a job whose new step went straight to in_progress.
 type StartedStep struct {
 	JobID      int64
 	Step       db.WorkflowStep
 	AssignedTo *int64
+	VendorID   *int64
 }
 
 // sameIdentity reports whether a resolved input keeps an existing row's
@@ -199,10 +265,9 @@ func sameIdentity(e db.WorkflowStep, r resolvedStep) bool {
 // Jobs already running on the profile constrain the edit: every position up
 // to the furthest one a job has reached (see StepLocks) keeps its identity —
 // swapping it for another step or removing it is refused with a conflict
-// error. The positions after it may change freely, and appended
-// steps are materialised as pending assignments on every non-completed job;
-// a job whose workflow had already finished starts the first appended step at
-// once so it really does get "another step at the end".
+// error. The positions after it may change freely. Appended steps, and kept
+// steps whose language scope changed (locked ones too), reach the open jobs
+// through syncJobTasks.
 //
 // A step whose assignee changed to a real user, or whose deadline inputs
 // changed (see deadlineInputsChanged), is pushed onto the jobs already sitting
@@ -218,20 +283,36 @@ func ReplaceWorkflowSteps(ctx context.Context, q db.Querier, tenantID, profileID
 	if err != nil {
 		return ReplaceResult{}, fmt.Errorf("list workflow steps: %w", err)
 	}
-	allowedLangs, isProject, err := profileTargetLanguages(ctx, q, profileID)
+	project, err := projectForProfile(ctx, q, profileID)
 	if err != nil {
 		return ReplaceResult{}, err
+	}
+	var allowedLangs map[string]bool
+	if project != nil {
+		allowedLangs = project.langs
 	}
 	resolved, err := resolveSteps(ctx, q, tenantID, existing, steps, allowedLangs)
 	if err != nil {
 		return ReplaceResult{}, err
 	}
-	if !isProject {
+	if project != nil && project.draft {
+		// The New project form has no control for it, and a draft's target
+		// languages still change under the steps.
+		for i, r := range resolved {
+			if r.languageScope != ScopeAll {
+				return ReplaceResult{}, httputil.NewClientError(fmt.Sprintf(
+					"step %d: the languages a step runs for are set after the project is created", i+1))
+			}
+		}
+	}
+	if project == nil {
 		// A template profile. Scheduling is per project, so a template stores
-		// no dates — see profileTargetLanguages.
+		// no dates — see projectForProfile. The same goes for which
+		// languages a step runs for: a template's steps run for all.
 		for i := range resolved {
 			resolved[i].deadline = pgtype.Timestamptz{}
 			resolved[i].langDeadlines = nil
+			resolved[i].languageScope, resolved[i].scopeLanguages = ScopeAll, []string{}
 		}
 	}
 
@@ -266,42 +347,65 @@ func ReplaceWorkflowSteps(ctx context.Context, q db.Querier, tenantID, profileID
 	}
 
 	var appended []db.WorkflowStep
+	// The kept rows whose language scope the edit changed.
+	rescoped := map[int64]bool{}
 	changed := 0
+	vendorTasks := map[int64]int{}
+	deadlineMoves := notification.VendorDeadlineMoves{}
 	for i, r := range resolved {
 		if i < len(existing) {
 			if err := q.UpdateSettingsWorkflowStep(ctx, db.UpdateSettingsWorkflowStepParams{
 				ID: existing[i].ID, SettingsProfileID: profileID,
 				Name: r.name, StepOrder: int32(i), RoleRequired: r.role,
 				DefaultAssignee: r.assignee, Deadline: r.deadline, AiRouterID: r.aiRouterID,
-				StepType: r.stepType, StepDefinitionID: r.definitionID,
+				StepType: r.stepType, StepDefinitionID: r.definitionID, DefaultVendorTenantID: r.vendor, Scope: r.scope,
+				LanguageScope: r.languageScope, ScopeLanguages: r.scopeLanguages,
 			}); err != nil {
 				return ReplaceResult{}, fmt.Errorf("update workflow step: %w", err)
+			}
+			if !sameScope(existing[i], r) {
+				rescoped[existing[i].ID] = true
 			}
 			if !sameIdentity(existing[i], r) {
 				// Another step now sits here (only past the locked prefix): its
 				// waiting tasks are that step's, with its assignee and dates.
 				changed++
-				if err := q.ReseedWaitingStepAssignments(ctx, db.ReseedWaitingStepAssignmentsParams{
-					AssignedTo: r.assignee, WorkflowStepID: existing[i].ID, TenantID: tenantID,
-				}); err != nil {
+				skip, err := refusedOpenTasks(ctx, q, tenantID, existing[i].ID, false, r)
+				if err != nil {
+					return ReplaceResult{}, err
+				}
+				n, err := q.ReseedWaitingStepAssignments(ctx, db.ReseedWaitingStepAssignmentsParams{
+					AssignedTo: r.assignee, VendorTenantID: r.vendor, WorkflowStepID: existing[i].ID, TenantID: tenantID, SkipIds: skip,
+				})
+				if err != nil {
 					return ReplaceResult{}, fmt.Errorf("reseed step assignments: %w", err)
 				}
-				if err := writeLanguageDeadlines(ctx, q, tenantID, existing[i].ID, r.langDeadlines); err != nil {
+				countVendorTasks(vendorTasks, r.vendor, n-int64(len(skip)))
+				if err := writeLanguageDeadlines(ctx, q, tenantID, existing[i].ID, r.langDeadlines, deadlineMoves); err != nil {
 					return ReplaceResult{}, err
 				}
 				continue
 			}
-			if r.assignee != nil && !ptr.Equal(existing[i].DefaultAssignee, r.assignee) {
-				if err := q.ReassignInFlightStepAssignments(ctx, db.ReassignInFlightStepAssignmentsParams{
-					AssignedTo: r.assignee, WorkflowStepID: existing[i].ID, TenantID: tenantID,
-				}); err != nil {
+			// A default changed to a real person or vendor moves the step's open
+			// tasks to it; clearing the default leaves them where they are.
+			if (r.assignee != nil && !ptr.Equal(existing[i].DefaultAssignee, r.assignee)) ||
+				(r.vendor != nil && !ptr.Equal(existing[i].DefaultVendorTenantID, r.vendor)) {
+				skip, err := refusedOpenTasks(ctx, q, tenantID, existing[i].ID, true, r)
+				if err != nil {
+					return ReplaceResult{}, err
+				}
+				n, err := q.ReassignInFlightStepAssignments(ctx, db.ReassignInFlightStepAssignmentsParams{
+					AssignedTo: r.assignee, VendorTenantID: r.vendor, WorkflowStepID: existing[i].ID, TenantID: tenantID, SkipIds: skip,
+				})
+				if err != nil {
 					return ReplaceResult{}, fmt.Errorf("reassign step assignments: %w", err)
 				}
+				countVendorTasks(vendorTasks, r.vendor, n)
 			}
 			// Only when the date inputs changed: an assignee-only edit, or a
 			// patch of another step, leaves a date a PM set on one job alone.
 			if deadlineInputsChanged(existing[i], r, stored.Languages(existing[i].ID)) {
-				if err := writeLanguageDeadlines(ctx, q, tenantID, existing[i].ID, r.langDeadlines); err != nil {
+				if err := writeLanguageDeadlines(ctx, q, tenantID, existing[i].ID, r.langDeadlines, deadlineMoves); err != nil {
 					return ReplaceResult{}, err
 				}
 			}
@@ -310,14 +414,15 @@ func ReplaceWorkflowSteps(ctx context.Context, q db.Querier, tenantID, profileID
 		row, err := q.CreateSettingsWorkflowStep(ctx, db.CreateSettingsWorkflowStepParams{
 			SettingsProfileID: profileID, Name: r.name, StepOrder: int32(i), RoleRequired: r.role,
 			DefaultAssignee: r.assignee, Deadline: r.deadline, AiRouterID: r.aiRouterID,
-			StepType: r.stepType, StepDefinitionID: r.definitionID,
+			StepType: r.stepType, StepDefinitionID: r.definitionID, DefaultVendorTenantID: r.vendor, Scope: r.scope,
+			LanguageScope: r.languageScope, ScopeLanguages: r.scopeLanguages,
 		})
 		if err != nil {
 			return ReplaceResult{}, fmt.Errorf("create workflow step: %w", err)
 		}
 		// A brand-new row has no assignments yet; the refresh inside is a no-op
-		// until materializeAppendedSteps creates them just below.
-		if err := writeLanguageDeadlines(ctx, q, tenantID, row.ID, r.langDeadlines); err != nil {
+		// until syncJobTasks creates them just below.
+		if err := writeLanguageDeadlines(ctx, q, tenantID, row.ID, r.langDeadlines, deadlineMoves); err != nil {
 			return ReplaceResult{}, err
 		}
 		appended = append(appended, row)
@@ -328,19 +433,21 @@ func ReplaceWorkflowSteps(ctx context.Context, q db.Querier, tenantID, profileID
 		}
 	}
 
-	started, err := materializeAppendedSteps(ctx, q, profileID, appended)
+	after, err := q.ListSettingsWorkflowSteps(ctx, profileID)
+	if err != nil {
+		return ReplaceResult{}, fmt.Errorf("list workflow steps: %w", err)
+	}
+	started, taskChanges, err := syncJobTasks(ctx, q, tenantID, profileID, after, appended, rescoped, vendorTasks)
 	if err != nil {
 		return ReplaceResult{}, err
 	}
 	if err := ensurePretranslateMT(ctx, q, profileID); err != nil {
 		return ReplaceResult{}, err
 	}
-
-	after, err := q.ListSettingsWorkflowSteps(ctx, profileID)
-	if err != nil {
-		return ReplaceResult{}, fmt.Errorf("list workflow steps: %w", err)
+	res := ReplaceResult{
+		Before: existing, After: after, StartedSteps: started, Changed: changed,
+		VendorTasks: vendorTasks, VendorDeadlinesMoved: deadlineMoves, TaskChanges: taskChanges,
 	}
-	res := ReplaceResult{Before: existing, After: after, StartedSteps: started, Changed: changed}
 	if res.StepsEdited() {
 		if err := q.MarkSettingsProfileWorkflowEdited(ctx, profileID); err != nil {
 			return ReplaceResult{}, fmt.Errorf("mark workflow edited: %w", err)
@@ -349,59 +456,11 @@ func ReplaceWorkflowSteps(ctx context.Context, q db.Querier, tenantID, profileID
 	return res, nil
 }
 
-// materializeAppendedSteps gives every non-completed job on the profile a
-// pending assignment for each appended step (mirroring what upload does), and
-// starts the first appended step on jobs whose workflow had already finished
-// (no active step) so the job is not left with a step it can never reach.
-func materializeAppendedSteps(ctx context.Context, q db.Querier, profileID int64, appended []db.WorkflowStep) ([]StartedStep, error) {
-	if len(appended) == 0 {
-		return nil, nil
+// countVendorTasks adds n tasks to vendor's count; no vendor counts nothing.
+func countVendorTasks(counts map[int64]int, vendor *int64, n int64) {
+	if vendor != nil && n > 0 {
+		counts[*vendor] += int(n)
 	}
-	jobs, err := q.ListJobsForSettingsProfile(ctx, profileID)
-	if err != nil {
-		return nil, fmt.Errorf("list jobs on profile: %w", err)
-	}
-	stepDeadlines, err := LoadStepDeadlines(ctx, q, profileID)
-	if err != nil {
-		return nil, err
-	}
-	var started []StartedStep
-	for _, job := range jobs {
-		if job.Status == "completed" {
-			continue
-		}
-		for k, step := range appended {
-			var assignee *int64
-			if !stepdef.IsAutomated(step.StepType) {
-				assignee = step.DefaultAssignee
-			}
-			startNow := k == 0 && job.CurrentStepID == nil
-			status := "pending"
-			if startNow {
-				status = "in_progress"
-			}
-			a, err := q.CreateJobStepAssignment(ctx, db.CreateJobStepAssignmentParams{
-				JobID: job.ID, WorkflowStepID: step.ID, AssignedTo: assignee, Status: status,
-				Deadline: stepDeadlines.For(step, job.TargetLanguage),
-			})
-			if err != nil {
-				return nil, fmt.Errorf("create step assignment for job %d: %w", job.ID, err)
-			}
-			if startNow {
-				if err := q.StartStepAssignment(ctx, a.ID); err != nil {
-					return nil, fmt.Errorf("start appended step for job %d: %w", job.ID, err)
-				}
-				if err := stepround.Open(ctx, q, job.ID, a.ID, stepround.Reset); err != nil {
-					return nil, err
-				}
-				if err := q.SetJobCurrentStep(ctx, db.SetJobCurrentStepParams{ID: job.ID, CurrentStepID: &a.ID}); err != nil {
-					return nil, fmt.Errorf("set current step for job %d: %w", job.ID, err)
-				}
-				started = append(started, StartedStep{JobID: job.ID, Step: step, AssignedTo: assignee})
-			}
-		}
-	}
-	return started, nil
 }
 
 // ReplaceWorkflowStepsTx is ReplaceWorkflowSteps in its own transaction.

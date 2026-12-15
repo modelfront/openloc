@@ -6,6 +6,14 @@ INSERT INTO project_events (project_id, tenant_id, event_type, actor_id, file_id
 VALUES ($1, $2, $3, $4, $5, $6, COALESCE(sqlc.narg(details)::jsonb, '{}'::jsonb))
 RETURNING id;
 
+-- name: InsertProjectEvents :exec
+-- Events of one kind in one project by one actor, written in one statement:
+-- one row per (file_id, job_id, details) triple; the three arrays have the
+-- same length, and set-returning calls in one SELECT list zip them.
+INSERT INTO project_events (project_id, tenant_id, event_type, actor_id, file_id, job_id, details)
+SELECT @project_id::bigint, @tenant_id::bigint, @event_type::text, sqlc.narg(actor_id)::bigint,
+       unnest(@file_ids::bigint[]), unnest(@job_ids::bigint[]), unnest(@details::jsonb[]);
+
 -- name: CompleteProjectCreatedEvent :execrows
 -- Fills a draft's project.created with the configuration it is published with.
 -- The actor and the snapshots taken when the draft started (actor_name, via)

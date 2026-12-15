@@ -1,5 +1,6 @@
 import type { Placeable } from '../types/placeable'
 import type { DecoratedRange } from './text-ranges'
+import { NO_SPACE_CLASS } from './word-boundary'
 
 export type { Placeable }
 
@@ -51,9 +52,10 @@ export function placeableRanges(flat: string, placeables: readonly Placeable[]):
 
 // A letter or digit that makes a match part of a longer word. Chinese,
 // Japanese, Korean, Thai, Lao, Khmer and Burmese write a number right against
-// its word ("500円", "500บาท"), so their letters do not count; the server's
+// its word ("500円", "500บาท"), so their letters do not count: the scripts
+// written without spaces (lib/word-boundary.ts) and Hangul. The server's
 // placeable.IsWordLetter draws the same line.
-const WORD = /\p{Nd}|(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}])\p{L}/u
+const WORD = new RegExp(`\\p{Nd}|(?![${NO_SPACE_CLASS}\\p{Script=Hangul}])\\p{L}`, 'u')
 
 const CODE_CHAR = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}]/u
 

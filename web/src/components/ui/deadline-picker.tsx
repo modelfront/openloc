@@ -2,9 +2,9 @@
 //
 // The value is an ISO 8601 instant and goes back to the caller as UTC
 // (`toISOString()`), which is how every deadline is stored. It is shown and
-// edited in the viewer's browser zone; the zone selector lets the user enter a
-// time in another zone ("17:00 New York"), but the choice is not kept — the
-// next open shows the same instant in the viewer's zone again.
+// edited in the app's zone (Settings → Date and time); the zone selector lets
+// the user enter a time in another zone ("17:00 New York"), but the choice is
+// not kept — the next open shows the same instant in the app's zone again.
 //
 // Edits are held while the popover is open and committed once on close, so
 // picking a day and then a time is one change, not two saves.
@@ -17,7 +17,6 @@ import { Chip } from '@/components/ui/chip'
 import { DateTimePicker } from '@/components/ui/date-picker'
 import { deadlineChipProps } from '@/lib/deadline'
 import { DEADLINE_PRESETS, type DatePreset } from '@/lib/date-presets'
-import { browserTimeZone } from '@/lib/time-zone'
 
 interface Props {
   /** ISO 8601, or null/undefined for no deadline. */
@@ -39,7 +38,8 @@ const toISO = (d: Date | null) => (d ? d.toISOString() : null)
 export function DeadlinePicker({
   value, onChange, variant = 'chip', presets = DEADLINE_PRESETS, disabled, 'aria-label': ariaLabel, className, 'data-testid': testId,
 }: Props) {
-  const [timeZone, setTimeZone] = useState(browserTimeZone)
+  // A zone picked for entry; undefined is the app's zone.
+  const [timeZone, setTimeZone] = useState<string | undefined>(undefined)
   // The pending edit while the popover is open; undefined = closed. A ref too,
   // because a preset sets it and closes the popover in the same event.
   const [draft, setDraftState] = useState<Date | null | undefined>(undefined)
@@ -54,10 +54,11 @@ export function DeadlinePicker({
     if (toISO(d) !== toISO(stored)) onChange(toISO(d))
   }
 
-  const chip = deadlineChipProps(value)
+  // The picker shows the hint on its trigger; the chip inside it gets none.
+  const { tooltip: chipTooltip, ...chip } = deadlineChipProps(value)
   // "No due date" is how a deadline READS wherever it is only displayed. This
   // one is a control, so with nothing set it says what clicking it does.
-  const tip = value ? chip.title : 'Set due date'
+  const tip = value ? chipTooltip : 'Set due date'
 
   return (
     <DateTimePicker
@@ -70,7 +71,7 @@ export function DeadlinePicker({
         }
         if (draftRef.current !== undefined) commit(draftRef.current)
         setDraft(undefined)
-        setTimeZone(browserTimeZone())
+        setTimeZone(undefined)
       }}
       timeZone={timeZone}
       onTimeZoneChange={setTimeZone}
@@ -80,7 +81,7 @@ export function DeadlinePicker({
       placeholder="Set due date"
       disabled={disabled}
       title={tip}
-      aria-label={value ? `${ariaLabel}: ${chip.title}` : ariaLabel}
+      aria-label={value ? `${ariaLabel}: ${chipTooltip}` : ariaLabel}
       className={className}
       data-testid={testId}
     />

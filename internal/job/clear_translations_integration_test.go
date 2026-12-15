@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // setActiveText sets a translation's visible target text via raw SQL (the
@@ -50,7 +51,7 @@ func TestIntegrationClearTranslations_ReopensCompletedWorkflow(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ClearRevertCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@clear-revert.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Clear Revert", "en", []string{"de"})
@@ -109,7 +110,7 @@ func TestIntegrationClearTranslations_ExactCountMatchesCleared(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ExactClearCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@exact-clear.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Exact Clear", "en", []string{"de"})
@@ -173,7 +174,7 @@ func TestIntegrationClearTranslations_ReopensCompletedJob(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ownerID, tenantID := testutil.RegisterUser(t, q, "clear-reopen-job")
 	ling := testutil.SeedUserWithRole(t, q, tenantID, "clear-reopen-ling@test.com", "pw", "linguist")
 	project := testutil.SeedProject(t, q, tenantID, "Clear Reopen Job", "en", []string{"de"})
@@ -208,7 +209,7 @@ func TestIntegrationClearTranslations_DropsHandOffNotes(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "ClearNoteCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@clear-note.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "Clear Note", "en", []string{"de"})

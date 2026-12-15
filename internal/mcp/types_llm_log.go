@@ -19,7 +19,7 @@ type ListLLMCallsIn struct {
 	JobID     int64  `json:"job_id,omitempty" jsonschema:"only calls made for this job."`
 	FileID    int64  `json:"file_id,omitempty" jsonschema:"only calls made for this file."`
 	ProjectID int64  `json:"project_id,omitempty" jsonschema:"only calls made for the files of this project."`
-	Kind      string `json:"kind,omitempty" jsonschema:"only calls of this kind: mt (AI translation), qe (quality estimation), ape (automatic post-editing) or extension (a call an extension made). Omit for every kind."`
+	Kind      string `json:"kind,omitempty" jsonschema:"only calls of this kind: mt (AI translation), qe (quality estimation), ape (automatic post-editing) or extension (a call an integration made). Omit for every kind."`
 	From      string `json:"from,omitempty" jsonschema:"only calls at or after this time, RFC 3339 (2026-10-30T09:00:00Z)."`
 	To        string `json:"to,omitempty" jsonschema:"only calls before this time, RFC 3339."`
 	GroupBy   string `json:"group_by,omitempty" jsonschema:"job or file: instead of the calls, return one row per job (or file) with its call, error and retry counts and its first and last call. Omit to list the calls."`
@@ -63,6 +63,7 @@ type LLMCall struct {
 	Segments   int    `json:"segments,omitempty"`
 	Retry      bool   `json:"retry,omitempty"`
 	System     string `json:"system,omitempty"`
+	Context    string `json:"context,omitempty"`
 	User       string `json:"user,omitempty"`
 	Response   string `json:"response"`
 	// RequestBody is the raw body, only for calls without a user message (an

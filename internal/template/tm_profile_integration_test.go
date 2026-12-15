@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Templates link, guard, detach and duplicate their TM profile link the same
@@ -17,7 +18,7 @@ func TestIntegrationTemplateTMProfile(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TplCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@test.com", "pass")
 	tmpl := testutil.SeedTemplate(t, q, tenant.ID, "T")
@@ -36,7 +37,8 @@ func TestIntegrationTemplateTMProfile(t *testing.T) {
 	var got struct {
 		Data struct {
 			Template struct {
-				FuzzyThreshold float32 `json:"fuzzy_threshold"`
+				FuzzyThreshold    float32 `json:"fuzzy_threshold"`
+				ReversePenaltyPct int32   `json:"reverse_penalty_pct"`
 			} `json:"template"`
 			TMAssignments []struct {
 				TmID int64 `json:"tm_id"`
@@ -55,6 +57,7 @@ func TestIntegrationTemplateTMProfile(t *testing.T) {
 
 	// Guards.
 	testutil.AssertStatus(t, testutil.DoRequest(t, router, "PATCH", path, map[string]any{"fuzzy_threshold": 0.9}, user.ID, tenant.ID), http.StatusConflict)
+	testutil.AssertStatus(t, testutil.DoRequest(t, router, "PATCH", path, map[string]any{"reverse_penalty_pct": 2}, user.ID, tenant.ID), http.StatusConflict)
 	testutil.AssertStatus(t, testutil.DoRequest(t, router, "PUT", path+"/tms", map[string]any{"assignments": []map[string]any{}}, user.ID, tenant.ID), http.StatusConflict)
 	testutil.AssertStatus(t, testutil.DoRequest(t, router, "PATCH", path, map[string]any{"tm_profile_id": nil}, user.ID, tenant.ID), http.StatusBadRequest)
 
@@ -77,6 +80,15 @@ func TestIntegrationTemplateTMProfile(t *testing.T) {
 	testutil.DecodeJSON(t, rec, &got)
 	if got.Data.TMProfile != nil || got.Data.Template.FuzzyThreshold != 0.55 || len(got.Data.TMAssignments) != 1 {
 		t.Errorf("detached template GET = %+v", got.Data)
+	}
+	// Detached, the reversed TM penalty is editable again, clamped to 0-100.
+	for _, c := range []struct{ send, want int32 }{{7, 7}, {150, 100}, {-4, 0}} {
+		testutil.AssertStatus(t, testutil.DoRequest(t, router, "PATCH", path, map[string]any{"reverse_penalty_pct": c.send}, user.ID, tenant.ID), http.StatusOK)
+		rec = testutil.DoRequest(t, router, "GET", path, nil, user.ID, tenant.ID)
+		testutil.DecodeJSON(t, rec, &got)
+		if got.Data.Template.ReversePenaltyPct != c.want {
+			t.Errorf("reverse_penalty_pct after sending %d = %d, want %d", c.send, got.Data.Template.ReversePenaltyPct, c.want)
+		}
 	}
 	rec = testutil.DoRequest(t, router, "POST", path+"/save-tm-profile", map[string]any{"name": "From template", "link": true}, user.ID, tenant.ID)
 	testutil.AssertStatus(t, rec, http.StatusCreated)

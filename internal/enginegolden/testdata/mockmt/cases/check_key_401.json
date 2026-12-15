@@ -1,0 +1,32 @@
+{
+  "function": "check_key",
+  "note": "A key the vendor refuses.",
+  "input": {
+    "context": {
+      "source_lang": "",
+      "target_lang": "",
+      "settings": {
+        "base_url": "https://mt.example.com"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://mt.example.com/check",
+        "headers": {
+          "authorization": "Bearer {{secret.token}}",
+          "x-key-hint": ""
+        }
+      },
+      "response": {
+        "status": 401
+      }
+    }
+  ],
+  "error": {
+    "kind": "auth",
+    "message": "the key was rejected"
+  }
+}

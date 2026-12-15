@@ -18,6 +18,7 @@ import {
   deleteTemplateViaAPI,
   setTemplateTMsViaAPI,
   setTemplateMTViaAPI,
+  getSeedMockEngineId,
   setProjectTMsViaAPI,
   getJobTranslationsViaAPI,
   updateHumanTranslationViaAPI,
@@ -79,9 +80,9 @@ test.describe.serial("J2 — Template + TM Round-Trip", () => {
       { tm_id: roundtripTMId, source_language: "en", target_language: "fr-ca", mode: "read_write", priority: 1 },
     ]);
 
-    // Assign MT: LibreTranslate en→fr-ca
+    // Assign MT: the seeded Mock engine, en→fr-ca
     templateRouterId = await setTemplateMTViaAPI(page, templateId, [
-      { mt_engine_id: 1, source_language: "en", target_language: "fr-ca" },
+      { mt_engine_id: await getSeedMockEngineId(page), source_language: "en", target_language: "fr-ca" },
     ]);
 
     // Set template scalars: fuzzy=75%, pre-translate ON (as spec requires)

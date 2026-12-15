@@ -19,6 +19,9 @@ type XMLOptions struct {
 	// SkipElements are left out of translation like a NoTranslate match: no
 	// segment, and their bytes are kept as is on export.
 	SkipElements []string `json:"skip_elements"`
+	// Limit names the attribute or tag that holds the most characters a
+	// translation may have; the zero value reads no limit.
+	Limit XMLLimit `json:"limit,omitzero"`
 }
 
 // XMLAttrValue is one attribute name and value.
@@ -53,6 +56,15 @@ type xmlRules struct {
 	refElements   map[string]bool
 	refAttributes []string
 	skip          map[string]bool
+	// limitAttr and limitTag name where the character limit is stored
+	// (XMLLimit); at most one is set.
+	limitAttr, limitTag string
+	// containers, when set, are the only elements a segment may come from;
+	// nil allows any element.
+	containers map[string]bool
+	// xyLines: inline elements are placed by x and y attributes, and one
+	// that starts a new line is a word break (markSVGLines).
+	xyLines bool
 }
 
 var defaultXMLRules = DefaultXMLOptions().rules()
@@ -66,13 +78,20 @@ func xmlRulesFor(opts *XMLOptions) *xmlRules {
 }
 
 func (o XMLOptions) rules() *xmlRules {
-	return &xmlRules{
+	r := &xmlRules{
 		inline:        stringSet(o.InlineElements),
 		noTranslate:   namedAttrs(o.NoTranslate),
 		refElements:   stringSet(o.RefElements),
 		refAttributes: o.RefAttributes,
 		skip:          stringSet(o.SkipElements),
 	}
+	switch limit := o.Limit.Normalized(); limit.Kind {
+	case XMLLimitAttribute:
+		r.limitAttr = limit.Name
+	case XMLLimitTag:
+		r.limitTag = limit.Name
+	}
+	return r
 }
 
 // namedAttrs drops entries without an attribute name, which would otherwise
@@ -104,10 +123,11 @@ func (r *xmlRules) orDefault() *xmlRules {
 }
 
 // isTranslatable reports whether n is open to translation: not a skipped
-// element and no no-translate marker.
+// element, not the tag that holds the character limit, and no no-translate
+// marker.
 func (r *xmlRules) isTranslatable(n *xmlNode) bool {
 	r = r.orDefault()
-	if r.skip[n.name] {
+	if r.skip[n.name] || (r.limitTag != "" && n.name == r.limitTag) {
 		return false
 	}
 	for _, m := range r.noTranslate {
@@ -149,4 +169,10 @@ func (r *xmlRules) isReferencePlaceholder(n *xmlNode) bool {
 		}
 	}
 	return r.refElements[n.name]
+}
+
+// holdsSegments reports whether n may be a segment container by name.
+func (r *xmlRules) holdsSegments(n *xmlNode) bool {
+	r = r.orDefault()
+	return r.containers == nil || r.containers[n.name]
 }

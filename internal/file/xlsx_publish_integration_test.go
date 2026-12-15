@@ -33,7 +33,7 @@ func (f draftUploadFixture) publishFile(t *testing.T, row db.File) error {
 	}
 	h := file.NewHandler(f.q, f.pool, f.store, f.enqueuer)
 	pubCtx := auth.WithClaims(ctx, &auth.Claims{TenantID: f.tenant.ID, UserID: f.pm.ID, Role: "project_manager"})
-	return file.MaterializeStoredFile(h, pubCtx, project, profile, row, false)
+	return file.MaterializeStoredFile(h, pubCtx, project, profile, row, false, nil)
 }
 
 func (f draftUploadFixture) fileRow(t *testing.T, fileID int64) db.File {

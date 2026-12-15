@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Copy } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useQuery } from '@tanstack/react-query'
 import { listAIPrompts, deleteAIPrompt, type AIPromptWithAdditions, type EnginePurpose } from '../../api'
@@ -10,7 +9,7 @@ import ConfirmDialog from '../ConfirmDialog'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { EmptyState } from '@/components/layout/EmptyState'
-import { Button } from '@/components/ui/button'
+import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { CreateButton } from '@/components/ui/create-button'
 import { ListSection } from '@/components/layout/SectionHeader'
 import { listRowClass } from '@/components/list/list-row'
@@ -127,21 +126,17 @@ function PromptCard({
     >
       <div className="min-w-0 flex items-center gap-2 flex-wrap">
         <EditableTitle name={prompt.name} canEdit={false} className="font-medium text-gray-900 dark:text-gray-100" />
-        <Chip title={MODE_DESCRIPTIONS[mode]} className="shrink-0 cursor-help">{MODE_LABELS[mode]}</Chip>
+        <Chip tooltip={MODE_DESCRIPTIONS[mode]} className="shrink-0 cursor-help">{MODE_LABELS[mode]}</Chip>
       </div>
       {canWrite && (
         <div className="flex shrink-0 items-center self-center">
-          <Button variant="ghost" size="icon"
-            className="text-muted-foreground"
-            aria-label="Duplicate"
-            title="Duplicate — create an editable copy"
+          <DuplicateButton
+            tooltip="Duplicate — create an editable copy"
             data-testid="ai-prompt-duplicate"
             onClick={e => { e.stopPropagation(); onDuplicate() }}
-          >
-            <Copy />
-          </Button>
+          />
           {!prompt.is_default && (
-            <DeleteButton aria-label="Delete" title="Delete" onClick={e => { e.stopPropagation(); onDelete() }} />
+            <DeleteButton aria-label="Delete" tooltip="Delete" onClick={e => { e.stopPropagation(); onDelete() }} />
           )}
         </div>
       )}

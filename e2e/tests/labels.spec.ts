@@ -73,11 +73,12 @@ test.describe("Labels page", () => {
     ]);
     expect(dup.status()).toBe(409);
 
-    // Delete the one nothing uses.
+    // Delete the one nothing uses: it asks first.
     await page.reload();
+    await page.getByTestId(`label-delete-${id}`).click();
     const [deleted] = await Promise.all([
       page.waitForResponse(r => r.url().includes(`/api/labels/${id}`) && r.request().method() === "DELETE"),
-      page.getByTestId(`label-delete-${id}`).click(),
+      page.getByTestId("label-delete-confirm").click(),
     ]);
     expect(deleted.status()).toBe(204);
     await expect(page.getByTestId(`label-row-${id}`)).toHaveCount(0);
@@ -101,9 +102,9 @@ test.describe("Labels page", () => {
       await page.reload();
       const bin = page.getByTestId(`label-delete-${label.id}`);
       await expect(bin).toBeDisabled();
-      // The span around the disabled bin is the tooltip trigger.
-      await bin.locator("..").hover();
-      await expect(page.getByTestId(`label-delete-tooltip-${label.id}`)).toContainText("Germany (1 project) is still in use");
+      // The disabled bin stays hoverable, so its tooltip says why.
+      await bin.hover();
+      await expect(page.getByText(/Germany \(1 project\) is still in use/)).toBeVisible();
 
       // Unticking the in-use value asks first, then unsets it on the project.
       await page.getByTestId(`label-values-${label.id}`).click();
@@ -119,9 +120,10 @@ test.describe("Labels page", () => {
       // Japan is left and unused, so the label can go now.
       await page.keyboard.press("Escape");
       await expect(bin).toBeEnabled();
+      await bin.click();
       const [deletedLabel] = await Promise.all([
         page.waitForResponse(r => r.url().endsWith(`/api/labels/${label.id}`) && r.request().method() === "DELETE"),
-        bin.click(),
+        page.getByTestId("label-delete-confirm").click(),
       ]);
       expect(deletedLabel.status()).toBe(204);
       await expect(page.getByTestId(`label-row-${label.id}`)).toHaveCount(0);

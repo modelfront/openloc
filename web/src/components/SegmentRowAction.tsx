@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes } from 'react'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipTrigger, Hint } from '@/components/ui/tooltip'
 
 /** Grey that darkens on hover; red on hover for an action that removes text. */
 type Tone = 'neutral' | 'danger'
@@ -13,8 +13,10 @@ const TONES: Record<Tone, string> = {
  *  fill reaches the bar's edges. SegmentEditorToolbar's buttons use it too. */
 export const SEGMENT_BAR_CELL = 'inline-flex h-full items-center justify-center px-1.5 leading-none transition-colors'
 
-type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'type'> & {
+type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'type' | 'title'> & {
   tone?: Tone
+  /** Hover hint (the app's tooltip). */
+  tooltip?: string
   /** Why a disabled action is disabled, as a tooltip. The action stays
    *  focusable and hoverable so the reason is reachable; clicks do nothing. */
   disabledReason?: string
@@ -25,21 +27,20 @@ type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'type'>
  * translation's, Split on the source's. 9px text in a SegmentRowActionBar
  * cell, filled on hover. Anywhere else, use Button.
  */
-export function SegmentRowAction({ tone = 'neutral', disabled, disabledReason, onClick, title, ...props }: Props) {
+export function SegmentRowAction({ tone = 'neutral', disabled, disabledReason, onClick, tooltip, ...props }: Props) {
   const explain = !!disabled && !!disabledReason
   const button = (
     // eslint-disable-next-line no-restricted-syntax -- the editor border needs a control smaller than Button's smallest size
     <button
       type="button"
       {...props}
-      title={explain ? undefined : title}
       disabled={disabled && !explain}
       aria-disabled={explain || undefined}
       onClick={explain ? undefined : onClick}
       className={`${SEGMENT_BAR_CELL} text-[9px] disabled:opacity-50 disabled:cursor-wait ${explain ? 'text-gray-400 opacity-50 cursor-not-allowed' : `cursor-pointer ${TONES[tone]}`}`}
     />
   )
-  if (!explain) return button
+  if (!explain) return <Hint label={tooltip}>{button}</Hint>
   return (
     <Tooltip>
       <TooltipTrigger delay={0} render={button} />

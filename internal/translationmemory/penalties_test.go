@@ -14,6 +14,7 @@ func TestPenalties_Deduction(t *testing.T) {
 	p := Penalties{
 		Sublanguage: 0.01,
 		NearExact:   0.02,
+		Reverse:     0.03,
 		PerTM:       map[int64]float64{7: 0.05},
 	}
 	sameLangs := MatchInfo{WantSrc: "en", GotSrc: "en", WantTgt: "fr", GotTgt: "fr"}
@@ -30,6 +31,8 @@ func TestPenalties_Deduction(t *testing.T) {
 		{"per_tm_only", MatchInfo{TMID: 7, WantSrc: "en", GotSrc: "en", WantTgt: "fr", GotTgt: "fr"}, 0.05},
 		{"unpenalized_tm", MatchInfo{TMID: 8, WantSrc: "en", GotSrc: "en", WantTgt: "fr", GotTgt: "fr"}, 0},
 		{"near_exact_only", MatchInfo{WantSrc: "en", GotSrc: "en", WantTgt: "fr", GotTgt: "fr", NearExact: true}, 0.02},
+		{"reversed_only", MatchInfo{WantSrc: "en", GotSrc: "en", WantTgt: "fr", GotTgt: "fr", Reversed: true}, 0.03},
+		{"reversed_stacks_with_tm", MatchInfo{TMID: 7, WantSrc: "en", GotSrc: "en", WantTgt: "fr", GotTgt: "fr", Reversed: true}, 0.03 + 0.05},
 		{
 			"all_three_stack",
 			MatchInfo{TMID: 7, WantSrc: "en-us", GotSrc: "en", WantTgt: "fr-fr", GotTgt: "fr-ca", NearExact: true},
@@ -157,7 +160,11 @@ func TestPenaltiesFromProfile(t *testing.T) {
 	got := PenaltiesFromProfile(db.SettingsProfile{
 		SublanguagePenaltyPct: 5,
 		NearExactPenaltyPct:   2,
+		ReversePenaltyPct:     7,
 	})
+	if math.Abs(got.Reverse-0.07) > 1e-9 {
+		t.Errorf("Reverse = %v, want 0.07", got.Reverse)
+	}
 	if math.Abs(got.Sublanguage-0.05) > 1e-9 {
 		t.Errorf("Sublanguage = %v, want 0.05", got.Sublanguage)
 	}

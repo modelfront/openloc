@@ -3,15 +3,21 @@ paths:
     get:
       operationId: listProjects
       summary: List projects
-      description: Newest first.
+      description: Newest first. A customer sees their own portal requests only, whatever the filters.
       tags: [Projects]
-      x-roles: [owner, admin, project_manager]
+      x-roles: [owner, admin, project_manager, customer]
       parameters:
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"
         - name: status
           in: query
-          schema: { $ref: "#/components/schemas/ProjectStatus" }
+          description: |
+            Projects with this status that are not archived. `archived` lists
+            the archived projects, whatever their status. Without it, every
+            project that is not archived.
+          schema:
+            type: string
+            enum: [draft, in_progress, completed, on_hold, archived]
         - name: source
           in: query
           description: Source language code, for example `en`.
@@ -39,6 +45,46 @@ paths:
             items:
               type: string
               enum: [overdue, approaching, soon, far, none]
+        - name: created_via
+          in: query
+          description: |
+            Projects made in one place: `app` (the Projects page),
+            `integration` (a content integration), `mcp`, `api` or `portal`.
+            `all` or none keeps every project.
+          schema:
+            type: string
+            enum: [app, integration, mcp, api, portal, all]
+        - name: creator
+          in: query
+          description: |
+            Projects made by the team (`team`) or by customers
+            (`customers`).
+          schema:
+            type: string
+            enum: [team, customers]
+        - name: workflow
+          in: query
+          description: |
+            `ai`: every step of the project runs by itself (AI steps or
+            machine translation only). `human`: at least one human or hybrid
+            step. A project with no steps is neither.
+          schema:
+            type: string
+            enum: [ai, human]
+        - name: workflow_id
+          in: query
+          description: Projects whose steps came from this library workflow.
+          schema: { type: integer, format: int64 }
+        - name: labels
+          in: query
+          description: |
+            Label value ids, comma-separated, for example `12,40`. A project
+            must carry every one of them.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { type: integer, format: int64 }
       responses:
         "200":
           description: One page of projects.
@@ -93,8 +139,9 @@ paths:
     get:
       operationId: getProject
       summary: Get a project
+      description: A customer reads their own portal requests only.
       tags: [Projects]
-      x-roles: [owner, admin, project_manager]
+      x-roles: [owner, admin, project_manager, customer]
       responses:
         "200":
           description: The project.
@@ -134,18 +181,79 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
     delete:
       operationId: deleteProject
       summary: Delete a project
       description: |
-        Deletes the project with its files, jobs and translations. Owner and
-        Admin only, except a draft project, which a Project manager may delete too.
+        Deletes the project with its files, jobs and translations. A project
+        that is not a draft goes to Trash for 30 days, where an Owner or Admin
+        can restore it in the app; a draft is deleted for good at once. Owner
+        and Admin only, except a draft project, which a Project manager may
+        delete too.
       tags: [Projects]
       x-roles: [owner, admin, project_manager]
       x-handler-check: true
       responses:
         "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /projects/{projectID}/archive:
+    parameters:
+      - $ref: "#/components/parameters/ProjectID"
+    post:
+      operationId: archiveProject
+      summary: Archive a project
+      description: |
+        Makes the project read-only and leaves it out of the project list
+        unless you ask for `status=archived`. Its jobs leave the task lists,
+        and its status stays as it was. Until you unarchive it, every change
+        to the project, its files, jobs and segments returns `409` with code
+        `project_archived`; reading, downloading and deleting it still work.
+        A draft, or a project whose automation is still running, returns
+        `409`. Archiving an archived project changes nothing.
+      tags: [Projects]
+      x-roles: [owner, admin, project_manager]
+      responses:
+        "200":
+          description: The archived project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Project" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /projects/{projectID}/unarchive:
+    parameters:
+      - $ref: "#/components/parameters/ProjectID"
+    post:
+      operationId: unarchiveProject
+      summary: Unarchive a project
+      description: |
+        Puts the project back in the project list with the status it had and
+        makes it editable again. Unarchiving a project that is not archived
+        changes nothing.
+      tags: [Projects]
+      x-roles: [owner, admin, project_manager]
+      responses:
+        "200":
+          description: The project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Project" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -182,6 +290,11 @@ components:
           description: The user who created the project.
         created_at: { type: string, format: date-time, description: "When the project was created." }
         updated_at: { type: string, format: date-time, description: "When the project last changed." }
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the project was archived. `null` when it is not archived.
     ProjectCreate:
       type: object
       required: [name, source_language, target_languages]

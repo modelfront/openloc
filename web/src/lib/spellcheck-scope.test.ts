@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
+import { loadWordSegFromDisk } from '../test/wordseg'
 import {
   wordOccurrences, wordOffsets, containsWord, selectScopeTargets, countScope, type ScopeCandidate,
 } from './spellcheck-scope'
@@ -121,5 +122,22 @@ describe('wordOffsets', () => {
   it('agrees with wordOccurrences', () => {
     const text = 'adresse, adresse; Postadresse (adresse)'
     expect(wordOffsets(text, 'adresse')).toHaveLength(wordOccurrences(text, 'adresse'))
+  })
+})
+
+// A fix-all in text without spaces rewrites a word where the segmenter puts
+// its boundaries, never the same letters inside a longer word.
+describe('whole words in text without spaces', () => {
+  beforeAll(loadWordSegFromDisk)
+
+  it('finds a Japanese word between other words, and not inside a compound', () => {
+    expect(wordOffsets('新しいウィンドウを開く', 'ウィンドウ')).toEqual([3])
+    expect(wordOccurrences('ウィンドウサイズを変更', 'ウィンドウ')).toBe(0)
+    expect(containsWord('窓口に行く', '窓')).toBe(false)
+  })
+
+  it('stays case-sensitive', () => {
+    expect(wordOccurrences('Windowsを開く', 'windows')).toBe(0)
+    expect(wordOccurrences('Windowsを開く', 'Windows')).toBe(1)
   })
 })

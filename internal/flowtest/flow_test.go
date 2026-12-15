@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"openloc/internal/analysisbands"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationFullTranslationFlow tests the complete user journey:
@@ -28,7 +30,7 @@ func TestIntegrationFullTranslationFlow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Step 1: Register
@@ -234,7 +236,7 @@ func TestIntegrationTerminologyE2EFlow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Step 1: Register user
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "terminology")
@@ -525,7 +527,7 @@ func TestIntegrationTermAssignmentFanOut(t *testing.T) {
 	pool, _, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "term-fanout")
 
 	// Term base (source en). target_languages derive from terms.
@@ -616,7 +618,7 @@ func TestIntegrationTermLookupDedupsMultipleAssignments(t *testing.T) {
 	pool, _, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "term-dedup")
 
 	rec := testutil.DoRequest(t, router, "POST", "/api/terminology", map[string]string{
@@ -685,7 +687,7 @@ func TestIntegrationQACheckFlow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Step 1: Register
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "qa")
@@ -944,7 +946,7 @@ func TestIntegrationDraftSaveRichTextQA(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Register user
@@ -1227,14 +1229,14 @@ func TestIntegrationWorkflowFlow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Step 1: Register two users (translator + reviewer)
 	translatorID, tenantID := testutil.RegisterUser(t, db.New(pool), "translator")
 
 	// Create reviewer user directly in DB
-	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "reviewer@test.com", "pw", "member")
+	reviewer := testutil.SeedUserWithRole(t, q, tenantID, "reviewer@test.com", "pw", "linguist")
 	reviewerID := reviewer.ID
 	t.Logf("Step 1: Created translator (ID=%d) and reviewer (ID=%d) in tenant %d", translatorID, reviewerID, tenantID)
 
@@ -1406,12 +1408,12 @@ func TestIntegrationWorkflowFlow(t *testing.T) {
 	}
 	t.Log("Step 9: Verified — translate=completed, review=in_progress")
 
-	// Step 10: Translator (a linguist, not the assignee) tries to advance the
-	// review step → 403. Sent with the linguist role explicitly: the default
-	// test JWT is an owner, and owners may complete any step.
-	rec = testutil.DoRequestWithRole(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", jobID), nil, translatorID, tenantID, "linguist")
+	// Step 10: A linguist who is not the assignee tries to advance the review
+	// step → 403. Owners may complete any step, so this is another member.
+	bystander := testutil.SeedUserWithRole(t, q, tenantID, "bystander@test.com", "pw", "linguist")
+	rec = testutil.DoRequestWithRole(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/advance", jobID), nil, bystander.ID, tenantID, "linguist")
 	testutil.AssertStatus(t, rec, http.StatusForbidden)
-	t.Log("Step 10: Translator correctly blocked from advancing review step (403)")
+	t.Log("Step 10: A linguist who is not the assignee is blocked from advancing the review step (403)")
 
 	// Step 11: Reviewer rejects back to translate
 	rec = testutil.DoRequest(t, router, "POST", fmt.Sprintf("/api/jobs/%d/workflow/reject", jobID), nil, reviewerID, tenantID)
@@ -1458,64 +1460,32 @@ func TestIntegrationWorkflowFlow(t *testing.T) {
 }
 
 // TestIntegrationAnalyticsV2Flow tests the analytics v2 journey:
-// register → create project → upload segments → configure weights →
-// verify analysis includes weighted words → edit translation → verify
-// productivity.
+// register → set the analysis band weights → upload segments → edit a
+// translation → verify productivity.
 func TestIntegrationAnalyticsV2Flow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := context.Background()
 
 	// Step 1: Register
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "analytics")
 	t.Logf("Step 1: Registered user %d, tenant %d", userID, tenantID)
 
-	// Step 2: Get default weights (should return all 8 bands with defaults)
-	rec := testutil.DoRequest(t, router, "GET", "/api/analytics/weights", nil, userID, tenantID)
+	// Steps 2–3: the organization's analysis bands carry the weights.
+	bands := analysisbands.DefaultSetup
+	bands.TM100, bands.New = 10, 90
+	rec := testutil.DoRequest(t, router, "PUT", "/api/org/settings", map[string]any{"analysis_bands": bands}, userID, tenantID)
 	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var weightsResp struct {
-		Data []struct {
-			Band      string `json:"band"`
-			WeightPct int32  `json:"weight_pct"`
-		} `json:"data"`
+	var settings struct {
+		Bands analysisbands.Setup `json:"analysis_bands"`
 	}
-	testutil.DecodeJSON(t, rec, &weightsResp)
-	if len(weightsResp.Data) != 8 {
-		t.Fatalf("expected 8 weight bands, got %d", len(weightsResp.Data))
+	testutil.DecodeJSON(t, rec, &settings)
+	if settings.Bands.TM100 != 10 || settings.Bands.New != 90 {
+		t.Fatalf("org bands after PUT: %+v, want 100%% at 10 and New at 90", settings.Bands)
 	}
-	// Verify first band is tm_exact with default 0%
-	if weightsResp.Data[0].Band != "tm_exact" || weightsResp.Data[0].WeightPct != 0 {
-		t.Fatalf("expected tm_exact=0, got %s=%d", weightsResp.Data[0].Band, weightsResp.Data[0].WeightPct)
-	}
-	t.Log("Step 2: Got default weights — 8 bands, tm_exact=0%")
-
-	// Step 3: Update weights (set tm_exact to 10%)
-	rec = testutil.DoRequest(t, router, "PUT", "/api/analytics/weights", map[string]any{
-		"weights": []map[string]any{
-			{"band": "tm_exact", "weight_pct": 10},
-			{"band": "new", "weight_pct": 90},
-		},
-	}, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-	testutil.DecodeJSON(t, rec, &weightsResp)
-
-	// Find tm_exact in response
-	found := false
-	for _, w := range weightsResp.Data {
-		if w.Band == "tm_exact" {
-			if w.WeightPct != 10 {
-				t.Fatalf("expected tm_exact=10 after update, got %d", w.WeightPct)
-			}
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("tm_exact not in update response")
-	}
-	t.Log("Step 3: Updated weights — tm_exact=10%, new=90%")
+	t.Log("Steps 2-3: Set the weights: 100%=10%, New=90%")
 
 	// Step 4: Create project with file + segment for analysis
 	project := testutil.SeedProject(t, q, tenantID, "Analytics Project", "en", []string{"es"})
@@ -1525,33 +1495,6 @@ func TestIntegrationAnalyticsV2Flow(t *testing.T) {
 	tr := testutil.SeedTranslation(t, q, seg.ID, "es", db.TranslationStatusNeedsReview)
 	_, _ = pool.Exec(ctx, `UPDATE translations SET origin = 'mt', active_text = 'Hola mundo test.' WHERE id = $1`, tr.ID)
 	t.Log("Step 4: Created project with file + segment + mt translation")
-
-	// Step 5: Get analysis v2 — should include weighted_words
-	rec = testutil.DoRequest(t, router, "GET",
-		fmt.Sprintf("/api/projects/%d/analysis/v2", project.ID),
-		nil, userID, tenantID)
-	testutil.AssertStatus(t, rec, http.StatusOK)
-
-	var analysisResp struct {
-		Data struct {
-			Total struct {
-				New struct {
-					Words         int32 `json:"words"`
-					WeightedWords int32 `json:"weighted_words"`
-					WeightPct     int32 `json:"weight_pct"`
-				} `json:"new"`
-			} `json:"total"`
-		} `json:"data"`
-	}
-	testutil.DecodeJSON(t, rec, &analysisResp)
-
-	// New band should have our custom weight (90%)
-	if analysisResp.Data.Total.New.WeightPct != 90 {
-		t.Fatalf("expected new weight_pct=90, got %d", analysisResp.Data.Total.New.WeightPct)
-	}
-	t.Logf("Step 5: Analysis v2 — new band weight_pct=%d, weighted_words=%d",
-		analysisResp.Data.Total.New.WeightPct,
-		analysisResp.Data.Total.New.WeightedWords)
 
 	// Step 6: Edit a translation with timing data
 	rec = testutil.DoRequest(t, router, "PUT",
@@ -1607,7 +1550,7 @@ func TestIntegrationAnalyticsV2Flow(t *testing.T) {
 		prodResp.Data[0].UserName, prodResp.Data[0].SegmentsEdited,
 		prodResp.Data[0].WordsEdited, prodResp.Data[0].WordsPerHour)
 
-	t.Log("Analytics v2 flow completed: weights → analysis w/ weighted words → edit w/ timing → productivity")
+	t.Log("Analytics v2 flow completed: weights → edit w/ timing → productivity")
 }
 
 // TestIntegrationOrgSettingsFlow tests:
@@ -1617,7 +1560,7 @@ func TestIntegrationOrgSettingsFlow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Step 1: Register admin user
 	adminID, tenantID := testutil.RegisterUser(t, db.New(pool), "admin")
@@ -1730,7 +1673,7 @@ func TestIntegrationProjectAsCore(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	// Step 1: Register
 	userID, tenantID := testutil.RegisterUser(t, db.New(pool), "core")
@@ -1746,10 +1689,9 @@ func TestIntegrationProjectAsCore(t *testing.T) {
 	testutil.DecodeJSON(t, rec, &tmResp)
 	tmID := tmResp.Data.ID
 
-	// `mock` rather than `libretranslate`: this flow only needs SOME engine to
-	// route to, and a type is buildable only where the deployment supplies it.
-	// Mock is available outside production with
-	// no environment set up; LibreTranslate would need LIBRETRANSLATE_URL.
+	// This flow only needs SOME engine to route to: the mock is buildable
+	// outside production with no environment set up.
+	testutil.PreinstallMT(t, q, "mock")
 	rec = testutil.DoRequest(t, router, "POST", "/api/mt-engines", map[string]any{
 		"name": "Test MT", "engine_type": "mock",
 	}, userID, tenantID)

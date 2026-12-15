@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type settingsView struct {
@@ -38,7 +39,7 @@ func TestTemplateSettingsRoundTripsAllUploadCombos(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TmplRoundTrip")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@tmplroundtrip.test", "pass")
 	standard := testutil.LibraryWorkflow(t, q, tenant.ID)

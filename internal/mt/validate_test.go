@@ -9,7 +9,7 @@ import (
 // A catalog the engine itself publishes — ValidateAssignment refuses nothing on
 // a compiled-in stand-in, so these tests cannot use one.
 func published(endpoint string) publishedEngine {
-	return publishedEngine{endpoint: endpoint, catalog: libreTranslateFallback()}
+	return publishedEngine{endpoint: endpoint, catalog: deeplLanguages()}
 }
 
 // publishedRich carries regional variants, for the direct-match path — the
@@ -47,7 +47,7 @@ func TestValidateAssignment_Unsupported(t *testing.T) {
 }
 
 func TestValidateAssignment_SourceUnsupported(t *testing.T) {
-	// LibreTranslate doesn't have "xx" as a source
+	// The catalog does not have "xx" as a source
 	w := ValidateAssignment(context.Background(), "xx", "es", published("validate-source"))
 	if !w.Rejected {
 		t.Error("expected unsupported source 'xx' to be rejected")

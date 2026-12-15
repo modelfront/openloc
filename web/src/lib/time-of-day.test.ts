@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchesTime, parseTime, timeSlots } from './time-of-day'
+import { isCompleteTime, matchesTime, parseTime, timeSlots } from './time-of-day'
 
 describe('parseTime', () => {
   it.each([
@@ -18,6 +18,38 @@ describe('parseTime', () => {
 
   it.each(['', '24:00', '17:60', '99', 'abc', '1:5', '12345'])('rejects %j', text => {
     expect(parseTime(text)).toBeNull()
+  })
+
+  it.each([
+    ['5pm', '17:00'],
+    ['5:30 PM', '17:30'],
+    ['5:30\u202fPM', '17:30'],
+    ['5:30 p.m.', '17:30'],
+    ['530p', '17:30'],
+    ['12 am', '00:00'],
+    ['12:15 AM', '00:15'],
+    ['12 pm', '12:00'],
+    ['9 a', '09:00'],
+  ])('reads the 12-hour %j as %s', (text, want) => {
+    expect(parseTime(text)).toBe(want)
+  })
+
+  it.each(['13 pm', '0 am', '17:30 pm'])('rejects the 12-hour %j', text => {
+    expect(parseTime(text)).toBeNull()
+  })
+})
+
+describe('isCompleteTime', () => {
+  it('needs AM/PM on the 12-hour clock', () => {
+    expect(isCompleteTime('17:40', false)).toBe(true)
+    expect(isCompleteTime('5:40', true)).toBe(false)
+    expect(isCompleteTime('5:40 pm', true)).toBe(true)
+    expect(isCompleteTime('5:40pm', true)).toBe(true)
+    expect(isCompleteTime('5', false)).toBe(false)
+    expect(isCompleteTime('11:40', true)).toBe(false)
+    expect(isCompleteTime('09:40', true)).toBe(true)
+    expect(isCompleteTime('17:40', true)).toBe(true)
+    expect(isCompleteTime('00:10', true)).toBe(true)
   })
 })
 

@@ -11,6 +11,7 @@ function ctx(): ClientActionContext {
     patchLast: vi.fn(),
     send: vi.fn(),
     showReplies: vi.fn(),
+    showModelOffer: vi.fn(),
   }
 }
 
@@ -67,5 +68,15 @@ describe('handleClientAction asks', () => {
     const c = ctx()
     handleClientAction('ask_screenshot', {}, c)
     expect(c.patchLast).not.toHaveBeenCalled()
+  })
+})
+
+describe('handleClientAction suggest_models', () => {
+  it('shows the offered models above the message box', () => {
+    const c = ctx()
+    const models = [{ id: 'claude-opus-5', label: 'Opus 5 (recommended)', reply: 'Use Opus 5' }]
+    handleClientAction('suggest_models', { models }, c)
+    expect(c.showModelOffer).toHaveBeenCalledWith(models)
+    expect(c.showReplies).not.toHaveBeenCalled()
   })
 })

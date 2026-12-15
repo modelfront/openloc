@@ -25,6 +25,7 @@ type workerMockQuerier struct {
 
 	// Captured params
 	statusCalls   []db.UpdateJobStatusParams
+	restCalls     []db.RestJobParams
 	errorCalls    []db.UpdateJobErrorParams
 	progressCalls []db.UpdateJobProgressParams
 
@@ -36,6 +37,8 @@ type workerMockQuerier struct {
 	stoppedCalls []db.MarkJobStoppedParams
 	// Captured StartJobRun params
 	startRunCalls []db.StartJobRunParams
+	// When set, StartJobRun fails with it
+	startRunErr error
 	// Captured MarkJobRetrying params
 	retryingCalls []db.MarkJobRetryingParams
 	// Saved outcomes of failed attempts, by job id
@@ -150,6 +153,19 @@ func (m *workerMockQuerier) UpdateJobStatus(ctx context.Context, arg db.UpdateJo
 	return nil
 }
 
+// GetTenantTestOf: no organization of these tests is a test organization.
+func (m *workerMockQuerier) GetTenantTestOf(context.Context, int64) (*int64, error) {
+	return nil, nil
+}
+
+func (m *workerMockQuerier) RestJob(ctx context.Context, arg db.RestJobParams) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.statusCtxErrs = append(m.statusCtxErrs, ctx.Err())
+	m.restCalls = append(m.restCalls, arg)
+	return 1, nil
+}
+
 func (m *workerMockQuerier) UpdateJobError(ctx context.Context, arg db.UpdateJobErrorParams) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -216,6 +232,9 @@ func (m *workerMockQuerier) StartJobRun(_ context.Context, arg db.StartJobRunPar
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.startRunCalls = append(m.startRunCalls, arg)
+	if m.startRunErr != nil {
+		return 0, m.startRunErr
+	}
 	if _, deleted := m.deletedJobIDs[arg.ID]; deleted {
 		return 0, nil
 	}

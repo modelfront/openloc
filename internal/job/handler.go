@@ -16,7 +16,9 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/notification"
 	"openloc/internal/pipeline"
+	"openloc/internal/preview"
 	"openloc/internal/projectevents"
+	"openloc/internal/reviewdoc"
 	"openloc/internal/suggestion"
 	"openloc/internal/taskedit"
 	"openloc/internal/workflow"
@@ -33,7 +35,11 @@ type PipelineService interface {
 	RunAIStep(ctx context.Context, tenantID, jobID int64, onProgress pipeline.ProgressFunc) (pipeline.AIStepResult, error)
 	ExportFile(ctx context.Context, tenantID, fileID int64, targetLang string) ([]byte, string, error)
 	ExportBilingualXLIFF(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang string) ([]byte, string, error)
+	ExportBilingualSDLXLIFF(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang string) ([]byte, string, error)
+	PreviewFile(ctx context.Context, tenantID, fileID int64, targetLang string, side preview.Side, sheet string) (preview.Document, error)
+	ExportReview(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang string, format reviewdoc.Format, includeLocked bool) ([]byte, string, error)
 	SaveApprovedToTM(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang string) (pipeline.TMWriteResult, error)
+	SaveFileToTM(ctx context.Context, tenantID, fileID int64, targetLangs []string, opts pipeline.TMSaveOptions) (pipeline.TMSaveSummary, error)
 	MTPreview(ctx context.Context, tenantID, fileID int64, sourceLang, targetLang, sourceText, sourceRichText string, translationID int64) (pipeline.MTPreviewOutput, error)
 }
 
@@ -60,6 +66,7 @@ type Service struct {
 	draining  <-chan struct{}                 // closed at shutdown start; nil never drains (tests)
 	guard     *taskedit.Guard                 // checks text writes against the job's current task
 	failures  notification.JobFailureNotifier // nil sends no bell notification for a failed run
+	settled   notification.JobSettledNotifier // nil sends nothing when a job stops running
 	workflow  *workflow.Service               // nil leaves a Pre-translation step open after Apply MT
 }
 
@@ -79,6 +86,9 @@ func (h *Handler) SetSuggestionSigner(s *suggestion.Signer) { h.suggestions = s 
 
 // SetFailureNotifier sends a bell notification when a run the user waits on fails.
 func (h *Handler) SetFailureNotifier(n notification.JobFailureNotifier) { h.failures = n }
+
+// SetSettledNotifier sends what a project owes once a job stops running.
+func (h *Handler) SetSettledNotifier(n notification.JobSettledNotifier) { h.settled = n }
 
 // SetWorkflow lets Apply MT complete the job's Pre-translation step, as the
 // upload worker does.
@@ -213,7 +223,14 @@ func (h *Handler) HandleDeleteJob(w http.ResponseWriter, r *http.Request) {
 	// no DB-level CASCADE to lean on, so the atomicity has to come from the
 	// application tx. Pinned by TestIntegrationJobDelete_RollsBackOnDeleteFailure.
 	// The job is locked first, so the delete queues behind a step change.
+	var views []int64
 	if err := database.InJobsTx(r.Context(), h.pool, auth.TenantIDFromContext(r.Context()), []int64{jobID}, func(_ pgx.Tx, q db.Querier) error {
+		// A filtered view in progress the file is in is cancelled: marked
+		// here, its segments put back in the background once this commits.
+		var err error
+		if views, err = workflow.MarkJobViewsCancelling(r.Context(), q, tenantID, jobID); err != nil {
+			return err
+		}
 		if err := q.DeleteJobTranslations(r.Context(), db.DeleteJobTranslationsParams{
 			FileID:         job.FileID,
 			TargetLanguage: job.TargetLanguage,
@@ -228,10 +245,17 @@ func (h *Handler) HandleDeleteJob(w http.ResponseWriter, r *http.Request) {
 		}
 		return q.DeleteJob(r.Context(), jobID)
 	}); err != nil {
+		// A filtered view that cannot be cancelled says why; anything else is ours.
+		var refused *httputil.ClientError
+		if errors.As(err, &refused) {
+			httputil.BadRequest(w, refused.Error())
+			return
+		}
 		logging.Error(r.Context(), err, "job delete failed", "job-delete-failed", logging.JobID(jobID))
 		httputil.ServerError(w, "delete", "job")
 		return
 	}
+	h.workflow.QueueDeleteCancels(r.Context(), tenantID, views)
 
 	// Audit. The job row is gone; the event's job_id is a
 	// plain correlation value, and file_name/target_language in details keep

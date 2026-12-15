@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   advanceJobStep,
+  completeEditorScope,
   completeJob,
   confirmAllTranslations,
   rejectJobStep,
@@ -11,6 +12,9 @@ import {
   type RejectStepInput,
 } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
+import { projectScopeId } from '@/lib/editor-scope'
+import { OutcomeAdvanced, OutcomeCompleted, OutcomeHandedIn } from '@/types/scopecomplete'
+import { useVendorCompletion } from '@/hooks/useVendorCompletion'
 import { invalidateJobContext, invalidateProjectStatus, invalidateTMContext } from '@/lib/query-invalidation'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 import { handleTaskLocked, handleTaskReopened, isTaskLockedError } from '@/lib/task-edit'
@@ -24,15 +28,48 @@ interface Options {
   jobSteps: JobStepAssignment[] | undefined
   indexLookup: IndexLookup
   rows: IndexRow[]
+  /** A customer goes back to their request on the Portal page. */
+  isCustomer: boolean
+}
+
+/** What completing the step did: the advance's answer, or a vendor's. */
+interface Completed {
+  status: 'advanced' | 'workflow_completed' | 'job_completed' | 'handed_in'
+  next_step_id?: number
+}
+
+interface CompleteVars {
+  comment: string
+  /** A vendor's manager hands the step in instead of delivering it. */
+  handIn: boolean
+  /** A vendor's delivery shares its open internal comment threads of the job. */
+  shareComments?: boolean
 }
 
 /**
  * Completing and rejecting the editor's workflow step: the Complete step and
  * Reject dialogs' open state and the mutations behind them.
+ *
+ * A vendor organization's member completes through the editor's complete
+ * route, which completes the step and, after the last one, the job in one
+ * request: their access to the job ends with the step, so a second request
+ * to complete the job would be refused.
  */
-export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Options) {
+export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows, isCustomer }: Options) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const leave = () => {
+    if (isCustomer) {
+      queryClient.invalidateQueries({ queryKey: queryKeys.portal.requests })
+      navigate(`/portal?request=${pid}`)
+    } else {
+      navigate(`/projects/${pid}`)
+    }
+  }
+  // A step the viewer's vendor already handed in carries its hand-in time
+  // and its linguist's comment.
+  const current = jobSteps?.find(s => s.status === 'in_progress')
+  const vendor = useVendorCompletion(!!current?.vendor_ready_at, current?.vendor_ready_note)
 
   const [completeDialogOpen, setCompleteDialogOpen] = useState(false)
   // Segments "Approve all and complete" could not approve; the step stays
@@ -56,10 +93,18 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
   })
 
   const advanceMut = useMutationWithToast({
-    mutationFn: (comment: string) => advanceJobStep(jid, comment),
+    mutationFn: ({ comment, handIn, shareComments }: CompleteVars): Promise<Completed> => vendor
+      ? completeForVendor(pid, jid, jobSteps, { comment, handIn, shareComments })
+      : advanceJobStep(jid, comment).then(d => ({ ...d, status: d.status as Completed['status'] })),
     // The final advance's toast comes from completeMut.
     successMessage: (data) => {
       if (data.status === 'workflow_completed') return null
+      if (data.status === 'job_completed') return 'Delivered. The job is complete.'
+      if (data.status === 'handed_in') {
+        return vendor?.manager ? 'Marked ready to deliver.' : 'Handed in. Your organization delivers it next.'
+      }
+      // A vendor's completion that was not a hand-in delivered the task.
+      if (vendor) return `Delivered to ${vendor.clientName}.`
       // The next step's assignee name for the toast message
       const nextStep = jobSteps?.find(s => s.id === data.next_step_id)
       const assigneeMsg = nextStep?.assignee_name ? ` Assigned to ${nextStep.assignee_name}.` : ''
@@ -71,6 +116,13 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
       invalidateJobContext(queryClient, pid, jid)
       queryClient.invalidateQueries({ queryKey: queryKeys.projects.all })
       setCompleteDialogOpen(false)
+      if (vendor) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.vendorWork.all })
+        if (data.status === 'job_completed') invalidateProjectStatus(queryClient, pid)
+        // A linguist's hand-in ends their access to the job.
+        navigate(vendor.manager ? `/projects/${pid}` : '/tasks')
+        return
+      }
       if (data.status === 'workflow_completed') {
         // The final advance chains into /complete — that call is what closes
         // the job (status='completed', approved segments saved to TM). It's the
@@ -78,12 +130,11 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
         // and error); this callback only leaves the editor, and only on
         // success — on failure the user stays put and can retry.
         completeMut.mutate(undefined, {
-          onSuccess: () => navigate(`/projects/${pid}`),
+          onSuccess: leave,
         })
         return
       }
-      // Navigate back to project detail (leave the editor after completing your step)
-      navigate(`/projects/${pid}`)
+      leave()
     },
   })
 
@@ -92,9 +143,9 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
   // editing it kept a segment unapproved, in which case the dialog stays open
   // and lists them.
   // The variable is the hand-off note the advance sends once all is approved.
-  const approveAllMut = useMutation<SegmentBulkResult, Error, string>({
+  const approveAllMut = useMutation<SegmentBulkResult, Error, CompleteVars>({
     mutationFn: () => confirmAllTranslations(jid),
-    onSuccess: (res, comment) => {
+    onSuccess: (res, vars) => {
       invalidateJobContext(queryClient, pid, jid)
       if (res.task_reopened) handleTaskReopened(queryClient, pid, jid)
       const blocked = blockedSegmentNumbers(res.skipped, id => indexLookup.byTranslation.get(id), idx => segmentNumber(rows[idx]))
@@ -102,7 +153,7 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
         setApproveBlocked(blocked)
         return
       }
-      advanceMut.mutate(comment)
+      advanceMut.mutate(vars)
     },
     onError: (err: Error) => {
       if (isTaskLockedError(err)) {
@@ -131,6 +182,7 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
   })
 
   return {
+    vendor,
     completeDialogOpen,
     setCompleteDialogOpen,
     approveBlocked,
@@ -144,3 +196,26 @@ export function useStepCompletion({ jid, pid, jobSteps, indexLookup, rows }: Opt
 }
 
 export type StepCompletion = ReturnType<typeof useStepCompletion>
+
+/**
+ * Completes the step of one job for a vendor's member, as the multi-file
+ * editor does, and reads the one result: a hand-in, an advance, or the job
+ * completed. A refusal throws its message.
+ */
+async function completeForVendor(pid: number, jid: number, jobSteps: JobStepAssignment[] | undefined, { comment, handIn, shareComments }: CompleteVars): Promise<Completed> {
+  const current = jobSteps?.find(s => s.status === 'in_progress')
+  const [res] = await completeEditorScope(projectScopeId(pid, [jid]), {
+    comment,
+    approve_all: false,
+    job_ids: [jid],
+    steps: current ? { [jid]: current.id } : undefined,
+    hand_in: handIn,
+    share_comments: shareComments,
+  })
+  switch (res?.outcome) {
+    case OutcomeHandedIn: return { status: 'handed_in' }
+    case OutcomeAdvanced: return { status: 'advanced', next_step_id: res.next_step_id }
+    case OutcomeCompleted: return { status: 'job_completed' }
+    default: throw new Error(res?.error?.message ?? 'The step was not completed.')
+  }
+}

@@ -11,11 +11,10 @@ interface Options {
   canEdit: boolean
   /** The open segment's usable TM matches, for Ctrl+1..5. */
   tmMatches: TMMatch[]
-  segmentSearchRef: RefObject<HTMLInputElement | null>
   /** The segment selection's current state, read when Escape is pressed. */
   selectionRef: RefObject<{ selected: ReadonlySet<number>; clear: () => void }>
   openConcordance: () => void
-  openFindReplace: (inSelection: boolean) => void
+  openFindReplace: (inSelection: boolean, field?: 'find' | 'replace') => void
   openJump: () => void
   openQuickAddTerm: () => Promise<void>
   handleSidebarInsert: (insert: PanelInsert) => void
@@ -24,7 +23,7 @@ interface Options {
 /**
  * Global keyboard shortcuts (editor level).
  *
- * Segment-level shortcuts (Mod+Enter confirm, Mod+Shift+S
+ * Segment-level shortcuts (Mod+Enter and Mod+Alt+Enter confirm, Mod+Shift+S
  * copy-source) must work when focus is on a sidebar button, not only inside
  * ProseMirror. The active SegmentRow populates `activeInsertRef` with
  * `confirm`/`copySource` handlers and this window-level listener routes to
@@ -33,7 +32,7 @@ interface Options {
  * double-firing.
  */
 export function useEditorShortcuts({
-  active, canEdit, tmMatches, segmentSearchRef, selectionRef,
+  active, canEdit, tmMatches, selectionRef,
   openConcordance, openFindReplace, openJump, openQuickAddTerm, handleSidebarInsert,
 }: Options) {
   const { activeSegmentIdxRef, activeInsertRef } = active
@@ -53,12 +52,11 @@ export function useEditorShortcuts({
       // covers every segment of the file.
       if (mod && !e.shiftKey && !e.altKey && e.key === 'f') {
         e.preventDefault()
-        segmentSearchRef.current?.focus()
-        segmentSearchRef.current?.select()
+        openFindReplace(false, 'find')
       }
       if (mod && e.key === 'h') {
         e.preventDefault()
-        openFindReplace(false)
+        openFindReplace(false, 'replace')
       }
       if (mod && e.key === 'g') {
         e.preventDefault()
@@ -87,6 +85,10 @@ export function useEditorShortcuts({
       const tag = target?.tagName
       const inFormInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
       const canRouteToActive = activeSegmentIdxRef.current !== null && !inProseMirror && !inFormInput
+      // A text box other than the open segment's editor: a form control, or a
+      // TipTap box such as the comment box. The segment shortcuts leave its
+      // keys alone.
+      const inOtherTextBox = inFormInput || (inProseMirror && !target?.closest('[data-testid="segment-editor"]'))
 
       // Escape clears the segment selection before anything else closes —
       // unless it belongs to the open editor, a text field or a dialog. A
@@ -102,7 +104,7 @@ export function useEditorShortcuts({
       if (canRouteToActive && mod && e.key === 'Enter') {
         if (activeInsertRef.current.confirm) {
           e.preventDefault()
-          activeInsertRef.current.confirm()
+          activeInsertRef.current.confirm(e.altKey ? 'next' : 'next-to-confirm')
         }
       }
       if (canRouteToActive && mod && e.shiftKey && (e.key === 'S' || e.key === 's')) {
@@ -133,7 +135,7 @@ export function useEditorShortcuts({
       // Alt+Shift+T split, Alt+Shift+J join with next: TipTap has no binding
       // for them, so they also run from inside the editor. Matched on the
       // physical key: on a Mac, Alt+Shift turns e.key into another character.
-      if (activeSegmentIdxRef.current !== null && !inFormInput && e.altKey && e.shiftKey && !mod
+      if (activeSegmentIdxRef.current !== null && !inOtherTextBox && e.altKey && e.shiftKey && !mod
         && (e.code === 'KeyT' || e.code === 'KeyJ')) {
         const run = e.code === 'KeyT' ? activeInsertRef.current.split : activeInsertRef.current.joinNext
         if (run) {
@@ -142,12 +144,32 @@ export function useEditorShortcuts({
         }
       }
       // Alt+Shift+G adds a term, from inside the editor too.
-      if (activeSegmentIdxRef.current !== null && !inFormInput && e.altKey && e.shiftKey && !mod && e.code === 'KeyG') {
+      if (activeSegmentIdxRef.current !== null && !inOtherTextBox && e.altKey && e.shiftKey && !mod && e.code === 'KeyG') {
         e.preventDefault()
         void openQuickAddTerm()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [openConcordance, handleSidebarInsert, openQuickAddTerm, openFindReplace, openJump, activeSegmentIdxRef, activeInsertRef, segmentSearchRef, selectionRef, canEditRef, tmMatchesRef])
+  }, [openConcordance, handleSidebarInsert, openQuickAddTerm, openFindReplace, openJump, activeSegmentIdxRef, activeInsertRef, selectionRef, canEditRef, tmMatchesRef])
+
+  // Ctrl+Z on the row a join just made undoes the join while the translation
+  // box has no typing to undo. In the capture phase: the row must ask its
+  // editor before TipTap's own undo runs, or the last typed change, once
+  // undone, would leave nothing and the same key would undo the join too.
+  useEffect(() => {
+    const undoJoin = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey : e.ctrlKey
+      if (!mod || e.shiftKey || e.altKey || e.code !== 'KeyZ' || activeSegmentIdxRef.current === null) return
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.ProseMirror') && !target.closest('[data-testid="segment-editor"]')) return
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      if (activeInsertRef.current.undoJoin?.()) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+    window.addEventListener('keydown', undoJoin, true)
+    return () => window.removeEventListener('keydown', undoJoin, true)
+  }, [activeSegmentIdxRef, activeInsertRef])
 }

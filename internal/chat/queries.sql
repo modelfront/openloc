@@ -56,7 +56,7 @@ SELECT j.id AS job_id, f.project_id
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 JOIN projects p ON p.id = f.project_id
-WHERE p.tenant_id = @tenant_id AND p.deleted_at IS NULL AND p.status = 'in_progress'
+WHERE p.tenant_id = @tenant_id AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.status = 'in_progress'
 ORDER BY COALESCE(j.total_count, 0) DESC, j.id DESC
 LIMIT 1;
 
@@ -111,3 +111,9 @@ LIMIT @batch_size;
 -- name: DeleteChatUploadBlobPurges :exec
 -- Internal: platform sweep across tenants. Called after the blobs are gone.
 DELETE FROM chat_upload_blob_purges WHERE storage_key = ANY(@storage_keys::text[]);
+
+-- name: HoldChatUploads :exec
+-- Keeps uploads a background batch still has to read for at least 6 more
+-- hours; an upload already expired stays expired.
+UPDATE chat_uploads SET expires_at = GREATEST(expires_at, now() + interval '6 hours')
+WHERE id = ANY(@ids::uuid[]) AND tenant_id = @tenant_id AND user_id = @user_id AND expires_at > now();

@@ -1,7 +1,9 @@
 import { Button } from '@/components/ui/button'
 import { EditorSidebarSection } from './EditorSidebarSection'
+import { EditorSidebarEmpty, type ProjectSetup } from './EditorSidebarEmpty'
 import { useQAFindingIgnore } from '../hooks/use-qa-finding-ignore'
 import { activeIssues, findingDotClass, severityLabel, severityTextClass, type QaFinding } from '../lib/qa-findings'
+import { formatDate } from '@/lib/datetime-format'
 
 interface Props {
   issues: QaFinding[]
@@ -12,6 +14,7 @@ interface Props {
   onOpenChange: (open: boolean) => void
   /** Receives the segment's fresh finding list after ignore / un-ignore. */
   onRefresh?: (translationId: number, issues: QaFinding[]) => void
+  setup?: ProjectSetup
 }
 
 /**
@@ -25,7 +28,7 @@ interface Props {
  * run on autosave, or a confirm. The section does
  * not run QA itself.
  */
-export default function QAFindingsSection({ issues, translationId, open, onOpenChange, onRefresh }: Props) {
+export default function QAFindingsSection({ issues, translationId, open, onOpenChange, onRefresh, setup }: Props) {
   // Ignored findings stay listed — a reviewer has to see what was suppressed to
   // un-ignore it — but the header counts them apart from the open ones, so the
   // number here matches the toolbar's `QA (N)`.
@@ -46,9 +49,7 @@ export default function QAFindingsSection({ issues, translationId, open, onOpenC
       bodyClassName="space-y-0.5"
     >
       {issues.length === 0 && (
-        <p className="text-[10px] text-gray-400 px-1">
-          {translationId ? 'No issues' : 'Select a segment'}
-        </p>
+        <EditorSidebarEmpty setup={setup} resource="qa_profile" idle={!translationId} message="No issues" />
       )}
       {issues.map(issue => (
         <QAFindingRow key={issue.check_type} issue={issue} onRefresh={onRefresh} />
@@ -81,7 +82,7 @@ function QAFindingRow({ issue, onRefresh }: { issue: QaFinding; onRefresh?: Prop
         {issue.ignored && (
           <p className="text-[10px] text-gray-400 dark:text-gray-500" data-testid="qa-finding-ignored-meta">
             Ignored{issue.ignored_by_name ? ` by ${issue.ignored_by_name}` : ''}
-            {issue.ignored_at ? ` on ${new Date(issue.ignored_at).toLocaleDateString()}` : ''}
+            {issue.ignored_at ? ` on ${formatDate(issue.ignored_at)}` : ''}
           </p>
         )}
       </div>

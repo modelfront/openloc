@@ -29,7 +29,7 @@ func TestIntegrationMCPConfigQARegexRules(t *testing.T) {
 	}
 
 	var p cfgQARegexOut
-	if isErr, text := callTool(t, c.asManager, "openloc_create_qa_profile", map[string]any{
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_qa_profile", map[string]any{
 		"name": "Cfg regex", "rules": []map[string]any{regex("first", `\d (kg|cm)`), regex("second", `\d %`)},
 	}, &p); isErr {
 		t.Fatalf("create_qa_profile: %s", text)
@@ -37,14 +37,14 @@ func TestIntegrationMCPConfigQARegexRules(t *testing.T) {
 	if len(p.Rules) != 2 || p.Rules[0].RuleID == 0 || p.Rules[0].CheckType != "regex" {
 		t.Fatalf("two regex rules with ids expected: %+v", p.Rules)
 	}
-	cfgMustRefuse(t, c.asManager, "openloc_create_qa_profile", map[string]any{
+	cfgMustRefuse(t, c.asManager(t), "openloc_create_qa_profile", map[string]any{
 		"name": "Cfg bad regex", "rules": []map[string]any{regex("x", `\d (kg`)},
 	}, "rule 1: pattern: missing closing )")
 
 	edit := regex("edited message", `\d (kg|cm|mm)`)
 	edit["rule_id"] = p.Rules[0].RuleID
 	upsert := map[string]any{"qa_profile_id": p.QAProfileID, "rules": []map[string]any{edit, regex("third", `\d h`)}}
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_upsert_qa_rules", upsert, &p); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_upsert_qa_rules", upsert, &p); isErr {
 		t.Fatalf("upsert_qa_rules: %s", text)
 	}
 	rules, err := c.q.ListQARules(ctx, p.QAProfileID)
@@ -56,12 +56,12 @@ func TestIntegrationMCPConfigQARegexRules(t *testing.T) {
 	}
 
 	c.refresh(t)
-	cfgMustNotFind(t, c.asOwnerB, "openloc_delete_qa_rule", map[string]any{"qa_profile_id": p.QAProfileID, "rule_id": rules[1].ID})
-	cfgPreviewOnly(t, c.asManager, "openloc_delete_qa_rule", map[string]any{"qa_profile_id": p.QAProfileID, "rule_id": rules[1].ID})
+	cfgMustNotFind(t, c.asOwnerB(t), "openloc_delete_qa_rule", map[string]any{"qa_profile_id": p.QAProfileID, "rule_id": rules[1].ID})
+	cfgPreviewOnly(t, c.asManager(t), "openloc_delete_qa_rule", map[string]any{"qa_profile_id": p.QAProfileID, "rule_id": rules[1].ID})
 	if after, _ := c.q.ListQARules(ctx, p.QAProfileID); len(after) != 3 {
 		t.Fatalf("the delete preview deleted a rule")
 	}
-	if isErr, text := confirmedCall(t, c.asManager, "openloc_delete_qa_rule", map[string]any{"qa_profile_id": p.QAProfileID, "rule_id": rules[1].ID}, &p); isErr {
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_delete_qa_rule", map[string]any{"qa_profile_id": p.QAProfileID, "rule_id": rules[1].ID}, &p); isErr {
 		t.Fatalf("delete_qa_rule: %s", text)
 	}
 	if len(p.Rules) != 2 {

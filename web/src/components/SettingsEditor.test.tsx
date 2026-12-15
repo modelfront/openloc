@@ -11,7 +11,10 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { SettingsEditor, type SettingsValues } from './SettingsEditor'
+import { AttentionProvider } from '@/hooks/useAttention'
+import { mtRouterPickerHref } from '@/lib/mt-router-picker'
 import { makeFilterProfile } from '@/test/fixtures/filter-profile'
+import { orgBands } from '@/test/fixtures/analysis'
 
 // Render Combobox as a native <select> in tests so selectOptions() keeps working.
 // Pinned actions become sibling buttons (a real <option> would make them look
@@ -117,9 +120,13 @@ vi.mock('./project/TMAssignmentSection', () => ({
 }))
 
 // Mock API calls
-vi.mock('../api', () => ({
+vi.mock('../api', async () => {
+  const { orgBands } = await import('@/test/fixtures/analysis')
+  return {
   listTMLanguagePairs: vi.fn().mockResolvedValue([]),
-  getTMProfile: vi.fn().mockResolvedValue({ id: 7, name: 'Acme', usage_count: 0, fuzzy_threshold: 0.5, sublanguage_penalty_pct: 1, near_exact_penalty_pct: 1, tm_assignments: [] }),
+  // The Analysis card shows the organization's bands.
+  getOrgSettings: vi.fn().mockResolvedValue({ analysis_bands: orgBands() }),
+  getTMProfile: vi.fn().mockResolvedValue({ id: 7, name: 'Acme', usage_count: 0, fuzzy_threshold: 0.5, sublanguage_penalty_pct: 1, near_exact_penalty_pct: 1, reverse_penalty_pct: 5, tm_assignments: [] }),
   createTMProfile: vi.fn().mockResolvedValue({ id: 8 }),
   updateTMProfile: vi.fn().mockResolvedValue({}),
   ApiError: class ApiError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status } },
@@ -140,7 +147,9 @@ vi.mock('../api', () => ({
     filterProfile(201, 'Default', 'xlsx', 'builtin:xlsx-default@1'),
     filterProfile(202, 'Product sheet', 'xlsx', undefined, true),
   ])),
-}))
+  }
+})
+
 
 const filterProfile = (id: number, name: string, format: string, builtinKey?: string, orgDefault = false) =>
   makeFilterProfile(id, format, name, builtinKey, { org_default: orgDefault })
@@ -186,6 +195,7 @@ vi.mock('@/components/ui/tooltip', async () => {
     TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactElement }) => render ? cloneElement(render, {}, children) : children,
     TooltipContent: ({ children }: { children?: ReactNode }) => children,
     TooltipProvider: ({ children }: { children?: ReactNode }) => children,
+    Hint: ({ children }: { children?: ReactNode }) => children,
   }
 })
 
@@ -193,9 +203,12 @@ const baseValues: SettingsValues = {
   fuzzyThreshold: 0.75,
   sublanguagePenaltyPct: 1,
   nearExactPenaltyPct: 1,
+  reversePenaltyPct: 5,
   tmLookupOrder: 'match_percent',
   mtOnUpload: false,
   tmOnUpload: false,
+  tmSaveAutoApproved: false,
+  analysisBands: null,
   autoComplete: true,
   filterProfileIds: {},
   linguistTerms: 'pending',
@@ -246,6 +259,24 @@ function renderEditor(overrides: Partial<Parameters<typeof SettingsEditor>[0]> =
 describe('SettingsEditor', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
+  it("create mode: a template's own analysis bands replace the form's when it is picked", async () => {
+    const tree = (values: SettingsValues) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <SettingsEditor values={values} tmCollections={[]} mtRouters={[]} termBases={[]} qaProfiles={qaProfiles} mode="create" onChange={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(tree(baseValues))
+    expect(screen.getByTestId('analysis-bands-follow-org')).toBeChecked()
+    // The template prefill hands the editor new values.
+    rerender(tree({ ...baseValues, analysisBands: orgBands({ fuzzy: [{ min: 90, weight_pct: 30 }, { min: 60, weight_pct: 70 }] }) }))
+    await waitFor(() => expect(screen.getByTestId('analysis-bands-follow-org')).not.toBeChecked())
+    expect(screen.getByTestId('analysis-bands-start-0')).toHaveValue(90)
+    expect(screen.getByTestId('analysis-bands-start-1')).toHaveValue(60)
+    expect(screen.getByTestId('analysis-bands-weight-1')).toHaveValue(70)
+  })
+
   it('puts each pre-translation switch in the card it controls', () => {
     renderEditor()
     const tmCard = screen.getByTestId('tm-section')
@@ -263,7 +294,7 @@ describe('SettingsEditor', () => {
   describe('Filter profiles', () => {
     const jsonPicker = () => screen.getByTestId('filter-profile-select-json_i18n')
     const toggle = () => screen.getByTestId('filter-profiles-toggle')
-    // The rows sit behind the "Filter profiles" toggle, closed at first.
+    // The rows sit behind the "File import settings" toggle, closed at first.
     const openFilters = () => userEvent.click(toggle())
 
     it('starts closed, with a summary of the formats that have a pick', async () => {
@@ -285,8 +316,8 @@ describe('SettingsEditor', () => {
       vi.mocked(api.listFilterProfiles).mockRejectedValueOnce(new Error('server unavailable'))
       renderEditor()
       const section = await screen.findByTestId('file-configurations-section')
-      await waitFor(() => expect(section).toHaveTextContent("Couldn't load the filter profiles: server unavailable"))
-      expect(screen.getByTestId('filter-profiles-heading')).toHaveTextContent('Filter profiles')
+      await waitFor(() => expect(section).toHaveTextContent("Couldn't load the file configurations: server unavailable"))
+      expect(screen.getByTestId('filter-profiles-heading')).toHaveTextContent('File import settings')
       expect(screen.queryByTestId('filter-profiles-toggle')).toBeNull()
       expect(screen.queryByTestId('filter-profile-select-json_i18n')).toBeNull()
       expect(section).not.toHaveTextContent('All Default')
@@ -300,6 +331,15 @@ describe('SettingsEditor', () => {
       const options = [...xlsxPicker().querySelectorAll('option[value]:not([hidden])')]
       expect(options.map(o => o.textContent)).toEqual(['Default (built-in)', 'Product sheet'])
       expect(options.map(o => o.getAttribute('data-chip'))).toEqual([null, 'Org default'])
+    })
+
+    it('says under the rows that other file types need no configuration, with a link to the supported formats', async () => {
+      renderEditor()
+      expect(screen.queryByTestId('other-file-types-note')).not.toBeInTheDocument()
+      await openFilters()
+      const note = screen.getByTestId('other-file-types-note')
+      expect(note).toHaveTextContent('Other file types, such as Word and PowerPoint, need no configuration.')
+      expect(within(note).getByRole('link', { name: /Supported file formats/ })).toHaveAttribute('href', '/docs/reference/file-formats')
     })
 
     it('shows the Default until a profile is picked, then the pick', async () => {
@@ -448,7 +488,7 @@ describe('SettingsEditor', () => {
       expect(mtSwitch()).toBeDisabled()
       await userEvent.click(mtSwitch())
       expect(onUpdateScalars).not.toHaveBeenCalled()
-      expect(screen.getByTestId('settings-mt-locked')).toHaveTextContent('Always on with Raw MT.')
+      expect(screen.getByTestId('settings-mt-locked')).toHaveTextContent('Always on with Raw MT/AI.')
       expect(screen.queryByTestId('settings-mt-router-required')).not.toBeInTheDocument()
     })
 
@@ -516,6 +556,16 @@ describe('SettingsEditor', () => {
       await user.selectOptions(orderSelect(), 'match_percent')
       expect(orderSelect()).toHaveValue('match_percent')
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ tmLookupOrder: 'match_percent' }))
+    })
+
+    it('"From scratch": a reversed TM penalty reaches the draft and keeps the other penalties', async () => {
+      const user = userEvent.setup()
+      const onChange = vi.fn()
+      renderEditor({ mode: 'create', values: { ...baseValues, nearExactPenaltyPct: 3, tmOnUpload: true }, onChange, onUpdateScalars: undefined })
+      await user.selectOptions(screen.getByTestId('tm-profile-select'), 'custom')
+
+      fireEvent.change(screen.getByLabelText('Reversed TM penalty'), { target: { value: '8' } })
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ reversePenaltyPct: 8, nearExactPenaltyPct: 3 }))
     })
 
     it('a prefilled TM list counts as an answer (a template brings its own)', () => {
@@ -620,6 +670,16 @@ describe('SettingsEditor', () => {
     expect(onUpdateScalars).toHaveBeenCalledWith({ mt_on_upload: true })
   })
 
+  it('Save to TM switch saves tm_save_auto_approved on its own', async () => {
+    const user = userEvent.setup()
+    const { onUpdateScalars } = renderEditor()
+
+    const box = screen.getByRole('checkbox', { name: /save to tm.*approved by ai/i })
+    expect(box).not.toBeChecked()
+    await user.click(box)
+    expect(onUpdateScalars).toHaveBeenCalledWith({ tm_save_auto_approved: true })
+  })
+
   it('TM-on-upload checkbox toggles independently of MT-on-upload', async () => {
     const user = userEvent.setup()
     const { onUpdateScalars } = renderEditor()
@@ -661,11 +721,38 @@ describe('SettingsEditor', () => {
     expect(screen.queryByRole('checkbox', { name: /predict on upload/i })).toBeNull()
   })
 
+  // The Workflow tabs' router link opens this page with the attention key; the
+  // card claims it when it renders, however late.
+  it('a link to the MT router picker rings the Machine translation card and focuses the router select', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[mtRouterPickerHref('/projects/1/settings')]}>
+          <AttentionProvider>
+            <SettingsEditor
+              mode="edit"
+              values={baseValues}
+              tmCollections={[]}
+              mtRouters={[{ id: 1, name: 'Default MT router', ...coversAll }]}
+              termBases={[]}
+              qaProfiles={qaProfiles}
+              onUpdateScalars={vi.fn().mockResolvedValue(undefined)}
+              onSaveTMAssignments={vi.fn().mockResolvedValue(undefined)}
+              onSaveTermAssignments={vi.fn().mockResolvedValue(undefined)}
+            />
+          </AttentionProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('mt-section').dataset.attention).toBe('')
+    expect(screen.getByTestId('mt-router-select')).toHaveFocus()
+  })
+
   it('links each picked asset to where it lives, in a new tab', async () => {
     renderEditor({ values: { ...baseValues, qaProfileId: 2, mtRouterId: 1, segmentationProfileId: 2 } })
     const opens = (testId: string) => screen.getByTestId(testId)
     expect(opens('mt-router-open')).toHaveAttribute('href', '/mt?attention=mt-router-1')
-    expect(opens('qa-profile-open')).toHaveAttribute('href', '/quality?attention=qa-profile-2')
+    expect(opens('qa-profile-open')).toHaveAttribute('href', '/quality/2')
     expect(await screen.findByTestId('segmentation-profile-open')).toHaveAttribute('href', '/file-configurations/segmentation-profiles/2')
     // Icons only: the label is the tooltip and the accessible name.
     for (const [id, label] of [['mt-router-open', 'Open MT router'], ['qa-profile-open', 'Open QA profile'], ['segmentation-profile-open', 'Open segmentation profile']]) {
@@ -946,12 +1033,18 @@ describe('SettingsEditor', () => {
     fireEvent.change(nearExact, { target: { value: '0' } })
     fireEvent.blur(nearExact)
     expect(onUpdateScalars).toHaveBeenCalledWith({ near_exact_penalty_pct: 0 })
+
+    const reverse = screen.getByRole('spinbutton', { name: /reversed tm penalty/i })
+    fireEvent.change(reverse, { target: { value: '20' } })
+    fireEvent.blur(reverse)
+    expect(onUpdateScalars).toHaveBeenCalledWith({ reverse_penalty_pct: 20 })
   })
 
   it('shows the stored penalties', () => {
-    renderEditor({ values: { ...baseValues, sublanguagePenaltyPct: 7, nearExactPenaltyPct: 3 } })
+    renderEditor({ values: { ...baseValues, sublanguagePenaltyPct: 7, nearExactPenaltyPct: 3, reversePenaltyPct: 11 } })
     expect(screen.getByRole('spinbutton', { name: /language-variant mismatch penalty/i })).toHaveValue(7)
     expect(screen.getByRole('spinbutton', { name: /near-exact penalty/i })).toHaveValue(3)
+    expect(screen.getByRole('spinbutton', { name: /reversed tm penalty/i })).toHaveValue(11)
   })
 
   // 0 is a meaningful setting ("these locales are equivalent"), so it must

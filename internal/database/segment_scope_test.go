@@ -30,6 +30,7 @@ var segmentScopeExempt = map[string]string{
 	"GetTranslationInFileTenant":      "one translation by id",
 	"GetTranslationConflictDetails":   "one translation by id",
 	"GetTranslationFileID":            "one translation by id",
+	"AnyProjectArchived":              "the projects of translations by id",
 	"DeleteJobLanguageSegments":       "deletes one language's rows by target_language",
 	"DeleteLanguageSegments":          "language rows by id",
 	"SnapshotHistoryCounts":           "one translation's own segment",

@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationVendorOrgRoleRules: a vendor org has admins, project
@@ -15,7 +17,7 @@ import (
 func TestIntegrationVendorOrgRoleRules(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	vendor := testutil.SeedVendorTenant(t, q, client.ID, "Vendor Co")
 	admin := testutil.SeedUserWithRole(t, q, vendor.ID, "admin@vendor.test", "pw", auth.RoleAdmin)
@@ -37,18 +39,24 @@ func TestIntegrationVendorOrgRoleRules(t *testing.T) {
 		return m.Role
 	}
 
-	// The only admin can't be demoted or removed. The caller's token claims
-	// admin, but the membership count is what the guard reads.
-	setRole(pm.ID, admin.ID, auth.RoleLinguist, http.StatusConflict)
-	rec := testutil.DoRequestWithRole(t, router, "DELETE", fmt.Sprintf("/api/members/%d", admin.ID), nil, pm.ID, vendor.ID, auth.RoleAdmin)
-	testutil.AssertStatus(t, rec, http.StatusConflict)
+	// The only admin can't be demoted or removed. The caller states admin and
+	// has no membership of its own to check (a platform operator), so the
+	// membership count is what refuses it.
+	stated := auth.MemberActor{TenantID: vendor.ID, UserID: pm.ID + 100000, Role: auth.RoleAdmin, NoOwnMembership: true}
+	var rule auth.MemberRuleError
+	if _, err := auth.ChangeMemberRole(testutil.Ctx(), pool, stated, admin.ID, auth.RoleLinguist); !errors.As(err, &rule) || rule.Status != http.StatusConflict {
+		t.Fatalf("demote the last admin: %v, want 409", err)
+	}
+	if err := auth.RemoveMember(testutil.Ctx(), pool, stated, admin.ID); !errors.As(err, &rule) || rule.Status != http.StatusConflict {
+		t.Fatalf("remove the last admin: %v, want 409", err)
+	}
 	if roleOf(admin.ID) != auth.RoleAdmin {
 		t.Fatal("a refused change touched the last admin")
 	}
 
 	// Owner is refused in a vendor org, even for a caller whose token says owner.
 	setRole(admin.ID, pm.ID, auth.RoleOwner, http.StatusBadRequest)
-	rec = testutil.DoRequestWithRole(t, router, "PUT", fmt.Sprintf("/api/members/%d/role", pm.ID),
+	rec := testutil.DoRequestWithRole(t, router, "PUT", fmt.Sprintf("/api/members/%d/role", pm.ID),
 		map[string]string{"role": auth.RoleOwner}, admin.ID, vendor.ID, auth.RoleOwner)
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 	if roleOf(pm.ID) != auth.RoleProjectManager {
@@ -82,7 +90,7 @@ func TestIntegrationVendorOrgRoleRules(t *testing.T) {
 func TestIntegrationVendorOrgDevSetRole(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	client := testutil.SeedTenant(t, q, "Client Corp")
 	vendor := testutil.SeedVendorTenant(t, q, client.ID, "Vendor Co")
 	admin := testutil.SeedUserWithRole(t, q, vendor.ID, "admin@vendor.test", "pw", auth.RoleAdmin)

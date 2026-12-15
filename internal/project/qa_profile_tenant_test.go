@@ -6,6 +6,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // PATCH /settings verifies qa_profile_id in the caller's tenant: a project
@@ -13,7 +14,7 @@ import (
 func TestIntegrationUpdateSettingsRefusesForeignQAProfile(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	ctx := testutil.Ctx()
 
 	tenantA := testutil.SeedTenant(t, q, "QAOwnerA")

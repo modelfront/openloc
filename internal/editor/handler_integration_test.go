@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/editor"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type fixture struct {
@@ -33,7 +34,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &fixture{pool: pool, q: q, router: testutil.NewTestRouter(pool), trs: map[int64]db.Translation{}}
+	f := &fixture{pool: pool, q: q, router: apptest.NewTestRouter(pool), trs: map[int64]db.Translation{}}
 	f.userID, f.tenantID = testutil.RegisterUser(t, q, "editor-idx")
 	f.project = testutil.SeedProject(t, q, f.tenantID, "Editor", "en", []string{"de"})
 	file := testutil.SeedFile(t, q, f.project.ID, "a.xml", db.FileFormatDocx)
@@ -76,6 +77,9 @@ func getData[T any](t *testing.T, f *fixture, path string) T {
 
 func TestIntegrationEditor_IndexDescribesEverySegmentWithoutText(t *testing.T) {
 	f := newFixture(t)
+	f.exec(t, `UPDATE segments SET notes = ARRAY['A developer note'] WHERE id = $1`, f.segs[3].ID)
+	// A note about the whole file is no note of the string's own.
+	f.exec(t, `UPDATE segments SET file_notes = ARRAY['About the whole file'] WHERE id = $1`, f.segs[1].ID)
 	idx := getData[editor.Index](t, f, "index")
 
 	var wantIDs []int64
@@ -96,6 +100,9 @@ func TestIntegrationEditor_IndexDescribesEverySegmentWithoutText(t *testing.T) {
 	}
 	if !idx.Locked[4] || idx.QENoteHeads[4] != "a long" {
 		t.Errorf("last segment: locked %v qe %q", idx.Locked[4], idx.QENoteHeads[4])
+	}
+	if want := []bool{false, false, false, true, false}; !slices.Equal(idx.HasNotes, want) {
+		t.Errorf("has notes = %v, want %v", idx.HasNotes, want)
 	}
 	if want := []int8{1, 0, 2, 0, 0}; !slices.Equal(idx.Repetition, want) {
 		t.Errorf("repetition = %v, want %v", idx.Repetition, want)
@@ -181,6 +188,8 @@ func TestIntegrationEditor_SearchMatchesLikeTheFilterBar(t *testing.T) {
 	}{
 		{"q=dry", ids(1, 4)},
 		{"q=%20dry%20", ids(1, 4)},
+		// A search of spaces alone is searched as typed: a space is something to find.
+		{"q=%20&target=0", ids(1)},
 		{"q=Dry&case=1", ids(4)},
 		{"q=dry&target=0", ids(1, 4)},
 		{"q=trocken&source=0", ids(1, 4)},
@@ -238,7 +247,7 @@ func TestIntegrationEditor_RoutesAreScopedToTheJob(t *testing.T) {
 		t.Errorf("another file's segment came back: %+v", rows)
 	}
 
-	for _, path := range []string{"index", fmt.Sprintf("rows?segment_ids=%d", f.segs[0].ID), "search?q=dry", "refs", "word?word=Hallo"} {
+	for _, path := range []string{"index", fmt.Sprintf("rows?segment_ids=%d", f.segs[0].ID), "search?q=dry", "refs", "word?word=Hallo", "edits"} {
 		p := fmt.Sprintf("/api/jobs/%d/editor/%s", f.job.ID, path)
 		if rec := testutil.DoRequest(t, f.router, http.MethodGet, p, nil, otherUser, otherTenant); rec.Code != http.StatusNotFound {
 			t.Errorf("another organization: GET %s = %d, want 404", path, rec.Code)

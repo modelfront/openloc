@@ -61,7 +61,7 @@ export function EditorSidebarFuzzySection({ editorId, segmentId, sourceText, fil
             onClick={() => {
               if (!stale) onInsertMatch({ kind: 'tm', match: { target_text: m.target_text, target_rich_text: m.target_rich_text } })
             }}
-            title={stale ? 'Loading matches for this segment…' : 'Click to insert'}
+            tooltip={stale ? 'Loading matches for this segment…' : 'Click to insert'}
           >
             <span className="flex items-center gap-1.5 mb-0.5 min-w-0">
               <span className="text-[10px] font-bold" data-testid="internal-match-percent">{m.percent}%</span>

@@ -48,7 +48,7 @@ func (b *directBackend) profileSummary(ctx context.Context, id int64) (TMProfile
 	return TMProfileSummary{
 		TMProfileID: row.ID, Name: row.Name, Description: row.Description,
 		FuzzyThreshold: row.FuzzyThreshold, SublanguagePenaltyPct: row.SublanguagePenaltyPct,
-		NearExactPenaltyPct: row.NearExactPenaltyPct, TMs: tms, UsageCount: row.UsageCount,
+		NearExactPenaltyPct: row.NearExactPenaltyPct, ReversePenaltyPct: row.ReversePenaltyPct, TMs: tms, UsageCount: row.UsageCount,
 	}, nil
 }
 
@@ -67,7 +67,7 @@ func (b *directBackend) ListTMProfiles(ctx context.Context, _ ListTMProfilesIn) 
 		out = append(out, TMProfileSummary{
 			TMProfileID: r.ID, Name: r.Name, Description: r.Description,
 			FuzzyThreshold: r.FuzzyThreshold, SublanguagePenaltyPct: r.SublanguagePenaltyPct,
-			NearExactPenaltyPct: r.NearExactPenaltyPct, TMs: tms, UsageCount: r.UsageCount,
+			NearExactPenaltyPct: r.NearExactPenaltyPct, ReversePenaltyPct: r.ReversePenaltyPct, TMs: tms, UsageCount: r.UsageCount,
 		})
 	}
 	return TMProfileList{Profiles: out, Count: len(out)}, nil
@@ -101,7 +101,7 @@ func (b *directBackend) CreateTMProfile(ctx context.Context, in CreateTMProfileI
 	err := b.inResourceTx(ctx, "creating a TM profile", true, func(q db.Querier) error {
 		tp, err := tmprofile.Create(ctx, q, tenantID, &userID, in.Name, in.Description, tmprofile.Scoring{
 			FuzzyThreshold: in.FuzzyThreshold, SublanguagePenaltyPct: in.SublanguagePenaltyPct,
-			NearExactPenaltyPct: in.NearExactPenaltyPct,
+			NearExactPenaltyPct: in.NearExactPenaltyPct, ReversePenaltyPct: in.ReversePenaltyPct,
 		}, toAssignmentInputs(in.TMs))
 		id = tp.ID
 		return err
@@ -119,7 +119,7 @@ func (b *directBackend) applyProfileUpdate(ctx context.Context, existing db.TmPr
 		Name: in.Name, Description: in.Description,
 		Scoring: tmprofile.Scoring{
 			FuzzyThreshold: in.FuzzyThreshold, SublanguagePenaltyPct: in.SublanguagePenaltyPct,
-			NearExactPenaltyPct: in.NearExactPenaltyPct,
+			NearExactPenaltyPct: in.NearExactPenaltyPct, ReversePenaltyPct: in.ReversePenaltyPct,
 		},
 	}
 	if in.TMs != nil {
@@ -155,6 +155,9 @@ func (b *directBackend) PreviewUpdateTMProfile(ctx context.Context, in UpdateTMP
 	}
 	if in.NearExactPenaltyPct != nil {
 		changes = append(changes, fmt.Sprintf("near-exact penalty → %d%%", *in.NearExactPenaltyPct))
+	}
+	if in.ReversePenaltyPct != nil {
+		changes = append(changes, fmt.Sprintf("reversed TM penalty → %d%%", *in.ReversePenaltyPct))
 	}
 	if in.TMs != nil {
 		changes = append(changes, fmt.Sprintf("TM list → %d TM(s)", len(*in.TMs)))

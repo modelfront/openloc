@@ -1,7 +1,7 @@
 // Provider MT engines.
 //
 // An engine is a CONFIGURATION, not a projection of a key: it names a key from
-// AI settings and carries the request options that key's provider supports. So
+// Integrations and carries the request options that key's provider supports. So
 // one DeepL account backs as many engines as you have ways of using it — formal
 // and informal, glossary and none — and a router sends each language to the one
 // it should use.
@@ -42,6 +42,7 @@ import { cn } from '@/lib/utils'
 import { ModelSettingsPanel } from '../ai/model-preset-ui'
 import { ProviderModelChip } from '../ai/ProviderModelChip'
 import { EngineUnusableChip } from '../ai/ai-engine-chips'
+import { engineTokens, vendorName } from '../ai/vendor-catalog'
 import { TextLink } from '@/components/ui/text-link'
 
 export function MTProviderEnginesSection({ canWrite }: { canWrite: boolean }) {
@@ -72,7 +73,7 @@ export function MTProviderEnginesSection({ canWrite }: { canWrite: boolean }) {
   // flattened so the form looks one up by id without walking vendors again.
   const keys = (catalog ?? []).flatMap(c =>
     (vendors ?? []).filter(v => v.provider === c.engine_type).flatMap(v =>
-      v.tokens.map(t => ({ id: t.id, name: t.name, engineType: c.engine_type })),
+      engineTokens(v).map(t => ({ id: t.id, name: t.name, engineType: c.engine_type })),
     ),
   )
 
@@ -97,7 +98,7 @@ export function MTProviderEnginesSection({ canWrite }: { canWrite: boolean }) {
         title="MT"
         info={
           <SectionInfo label="About MT engines">
-            Machine translation from a provider. An engine uses one key from AI settings and
+            Machine translation from a provider. An engine uses one key from Integrations and
             the options that provider supports, so the same account can back several engines
             that translate differently. The switch turns one off without deleting it.
           </SectionInfo>
@@ -113,8 +114,8 @@ export function MTProviderEnginesSection({ canWrite }: { canWrite: boolean }) {
       {/* Keys live on the other page, so say where — the Provider field here
           offers nothing until one exists. */}
       <p className="mb-3 text-sm text-muted-foreground" data-testid="mt-engines-hint">
-        Add provider keys in{' '}
-        <TextLink to="/ai-settings">AI settings</TextLink>.
+        Add provider keys under{' '}
+        <TextLink to="/integrations">Integrations</TextLink>.
       </p>
 
       {isLoading ? (
@@ -189,7 +190,7 @@ function EngineRow({ engine, canWrite, onEdit, onDelete }: {
       data-testid={`mt-engine-row-${engine.id}`}
     >
       {/* Its own testid, because the row's text is ambiguous: the provider chip
-          repeats the name a LibreTranslate engine already carries. */}
+          repeats the name an engine called after its provider already carries. */}
       <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid={`mt-engine-open-${engine.id}`}>
         <span className="truncate font-medium text-gray-900 dark:text-gray-100">{engine.name}</span>
         {/* Which provider this engine calls. Its own name is free text and need
@@ -205,7 +206,7 @@ function EngineRow({ engine, canWrite, onEdit, onDelete }: {
         <DeleteButton
           className="shrink-0"
           aria-label="Delete"
-          title="Delete"
+          tooltip="Delete"
           onClick={e => { e.stopPropagation(); onDelete() }}
         />
       )}
@@ -248,8 +249,8 @@ function EngineForm({ initial, keys, catalog, onSubmit, onCancel, saving }: {
   // A type this deployment supplies needs no key, so asking for one would be a
   // control with exactly one right answer: none.
   const needsKey = entry?.needs_token ?? true
-  // An engine whose type this build cannot construct by hand — the deployment's
-  // LibreTranslate or mock — has no catalog entry, so the Provider picker would
+  // An engine whose type the catalogue does not offer (a stored row of a type
+  // this server has no integration for) has no entry, so the Provider picker would
   // show it as blank and retyping it would be a trap (it has no key, and the
   // endpoint it needs is not a field here). Everything else about it is
   // editable, including its name, its switch and its deletion.
@@ -288,7 +289,7 @@ function EngineForm({ initial, keys, catalog, onSubmit, onCancel, saving }: {
                 setValue('settings', {})
               }}
               options={uncataloged
-                ? [{ value: engineType, label: engineType }]
+                ? [{ value: engineType, label: vendorName(engineType) }]
                 : catalog.map(c => ({ value: c.engine_type, label: c.name }))}
               placeholder="Choose a provider"
               disabled={uncataloged}
@@ -312,7 +313,7 @@ function EngineForm({ initial, keys, catalog, onSubmit, onCancel, saving }: {
           {/* An empty picker otherwise reads as a broken control rather than
               "you have not added a key for this provider". */}
           {needsKey && keysForType.length === 0 && (
-            <p className="mt-1 text-xs text-muted-foreground">No key for this provider yet — add one in AI settings.</p>
+            <p className="mt-1 text-xs text-muted-foreground">No key for this provider yet — add one under Integrations.</p>
           )}
         </FormField>
       </div>
@@ -327,7 +328,6 @@ function EngineForm({ initial, keys, catalog, onSubmit, onCancel, saving }: {
             value={(field.value ?? {}) as MTEngineSettings}
             onChange={field.onChange}
             title={`${catalog.find(c => c.engine_type === engineType)?.name ?? ''} options`}
-            columns={2}
           />
         )} />
       )}

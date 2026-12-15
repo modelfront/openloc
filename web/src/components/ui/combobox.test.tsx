@@ -13,7 +13,7 @@ import { Combobox, MultiCombobox, createAction, type ComboboxOption } from './co
 const options: ComboboxOption[] = [
   { value: 'deepl', label: 'DeepL' },
   { value: 'google', label: 'Google Translate' },
-  { value: 'libre', label: 'LibreTranslate' },
+  { value: 'mock', label: 'Mock' },
 ]
 
 // jsdom reports 0 for every layout measurement. This gives the measuring row
@@ -125,8 +125,8 @@ describe('Combobox single select', () => {
     const onChange = vi.fn()
     render(<Combobox value="deepl" onChange={onChange} options={options} searchable={false} data-testid="e" />)
     await user.click(screen.getByTestId('e'))
-    await user.click(screen.getByRole('option', { name: /LibreTranslate/ }))
-    expect(onChange).toHaveBeenCalledWith('libre')
+    await user.click(screen.getByRole('option', { name: /Mock/ }))
+    expect(onChange).toHaveBeenCalledWith('mock')
   })
 
   it('filters on label and on keywords', async () => {
@@ -205,11 +205,11 @@ describe('Combobox single select', () => {
 
   it('pins the selected row above the rest', async () => {
     const user = userEvent.setup()
-    render(<Combobox value="libre" onChange={() => {}} options={options} data-testid="e" />)
+    render(<Combobox value="mock" onChange={() => {}} options={options} data-testid="e" />)
     await user.click(screen.getByTestId('e'))
 
-    // LibreTranslate is last in `options` but selected, so it leads the list.
-    expect(after(screen.getByTestId('e-option-libre'), screen.getByTestId('e-option-deepl'))).toBe(true)
+    // Mock is last in `options` but selected, so it leads the list.
+    expect(after(screen.getByTestId('e-option-mock'), screen.getByTestId('e-option-deepl'))).toBe(true)
   })
 })
 
@@ -239,6 +239,41 @@ describe('Combobox chips', () => {
     const trigger = screen.getByTestId('b')
     expect(trigger).toHaveTextContent('Default AI MT engine')
     expect(trigger).toHaveTextContent('gpt-4o')
+  })
+
+  it('shows triggerChip in the trigger, and the full chip in the list', async () => {
+    const user = userEvent.setup()
+    const opts: ComboboxOption[] = [{ value: 'ai', label: 'General', chip: 'logos and 3 languages', triggerChip: '3 languages' }]
+    render(<Combobox value="ai" onChange={() => {}} options={opts} data-testid="t" />)
+    const trigger = screen.getByTestId('t')
+    expect(trigger).toHaveTextContent('3 languages')
+    expect(trigger).not.toHaveTextContent('logos')
+    await user.click(trigger)
+    expect(screen.getByTestId('t-option-ai')).toHaveTextContent('logos and 3 languages')
+  })
+
+  it('shows a description as a second line in its row, and not in the closed field', async () => {
+    const user = userEvent.setup()
+    const people: ComboboxOption[] = [
+      { value: 'lina', label: 'Lina', chip: 'Linguist', description: 'en→de match · no active jobs' },
+      { value: 'vera', label: 'Vera', chip: 'Admin' },
+    ]
+    render(<Combobox value="lina" onChange={() => {}} options={people} data-testid="p" />)
+    const trigger = screen.getByTestId('p')
+    expect(trigger).toHaveTextContent('Lina')
+    expect(trigger).not.toHaveTextContent('active jobs')
+
+    await user.click(trigger)
+    const row = screen.getByTestId('p-option-lina')
+    const lines = row.querySelector('[data-slot="combobox-two-lines"]')
+    expect(lines).toHaveTextContent('Lina')
+    expect(lines).toHaveTextContent('en→de match · no active jobs')
+    // The chip stays right of both lines, not inside them.
+    const chip = row.querySelector('[data-slot="combobox-chip"]')
+    expect(chip).toHaveTextContent('Linguist')
+    expect(lines!.contains(chip)).toBe(false)
+    // A row with no description keeps its single line.
+    expect(screen.getByTestId('p-option-vera').querySelector('[data-slot="combobox-two-lines"]')).toBeNull()
   })
 
   it('renders nothing extra when the selected option has no chip', () => {
@@ -395,12 +430,24 @@ describe('MultiCombobox', () => {
       stubSize('offsetWidth', 30),
     ]
     try {
-      render(<MultiHarness initial={['deepl', 'google', 'libre']} />)
+      render(<MultiHarness initial={['deepl', 'google', 'mock']} />)
       const trigger = screen.getByTestId('e')
       expect(trigger.querySelector('[data-slot="combobox-overflow"]')).toHaveTextContent('+2')
     } finally {
       widths.forEach((restore) => restore())
     }
+  })
+
+  it('clips the hidden measuring row to the field, so a long selection never widens the page', () => {
+    render(<MultiHarness initial={['deepl', 'google', 'mock']} />)
+    const trigger = screen.getByTestId('e')
+    const hidden = trigger.querySelector('[aria-hidden="true"].invisible')!
+    // Every chip is measured, at its full width, inside a box the field's size.
+    expect(hidden.querySelectorAll('[data-slot="combobox-value-chip"]')).toHaveLength(3)
+    expect(hidden.className).toMatch(/(^|\s)absolute(\s|$)/)
+    expect(hidden.className).toMatch(/(^|\s)inset-0(\s|$)/)
+    expect(hidden.className).toMatch(/(^|\s)overflow-hidden(\s|$)/)
+    expect(hidden.firstElementChild!.className).toMatch(/(^|\s)w-max(\s|$)/)
   })
 
   // Anti-tautology RED proof: drop the `wrap` branch from the measuring
@@ -411,7 +458,7 @@ describe('MultiCombobox', () => {
       stubSize('offsetWidth', 30),
     ]
     try {
-      render(<MultiHarness initial={['deepl', 'google', 'libre']} wrap />)
+      render(<MultiHarness initial={['deepl', 'google', 'mock']} wrap />)
       const trigger = screen.getByTestId('e')
       expect(trigger.querySelector('[data-slot="combobox-overflow"]')).toBeNull()
       // All three chips, and no hidden measuring mirror.
@@ -431,13 +478,13 @@ describe('MultiCombobox', () => {
 
     // Selecting the last row must not move it to the pinned block under the
     // pointer — the order is snapshotted when the popover opens.
-    await user.click(screen.getByTestId('e-option-libre'))
-    expect(after(screen.getByTestId('e-option-deepl'), screen.getByTestId('e-option-libre'))).toBe(true)
+    await user.click(screen.getByTestId('e-option-mock'))
+    expect(after(screen.getByTestId('e-option-deepl'), screen.getByTestId('e-option-mock'))).toBe(true)
   })
 
   it('drops the divider when every option is selected', async () => {
     const user = userEvent.setup()
-    render(<MultiHarness initial={['deepl', 'google', 'libre']} />)
+    render(<MultiHarness initial={['deepl', 'google', 'mock']} />)
     await user.click(screen.getByTestId('e'))
 
     // Nothing sits below the divider once the rest of the list is empty, so it
@@ -455,10 +502,10 @@ describe('MultiCombobox', () => {
 
   it('pins the selection on the next open', async () => {
     const user = userEvent.setup()
-    render(<MultiHarness initial={['libre']} />)
+    render(<MultiHarness initial={['mock']} />)
     await user.click(screen.getByTestId('e'))
 
-    expect(after(screen.getByTestId('e-option-libre'), screen.getByTestId('e-option-deepl'))).toBe(true)
+    expect(after(screen.getByTestId('e-option-mock'), screen.getByTestId('e-option-deepl'))).toBe(true)
   })
 })
 

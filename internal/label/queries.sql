@@ -26,7 +26,9 @@ RETURNING *;
 -- and the delete cannot be separated by a project picking the label in
 -- between. 0 rows means "not found, already gone, or in use" — the handler
 -- counts afterwards only to pick which of those to say. A pick on a deleted
--- value does not count: it is hidden everywhere already.
+-- value does not count: it is hidden everywhere already. A project counts
+-- while it is live or in Trash, as in CountProjectsForLabel; a deleted one
+-- due for its purge does not.
 UPDATE label_definitions d
 SET deleted_at = now(), updated_at = now()
 WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL
@@ -34,7 +36,9 @@ WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL
   AND NOT EXISTS (
     SELECT 1 FROM project_labels pl
     JOIN label_values v ON v.id = pl.label_value_id AND v.deleted_at IS NULL
+    JOIN projects p ON p.id = pl.project_id
     WHERE pl.label_definition_id = d.id
+      AND (p.deleted_at IS NULL OR p.purge_after > now())
   );
 
 -- name: ListLabelValues :many
@@ -79,27 +83,32 @@ USING templates t
 WHERE tl.label_value_id = $1 AND t.id = tl.template_id AND t.tenant_id = $2;
 
 -- name: CountProjectsForLabel :one
--- How many projects carry one of this label's live values.
+-- How many projects carry one of this label's live values, a project in Trash
+-- included.
 SELECT count(*) FROM project_labels pl
 JOIN projects p ON p.id = pl.project_id
 JOIN label_values v ON v.id = pl.label_value_id AND v.deleted_at IS NULL
-WHERE pl.label_definition_id = $1 AND p.tenant_id = $2 AND p.deleted_at IS NULL;
+WHERE pl.label_definition_id = $1 AND p.tenant_id = $2
+  AND (p.deleted_at IS NULL OR p.purge_after > now());
 
 -- name: ListLabelValueUsage :many
--- How many projects use each live value, so the list marks values in use and
--- the UI can say why a label cannot be deleted yet.
+-- How many projects use each live value, a project in Trash included, so the
+-- list marks values in use and the UI can say why a label cannot be deleted
+-- yet.
 SELECT pl.label_value_id, count(*) AS project_count
 FROM project_labels pl
 JOIN projects p ON p.id = pl.project_id
 JOIN label_values v ON v.id = pl.label_value_id AND v.deleted_at IS NULL
-WHERE p.tenant_id = $1 AND p.deleted_at IS NULL
+WHERE p.tenant_id = $1 AND (p.deleted_at IS NULL OR p.purge_after > now())
 GROUP BY pl.label_value_id;
 
 -- name: CountProjectsForLabelValue :one
--- Feeds the "N projects use this value" warning before a value is deleted.
+-- Feeds the "N projects use this value" warning before a value is deleted, a
+-- project in Trash included.
 SELECT count(*) FROM project_labels pl
 JOIN projects p ON p.id = pl.project_id
-WHERE pl.label_value_id = $1 AND p.tenant_id = $2 AND p.deleted_at IS NULL;
+WHERE pl.label_value_id = $1 AND p.tenant_id = $2
+  AND (p.deleted_at IS NULL OR p.purge_after > now());
 
 -- name: ListProjectLabels :many
 -- A project's picks, joined out to the names the UI renders. Soft-deleted
@@ -161,3 +170,46 @@ DO UPDATE SET label_value_id = EXCLUDED.label_value_id;
 
 -- name: DeleteTemplateLabels :exec
 DELETE FROM template_labels WHERE template_id = $1;
+
+-- name: CopyTemplateLabels :exec
+-- A duplicate starts with its source's label picks; both templates must be
+-- the tenant's.
+INSERT INTO template_labels (template_id, label_definition_id, label_value_id)
+SELECT dst.id, tl.label_definition_id, tl.label_value_id
+FROM template_labels tl
+JOIN templates src ON src.id = tl.template_id AND src.tenant_id = @tenant_id
+JOIN templates dst ON dst.id = @to_template_id AND dst.tenant_id = @tenant_id
+WHERE tl.template_id = @from_template_id;
+
+-- name: ListTemplateSystemLabelValues :many
+-- Each template's value for a built-in label (customer, domain), for a page of
+-- templates. A template with no pick has no row.
+SELECT tl.template_id, v.value
+FROM template_labels tl
+JOIN templates t ON t.id = tl.template_id
+JOIN label_definitions d ON d.id = tl.label_definition_id AND d.deleted_at IS NULL
+JOIN label_values v ON v.id = tl.label_value_id AND v.deleted_at IS NULL
+WHERE tl.template_id = ANY(@template_ids::bigint[]) AND t.tenant_id = @tenant_id
+  AND d.system_key = @system_key;
+
+-- name: GetSystemLabelValueByText :one
+-- A tenant's live value of a built-in label, matched case-insensitively, as
+-- the value index folds it.
+SELECT v.id, v.label_definition_id, v.value
+FROM label_values v
+JOIN label_definitions d ON d.id = v.label_definition_id AND d.deleted_at IS NULL
+WHERE d.tenant_id = @tenant_id AND d.system_key = @system_key
+  AND v.deleted_at IS NULL AND lower(v.value) = lower(@value);
+
+-- name: DeleteTemplateSystemLabel :exec
+-- Clears a template's pick of a built-in label. Link row, so a hard delete.
+DELETE FROM template_labels tl
+USING label_definitions d, templates t
+WHERE tl.template_id = @template_id AND t.id = tl.template_id AND t.tenant_id = @tenant_id
+  AND d.id = tl.label_definition_id AND d.system_key = @system_key;
+
+-- name: GetLabelDefinitionState :one
+-- Live or deleted, so a caller can tell the tenant's deleted label from an id
+-- that was never the tenant's.
+SELECT id, (deleted_at IS NOT NULL)::boolean AS deleted FROM label_definitions
+WHERE id = $1 AND tenant_id = $2;

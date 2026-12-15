@@ -72,8 +72,9 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 		payload["stats"] = map[string]any{
 			"objects_written": st.Written,
 			"entries_written": st.Entries,
-			"entries_dropped": st.Dropped, // buffer overflow — capture is lossy by design
-			"batches_failed":  st.Failed,  // PUT errors — entries lost after capture
+			"entries_dropped": st.Dropped,       // buffer overflow — capture is lossy by design
+			"batches_failed":  st.Failed,        // PUT errors — entries lost after capture
+			"markers_failed":  st.MarkersFailed, // written, but missing from this feed
 		}
 	}
 	httputil.Data(w, payload)

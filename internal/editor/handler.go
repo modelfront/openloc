@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
@@ -76,9 +77,23 @@ func (h *Handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 		httputil.ServiceError(w, err, "list", "previous steps")
 		return
 	}
-	idx := buildIndex(rows)
-	idx.Files = scopeFiles(scope, rows, blocks, withPrevious)
+	sourceLanguage, err := h.sourceLanguage(r, scope)
+	if err != nil {
+		httputil.ServiceError(w, err, "load", "source language")
+		return
+	}
+	rows, scope = scopeViewRows(rows, scope)
+	idx := buildIndex(rows, sourceLanguage, scope.TargetLanguage)
+	idx.Files = scopeFiles(r.Context(), scope, rows, blocks, withPrevious)
 	httputil.Data(w, idx)
+}
+
+// sourceLanguage is the scope's source language: one project, so one for
+// every file.
+func (h *Handler) sourceLanguage(r *http.Request, scope Scope) (string, error) {
+	return h.queries.GetEditorSourceLanguage(r.Context(), db.GetEditorSourceLanguageParams{
+		FileID: scope.Jobs[0].FileID, TenantID: scope.TenantID,
+	})
 }
 
 // Row is one segment with its translation in the job's language, if any.
@@ -109,6 +124,7 @@ func (h *Handler) HandleRows(w http.ResponseWriter, r *http.Request) {
 	}
 	segments, err := h.queries.ListEditorSegmentsByIDs(r.Context(), db.ListEditorSegmentsByIDsParams{
 		FileIds: scope.FileIDs(), TargetLanguage: scope.TargetLanguage, TenantID: scope.TenantID, Ids: ids,
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "list", "segments")
@@ -144,10 +160,7 @@ func (h *Handler) HandleRows(w http.ResponseWriter, r *http.Request) {
 	for i := range previous {
 		baseline[previous[i].TranslationID] = &previous[i].Text
 	}
-	// One project, so one source language for every file.
-	sourceLanguage, err := h.queries.GetEditorSourceLanguage(r.Context(), db.GetEditorSourceLanguageParams{
-		FileID: scope.Jobs[0].FileID, TenantID: scope.TenantID,
-	})
+	sourceLanguage, err := h.sourceLanguage(r, scope)
 	if err != nil {
 		httputil.ServiceError(w, err, "load", "source language")
 		return
@@ -178,7 +191,7 @@ func (h *Handler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		CaseSensitive: q.Get("case") == "1",
 		Regex:         q.Get("regex") == "1",
 	}
-	if strings.TrimSpace(opts.Text) == "" {
+	if opts.Text == "" {
 		httputil.BadRequest(w, "q is required")
 		return
 	}
@@ -189,6 +202,7 @@ func (h *Handler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.queries.ListEditorTexts(r.Context(), db.ListEditorTextsParams{
 		TargetLanguage: scope.TargetLanguage, FileIds: scope.FileIDs(), TenantID: scope.TenantID,
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "search", "segments")
@@ -213,6 +227,7 @@ func (h *Handler) HandleRefs(w http.ResponseWriter, r *http.Request) {
 	}
 	sources, err := h.queries.ListEditorRefSources(r.Context(), db.ListEditorRefSourcesParams{
 		TargetLanguage: scope.TargetLanguage, FileIds: scope.FileIDs(), TenantID: scope.TenantID,
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "list", "references")
@@ -238,6 +253,7 @@ func (h *Handler) HandleRefs(w http.ResponseWriter, r *http.Request) {
 	if len(keys) > 0 {
 		rows, err := h.queries.ListEditorSegmentsByKeys(r.Context(), db.ListEditorSegmentsByKeysParams{
 			TargetLanguage: scope.TargetLanguage, FileIds: scope.FileIDs(), TenantID: scope.TenantID, Keys: keys,
+			ViewTaskIds: scope.ViewTasks,
 		})
 		if err != nil {
 			httputil.ServiceError(w, err, "list", "references")
@@ -272,6 +288,7 @@ func (h *Handler) HandleWordCandidates(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.queries.ListEditorWordCandidates(r.Context(), db.ListEditorWordCandidatesParams{
 		FileIds: scope.FileIDs(), TargetLanguage: scope.TargetLanguage, TenantID: scope.TenantID, Word: word,
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "list", "translations")
@@ -288,8 +305,9 @@ func (h *Handler) HandleWordCandidates(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, out)
 }
 
-// HandleCommentCounts answers GET …/editor/comment-counts: the open comments
-// per translation of the scope, translations without one left out.
+// HandleCommentCounts answers GET …/editor/comment-counts: the open comment
+// threads the caller may read per translation of the scope, translations
+// without one left out.
 func (h *Handler) HandleCommentCounts(w http.ResponseWriter, r *http.Request) {
 	scope, ok := h.scope(w, r)
 	if !ok {
@@ -297,6 +315,8 @@ func (h *Handler) HandleCommentCounts(w http.ResponseWriter, r *http.Request) {
 	}
 	counts, err := h.queries.CountEditorComments(r.Context(), db.CountEditorCommentsParams{
 		FileIds: scope.FileIDs(), TargetLanguage: scope.TargetLanguage, TenantID: scope.TenantID,
+		ViewerVendorID: auth.ActingVendorID(r.Context()),
+		ViewTaskIds:    scope.ViewTasks,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "count", "comments")
@@ -327,8 +347,8 @@ type SearchOptions struct {
 	Regex         bool
 }
 
-// Matcher compiles the search once. Without regex the text is trimmed and
-// matched as a substring.
+// Matcher compiles the search once. Without regex the text is matched as a
+// substring, trimmed unless it is only spaces.
 func (o SearchOptions) Matcher() (func(source, target string) bool, error) {
 	if !o.Source && !o.Target {
 		return func(string, string) bool { return false }, nil
@@ -346,13 +366,22 @@ func (o SearchOptions) Matcher() (func(source, target string) bool, error) {
 		}
 		match = re.MatchString
 	case o.CaseSensitive:
-		needle := strings.TrimSpace(o.Text)
+		needle := searchNeedle(o.Text)
 		match = func(s string) bool { return strings.Contains(s, needle) }
 	default:
-		needle := strings.ToLower(strings.TrimSpace(o.Text))
+		needle := strings.ToLower(searchNeedle(o.Text))
 		match = func(s string) bool { return strings.Contains(strings.ToLower(s), needle) }
 	}
 	return func(source, target string) bool {
 		return (o.Source && match(source)) || (o.Target && match(target))
 	}, nil
+}
+
+// searchNeedle is the text a plain search looks for: trimmed, unless it is
+// only spaces, which are searched as typed (a space is something to find).
+func searchNeedle(text string) string {
+	if t := strings.TrimSpace(text); t != "" {
+		return t
+	}
+	return text
 }

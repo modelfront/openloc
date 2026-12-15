@@ -16,6 +16,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type fileEventsPage struct {
@@ -30,7 +31,7 @@ func TestIntegrationFileEventEmission(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "FileEmitCorp")
 	// Rename/delete are owner/admin-gated; SeedUser's default role covers
 	// upload, the role-specific helpers cover the rest.
@@ -128,7 +129,7 @@ func TestIntegrationUploadEmitsStepAssignments(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "UploadAssignCorp")
 	uploader := testutil.SeedUserWithRole(t, q, tenant.ID, "pm@upload-assign.test", "pass", "admin")
 	linguist := testutil.SeedUser(t, q, tenant.ID, "john@upload-assign.test", "pass")

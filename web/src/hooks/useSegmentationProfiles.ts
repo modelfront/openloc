@@ -37,12 +37,14 @@ export function isSegmentationProfileMissing(profiles: SegmentationProfile[], er
  * The segmentation profiles that suit a source language (every profile when
  * there is none yet), and `pick` to resolve a chosen id against them. Shared
  * by the settings picker and the New project form, which sends what it shows.
+ * `enabled: false` reads nothing: a view that may not list the profiles.
  */
-export function useSegmentationProfiles(sourceLanguage: string | undefined) {
+export function useSegmentationProfiles(sourceLanguage: string | undefined, { enabled = true }: { enabled?: boolean } = {}) {
   const lang = sourceLanguage || undefined
   const query = useQuery({
     queryKey: queryKeys.segmentationProfiles.list(lang),
     queryFn: () => listSegmentationProfiles(lang),
+    enabled,
   })
   const profiles = query.data
   const pick = useCallback((id: number | null | undefined) => pickSegmentationProfile(profiles ?? [], id), [profiles])

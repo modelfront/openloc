@@ -14,6 +14,7 @@ import (
 	"openloc/internal/errtrack/errtracktest"
 	"openloc/internal/terminology"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // mustCreateEntry inserts a bilingual concept (base source-language term + a
@@ -33,7 +34,7 @@ func TestIntegrationTermBaseCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -106,7 +107,7 @@ func TestIntegrationTermBaseSoftDelete(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -186,7 +187,7 @@ func TestIntegrationTermBaseOwnership(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant1 := testutil.SeedTenant(t, q, "Corp1")
 	user1 := testutil.SeedUser(t, q, tenant1.ID, "user1@test.com", "pass")
 	tenant2 := testutil.SeedTenant(t, q, "Corp2")
@@ -219,7 +220,7 @@ func TestIntegrationCSVImportExport(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -306,7 +307,7 @@ func TestIntegrationConceptCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -482,7 +483,7 @@ func TestIntegrationConceptLanguageFilter(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -574,7 +575,7 @@ func TestIntegrationConceptSearchScopedToLanguages(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -635,7 +636,7 @@ func TestIntegrationConceptTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	owner := testutil.SeedTenant(t, q, "Owner")
 	ownerUser := testutil.SeedUser(t, q, owner.ID, "owner@test.com", "pass")
 	intruder := testutil.SeedTenant(t, q, "Intruder")
@@ -750,7 +751,7 @@ func TestIntegrationCSVImportTargetLanguage(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -828,7 +829,7 @@ func TestIntegrationTBXImportExport(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -982,7 +983,7 @@ func TestIntegrationTBXImportBatchedLarge(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -1049,7 +1050,7 @@ func TestIntegrationTBXImportOtherLanguages(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -1122,7 +1123,7 @@ func TestIntegrationTBXImportUnsupported(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	notices := errtracktest.Install(t)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -1217,7 +1218,7 @@ func TestIntegrationTermLookup(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -1265,7 +1266,7 @@ func TestIntegrationTemplateTermAssignments(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -1328,7 +1329,7 @@ func TestIntegrationTermBaseTargetLanguagesSync(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 
@@ -1421,7 +1422,7 @@ func TestIntegrationConceptTermDedup(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TestCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@test.com", "pass")
 

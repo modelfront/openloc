@@ -24,20 +24,20 @@ tour:
     title: You stay in control
     body: "Read-only by default. In write mode, every delete or shared change waits for your click."
     say: "You stay in control. The assistant starts in read-only mode. In write mode it can change things, but anything that deletes or changes a shared setting shows a card like this one, and nothing happens until you click to confirm."
-  - anchor: ai_settings.connect
-    page: ai_settings
+  - anchor: mcp_settings.connect
+    page: mcp_settings
     title: From your own AI tools
-    body: "Paste this address into Claude or ChatGPT and sign in. The tool works as you, and is then listed here."
-    say: "The same abilities work outside the app, through the Model Context Protocol, or M C P. Here in A I settings you copy one address, paste it into Claude or ChatGPT, and approve. No key to copy or keep secret. Every app you connect is listed here, and you can disconnect it at any time."
-  - anchor: ai_settings.tokens
-    page: ai_settings
+    body: "Pick Claude, Copilot or ChatGPT, paste the address there and sign in. The AI tool works as you, and is then listed under Connections."
+    say: "The same abilities work outside the app, through the Model Context Protocol, or M C P. Here in M C P settings you pick your AI tool, copy one address, paste it there, and approve. No key to copy or keep secret. Every AI tool you connect is listed under Connections, and you can disconnect it at any time."
+  - anchor: access_keys.tokens
+    page: api
     title: Access keys
     body: "For a tool that cannot sign in, or your own scripts: create a personal access key."
-    say: "Some tools cannot sign in, and your own scripts never do. For those, create a personal access key here, and keep it secret: anyone who has the key acts as you. That is the assistant: your whole workspace, one question away, in the app or in the tools you already use."
+    say: "Some tools cannot sign in, and your own scripts never do. For those, create a personal access key on the API page, and keep it secret: anyone who has the key acts as you. That is the assistant: your whole workspace, one question away, in the app or in the tools you already use."
 
 ---
 Use this when someone asks what the assistant can do, whether it can change things, or how to use OpenLoc from Claude, ChatGPT or another AI tool (MCP).
 
 1. Run the saved tour: `start_tour` with `playbook: "tour-assistant-and-mcp"`.
 2. For setup questions, open the MCP docs page (`navigate_to` page `docs`, slug `guides/mcp`) and answer from it (`openloc_get_doc_page`).
-3. Never ask for or repeat a token or key in the conversation; the user creates tokens in AI settings themselves.
+3. Never ask for or repeat a token or key in the conversation; the user creates access keys on the API page themselves.

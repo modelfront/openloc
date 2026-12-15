@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest'
-import { render, screen, cleanup } from '@testing-library/react'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { RegexSearchHelp } from './RegexSearchHelp'
 import { QA_REGEX_HELP_PATTERNS, REGEX_HELP_PATTERNS } from '@/lib/regex-help-patterns'
@@ -88,5 +88,87 @@ describe('segment search cheat sheet', () => {
     expect(dialog.textContent).not.toContain('(?=')
     expect(dialog.textContent).toContain('RE2 syntax')
     cleanup()
+  })
+})
+
+describe('RegexSearchHelp as the Regex toggle', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  // jsdom has no keyboard modality: :focus-visible never matches there. This
+  // answers for the browser, which matches it for keyboard focus only (the
+  // e2e spec drives the real one).
+  const focusVisible = (on: boolean) => {
+    const matches = Element.prototype.matches
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, sel: string) {
+      return sel === ':focus-visible' ? on : matches.call(this, sel)
+    })
+  }
+
+  it('a hover shows the card, and a click toggles the option', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    const { rerender } = render(<RegexSearchHelp variant="names" toggle={{ pressed: false, onToggle, testId: 'regex-toggle' }} />)
+    const toggle = screen.getByTestId('regex-toggle')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(toggle).toHaveAccessibleName('Use regular expression')
+
+    await user.hover(toggle)
+    const card = await screen.findByTestId('regex-help-card')
+    expect(card).toHaveTextContent('Regex search')
+    expect(card).toHaveTextContent('legal|medical')
+
+    await user.click(toggle)
+    expect(onToggle).toHaveBeenCalledWith(true)
+    rerender(<RegexSearchHelp variant="names" toggle={{ pressed: true, onToggle, testId: 'regex-toggle' }} />)
+    expect(screen.getByTestId('regex-toggle')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keyboard focus opens the card; Enter toggles', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    render(<RegexSearchHelp variant="names" toggle={{ pressed: false, onToggle, testId: 'regex-toggle' }} />)
+    focusVisible(true)
+
+    await user.tab()
+    expect(screen.getByTestId('regex-toggle')).toHaveFocus()
+    expect(await screen.findByTestId('regex-help-card')).toHaveTextContent('Regex search')
+    // The card does not take the focus, so Enter still reaches the toggle,
+    // and toggling leaves the card open.
+    expect(screen.getByTestId('regex-toggle')).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onToggle).toHaveBeenCalledWith(true)
+    expect(screen.getByTestId('regex-help-card')).toBeInTheDocument()
+  })
+
+  it('focus that does not come from the keyboard does not open the card', async () => {
+    render(<RegexSearchHelp variant="names" toggle={{ pressed: false, onToggle: vi.fn(), testId: 'regex-toggle' }} />)
+    // Focus coming back with the window, after a mouse click, is not :focus-visible.
+    focusVisible(false)
+    act(() => { screen.getByTestId('regex-toggle').focus() })
+    await act(async () => { await new Promise(r => setTimeout(r, 300)) })
+    expect(screen.queryByTestId('regex-help-card')).not.toBeInTheDocument()
+  })
+
+  it('a tap opens the card as well as toggling, since touch has no hover', async () => {
+    const onToggle = vi.fn()
+    render(<RegexSearchHelp variant="names" toggle={{ pressed: false, onToggle, testId: 'regex-toggle' }} />)
+    const toggle = screen.getByTestId('regex-toggle')
+    fireEvent.pointerDown(toggle, { pointerType: 'touch' })
+    fireEvent.click(toggle)
+
+    expect(onToggle).toHaveBeenCalledWith(true)
+    expect(await screen.findByTestId('regex-help-card')).toHaveTextContent('Regex search')
+  })
+
+  it('a click alone does not open the card', async () => {
+    const onToggle = vi.fn()
+    render(<RegexSearchHelp variant="names" toggle={{ pressed: false, onToggle, testId: 'regex-toggle' }} />)
+    fireEvent.click(screen.getByTestId('regex-toggle'))
+    await act(async () => { await new Promise(r => setTimeout(r, 300)) })
+    expect(onToggle).toHaveBeenCalledWith(true)
+    expect(screen.queryByTestId('regex-help-card')).not.toBeInTheDocument()
   })
 })

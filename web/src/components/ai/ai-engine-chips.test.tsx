@@ -5,7 +5,7 @@ import type { AiPrompt, AIVendorStatus } from '../../api'
 const prompt = (id: number, flags: Partial<Pick<AiPrompt, 'out_status' | 'out_text' | 'out_note' | 'out_comments'>>): AiPrompt =>
   ({ id, out_status: false, out_text: false, out_note: false, out_comments: false, ...flags }) as AiPrompt
 const vendor = (provider: string, tokenIds: number[]): AIVendorStatus =>
-  ({ provider, connected: true, tokens: tokenIds.map(id => ({ id, name: 't', key_last4: '1234', connection_id: 1, use_for_chat: false })), connections: [], models: [] }) as unknown as AIVendorStatus
+  ({ provider, connected: true, tokens: tokenIds.map(id => ({ id, name: 't', key_last4: '1234', connection_id: 1, purpose: 'engine' })), connections: [], models: [] }) as unknown as AIVendorStatus
 
 describe('aiEngineChips', () => {
   const promptById = new Map([[5, prompt(5, { out_status: true, out_text: true })], [6, prompt(6, { out_text: true })]])
@@ -16,7 +16,7 @@ describe('aiEngineChips', () => {
   it('an extension row is the extension by name, with no model', () => {
     const ext = {
       ...vendor('ext:mockqe', [3]), display_name: 'Mock QE',
-      extension: { id: 'mockqe', version: '1.0.0', capabilities: ['qe'], settings: [], allowed_hosts: [] },
+      extension: { id: 'mockqe', version: '1.0.0', capabilities: ['qe'], settings: [], allowed_hosts: [], tier: 'sideloaded' },
     } as AIVendorStatus
     const byToken = new Map([...vendorByToken, [3, ext]])
     expect(aiEngineChips({ rows: [{ source_lang: '*', target_langs: ['*'], system_prompt_id: null, token_id: 3, model: 'mockqe' }] }, promptById, byToken))

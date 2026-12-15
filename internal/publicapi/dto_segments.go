@@ -5,8 +5,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/comments"
 	db "openloc/internal/database/sqlcgen"
-	"openloc/internal/segmentedit"
+	"openloc/internal/segnum"
 	"openloc/internal/stepround"
 )
 
@@ -27,7 +28,9 @@ type Segment struct {
 	SubPosition    int32   `json:"sub_position"`
 	Number         string  `json:"number"`
 	SourceText     string  `json:"source_text"`
+	SourceRichText *string `json:"source_rich_text"`
 	TargetText     *string `json:"target_text"`
+	TargetRichText *string `json:"target_rich_text"`
 	Status         string  `json:"status"`
 	Origin         *string `json:"origin"`
 	TMMatchPercent *int16  `json:"tm_match_percent"`
@@ -73,9 +76,11 @@ func segmentDTO(r db.ListJobSegmentsPageRow) Segment {
 		ID:             r.TranslationID,
 		Position:       r.Position,
 		SubPosition:    r.SubPosition,
-		Number:         segmentedit.Number(r.Position, r.SubPosition),
+		Number:         segnum.Label(r.Position, r.SubPosition),
 		SourceText:     r.SourceText,
+		SourceRichText: r.SourceRichText,
 		TargetText:     r.TargetText,
+		TargetRichText: r.TargetRichText,
 		Status:         string(r.Status),
 		Origin:         origin,
 		TMMatchPercent: r.TmMatchPercent,
@@ -85,26 +90,53 @@ func segmentDTO(r db.ListJobSegmentsPageRow) Segment {
 
 // SegmentState is a segment's translation after a write.
 type SegmentState struct {
-	ID         int64   `json:"id"`
-	TargetText *string `json:"target_text"`
-	Status     string  `json:"status"`
-	UpdatedAt  string  `json:"updated_at"`
+	ID             int64   `json:"id"`
+	TargetText     *string `json:"target_text"`
+	TargetRichText *string `json:"target_rich_text"`
+	Status         string  `json:"status"`
+	UpdatedAt      string  `json:"updated_at"`
 }
 
 func segmentStateDTO(t db.Translation) SegmentState {
-	return SegmentState{ID: t.ID, TargetText: t.ActiveText, Status: string(t.Status), UpdatedAt: version(t.UpdatedAt)}
+	return SegmentState{ID: t.ID, TargetText: t.ActiveText, TargetRichText: t.ActiveRichText, Status: string(t.Status), UpdatedAt: version(t.UpdatedAt)}
 }
 
 // Comment is a remark on a segment. A comment with no author_id was written
-// by an AI step.
+// by an AI step, unless it is deleted. A reply carries the id of the first
+// comment of its thread; only that first comment carries the thread's
+// resolved state. A deleted first comment is listed, with no content and no
+// author, while its thread has a live reply.
 type Comment struct {
-	ID         int64   `json:"id"`
-	Content    string  `json:"content"`
-	AuthorID   *int64  `json:"author_id"`
-	AuthorName *string `json:"author_name"`
-	CreatedAt  string  `json:"created_at"`
+	ID             int64   `json:"id"`
+	ParentID       *int64  `json:"parent_id"`
+	Content        string  `json:"content"`
+	AuthorID       *int64  `json:"author_id"`
+	AuthorName     *string `json:"author_name"`
+	CreatedAt      string  `json:"created_at"`
+	Deleted        bool    `json:"deleted"`
+	ResolvedAt     *string `json:"resolved_at"`
+	ResolvedByName *string `json:"resolved_by_name"`
+	// Mentions are the people and vendor orgs the content mentions, each
+	// written in it as @[user:<id>] or @[vendor:<id>].
+	Mentions []comments.Mention `json:"mentions"`
+	// Anchor is the words of the segment a thread points at, on its first
+	// comment; null when it is about the whole segment.
+	Anchor *comments.Anchor `json:"anchor"`
 }
 
-func commentDTO(r db.ListCommentsByTranslationRow) Comment {
-	return Comment{ID: r.ID, Content: r.Content, AuthorID: r.UserID, AuthorName: r.AuthorName, CreatedAt: timestamp(r.CreatedAt)}
+// anchorOf is a stored anchor, or nil when the comment has none.
+func anchorOf(side *string, start, end *int32, quote *string) *comments.Anchor {
+	if side == nil || start == nil || end == nil || quote == nil {
+		return nil
+	}
+	return &comments.Anchor{Side: *side, Start: *start, End: *end, Quote: *quote}
+}
+
+func commentDTO(r comments.Listed) Comment {
+	return Comment{
+		ID: r.ID, ParentID: r.ParentID, Content: r.Content, AuthorID: r.UserID, AuthorName: r.AuthorName,
+		CreatedAt: timestamp(r.CreatedAt), Deleted: r.Deleted,
+		ResolvedAt: optionalTimestamp(r.ResolvedAt), ResolvedByName: r.ResolvedByName, Mentions: r.Mentions,
+		Anchor: anchorOf(r.AnchorSide, r.AnchorStart, r.AnchorEnd, r.AnchorQuote),
+	}
 }

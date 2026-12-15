@@ -1,4 +1,22 @@
 import type { Translation } from '../api'
+import { hasXliffTags } from './xliff-tiptap'
+
+/**
+ * Whether a translation has a target. active_text is null (none), text, or
+ * '' for the target of a tag-only segment, whose tags are in active_rich_text.
+ * The same rule as the server's (segtarget.Has, `active_text IS NOT NULL`).
+ */
+export function hasTarget<T extends { active_text?: string | null }>(t: T | undefined | null): t is T & { active_text: string } {
+  return t?.active_text != null
+}
+
+/**
+ * A tag-only segment: no source text, only inline tags (a page-number field,
+ * an image anchor). Its target may be its tags alone.
+ */
+export function isTagOnly(text: string | null | undefined, richText: string | null | undefined): boolean {
+  return (text ?? '').trim() === '' && !!richText && hasXliffTags(richText)
+}
 
 export type DisplayStatus =
   | 'untranslated'
@@ -17,7 +35,7 @@ export type DisplayStatus =
  * "pre_translated" are *derived* — this helper mirrors the predicates of
  * GetJobTranslationCounts in the Go SQL:
  *
- *   - untranslated   : no target text yet (active_text empty)
+ *   - untranslated   : no target yet (hasTarget)
  *   - pre_translated : text nobody edited in this step and no AI verdict from
  *                      this step — machine output, or an earlier step's work,
  *                      awaiting review
@@ -39,7 +57,7 @@ export function deriveDisplayStatus(
 ): DisplayStatus {
   return deriveStatus(t && {
     status: t.status,
-    hasText: !!t.active_text,
+    hasText: hasTarget(t),
     stepEdited: !!t.step_edited,
     predicted: !!t.predict_outcome?.valid,
   }, opts)
@@ -84,6 +102,7 @@ export function isAssistantConfirmed(t: { status: string; confirmed_via?: string
 export type MatchChip =
   | 'tm_repetition_source' // N%→ TM match that is also a repetition source
   | 'repetition_source' // →R  first occurrence; confirming auto-propagates
+  | 'tm_repetition'     // ⇢N% repetition whose bilingual file recorded a TM match
   | 'repetition'        // ⇢R  same source appears earlier in the file
   | 'tm'                // N%  TM match with percent
   | 'ape'               // APE MT post-edited by APE (origin='ape' implies MT lineage)
@@ -94,12 +113,14 @@ export type MatchChip =
  * The Match column shows exactly ONE provenance chip per row (mutually
  * exclusive by design — locks and QA dots stack separately). Priority:
  *
- *   TM repetition source > repetition source > repetition > TM % > APE > MT > File
+ *   TM repetition source > repetition source > TM repetition > repetition > TM % > APE > MT > File
  *
  * Repetition chips win because they change confirm behavior (propagation),
  * except over a repetition source's TM %: that is a quality signal, so the
- * row keeps it and adds the arrow. A later repetition never shows its TM %,
- * because propagation replaces its text but keeps its origin. Within origin
+ * row keeps it and adds the arrow. A later repetition filled from a TM shows
+ * that TM % too, whether OpenLoc or the bilingual file found it; a
+ * propagated text that differs marks the match edited, so the chip turns to
+ * an outline. Within origin
  * lineage, `ape` outranks `mt` because it's the more specific transformation
  * (APE rewrote the MT output — the chip says so; rendering "MT" there would
  * hide the post-edit).
@@ -110,7 +131,7 @@ export function deriveMatchChip(args: {
   origin: string // '' when no automation lineage
 }): MatchChip | null {
   if (args.isRepetitionSource) return args.origin === 'tm' ? 'tm_repetition_source' : 'repetition_source'
-  if (args.isRepetition) return 'repetition'
+  if (args.isRepetition) return args.origin === 'tm' ? 'tm_repetition' : 'repetition'
   switch (args.origin) {
     case 'tm':          return 'tm'
     case 'ape':         return 'ape'

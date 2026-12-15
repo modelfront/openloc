@@ -3,7 +3,6 @@ package parser
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -17,13 +16,6 @@ import (
 // langCodeRe matches ISO 639-1 (2-letter), ISO 639-2 (3-letter), and BCP 47 codes.
 // Examples: "en", "fr", "de", "pt-BR", "zh-Hans", "en-US", "sr-Latn"
 var langCodeRe = regexp.MustCompile(`(?i)^[a-z]{2,3}(-[a-z]{2,4})?$`)
-
-// xlsxMeta stores column mapping in the Segment.Context field for Reconstruct.
-type xlsxMeta struct {
-	Sheet      string         `json:"sheet"`
-	SourceCol  int            `json:"source_col"`
-	TargetCols map[string]int `json:"target_cols"` // normalized lang → column index (0-based)
-}
 
 // XLSX parses Excel workbooks in one of two modes, decided by row 1 of the
 // first sheet:
@@ -68,7 +60,7 @@ func (p XLSX) Parse(content []byte) (_ []Segment, err error) {
 	if err != nil {
 		return nil, err
 	}
-	sourceCol, targetCols, err := detectLanguageColumns(header)
+	sourceCol, _, err := detectLanguageColumns(header)
 	if err != nil {
 		return parseXLSXCells(f, content, p.PlainText)
 	}
@@ -80,15 +72,8 @@ func (p XLSX) Parse(content []byte) (_ []Segment, err error) {
 		return nil, fmt.Errorf("%w: a header row and no data rows", ErrXLSXEmpty)
 	}
 
-	// Store metadata for Reconstruct
-	meta := xlsxMeta{
-		Sheet:      sheet,
-		SourceCol:  sourceCol,
-		TargetCols: targetCols,
-	}
-	metaJSON, _ := json.Marshal(meta)
-
 	startRow := firstContentRow(false)
+	notes := newXLSXComments(f, content).sheetNotes(sheet)
 
 	var segments []Segment
 	for i, row := range rows[startRow:] {
@@ -99,12 +84,17 @@ func (p XLSX) Parse(content []byte) (_ []Segment, err error) {
 		}
 
 		srcPlain, srcRich := importString(sourceText, p.PlainText)
+		cell, err := excelize.CoordinatesToCellName(sourceCol+1, excelRow)
+		if err != nil {
+			return nil, fmt.Errorf("xlsx: cell name: %w", err)
+		}
 		seg := Segment{
 			Key:      fmt.Sprintf("row_%d", excelRow),
 			Text:     srcPlain,
 			RichText: srcRich,
 			Position: len(segments),
-			Context:  string(metaJSON),
+			StringID: xlsxCellKey(sheet, cell),
+			Notes:    notes[cell],
 		}
 
 		segments = append(segments, seg)

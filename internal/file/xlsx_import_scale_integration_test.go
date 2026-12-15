@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A bilingual XLSX upload stamps every target cell in a few statements per
@@ -14,7 +15,7 @@ func TestIntegrationUploadXLSX_TargetImportDoesNotGrowWithRows(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	countPool, log := testutil.CountingPool(t)
-	router := testutil.NewTestRouter(countPool)
+	router := apptest.NewTestRouter(countPool)
 
 	tenant := testutil.SeedTenant(t, q, "XLSXScaleCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "xlsx-scale@test.com", "pass123")
@@ -43,9 +44,7 @@ func TestIntegrationUploadXLSX_TargetImportDoesNotGrowWithRows(t *testing.T) {
 
 	small, _ := upload(10)
 	large, fileID := upload(300)
-	if extra := large - small; extra > 10 {
-		t.Errorf("300 rows sent %d statements, 10 rows %d: %d more for 290 rows × 3 languages, want at most 10", large, small, extra)
-	}
+	testutil.AssertBoundedGrowth(t, small, large, 10, "300 rows × 3 languages vs 10 rows")
 
 	imported := testutil.CountRows(t, pool, `
 		SELECT count(*) FROM translations t JOIN segments s ON s.id = t.segment_id

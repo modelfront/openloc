@@ -15,6 +15,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/segmentbulk"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // bulkFixture is one de job with rows in every state a bulk action has to
@@ -37,7 +38,7 @@ func newBulkFixture(t *testing.T) *bulkFixture {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	f := &bulkFixture{pool: pool, q: q, router: testutil.NewTestRouter(pool)}
+	f := &bulkFixture{pool: pool, q: q, router: apptest.NewTestRouter(pool)}
 
 	f.tenant = testutil.SeedTenant(t, q, "BulkSegCo")
 	f.owner = testutil.SeedUser(t, q, f.tenant.ID, "owner@bulk-seg.test", "pass")
@@ -240,7 +241,7 @@ func TestIntegrationBulkClear_Selection(t *testing.T) {
 		t.Errorf("qa findings after clear = %v; want cleared row 0, bystander 1", qa)
 	}
 
-	hist, err := f.q.ListTranslationHistory(ctx, f.approved)
+	hist, err := f.q.ListTranslationHistory(ctx, db.ListTranslationHistoryParams{TranslationID: f.approved})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -253,7 +254,7 @@ func TestIntegrationBulkClear_Selection(t *testing.T) {
 	if !found {
 		t.Error("no `cleared` history row by the caller on a cleared row")
 	}
-	lockedHist, err := f.q.ListTranslationHistory(ctx, f.locked)
+	lockedHist, err := f.q.ListTranslationHistory(ctx, db.ListTranslationHistoryParams{TranslationID: f.locked})
 	if err != nil {
 		t.Fatal(err)
 	}

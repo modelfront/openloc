@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ArrowDown, ArrowUp, ChevronDown } from 'lucide-react'
 import { useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { SegmentRow, SEGMENT_GRID_COLS } from '@/components/SegmentRow'
 import { SegmentRowPlaceholder } from '@/components/SegmentRowPlaceholder'
@@ -6,6 +7,8 @@ import { SelectAllCheckbox } from '@/components/list/SelectAllCheckbox'
 import { tableHeaderRowClass } from '@/components/list/list-row'
 import { ColumnResizeHandle } from '@/components/ui/column-resize-handle'
 import { cn } from '@/lib/utils'
+import { SortMenu } from '@/components/editor-toolbar/parts'
+import { SORT_OPTIONS_BY_COLUMN, sortColumn, type SegmentSort, type SortColumn } from '@/lib/segment-sort'
 import { isResizableBorder, segmentColumnsStyle } from '@/lib/segment-columns'
 import { REPETITION_REPEAT, REPETITION_SOURCE, segmentNumber, type IndexRow } from '@/lib/editor-index'
 import { joinsWithNext } from '@/lib/segment-edit'
@@ -17,6 +20,8 @@ import type { useSegmentSplitJoin } from '@/hooks/useSegmentSplitJoin'
 import type { ActiveSegment } from './useActiveSegment'
 import type { SegmentGridState } from './useSegmentGrid'
 import { isSelectToggleClick, type SegmentSelection } from './useEditorSelection'
+import { Hint } from '@/components/ui/tooltip'
+import { useWordSegForLanguages } from '@/hooks/useWordSeg'
 
 /** A row without QA findings. One shared array keeps SegmentRow's memo quiet. */
 const NO_ISSUES: QaFinding[] = []
@@ -27,11 +32,11 @@ const ACTION_BAR_REACH = 8
 
 // Header cells, in SEGMENT_GRID_COLS order. Match, Status and the unlabelled
 // extras column use px-2, like their body cells.
-const SEGMENT_HEADER_CELLS = [
+const SEGMENT_HEADER_CELLS: { label: ReactNode; className: string; sort?: SortColumn }[] = [
   { label: '#', className: 'px-2 py-2' },
-  { label: 'Source', className: 'px-3 py-2' },
-  { label: 'Translation', className: 'px-3 py-2' },
-  { label: 'Match', className: 'px-2 py-2 text-center' },
+  { label: 'Source', className: 'px-3 py-2', sort: 'source' },
+  { label: 'Translation', className: 'px-3 py-2', sort: 'target' },
+  { label: 'Match', className: 'px-2 py-2 text-center', sort: 'match' },
   { label: <span className="sr-only">Status</span>, className: 'px-2 py-2' },
   { label: null, className: '' },
 ]
@@ -56,6 +61,9 @@ interface SegmentGridProps {
   /** What a row's file gives it: its job, whether the caller may edit it,
    *  and its "Strings contain HTML" setting. By the row's `fileIdx`. */
   rowFile: (fileIdx: number) => RowFile
+  /** A row the user may not write although its file takes edits: outside
+   *  their parts of a task split into parts. */
+  rowPartLock?: (row: IndexRow) => string | null
   projectId: number | null
   sourceLanguage: string
   targetLanguage: string
@@ -67,6 +75,9 @@ interface SegmentGridProps {
   /** Split and join on the open row; unset offers neither (a multi-file
    *  editor: both work on one job's index). */
   splitJoin?: ReturnType<typeof useSegmentSplitJoin>
+  /** The order the grid shows: the SOURCE header's menu picks it. */
+  sort: SegmentSort
+  onSortChange: (sort: SegmentSort) => void
   qaResultsByTranslation: Map<number, QaFinding[]>
   qaReportKey: QueryKey
   /** Takes a row's fresh QA findings; patches the QA report under qaReportKey
@@ -77,6 +88,8 @@ interface SegmentGridProps {
   autoApprovedBefore: ReadonlySet<number>
   predictedBeforeStep: ReadonlySet<number>
   showWhitespace: boolean
+  /** Complete glossary terms while typing (the editor's term suggestions toggle). */
+  termSuggestions: boolean
   showTrackChanges: boolean
   /** Cross-reference terms by file: a chip points at a key in its own file. */
   refTermsByFile: ReadonlyMap<number, RefTerms>
@@ -105,13 +118,16 @@ const NO_REF_TERMS: RefTerms = new Map()
  */
 export function SegmentGrid({
   grid, active, selection, selectAllDisabled, rows, filteredIndices, extrasWidth, overlayScrollbar,
-  editorId, rowFile, projectId, sourceLanguage, targetLanguage, renderFileHeader,
-  pipelineRunning, taskInClearWindow, currentUserId, splitJoin,
+  editorId, rowFile, rowPartLock, projectId, sourceLanguage, targetLanguage, renderFileHeader,
+  pipelineRunning, taskInClearWindow, currentUserId, splitJoin, sort, onSortChange,
   qaResultsByTranslation, qaReportKey, onQARefresh, commentCountByTranslation, heldByOthers, autoApprovedBefore, predictedBeforeStep,
-  showWhitespace, showTrackChanges, refTermsByFile, spellFixActions, findHighlightTerm, tmDiffReference,
+  showWhitespace, termSuggestions, showTrackChanges, refTermsByFile, spellFixActions, findHighlightTerm, tmDiffReference,
 }: SegmentGridProps) {
   const queryClient = useQueryClient()
-  const { segmentScrollRef, headerRef, headerHeight, columnDrag, rowVirtualizer, captureAnchorBeforeActivate, goToSegment, rowAt } = grid
+  // A project in a language written without spaces needs the word segmenter
+  // for its term states: start the download as the editor opens.
+  useWordSegForLanguages(sourceLanguage, targetLanguage)
+  const { segmentScrollRef, headerRef, headerHeight, columnDrag, rowVirtualizer, captureAnchorBeforeActivate, goToSegment, goToNextToConfirm, rowAt } = grid
   const { activeSegmentIdx, entryCaret, switchActiveSegment } = active
   // The header draws no border after its last visible column.
   const lastHeader = extrasWidth > 0 ? SEGMENT_HEADER_CELLS.length - 1 : LAST_LABELLED_HEADER
@@ -123,7 +139,7 @@ export function SegmentGrid({
           headerHeight/scrollMargin in useSegmentGrid). z-20 keeps it above the
           active row (zIndex 10); its background is opaque so rows scroll
           cleanly beneath it. */}
-      <div ref={headerRef} className={`${SEGMENT_GRID_COLS} sticky top-0 z-20 ${tableHeaderRowClass}`}>
+      <div ref={headerRef} data-testid="segment-grid-header" className={`${SEGMENT_GRID_COLS} sticky top-0 z-20 ${tableHeaderRowClass}`}>
         {SEGMENT_HEADER_CELLS.map((cell, i) => (
           <div
             key={i}
@@ -137,17 +153,20 @@ export function SegmentGrid({
           >
             {i === 0 ? (
               <SelectAllHeader state={selection.header} onToggle={selection.toggleAll} disabled={selectAllDisabled} />
+            ) : cell.sort ? (
+              <SortHeader column={cell.sort} label={cell.label} sort={sort} onSortChange={onSortChange} />
             ) : cell.label}
             {/* The border after every visible column but the last: drag
                 to move it, double-click to restore the default widths. */}
             {i < lastHeader && isResizableBorder(i, extrasWidth > 0) && (
-              <ColumnResizeHandle
-                active={columnDrag.dragging === i}
-                onPointerDown={columnDrag.startDrag(i)}
-                onDoubleClick={columnDrag.reset}
-                title="Drag to resize. Double-click to reset."
-                data-testid={`segment-column-resize-${i}`}
-              />
+              <Hint label="Drag to resize. Double-click to reset.">
+                <ColumnResizeHandle
+                  active={columnDrag.dragging === i}
+                  onPointerDown={columnDrag.startDrag(i)}
+                  onDoubleClick={columnDrag.reset}
+                  data-testid={`segment-column-resize-${i}`}
+                />
+              </Hint>
             )}
           </div>
         ))}
@@ -161,7 +180,8 @@ export function SegmentGrid({
           const translation = loaded?.translation ?? undefined
           const tid = indexRow.translationId ?? -1
           const file = rowFile(indexRow.fileIdx)
-          const canEdit = file.canEdit
+          const partLock = rowPartLock?.(indexRow) ?? null
+          const canEdit = file.canEdit && partLock == null
           const pos = virtualRow.index
           const firstOfFile = renderFileHeader && (pos === 0 || rows[filteredIndices[pos - 1]].fileIdx !== indexRow.fileIdx)
           return (
@@ -217,8 +237,13 @@ export function SegmentGrid({
                 onSplit={splitJoin && activeSegmentIdx === idx && canEdit && tid > 0
                   ? (offset, version) => splitJoin.split.mutate({ jobId: file.jobId, req: { translation_id: tid, offset, expected_updated_at: version } })
                   : undefined}
-                onJoinNext={splitJoin && activeSegmentIdx === idx && canEdit && tid > 0 && joinsWithNext(rows, idx)
+                // The row it joins is the next in the file, which a sorted
+                // grid may show anywhere.
+                onJoinNext={splitJoin && activeSegmentIdx === idx && canEdit && tid > 0 && sort === 'document' && joinsWithNext(rows, idx)
                   ? version => splitJoin.joinTranslations(file.jobId, [tid, rows[idx + 1].translationId ?? 0], { [tid]: version })
+                  : undefined}
+                onUndoJoin={splitJoin && activeSegmentIdx === idx && canEdit && tid > 0 && tid === splitJoin.lastJoinedId
+                  ? version => splitJoin.undoJoin(file.jobId, tid, version)
                   : undefined}
                 jobId={file.jobId}
                 fileId={file.fileId}
@@ -236,7 +261,8 @@ export function SegmentGrid({
                   // Navigate within filtered results
                   const pos = filteredIndices.indexOf(idx)
                   if (pos === -1) return
-                  goToSegment(dir === 'next' ? pos + 1 : pos - 1, caret)
+                  if (dir === 'next-to-confirm') goToNextToConfirm(filteredIndices, pos)
+                  else goToSegment(dir === 'next' ? pos + 1 : pos - 1, caret)
                 }}
                 entryCaret={entryCaret?.idx === idx ? entryCaret.caret : undefined}
                 // Escape is the ONLY transition that discards (no flush).
@@ -244,13 +270,14 @@ export function SegmentGrid({
                 onDeactivate={() => void switchActiveSegment(null, { discard: true })}
                 dirtyRef={active.activeRowDirtyRef}
                 onTermsLoaded={activeSegmentIdx === idx ? active.setActiveTerms : undefined}
-                onEditTextChange={activeSegmentIdx === idx ? active.setActiveEditText : undefined}
+                onEditTextChange={activeSegmentIdx === idx ? active.reportEditText : undefined}
                 insertRef={activeSegmentIdx === idx ? active.activeInsertRef : undefined}
                 flushDraftRef={activeSegmentIdx === idx ? active.flushDraftRef : undefined}
                 readOnly={!canEdit}
                 pretranslating={pipelineRunning}
                 qaIssues={qaResultsByTranslation.get(tid) ?? NO_ISSUES}
                 showWhitespace={showWhitespace}
+                termSuggestions={termSuggestions}
                 refTerms={refTermsByFile.get(file.fileId) ?? NO_REF_TERMS}
                 spellCheck
                 spellFixActions={spellFixActions}
@@ -264,6 +291,7 @@ export function SegmentGrid({
                 isSelected={selection.selected.has(tid)}
                 onSelectClick={selection.onCheckboxClick}
                 heldByName={heldByOthers.get(tid) ?? null}
+                partLock={partLock}
                 autoApprovedBeforeStep={autoApprovedBefore.has(tid)}
                 predictedBeforeStep={predictedBeforeStep.has(tid)}
                 trackChanges={showTrackChanges}
@@ -297,5 +325,31 @@ function SelectAllHeader({ state, onToggle, disabled }: { state: 'none' | 'some'
       />
       #
     </label>
+  )
+}
+
+/**
+ * A column heading that opens the column's sort menu. It shows an up or down
+ * arrow while the grid is sorted by this column, and "length" while sorted
+ * by source length.
+ */
+export function SortHeader({ column, label, sort, onSortChange }: {
+  column: SortColumn
+  label: ReactNode
+  sort: SegmentSort
+  onSortChange: (sort: SegmentSort) => void
+}) {
+  const own = sortColumn(sort) === column
+  return (
+    <SortMenu sort={sort} options={SORT_OPTIONS_BY_COLUMN[column]} onSortChange={onSortChange} trigger={
+      // eslint-disable-next-line no-restricted-syntax -- a column heading that opens the sort menu, not an action button
+      <button type="button" className="inline-flex items-center gap-1 uppercase cursor-pointer hover:text-foreground" data-testid={column === 'source' ? 'segment-sort' : `segment-sort-${column}`}>
+        {label}
+        {!own ? <ChevronDown className="size-3 opacity-50" />
+          : sort.endsWith('_asc') ? <ArrowUp className="size-3 text-primary" />
+          : <ArrowDown className="size-3 text-primary" />}
+        {own && sort.startsWith('length') && <span className="text-[10px] font-normal text-primary">length</span>}
+      </button>
+    } />
   )
 }

@@ -4,6 +4,7 @@
 
 import { toast } from 'sonner'
 import { count } from './plural'
+import { chunk } from './utils'
 
 export const SEGMENT_BULK_MAX = 500
 
@@ -11,6 +12,7 @@ export type SegmentBulkAction = 'confirm' | 'lock' | 'unlock' | 'clear'
 
 export type BulkSkipReason =
   | 'not_found' | 'locked' | 'held' | 'empty' | 'unchanged' | 'conflict' | 'qa_error' | 'tag_not_in_source' | 'auto_approved'
+  | 'outside_part'
 
 export interface SegmentBulkResult {
   applied: number[]
@@ -19,21 +21,32 @@ export interface SegmentBulkResult {
   task_reopened?: boolean
 }
 
-export function chunk<T>(items: readonly T[], size: number): T[][] {
-  const out: T[][] = []
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
-  return out
-}
-
 /**
  * Runs `fn` on each chunk of `ids` (SEGMENT_BULK_MAX unless `size` says), one
  * after another (never in parallel: each request may write the same job), and
  * returns the results in order.
  */
 export async function mapChunks<T, R>(ids: readonly T[], fn: (part: T[]) => Promise<R>, size = SEGMENT_BULK_MAX): Promise<R[]> {
-  const out: R[] = []
-  for (const part of chunk(ids, size)) out.push(await fn(part))
-  return out
+  const { results, failed, error } = await mapChunksUntilFailure(ids, fn, size)
+  if (failed) throw error
+  return results
+}
+
+/**
+ * mapChunks that stops at the first failed chunk and keeps what the chunks
+ * before it returned: each chunk is its own write, so those already landed.
+ */
+export async function mapChunksUntilFailure<T, R>(ids: readonly T[], fn: (part: T[]) => Promise<R>, size = SEGMENT_BULK_MAX):
+  Promise<{ results: R[]; failed: boolean; error?: unknown }> {
+  const results: R[] = []
+  for (const part of chunk(ids, size)) {
+    try {
+      results.push(await fn(part))
+    } catch (error) {
+      return { results, failed: true, error }
+    }
+  }
+  return { results, failed: false }
 }
 
 /** The note for a bulk write's `held` count (rows someone else has open), or null for none. */
@@ -70,6 +83,7 @@ function skipLabel(action: SegmentBulkAction, reason: BulkSkipReason): string {
     case 'qa_error': return 'with QA errors'
     case 'tag_not_in_source': return 'with a tag the source does not have'
     case 'auto_approved': return 'auto-approved (confirm one by one)'
+    case 'outside_part': return "in another linguist's part"
     case 'unchanged':
       if (action === 'lock') return 'already locked'
       if (action === 'unlock') return 'already unlocked'

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Mail } from 'lucide-react'
+import { Bell } from 'lucide-react'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { QueryBoundary } from '@/components/layout/QueryBoundary'
 import { SettingsCard } from '@/components/layout/SettingsCard'
@@ -47,7 +47,7 @@ function OrgNotificationRulesSection() {
   return (
     <SettingsCard
       title="Notification rules"
-      icon={<Mail />}
+      icon={<Bell />}
       summary={rulesQuery.data && ruleSummary(rulesQuery.data)}
       description={<>
         Master switches for email notifications. When disabled, no emails are sent for this event type — even if individual users have it enabled.

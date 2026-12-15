@@ -101,9 +101,17 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "list", "dashboard charts")
 		return
 	}
+	offered, _, err := tenantLabels(r.Context(), h.q, claims.TenantID)
+	if err != nil {
+		logging.Error(r.Context(), err, "listing labels for a dashboard failed", "dashboard-labels-list-failed", logging.DashboardID(id))
+		httputil.ServerError(w, "load", "dashboard")
+		return
+	}
+	labels := labelControls(offered)
+	sc := readScope(r.Context())
 	charts := make([]chartOut, 0, len(rows))
 	for _, c := range rows {
-		out, err := toChartOut(c.ID, c.Title, c.Position, c.Definition, c.Viz, c.Controls)
+		out, err := toChartOut(sc, c.ID, c.Title, c.Position, c.Definition, c.Viz, c.Controls, labels)
 		if err != nil {
 			logging.Error(r.Context(), err, "dashboard chart row is corrupt", "dashboard-chart-corrupt", logging.ChartID(c.ID))
 			continue // one corrupt row must not take down the dashboard
@@ -128,7 +136,7 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, map[string]any{
 		"id": d.ID, "name": d.Name, "created_at": d.CreatedAt.Time,
 		"personal": d.OwnerID != nil, "filters": cfg, "charts": charts,
-		"available_controls": AvailableForCharts(defs),
+		"available_controls": availableForCharts(sc, defs, labels),
 	})
 }
 
@@ -371,8 +379,8 @@ func (h *Handler) HandleUpdateFilters(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	if err := cfg.Validate(); err != nil {
-		httputil.BadRequest(w, err.Error())
+	cfg, valid := h.validControls(w, r, cfg)
+	if !valid {
 		return
 	}
 	raw, err := json.Marshal(cfg)
@@ -527,8 +535,8 @@ func (h *Handler) HandleUpdateChartControls(w http.ResponseWriter, r *http.Reque
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	if err := cfg.Validate(); err != nil {
-		httputil.BadRequest(w, err.Error())
+	cfg, valid := h.validControls(w, r, cfg)
+	if !valid {
 		return
 	}
 	// Any control the dashboard can offer, a chart can offer too — including
@@ -631,7 +639,8 @@ func (h *Handler) HandleResetDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := dashboarddefaults.ResetToDefaults(r.Context(), db.New(tx), claims.TenantID, &claims.UserID); err != nil {
+	set := defaultsFor(readScope(r.Context()))
+	if err := dashboarddefaults.ResetToDefaults(r.Context(), db.New(tx), claims.TenantID, &claims.UserID, set); err != nil {
 		logging.Error(r.Context(), err, "resetting shared dashboards failed", "dashboard-reset-failed")
 		httputil.ServerError(w, "reset", "dashboards")
 		return
@@ -662,10 +671,10 @@ func (h *Handler) HandleSharedCount(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "count", "dashboards")
 		return
 	}
-	httputil.Data(w, map[string]any{"shared": n, "defaults": len(dashboarddefaults.Defaults), "pinned_users": pinnedUsers})
+	httputil.Data(w, map[string]any{"shared": n, "defaults": len(defaultsFor(readScope(r.Context()))), "pinned_users": pinnedUsers})
 }
 
-func toChartOut(id int64, title string, position int32, defRaw, vizRaw, controlsRaw []byte) (chartOut, error) {
+func toChartOut(sc metrics.Scope, id int64, title string, position int32, defRaw, vizRaw, controlsRaw []byte, labels []string) (chartOut, error) {
 	var def ChartDefinition
 	if err := json.Unmarshal(defRaw, &def); err != nil {
 		return chartOut{}, err
@@ -685,7 +694,7 @@ func toChartOut(id int64, title string, position int32, defRaw, vizRaw, controls
 	}
 	return chartOut{
 		ID: id, Title: title, Definition: def, Viz: viz,
-		Controls: controls, Available: AvailableControls(def), Position: position,
+		Controls: controls, Available: append(AvailableControls(sc, def), labels...), Position: position,
 	}, nil
 }
 
@@ -720,14 +729,15 @@ func (h *Handler) HandleChartData(w http.ResponseWriter, r *http.Request) {
 	}
 	// Dashboard-level controls (internal/dashboard/filters.go) override the
 	// chart's own definition for whatever this measure supports.
-	def, viz = parseOverrides(r).apply(def, viz)
+	sc := readScope(r.Context())
+	def, viz = parseOverrides(r).apply(sc, def, viz)
 
 	from, to, err := metrics.RangeFromLastDays(def.LastDays, time.Now())
 	if err != nil {
 		httputil.Error(w, http.StatusUnprocessableEntity, trimValidation(err))
 		return
 	}
-	res, err := metrics.Run(r.Context(), h.pool, claims.TenantID, metrics.Request{
+	res, err := sc.Run(r.Context(), h.pool, metrics.Request{
 		Measure:    def.Measure,
 		Dimensions: def.Dimensions,
 		Filters:    def.Filters,
@@ -740,6 +750,10 @@ func (h *Handler) HandleChartData(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, metrics.ErrValidation) {
 			// Stale definition (whitelist changed) — visible on the card.
 			httputil.Error(w, http.StatusUnprocessableEntity, trimValidation(err))
+			return
+		}
+		if errors.Is(err, metrics.ErrBusy) {
+			writeChartBusy(w)
 			return
 		}
 		logging.Error(r.Context(), err, "running chart query failed", "dashboard-chart-data-failed", logging.ChartID(id))

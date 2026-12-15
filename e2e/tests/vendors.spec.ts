@@ -25,7 +25,7 @@ test.describe("Vendors + Tasks", () => {
     await expect(page.getByRole("link", { name: "Translation memories" })).toHaveCount(0);
   });
 
-  for (const path of ["/", "/org", "/org/vendors", "/org/settings"]) {
+  for (const path of ["/", "/org", "/org/people/team", "/org/people/vendors", "/org/people/customers", "/org/vendors", "/org/settings"]) {
     test(`a linguist opening ${path} is sent to Tasks`, async ({ page }) => {
       await loginAs(page, SEED_LINGUIST_EMAIL);
       await page.goto(path);
@@ -52,16 +52,13 @@ test.describe("Vendors + Tasks", () => {
     await editor.close();
   });
 
-  // Inviting a vendor org from the Members tab: vendor-orgs.spec.ts.
-  test("the old vendor addresses land on the Members tab", async ({ page }) => {
+  // Inviting a vendor org from the Vendors list: vendor-orgs.spec.ts.
+  test("the old vendor addresses land on People > Vendors", async ({ page }) => {
     await login(page); // owner via dev-login
     for (const path of ["/vendors", "/org/vendors"]) {
       await page.goto(path);
-      await expect(page, `${path} lands on Members`).toHaveURL(/\/org$/);
+      await expect(page, `${path} lands on People > Vendors`).toHaveURL(/\/org\/people\/vendors$/);
     }
-    await expect(
-      page.getByRole("navigation", { name: "Section" }).getByRole("link"),
-    ).toHaveText(["Members", "Settings"]);
   });
 
   // An invited address is user text with no spaces. The pending row has to
@@ -79,7 +76,8 @@ test.describe("Vendors + Tasks", () => {
     const inviteId: number = (await res.json()).data.id;
     createdInvite = { id: inviteId, headers };
 
-    await page.goto("/org");
+    // A team invite: the Team list shows it under Show: Pending invites.
+    await page.goto("/org/people/team?status=pending");
     const row = page.getByTestId(`org-invite-row-${inviteId}`);
     await expect(row).toBeVisible();
 

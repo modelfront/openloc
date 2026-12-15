@@ -8,6 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // A file's jobs are one per target language, often held by different
@@ -16,7 +17,7 @@ import (
 func TestIntegrationTranslation_LinguistLanguageScope(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	_, tenantID := testutil.RegisterUser(t, q, "xlang-tr")
 	project := testutil.SeedProject(t, q, tenantID, "Cross Lang", "en", []string{"de", "fr"})
@@ -129,7 +130,7 @@ func TestIntegrationTranslation_LinguistLanguageScope(t *testing.T) {
 func TestIntegrationTranslation_PropagateWritesTheCheckedLanguage(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 
 	_, tenantID := testutil.RegisterUser(t, q, "xlang-prop")
 	project := testutil.SeedProject(t, q, tenantID, "Prop Lang", "en", []string{"es"})

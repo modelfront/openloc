@@ -3,15 +3,19 @@ import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { ThemeToggle } from '@/components/layout/ThemeToggle'
+import { HeaderDecorations, HeaderIcons } from '@/components/layout/HeaderDecorations'
 import { Wordmark } from '@/components/layout/Wordmark'
 import { PaletteProvider } from '@/components/PaletteProvider'
+import { TextLink } from '@/components/ui/text-link'
+import { TestOrgBanner } from '@/components/layout/TestOrgBanner'
+import { SOURCE_URL } from '@/lib/source-code'
 import { useAppConfig } from './DocsHost'
 
 /**
  * The page frame of the docs and the API docs: a slim header over the content,
  * without the app's nav rail. Signed in on the app's address, it leads back
  * into the app; signed out, and always on the docs host, "Open app" opens the
- * app on its own address.
+ * app on its own address. Signed in, a test organization's mark is on top.
  */
 export function DocsLayout({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
   return (
@@ -19,17 +23,35 @@ export function DocsLayout({ signedIn, children }: { signedIn: boolean; children
       {/* Signed out there is no saved appearance to fetch; the palette still
           follows the theme button. */}
       <PaletteProvider anonymous={!signedIn} />
-      <header className="h-12 shrink-0 border-b border-gray-200 dark:border-gray-800 bg-card">
+      {signedIn && <TestOrgBanner />}
+      <header className="relative isolate h-12 shrink-0 border-b border-gray-200 dark:border-gray-800 bg-card">
+        <HeaderDecorations />
         <PageContainer width="docsBar" className="flex h-full items-center justify-between">
-          <a href="https://openloc.com" target="_blank" rel="noopener noreferrer" className="hover:underline"><Wordmark /></a>
+          <div className="flex items-baseline gap-2">
+            <a href="https://openloc.com" target="_blank" rel="noopener noreferrer" className="hover:underline"><Wordmark /></a>
+            <ReleaseVersion />
+          </div>
+          <HeaderIcons />
           <div className="flex items-center gap-2">
-            <ThemeToggle />
+            <ThemeToggle anonymous={!signedIn} />
             {signedIn ? <BackToApp /> : <OpenApp />}
           </div>
         </PageContainer>
       </header>
       <main className="flex-1 overflow-y-auto [--scroll-inset-top:--spacing(6)] pt-(--scroll-inset-top)">{children}</main>
     </div>
+  )
+}
+
+// The public release this build is, linked to the source code. A build that is
+// not a release (a development or self-built one) shows nothing.
+function ReleaseVersion() {
+  const { data: config } = useAppConfig()
+  if (!config?.release_version) return null
+  return (
+    <TextLink tone="muted" href={SOURCE_URL} newTab newTabIcon={false} className="text-xs">
+      {config.release_version}
+    </TextLink>
   )
 }
 

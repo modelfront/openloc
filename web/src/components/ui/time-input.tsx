@@ -1,8 +1,11 @@
-// TimeInput — a 24-hour time field ("HH:mm") with a dropdown of every
-// `step` minutes. Typing filters the list ("17" → 17:00, 17:15, …; "9" and
-// "930" work too) and a typed time commits as soon as it is complete, or on
-// Enter / blur for short forms like "9" or "1730". Opening the field with its
-// own value in it shows the whole list, scrolled to that time.
+// TimeInput — a time field with a dropdown of every `step` minutes. The value
+// is always "HH:mm" (24-hour); the field and the list write it on the app's
+// clock ("17:30" or "5:30 PM", lib/datetime-format), so a time picked here
+// reads like the times shown elsewhere. Typing filters the list ("17" → 17:00,
+// 17:15, …; "9", "930" and "5p" work too) and a typed time commits as soon as
+// it is complete, or on Enter / blur for short forms like "9" or "1730".
+// Opening the field with its own value in it shows the whole list, scrolled to
+// that time.
 //
 // Base UI's Autocomplete: free text plus a filtered, keyboard-navigable list.
 
@@ -12,7 +15,8 @@ import { CheckIcon } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { Input } from './input'
-import { matchesTime, pad, parseTime, timeSlots } from '@/lib/time-of-day'
+import { isCompleteTime, matchesTime, pad, parseTime, timeSlots } from '@/lib/time-of-day'
+import { displayClockTime, uses12HourClock } from '@/lib/datetime-format'
 
 interface Props {
   /** "HH:mm", or '' for none. */
@@ -35,15 +39,20 @@ export function TimeInput({ value, onChange, step = 15, anchor = '09:00', classN
   const listRef = useRef<HTMLDivElement>(null)
 
   const slots = useMemo(() => timeSlots(step), [step])
-  const shown = focused ? text : value
+  const twelveHour = uses12HourClock()
+  // A picked item arrives as its text. The browser's own format may write it
+  // in words parseTime can't read ("오후 5:30"), so the text maps back to its
+  // slot. Built each render: the labels follow the app's clock, which can change.
+  const slotByLabel = new Map(slots.map(slot => [displayClockTime(slot), slot]))
+  const shown = focused ? text : displayClockTime(value)
 
   const commit = (raw: string) => {
-    const t = parseTime(raw)
+    const t = slotByLabel.get(raw) ?? parseTime(raw)
     if (t) {
-      setText(t)
+      setText(displayClockTime(t))
       if (t !== value) onChange(t)
     } else {
-      setText(value)
+      setText(displayClockTime(value))
     }
   }
 
@@ -61,6 +70,7 @@ export function TimeInput({ value, onChange, step = 15, anchor = '09:00', classN
   return (
     <Autocomplete.Root
       items={slots}
+      itemToStringValue={displayClockTime}
       value={shown}
       onValueChange={(next, details) => {
         setText(next)
@@ -71,11 +81,11 @@ export function TimeInput({ value, onChange, step = 15, anchor = '09:00', classN
         }
         if (details.reason === 'input-change') {
           setTyped(true)
-          // A complete "HH:mm" commits while typing; short forms wait for Enter or blur.
-          if (/^\d{1,2}:\d{2}$/.test(next.trim())) commit(next)
+          // A complete time commits while typing; short forms wait for Enter or blur.
+          if (isCompleteTime(next, twelveHour)) commit(next)
         }
       }}
-      filter={(slot, query) => !typed || matchesTime(slot, query)}
+      filter={(slot, query) => !typed || matchesTime(slot, query) || matchesLabel(slot, query)}
       openOnInputClick
       onOpenChange={(open, details) => {
         // Typing opens the list too; that open must keep filtering.
@@ -87,10 +97,10 @@ export function TimeInput({ value, onChange, step = 15, anchor = '09:00', classN
       <Autocomplete.Input
         render={<Input clearable={false} className={cn('w-28', className)} inputClassName="tabular-nums" />}
         aria-label={ariaLabel}
-        placeholder="HH:mm"
-        inputMode="numeric"
+        placeholder={twelveHour ? 'h:mm AM' : 'HH:mm'}
+        inputMode={twelveHour ? 'text' : 'numeric'}
         onFocus={e => {
-          setText(value)
+          setText(displayClockTime(value))
           setFocused(true)
           // Select it all, so typing replaces the time instead of appending to
           // it. After the click's own caret placement, hence the frame delay.
@@ -118,7 +128,7 @@ export function TimeInput({ value, onChange, step = 15, anchor = '09:00', classN
                   data-time={slot}
                   className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 tabular-nums outline-hidden select-none data-highlighted:bg-muted data-highlighted:text-foreground"
                 >
-                  {slot}
+                  {displayClockTime(slot)}
                   {slot === value && <CheckIcon className="ml-auto size-4" aria-hidden="true" />}
                 </Autocomplete.Item>
               )}
@@ -128,4 +138,16 @@ export function TimeInput({ value, onChange, step = 15, anchor = '09:00', classN
       </Autocomplete.Portal>
     </Autocomplete.Root>
   )
+}
+
+/**
+ * "5p", "530p" or "5:30 pm" finds "5:30 PM": the list's own words, with
+ * spaces, dots and the colon ignored, or the hour alone with AM/PM.
+ */
+function matchesLabel(slot: string, query: string): boolean {
+  const squash = (t: string) => t.replace(/[\s.:]/g, '').toLowerCase()
+  const q = squash(query)
+  if (q === '') return false
+  const label = squash(displayClockTime(slot))
+  return label.startsWith(q) || label.replace(/^(\d{1,2})\d{2}/, '$1').startsWith(q)
 }

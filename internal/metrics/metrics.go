@@ -123,11 +123,22 @@ type measure struct {
 	// aggregating — e.g. a translation saved five times in a month
 	// counts its words once for that month.
 	distinctUnit string
+	// windowSums are fact columns a two-layer measure sums over ALL of a
+	// unit's events in the group, where the carries take its earliest event
+	// only: a segment edited in three visits counts its words once and the
+	// time of all three. Only valid with distinctUnit.
+	windowSums []windowSum
 	// dims lists which dimension keys this measure supports.
 	dims []string
 	// dimSource resolves those keys to expressions (historyDims or qaDims —
 	// it must match the aliases available in `from`).
 	dimSource map[string]dimension
+	// vendorPin is set only on a measure resolved for a vendor (Scope.measure):
+	// the column that marks a row as the vendor's work, pinned to $4.
+	vendorPin string
+	// tenantCol, when set, is a graph with no project: this column pins the
+	// tenant instead of p.tenant_id, and project labels do not apply.
+	tenantCol string
 }
 
 type valueCol struct {
@@ -146,6 +157,13 @@ type valueCol struct {
 	// derived marks a column that is the sum of other value columns of the
 	// measure (total_tokens = input + output): adding it to them counts twice.
 	derived bool
+}
+
+// windowSum is one summed fact column of a two-layer measure: the inner select
+// exposes SUM(expr) over the unit × dim combo as name.
+type windowSum struct {
+	name string
+	expr string
 }
 
 // dimension is a whitelisted GROUP BY / filter column.

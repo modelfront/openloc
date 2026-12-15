@@ -47,11 +47,15 @@ func searchScope(scope string) (inSource, inTarget bool, err error) {
 
 // searchPattern is the Postgres regular expression the search queries test
 // each field against. Plain text is escaped, so a substring search and a
-// regex search run through the same SQL; Exact anchors it to the whole field.
+// regex search run through the same SQL. WholeWord keeps it from matching
+// inside a longer word; Exact anchors it to the whole field.
 func searchPattern(f EntryFilter) string {
 	p := escapeRegex(f.Query)
 	if f.Regex {
 		p = "(?:" + jsRegexToPostgres(f.Query) + ")"
+	}
+	if f.WholeWord {
+		p = wholeWord(p)
 	}
 	if f.Exact {
 		p = "^" + p + "$"

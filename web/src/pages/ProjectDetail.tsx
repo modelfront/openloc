@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Archive, ArchiveRestore } from 'lucide-react'
 import { getProject, listTemplates, getProjectSettings, getMe, updateProjectMetadata, listLabels, listProjectLabels, setProjectLabels, type ProjectStatus } from '../api'
 import { toast } from 'sonner'
 import { queryKeys } from '../lib/query-keys'
 import { projectCacheKeys } from '../lib/query-invalidation'
-import { useUploadQueue, type LayoutAnswer } from '../hooks/useUploadQueue'
+import { useUploadQueue, type UploadBatchOptions } from '../hooks/useUploadQueue'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { useProjectJobs } from '../hooks/useProjectJobs'
 import { isAdminRole, isManagerRole } from '../lib/roles'
@@ -18,6 +19,8 @@ import { EditableTitle } from '@/components/list/EditableTitle'
 import ProjectSettingsTab from '../components/ProjectSettingsTab'
 import { ProjectWorkflowTab } from '../components/project/ProjectWorkflowTab'
 import ProjectAnalysesTab from '../components/ProjectAnalysesTab'
+import { readOnlyAnalysesSource } from '@/lib/analyses-source'
+import { REQUESTER_PROJECT_TABS } from '@/lib/customer-project-tabs'
 import { ProjectHistoryTab } from '@/components/project/ProjectHistoryTab'
 import { ProjectTasksTab } from '@/components/project/task-matrix/ProjectTasksTab'
 import { ProjectFilesTab } from '@/components/project/files/ProjectFilesTab'
@@ -27,16 +30,18 @@ import { deadlineChipProps } from '../lib/deadline'
 import { CreatorLabel } from '@/components/user/CreatorLabel'
 import { DeadlinePicker } from '../components/ui/deadline-picker'
 import { UploadConfirmDialog } from '../components/project/UploadConfirmDialog'
-import ProcessingTimeDialog from '../components/project/ProcessingTimeDialog'
+import { ProcessingTimeButton } from '@/components/project/ProcessingTimeButton'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
-import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { SubNav } from '@/components/layout/SubNav'
 import { useOpenFilesWhenEmpty } from '@/components/project/use-open-files-when-empty'
 import { LanguagePair } from '@/components/ui/language-code'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FormField } from '@/components/ui/form-field'
-import { Gauge, LayoutTemplate } from 'lucide-react'
+import { DuplicateProjectButton } from '@/components/project/DuplicateProjectButton'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { ProjectArchivedChip } from '@/components/ui/chip-presets'
+import { useSetProjectArchived } from '@/hooks/useSetProjectArchived'
 
 // The project's panels, in SubNav order. `tasks` is the section's index route
 // (/projects/:id); the rest hang off it as /projects/:id/<value>.
@@ -49,8 +54,10 @@ const PROJECT_TABS = [
   { value: 'history', label: 'History' },
 ] as const
 const TAB_VALUES = PROJECT_TABS.map(t => t.value)
+const REQUESTER_TABS: ReadonlySet<string> = new Set(REQUESTER_PROJECT_TABS)
 
-export default function ProjectDetail() {
+/** `customer`: their own portal request, from the customer's shell (PortalRoutes). */
+export default function ProjectDetail({ customer = false }: { customer?: boolean }) {
   const { projectId } = useParams<{ projectId: string }>()
   const pid = Number(projectId)
   const navigate = useNavigate()
@@ -59,9 +66,6 @@ export default function ProjectDetail() {
   const [pollUntil, setPollUntil] = useState(0) // timestamp — poll until this time
   // Files chosen but not yet uploaded — the confirm dialog is open for them.
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null)
-  // Processing-time panel. Read-only; the query is gated on
-  // `open` so a project page visit doesn't pay for timings nobody asked for.
-  const [timingsOpen, setTimingsOpen] = useState(false)
 
   const { data: project } = useQuery({ queryKey: queryKeys.projects.detail(pid), queryFn: () => getProject(pid) })
   usePageTitle(project?.name)
@@ -83,13 +87,22 @@ export default function ProjectDetail() {
   const isAdmin: boolean | undefined = me === undefined ? undefined : isAdminRole(me?.role)
   // Managers (owner/admin/PM) do project management (rename/status/upload/assign).
   const isManager: boolean | undefined = me === undefined ? undefined : isManagerRole(me?.role)
+  // An archived project is read-only for everyone until a manager unarchives
+  // it; the server refuses every change. `mayEdit` is isManager with that.
+  const archived = !!project?.archived_at
+  const mayEdit: boolean | undefined = isManager === undefined ? undefined : isManager && !archived
+  const archiveMut = useSetProjectArchived()
+  // A customer (the `customer` prop) reads their own request read-only; the
+  // org lists stay closed, so the read-only tabs take names from the
+  // settings' `names`.
 
   // Labels live on their own endpoint rather than the project payload, so the
   // card fetches them alongside the project itself.
-  const { data: labels } = useQuery({ queryKey: queryKeys.labels.all, queryFn: listLabels })
+  const { data: labels } = useQuery({ queryKey: queryKeys.labels.all, queryFn: listLabels, enabled: !customer })
   const { data: projectLabels } = useQuery({
     queryKey: queryKeys.projectLabels.byProject(pid),
     queryFn: () => listProjectLabels(pid),
+    enabled: !customer,
   })
   const serverPicks = useMemo(
     () => (projectLabels ?? []).map(r => ({ definition_id: r.label_definition_id, value_id: r.label_value_id })),
@@ -121,7 +134,7 @@ export default function ProjectDetail() {
   }
 
   const updateMetaMut = useMutationWithToast({
-    mutationFn: (data: { name?: string; customer_id?: number | null; status?: ProjectStatus; deadline?: string | null; domain?: string }) =>
+    mutationFn: (data: { name?: string; customer_id?: number | null; status?: ProjectStatus; deadline?: string | null }) =>
       updateProjectMetadata(pid, data),
     successMessage: 'Project updated',
     errorMessage: 'Failed to update project',
@@ -131,7 +144,7 @@ export default function ProjectDetail() {
     invalidateKeys: projectCacheKeys(pid),
   })
 
-  const { data: templates } = useQuery({ queryKey: queryKeys.templates.all, queryFn: listTemplates })
+  const { data: templates } = useQuery({ queryKey: queryKeys.templates.all, queryFn: listTemplates, enabled: !customer })
   const { data: projectSettings, error: settingsError, refetch: refetchSettings } = useQuery({
     queryKey: queryKeys.project.settings(pid),
     queryFn: () => getProjectSettings(pid),
@@ -149,30 +162,27 @@ export default function ProjectDetail() {
   const { progress: uploadProgress, uploading, start: startQueue } = useUploadQueue(() => {
     queryClient.invalidateQueries({ queryKey: queryKeys.jobs.byProject(pid) })
     queryClient.invalidateQueries({ queryKey: queryKeys.files.byProject(pid) })
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectAnalysis.v2(pid) })
     setPollUntil(Date.now() + 10000)
   })
-  const startUpload = useCallback((
-    files: File[],
-    analyze = false,
-    layouts?: ReadonlyMap<File, LayoutAnswer>,
-    filterProfiles?: ReadonlyMap<File, number>,
-  ) => {
-    startQueue(pid, files, { analyze, layouts, filterProfiles })
+  const startUpload = useCallback((files: File[], options: UploadBatchOptions = {}) => {
+    startQueue(pid, files, options)
   }, [pid, startQueue])
 
-  // Completed projects must not accept new files. The button is
+  // Completed and archived projects must not accept new files. The button is
   // disabled at the render layer; the drop-zone needs an explicit guard too,
   // otherwise dragging a file in still triggers an upload (the dimmed button
   // doesn't gate the page-wide drop handler).
-  const uploadLocked = project?.status === 'completed'
+  const uploadLocked = archived
+    ? 'Project is archived — unarchive it to upload files'
+    : project?.status === 'completed' ? 'Project is completed — reopen it to upload more files' : null
   const handleDropFiles = useCallback((files: File[]) => {
+    if (customer) return
     if (uploadLocked) {
-      toast.error('Project is completed — reopen it to upload more files')
+      toast.error(uploadLocked)
       return
     }
     if (files.length > 0) setPendingFiles(files)
-  }, [uploadLocked])
+  }, [uploadLocked, customer])
   // Only file drags show the drop view: internal element drags (the TM reorder
   // in the Settings tab) carry text, not files.
   const drop = useFileDrop(handleDropFiles)
@@ -180,21 +190,27 @@ export default function ProjectDetail() {
   // The panel is the last path segment (/projects/:id → tasks). Each SubNav
   // item keeps the current query string, so filters survive a trip to another
   // panel and back.
-  const activeTab = TAB_VALUES.find(t => location.pathname.endsWith(`/${t}`)) ?? 'tasks'
+  const pathTab = TAB_VALUES.find(t => location.pathname.endsWith(`/${t}`))
+  const activeTab = customer ? (pathTab && REQUESTER_TABS.has(pathTab) ? pathTab : 'files') : pathTab ?? 'tasks'
   // Tasks come from files, so a project without any has no Tasks tab to show:
   // it is disabled and the page opens on Files instead.
   const noFiles = jobs !== undefined && jobs.length === 0
   const tabItems = useMemo(
-    () => PROJECT_TABS.map(({ value, label }) => ({
+    () => PROJECT_TABS.filter(({ value }) => !customer || REQUESTER_TABS.has(value)).map(({ value, label }) => ({
       to: `/projects/${pid}${value === 'tasks' ? '' : `/${value}`}${location.search}`,
       label,
       end: value === 'tasks',
       disabled: value === 'tasks' && noFiles,
       disabledReason: 'Upload a file to create tasks.',
     })),
-    [pid, location.search, noFiles],
+    [pid, location.search, noFiles, customer],
   )
   useOpenFilesWhenEmpty({ pid, noFiles, isDraft, activeTab, pathname: location.pathname, search: location.search })
+  // A customer has no Tasks tab, the index route: /projects/:id opens Files
+  // at its own address, so the tab reads active.
+  useEffect(() => {
+    if (customer && !pathTab) navigate(`/projects/${pid}/files${location.search}`, { replace: true })
+  }, [customer, pathTab, pid, location.search, navigate])
   // Status for the metadata strip. A project with none reads as in progress,
   // for both the read-only chip and the manager's select.
   const metaStatus = project?.status ?? 'in_progress'
@@ -204,7 +220,7 @@ export default function ProjectDetail() {
       className="relative"
       {...drop.handlers}
     >
-      <FileDropOverlay show={drop.dragging} label="Drop files to upload" />
+      <FileDropOverlay show={drop.dragging && !customer} label="Drop files to upload" />
 
       <Breadcrumbs items={[
         { label: 'Projects', to: '/projects' },
@@ -213,55 +229,51 @@ export default function ProjectDetail() {
             <EditableTitle
               name={project?.name ?? `Project ${pid}`}
               onRename={(name) => updateMetaMut.mutate({ name })}
-              canEdit={!!isManager}
+              canEdit={!!mayEdit}
               data-testid="rename-project"
             />
           ),
         },
-      ]} />
-
-      <div className="mb-2 flex items-center justify-between gap-3">
-        {/* Processing time is read-only diagnostics, so it stays beside the
-            project's language identity. File actions live in the Files tab. */}
-        <div className="flex items-center gap-1.5">
-          {project ? <LanguagePair source={project.source_language} targets={project.target_languages} /> : <span />}
-          {/* Manager-only, matching the endpoint's gate — it exposes
-              per-engine/per-model latency. */}
-          {project && isManager && (
-            <Tooltip>
-              <TooltipTrigger render={
-                <Button variant="ghost" size="icon"
-                  onClick={() => setTimingsOpen(true)}
-                  aria-label="Processing time"
-                  data-testid="open-processing-time"
-                  className="text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-                >
-                  {/* Gauge, not Clock — the metadata strip below already uses
-                      clock semantics for Deadline, and this is about speed. */}
-                  <Gauge />
-                </Button>
-              } />
-              <TooltipContent>Processing time</TooltipContent>
-            </Tooltip>
-          )}
-        </div>
-        {/* Project creation is manager-level, so only managers get the
-            shortcut. Same deep link as the list's Duplicate action. */}
-        {project && isManager && (
-          <Tooltip>
-            <TooltipTrigger render={
-              <Button variant="outline" size="sm"
-                onClick={() => navigate(`/projects/new?fromProject=${pid}`)}
-                data-testid="use-as-template"
-              >
-                <LayoutTemplate />
-                Use as template
-              </Button>
-            } />
-            <TooltipContent>New project with the same details and settings (no files)</TooltipContent>
-          </Tooltip>
+      ]}
+        // Meta actions on the project itself sit on its name row, for managers
+        // only: project creation is manager-level, and so is the timings
+        // endpoint.
+        actions={project && isManager && (
+          <>
+            <ProcessingTimeButton projectId={pid} />
+            <DuplicateProjectButton projectId={pid} withText data-testid="duplicate-project" />
+          </>
         )}
-      </div>
+      />
+
+      {/* Read-only until unarchived, and said before anything else on the page. */}
+      {project && archived && !customer && (
+        <Alert tone="warning" icon={<Archive />} title="This project is archived" className="mb-4" data-testid="project-archived-banner">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>It is read-only and out of the project and task lists. Unarchive it to make changes.</span>
+            {isManager && (
+              <Button
+                variant="outline"
+                size="sm"
+                startIcon={<ArchiveRestore />}
+                loading={archiveMut.isPending}
+                onClick={() => archiveMut.mutate({ id: pid, archive: false })}
+                data-testid="unarchive-project"
+              >
+                Unarchive
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
+
+      {/* The language pair has the row to itself, so nothing beside it reads
+          as a language control. File actions live in the Files tab. */}
+      {project && (
+        <div className="mb-2">
+          <LanguagePair source={project.source_language} targets={project.target_languages} />
+        </div>
+      )}
 
       {/* Same pill and creator as a project list row, so the lifecycle state
           reads at a glance without hunting the metadata strip (where managers
@@ -274,6 +286,7 @@ export default function ProjectDetail() {
               {STATUS_LABELS[project.status]}
             </Chip>
           )}
+          {archived && <ProjectArchivedChip />}
           <div className="flex items-center gap-1.5" data-testid="project-created-by">
             <span className="text-gray-400 dark:text-gray-500">Created by:</span>
             <CreatorLabel name={project.created_by_name} />
@@ -281,13 +294,11 @@ export default function ProjectDetail() {
         </div>
       )}
 
-      <ProcessingTimeDialog projectId={pid} open={timingsOpen} onOpenChange={setTimingsOpen} />
-
       {/* Metadata strip — visible across all tabs. Managers get the
           edit controls, disabled while `me` loads (so they never flash the
           read-only path) and during in-flight updates; everyone else sees
           read-only chips. */}
-      {project && (
+      {project && !customer && (
         <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 mb-6 grid grid-cols-1 sm:grid-cols-2 gap-4" data-testid="project-metadata-strip">
           {/* Classification first, then where the project stands — the same
               order the New project form uses. */}
@@ -298,7 +309,7 @@ export default function ProjectDetail() {
             labels={labels ?? []}
             value={labelPicks}
             onChange={saveLabels}
-            disabled={!isManager || setLabelsMut.isPending}
+            disabled={!mayEdit || setLabelsMut.isPending}
           />
           {/* Splits the card into what the project IS (domain, customer,
               labels) and where it stands (deadline, status). Spanning both
@@ -312,7 +323,7 @@ export default function ProjectDetail() {
               else sees the deadline chip. */}
           <FormField label="Deadline" className="min-w-0">
           <div data-testid="project-deadline-strip">
-            {isManager === false ? (
+            {mayEdit === false ? (
               <span data-testid="project-deadline-readonly">
                 <Chip {...deadlineChipProps(project.deadline, { done: project.status === 'completed' })} />
               </span>
@@ -331,7 +342,7 @@ export default function ProjectDetail() {
           </FormField>
           <FormField label="Status" className="min-w-0">
           <div>
-            {isManager === false ? (
+            {mayEdit === false ? (
               <Chip color={STATUS_COLORS[metaStatus]} data-testid={`project-status-badge-${metaStatus}`}>
                 {STATUS_LABELS[metaStatus]}
               </Chip>
@@ -357,7 +368,8 @@ export default function ProjectDetail() {
             <ProjectFilesTab
               projectId={pid}
               jobs={jobs ?? []}
-              isAdmin={isAdmin === true}
+              isAdmin={isAdmin === true && !archived}
+              isManager={mayEdit === true}
               uploadLocked={uploadLocked}
               uploading={uploading}
               uploadLabel={uploadProgress
@@ -365,6 +377,7 @@ export default function ProjectDetail() {
                 : 'Upload files'}
               // The deadlines dialog opens first; the upload runs on confirm.
               onPickFiles={setPendingFiles}
+              readOnly={customer}
             />
           </div>
         )
@@ -376,7 +389,7 @@ export default function ProjectDetail() {
             projectId={pid}
             jobs={jobs ?? []}
             jobsUpdatedAt={jobsUpdatedAt}
-            isManager={isManager === true}
+            isManager={mayEdit === true}
           />
         )
       )}
@@ -385,12 +398,13 @@ export default function ProjectDetail() {
         /* Saved analyses. The live job-level
            view is the CAT editor's status bar; this panel is the only
            project-level surface. */
-        <ProjectAnalysesTab projectId={pid} />
+        <ProjectAnalysesTab projectId={pid} source={customer ? readOnlyAnalysesSource(pid) : undefined} />
       )}
 
       {activeTab === 'workflow' && (
         <ProjectWorkflowTab
           projectId={pid}
+          readOnly={customer || archived}
           settings={projectSettings ?? null}
           error={settingsError}
           onRefresh={() => {
@@ -403,6 +417,7 @@ export default function ProjectDetail() {
       {activeTab === 'settings' && (
         <ProjectSettingsTab
           projectId={pid}
+          readOnly={customer || archived}
           settings={projectSettings ?? null}
           error={settingsError}
           templates={templates ?? []}
@@ -416,20 +431,20 @@ export default function ProjectDetail() {
       {activeTab === 'history' && (
         /* Project audit log. Refetches on mount, so no
            invalidation wiring is needed across the mutation sites. */
-        <ProjectHistoryTab projectId={pid} />
+        <ProjectHistoryTab projectId={pid} readOnly={customer} userNames={projectSettings?.names.users} />
       )}
       </div>
 
-      {project && (
+      {project && !customer && (
         <UploadConfirmDialog
           projectId={pid}
           files={pendingFiles}
           filterChoices={projectSettings?.project.filter_profiles}
           onOpenChange={(next) => { if (!next) setPendingFiles(null) }}
-          onConfirm={(analyze, layouts, filterProfiles) => {
+          onConfirm={options => {
             const files = pendingFiles
             setPendingFiles(null)
-            if (files) startUpload(files, analyze, layouts, filterProfiles)
+            if (files) startUpload(files, options)
           }}
         />
       )}

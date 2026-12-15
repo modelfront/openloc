@@ -10,6 +10,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // completeTMFixture is a job with one approved translation per source text and
@@ -31,7 +32,7 @@ func newCompleteTMFixture(t *testing.T, name, raise string, sources ...string) c
 	// the pool closes.
 	t.Cleanup(cleanup)
 	ctx := context.Background()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, name)
 	user := testutil.SeedUser(t, q, tenant.ID, "u@"+name+".test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, name, "en", []string{"de"})

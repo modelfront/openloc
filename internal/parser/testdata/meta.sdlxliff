@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2" sdl:version="1.0">
+  <file original="C:\Projects\Example\en-US\manual.docx" datatype="x-sdlfilterframework2" source-language="en-US" target-language="de-DE">
+    <header>
+      <file-info xmlns="http://sdl.com/FileTypes/SdlXliff/1.0"><value key="SDL:FileId">0a1b</value></file-info>
+    </header>
+    <body>
+      <trans-unit translate="no" id="n0">
+        <source><x id="0"/></source>
+      </trans-unit>
+      <trans-unit id="u1">
+        <source>Press the start button.</source>
+        <seg-source><mrk mtype="seg" mid="1">Press the start button.</mrk></seg-source>
+        <target><mrk mtype="seg" mid="1">Drücken Sie die Starttaste.</mrk></target>
+        <sdl:seg-defs><sdl:seg id="1" locked="true" conf="Draft" origin="tm" origin-system="Example TM" percent="100"><sdl:value key="SegmentIdentityHash">h1</sdl:value></sdl:seg></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit translate="no" id="n1">
+        <source><x id="1"/></source>
+      </trans-unit>
+      <trans-unit id="u2">
+        <source>Open the lid. Remove the filter.</source>
+        <seg-source><mrk mtype="seg" mid="2">Open the lid.</mrk> <mrk mtype="seg" mid="3">Remove the filter.</mrk></seg-source>
+        <target><mrk mtype="seg" mid="2">Öffnen Sie den Deckel.</mrk> <mrk mtype="seg" mid="3">Entfernen Sie den Filter.</mrk></target>
+        <sdl:seg-defs>
+          <sdl:seg id="2" conf="Translated" origin="interactive"><sdl:prev-origin origin="tm" origin-system="Example TM" percent="85"/></sdl:seg>
+          <sdl:seg id="3" conf="Draft" origin="tm" origin-system="Example TM" percent="99"/>
+        </sdl:seg-defs>
+      </trans-unit>
+      <trans-unit translate="no" id="n2">
+        <source><x id="2"/></source>
+      </trans-unit>
+      <trans-unit id="u3">
+        <source>Clean the filter weekly.</source>
+        <seg-source><mrk mtype="seg" mid="4">Clean the filter weekly.</mrk></seg-source>
+        <target><mrk mtype="seg" mid="4">Reinigen Sie den Filter wöchentlich.</mrk></target>
+        <sdl:seg-defs><sdl:seg id="4" conf="ApprovedSignOff" origin="mt" origin-system="Example MT"/></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="u4">
+        <source>Safety notes</source>
+        <seg-source><mrk mtype="seg" mid="5">Safety notes</mrk></seg-source>
+        <target><mrk mtype="seg" mid="5">Sicherheitshinweise</mrk></target>
+        <sdl:seg-defs><sdl:seg id="5" locked="true" conf="Draft" origin="document-match" percent="100"/></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit translate="no" id="n3">
+        <source><x id="3"/></source>
+      </trans-unit>
+      <trans-unit id="u5">
+        <source>Press the start button.</source>
+        <seg-source><mrk mtype="seg" mid="6">Press the start button.</mrk></seg-source>
+        <target><mrk mtype="seg" mid="6">Drücken Sie die Starttaste.</mrk></target>
+        <sdl:seg-defs><sdl:seg id="6" conf="Translated" origin="auto-propagated" percent="100"><sdl:rep id="r1"/></sdl:seg></sdl:seg-defs>
+      </trans-unit>
+      <trans-unit id="u6">
+        <source>Warranty</source>
+        <seg-source><mrk mtype="seg" mid="7">Warranty</mrk></seg-source>
+        <target><mrk mtype="seg" mid="7">Garantie</mrk></target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

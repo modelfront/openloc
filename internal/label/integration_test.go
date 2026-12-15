@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // labelResp is the shape every label read returns: the definition plus its
@@ -66,7 +67,7 @@ func TestIntegrationLabelCRUD(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Tenant")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@test.com", "pass", "owner")
 
@@ -210,7 +211,7 @@ func TestIntegrationLabelCrossTenantIsolation(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenantA := testutil.SeedTenant(t, q, "TenantA")
 	tenantB := testutil.SeedTenant(t, q, "TenantB")
 	ownerA := testutil.SeedUserWithRole(t, q, tenantA.ID, "ownerA@test.com", "pass", "owner")
@@ -289,7 +290,7 @@ func TestIntegrationTemplateLabelsCrossTenant(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	victimOwner, victim := testutil.RegisterUser(t, q, "victim")
 	attackerOwner, attacker := testutil.RegisterUser(t, q, "attacker")
 
@@ -369,7 +370,7 @@ func TestIntegrationTenantIsBornWithSystemLabels(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "Fresh")
 	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "fresh@test.com", "pass", "owner")
 

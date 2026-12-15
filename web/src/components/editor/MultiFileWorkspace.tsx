@@ -1,9 +1,8 @@
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { checkJobSpelling } from '@/api'
-import FindReplaceModal from '@/components/FindReplaceModal'
-import SegmentFilterBar from '@/components/SegmentFilterBar'
+import { EditorToolbar } from '@/components/editor-toolbar/EditorToolbar'
 import { modKey } from '@/components/SegmentRow'
 import { Breadcrumbs } from '@/components/layout/Breadcrumbs'
 import { LoadFailed } from '@/components/layout/LoadFailed'
@@ -21,10 +20,15 @@ import { useTMMatches } from '@/hooks/useTMMatches'
 import { NO_QA_PROFILE_REASON } from '@/lib/qa-findings'
 import { invalidateJobsContext } from '@/lib/query-invalidation'
 import { joinRefusal } from '@/lib/segment-edit'
-import { isFilterActive } from '@/lib/segment-filters'
+import { DEFAULT_FILTERS, isFilterActive } from '@/lib/segment-filters'
 import { checkByJob } from '@/lib/spellcheck-run'
 import { DEFAULT_RUN_SCOPE } from '@/lib/spellcheck-scope'
-import { handleTaskLocked, handleTaskReopened } from '@/lib/task-edit'
+import { PROJECT_ARCHIVED, handleTaskLocked, handleTaskReopened } from '@/lib/task-edit'
+import { DocumentPreviewDock } from '@/components/preview/DocumentPreviewDock'
+import { useDocumentPreviewPanel } from '@/components/preview/useDocumentPreviewPanel'
+import { useElementHeight } from '@/hooks/useElementHeight'
+import type { ReplaceWrites } from '@/lib/find-replace-scope'
+import { useBulkUndo } from '@/hooks/useBulkUndo'
 import { EditorSidebarPane } from './EditorSidebarPane'
 import { RunQAButton, SpellCheckButton } from './EditorToolButtons'
 import { EditorViewToggles, useEditorViewOptions } from './EditorViewToggles'
@@ -35,23 +39,34 @@ import { ScopeSelectionBar } from './ScopeSelectionBar'
 import { SegmentGrid } from './SegmentGrid'
 import { useActiveSegment } from './useActiveSegment'
 import { useActiveSegmentUrl } from './useActiveSegmentUrl'
+import { SpecialCharactersMenu, specialCharactersOffReason } from './SpecialCharactersMenu'
 import { useEditorDialogs } from './useEditorDialogs'
 import { useEditorSelection } from './useEditorSelection'
 import { useEditorShortcuts } from './useEditorShortcuts'
 import { useEditorSidebar } from './useEditorSidebar'
 import { useScopeComplete } from './useScopeComplete'
+import { useVendorCompletion } from '@/hooks/useVendorCompletion'
+import { findViewTaskIds, useMyViewTasks } from '@/hooks/useMyViewTasks'
+import { CompleteViewTaskControl } from './CompletePartControl'
+import { scopeHandedIn } from '@/lib/editor-scope'
+import { deliversOnly } from '@/components/CompleteStepDialog'
 import { useScopeEditorData } from './useScopeEditorData'
+import type { IndexRow } from '@/lib/editor-index'
 import { useScopeQARun } from './useScopeQARun'
+import { useQAReportExport } from './useQAReportExport'
 import { useSegmentFiltering } from './useSegmentFiltering'
 import { useSegmentGrid } from './useSegmentGrid'
 import { useSegmentReferences } from './useSegmentReferences'
 import { useSpellCheckRows } from './useSpellCheckRows'
+import { JoinParagraphsDialog } from './JoinParagraphsDialog'
 
 const NO_IDS = new Set<number>()
 
 interface Props {
   projectId: number
   jobIds: number[]
+  /** The filtered view task the editor works on, from the Tasks card. */
+  viewTaskId?: number | null
 }
 
 /**
@@ -61,25 +76,28 @@ interface Props {
  * one Complete step for all of them. Each row keeps its own file's job: its
  * saves, its hold and whether it may be edited. Find & replace, QA, Spell
  * check and track changes cover every file, each request going to its rows'
- * job; Split and Join stay within one file. XLIFF import and the leverage
- * bar are the single-file editor's.
+ * job; Split and Join stay within one file. The document preview shows the
+ * open row's file. XLIFF import and the leverage bar are the single-file
+ * editor's.
  */
-export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
+export function MultiFileWorkspace({ projectId: pid, jobIds, viewTaskId = null }: Props) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const segmentScrollRef = useRef<HTMLDivElement>(null)
   const active = useActiveSegment(segmentScrollRef)
   const { activeSegmentIdx, switchActiveSegment } = active
 
-  const data = useScopeEditorData(pid, jobIds)
+  const data = useScopeEditorData(pid, jobIds, viewTaskId)
   const { editorId, rows, files, indexLookup, editorIndex, rowFile, fileOf, isManager, isAdmin, project } = data
   const gridShown = !data.loading
 
   const view = useEditorViewOptions()
   const showTrackChanges = view.trackChanges && data.hasPreviousStep
-  const { segmentFilters, setSegmentFilters, segmentSearchRef, searchState, filteredIndices } = useSegmentFiltering({
+  const { segmentFilters, changeFilters, segmentSort, setSegmentSort, segmentSearchRef, searchState, filteredIndices } = useSegmentFiltering({
     jid: editorId,
+    active,
     rows,
+    lookup: indexLookup,
     qaResultsByTranslation: data.qaResultsByTranslation,
     commentCountByTranslation: data.commentCountByTranslation,
     predictedBeforeStep: NO_IDS,
@@ -89,7 +107,7 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
   const { selection, selectionRef, orderedTranslationIds, indexRowByTranslation, pickedSet, pickedRows } = useEditorSelection(rows, filteredIndices, indexLookup)
   const grid = useSegmentGrid({
     jid: editorId, segmentScrollRef, indexRows: editorIndex.rows, rows, indexLookup, filteredIndices,
-    extrasWidth: data.extrasWidth, gridShown, active,
+    extrasWidth: data.extrasWidth, gridShown, active, documentOrder: segmentSort === 'document',
   })
   const { scrollToRow, scrollToTranslation } = grid
   useActiveSegmentUrl({
@@ -109,6 +127,43 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
   const activeSourceRich = activeRow?.segment.source_rich_text
   const activeSourceText = activeRow?.segment.source_text ?? ''
   const activeTranslationId = activeIndexRow?.translationId ?? undefined
+  const activeScopeFile = files[activeIndexRow?.fileIdx ?? 0]
+  // Files joined in a filtered view: a linguist writes only their task's rows.
+  const myView = useMyViewTasks(data.viewId, data.currentUserId, isManager, viewTaskId)
+  // The user's own tasks of the view take the place of Complete step.
+  const viewControl = myView.view != null && (myView.mine.length > 0 || myView.limited)
+  const rowPartLock = useMemo(
+    () => (myView.limited ? (row: IndexRow) => myView.lockReason(row) : undefined),
+    [myView],
+  )
+
+  // The document preview under the grid shows the open row's file (the first
+  // file before a row opens); a window popped out of it stays on its file.
+  const indexOfSegment = useCallback((segmentId: number) => indexLookup.bySegment.get(segmentId), [indexLookup])
+  const clearSegmentFilters = useCallback(() => changeFilters(DEFAULT_FILTERS), [changeFilters])
+  const scopeJobIds = useMemo(() => files.map(f => f.job_id), [files])
+  const jobOfSegment = useCallback((segmentId: number) => {
+    const i = indexLookup.bySegment.get(segmentId)
+    return i === undefined ? undefined : rowFile(rows[i].fileIdx)?.jobId
+  }, [indexLookup, rows, rowFile])
+  const activeSegmentId = activeIndexRow?.segmentId ?? null
+  const [measureColumn, columnHeight] = useElementHeight()
+  const documentPreview = useDocumentPreviewPanel({
+    projectId: pid,
+    jobId: activeJobId,
+    jobIds: scopeJobIds,
+    jobOfSegment,
+    format: activeScopeFile?.file_format,
+    activeSegmentId,
+    draftText: active.activeDraft,
+    sourceText: activeSourceText,
+    rows: grid.loadedRows,
+    indexOf: indexOfSegment,
+    scrollToRow,
+    filteredIndices,
+    clearFilters: clearSegmentFilters,
+    columnHeight,
+  })
 
   const { refTermsByFile, activeReferences, jumpToReference } = useSegmentReferences({
     jid: editorId, enabled: true, rows, indexLookup, activeSourceRich, activeFileId: activeFile?.fileId, scrollToTranslation,
@@ -119,31 +174,52 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
 
   // Split on the open row, Join on rows of one file: each through that file's job.
   const openTranslation = useCallback((id: number) => void scrollToTranslation(id, { activate: true }), [scrollToTranslation])
-  const splitJoin = useSegmentSplitJoin({ editorId, projectId: pid, lookup: indexLookup, openTranslation })
+  const splitJoin = useSegmentSplitJoin({ editorId, projectId: pid, rows, files, lookup: indexLookup, openTranslation })
   const joinFile = pickedRows.length > 0 ? rowFile(rows[pickedRows[0]].fileIdx) : undefined
   const selectionJoinRefusal = joinRefusal(rows, pickedRows) ?? (joinFile?.canEdit ? null : 'You cannot edit this file now.')
   const joinSelection = async () => {
     if (!joinFile) return
     await switchActiveSegment(null)
     const ids = pickedRows.flatMap(i => rows[i].translationId ?? [])
-    selection.clear()
-    splitJoin.joinTranslations(joinFile.jobId, ids)
+    splitJoin.joinTranslations(joinFile.jobId, ids, {}, selection.clear)
   }
 
   // Find & replace, QA and Spell check over every file, each request sent to
   // the job of its rows.
   const jobOf = useCallback((id: number) => fileOf(id)?.jobId, [fileOf])
-  const findReplaceJobs = useMemo(() => ({ jobIds: files.map(f => f.job_id), jobOf }), [files, jobOf])
+  // Find and replace keeps to the rows the editor lists: the task it was
+  // opened on, else a linguist's open tasks of the view.
+  const viewTaskIds = useMemo(() => findViewTaskIds(viewTaskId, myView), [viewTaskId, myView])
+  const findReplaceJobs = useMemo(() => ({ jobIds: files.map(f => f.job_id), jobOf, viewTaskIds }), [files, jobOf, viewTaskIds])
+  // After Find & Replace, or its Undo, wrote segments.
+  const afterReplaceWrite = useCallback(({ writtenJobs, reopenedJobs }: ReplaceWrites) => {
+    invalidateJobsContext(queryClient, pid, writtenJobs)
+    for (const jobId of reopenedJobs) handleTaskReopened(queryClient, pid, jobId)
+  }, [queryClient, pid])
+  const replaceAllUndo = useBulkUndo({
+    action: 'Replace all',
+    scopeKey: findReplaceJobs.jobIds.join(','),
+    beforeUndo: () => switchActiveSegment(null),
+    onWritten: afterReplaceWrite,
+    onTaskLocked: (err, jobId) => handleTaskLocked(queryClient, pid, jobId, err),
+  })
   const anyEditable = files.some(f => !f.edit_block)
-  const qaRun = useScopeQARun({
+  const archived = files.some(f => f.edit_block?.code === PROJECT_ARCHIVED)
+  // Where the find strip goes: the top of the grid card.
+  const [findStripTarget, setFindStripTarget] = useState<HTMLDivElement | null>(null)
+  const replaceInputRef = useRef<HTMLInputElement>(null)
+  const qaRunOptions = {
     editorId,
     jobIds: findReplaceJobs.jobIds,
-    fileName: jobId => files.find(f => f.job_id === jobId)?.file_name ?? String(jobId),
+    fileName: (jobId: number) => files.find(f => f.job_id === jobId)?.file_name ?? String(jobId),
     beforeRun: () => switchActiveSegment(null),
-  })
+  }
+  const qaRun = useScopeQARun(qaRunOptions)
+  const qaExport = useQAReportExport({ ...qaRunOptions, archived })
   const spellRows = useSpellCheckRows(rows)
-  const { applySpellFixes, spellFixActions } = useSpellFixes({
+  const { spellFixActions, spellReview } = useSpellFixes({
     editorId, pid, fileOf, targetLanguage: project?.targetLanguage, isAdmin, activeTranslationId,
+    scopeKey: findReplaceJobs.jobIds.join(','), beforeUndo: () => switchActiveSegment(null),
   })
 
   const noop = useCallback(() => {}, [])
@@ -151,7 +227,6 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
     active,
     canEdit: activeCanEdit,
     tmMatches: usableTMMatches,
-    segmentSearchRef,
     selectionRef,
     openConcordance: dialogs.openConcordance,
     openFindReplace: dialogs.openFindReplace,
@@ -161,6 +236,7 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
   })
 
   const activeRowLocked = activeIndexRow?.locked === true
+    || (activeIndexRow != null && rowPartLock?.(activeIndexRow) != null)
   const { heldByOthers, streamLive: holdStreamLive } = useSegmentHold({
     jobId: activeJobId,
     editorId,
@@ -171,14 +247,15 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
   })
   const activeRowHeld = activeTranslationId != null && heldByOthers.has(activeTranslationId)
 
+  const vendorCompletion = useVendorCompletion(scopeHandedIn(files))
   const complete = useScopeComplete({
-    editorId, projectId: pid, files, isManager, currentUserId: data.currentUserId,
+    editorId, projectId: pid, files, isManager, currentUserId: data.currentUserId, vendor: !!vendorCompletion,
     beforeSend: () => switchActiveSegment(null),
     // A linguist has no project page: back to their tasks.
     onAllDone: () => navigate(isManager ? `/projects/${pid}` : '/tasks'),
   })
   const unapprovedOf = (jobId: number) =>
-    data.unapprovedByFile[files.findIndex(f => f.job_id === jobId)] ?? { drafts: 0, untranslated: 0 }
+    data.unapprovedByFile[files.findIndex(f => f.job_id === jobId)] ?? { drafts: 0, untranslated: 0, locked: 0 }
 
   if (data.loading) return <LoadingPlaceholder continues message="Loading editor…" />
 
@@ -206,18 +283,26 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
                 </TooltipTrigger>
                 <TooltipContent>{modKey}+K — search TM/terminology for the selected phrase</TooltipContent>
               </Tooltip>
-              <SpellCheckButton disabled={total === 0} onClick={() => dialogs.openSpellCheck(DEFAULT_RUN_SCOPE)} />
-              <RunQAButton report={data.qaReport} pending={qaRun.isPending} disabled={total === 0} onRun={() => qaRun.mutate(undefined)} />
-              <Button
+              <SpellCheckButton language={project?.targetLanguage} disabled={total === 0} onClick={() => dialogs.openSpellCheck(DEFAULT_RUN_SCOPE)} />
+              <RunQAButton
+                report={data.qaReport}
+                running={qaRun.isPending}
+                exporting={qaExport.isPending}
+                disabled={total === 0}
+                onRun={scope => qaRun.mutate({ scope })}
+                onExport={data.canDownload ? () => qaExport.mutate() : undefined}
+              />
+              {viewControl && <CompleteViewTaskControl view={myView.view!} mine={myView.mine} current={myView.current} ambiguous={myView.ambiguous} archived={archived} />}
+              {!viewControl && <Button
                 size="sm"
-                variant="success"
+                variant={deliversOnly(vendorCompletion) ? 'deliver' : 'success'}
                 disabled={complete.completable.length === 0}
-                disabledReason={complete.completable.length === 0 ? 'None of these files has a step you can complete.' : undefined}
+                disabledReason={complete.blockedReason ?? undefined}
                 onClick={complete.openDialog}
                 data-testid="scope-complete-open"
               >
-                Complete step
-              </Button>
+                {deliversOnly(vendorCompletion) ? 'Deliver' : 'Complete step'}
+              </Button>}
             </>
           }
         />
@@ -230,18 +315,46 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
               <Progress value={pct} size="sm" tone="green" title={`${pct}% approved (${approved}/${total})`}
                 aria-label="Segments approved" aria-valuetext={`${pct}% approved (${approved}/${total})`} className="mb-2" />
             )}
-            <SegmentFilterBar
+            <EditorToolbar
+              editorId={editorId}
+              find={{
+                jobs: findReplaceJobs,
+                onHighlight: dialogs.setFindHighlightTerm,
+                onScrollToTranslation: scrollToTranslation,
+                onDeactivate: () => void switchActiveSegment(null),
+                onComplete: afterReplaceWrite,
+                onReplacedAll: replaceAllUndo.remember,
+                onUndoReplaceAll: replaceAllUndo.undo,
+                undoCount: replaceAllUndo.undoCount,
+                onTaskLocked: (err, jobId) => handleTaskLocked(queryClient, pid, jobId, err),
+                readOnly: !anyEditable,
+                selectedIds: selection.picked,
+                inSelectionRequest: dialogs.findInSelectionRequest,
+                canReplaceLocked: isAdmin,
+              }}
+              findInputRef={segmentSearchRef}
+              replaceInputRef={replaceInputRef}
+              focusRequest={dialogs.findFocusRequest}
+              stripTarget={findStripTarget}
+              sourceLanguage={project?.sourceLanguage ?? ''}
+              targetLanguage={project?.targetLanguage ?? ''}
               filters={segmentFilters}
-              searchInputRef={segmentSearchRef}
               searchState={searchState}
-              onChange={setSegmentFilters}
+              onChange={changeFilters}
               totalCount={rows.length}
               filteredCount={filteredIndices.length}
               commentCountsUnavailable={data.commentCountsFailed}
               qaReportUnavailable={data.qaReportFailed}
-              onOpenFindReplace={() => dialogs.openFindReplace(false)}
               statusCounts={data.statusCounts}
-              actions={<EditorViewToggles view={view} hasPreviousStep={data.hasPreviousStep} showTrackChanges={showTrackChanges} previousStepName={undefined} />}
+              actions={
+                <>
+                  <SpecialCharactersMenu
+                    offReason={specialCharactersOffReason(activeSegmentIdx != null, !activeCanEdit || activeRowLocked || activeRowHeld)}
+                    onInsert={char => active.activeInsertRef.current.insertText?.(char)}
+                  />
+                  <EditorViewToggles view={view} hasPreviousStep={data.hasPreviousStep} showTrackChanges={showTrackChanges} previousStepName={undefined} />
+                </>
+              }
             />
             {selection.selected.size > 0 && (
               <ScopeSelectionBar
@@ -255,32 +368,20 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
                 onClearSelection={selection.clear}
                 onJoin={() => void joinSelection()}
                 joinRefusal={selectionJoinRefusal}
-                onRunQA={() => qaRun.mutate(selection.picked)}
+                onRunQA={() => qaRun.mutate({ ids: selection.picked })}
                 qaRunning={qaRun.isPending}
                 qaDisabledReason={data.qaReport?.profile_assigned === false ? NO_QA_PROFILE_REASON : undefined}
                 onSpellCheck={() => dialogs.openSpellCheck('selected')}
-                onFindReplace={() => dialogs.openFindReplace(true)}
+                targetLanguage={project?.targetLanguage}
+                onFindReplace={() => dialogs.openFindReplace(true, 'find')}
               />
             )}
             <div className="flex-1 flex min-h-0 gap-0">
+              {/* The grid, and under it the document preview. */}
+              <div ref={measureColumn} className="flex-1 min-w-0 min-h-0 flex flex-col">
               <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden flex flex-col min-h-0 flex-1 min-w-0">
-                <FindReplaceModal
-                  open={dialogs.findReplaceOpen}
-                  onClose={dialogs.closeFindReplace}
-                  jobs={findReplaceJobs}
-                  onHighlight={dialogs.setFindHighlightTerm}
-                  onScrollToTranslation={scrollToTranslation}
-                  onDeactivate={() => void switchActiveSegment(null)}
-                  onComplete={({ writtenJobs, reopenedJobs }) => {
-                    invalidateJobsContext(queryClient, pid, writtenJobs)
-                    for (const jobId of reopenedJobs) handleTaskReopened(queryClient, pid, jobId)
-                  }}
-                  onTaskLocked={(err, jobId) => handleTaskLocked(queryClient, pid, jobId, err)}
-                  readOnly={!anyEditable}
-                  selectedIds={selection.picked}
-                  initialInSelection={dialogs.findInSelection}
-                  canReplaceLocked={isAdmin}
-                />
+                {/* The find strip's slot, above the grid. */}
+                <div ref={setFindStripTarget} />
                 <SegmentGrid
                   grid={grid}
                   active={active}
@@ -292,6 +393,7 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
                   overlayScrollbar={data.overlayScrollbar}
                   editorId={editorId}
                   rowFile={rowFile}
+                  rowPartLock={rowPartLock}
                   projectId={pid}
                   sourceLanguage={project?.sourceLanguage ?? ''}
                   targetLanguage={project?.targetLanguage ?? ''}
@@ -301,6 +403,8 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
                   currentUserId={data.currentUserId}
                   qaResultsByTranslation={data.qaResultsByTranslation}
                   splitJoin={splitJoin}
+                  sort={segmentSort}
+                  onSortChange={setSegmentSort}
                   qaReportKey={data.qaReportKey}
                   onQARefresh={data.patchQA}
                   commentCountByTranslation={data.commentCountByTranslation}
@@ -308,6 +412,7 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
                   autoApprovedBefore={NO_IDS}
                   predictedBeforeStep={NO_IDS}
                   showWhitespace={view.showWhitespace}
+                  termSuggestions={view.termSuggestions}
                   showTrackChanges={showTrackChanges}
                   refTermsByFile={refTermsByFile}
                   spellFixActions={spellFixActions}
@@ -315,22 +420,39 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
                   tmDiffReference={usableTMMatches[0]?.source_text ?? null}
                 />
               </div>
+              <DocumentPreviewDock
+                panel={documentPreview}
+                jobId={activeJobId}
+                format={activeScopeFile?.file_format}
+                activeSegmentId={activeSegmentId}
+                draftText={active.activeDraft}
+              />
+              </div>
               <EditorSidebarPane
                 sidebar={sidebar}
                 jobId={activeJobId}
                 editorId={editorId}
-                segmentId={activeIndexRow?.segmentId ?? null}
+                segmentId={activeSegmentId}
                 fileNames={data.fileNames}
                 sourceText={activeSourceText}
                 editText={active.activeEditText}
+                editDraft={active.activeDraft}
                 terms={active.activeTerms}
                 references={activeReferences}
+                fileContext={activeRow?.segment ?? null}
                 onJumpToReference={refKey => void jumpToReference(refKey)}
                 plainText={activeFile?.plainText ?? false}
                 onAddTerm={dialogs.quickAddOpen ? dialogs.openQuickAddTerm : undefined}
+                onRestore={activeCanEdit && !activeRowLocked && !activeRowHeld ? sidebar.handleRestore : undefined}
+                onUndoJoin={activeCanEdit && !activeRowLocked && !activeRowHeld && activeTranslationId
+                  ? () => splitJoin.undoJoin(activeFile.jobId, activeTranslationId) : undefined}
+                currentText={activeRow?.translation?.active_text ?? null}
+                currentRichText={activeRow?.translation?.active_rich_text ?? null}
+                commentAnchors={active.commentAnchors}
                 translationId={activeTranslationId ?? null}
                 qaIssues={activeTranslationId ? data.qaResultsByTranslation.get(activeTranslationId) ?? [] : []}
                 onQARefresh={data.patchQA}
+                canEditSettings={isManager}
               />
             </div>
           </>
@@ -357,9 +479,7 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
           translationBySegment: spellRows.translationBySegment,
           filterActive: isFilterActive(segmentFilters),
           selectedIds: pickedSet,
-          onApply: async (error, replacement, includeLocked) =>
-            (await applySpellFixes([error], replacement, includeLocked)) > 0,
-          onApplyAll: applySpellFixes,
+          ...spellReview,
         }}
         // Scrolls the row into view behind the dialog without opening it.
         onNavigate={id => void scrollToTranslation(id, { activate: false })}
@@ -371,8 +491,10 @@ export function MultiFileWorkspace({ projectId: pid, jobIds }: Props) {
         unapproved={complete.targets.map(f => unapprovedOf(f.job_id))}
         pending={complete.mutation.isPending}
         failures={complete.failures}
-        onConfirm={(comment, approveAll) => complete.mutation.mutate({ comment, approveAll })}
+        vendor={vendorCompletion}
+        onConfirm={(comment, approveAll, handIn, shareComments) => complete.mutation.mutate({ comment, approveAll, handIn, shareComments })}
       />
+      <JoinParagraphsDialog warning={splitJoin.joinWarning} />
     </TooltipProvider>
   )
 }

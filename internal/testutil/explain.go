@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+
+	"openloc/internal/reporoot"
 )
 
 // GeneratedSQL returns the SQL sqlc generated for the named query ("-- name:"
@@ -18,8 +18,7 @@ import (
 // statement the code sends.
 func GeneratedSQL(t testing.TB, name string) string {
 	t.Helper()
-	_, filename, _, _ := runtime.Caller(0)
-	dir := filepath.Join(filepath.Dir(filename), "..", "database", "sqlcgen")
+	dir := reporoot.Join("internal", "database", "sqlcgen")
 	files, err := filepath.Glob(filepath.Join(dir, "*.sql.go"))
 	if err != nil {
 		t.Fatalf("list generated files: %v", err)
@@ -104,10 +103,16 @@ func (n PlanNode) RowsScanned(relation string) float64 {
 	return total
 }
 
+// Querier is a pool or a transaction: what Explain runs on.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // Explain returns the text plan of sql run with args, one line per plan row.
-func Explain(t testing.TB, pool *pgxpool.Pool, sql string, args ...any) string {
+// Run it on a transaction to see the plan under that transaction's settings.
+func Explain(t testing.TB, q Querier, sql string, args ...any) string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), "EXPLAIN "+sql, args...)
+	rows, err := q.Query(context.Background(), "EXPLAIN "+sql, args...)
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}

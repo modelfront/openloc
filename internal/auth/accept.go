@@ -85,6 +85,6 @@ func (h *Handler) HandleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Materialize this invite (plus any others for the email) and log in.
-	h.materializeMemberships(r.Context(), user.ID, user.Email, req.Token)
-	h.respondLoggedIn(w, r.Context(), user)
+	h.signInMemberships(r.Context(), user.ID, user.Email, req.Token)
+	h.respondPasswordSignIn(w, r, user)
 }

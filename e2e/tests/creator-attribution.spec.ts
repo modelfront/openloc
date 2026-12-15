@@ -19,7 +19,7 @@
 // the narrowing assertions independent of popover click flakiness.
 
 import { test, expect } from '@playwright/test'
-import { login, standardWorkflowId } from './helpers'
+import { login, standardWorkflowId, deleteProjectForGood } from './helpers'
 import { SEED_OWNER_NAME, SEED_LINGUIST_EMAIL, SEED_LINGUIST_NAME } from '../seed-identity'
 
 const TS = Date.now()
@@ -78,7 +78,7 @@ test.describe('creator attribution', () => {
   test.afterAll(async ({ browser }) => {
     const page = await browser.newPage()
     await login(page)
-    await page.request.delete(`/api/projects/${projectId}`)
+    await deleteProjectForGood(page.request, projectId)
     await page.request.delete(`/api/tms/${tmId}`)
     await page.request.delete(`/api/terminology/${tbId}`)
     await page.close()
@@ -89,9 +89,8 @@ test.describe('creator attribution', () => {
 
     const row = page.getByTestId(`project-row-${projectId}`)
     await expect(row).toBeVisible()
-    // The label and the name are separate flex children, so textContent has no
-    // whitespace between them ("Created by:Olivia Owner").
-    await expect(row).toContainText(new RegExp(`Created by:\\s*${OWNER_NAME}`))
+    // The name rides on the "Created … ago by …" line.
+    await expect(row.getByTestId(`project-creator-${projectId}`)).toHaveText(OWNER_NAME)
 
     // Filtering by the creator keeps the row (server-side `created_by`).
     await page.goto(`/projects?created_by=${meId}`)
@@ -149,7 +148,7 @@ test.describe('creator attribution', () => {
   // a colleague who created nothing, or a leftover
   // j*-member test account, would be an option that can only return an
   // empty list.
-  test('the "Created by" chip offers only actual creators, not every member', async ({ page }) => {
+  test('the "Created by" chip offers only actual creators, not every member, and writes the filter into the URL', async ({ page }) => {
     await login(page)
 
     // The seeded linguist is a member of this org and has created no project.
@@ -168,16 +167,9 @@ test.describe('creator attribution', () => {
     await page.getByTestId('filter-created-by').click()
     await expect(page.getByRole('button', { name: 'Me', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: SEED_LINGUIST_NAME, exact: true })).toHaveCount(0)
-  })
 
-  test('the "Created by" chip writes the filter into the URL', async ({ page }) => {
-    await login(page)
-
-    await page.getByTestId('filter-created-by').click()
-    const meOption = page.getByRole('button', { name: 'Me', exact: true })
-    await expect(meOption).toBeVisible()
-    await meOption.click()
-
+    // Picking Me writes the filter into the URL.
+    await page.getByRole('button', { name: 'Me', exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`created_by=${meId}\\b`))
     await expect(page.getByTestId('filter-created-by')).toContainText('Me')
     await expect(page.getByTestId(`project-row-${projectId}`)).toBeVisible()

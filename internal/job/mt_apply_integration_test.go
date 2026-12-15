@@ -11,6 +11,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // Apply MT must fail loudly when the project's settings profile has no MT
@@ -30,7 +31,7 @@ func TestIntegrationMTApply_NoEngine_Returns400(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MTApplyNoEngineCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@mt.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "No MT Project", "en", []string{"de"})
@@ -78,7 +79,7 @@ func TestIntegrationMTApply_ClearsStaleError(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MTApplyClearErrCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@mtclear.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "MT ClearErr Project", "en", []string{"de"})
@@ -122,7 +123,7 @@ func TestIntegrationTMApply_NoAssignment_Returns400(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMApplyNoAssignCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@tm.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "No TM Project", "en", []string{"de"})
@@ -160,7 +161,7 @@ func TestIntegrationMTApply_NoSegments_ReturnsSkipReason(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "MTApplyNoSegCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@mtskip.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "MT NoSeg Project", "en", []string{"de"})
@@ -184,7 +185,7 @@ func TestIntegrationTMApply_NoSegments_ReturnsSkipReason(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	tenant := testutil.SeedTenant(t, q, "TMApplyNoSegCo")
 	user := testutil.SeedUser(t, q, tenant.ID, "u@tmskip.test", "pass")
 	project := testutil.SeedProject(t, q, tenant.ID, "TM NoSeg Project", "en", []string{"de"})

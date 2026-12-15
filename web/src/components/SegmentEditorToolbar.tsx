@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/react'
 import { SEGMENT_BAR_CELL } from './SegmentRowAction'
+import { Hint } from '@/components/ui/tooltip'
 
 interface SegmentEditorToolbarProps {
   editor: Editor | null
@@ -46,20 +47,20 @@ export default function SegmentEditorToolbar({ editor }: SegmentEditorToolbarPro
   return (
     <div className="flex">
       {buttons.map((btn) => (
-        // eslint-disable-next-line no-restricted-syntax -- formatting toggle in the editor toolbar, not an action button
-        <button
-          key={btn.label}
-          type="button"
-          title={btn.title}
-          onClick={btn.onClick}
-          className={`${SEGMENT_BAR_CELL} min-w-4 text-[11px] cursor-pointer ${
-            btn.active
-              ? 'bg-primary/10 text-primary'
-              : 'text-gray-600 dark:text-gray-400 hover:bg-muted'
-          } ${btn.className}`}
-        >
-          {btn.label}
-        </button>
+        <Hint key={btn.label} label={btn.title}>
+          {/* eslint-disable-next-line no-restricted-syntax -- formatting toggle in the editor toolbar, not an action button */}
+          <button
+            type="button"
+            onClick={btn.onClick}
+            className={`${SEGMENT_BAR_CELL} min-w-4 text-[11px] cursor-pointer ${
+              btn.active
+                ? 'bg-primary/10 text-primary'
+                : 'text-gray-600 dark:text-gray-400 hover:bg-muted'
+            } ${btn.className}`}
+          >
+            {btn.label}
+          </button>
+        </Hint>
       ))}
     </div>
   )

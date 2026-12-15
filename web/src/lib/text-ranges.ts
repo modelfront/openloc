@@ -24,6 +24,9 @@ export interface DecoratedRange {
   ghost?: string
   /** Text a click on the span inserts into the target (a placeable). */
   insertText?: string
+  /** A term underline's state, rendered as `data-term-state` (see
+   *  TermUnderlineState in lib/term-ranges.ts). */
+  termState?: string
 }
 
 /**
@@ -58,13 +61,14 @@ export function mergeRanges(...lists: DecoratedRange[][]): DecoratedRange[] {
     const className = covering.map(r => r.className).filter(Boolean).join(' ')
     const title = covering.find(r => r.title)?.title
     const insertText = covering.find(r => r.insertText)?.insertText
+    const termState = covering.find(r => r.termState)?.termState
 
     const prev = out[out.length - 1]
-    if (prev && prev.end === start && prev.className === className && prev.title === title && prev.insertText === insertText) {
+    if (prev && prev.end === start && prev.className === className && prev.title === title && prev.insertText === insertText && prev.termState === termState) {
       prev.end = end
       continue
     }
-    out.push({ start, end, className, ...(title ? { title } : {}), ...(insertText ? { insertText } : {}) })
+    out.push({ start, end, className, ...(title ? { title } : {}), ...(insertText ? { insertText } : {}), ...(termState ? { termState } : {}) })
   }
   return out
 }

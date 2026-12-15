@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 type clearCtx struct {
@@ -28,7 +29,7 @@ func seedClearContext(t *testing.T, prefix string) *clearCtx {
 	t.Helper()
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, prefix)
 	projectID := createProject(t, q, router, prefix+" Project", userID, tenantID)
 	file := testutil.SeedFile(t, q, projectID, prefix+".txt", db.FileFormatTxt)
@@ -411,8 +412,9 @@ func TestIntegrationClear_PerJob_UnassignedLinguist403(t *testing.T) {
 	c.assertActiveText(t, c.tr[0].ID, mt, "role-rejected clear must not modify the row")
 }
 
-// parkJobOnStep inserts human workflow_steps at orders 0..stepOrder and sets
-// the job's current_step_id to a fresh assignment of the last one. Used by the
+// parkJobOnStep inserts human workflow_steps at orders 0..stepOrder, gives the
+// job a completed task for each one before the last, and sets the job's
+// current_step_id to a fresh assignment of the last one. Used by the
 // step-boundary tests below.
 func (c *clearCtx) parkJobOnStep(t *testing.T, stepOrder int) {
 	t.Helper()
@@ -428,6 +430,14 @@ func (c *clearCtx) parkJobOnStep(t *testing.T, stepOrder int) {
 			 VALUES ($1, $2, $3, 'member') RETURNING id`,
 			project.SettingsProfileID, fmt.Sprintf("Step-%d", order), order).Scan(&stepID); err != nil {
 			t.Fatalf("insert workflow_step: %v", err)
+		}
+		if order == stepOrder {
+			break
+		}
+		if _, err := c.pool.Exec(ctx,
+			`INSERT INTO job_step_assignments (job_id, workflow_step_id, status)
+			 VALUES ($1, $2, 'completed')`, c.job.ID, stepID); err != nil {
+			t.Fatalf("insert completed job_step_assignment: %v", err)
 		}
 	}
 	var jsaID int64
@@ -507,7 +517,7 @@ func TestIntegrationClear_PerJob_CrossTenant404(t *testing.T) {
 func TestIntegrationClear_PerProject_EmptyProject(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := testutil.NewTestRouter(pool)
+	router := apptest.NewTestRouter(pool)
 	userID, tenantID := registerUser(t, q, "clear-proj-empty")
 	projectID := createProject(t, q, router, "Empty Proj", userID, tenantID)
 	_ = q
@@ -529,9 +539,13 @@ func TestIntegrationClear_PerProject_AnyJobPastStep0_Rejected(t *testing.T) {
 	job2 := testutil.SeedJob(t, c.q, file2.ID, "es")
 	ctx := context.Background()
 	project, _ := c.q.GetProject(ctx, db.GetProjectParams{ID: c.project, TenantID: c.tenantID})
+	// The second job did the first step and is on the one after it.
 	if _, err := c.pool.Exec(ctx,
-		`INSERT INTO workflow_steps (settings_profile_id, name, step_order, role_required)
-		 VALUES ($1, 'Translate', 0, 'member')`, project.SettingsProfileID); err != nil {
+		`WITH s AS (
+		     INSERT INTO workflow_steps (settings_profile_id, name, step_order, role_required)
+		     VALUES ($1, 'Translate', 0, 'member') RETURNING id)
+		 INSERT INTO job_step_assignments (job_id, workflow_step_id, status)
+		 SELECT $2, s.id, 'completed' FROM s`, project.SettingsProfileID, job2.ID); err != nil {
 		t.Fatalf("insert workflow_step: %v", err)
 	}
 	var step1ID int64

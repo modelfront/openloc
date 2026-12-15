@@ -36,6 +36,7 @@ const pinStateMock = vi.mocked(getPinState)
 const pinChartMock = vi.mocked(pinChart)
 const unpinChartMock = vi.mocked(unpinChart)
 import { DashboardPage } from './DashboardPage'
+import { expectTooltip } from '@/test/tooltip'
 
 const getMeMock = vi.mocked(getMe)
 const getDashboardMock = vi.mocked(getDashboard)
@@ -56,6 +57,7 @@ const deleteChartMock = vi.mocked(deleteChart)
 // apart.
 const CATALOG = {
   grains: ['day', 'week', 'month'],
+  labels: [],
   measures: [
     {
       name: 'qa_issues',
@@ -546,13 +548,10 @@ describe('DashboardPage', () => {
 
     // The measure slug is a raw API value that restates the title. Its human
     // definition carries the same job better —
-    // and arrives with the DATA, so wait for the attribute rather than the
+    // and arrives with the DATA, so wait for the chart rather than the
     // heading, which renders before the fetch resolves.
-    await waitFor(() =>
-      expect(screen.getByText('MT by engine')).toHaveAttribute(
-        'title', expect.stringContaining('Segments machine-translated'),
-      ),
-    )
+    await screen.findByTestId('dashboard-chart')
+    await expectTooltip(screen.getByText('MT by engine'), 'Segments machine-translated')
     expect(screen.queryByText(/mt_engine_usage/)).not.toBeInTheDocument()
     expect(screen.queryByText(/last 60 days/i)).not.toBeInTheDocument()
   })
@@ -707,5 +706,20 @@ describe('DashboardPage', () => {
     fireEvent.click(screen.getByTestId('measure-words_processed'))
     await waitFor(() => expect(screen.getByTestId('chart-value-words')).toBeInTheDocument())
     expect(screen.queryByTestId('chart-value-issues')).not.toBeInTheDocument()
+  })
+})
+
+describe('DashboardPage with a label control', () => {
+  it("names a label control after the organization's label, from the catalog", async () => {
+    catalogMock.mockResolvedValue({ ...CATALOG, labels: [{ key: 'label:12', name: 'Domain' }] })
+    getDashboardMock.mockResolvedValue({
+      ...DASHBOARD,
+      filters: { controls: ['label:12'] },
+      available_controls: [...DASHBOARD.available_controls, 'label:12'],
+    })
+    optionsMock.mockResolvedValue({ 'label:12': ['Legal', 'Medical'] })
+    renderPage('/dashboards/1?label%3A12=Legal')
+    expect(await screen.findByText('Domain')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-filter-label-12')).toHaveTextContent('Legal')
   })
 })

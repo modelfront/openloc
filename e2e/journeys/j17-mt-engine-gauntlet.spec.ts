@@ -33,10 +33,10 @@
  *   - j19: templates share routers by reference; j17 stays on projects.
  *
  * Honest scope notes:
- *   - We do NOT exercise libretranslate / deepl / google live API calls —
- *     those need external services. A1 pins only the create contract: mock
- *     and libretranslate create without a key, deepl and google answer 400
- *     without one. C1 reads the language list of the mock engine only.
+ *   - We do NOT exercise deepl / google live API calls — those need
+ *     external services. A1 pins only the create contract: mock creates
+ *     without a key, deepl and google answer 400 without one. C1 reads the
+ *     language list of the mock engine only.
  *   - Routers do NOT validate that an engine supports a rule's language —
  *     that is resolved at run time. So "unsupported pair → 400"
  *     no longer exists as an API contract; the pipeline-level consequences
@@ -109,22 +109,19 @@ test.describe.serial("J17 — MT Engine CRUD Gauntlet", () => {
   // Phase A — Create-side validation gauntlet
   // ════════════════════════════════════════════════════════════════════════
 
-  test("A1: create accepts the keyless types and requires a key for the provider ones", async ({ page }) => {
+  test("A1: create accepts the keyless type and requires a key for the provider ones", async ({ page }) => {
     await login(page);
     const headers = await authHeader(page);
-    // The deployment types authenticate from the environment, so they create
+    // The deployment type authenticates from the environment, so it creates
     // with nothing else supplied.
-    for (const t of ["mock", "libretranslate"] as const) {
-      const res = await postEngine(page.request, headers, {
-        name: `J17 probe ${t} ${RUN_ID}`,
-        engine_type: t,
-      });
-      expect(res.status(),
-        `A1: engine_type=${t} must be accepted by the API whitelist (mtengine.ValidType)`,
-      ).toBeLessThan(300);
-      const body = await res.json();
-      createdEngineIds.push(body.data.id);
-    }
+    const mock = await postEngine(page.request, headers, {
+      name: `J17 probe mock ${RUN_ID}`,
+      engine_type: "mock",
+    });
+    expect(mock.status(),
+      "A1: engine_type=mock must be accepted by the API whitelist (mtengine.ValidType)",
+    ).toBeLessThan(300);
+    createdEngineIds.push((await mock.json()).data.id);
     // DeepL and Google spend a key from AI settings, so a
     // create without one is a 400 rather than an engine that cannot translate.
     for (const t of ["deepl", "google"] as const) {
@@ -206,7 +203,7 @@ test.describe.serial("J17 — MT Engine CRUD Gauntlet", () => {
     const list = await listEngines(page.request, headers);
     const engine = list.find((e) => e.id === mtEngineId);
     expect(engine, "B1: primary engine still in list").toBeDefined();
-    expect(["mock", "libretranslate", "deepl", "google"]).toContain(engine!.engine_type);
+    expect(["mock", "deepl", "google"]).toContain(engine!.engine_type);
   });
 
   test("B2: PATCH with empty name must 400 (validation parity with Create)", async ({ page }) => {
@@ -647,7 +644,7 @@ test.describe.serial("J17 — MT Engine CRUD Gauntlet", () => {
     for (const id of createdRouterIds) await cleanup(() => deleteMTRouterViaAPI(page, id));
     if (mtEngineId) await cleanup(() => deleteMTEngineViaAPI(page, mtEngineId));
     if (secondEngineId) await cleanup(() => deleteMTEngineViaAPI(page, secondEngineId));
-    // Probe engines from A1 (libretranslate/deepl/google/mock)
+    // Probe engines from A1
     for (const id of createdEngineIds) await cleanup(() => deleteMTEngineViaAPI(page, id));
     // Tenant B (C3): its own owner removes it; the cascade takes engine + router.
     if (tenantBToken) {

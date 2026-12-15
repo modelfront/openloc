@@ -11,6 +11,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -39,6 +40,10 @@ const (
 // Deck is a presentation to build.
 type Deck struct {
 	Slides []Slide
+	// CommentAuthors is the legacy comment authors part (LegacyAuthors), and
+	// Authors the modern one (ModernAuthors); empty leaves it out.
+	CommentAuthors string
+	Authors        string
 }
 
 // Slide is one slide, in display order.
@@ -53,6 +58,8 @@ type Slide struct {
 	Image []byte
 	// SmartArt is a diagram the slide's shapes can show with SmartArtFrame.
 	SmartArt *SmartArt
+	// Comments are the slide's comment parts, related as rId9, rId10, ...
+	Comments []CommentPart
 }
 
 // SmartArt is a diagram's data and its cached drawing.
@@ -70,8 +77,29 @@ type SmartArt struct {
 var stamp = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Build writes the deck as a .pptx.
-func Build(d Deck) []byte {
+func Build(d Deck) []byte { return BuildWith(d, nil) }
+
+// BuildWith builds the deck with some parts replaced, or added, by name:
+// for a deck the helpers cannot describe, such as a broken or hostile one.
+func BuildWith(d Deck, replace map[string]string) []byte {
 	parts := d.parts()
+	seen := map[string]bool{}
+	for i, p := range parts {
+		if body, ok := replace[p.name]; ok {
+			parts[i].body = body
+			seen[p.name] = true
+		}
+	}
+	added := make([]string, 0, len(replace))
+	for name := range replace {
+		if !seen[name] {
+			added = append(added, name)
+		}
+	}
+	sort.Strings(added)
+	for _, name := range added {
+		parts = append(parts, part{name, replace[name]})
+	}
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 	for _, p := range parts {
@@ -140,6 +168,9 @@ func (d Deck) parts() []part {
 		ct.WriteString(override(fmt.Sprintf("/ppt/slides/slide%d.xml", n), "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"))
 		slideParts = append(slideParts, s.slideParts(n, &ct)...)
 	}
+	authorRels, authorParts := d.authorParts(&ct)
+	presRelList = append(presRelList, authorRels...)
+	slideParts = append(slideParts, authorParts...)
 	ct.WriteString(`</Types>`)
 
 	presentation := xmlHeader + `<p:presentation xmlns:a="` + NSA + `" xmlns:r="` + NSR + `" xmlns:p="` + NSP + `">` +
@@ -230,6 +261,9 @@ func (s Slide) slideParts(n int, ct *strings.Builder) []part {
 			ct.WriteString(override(fmt.Sprintf("/ppt/diagrams/%s%d.xml", d.name, n), d.typ))
 		}
 	}
+	commentRels, commentParts := s.commentParts(n, ct)
+	slideRels = append(slideRels, commentRels...)
+	parts = append(parts, commentParts...)
 	return append([]part{
 		{fmt.Sprintf("ppt/slides/slide%d.xml", n), slide},
 		{fmt.Sprintf("ppt/slides/_rels/slide%d.xml.rels", n), rels(slideRels...)},

@@ -22,10 +22,12 @@ type fakeExtPredictor struct {
 	// ids).
 	respond func([]extsdk.PredictRow) extsdk.PredictResponse
 	err     error
-	mu      sync.Mutex // Predict runs concurrently
-	calls   [][]extsdk.PredictRow
-	langs   [][2]string
-	metas   []extsdk.PredictMeta
+	// keyEnc is the stored key the predictor reports it was loaded with.
+	keyEnc string
+	mu     sync.Mutex // Predict runs concurrently
+	calls  [][]extsdk.PredictRow
+	langs  [][2]string
+	metas  []extsdk.PredictMeta
 }
 
 func (f *fakeExtPredictor) Name() string {
@@ -34,8 +36,9 @@ func (f *fakeExtPredictor) Name() string {
 	}
 	return f.name
 }
-func (f *fakeExtPredictor) Provider() string { return extension.Provider("mockqe") }
-func (f *fakeExtPredictor) APE() bool        { return f.ape }
+func (f *fakeExtPredictor) Provider() string      { return extension.Provider("mockqe") }
+func (f *fakeExtPredictor) APE() bool             { return f.ape }
+func (f *fakeExtPredictor) KeyCiphertext() string { return f.keyEnc }
 func (f *fakeExtPredictor) BatchSize() int {
 	if f.batch == 0 {
 		return 30
@@ -123,7 +126,7 @@ func extTokenID(tenantID int64) int64 { return aiTokenID(tenantID, "ext") }
 // key addAIStepJob uses (tenant 1) to pred.
 func newExtStepService(mq *mockQuerier, pred extension.BatchPredictor) (*Service, *fakeExtensions) {
 	exts := &fakeExtensions{byToken: map[int64]extension.BatchPredictor{extTokenID(1): pred}}
-	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetAIProvider(nil, nil, identityDecryptor{})
+	svc := NewService(mq, &passthroughTxRunner{q: mq}, nil).SetTMSearch(mq, nil).SetAIProvider(nil, nil, identityDecryptor{})
 	svc.SetExtensions(exts)
 	return svc, exts
 }

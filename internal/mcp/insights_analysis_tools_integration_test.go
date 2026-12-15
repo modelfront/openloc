@@ -2,14 +2,19 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"openloc/internal/analysis"
+	"openloc/internal/analysisbands"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/pipeline"
 	"openloc/internal/testutil"
+	"openloc/internal/testutil/apptest"
 )
 
 // execSQL runs fixture set-up SQL that has no sqlc query (timestamps, counts).
@@ -21,58 +26,148 @@ func execSQL(t *testing.T, f *fixture, sql string, args ...any) {
 }
 
 // seedWeightedJobA gives job A's three segments 10 words each, makes the first
-// an exact TM match and sets the org's "new" band weight to 50%. Expected:
-// 10 exact words × 0% + 20 new words × 50% = 10 weighted words.
+// an exact TM match, sets the org's New weight to 50% and runs a saved
+// analysis of job A. Expected: 10 exact words × 0% + 20 new words × 50% = 10
+// weighted words.
 func seedWeightedJobA(t *testing.T, f *fixture) {
 	t.Helper()
 	execSQL(t, f, `UPDATE segments SET word_count = 10 WHERE file_id = $1`, f.jobA.FileID)
 	execSQL(t, f, `UPDATE translations SET origin = 'tm', tm_match_percent = 100
 		WHERE id = (SELECT t.id FROM translations t JOIN segments s ON s.id = t.segment_id
 		            WHERE s.file_id = $1 AND s.position = 0)`, f.jobA.FileID)
-	execSQL(t, f, `INSERT INTO analysis_weights (tenant_id, band, weight_pct) VALUES ($1, 'new', 50)`, f.tenantA.ID)
+	bands := analysisbands.DefaultSetup
+	bands.New = 50
+	raw, err := json.Marshal(bands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.UpdateTenantSettings(context.Background(), db.UpdateTenantSettingsParams{ID: f.tenantA.ID, AnalysisBands: raw}); err != nil {
+		t.Fatal(err)
+	}
+	runSavedAnalysis(t, f, f.tenantA.ID, f.projectA.ID, f.jobA.ID)
 }
 
+// runSavedAnalysis runs a saved analysis of the jobs to completion.
+func runSavedAnalysis(t *testing.T, f *fixture, tenantID, projectID int64, jobIDs ...int64) int64 {
+	t.Helper()
+	var id int64
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO analyses (tenant_id, project_id, name, source_language, job_ids)
+		VALUES ($1, $2, 'mcp', 'en', $3) RETURNING id`, tenantID, projectID, jobIDs).Scan(&id); err != nil {
+		t.Fatalf("seed analysis: %v", err)
+	}
+	if err := analysis.NewService(f.q, pipeline.NewPgxTxRunner(f.pool)).Run(context.Background(), id, tenantID); err != nil {
+		t.Fatalf("run analysis: %v", err)
+	}
+	return id
+}
+
+// The analysis tools read the newest completed saved analysis, with its
+// weighted words.
 func TestIntegrationMCPInsightsProjectAnalysisWeightsBands(t *testing.T) {
 	f := newFixture(t)
-	seedWeightedJobA(t, f)
 	pm := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, "pm-analysis@test.com", "pass", "project_manager")
 	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, pm.ID))
 
-	type band struct {
-		Words         int32 `json:"words"`
-		WeightPct     int32 `json:"weight_pct"`
-		WeightedWords int32 `json:"weighted_words"`
+	// No saved analysis yet: the tool says how to start one.
+	if isErr, text := callTool(t, s, "openloc_get_project_analysis", map[string]any{"project_id": f.projectA.ID}, nil); !isErr || !strings.Contains(text, "openloc_save_analysis") {
+		t.Fatalf("no analysis yet: want an error naming openloc_save_analysis, got %v %q", isErr, text)
+	}
+	seedWeightedJobA(t, f)
+
+	type weighted struct {
+		Tm100 int32 `json:"tm_100"`
+		New   int32 `json:"new"`
+		Total int32 `json:"total"`
 	}
 	var analysis struct {
-		Languages map[string]struct {
-			TMExact band `json:"tm_exact"`
-			New     band `json:"new"`
-			Total   band `json:"total"`
-		} `json:"languages"`
+		ID      int64 `json:"id"`
+		Weights struct {
+			New int32 `json:"new"`
+		} `json:"weights"`
+		Breakdowns []struct {
+			Tm100Words int32     `json:"tm_100_words"`
+			NewWords   int32     `json:"new_words"`
+			Weighted   *weighted `json:"weighted_words"`
+		} `json:"breakdowns"`
 	}
 	if isErr, text := callTool(t, s, "openloc_get_project_analysis", map[string]any{"project_id": f.projectA.ID}, &analysis); isErr {
 		t.Fatalf("get_project_analysis: %s", text)
 	}
-	de, ok := analysis.Languages["de"]
-	if !ok || len(analysis.Languages) != 1 {
-		t.Fatalf("want one language de, got %+v", analysis.Languages)
+	if analysis.Weights.New != 50 || len(analysis.Breakdowns) != 1 {
+		t.Fatalf("want the New weight 50 and one breakdown, got %+v", analysis)
 	}
-	if de.TMExact != (band{10, 0, 0}) {
-		t.Errorf("tm_exact words/weight/weighted = %+v, want {10 0 0}", de.TMExact)
-	}
-	if de.New != (band{20, 50, 10}) {
-		t.Errorf("new words/weight/weighted = %+v, want {20 50 10}", de.New)
-	}
-	if de.Total.WeightedWords != 10 {
-		t.Errorf("total weighted words = %d, want 10", de.Total.WeightedWords)
+	b := analysis.Breakdowns[0]
+	if b.Tm100Words != 10 || b.NewWords != 20 || b.Weighted == nil || *b.Weighted != (weighted{0, 10, 10}) {
+		t.Errorf("words 100%%/new = %d/%d, weighted = %+v; want 10/20 and {0 10 10}", b.Tm100Words, b.NewWords, b.Weighted)
 	}
 
-	// Cross-tenant project: opaque not-found.
+	// The job tool reads only the job's row, from the newest analysis that
+	// counts the job: a newer analysis of another job of the project is not
+	// it, and the other job's row is never shown.
+	firstID := analysis.ID
+	other := testutil.SeedJob(t, f.q, testutil.SeedFile(t, f.q, f.projectA.ID, "other.txt", db.FileFormatTxt).ID, f.jobA.TargetLanguage)
+	pairID := runSavedAnalysis(t, f, f.tenantA.ID, f.projectA.ID, f.jobA.ID, other.ID)
+	otherOnlyID := runSavedAnalysis(t, f, f.tenantA.ID, f.projectA.ID, other.ID)
+	var job struct {
+		AnalysisID int64 `json:"analysis_id"`
+		Breakdown  *struct {
+			JobID    int64     `json:"job_id"`
+			Weighted *weighted `json:"weighted_words"`
+		} `json:"breakdown"`
+	}
+	if isErr, text := callTool(t, s, "openloc_get_job_analysis", map[string]any{"job_id": f.jobA.ID}, &job); isErr {
+		t.Fatalf("get_job_analysis: %s", text)
+	}
+	if job.AnalysisID != pairID || job.Breakdown == nil || job.Breakdown.JobID != f.jobA.ID || job.Breakdown.Weighted.Total != 10 {
+		t.Errorf("job analysis: want analysis %d (not %d or %d) with job %d's row at 10 weighted words, got %+v",
+			pairID, firstID, otherOnlyID, f.jobA.ID, job)
+	}
+
+	// A vendor's run is named for the vendor.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE analyses SET vendor_tenant_id = $2 WHERE id = $1`, otherOnlyID, f.tenantB.ID); err != nil {
+		t.Fatal(err)
+	}
+	var latest struct {
+		ID         int64  `json:"id"`
+		VendorName string `json:"vendor_name"`
+	}
+	if isErr, text := callTool(t, s, "openloc_get_project_analysis", map[string]any{"project_id": f.projectA.ID}, &latest); isErr {
+		t.Fatalf("get_project_analysis: %s", text)
+	}
+	if latest.ID != otherOnlyID || latest.VendorName != f.tenantB.Name {
+		t.Errorf("newest analysis: want %d named %q, got %+v", otherOnlyID, f.tenantB.Name, latest)
+	}
+
+	// Another tenant's analysis is never read: tenant B's project and job
+	// are not found, and a newer analysis of tenant B's, even one naming
+	// tenant A's project and job, does not reach tenant A.
+	runSavedAnalysis(t, f, f.tenantB.ID, f.projectB.ID, f.jobB.ID)
+	var foreignID int64
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO analyses (tenant_id, project_id, name, source_language, job_ids, status, completed_at)
+		VALUES ($1, $2, 'foreign', 'en', ARRAY[$3::bigint], 'completed', now() + interval '1 hour') RETURNING id`,
+		f.tenantB.ID, f.projectA.ID, f.jobA.ID).Scan(&foreignID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(context.Background(), `INSERT INTO job_analysis (analysis_id, job_id, target_language, job_name_snapshot)
+		VALUES ($1, $2, $3, 'foreign')`, foreignID, f.jobA.ID, f.jobA.TargetLanguage); err != nil {
+		t.Fatal(err)
+	}
 	isErr, text := callTool(t, s, "openloc_get_project_analysis", map[string]any{"project_id": f.projectB.ID}, nil)
 	if !isErr {
 		t.Fatal("get_project_analysis returned tenant B's project")
 	}
 	assertOpaqueNotFound(t, text)
+	if isErr, text := callTool(t, s, "openloc_get_job_analysis", map[string]any{"job_id": f.jobB.ID}, nil); !isErr {
+		t.Error("get_job_analysis returned tenant B's job")
+	} else {
+		assertOpaqueNotFound(t, text)
+	}
+	if isErr, text := callTool(t, s, "openloc_get_project_analysis", map[string]any{"project_id": f.projectA.ID}, &latest); isErr || latest.ID != otherOnlyID {
+		t.Errorf("tenant A's newest analysis after tenant B's: want %d, got %v %s %+v", otherOnlyID, isErr, text, latest)
+	}
+	if isErr, text := callTool(t, s, "openloc_get_job_analysis", map[string]any{"job_id": f.jobA.ID}, &job); isErr || job.AnalysisID != pairID {
+		t.Errorf("job A's analysis after tenant B's: want %d, got %v %s %+v", pairID, isErr, text, job)
+	}
 }
 
 func TestIntegrationMCPInsightsSavedAnalysisLifecycle(t *testing.T) {
@@ -161,7 +256,7 @@ func TestIntegrationMCPInsightsSavedAnalysisLifecycle(t *testing.T) {
 	if isErr, _ := callTool(t, s, "openloc_list_saved_analyses", map[string]any{"project_id": f.projectA.ID}, &list); isErr || list.Count != 0 {
 		t.Errorf("deleted analysis still listed: %+v", list)
 	}
-	rec := testutil.DoRequest(t, testutil.NewTestRouter(f.pool), http.MethodGet, "/api/analyses/"+itoa(saved.ID), nil, f.ownerA.ID, f.tenantA.ID)
+	rec := testutil.DoRequest(t, apptest.NewTestRouter(f.pool), http.MethodGet, "/api/analyses/"+itoa(saved.ID), nil, f.ownerA.ID, f.tenantA.ID)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("REST GET of a deleted analysis = %d, want 404", rec.Code)
 	}
@@ -213,5 +308,43 @@ func TestIntegrationMCPInsightsAnalysisToolsHiddenFromLinguists(t *testing.T) {
 				t.Errorf("linguist sees manager tool %s", hidden)
 			}
 		}
+	}
+}
+
+// The saved-analysis list includes a vendor org's analysis of the project and
+// names the vendor, as the web Analyses tab does.
+func TestIntegrationMCPSavedAnalysesNameTheVendor(t *testing.T) {
+	f := newFixture(t)
+	pm := testutil.SeedUserWithRole(t, f.q, f.tenantA.ID, "pm-vendor-analysis@test.com", "pass", "project_manager")
+	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, pm.ID))
+	vendor := testutil.SeedVendorTenant(t, f.q, f.tenantA.ID, "Vendor One")
+	var vendorRunID int64
+	if err := f.pool.QueryRow(context.Background(),
+		`INSERT INTO analyses (tenant_id, project_id, name, source_language, vendor_tenant_id) VALUES ($1, $2, 'Vendor run', 'en', $3) RETURNING id`,
+		f.tenantA.ID, f.projectA.ID, vendor.ID).Scan(&vendorRunID); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, f, `INSERT INTO analyses (tenant_id, project_id, name, source_language) VALUES ($1, $2, 'Client run', 'en')`,
+		f.tenantA.ID, f.projectA.ID)
+
+	var list struct {
+		Analyses []struct {
+			Name       string `json:"name"`
+			VendorName string `json:"vendor_name"`
+		} `json:"analyses"`
+	}
+	if isErr, text := callTool(t, s, "openloc_list_saved_analyses", map[string]any{"project_id": f.projectA.ID}, &list); isErr {
+		t.Fatalf("list_saved_analyses: %s", text)
+	}
+	got := map[string]string{}
+	for _, a := range list.Analyses {
+		got[a.Name] = a.VendorName
+	}
+	if len(got) != 2 || got["Vendor run"] != "Vendor One" || got["Client run"] != "" {
+		t.Errorf("saved analyses by vendor = %v, want the vendor's named and the client's not", got)
+	}
+	byID := map[string]any{"project_id": f.projectA.ID, "analysis_id": vendorRunID}
+	if isErr, text := callTool(t, s, "openloc_list_saved_analyses", byID, &list); isErr || len(list.Analyses) != 1 || list.Analyses[0].VendorName != "Vendor One" {
+		t.Errorf("the vendor's analysis by id: want it named for the vendor: %v %s", isErr, text)
 	}
 }

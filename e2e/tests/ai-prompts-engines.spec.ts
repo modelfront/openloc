@@ -100,7 +100,6 @@ test.describe("AI prompts, engines, and QE+APE steps", () => {
           name: `${UNBREAKABLE_NAME}Engine${stamp}`,
           rows: [{
             source_lang: "en", target_langs: ["fr"], system_prompt_id: promptId,
-            bad_output_action: "reject",
             token_id: tokenId, model: "gpt-4o", settings: {},
           }],
         },
@@ -172,7 +171,7 @@ test.describe("AI prompts, engines, and QE+APE steps", () => {
     expect(openaiTokenId, "seed should provide an OpenAI token").toBeGreaterThan(0);
 
     // 4. Create an engine with a row routing en→fr through the system prompt,
-    // its own token + model, segment prompt, and a bad-output action.
+    // its own token + model and segment prompt.
     const engRes = await page.request.post(`/api/ai/engines`, {
       headers: auth(),
       data: {
@@ -184,7 +183,6 @@ test.describe("AI prompts, engines, and QE+APE steps", () => {
           token_id: openaiTokenId,
           model: "gpt-4o",
           settings: {},
-          bad_output_action: "reject",
         }],
       },
     });

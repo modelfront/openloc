@@ -14,9 +14,10 @@ import (
 // project and one target language: every row of each job, or, with ids, each
 // job's rows among them (a job that holds none is not opened). The project's
 // settings, rules and terms load once. A job that fails is reported and the
-// others still run; a cancelled request stops the run. The scope must come
-// from editor.RequestScope.
-func (s *Service) RunAndPersistScope(ctx context.Context, scope editor.Scope, ids []int64) ([]ScopeRunJob, error) {
+// others still run; a cancelled request stops the run. override is a one-off
+// QA scope for a run on every row (runWholeJob). The scope must come from
+// editor.RequestScope.
+func (s *Service) RunAndPersistScope(ctx context.Context, scope editor.Scope, ids []int64, override *Scope) ([]ScopeRunJob, error) {
 	out := make([]ScopeRunJob, len(scope.Jobs))
 	for i, j := range scope.Jobs {
 		out[i] = ScopeRunJob{JobID: j.JobID, Outcome: ScopeRunDone}
@@ -35,10 +36,25 @@ func (s *Service) RunAndPersistScope(ctx context.Context, scope editor.Scope, id
 		}
 		return out, nil
 	}
+	// Opened on filtered view tasks, the run keeps to their rows, in its SQL.
+	base.viewTasks = scope.ViewTasks
 	var byFile map[int64][]int64
 	if ids != nil {
 		if byFile, err = s.idsByFile(ctx, scope, ids); err != nil {
 			return nil, err
+		}
+	}
+	selection := ids != nil
+	// A run kept to view tasks leaves the files they hold no row of alone.
+	var held map[int64]bool
+	if scope.ViewTasks != nil && !selection {
+		files, err := s.queries.ListFilesHeldByViewTasks(ctx, scope.ViewTasks)
+		if err != nil {
+			return nil, fmt.Errorf("list the view tasks' files: %w", err)
+		}
+		held = make(map[int64]bool, len(files))
+		for _, f := range files {
+			held[f] = true
 		}
 	}
 	// The terms are the project's, the same for every job: loaded on first use.
@@ -60,11 +76,11 @@ func (s *Service) RunAndPersistScope(ctx context.Context, scope editor.Scope, id
 			return nil, err
 		}
 		own := byFile[j.FileID]
-		if ids != nil && len(own) == 0 {
+		if (selection && len(own) == 0) || (held != nil && !held[j.FileID]) {
 			continue
 		}
-		res, err := s.runScopeJob(ctx, j.JobID, scope.TenantID, base, own, ids != nil, loadTerms)
-		out[i].Issues = res.Findings
+		res, err := s.runScopeJob(ctx, j.JobID, scope.TenantID, base, own, selection, override, loadTerms)
+		out[i].Issues, out[i].Excluded = res.Findings, res.Excluded
 		if err != nil {
 			logging.Error(ctx, err, "QA run failed", "qa.run_scope_job", logging.JobID(j.JobID))
 			out[i].Outcome = ScopeRunFailed
@@ -74,9 +90,9 @@ func (s *Service) RunAndPersistScope(ctx context.Context, scope editor.Scope, id
 }
 
 // runScopeJob runs one job of a scope run with the scope's rules: all its
-// rows, or its rows among ids when selection is set.
+// rows in scope, or its rows among ids when selection is set.
 func (s *Service) runScopeJob(ctx context.Context, jobID, tenantID int64, base jobScope,
-	ids []int64, selection bool, terms func() (*termIndex, error)) (JobRunResult, error) {
+	ids []int64, selection bool, override *Scope, terms func() (*termIndex, error)) (JobRunResult, error) {
 	job, err := s.queries.GetJobTenant(ctx, db.GetJobTenantParams{ID: jobID, TenantID: tenantID})
 	if err != nil {
 		return JobRunResult{}, fmt.Errorf("get job: %w", err)
@@ -86,24 +102,12 @@ func (s *Service) runScopeJob(ctx context.Context, jobID, tenantID int64, base j
 	if selection {
 		return s.runSelection(ctx, job, js, ids, terms)
 	}
-	// No enabled rules: the job keeps no findings, as in a job run.
-	if js.rs.empty() {
-		if err := s.queries.DeleteQAResultsForJob(ctx, db.DeleteQAResultsForJobParams{
-			FileID: job.FileID, TargetLanguage: job.TargetLanguage,
-		}); err != nil {
-			return JobRunResult{}, fmt.Errorf("clear QA results: %w", err)
-		}
-		return JobRunResult{NoRules: true}, nil
-	}
-	idx, err := terms()
-	if err != nil {
-		return JobRunResult{}, err
-	}
-	return s.runJobPages(ctx, job, js, idx)
+	return s.runWholeJob(ctx, job, js, override, terms)
 }
 
 // idsByFile sorts the selected translations by the scope file they are in,
-// in the order given, leaving out ids that are not translations of the scope.
+// in the order given, leaving out ids that are not translations of the scope
+// or not held by its filtered view tasks.
 func (s *Service) idsByFile(ctx context.Context, scope editor.Scope, ids []int64) (map[int64][]int64, error) {
 	ids, err := segmentbulk.NormalizeIDs(ids)
 	if err != nil {
@@ -111,6 +115,7 @@ func (s *Service) idsByFile(ctx context.Context, scope editor.Scope, ids []int64
 	}
 	rows, err := s.queries.ListTranslationFilesForQA(ctx, db.ListTranslationFilesForQAParams{
 		Ids: ids, FileIds: scope.FileIDs(), TargetLanguage: scope.TargetLanguage, TenantID: scope.TenantID,
+		ViewTaskIds: scope.ViewTasks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("resolve translation files: %w", err)

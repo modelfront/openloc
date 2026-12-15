@@ -1,5 +1,6 @@
-// Size of the assistant panel: dragged from its top-left corner, clamped to
-// the viewport, remembered in localStorage.
+// Size of the assistant panel: dragged from its top-left corner or switched
+// between the default and the enlarged size, clamped to the viewport,
+// remembered in localStorage.
 import { useCallback, useRef, useState } from 'react'
 import { readStorage, writeStorage } from '@/lib/safe-storage'
 
@@ -8,6 +9,8 @@ import { readStorage, writeStorage } from '@/lib/safe-storage'
 // the panel on a laptop.
 export const DEFAULT_SIZE = { w: 400, h: 560 }
 const MIN_SIZE = { w: 320, h: 400 }
+// The enlarge button doubles the default size.
+const ENLARGED_SIZE = { w: DEFAULT_SIZE.w * 2, h: DEFAULT_SIZE.h * 2 }
 const SIZE_STORAGE_KEY = 'openloc-chat-panel-size'
 
 function loadSize(): { w: number; h: number } {
@@ -23,7 +26,7 @@ function loadSize(): { w: number; h: number } {
   return { w: Math.max(MIN_SIZE.w, parsed.w), h: Math.max(MIN_SIZE.h, parsed.h) }
 }
 
-// Saved once, when a drag ends — not on every pointer move.
+// Saved when a drag ends (not on every pointer move) and on enlarge/shrink.
 function saveSize(size: { w: number; h: number }) {
   writeStorage(SIZE_STORAGE_KEY, JSON.stringify(size))
 }
@@ -48,7 +51,10 @@ export function useChatPanelSize() {
   // drag survives the pointer leaving the 12px handle (it always does).
   const onResizeStart = useCallback((e: React.PointerEvent) => {
     e.preventDefault()
-    dragRef.current = { startX: e.clientX, startY: e.clientY, startW: size.w, startH: size.h }
+    // Start from the size the panel shows: a saved size may be larger than
+    // this window, which the panel's max-w/max-h classes cap.
+    const shown = clampSize(size.w, size.h)
+    dragRef.current = { startX: e.clientX, startY: e.clientY, startW: shown.w, startH: shown.h }
     const onMove = (ev: PointerEvent) => {
       const d = dragRef.current
       if (!d) return
@@ -69,5 +75,15 @@ export function useChatPanelSize() {
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
   }, [size.w, size.h])
-  return { size, onResizeStart }
+
+  // The enlarged size is stored as is, not fitted to this window, so it reads
+  // as enlarged on any window; the panel's max-w/max-h classes fit it.
+  // A dragged size always enlarges first.
+  const enlarged = size.w === ENLARGED_SIZE.w && size.h === ENLARGED_SIZE.h
+  const toggleEnlarged = useCallback(() => {
+    const next = enlarged ? DEFAULT_SIZE : ENLARGED_SIZE
+    saveSize(next)
+    setSize(next)
+  }, [enlarged])
+  return { size, onResizeStart, enlarged, toggleEnlarged }
 }
