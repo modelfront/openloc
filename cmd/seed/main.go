@@ -70,6 +70,8 @@ func main() {
 	// AI engines can only reference a *connected* provider, so demo QA needs one seeded.
 	healAIRegistry(ctx, q, tenantID, cfg.AISecretsKey)
 	healDemoExtensions(ctx, q, tenantID, cfg.AISecretsKey)
+	healAIKeyLimitDemo(ctx, pool, q, tenantID)
+	healAIKeyStatesDemo(ctx, pool, tenantID)
 
 	healTMEntries(ctx, q, tenantID, userID)
 	healTMImport(ctx, q, tenantID)
@@ -979,7 +981,7 @@ func createProject(ctx context.Context, q *db.Queries, tenantID, userID int64, t
 		TargetLanguages:   targetLangs,
 		TenantID:          tenantID,
 		SettingsProfileID: profile.ID,
-		// Status is a non-null enum (`project_status` from migration 025).
+		// Status is a non-null enum (`project_status`).
 		// SQLC can't elide it from the INSERT despite the column having
 		// `DEFAULT 'in_progress'` — the Go zero value `""` would fail
 		// the enum check. Pass the constant explicitly so a fresh

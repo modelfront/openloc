@@ -96,7 +96,7 @@ test.describe.serial("J23 — Org Settings + Notifications + Deadlines", () => {
     const body = await res.json();
     expect(body.open_registration,
       "B1: a freshly provisioned tenant must default to open_registration=false " +
-      "(migration 002 column default, security default).",
+      "(column default, security default).",
     ).toBe(false);
   });
 
@@ -320,9 +320,9 @@ test.describe.serial("J23 — Org Settings + Notifications + Deadlines", () => {
   });
 
   // STALE: F2–F4 PATCH the removed `/api/jobs/{id}/deadline`
-  // endpoint. The "Deadlines" refactor (migrations 046/047) moved deadlines to
-  // per-workflow-step (`PATCH /api/jobs/{id}/workflow/steps/{stepID}/deadline`)
-  // and dropped the `jobs.deadline` column. These need repointing to the
+  // endpoint. Deadlines are per workflow step
+  // (`PATCH /api/jobs/{id}/workflow/steps/{stepID}/deadline`); jobs have no
+  // deadline column. These need repointing to the
   // per-step route — tracked as follow-up, out of scope for the org work.
   test.skip("F2: PATCH job deadline (3 days from now), GET reflects it", async ({ page }) => {
     const future = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();

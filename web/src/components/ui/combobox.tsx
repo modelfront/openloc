@@ -330,6 +330,7 @@ function ComboboxBase(props: SingleProps | MultiProps) {
         <span
           role="button"
           tabIndex={0}
+          data-private="Remove a picked value"
           aria-label={`Remove ${o.label}`}
           data-testid={testId ? `${testId}-remove-${o.value}` : undefined}
           onPointerDown={(e) => e.stopPropagation()}

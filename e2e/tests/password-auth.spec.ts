@@ -80,7 +80,7 @@ test.describe("Password auth", () => {
     await page.evaluate(() => { localStorage.removeItem("token"); sessionStorage.removeItem("token"); });
     await page.context().clearCookies();
     await page.route("**/api/auth/dev-login", (r) => r.abort());
-    await page.goto("/login?signedout=1");
+    await page.goto("/signin?signedout=1");
 
     await page.getByLabel("Email").fill(email);
     await page.getByLabel("Password", { exact: true }).fill(password);
@@ -92,7 +92,7 @@ test.describe("Password auth", () => {
     // Wrong password shows the uniform error and stays on the page.
     await page.evaluate(() => { localStorage.removeItem("token"); sessionStorage.removeItem("token"); });
     await page.context().clearCookies();
-    await page.goto("/login?signedout=1");
+    await page.goto("/signin?signedout=1");
     await page.getByLabel("Email").fill(email);
     await page.getByLabel("Password", { exact: true }).fill("wrong-password-1");
     const badResp = page.waitForResponse((r) => r.url().includes("/api/auth/login"));
@@ -111,7 +111,7 @@ test.describe("Password auth", () => {
     // The seed owner's session is live: the form for another account shows
     // anyway. Block auto-login so it stays visible in dev mode.
     await page.route("**/api/auth/dev-login", (r) => r.abort());
-    await page.goto("/login?switch=1");
+    await page.goto("/signin?switch=1");
     await expect(page.getByLabel("Email")).toBeVisible();
     await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: /forgot password/i }).click();

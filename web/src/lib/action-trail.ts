@@ -1,8 +1,8 @@
 // The action trail: the last things that happened in the app before a report —
 // page changes, clicks, failed API calls, console errors and notices. It helps
 // the support team see what led up to a problem. It lives in memory only, is
-// never stored in the browser, never holds typed text, and goes with an issue
-// report to the support team alone: no model ever reads it.
+// never stored in the browser, never holds typed text or customer text, and
+// goes with an issue report to the support team alone: no model ever reads it.
 import type { RecordingEvent, TrailEvent } from '@/api'
 import { cleanIssuePath, onSupportPage } from './issue-context'
 
@@ -21,6 +21,36 @@ export const cap = (s: string, n: number) => {
   return flat.length > n ? `${flat.slice(0, n - 1)}…` : flat
 }
 
+const EMAIL = /[^\s<>()]+@[^\s<>()]+/g
+const withoutEmails = (s: string) => s.replace(EMAIL, 'an email address')
+
+const QUOTE = /["“”„«»`]/g
+
+/**
+ * A notice or an error without what it quotes, which may be customer text:
+ * from the first quotation mark to the last, since the text can hold quotes
+ * itself, or to the end when one never closes (an odd number of marks).
+ * Single quotes stay: they are apostrophes and, in errors, code names.
+ */
+function withoutQuotes(s: string): string {
+  const marks = [...s.matchAll(QUOTE)]
+  if (!marks.length) return s
+  const end = marks.length % 2 ? s.length : marks.at(-1)!.index + 1
+  return `${s.slice(0, marks[0].index)}"…"${s.slice(end)}`
+}
+
+const trailLines = new Map<string, string>()
+
+/**
+ * For a notice that holds customer text outside quotation marks: the trail
+ * keeps `line` in its place. Returns the notice as it is, for the toast.
+ */
+export function withTrailLine(notice: string, line: string): string {
+  trailLines.set(notice, line)
+  if (trailLines.size > TRAIL_MAX_EVENTS) trailLines.delete(trailLines.keys().next().value!)
+  return notice
+}
+
 const trailListeners = new Set<(e: TrailEvent) => void>()
 
 /** Hears every event added to the trail while subscribed; returns the unsubscribe. */
@@ -33,8 +63,9 @@ export function onTrailEvent(listener: (e: TrailEvent) => void): () => void {
 export function recordTrail(e: NewTrailEvent): void {
   if (onSupportPage()) return
   const event = { ...e, at: new Date().toISOString() } as TrailEvent
-  if (event.kind === 'click') event.target = cap(event.target, MAX_TARGET)
-  if (event.kind === 'console' || event.kind === 'toast') event.message = cap(event.message, MAX_MESSAGE)
+  if (event.kind === 'click') event.target = cap(withoutEmails(event.target), MAX_TARGET)
+  // Cut first: past the cap, a long quoted text has no closing mark.
+  if (event.kind === 'console' || event.kind === 'toast') event.message = cap(trailLines.get(event.message) ?? withoutEmails(withoutQuotes(event.message)), MAX_MESSAGE)
   if (event.kind === 'click' && !event.target) return
   events.push(event)
   if (events.length > TRAIL_MAX_EVENTS) events.splice(0, events.length - TRAIL_MAX_EVENTS)
@@ -49,6 +80,7 @@ export function actionTrail(): TrailEvent[] {
 /** Empties the trail (tests). */
 export function clearActionTrail(): void {
   events.length = 0
+  trailLines.clear()
 }
 
 /** Controls whose click says what the user did. Text fields are not among them: their value is typed text. */
@@ -61,13 +93,15 @@ const CONTROLS = [
 /**
  * What a click was on: the control's label, else the nearest data-guide id.
  * A list option says only that it was one, since a "create" option shows what
- * the user typed. Nothing inside an element marked data-private.
+ * the user typed. Nothing inside an element with a plain data-private. A
+ * control whose label is customer text carries a neutral one in its place:
+ * `data-private="a translation match"`.
  */
 export function clickTarget(el: Element | null): string | undefined {
-  if (!el || el.closest('[data-private]')) return undefined
+  if (!el || el.closest('[data-private=""], [data-private="true"]')) return undefined
   const control = el.closest(CONTROLS)
   if (control?.getAttribute('role') === 'option') return 'a list option'
-  const label = control && (control.getAttribute('aria-label') || control.getAttribute('title') || control.textContent || '')
+  const label = control && (control.getAttribute('data-private') || control.getAttribute('aria-label') || control.getAttribute('title') || control.textContent || '')
   const guide = el.closest('[data-guide]')?.getAttribute('data-guide') ?? ''
   const target = cap(label || guide, MAX_TARGET)
   return target || undefined

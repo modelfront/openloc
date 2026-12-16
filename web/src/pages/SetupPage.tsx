@@ -11,6 +11,7 @@ import { FormField } from '@/components/ui/form-field'
 import { Input } from '@/components/ui/input'
 import { RadioOption } from '@/components/ui/radio-option'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
+import { SIGN_IN_PATH } from '@/lib/auth-paths'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -39,7 +40,7 @@ export default function SetupPage() {
   usePageTitle('Set up OpenLoc')
   const config = useQuery({ queryKey: queryKeys.auth.config, queryFn: getAuthConfig })
   if (config.isPending) return <AuthScreen><LoadingPlaceholder /></AuthScreen>
-  if (config.data && !config.data.setup_needed) return <Navigate to="/login" replace />
+  if (config.data && !config.data.setup_needed) return <Navigate to={SIGN_IN_PATH} replace />
   return <SetupWizard providers={config.data?.setup_providers} loadFailed={config.isError} onSetupDone={() => { void config.refetch() }} />
 }
 

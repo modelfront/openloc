@@ -322,7 +322,9 @@ func buildRequest(p db.Project, jobs []jobRow) Request {
 	slices.SortStableFunc(jobs, func(a, b jobRow) int {
 		return cmp.Or(cmp.Compare(a.FileID, b.FileID), cmp.Compare(a.TargetLanguage, b.TargetLanguage))
 	})
-	var done, total int64
+	// Every language weighs the same, so one whose segment count arrives
+	// late does not pull the percent down when it arrives.
+	var share float64
 	failed, editing, running := false, false, len(jobs) == 0
 	for _, j := range jobs {
 		if n := len(r.Files); n == 0 || r.Files[n-1].ID != j.FileID {
@@ -342,14 +344,7 @@ func buildRequest(p db.Project, jobs []jobRow) Request {
 		}
 		f := &r.Files[len(r.Files)-1]
 		f.Languages = append(f.Languages, lr)
-		if j.TotalCount != nil && *j.TotalCount > 0 {
-			total += int64(*j.TotalCount)
-			if downloadable(lr.Status) {
-				done += int64(*j.TotalCount)
-			} else if j.TranslatedCount != nil {
-				done += int64(min(*j.TranslatedCount, *j.TotalCount))
-			}
-		}
+		share += jobShare(j, lr.Status)
 	}
 	switch {
 	case running:
@@ -363,8 +358,8 @@ func buildRequest(p db.Project, jobs []jobRow) Request {
 	}
 	if r.Status != StatusRunning {
 		r.Progress = 100
-	} else if total > 0 {
-		r.Progress = int(done * 100 / total)
+	} else if len(jobs) > 0 {
+		r.Progress = int(share * 100 / float64(len(jobs)))
 	}
 	names := make([]string, len(r.Files))
 	for i, f := range r.Files {
@@ -372,6 +367,19 @@ func buildRequest(p db.Project, jobs []jobRow) Request {
 	}
 	r.Renamed = renamed(p.Name, names)
 	return r
+}
+
+// jobShare is how much of one language is done, 0 to 1: all of it once it
+// can be downloaded, none before its segments are counted.
+func jobShare(j jobRow, state string) float64 {
+	switch {
+	case downloadable(state):
+		return 1
+	case j.TotalCount == nil || *j.TotalCount <= 0 || j.TranslatedCount == nil:
+		return 0
+	default:
+		return float64(min(*j.TranslatedCount, *j.TotalCount)) / float64(*j.TotalCount)
+	}
 }
 
 // percent is part's share of whole, 0 to 100, rounded down; 0 when whole is 0.

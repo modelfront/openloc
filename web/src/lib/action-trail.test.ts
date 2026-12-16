@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
-  TRAIL_MAX_EVENTS, actionTrail, clearActionTrail, clickTarget, installActionTrail, recordTrail, trailApiPath, trailText,
+  TRAIL_MAX_EVENTS, actionTrail, clearActionTrail, clickTarget, installActionTrail, recordTrail, trailApiPath, trailText, withTrailLine,
 } from './action-trail'
 
 const html = (markup: string) => {
@@ -19,12 +19,45 @@ describe('recordTrail', () => {
     expect(trail.at(-1)).toMatchObject({ target: 'Button 69' })
   })
 
+  it('keeps no email address of a button', () => {
+    recordTrail({ kind: 'click', target: 'Enable access anna@example.com' })
+    expect(actionTrail()).toMatchObject([{ target: 'Enable access an email address' }])
+  })
+
   it('caps a click target at 60 characters and a message at 200', () => {
     recordTrail({ kind: 'click', target: 'x'.repeat(100) })
     recordTrail({ kind: 'console', message: 'e'.repeat(500) })
     const [click, error] = actionTrail()
     expect(click.kind === 'click' && click.target.length).toBe(60)
     expect(error.kind === 'console' && error.message.length).toBe(200)
+  })
+
+  it.each([
+    ['a dictionary word', '"Vertrag" added to the project dictionary', '"…" added to the project dictionary'],
+    ['curly quotes and guillemets', 'Saved “geheim” and «secret»', 'Saved "…"'],
+    ['a text with quotes inside', 'different target: "Er sagte "geheim" und ging"', 'different target: "…"'],
+    ['a quote that never closes', 'different target: "Er sagte', 'different target: "…"'],
+    ['a second quote that was cut off', 'Invalid content: "a", "der Vertrag mit', 'Invalid content: "…"'],
+    ['an email address', 'Invite sent to anna@example.com', 'Invite sent to an email address'],
+    ['a regular expression the server quotes', 'missing closing ): `(secret`', 'missing closing ): "…"'],
+    ['a notice with an apostrophe', "Can't save: the file's task changed", "Can't save: the file's task changed"],
+    ['code names in single quotes', "Cannot read properties of undefined (reading 'foo')", "Cannot read properties of undefined (reading 'foo')"],
+  ])('keeps no quoted text of a notice or an error: %s', (_name, message, kept) => {
+    recordTrail({ kind: 'toast', level: 'error', message })
+    recordTrail({ kind: 'console', message })
+    expect(actionTrail()).toMatchObject([{ message: kept }, { message: kept }])
+  })
+
+  it('cuts the quoted text before the length cap', () => {
+    recordTrail({ kind: 'toast', level: 'error', message: `Inconsistent: "${'geheim '.repeat(60)}" in the file` })
+    expect(actionTrail()).toMatchObject([{ message: 'Inconsistent: "…" in the file' }])
+  })
+
+  it('keeps a notice under the line it was given, and shows it as it is', () => {
+    const text = 'Fix QA error before confirming: Placeable(s) missing from target: ACME-77'
+    expect(withTrailLine(text, 'Fix QA errors before confirming')).toBe(text)
+    recordTrail({ kind: 'toast', level: 'error', message: text })
+    expect(actionTrail()).toMatchObject([{ message: 'Fix QA errors before confirming' }])
   })
 
   // The support team's pages show other organizations' reports.
@@ -55,6 +88,11 @@ describe('clickTarget', () => {
     expect(clickTarget(document.getElementById('ta'))).toBeUndefined()
     expect(clickTarget(document.getElementById('o'))).toBe('a list option')
     expect(clickTarget(document.getElementById('p'))).toBeUndefined()
+  })
+
+  it('names a control that holds customer text by its neutral label', () => {
+    html('<button id="m" data-private="a translation match" aria-label="Insert secret"><span id="text">secret</span></button>')
+    expect(clickTarget(document.getElementById('text'))).toBe('a translation match')
   })
 })
 

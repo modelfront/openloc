@@ -65,6 +65,12 @@ type upload struct {
 // report posts the report form as a member.
 func (f *fixture) report(t *testing.T, userID, tenantID int64, role string, fields map[string]string, files ...upload) *httptest.ResponseRecorder {
 	t.Helper()
+	return f.reportAs(t, testutil.AuthHeaderWithRole(userID, tenantID, role), fields, files...)
+}
+
+// reportAs posts the report form with an Authorization header.
+func (f *fixture) reportAs(t *testing.T, authorization string, fields map[string]string, files ...upload) *httptest.ResponseRecorder {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	for k, v := range fields {
@@ -86,7 +92,7 @@ func (f *fixture) report(t *testing.T, userID, tenantID int64, role string, fiel
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/issues", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Authorization", testutil.AuthHeaderWithRole(userID, tenantID, role))
+	req.Header.Set("Authorization", authorization)
 	rec := httptest.NewRecorder()
 	f.router.ServeHTTP(rec, req)
 	return rec

@@ -76,7 +76,7 @@ describe('DocsLayout', () => {
   it('signed in to a test organization, shows its mark', async () => {
     api.getMe.mockResolvedValue({ tenant_id: 7, tenant_name: 'Acme', test_of: 1 })
     renderAt(<DocsLayout signedIn><DocsPage /></DocsLayout>)
-    expect(await screen.findByTestId('session-banner')).toHaveTextContent('Test organization of Acme')
+    expect(await screen.findByTestId('session-banner')).toHaveTextContent('You’re on Acme test.')
   })
 
   it('shows the release version in the header, linked to the source code', async () => {

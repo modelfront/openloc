@@ -38,6 +38,12 @@ type ProviderError struct {
 	Kind     string
 	Detail   string
 	Code     string
+	// Model is the model whose own monthly limit refused a call
+	// (ProviderErrKeyLimit); empty for the key's one limit.
+	Model string
+	// ModelOff marks a ProviderErrKeyLimit refusal of a Model the key's list
+	// of models leaves out.
+	ModelOff bool
 	// TimedOut marks an unreachable call that ran past its deadline: the
 	// provider took the request and did not answer in time, which a slow
 	// connection or a slow first answer to a new request shape causes. A run
@@ -56,6 +62,9 @@ const (
 	// the same on every try, and the user fixes it (the instruction, the text,
 	// the engine), so it is neither retried nor reported as a vendor fault.
 	ProviderErrBlocked = "blocked"
+	// ProviderErrKeyLimit is OpenLoc refusing the call: its key reached its
+	// monthly token limit set on Integrations; nothing was sent.
+	ProviderErrKeyLimit = "key_limit"
 )
 
 var _ logging.LogSafe = (*ProviderError)(nil)
@@ -80,7 +89,7 @@ func (e *ProviderError) LogMessage() string {
 // which may be our integration, so they still reach error tracking.
 func (e *ProviderError) UserFixable() bool {
 	switch e.Kind {
-	case ProviderErrAuth, ProviderErrQuota, ProviderErrRateLimit, ProviderErrBlocked:
+	case ProviderErrAuth, ProviderErrQuota, ProviderErrRateLimit, ProviderErrBlocked, ProviderErrKeyLimit:
 		return true
 	}
 	return false
@@ -89,7 +98,29 @@ func (e *ProviderError) UserFixable() bool {
 // OutlastsRetry reports whether the failure stays until the user changes the
 // key or the plan. A rate limit is the user's too, but it passes on its own.
 func (e *ProviderError) OutlastsRetry() bool {
-	return e.Kind == ProviderErrAuth || e.Kind == ProviderErrQuota || e.Kind == ProviderErrBlocked
+	switch e.Kind {
+	case ProviderErrAuth, ProviderErrQuota, ProviderErrBlocked, ProviderErrKeyLimit:
+		return true
+	}
+	return false
+}
+
+// KeyLimitError turns a refusal of the key's monthly limit
+// (*aiusage.LimitError) into the ProviderError the callers handle; any other
+// error comes back as it is.
+func KeyLimitError(provider string, err error) error {
+	var le *aiusage.LimitError
+	if !errors.As(err, &le) {
+		return err
+	}
+	detail := fmt.Sprintf("the key reached its monthly token limit (%d)", le.Limit)
+	switch {
+	case le.Off:
+		detail = fmt.Sprintf("the model %s is off for the key", le.Model)
+	case le.Model != "":
+		detail = fmt.Sprintf("the key reached its monthly token limit for %s (%d)", le.Model, le.Limit)
+	}
+	return &ProviderError{Provider: provider, Kind: ProviderErrKeyLimit, Detail: detail, Model: le.Model, ModelOff: le.Off}
 }
 
 func (e *ProviderError) Error() string {
@@ -168,6 +199,7 @@ type EngineClient struct {
 	// package function. Tests shorten it.
 	callTimeout func(segments int, withContext bool) time.Duration
 	usage       aiusage.Recorder // nil = accounting off (tests, chat previews)
+	limits      *aiusage.Limiter // nil = no monthly key limits
 }
 
 // ModelInfo says whether a run's model takes the answer's JSON schema.
@@ -208,6 +240,12 @@ func NewEngineClient(engines Engines, models ModelInfo) *EngineClient {
 // WithUsageRecorder turns on token accounting.
 func (t *EngineClient) WithUsageRecorder(r aiusage.Recorder) *EngineClient {
 	t.usage = r
+	return t
+}
+
+// WithKeyLimits refuses calls on a key at its monthly token limit.
+func (t *EngineClient) WithKeyLimits(l *aiusage.Limiter) *EngineClient {
+	t.limits = l
 	return t
 }
 

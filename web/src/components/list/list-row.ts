@@ -35,6 +35,14 @@ export const listRowClass =
   `px-3 py-1 ${LIST_ROW_HEIGHT} text-sm bg-card rounded-md border border-gray-200 dark:border-gray-800 flex items-center justify-between gap-4`
 
 /**
+ * Hover state for a clickable `listRowClass` row. The border steps darker with
+ * the background: in dark mode `bg-muted` is the same colour as `gray-800`, so
+ * a border left as it is disappears on hover.
+ */
+export const listRowClickableClass =
+  'cursor-pointer transition-colors hover:bg-muted hover:border-gray-300 dark:hover:border-gray-700'
+
+/**
  * Top line of a `listCardClass` card: the title cluster on the left, dates and
  * actions on the right. On a phone the right side wraps under the title.
  */

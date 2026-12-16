@@ -64,10 +64,11 @@ export function OrgSwitcher() {
   const name = me?.tenant_name ?? ''
   const inTest = me?.test_of != null
   const label = 'flex max-md:min-w-0 max-md:max-w-full items-center gap-2 px-2 py-1.5 rounded-md text-sm text-gray-600 dark:text-gray-400 select-none'
-  // Same icon as the menu's org rows.
+  // In a test organization the flask, as in its banner and the account menu.
+  const OrgIcon = inTest ? FlaskConical : Building2
   const content = (
     <>
-      <Building2 className="w-4 h-4 shrink-0" />
+      <OrgIcon className="w-4 h-4 shrink-0" />
       {/* In a test organization: "<org> test", plain, so the name keeps its
           place and the banner carries the warning. From md up only the name
           shortens and "test" stays; on a phone the two shorten as one text, so

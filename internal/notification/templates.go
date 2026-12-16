@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"html/template"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"openloc/internal/emaillayout"
@@ -43,6 +45,17 @@ func Subject(e Event) string {
 		return fmt.Sprintf("Issue resolved: %s", e.IssueTitle)
 	case EventVendorAdminAdded:
 		return fmt.Sprintf("%s has a new admin: %s", e.VendorOrgName, e.MemberName)
+	case EventAIKeyLimit:
+		if e.KeyModel != "" {
+			if e.LimitLevel >= 100 {
+				return fmt.Sprintf("%s key %q reached its monthly token limit for %s", e.KeyVendor, e.KeyName, e.KeyModel)
+			}
+			return fmt.Sprintf("%s key %q used %d%% of its monthly token limit for %s", e.KeyVendor, e.KeyName, e.LimitLevel, e.KeyModel)
+		}
+		if e.LimitLevel >= 100 {
+			return fmt.Sprintf("%s key %q reached its monthly token limit", e.KeyVendor, e.KeyName)
+		}
+		return fmt.Sprintf("%s key %q used %d%% of its monthly token limit", e.KeyVendor, e.KeyName, e.LimitLevel)
 	case EventVendorTaskReceived:
 		return fmt.Sprintf("%s sent you %s in %s", e.ClientOrgName, taskCount(e.TaskCount), e.ProjectName)
 	case EventVendorTaskReady:
@@ -156,6 +169,15 @@ func BodyPreview(e Event) string {
 		return "The support team resolved an issue your organization reported."
 	case EventVendorAdminAdded:
 		return fmt.Sprintf("Promoted by %s.", e.ActorName)
+	case EventAIKeyLimit:
+		calls := "AI calls with this key"
+		if e.KeyModel != "" {
+			calls = "AI calls to " + e.KeyModel + " with this key"
+		}
+		if e.LimitLevel >= 100 {
+			return fmt.Sprintf("%s stop until the 1st (UTC) or until an owner or admin raises the limit of %s tokens on Integrations.", calls, groupDigits(e.Limit))
+		}
+		return fmt.Sprintf("The limit is %s tokens. At the limit, %s stop until the 1st (UTC).", groupDigits(e.Limit), calls)
 	case EventVendorTaskReceived:
 		if !queuedForAnswer(e) {
 			return fmt.Sprintf("%s from %s in project %s, on your Tasks page.", taskCount(e.TaskCount), e.ClientOrgName, e.ProjectName)
@@ -458,3 +480,21 @@ func addDue(c *emaillayout.Content, e Event) {
 // without knowing the reader's.
 func dueShort(t time.Time) string { return t.UTC().Format("Jan 2, 2006 3:04 PM") + " UTC" }
 func dueLong(t time.Time) string  { return t.UTC().Format("January 2, 2006 at 3:04 PM") + " UTC" }
+
+// groupDigits writes n with comma thousands separators: 1,000,000.
+func groupDigits(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
+}

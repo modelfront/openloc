@@ -275,8 +275,8 @@ test.describe.serial("J22 — Multi-User Concurrent Edit Gauntlet", () => {
   // Phase D — TM Write-Back Race
   //
   // 3 translations with IDENTICAL source ("Hello, World!") confirmed in
-  // parallel with the SAME target. The partial unique index added in
-  // migration 014 (tm_entries WHERE created_by='human') must collapse all
+  // parallel with the SAME target. The partial unique index
+  // (tm_entries WHERE created_by='human') must collapse all
   // 3 INSERTs into a single TM row.
   // ════════════════════════════════════════════════════════════════════════
 

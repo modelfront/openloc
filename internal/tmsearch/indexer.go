@@ -31,6 +31,8 @@ type Indexer struct {
 	q    db.Querier
 	es   *Client
 	enq  TaskEnqueuer // nil: a backfill runs only where Backfill is called
+	// failed paces the builds that keep failing.
+	failed failedBuilds
 }
 
 // NewIndexer wires the indexer. enq may be nil (a one-shot command, a test).

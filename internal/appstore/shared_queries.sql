@@ -64,20 +64,36 @@ SELECT EXISTS (SELECT 1 FROM shared_org_access)::bool;
 -- no longer waits for approval. 1 when it waited.
 UPDATE tenants SET status = 'approved' WHERE id = @id AND status = 'pending';
 
+-- name: SetSignupTrialWaits :exec
+-- The trial of a new organization waits for an owner or admin to start it, or
+-- no longer does: the Store answered. The organization ticked the papers.
+UPDATE hosted_papers_acceptances SET trial_waits = @waits WHERE tenant_id = @tenant_id;
+
+-- name: SignupTrialWaits :one
+-- Whether the new organization waits for an owner or admin to start its trial.
+SELECT EXISTS (
+    SELECT 1 FROM tenants t JOIN hosted_papers_acceptances h ON h.tenant_id = t.id
+    WHERE t.id = @tenant_id AND t.status = 'pending' AND h.trial_waits
+)::bool;
+
 -- name: ListSignupsToRetry :many
 -- Internal: customer organizations that wait for approval, whose creator
 -- ticked the papers at sign-up, and that have no Store answer (the Store
 -- call at sign-up failed) or one that lets them work (the trial started,
 -- the approval did not). started: the Store's answer is saved. Only sign-ups
 -- older than 5 minutes, so a sign-up still waiting for its own Store call
--- is left alone, and younger than 7 days, so one the Store never answers
--- stops being asked; newest first, so old ones never hold back new ones.
+-- is left alone. One with no answer also only until it is 7 days old, so one
+-- the Store never answers stops being asked; newest first, so old ones never hold back new ones. One
+-- whose trial waits for its owner's click is never asked for, only approved
+-- when its trial already runs.
 SELECT t.id, t.name, t.domain, h.papers, h.accepted_at, (a.tenant_id IS NOT NULL)::boolean AS started
 FROM tenants t
 JOIN hosted_papers_acceptances h ON h.tenant_id = t.id
 LEFT JOIN shared_org_access a ON a.tenant_id = t.id
 WHERE t.status = 'pending' AND t.kind = 'customer' AND t.test_of IS NULL
-  AND t.created_at < now() - interval '5 minutes' AND t.created_at > now() - interval '7 days'
+  AND (NOT h.trial_waits OR a.state IN ('trial', 'active'))
+  AND t.created_at < now() - interval '5 minutes'
+  AND (a.tenant_id IS NOT NULL OR t.created_at > now() - interval '7 days')
   AND (a.tenant_id IS NULL OR a.state IN ('trial', 'active'))
 ORDER BY t.id DESC
 LIMIT @max;

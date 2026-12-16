@@ -19,7 +19,7 @@ import { useAppConfig } from './DocsHost'
  */
 export function DocsLayout({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
   return (
-    <div className="h-screen flex flex-col bg-background overflow-hidden">
+    <div className="h-screen flex flex-col bg-background overflow-clip">
       {/* Signed out there is no saved appearance to fetch; the palette still
           follows the theme button. */}
       <PaletteProvider anonymous={!signedIn} />

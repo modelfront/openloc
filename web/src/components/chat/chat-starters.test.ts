@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { chatStarter, LINGUIST_STARTER, SETUP_STARTER, VENDOR_STARTER, WORK_STARTER } from './chat-starters'
+import { chatStarter, FEEDBACK_PROMPT, LINGUIST_STARTER, SETUP_STARTER, VENDOR_STARTER, WORK_STARTER } from './chat-starters'
 
 describe('chatStarter', () => {
   it('a manager with no projects gets the setup question', () => {
@@ -25,5 +27,16 @@ describe('chatStarter', () => {
     expect(chatStarter('admin', undefined, true)).toBe(VENDOR_STARTER)
     expect(chatStarter('project_manager', undefined, true)).toBe(VENDOR_STARTER)
     expect(chatStarter('linguist', undefined, true)).toBe(LINGUIST_STARTER)
+  })
+})
+
+// The words the server knows as the start of feedback, pinned on its side by
+// TestFeedbackPromptStartsALightReport.
+describe('FEEDBACK_PROMPT', () => {
+  it('is the words the assistant takes as feedback to draft', () => {
+    const shared: { prompt: string } = JSON.parse(
+      readFileSync(join(__dirname, '../../../../internal/chat/testdata/feedback_prompt.json'), 'utf8'),
+    )
+    expect(FEEDBACK_PROMPT).toBe(shared.prompt)
   })
 })

@@ -7,6 +7,7 @@ import NotificationBell from './NotificationBell'
 import { NotificationPreview } from './notifications/NotificationContent'
 import type { Notification } from '../api'
 import { expectTooltip } from '@/test/tooltip'
+import { clickTarget } from '@/lib/action-trail'
 
 vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -46,6 +47,7 @@ describe('NotificationBell', () => {
     await userEvent.click(bell)
     const menu = await screen.findByTestId('notification-menu')
     expect(menu).toHaveTextContent('You were assigned a task')
+    expect(clickTarget(screen.getByText('You were assigned a task'))).toBe('a notification')
   })
 
   it('closes the menu on Escape', async () => {

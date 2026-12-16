@@ -28,7 +28,7 @@ function renderPage(url = '/setup') {
     <MemoryRouter initialEntries={[url]}>
       <Routes>
         <Route path="/setup" element={<SetupPage />} />
-        <Route path="/login" element={<p>sign-in page</p>} />
+        <Route path="/signin" element={<p>sign-in page</p>} />
       </Routes>
     </MemoryRouter>,
     { wrapper: withQueryClient().wrapper },

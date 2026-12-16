@@ -7,7 +7,7 @@ import (
 	"openloc/internal/httputil"
 )
 
-// A read-only organization: on a server we host and share, its trial or license ended
+// A read-only organization: on a server we host and share, its trial or managed hosting ended
 // with nothing bought, the Store refused it, or the Store suspended it. Its people
 // still read everything, export their data and may delete the organization;
 // the barrier in checkTenantActive refuses every other write.
@@ -41,5 +41,5 @@ func readOnlyRequestAllowed(r *http.Request) bool {
 
 func writeOrgReadOnly(w http.ResponseWriter) {
 	httputil.ErrorCode(w, http.StatusForbidden, "org_read_only",
-		"This organization has no trial or license, so it is read-only. You can still export or delete your data. Write to support@openloc.com to buy a license.")
+		"This organization has no trial or managed hosting, so it is read-only. You can still export or delete your data. Write to support@openloc.com to buy managed hosting and support.")
 }

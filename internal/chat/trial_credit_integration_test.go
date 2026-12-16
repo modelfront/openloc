@@ -64,7 +64,7 @@ func TestIntegrationChatTrialCredit_RunsCountsAndStops(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &models); err != nil {
 		t.Fatal(err)
 	}
-	if len(models.Data) != 1 || models.Data[0].ID != svc.Model() || !models.Data[0].Selectable {
+	if len(models.Data) != 1 || models.Data[0].ID != "trial-ai-credit" || !models.Data[0].Selectable {
 		t.Fatalf("models = %+v", models.Data)
 	}
 
@@ -83,9 +83,91 @@ func TestIntegrationChatTrialCredit_RunsCountsAndStops(t *testing.T) {
 	}
 }
 
-// A failure at Bedrock is ours: the user reads the credit's text. On the
-// organization's own key, which wins over an active credit, a key error
-// says the key may go.
+// With a key of its own and the credit on, the organization has both in the
+// model list: a message runs on its own key unless the credit's model is
+// picked, and only that spends the credit.
+func TestIntegrationChatTrialCredit_BesideAnOwnKey(t *testing.T) {
+	f, svc := creditFixture(t)
+	ctx := context.Background()
+	testutil.SeedSharedTrial(t, f.q, f.tenantA.ID, 1000)
+	models := func() []chat.ChatModel {
+		t.Helper()
+		rec := f.do(t, "GET", "/api/chat/models", "", f.ownerA, f.tenantA.ID)
+		var r struct {
+			Data []chat.ChatModel `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Data
+	}
+	own := models()
+	if len(own) == 0 {
+		t.Fatal("the own key lists no models")
+	}
+	for _, m := range own {
+		if m.ID == chat.CreditModelID {
+			t.Fatal("the credit's model is listed while the credit is off")
+		}
+	}
+	send := func(model string) (int, string) {
+		t.Helper()
+		f.llm.reset([]*chat.Turn{{Text: "Hello", StopReason: "end_turn"}})
+		rec := f.do(t, "POST", "/api/chat", `{"message":"hello","model":"`+model+`"}`, f.ownerA, f.tenantA.ID)
+		return rec.Code, rec.Body.String()
+	}
+	spent := func() int64 {
+		t.Helper()
+		st, err := svc.Status(ctx, f.tenantA.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.SpentCents
+	}
+	refused := func(why string) {
+		t.Helper()
+		before := spent()
+		code, body := send(chat.CreditModelID)
+		if code != http.StatusConflict || !strings.Contains(body, "trial_ai_credit_unavailable") || !strings.Contains(body, why+" Pick another model.") || spent() != before {
+			t.Errorf("credit picked: %d %s, want 409 %q", code, body, why)
+		}
+	}
+	refused("The trial AI credit is off.")
+	if _, err := svc.SetOn(ctx, f.tenantA.ID, f.ownerA.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	both := models()
+	if len(both) != len(own)+1 {
+		t.Fatalf("models = %+v, want the own ones and the credit's", both)
+	}
+	if last := both[len(both)-1]; last.ID != chat.CreditModelID || !last.Selectable || last.Default {
+		t.Errorf("last model = %+v, want the credit's, selectable and not the default", last)
+	}
+
+	if code, body := send(""); code != http.StatusOK || !strings.Contains(body, "Hello") || spent() != 0 {
+		t.Fatalf("no model picked: %d, spent %d cents, want the own key: %s", code, spent(), body)
+	}
+	if code, body := send(chat.CreditModelID); code != http.StatusOK || !strings.Contains(body, "Hello") || spent() != 450 {
+		t.Fatalf("credit picked: %d, spent %d cents, want 450: %s", code, spent(), body)
+	}
+
+	// Used up: the own key keeps working, and no answer says a key is missing.
+	svc.Count(ctx, f.tenantA.ID, 10_000_000, 0)
+	refused("The trial AI credit is used up.")
+	if code, body := send(""); code != http.StatusOK || !strings.Contains(body, "Hello") {
+		t.Errorf("own key after the credit: %d %s", code, body)
+	}
+	if got := models(); len(got) != len(own) {
+		t.Errorf("used up: models = %+v, want only the own ones", got)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE shared_org_access SET access_ends_at = now() - interval '1 hour' WHERE tenant_id = $1`, f.tenantA.ID); err != nil {
+		t.Fatal(err)
+	}
+	refused("The trial AI credit has ended.")
+}
+
+// A failure at Bedrock is ours: the user reads the credit's text. An error
+// on the organization's own key names the credit it could use instead.
 func TestIntegrationChatTrialCredit_Errors(t *testing.T) {
 	f, svc := creditFixture(t)
 	ctx := context.Background()
@@ -102,14 +184,21 @@ func TestIntegrationChatTrialCredit_Errors(t *testing.T) {
 		t.Errorf("credit failure: %q", got)
 	}
 
-	rec = f.do(t, "GET", "/api/chat/models", "", f.ownerA, f.tenantA.ID)
-	if strings.Contains(rec.Body.String(), svc.Model()) {
-		t.Errorf("own key: the credit's model is listed: %s", rec.Body.String())
-	}
-	rec = f.do(t, "POST", "/api/chat", `{"message":"hello"}`, f.ownerA, f.tenantA.ID)
-	if got := errorEvent(t, rec.Body.String()); !strings.HasPrefix(got, "Your Claude assistant key was rejected") ||
-		!strings.HasSuffix(got, ", or remove the key to use the trial AI credit.") {
-		t.Errorf("own key failure: %q", got)
+	for _, tc := range []struct {
+		name, model, prefix, suffix string
+		on                          bool
+	}{
+		{"own key, credit on", "", "Your Claude assistant key was rejected", ". You can also pick the trial AI credit in the model menu.", true},
+		{"own key, credit off", "", "Your Claude assistant key was rejected", ". An owner or admin can also turn on the trial AI credit.", false},
+		{"credit picked beside an own key", chat.CreditModelID, "The trial AI credit is not available right now.", " Try again, or pick another model.", true},
+	} {
+		if _, err := svc.SetOn(ctx, f.tenantA.ID, f.ownerA.ID, tc.on); err != nil {
+			t.Fatal(err)
+		}
+		rec = f.do(t, "POST", "/api/chat", `{"message":"hello","model":"`+tc.model+`"}`, f.ownerA, f.tenantA.ID)
+		if got := errorEvent(t, rec.Body.String()); !strings.HasPrefix(got, tc.prefix) || !strings.HasSuffix(got, tc.suffix) {
+			t.Errorf("%s: %q", tc.name, got)
+		}
 	}
 }
 

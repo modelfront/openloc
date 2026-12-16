@@ -243,7 +243,7 @@ func (h *Handler) importInput(ctx context.Context, t ReimportTarget, in importIn
 		// Duplicate trans-unit keys are the user's input problem; name them.
 		var dupErr *DuplicateKeysError
 		if errors.As(err, &dupErr) {
-			return nil, httputil.NewClientError(fmt.Sprintf("duplicate trans-unit IDs in upload — first occurrences would be lost. Keys: %v", dupErr.Keys))
+			return nil, httputil.NewClientError(fmt.Sprintf("duplicate trans-unit IDs in upload — first occurrences would be lost. Keys: %q", dupErr.Keys))
 		}
 		var mismatch *FileMismatchError
 		if errors.As(err, &mismatch) {

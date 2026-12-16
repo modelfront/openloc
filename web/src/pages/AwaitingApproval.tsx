@@ -1,10 +1,13 @@
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Navigate } from 'react-router-dom'
 import { Clock } from 'lucide-react'
-import { getMe } from '../api'
+import { getAuthConfig, getMe, START_TRIAL_PATH } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { isVendorOrg } from '../lib/roles'
-import { SignOutButton } from '../components/auth/AuthCard'
+import { isAdminRole, isVendorOrg } from '../lib/roles'
+import { AuthCard } from '../components/auth/AuthCard'
+import { HostedAuthScreen } from '../components/auth/HostedAuthScreen'
+import { SignedInAs } from '../components/auth/SignedInAs'
 import { TextLink } from '../components/ui/text-link'
 import { usePageTitle } from '../hooks/usePageTitle'
 
@@ -19,6 +22,7 @@ export default function AwaitingApproval() {
     queryFn: getMe,
     refetchInterval: 15000,
   })
+  const config = useQuery({ queryKey: queryKeys.auth.config, queryFn: getAuthConfig })
   // A vendor org whose client org is not approved is closed with it.
   const clientInactive = me?.tenant_status === 'client_inactive'
   // A vendor org its client turned off (offboarding).
@@ -31,6 +35,8 @@ export default function AwaitingApproval() {
     if (approved) window.location.assign('/')
   }, [approved])
   if (approved) return null
+  // Not under review: it waits for its owner or admin to start the trial.
+  if (me?.trial_waiting && isAdminRole(me.role)) return <Navigate to={START_TRIAL_PATH} replace />
 
   // A disabled/declined org gets a different message than one under review.
   const disabled = me?.tenant_status === 'suspended' || me?.tenant_status === 'rejected'
@@ -39,94 +45,49 @@ export default function AwaitingApproval() {
   // vendor org, 90 days without use. The copy names neither: the admin knows.
   const memberDisabled = !!me?.membership_disabled
   // A person blocked in one org may still work in another.
-  const otherOrgs = (
-    <p className="text-sm mt-4">
-      <TextLink to="/select-org">Open another organization</TextLink>
-    </p>
-  )
+  const otherOrgs = <TextLink to="/select-org">Open another organization</TextLink>
+  const notice: { title: string; text: ReactNode; foot?: ReactNode } = memberDisabled
+    ? {
+        title: `Your access to ${orgName} is disabled`,
+        text: `${isVendorOrg(me)
+          ? `Ask an admin of ${orgName} to enable it. Access also ends after 90 days without use.`
+          : `Ask an owner or admin of ${orgName} to enable it.`} This page updates once they do.`,
+        foot: otherOrgs,
+      }
+    : vendorDisabled
+      ? {
+          title: `${orgName} is not available`,
+          text: 'The organization this vendor works for has turned off its access. This page updates if it is turned on again.',
+          foot: otherOrgs,
+        }
+      : clientInactive
+        ? {
+            title: `${orgName} is not available`,
+            text: 'The organization this vendor works for is not active right now. This page updates once it is.',
+            foot: otherOrgs,
+          }
+        : disabled
+          ? {
+              title: `${orgName} is not active`,
+              text: 'This organization isn’t currently available. If you think this is a mistake, contact our team and we’ll take a look.',
+            }
+          : me?.shared_access?.state === 'trial_refused'
+            ? {
+                title: `No new trial for ${orgName}`,
+                text: <span data-testid="trial-refused">{me.shared_access.reason}</span>,
+                foot: 'This page updates after you buy managed hosting.',
+              }
+            : {
+                title: 'Your organization is under review',
+                text: <><strong>{orgName}</strong> has been created. Our team reviews new organizations before activation. You’ll get an email as soon as it’s approved — then you can invite your team and get started.</>,
+                foot: 'This page updates automatically once you’re approved.',
+              }
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
-      <div className="w-full max-w-md text-center">
-        <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-8">
-          <span className="flex items-center justify-center w-12 h-12 mx-auto rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 mb-4">
-            <Clock className="w-6 h-6" />
-          </span>
-          {memberDisabled ? (
-            <>
-              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
-                Your access to {orgName} is disabled
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                {isVendorOrg(me)
-                  ? `Ask an admin of ${orgName} to enable it. Access also ends after 90 days without use.`
-                  : `Ask an owner or admin of ${orgName} to enable it.`} This page updates once they do.
-              </p>
-              {otherOrgs}
-            </>
-          ) : vendorDisabled ? (
-            <>
-              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
-                {orgName} is not available
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                The organization this vendor works for has turned off its access.
-                This page updates if it is turned on again.
-              </p>
-              {otherOrgs}
-            </>
-          ) : clientInactive ? (
-            <>
-              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
-                {orgName} is not available
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                The organization this vendor works for is not active right now.
-                This page updates once it is.
-              </p>
-              {otherOrgs}
-            </>
-          ) : disabled ? (
-            <>
-              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
-                {orgName} is not active
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                This organization isn&rsquo;t currently available. If you think this is a
-                mistake, contact our team and we&rsquo;ll take a look.
-              </p>
-            </>
-          ) : me?.shared_access?.state === 'trial_refused' ? (
-            <>
-              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
-                No new trial for {orgName}
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2" data-testid="trial-refused">
-                {me.shared_access.reason}
-              </p>
-              <p className="text-xs text-gray-400 dark:text-gray-500 mt-4">
-                This page updates once a license is in place.
-              </p>
-            </>
-          ) : (
-            <>
-              <h1 className="text-xl font-normal text-gray-900 dark:text-gray-100">
-                Your organization is under review
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                <strong>{orgName}</strong> has been created. Our team reviews new
-                organizations before activation. You&rsquo;ll get an email as soon as it&rsquo;s
-                approved — then you can invite your team and get started.
-              </p>
-              <p className="text-xs text-gray-400 dark:text-gray-500 mt-4">
-                This page updates automatically once you&rsquo;re approved.
-              </p>
-            </>
-          )}
-        </div>
-
-        <SignOutButton className="mt-4" />
-      </div>
-    </div>
+    <HostedAuthScreen config={config.data} account={<SignedInAs me={me} />}>
+      <AuthCard icon={<Clock />} iconTone="amber" title={notice.title} subtitle={notice.text}>
+        {notice.foot && <p className="text-xs text-gray-500 dark:text-gray-400">{notice.foot}</p>}
+      </AuthCard>
+    </HostedAuthScreen>
   )
 }

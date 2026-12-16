@@ -2,13 +2,14 @@
 // reopens it in the panel; the trash button beside it deletes it for good.
 // The trigger sits on the title bar.
 import { useRef, useState } from 'react'
-import { History, Trash2 } from 'lucide-react'
+import { History, MessageSquare, Trash2 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Hint } from '@/components/ui/tooltip'
@@ -31,11 +32,12 @@ const UNTITLED = 'Untitled conversation'
 const ROW_CLASS = 'flex items-center has-[[data-highlighted]]:bg-gray-100 dark:has-[[data-highlighted]]:bg-gray-800'
 const NO_ITEM_HIGHLIGHT = 'data-highlighted:bg-transparent dark:data-highlighted:bg-transparent'
 
-export function ChatHistoryMenu({ activeId, onOpen, onDeleted }: {
+export function ChatHistoryMenu({ activeId, onOpen, onDeleted, onGiveFeedback }: {
   activeId: number | undefined
   onOpen: (id: number) => void
   /** Called once a conversation is gone, so the panel can leave it if open. */
   onDeleted: (id: number) => void
+  onGiveFeedback?: () => void
 }) {
   const { data: conversations, isLoading } = useQuery({
     queryKey: queryKeys.chat.conversations,
@@ -71,7 +73,17 @@ export function ChatHistoryMenu({ activeId, onOpen, onDeleted }: {
             </Button>
           }
         />
-        <DropdownMenuContent align="end" className="max-h-80 min-w-0 overflow-y-auto" style={{ width }}>
+        {/* The menu is drawn outside the panel, so it needs the panel's data-private itself: a title is what the user typed. */}
+        <DropdownMenuContent data-private align="end" className="max-h-80 min-w-0 overflow-y-auto" style={{ width }}>
+          {onGiveFeedback && (
+            <>
+              <DropdownMenuItem onClick={onGiveFeedback} data-testid="chat-menu-give-feedback">
+                <MessageSquare className="h-4 w-4 shrink-0" />
+                Give feedback
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           {isLoading && <DropdownMenuItem disabled>Loading…</DropdownMenuItem>}
           {!isLoading && !conversations?.length && <DropdownMenuItem disabled>No earlier conversations</DropdownMenuItem>}
           {conversations?.map(c => (

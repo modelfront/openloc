@@ -42,6 +42,9 @@ type Meta struct {
 	Purpose   string
 	ProjectID int64
 	JobID     int64
+	// TokenID is the stored key the call spends; its monthly limits are
+	// checked before the call. 0 for a key the server supplies.
+	TokenID int64
 }
 
 type metaKey struct{}
@@ -49,6 +52,13 @@ type metaKey struct{}
 // WithMeta attaches attribution for every provider call made under ctx.
 func WithMeta(ctx context.Context, m Meta) context.Context {
 	return context.WithValue(ctx, metaKey{}, m)
+}
+
+// WithTokenID sets the key on the attribution ctx already carries.
+func WithTokenID(ctx context.Context, tokenID int64) context.Context {
+	m := MetaFromContext(ctx)
+	m.TokenID = tokenID
+	return WithMeta(ctx, m)
 }
 
 // MetaFromContext returns the attribution, or a zero Meta when nothing set it.

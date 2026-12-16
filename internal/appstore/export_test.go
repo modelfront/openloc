@@ -33,3 +33,6 @@ func (s *Service) RetrySignupsUpTo(ctx context.Context, max int32) error {
 func (s *Service) SignupPapersAt(ctx context.Context, now time.Time) ([]storeapi.Paper, error) {
 	return s.signupPapers(ctx, now)
 }
+
+// SetHeartbeatNow makes the heartbeat run as if it were now().
+func (s *Service) SetHeartbeatNow(now func() time.Time) { s.now = now }

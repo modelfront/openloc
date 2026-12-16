@@ -21,6 +21,7 @@ var providerFailures = []struct {
 }{
 	{"rejected key", &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 401, Kind: ai.ProviderErrAuth}, true, "rejected the API key"},
 	{"no credit", &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 429, Kind: ai.ProviderErrQuota}, true, "no credit left"},
+	{"key limit", &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrKeyLimit}, true, "monthly token limit"},
 	{"rate limit", &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 429, Kind: ai.ProviderErrRateLimit}, false, "limiting requests"},
 	{"outage", &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 503, Kind: ai.ProviderErrProvider}, false, "having a problem right now"},
 	{"unreachable", &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrUnreachable}, false, "Could not reach"},

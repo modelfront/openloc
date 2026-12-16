@@ -128,9 +128,12 @@ const aiSuggestTimeout = 10 * time.Second
 
 func (h *Handler) aiSuggestion(r *http.Request, dashboardName string, existing []existingChart, wantShared bool) string {
 	model := h.defaultModel(r.Context(), auth.TenantIDFromContext(r.Context()))
-	apiKey, baseURL, _, err := h.vendorKey(r, providerForModel(model))
+	apiKey, baseURL, use, err := h.vendorKey(r, providerForModel(model))
 	if err != nil {
 		return "" // no key connected → tier 2 (greyed hint)
+	}
+	if h.limits.Check(r.Context(), use.TenantID, use.TokenID, keyModel(model)) != nil {
+		return "" // the key is at its monthly limit → tier 2
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), aiSuggestTimeout)
 	defer cancel()

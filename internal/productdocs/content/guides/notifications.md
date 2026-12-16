@@ -3,7 +3,7 @@ title: "Notifications"
 summary: "The bell, real-time updates, email notifications and how to mute what you do not need."
 order: 110
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-15
 sources:
   - web/src/components/NotificationBell.tsx
   - web/src/components/notifications/**
@@ -84,6 +84,8 @@ When the support team resolves an issue, the organization's owners, admins and p
 
 When one of your vendor organizations makes someone an admin, your owners and admins get a notification with the vendor's name and the new admin's name and email. Clicking it opens the **Vendors** list on the **People** tab. Like **Issue resolved**, it appears only under the bell and cannot be switched off.
 
+When one of your organization's AI keys reaches 80% of its monthly token limit, your owners and admins get a notification, and another when calls with it stop at the limit. Clicking it opens the key's page under **Integrations**. Like **Issue resolved**, it appears only under the bell and cannot be switched off. See [Limit what an AI key uses](/docs/guides/integrations#limit-what-an-ai-key-uses).
+
 A vendor organization's admins and project managers get a notification and an email when tasks enter its queue: a task assigned to the vendor, a project sent to it, or an upload or step change that starts a task whose step defaults to it. One write gives one notice with the count, for example "<Client> sent you 3 tasks in <Project>". The notice says the tasks wait for an answer. Clicking it opens **Tasks** on **To answer**, and the email's **Open tasks** button opens the **Tasks** page. A member who is given several tasks of one project at once gets the same notice for that project; one task gives the usual **Task assignment**, or **Step coming up** when it waits for an earlier step. It has no organization rule, and the email follows the **Task assignment** box in each person's Settings.
 
 When a vendor declines tasks, or proposes another deadline for them, the client gets a notice, once per project for tasks answered together. It goes to the person who sent the tasks to the vendor, or to the project's creator when a step's default sent them or the sender has left your organization or been disabled; when neither is an enabled member, it goes to your owners and admins. A decline includes the vendor's reason, and the email follows the **Step rejection** box. A proposed deadline names the date, clicking it opens the project, and the email follows the **Deadline approaching** box. When the client approves or rejects the proposed deadline, the vendor's admins and project managers get a notice, once per project for tasks answered together, and the email follows the **Deadline approaching** box. Accepting a task notifies nobody. None of these has an organization rule. See [Work as a vendor](/docs/guides/customers-and-vendors#work-as-a-vendor).
@@ -111,7 +113,7 @@ The email lists the project, file and language. Its button opens the job in the 
 
 In-app notifications always arrive, even when the email for that event is muted.
 
-When someone changes their own sign-in email (**Change sign-in email** on the **Choose an organization** page or in **Settings** under **Profile**), three account emails go out: a confirmation link to the new address, a notice to the old address, and a notice to each owner and admin who may enable that person again, with the previous and new email. They are not notification-rule emails, so neither **Notification rules** nor your own Settings can switch them off. The **Team** list on the **People** tab shows the member as disabled until an owner or admin enables them. Only an owner can enable an owner.
+When someone changes their own sign-in email (**Change sign-in email** on the **Select an organization** page or in **Settings** under **Profile**), three account emails go out: a confirmation link to the new address, a notice to the old address, and a notice to each owner and admin who may enable that person again, with the previous and new email. They are not notification-rule emails, so neither **Notification rules** nor your own Settings can switch them off. The **Team** list on the **People** tab shows the member as disabled until an owner or admin enables them. Only an owner can enable an owner.
 
 On a server that OpenLoc hosts and shares, an organization on a trial gets emails about it. Its owners and admins get one 7 days and one 2 days before the trial ends, and one when it ends and the organization becomes read-only. If the trial ends with no purchase, they get another 7 days before the organization and its data are deleted. With a license, they get one 3 months, 2 months, 1 month and 7 days before it ends, and one when it ends and the organization becomes read-only. Each email has a **See your usage** button that opens the **Usage** tab of **Organization settings**, except the deletion one. No rule or personal setting switches these emails off.
 

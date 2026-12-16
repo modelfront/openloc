@@ -183,7 +183,9 @@ func TestIntegrationAppStoreUsage_DailyWords(t *testing.T) {
 // New human words are the no-match words a person confirms for the first
 // time that day, once per translation and source text. A TM match, the
 // assistant, a step hand-off, a system row, an earlier confirm and a
-// repetition add none. Storage is the size of the files of live projects.
+// repetition add none. Confirmed segments count each first confirm of the
+// day, repetitions and TM matches too. Storage is the size of the files of
+// live projects.
 func TestIntegrationAppStoreUsage_NewHumanWordsAndStorage(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -223,6 +225,12 @@ func TestIntegrationAppStoreUsage_NewHumanWordsAndStorage(t *testing.T) {
 	got := dayRow(t, pool, acme.ID, day)
 	if got.NewHumanWords != 3+5 || got.StorageBytes != 1000 {
 		t.Fatalf("new human words %d, storage %d; want 8 and 1000", got.NewHumanWords, got.StorageBytes)
+	}
+	// Confirmed segments: Edited, Approved, the repetition and the TM match,
+	// each once; not the assistant's, the hand-off, the system row or Before,
+	// which a person confirmed two days earlier.
+	if n := testutil.CountRows(t, pool, `SELECT segments_confirmed FROM app_store_usage_daily WHERE tenant_id = $1 AND day = $2`, acme.ID, day); n != 4 {
+		t.Fatalf("segments confirmed %d, want 4", n)
 	}
 }
 

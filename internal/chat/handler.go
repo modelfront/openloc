@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"openloc/internal/ai"
+	"openloc/internal/aiusage"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
@@ -58,10 +59,48 @@ type Handler struct {
 	playground bool
 	// tracker takes the issue reports (SetTracker); nil is none.
 	tracker *tracker.Service
+	// limits refuses a turn on a key at its monthly token limit, and usage
+	// records each turn's tokens against the key (SetKeyLimits); nil is
+	// neither.
+	limits *aiusage.Limiter
+	usage  *aiusage.Store
 	// credit is the trial AI credit (SetTrialCredit); nil is none.
 	credit *trialcredit.Service
 	// newCreditLLM builds the credit's model client; swapped by tests.
 	newCreditLLM func(onUsage func(inputTokens, outputTokens int64)) LLM
+}
+
+// recordTurnTimeout bounds writing a turn's usage once the request is gone.
+const recordTurnTimeout = 10 * time.Second
+
+// SetKeyLimits checks the assistant key's monthly token limits before each
+// turn and records each turn's tokens on the key.
+func (h *Handler) SetKeyLimits(l *aiusage.Limiter) {
+	h.limits = l
+	h.usage = aiusage.NewStore(h.q).WithLimiter(l)
+}
+
+// keyLimitReached answers the request when the key reached a monthly token
+// limit, and reports whether it did.
+func (h *Handler) keyLimitReached(w http.ResponseWriter, r *http.Request, provider, model string, use ai.KeyUse) bool {
+	err := h.limits.Check(r.Context(), use.TenantID, use.TokenID, keyModel(model))
+	if err == nil {
+		return false
+	}
+	httputil.ErrorCode(w, http.StatusTooManyRequests, "ai_key_limit", userFacingLLMError(ai.KeyLimitError(provider, err)))
+	return true
+}
+
+// recordTurn records a turn's tokens on the key it spent, also after the
+// client went away: the provider billed them.
+func (h *Handler) recordTurn(ctx context.Context, provider, model string, use ai.KeyUse, res *Result) {
+	if h.usage == nil || res == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTurnTimeout)
+	defer cancel()
+	ctx = aiusage.WithMeta(ctx, aiusage.Meta{TenantID: use.TenantID, TokenID: use.TokenID, Purpose: ai.PurposeAssistant})
+	h.usage.Record(ctx, provider, keyModel(model), aiusage.Usage{InputTokens: res.InputTokens, OutputTokens: res.OutputTokens})
 }
 
 func NewHandler(q db.Querier, enc *secrets.Encryptor, mcpSrv *mcp.Server, draining <-chan struct{}, catalog *ai.Catalog) *Handler {
@@ -124,6 +163,8 @@ type sendRequest struct {
 	// ScreenshotUploadID names the screenshot the user approved for this
 	// message (screenshot.go): the model sees it with this message only.
 	ScreenshotUploadID string `json:"screenshot_upload_id,omitempty"`
+	// PlainDraftWaiting: a question or feedback card waits in the browser, which alone knows its state.
+	PlainDraftWaiting bool `json:"plain_draft_waiting,omitempty"`
 }
 
 // HandleSend is POST /api/chat: one user message in, an SSE stream of events
@@ -157,6 +198,9 @@ func (h *Handler) HandleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	tm, ok := h.turnModel(w, r, claims.TenantID, req.Model)
 	if !ok {
+		return
+	}
+	if !tm.credit && h.keyLimitReached(w, r, tm.provider, tm.model, tm.use) {
 		return
 	}
 
@@ -286,16 +330,22 @@ func (h *Handler) HandleSend(w http.ResponseWriter, r *http.Request) {
 	opts := RunOptions{AllowWrites: req.AllowWrites, SavedTours: h.playground && !inVendor, IssueReports: issueReports, PagePath: req.PagePath, Vendor: inVendor}
 	system := systemPrompt(claims, req.AllowWrites, issueReports, req.PagePath, req.VisibleAnchors, vendorAccess)
 	h.applyReportFlow(ctx, rows, claims, tm.model, &system, &opts)
-	if tm.credit {
-		// The credit runs one model: there is none to offer.
+	if tm.credit || lightReportEntry(req.Message) || req.PlainDraftWaiting {
+		// The credit runs one model, and a question or feedback offers none.
 		opts.ModelOffer = nil
 	}
 	result, err := Run(loopCtx, llm, session, system, history, opts, func(ev Event) {
 		emit(ev.Type, ev)
 	})
 	ai.NoteKeyResult(ctx, h.q, tm.use, err)
+	if !tm.credit {
+		// A failed turn still spent what its finished model calls used.
+		h.recordTurn(ctx, tm.provider, tm.model, tm.use, result)
+	}
 	if err != nil {
-		emit("error", map[string]string{"error": h.turnErrorText(ctx, claims.TenantID, tm, err)})
+		text := h.turnErrorText(ctx, claims.TenantID, tm, err)
+		emit("error", map[string]string{"error": text})
+		h.persistFailure(ctx, conv, text)
 		action := "chat-turn-failed"
 		if tm.credit {
 			// Our own AWS account failed, never the customer's key.
@@ -381,9 +431,9 @@ func conversationTitle(message string) string {
 	return message
 }
 
-// replayHistory converts persisted messages to text-only neutral history,
-// excluding nothing: the just-inserted user message is the last row and doubles
-// as the prompt. Only the newest maxHistoryMessages replay.
+// replayHistory converts persisted messages to text-only neutral history. The
+// just-inserted user message is the last row and doubles as the prompt. Only
+// the newest maxHistoryMessages replay.
 func replayHistory(rows []db.ChatMessage) []Message {
 	rows = replayWindow(rows)
 	msgs := make([]Message, 0, len(rows))
@@ -396,8 +446,15 @@ func replayHistory(rows []db.ChatMessage) []Message {
 	return msgs
 }
 
-// replayWindow is the newest maxHistoryMessages rows: what the model sees.
-func replayWindow(rows []db.ChatMessage) []db.ChatMessage {
+// replayWindow is the newest maxHistoryMessages rows: what the model sees. The
+// stored error of a failed turn is for the user only and takes no place.
+func replayWindow(all []db.ChatMessage) []db.ChatMessage {
+	rows := make([]db.ChatMessage, 0, len(all))
+	for _, row := range all {
+		if row.Error == nil {
+			rows = append(rows, row)
+		}
+	}
 	if len(rows) > maxHistoryMessages {
 		return rows[len(rows)-maxHistoryMessages:]
 	}
@@ -430,6 +487,20 @@ func (h *Handler) persistAssistant(r *http.Request, conv db.ChatConversation, re
 		logging.Warn(r.Context(), err, "chat conversation touch failed", "chat-touch-failed", conversationIDAttr(conv.ID))
 	}
 	return &msg, nil
+}
+
+// persistFailure stores what the user read when the turn failed, so a reload
+// of the conversation still shows it. A user who stopped the turn or left read
+// nothing.
+func (h *Handler) persistFailure(ctx context.Context, conv db.ChatConversation, text string) {
+	if ctx.Err() != nil {
+		return
+	}
+	if _, err := h.q.InsertChatMessage(ctx, db.InsertChatMessageParams{
+		ConversationID: conv.ID, Role: "assistant", Error: &text,
+	}); err != nil {
+		logging.Error(ctx, err, "chat turn error not saved", "chat-turn-error-save-failed", conversationIDAttr(conv.ID))
+	}
 }
 
 // systemPrompt grounds the assistant. Deliberately brief: tool descriptions
@@ -493,6 +564,7 @@ Keep answers focused; prefer a short direct answer with the key numbers over an 
 	if line := playbooksLineFor(claims.Role, issueReports, vendor != nil); line != "" {
 		stable += "\n\n" + line
 	}
+	stable += lightReportSection(issueReports)
 	return SystemPrompt{Stable: stable, Volatile: pageLine}
 }
 
@@ -518,15 +590,29 @@ func userFacingLLMError(err error) string {
 		vendor := providerLabel(perr.Provider)
 		switch perr.Kind {
 		case ai.ProviderErrAuth:
-			return fmt.Sprintf("Your %s assistant key was rejected — replace it under Integrations → %s · Assistant.", vendor, vendor)
+			return fmt.Sprintf("Your %s assistant key was rejected — remove it and add a new one under Integrations → %s · Assistant.", vendor, vendor)
 		case ai.ProviderErrQuota:
-			return fmt.Sprintf("Your %s account is out of credit.", vendor)
+			return fmt.Sprintf("Your %s account has no credit or quota left for this model. Check the plan and billing there, or pick another model.", vendor)
+		case ai.ProviderErrKeyLimit:
+			if perr.ModelOff {
+				return fmt.Sprintf("Your %s assistant key is set to call only some models, and %s is not one of them. Pick another model, or ask an owner or admin to turn it on under Integrations → %s · Assistant.", vendor, perr.Model, vendor)
+			}
+			if perr.Model != "" {
+				return fmt.Sprintf("Your %s assistant key reached its monthly token limit for %s. Pick another model, or wait for the 1st (UTC), or ask an owner or admin to raise the limit under Integrations → %s · Assistant.", vendor, perr.Model, vendor)
+			}
+			return fmt.Sprintf("Your %s assistant key reached its monthly token limit. It works again on the 1st (UTC), or when an owner or admin raises the limit under Integrations → %s · Assistant.", vendor, vendor)
 		case ai.ProviderErrRateLimit:
-			return fmt.Sprintf("%s is rate-limiting requests — try again in a moment.", vendor)
+			return fmt.Sprintf("%s is limiting requests for your key. Wait a minute and try again. If it stays, check the plan and billing there, or pick another model.", vendor)
 		case ai.ProviderErrUnreachable:
 			return fmt.Sprintf("Could not reach %s — check your network and try again.", vendor)
 		}
-		return "The AI provider returned an error — try again."
+		switch {
+		case perr.Status >= 500:
+			return fmt.Sprintf("%s is having a problem right now. Try again in a few minutes.", vendor)
+		case perr.Status != 0:
+			return fmt.Sprintf("%s did not accept the request (error %d). Try again, or pick another model.", vendor, perr.Status)
+		}
+		return fmt.Sprintf("%s returned an error. Try again, or pick another model.", vendor)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "This question took too long to answer — try a narrower one."

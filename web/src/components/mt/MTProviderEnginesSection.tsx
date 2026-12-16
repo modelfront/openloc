@@ -28,7 +28,7 @@ import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { loadFailure } from '@/lib/load-failure'
 import { EmptyState } from '@/components/layout/EmptyState'
-import { listRowClass } from '@/components/list/list-row'
+import { listRowClass, listRowClickableClass } from '@/components/list/list-row'
 import { rowButtonProps } from '@/components/list/row-button'
 import { Button } from '@/components/ui/button'
 import { CreateButton } from '@/components/ui/create-button'
@@ -184,7 +184,7 @@ function EngineRow({ engine, canWrite, onEdit, onDelete }: {
     <div
       className={cn(
         listRowClass,
-        canWrite && 'cursor-pointer transition-colors hover:bg-muted',
+        canWrite && listRowClickableClass,
       )}
       {...rowButtonProps(canWrite ? onEdit : undefined)}
       data-testid={`mt-engine-row-${engine.id}`}

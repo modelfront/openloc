@@ -593,7 +593,7 @@ test.describe.serial("J25 — TM Entry Editing Gauntlet", () => {
     expect(history.length, "E2: must have ≥3 history rows now").toBeGreaterThanOrEqual(3);
 
     // Verify newest-first ordering by created_at desc (history table uses
-    // `created_at` for the timestamp the snapshot was inserted; see migration 022).
+    // `created_at` for the timestamp the snapshot was inserted).
     for (let i = 1; i < history.length; i++) {
       expect(history[i - 1].created_at >= history[i].created_at,
         `E2: history must be newest-first (sorted by created_at desc). ` +

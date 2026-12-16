@@ -10,8 +10,8 @@ RETURNING *;
 -- name: CreateBellNotifications :exec
 -- One bell-only notification for each of several users of one tenant, in one
 -- insert (an issue resolved, for every manager of its org).
-INSERT INTO notifications (tenant_id, user_id, event_type, subject, body_preview, reference_type, reference_id, emailed)
-SELECT @tenant_id, recipient, @event_type, @subject, @body_preview, @reference_type, @reference_id, false
+INSERT INTO notifications (tenant_id, user_id, event_type, subject, body_preview, reference_type, reference_id, link_path, emailed)
+SELECT @tenant_id, recipient, @event_type, @subject, @body_preview, @reference_type, @reference_id, sqlc.narg('link_path')::text, false
 FROM unnest(@user_ids::bigint[]) AS recipient;
 
 -- name: ListNotifications :many
@@ -106,9 +106,8 @@ RETURNING *;
 -- works to it); the client's deadline reminds the vendor's managers
 -- (ListVendorTasksDueSoon).
 --
--- Uses idx_jsa_deadline (migration 046). Dedup is still keyed on the JOB id
--- (reference_type='job'), so the existing idx_notifications_deadline_dedup
--- (migration 027) and the downstream notification shape are unchanged.
+-- Uses idx_jsa_deadline. Dedup is keyed on the JOB id
+-- (reference_type='job'), which idx_notifications_deadline_dedup covers.
 --
 -- The demo organization (tenants.kind = 'demo') is skipped:
 -- its assignees are synthetic users who get no email.

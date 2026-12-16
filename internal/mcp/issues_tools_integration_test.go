@@ -157,12 +157,15 @@ func TestIntegrationMCPReportIssue_Refusals(t *testing.T) {
 	unknownPriority["priority"] = "urgent"
 	featureWithSeverity := bugArgs("Feature")
 	featureWithSeverity["kind"] = "feature_request"
+	noTitle := bugArgs("")
+	delete(noTitle, "title")
 	for name, args := range map[string]map[string]any{
 		"bug without severity":  noSeverity,
 		"no priority":           noPriority,
 		"unknown priority":      unknownPriority,
 		"severity on a non-bug": featureWithSeverity,
-		"unknown kind":          map[string]any{"kind": "question", "title": "x", "description": "y"},
+		"bug without a title":   noTitle,
+		"unknown kind":          map[string]any{"kind": "praise", "priority": "low", "title": "x", "description": "y"},
 		"empty description":     map[string]any{"kind": "enhancement", "title": "x", "description": " "},
 	} {
 		t.Run(name, func(t *testing.T) {

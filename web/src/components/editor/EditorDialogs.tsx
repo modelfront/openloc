@@ -74,7 +74,7 @@ export function EditorDialogs({
             const typed = jumpInput.trim()
             const idx = rowForNumber(rows, typed)
             if (idx === undefined) {
-              toast.info(`There is no segment ${typed}.`)
+              toast.info(`There is no segment "${typed}".`)
               return
             }
             setJumpOpen(false)

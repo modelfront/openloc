@@ -1,9 +1,9 @@
 ---
 title: "Report an issue"
-summary: "Send a bug, an enhancement or a feature request to the support team, and follow the answer."
+summary: "Send a bug, an enhancement, a feature request, a question or feedback to the support team, and follow the answer."
 order: 125
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-10
+updated_at: 2026-12-16
 sources:
   - web/src/components/issues/**
   - web/src/pages/issues/**
@@ -16,6 +16,8 @@ sources:
   - internal/mcp/backend_direct_issues.go
   - internal/chat/playbooks/report-an-issue.md
   - web/src/components/chat/ConfirmAction.tsx
+  - web/src/components/chat/ChatEmptyState.tsx
+  - internal/chat/light_report.go
   - web/src/components/chat/ChatScreenshotRequest.tsx
   - web/src/components/chat/ChatRepeatRequest.tsx
   - web/src/lib/action-trail.ts
@@ -34,21 +36,25 @@ Anyone in your organization can report a bug or ask for an improvement. The repo
    - **Bug**: something does not work as it should.
    - **Enhancement**: something works, but could work better.
    - **Feature request**: something OpenLoc does not do yet.
+   - **Question**: something about OpenLoc you could not find out. The support team answers it.
+   - **Feedback**: what you think of OpenLoc. The support team reads every feedback; no reply is promised.
+
+   A question or feedback has no severity, no priority and no title: skip to the area, the text and the files. The server titles it from the first words of the text.
 3. For a bug, pick the **Severity**:
    - **Minor**: a small problem; your work goes on.
    - **Major**: a real problem, but there is a way around it. This is the default.
    - **Critical**: an important part does not work, and the way around it is hard.
    - **Blocker**: you cannot continue your work.
-4. Pick the **Priority**, for every kind of report. Nothing is picked for you, and the form does not send without one:
+4. Pick the **Priority**, for a bug, an enhancement or a feature request. Nothing is picked for you, and the form does not send without one:
    - **Low**: it can wait.
    - **Medium**: it matters, but your work goes on.
    - **High**: it blocks your work.
 5. Pick the **Area** of OpenLoc it is about, such as **Editor**, **Translation memory**, **Workflow**, **Projects and templates**, **Tasks**, **Vendor management**, **AI assistant (chat)** or **MCP server**. You can pick several. Leave it empty, or pick **Other**, when none fits; **Other** next to other areas stays as you picked it.
-6. Give it a **Title** and describe **What happened?** For a bug, say what you did, what you expected and what happened instead.
+6. Give it a **Title** and describe **What happened?** For a bug, say what you did, what you expected and what happened instead. A question shows **Your question** instead, and feedback **Your feedback**, with no title.
 7. To add files, click **Attach files**, or paste or drop an image into the description. An image goes into the text where your cursor is and shows there; other files stay in the list below. Any type of file is accepted: screenshots, logs, the document you were working on. You can attach up to 10 files of 25 MB each.
-8. Click **Send report**.
+8. Click **Send report**; for a question the button reads **Send question**, for feedback **Send feedback**. The thanks that follows says what happens next: a question is answered and you get a notification, feedback is read.
 
-The support team may change the kind, the severity or the area after reading your report. When a report becomes a bug, its severity starts at **Major**; when a bug becomes an enhancement or a feature request, it loses its severity.
+The support team may change the kind, the severity or the area after reading your report. When a report becomes a bug, its severity starts at **Major**; when a bug becomes any other kind, it loses its severity.
 
 ## Edit a report
 
@@ -73,6 +79,8 @@ A recording holds the same things every time: what you do while it runs, what yo
 
 Click **Review and send** on the card. The **Report an issue** form opens, filled in by the assistant. Up to 3 of the screenshots you sent the assistant, and the one from the recording, are among the files, where you can remove them; a screenshot that has expired is left out. To leave out the steps you recorded, click the **×** next to them. Check the form, change what you like, attach files or paste a screenshot, and click **Send report**. The report goes with the same details as any other, plus **Sent through: AI assistant**. Nothing is sent until you click **Send report**.
 
+A question or feedback goes a lighter way: the assistant drafts a short text at once, with no check and no request for a screenshot or a recording, and its card has **Send**, **Edit** and **Cancel** instead of **Review and send**. **Send** sends it at once, with the page and your recent actions and with no files; **Edit** opens this form filled in. See [Ask the support team or send feedback](/docs/guides/ai-assistant#ask-the-support-team-or-send-feedback).
+
 You can also just ask the assistant, or an AI tool connected to OpenLoc, to report an issue at any time. It can also list and read the reports you can see, and in write mode reply to them, answer the team's questions, confirm a fix, reopen a report in **QA** and change their kind, priority, severity, areas, title or description.
 
 If a page fails to load and shows an error panel, click **Report this issue** on that panel. The title is filled in from the error message.
@@ -89,7 +97,7 @@ Under **We’ll include**, the form shows what is sent along with your text:
 | **Window size** | 1440x900 |
 | **App version** | The version of OpenLoc you are using. |
 | **Role** | Your role in this organization. |
-| **Your recent actions** | The last 50 page changes, clicks, failed requests, error messages and notices, never anything you typed. Click it to read the list. |
+| **Your recent actions** | The last 50: the pages you opened, the buttons and links you clicked, the messages OpenLoc showed, and the errors and failed requests that happened. This list does not hold what you type in a field, but a button or a message may show a name, such as a project or file name. Click it to read the list. |
 | **The steps you recorded** | Only on a report the assistant wrote after you recorded the steps: what happened in order, including what you typed and the start of each failed answer. |
 
 Your name, email and organization name are sent too, though the form does not list them: the tracker keeps them with your report and each time you open **Reported issues**.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,28 @@ import (
 //go:embed migrations/*.sql
 var embeddedMigrations embed.FS
 
+// The version of every migration the first file in migrations/ replaces, one
+// per line, oldest first. The last one is that file's own version.
+//
+//go:embed squashed_versions.txt
+var squashedVersionList string
+
+// lastVersionBeforeSquash is the public version that still has every migration
+// in squashedVersionList: an older server upgrades to it first.
+const lastVersionBeforeSquash = "v0.3.0"
+
+func squashedVersions() []int64 {
+	var versions []int64
+	for _, line := range strings.Fields(squashedVersionList) {
+		v, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			panic(err) // the file is part of the binary; a test reads it
+		}
+		versions = append(versions, v)
+	}
+	return versions
+}
+
 // MigrationsFS is the embedded migrations folder, rooted at the SQL files.
 func MigrationsFS() fs.FS {
 	sub, err := fs.Sub(embeddedMigrations, "migrations")
@@ -33,7 +56,8 @@ func MigrationsFS() fs.FS {
 }
 
 // Migrate applies every pending migration embedded in the binary to the
-// database at databaseURL and returns how many it applied. Out-of-order
+// database at databaseURL and returns how many it applied. It refuses a
+// database checkSquashed finds incomplete, before it changes anything. Out-of-order
 // versions are allowed, as with `make migrate-up -allow-missing`: timestamped
 // migrations from different branches merge in any order.
 func Migrate(ctx context.Context, databaseURL string) (int, error) {
@@ -77,6 +101,9 @@ func watchClient(ctx context.Context, conn *pgx.Conn) error {
 }
 
 func migrate(ctx context.Context, sqlDB *sql.DB, migrations fs.FS) (int, error) {
+	if err := checkSquashed(ctx, sqlDB); err != nil {
+		return 0, err
+	}
 	provider, err := newProvider(sqlDB, migrations, true)
 	if err != nil {
 		return 0, err
@@ -96,6 +123,9 @@ func migrate(ctx context.Context, sqlDB *sql.DB, migrations fs.FS) (int, error) 
 func VerifyMigrated(ctx context.Context, pool *pgxpool.Pool) error {
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer sqlDB.Close()
+	if err := checkSquashed(ctx, sqlDB); err != nil {
+		return err
+	}
 	provider, err := newProvider(sqlDB, MigrationsFS(), false)
 	if err != nil {
 		return err
@@ -119,6 +149,55 @@ func VerifyMigrated(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	return fmt.Errorf("database is missing %d migration(s): %s — run migrations before starting the server",
 		len(names), strings.Join(names, ", "))
+}
+
+// checkSquashed refuses a database that an earlier version migrated only
+// partly: the statements it lacks exist only inside the squashed file, which
+// creates every table and so cannot run on it. goose alone is not enough: it
+// sees nothing pending when the squashed file's own version is recorded and an
+// older one is not. Version 1 marks a database migrated file by file; a
+// database created by the squashed file never records it.
+func checkSquashed(ctx context.Context, sqlDB *sql.DB) error {
+	var exists bool
+	if err := sqlDB.QueryRowContext(ctx, "SELECT to_regclass('goose_db_version') IS NOT NULL").Scan(&exists); err != nil {
+		return fmt.Errorf("look up the migration table: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	rows, err := sqlDB.QueryContext(ctx, "SELECT version_id FROM goose_db_version WHERE is_applied")
+	if err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	defer rows.Close()
+	applied := map[int64]bool{}
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
+			return fmt.Errorf("read applied migrations: %w", err)
+		}
+		applied[v] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+
+	squashed := squashedVersions()
+	if !applied[squashed[0]] {
+		return nil
+	}
+	var missing []int64
+	for _, v := range squashed {
+		if !applied[v] {
+			missing = append(missing, v)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("this database is from an older version and lacks %d migration(s), the first is %d. "+
+		"Nothing was changed. Upgrade to %s first, then to this version (see Upgrade in deploy/README.md)",
+		len(missing), missing[0], lastVersionBeforeSquash)
 }
 
 // Migration runs on one database take turns. Two runs of `server migrate` can

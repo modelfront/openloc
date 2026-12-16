@@ -90,5 +90,5 @@ func rejectionReason(status int, code string) string {
 	case status != 0:
 		reason += fmt.Sprintf(" (error %d)", status)
 	}
-	return reason + ". Check the key, or replace it."
+	return reason + ". Check the key, or remove it and add a new one."
 }

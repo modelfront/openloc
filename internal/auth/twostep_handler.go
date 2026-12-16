@@ -274,10 +274,7 @@ func (h *Handler) HandleTwoStepDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := database.InTx(r.Context(), h.pool, func(_ pgx.Tx, q db.Querier) error {
-		if err := q.DisableTOTP(r.Context(), u.ID); err != nil {
-			return err
-		}
-		return q.DeleteRecoveryCodes(r.Context(), u.ID)
+		return turnTwoStepOff(r.Context(), q, u.ID)
 	}); err != nil {
 		httputil.ServerError(w, "disable", "two-step sign-in")
 		return

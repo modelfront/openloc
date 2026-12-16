@@ -177,8 +177,7 @@ test.describe("Surfaces stand apart from what is behind them", () => {
       // The sign-in page renders with the cached palette too. `switch=1`
       // keeps the form (no dev auto-login, no going on into the app) and
       // leaves the stored token in place.
-      await page.goto("/login?switch=1");
-      // Level only: an event theme renames the wordmark (eltiemeso).
+      await page.goto("/signin?switch=1");
       const loginCard = page.getByRole("heading", { level: 1 }).locator("..");
       await expect(loginCard).toBeVisible();
       const loginShades = await backgroundAndBehind(loginCard);
@@ -358,10 +357,10 @@ test.describe("Favicon follows the app theme", () => {
   test("the login page uses the stored theme", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "dark" });
     // `switch=1` keeps the form: no dev auto-login, no going on into the app.
-    await page.goto("/login?switch=1");
+    await page.goto("/signin?switch=1");
     await page.evaluate(() => localStorage.setItem("openloc-theme", "light"));
     await page.reload();
-    await expect(page.getByRole("heading", { name: "OpenLoc", level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in", level: 1 })).toBeVisible();
     await expect(favicon(page)).toHaveCount(1);
     await expect(favicon(page)).toHaveAttribute("href", /\/favicon\.svg$/);
 

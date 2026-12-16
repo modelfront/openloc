@@ -34,6 +34,8 @@ type Status struct {
 	Notice string `json:"notice"`
 	// Warn: the state needs the platform admin's eye; the app shows a bar.
 	Warn bool `json:"warn"`
+	// Shared: the Store shares this server, so it always counts feature use.
+	Shared bool `json:"shared"`
 }
 
 // Status returns the connection and its state. It reads two rows, so the
@@ -45,7 +47,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return st, err
 	}
-	st.Managed = s.isHosted(a)
+	st.Managed, st.Shared = s.isHosted(a), s.isShared(a)
 	// A server the store no longer knows shows as not connected; the page
 	// offers Connect again unless the server is hosted. The key's end shows
 	// only while it is usable.

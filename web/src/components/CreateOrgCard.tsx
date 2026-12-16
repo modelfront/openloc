@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Building2 } from 'lucide-react'
+import { AuthCard } from '@/components/auth/AuthCard'
 import { Button } from '@/components/ui/button'
+import { FormField } from '@/components/ui/form-field'
 import { Input } from '@/components/ui/input'
 import { PapersConsent } from '@/components/store-terms/PapersConsent'
-import { createOrg, getAuthConfig, ApiError } from '../api'
+import { createOrg, getAuthConfig, ApiError, START_TRIAL_PATH } from '../api'
 import { emailDomain } from '@/lib/email-domain'
 import { queryKeys } from '@/lib/query-keys'
 import { capitalize } from '@/lib/utils'
@@ -24,11 +25,11 @@ function orgNameFromDomain(domain: string): string {
   return capitalize(label)
 }
 
-// Empty-state card on the org picker: an identity with no org creates
+// The create organization page's card: an identity with no org creates
 // one derived from their work-email domain and becomes its owner (pending
 // operator approval). Free-email accounts can't — they must be invited. On a
 // server we host and share, the creator ticks the papers for the whole
-// organization, and its trial starts at once.
+// organization and goes on to the page that starts its trial.
 export function CreateOrgCard({ email }: { email?: string }) {
   const domain = emailDomain(email)
   const defaultName = orgNameFromDomain(domain)
@@ -43,10 +44,9 @@ export function CreateOrgCard({ email }: { email?: string }) {
 
   const create = useMutation({
     mutationFn: () => createOrg(name.trim() || undefined, termsAccepted ? papers : []),
-    onSuccess: () => {
-      // Full reload — the returned token is for the new (pending) org; the app
-      // bootstrap then routes to the awaiting-approval screen.
-      window.location.href = '/awaiting-approval'
+    onSuccess: (created) => {
+      // Full reload — the returned token is for the new (pending) org.
+      window.location.href = created.trial_waiting ? START_TRIAL_PATH : '/awaiting-approval'
     },
     onError: (err: unknown) => {
       const code = err instanceof ApiError ? (err.body as { error?: { code?: unknown } } | undefined)?.error?.code : undefined
@@ -64,42 +64,27 @@ export function CreateOrgCard({ email }: { email?: string }) {
 
   if (isFree) {
     return (
-      <div className="text-center py-6">
-        <Building2 className="w-8 h-8 mx-auto text-gray-300 dark:text-gray-600 mb-3" />
-        <p className="text-sm text-gray-600 dark:text-gray-300 font-medium">
-          You&rsquo;re not a member of any organization yet
-        </p>
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+      <AuthCard title="Create your organization">
+        <p className="text-sm text-gray-500 dark:text-gray-400">
           Personal email accounts can&rsquo;t create an organization. Ask your administrator for an invite.
         </p>
-      </div>
+      </AuthCard>
     )
   }
 
   return (
-    <div className="py-2">
-      <div className="text-center mb-4">
-        <Building2 className="w-8 h-8 mx-auto text-gray-300 dark:text-gray-600 mb-3" />
-        <p className="text-sm text-gray-600 dark:text-gray-300 font-medium">
-          You&rsquo;re not a member of any organization yet
-        </p>
-        {domain && (
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-            Create the organization for <span className="font-medium">{domain}</span> and become its owner.
-          </p>
-        )}
-      </div>
-
-      <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-        Organization name
-      </label>
-      <Input
-        type="text"
-        value={name}
-        onChange={e => { setName(e.target.value); setError('') }}
-        placeholder={defaultName || 'Organization name'}
-        className="mb-3"
-      />
+    <AuthCard
+      title="Create your organization"
+      subtitle={domain && <>For <span className="font-medium">{domain}</span>. You will be its owner.</>}
+    >
+      <FormField label="Organization name" className="mb-3">
+        <Input
+          type="text"
+          value={name}
+          onChange={e => { setName(e.target.value); setError('') }}
+          placeholder={defaultName || 'Organization name'}
+        />
+      </FormField>
 
       {askPapers && <PapersConsent papers={papers} checked={termsAccepted} onChange={setTermsAccepted} className="mb-3" />}
 
@@ -115,9 +100,11 @@ export function CreateOrgCard({ email }: { email?: string }) {
       >
         {create.isPending ? 'Creating…' : 'Create organization'}
       </Button>
-      <p className="text-xs text-gray-400 dark:text-gray-500 mt-2 text-center">
-        {askPapers ? 'Its trial starts at once.' : 'New organizations are reviewed by our team before activation.'}
-      </p>
-    </div>
+      {!askPapers && (
+        <p className="text-xs text-gray-400 dark:text-gray-500 mt-2 text-center">
+          New organizations are reviewed by our team before activation.
+        </p>
+      )}
+    </AuthCard>
   )
 }

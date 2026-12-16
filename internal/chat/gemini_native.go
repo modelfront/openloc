@@ -73,9 +73,7 @@ type gnChunk struct {
 		CandidatesTokenCount int64 `json:"candidatesTokenCount"`
 		ThoughtsTokenCount   int64 `json:"thoughtsTokenCount"`
 	} `json:"usageMetadata"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error *streamError `json:"error"`
 }
 
 func (g *geminiNativeLLM) Stream(ctx context.Context, req Request, onDelta func(string)) (*Turn, error) {
@@ -149,7 +147,7 @@ func readGeminiStream(resp *http.Response, onDelta func(string)) (*Turn, error) 
 			continue
 		}
 		if chunk.Error != nil {
-			return nil, classifyOpenAIErr(0, chunk.Error.Message)
+			return nil, chunk.Error.classify()
 		}
 		if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" {
 			return nil, &ai.ProviderError{Kind: ai.ProviderErrBlocked, Code: chunk.PromptFeedback.BlockReason,

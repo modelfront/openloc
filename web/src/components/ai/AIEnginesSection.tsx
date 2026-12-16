@@ -34,7 +34,7 @@ import { FormField } from '@/components/ui/form-field'
 import { ListSection, type SectionLayout } from '@/components/layout/SectionHeader'
 import { SectionInfo } from '@/components/ui/section-info'
 import { AddItemButton } from '@/components/list/AddItemButton'
-import { listRowClass } from '@/components/list/list-row'
+import { listRowClass, listRowClickableClass } from '@/components/list/list-row'
 import { rowButtonProps } from '@/components/list/row-button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { OpenPopupBoundary } from '@/components/ui/layered-dismiss'
@@ -247,7 +247,7 @@ function EngineCard({
     <div
       className={cn(
         listRowClass,
-        canWrite && 'cursor-pointer transition-colors hover:bg-muted',
+        canWrite && listRowClickableClass,
       )}
       {...rowButtonProps(canWrite ? onEdit : undefined)}
       data-testid={`ai-engine-${engine.id}`}

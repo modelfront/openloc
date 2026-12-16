@@ -12,15 +12,15 @@ test.describe("Authentication", () => {
   test("redirects unauthenticated users to login", async ({ page }) => {
     // Order matters: register the dev-login abort and clear state on
     // about:blank (no auto-login fires there) before any app page loads.
-    // /login auto-logs in on mount, and a route added after that request is
+    // /signin auto-logs in on mount, and a route added after that request is
     // in flight does not catch it. Truly unauthenticated → redirect MUST land
-    // on /login. No OR-fallback.
+    // on /signin. No OR-fallback.
     await page.goto("about:blank");
     await page.context().clearCookies();
     await page.route("**/api/auth/dev-login", (route) => route.abort());
 
     await page.goto("/templates");
-    await expect(page).toHaveURL(/\/login/, { timeout: 5000 });
+    await expect(page).toHaveURL(/\/signin/, { timeout: 5000 });
   });
 
   test("dev login flow works (API returns token, app accepts it)", async ({
@@ -56,14 +56,14 @@ test.describe("Authentication", () => {
     page,
   }) => {
     await page.context().clearCookies();
-    await page.goto("/login");
+    await page.goto("/signin");
     await page.evaluate(() => localStorage.clear());
 
     await expect(page.getByRole("heading", { name: /projects/i })).toBeVisible();
 
     await page.goto("/select-org");
     await expect(
-      page.getByRole("heading", { name: /choose an organization/i })
+      page.getByRole("heading", { name: /select an organization/i })
     ).toBeVisible();
     await expect(page.getByRole("button", { name: SEED_ORG_NAME })).toBeVisible();
     await expect(page.getByRole("button", { name: /acme localization/i })).toBeVisible();
@@ -114,7 +114,7 @@ test.describe("Authentication", () => {
   // The org picker, shown when no org is open yet, hands on the linked page:
   // picking an org opens it, query string included.
   test("the org picker opens the linked page after picking an org", async ({ page }) => {
-    await page.goto("/login");
+    await page.goto("/signin");
     await expect(page.getByRole("heading", { name: /projects/i })).toBeVisible();
     await page.goto("/select-org?next=%2Ftemplates%3Fprobe%3D1");
     await page.getByRole("button", { name: SEED_ORG_NAME }).click();
@@ -127,7 +127,7 @@ test.describe("Authentication", () => {
   test("an ended session returns to the open page after signing in again", async ({ page }) => {
     await signInWithToken(page, "ended.session.token");
     await page.goto("/templates");
-    await expect(page).toHaveURL(/\/login\?signedout=1&next=%2Ftemplates$/);
+    await expect(page).toHaveURL(/\/signin\?signedout=1&next=%2Ftemplates$/);
     await page.unroute("**/api/auth/dev-login");
     await page.getByRole("button", { name: /^dev login$/i }).click();
     await expect(page).toHaveURL(/\/templates$/);

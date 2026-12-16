@@ -195,8 +195,8 @@ Google, OpenAI, Claude and others) and integrations you upload as a zip work
 without it. To add integrations from the Store, connect this server once:
 
 1. Sign in as the owner from step 4 (or, with `PLATFORM_ADMIN_EMAILS` set, as
-   one of those platform admins). The **Get started** card on **Projects**
-   has a step for it, or open the account menu → **OpenLoc Integration
+   one of those platform admins). The **Start** page has a step
+   for it, or open the account menu → **OpenLoc Integration
    Store** and click **Connect**.
 2. The Store opens. Sign in with your work email (the Store sends a code)
    or with the Google account of your work.
@@ -214,9 +214,15 @@ without it. To add integrations from the Store, connect this server once:
 
 Once a day the server sends the Store a report: the company and admin
 email, the name and usage numbers of each organization on the server, the
-OpenLoc version and the added integrations. It never includes users' email
-addresses, file names or translation content. The **OpenLoc Integration
-Store** page lists what it sends. The report renews the server's key. A change we make on our side,
+OpenLoc version and the added integrations. By default it also carries,
+per organization, how often each feature was used, the number of active
+people, how many projects, files, confirmed segments, AI keys and invites
+it has, and the date of each first one. An owner or admin turns this off
+for their own organization with **Send feature use** on the **OpenLoc
+Integration Store** page, which also deletes its feature use counts. Until
+the server connects, these counts stay on the server. It
+never includes users' email addresses, file names or translation content.
+The **OpenLoc Integration Store** page lists what it sends. The report renews the server's key. A change we make on our side,
 such as a license after your trial, reaches the server with its next daily
 report; click **Sync now** on that page to get it at once.
 
@@ -331,15 +337,24 @@ account.
 ## Upgrade
 
 Every version's [release notes](https://github.com/modelfront/openloc/releases)
-end with **Upgrade notes**. You can skip versions: the migrations of every
-version in between run in order. The one exception is v0.3.0: from an older
-version, upgrade to v0.3.0 first, then to a later one. Read the Upgrade notes
-of each version you skip, not only the newest.
+end with **Upgrade notes**. Read those of each version between yours and the
+new one, not only the newest.
+
+**From v0.2.0 or older, upgrade to v0.3.0 first**, then to a later version.
+v0.3.0 is the last version with the migrations that bring an older database
+up to date; your data stays. Follow
+[its own upgrade guide](https://github.com/modelfront/openloc/blob/v0.3.0/deploy/README.md#upgrade),
+check that the app works, then upgrade again. From v0.3.0 on you can skip
+versions: the migrations of every version in between run in order.
+
+If you skip v0.3.0, `migrate` stops with "this database is from an older
+version" and changes nothing, and `app` does not start. Upgrade to v0.3.0
+with its own guide, then to the later version with the steps below.
+
+For each upgrade:
 
 1. **Read the Upgrade notes** and do what they ask before the upgrade: a new
-   setting in `.env`, a new service's password, data to back up first. Coming
-   from v0.2.0, also read "Upgrading from v0.2.0" in
-   [Good to know](#good-to-know).
+   setting in `.env`, a new service's password, data to back up first.
 2. **Back up** the database and the files (`pgdata` and `seaweedfsdata`):
 
    ```bash
@@ -421,8 +436,9 @@ uploaded and translated files).
 - **Managing several organizations:** list your email in
   `PLATFORM_ADMIN_EMAILS` and run `up -d` again. The operator console is then
   available to you.
-- **Issue reports:** users report bugs, enhancements and feature requests from
-  the app and follow them under **Reported issues**. The reports go to the
+- **Issue reports:** users report bugs, enhancements and feature requests,
+  ask questions and give feedback from the app, and follow them under
+  **Reported issues**. The reports go to the
   OpenLoc support team's issue tracker (`TRACKER_URL`), reached with the
   Store connection: a server without it offers no issue reporting. The
   tracker receives each report (its text, files, screenshots and recorded
@@ -430,36 +446,6 @@ uploaded and translated files).
   member's name, email and role and the organization's name; membership
   changes and organization deletes are sent to it too. Set `TRACKER_URL=`
   (empty) to turn reporting off.
-- **Upgrading from a version with the built-in issue tracker:** issue reports
-  now go to the OpenLoc support team's tracker by default, on a server with an
-  Store connection. The upgrade deletes the issues already in your
-  database, with their files: to keep them, back up the `issue*` tables and
-  the `issues/` files in your bucket first. `PLATFORM_ADMIN_EMAILS` no longer
-  decides whether users may report. To keep reports in house, set
-  `TRACKER_URL=` before you upgrade: the app then offers no issue reporting.
-- **Upgrading from a version with LibreTranslate:** OpenLoc has no
-  LibreTranslate engine any more, and the stack has no `mt` profile. Before
-  you upgrade, give every MT router that uses a LibreTranslate engine another
-  engine (**MT** → **Routers**). The upgrade deletes the LibreTranslate
-  engines no router uses and switches off the ones still in use; a
-  translation run on those fails and names the engine. After the upgrade,
-  remove the old container with `docker compose up -d --remove-orphans`,
-  remove its volume (`docker volume ls` shows the one ending in `ltdata`),
-  and delete `LIBRETRANSLATE_URL` and `LT_LOAD_ONLY` from `.env`. If you
-  go back to the older version, switch those engines on again yourself
-  (**MT** → **Engines**).
-- **Upgrading from v0.2.0:**
-  - Stop the app first, before you change any file:
-    `docker compose stop app`. A v0.2.0 app that keeps running while
-    `migrate` runs writes the placeholder user `human` on the TM entries it
-    confirms, and those entries then show `human` as their creator.
-  - Set `ELASTICSEARCH_PASSWORD` in `.env` (`openssl rand -hex 32`). With the
-    new `docker-compose.yml`, every `docker compose` command fails until it
-    is set.
-  - After the upgrade, an owner or admin of each existing organization signs
-    in and accepts the OpenLoc Integration Store Terms. Until then nobody can
-    use that organization, and its API and MCP calls return `403` with the
-    code `store_terms_required`. Vendor organizations are not asked.
 - **The About page** (account menu → **About**) shows the release and commit
   of the image you run, and who runs the server: set `HOST_NAME` and, for a
   link, `HOST_URL` in `.env`. Unset, it says "Self-hosted". An image you

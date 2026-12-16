@@ -187,10 +187,14 @@ func checkPattern(ctx context.Context, field, pattern string, ignoreCase bool) e
 	}()
 	select {
 	case <-done:
-		return nil
+		// A run that ends after the budget still missed it, also when the
+		// timer has not fired yet.
+		if dl, ok := ctx.Deadline(); !ok || time.Now().Before(dl) {
+			return nil
+		}
 	case <-ctx.Done():
-		return httputil.NewClientError(field + " is too slow; simplify it")
 	}
+	return httputil.NewClientError(field + " is too slow; simplify it")
 }
 
 // compileRegexRule turns a stored rule into a regexRule. It fails only for a

@@ -49,6 +49,7 @@ import StepLibrary from './pages/workflows/StepLibrary'
 import LoginPage from './pages/LoginPage'
 import SetupPage from './pages/SetupPage'
 import OrgPicker from './pages/OrgPicker'
+import CreateOrgPage from './pages/CreateOrgPage'
 import AwaitingApproval from './pages/AwaitingApproval'
 import SignInRequired from './pages/SignInRequired'
 import StoreTermsRequired from './pages/StoreTermsRequired'
@@ -60,6 +61,7 @@ import AppStoreComingSoonPage from './pages/AppStoreComingSoonPage'
 import IssuesPage from './pages/issues/IssuesPage'
 import { PlatformIssuesPage } from './pages/issues/PlatformIssuesPage'
 import { UserMenu } from './components/layout/UserMenu'
+import { SELECT_ORG_PATH, SIGN_IN_PATH } from './lib/auth-paths'
 import { MovedRoute } from './components/layout/MovedRoute'
 import AcceptInvite from './pages/AcceptInvite'
 import ForgotPassword from './pages/ForgotPassword'
@@ -223,10 +225,10 @@ function AuthGuard({ children, anonymous }: {
     </div>
   }
   if (status === 'no') {
-    return anonymous ?? <Navigate to={withReturnTo('/login')} replace />
+    return anonymous ?? <Navigate to={withReturnTo(SIGN_IN_PATH)} replace />
   }
   if (needsOrg) {
-    return <Navigate to={withReturnTo('/select-org')} replace />
+    return <Navigate to={withReturnTo(SELECT_ORG_PATH)} replace />
   }
   if (orgPending) {
     return <Navigate to="/awaiting-approval" replace />
@@ -268,7 +270,7 @@ function AnonymousRoutes() {
     <Routes>
       <Route path="/docs/*" element={docs(false)} />
       <Route path="/api-docs/*" element={apiDocs(false)} />
-      <Route path="*" element={<Navigate to={withReturnTo('/login')} replace />} />
+      <Route path="*" element={<Navigate to={withReturnTo(SIGN_IN_PATH)} replace />} />
     </Routes>
   )
 }
@@ -279,7 +281,9 @@ export default function App() {
     // instead of a blank page, and reports to Honeybadger (lib/errtrack).
     <ErrorBoundary>
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/signin" element={<LoginPage />} />
+      <Route path="/create-account" element={<LoginPage createAccount />} />
+      <Route path="/login" element={<MovedRoute to={SIGN_IN_PATH} />} />
       <Route path="/setup" element={<SetupPage />} />
       <Route path="/login/two-step" element={<TwoStepLoginPage />} />
       <Route path="/invite/:token" element={<AcceptInvite />} />
@@ -287,19 +291,22 @@ export default function App() {
       <Route path="/reset-password/:token" element={<ResetPassword />} />
       <Route path="/confirm-email/:token" element={<ConfirmEmail />} />
       {/* Org picker: authenticated but pre-org-selection. Requires a
-          valid token — listOrgs 401s to /login if not — but is NOT behind the
+          valid token — listOrgs 401s to /signin if not — but is NOT behind the
           org-scoped AuthGuard. */}
       <Route path="/select-org" element={<OrgPicker />} />
+      <Route path="/create-org" element={<CreateOrgPage />} />
       {/* Awaiting-approval: a pending org's owner holds a valid token
           but the app is gated. Top-level like /select-org — not behind the
           org-scoped shell. */}
       <Route path="/awaiting-approval" element={<AwaitingApproval />} />
       <Route path="/sign-in-required" element={<SignInRequired />} />
-      {/* "Your trial": a trial staff gave in the Store waits; an owner or
-          admin starts it. They are sent here from the app
+      {/* "Try OpenLoc free and easy": an owner or admin starts the trial of a new
+          organization (sent here by the two pages above), or one staff gave in
+          the Store, for which they are sent here from the app
           (StartTrialRedirect), and to the Store Terms page below first while
           the organization has not accepted. */}
       <Route path={START_TRIAL_PATH} element={<StartTrial />} />
+      <Route path="/start-trial" element={<MovedRoute to={START_TRIAL_PATH} />} />
       {/* An organization from before the Store Terms step, until an owner
           or admin accepts them; request.ts sends every refused call here.
           An owner or admin also ticks here before a waiting trial starts. */}
@@ -370,6 +377,7 @@ export default function App() {
                       (linguistBlock == manager-gate: linguist is the only non-manager role.) */}
                   <Route path="/" element={linguistBlock(<HomeRedirect />)} />
                   <Route path={GET_STARTED_PATH} element={linguistBlock(<GetStartedPage />)} />
+                  <Route path="/get-started" element={<MovedRoute to={GET_STARTED_PATH} />} />
                   <Route path="/projects" element={linguistBlock(<ProjectList />)} />
                   <Route path="/projects/new" element={linguistBlock(<ProjectCreate />)} />
                   {/* One route per project tab (SubNav): the URL is the state,

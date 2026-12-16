@@ -31,6 +31,12 @@ func (m *workerMockQuerier) AcquireTMSourceLock(context.Context, db.AcquireTMSou
 func (m *workerMockQuerier) AcquireTMSourceLocks(context.Context, db.AcquireTMSourceLocksParams) error {
 	panic("not used")
 }
+func (m *workerMockQuerier) AddFeatureActiveUsers(context.Context, db.AddFeatureActiveUsersParams) error {
+	panic("not used")
+}
+func (m *workerMockQuerier) AddFeatureUses(context.Context, db.AddFeatureUsesParams) error {
+	panic("not used")
+}
 func (m *workerMockQuerier) AddPinnedChart(context.Context, db.AddPinnedChartParams) error {
 	panic("not used")
 }
@@ -89,6 +95,9 @@ func (m *workerMockQuerier) BumpTrackerOutboxAttempts(context.Context, int64) (i
 	panic("not used")
 }
 func (m *workerMockQuerier) CarryStepPredictions(context.Context, int64) error { panic("not used") }
+func (m *workerMockQuerier) ClaimAIKeyLimitNotice(context.Context, db.ClaimAIKeyLimitNoticeParams) ([]int64, error) {
+	panic("not used")
+}
 func (m *workerMockQuerier) ClaimAttachBatchFile(context.Context, db.ClaimAttachBatchFileParams) (db.AttachBatchFile, error) {
 	panic("not used")
 }
@@ -619,6 +628,9 @@ func (m *workerMockQuerier) DeleteAIDeploymentsForConnection(context.Context, in
 	panic("not used")
 }
 func (m *workerMockQuerier) DeleteAIEngineRows(context.Context, int64) error { panic("not used") }
+func (m *workerMockQuerier) DeleteAIKeyModelLimits(context.Context, db.DeleteAIKeyModelLimitsParams) error {
+	panic("not used")
+}
 func (m *workerMockQuerier) DeleteAIPrompt(context.Context, db.DeleteAIPromptParams) error {
 	panic("not used")
 }
@@ -627,6 +639,9 @@ func (m *workerMockQuerier) DeleteAIPromptLanguageAdditions(context.Context, int
 }
 func (m *workerMockQuerier) DeleteAIRouterRules(context.Context, int64) error { panic("not used") }
 func (m *workerMockQuerier) DeleteAIVendor(context.Context, db.DeleteAIVendorParams) error {
+	panic("not used")
+}
+func (m *workerMockQuerier) DeleteActiveUsersBefore(context.Context, pgtype.Date) error {
 	panic("not used")
 }
 func (m *workerMockQuerier) DeleteAnalysis(context.Context, db.DeleteAnalysisParams) (int64, error) {
@@ -690,6 +705,7 @@ func (m *workerMockQuerier) DeleteMemberStepLimits(context.Context, db.DeleteMem
 func (m *workerMockQuerier) DeleteMembership(context.Context, db.DeleteMembershipParams) error {
 	panic("not used")
 }
+func (m *workerMockQuerier) DeleteOffFeatureUse(context.Context) error { panic("not used") }
 func (m *workerMockQuerier) DeleteOldResolvedTMImportConflicts(context.Context, int64) error {
 	panic("not used")
 }
@@ -814,6 +830,9 @@ func (m *workerMockQuerier) DeleteWorkflowStepAssignments(context.Context, int64
 	panic("not used")
 }
 func (m *workerMockQuerier) DemoWorkspacePresent(context.Context, db.DemoWorkspacePresentParams) (bool, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) DetachDeletedProjectKeyUsageBatch(context.Context, db.DetachDeletedProjectKeyUsageBatchParams) (int64, error) {
 	panic("not used")
 }
 func (m *workerMockQuerier) DisableInactiveVendorMemberships(context.Context, db.DisableInactiveVendorMembershipsParams) ([]db.DisableInactiveVendorMembershipsRow, error) {
@@ -945,6 +964,7 @@ func (m *workerMockQuerier) FinishCMSRun(context.Context, db.FinishCMSRunParams)
 	panic("not used")
 }
 func (m *workerMockQuerier) ForgetStepRoundTexts(context.Context, []int64) error { panic("not used") }
+func (m *workerMockQuerier) ForgetTenantFeatureUse(context.Context, int64) error { panic("not used") }
 func (m *workerMockQuerier) GetAIConnection(context.Context, db.GetAIConnectionParams) (db.GetAIConnectionRow, error) {
 	panic("not used")
 }
@@ -952,6 +972,12 @@ func (m *workerMockQuerier) GetAIDeployment(context.Context, db.GetAIDeploymentP
 	panic("not used")
 }
 func (m *workerMockQuerier) GetAIEngine(context.Context, db.GetAIEngineParams) (db.AiEngine, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) GetAIKeyLimit(context.Context, db.GetAIKeyLimitParams) (*int64, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) GetAIKeyLimitState(context.Context, db.GetAIKeyLimitStateParams) (db.GetAIKeyLimitStateRow, error) {
 	panic("not used")
 }
 func (m *workerMockQuerier) GetAIPrompt(context.Context, db.GetAIPromptParams) (db.AiPrompt, error) {
@@ -1062,6 +1088,9 @@ func (m *workerMockQuerier) GetExtensionIcon(context.Context, db.GetExtensionIco
 	panic("not used")
 }
 func (m *workerMockQuerier) GetExtensionPolicy(context.Context, int64) ([]string, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) GetFeatureUseSetting(context.Context, int64) (bool, error) {
 	panic("not used")
 }
 func (m *workerMockQuerier) GetFilterProfile(context.Context, db.GetFilterProfileParams) (db.FilterProfileCatalog, error) {
@@ -1517,6 +1546,9 @@ func (m *workerMockQuerier) HandInVendorTask(context.Context, db.HandInVendorTas
 	panic("not used")
 }
 func (m *workerMockQuerier) HasOrgMembership(context.Context, int64) (bool, error) { panic("not used") }
+func (m *workerMockQuerier) HasOtherMembership(context.Context, db.HasOtherMembershipParams) (bool, error) {
+	panic("not used")
+}
 func (m *workerMockQuerier) HasSettingsTermBaseForPair(context.Context, db.HasSettingsTermBaseForPairParams) (bool, error) {
 	panic("not used")
 }
@@ -1531,6 +1563,9 @@ func (m *workerMockQuerier) ImportBilingualTargets(context.Context, db.ImportBil
 	panic("not used")
 }
 func (m *workerMockQuerier) InsertAIDeployment(context.Context, db.InsertAIDeploymentParams) error {
+	panic("not used")
+}
+func (m *workerMockQuerier) InsertAIKeyModelLimits(context.Context, db.InsertAIKeyModelLimitsParams) error {
 	panic("not used")
 }
 func (m *workerMockQuerier) InsertAIUsageEvent(context.Context, db.InsertAIUsageEventParams) error {
@@ -1686,6 +1721,15 @@ func (m *workerMockQuerier) ListAIEngines(context.Context, int64) ([]db.AiEngine
 	panic("not used")
 }
 func (m *workerMockQuerier) ListAIEnginesUsingToken(context.Context, db.ListAIEnginesUsingTokenParams) ([]db.ListAIEnginesUsingTokenRow, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) ListAIKeyModelLimitUsage(context.Context, db.ListAIKeyModelLimitUsageParams) ([]db.ListAIKeyModelLimitUsageRow, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) ListAIKeyUsage(context.Context, db.ListAIKeyUsageParams) ([]db.ListAIKeyUsageRow, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) ListAIKeyUsageByModel(context.Context, db.ListAIKeyUsageByModelParams) ([]db.ListAIKeyUsageByModelRow, error) {
 	panic("not used")
 }
 func (m *workerMockQuerier) ListAIPromptLanguageAdditions(context.Context, int64) ([]db.AiPromptLanguageAddition, error) {
@@ -2228,7 +2272,16 @@ func (m *workerMockQuerier) ListReadyViewHolders(context.Context, int64) ([]int6
 func (m *workerMockQuerier) ListRecentReadyViews(context.Context, pgtype.Timestamptz) ([]db.ListRecentReadyViewsRow, error) {
 	panic("not used")
 }
+func (m *workerMockQuerier) ListReportActiveUsers(context.Context, db.ListReportActiveUsersParams) ([]db.ListReportActiveUsersRow, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) ListReportFeatureUses(context.Context, db.ListReportFeatureUsesParams) ([]db.ListReportFeatureUsesRow, error) {
+	panic("not used")
+}
 func (m *workerMockQuerier) ListReportOrganizations(context.Context, db.ListReportOrganizationsParams) ([]db.ListReportOrganizationsRow, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) ListReportSteps(context.Context, db.ListReportStepsParams) ([]db.ListReportStepsRow, error) {
 	panic("not used")
 }
 func (m *workerMockQuerier) ListSegmentNeighborSourcesByIDs(context.Context, db.ListSegmentNeighborSourcesByIDsParams) ([]db.ListSegmentNeighborSourcesByIDsRow, error) {
@@ -2588,6 +2641,9 @@ func (m *workerMockQuerier) ListWorkflowsUsingStepDefinition(context.Context, db
 func (m *workerMockQuerier) ListWritableTermBasesForPair(context.Context, db.ListWritableTermBasesForPairParams) ([]db.ListWritableTermBasesForPairRow, error) {
 	panic("not used")
 }
+func (m *workerMockQuerier) LockActiveUser(context.Context, int64) (db.User, error) {
+	panic("not used")
+}
 func (m *workerMockQuerier) LockAppStoreSync(context.Context) error { panic("not used") }
 func (m *workerMockQuerier) LockApproveTranslations(context.Context, db.LockApproveTranslationsParams) ([]db.LockApproveTranslationsRow, error) {
 	panic("not used")
@@ -2665,10 +2721,7 @@ func (m *workerMockQuerier) LockTemplate(context.Context, db.LockTemplateParams)
 func (m *workerMockQuerier) LockTestOrgParent(context.Context, int64) (db.LockTestOrgParentRow, error) {
 	panic("not used")
 }
-func (m *workerMockQuerier) LockTranslation(context.Context, int64) error { panic("not used") }
-func (m *workerMockQuerier) LockUserForEmailChange(context.Context, int64) (db.User, error) {
-	panic("not used")
-}
+func (m *workerMockQuerier) LockTranslation(context.Context, int64) error        { panic("not used") }
 func (m *workerMockQuerier) LockVendorOrg(context.Context, int64) (int64, error) { panic("not used") }
 func (m *workerMockQuerier) LockVendorTasks(context.Context, db.LockVendorTasksParams) error {
 	panic("not used")
@@ -2885,6 +2938,9 @@ func (m *workerMockQuerier) RefreshJobStepAssignmentDeadlines(context.Context, d
 func (m *workerMockQuerier) RejectStepAssignment(context.Context, db.RejectStepAssignmentParams) error {
 	panic("not used")
 }
+func (m *workerMockQuerier) ReleaseAIKeyLimitNotice(context.Context, db.ReleaseAIKeyLimitNoticeParams) error {
+	panic("not used")
+}
 func (m *workerMockQuerier) ReleaseCMSDeliveries(context.Context, db.ReleaseCMSDeliveriesParams) error {
 	panic("not used")
 }
@@ -3072,6 +3128,9 @@ func (m *workerMockQuerier) SetChartShareToken(context.Context, db.SetChartShare
 func (m *workerMockQuerier) SetDashboardOwner(context.Context, db.SetDashboardOwnerParams) (int64, error) {
 	panic("not used")
 }
+func (m *workerMockQuerier) SetFeatureUseSetting(context.Context, db.SetFeatureUseSettingParams) error {
+	panic("not used")
+}
 func (m *workerMockQuerier) SetFilterProfileDefault(context.Context, db.SetFilterProfileDefaultParams) (int64, error) {
 	panic("not used")
 }
@@ -3146,6 +3205,9 @@ func (m *workerMockQuerier) SetSharedLicenseNotice(context.Context, db.SetShared
 	panic("not used")
 }
 func (m *workerMockQuerier) SetSharedTrialNotice(context.Context, db.SetSharedTrialNoticeParams) error {
+	panic("not used")
+}
+func (m *workerMockQuerier) SetSignupTrialWaits(context.Context, db.SetSignupTrialWaitsParams) error {
 	panic("not used")
 }
 func (m *workerMockQuerier) SetStepAILastRun(context.Context, db.SetStepAILastRunParams) error {
@@ -3233,6 +3295,7 @@ func (m *workerMockQuerier) ShareVendorThreadsOfJob(context.Context, db.ShareVen
 }
 func (m *workerMockQuerier) SharedTrialReady(context.Context, int64) (bool, error) { panic("not used") }
 func (m *workerMockQuerier) SharesOrganizations(context.Context) (bool, error)     { panic("not used") }
+func (m *workerMockQuerier) SignupTrialWaits(context.Context, int64) (bool, error) { panic("not used") }
 func (m *workerMockQuerier) SkipGetStartedMCP(context.Context, db.SkipGetStartedMCPParams) error {
 	panic("not used")
 }
@@ -3603,6 +3666,9 @@ func (m *workerMockQuerier) UpdateVendorToken(context.Context, db.UpdateVendorTo
 	panic("not used")
 }
 func (m *workerMockQuerier) UpdateWorkflowName(context.Context, db.UpdateWorkflowNameParams) (db.Workflow, error) {
+	panic("not used")
+}
+func (m *workerMockQuerier) UpsertAIKeyLimit(context.Context, db.UpsertAIKeyLimitParams) error {
 	panic("not used")
 }
 func (m *workerMockQuerier) UpsertAIVendor(context.Context, db.UpsertAIVendorParams) (db.AiVendor, error) {

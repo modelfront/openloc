@@ -256,6 +256,73 @@ describe('ReportIssueDialog', () => {
     expect(sent.severity).toBeUndefined()
   })
 
+  it('offers five kinds', () => {
+    renderDialog()
+    expect(screen.getAllByRole('radio', { name: /^(Bug|Enhancement|Feature request|Question|Feedback)$/ }).map(r => r.textContent))
+      .toEqual(['Bug', 'Enhancement', 'Feature request', 'Question', 'Feedback'])
+  })
+
+  it.each([
+    {
+      kind: 'question', label: 'Your question', missing: 'Write your question.', send: 'Send question',
+      thanks: 'Thanks, the support team will answer your question. You get a notification when they do.',
+    },
+    {
+      kind: 'feedback', label: 'Your feedback', missing: 'Write your feedback.', send: 'Send feedback',
+      thanks: 'Thanks, the support team reads every feedback.',
+    },
+  ])('asks a $kind for its text only, and words the form for it', async ({ kind, label, missing, send, thanks }) => {
+    vi.mocked(toast.success).mockClear()
+    renderDialog()
+    await userEvent.click(screen.getByTestId(`report-issue-kind-${kind}`))
+
+    for (const field of ['severity', 'priority', 'title']) {
+      expect(screen.queryByTestId(`report-issue-${field}`), field).toBeNull()
+    }
+    expect(screen.getByTestId('report-issue-area')).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
+    const submit = screen.getByTestId('report-issue-submit')
+    expect(submit).toHaveTextContent(send)
+
+    await userEvent.click(submit)
+    expect(await screen.findByText(missing)).toBeInTheDocument()
+    expect(createIssue).not.toHaveBeenCalled()
+
+    // The text alone is enough: no priority was picked and no title typed.
+    await userEvent.type(screen.getByTestId('report-issue-description'), 'How do I lock a segment?')
+    await userEvent.click(submit)
+    await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1))
+    const sent = vi.mocked(createIssue).mock.calls[0][0]
+    expect(sent).toMatchObject({ kind, areas: [], description: 'How do I lock a segment?', context: { path: '/projects/12/jobs/34/edit' } })
+    expect(sent.title).toBeUndefined()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(thanks, expect.anything()))
+  })
+
+  it('does not send a title typed for a bug once the kind is a question', async () => {
+    renderDialog()
+    await userEvent.type(screen.getByTestId('report-issue-title'), 'Typed for a bug')
+    await userEvent.click(screen.getByTestId('report-issue-kind-question'))
+    await userEvent.type(screen.getByTestId('report-issue-description'), 'How do I lock a segment?')
+    await userEvent.click(screen.getByTestId('report-issue-submit'))
+    await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1))
+    const sent = vi.mocked(createIssue).mock.calls[0][0]
+    expect(sent.kind).toBe('question')
+    expect(sent.title).toBeUndefined()
+  })
+
+  it('opens filled in for the assistant’s feedback, and sends it without the assistant’s title', async () => {
+    renderDialog(undefined, vi.fn(), {
+      kind: 'feedback', title: 'Editor speed', description: 'The editor is fast.', areas: ['editor'], fromAssistant: true,
+    })
+    expect(screen.getByRole('radio', { name: 'Feedback' })).toBeChecked()
+    expect(screen.getByTestId('report-issue-description')).toHaveValue('The editor is fast.')
+    await userEvent.click(screen.getByTestId('report-issue-submit'))
+    await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1))
+    const sent = vi.mocked(createIssue).mock.calls[0][0]
+    expect(sent).toMatchObject({ kind: 'feedback', areas: ['editor'], description: 'The editor is fast.', context: { via: 'AI assistant' } })
+    expect(sent.title).toBeUndefined()
+  })
+
   it('leaves out files over the limits', async () => {
     renderDialog()
     const big = new File(['x'], 'huge.zip')

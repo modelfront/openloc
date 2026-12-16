@@ -3,7 +3,7 @@ title: "Your first project"
 summary: "Create a project, upload a file, pre-translate it, edit in the CAT editor and download the result."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-16
 sources:
   - web/src/components/editor-toolbar/EditorToolbar.tsx
   - web/src/pages/ProjectCreate.tsx
@@ -54,7 +54,7 @@ It helps, but is not required, to have an MT router set up on the **MT** page. W
 
 ## Step 1: Sign in
 
-Depending on how your organization is set up, you sign in with Google, with Microsoft, or with your email and password. After sign-in you land on the **Projects** page, or as an owner or admin with first-setup steps or the first project left on [Get started](/docs/getting-started/get-started) (when you belong to several organizations, the one you used last opens; the first time, you choose one); when a link brought you to the sign-in, the linked page opens instead.
+Depending on how your organization is set up, you sign in with Google, with Microsoft, or with your email and password. After sign-in you land on the **Projects** page, or as an owner or admin with first-setup steps or the first project left on [Start](/docs/getting-started/get-started) (when you belong to several organizations, the one you used last opens; the first time, you choose one); when a link brought you to the sign-in, the linked page opens instead.
 
 ## Step 2: Create the project
 

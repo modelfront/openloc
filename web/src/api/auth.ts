@@ -209,8 +209,9 @@ export interface UserProfile {
   needs_org_selection: boolean;
   // Only with no org selected: the person's email domain already has an org,
   // so they can't create one. domain_pending: that org waits for approval;
+  // domain_trial_waiting: for its owner to start the trial;
   // domain_inactive: it is turned off.
-  signup_blocked?: 'domain_taken' | 'domain_pending' | 'domain_inactive';
+  signup_blocked?: 'domain_taken' | 'domain_pending' | 'domain_trial_waiting' | 'domain_inactive';
   // True for platform operators (PLATFORM_ADMIN_EMAILS) — unlocks the
   // pending-signup approvals surface.
   is_platform_admin?: boolean;
@@ -225,6 +226,9 @@ export interface UserProfile {
   // Present in a test organization: the id of its organization, whose name
   // tenant_name is.
   test_of?: number;
+  // Present in a test organization: a Store plan counts its organization's
+  // usage. False on a server that needs no license.
+  usage_counted?: boolean;
   // Present in a vendor org: its client org's name, the AI channels that
   // client allows it, whether the client keeps its work online only, and
   // whether the client lets its linguists write comments the client reads.
@@ -239,6 +243,9 @@ export interface UserProfile {
   // app. tenant_status tailors the copy.
   org_pending?: boolean;
   tenant_status?: OrgStatus | 'client_inactive' | 'vendor_disabled';
+  // True with org_pending when the new org waits for its owner or admin to
+  // start the trial (a server we host and share).
+  trial_waiting?: boolean;
   // True when a vendor org disabled this membership, for disuse or by hand;
   // the SPA shows the blocked screen until an admin enables it.
   membership_disabled?: boolean;
@@ -272,6 +279,8 @@ export interface SharedAccess {
   access_ends_at?: string;
   /** Of a running trial, counted by the server: this computer's clock may be wrong. */
   days_left?: number;
+  /** The whole length of a running trial: the Store can make one longer. */
+  trial_days?: number;
   /** The trial ended with nothing bought: the org's data goes then. */
   delete_at?: string;
 }
@@ -280,14 +289,20 @@ export const getMe = () =>
   request<{ data: UserProfile }>('/auth/me').then(r => r.data);
 
 // Self-serve org signup: create an org from the caller's email
-// domain and become its owner (pending operator approval). Stores the returned
+// domain and become its owner. The org then waits for its owner to start the
+// trial (trial_waiting), or for operator approval. Stores the returned
 // tenant token. On failure the ApiError body carries a `code` the caller can
 // branch on ("free_email", "domain_taken").
 export interface CreateOrgResponse {
   token: string;
   status: string;
+  trial_waiting: boolean;
   tenant: { id: number; name: string; slug: string; domain: string };
 }
+
+/** Owner/admin of a new org: starts its trial. A refused one leaves the org waiting for approval; /me then says why. */
+export const startSignupTrial = () =>
+  request<{ data: { status: OrgStatus; trial_refused: string } }>('/auth/start-trial', { method: 'POST' }).then(r => r.data);
 
 /** `papers`: the list the creator ticked, sent back with each version. */
 export const createOrg = (name?: string, papers: Paper[] = []) =>
@@ -305,6 +320,8 @@ export interface PlatformOrg {
   slug: string;
   domain: string | null;
   status: OrgStatus;
+  // A pending org whose owner has not started its trial yet.
+  trial_waiting: boolean;
   kind: TenantKind;
   created_at: string;
   owner_email: string | null;
@@ -361,6 +378,7 @@ export interface PlatformMember {
   name: string;
   role: string;
   disabled: boolean;
+  two_step_enabled: boolean;
 }
 
 /** An org's members whose name or email matches q: the most powerful role first. Operators only. */
@@ -376,6 +394,10 @@ export const loginAsUser = (tenantId: number, userId: number) =>
   request<{ data: { token: string } }>(`/platform/orgs/${tenantId}/users/${userId}/login`, {
     method: 'POST',
   }).then(r => { setToken(r.data.token); return r.data; });
+
+/** Turns off two-step sign-in of an org's member who lost their codes. Operators only. */
+export const platformResetTwoStep = (tenantId: number, userId: number) =>
+  request<void>(`/platform/orgs/${tenantId}/users/${userId}/two-step/reset`, { method: 'POST' });
 
 // Ends a "log in as" session (an org or a member): back to the operator's own
 // identity, at the org picker.
@@ -451,6 +473,7 @@ export interface MemberPageItem extends Member {
   disabled_reason: MemberDisabledReason | null;
   /** The address the org knew, while disabled for an email change. */
   previous_email: string | null;
+  two_step_enabled: boolean;
   /** `role` first, then the extra roles (only linguist, next to a manager role). */
   roles: string[];
   /** A customer's own portal right: workflows with a human step too (true) or
@@ -535,6 +558,13 @@ export const enableMember = (userId: number) =>
  */
 export const disableMember = (userId: number) =>
   request<{ data: { returned_tasks: number } }>(`/members/${userId}/disable`, { method: 'POST' }).then(r => r.data);
+
+/**
+ * Turns off two-step sign-in of a member who lost their codes: one whose role
+ * is below yours and who is in no other organization. Owner/admin.
+ */
+export const resetMemberTwoStep = (userId: number) =>
+  request<void>(`/members/${userId}/two-step/reset`, { method: 'POST' });
 
 /**
  * Sets the status of a member of this vendor org: Disabled and Archived turn

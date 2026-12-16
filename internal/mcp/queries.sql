@@ -57,7 +57,7 @@ SELECT
     p.settings_profile_id AS settings_profile_id,
     p.deadline        AS project_deadline,
     -- A job's EFFECTIVE deadline is its active step's deadline:
-    -- jobs.deadline was dropped in migration 046 and there is deliberately NO
+    -- jobs has no deadline column, and there is deliberately NO
     -- project fallback. Selecting both separately keeps them from being
     -- conflated — an earlier version of this query exposed only the project
     -- deadline and the tool reported it as the job's, which is worse than

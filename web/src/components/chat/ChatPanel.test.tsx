@@ -38,6 +38,7 @@ vi.mock('../../api', async () => {
     getAppConfig: vi.fn(async () => ({ app_url: 'http://localhost', docs_url: '', docs_host: false, developer_url: '', developer_host: false })),
     ApiError: (await vi.importActual<typeof import('../../api/request')>('../../api/request')).ApiError,
     attachmentNote: (await vi.importActual<typeof import('../../api/chat')>('../../api/chat')).attachmentNote,
+    isPlainIssueKind: (await vi.importActual<typeof import('../../api/issues')>('../../api/issues')).isPlainIssueKind,
     NoClaudeKeyError,
   }
 })
@@ -57,7 +58,7 @@ vi.mock('../../lib/screenshot', () => ({
 }))
 
 import { runGuide, attachReplies } from '../../lib/guide'
-import { actionTrail, clearActionTrail, recordTrail } from '../../lib/action-trail'
+import { actionTrail, clearActionTrail, clickTarget, recordTrail } from '../../lib/action-trail'
 import {
   sendChatMessage,
   listChatModels,
@@ -69,8 +70,10 @@ import {
   listPlaybooks,
   listProjectsFilteredPage,
   getMe,
+  getAppConfig,
   getAssistantStatus,
   NoClaudeKeyError,
+  type AppConfig,
   type ChatModelInfo,
 } from '../../api'
 import { getTrialAICredit } from '../../api/trial-ai-credit'
@@ -97,6 +100,7 @@ const projectsMock = vi.mocked(listProjectsFilteredPage)
 const meMock = vi.mocked(getMe)
 const readyMock = vi.mocked(getAssistantStatus)
 const creditMock = vi.mocked(getTrialAICredit)
+const WITH_REPORTS = { app_url: 'http://localhost', docs_url: '', docs_host: false, developer_url: '', developer_host: false, issues: true } as AppConfig
 const NO_CREDIT = { offered: false, on: false, limit_cents: 0, spent_cents: 0 }
 
 const CLIENT_ME = { id: 1, email: 'a@example.com', name: 'A', needs_org_selection: false, role: 'owner' }
@@ -369,10 +373,41 @@ describe('ChatPanel', () => {
     readyMock.mockResolvedValue(assistantStatus(false))
     renderPanel()
     openPanel()
-    expect(await screen.findByText("You haven't added a Claude key.")).toBeInTheDocument()
+    // No key was ever used here, so no provider is named.
+    expect(await screen.findByText("You haven't added an AI key.")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add a key' })).toHaveAttribute('href', '/integrations/claude-assistant')
     expect(screen.getByTestId('chat-input')).toBeDisabled()
     expect(sendMock).not.toHaveBeenCalled()
+    expect(localStorage.getItem('openloc-chat-key-provider') ?? '').toBe('')
+  })
+
+  it('ignores a provider saved before it meant a used key', async () => {
+    localStorage.setItem('openloc-chat-provider', 'claude')
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText("You haven't added an AI key.")).toBeInTheDocument()
+  })
+
+  it('links Add a key to the provider the message names', async () => {
+    localStorage.setItem('openloc-chat-key-provider', 'openai')
+    // The default row is Claude, with no key.
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText("You haven't added an OpenAI key.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add a key' })).toHaveAttribute('href', '/integrations/openai-assistant')
+  })
+
+  it('tells a member the organization has no AI key when no key was ever used', async () => {
+    meMock.mockResolvedValue({ ...CLIENT_ME, role: 'linguist' })
+    modelsMock.mockResolvedValue(MODELS.map(m => ({ ...m, connected: false, selectable: false })))
+    readyMock.mockResolvedValue(assistantStatus(false))
+    renderPanel()
+    openPanel()
+    expect(await screen.findByText('Your organization has no AI key.')).toBeInTheDocument()
   })
 
   it('keeps the chat open to messages when a key is set but lists no models', async () => {
@@ -384,7 +419,7 @@ describe('ChatPanel', () => {
     // Both answers are in before the window is read.
     await waitFor(() => expect(qc.getQueryState(queryKeys.chat.ready)?.status).toBe('success'))
     await waitFor(() => expect(qc.getQueryState(queryKeys.chat.models)?.status).toBe('success'))
-    expect(screen.queryByText("You haven't added a Claude key.")).not.toBeInTheDocument()
+    expect(screen.queryByText(/You haven't added/)).not.toBeInTheDocument()
     expect(screen.getByTestId('chat-input')).not.toBeDisabled()
   })
 
@@ -487,7 +522,7 @@ describe('ChatPanel', () => {
       { provider: 'openai', id: 'gpt-5', label: 'GPT-5', connected: true, selectable: true, default: true },
     ])
     const first = renderPanel()
-    await waitFor(() => expect(localStorage.getItem('openloc-chat-provider')).toBe('openai'))
+    await waitFor(() => expect(localStorage.getItem('openloc-chat-key-provider')).toBe('openai'))
     first.unmount()
 
     // The key is gone: no model rows, so only the remembered provider can name it.
@@ -510,7 +545,20 @@ describe('ChatPanel', () => {
   })
 
   describe('what the bar at the top reads, after a turn', () => {
+    it('asks whether the credit is on also when the organization has a key of its own', async () => {
+      answer()
+      creditMock.mockResolvedValue({ offered: true, on: true, limit_cents: 1000, spent_cents: 990 })
+      renderPanel()
+      openPanel()
+      await waitFor(() => expect(creditMock).toHaveBeenCalledTimes(1))
+      sendHello()
+      await screen.findByText('Done.')
+      await waitFor(() => expect(creditMock).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(2))
+    })
+
     const renderWithCredit = (on: boolean) => {
+      creditMock.mockResolvedValue({ offered: true, on, limit_cents: 1000, spent_cents: 990 })
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
       qc.setQueryData(queryKeys.trialAICredit, { offered: true, on, limit_cents: 1000, spent_cents: 990 })
       qc.setQueryData(queryKeys.chat.ready, assistantStatus(true))
@@ -533,6 +581,15 @@ describe('ChatPanel', () => {
       handlers.onDone({ conversation_id: 9 })
     })
 
+    it('marks the Start page stale after a turn on the credit, which may have used it up', async () => {
+      answer()
+      const qc = renderWithCredit(true)
+      qc.setQueryData(queryKeys.getStarted, {})
+      sendHello()
+      await screen.findByText('Done.')
+      await waitFor(() => expect(qc.getQueryState(queryKeys.getStarted)?.isInvalidated).toBe(true))
+    })
+
     it('reads the model list and the key state again when a send finds no key', async () => {
       sendMock.mockRejectedValue(new NoClaudeKeyError())
       renderWithCredit(false)
@@ -546,26 +603,28 @@ describe('ChatPanel', () => {
 
     it('reads the credit and the model list again after a turn on the trial AI credit', async () => {
       answer()
-      const qc = renderWithCredit(true)
+      renderWithCredit(true)
       await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(creditMock).toHaveBeenCalledTimes(1))
       const asked = readyMock.mock.calls.length
       sendHello()
       await screen.findByText('Done.')
       await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(2))
-      expect(qc.getQueryState(queryKeys.trialAICredit)?.isInvalidated).toBe(true)
+      await waitFor(() => expect(creditMock).toHaveBeenCalledTimes(2))
       await waitFor(() => expect(readyMock).toHaveBeenCalledTimes(asked + 1))
     })
 
     it('reads nothing again after a turn on a key of the organization', async () => {
       answer()
-      const qc = renderWithCredit(false)
+      renderWithCredit(false)
       await waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(creditMock).toHaveBeenCalledTimes(1))
       const asked = readyMock.mock.calls.length
       sendHello()
       await screen.findByText('Done.')
       await waitFor(() => expect(screen.getByTestId('chat-send')).toBeInTheDocument())
       expect(modelsMock).toHaveBeenCalledTimes(1)
-      expect(qc.getQueryState(queryKeys.trialAICredit)?.isInvalidated).toBe(false)
+      expect(creditMock).toHaveBeenCalledTimes(1)
       expect(readyMock).toHaveBeenCalledTimes(asked)
     })
   })
@@ -729,6 +788,51 @@ describe('ChatPanel', () => {
     await waitFor(() =>
       expect(screen.getByTestId('chat-model-picker').textContent).toContain('Sonnet 5'),
     )
+    await waitFor(() => expect(localStorage.getItem('openloc-chat-model')).not.toBe('claude-retired-model'))
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'q' } })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
+    expect(sendMock.mock.calls[0][0].model).toBeUndefined()
+  })
+
+  it('model picker: a model nobody picked is not remembered, so a key added beside the trial AI credit becomes the default', async () => {
+    localStorage.setItem('openloc-chat-model', 'us.anthropic.claude-sonnet-5')
+    const credit = { provider: 'claude', id: 'trial-ai-credit', label: 'Claude · trial AI credit', connected: true, selectable: true }
+    modelsMock.mockResolvedValue([{ ...credit, default: true }])
+    const first = renderPanel()
+    openPanel()
+    await waitFor(() => expect(screen.getByTestId('chat-model-picker')).toHaveTextContent('Claude · trial AI credit'))
+    first.unmount()
+
+    modelsMock.mockResolvedValue([
+      { provider: 'gemini', id: 'gemini-3-pro', label: 'Gemini 3 Pro', connected: true, selectable: true, default: false },
+      { ...credit, default: false },
+    ])
+    renderPanel()
+    openPanel()
+    const picker = screen.getByTestId('chat-model-picker')
+    await waitFor(() => expect(picker).toHaveTextContent('Gemini 3 Pro'))
+
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByTestId('chat-model-trial-ai-credit'))
+    await waitFor(() => expect(picker).toHaveTextContent('Claude · trial AI credit'))
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'q' } })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
+    expect(sendMock.mock.calls[0][0].model).toBe('trial-ai-credit')
+  })
+
+  it('model picker: never moves to the trial AI credit by itself when the own key lists no models', async () => {
+    localStorage.setItem('openloc-chat-model', 'gemini-3-pro')
+    modelsMock.mockResolvedValue([
+      { provider: 'claude', id: 'trial-ai-credit', label: 'Claude · trial AI credit', connected: true, selectable: true, default: false },
+    ])
+    renderPanel()
+    openPanel()
+    fireEvent.click(screen.getByTestId('chat-model-picker'))
+    expect(await screen.findByTestId('chat-model-trial-ai-credit')).toBeInTheDocument()
+    expect(localStorage.getItem('openloc-chat-model')).toBe('gemini-3-pro')
+    expect(screen.getByTestId('chat-model-picker')).not.toHaveTextContent('trial AI credit')
   })
 
   // Both keys hold bare strings, not JSON; a JSON read would drop them.
@@ -829,11 +933,107 @@ describe('ChatPanel', () => {
     })
 
     it('a refused confirm shows as failed', async () => {
-      confirmMock.mockResolvedValue({ ok: false, message: 'The confirmation expired.' })
+      clearActionTrail()
+      const message = 'QA errors block confirming this segment: ACME-77'
+      confirmMock.mockResolvedValue({ ok: false, message })
       await streamPreview()
       fireEvent.click(screen.getByTestId('chat-confirm-review'))
       fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
       await waitFor(() => expect(screen.getByTestId('chat-confirm')).toHaveAttribute('data-state', 'failed'))
+      // The reason can quote the segment: the recent actions keep the tool's name only.
+      recordTrail({ kind: 'toast', level: 'error', message })
+      expect(actionTrail()).toMatchObject([{ message: expect.stringMatching(/^openloc_\w+ from the assistant failed$/) }])
+    })
+
+    describe('a question or feedback', () => {
+      const feedback = {
+        tool: 'openloc_report_issue',
+        args: { kind: 'feedback', areas: ['editor'], title: 'Slow editor', description: 'The editor is slow.' },
+        summary: 'Send “Slow editor” to the support team as feedback.',
+        token: '123.abc',
+        expires_at: '2026-09-24T12:10:00Z',
+      }
+      const say = (text: string) => {
+        fireEvent.change(screen.getByTestId('chat-input'), { target: { value: text } })
+        fireEvent.click(screen.getByTestId('chat-send'))
+      }
+
+      it('Send and Edit on its card wait until the answer that brought it ends', async () => {
+        let finish!: () => void
+        sendMock.mockImplementation(async (_body, handlers) => {
+          handlers.onStart?.({ conversation_id: 9 })
+          handlers.onConfirmRequired?.(feedback)
+          await new Promise<void>(resolve => { finish = resolve })
+          handlers.onDone({ conversation_id: 9 })
+        })
+        renderPanel()
+        openPanel()
+        say('the editor is slow, tell the team')
+
+        expect(await screen.findByTestId('chat-report-send')).toHaveAttribute('aria-disabled', 'true')
+        expect(screen.getByTestId('chat-report-edit')).toHaveAttribute('aria-disabled', 'true')
+        await act(async () => finish())
+        await waitFor(() => expect(screen.getByTestId('chat-report-send')).not.toHaveAttribute('aria-disabled', 'true'))
+        expect(screen.getByTestId('chat-report-edit')).not.toHaveAttribute('aria-disabled', 'true')
+      })
+
+      it('an older card waits too while a new answer streams, and is cancelled when that answer brings a new draft', async () => {
+        sendMock.mockImplementationOnce(async (_body, handlers) => {
+          handlers.onConfirmRequired?.(feedback)
+          handlers.onDone({ conversation_id: 9 })
+        })
+        let redraft!: () => void
+        sendMock.mockImplementationOnce(async (_body, handlers) => {
+          await new Promise<void>(resolve => { redraft = resolve })
+          handlers.onConfirmRequired?.({ ...feedback, args: { ...feedback.args, description: 'Slow.' } })
+          handlers.onDone({ conversation_id: 9 })
+        })
+        renderPanel()
+        openPanel()
+        say('the editor is slow, tell the team')
+        await waitFor(() => expect(screen.getByTestId('chat-report-send')).not.toHaveAttribute('aria-disabled', 'true'))
+
+        say('make it shorter')
+        await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
+        expect(screen.getByTestId('chat-report-send')).toHaveAttribute('aria-disabled', 'true')
+        expect(screen.getByTestId('chat-report-edit')).toHaveAttribute('aria-disabled', 'true')
+
+        await act(async () => redraft())
+        const [older, newer] = await screen.findAllByTestId('chat-confirm')
+        expect(older).toHaveAttribute('data-state', 'cancelled')
+        expect(within(older).queryByTestId('chat-report-send')).toBeNull()
+        await waitFor(() => expect(within(newer).getByTestId('chat-report-send')).not.toHaveAttribute('aria-disabled', 'true'))
+      })
+
+      it('each message tells the server while its card waits, and no longer once it is cancelled', async () => {
+        sendMock.mockImplementation(async (_body, handlers) => {
+          handlers.onText('ok')
+          handlers.onDone({ conversation_id: 9 })
+        })
+        sendMock.mockImplementationOnce(async (_body, handlers) => {
+          handlers.onConfirmRequired?.(feedback)
+          handlers.onDone({ conversation_id: 9 })
+        })
+        renderPanel()
+        openPanel()
+        say('the editor is slow, tell the team')
+        await waitFor(() => expect(screen.getByTestId('chat-report-send')).not.toHaveAttribute('aria-disabled', 'true'))
+        expect(sendMock.mock.calls[0][0].plain_draft_waiting).toBeUndefined()
+
+        say('make it shorter')
+        await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
+        expect(sendMock.mock.calls[1][0].plain_draft_waiting).toBe(true)
+        // The answer brought no new draft: the card can be sent again.
+        await waitFor(() => expect(screen.getByTestId('chat-report-send')).not.toHaveAttribute('aria-disabled', 'true'))
+        expect(screen.getByTestId('chat-report-edit')).not.toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(screen.getByTestId('chat-confirm')).getByRole('button', { name: 'Cancel' }))
+        expect(screen.getByTestId('chat-confirm')).toHaveAttribute('data-state', 'cancelled')
+        await screen.findByTestId('chat-send')
+        say('the export is broken, report it')
+        await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(3))
+        expect(sendMock.mock.calls[2][0].plain_draft_waiting).toBeUndefined()
+      })
     })
   })
 
@@ -1352,9 +1552,9 @@ describe('ChatPanel', () => {
       fireEvent.click(buttons.getByRole('button', { name: 'Keep Sonnet 5' }))
       await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2))
       expect(sendMock.mock.calls[1][0].message).toBe('Keep Sonnet 5')
-      // The picker's value goes, never the option's id: the server's default
-      // may be a model its list does not hold.
-      expect(sendMock.mock.calls[1][0].model).toBe('claude-sonnet-5')
+      // Nobody picked a model, so none goes and the server runs its default:
+      // never the option's id, which the list may not hold.
+      expect(sendMock.mock.calls[1][0].model).toBeUndefined()
       expect(screen.queryByTestId('chat-replies')).not.toBeInTheDocument()
       expect(screen.getByTestId('chat-model-picker').textContent).toContain('Sonnet 5')
     })
@@ -1468,6 +1668,42 @@ describe('ChatPanel', () => {
       expect(messagesMock).toHaveBeenCalledWith(17)
     })
 
+    it.each([
+      ['puts its words before what was typed', 'the export is slow', 'My feedback for the support team: the export is slow'],
+      ['leaves a message that already starts with its words', 'My feedback for the support team: slow', 'My feedback for the support team: slow'],
+    ])('Give feedback in the history menu %s', async (_name, typed, want) => {
+      vi.mocked(getAppConfig).mockResolvedValueOnce(WITH_REPORTS)
+      renderPanel()
+      openPanel()
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: typed } })
+      fireEvent.click(screen.getByTestId('chat-history'))
+      fireEvent.click(await menuItem('chat-menu-give-feedback'))
+      expect(screen.getByTestId('chat-input')).toHaveValue(want)
+      expect(sendMock).not.toHaveBeenCalled()
+    })
+
+    it('the history menu has no Give feedback without a key', async () => {
+      vi.mocked(getAppConfig).mockResolvedValueOnce(WITH_REPORTS)
+      conversationsMock.mockResolvedValue([])
+      modelsMock.mockResolvedValue([])
+      readyMock.mockResolvedValue(assistantStatus(false))
+      renderPanel()
+      openPanel()
+      await screen.findByText(/You haven't added an AI key/)
+      fireEvent.click(screen.getByTestId('chat-history'))
+      await screen.findByText('No earlier conversations')
+      expect(screen.queryByTestId('chat-menu-give-feedback')).toBeNull()
+    })
+
+    it('the history menu has no Give feedback where the server takes no reports', async () => {
+      conversationsMock.mockResolvedValue([])
+      renderPanel()
+      openPanel()
+      fireEvent.click(screen.getByTestId('chat-history'))
+      await screen.findByText('No earlier conversations')
+      expect(screen.queryByTestId('chat-menu-give-feedback')).toBeNull()
+    })
+
     describe('deleting a conversation from the history menu', () => {
       const HISTORY = [
         { id: 42, title: 'how many jobs?', created_at: '', updated_at: '2026-09-24T10:00:00Z' },
@@ -1480,6 +1716,15 @@ describe('ChatPanel', () => {
         expect(trash).toHaveAccessibleName(`Delete conversation ${HISTORY.find(c => c.id === id)!.title}`)
         fireEvent.click(trash)
       }
+
+      it('its rows leave no trace in the recent actions: a title is what the user typed', async () => {
+        conversationsMock.mockResolvedValue(HISTORY)
+        renderPanel()
+        openPanel()
+        fireEvent.click(screen.getByTestId('chat-history'))
+        expect(clickTarget(await menuItem('chat-history-17'))).toBeUndefined()
+        expect(clickTarget(await menuItem('chat-history-delete-17'))).toBeUndefined()
+      })
 
       it('asks first, then deletes and drops it from the list', async () => {
         conversationsMock.mockResolvedValue(HISTORY)
@@ -1791,6 +2036,21 @@ describe('ChatPanel', () => {
     fireEvent.click(await screen.findByTestId('chat-model-picker'))
     fireEvent.click(await screen.findByTestId('chat-add-key-openai'))
     await waitFor(() => expect(screen.queryByTestId('chat-input')).not.toBeInTheDocument())
+  })
+
+  it('a message filled in and sent does not come back when the chat was closed and opens again', async () => {
+    readyMock.mockResolvedValue(assistantStatus(true, ['claude']))
+    sendMock.mockImplementation(async (_body, handlers) => handlers.onDone({ conversation_id: 9 }))
+    renderPanel()
+    act(() => openChatWithPrompt('My feedback for the support team: slow'))
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(await screen.findByTestId('chat-model-picker'))
+    fireEvent.click(await menuItem('chat-add-key-openai'))
+    await waitFor(() => expect(screen.queryByTestId('chat-panel')).toBeNull())
+    openPanel()
+    expect(screen.getByTestId('chat-input')).toHaveValue('')
   })
 
   it('model picker: a failed load says so instead of opening blank', async () => {

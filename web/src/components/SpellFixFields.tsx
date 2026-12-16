@@ -88,6 +88,7 @@ export default function SpellFixFields({
                   key={s}
                   type="button"
                   role="radio"
+                  data-private="a spelling suggestion"
                   aria-checked={isSelected}
                   disabled={disabled}
                   onClick={() => onReplacementChange(s)}

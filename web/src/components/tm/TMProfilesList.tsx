@@ -86,6 +86,7 @@ export function TMProfilesList({ search, onSearchChange, regex, onRegexChange, c
               to={`/memories/profiles/${p.id}`}
               className={cn(listRowClass, 'hover:border-primary transition-colors')}
               data-testid={`tm-profile-row-${p.id}`}
+              data-private="a TM profile"
             >
               <div className="flex max-md:flex-wrap items-center gap-2 gap-y-1 min-w-0 flex-1">
                 <span className="font-medium text-gray-900 dark:text-gray-100 truncate">{p.name}</span>

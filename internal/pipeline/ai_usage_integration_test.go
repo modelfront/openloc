@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"openloc/internal/aiusage"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/llmdebug"
 	"openloc/internal/metrics"
@@ -63,6 +64,7 @@ type aiUsageEnv struct {
 	tr      db.Translation
 	tokenID int64
 	engines *testutil.FakeEngines // the AI calls the service made
+	limits  *aiusage.Limiter
 }
 
 func newAIUsageEnv(t *testing.T, engines *testutil.FakeEngines) *aiUsageEnv {
@@ -71,7 +73,8 @@ func newAIUsageEnv(t *testing.T, engines *testutil.FakeEngines) *aiUsageEnv {
 	t.Cleanup(cleanup)
 
 	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
-	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(pool, engines)); err != nil {
+	limits := aiusage.NewLimiter(q, nil)
+	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(pool, engines), limits); err != nil {
 		t.Fatalf("ConfigureAI: %v", err)
 	}
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
@@ -90,7 +93,7 @@ func newAIUsageEnv(t *testing.T, engines *testutil.FakeEngines) *aiUsageEnv {
 	tr := testutil.SeedTranslation(t, q, seg.ID, "fr", db.TranslationStatusNeedsReview)
 	tok := testutil.SeedAIVendorToken(t, q, tenant.ID, "openai", "Stub", key)
 
-	return &aiUsageEnv{pool: pool, q: q, svc: svc, tenant: tenant, project: project, file: file, tr: tr, tokenID: tok.ID, engines: engines}
+	return &aiUsageEnv{pool: pool, q: q, svc: svc, tenant: tenant, project: project, file: file, tr: tr, tokenID: tok.ID, engines: engines, limits: limits}
 }
 
 // engine creates an AI engine of the given purpose whose only row routes en→fr

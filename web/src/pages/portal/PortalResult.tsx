@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { usePortalRequest } from '@/hooks/usePortal'
+import { useNeverBack } from '@/hooks/useNeverBack'
 import { drawAttention } from '@/lib/attention'
 import { cn } from '@/lib/utils'
 import { SettingsCard } from '@/components/layout/SettingsCard'
@@ -22,15 +23,18 @@ export function PortalResult({ requestId, onDeleted, justSent }: {
   const query = usePortalRequest(requestId)
   const req = query.data
   const [open, setOpen] = useState(true)
+  const progress = useNeverBack(req?.progress ?? 0, req?.status === 'running')
   if (query.isError && !req) return <LoadFailed what="the project" error={query.error} onRetry={() => query.refetch()} />
   if (!req) return <LoadingPlaceholder />
 
   return (
     <JustSentFrame justSent={justSent} running={req.status === 'running'} shown testId="portal-result-frame">
-      <SettingsCard title={req.name} hideHeader flush data-testid="portal-result">
+      {/* The open project's shaded body runs to the card's bottom edge: the
+          card clips it to its round corners. */}
+      <SettingsCard title={req.name} hideHeader flush className="overflow-hidden" data-testid="portal-result">
         <ProjectLine req={req} place="current" open={open} onToggle={() => setOpen(o => !o)} onDeleted={onDeleted} />
         {req.status === 'running' && (
-          <Progress value={req.progress} aria-label="Translation progress" className="mx-3 mb-3 w-auto" data-testid="portal-result-progress" />
+          <Progress value={progress} aria-label="Translation progress" className="mx-3 mb-3 w-auto" data-testid="portal-result-progress" />
         )}
       </SettingsCard>
     </JustSentFrame>
@@ -58,12 +62,12 @@ export function JustSentFrame({ justSent, running, shown, testId, children }: {
   return (
     <div
       ref={ref}
-      className={cn('relative rounded-xl', newest && 'ring-2 ring-foreground/70')}
+      className={cn('relative rounded-lg', newest && 'ring-2 ring-foreground/70')}
       data-newest={newest || undefined}
       data-testid={testId}
     >
       {newest && running && (
-        <div aria-hidden className="pointer-events-none absolute inset-0 animate-pulse rounded-xl ring-2 ring-foreground/40" />
+        <div aria-hidden className="pointer-events-none absolute inset-0 animate-pulse rounded-lg ring-2 ring-foreground/40" />
       )}
       {children}
     </div>

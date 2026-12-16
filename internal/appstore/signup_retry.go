@@ -39,9 +39,10 @@ func (s *Service) HandleRetrySignups(ctx context.Context, _ *asynq.Task) error {
 	return nil
 }
 
-// RetrySignups finishes the sign-ups that ticked the papers but could not
-// reach the Store, or reached it but were not approved (ListSignupsToRetry
-// says which, and for how long). It asks the Store
+// RetrySignups finishes the sign-ups that asked for their trial and got no
+// answer from the Store, or got one but were not approved (ListSignupsToRetry
+// says which, and for how long). It never asks for a trial that waits for its
+// owner's click. It asks the Store
 // again with the creator's tick, as the sign-up did; a started trial
 // approves the organization and emails its owners and admins, a refusal is
 // saved and keeps it waiting with the Store's message. An organization whose

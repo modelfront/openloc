@@ -31,6 +31,6 @@ describe('DocumentPreviewPage', () => {
 
   it('carries the mark of a test organization', async () => {
     renderAtRoute(<DocumentPreviewPage />, { url: '/projects/2/jobs/9/preview', path: '/projects/:projectId/jobs/:jobId/preview' })
-    expect(await screen.findByTestId('session-banner')).toHaveTextContent('Test organization of Acme')
+    expect(await screen.findByTestId('session-banner')).toHaveTextContent('You’re on Acme test.')
   })
 })

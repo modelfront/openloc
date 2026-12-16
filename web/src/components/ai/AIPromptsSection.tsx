@@ -12,7 +12,7 @@ import { EmptyState } from '@/components/layout/EmptyState'
 import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { CreateButton } from '@/components/ui/create-button'
 import { ListSection } from '@/components/layout/SectionHeader'
-import { listRowClass } from '@/components/list/list-row'
+import { listRowClass, listRowClickableClass } from '@/components/list/list-row'
 import { rowButtonProps } from '@/components/list/row-button'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { DeleteButton } from '@/components/ui/delete-button'
@@ -119,7 +119,7 @@ function PromptCard({
       className={cn(
         listRowClass,
         prompt.is_default && 'border border-dashed',
-        clickable && 'cursor-pointer transition-colors hover:bg-muted',
+        clickable && listRowClickableClass,
       )}
       {...rowButtonProps(clickable ? onOpen : undefined)}
       data-testid={`ai-prompt-${prompt.id}`}

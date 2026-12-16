@@ -3,6 +3,7 @@ package tracker
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,6 +35,17 @@ func SniffImage(data []byte) (string, bool) {
 // AreaOther is the area when the reporter does not pick one.
 const AreaOther = "other"
 
+// The two kinds that are words for the support team rather than work to
+// plan: a question it answers, and feedback it reads.
+const (
+	KindQuestion = "question"
+	KindFeedback = "feedback"
+)
+
+// PlainKind reports a question or feedback. Neither has a severity, a
+// priority or an assistant's check.
+func PlainKind(kind string) bool { return kind == KindQuestion || kind == KindFeedback }
+
 // The names users see of the kinds, severities, priorities and areas, as the report form
 // shows them.
 var (
@@ -41,6 +53,8 @@ var (
 		"bug":             "Bug",
 		"enhancement":     "Enhancement",
 		"feature_request": "Feature request",
+		KindQuestion:      "Question",
+		KindFeedback:      "Feedback",
 	}
 	severityLabels = map[string]string{
 		"minor":    "Minor",
@@ -91,9 +105,9 @@ func KindSummary(kind, severity string) string {
 // errPickPriority refuses a report without a known priority.
 const errPickPriority = "Pick a priority: Low, Medium or High."
 
-// CheckPriority refuses a priority that is not low, medium or high. Every
-// report needs one; a tracker takes a report without one only from servers
-// that do not send it.
+// CheckPriority refuses a priority that is not low, medium or high. A bug, an
+// enhancement and a feature request each need one; a tracker takes such a
+// report without one only from servers that do not send it.
 func CheckPriority(priority string) error {
 	if priorityLabels[priority] == "" {
 		return httputil.NewClientError(errPickPriority)
@@ -103,6 +117,34 @@ func CheckPriority(priority string) error {
 
 // PriorityLabel is a priority's label: "High"; "" for none.
 func PriorityLabel(priority string) string { return priorityLabels[priority] }
+
+// maxDerivedTitle is how long a title made from a report's text may be, in
+// characters.
+const maxDerivedTitle = 80
+
+// inlineImage is an image in a report's Markdown, such as a pasted screenshot.
+var inlineImage = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+
+// TitleFromText is a title for a report sent without one: the first words of
+// its text, at most maxDerivedTitle characters, ending in "…" when the text
+// goes on. Images are left out. "" when the text has no words.
+func TitleFromText(text string) string {
+	words := strings.Fields(inlineImage.ReplaceAllString(text, " "))
+	if len(words) == 0 {
+		return ""
+	}
+	title := []rune(words[0])
+	if len(title) > maxDerivedTitle {
+		return string(title[:maxDerivedTitle]) + "…"
+	}
+	for _, w := range words[1:] {
+		if len(title)+1+len([]rune(w)) > maxDerivedTitle {
+			return string(title) + "…"
+		}
+		title = append(append(title, ' '), []rune(w)...)
+	}
+	return string(title)
+}
 
 // AreaLabel is an area's label: "Translation memory".
 func AreaLabel(area string) string { return areaLabels[area] }

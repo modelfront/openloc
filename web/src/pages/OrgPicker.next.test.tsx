@@ -18,6 +18,7 @@ vi.mock('../api', async () => {
     ...actual,
     listOrgs: () => Promise.resolve(state.orgs),
     getMe: () => Promise.resolve({ id: 1, email: 'me@example.com', name: 'Me', needs_org_selection: state.needsOrg }),
+    getAuthConfig: () => Promise.resolve({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false }),
     selectOrg: (id: number) => selectOrg(id),
   }
 })

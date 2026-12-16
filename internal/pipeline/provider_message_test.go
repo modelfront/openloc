@@ -21,6 +21,9 @@ func TestProviderFailureMessages(t *testing.T) {
 			"OpenAI rejected the API key. Check the key under Integrations."},
 		{"quota", ai.ProviderError{Provider: ai.ProviderOpenAI, Status: 429, Kind: ai.ProviderErrQuota},
 			"The OpenAI account has no credit left. Check your plan and billing."},
+		// OpenLoc refused the call itself: the key's limit is on Integrations.
+		{"key limit", ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrKeyLimit},
+			"The Claude key reached its monthly token limit. AI calls with it start again on the 1st (UTC), or when an owner or admin raises the limit on Integrations."},
 		{"rate limit", ai.ProviderError{Provider: ai.ProviderClaude, Status: 429, Kind: ai.ProviderErrRateLimit},
 			"Claude is limiting requests. Wait a minute and try again."},
 		{"unreachable", ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrUnreachable},

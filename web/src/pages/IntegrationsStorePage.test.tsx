@@ -6,11 +6,11 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { toast } from 'sonner'
 import IntegrationsStorePage, { STORE_NOT_TOLD } from './IntegrationsStorePage'
 import AppStoreComingSoonPage, { APP_STORE_COMING_SOON_PATH } from './AppStoreComingSoonPage'
-import type { AppStoreReport, AppStoreStatus } from '@/api'
 import { chipVariants, type ChipColor } from '@/components/ui/chip'
 import { formatDate } from '@/lib/datetime-format'
 import { endTrip, startTrip } from '@/lib/get-started'
 import { queryKeys } from '@/lib/query-keys'
+import { TEST_STORE_CONNECTED, TEST_STORE_NOTICE, TEST_STORE_NOT_CONNECTED, TEST_STORE_REPORT } from '@/test/fixtures/app-store'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
@@ -20,6 +20,8 @@ const getAppStoreReport = vi.fn()
 const startAppStoreConnect = vi.fn()
 const disconnectAppStore = vi.fn()
 const syncAppStore = vi.fn()
+const getAppStoreFeatureUse = vi.fn()
+const setAppStoreFeatureUse = vi.fn()
 vi.mock('@/api', () => ({
   getMe: () => getMe(),
   getAppStoreStatus: () => getAppStoreStatus(),
@@ -27,6 +29,8 @@ vi.mock('@/api', () => ({
   startAppStoreConnect: () => startAppStoreConnect(),
   disconnectAppStore: () => disconnectAppStore(),
   syncAppStore: () => syncAppStore(),
+  getAppStoreFeatureUse: () => getAppStoreFeatureUse(),
+  setAppStoreFeatureUse: (send: boolean) => setAppStoreFeatureUse(send),
   ApiError: class ApiError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status } },
 }))
 // The card has its own tests; here only whether the page shows it.
@@ -34,21 +38,10 @@ vi.mock('@/components/extensions/AllowedIntegrationsCard', () => ({
   AllowedIntegrationsCard: () => <div data-testid="allowed-integrations" />,
 }))
 
-const NOTICE = 'OpenLoc is under the Business Source License. Write to licensing@example.com.'
-const report: AppStoreReport = {
-  company: 'Acme', admin_email: 'owner@acme.example', version: 'abc123',
-  extensions: [{ id: 'github', version: '1.0.0', tier: 'verified' }],
-  usage_day: '2026-11-29', last_day: {}, total: { users: 3 },
-}
-const notConnected: AppStoreStatus = {
-  connected: false, managed: false, store_url: 'https://store.example.com',
-  line: 'This server is not connected to the Store.', notice: NOTICE, warn: false,
-}
-const connected: AppStoreStatus = {
-  ...notConnected, connected: true, plan: 'own_content', company: 'Acme', admin_email: 'owner@acme.example',
-  connected_at: '2026-11-09T10:00:00Z', key_expires_at: '2026-12-09T10:00:00Z', last_report_at: '2026-11-09T11:00:00Z',
-  state: 'active', since: '2026-11-09T10:00:00Z', line: "This server's Store access is active.",
-}
+const NOTICE = TEST_STORE_NOTICE
+const report = TEST_STORE_REPORT
+const notConnected = TEST_STORE_NOT_CONNECTED
+const connected = TEST_STORE_CONNECTED
 
 function expectChipColor(chip: HTMLElement, color: ChipColor) {
   for (const cls of chipVariants({ color }).split(' ')) expect(chip).toHaveClass(cls)
@@ -62,14 +55,15 @@ function renderPage(path = '/integrations-store', qc = new QueryClient({ default
 const assign = vi.fn()
 beforeEach(() => {
   vi.clearAllMocks()
-  getMe.mockResolvedValue({ role: 'owner', is_instance_admin: true })
+  getMe.mockResolvedValue({ role: 'owner', is_instance_admin: true, tenant_id: 11 })
   getAppStoreReport.mockResolvedValue(report)
+  getAppStoreFeatureUse.mockResolvedValue({ send: true, shared: false })
   vi.stubGlobal('location', { ...window.location, assign })
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('IntegrationsStorePage', () => {
-  it('shows an org owner who is not the instance admin only the allowed integrations', async () => {
+  it('shows an org owner who is not the instance admin no store connection', async () => {
     getMe.mockResolvedValue({ role: 'owner', is_instance_admin: false })
     renderPage()
     expect(await screen.findByTestId('allowed-integrations')).toBeInTheDocument()
@@ -310,7 +304,7 @@ describe('IntegrationsStorePage', () => {
     await waitFor(() => expect(getAppStoreReport).toHaveBeenCalledTimes(2))
   })
 
-  it('marks the Get started steps stale after a disconnect and after a sync', async () => {
+  it('marks the Start page’s steps stale after a disconnect and after a sync', async () => {
     getAppStoreStatus.mockResolvedValue(connected)
     disconnectAppStore.mockResolvedValue({ store_told: true })
     syncAppStore.mockResolvedValue({})
@@ -385,7 +379,7 @@ describe('IntegrationsStorePage', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Thank you. Our team will contact you about a commercial license.'))
   })
 
-  describe('back from a connect started on Get started', () => {
+  describe('back from a connect that began on Start', () => {
     function Where() {
       const loc = useLocation()
       return <p data-testid="where">{loc.pathname + loc.search}</p>
@@ -396,11 +390,11 @@ describe('IntegrationsStorePage', () => {
     }
     afterEach(() => endTrip())
 
-    it('opens the Get started page, where the card shows the next step', async () => {
+    it('opens the Start page, where the card shows the next step', async () => {
       getAppStoreStatus.mockResolvedValue(connected)
       startTrip('store')
       renderWithWhere('/integrations-store?result=connected')
-      await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/get-started$/))
+      await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/start$/))
       expect(toast.success).toHaveBeenCalledWith('This server is connected to the Store.')
     })
 
@@ -411,7 +405,7 @@ describe('IntegrationsStorePage', () => {
       await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/integrations-store$/))
     })
 
-    it('stays on the Store page when the connect did not start from Get started', async () => {
+    it('stays on the Store page when the connect did not begin on Start', async () => {
       getAppStoreStatus.mockResolvedValue(connected)
       renderWithWhere('/integrations-store?result=connected')
       await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/integrations-store$/))

@@ -68,7 +68,7 @@ func TestIntegrationProjectPretranslate_QueuesAllEligibleJobs(t *testing.T) {
 	testutil.SeedJob(t, q, file1.ID, "fr")
 	testutil.SeedJob(t, q, file2.ID, "es")
 	// 3 jobs total, all in the default "created" state (jobs.status
-	// defaults to 'created' per migration 001_init.sql; SeedJob calls
+	// defaults to 'created'; SeedJob calls
 	// CreateJob without overriding). "created" is neither "running" nor
 	// "completed", so all three are eligible to be queued.
 

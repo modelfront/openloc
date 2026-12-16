@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -8,12 +9,12 @@ import type { Concept, TermBase } from '../api'
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 // jsdom measures every element as zero, so the real virtualized table mounts
-// no rows. One element per concept is all these tests read.
+// no rows. These tests read one element per concept, and its domain.
 vi.mock('@/components/ui/virtual-data-table', () => ({
-  VirtualDataTable: ({ data, emptyMessage }: { data: Concept[]; emptyMessage?: string }) => (
+  VirtualDataTable: ({ data, columns, emptyMessage }: { data: Concept[]; columns: { accessorKey?: string; cell?: (c: { row: { original: Concept } }) => ReactNode }[]; emptyMessage?: string }) => (
     data.length === 0
       ? <p>{emptyMessage}</p>
-      : <ul>{data.map(c => <li key={c.id} data-testid={`concept-${c.id}`}>{c.definition}</li>)}</ul>
+      : <ul>{data.map(c => <li key={c.id} data-testid={`concept-${c.id}`}>{c.definition}{columns.find(col => col.accessorKey === 'domain')?.cell?.({ row: { original: c } })}</li>)}</ul>
   ),
 }))
 
@@ -30,6 +31,7 @@ vi.mock('../api', async (importOriginal) => ({
 }))
 
 import TerminologyBrowser from './TerminologyBrowser'
+import { clickTarget } from '@/lib/action-trail'
 
 const BASE: TermBase = {
   id: 3, name: 'Glossary', description: '', source_language: 'en', target_languages: ['de'],
@@ -88,4 +90,10 @@ describe('TerminologyBrowser load failures', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('concept-9')).toBeInTheDocument()
   })
+})
+
+it('a click on a concept’s domain is recorded without the domain', async () => {
+  mockListConcepts.mockResolvedValue({ ...PAGE, data: [{ ...CONCEPT, domain: 'geheim' }] })
+  renderBrowser()
+  expect(clickTarget(await screen.findByText('geheim'))).toBe('a domain')
 })

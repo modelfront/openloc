@@ -2,16 +2,17 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
-  Settings, LogOut, ChevronDown, Building2, BookOpen, Code, GraduationCap, Bug, Inbox, Activity, Store, Info, ListChecks,
+  Settings, LogOut, ChevronDown, Building2, BookOpen, Code, GraduationCap, Bug, Inbox, Activity, Store, Info, Rocket, Factory, FlaskConical, type LucideIcon,
 } from 'lucide-react'
 import { logout, getMe } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
 import { isAdminRole as isAdmin, isManagerRole, isCustomerRole, isVendorOrg } from '@/lib/roles'
 import { useStartSavedTour } from '@/lib/playbooks'
-import { GET_STARTED_PATH, guideOpen } from '@/lib/get-started'
+import { GET_STARTED_PATH, guideLeft, hasGuide } from '@/lib/get-started'
 import { useGetStarted, useGetStartedActions } from '@/hooks/useGetStarted'
 import { useTestOrg } from '@/hooks/useTestOrg'
+import { useCanReportIssues } from '@/hooks/useCanReportIssues'
 import { siteLink, useAppConfig } from '@/pages/docs/DocsHost'
 import { ORG_MEMBERS_PATH } from '@/pages/org/org-paths'
 import { ReportIssueDialog } from '@/components/issues/ReportIssueDialog'
@@ -23,12 +24,13 @@ import { headerControlHover } from './header-styles'
 
 // The org rows under the email: the org, and its test organization. The one
 // the session is in is drawn active, as the left nav draws the current page.
+// Beside a test organization, the org is prod: the icons of TestOrgBanner.
 const ORG_ROW = 'gap-1.5 py-1 pr-2 text-xs'
 const orgTone = (active: boolean) =>
   active ? 'font-medium text-gray-900 dark:text-gray-100' : 'text-gray-500 dark:text-gray-400'
-const orgLine = (name: string, active: boolean) => (
+const orgLine = (Icon: LucideIcon, name: string, active: boolean) => (
   <>
-    <Building2 className={cn('w-3.5 h-3.5 shrink-0', !active && 'text-gray-400')} />
+    <Icon className={cn('w-3.5 h-3.5 shrink-0', !active && 'text-gray-400')} />
     <span className="truncate">{name}</span>
   </>
 )
@@ -47,9 +49,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
   const { data: getStarted } = useGetStarted()
   const { hide: setGetStartedHidden } = useGetStartedActions()
   const testOrg = useTestOrg()
-  // Issues go to the deployment's operators; the Playground takes no writes.
-  // A platform operator viewing an org works issues on the tracker itself.
-  const canReport = !!config?.issues && !me?.demo && !me?.impersonating
+  const canReport = useCanReportIssues()
   const customer = isCustomerRole(role)
   // A platform admin of a server that offers it opens the support team's
   // view. Its page is in the main app only: a vendor org and the customer
@@ -74,7 +74,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
             <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{me.email}</p>
           )}
           {!testOrg.available && (
-            <p className={cn('flex items-center gap-1.5 text-xs truncate mt-1.5', orgTone(true))}>{orgLine(me?.tenant_name ?? '—', true)}</p>
+            <p className={cn('flex items-center gap-1.5 text-xs truncate mt-1.5', orgTone(true))}>{orgLine(Building2, me?.tenant_name ?? '—', true)}</p>
           )}
         </div>
         {/* An org with a test organization: the two are one pick-one list,
@@ -86,10 +86,10 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
             onValueChange={v => { if ((v === 'test') !== testOrg.inTest) testOrg.toggle() }}
           >
             <DropdownMenuRadioItem value="org" className={cn(ORG_ROW, orgTone(!testOrg.inTest))} data-testid="user-menu-org">
-              {orgLine(testOrg.orgName, !testOrg.inTest)}
+              {orgLine(Factory, testOrg.orgName, !testOrg.inTest)}
             </DropdownMenuRadioItem>
             <DropdownMenuRadioItem value="test" className={cn(ORG_ROW, orgTone(testOrg.inTest))} data-testid="user-menu-test-org">
-              {orgLine(`${testOrg.orgName} test`, testOrg.inTest)}
+              {orgLine(FlaskConical, `${testOrg.orgName} test`, testOrg.inTest)}
             </DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
         )}
@@ -130,18 +130,19 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        {/* Get started opens its page, and shows a hidden guide again, to
-            whom the server shows it, while a step or the first project is left. */}
-        {guideOpen(getStarted) && (
+        {/* Opens the Start page for everyone who has the guide,
+            also once setup is finished. While a step is left, it brings a
+            hidden guide back. */}
+        {hasGuide(getStarted) && (
           <DropdownMenuItem
             onClick={() => {
-              if (getStarted?.hidden) setGetStartedHidden.mutate(false)
+              if (getStarted.hidden && guideLeft(getStarted)) setGetStartedHidden.mutate(false)
               navigate(GET_STARTED_PATH)
             }}
             data-testid="user-menu-get-started"
           >
-            <ListChecks className="w-4 h-4" />
-            Get started
+            <Rocket className="w-4 h-4" />
+            Start
           </DropdownMenuItem>
         )}
         {/* Learn is open to every role and lists the tours the role may take;

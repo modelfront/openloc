@@ -109,6 +109,79 @@ func TestIntegrationTracker_ReportNeedsAPriority(t *testing.T) {
 	}
 }
 
+// A question or feedback is sent with no priority, no severity and no title:
+// the tracker gets none of the first two, and a title made from the text's
+// first words. The fake tracker refuses a priority on either kind.
+func TestIntegrationTracker_QuestionAndFeedbackNeedNoPriorityOrTitle(t *testing.T) {
+	f := newFixture(t)
+	long := "The editor keeps my place when I come back to a job, and that saves me a lot of time every single morning."
+	for _, c := range []struct{ kind, text, title string }{
+		{"question", "How do I lock a segment?", "How do I lock a segment?"},
+		{"feedback", long, "The editor keeps my place when I come back to a job, and that saves me a lot of…"},
+	} {
+		rec := f.report(t, f.reporter.ID, f.tenant.ID, "linguist", map[string]string{"kind": c.kind, "description": c.text})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("%s: create = %d %s", c.kind, rec.Code, rec.Body)
+		}
+		var out trackerapi.Data[trackerapi.IssueView]
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Data.Title != c.title {
+			t.Errorf("%s: title = %q (%v), want %q", c.kind, out.Data.Title, err, c.title)
+		}
+	}
+	// A stale priority or severity from the form, and a check, never reach the tracker.
+	rec := f.report(t, f.reporter.ID, f.tenant.ID, "linguist", map[string]string{"kind": "feedback", "severity": "major",
+		"reported_priority": "high", "title": "Export", "description": "It is fast.", "verification": "verified", "verification_note": "Seen."})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("feedback with a stale priority = %d %s", rec.Code, rec.Body)
+	}
+	calls := f.fake.CallsTo(http.MethodPost, trackerapi.PathIssues)
+	if len(calls) != 3 {
+		t.Fatalf("tracker got %d creates, want 3", len(calls))
+	}
+	for _, c := range calls {
+		for _, field := range []string{trackerapi.FieldSeverity, trackerapi.FieldReportedPriority, trackerapi.FieldVerification} {
+			if v, sent := c.Form[field]; sent {
+				t.Errorf("%s %q went to the tracker with %s=%q", c.Form[trackerapi.FieldKind], c.Form[trackerapi.FieldTitle], field, v)
+			}
+		}
+	}
+	if got := calls[2].Form[trackerapi.FieldTitle]; got != "Export" {
+		t.Errorf("a given title went as %q", got)
+	}
+	// Any other kind still needs its title: the tracker refuses it.
+	fields := bug("")
+	if rec := f.report(t, f.reporter.ID, f.tenant.ID, "linguist", fields); rec.Code != http.StatusBadRequest {
+		t.Errorf("a bug without a title = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A platform operator who opened the org with "log in as" sends no report of
+// any kind: the report route refuses the session before any tracker call.
+func TestIntegrationTracker_OperatorSessionSendsNoReport(t *testing.T) {
+	f := newFixture(t)
+	ops := testutil.SeedTenant(t, f.q, "Ops Org")
+	operator := testutil.SeedUserWithRole(t, f.q, ops.ID, "ops@test.com", "pw", "owner")
+	asOrg, err := auth.GenerateImpersonationToken(auth.Session{At: time.Now()}, operator.ID, f.tenant.ID, "owner", testutil.TestJWTSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asMember, err := auth.GenerateUserImpersonationToken(auth.Session{At: time.Now()}, operator.ID, f.reporter.ID, f.tenant.ID, "linguist", testutil.TestJWTSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tok := range map[string]string{"viewing the org": asOrg, "as a member": asMember} {
+		for _, fields := range []map[string]string{bug("Export does nothing"), {"kind": "feedback", "description": "It is fast."}} {
+			rec := f.reportAs(t, "Bearer "+tok, fields)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("operator %s, %s = %d %s", name, fields["kind"], rec.Code, rec.Body)
+			}
+		}
+	}
+	if n := len(f.fake.Calls()); n != 0 {
+		t.Errorf("the tracker got %d calls", n)
+	}
+}
+
 // The assistant's check reaches the tracker only with a token signed for this
 // member and these words, and then as the token's id, never the token.
 func TestIntegrationTracker_VerificationNeedsItsToken(t *testing.T) {

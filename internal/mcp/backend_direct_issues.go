@@ -25,9 +25,10 @@ func WireTracker(b Backend, svc *tracker.Service) {
 	}
 }
 
-// newIssue is the report the arguments describe. The assistant's check is
-// kept only from the built-in assistant: another MCP client's model is the
-// reporter's own, so its check would be the reporter's claim.
+// newIssue is the report the arguments describe, as the tracker gets it. The
+// assistant's check is kept only from the built-in assistant: another MCP
+// client's model is the reporter's own, so its check would be the reporter's
+// claim.
 func (b *directBackend) newIssue(ctx context.Context, in ReportIssueIn) (tracker.NewIssue, error) {
 	page, err := json.Marshal(map[string]string{"path": in.Page, "via": trackerapi.ViaAssistant})
 	if err != nil {
@@ -40,7 +41,37 @@ func (b *directBackend) newIssue(ctx context.Context, in ReportIssueIn) (tracker
 	if fromBuiltInAssistant(ctx) {
 		n.Verification = tracker.Verification{Result: in.Verification, Note: in.VerificationNote}
 	}
-	return n, nil
+	return n.Normalized(), nil
+}
+
+// reportScreenshots are the screenshots a report attaches: none for a
+// question or feedback.
+func reportScreenshots(in ReportIssueIn) []string {
+	if tracker.PlainKind(in.Kind) {
+		return nil
+	}
+	return in.AttachmentUploadIDs
+}
+
+// reportSummary is the preview's first line: what goes to the support team.
+func reportSummary(n tracker.NewIssue, areas []string) string {
+	if tracker.PlainKind(n.Kind) {
+		return fmt.Sprintf("Send “%s” to the support team: %s, %s.", n.Title, tracker.KindSummary(n.Kind, ""), tracker.AreasLabel(areas))
+	}
+	return fmt.Sprintf("Send “%s” to the support team: %s, %s priority, %s.", n.Title,
+		tracker.KindSummary(n.Kind, n.Severity), tracker.PriorityLabel(n.ReportedPriority), tracker.AreasLabel(areas))
+}
+
+// reportFollowUp is the preview's line on what happens after the report is
+// sent.
+func reportFollowUp(kind string) string {
+	switch kind {
+	case tracker.KindQuestion:
+		return "The support team answers under Reported issues in the account menu, and you get a notification."
+	case tracker.KindFeedback:
+		return "The support team reads every feedback. You find yours under Reported issues in the account menu."
+	}
+	return "You follow the answer under Reported issues in the account menu."
 }
 
 // member is the caller as the tracker knows them.
@@ -156,7 +187,7 @@ func (b *directBackend) PreviewReportIssue(ctx context.Context, in ReportIssueIn
 	if err != nil {
 		return Preview{}, err
 	}
-	if _, err := b.screenshotFiles(ctx, in.AttachmentUploadIDs, false); err != nil {
+	if _, err := b.screenshotFiles(ctx, reportScreenshots(in), false); err != nil {
 		return Preview{}, err
 	}
 	if err := svc.Check(ctx, m, n); err != nil {
@@ -171,11 +202,10 @@ func (b *directBackend) PreviewReportIssue(ctx context.Context, in ReportIssueIn
 		return Preview{}, serviceErr(err, "check issue areas")
 	}
 	return Preview{
-		Summary: fmt.Sprintf("Send “%s” to the support team: %s, %s priority, %s.", in.Title,
-			tracker.KindSummary(in.Kind, in.Severity), tracker.PriorityLabel(in.Priority), tracker.AreasLabel(areas)),
+		Summary: reportSummary(n, areas),
 		Effects: []string{
 			"The support team's issue tracker gets the report, the page, your role, your name and email, and your organization's name.",
-			"You follow the answer under Reported issues in the account menu.",
+			reportFollowUp(n.Kind),
 		},
 		VerificationToken: token,
 	}, nil
@@ -190,7 +220,7 @@ func (b *directBackend) ReportIssue(ctx context.Context, in ReportIssueIn) (Repo
 	if err != nil {
 		return ReportIssueResult{}, err
 	}
-	if n.Files, err = b.screenshotFiles(ctx, in.AttachmentUploadIDs, true); err != nil {
+	if n.Files, err = b.screenshotFiles(ctx, reportScreenshots(in), true); err != nil {
 		return ReportIssueResult{}, err
 	}
 	// The user confirmed these exact arguments, the check among them.

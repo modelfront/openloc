@@ -18,7 +18,7 @@ test.describe("Docs pages", () => {
     // block that so the page stays where the redirect put it.
     await page.route("**/api/auth/dev-login", (route) => route.abort());
     await page.goto("/projects");
-    await expect(page).toHaveURL(/\/login/);
+    await expect(page).toHaveURL(/\/signin/);
   });
 
   test("Docs is in the account menu and opens in a new tab, without the nav rail", async ({ page, context }) => {

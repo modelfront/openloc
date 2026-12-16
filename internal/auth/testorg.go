@@ -126,7 +126,7 @@ func InTestOrg(ctx context.Context) bool {
 // testOrgPeoplePath are the routes that change who is in an organization
 // and with which role: in a test organization they only read, as its people
 // come from its organization. The /api/v1 twins are matched too.
-var testOrgPeoplePath = regexp.MustCompile(`^/api/(v1/)?(invites(/.*)?|members/\d+(/(role|portal-rights|enable|disable))?)$`)
+var testOrgPeoplePath = regexp.MustCompile(`^/api/(v1/)?(invites(/.*)?|members/\d+(/(role|portal-rights|enable|disable|two-step/reset))?)$`)
 
 // testOrgRequestAllowed refuses, in a test organization, a change of its
 // people and its own delete: it goes when its organization goes.

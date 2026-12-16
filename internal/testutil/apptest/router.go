@@ -1,6 +1,7 @@
 package apptest
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -8,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"openloc/internal/ai"
+	"openloc/internal/aiusage"
 	"openloc/internal/api"
+	"openloc/internal/chat"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
 	"openloc/internal/hold"
@@ -52,6 +55,22 @@ func NewTestRouterWithSpellcheck(pool *pgxpool.Pool, enqueuer api.TaskEnqueuer, 
 // when a vendor call goes wrong.
 func NewTestRouterWithCatalog(pool *pgxpool.Pool, enqueuer api.TaskEnqueuer, ltURL string, catalog *ai.Catalog) chi.Router {
 	return api.NewRouter(testDeps(pool, enqueuer, ltURL, catalog, nil))
+}
+
+// NewTestRouterWithKeyLimits shares limits with the router: the limit
+// routes, the assistant and the AI calls use it.
+func NewTestRouterWithKeyLimits(pool *pgxpool.Pool, limits *aiusage.Limiter) chi.Router {
+	deps := testDeps(pool, nil, "", testutil.TestAICatalog(pool), nil)
+	deps.KeyLimits = limits
+	return api.NewRouter(deps)
+}
+
+// NewTestRouterWithChatLLM runs the assistant, and the live check of its
+// keys, on llm's model clients.
+func NewTestRouterWithChatLLM(pool *pgxpool.Pool, llm func(provider, apiKey, baseURL, model string) chat.LLM) chi.Router {
+	deps := testDeps(pool, nil, "", testutil.TestAICatalog(pool), nil)
+	deps.ChatLLM = llm
+	return api.NewRouter(deps)
 }
 
 // NewTestRouterWithStorage keeps uploaded sources in memory. Publishing a
@@ -132,7 +151,17 @@ func testDeps(pool *pgxpool.Pool, enqueuer api.TaskEnqueuer, ltURL string, catal
 		// "mock" engine rows translate with the mock integration's stand-in,
 		// with no module and no vendor.
 		MTIntegrations: mttest.Integrations{},
+		ChatLLM:        func(_, _, _, _ string) chat.LLM { return answeringLLM{} },
 	}
+}
+
+// answeringLLM is an assistant model that answers every request, so a saved
+// key passes its live check with no vendor.
+type answeringLLM struct{}
+
+func (answeringLLM) Stream(_ context.Context, _ chat.Request, onDelta func(string)) (*chat.Turn, error) {
+	onDelta("OK")
+	return &chat.Turn{Text: "OK", StopReason: "end_turn"}, nil
 }
 
 // docsIndex parses the embedded user documentation once for every test router.

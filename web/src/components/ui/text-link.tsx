@@ -50,42 +50,46 @@ interface Common extends Look {
  *  truncates before the icon does, so the link fits a narrow table cell. For
  *  a link out of a form that holds unsaved input. `newTabIcon={false}` drops
  *  the icon, for a name in a table row, where icons would crowd the column;
- *  screen readers still hear "(opens in a new tab)". */
+ *  screen readers still hear "(opens in a new tab)". `wrap` lets the link
+ *  break over lines like the sentence it sits in, instead of truncating. */
 interface NewTab {
   newTab?: boolean
   newTabIcon?: boolean
+  wrap?: boolean
 }
 
 type RouteProps = Common & NewTab & { to: LinkProps['to']; href?: undefined } & Omit<LinkProps, 'to' | 'className' | 'children'>
 type AnchorProps = Common & NewTab & { href: string; to?: undefined } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'className' | 'children'>
-type ActionProps = Common & { to?: undefined; href?: undefined; newTab?: undefined; newTabIcon?: undefined; onClick: () => void } &
+type ActionProps = Common & { to?: undefined; href?: undefined; newTab?: undefined; newTabIcon?: undefined; wrap?: undefined; onClick: () => void } &
   Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'children' | 'type' | 'onClick'>
 
-function newTabChildren(children: ReactNode, icon: boolean): ReactNode {
+function newTabChildren(children: ReactNode, icon: boolean, wrap: boolean): ReactNode {
   return (
     <>
-      <span className="min-w-0 truncate">{children}</span>
-      {icon && <ExternalLink className="size-3 shrink-0" aria-hidden />}
-      {/* A flex container drops this space from layout; the accessible name keeps it. */}
-      {' '}
+      {wrap ? children : <span className="min-w-0 truncate">{children}</span>}
+      {icon && <ExternalLink className={cn('size-3 shrink-0', wrap && 'ml-1 inline')} aria-hidden />}
+      {/* A flex container drops this space from layout; the accessible name
+          keeps it. In a sentence it would show before a comma, and a browser
+          puts one before the hidden text by itself. */}
+      {!wrap && ' '}
       <span className="sr-only">(opens in a new tab)</span>
     </>
   )
 }
 
 export function TextLink(props: RouteProps | AnchorProps | ActionProps) {
-  const { tone, underlined, className, newTab, newTabIcon = true, children, ...rest } = props
-  const cls = cn(textLinkClass({ tone, underlined }), newTab && 'inline-flex max-w-full items-center gap-1', className)
-  const body = newTab ? newTabChildren(children, newTabIcon) : children
+  const { tone, underlined, className, newTab, newTabIcon = true, wrap = false, children, ...rest } = props
+  const cls = cn(textLinkClass({ tone, underlined }), newTab && !wrap && 'inline-flex max-w-full items-center gap-1', className)
+  const body = newTab ? newTabChildren(children, newTabIcon, wrap) : children
   if (rest.to !== undefined) {
-    const { to, ...link } = rest as Omit<RouteProps, 'tone' | 'underlined' | 'className' | 'newTab' | 'newTabIcon' | 'children'>
+    const { to, ...link } = rest as Omit<RouteProps, 'tone' | 'underlined' | 'className' | 'newTab' | 'newTabIcon' | 'wrap' | 'children'>
     return <Link to={to} className={cls} {...(newTab ? NEW_TAB_ATTRS : {})} {...link}>{body}</Link>
   }
   if (rest.href !== undefined) {
-    const { href, ...anchor } = rest as Omit<AnchorProps, 'tone' | 'underlined' | 'className' | 'newTab' | 'newTabIcon' | 'children'>
+    const { href, ...anchor } = rest as Omit<AnchorProps, 'tone' | 'underlined' | 'className' | 'newTab' | 'newTabIcon' | 'wrap' | 'children'>
     return <a href={href} className={cls} {...(newTab ? NEW_TAB_ATTRS : {})} {...anchor}>{body}</a>
   }
-  const action = rest as Omit<ActionProps, 'tone' | 'underlined' | 'className' | 'to' | 'href' | 'newTab' | 'newTabIcon' | 'children'>
+  const action = rest as Omit<ActionProps, 'tone' | 'underlined' | 'className' | 'to' | 'href' | 'newTab' | 'newTabIcon' | 'wrap' | 'children'>
   // eslint-disable-next-line no-restricted-syntax -- the one sanctioned action styled as a link
   return <button type="button" className={cn('cursor-pointer', cls)} {...action}>{body}</button>
 }

@@ -142,6 +142,8 @@ func (h *Handler) meResponse(r *http.Request, user db.User) map[string]any {
 			// shows the Test mark on every page.
 			if t.TestOf != nil {
 				resp["test_of"] = *t.TestOf
+				// Its banner says that this usage stays out of the organization's.
+				resp["usage_counted"] = t.UsageCounted
 			}
 			if t.ClientOrgName != nil {
 				resp["client_org_name"] = *t.ClientOrgName
@@ -153,6 +155,15 @@ func (h *Handler) meResponse(r *http.Request, user db.User) map[string]any {
 			// (under review vs disabled).
 			resp["org_pending"] = t.Status != statusApproved
 			resp["tenant_status"] = t.Status
+			// A new org whose trial waits for its owner or admin: the SPA
+			// shows the trial page instead of the blocked screen.
+			if t.Status == statusPending {
+				waits, err := h.queries.SignupTrialWaits(r.Context(), claims.TenantID)
+				if err != nil {
+					logging.Error(r.Context(), err, "waiting trial check failed", "signup-trial-check-failed")
+				}
+				resp["trial_waiting"] = waits
+			}
 			// A vendor org works only while its client does; the gate answers
 			// client_inactive, so the SPA shows the blocked screen.
 			if t.Status == statusApproved && t.TenantKind == TenantKindVendor && (t.ClientStatus == nil || *t.ClientStatus != statusApproved) {
@@ -180,6 +191,10 @@ func (h *Handler) meResponse(r *http.Request, user db.User) map[string]any {
 				if access.State == storeapi.StateTrial && access.AccessEndsAt != nil {
 					n := DaysLeft(*access.AccessEndsAt, time.Now())
 					access.DaysLeft = &n
+					if since := timeOf(t.SharedSince); since != nil {
+						length := trialDays(*since, *access.AccessEndsAt)
+						access.TrialDays = &length
+					}
 				}
 				resp["shared_access"] = access
 			}

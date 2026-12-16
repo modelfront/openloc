@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated: 2026-12-15
+Updated: 2026-12-16
 
 This page shows what we work on now and what comes next. It is not a commitment: there are no dates, and the order can change. We build first what our Early Access Program participants need most.
 
@@ -15,6 +15,7 @@ Each line carries the area it belongs to.
 - `editor` Unconfirm a segment
 - `editor` Search only the source or only the target in concordance
 - `editor` Create a view from the open file with the current filter
+- `projects` Select several projects and change them in one go
 - `files` Choose the file configuration and segmentation profile per file
 - `files` Reference files on a project
 - `files` Match segments by string ID

@@ -26,6 +26,34 @@ export interface AppStoreReportOrganization {
   name: string
   last_day?: AppStoreUsage
   total?: AppStoreUsage
+  /** Only while the server counts feature use: successful calls per feature on the usage day. */
+  feature_uses?: Record<string, number>
+  /** Only while the server counts feature use: people with a counted call on the usage day. */
+  active_users?: number
+  /** Only while the server counts feature use: the UTC days of the first steps taken. */
+  first_steps?: AppStoreFirstSteps
+  /** Only while the server counts feature use: step counts on the usage day; absent when all are 0. */
+  steps_last_day?: AppStoreStepCounts
+  /** Only while the server counts feature use: step counts in total; absent when all are 0. */
+  steps_total?: AppStoreStepCounts
+}
+
+/** Counted from the day the server started recording them; a key or invite removed after the day it was recorded still counts. A missing count is 0. */
+export interface AppStoreStepCounts {
+  /** Segments a person confirmed for the first time. */
+  confirmed_segments?: number
+  /** Keys of a language model provider. */
+  ai_keys?: number
+  invites?: number
+}
+
+/** UTC days, "YYYY-MM-DD"; a step not taken yet is left out. */
+export interface AppStoreFirstSteps {
+  project?: string
+  file?: string
+  confirmed_segment?: string
+  ai_key?: string
+  invite?: string
 }
 
 /** What this server sends the Store once a day — nothing more. */
@@ -76,6 +104,16 @@ export interface AppStoreStatus {
   notice: string
   /** The yellow bar must show. */
   warn: boolean
+  /** The Store shares this server: it always counts feature use and has no switch. */
+  shared: boolean
+}
+
+/** The current organization's feature use setting. */
+export interface AppStoreFeatureUse {
+  /** The server counts the organization's feature use and sends it in the report: shared, or by the organization's switch. */
+  send: boolean
+  /** The Store shares this server: it always sends feature use and the switch does not show. */
+  shared: boolean
 }
 
 /** Instance admins: platform admins, or an org owner when none are configured. */
@@ -85,6 +123,14 @@ export const getAppStoreStatus = () =>
 /** Instance admins. The report as it would go now, with the first organizations only. */
 export const getAppStoreReport = () =>
   request<{ data: AppStoreReport }>('/platform/app-store/report').then(r => r.data)
+
+/** Owner/admin, for the current organization. */
+export const getAppStoreFeatureUse = () =>
+  request<{ data: AppStoreFeatureUse }>('/app-store/feature-use').then(r => r.data)
+
+/** Owner/admin, for the current organization, on a server the Store does not share. Off deletes its feature use counted so far. */
+export const setAppStoreFeatureUse = (send: boolean) =>
+  request<void>('/app-store/feature-use', { method: 'PUT', body: JSON.stringify({ send }) })
 
 /** Where Connect goes: the store page, or `coming_soon` while the store does not answer. */
 export type AppStoreConnectStart = { redirect_url?: string; coming_soon?: boolean }

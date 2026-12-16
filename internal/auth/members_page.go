@@ -34,6 +34,7 @@ type MemberPageItem struct {
 	DisabledAt     pgtype.Timestamptz `json:"disabled_at"`
 	DisabledReason *string            `json:"disabled_reason"`
 	PreviousEmail  *string            `json:"previous_email"`
+	TwoStepEnabled bool               `json:"two_step_enabled"`
 	// Roles is Role and then the extra roles the member holds.
 	Roles []string `json:"roles"`
 	// PortalHuman is a customer's own portal right: workflows with a human
@@ -95,7 +96,7 @@ func (h *Handler) HandleListMembersPage(w http.ResponseWriter, r *http.Request) 
 
 	items := make([]MemberPageItem, len(rows))
 	for i, m := range rows {
-		items[i] = MemberPageItem{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Roles: MemberRoles(m.Role, m.ExtraRoles), PortalHuman: m.PortalHuman, JoinedVia: m.JoinedVia, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, DisabledReason: m.DisabledReason, PreviousEmail: m.PreviousEmail, LanguagePairs: []MemberPair{},
+		items[i] = MemberPageItem{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Roles: MemberRoles(m.Role, m.ExtraRoles), PortalHuman: m.PortalHuman, JoinedVia: m.JoinedVia, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, DisabledReason: m.DisabledReason, PreviousEmail: m.PreviousEmail, TwoStepEnabled: m.TwoStepEnabled, LanguagePairs: []MemberPair{},
 			Status: ShownStatus(m.DisabledAt, IsArchived(m.DisabledReason), m.WorkStatus, m.OnHoldUntil, m.StatusNote)}
 	}
 	if !h.fillMembers(w, r, items) {
@@ -116,7 +117,7 @@ func (h *Handler) HandleGetMember(w http.ResponseWriter, r *http.Request) {
 	if httputil.DBError(w, err, "member") {
 		return
 	}
-	items := []MemberPageItem{{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Roles: MemberRoles(m.Role, m.ExtraRoles), PortalHuman: m.PortalHuman, JoinedVia: m.JoinedVia, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, DisabledReason: m.DisabledReason, PreviousEmail: m.PreviousEmail, LanguagePairs: []MemberPair{},
+	items := []MemberPageItem{{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Roles: MemberRoles(m.Role, m.ExtraRoles), PortalHuman: m.PortalHuman, JoinedVia: m.JoinedVia, CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt, DisabledReason: m.DisabledReason, PreviousEmail: m.PreviousEmail, TwoStepEnabled: m.TwoStepEnabled, LanguagePairs: []MemberPair{},
 		Status: ShownStatus(m.DisabledAt, IsArchived(m.DisabledReason), m.WorkStatus, m.OnHoldUntil, m.StatusNote)}}
 	if !h.fillMembers(w, r, items) {
 		return

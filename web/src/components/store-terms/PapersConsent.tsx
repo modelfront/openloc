@@ -8,7 +8,7 @@ function names(papers: Paper[]): ReactNode {
   return papers.map((p, i) => (
     <Fragment key={p.id}>
       {i === 0 ? '' : i === papers.length - 1 ? ' and ' : ', '}
-      the <TextLink href={p.url} newTab>{p.name}</TextLink>
+      the <TextLink href={p.url} newTab newTabIcon={false} wrap>{p.name}</TextLink>
     </Fragment>
   ))
 }
@@ -28,6 +28,7 @@ export function PapersConsent({ papers, checked, onChange, className }: {
   const read = papers.filter(p => !p.accept)
   return (
     <CheckboxField
+      size="legal"
       checked={checked}
       onChange={onChange}
       className={className}

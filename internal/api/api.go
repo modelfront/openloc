@@ -20,6 +20,7 @@ import (
 	"openloc/internal/aiengine"
 	"openloc/internal/aiprompt"
 	"openloc/internal/airouter"
+	"openloc/internal/aiusage"
 	"openloc/internal/analysis"
 	"openloc/internal/analysisbands"
 	analyticsPkg "openloc/internal/analytics"
@@ -39,6 +40,7 @@ import (
 	"openloc/internal/docseo"
 	"openloc/internal/editor"
 	"openloc/internal/extension"
+	"openloc/internal/featureuse"
 	"openloc/internal/file"
 	"openloc/internal/filterprofile"
 	"openloc/internal/getstarted"
@@ -177,6 +179,10 @@ type Deps struct {
 	// AppStore is this server's Store connection; nil leaves the
 	// /api/platform/app-store routes out.
 	AppStore *appstore.Service
+	// FeatureUse counts each organization's feature use for the Store
+	// report while the server counts it (appstore.Service.CountsFeatureUse);
+	// nil counts nothing.
+	FeatureUse *featureuse.Counter
 	// TrialCredit is the trial AI credit; nil offers none.
 	TrialCredit *trialcredit.Service
 
@@ -186,6 +192,9 @@ type Deps struct {
 
 	// Notifications
 	NotificationService *notif.Service
+	// KeyLimits enforces the AI keys' monthly token limits; nil builds one.
+	// Tests pass their own to watch it from outside the router.
+	KeyLimits *aiusage.Limiter
 	// EmailSender delivers transactional emails (invites). Same sender the
 	// notification service uses. nil disables invite emails.
 	EmailSender notif.Sender
@@ -224,6 +233,9 @@ type Deps struct {
 	// AIEngines runs AI translation and review. Optional: nil runs them on the
 	// router's own integrations; tests pass a double.
 	AIEngines ai.Engines
+	// ChatLLM builds the assistant's model client. Optional: nil calls the
+	// vendors; tests pass a double.
+	ChatLLM func(provider, apiKey, baseURL, model string) chat.LLM
 
 	// Dev-only in-memory LLM call log (internal/llmdebug), for a dev server
 	// that does not persist calls. Constructed in main.go only when
@@ -303,6 +315,17 @@ func NewRouter(deps Deps) chi.Router {
 	catalog := deps.AICatalog
 	if catalog == nil {
 		catalog = ai.NewCatalog(nil, nil, ai.DefaultModelLimit)
+	}
+
+	// The monthly token limits of the AI keys: the pipeline's AI calls, the
+	// assistant and the limit handler share one, so a changed limit and every
+	// recorded call count at once in this process.
+	keyLimits := deps.KeyLimits
+	if keyLimits == nil {
+		keyLimits = aiusage.NewLimiter(deps.Queries, nil)
+	}
+	if deps.NotificationService != nil {
+		keyLimits.SetWarner(ai.NewKeyLimitWarner(deps.Queries, deps.NotificationService))
 	}
 
 	// Built once here rather than per route group: an MT engine keeps its key
@@ -479,7 +502,7 @@ func NewRouter(deps Deps) chi.Router {
 	// queues a sync the server makes with its own credentials.
 	if deps.AppStore != nil {
 		r.With(authLimiter.Middleware).Post(storeapi.PathSyncRequest,
-			appstore.NewHandler(deps.AppStore, deps.Queries, authHandler.IsPlatformAdmin).HandleSyncRequest)
+			appstore.NewHandler(deps.AppStore, deps.Queries, deps.DB.(*pgxpool.Pool), authHandler.IsPlatformAdmin).HandleSyncRequest)
 	}
 	// Rate-limit the unauthenticated sign-in entry points (5 rps/IP, burst 10).
 	r.With(authLimiter.Middleware).Post("/api/auth/dev-login", authHandler.HandleDevLogin)
@@ -594,6 +617,9 @@ func NewRouter(deps Deps) chi.Router {
 		// Self-serve org signup: an identity with no org creates one
 		// (pending operator approval) and becomes its owner.
 		r.With(authLimiter.Middleware).Post("/api/auth/orgs", authHandler.HandleCreateOrg)
+		// On a server we host and share, an owner or admin of the new org
+		// starts its trial (the handler checks the role).
+		r.With(authLimiter.Middleware).Post("/api/auth/start-trial", authHandler.HandleStartSignupTrial)
 
 		// This server's Store connection: platform admins, or an org
 		// owner when no platform admins are configured. The report preview
@@ -601,7 +627,7 @@ func NewRouter(deps Deps) chi.Router {
 		// own organization and its installed integrations, with the server's
 		// counts and totals.
 		if deps.AppStore != nil {
-			h := appstore.NewHandler(deps.AppStore, deps.Queries, authHandler.IsPlatformAdmin)
+			h := appstore.NewHandler(deps.AppStore, deps.Queries, deps.DB.(*pgxpool.Pool), authHandler.IsPlatformAdmin)
 			r.Route("/api/platform/app-store", func(r chi.Router) {
 				r.Use(authHandler.RequireInstanceAdmin)
 				r.Get("/", h.HandleStatus)
@@ -630,6 +656,9 @@ func NewRouter(deps Deps) chi.Router {
 			// Or sign in as one of its members, with that member's access.
 			r.Get("/api/platform/orgs/{tenantID}/members", authHandler.HandlePlatformOrgMembers)
 			r.Post("/api/platform/orgs/{tenantID}/users/{userID}/login", authHandler.HandleLoginAsUser)
+			// Turn off two-step sign-in of one of its members who lost their
+			// codes, whatever other orgs they are in.
+			r.Post("/api/platform/orgs/{tenantID}/users/{userID}/two-step/reset", authHandler.HandlePlatformResetTwoStep)
 			// The support team's view of Reported issues: every org's
 			// issues, in the tracker's pages. Platform admins only, on a
 			// server that offers it; the tracker decides who gets it.
@@ -739,6 +768,7 @@ func NewRouter(deps Deps) chi.Router {
 	r.Group(func(r chi.Router) {
 		r.Use(authMW)
 		r.Use(attachIdentity(deps)) // identity into the logging.Scope
+		r.Use(deps.FeatureUse.Middleware)
 		r.Use(storeTerms.Gate)
 		// The Store Terms: every member reads the state (the held page says
 		// who may accept); an owner or admin accepts.
@@ -752,6 +782,11 @@ func NewRouter(deps Deps) chi.Router {
 		r.Get("/api/store-terms", storeTermsHandler.HandleStatus)
 		r.With(auth.RequireRole("owner", "admin")).Post("/api/store-terms/accept", storeTermsHandler.HandleAccept)
 		r.With(auth.RequireRole("owner", "admin")).Post("/api/store-terms/start-trial", storeTermsHandler.HandleStartTrial)
+		if deps.AppStore != nil {
+			featureUse := appstore.NewHandler(deps.AppStore, deps.Queries, deps.DB.(*pgxpool.Pool), authHandler.IsPlatformAdmin)
+			r.With(auth.RequireRole("owner", "admin")).Get("/api/app-store/feature-use", featureUse.HandleFeatureUse)
+			r.With(auth.RequireRole("owner", "admin")).Put("/api/app-store/feature-use", featureUse.HandleSetFeatureUse)
+		}
 		// Dev-only role switcher (404s in prod). Not vendor-blocked — a vendor
 		// must be able to switch back out. See RoleSwitcher in the header.
 		r.Post("/api/auth/dev-role", authHandler.HandleDevSetRole)
@@ -817,6 +852,9 @@ func NewRouter(deps Deps) chi.Router {
 			// enables the vendor admins its vendor disabled for disuse.
 			r.Post("/api/members/{userID}/enable", authHandler.HandleEnableMember)
 			r.Post("/api/members/{userID}/disable", authHandler.HandleDisableMember)
+			// Turning off two-step sign-in of a member who lost their codes:
+			// the rank rule of disable, and only for a person in no other org.
+			r.Post("/api/members/{userID}/two-step/reset", authHandler.HandleResetMemberTwoStep)
 			// A vendor org's admins set the status of its members (Testing,
 			// Active, On hold, Disabled, Archived); the handler refuses an
 			// ordinary org and applies the disable and enable rank rules.
@@ -909,10 +947,11 @@ func NewRouter(deps Deps) chi.Router {
 		// AI provider connections. Managers see connection status;
 		// connecting/disconnecting (which handles API keys) is owner/admin-only.
 		// Keys are verified live, then stored encrypted — never returned to JS.
+		var aiHandler *ai.Handler
 		if enc, err := secrets.NewEncryptor(deps.AISecretsKey); err != nil {
 			logging.Error(context.Background(), err, "AI providers disabled", "ai-providers-disabled")
 		} else {
-			aiHandler := ai.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), enc, ai.NewHTTPTester(), catalog).WithStoreTerms(storeTerms)
+			aiHandler = ai.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), enc, ai.NewHTTPTester(), catalog).WithStoreTerms(storeTerms).WithKeyLimits(keyLimits)
 			if extSvc != nil {
 				aiHandler.WithExtensions(extSvc)
 				// Extensions: listing is manager-level like vendors; installing
@@ -952,6 +991,11 @@ func NewRouter(deps Deps) chi.Router {
 				r.With(auth.RequireRole("owner", "admin")).Get("/{provider}/tokens/{tokenID}/keyless-engines", keyAttach.HandleKeyless)
 				r.With(auth.RequireRole("owner", "admin")).Post("/{provider}/tokens/{tokenID}/attach", keyAttach.HandleAttach)
 				r.With(auth.RequireRole("owner", "admin")).Get("/{provider}/tokens/{tokenID}/engines", keyAttach.HandleUsing)
+				// A language model key's tokens per month and its monthly
+				// limits: owner/admin, the people who hold the bill.
+				r.With(auth.RequireRole("owner", "admin")).Get("/key-usage", aiHandler.HandleListKeyUsage)
+				r.With(auth.RequireRole("owner", "admin")).Get("/{provider}/tokens/{tokenID}/usage", aiHandler.HandleGetKeyUsage)
+				r.With(auth.RequireRole("owner", "admin")).Put("/{provider}/tokens/{tokenID}/limit", aiHandler.HandlePutKeyLimit)
 				// Connections: the endpoint a token points at.
 				// Same gating as tokens — reading is manager-level, writing is
 				// owner/admin.
@@ -1040,10 +1084,17 @@ func NewRouter(deps Deps) chi.Router {
 			logging.Error(context.Background(), err, "built-in chat disabled", "chat-disabled")
 		} else {
 			chatHandler := chat.NewHandler(deps.Queries, chatEnc, mcpServer, deps.Draining, catalog)
+			chatHandler.SetKeyLimits(keyLimits)
 			chatHandler.SetStorage(deps.Storage)
 			chatHandler.SetPlayground(deps.DemoOrg)
 			chatHandler.SetTracker(trackerSvc)
 			chatHandler.SetTrialCredit(deps.TrialCredit)
+			if deps.ChatLLM != nil {
+				chatHandler.SetLLMFactory(deps.ChatLLM)
+			}
+			if aiHandler != nil {
+				aiHandler.WithAssistantCheck(chatHandler.CheckKey)
+			}
 			r.Route("/api/chat", func(r chi.Router) {
 				r.Post("/", chatHandler.HandleSend)
 				// Runs one guarded tool call the user approved on a confirm card.
@@ -1122,7 +1173,7 @@ func NewRouter(deps Deps) chi.Router {
 		if aiEngines == nil && extSvc != nil {
 			aiEngines = extSvc
 		}
-		if _, err := pipelineSvc.ConfigureAI(deps.AISecretsKey, aiEngines, catalog); err != nil {
+		if _, err := pipelineSvc.ConfigureAI(deps.AISecretsKey, aiEngines, catalog, keyLimits); err != nil {
 			logging.Error(context.Background(), err, "AI-as-MT disabled", "ai-as-mt-disabled")
 		}
 		if extSvc != nil {
@@ -2046,7 +2097,7 @@ func NewRouter(deps Deps) chi.Router {
 			r.Put("/api/org/datetime-format", dateTimeFormatHandler.HandleUpdateOrg)
 		})
 
-		// The Get started page: owners, admins and
+		// The Start page: owners, admins and
 		// project managers; the organization's steps are owner/admin.
 		var getStartedStore getstarted.Store
 		if deps.AppStore != nil {

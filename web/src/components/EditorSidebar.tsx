@@ -396,6 +396,7 @@ export default memo(function EditorSidebar({
               <Hint key={ref.refKey} label={`This reference renders segment ${ref.segmentNumber ?? '?'}'s translation — click to go there`}>
                 {/* eslint-disable-next-line no-restricted-syntax -- whole-row navigation target (jumps to the defining segment), not an action button */}
                 <button
+                  data-private="a reference"
                   onClick={() => onJumpToReference?.(ref.refKey)}
                   className="group/ref flex items-center gap-2 w-full text-left text-xs rounded px-1.5 py-1 cursor-pointer hover:bg-primary/10"
                 >

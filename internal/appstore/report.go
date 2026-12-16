@@ -25,7 +25,10 @@ const maxReportExtensions = 1000
 
 // Report builds what this server sends the store, and nothing more: apart
 // from the admin's email no user addresses, no email domains, no names of
-// people or files, no translation content. The usage day is reportDay(now).
+// people or files, no translation content. Each organization whose feature
+// use the server counts (always on a shared server, else while its own Send
+// feature use setting is on) also carries its feature use, first steps and
+// step counts, as counts and days. The usage day is reportDay(now).
 // It lists every organization; fitRequest cuts them to the Store's limits.
 func (s *Service) Report(ctx context.Context, company, adminEmail string, now time.Time) (storeapi.Report, error) {
 	return s.report(ctx, company, adminEmail, now, nil)
@@ -88,6 +91,11 @@ func (s *Service) report(ctx context.Context, company, adminEmail string, now ti
 	if only != nil {
 		own := strconv.FormatInt(*only, 10)
 		orgs = slices.DeleteFunc(orgs, func(o storeapi.ReportOrganization) bool { return o.ID != own })
+	}
+	// Feature use is best effort: without it the report still renews the
+	// key and brings the organizations' state.
+	if err := s.addFeatureUse(ctx, orgs, dayStart); err != nil {
+		logging.Error(ctx, err, "feature use left out of the Store report", "app-store-report-feature-use-failed")
 	}
 	return storeapi.Report{
 		Company: cutText(company, storeapi.MaxReportText), AdminEmail: adminEmail,

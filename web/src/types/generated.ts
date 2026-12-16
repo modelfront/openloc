@@ -41,6 +41,53 @@ export interface SetUserEmailParams {
 }
 
 //////////
+// source: feature_queries.sql.go
+
+export interface ListReportActiveUsersParams {
+  day: unknown /* pgtype.Date */;
+  day_start: string;
+  day_end: string;
+}
+export interface ListReportActiveUsersRow {
+  tenant_id: number /* int64 */;
+  users: number /* int64 */;
+}
+export interface ListReportFeatureUsesParams {
+  day: unknown /* pgtype.Date */;
+  mcp_feature: string;
+  day_start: string;
+  day_end: string;
+}
+export interface ListReportFeatureUsesRow {
+  tenant_id: number /* int64 */;
+  feature: string;
+  uses: number /* int64 */;
+}
+export interface ListReportStepsParams {
+  day: unknown /* pgtype.Date */;
+  providers: string[];
+}
+export interface ListReportStepsRow {
+  tenant_id: number /* int64 */;
+  send: boolean;
+  first_project_at: string;
+  first_file_at: string;
+  first_confirmed_day: unknown /* pgtype.Date */;
+  first_ai_key_at: string;
+  first_invite_at: string;
+  confirmed_total: number /* int64 */;
+  confirmed_day: number /* int64 */;
+  ai_keys_total: number /* int64 */;
+  ai_keys_day: number /* int64 */;
+  invites_total: number /* int64 */;
+  invites_day: number /* int64 */;
+}
+export interface SetFeatureUseSettingParams {
+  tenant_id: number /* int64 */;
+  send: boolean;
+}
+
+//////////
 // source: models.go
 
 export type AnalysisStatus = string;
@@ -187,6 +234,29 @@ export interface AiEngineRow {
   settings: string /* []byte */;
   provider?: string;
 }
+export interface AiKeyLimit {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  tokens_limit?: number /* int64 */;
+  updated_by?: number /* int64 */;
+  updated_at: string;
+}
+export interface AiKeyLimitNotice {
+  token_id: number /* int64 */;
+  month: unknown /* pgtype.Date */;
+  level: number /* int16 */;
+  limit_value: number /* int64 */;
+  sent_at: string;
+  model: string;
+}
+export interface AiKeyModelLimit {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  model: string;
+  tokens_limit?: number /* int64 */;
+  updated_by?: number /* int64 */;
+  updated_at: string;
+}
 export interface AiPrompt {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -244,6 +314,7 @@ export interface AiUsageEvent {
   created_at: string;
   cache_read_tokens: number /* int64 */;
   cache_write_tokens: number /* int64 */;
+  token_id?: number /* int64 */;
 }
 export interface AiVendor {
   id: number /* int64 */;
@@ -341,6 +412,9 @@ export interface AppStoreUsageDaily {
   processed_words: number /* int64 */;
   storage_bytes: number /* int64 */;
   test: boolean;
+  segments_confirmed: number /* int64 */;
+  ai_keys_added: number /* int64 */;
+  invites_sent: number /* int64 */;
 }
 export interface AssigneeDomainLimit {
   tenant_id: number /* int64 */;
@@ -403,6 +477,7 @@ export interface ChatMessage {
   input_tokens: number /* int64 */;
   output_tokens: number /* int64 */;
   created_at: string;
+  error?: string;
 }
 export interface ChatUpload {
   id: string | null;
@@ -581,6 +656,22 @@ export interface ExtensionPolicy {
   updated_by?: number /* int64 */;
   updated_at: string;
 }
+export interface FeatureActiveUser {
+  tenant_id: number /* int64 */;
+  day: unknown /* pgtype.Date */;
+  user_id: number /* int64 */;
+}
+export interface FeatureUseDaily {
+  tenant_id: number /* int64 */;
+  day: unknown /* pgtype.Date */;
+  feature: string;
+  uses: number /* int64 */;
+}
+export interface FeatureUseSetting {
+  tenant_id: number /* int64 */;
+  send: boolean;
+  changed_at: string;
+}
 export interface File {
   id: number /* int64 */;
   project_id: number /* int64 */;
@@ -659,6 +750,7 @@ export interface HostedPapersAcceptance {
   user_id?: number /* int64 */;
   papers: string /* []byte */;
   accepted_at: string;
+  trial_waits: boolean;
 }
 export interface Invite {
   id: number /* int64 */;
@@ -882,9 +974,6 @@ export interface Membership {
   on_hold_until: string;
   status_before_hold?: string;
   status_note?: string;
-}
-export interface MfEngine {
-  engine_id: number /* int64 */;
 }
 export interface MtEngine {
   id: number /* int64 */;
@@ -2067,6 +2156,19 @@ export interface AcquireTMSourceLocksParams {
   target_language: string;
   source_texts: string[];
 }
+export interface AddFeatureActiveUsersParams {
+  tenant_ids: number /* int64 */[];
+  days: unknown /* pgtype.Date */[];
+  user_ids: number /* int64 */[];
+  shared: boolean;
+}
+export interface AddFeatureUsesParams {
+  tenant_ids: number /* int64 */[];
+  days: unknown /* pgtype.Date */[];
+  features: string[];
+  uses: number /* int64 */[];
+  shared: boolean;
+}
 export interface AddSpellcheckDictionaryWordParams {
   tenant_id: number /* int64 */;
   project_id: number /* int64 */;
@@ -2180,6 +2282,13 @@ export interface BulkUpdateTMEntryTextsParams {
 export interface BumpStepRoundParams {
   ai_review_all: boolean;
   id: number /* int64 */;
+}
+export interface ClaimAIKeyLimitNoticeParams {
+  token_id: number /* int64 */;
+  month: unknown /* pgtype.Date */;
+  model: string;
+  level: number /* int16 */;
+  limit_value: number /* int64 */;
 }
 export interface ClaimAttachBatchFileParams {
   id: number /* int64 */;
@@ -2755,6 +2864,7 @@ export interface CreateBellNotificationsParams {
   body_preview: string;
   reference_type: string;
   reference_id: number /* int64 */;
+  link_path?: string;
   user_ids: number /* int64 */[];
 }
 export interface CreateCMSConnectionParams {
@@ -3213,6 +3323,10 @@ export interface DeleteAIConnectionParams {
   id: number /* int64 */;
   vendor_id: number /* int64 */;
 }
+export interface DeleteAIKeyModelLimitsParams {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface DeleteAIPromptParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -3348,6 +3462,10 @@ export interface DeleteVendorTokenParams {
 export interface DemoWorkspacePresentParams {
   tenant_id: number /* int64 */;
   marker_project_name: string;
+}
+export interface DetachDeletedProjectKeyUsageBatchParams {
+  project_id: number /* int64 */;
+  lim: number /* int32 */;
 }
 export interface DisableInactiveVendorMembershipsParams {
   unused_since: string;
@@ -3629,6 +3747,20 @@ export interface GetAIDeploymentRow {
 export interface GetAIEngineParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface GetAIKeyLimitParams {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface GetAIKeyLimitStateParams {
+  from_at: string;
+  to_at: string;
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface GetAIKeyLimitStateRow {
+  tokens_limit?: number /* int64 */;
+  tokens: number /* int64 */;
 }
 export interface GetAIPromptParams {
   id: number /* int64 */;
@@ -4243,6 +4375,7 @@ export interface GetMemberProfileRow {
   work_status: string;
   on_hold_until: string;
   status_note?: string;
+  two_step_enabled: boolean;
 }
 export interface GetMembershipParams {
   user_id: number /* int64 */;
@@ -4741,8 +4874,10 @@ export interface GetTenantProfileRow {
   member_disabled_at: string;
   shared_state?: string;
   shared_reason?: string;
+  shared_since: string;
   shared_access_ends_at: string;
   shared_delete_at: string;
+  usage_counted: boolean;
 }
 export interface GetTenantStatusRow {
   status: string;
@@ -4949,6 +5084,13 @@ export interface InsertAIDeploymentParams {
   base_model: string;
   sort_order: number /* int32 */;
 }
+export interface InsertAIKeyModelLimitsParams {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  updated_by?: number /* int64 */;
+  models: string[];
+  tokens_limits: number /* int64 */[];
+}
 export interface InsertAIUsageEventParams {
   tenant_id: number /* int64 */;
   ai_engine_id?: number /* int64 */;
@@ -4962,6 +5104,7 @@ export interface InsertAIUsageEventParams {
   output_tokens: number /* int64 */;
   cache_read_tokens: number /* int64 */;
   cache_write_tokens: number /* int64 */;
+  token_id?: number /* int64 */;
 }
 export interface InsertAnalysisParams {
   tenant_id: number /* int64 */;
@@ -4984,6 +5127,7 @@ export interface InsertChatMessageParams {
   tool_calls: string /* []byte */;
   input_tokens: number /* int64 */;
   output_tokens: number /* int64 */;
+  error?: string;
 }
 export interface InsertChatUploadParams {
   tenant_id: number /* int64 */;
@@ -5333,6 +5477,43 @@ export interface ListAIEnginesUsingTokenRow {
   id: number /* int64 */;
   name: string;
   purpose: string;
+}
+export interface ListAIKeyModelLimitUsageParams {
+  from_at: string;
+  to_at: string;
+  tenant_id: number /* int64 */;
+  token_id?: number /* int64 */;
+}
+export interface ListAIKeyModelLimitUsageRow {
+  token_id: number /* int64 */;
+  model: string;
+  tokens_limit?: number /* int64 */;
+  tokens: number /* int64 */;
+}
+export interface ListAIKeyUsageParams {
+  from_at: string;
+  to_at: string;
+  tenant_id: number /* int64 */;
+}
+export interface ListAIKeyUsageRow {
+  token_id: number /* int64 */;
+  provider: string;
+  tokens_limit?: number /* int64 */;
+  input_tokens: number /* int64 */;
+  output_tokens: number /* int64 */;
+}
+export interface ListAIKeyUsageByModelParams {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  from_at: string;
+  to_at: string;
+}
+export interface ListAIKeyUsageByModelRow {
+  model: string;
+  purpose: string;
+  input_tokens: number /* int64 */;
+  output_tokens: number /* int64 */;
+  calls: number /* int64 */;
 }
 export interface ListAPITokensByTenantRow {
   id: number /* int64 */;
@@ -6614,6 +6795,7 @@ export interface ListMembersPageRow {
   work_status: string;
   on_hold_until: string;
   status_note?: string;
+  two_step_enabled: boolean;
   total: number /* int64 */;
 }
 export interface ListMembershipsWithTenantRow {
@@ -7464,6 +7646,7 @@ export interface ListTenantsForPlatformRow {
   owner_email?: string;
   owner_name?: string;
   client_org_name?: string;
+  trial_waiting: boolean;
 }
 export interface ListTermBasesRow {
   id: number /* int64 */;
@@ -8499,6 +8682,13 @@ export interface RefreshJobStepAssignmentDeadlinesRow {
 export interface RejectStepAssignmentParams {
   id: number /* int64 */;
   rejection_reason: string;
+}
+export interface ReleaseAIKeyLimitNoticeParams {
+  token_id: number /* int64 */;
+  month: unknown /* pgtype.Date */;
+  model: string;
+  level: number /* int16 */;
+  limit_value: number /* int64 */;
 }
 export interface ReleaseCMSDeliveriesParams {
   tenant_id: number /* int64 */;
@@ -9716,6 +9906,12 @@ export interface UpdateWorkflowNameParams {
   tenant_id: number /* int64 */;
   name: string;
 }
+export interface UpsertAIKeyLimitParams {
+  token_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  tokens_limit?: number /* int64 */;
+  updated_by?: number /* int64 */;
+}
 export interface UpsertAIVendorParams {
   tenant_id: number /* int64 */;
   provider: string;
@@ -9933,6 +10129,10 @@ export interface SetSharedTrialNoticeParams {
   notice: string;
   tenant_id: number /* int64 */;
 }
+export interface SetSignupTrialWaitsParams {
+  waits: boolean;
+  tenant_id: number /* int64 */;
+}
 
 //////////
 // source: signin_queries.sql.go
@@ -9957,6 +10157,10 @@ export interface EnableTOTPParams {
 export interface GetSignInRequirementsParams {
   tenant_id: number /* int64 */;
   user_id: number /* int64 */;
+}
+export interface HasOtherMembershipParams {
+  user_id: number /* int64 */;
+  tenant_id: number /* int64 */;
 }
 export interface InsertRecoveryCodesParams {
   user_id: number /* int64 */;
@@ -10128,8 +10332,10 @@ export interface ListTenantUsageMonthsRow {
   last_day: unknown /* pgtype.Date */;
 }
 export interface RecordAppStoreUsageParams {
+  providers: string[];
   from_at: string;
   to_at: string;
+  shared: boolean;
 }
 export interface SumServerWordsSinceRow {
   new_human_words: number /* int64 */;

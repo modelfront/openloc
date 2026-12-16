@@ -2,11 +2,14 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
+import { formatDate } from '@/lib/datetime-format'
+import { runInBrowserZone } from '@/test/browser-zone'
 
 const getOrgUsage = vi.fn()
+const getMe = vi.fn(() => Promise.resolve({}))
 vi.mock('@/api', async () => {
   const actual = await vi.importActual<typeof import('@/api')>('@/api')
-  return { ...actual, getOrgUsage: () => getOrgUsage() }
+  return { ...actual, getOrgUsage: () => getOrgUsage(), getMe: () => getMe() }
 })
 vi.mock('./OrgPageFrame', () => ({ OrgPageFrame: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
 
@@ -133,6 +136,36 @@ describe('OrgUsagePage', () => {
     })
     renderPage()
     expect(await screen.findByTestId('org-usage-month-note')).toHaveTextContent('new work stops until next month (UTC)')
+  })
+
+  describe('in a browser east of UTC', () => {
+    // UTC+4 all year: a local-time rendering of 23:30 UTC falls on the next day.
+    runInBrowserZone('Asia/Dubai')
+
+    it('names the UTC end of a running trial next to the plan', async () => {
+      const ends = '2026-12-25T23:30:00Z'
+      expect(new Date(ends).getDate()).toBe(26) // the zone took effect
+      getOrgUsage.mockResolvedValue({ plan: 'trial', counted_through: '2026-12-07', months: [] })
+      getMe.mockResolvedValueOnce({ shared_access: { state: 'trial', days_left: 9, access_ends_at: ends } })
+      renderPage()
+      const summary = await screen.findByText(/Plan: Trial, ends on /)
+      expect(summary.textContent).toMatch(new RegExp(`Plan: Trial, ends on ${formatDate(ends, { timeZone: 'UTC' })}$`))
+      expect(summary.textContent!.split('ends on ')[1]).toContain('25')
+    })
+  })
+
+  it('shows the trial plan alone without shared access', async () => {
+    getOrgUsage.mockResolvedValue({ plan: 'trial', counted_through: '2026-12-07', months: [] })
+    renderPage()
+    expect(await screen.findByText(/Plan: Trial$/)).toBeInTheDocument()
+  })
+
+  it('names no end date once the trial ended, though the server keeps it', async () => {
+    getOrgUsage.mockResolvedValue({ plan: 'trial', counted_through: '2026-12-07', months: [] })
+    getMe.mockResolvedValueOnce({ shared_access: { state: 'expired', access_ends_at: '2026-12-25T23:30:00Z' } })
+    renderPage()
+    expect(await screen.findByText(/Plan: Trial$/)).toBeInTheDocument()
+    expect(screen.queryByText(/ends on/)).toBeNull()
   })
 
   it('says when nothing is counted yet', async () => {

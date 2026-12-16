@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { ApiError } from '../api/request'
+import { actionTrail, clearActionTrail, recordTrail } from './action-trail'
 import {
   isQABlockError,
   getQAIssuesFromError,
@@ -168,4 +169,12 @@ describe('formatQAErrorToast (toast text)', () => {
     ])
     expect(text).toBe('Fix QA error before confirming: HARD ERROR')
   })
+})
+
+it('a QA block keeps the segment’s text out of the recent actions', () => {
+  clearActionTrail()
+  const notice = formatQAErrorToast([{ check_type: 'placeables', severity: 'error', message: 'Placeable(s) missing from target: ACME-77' }])
+  expect(notice).toContain('ACME-77')
+  recordTrail({ kind: 'toast', level: 'error', message: notice })
+  expect(actionTrail()).toMatchObject([{ message: 'Fix QA errors before confirming' }])
 })

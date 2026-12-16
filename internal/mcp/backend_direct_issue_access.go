@@ -182,10 +182,14 @@ func nonEmpty(v string) *string {
 
 func issueSummary(v trackerapi.IssueView) IssueSummary {
 	s := IssueSummary{
-		ID: v.ID, Kind: v.Kind, Severity: v.Severity, Priority: v.ReportedPriority, Areas: tracker.ViewAreas(v), Title: v.Title, Status: v.Status,
+		ID: v.ID, Kind: v.Kind, Severity: v.Severity, Areas: tracker.ViewAreas(v), Title: v.Title, Status: v.Status,
 		LastActivityBy: v.LastActivityBy, CreatedAt: timeString(v.CreatedAt), UpdatedAt: timeString(v.UpdatedAt),
 		ResolvedAt: optRFC3339(v.ResolvedAt), ConfirmedAt: optRFC3339(v.ConfirmedAt),
 		ReporterName: v.ReporterName, ReporterEmail: v.ReporterEmail, Path: fmt.Sprintf("/issues/%d", v.ID),
+	}
+	// The tracker answers a question or feedback with an empty priority.
+	if p := v.ReportedPriority; p != nil && *p != "" {
+		s.Priority = p
 	}
 	if v.Assignee != nil {
 		s.Assignee = v.Assignee.Name

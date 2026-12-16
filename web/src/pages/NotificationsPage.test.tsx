@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import NotificationsPage from './NotificationsPage'
 import type { Notification } from '../api'
+import { clickTarget } from '@/lib/action-trail'
 
 vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -58,7 +59,7 @@ describe('NotificationsPage', () => {
         : { data: [notice(41, false), notice(40, true)], cursor: 40, has_more: true })
 
     renderPage()
-    await screen.findByText('Notice 41')
+    expect(clickTarget(await screen.findByText('Notice 41'))).toBe('a notification')
     expect(screen.queryByText('Notice 39')).toBeNull()
 
     await userEvent.click(screen.getByTestId('notifications-load-more'))

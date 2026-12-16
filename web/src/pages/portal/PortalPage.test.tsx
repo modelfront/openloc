@@ -712,6 +712,27 @@ describe('PortalPage', () => {
     expect(await screen.findByTestId('portal-result-download-all')).not.toHaveAttribute('aria-disabled')
   })
 
+  it('keeps Download all disabled while a language of the request failed', async () => {
+    api.getPortalRequest.mockResolvedValue(request({
+      status: 'failed', target_languages: ['de', 'fr'],
+      files: [file(51, 'hello.txt', [{ language: 'de', status: 'done', job_id: 11 }, { language: 'fr', status: 'failed', job_id: 12 }])],
+    }))
+    renderPage('/portal?request=5')
+    expect(await screen.findByTestId('portal-result-download-all')).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('never moves the progress bar back while the request runs', async () => {
+    // The second answer lower, with a second file, as when a file joins the run.
+    const running = (progress: number, names: string[]) => request({ status: 'running', progress,
+      files: names.map((n, i) => file(51 + i, n, [{ language: 'de', status: 'running', job_id: 11 + i }])) })
+    api.getPortalRequest.mockResolvedValueOnce(running(60, ['hello.txt'])).mockResolvedValue(running(30, ['hello.txt', 'added.txt']))
+    renderPage('/portal?request=5')
+    const bar = await screen.findByRole('progressbar', { name: 'Translation progress' })
+    expect(bar).toHaveAttribute('aria-valuenow', '60')
+    await waitFor(() => expect(screen.getByTestId('portal-result-meta')).toHaveTextContent('2 files'), { timeout: 4000 })
+    expect(screen.getByRole('progressbar', { name: 'Translation progress' })).toHaveAttribute('aria-valuenow', '60')
+  }, 10_000)
+
   it('follows each open running request on its own poll', async () => {
     const running = (id: number) => request({ id, name: `f${id}.txt`, status: 'running', progress: 0, files: [file(id * 10, `f${id}.txt`, [{ language: 'de', status: 'running', job_id: 11 }])] })
     api.getPortalRequest.mockImplementation(async (id: number) => running(id))

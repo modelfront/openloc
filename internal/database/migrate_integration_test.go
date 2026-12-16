@@ -153,7 +153,11 @@ func TestIntegrationMigrateEmptyDatabase(t *testing.T) {
 	// -allow-missing`), which the highest recorded version does not reveal.
 	// Each lacking migration is recorded again afterwards.
 	if !t.Run("deep health check fails while a migration is pending", func(t *testing.T) {
-		for _, name := range []string{onDisk[len(onDisk)-1], onDisk[len(onDisk)/2]} {
+		older, newest := onDisk[0], onDisk[len(onDisk)-1]
+		if older == newest {
+			t.Fatalf("only one migration file (%s), need an older and a newest one", newest)
+		}
+		for _, name := range []string{newest, older} {
 			version := migrationVersion(t, name)
 			if _, err := sqlDB.ExecContext(ctx, "DELETE FROM goose_db_version WHERE version_id = $1", version); err != nil {
 				t.Fatalf("unrecord %s: %v", name, err)

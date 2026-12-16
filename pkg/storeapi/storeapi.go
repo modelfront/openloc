@@ -227,6 +227,47 @@ type ReportOrganization struct {
 	// AICreditSpentCents is what the organization has spent of its trial AI
 	// credit so far, in US cents.
 	AICreditSpentCents int64 `json:"ai_credit_spent_cents,omitempty"`
+	// Only for an organization whose feature use the server counts (always
+	// on a shared server; on any other while the organization's setting is
+	// on), for the report's usage day:
+	// FeatureUses is the organization's successful calls per feature name
+	// (a fixed list in the sender; a feature with none is left out), and
+	// ActiveUsers the number of different people who made one. The calls
+	// the sender's web app makes on its own (on load, on a timer) are not
+	// among them. Counts only.
+	FeatureUses map[string]int64 `json:"feature_uses,omitempty"`
+	ActiveUsers int64            `json:"active_users,omitempty"`
+	// FirstSteps comes with FeatureUses: the UTC days of the
+	// organization's first steps that it took.
+	FirstSteps *FirstSteps `json:"first_steps,omitempty"`
+	// StepsLastDay and StepsTotal come with FeatureUses: how many
+	// segments the organization confirmed, AI keys it added and invites it
+	// sent on the usage day and in total. Nil when all three are 0.
+	StepsLastDay *StepCounts `json:"steps_last_day,omitempty"`
+	StepsTotal   *StepCounts `json:"steps_total,omitempty"`
+}
+
+// FirstSteps are UTC days, "YYYY-MM-DD"; a step not taken yet is left out.
+type FirstSteps struct {
+	Project string `json:"project,omitempty"`
+	File    string `json:"file,omitempty"`
+	// ConfirmedSegment is the first day with new human words.
+	ConfirmedSegment string `json:"confirmed_segment,omitempty"`
+	// AIKey is the first key of a language model provider the organization
+	// added.
+	AIKey  string `json:"ai_key,omitempty"`
+	Invite string `json:"invite,omitempty"`
+}
+
+// StepCounts are counts of an organization's steps. ConfirmedSegments are
+// the segments a person confirmed for the first time; AIKeys the keys of a
+// language model provider it added; Invites the invites it sent. They count
+// from the day the sending server started recording them; a key or invite
+// removed after the day it was recorded still counts.
+type StepCounts struct {
+	ConfirmedSegments int64 `json:"confirmed_segments,omitempty"`
+	AIKeys            int64 `json:"ai_keys,omitempty"`
+	Invites           int64 `json:"invites,omitempty"`
 }
 
 // ReportExtension is one installed extension.

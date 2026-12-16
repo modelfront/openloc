@@ -16,7 +16,7 @@ import { queryKeys } from '@/lib/query-keys'
 import { isCustomerRole } from '@/lib/roles'
 import { PersonDialog } from './PeoplePage'
 import { ORG_CUSTOMERS_PATH, orgTeamMemberPath } from '../org-paths'
-import { MemberAccess } from './MemberAccess'
+import { MemberAccess, MemberTwoStep } from './MemberAccess'
 import { MoveToTeamCard } from './MoveToTeamCard'
 import { PortalRightsRows } from './PortalRightsRows'
 import { usePeopleNav } from './people-nav'
@@ -92,6 +92,7 @@ function CustomerEditor({ member, settings }: { member: MemberPageItem; settings
         </div>
         <PortalRightsCard settings={settings} pick={pick} onPick={setPick} />
         <MoveToTeamCard member={member} />
+        <MemberTwoStep member={member} vendor={false} />
         <MemberAccess member={member} vendor={false} />
       </div>
     </PersonDialog>

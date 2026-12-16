@@ -7,15 +7,16 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { X } from 'lucide-react'
 import {
-  ApiError, createIssue, fetchChatScreenshot, type ReportedIssue, type IssueArea, type IssueCheck, type IssueKind, type IssueRecording,
-  type IssuePriority, type IssueSeverity, type TrailEvent,
+  ApiError, createIssue, fetchChatScreenshot, isPlainIssueKind, type ReportedIssue, type IssueArea, type IssueCheck, type IssueKind,
+  type IssueRecording, type IssuePriority, type IssueSeverity, type TrailEvent,
 } from '@/api'
 import { clearHeldRecording, heldRecording } from '@/lib/watch-recording'
 import { actionTrail } from '@/lib/action-trail'
 import { ISSUE_VIA_ASSISTANT, currentIssueContext } from '@/lib/issue-context'
 import {
   DEFAULT_ISSUE_SEVERITY, ISSUE_AREA_LABELS, ISSUE_AREA_OPTIONS, ISSUE_CONTEXT_LABELS, ISSUE_KIND_ICONS, ISSUE_KIND_LABELS,
-  ISSUE_MARKDOWN_HINT, ISSUE_PRIORITY, ISSUE_PRIORITY_OPTIONS, ISSUE_PRIORITY_ORDER, ISSUE_SEVERITY_OPTIONS, ISSUE_SEVERITY_ORDER,
+  ISSUE_KIND_WORDS, ISSUE_MARKDOWN_HINT, ISSUE_PRIORITY, ISSUE_PRIORITY_OPTIONS, ISSUE_PRIORITY_ORDER, ISSUE_SEVERITY_OPTIONS,
+  ISSUE_SEVERITY_ORDER,
 } from '@/lib/issue-labels'
 import { useAppConfig } from '@/pages/docs/DocsHost'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -31,27 +32,28 @@ import { IssueTextField } from './IssueTextField'
 import { IssueTrail } from './IssueTrail'
 
 const AREAS = Object.keys(ISSUE_AREA_LABELS) as [IssueArea, ...IssueArea[]]
+const KINDS = Object.keys(ISSUE_KIND_LABELS) as [IssueKind, ...IssueKind[]]
 
+// What is required follows the kind, so the required checks sit in one place
+// and a submit shows them all at once.
 const schema = z.object({
-  kind: z.enum(['bug', 'enhancement', 'feature_request']),
+  kind: z.enum(KINDS),
   severity: z.enum(ISSUE_SEVERITY_ORDER as [IssueSeverity, ...IssueSeverity[]]),
-  // No default: the reporter always picks one.
-  priority: z.enum(ISSUE_PRIORITY_ORDER as [IssuePriority, ...IssuePriority[]], { error: 'Pick a priority.' }),
+  // No default: the reporter picks one, for every kind that has one.
+  priority: z.enum(ISSUE_PRIORITY_ORDER as [IssuePriority, ...IssuePriority[]]).optional(),
   areas: z.array(z.enum(AREAS)),
-  title: z.string().trim().min(1, 'Add a short title.').max(200, 'Keep the title under 200 characters.'),
-  description: z.string().trim().min(1, 'Describe what happened.').max(10000, 'Keep the description under 10,000 characters.'),
+  title: z.string().trim().max(200, 'Keep the title under 200 characters.'),
+  description: z.string().trim().max(10000, 'Keep the description under 10,000 characters.'),
+}).superRefine((v, ctx) => {
+  if (!isPlainIssueKind(v.kind)) {
+    if (!v.priority) ctx.addIssue({ code: 'custom', path: ['priority'], message: 'Pick a priority.' })
+    if (!v.title) ctx.addIssue({ code: 'custom', path: ['title'], message: 'Add a short title.' })
+  }
+  if (!v.description) ctx.addIssue({ code: 'custom', path: ['description'], message: ISSUE_KIND_WORDS[v.kind].missing })
 })
 type Values = z.infer<typeof schema>
 
-const KIND_OPTIONS = (Object.keys(ISSUE_KIND_LABELS) as IssueKind[])
-  .map(value => ({ value, label: ISSUE_KIND_LABELS[value], icon: ISSUE_KIND_ICONS[value] }))
-
-
-const DESCRIPTION_PLACEHOLDER: Record<IssueKind, string> = {
-  bug: 'What did you do, what did you expect, and what happened instead?',
-  enhancement: 'What works today, and how should it work better?',
-  feature_request: 'What would you like OpenLoc to do, and what would you use it for?',
-}
+const KIND_OPTIONS = KINDS.map(value => ({ value, label: ISSUE_KIND_LABELS[value], icon: ISSUE_KIND_ICONS[value] }))
 
 export interface ReportIssueDefaults {
   kind?: IssueKind
@@ -70,8 +72,9 @@ export interface ReportIssueDefaults {
 
 /**
  * Reports an issue to the support team: a kind (with a severity for a bug), a priority, the
- * areas (none is Other), a title, what happened and any files. The page the user is on, their browser and their role go
- * with it; the dialog shows exactly what.
+ * areas (none is Other), a title, what happened and any files. A question or feedback is the
+ * areas, the text and any files: it has no severity, no priority and no title field. The page
+ * the user is on, their browser and their role go with it; the dialog shows exactly what.
  */
 export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
   open: boolean
@@ -145,17 +148,18 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
   )
 
   const createMut = useMutationWithToast({
-    mutationFn: ({ severity, ...values }: Values) =>
+    mutationFn: ({ severity, title, ...values }: Values) =>
       createIssue({
-        ...values, severity: values.kind === 'bug' ? severity : undefined, context, files,
+        ...values, severity: values.kind === 'bug' ? severity : undefined,
+        title: isPlainIssueKind(values.kind) ? undefined : title, context, files,
         verification: defaults?.verification, trail, recording,
       }),
     // The thanks carries a View action, so it is shown here.
     successMessage: () => null,
-    onSuccess: (issue) => {
+    onSuccess: (issue, values) => {
       if (offeredRecording) clearHeldRecording()
       onCreated?.(issue)
-      toast.success('Thanks, the support team has your report.', {
+      toast.success(ISSUE_KIND_WORDS[values.kind].thanks, {
         action: { label: 'View', onClick: () => navigate(`/issues/${issue.id}`) },
       })
       onClose()
@@ -163,6 +167,8 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
   })
 
   const kind = watch('kind')
+  const plain = isPlainIssueKind(kind)
+  const words = ISSUE_KIND_WORDS[kind]
   const priority = watch('priority')
   const chatAvailable = useChatAvailable()
   // The assistant asks for what it needs, fills in the report and shows it for
@@ -214,17 +220,19 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
                 />
               </FormField>
             )}
-            <FormField label="Priority" error={errors.priority?.message} required
-              description={priority ? ISSUE_PRIORITY[priority].caption : undefined}>
-              <Controller
-                control={control}
-                name="priority"
-                render={({ field }) => (
-                  <ChoiceToggle value={field.value ?? null} onChange={field.onChange} options={ISSUE_PRIORITY_OPTIONS}
-                    aria-label="Priority" data-testid="report-issue-priority" size="sm" />
-                )}
-              />
-            </FormField>
+            {!plain && (
+              <FormField label="Priority" error={errors.priority?.message} required
+                description={priority ? ISSUE_PRIORITY[priority].caption : undefined}>
+                <Controller
+                  control={control}
+                  name="priority"
+                  render={({ field }) => (
+                    <ChoiceToggle value={field.value ?? null} onChange={field.onChange} options={ISSUE_PRIORITY_OPTIONS}
+                      aria-label="Priority" data-testid="report-issue-priority" size="sm" />
+                  )}
+                />
+              </FormField>
+            )}
             <FormField label="Area">
               <Controller
                 control={control}
@@ -236,10 +244,12 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
               />
             </FormField>
           </div>
-          <FormField label="Title" error={errors.title?.message} required>
-            <Input {...register('title')} placeholder="In a few words" data-testid="report-issue-title" />
-          </FormField>
-          <FormField label="What happened?" error={errors.description?.message} required>
+          {!plain && (
+            <FormField label="Title" error={errors.title?.message} required>
+              <Input {...register('title')} placeholder="In a few words" data-testid="report-issue-title" />
+            </FormField>
+          )}
+          <FormField label={words.label} error={errors.description?.message} required>
             <Controller
               control={control}
               name="description"
@@ -253,7 +263,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
                   onFilesChange={setFiles}
                   disabled={createMut.isPending}
                   rows={5}
-                  placeholder={DESCRIPTION_PLACEHOLDER[kind]}
+                  placeholder={words.placeholder}
                   data-testid="report-issue-description"
                   filesTestId="report-issue-files"
                   hint={`${ISSUE_MARKDOWN_HINT} Screenshots, logs, the file you were working on: up to 10 files of 25 MB. Paste or drop a screenshot where it belongs in the text.`}
@@ -290,7 +300,7 @@ export function ReportIssueDialog({ open, onClose, defaults, onCreated }: {
           <Button variant="outline" onClick={onClose} disabled={createMut.isPending}>Cancel</Button>
           <Button type="submit" form="report-issue-form" loading={createMut.isPending} disabled={pending > 0}
             disabledReason={pending > 0 ? 'Adding the screenshots from the chat.' : undefined} data-testid="report-issue-submit">
-            Send report
+            {words.send}
           </Button>
         </DialogFooter>
       </DialogContent>

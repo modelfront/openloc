@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -9,9 +9,15 @@ import { TEST_PAPERS } from '../test/fixtures/papers'
 const getMe = vi.fn()
 const getStoreTermsStatus = vi.fn()
 const startWaitingTrial = vi.fn()
+const startSignupTrial = vi.fn()
+// A server we host has a region; a customer's own server has none. `load`
+// replaces the answer, to hold it back or make it fail.
+const hosting: { region: string | undefined; load?: () => Promise<unknown> } = { region: 'eu' }
+const authConfig = () => ({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false, hosting_region: hosting.region })
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
-  return { ...actual, getMe: () => getMe(), getStoreTermsStatus: () => getStoreTermsStatus(), startWaitingTrial: () => startWaitingTrial() }
+  return { ...actual, getMe: () => getMe(), getStoreTermsStatus: () => getStoreTermsStatus(), startWaitingTrial: () => startWaitingTrial(), startSignupTrial: () => startSignupTrial(),
+    getAuthConfig: () => (hosting.load ? hosting.load() : Promise.resolve(authConfig())) }
 })
 
 import StartTrial, { StartTrialRedirect } from './StartTrial'
@@ -30,7 +36,7 @@ function renderAt(ui: React.ReactNode) {
       <MemoryRouter initialEntries={['/projects']}>
         {ui}
         <Routes>
-          <Route path="/start-trial" element={<p>start page</p>} />
+          <Route path="/free-trial" element={<p>start page</p>} />
           <Route path="/store-terms" element={<p>accept page</p>} />
           <Route path="/" element={<p>app home</p>} />
           <Route path="*" element={null} />
@@ -45,7 +51,10 @@ describe('StartTrial', () => {
   beforeEach(() => {
     assign.mockReset()
     startWaitingTrial.mockReset()
+    startSignupTrial.mockReset()
     sessionStorage.clear()
+    hosting.region = 'eu'
+    hosting.load = undefined
     vi.stubGlobal('location', { ...window.location, assign })
   })
 
@@ -56,8 +65,13 @@ describe('StartTrial', () => {
     const user = userEvent.setup()
     renderAt(<StartTrial />)
 
-    expect(await screen.findByRole('heading', { name: 'Your trial' })).toBeInTheDocument()
-    expect(screen.getByText(/The trial lasts 14 days/)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Try OpenLoc free and easy' })).toBeInTheDocument()
+    expect(screen.getByText('Start your 14-day free trial with managed hosting')).toBeInTheDocument()
+    const perks = screen.getByTestId('trial-perks')
+    expect(perks).toHaveTextContent('Fully featuredAdd your team, vendors, AI, integrations and more')
+    expect(perks).toHaveTextContent('Data privacySOC 2 certified private cloud in the EU, your AI only, deleted after 30 days')
+    expect(perks).toHaveTextContent(/Data privacy.*No credit card$/)
+    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('You’re on EU hosting. Your data is stored in the EU.')
     expect(screen.queryByTestId('store-terms-accept')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Start trial' }))
     expect(await screen.findByText('The Store could not be reached to start your trial. Try again in a minute.')).toBeInTheDocument()
@@ -66,6 +80,83 @@ describe('StartTrial', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }))
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
     expect(startWaitingTrial).toHaveBeenCalledTimes(2)
+  })
+
+  it('on a customer\'s own server the trial is for commercial use, on their infra', async () => {
+    hosting.region = undefined
+    getMe.mockResolvedValue(me('owner'))
+    getStoreTermsStatus.mockResolvedValue(waiting)
+    renderAt(<StartTrial />)
+
+    expect(await screen.findByText('Start your 14-day free trial for commercial use as a translation vendor')).toBeInTheDocument()
+    const perks = screen.getByTestId('trial-perks')
+    expect(perks).toHaveTextContent('Data privacyYour infra, your AI only')
+    expect(perks).not.toHaveTextContent(/SOC 2|deleted/)
+  })
+
+  it('on a server we host, says nothing about the hosting until the server settings are in', async () => {
+    getMe.mockResolvedValue(me('owner', { org_pending: true, tenant_status: 'pending', trial_waiting: true }))
+    let answer: (value: unknown) => void = () => {}
+    hosting.load = () => new Promise(resolve => { answer = resolve })
+    renderAt(<StartTrial />)
+
+    await vi.waitFor(() => expect(getMe).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByText(/commercial use|Your infra/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start trial' })).toBeNull()
+
+    await act(async () => { answer(authConfig()) })
+    expect(await screen.findByText('Start your 14-day free trial with managed hosting')).toBeInTheDocument()
+    expect(screen.queryByText(/commercial use|Your infra/)).toBeNull()
+  })
+
+  it('when the server settings fail to load, offers to retry instead of guessing how the trial is hosted', async () => {
+    getMe.mockResolvedValue(me('owner', { org_pending: true, tenant_status: 'pending', trial_waiting: true }))
+    hosting.load = () => Promise.reject(new Error('offline'))
+    renderAt(<StartTrial />)
+
+    expect(await screen.findByText(/Couldn't load the your trial: offline/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByText(/commercial use|Your infra/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start trial' })).toBeNull()
+  })
+
+  it('the owner of a new organization starts its trial with one click; a failed start offers only to try again', async () => {
+    getStoreTermsStatus.mockReset()
+    getMe.mockResolvedValue(me('owner', { org_pending: true, tenant_status: 'pending', trial_waiting: true }))
+    startSignupTrial.mockRejectedValueOnce(down()).mockResolvedValue({ status: 'approved', trial_refused: '' })
+    const user = userEvent.setup()
+    renderAt(<StartTrial />)
+
+    const start = await screen.findByRole('button', { name: 'Start trial' })
+    expect(screen.getByRole('heading', { name: 'Try OpenLoc free and easy' })).toBeInTheDocument()
+    expect(startSignupTrial).not.toHaveBeenCalled()
+    await user.click(start)
+    const again = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.queryByRole('button', { name: 'Continue to OpenLoc' })).toBeNull()
+    expect(assign).not.toHaveBeenCalled()
+    await user.click(again)
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
+    expect(startWaitingTrial).not.toHaveBeenCalled()
+    // The server refuses this call to an organization that is not approved.
+    expect(getStoreTermsStatus).not.toHaveBeenCalled()
+  })
+
+  it('a new organization whose trial started in another tab goes on', async () => {
+    getMe.mockResolvedValue(me('owner', { org_pending: true, tenant_status: 'pending', trial_waiting: true }))
+    startSignupTrial.mockRejectedValue(new ApiError(409, 'This organization has no trial to start.'))
+    renderAt(<StartTrial />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Start trial' }))
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
+  })
+
+  it('the owner of a new organization whose trial was refused goes to the page that says why', async () => {
+    getStoreTermsStatus.mockReset()
+    getStoreTermsStatus.mockRejectedValue(new ApiError(403, 'Your organization is waiting for approval.'))
+    getMe.mockResolvedValue(me('owner', { org_pending: true, tenant_status: 'pending' }))
+    renderAt(<StartTrial />)
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
+    expect(getStoreTermsStatus).not.toHaveBeenCalled()
   })
 
   it('an owner whose organization has not accepted is sent to tick first, on a shared server too', async () => {

@@ -36,7 +36,10 @@ import { useClipped } from '@/components/ui/truncated-text'
 // A bare model id, not JSON.
 const MODEL_STORAGE_KEY = 'openloc-chat-model'
 
-/** The chat model the user picked last, remembered per browser; '' when none. */
+// Must equal chat.CreditModelID (internal/chat/trial_credit.go).
+const TRIAL_CREDIT_MODEL = 'trial-ai-credit'
+
+/** The chat model the user picked last, remembered per browser; '' is the default. */
 export function useStoredModel() {
   return useStoredState(MODEL_STORAGE_KEY, stored => stored ?? '', { raw: true })
 }
@@ -97,16 +100,19 @@ export function ModelPicker({ model, onSelect, disabled, onAddKey }: ModelPicker
 
   // If the stored selection is no longer selectable (key revoked, model
   // retired from the registry), snap back to the default rather than sending
-  // a doomed model with every message.
+  // a doomed model with every message. The default is no choice: remembered by
+  // its id, the trial AI credit's model would stay picked once a key is added.
+  // Beside an own key only a click moves the chat to the credit, also while
+  // the key lists no models: the credit sends the chat to another provider.
   useEffect(() => {
     if (!models) return
     const current = models.find(m => m.id === model)
     if (current?.selectable) return
-    const fallback = models.find(m => m.default && m.selectable) ?? models.find(m => m.selectable)
-    if (fallback && fallback.id !== model) onSelect(fallback.id)
+    const pick = models.some(m => m.default && m.selectable) ? '' : models.find(m => m.selectable && m.id !== TRIAL_CREDIT_MODEL)?.id
+    if (pick !== undefined && pick !== model) onSelect(pick)
   }, [models, model, onSelect])
 
-  const current = models?.find(m => m.id === model)
+  const current = models?.find(m => m.id === model) ?? models?.find(m => m.default)
   const anySelectable = models?.some(m => m.selectable) ?? false
   const { data: status } = useAssistantStatus()
   const ready = status?.assistant_ready
@@ -170,7 +176,7 @@ export function ModelPicker({ model, onSelect, disabled, onAddKey }: ModelPicker
           >
             <ProviderLogo provider={m.provider} muted={!m.selectable} className="h-4 w-4 shrink-0" />
             <span className="flex-1 truncate">{m.label}</span>
-            {m.id === model && <span className="text-[10px] text-primary">current</span>}
+            {m.id === current?.id && <span className="text-[10px] text-primary">current</span>}
             {!m.selectable && (
               <span className="text-[10px] text-gray-400">
                 {m.connected ? 'soon' : 'no key'}

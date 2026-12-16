@@ -39,7 +39,7 @@ func TestOpenAIStream_AzureErrorsNameAzure(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Provider != ai.ProviderAzure || pe.Kind != ai.ProviderErrAuth {
 		t.Fatalf("err = %v, want an Azure auth ProviderError", err)
 	}
-	if msg := userFacingLLMError(err); msg != "Your Microsoft Azure assistant key was rejected — replace it under Integrations → Microsoft Azure · Assistant." {
+	if msg := userFacingLLMError(err); msg != "Your Microsoft Azure assistant key was rejected — remove it and add a new one under Integrations → Microsoft Azure · Assistant." {
 		t.Errorf("user message = %q", msg)
 	}
 }

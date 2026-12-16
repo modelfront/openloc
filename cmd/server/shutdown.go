@@ -15,6 +15,7 @@ const shutdownBudget = 27 * time.Second
 const (
 	asynqShutdownTimeout  = 8 * time.Second
 	llmDebugFlushTimeout  = 10 * time.Second
+	featureUseFlushLimit  = 2 * time.Second
 	shutdownGrace         = 15 * time.Second
 	notifBrokerCloseGrace = 2 * time.Second
 	// reportFlushReserve is kept for sending the error reports.
@@ -26,16 +27,17 @@ const (
 
 // shutdownLimits are the budget and each step's own limit.
 type shutdownLimits struct {
-	budget, workers, llmDebugFlush, httpGrace, brokerClose, reportFlush time.Duration
+	budget, workers, llmDebugFlush, httpGrace, featureUseFlush, brokerClose, reportFlush time.Duration
 }
 
 var serverShutdownLimits = shutdownLimits{
-	budget:        shutdownBudget,
-	workers:       asynqShutdownTimeout + workerRequeueMargin,
-	llmDebugFlush: llmDebugFlushTimeout,
-	httpGrace:     shutdownGrace,
-	brokerClose:   notifBrokerCloseGrace,
-	reportFlush:   reportFlushReserve,
+	budget:          shutdownBudget,
+	workers:         asynqShutdownTimeout + workerRequeueMargin,
+	llmDebugFlush:   llmDebugFlushTimeout,
+	httpGrace:       shutdownGrace,
+	featureUseFlush: featureUseFlushLimit,
+	brokerClose:     notifBrokerCloseGrace,
+	reportFlush:     reportFlushReserve,
 }
 
 // shutdownSteps are what the server does once it is told to stop, in order.
@@ -47,22 +49,25 @@ type shutdownSteps struct {
 	// flushLLMDebug is nil when the LLM debug log is not persisted.
 	flushLLMDebug func(ctx context.Context)
 	// drainHTTP returns an error when requests outlast ctx.
-	drainHTTP    func(ctx context.Context) error
-	closeBroker  func(ctx context.Context)
-	flushReports func()
-	closePool    func()
+	drainHTTP func(ctx context.Context) error
+	// flushFeatureUse writes the feature use counted since the last flush;
+	// nil reserves no time for it.
+	flushFeatureUse func(ctx context.Context)
+	closeBroker     func(ctx context.Context)
+	flushReports    func()
+	closePool       func()
 }
 
 // shutdown runs the steps within l.budget and returns the HTTP drain's
 // error. The worker drain, the LLM debug flush and the HTTP drain each end at
-// their own limit or when only the broker's close and the reports are left of
-// the budget, whichever comes first, so a slow step shortens the next instead
-// of pushing the exit past SIGKILL. The reports go out before the pool closes:
-// closing waits for every borrowed connection, and a handler still wedged
-// after the drain may never give its back. The reports and the close share
-// what is left of the budget. A step that outlasts its limit keeps running in
-// the background until the process exits; asynq re-runs a task it gave up
-// on.
+// their own limit or when only the feature use flush (when there is one), the
+// broker's close and the reports are left of the budget, whichever comes
+// first, so a slow step shortens the next instead of pushing the exit past
+// SIGKILL. The reports go out before the pool closes: closing waits for every
+// borrowed connection, and a handler still wedged after the drain may never
+// give its back. The reports and the close share what is left of the budget.
+// A step that outlasts its limit keeps running in the background until the
+// process exits; asynq re-runs a task it gave up on.
 func shutdown(l shutdownLimits, s shutdownSteps) error {
 	return shutdownBy(time.Now().Add(l.budget), l, s)
 }
@@ -70,7 +75,11 @@ func shutdown(l shutdownLimits, s shutdownSteps) error {
 // shutdownBy is shutdown with its budget ending at end.
 func shutdownBy(end time.Time, l shutdownLimits, s shutdownSteps) error {
 	brokerBy := end.Add(-l.reportFlush)
-	drainBy := brokerBy.Add(-l.brokerClose)
+	flushBy := brokerBy.Add(-l.brokerClose)
+	drainBy := flushBy
+	if s.flushFeatureUse != nil {
+		drainBy = flushBy.Add(-l.featureUseFlush)
+	}
 
 	ctx, cancel := stepContext(drainBy, l.workers)
 	runUntil(ctx, s.stopWorkers)
@@ -83,6 +92,11 @@ func shutdownBy(end time.Time, l shutdownLimits, s shutdownSteps) error {
 	ctx, cancel = stepContext(drainBy, l.httpGrace)
 	httpErr := s.drainHTTP(ctx)
 	cancel()
+	if s.flushFeatureUse != nil {
+		ctx, cancel := stepContext(flushBy, l.featureUseFlush)
+		s.flushFeatureUse(ctx)
+		cancel()
+	}
 	ctx, cancel = stepContext(brokerBy, l.brokerClose)
 	s.closeBroker(ctx)
 	cancel()

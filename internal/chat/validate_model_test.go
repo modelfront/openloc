@@ -24,3 +24,17 @@ func TestValidateModel_AzureLookupFailureIsAnError(t *testing.T) {
 		t.Fatal("a failed deployment lookup must be returned as an error")
 	}
 }
+
+// A key's usage and its list of models name a model without the chat's
+// azure: or langdock: prefix.
+func TestKeyModel(t *testing.T) {
+	for in, want := range map[string]string{
+		"azure:prod-gpt5":            "prod-gpt5",
+		"langdock:claude-sonnet-4-5": "claude-sonnet-4-5",
+		"claude-opus-5-5":            "claude-opus-5-5",
+	} {
+		if got := keyModel(in); got != want {
+			t.Errorf("keyModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

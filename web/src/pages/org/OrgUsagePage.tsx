@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
 import { BarChart3 } from 'lucide-react'
-import { getOrgUsage, type OrgUsage, type OrgUsageMonth } from '@/api'
+import { getMe, getOrgUsage, type OrgUsage, type OrgUsageMonth } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { formatDate, formatMonth } from '@/lib/datetime-format'
 import { formatFileSize } from '@/lib/file-size'
@@ -100,8 +100,11 @@ function PlanLimits({ usage }: { usage: OrgUsage }) {
  */
 export default function OrgUsagePage() {
   const { data, isLoading, error, refetch } = useQuery({ queryKey: queryKeys.orgUsage, queryFn: getOrgUsage })
+  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
+  const access = me?.shared_access
+  const trialEnds = access?.state === 'trial' && access.access_ends_at ? `, ends on ${formatDate(access.access_ends_at, { timeZone: 'UTC' })}` : ''
   const summary = data?.counted_through
-    ? `Counted through ${formatDate(data.counted_through, { timeZone: 'UTC' })}${data.plan ? ` · Plan: ${storePlanLabel(data.plan)}` : ''}`
+    ? `Counted through ${formatDate(data.counted_through, { timeZone: 'UTC' })}${data.plan ? ` · Plan: ${storePlanLabel(data.plan)}${trialEnds}` : ''}`
     : undefined
   return (
     <OrgPageFrame>

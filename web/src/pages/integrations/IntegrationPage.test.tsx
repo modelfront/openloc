@@ -12,11 +12,14 @@ vi.mock('@/api', async () => {
     ...actual, getMe: vi.fn(), listConnectors: vi.fn(), listConnections: vi.fn(), listAIVendors: vi.fn(),
     listMTEngineCatalog: vi.fn(), listPreinstalledIntegrations: vi.fn(async () => []), getAppStoreCatalog: vi.fn(), installStoreApp: vi.fn(), deleteExtension: vi.fn(),
     createAIConnection: vi.fn(), updateAIConnection: vi.fn(), uploadExtension: vi.fn(),
-    createVendorToken: vi.fn(), updateVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
+    createVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
     listEnginesUsingKey: vi.fn(), listKeylessEngines: vi.fn(), attachKeyToEngines: vi.fn(),
   }
 })
 
+vi.mock('@/api/trial-ai-credit', async importOriginal => ({ ...(await importOriginal<object>()), getTrialAICredit: vi.fn(async () => ({ offered: false, on: false, limit_cents: 0, spent_cents: 0 })) }))
+
+import { getTrialAICredit } from '@/api/trial-ai-credit'
 import {
   deleteExtension, getAppStoreCatalog, getMe, installStoreApp, listAIVendors, listConnections, listConnectors,
   listMTEngineCatalog, listPreinstalledIntegrations,
@@ -229,7 +232,7 @@ describe('IntegrationPage — keys', () => {
   })
 
   it('marks a key the provider rejected, with the reason, and turns the status red', async () => {
-    const reason = 'The provider rejected this key (error 401). Check the key, or replace it.'
+    const reason = 'The provider rejected this key (error 401). Check the key, or remove it and add a new one.'
     const rejected: AIVendorStatus = {
       ...CLAUDE, tokens: CLAUDE.tokens.map(t => t.id === 1 ? { ...t, rejected_at: '2026-11-25T10:00:00Z', rejected_reason: reason } : t),
     }
@@ -259,6 +262,18 @@ describe('IntegrationPage — keys', () => {
     expect(within(await summary()).getByTestId('integration-status')).toHaveTextContent('No keys')
     expect(within(actions()).getByTestId('integration-added')).toHaveTextContent('Added')
     expect(screen.queryByTestId('integration-add')).not.toBeInTheDocument()
+  })
+
+  it('keeps the trial AI credit on every Assistant page, with or without a key, and on no engine page', async () => {
+    for (const id of ['claude-assistant', 'gemini-assistant']) {
+      vi.mocked(getTrialAICredit).mockResolvedValueOnce({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+      setup(id, { vendors: [CLAUDE] })
+      expect(await screen.findByTestId('trial-ai-credit-left')).toHaveTextContent('US$10 of US$10 left')
+      cleanup()
+    }
+    setup('claude', { vendors: [CLAUDE] })
+    await screen.findByTestId('integration-keys')
+    expect(getTrialAICredit).toHaveBeenCalledTimes(2)
   })
 
   it('holds the keys of an added QE/APE integration', async () => {

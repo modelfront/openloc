@@ -342,8 +342,8 @@ SELECT count(*)::int AS written FROM upserted;
 --
 -- Plain equality on SPLIT_PART rather than `col = $n OR SPLIT_PART(...)`: the
 -- OR form can't use a btree index, and idx_tm_exact_match_base exists purely to
--- keep this lookup off a sequential scan (see migration 017 — unindexed exact
--- lookups took 6+ minutes on 12K segments). The OR was also redundant, since an
+-- keep this lookup off a sequential scan (unindexed exact lookups take
+-- minutes on 12K segments). The OR was also redundant, since an
 -- exact match implies a base match.
 SELECT * FROM translation_memory
 WHERE tm_id = @tm_id
@@ -670,7 +670,7 @@ RETURNING *;
 -- name: InsertTMHistory :exec
 -- Append a snapshot of the entry's fields BEFORE a change. Called in the
 -- same transaction as UpdateTMEntry so the history row + the update either
--- both land or neither does. See migration 022 for the rationale.
+-- both land or neither does.
 INSERT INTO translation_memory_history (
   entry_id, source_text, target_text, source_rich_text, target_rich_text,
   changed_by_user_id, change_reason

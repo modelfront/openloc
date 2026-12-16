@@ -215,7 +215,7 @@ func TestIntegrationChatIssueReportedFromTheForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("sent it as issue #%d", mine.ID)
+	want := fmt.Sprintf("sent the report as issue #%d", mine.ID)
 	if last := msgs[len(msgs)-1]; last.Role != "assistant" || !strings.Contains(last.Content, want) {
 		t.Errorf("last message = %+v, want it to contain %q", last, want)
 	}
@@ -243,7 +243,7 @@ func TestIntegrationChatIssueReportedOncePerIssue(t *testing.T) {
 		}
 		n := 0
 		for _, m := range msgs {
-			if strings.Contains(m.Content, fmt.Sprintf("sent it as issue #%d ", issue)) {
+			if strings.Contains(m.Content, fmt.Sprintf("sent the report as issue #%d ", issue)) {
 				n++
 			}
 		}

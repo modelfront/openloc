@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"openloc/internal/auth"
+	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/extension"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
@@ -126,15 +127,25 @@ func (h *Handler) displayName(r *http.Request, provider string) string {
 
 // testKey checks a key live: an AI vendor through its integration's
 // check_key, an MT vendor through the tester, an extension through its
-// check_key, with the license key when it has one.
-func (h *Handler) testKey(r *http.Request, provider, apiKey, licenseKey, baseURL string) error {
+// check_key, with the license key when it has one. An assistant key must then
+// also get an answer from one of its models.
+func (h *Handler) testKey(r *http.Request, provider, purpose, apiKey, licenseKey string, conn db.GetAIConnectionRow) error {
 	tenantID := auth.TenantIDFromContext(r.Context())
+	baseURL := conn.BaseUrl
 	if _, ok := extension.IDFromProvider(provider); ok && h.ext != nil {
 		return h.ext.CheckKey(r.Context(), tenantID, provider,
 			extension.Secrets{Token: apiKey, LicenseKey: licenseKey}, baseURL)
 	}
 	if IsLLMProvider(provider) {
-		return h.catalog.CheckKey(r.Context(), tenantID, provider, apiKey, baseURL)
+		if err := h.catalog.CheckKey(r.Context(), tenantID, provider, apiKey, baseURL); err != nil {
+			return err
+		}
+		if purpose != PurposeAssistant || h.checkAssistant == nil {
+			return nil
+		}
+		return h.checkAssistant(r.Context(), AssistantKey{
+			TenantID: tenantID, Provider: provider, APIKey: apiKey, BaseURL: baseURL, ConnectionID: conn.ID,
+		})
 	}
 	return h.tester.Test(r.Context(), provider, apiKey, baseURL)
 }

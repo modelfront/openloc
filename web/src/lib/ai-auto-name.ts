@@ -39,11 +39,11 @@ export function providerWithModel(vendor: string, model: string): string {
 /**
  * `base`, or `base 2` / `base 3` / … if taken.
  *
- * Legibility, not correctness: migration 083 deliberately dropped
- * UNIQUE(tenant_id, name) on both `ai_providers` and `ai_engines`, so duplicates
- * save fine. But a derived name repeating is the normal case here (two models on
- * one token, two systems on one provider), and two identically-named rows in a
- * list are a puzzle the user has to solve by reading the chips.
+ * Legibility, not correctness: neither `ai_providers` nor `ai_engines` has a
+ * UNIQUE(tenant_id, name), on purpose, so duplicates save fine. But a derived
+ * name repeating is the normal case here (two models on one token, two systems
+ * on one provider), and two identically-named rows in a list are a puzzle the
+ * user has to solve by reading the chips.
  *
  * Counting starts at 2 because the unsuffixed name is the first one.
  */

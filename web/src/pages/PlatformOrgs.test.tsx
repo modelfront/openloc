@@ -68,7 +68,7 @@ describe('PlatformOrgs Log in as', () => {
 
   beforeEach(() => {
     vi.mocked(listPlatformOrgMembers).mockResolvedValue([
-      { id: 2, name: 'Lin Guist', email: 'lin@example.com', role: 'linguist', disabled: false },
+      { id: 2, name: 'Lin Guist', email: 'lin@example.com', role: 'linguist', disabled: false, two_step_enabled: false },
     ])
   })
 
@@ -78,6 +78,16 @@ describe('PlatformOrgs Log in as', () => {
     renderPage()
     await screen.findByText('Pending Org')
     expect(screen.getAllByRole('button', { name: 'Log in as' })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+  })
+
+  it('marks an org whose owner has not started its trial, instead of pending, with Reject but no Approve', async () => {
+    vi.mocked(listPlatformOrgs).mockResolvedValue([{ ...pending, trial_waiting: true }])
+    renderPage()
+    expect(await screen.findByText('Trial not started')).toBeInTheDocument()
+    expect(screen.queryByText('pending')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
   })
 
   it('lists Yourself in another org but only the members in your own', async () => {

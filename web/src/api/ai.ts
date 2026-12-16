@@ -47,7 +47,7 @@ export type AIKeyPurpose = 'engine' | 'assistant';
 export interface AIVendorToken {
   id: number;
   name: string;
-  key_last4: string; // non-secret hint (last 4 chars) shown in the edit UI
+  key_last4: string; // non-secret hint: the last 4 characters of the key
   /** The connection this key authenticates. */
   connection_id: number;
   /** Read-only echo of the connection's endpoint; edit it on the connection. */
@@ -212,13 +212,6 @@ export const createVendorToken = (provider: AIProviderId, input: VendorTokenInpu
     body: JSON.stringify(input),
   }).then(r => r.data);
 
-// Edit a token. A blank api_key keeps the stored key (renames only).
-export const updateVendorToken = (provider: AIProviderId, id: number, input: VendorTokenInput) =>
-  request<{ data: AIVendorToken }>(`/ai/vendors/${provider}/tokens/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(input),
-  }).then(r => r.data);
-
 export const deleteVendorToken = (provider: AIProviderId, id: number) =>
   request<void>(`/ai/vendors/${provider}/tokens/${id}`, { method: 'DELETE' });
 
@@ -247,6 +240,64 @@ export const attachKeyToEngines = (provider: AIProviderId, tokenId: number, ids:
 // Engines that stop working if the key is deleted.
 export const listEnginesUsingKey = (provider: AIProviderId, tokenId: number) =>
   request<{ data: KeyEngine[] }>(`/ai/vendors/${provider}/tokens/${tokenId}/engines`).then(r => r.data);
+
+// ─── Key token limits (owner/admin) ───
+//
+// A language model key's tokens per UTC month against its monthly limit,
+// which caps input and output tokens together; a null limit is none.
+
+/** A model a key may call, with its monthly limit (null for none) and its tokens this month. */
+export interface AIKeyModelLimit {
+  model: string;
+  tokens_limit: number | null;
+  tokens: number;
+}
+
+/**
+ * A key's tokens this month against its limits, input and output together:
+ * its one limit over every model (`tokens_limit`, null for none), or the
+ * models it may call, each with or without a limit (`model_limits`); it
+ * calls no other model. A key has one kind or the other.
+ */
+export interface AIKeyUsage {
+  token_id: number;
+  input_tokens: number;
+  output_tokens: number;
+  tokens_limit: number | null;
+  model_limits: AIKeyModelLimit[];
+}
+
+/** A limit change: the key's one limit, or the models it may call with their limits. Saving one kind clears the other. */
+export type AIKeyLimitInput =
+  | { tokens_limit: number | null }
+  | { model_limits: { model: string; tokens_limit: number | null }[] };
+
+/** One model's tokens in a month, for one use: 'mt', 'qe_ape' or 'assistant'. */
+export interface AIKeyModelUsage {
+  model: string;
+  purpose: string;
+  input_tokens: number;
+  output_tokens: number;
+  calls: number;
+}
+
+export interface AIKeyMonthUsage extends AIKeyUsage {
+  /** "YYYY-MM" */
+  month: string;
+  models: AIKeyModelUsage[];
+}
+
+// Every language model key of the organization, this month.
+export const listAIKeyUsage = () =>
+  request<{ data: AIKeyUsage[] }>('/ai/vendors/key-usage').then(r => r.data);
+
+export const getAIKeyUsage = (provider: AIProviderId, tokenId: number, month: string) =>
+  request<{ data: AIKeyMonthUsage }>(`/ai/vendors/${provider}/tokens/${tokenId}/usage?month=${encodeURIComponent(month)}`).then(r => r.data);
+
+export const setAIKeyLimit = (provider: AIProviderId, tokenId: number, input: AIKeyLimitInput) =>
+  request<void>(`/ai/vendors/${provider}/tokens/${tokenId}/limit`, {
+    method: 'PUT', body: JSON.stringify(input),
+  });
 
 // ─── Model settings ───
 //

@@ -204,6 +204,9 @@ func (p *Purger) purgeLocked(ctx context.Context, conn *pgxpool.Conn, lq *db.Que
 		{"files", func(ctx context.Context, q db.Querier) (int64, error) {
 			return q.PurgeDeletedProjectFileBatch(ctx, db.PurgeDeletedProjectFileBatchParams{ProjectID: projectID, Lim: fileBatch})
 		}},
+		{"AI key usage", func(ctx context.Context, q db.Querier) (int64, error) {
+			return q.DetachDeletedProjectKeyUsageBatch(ctx, db.DetachDeletedProjectKeyUsageBatchParams{ProjectID: projectID, Lim: rowBatch})
+		}},
 		{"AI usage events", func(ctx context.Context, q db.Querier) (int64, error) {
 			return q.PurgeDeletedProjectUsageBatch(ctx, db.PurgeDeletedProjectUsageBatchParams{ProjectID: projectID, Lim: rowBatch})
 		}},

@@ -90,7 +90,7 @@ export interface GuideOptions {
   onEnd?: (finished: boolean) => void
   /**
    * The marked element stays usable, and a click on it ends the highlight:
-   * the step points at the control the user is to click next (Get started).
+   * the step points at the control the user is to click next (Start).
    */
   interactive?: boolean
 }

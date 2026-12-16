@@ -74,6 +74,7 @@ export default function MissingTagsBar({ missing, onInsert, onInsertAll, labelMo
             <button
               type="button"
               data-testid="missing-tag-chip"
+              data-private="a missing tag"
               data-tag-type={tag.tagType}
               data-tag-id={tag.tagId}
               onMouseDown={(e) => e.preventDefault()}

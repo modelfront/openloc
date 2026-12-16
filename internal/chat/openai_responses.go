@@ -171,13 +171,13 @@ func readResponsesStream(resp *http.Response, onDelta func(string)) (*Turn, erro
 				}
 			}
 		case "response.failed":
-			msg := "the response failed"
+			code, msg := "", "the response failed"
 			if ev.Response != nil && ev.Response.Error != nil {
-				msg = ev.Response.Error.Message
+				code, msg = ev.Response.Error.Code, ev.Response.Error.Message
 			}
-			return nil, classifyOpenAIErr(0, msg)
+			return nil, classifyStreamErr(code, msg)
 		case "error":
-			return nil, classifyOpenAIErr(0, strings.TrimSpace(ev.Code+" "+ev.Message))
+			return nil, classifyStreamErr(ev.Code, ev.Message)
 		}
 	}
 	if err := sc.Err(); err != nil {

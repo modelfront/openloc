@@ -78,23 +78,25 @@ SELECT clock_timestamp()::timestamptz;
 -- name: DeleteTMIndexOutboxWrittenBefore :execrows
 -- Internal: up to batch_limit rows written before a refresh that has since
 -- run, so searchable. Rows another session is deleting are skipped, never
--- waited for.
-DELETE FROM tm_index_outbox WHERE seq IN (
+-- waited for. ARRAY(...) picks the batch once; as IN (SELECT ...) Postgres may
+-- pick it again for every row of the table, which takes seconds on a large
+-- queue and deletes past the limit.
+DELETE FROM tm_index_outbox WHERE seq = ANY(ARRAY(
     SELECT seq FROM tm_index_outbox
     WHERE written_at < @before::timestamptz
     LIMIT @batch_limit::int
     FOR UPDATE SKIP LOCKED
-);
+));
 
 -- name: DeleteTMIndexOutboxWrittenBeforeForTMs :execrows
 -- Internal: the same for the TMs tm_ids only. Callers pass TM ids they
 -- resolved tenant-scoped.
-DELETE FROM tm_index_outbox WHERE seq IN (
+DELETE FROM tm_index_outbox WHERE seq = ANY(ARRAY(
     SELECT seq FROM tm_index_outbox
     WHERE tm_id = ANY(@tm_ids::bigint[]) AND written_at < @before::timestamptz
     LIMIT @batch_limit::int
     FOR UPDATE SKIP LOCKED
-);
+));
 
 -- name: HasTMIndexOutboxWritten :one
 -- Internal: whether any row waits for a refresh.

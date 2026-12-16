@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/elastic/go-elasticsearch/v9/esapi"
 )
@@ -130,6 +131,8 @@ type indexState struct {
 	// buildingUUID is Elasticsearch's id of the building index: a name can
 	// come back after its index was deleted, an id cannot.
 	buildingUUID string
+	// buildingSince is when the building index was created.
+	buildingSince time.Time
 	// all is every physical index of this alias, by name.
 	all map[string]indexMeta
 }
@@ -149,7 +152,8 @@ func (c *Client) state(ctx context.Context) (indexState, error) {
 		} `json:"mappings"`
 		Settings struct {
 			Index struct {
-				UUID string `json:"uuid"`
+				UUID    string `json:"uuid"`
+				Created int64  `json:"creation_date,string"`
 			} `json:"index"`
 		} `json:"settings"`
 	}
@@ -164,6 +168,7 @@ func (c *Client) state(ctx context.Context) (indexState, error) {
 		}
 		if _, ok := ix.Aliases[c.buildingAlias()]; ok {
 			st.building, st.buildingMeta, st.buildingUUID = name, ix.Mappings.Meta, ix.Settings.Index.UUID
+			st.buildingSince = time.UnixMilli(ix.Settings.Index.Created)
 		}
 	}
 	return st, nil

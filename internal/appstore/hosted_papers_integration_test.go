@@ -29,7 +29,7 @@ func TestIntegrationAppStore_HostedPapersHold(t *testing.T) {
 	store.plan = storeapi.PlanHosted
 	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool,
 		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"},
-		&storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"})
+		&storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"}, nil)
 	ctx := testutil.Ctx()
 
 	acme := testutil.SeedTenant(t, q, "Acme")

@@ -4,9 +4,11 @@ import type { FakeTracker } from "./fake-tracker";
 
 // The issue tracker as the app uses it, against the fake tracker: the report
 // form sends to it, Reported issues frames its pages, and the assistant's
-// reports reach it with their screenshot, action trail and recording. The
-// tracker needs the server's Store key, so these run in the store spec,
-// after the platform admin connects the store (one connection per server).
+// reports reach it with their screenshot, action trail and recording. A
+// question or feedback goes with no priority, from the form or from the
+// assistant's card. The tracker needs the server's Store key, so these run in
+// the store spec, after the platform admin connects the store (one connection
+// per server).
 
 const sse = (...events: string[]) => [...events, 'event: done\ndata: {"conversation_id":7}', ""].join("\n\n");
 const action = (payload: Record<string, unknown>) =>
@@ -55,6 +57,76 @@ export function trackerFlows(tracker: () => FakeTracker, operator: string) {
     expect(r.fields).toMatchObject({ kind: "bug", reported_priority: "high", title });
     expect(r.actor.user.role).toBe("owner");
     expect(r.actor.org.name).toBeTruthy();
+  });
+
+  test("a question from the form has no title or priority to fill in, and is titled by its first words", async ({ page }) => {
+    await login(page);
+    await page.getByRole("button", { name: /account menu/ }).click();
+    await page.getByTestId("user-menu-report-issue").click();
+    const dialog = page.getByTestId("report-issue-dialog");
+    await dialog.getByTestId("report-issue-kind-question").click();
+    await expect(dialog.getByTestId("report-issue-title")).toHaveCount(0);
+    await expect(dialog.getByTestId("report-issue-priority")).toHaveCount(0);
+    await expect(dialog.getByTestId("report-issue-severity")).toHaveCount(0);
+    await expect(dialog.getByTestId("report-issue-submit")).toHaveText("Send question");
+    const question = `How do I export a bilingual file ${Date.now()}?`;
+    await dialog.getByTestId("report-issue-description").fill(question);
+    const id = await submit(page, dialog);
+    const r = report(id);
+    expect(r.fields).toMatchObject({ kind: "question", title: question, description: question });
+    expect(r.fields.reported_priority).toBeUndefined();
+    expect(r.fields.severity).toBeUndefined();
+    await expect(page.getByText("Thanks, the support team will answer your question.")).toBeVisible();
+  });
+
+  test("feedback the assistant drafted goes from its card at once, with the page and the trail", async ({ page }) => {
+    await login(page);
+    const title = `The editor is slow ${Date.now()}`;
+    const args = { kind: "feedback", areas: ["editor"], title, description: "The editor takes ten seconds to open a long file.\n\nI would like it faster." };
+    const sends: Record<string, unknown>[] = [];
+    await page.route("**/api/chat", async route => {
+      sends.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, contentType: "text/event-stream", body: sse(text("Here is your feedback. You can send it from the card."), reportCard(args)) });
+    });
+    await page.getByTestId("chat-launcher").click();
+    await page.getByTestId("chat-give-feedback").click();
+    await expect(page.getByTestId("chat-input")).toHaveValue("My feedback for the support team: ");
+    expect(sends).toEqual([]);
+    await page.getByTestId("chat-input").pressSequentially("the editor is slow");
+    await page.getByTestId("chat-send").click();
+    await expect.poll(() => sends.length).toBe(1);
+    expect(sends[0].message).toBe("My feedback for the support team: the editor is slow");
+
+    const card = page.getByTestId("chat-confirm");
+    await expect(card.getByTestId("chat-report-text")).toHaveText(args.description);
+    await expect(card).toContainText("The page you are on and your recent actions go with it.");
+    await expect(card.getByRole("link", { name: "What’s sent" })).toHaveAttribute("href", /\/guides\/report-an-issue#what-goes-with-your-report$/);
+    // The mocked chat's conversation is not stored, so recording the outcome
+    // in it is the Go tests' part (TestIntegrationChatIssueReported*).
+    const [res] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/issues") && r.request().method() === "POST"),
+      card.getByTestId("chat-report-send").click(),
+    ]);
+    expect(res.status()).toBe(201);
+    const r = report((await res.json()).data.id);
+    expect(r.fields).toMatchObject({ kind: "feedback", title });
+    // A browser sends a form's line breaks as CRLF.
+    expect(r.fields.description.replace(/\r\n/g, "\n")).toBe(args.description);
+    expect(r.fields.reported_priority).toBeUndefined();
+    expect(r.fields.severity).toBeUndefined();
+    expect(r.files).toEqual([]);
+    expect(JSON.parse(r.fields.context).via).toBe("AI assistant");
+    expect(JSON.parse(r.fields.trail).some((e: { kind: string }) => e.kind === "page")).toBe(true);
+    await expect(card).toHaveAttribute("data-state", "done");
+    await expect(page.getByText("Thanks, the support team reads every feedback.")).toBeVisible();
+    await expect(page.getByTestId("report-issue-dialog")).toHaveCount(0);
+
+    await page.getByTestId("chat-input").fill("the export is slow");
+    await page.getByTestId("chat-history").click();
+    await page.getByTestId("chat-menu-give-feedback").click();
+    await expect(page.getByTestId("chat-input")).toHaveValue("My feedback for the support team: the export is slow");
+    await expect(page.getByTestId("chat-input")).toBeFocused();
+    expect(sends.length).toBe(1);
   });
 
   test("Reported issues frames the tracker's pages and follows them", async ({ page }) => {

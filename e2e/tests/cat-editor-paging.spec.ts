@@ -204,7 +204,7 @@ test.describe("CAT editor paging, search and deep links", () => {
     const job = await createLongJob(page);
     await job.navigateToEditor(new RegExp(lineText(1)));
 
-    const jump = async (n: number) => {
+    const jump = async (n: number | string) => {
       await page.keyboard.press("ControlOrMeta+g");
       await expect(page.getByText("Jump to segment")).toBeVisible();
       await page.getByRole("dialog", { name: "Jump to segment" }).getByRole("textbox").fill(String(n));
@@ -227,6 +227,10 @@ test.describe("CAT editor paging, search and deep links", () => {
     await search.blur();
     await jump(280);
     await expect(page.getByText("Segment 280 is hidden by the filter")).toBeVisible();
+
+    // What was typed stands in quotation marks: a report's recent actions cut quoted text.
+    await jump("geheim");
+    await expect(page.getByText('There is no segment "geheim".')).toBeVisible();
   });
 
   test("a failed segment index says so and loads on Retry", async ({ page }) => {

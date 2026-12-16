@@ -68,6 +68,7 @@ var vendorAllowedRoutes = map[string]bool{
 	"DELETE /api/members/{userID}":                                 true,
 	"POST /api/members/{userID}/enable":                            true,
 	"POST /api/members/{userID}/disable":                           true,
+	"POST /api/members/{userID}/two-step/reset":                    true,
 	"GET /api/invites/":                                            true,
 	"POST /api/invites/":                                           true,
 	"DELETE /api/invites/{inviteID}":                               true,

@@ -65,6 +65,8 @@ type fakeStore struct {
 	// answers every sign-up with that status and no body.
 	trialsWaiting []string
 	signupFails   int
+	// onSignup runs when a sign-up arrives, before the answer.
+	onSignup func()
 	// preinstalled is the heartbeat answer's list; zips serves their keyless
 	// downloads by "<id>/<version>", and downloadAuth records each
 	// download's Authorization header.
@@ -146,6 +148,9 @@ func newFakeStore(t *testing.T) *fakeStore {
 			var req storeapi.SignupRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			f.signups = append(f.signups, req)
+			if f.onSignup != nil {
+				f.onSignup()
+			}
 			if f.signupFails != 0 {
 				w.WriteHeader(f.signupFails)
 				return

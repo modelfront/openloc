@@ -104,11 +104,11 @@ func (h *Handler) HandleAccept(w http.ResponseWriter, r *http.Request) {
 	h.writeStatus(w, r, tenantID)
 }
 
-// HandleStartTrial is POST /api/store-terms/start-trial, the click on "Your
-// trial": it starts the trial staff gave the organization in the Store. It
-// takes no tick and refuses while the organization has not accepted (the
-// papers on a shared server, else the shipped Store Terms): the Gate lets
-// this route through, so this check is the rule.
+// HandleStartTrial is POST /api/store-terms/start-trial: it starts the trial
+// staff gave the organization in the Store. It takes no tick and refuses
+// while the organization has not accepted (the papers on a shared server,
+// else the shipped Store Terms): the Gate lets this route through, so this
+// check is the rule.
 func (h *Handler) HandleStartTrial(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if RefuseImpersonated(w, r) {

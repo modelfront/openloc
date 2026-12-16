@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"openloc/internal/auth"
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
 	"openloc/internal/httputil"
@@ -30,13 +31,15 @@ const (
 type Handler struct {
 	svc *Service
 	q   db.Querier
+	// tx opens the transaction of a feature use setting change.
+	tx database.TxBeginner
 	// isPlatformAdmin tells a platform admin by email.
 	isPlatformAdmin func(email string) bool
 }
 
 // NewHandler returns a Handler.
-func NewHandler(svc *Service, q db.Querier, isPlatformAdmin func(email string) bool) *Handler {
-	return &Handler{svc: svc, q: q, isPlatformAdmin: isPlatformAdmin}
+func NewHandler(svc *Service, q db.Querier, tx database.TxBeginner, isPlatformAdmin func(email string) bool) *Handler {
+	return &Handler{svc: svc, q: q, tx: tx, isPlatformAdmin: isPlatformAdmin}
 }
 
 // HandleStatus returns the connection and its state.
@@ -217,6 +220,60 @@ func (h *Handler) HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 	}
 	logging.Info(r.Context(), "Store disconnected", "app-store-disconnected", logging.Label("store_told", strconv.FormatBool(told)))
 	httputil.Data(w, DisconnectResult{StoreTold: told})
+}
+
+// FeatureUseRequest turns the feature use setting on or off.
+type FeatureUseRequest struct {
+	Send *bool `json:"send"`
+}
+
+// HandleFeatureUse is GET /api/app-store/feature-use, for an owner or admin
+// of the organization (RequireRole): the organization's own feature use
+// setting, and whether the Store shares the server.
+func (h *Handler) HandleFeatureUse(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok || claims.Scope != auth.ScopeTenant || claims.TenantID == 0 {
+		httputil.Error(w, http.StatusForbidden, "insufficient permissions")
+		return
+	}
+	st, err := h.svc.FeatureUse(r.Context(), claims.TenantID)
+	if err != nil {
+		logging.Error(r.Context(), err, "read the feature use setting", "app-store-feature-use-read-failed")
+		httputil.ServerError(w, "load", "the feature use setting")
+		return
+	}
+	httputil.Data(w, st)
+}
+
+// HandleSetFeatureUse is PUT /api/app-store/feature-use, for an owner or
+// admin of the organization (RequireRole): it turns the organization's own
+// feature use setting on or off. Off deletes its counts kept so far. A
+// server the Store shares refuses: it always sends feature use.
+func (h *Handler) HandleSetFeatureUse(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok || claims.Scope != auth.ScopeTenant || claims.TenantID == 0 {
+		httputil.Error(w, http.StatusForbidden, "insufficient permissions")
+		return
+	}
+	var in FeatureUseRequest
+	if err := httputil.Decode(r, &in); err != nil || in.Send == nil {
+		httputil.BadRequest(w, "send (true or false) is required")
+		return
+	}
+	err := h.svc.SetFeatureUse(r.Context(), h.tx, claims.TenantID, *in.Send)
+	var ue *UserError
+	if errors.As(err, &ue) {
+		httputil.BadRequest(w, ue.Msg)
+		return
+	}
+	if err != nil {
+		logging.Error(r.Context(), err, "save the feature use setting", "app-store-feature-use-setting-failed")
+		httputil.ServerError(w, "save", "the feature use setting")
+		return
+	}
+	logging.Info(r.Context(), "feature use setting changed", "app-store-feature-use-setting-changed",
+		logging.Label("send", strconv.FormatBool(*in.Send)))
+	httputil.NoContent(w)
 }
 
 // admin is the caller: their email, and their organization's name as the

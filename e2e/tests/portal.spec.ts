@@ -96,6 +96,38 @@ test.describe("Translation portal", () => {
     expect(refused.status()).toBe(403);
   });
 
+  test("pointing at a request just sent scrolls only the page, never the app's frame around it", async ({ page }) => {
+    // A short window: the nav is taller than it, and the new card sits low.
+    await page.setViewportSize({ width: 900, height: 560 });
+    await login(page);
+    await page.goto("/portal");
+    await expect(page.getByTestId("portal-targets")).toContainText("DE");
+    const sent = page.waitForResponse((r) => r.url().endsWith("/api/portal/requests") && r.request().method() === "POST");
+    await page.getByTestId("portal-files-input").setInputFiles([
+      { name: "e2e-portal-scroll.txt", mimeType: "text/plain", buffer: Buffer.from("Scroll here.") },
+    ]);
+    const res = await sent;
+    expect(res.status(), await res.text()).toBe(201);
+    sentRequests.push({ id: (await res.json()).data.id, page });
+    await expect(page.getByTestId("portal-result-frame")).toHaveAttribute("data-newest", "true");
+
+    // Once the smooth scroll ends, nothing around the scrolling page moved:
+    // the header still shows and the user can scroll back up.
+    const shifted = await page.evaluate(() => new Promise<number>((resolve) => {
+      let quiet = 0;
+      const onScroll = () => window.clearTimeout(quiet) || (quiet = window.setTimeout(done, 300));
+      const done = () => {
+        document.removeEventListener("scroll", onScroll, true);
+        let shifted = 0;
+        for (let e = document.querySelector("main")!.parentElement; e; e = e.parentElement) shifted += e.scrollTop;
+        resolve(shifted);
+      };
+      document.addEventListener("scroll", onScroll, true);
+      quiet = window.setTimeout(done, 300);
+    }));
+    expect(shifted).toBe(0);
+  });
+
   test("a customer pastes text and gets it translated on the spot", async ({ browser }) => {
     // The text runs through the real MT engine.
     test.setTimeout(60_000);

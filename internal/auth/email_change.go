@@ -152,7 +152,7 @@ type emailChanged struct {
 func changeEmail(ctx context.Context, b database.TxBeginner, userID int64, newEmail string) (emailChanged, error) {
 	var out emailChanged
 	err := database.InTx(ctx, b, func(_ pgx.Tx, q db.Querier) error {
-		u, err := q.LockUserForEmailChange(ctx, userID)
+		u, err := q.LockActiveUser(ctx, userID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrEmailChangeAccount
 		}

@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import type { AIConnection, AIKeyPurpose, AIProviderId, AIVendorStatus, AIVendorToken } from '../../api'
+import type { AIConnection, AIKeyPurpose, AIKeyUsage, AIProviderId, AIVendorStatus, AIVendorToken } from '../../api'
 import { ApiError } from '../../api/request'
 import { ProviderKeysPanel } from './ProviderKeysPanel'
 import { queryKeys } from '../../lib/query-keys'
@@ -11,25 +11,28 @@ import { queryKeys } from '../../lib/query-keys'
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 const createVendorToken = vi.fn()
-const updateVendorToken = vi.fn()
 const createAIConnection = vi.fn()
 const updateAIConnection = vi.fn()
 const listKeylessEngines = vi.fn()
 const attachKeyToEngines = vi.fn()
 const listEnginesUsingKey = vi.fn()
+const listAIKeyUsage = vi.fn(() => Promise.resolve([] as AIKeyUsage[]))
+const getAIKeyUsage = vi.fn()
 vi.mock('../../api', async () => ({
   // No Store Terms to accept here (ConnectionKeys.test.tsx covers them).
   getStoreTermsStatus: vi.fn(), storeTermsPending: () => false,
   // The error toast checks what kind of error it got.
   ApiError: (await vi.importActual<typeof import('../../api/request')>('../../api/request')).ApiError,
   createVendorToken: (...a: unknown[]) => createVendorToken(...a),
-  updateVendorToken: (...a: unknown[]) => updateVendorToken(...a),
   deleteVendorToken: vi.fn(),
   createAIConnection: (...a: unknown[]) => createAIConnection(...a),
   updateAIConnection: (...a: unknown[]) => updateAIConnection(...a),
   listKeylessEngines: (...a: unknown[]) => listKeylessEngines(...a),
   attachKeyToEngines: (...a: unknown[]) => attachKeyToEngines(...a),
   listEnginesUsingKey: (...a: unknown[]) => listEnginesUsingKey(...a),
+  listAIKeyUsage: () => listAIKeyUsage(),
+  getAIKeyUsage: (...a: unknown[]) => getAIKeyUsage(...a),
+  setAIKeyLimit: vi.fn(),
   uploadExtension: vi.fn(),
 }))
 
@@ -59,15 +62,16 @@ function renderPanel({ provider = 'openai', purpose = 'engine', vendor: v = vend
 } = {}) {
   const onEscape = vi.fn()
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  render(
+  const ui = (shown: AIVendorStatus) => (
     <QueryClientProvider client={qc}>
       <div onKeyDown={e => { if (e.key === 'Escape') onEscape() }}>
-        <ProviderKeysPanel provider={provider as AIProviderId} purpose={purpose} vendor={v}
+        <ProviderKeysPanel provider={provider as AIProviderId} purpose={purpose} vendor={shown}
           installed={new Set()} canWrite={canWrite} />
       </div>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { onEscape, qc, user: userEvent.setup(), panel: screen.getByTestId('ai-connection-panel') }
+  const { rerender } = render(ui(v))
+  return { onEscape, showVendor: (next: AIVendorStatus) => rerender(ui(next)), qc, user: userEvent.setup(), panel: screen.getByTestId('ai-connection-panel') }
 }
 
 async function openKeyForm(args: Parameters<typeof renderPanel>[0] = {}) {
@@ -79,7 +83,6 @@ async function openKeyForm(args: Parameters<typeof renderPanel>[0] = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   createVendorToken.mockResolvedValue(key(1, 7))
-  updateVendorToken.mockResolvedValue(key(1, 7))
   createAIConnection.mockResolvedValue(connection(7, 'openai'))
   updateAIConnection.mockResolvedValue(connection(7, 'openai'))
   listKeylessEngines.mockResolvedValue([])
@@ -275,12 +278,6 @@ describe('ProviderKeysPanel keys', () => {
     expect(createVendorToken.mock.calls[0][1]).toMatchObject({ api_key: 'secret-key', connection_id: 9 })
   })
 
-  it('shows the stored key hint when editing a key', async () => {
-    const { user } = renderPanel({ vendor: vendor('openai', { connections: [connection(7, 'openai')], tokens: [key(1, 7, 'engine', 'prod')] }) })
-    await user.click(screen.getByText('prod'))
-    expect(within(await screen.findByTestId('ai-token-form')).getByPlaceholderText(/a1b2$/)).toBeInTheDocument()
-  })
-
   // Managers see the keys, never a control that changes them.
   it('is read-only without write access', () => {
     const { panel } = renderPanel({
@@ -320,6 +317,19 @@ describe('ProviderKeysPanel key form errors', () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
+  it('keeps the form and its error when the provider gets its connection with that first key', async () => {
+    const msg = 'OpenAI rejected this API key. Check that you copied the whole key.'
+    const { user, form, showVendor } = await openKeyForm({ vendor: vendor('openai') })
+    createVendorToken.mockImplementation(async () => {
+      act(() => showVendor(vendor('openai', { connections: [connection(7, 'openai')] })))
+      throw apiError(400, msg, 'api_key')
+    })
+    await user.type(within(form).getByPlaceholderText('sk-…'), 'sk-bad')
+    await user.click(within(form).getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText(msg)).toBeInTheDocument()
+    expect(within(screen.getByTestId('ai-token-form')).getByPlaceholderText('sk-…')).toHaveValue('sk-bad')
+  })
+
   it('shows a taken name under the Name field', async () => {
     const msg = 'A key named "Default" already exists for OpenAI. Choose another name.'
     createVendorToken.mockRejectedValue(apiError(409, msg, 'name'))
@@ -345,19 +355,6 @@ describe('ProviderKeysPanel key form errors', () => {
     await user.click(within(form).getByRole('button', { name: 'Cancel' }))
     await user.click(await screen.findByTestId('ai-token-add'))
     expect(within(await screen.findByTestId('ai-token-form')).queryByText(msg)).not.toBeInTheDocument()
-  })
-
-  it('shows an edit error under its field', async () => {
-    const msg = 'A key named "staging" already exists for OpenAI. Choose another name.'
-    updateVendorToken.mockRejectedValue(apiError(409, msg, 'name'))
-    const { user } = renderPanel({ vendor: vendor('openai', { connections: [connection(7, 'openai')], tokens: [key(1, 7, 'engine', 'prod')] }) })
-    await user.click(screen.getByTestId('ai-token-row-1'))
-    const form = await screen.findByTestId('ai-token-form')
-    await user.clear(within(form).getByPlaceholderText('Default'))
-    await user.type(within(form).getByPlaceholderText('Default'), 'staging')
-    await user.click(within(form).getByRole('button', { name: 'Update' }))
-    expect(fieldOf(form, /^Name/)).toContainElement(await within(form).findByText(msg))
-    expect(toast.error).not.toHaveBeenCalled()
   })
 })
 
@@ -391,6 +388,18 @@ describe('ProviderKeysPanel engines without a key', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Use this key' }))
     await waitFor(() => expect(attachKeyToEngines).toHaveBeenCalledWith('openai', 1, { mt_engine_ids: [], ai_engine_ids: [5] }))
     await waitFor(() => expect(screen.queryByTestId('attach-key-dialog')).not.toBeInTheDocument())
+  })
+
+  it('offers the first key too, when the provider gets its connection with it', async () => {
+    listKeylessEngines.mockResolvedValue([{ kind: 'ai', id: 5, name: 'Reviewer', fits: true }])
+    const { user, form, showVendor } = await openKeyForm({ vendor: vendor('openai') })
+    createVendorToken.mockImplementation(async () => {
+      act(() => showVendor(vendor('openai', { connections: [connection(7, 'openai')] })))
+      return key(1, 7)
+    })
+    await user.type(within(form).getByPlaceholderText('sk-…'), 'sk-new')
+    await user.click(within(form).getByRole('button', { name: 'Add' }))
+    expect(await screen.findByTestId('attach-key-dialog')).toBeInTheDocument()
   })
 
   it('stays closed when every engine has a key', async () => {
@@ -446,5 +455,64 @@ describe('ProviderKeysPanel key removal', () => {
     expect(await screen.findByText('Remove key "prod"?')).toBeInTheDocument()
     expect(listEnginesUsingKey).not.toHaveBeenCalled()
     expect(screen.queryByTestId('delete-key-engines')).not.toBeInTheDocument()
+  })
+})
+
+describe('ProviderKeysPanel usage', () => {
+  const usage = (token_id: number): AIKeyUsage =>
+    ({ token_id, input_tokens: token_id, output_tokens: 0, tokens_limit: null, model_limits: [] })
+
+  it('shows the first key\'s usage in its own box after the keys; a row\'s chart button shows its own and points at it', async () => {
+    listAIKeyUsage.mockResolvedValueOnce([usage(7), usage(8)])
+    getAIKeyUsage.mockImplementation((_p: string, id: number) => Promise.resolve({ ...usage(id), month: '2026-12', models: [] }))
+    const { user, panel } = renderPanel({
+      vendor: vendor('openai', { connections: [connection(1, 'openai')], tokens: [key(7, 1, 'engine', 'Prod'), key(8, 1, 'engine', 'Backup')] }),
+    })
+    expect(await screen.findByTestId('key-usage-key')).toHaveTextContent('Prod')
+    const section = screen.getByTestId('key-usage-section')
+    expect(panel).not.toContainElement(section)
+    expect(panel.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await user.click(screen.getByTestId('ai-token-usage-8'))
+    await waitFor(() => expect(screen.getByTestId('key-usage-key')).toHaveTextContent('Backup'))
+    await waitFor(() => expect(screen.getByTestId('key-usage-section')).toHaveAttribute('data-attention'))
+    expect(getAIKeyUsage).toHaveBeenLastCalledWith('openai', 8, expect.any(String))
+    expect(screen.queryByTestId('ai-token-form')).not.toBeInTheDocument()
+  })
+
+  // An Azure key reaches only its connection's deployments: those are the
+  // models its limit form lists, not the provider's model list.
+  it('lists an Azure key\'s deployments in its per-model limit form', async () => {
+    listAIKeyUsage.mockResolvedValueOnce([usage(7)])
+    getAIKeyUsage.mockImplementation((_p: string, id: number) => Promise.resolve({ ...usage(id), month: '2026-12', models: [] }))
+    const conn = { ...connection(1, 'azure', 'https://acme.openai.azure.com'), models: [{ id: 'gpt-prod', label: 'gpt-prod', params: [] }] }
+    const { user } = renderPanel({
+      provider: 'azure',
+      vendor: vendor('azure', { connections: [conn], tokens: [key(7, 1, 'engine', 'Prod')], models: [{ id: 'gpt-x', label: 'gpt-x', params: [] }] }),
+    })
+    await user.click(await screen.findByTestId('ai-token-limit-7'))
+    await user.click(screen.getByTestId('key-limit-mode-model'))
+    const models = await screen.findByTestId('key-limit-models')
+    expect(within(models).getAllByRole('listitem').map(li => li.getAttribute('data-model'))).toEqual(['gpt-prod'])
+  })
+
+  it('picks the key from the heading\'s key list', async () => {
+    listAIKeyUsage.mockResolvedValueOnce([usage(7), usage(8)])
+    getAIKeyUsage.mockImplementation((_p: string, id: number) => Promise.resolve({ ...usage(id), month: '2026-12', models: [] }))
+    const { user } = renderPanel({
+      vendor: vendor('openai', { connections: [connection(1, 'openai')], tokens: [key(7, 1, 'engine', 'Prod'), key(8, 1, 'engine', 'Backup')] }),
+    })
+    await user.click(await screen.findByTestId('key-usage-key'))
+    await user.click(await screen.findByRole('option', { name: 'Backup' }))
+    await waitFor(() => expect(screen.getByTestId('key-usage-key')).toHaveTextContent('Backup'))
+    await waitFor(() => expect(getAIKeyUsage).toHaveBeenLastCalledWith('openai', 8, expect.any(String)))
+  })
+
+  it('shows no usage to a reader who may not see it, and does not ask for it', async () => {
+    listAIKeyUsage.mockClear()
+    renderPanel({ canWrite: false, vendor: vendor('openai', { connections: [connection(1, 'openai')], tokens: [key(7, 1)] }) })
+    expect(screen.getByTestId('ai-token-row-7')).toBeInTheDocument()
+    expect(screen.queryByTestId('key-usage-section')).not.toBeInTheDocument()
+    expect(listAIKeyUsage).not.toHaveBeenCalled()
   })
 })

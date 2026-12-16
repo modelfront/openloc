@@ -11,8 +11,8 @@
 //     mux but stay in their own packages.
 //   - Dedup is in SQL: `GetJobsApproachingDeadline` excludes jobs that
 //     already received an EventDeadline notification within the last 20h.
-//     Backed by the partial index `idx_notifications_deadline_dedup`
-//     (migration 027) so the NOT EXISTS subquery is an index scan, not a
+//     Backed by the partial index `idx_notifications_deadline_dedup`,
+//     so the NOT EXISTS subquery is an index scan, not a
 //     seq scan.
 //   - The hourly cron can fire as often as it likes; the SQL prevents
 //     flapping. So this handler stays simple: query → loop → publish.

@@ -30,16 +30,19 @@ func registerIssues(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		name:   toolReportIssue,
 		vendor: vendorOwn,
 		title:  "Report an issue to the support team",
-		description: "Send a bug report, an enhancement or a feature request about OpenLoc itself to the " +
-			"support team, who answer it in the app. Use it when the user wants to report a problem " +
-			"with OpenLoc or ask for a change to it — not for questions about their own projects. " +
+		description: "Send a bug report, an enhancement, a feature request, a question or feedback about OpenLoc " +
+			"itself to the support team, who answer it in the app. Use it when the user wants to report a problem " +
+			"with OpenLoc, ask for a change to it, ask the support team a question or tell them what they think — " +
+			"not for questions about their own projects. " +
 			"Ask the user for anything you cannot tell: the kind, the priority, for a bug the severity, and what " +
 			"happened. Never ask what you can read with the tools. Beyond that, ask only a question whose answer changes what " +
 			"gets built or fixed and that only the user can answer, one at a time, each with a way to " +
 			"skip it: for a bug usually none. Write the title and a short description from their words " +
 			"and what you found. Check a bug where you " +
 			"can, only by reading (never change data to reproduce it), and give the support team your " +
-			"verification with one line of evidence. Two calls: the first " +
+			"verification with one line of evidence. A question or feedback has no severity, priority or " +
+			"verification: write it from the user's words at once, and ask only when they are too unclear to " +
+			"write from. Two calls: the first " +
 			"returns a preview and changes nothing; the user confirms it, then the second (with " +
 			"confirm_token) sends it. Works in read-only mode too.",
 		allowReadOnly: true,

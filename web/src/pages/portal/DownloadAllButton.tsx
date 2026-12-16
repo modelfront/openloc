@@ -6,13 +6,14 @@ import { portalErrorText } from '@/lib/portal'
 import { Button } from '@/components/ui/button'
 
 /**
- * Download all: every finished language of the requests, as one zip. It waits
- * until none of them runs, so the zip is complete; a failed language is left
- * out.
+ * Download all: every language of the requests, as one zip. It waits until
+ * each one is finished, so the zip is complete, and stays off while one
+ * failed.
  */
-export function DownloadAllButton({ ids, running, variant = 'outline', label, testId = 'portal-download-all' }: {
+export function DownloadAllButton({ ids, status, variant = 'outline', label, testId = 'portal-download-all' }: {
   ids: number[]
-  running: boolean
+  /** The requests' state, as `PortalRequest.status`. */
+  status: string
   /** Set: an icon alone, named `label` (a list line); else the words. */
   label?: string
   /** `default` (filled) when it is the card's main action. */
@@ -20,6 +21,8 @@ export function DownloadAllButton({ ids, running, variant = 'outline', label, te
   testId?: string
 }) {
   const [busy, setBusy] = useState(false)
+  const blocked = status === 'running' ? 'Wait until every translation is finished.'
+    : status === 'failed' ? 'A translation failed.' : undefined
   const download = async () => {
     setBusy(true)
     try {
@@ -32,8 +35,8 @@ export function DownloadAllButton({ ids, running, variant = 'outline', label, te
   }
   const shared = {
     loading: busy,
-    disabled: running,
-    disabledReason: running ? 'Wait until every translation is finished.' : undefined,
+    disabled: blocked != null,
+    disabledReason: blocked,
     onClick: download,
     'data-testid': testId,
   }

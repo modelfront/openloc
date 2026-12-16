@@ -150,18 +150,9 @@ func ChangeMemberRoles(ctx context.Context, b database.TxBeginner, actor MemberA
 	role, extras, splitErr := SplitRoles(roles)
 	var prev db.Membership
 	err := database.InTx(ctx, b, func(_ pgx.Tx, q db.Querier) error {
-		rows, err := q.LockMembersAndAdminsForUpdate(ctx, db.LockMembersAndAdminsForUpdateParams{
-			TenantID: actor.TenantID, UserIds: []int64{actor.UserID, userID},
-		})
+		actor, err := lockLiveActor(ctx, q, actor, userID)
 		if err != nil {
-			return fmt.Errorf("lock memberships: %w", err)
-		}
-		if !actor.NoOwnMembership {
-			live, ok := lockedAdminRole(rows, actor.UserID)
-			if !ok {
-				return MemberRuleError{http.StatusConflict, "your own access to this organization has ended"}
-			}
-			actor.Role = live
+			return err
 		}
 		// A member's own change keeps their main role and sets only the extra
 		// role: an owner who also translates adds linguist themselves.
@@ -357,6 +348,28 @@ func lockActorAndTarget(ctx context.Context, q db.Querier, actor MemberActor, us
 		return lockedRoles{}, MemberRuleError{http.StatusConflict, "the organization must keep an enabled admin"}
 	}
 	return roles, nil
+}
+
+// lockLiveActor takes lockActorAndTarget's locks and returns the actor with
+// the role on their locked row. Refused when they are no longer an enabled
+// admin. It does not check that the org keeps an admin: the caller does when
+// its change could take one away.
+func lockLiveActor(ctx context.Context, q db.Querier, actor MemberActor, userID int64) (MemberActor, error) {
+	rows, err := q.LockMembersAndAdminsForUpdate(ctx, db.LockMembersAndAdminsForUpdateParams{
+		TenantID: actor.TenantID, UserIds: []int64{actor.UserID, userID},
+	})
+	if err != nil {
+		return actor, fmt.Errorf("lock memberships: %w", err)
+	}
+	if actor.NoOwnMembership {
+		return actor, nil
+	}
+	live, ok := lockedAdminRole(rows, actor.UserID)
+	if !ok {
+		return actor, MemberRuleError{http.StatusConflict, "your own access to this organization has ended"}
+	}
+	actor.Role = live
+	return actor, nil
 }
 
 // lockedAdminRole is the role on userID's locked row, and whether that row is

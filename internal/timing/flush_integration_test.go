@@ -45,7 +45,7 @@ func seedJob(t *testing.T, q db.Querier) (tenantID, jobID int64) {
 // ms, take the larger max_ms, add err, and let the newer meta win.
 //
 // Anti-tautology: change merge_stage_timings to `EXCLUDED.stages` (plain
-// overwrite) in migration 086 and the n/ms assertions below go RED.
+// overwrite) in the schema and the n/ms assertions below go RED.
 func TestIntegrationFlush_AccumulatesAcrossRuns(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()

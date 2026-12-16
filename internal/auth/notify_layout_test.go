@@ -47,6 +47,10 @@ func TestAccountEmailsUseSharedLayout(t *testing.T) {
 		},
 		"org-disabled":    {send: func(h *Handler) { h.notifyOwnerDisabled(ctx, "owner@test.com", evilOrg) }},
 		"signup-rejected": {send: func(h *Handler) { h.notifyOwnerRejected(ctx, "owner@test.com", evilOrg) }},
+		"two-step-reset": {
+			send:   func(h *Handler) { h.notifyTwoStepReset(ctx, "owner@test.com") },
+			button: "https://app.example.com/settings",
+		},
 		"password-reset": {
 			send:   func(h *Handler) { h.sendPasswordResetEmail(ctx, "owner@test.com", "tok123") },
 			button: "https://app.example.com/reset-password/tok123",

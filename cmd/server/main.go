@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
 	"openloc/internal/ai"
+	"openloc/internal/aiusage"
 	"openloc/internal/analysis"
 	"openloc/internal/api"
 	"openloc/internal/appstore"
@@ -34,6 +35,7 @@ import (
 	"openloc/internal/docseo"
 	"openloc/internal/errtrack"
 	"openloc/internal/extension"
+	"openloc/internal/featureuse"
 	"openloc/internal/file"
 	"openloc/internal/hold"
 	"openloc/internal/job"
@@ -278,7 +280,10 @@ func main() {
 		aiCatalog = ai.NewCatalog(extSvc, ai.NewDBKeyLoader(queries, enc), cfg.AIModelListLimit).
 			WithKeyStatus(queries)
 	}
-	if _, err := pipelineSvc.ConfigureAI(cfg.AISecretsKey, aiEngines, aiCatalog); err != nil {
+	// The worker's AI calls check the AI keys' monthly token limits; its
+	// warnings go out once the notifications are built, below.
+	workerKeyLimits := aiusage.NewLimiter(queries, nil)
+	if _, err := pipelineSvc.ConfigureAI(cfg.AISecretsKey, aiEngines, aiCatalog, workerKeyLimits); err != nil {
 		log.Printf("AI-as-MT disabled: %v", err)
 	} else {
 		pipelineSvc.SetExtensions(extSvc).SetMTIntegrations(mt.FromExtensions(extSvc))
@@ -298,6 +303,10 @@ func main() {
 	// A trial past its delete date closes like any organization delete:
 	// with its people's accounts, platform admins' aside.
 	appStore.SetOrgCloser(tenantdelete.NewCloser(pool, cfg.PlatformAdminEmails))
+	// The organizations' feature use for the Store report: always on a
+	// server the Store shares, else while the feature use setting is on.
+	featureUse := featureuse.New(queries, appStore.CountsFeatureUse, appStore.SharedNow)
+	featureUse.Start()
 	// Past its processed words a plan's machine pre-translation and AI steps
 	// run on an allowance of words a day.
 	pipelineSvc.SetAllowance(appStore)
@@ -398,6 +407,7 @@ func main() {
 	notifBroker.ListenOn(pgListener)
 	startTMSearch(ctx, tmIndex, enqueuer, pgListener)
 	notifService := notif.NewServiceWithBroker(queries, emailSender, notifBroker, cfg.BaseURL)
+	workerKeyLimits.SetWarner(ai.NewKeyLimitWarner(queries, notifService))
 	// Tells a portal request's customer once it is finished: from the worker,
 	// and from the sweep of sends that never closed.
 	portalNotifier := portal.NewNotifier(queries, notifService.Send)
@@ -936,6 +946,7 @@ func main() {
 		AISecretsKey:                 cfg.AISecretsKey,
 		ExtensionTrustedKeys:         extTrustedKeys,
 		AppStore:                     appStore,
+		FeatureUse:                   featureUse,
 		TrialCredit:                  trialcredit.New(ctx, queries, cfg.TrialAICredit, appStore.Shared),
 		StoreTerms:                   storeTerms,
 		AICatalog:                    aiCatalog,
@@ -1025,6 +1036,8 @@ func main() {
 		closeBroker:  notifBroker.Close,
 		flushReports: flushNotices,
 		closePool:    pool.Close,
+		// After the HTTP drain, so the last requests' counts are in.
+		flushFeatureUse: featureUse.Close,
 	}
 	if llmDebugStore != nil {
 		// Flush buffered debug entries AFTER the worker has drained — the

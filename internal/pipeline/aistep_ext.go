@@ -92,14 +92,14 @@ func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, key ai.K
 						kind = ai.ProviderErrUnreachable
 					}
 					return nil, &VendorOutageError{
-						Message: fmt.Sprintf("The AI step could not complete: %s: %s. Try again in a few minutes.", name, ce.Msg),
+						Message: fmt.Sprintf("The AI step could not complete: %s: \"%s\". Try again in a few minutes.", name, ce.Msg),
 						Err:     &ai.ProviderError{Provider: pred.Provider(), Status: ce.VendorStatus, Kind: kind},
 					}
 				}
 				// A vendor 4xx is the user's key, plan or rate: theirs to fix.
 				// The extension's own message, with the token already removed.
 				if ce.VendorStatus >= 400 {
-					cerr := httputil.NewClientError(fmt.Sprintf("The AI step could not complete: %s: %s. Check the %s key under Integrations and try again.", name, ce.Msg, name))
+					cerr := httputil.NewClientError(fmt.Sprintf("The AI step could not complete: %s: \"%s\". Check the %s key under Integrations and try again.", name, ce.Msg, name))
 					// The vendor refused the request itself; a retry sends the
 					// same request. 429 asks to come back later, so it is retried.
 					if ce.VendorStatus != http.StatusTooManyRequests {
@@ -110,7 +110,7 @@ func (s *Service) extensionPredictRunner(pred extension.BatchPredictor, key ai.K
 				// No vendor answer behind it: the extension refused on its
 				// own, crashed or returned bad output. It may be its own
 				// fault, so it is reported.
-				return nil, &ExtensionFailure{Message: fmt.Sprintf("The AI step could not complete: %s: %s.", name, ce.Msg), Provider: pred.Provider()}
+				return nil, &ExtensionFailure{Message: fmt.Sprintf("The AI step could not complete: %s: \"%s\".", name, ce.Msg), Provider: pred.Provider()}
 			}
 			// The host failed to run the extension (a timeout, a missing export).
 			return nil, &ExtensionFailure{Message: fmt.Sprintf("The AI step could not complete: %s did not respond. Try again.", name), Provider: pred.Provider(), Err: err}

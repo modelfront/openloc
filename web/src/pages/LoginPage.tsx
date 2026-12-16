@@ -1,13 +1,14 @@
 import { useState, useEffect } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { Globe } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Wordmark } from '@/components/layout/Wordmark'
+import { AuthCard } from '@/components/auth/AuthCard'
+import { HostedAuthScreen } from '@/components/auth/HostedAuthScreen'
 import { devLogin, getAuthConfig, hasLiveSession, passwordLogin, type AuthConfig, type AuthResult } from '../api'
 import { landPasswordSignIn, landSignIn } from '../lib/sign-in-landing'
 import { GoogleSignInButton, MicrosoftSignInButton } from '@/components/auth/SsoButtons'
+import { CREATE_ACCOUNT_PATH, SIGN_IN_PATH } from '../lib/auth-paths'
 import { nextFrom } from '../lib/safe-redirect'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
@@ -15,12 +16,19 @@ import { Alert } from '@/components/ui/alert'
 import { OrDivider } from '@/components/auth/OrDivider'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { errorText } from '@/lib/error-text'
+import { TRIAL_DAYS } from '@/lib/store-plan'
+import { Chip } from '@/components/ui/chip'
 
 // Sign-in: Google/Microsoft SSO or email+password. After
 // authenticating, the backend decides where to land: straight into the app
 // (single org) or the org picker (0 or multiple orgs).
-export default function LoginPage() {
-  usePageTitle('Sign in')
+//
+// With `createAccount` it is the sign-up page of a server we host and share:
+// the Google and Microsoft buttons alone, since they create the account of a
+// new person. A password account starts from an invitation. Any other server
+// has no sign-up page and goes on to the sign-in form.
+export default function LoginPage({ createAccount = false }: { createAccount?: boolean }) {
+  usePageTitle(createAccount ? 'Create your account' : 'Sign in')
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const next = nextFrom(searchParams) ?? undefined
@@ -29,13 +37,15 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  // The fields show after a click on "Email and password".
+  const [passwordOpen, setPasswordOpen] = useState(false)
   // Dev-only "log in as…" — exercise multi-org / signup flows without the console.
   const [devEmail, setDevEmail] = useState('')
 
   useEffect(() => {
-    if (searchParams.get('error')) {
-      setServerError('Sign in failed. Please try again.')
-    }
+    // Also cleared here: both forms are one component, which stays mounted
+    // when the person goes from one to the other.
+    setServerError(searchParams.get('error') ? 'Sign in failed. Please try again.' : '')
 
     getAuthConfig()
       .then(setConfig)
@@ -75,7 +85,7 @@ export default function LoginPage() {
   const [autoLoginAttempted, setAutoLoginAttempted] = useState(false)
   useEffect(() => {
     const justSignedOut = searchParams.get('signedout') === '1'
-    if (config?.setup_needed || !signedOut) return
+    if (config?.setup_needed || !signedOut || createAccount) return
     if (config?.dev_login_enabled && !autoLoginAttempted && !serverError && !justSignedOut && !switchingAccount) {
       setAutoLoginAttempted(true)
       handleDevLogin()
@@ -120,15 +130,30 @@ export default function LoginPage() {
   const showMicrosoft = config?.microsoft_enabled
   const showDevLogin = config?.dev_login_enabled
   const showPassword = config?.password_enabled
+  // With no other way to sign in, the fields show at once.
+  const passwordFormOpen = passwordOpen || !(showGoogle || showMicrosoft)
   // A server we host and share: a new person signs up with the same buttons.
   const shared = !!config?.papers?.length
 
-  return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-4">
-      <div className="bg-card rounded-lg shadow-sm border border-gray-200 dark:border-gray-800 p-8 w-full max-w-sm">
-        <h1 className="mb-1"><Wordmark size="large" /></h1>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Sign in to your account</p>
+  const canCreateAccount = shared && !!(showGoogle || showMicrosoft)
+  if (createAccount && config && !canCreateAccount) return <Navigate to={{ pathname: SIGN_IN_PATH, search: searchParams.toString() }} replace />
 
+  // The other form keeps the page to open and which account is wanted, not
+  // the error of a failed sign-in.
+  const otherForm = (pathname: string) => {
+    const params = new URLSearchParams(searchParams)
+    params.delete('error')
+    return { pathname, search: params.toString() }
+  }
+  const subtitle = createAccount
+    ? 'Create your OpenLoc account with your work email.'
+    : config?.hosting_region
+      ? 'Sign in to your account on your organization’s managed deployment of OpenLoc.'
+      : 'Sign in to your account'
+
+  return (
+    <HostedAuthScreen config={config}>
+      <AuthCard title={createAccount ? 'Create your account' : 'Sign in'} subtitle={subtitle}>
         {serverError && (
           <Alert tone="error" className="mb-4">{serverError}</Alert>
         )}
@@ -137,21 +162,31 @@ export default function LoginPage() {
           <LoadingPlaceholder size="sm" />
         ) : (
           <div className="space-y-4">
-            {showGoogle && <GoogleSignInButton next={next} {...(shared && { label: 'Continue with Google' })} />}
-
-            {showMicrosoft && <MicrosoftSignInButton next={next} {...(shared && { label: 'Continue with Microsoft' })} />}
-
-            {shared && (showGoogle || showMicrosoft) && (
-              <p className="text-xs text-gray-500 dark:text-gray-400 text-center">
-                New to OpenLoc? Continue with your work email. A trial starts when you create your organization.
-              </p>
+            {createAccount && (
+              <div className="flex flex-col items-center gap-1.5 text-center">
+                <Chip color="green">{TRIAL_DAYS}-day trial</Chip>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  You start the trial after you create your organization.
+                </p>
+              </div>
             )}
 
-            {showPassword && (
+            {showGoogle && <GoogleSignInButton next={next} label="Google" />}
+
+            {showMicrosoft && <MicrosoftSignInButton next={next} label="Microsoft" />}
+
+            {showPassword && !createAccount && !passwordFormOpen && (
+              <Button type="button" variant="outline" className="w-full" onClick={() => setPasswordOpen(true)}>
+                Email and password
+              </Button>
+            )}
+
+            {showPassword && !createAccount && passwordFormOpen && (
               <form onSubmit={handlePasswordLogin} className="space-y-3">
                 {(showGoogle || showMicrosoft) && <OrDivider />}
                 <Input
                   type="email"
+                  autoFocus={passwordOpen}
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -166,7 +201,7 @@ export default function LoginPage() {
                   placeholder="Password"
                   aria-label="Password"
                 />
-                <Button type="submit" className="w-full" disabled={loading || !email.trim() || !password}>
+                <Button type="submit" variant="contrast" className="w-full" disabled={loading || !email.trim() || !password}>
                   {loading ? 'Signing in...' : 'Sign in'}
                 </Button>
                 <p className="text-center">
@@ -177,7 +212,7 @@ export default function LoginPage() {
               </form>
             )}
 
-            {showDevLogin && (
+            {showDevLogin && !createAccount && (
               <>
                 {/* Dev Login is the usual one: three quarters of the row. */}
                 <div className="grid grid-cols-4 gap-2">
@@ -226,20 +261,18 @@ export default function LoginPage() {
                 Contact your administrator for access.
               </p>
             )}
+
+            {canCreateAccount && (
+              <p className="text-center text-sm text-gray-500 dark:text-gray-400">
+                {createAccount ? 'Already have an account?' : 'New to OpenLoc?'}{' '}
+                <TextLink to={otherForm(createAccount ? SIGN_IN_PATH : CREATE_ACCOUNT_PATH)}>
+                  {createAccount ? 'Sign in' : 'Create your account'}
+                </TextLink>
+              </p>
+            )}
           </div>
         )}
-      </div>
-      {config?.hosting_region && (
-        <div className="flex flex-col items-center gap-1 text-sm">
-          <p className="flex items-center gap-1.5 text-foreground">
-            <Globe className="size-4" aria-hidden />
-            <span>You are on the <strong className="font-semibold">{config.hosting_region.toUpperCase()} instance</strong></span>
-          </p>
-          {config.hosting_instances?.map(({ region, url }) => (
-            <TextLink key={`${region} ${url}`} href={url}>Go to the {region.toUpperCase()} instance</TextLink>
-          ))}
-        </div>
-      )}
-    </div>
+      </AuthCard>
+    </HostedAuthScreen>
   )
 }

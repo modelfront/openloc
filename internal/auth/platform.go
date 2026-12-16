@@ -110,6 +110,20 @@ func (h *Handler) HandleSetOrgStatus(w http.ResponseWriter, r *http.Request) {
 		httputil.ErrorCode(w, http.StatusConflict, "demo_org", "the Playground is managed by the server")
 		return
 	}
+	// Approved before its trial starts, an org on a server we host and share
+	// would work with no end date and no limits.
+	if req.Status == statusApproved {
+		waits, err := h.queries.SignupTrialWaits(r.Context(), tenantID)
+		if err != nil {
+			logging.Error(r.Context(), err, "waiting trial check failed", "signup-trial-check-failed", logging.TenantID(tenantID))
+			httputil.ServerError(w, "check", "organization")
+			return
+		}
+		if waits {
+			httputil.ErrorCode(w, http.StatusConflict, "trial_not_started", "This organization's owner has not started its trial yet. Starting it opens the organization.")
+			return
+		}
+	}
 	// Don't let an operator disable an org they belong to — that would lock them
 	// (and their colleagues) out of their own workspace. Enabling/approving an
 	// org you're in is harmless, so only the disabling transitions are guarded.

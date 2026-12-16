@@ -3,8 +3,8 @@ import type { SettingsValues } from '../components/SettingsEditor'
 import { workflowStepsFromApi } from './workflow-steps'
 import { choicesToMap } from '../hooks/useFilterProfiles'
 
-// Default TM match penalty, mirroring the settings_profiles column defaults
-// (migration 20260826090200). Only used when a payload predates the columns —
+// Default TM match penalty, mirroring the settings_profiles column defaults.
+// Only used when a payload predates the columns —
 // falling back to 0 would silently mean "penalties disabled", which for the
 // sublanguage penalty also means "auto-confirm locale variants".
 export const DEFAULT_PENALTY_PCT = 1

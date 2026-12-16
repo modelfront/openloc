@@ -56,7 +56,7 @@ function renderPage(url = '/org/people/team') {
 function member(id: number, name: string, role: string, pairs: MemberPageItem['language_pairs'] = [], roles = [role]): MemberPageItem {
   return {
     id, name, email: `${name.toLowerCase()}@example.com`, role, roles, created_at: '2026-10-01T00:00:00Z', language_pairs: pairs,
-    disabled_at: null, disabled_reason: null, previous_email: null, limits: { steps: [], domains: [] }, portal_human: null, joined_via: null,
+    disabled_at: null, disabled_reason: null, previous_email: null, two_step_enabled: false, limits: { steps: [], domains: [] }, portal_human: null, joined_via: null,
     status: { status: 'active', on_hold_until: null, note: null },
   }
 }

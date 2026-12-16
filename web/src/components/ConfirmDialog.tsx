@@ -8,7 +8,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 
 interface Props {
   open: boolean
@@ -45,6 +45,16 @@ export default function ConfirmDialog({
   testId,
   size = 'default',
 }: Props) {
+  // The buttons stay clickable while the dialog fades out, so the second
+  // click of a double click lands on a closed dialog: it must not run the
+  // action again. stopPropagation also on the button itself, in case
+  // AlertDialogContent ever lets events through.
+  const once = (run: () => void) => (e: MouseEvent) => {
+    e.stopPropagation()
+    if (!open) return
+    run()
+    onOpenChange(false)
+  }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
@@ -73,11 +83,7 @@ export default function ConfirmDialog({
           {secondaryAction && (
             <AlertDialogAction
               variant="outline"
-              onClick={(e) => {
-                e.stopPropagation()
-                secondaryAction.onConfirm()
-                onOpenChange(false)
-              }}
+              onClick={once(secondaryAction.onConfirm)}
             >
               {secondaryAction.label}
             </AlertDialogAction>
@@ -85,13 +91,7 @@ export default function ConfirmDialog({
           <AlertDialogAction
             variant={variant}
             data-testid={testId}
-            onClick={(e) => {
-              // Defensive: also stop on the action itself in case some future
-              // AlertDialogContent change re-introduces event leakage.
-              e.stopPropagation()
-              onConfirm()
-              onOpenChange(false)
-            }}
+            onClick={once(onConfirm)}
           >
             {actionLabel}
           </AlertDialogAction>

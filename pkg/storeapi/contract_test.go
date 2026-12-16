@@ -39,7 +39,10 @@ func TestContract(t *testing.T) {
 		"credentials":        Credentials{KeyExpiresAt: at, Access: access},
 		"heartbeat_request": HeartbeatRequest{Report: Report{
 			Extensions: []ReportExtension{{}}, UsageDay: "2026-01-01", LastDay: usage, Total: usage, OrganizationCount: 1,
-			Organizations: []ReportOrganization{{LastDay: usage, Total: usage, TestOf: "1", Papers: accepted, AICreditSpentCents: 1}},
+			Organizations: []ReportOrganization{{LastDay: usage, Total: usage, TestOf: "1", Papers: accepted, AICreditSpentCents: 1,
+				FeatureUses: map[string]int64{"editor": 1}, ActiveUsers: 1,
+				FirstSteps:   &FirstSteps{Project: "2026-01-01", File: "2026-01-01", ConfirmedSegment: "2026-01-01", AIKey: "2026-01-01", Invite: "2026-01-01"},
+				StepsLastDay: &StepCounts{ConfirmedSegments: 1, AIKeys: 1, Invites: 1}, StepsTotal: &StepCounts{ConfirmedSegments: 1, AIKeys: 1, Invites: 1}}},
 		}},
 		"heartbeat_response": HeartbeatResponse{Access: access, Organizations: []OrganizationAccess{orgAccess}, Preinstalled: []Preinstalled{{}}, Shared: true,
 			TrialsWaiting: []string{"1"}, Papers: []Paper{{ID: PaperHostedTerms, Name: "Hosted Terms", URL: "https://store.example.com/hosted-terms", Version: "2026-12-11", Accept: true}}},

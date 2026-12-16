@@ -187,7 +187,7 @@ test.describe.serial("J27 — Deadline notification cron", () => {
     // `?limit=50` is safe given two compounding facts:
     //   1. ListNotifications sorts `id DESC` (newest first), so our
     //      fresh notification is at the top of the response.
-    //   2. Migration 031 added BEFORE DELETE triggers that wipe
+    //   2. BEFORE DELETE triggers wipe
     //      notifications when their referenced job/project is
     //      deleted, so per-test cleanup stops
     //      accumulation and 50 is plenty of headroom even for
