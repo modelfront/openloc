@@ -3,7 +3,7 @@ title: "Roles and permissions"
 summary: "The five roles — owner, admin, project manager, linguist, customer — and what each one can see and do."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 sources:
   - internal/storeterms/handler.go
   - web/src/components/org/SignInRules.tsx
@@ -18,6 +18,7 @@ sources:
   - internal/auth/member_enable.go
   - internal/auth/member_status.go
   - internal/auth/email_change.go
+  - internal/auth/twostep_reset.go
   - internal/tracker/handler.go
   - internal/translation/find_replace.go
   - internal/invite/service.go
@@ -72,7 +73,7 @@ Owner, admin and project manager are called **managers** in this documentation. 
 
 The API follows the same table: a request made with your access key may do only what your role may do on screen, and a **Read only** key can only read.
 
-On a server that OpenLoc hosts and shares between organizations, an organization whose trial or license ended is read-only for every role, owners included. Its people can still read everything, download projects and export QA reports, and the owner can delete the organization; an owner or admin can still accept the Store Terms (see below); every other change is refused with a message to write to support to buy a license. Its vendor organizations are read-only with it. A banner shows the trial and its end.
+On a server that OpenLoc hosts and shares between organizations, an organization whose trial or managed hosting ended is read-only for every role, owners included. Its people can still read everything, download projects and export QA reports, and the owner can delete the organization; an owner or admin can still accept the Store Terms (see below); every other change is refused with a message to write to support to buy managed hosting and support. Its vendor organizations are read-only with it. A banner shows the trial and its end.
 
 ## What each role can do
 
@@ -90,8 +91,8 @@ On a server that OpenLoc hosts and shares between organizations, an organization
 | See **Tasks** in the left menu | ✓ (all tasks in the organization) | ✓ (all tasks in the organization) | ✓ (own tasks) | ✓ (own tasks) |
 | Open a job in the CAT editor | ✓ any job | ✓ any job | ✓ any job | ✓ only jobs assigned to them |
 | Open several jobs of one project and one target language together in the CAT editor (up to 500) | ✓ | ✓ | ✓ | ✓ only when every job is assigned to them; otherwise the whole set is refused |
-| See the **Get started** page and the bar on other pages (also in the account menu while a step or the first project is left) with the first-setup steps, and **Hide** the page | ✓ all steps (**Connect to the Store** only for whoever may connect this server to the Store, as in the Store row below) | ✓ all steps (same) | ✓ only **Connect MCP** | — |
-| **Skip for now** a **Get started** step (never **Set up the AI assistant**) | ✓ | ✓ | ✓ only **Connect MCP**, for themselves alone | — |
+| See the **Start** page and the bar on other pages (always under **Start** in the account menu) with the first-setup steps | ✓ all steps (**Connect to the Store** only for whoever may connect this server to the Store, as in the Store row below) | ✓ all steps (same) | ✓ only **Connect MCP** | — |
+| **Skip for now** a **Start** step (never **Set up the AI assistant**) | ✓ (**Connect MCP** for themselves alone) | ✓ (same) | ✓ only **Connect MCP**, for themselves alone | — |
 | See **Learn** (guided tours, in the account menu, when the Playground is on) | ✓ | ✓ | ✓ | ✓ |
 | See **Docs** (in-app documentation) | ✓ | ✓ | ✓ | ✓ |
 | See **Developers** (API guides and endpoint list, in the account menu) | ✓ | ✓ | ✓ | ✓ |
@@ -176,6 +177,7 @@ An archived project is read-only for every role, owners included, and the server
 | See content connectors, their repos or sources, the items and the sync history (**Integrations** page), and press **Sync now** or **Sync all files again** | ✓ | ✓ | ✓ | — |
 | Add, update and remove an integration, from the Store or as a custom zip file; add, edit and remove a content connector's repo or source, which holds an access token (the providers OpenLoc comes with cannot be removed by anyone) | ✓ | ✓ | — | — |
 | Accept the OpenLoc Integration Store Terms, once for the organization: with its first key for a provider OpenLoc comes with, with its first install from the Store, or on the page that holds an organization from before the step; on a server OpenLoc hosts and shares, one tick also accepts the Hosted Terms and the Data Processing Agreement, given at sign-up by the creator or later by an owner or admin (a platform operator signed in as the organization cannot) | ✓ | ✓ | — | — |
+| Start the organization's trial: on a server OpenLoc hosts and shares, a new organization is locked until its owner or admin clicks **Start trial** on **Try OpenLoc free and easy** (a platform operator signed in as the organization cannot) | ✓ | ✓ | — | — |
 | Read the Store Terms and whether the organization accepted them | ✓ | ✓ | ✓ | ✓ |
 | Choose which trust levels of integration may be added (**Allowed integrations** on the **OpenLoc Integration Store** page, in the account menu) | ✓ | ✓ | — | — |
 | See the Store's integrations in the list on the **Integrations** page | ✓ | ✓ | ✓ | — |
@@ -206,6 +208,7 @@ An organization that has not accepted is held until its first owner or admin acc
 | Remove another owner | ✓ | — | — | — |
 | **Disable access** or **Enable** a member of your organization (the member's window; a vendor organization sets statuses instead, below), only for a role below yours | ✓ admins, project managers, linguists, customers | ✓ project managers, linguists, customers | — | — |
 | **Enable** a member disabled after they changed their own sign-in email (the member's window shows the previous and new email) | ✓ any member | ✓ any member except an owner | — | — |
+| **Reset two-step sign-in** for a member who lost both their phone and their backup codes (the member's window), only for a role below yours, never for yourself, and refused while the person is also in another organization (a platform admin does it then); in a vendor organization its admins, for anyone up to admin. See [Reset two-step sign-in](/docs/guides/customers-and-vendors#reset-someones-two-step-sign-in-owner-or-admin) | ✓ admins, project managers, linguists, customers | ✓ project managers, linguists, customers | — | — |
 | Set the **Status** of one of your vendor organizations: **Testing**, **Active**, **On hold**, **Disabled** or **Archived** (the vendor's window, from the **Vendors** list on the **People** tab) | ✓ | ✓ | — | — |
 | **Enable** an admin of one of your vendor organizations whose access was disabled for 90 days without use (not one the vendor disabled itself, and not one disabled after their own email change) | ✓ | ✓ | — | — |
 | Edit a member's language pairs, **Steps** and **Domains** | ✓ | ✓ | — | — |

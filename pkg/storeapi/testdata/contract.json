@@ -182,7 +182,28 @@
               "accepted_at": "2026-01-02T03:04:05Z"
             }
           ],
-          "ai_credit_spent_cents": 1
+          "ai_credit_spent_cents": 1,
+          "feature_uses": {
+            "editor": 1
+          },
+          "active_users": 1,
+          "first_steps": {
+            "project": "2026-01-01",
+            "file": "2026-01-01",
+            "confirmed_segment": "2026-01-01",
+            "ai_key": "2026-01-01",
+            "invite": "2026-01-01"
+          },
+          "steps_last_day": {
+            "confirmed_segments": 1,
+            "ai_keys": 1,
+            "invites": 1
+          },
+          "steps_total": {
+            "confirmed_segments": 1,
+            "ai_keys": 1,
+            "invites": 1
+          }
         }
       ]
     }

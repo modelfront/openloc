@@ -15,11 +15,12 @@ const platformMembersPageMax = 50
 
 // PlatformMember is one member of an org, as the platform console lists it.
 type PlatformMember struct {
-	ID       int64  `json:"id"`
-	Email    string `json:"email"`
-	Name     string `json:"name"`
-	Role     string `json:"role"`
-	Disabled bool   `json:"disabled"`
+	ID             int64  `json:"id"`
+	Email          string `json:"email"`
+	Name           string `json:"name"`
+	Role           string `json:"role"`
+	Disabled       bool   `json:"disabled"`
+	TwoStepEnabled bool   `json:"two_step_enabled"`
 }
 
 // HandlePlatformOrgMembers is GET /api/platform/orgs/{tenantID}/members: one
@@ -56,7 +57,7 @@ func (h *Handler) HandlePlatformOrgMembers(w http.ResponseWriter, r *http.Reques
 	}
 	items := make([]PlatformMember, len(rows))
 	for i, m := range rows {
-		items[i] = PlatformMember{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Disabled: m.DisabledAt.Valid}
+		items[i] = PlatformMember{ID: m.ID, Email: m.Email, Name: m.Name, Role: NormalizeRole(m.Role), Disabled: m.DisabledAt.Valid, TwoStepEnabled: m.TwoStepEnabled}
 	}
 	httputil.Paginated(w, items, page.Cursor+int64(len(rows)), hasMore, httputil.PageTotal(page.Cursor, len(rows), firstTotal))
 }

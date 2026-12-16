@@ -112,12 +112,15 @@ WHERE t.id = @tenant_id;
 -- shared_*: on a server we host and share, the Store's newest answer for the
 -- org (a vendor org's client's, a test organization's organization's), NULL
 -- when it has none. A test organization (test_of) shows its organization's
--- name.
+-- name. usage_counted: a Store plan counts the organization's usage, its own or
+-- the server's; false with no plan, or on a server that needs no license
+-- (own content).
 SELECT t.id, COALESCE(r.name, t.name)::text AS name, t.slug, t.test_of, COALESCE(r.status, t.status)::text AS status, t.kind AS tenant_kind, c.name AS client_org_name, c.status AS client_status,
        t.ai_mcp_allowed, t.ai_assistant_allowed, t.ai_edits_allowed, t.vendor_disabled_at, t.online_only,
        t.linguist_comments_allowed, m.disabled_at AS member_disabled_at,
-       a.state AS shared_state, a.reason AS shared_reason, a.access_ends_at AS shared_access_ends_at,
-       a.delete_at AS shared_delete_at
+       a.state AS shared_state, a.reason AS shared_reason, a.since AS shared_since, a.access_ends_at AS shared_access_ends_at,
+       a.delete_at AS shared_delete_at,
+       (a.tenant_id IS NOT NULL OR EXISTS (SELECT 1 FROM app_store_connection s WHERE s.plan <> 'own_content'))::boolean AS usage_counted
 FROM tenants t
 LEFT JOIN tenants c ON c.id = t.client_tenant_id
 LEFT JOIN tenants r ON r.id = t.test_of
@@ -144,12 +147,15 @@ LIMIT 1;
 
 -- name: ListTenantsForPlatform :many
 -- Operator org list: every organization with its status + owner,
--- pending first (they need action), then newest. LEFT JOIN owner so an org
+-- pending first (they need action), then newest. trial_waiting: a new org whose
+-- owner has not started its trial yet, which needs no action. LEFT JOIN owner so an org
 -- without one still appears (owner_email/name are then NULL).
 SELECT t.id AS tenant_id, t.name, t.slug, t.domain, t.status, t.kind, t.created_at,
-       u.email AS owner_email, u.name AS owner_name, c.name AS client_org_name
+       u.email AS owner_email, u.name AS owner_name, c.name AS client_org_name,
+       (t.status = 'pending' AND COALESCE(h.trial_waits, false))::bool AS trial_waiting
 FROM tenants t
 LEFT JOIN tenants c ON c.id = t.client_tenant_id
+LEFT JOIN hosted_papers_acceptances h ON h.tenant_id = t.id
 LEFT JOIN LATERAL (
     SELECT m.user_id FROM memberships m
     WHERE m.tenant_id = t.id AND m.role = 'owner'
@@ -161,7 +167,7 @@ LEFT JOIN users u ON u.id = owner.user_id
 -- A vendor org has no owner and lists with its client's name. A test
 -- organization goes with its organization.
 WHERE t.kind IN ('customer', 'vendor') AND t.status <> 'deleting' AND t.test_of IS NULL
-ORDER BY (t.status = 'pending') DESC, t.created_at DESC;
+ORDER BY (t.status = 'pending' AND NOT COALESCE(h.trial_waits, false)) DESC, t.created_at DESC;
 
 -- name: UpdateTenantSettings :exec
 -- Org settings: each field changes only when given. analysis_fuzzy_cuts
@@ -320,7 +326,7 @@ WHERE user_id = @user_id AND tenant_id = @tenant_id AND role = 'requester';
 -- name: GetMemberProfile :one
 -- One active member of the org, as the Members list shows them.
 SELECT u.id, u.email, u.name, m.role, m.extra_roles, m.portal_human, m.joined_via, u.created_at, m.disabled_at, m.disabled_reason, m.previous_email,
-       m.work_status, m.on_hold_until, m.status_note
+       m.work_status, m.on_hold_until, m.status_note, (u.totp_enabled_at IS NOT NULL)::bool AS two_step_enabled
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 WHERE m.tenant_id = @tenant_id AND m.user_id = @user_id AND u.is_active = true;
@@ -418,7 +424,8 @@ ORDER BY u.created_at;
 -- everyone. work_status, on_hold_until and status_note are a vendor org
 -- member's status.
 SELECT u.id, u.email, u.name, m.role, m.extra_roles, m.portal_human, m.joined_via, u.created_at, m.disabled_at, m.disabled_reason, m.previous_email,
-       m.work_status, m.on_hold_until, m.status_note, count(*) OVER () AS total
+       m.work_status, m.on_hold_until, m.status_note, (u.totp_enabled_at IS NOT NULL)::bool AS two_step_enabled,
+       count(*) OVER () AS total
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 WHERE m.tenant_id = @tenant_id

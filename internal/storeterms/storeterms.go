@@ -96,8 +96,8 @@ type Status struct {
 	// Papers is not empty.
 	SignInRequired bool `json:"sign_in_required"`
 	// TrialWaiting: staff gave the organization a trial in the Store that
-	// has not started; an owner or admin starts it on "Your trial", once
-	// the organization accepted.
+	// has not started; an owner or admin starts it once the
+	// organization accepted.
 	TrialWaiting bool `json:"trial_waiting"`
 	// Version and Markdown are the shipped terms.
 	Version  string `json:"version,omitempty"`

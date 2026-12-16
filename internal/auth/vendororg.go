@@ -71,7 +71,7 @@ var vendorAllowed = []routeRule{
 	rule("GET", `^/api/members/\d+$`),
 	rule("PUT", `^/api/members/\d+/(role|limits|status)$`),
 	rule("DELETE", `^/api/members/\d+$`),
-	rule("POST", `^/api/members/\d+/(enable|disable)$`),
+	rule("POST", `^/api/members/\d+/(enable|disable|two-step/reset)$`),
 	rule("", `^/api/invites/?$`),
 	rule("GET", `^/api/invites/accepted$`),
 	rule("", `^/api/invites/\d+(/resend)?$`),

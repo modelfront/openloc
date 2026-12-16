@@ -41,7 +41,8 @@ function renderBanner() {
 describe('assistantKeyNotice', () => {
   it('offers an owner or admin the trial AI credit while it is offered and off', () => {
     const n = assistantKeyNotice({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 }, true)
-    expect(n.line).toBe('The AI assistant is off: it has no key. Turn on the US$10 trial AI credit, or add your own key.')
+    expect(n.off).toBe(true)
+    expect(n.line).toBe('because you haven’t added a valid key for an AI provider yet. Turn on the US$10 trial AI credit, or add your own key.')
     expect(n.action).toEqual({ label: 'Set up the assistant', to: '/integrations/claude-assistant' })
   })
 
@@ -55,7 +56,8 @@ describe('assistantKeyNotice', () => {
 
   it('tells an owner or admin with no credit to add a key', () => {
     expect(assistantKeyNotice(noCredit, true)).toEqual({
-      line: 'The AI assistant is off: it has no key.',
+      off: true,
+      line: 'because you haven’t added a valid key for an AI provider yet.',
       action: { label: 'Add a key', to: '/integrations?type=assistant' },
     })
     expect(assistantKeyNotice(undefined, true).action?.label).toBe('Add a key')
@@ -64,7 +66,8 @@ describe('assistantKeyNotice', () => {
   it('sends everyone else to an owner or admin, with no link, whatever the credit says', () => {
     for (const credit of [noCredit, { offered: true, on: true, limit_cents: 1000, spent_cents: 1000 }, undefined]) {
       expect(assistantKeyNotice(credit, false)).toEqual({
-        line: 'The AI assistant is off: your organization has no key for it. Ask an owner or admin to add one.',
+        off: true,
+        line: 'because your organization has no valid key for an AI provider yet. Ask an owner or admin to add one.',
       })
     }
   })
@@ -92,7 +95,7 @@ describe('AssistantKeyBanner', () => {
 
   it('shows an admin the line and a link that opens the Assistant rows', async () => {
     renderBanner()
-    expect(await screen.findByTestId('assistant-key-banner')).toHaveTextContent('The AI assistant is off: it has no key.')
+    expect(await screen.findByTestId('assistant-key-banner')).toHaveTextContent('The AI assistant is off because you haven’t added a valid key for an AI provider yet.')
     await userEvent.setup().click(screen.getByRole('link', { name: 'Add a key' }))
     expect(await screen.findByText('The integrations list')).toBeInTheDocument()
   })
@@ -114,7 +117,7 @@ describe('AssistantKeyBanner', () => {
   it('still shows when the credit cannot be read', async () => {
     getTrialAICredit.mockRejectedValue(new Error('no answer'))
     renderBanner()
-    expect(await screen.findByTestId('assistant-key-banner')).toHaveTextContent('The AI assistant is off: it has no key.')
+    expect(await screen.findByTestId('assistant-key-banner')).toHaveTextContent('The AI assistant is off because you haven’t added a valid key for an AI provider yet.')
   })
 
   it('shows nothing in a read-only organization, which cannot add a key', async () => {

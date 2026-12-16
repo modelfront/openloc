@@ -125,7 +125,7 @@ var vendorPages = []pageDef{
 	{
 		name:     "issues",
 		pattern:  regexp.MustCompile(`^/issues$`),
-		describe: "the issues they reported to the support team",
+		describe: "the issues, questions and feedback they sent to the support team",
 		path:     "/issues",
 	},
 }

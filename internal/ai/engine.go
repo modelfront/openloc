@@ -60,6 +60,10 @@ func (t *EngineClient) complete(ctx context.Context, cc callConfig, req request)
 	if strings.TrimSpace(cc.model) == "" {
 		return "", fmt.Errorf("%s call without a model", cc.provider)
 	}
+	// Before each request, not once per run: a long run stops at the limit.
+	if err := t.limits.Check(ctx, cc.tenantID, aiusage.MetaFromContext(ctx).TokenID, cc.model); err != nil {
+		return "", KeyLimitError(cc.provider, err)
+	}
 	schema, err := json.Marshal(ResultsSchema(cc.mode, max(cc.segments, 1)))
 	if err != nil {
 		return "", err

@@ -85,8 +85,8 @@ describe('ConnectedAppsList', () => {
     expect(await screen.findByTestId('connected-app-row')).toHaveTextContent('Claude')
   })
 
-  // Get started's Connect MCP step reads the same connections.
-  it('Disconnect makes the Get started status stale', async () => {
+  // Start's Connect MCP step reads the same connections.
+  it('Disconnect makes the Start status stale', async () => {
     const user = userEvent.setup()
     revokeOAuthConnection.mockResolvedValue(undefined)
     listOAuthConnections.mockResolvedValue([

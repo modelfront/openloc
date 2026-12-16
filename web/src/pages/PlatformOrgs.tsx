@@ -195,9 +195,13 @@ export default function PlatformOrgs() {
                   {o.owner_name ? `${o.owner_name} (${o.owner_email})` : o.owner_email ?? 'no owner'}
                 </p>
               </div>
-              <Chip color={STATUS_COLORS[o.status]} className="shrink-0 capitalize">
-                {o.status}
-              </Chip>
+              {o.trial_waiting ? (
+                <Chip color="grey" className="shrink-0" tooltip="Its owner has not started the trial yet.">Trial not started</Chip>
+              ) : (
+                <Chip color={STATUS_COLORS[o.status]} className="shrink-0 capitalize">
+                  {o.status}
+                </Chip>
+              )}
               <div className="flex items-center gap-2 shrink-0">
                 {o.status === 'approved' && (
                   <Button size="sm" variant="outline" disabled={busy} startIcon={<LogIn />}
@@ -218,10 +222,13 @@ export default function PlatformOrgs() {
                           onClick={() => askConfirm(o, 'reject')}>
                           Reject
                         </Button>
-                        <Button size="sm" variant="outline" disabled={busy} startIcon={<Check />}
-                          onClick={() => askConfirm(o, 'approve')}>
-                          Approve
-                        </Button>
+                        {/* Its owner's Start trial approves it; the backend refuses this with 409 trial_not_started. */}
+                        {!o.trial_waiting && (
+                          <Button size="sm" variant="outline" disabled={busy} startIcon={<Check />}
+                            onClick={() => askConfirm(o, 'approve')}>
+                            Approve
+                          </Button>
+                        )}
                       </>
                     )}
                     {o.status === 'approved' && (

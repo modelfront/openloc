@@ -78,6 +78,15 @@ document.querySelector('[data-testid=fake-tracker-report]').onclick = () => pare
       const path = url.pathname.replace(/^\/instance\/v1/, "");
       if (req.method === "POST" && path === "/issues") {
         const { fields, files } = parseForm(body, req.headers["content-type"] ?? "");
+        // A question or feedback has no severity and no priority.
+        if (["question", "feedback"].includes(fields.kind) && (fields.severity || fields.reported_priority)) {
+          json(400, { error: { code: "Bad Request", message: "A question or feedback has no severity and no priority." } });
+          return;
+        }
+        if (!fields.title) {
+          json(400, { error: { code: "Bad Request", message: "The title has 1 to 200 characters." } });
+          return;
+        }
         const report = { id: t.reports.length + 1, fields, files, actor: decodeActor(req.headers["x-openloc-actor"] as string) };
         t.reports.push(report);
         json(201, { data: { id: report.id, title: fields.title, status: "open" } });

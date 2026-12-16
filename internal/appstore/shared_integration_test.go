@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,7 +51,32 @@ func (m *fakeMailer) take() []sentEmail {
 	return out
 }
 
+// signUp creates an organization and, when its trial waits, starts it as the
+// creator does on the next page. It returns the status and the refusal; a
+// start that failed leaves "pending" and its code in "start_failed".
 func signUp(t *testing.T, router http.Handler, q db.Querier, email string) map[string]any {
+	t.Helper()
+	body := createOrg(t, router, q, email)
+	if body["trial_waiting"] != true {
+		return map[string]any{"status": body["status"], "trial_refused": ""}
+	}
+	rec := startSignupTrial(t, router, body["token"].(string))
+	if rec.Code != http.StatusOK {
+		return map[string]any{"status": "pending", "trial_refused": "", "start_failed": rec.Code}
+	}
+	var out struct{ Data map[string]any }
+	testutil.DecodeJSON(t, rec, &out)
+	return out.Data
+}
+
+func startSignupTrial(t *testing.T, router http.Handler, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	return testutil.DoRequestWithRawToken(t, router, "POST", "/api/auth/start-trial", nil, token)
+}
+
+// createOrg creates an organization with the papers ticked; its trial has
+// not started.
+func createOrg(t *testing.T, router http.Handler, q db.Querier, email string) map[string]any {
 	t.Helper()
 	rec := postSignUp(t, router, q, email, `{`+tickPapers+`}`)
 	var body map[string]any
@@ -66,6 +92,8 @@ func postSignUp(t *testing.T, router http.Handler, q db.Querier, email, body str
 	req := httptest.NewRequest("POST", "/api/auth/orgs", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+testutil.IdentityJWT(user.ID))
 	req.Header.Set("Content-Type", "application/json")
+	// Each person has their own address: the sign-in limit counts per address.
+	req.RemoteAddr = fmt.Sprintf("203.0.113.%d:1234", user.ID%250+1)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
@@ -121,8 +149,8 @@ func TestIntegrationAppStore_ConnectRefusesSecondServer(t *testing.T) {
 	}
 }
 
-// On a server we host and share, a new organization asks the Store for its
-// trial: a trial starts at once, a company that had one waits with the
+// On a server we host and share, a new organization's owner asks the Store
+// for its trial: a trial approves it, a company that had one waits with the
 // store's reason, and a later report that lists it as bought lets it in.
 func TestIntegrationAppStore_SharedSignupTrial(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
@@ -278,7 +306,8 @@ func TestIntegrationAppStore_ExpiredOrgIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := request(t, router, "PATCH", "/api/projects/"+strconv.FormatInt(p.ID, 10), owner.ID, tenant.ID, "owner")
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_read_only") {
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_read_only") ||
+		!strings.Contains(rec.Body.String(), "to buy managed hosting and support.") {
 		t.Fatalf("write in an expired org: %d %s", rec.Code, rec.Body)
 	}
 	if rec := request(t, router, "GET", "/api/projects/"+strconv.FormatInt(p.ID, 10), owner.ID, tenant.ID, "owner"); rec.Code != 200 {

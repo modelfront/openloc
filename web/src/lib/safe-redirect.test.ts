@@ -31,30 +31,34 @@ describe('withReturnTo', () => {
 
   it('adds the current page, with its query and hash, as next', () => {
     at('/projects/7/jobs/9?seg=12#c3')
-    expect(withReturnTo('/login')).toBe('/login?next=%2Fprojects%2F7%2Fjobs%2F9%3Fseg%3D12%23c3')
-    expect(withReturnTo('/login?signedout=1')).toBe('/login?signedout=1&next=%2Fprojects%2F7%2Fjobs%2F9%3Fseg%3D12%23c3')
+    expect(withReturnTo('/signin')).toBe('/signin?next=%2Fprojects%2F7%2Fjobs%2F9%3Fseg%3D12%23c3')
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1&next=%2Fprojects%2F7%2Fjobs%2F9%3Fseg%3D12%23c3')
   })
 
   it('adds nothing on the home page, the login page or the pages before an org is open', () => {
     at('/')
-    expect(withReturnTo('/login')).toBe('/login')
-    at('/login?next=%2Fmemories')
-    expect(withReturnTo('/login?signedout=1')).toBe('/login?signedout=1')
+    expect(withReturnTo('/signin')).toBe('/signin')
+    at('/signin?next=%2Fmemories')
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1')
     // Signing in again with several orgs gives no org yet: these pages would
     // show the state of no org instead of offering the picker.
     at('/select-org')
-    expect(withReturnTo('/login?signedout=1')).toBe('/login?signedout=1')
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1')
+    at('/create-org')
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1')
+    at('/create-account?next=%2Fmemories')
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1')
     at('/awaiting-approval')
-    expect(withReturnTo('/login?signedout=1')).toBe('/login?signedout=1')
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1')
   })
 })
 
-describe('withReturnTo on the org picker', () => {
-  it('hands on the page the picker was going to open', () => {
-    window.history.replaceState(null, '', '/select-org?next=%2Fmemories%3Fq%3D1')
-    expect(withReturnTo('/login?signedout=1')).toBe('/login?signedout=1&next=%2Fmemories%3Fq%3D1')
-    window.history.replaceState(null, '', '/select-org?next=%2F%2Fevil.example')
-    expect(withReturnTo('/login?signedout=1')).toBe('/login?signedout=1')
+describe('withReturnTo on the pages before an org is open', () => {
+  it.each(['/select-org', '/create-org'])('hands on the page %s was going to open', (path) => {
+    window.history.replaceState(null, '', `${path}?next=%2Fmemories%3Fq%3D1`)
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1&next=%2Fmemories%3Fq%3D1')
+    window.history.replaceState(null, '', `${path}?next=%2F%2Fevil.example`)
+    expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1')
   })
 })
 

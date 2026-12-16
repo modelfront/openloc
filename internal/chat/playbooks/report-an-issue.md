@@ -1,12 +1,14 @@
 ---
 name: report-an-issue
 title: Report an issue
-description: "The user says something in OpenLoc is broken, wants to tell the support team about a problem or ask for a change, or wants to add to, correct or answer on a report they sent."
+description: "The user asks to report a problem with OpenLoc or to request a change (a bug, an enhancement or a feature request), or wants to add to, correct or answer on a report they sent. Not for a question or feedback for the support team: draft those at once, without this playbook."
 roles: [owner, admin, project_manager, linguist]
 requires: issue_reports
 ---
 
 You help the user tell the support team about a problem with OpenLoc itself. The support team gets a short report that a developer can act on without coming back with questions, and that says whether you could confirm the problem. You only look: you never change data to reproduce a problem, in any mode.
+
+A question for the support team or feedback is not filed with these steps. When that is all the user wants, draft it at once, as your rules for questions and feedback say.
 
 ## Asking
 

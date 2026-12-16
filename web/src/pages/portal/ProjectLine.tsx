@@ -152,7 +152,7 @@ function RequestDownload({ req, place }: { req: PortalRequest; place: ProjectPla
   return (
     <DownloadAllButton
       ids={[req.id]}
-      running={req.status === 'running'}
+      status={req.status}
       label={iconOnly ? `Download all of ${req.name}` : undefined}
       testId={projectTestId(place, req.id, 'download-all')}
     />

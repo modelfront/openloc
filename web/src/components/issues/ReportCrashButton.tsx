@@ -1,9 +1,7 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { Bug } from 'lucide-react'
-import { getMe, isLoggedIn } from '@/api'
-import { queryKeys } from '@/lib/query-keys'
-import { useAppConfig } from '@/pages/docs/DocsHost'
+import { isLoggedIn } from '@/api'
+import { useCanReportIssues } from '@/hooks/useCanReportIssues'
 import { Button } from '@/components/ui/button'
 import { ReportIssueDialog } from './ReportIssueDialog'
 
@@ -13,10 +11,8 @@ import { ReportIssueDialog } from './ReportIssueDialog'
  */
 export function ReportCrashButton({ error }: { error: Error }) {
   const [open, setOpen] = useState(false)
-  const signedIn = isLoggedIn()
-  const { data: config } = useAppConfig()
-  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe, enabled: signedIn })
-  if (!signedIn || !config?.issues || !me || me.demo || me.impersonating) return null
+  const canReport = useCanReportIssues(isLoggedIn())
+  if (!canReport) return null
   const title = `Crash: ${error.message}`.slice(0, 200)
   return (
     <>

@@ -198,7 +198,8 @@ func resultText(res *sdk.CallToolResult) string {
 }
 
 // HandleIssueReported is POST /api/chat/issue-reported: the user sent the
-// assistant's issue report from the report form instead of the confirm card.
+// assistant's issue report through POST /api/issues, from the report form or
+// with the Send button of a question's or feedback's card.
 // The outcome goes into the conversation, as HandleConfirm records a card's,
 // so the model does not ask again. The issue must be one the caller reported
 // in this org, as the tracker says; the message is written here, never taken
@@ -246,8 +247,7 @@ func (h *Handler) HandleIssueReported(w http.ResponseWriter, r *http.Request) {
 		httputil.NotFound(w, "issue")
 		return
 	}
-	message := fmt.Sprintf("The user reviewed the report in the form and sent it as issue #%d (/issues/%d).",
-		req.IssueID, req.IssueID)
+	message := fmt.Sprintf("The user sent the report as issue #%d (/issues/%d).", req.IssueID, req.IssueID)
 	// A retried call finds the note already there and adds no second one.
 	noted, err := h.conversationHolds(r, conv, message)
 	if err != nil {

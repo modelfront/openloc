@@ -17,7 +17,7 @@ import (
 // nothing docked it. That's what makes a zero penalty mean "these are
 // equivalent, treat the hit as a true exact match".
 
-// Default penalties, matching the column defaults in migration 20260826090200.
+// Default penalties, matching the column defaults of settings_profiles.
 // Used when no settings profile is in hand (tests, and any caller that hasn't
 // loaded one yet).
 const (

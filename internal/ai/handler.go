@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"openloc/internal/aiusage"
 	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
@@ -40,6 +41,27 @@ type Handler struct {
 	catalog *Catalog
 	ext     Extensions // nil = no extensions
 	terms   *storeterms.Service
+	limits  *aiusage.Limiter // nil = no cached key limits to forget
+	// checkAssistant asks a new assistant key for an answer; nil = the
+	// assistant is off on this server.
+	checkAssistant func(ctx context.Context, k AssistantKey) error
+}
+
+// AssistantKey is an assistant key that is not saved yet, with the connection
+// it goes on.
+type AssistantKey struct {
+	TenantID     int64
+	Provider     string
+	APIKey       string
+	BaseURL      string
+	ConnectionID int64
+}
+
+// WithAssistantCheck makes check the last step of a new assistant key's live
+// check. Returns h.
+func (h *Handler) WithAssistantCheck(check func(ctx context.Context, k AssistantKey) error) *Handler {
+	h.checkAssistant = check
+	return h
 }
 
 // WithStoreTerms asks for the Store Terms with a first key. Returns h.
@@ -352,7 +374,7 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Test against the CONNECTION's endpoint — the same URL the runtime will use.
-	if err := h.testKey(r, provider, apiKey, license, conn.BaseUrl); err != nil {
+	if err := h.testKey(r, provider, purpose, apiKey, license, conn); err != nil {
 		h.keyCheckFailed(w, r, err, provider, apiKey, conn.BaseUrl, conn.ID)
 		return
 	}
@@ -386,7 +408,8 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleUpdateToken edits a token's name and connection, and optionally
-// rotates the key or the license key. Its purpose never changes.
+// rotates the key or the license key. The app has no UI for it: a key is
+// removed and added again there; API callers may still use it. Its purpose never changes.
 // Body: { name, api_key (optional — blank keeps the stored key), connection_id,
 // license_key (optional — absent keeps it, "" clears it) }.
 func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
@@ -473,7 +496,7 @@ func (h *Handler) HandleUpdateToken(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := h.testKey(r, provider, testKey, license, baseURL); err != nil {
+		if err := h.testKey(r, provider, cur.Purpose, testKey, license, conn); err != nil {
 			h.keyCheckFailed(w, r, err, provider, testKey, baseURL, conn.ID)
 			return
 		}

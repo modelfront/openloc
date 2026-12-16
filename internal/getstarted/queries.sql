@@ -1,5 +1,5 @@
 -- name: GetStartedFacts :one
--- What the Get started card reads for one person in one organization: the
+-- What the Start card reads for one person in one organization: the
 -- assistant's key (its vendor), whether the organization added an
 -- integration (an engine key, a content connection or an extension of its
 -- own) or has a project that is not a draft, whether the person has a live

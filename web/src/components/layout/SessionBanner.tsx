@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { LucideIcon } from 'lucide-react'
 import { TextLink } from '@/components/ui/text-link'
 import { cn } from '@/lib/utils'
 
@@ -21,8 +22,14 @@ const TONES = {
   blue: 'bg-blue-50 text-blue-900 dark:bg-blue-950/50 dark:text-blue-200 border-blue-200 dark:border-blue-900',
 }
 
-export function SessionBanner({ children, action, tone = 'amber', 'data-testid': testId = 'session-banner' }: {
+/** An icon in the banner's text, at its size. */
+export function BannerIcon({ icon: Icon }: { icon: LucideIcon }) {
+  return <Icon aria-hidden className="mr-1.5 inline size-3.5 align-text-bottom" />
+}
+
+export function SessionBanner({ children, icon, action, tone = 'amber', 'data-testid': testId = 'session-banner' }: {
   children: ReactNode
+  icon?: LucideIcon
   action?: ReactNode
   tone?: keyof typeof TONES
   'data-testid'?: string
@@ -33,7 +40,7 @@ export function SessionBanner({ children, action, tone = 'amber', 'data-testid':
       data-testid={testId}
       className={cn('shrink-0 flex items-center justify-center gap-3 px-4 py-1.5 text-xs font-medium border-b', TONES[tone])}
     >
-      <span>{children}</span>
+      <span>{icon && <BannerIcon icon={icon} />}{children}</span>
       {action}
     </div>
   )

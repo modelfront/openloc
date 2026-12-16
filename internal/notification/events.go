@@ -40,6 +40,10 @@ const (
 	// and admins, who see the vendor's admins in their Vendors list; bell only.
 	EventVendorAdminAdded EventType = "vendor_admin_added"
 
+	// An AI key reached 80% of a monthly token limit, or reached the limit
+	// and a call was refused. For the org's owners and admins; bell only.
+	EventAIKeyLimit EventType = "ai_key_limit"
+
 	// A client put tasks in a vendor org's queue (for the vendor's admins and
 	// project managers, who assign them), or the vendor gave several tasks
 	// to one member at once (for that member). The org rules do not apply (a
@@ -80,7 +84,7 @@ const (
 
 // bellOnly reports whether an event skips the org rules and email.
 func (t EventType) bellOnly() bool {
-	return t == EventJobFailed || t == EventMTFailed || t == EventIssueResolved || t == EventVendorAdminAdded
+	return t == EventJobFailed || t == EventMTFailed || t == EventIssueResolved || t == EventVendorAdminAdded || t == EventAIKeyLimit
 }
 
 // skipsOrgRules reports whether the org's admin switches do not apply.
@@ -137,6 +141,15 @@ type Event struct {
 	Approved bool
 	// ReadyCount is how many of TaskCount are in progress (tasks_assigned).
 	ReadyCount int
+	// AI key limit events: the key, the model whose limit it is (empty for
+	// the key's one limit), the level reached (80 or 100) and the limit in
+	// tokens, input and output together.
+	KeyTokenID int64
+	KeyName    string
+	KeyVendor  string
+	KeyModel   string
+	LimitLevel int
+	Limit      int64
 	// FilteredView: the tasks of a tasks_assigned are tasks a filtered view
 	// created; TaskCount counts them, not the files they span.
 	FilteredView bool

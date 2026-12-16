@@ -20,9 +20,17 @@ describe('issueDefaultsFromToolArgs', () => {
   })
 
   it('falls back to the form defaults for values it does not know', () => {
-    expect(issueDefaultsFromToolArgs({ kind: 'question', priority: 'urgent', areas: 'kitchen' }))
+    expect(issueDefaultsFromToolArgs({ kind: 'praise', priority: 'urgent', areas: 'kitchen' }))
       .toMatchObject({ kind: undefined, priority: undefined, areas: undefined })
     expect(issueDefaultsFromToolArgs({ priority: 'high' }).priority).toBe('high')
+  })
+
+  it.each(['question', 'feedback'])('knows a %s, which takes none of the assistant’s screenshots', kind => {
+    const plain = issueDefaultsFromToolArgs({ ...args, kind, attachment_upload_ids: ['abc'] })
+    expect(plain).toMatchObject({ kind, areas: ['editor'], title: 'Editor stops at 100', description: 'It does.' })
+    expect(plain.screenshotUploadIds).toEqual([])
+    // The same arguments as a bug keep them.
+    expect(issueDefaultsFromToolArgs({ ...args, attachment_upload_ids: ['abc'] }).screenshotUploadIds).toEqual(['abc'])
   })
 
   it('keeps the known areas and drops the rest', () => {

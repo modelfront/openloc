@@ -31,15 +31,17 @@ func BytesUpload(name string, data []byte) Upload {
 	}}
 }
 
-// NewIssue is a report as the form or the assistant sends it. Areas are the
-// parts of the app it touches (none is other). Context is the client's JSON
+// NewIssue is a report as the form or the assistant sends it (Normalized is
+// what the tracker gets). Areas are the parts of the app it touches (none is
+// other). Context is the client's JSON
 // (the tracker keeps its known keys and adds the role); Trail and Recording
 // are the browser's captures. VerificationToken proves the assistant's check
 // (SignVerification); without a valid one the check is dropped and the
 // report still goes.
 type NewIssue struct {
 	Kind, Severity, Title, Description, Context string
-	// ReportedPriority is the reporter's priority: low, medium or high.
+	// ReportedPriority is the reporter's priority: low, medium or high; a
+	// question or feedback has none.
 	ReportedPriority  string
 	Areas             []string
 	Trail, Recording  string
@@ -48,12 +50,32 @@ type NewIssue struct {
 	VerificationToken string
 }
 
+// Normalized is the report as it goes to the tracker. A question or feedback
+// carries no severity, priority or assistant's check, and takes its title
+// from its first words when it has none (its kind's name when it has no
+// words).
+func (n NewIssue) Normalized() NewIssue {
+	if !PlainKind(n.Kind) {
+		return n
+	}
+	n.Severity, n.ReportedPriority = "", ""
+	n.Verification, n.VerificationToken = Verification{}, ""
+	if strings.TrimSpace(n.Title) == "" {
+		if n.Title = TitleFromText(n.Description); n.Title == "" {
+			n.Title = kindLabels[n.Kind]
+		}
+	}
+	return n
+}
+
 // checkFields is what this server checks itself before the tracker does:
-// the priority, which a tracker takes missing from older servers, and the
-// areas, sorted as CheckAreas sorts them.
+// the priority of a kind that has one, which a tracker takes missing from
+// older servers, and the areas, sorted as CheckAreas sorts them.
 func (n NewIssue) checkFields() ([]string, error) {
-	if err := CheckPriority(n.ReportedPriority); err != nil {
-		return nil, err
+	if !PlainKind(n.Kind) {
+		if err := CheckPriority(n.ReportedPriority); err != nil {
+			return nil, err
+		}
 	}
 	return CheckAreas(n.Areas)
 }
@@ -64,6 +86,7 @@ func (s *Service) Check(ctx context.Context, m Member, n NewIssue) error {
 	if err != nil {
 		return err
 	}
+	n = n.Normalized()
 	areas, err := n.checkFields()
 	if err != nil {
 		return err
@@ -84,6 +107,7 @@ func (s *Service) Create(ctx context.Context, m Member, n NewIssue) (trackerapi.
 		return trackerapi.IssueView{}, &Error{Status: http.StatusBadRequest, Code: "Bad Request",
 			Message: fmt.Sprintf("Attach at most %d files.", trackerapi.MaxFiles)}
 	}
+	n = n.Normalized()
 	areas, err := n.checkFields()
 	if err != nil {
 		return trackerapi.IssueView{}, err

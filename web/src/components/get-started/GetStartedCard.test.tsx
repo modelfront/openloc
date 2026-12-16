@@ -1,4 +1,4 @@
-// The Get started card shows the steps the server gives, one open at a time,
+// The Start card shows the steps the server gives, one open at a time,
 // done steps with a tick and their words, and each step's own buttons.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -34,7 +34,7 @@ function renderCard() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/get-started']}>
+      <MemoryRouter initialEntries={['/start']}>
         <GetStartedCard />
         <Where />
       </MemoryRouter>
@@ -52,6 +52,7 @@ const admin = (over: Partial<GetStartedStatus> = {}): GetStartedStatus => ({
   has_project: false,
   steps: [
     { id: 'ai', state: 'todo' },
+    { id: 'mcp', state: 'todo' },
     { id: 'store', state: 'todo' },
     { id: 'integrations', state: 'todo' },
   ],
@@ -65,14 +66,15 @@ beforeEach(() => {
 })
 
 describe('GetStartedCard', () => {
-  it('opens the AI step first, with an own key and MCP, no Skip, and no trial where none is offered', async () => {
+  it('opens the AI step first, with an own key, no Skip, and no trial where none is offered', async () => {
     api.getGetStarted.mockResolvedValue(admin())
     renderCard()
     const card = await screen.findByTestId('get-started')
-    expect(within(card).getByTestId('get-started-progress')).toHaveTextContent('Step 1 of 3')
+    expect(within(card).getByRole('heading', { name: 'Step 1 of 4' })).toBeInTheDocument()
     expect(screen.getByTestId('get-started-own-key')).toHaveTextContent('Claude, OpenAI, Gemini, Azure or Langdock.')
     expect(screen.queryByTestId('get-started-trial')).toBeNull()
-    expect(screen.getByTestId('get-started-mcp')).toBeInTheDocument()
+    expect(screen.queryByTestId('get-started-mcp')).toBeNull()
+    expect(screen.getByTestId('get-started-step-mcp')).toHaveTextContent('Connect MCP · Optional')
     expect(screen.queryByTestId('get-started-skip-ai')).toBeNull()
     // Only the open step shows its buttons.
     expect(screen.queryByTestId('get-started-store-connect')).toBeNull()
@@ -82,20 +84,26 @@ describe('GetStartedCard', () => {
     expect(currentTrip()).toBe('ai-key')
   })
 
-  it('offers only Set up MCP while nothing is connected, and no way to say it is', async () => {
-    api.getGetStarted.mockResolvedValue(admin())
+  it('opens Connect MCP second, with a skip that opens the next step, and no way to say it is connected', async () => {
+    const at = (mcp: 'todo' | 'skipped') => admin({ assistant_ready: true, steps: [
+      { id: 'ai', state: 'done', detail: 'claude' }, { id: 'mcp', state: mcp }, { id: 'integrations', state: 'todo' },
+    ] })
+    api.getGetStarted.mockResolvedValue(at('todo'))
+    api.skipGetStartedMCP.mockResolvedValue(at('skipped'))
     renderCard()
     const row = within(await screen.findByTestId('get-started-mcp'))
     expect(row.queryByText('Connected')).toBeNull()
-    expect(row.getAllByRole('button').map(b => b.textContent)).toEqual(['Set up MCP'])
+    expect(row.getAllByRole('button').map(b => b.textContent)).toEqual(['Skip for now', 'Set up MCP'])
+    await userEvent.click(row.getByTestId('get-started-skip-mcp'))
+    expect(await screen.findByTestId('get-started-open-integrations')).toBeInTheDocument()
+    expect(screen.getByTestId('get-started-step-mcp')).toHaveTextContent('Connect MCP · Skipped')
   })
 
   it('keeps the AI step open with MCP connected: only a key or the credit finishes it', async () => {
-    api.getGetStarted.mockResolvedValue(admin({ mcp_connected: true }))
+    api.getGetStarted.mockResolvedValue(admin({ mcp_connected: true, steps: [{ id: 'ai', state: 'todo' }, { id: 'mcp', state: 'done' }, { id: 'integrations', state: 'todo' }] }))
     renderCard()
     expect(await screen.findByTestId('get-started-ai-needed')).toHaveTextContent('The next steps open once the assistant has a key or the trial AI credit.')
-    expect(within(screen.getByTestId('get-started-mcp')).getByText('Connected')).toBeInTheDocument()
-    expect(screen.getByTestId('get-started-progress')).toHaveTextContent('Step 1 of 3')
+    expect(screen.getByTestId('get-started-step-mcp')).toHaveTextContent('Connect MCPDone')
     expect(screen.getByTestId('get-started-add-key')).toBeInTheDocument()
   })
 
@@ -118,7 +126,23 @@ describe('GetStartedCard', () => {
     ] }))
     await userEvent.click(within(trial).getByTestId('get-started-trial-on'))
     expect(setTrialAICredit).toHaveBeenCalledWith(true, expect.anything())
-    await waitFor(() => expect(screen.getByTestId('get-started-step-ai')).toHaveTextContent('Set up the AI assistant · Trial AI credit'))
+    await waitFor(() => expect(screen.getByTestId('get-started-step-ai')).toHaveTextContent('Set up the AI assistantDone'))
+  })
+
+  it('keeps the trial AI credit on offer beside an own key, until it is on', async () => {
+    const withKey = admin({ trial_ai_credit: true, trial_ai_credit_cents: 1000, assistant_ready: true, steps: [
+      { id: 'ai', state: 'done', detail: 'gemini' }, { id: 'store', state: 'todo' }, { id: 'integrations', state: 'todo' },
+    ] })
+    api.getGetStarted.mockResolvedValue(withKey)
+    setTrialAICredit.mockResolvedValue({ offered: true, on: true, limit_cents: 1000, spent_cents: 0 })
+    renderCard()
+    const step = within(await screen.findByTestId('get-started-step-ai'))
+    expect(step.getByTestId('get-started-trial')).toHaveTextContent('Use the US$10 trial AI credit')
+    expect(step.queryByTestId('get-started-add-key')).toBeNull()
+
+    api.getGetStarted.mockResolvedValue({ ...withKey, trial_ai_credit_on: true })
+    await userEvent.click(step.getByTestId('get-started-trial-on'))
+    await waitFor(() => expect(screen.queryByTestId('get-started-trial')).toBeNull())
   })
 
   it('shows a done step with its words and opens the next one; Skip there is remembered by the server', async () => {
@@ -129,7 +153,7 @@ describe('GetStartedCard', () => {
       { id: 'ai', state: 'done', detail: 'claude' }, { id: 'store', state: 'skipped' }, { id: 'integrations', state: 'todo' },
     ] }))
     renderCard()
-    expect(await screen.findByTestId('get-started-step-ai')).toHaveTextContent('Set up the AI assistant · Your Claude key')
+    expect(await screen.findByTestId('get-started-step-ai')).toHaveTextContent('Set up the AI assistantDone')
     expect(screen.getByTestId('get-started-step-store')).toHaveTextContent('If you skip, integrations from the Store do not work until you connect.')
     await userEvent.click(screen.getByTestId('get-started-skip-store'))
     expect(api.skipGetStartedStep).toHaveBeenCalledWith('store', expect.anything())
@@ -137,29 +161,32 @@ describe('GetStartedCard', () => {
     expect(screen.getByTestId('get-started-step-store')).toHaveTextContent('Connect to the Store · Skipped')
   })
 
-  it('says how to start the first project once every step is finished, and asking puts the guide away', async () => {
+  it('says how to start the first project once every step is finished, and asking puts that part away', async () => {
     const done = { assistant_ready: true, steps: [{ id: 'ai' as const, state: 'done' as const, detail: 'claude' }, { id: 'integrations' as const, state: 'skipped' as const }] }
     api.getGetStarted.mockResolvedValue(admin(done))
     api.setGetStartedHidden.mockResolvedValue(admin({ ...done, hidden: true }))
     renderCard()
-    expect(await screen.findByTestId('get-started-progress')).toHaveTextContent('Done')
+    expect(await screen.findByTestId('get-started')).toBeInTheDocument()
+    expect(screen.getByTestId('get-started-step-integrations')).toHaveTextContent('Install integrations · Skipped')
     expect(screen.getByTestId('get-started-prompt')).toHaveTextContent('What do I need to create my first project?')
-    expect(screen.queryByTestId('get-started-hide')).toBeNull()
     await userEvent.click(screen.getByTestId('get-started-ask'))
     expect(openChatWithPrompt).toHaveBeenCalledWith('What do I need to create my first project?')
     expect(api.setGetStartedHidden).toHaveBeenCalledWith(true, expect.anything())
-    await waitFor(() => expect(screen.queryByTestId('get-started')).toBeNull())
+    await waitFor(() => expect(screen.queryByTestId('get-started-done')).toBeNull())
+    expect(screen.getByTestId('get-started-step-ai')).toHaveTextContent('Set up the AI assistantDone')
   })
 
   it.each([
     ['the organization has a project', { has_project: true }],
     ['the assistant does not work', { assistant_ready: false }],
     ['the person put the guide away', { hidden: true }],
-  ])('is not there with every step finished when %s', async (_, over) => {
+  ])('shows the finished steps and no first project when %s', async (_, over) => {
     api.getGetStarted.mockResolvedValue(admin({ assistant_ready: true, steps: [{ id: 'ai', state: 'done', detail: 'claude' }, { id: 'integrations', state: 'done' }], ...over }))
-    const { qc } = renderCard()
-    await waitFor(() => expect(qc.getQueryState(queryKeys.getStarted)?.status).toBe('success'))
-    expect(screen.queryByTestId('get-started')).toBeNull()
+    renderCard()
+    expect(await screen.findByTestId('get-started')).toBeInTheDocument()
+    expect(screen.getByTestId('get-started-step-ai')).toHaveTextContent('Set up the AI assistantDone')
+    expect(screen.getByTestId('get-started-step-integrations')).toHaveTextContent('Install integrationsDone')
+    expect(screen.queryByTestId('get-started-done')).toBeNull()
   })
 
   it('gives a project manager Connect MCP with a skip, and says the assistant waits for an admin', async () => {
@@ -167,20 +194,11 @@ describe('GetStartedCard', () => {
     api.getGetStarted.mockResolvedValue({ ...admin(), audience: 'manager', steps: [{ id: 'mcp', state: 'todo' }] })
     api.skipGetStartedMCP.mockResolvedValue({ ...admin(), audience: 'manager', steps: [{ id: 'mcp', state: 'skipped' }] })
     renderCard()
-    expect(await screen.findByTestId('get-started-progress')).toHaveTextContent('Step 1 of 1')
+    expect(await screen.findByRole('heading', { name: 'Step 1 of 1' })).toBeInTheDocument()
     expect(screen.getByTestId('get-started-waiting')).toHaveTextContent('The AI assistant waits for an admin to add an AI key.')
     expect(screen.queryByTestId('get-started-own-key')).toBeNull()
     await userEvent.click(screen.getByTestId('get-started-skip-mcp'))
-    await waitFor(() => expect(screen.queryByTestId('get-started')).toBeNull())
-  })
-
-  it('goes to Projects on Hide', async () => {
-    api.getGetStarted.mockResolvedValue(admin())
-    api.setGetStartedHidden.mockResolvedValue(admin({ hidden: true }))
-    renderCard()
-    await userEvent.click(await screen.findByTestId('get-started-hide'))
-    expect(api.setGetStartedHidden).toHaveBeenCalledWith(true, expect.anything())
-    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/projects$/))
+    await waitFor(() => expect(screen.getByTestId('get-started-step-mcp')).toHaveTextContent('Connect MCP · Skipped'))
   })
 
   it.each([

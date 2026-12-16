@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { Info } from 'lucide-react'
+import { Factory, FlaskConical, Info } from 'lucide-react'
 import { getMe } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { useTestOrg } from '@/hooks/useTestOrg'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { SessionBanner, SessionBannerAction } from './SessionBanner'
+import { BannerIcon, SessionBanner, SessionBannerAction } from './SessionBanner'
 
 // A test organization's limits, on every plan and server.
 const LIMITS: [string, string][] = [
@@ -31,7 +31,8 @@ const limitsCard = (
 )
 
 /**
- * The mark of a test organization, shown on every page: one line, its limits
+ * The mark of a test organization, shown on every page: the flask is test and
+ * the factory is prod, here and in the account menu. One line, its limits
  * in a card that opens on hover, and on a tap, a click or Enter, since a phone
  * has no hover.
  */
@@ -40,18 +41,23 @@ export function TestOrgBanner() {
   const { back } = useTestOrg()
   if (me?.test_of == null) return null
   return (
-    <SessionBanner action={<SessionBannerAction onClick={back}>Back to {me.tenant_name}</SessionBannerAction>}>
-      Test organization of {me.tenant_name}: for trying only, not for real work.{' '}
+    <SessionBanner
+      icon={FlaskConical}
+      action={<SessionBannerAction onClick={back}><BannerIcon icon={Factory} />Back to {me.tenant_name} prod</SessionBannerAction>}
+    >
+      You’re on <strong>{me.tenant_name} test</strong>. It’s completely separate from prod.{' '}
       <Popover>
         <PopoverTrigger
           openOnHover
           delay={100}
-          className="ml-2 inline-flex cursor-pointer items-center gap-1 underline underline-offset-2 outline-offset-2"
+          className="cursor-pointer underline underline-offset-2 outline-offset-2"
         >
-          Limits<Info aria-hidden className="size-3" />
+          <BannerIcon icon={Info} />Limits
         </PopoverTrigger>
         <PopoverContent size="compact" side="bottom">{limitsCard}</PopoverContent>
-      </Popover>
+      </Popover>.{' '}
+      {me.usage_counted && 'It does not count towards prod usage. '}
+      For real work, use prod.
     </SessionBanner>
   )
 }

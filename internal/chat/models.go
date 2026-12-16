@@ -50,6 +50,19 @@ func langdockModel(model string) (string, bool) {
 	return strings.CutPrefix(model, langdockModelPrefix)
 }
 
+// keyModel is the model a chat model id names as its key knows it: the
+// deployment or the Langdock model without its prefix. The key's usage and its
+// list of models (the limit form) use these names.
+func keyModel(model string) string {
+	if id, ok := azureDeployment(model); ok {
+		return id
+	}
+	if id, ok := langdockModel(model); ok {
+		return id
+	}
+	return model
+}
+
 // providerForModel maps a model id back to its vendor. Derived from the id
 // rather than looked up, so it holds for a model the tenant's catalog hasn't
 // fetched. An unrecognised shape falls back to Claude — unreachable for an id
@@ -101,20 +114,20 @@ func (h *Handler) HandleListModels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	credit, err := h.creditModels(r.Context(), claims.TenantID)
+	connected, err := h.connectedProviders(r.Context(), claims.TenantID)
+	if err != nil {
+		logging.Error(r.Context(), err, "chat provider list failed", "chat-list-providers-failed")
+		httputil.ServerError(w, "list", "chat models")
+		return
+	}
+	credit, err := h.creditModels(r.Context(), claims.TenantID, len(connected) > 0)
 	if err != nil {
 		logging.Error(r.Context(), err, "trial AI credit not read", "chat-trial-ai-credit-read-failed")
 		httputil.ServerError(w, "list", "chat models")
 		return
 	}
-	if credit != nil {
+	if len(connected) == 0 && len(credit) > 0 {
 		httputil.Data(w, credit)
-		return
-	}
-	connected, err := h.connectedProviders(r.Context(), claims.TenantID)
-	if err != nil {
-		logging.Error(r.Context(), err, "chat provider list failed", "chat-list-providers-failed")
-		httputil.ServerError(w, "list", "chat models")
 		return
 	}
 	def := h.defaultModel(r.Context(), claims.TenantID)
@@ -137,7 +150,7 @@ func (h *Handler) HandleListModels(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	httputil.Data(w, out)
+	httputil.Data(w, append(out, credit...))
 }
 
 // defaultModel is the model a chat without a choice runs on: the newest Sonnet
@@ -303,11 +316,5 @@ func (h *Handler) azureChatDeployments(ctx context.Context, tenantID int64) ([]a
 	if err != nil {
 		return nil, err
 	}
-	var out []ai.Deployment
-	for _, d := range rows {
-		if d.ConnectionID == tok.ConnectionID {
-			out = append(out, ai.Deployment{Name: d.Name, BaseModel: d.BaseModel})
-		}
-	}
-	return out, nil
+	return deploymentsOn(rows, tok.ConnectionID), nil
 }

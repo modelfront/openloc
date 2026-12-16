@@ -1,3 +1,4 @@
+import { SIGN_IN_PATH } from '@/lib/auth-paths';
 import { clearIdentity } from '@/lib/errtrack';
 import { withReturnTo } from '@/lib/safe-redirect';
 
@@ -131,7 +132,7 @@ export async function logout({ returnHere = false }: { returnHere?: boolean } = 
   // `signedout=1` tells the login page NOT to auto-fire dev-login — otherwise
   // an explicit sign-out in dev would immediately re-authenticate and bounce
   // the user back into the org picker. No effect in prod (dev-login is off).
-  const login = '/login?signedout=1';
+  const login = `${SIGN_IN_PATH}?signedout=1`;
   window.location.href = returnHere ? withReturnTo(login) : login;
 }
 
@@ -181,8 +182,8 @@ export const SIGN_IN_REQUIRED_PATH = '/sign-in-required';
 /** Where a session of an organization held for the Store Terms is sent, and where an owner or admin ticks before a waiting trial starts. */
 export const STORE_TERMS_PATH = '/store-terms';
 
-/** Where an owner or admin starts a trial staff gave in the Store ("Your trial"). */
-export const START_TRIAL_PATH = '/start-trial';
+/** Where an owner or admin starts the trial of a new organization, or one staff gave in the Store ("Try OpenLoc free and easy"). */
+export const START_TRIAL_PATH = '/free-trial';
 
 const DEMO_RESET_KEY = 'demoResetAt';
 

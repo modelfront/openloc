@@ -199,7 +199,7 @@ func SeedProject(t testing.TB, q db.Querier, tenantID int64, name, srcLang strin
 		TenantID:          tenantID,
 		SettingsProfileID: sp.ID,
 		// Mirrors the prod default in project.Handler.HandleCreate. Without
-		// this, the projects.status enum (added in migration 025) rejects
+		// this, the projects.status enum rejects
 		// the empty zero-value with SQLSTATE 22P02.
 		Status: db.ProjectStatusInProgress,
 	})

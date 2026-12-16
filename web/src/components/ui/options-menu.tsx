@@ -80,6 +80,7 @@ export function OptionsMenu<K extends string>({
       hoverColor={hoverColor}
       disabled={disabled}
       aria-label={ariaLabel ?? label}
+      data-private={ariaLabel && label}
       data-guide={guide}
       data-testid={testId}
     >
@@ -93,6 +94,7 @@ export function OptionsMenu<K extends string>({
       hoverColor={hoverColor}
       disabled={disabled}
       aria-label={ariaLabel}
+      data-private={ariaLabel && label}
       startIcon={<ButtonIcon />}
       endIcon={<ChevronDown className="opacity-60" />}
       data-guide={guide}

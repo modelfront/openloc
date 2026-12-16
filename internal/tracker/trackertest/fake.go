@@ -293,17 +293,22 @@ func (f *Fake) find(id int64) *Issue {
 	return nil
 }
 
-var kinds = []string{"bug", "enhancement", "feature_request"}
+var kinds = []string{"bug", "enhancement", "feature_request", "question", "feedback"}
+
+// plain reports a question or feedback, which has no severity and no priority.
+func plain(kind string) bool { return kind == "question" || kind == "feedback" }
 
 // check is the tracker's validation of a report, enough for the tests.
-func check(kind, severity, title, description string) string {
+func check(kind, severity, priority, title, description string) string {
 	switch {
 	case !slices.Contains(kinds, kind):
-		return "The kind is bug, enhancement or feature_request."
+		return "The kind is bug, enhancement, feature_request, question or feedback."
 	case kind == "bug" && severity == "":
 		return "A bug needs a severity."
 	case kind != "bug" && severity != "":
 		return "Only a bug has a severity."
+	case plain(kind) && priority != "":
+		return "A question or feedback has no priority."
 	case strings.TrimSpace(title) == "" || len(title) > 200:
 		return "The title has 1 to 200 characters."
 	case strings.TrimSpace(description) == "":
@@ -319,7 +324,7 @@ func (f *Fake) issueRoute(w http.ResponseWriter, r *http.Request, c Call, parts 
 		var req trackerapi.Check
 		if json.Unmarshal(c.Body, &req) != nil {
 			writeError(w, http.StatusBadRequest, "Bad Request", "invalid request body")
-		} else if msg := check(req.Kind, req.Severity, req.Title, req.Description); msg != "" {
+		} else if msg := check(req.Kind, req.Severity, req.ReportedPriority, req.Title, req.Description); msg != "" {
 			writeError(w, http.StatusBadRequest, "Bad Request", msg)
 		} else {
 			w.WriteHeader(http.StatusNoContent)
@@ -399,7 +404,7 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request, c Call) {
 		writeError(w, http.StatusBadRequest, "Bad Request", "The upload is too large (max 10 files of 25 MB) or malformed.")
 		return
 	}
-	if msg := check(v[trackerapi.FieldKind], v[trackerapi.FieldSeverity], v[trackerapi.FieldTitle], v[trackerapi.FieldDescription]); msg != "" {
+	if msg := check(v[trackerapi.FieldKind], v[trackerapi.FieldSeverity], v[trackerapi.FieldReportedPriority], v[trackerapi.FieldTitle], v[trackerapi.FieldDescription]); msg != "" {
 		writeError(w, http.StatusBadRequest, "Bad Request", msg)
 		return
 	}
@@ -424,8 +429,9 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request, c Call) {
 	if s := v[trackerapi.FieldSeverity]; s != "" {
 		sev = &s
 	}
+	// A question or feedback is answered with an empty priority, not a missing one.
 	var prio *string
-	if p := v[trackerapi.FieldReportedPriority]; p != "" {
+	if p := v[trackerapi.FieldReportedPriority]; p != "" || plain(v[trackerapi.FieldKind]) {
 		prio = &p
 	}
 	now := time.Now().UTC()

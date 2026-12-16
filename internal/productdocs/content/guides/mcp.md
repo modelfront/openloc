@@ -3,7 +3,7 @@ title: "MCP settings"
 summary: "Connect Claude, ChatGPT, Copilot Studio, Claude Code, Codex or another AI tool that supports MCP: paste one address and approve. Access keys are the fallback."
 order: 130
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-11
+updated_at: 2026-12-16
 sources:
   - internal/auth/readonly.go
   - internal/mcp/register_issues.go
@@ -125,7 +125,7 @@ A key belongs to you and to the organization you created it in. The same key wor
 | **you can reach this only while you have an open task on it; openloc_list_my_tasks lists yours** | You work in a vendor organization and have no open task on that job. Ask the tool to list your tasks and work from one of them. |
 | **the organization you work for allows online work only: open the task in the CAT editor; files can't be downloaded** | The client keeps your vendor organization online only. Work in the CAT editor. |
 | **vendor organizations can't use this tool** | You work in a vendor organization, and this action is not available there. See [In a vendor organization](#in-a-vendor-organization). |
-| **This organization has no trial or license, so it is read-only. You can still export or delete your data. Write to support@openloc.com to buy a license.** (`org_read_only`) | The organization's trial or license ended, so every MCP call is refused, reads included, with any key or connection. Reading and exporting in the app still work. |
+| **This organization has no trial or managed hosting, so it is read-only. You can still export or delete your data. Write to support@openloc.com to buy managed hosting and support.** (`org_read_only`) | The organization's trial or managed hosting ended, so every MCP call is refused, reads included, with any key or connection. Reading and exporting in the app still work. |
 | **too many requests for this key — slow down and retry** | The tool sent too many requests at once. Wait a few seconds and try again. |
 | **Translation memory search is unavailable. Try again later.** | A tool that reads TM matches, applies the translation memory or pre-translates a project could not search the memory. Try again later. |
 
@@ -207,7 +207,7 @@ The theme tools (**Get appearance**, **Set active color palette** and the ones t
 
 A connected tool cannot use files attached in OpenLoc's own assistant. To add a document to a project, an owner, admin or project manager's tool sends the file's text instead: plain text, HTML, Markdown, MDX, JSON, XLIFF, PO/POT, Apple strings, XML or SVG, up to 1 MB. It becomes a project file like an upload on the project page. Upload Word, PDF and Excel files, and anything larger, on the project page. The same way back: a tool can read an exported file's text, for these formats or a bilingual XLIFF, up to 1 MB, in the target languages the user may export.
 
-Every role can also report an issue to the support team, even with read access only. Like the changes below, it takes two calls: the first shows you the report, the second sends it. With write access, a tool also replies to the issues you can see, confirms a fix and updates an issue, as on the **Reported issues** page: its kind, priority, severity and areas (the reporter, or an owner, admin or project manager; an issue has one or more areas, and the tool sends the whole list, which replaces the current ones), and its title and description (the reporter only; the description is replaced whole, so the tool shows you the new text before saving). A reply or an edit reaches the support team. It cannot delete an issue. See [Report an issue](/docs/guides/report-an-issue).
+Every role can also report an issue to the support team, even with read access only. **Report an issue** (`openloc_report_issue`) takes five kinds: bug, enhancement, feature request, question and feedback. A question or feedback has no severity, priority or verification, and its title is optional: without one, the report is titled from the first words of its text. **List issues** and **Update issue** name the same five kinds; a resolved question shows as answered and resolved feedback as read. Like the changes below, it takes two calls: the first shows you the report, the second sends it. With write access, a tool also replies to the issues you can see, confirms a fix and updates an issue, as on the **Reported issues** page: its kind, priority, severity and areas (the reporter, or an owner, admin or project manager; an issue has one or more areas, and the tool sends the whole list, which replaces the current ones), and its title and description (the reporter only; the description is replaced whole, so the tool shows you the new text before saving). A reply or an edit reaches the support team. It cannot delete an issue. See [Report an issue](/docs/guides/report-an-issue).
 
 ### Changes that need a second call
 

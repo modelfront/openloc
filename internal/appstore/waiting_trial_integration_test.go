@@ -30,7 +30,7 @@ func TestIntegrationAppStore_WaitingTrial(t *testing.T) {
 	store.plan = storeapi.PlanHosted
 	terms := &storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"}
 	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool,
-		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"}, terms)
+		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"}, terms, nil)
 	ctx := testutil.Ctx()
 
 	// fresh: has not accepted the Store Terms. before: accepted before.
@@ -188,7 +188,7 @@ func TestIntegrationAppStore_WaitingTrialNeedsTheTick(t *testing.T) {
 	store.plan = storeapi.PlanHosted
 	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool,
 		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"},
-		&storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"})
+		&storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"}, nil)
 	ctx := testutil.Ctx()
 	acme := testutil.SeedTenant(t, q, "Acme")
 	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@acme.example", "pw", "owner").ID

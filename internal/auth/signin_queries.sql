@@ -114,6 +114,17 @@ RETURNING id;
 -- name: CountUnusedRecoveryCodes :one
 SELECT count(*) FROM user_recovery_codes WHERE user_id = @user_id AND used_at IS NULL;
 
+-- name: HasOtherMembership :one
+-- Whether @user_id has a membership in any organization but @tenant_id, a
+-- disabled one included. The test organization of @tenant_id has the same
+-- people and is not another organization.
+SELECT EXISTS (
+  SELECT 1 FROM memberships m
+  JOIN tenants t ON t.id = m.tenant_id
+  WHERE m.user_id = @user_id AND m.tenant_id <> @tenant_id
+    AND t.test_of IS DISTINCT FROM @tenant_id::bigint
+);
+
 -- name: ListTwoStepRequiringOrgs :many
 -- The organizations whose sign-in rules ask @user_id for two-step sign-in
 -- (requirement '2fa'), among the user's memberships, for turning it off. A

@@ -17,8 +17,8 @@ import (
 	"openloc/pkg/storeapi"
 )
 
-// Tenant approval lifecycle. Existing tenants default to
-// statusApproved via migration 064; self-serve signups start statusPending and
+// Tenant approval lifecycle. The column default is
+// statusApproved; self-serve signups start statusPending and
 // are gated by auth.Middleware until an operator approves.
 const (
 	statusPending   = "pending"
@@ -83,10 +83,12 @@ func orgNameFromDomain(domain string) string {
 }
 
 // Why an email domain can't back a new org: one already owns it. That org may
-// still wait for approval, or be turned off: then nobody in it can invite.
+// still wait for approval or for its owner to start the trial, or be turned
+// off: then nobody in it can invite.
 const (
 	signupDomainTaken    = "domain_taken"
 	signupDomainPending  = "domain_pending"
+	signupDomainTrial    = "domain_trial_waiting"
 	signupDomainInactive = "domain_inactive"
 )
 
@@ -102,6 +104,13 @@ func (h *Handler) signupBlock(ctx context.Context, domain string) (string, error
 	}
 	switch existing.Status {
 	case statusPending:
+		waits, err := h.queries.SignupTrialWaits(ctx, existing.ID)
+		if err != nil {
+			return "", err
+		}
+		if waits {
+			return signupDomainTrial, nil
+		}
 		return signupDomainPending, nil
 	case statusRejected, statusSuspended:
 		return signupDomainInactive, nil
@@ -133,8 +142,8 @@ func (h *Handler) signupBlockFor(ctx context.Context, email string) string {
 // is created in 'pending' status with the caller as owner, platform
 // operators are notified, and a tenant token is returned — the pending-gate in
 // auth.Middleware keeps the owner on the "awaiting approval" screen until an
-// operator approves. On a server we host and share, a trial from the Store
-// approves it at once instead (askForTrial).
+// operator approves. On a server we host and share, the owner starts the
+// Store's trial next, which approves it (HandleStartSignupTrial).
 func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromContext(r.Context())
 	user, err := h.queries.GetUser(r.Context(), userID)
@@ -168,6 +177,8 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		switch block {
 		case signupDomainPending:
 			msg = fmt.Sprintf("A signup for %s is already pending approval.", domain)
+		case signupDomainTrial:
+			msg = fmt.Sprintf("Someone from %s already created an organization. Ask them to start its trial and invite you.", domain)
 		case signupDomainInactive:
 			msg = fmt.Sprintf("The organization for %s is not active. Contact our team.", domain)
 		}
@@ -251,9 +262,8 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "update", "user")
 		return
 	}
-	var accepted []storeapi.AcceptedPaper
 	if len(papers) > 0 {
-		accepted, err = h.trials.AcceptPapers(r.Context(), q, tenant.ID, userID, papers, req.AcceptPapers)
+		err := h.trials.AcceptPapers(r.Context(), q, tenant.ID, userID, papers, req.AcceptPapers)
 		if httputil.WriteCodedError(w, err) {
 			return
 		}
@@ -274,18 +284,19 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// On a server we host and share, the Store's trial approves the org at
-	// once; without one it waits for an operator, who is told.
-	status, refusal := h.askForTrial(r, tenant, domain, accepted)
-	if status == statusPending {
+	// On a server we host and share, the org waits for its creator to start
+	// the trial, which approves it. Anywhere else it waits for an operator,
+	// who is told.
+	trialWaiting := len(papers) > 0
+	if !trialWaiting {
 		// Best-effort: the tenant row is durable, so an email failure must not
 		// fail the request (mirrors the invite-email pattern).
 		h.notifyOperatorsOfSignup(r.Context(), tenant, user)
 	}
 
 	// Mint a tenant token for the pending org. The pending-gate blocks real work
-	// until approval, but this lets a reload land on the awaiting-approval screen
-	// without another round-trip.
+	// until approval, but this lets a reload land on the trial page or the
+	// awaiting-approval screen without another round-trip.
 	token, err := GenerateTokenSince(SessionOf(r.Context()), userID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
@@ -294,8 +305,8 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	h.setTokenCookie(w, r, token)
 	httputil.JSON(w, http.StatusCreated, map[string]any{
 		"token":         token,
-		"status":        status,
-		"trial_refused": refusal,
+		"status":        statusPending,
+		"trial_waiting": trialWaiting,
 		"tenant": map[string]any{
 			"id":     tenant.ID,
 			"name":   tenant.Name,
@@ -303,27 +314,5 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 			"domain": domain,
 		},
 	})
-	logging.Info(r.Context(), "org signup created "+status, "auth-org-signup-"+status, logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("domain", domain))
-}
-
-// askForTrial asks the Store for the new org's trial, when this server has a
-// TrialSignup. A started trial approves the org; a refusal or a failure
-// leaves it pending, the refusal with the Store's message for the person.
-func (h *Handler) askForTrial(r *http.Request, tenant db.Tenant, domain string, papers []storeapi.AcceptedPaper) (status, refusal string) {
-	if h.trials == nil {
-		return statusPending, ""
-	}
-	out, err := h.trials.SignUpOrganization(r.Context(), tenant.ID, domain, tenant.Name, papers)
-	if err != nil {
-		logging.Error(r.Context(), err, "trial sign-up failed; the organization waits for approval", "auth-org-trial-failed", logging.TenantID(tenant.ID))
-		return statusPending, ""
-	}
-	if !out.Started {
-		return statusPending, out.Refusal
-	}
-	if _, err := h.queries.SetTenantStatus(r.Context(), db.SetTenantStatusParams{ID: tenant.ID, Status: statusApproved}); err != nil {
-		logging.Error(r.Context(), err, "trial started but the organization was not approved", "auth-org-trial-approve-failed", logging.TenantID(tenant.ID))
-		return statusPending, ""
-	}
-	return statusApproved, ""
+	logging.Info(r.Context(), "org signup created "+statusPending, "auth-org-signup-"+statusPending, logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("domain", domain))
 }

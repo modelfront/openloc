@@ -59,7 +59,7 @@ func TestIntegrationRunAIStep_TMMatchLookupsAreOneSearchPerBatch(t *testing.T) {
 	finder := &countingFinder{inner: ts.Client}
 	cpool, log := testutil.CountingPool(t)
 	svc := pipeline.NewService(db.New(cpool), pipeline.NewPgxTxRunner(cpool), nil).SetTMSearch(finder, ts.Index)
-	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(e.pool, engines)); err != nil {
+	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(e.pool, engines), nil); err != nil {
 		t.Fatalf("ConfigureAI: %v", err)
 	}
 	log.Reset()

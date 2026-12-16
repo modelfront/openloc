@@ -20,6 +20,16 @@ func TestRegistryCoversAppRoutes(t *testing.T) {
 	for _, m := range regexp.MustCompile(`path="([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
 		routes[m[1]] = true
 	}
+	// Routes written as path={NAME}: the constant's value, from the web source.
+	web := webSource(t, ".ts")
+	for _, m := range regexp.MustCompile(`path=\{([A-Z_]+)\}`).FindAllStringSubmatch(string(src), -1) {
+		v := regexp.MustCompile(`export const ` + m[1] + ` = '([^']+)'`).FindStringSubmatch(web)
+		if v == nil {
+			t.Errorf("App.tsx route path={%s}: no such constant in web/src", m[1])
+			continue
+		}
+		routes[v[1]] = true
+	}
 	if len(routes) < 30 {
 		t.Fatalf("found only %d routes — the App.tsx parse is broken", len(routes))
 	}
@@ -44,13 +54,24 @@ func TestRegistryCoversAppRoutes(t *testing.T) {
 // at nothing. The id must appear as a quoted string in a non-test .tsx file
 // (data-guide="x", or a literal passed through to one).
 func TestAnchorsExistInFrontend(t *testing.T) {
+	all := webSource(t, ".tsx")
+	for _, id := range allAnchorIDs() {
+		if !strings.Contains(all, `"`+id+`"`) && !strings.Contains(all, `'`+id+`'`) {
+			t.Errorf("anchor %s is not marked in web/src (add data-guide=%q)", id, id)
+		}
+	}
+}
+
+// webSource is the text of every non-test file under web/src with the extension.
+func webSource(t *testing.T, ext string) string {
+	t.Helper()
 	root := filepath.Join("..", "..", "web", "src")
 	var src strings.Builder
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if info.IsDir() || !strings.HasSuffix(p, ".tsx") || strings.Contains(p, ".test.") {
+		if info.IsDir() || !strings.HasSuffix(p, ext) || strings.Contains(p, ".test.") {
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -63,12 +84,7 @@ func TestAnchorsExistInFrontend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk web/src: %v", err)
 	}
-	all := src.String()
-	for _, id := range allAnchorIDs() {
-		if !strings.Contains(all, `"`+id+`"`) && !strings.Contains(all, `'`+id+`'`) {
-			t.Errorf("anchor %s is not marked in web/src (add data-guide=%q)", id, id)
-		}
-	}
+	return src.String()
 }
 
 func TestDocsSlugTarget(t *testing.T) {

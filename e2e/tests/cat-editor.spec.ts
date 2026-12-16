@@ -1862,14 +1862,22 @@ test.describe("CAT Editor", () => {
       await expect(editor).toBeFocused();
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(null))));
 
-      // ArrowLeft from the end until a tag is selected: it gets the
-      // ProseMirror-selectednode highlight. One key press per poll.
-      await page.keyboard.press("End");
+      // ArrowLeft with the caret right after a tag selects the tag: it gets
+      // the ProseMirror-selectednode highlight. The caret is put there through
+      // the editor: ProseMirror learns of a caret the browser moved one task
+      // later, and an ArrowLeft sent before that jumps over the tag.
+      await editor.evaluate(el => {
+        type Doc = { descendants(f: (node: { isAtom: boolean; isText: boolean; nodeSize: number }, pos: number) => void): void };
+        const { editor } = el as HTMLElement & { editor: { state: { doc: Doc }; commands: { setTextSelection(pos: number): boolean } } };
+        let afterTag = 0;
+        editor.state.doc.descendants((node, pos) => {
+          if (node.isAtom && !node.isText) afterTag = pos + node.nodeSize;
+        });
+        editor.commands.setTextSelection(afterTag);
+      });
+      await page.keyboard.press("ArrowLeft");
       const selected = page.locator('[data-testid="segment-editor"] .xliff-tag.ProseMirror-selectednode');
-      await expect.poll(async () => {
-        await page.keyboard.press("ArrowLeft");
-        return selected.count();
-      }, { message: "tag should get ProseMirror-selectednode when selected via ArrowLeft", intervals: [0], timeout: 5000 }).toBeGreaterThan(0);
+      await expect(selected, "tag should get ProseMirror-selectednode when selected via ArrowLeft").toHaveCount(1);
 
       // Verify visible outline
       const selectedTag = selected.first();

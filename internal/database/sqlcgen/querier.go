@@ -47,6 +47,18 @@ type Querier interface {
 	// lock-key order so two writers sharing sources cannot deadlock. Held until
 	// the transaction ends.
 	AcquireTMSourceLocks(ctx context.Context, arg AcquireTMSourceLocksParams) error
+	// Internal: the feature-use buffer's flush, the people with a counted call
+	// per organization and UTC day. An organization or person deleted since the
+	// call is skipped. A row is written only on a shared server (@shared) or
+	// while its organization's setting is not off, so counts a pod buffered
+	// against a stale setting never land after the switch went off.
+	AddFeatureActiveUsers(ctx context.Context, arg AddFeatureActiveUsersParams) error
+	// Internal: the feature-use buffer's flush, one row per (organization, UTC
+	// day, feature), added to what the day holds. An organization deleted since
+	// the call is skipped. A row is written only on a shared server (@shared) or
+	// while its organization's setting is not off, so counts a pod buffered
+	// against a stale setting never land after the switch went off.
+	AddFeatureUses(ctx context.Context, arg AddFeatureUsesParams) error
 	// Appended after the pinned dashboard's last reference.
 	AddPinnedChart(ctx context.Context, arg AddPinnedChartParams) error
 	// Idempotent: "Ignore all" on a word two linguists both hit shouldn't 409.
@@ -132,6 +144,11 @@ type Querier interface {
 	// step's last closed round produced still belongs to the step when it is
 	// reopened: the new round counts it as its own, not as an earlier step's.
 	CarryStepPredictions(ctx context.Context, assignmentID int64) error
+	// Internal: aiusage.Limiter, after GetAIKeyLimitState found the key in its
+	// organization. Takes the right to send one warning ('' model: the key's one
+	// limit): a row back means this caller sends it, none means it was sent
+	// already.
+	ClaimAIKeyLimitNotice(ctx context.Context, arg ClaimAIKeyLimitNoticeParams) ([]int64, error)
 	// A file is claimed again after a run stopped while it was running; the
 	// attempts count stops a file that keeps crashing the worker.
 	ClaimAttachBatchFile(ctx context.Context, arg ClaimAttachBatchFileParams) (AttachBatchFile, error)
@@ -783,6 +800,10 @@ type Querier interface {
 	// replaced as a set inside the connection's save transaction.
 	DeleteAIDeploymentsForConnection(ctx context.Context, connectionID int64) error
 	DeleteAIEngineRows(ctx context.Context, engineID int64) error
+	// Clears a key's per-model limits, inside the transaction that saves its
+	// limits again. A limit is a setting replaced as a whole, not an entity
+	// someone deletes. The caller checks the key belongs to tenant_id.
+	DeleteAIKeyModelLimits(ctx context.Context, arg DeleteAIKeyModelLimitsParams) error
 	DeleteAIPrompt(ctx context.Context, arg DeleteAIPromptParams) error
 	// Internal: keyed on prompt_id alone. Every caller resolves the prompt
 	// through the tenant-scoped GetAIPrompt/UpdateAIPrompt first.
@@ -793,6 +814,9 @@ type Querier interface {
 	// Internal: rules are replaced wholesale on every router save.
 	DeleteAIRouterRules(ctx context.Context, routerID int64) error
 	DeleteAIVendor(ctx context.Context, arg DeleteAIVendorParams) error
+	// Internal: the active people of the days before @day, which no report
+	// reads again.
+	DeleteActiveUsersBefore(ctx context.Context, day pgtype.Date) error
 	// Soft delete. The job_analysis breakdown rows stay with
 	// the tombstoned analysis. Returns 0 when there is no live analysis to delete.
 	// Scoped like GetAnalysis: the client deletes any, a vendor its own.
@@ -858,6 +882,9 @@ type Querier interface {
 	// Remove a user from ONE org (per-org "remove member"), leaving the global
 	// identity and any other memberships intact.
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) error
+	// Internal: the counted feature use and active people of every organization
+	// whose setting is off, for the daily cleanup.
+	DeleteOffFeatureUse(ctx context.Context) error
 	// Internal: cleanup. A decided conflict goes with its import's report, when
 	// the import leaves the TM's latest 10. A conflict that waits stays.
 	DeleteOldResolvedTMImportConflicts(ctx context.Context, tmID int64) error
@@ -941,7 +968,9 @@ type Querier interface {
 	DeleteTMEntry(ctx context.Context, arg DeleteTMEntryParams) (int64, error)
 	// Internal: up to batch_limit rows written before a refresh that has since
 	// run, so searchable. Rows another session is deleting are skipped, never
-	// waited for.
+	// waited for. ARRAY(...) picks the batch once; as IN (SELECT ...) Postgres may
+	// pick it again for every row of the table, which takes seconds on a large
+	// queue and deletes past the limit.
 	DeleteTMIndexOutboxWrittenBefore(ctx context.Context, arg DeleteTMIndexOutboxWrittenBeforeParams) (int64, error)
 	// Internal: the same for the TMs tm_ids only. Callers pass TM ids they
 	// resolved tenant-scoped.
@@ -1017,6 +1046,10 @@ type Querier interface {
 	// True while any demo project still exists in the tenant. The name check also
 	// covers databases seeded before the manifest existed.
 	DemoWorkspacePresent(ctx context.Context, arg DemoWorkspacePresentParams) (bool, error)
+	// Internal: projectdelete. Up to @lim AI usage events of a deleted project
+	// that name a key lose their project and job and stay: a key's monthly token
+	// total, which its limit reads, is what the provider billed.
+	DetachDeletedProjectKeyUsageBatch(ctx context.Context, arg DetachDeletedProjectKeyUsageBatchParams) (int64, error)
 	// Internal: the inactivity sweep. Disables up to @lim vendor org memberships
 	// unused since @unused_since whose warning went out before @warned_before,
 	// so nobody is disabled without a warning first, nor while their vendor org
@@ -1199,10 +1232,18 @@ type Querier interface {
 	// a step rollback must not restore a status a round ended with on the old
 	// source: with no end text, the text never reads as unchanged.
 	ForgetStepRoundTexts(ctx context.Context, translationIds []int64) error
+	// The organization's counted feature use and active people, and its recorded
+	// step counts, when it stops sending them.
+	ForgetTenantFeatureUse(ctx context.Context, tenantID int64) error
 	GetAIConnection(ctx context.Context, arg GetAIConnectionParams) (GetAIConnectionRow, error)
 	// One deployment by name on one connection, tenant-scoped through the vendor.
 	GetAIDeployment(ctx context.Context, arg GetAIDeploymentParams) (GetAIDeploymentRow, error)
 	GetAIEngine(ctx context.Context, arg GetAIEngineParams) (AiEngine, error)
+	GetAIKeyLimit(ctx context.Context, arg GetAIKeyLimitParams) (*int64, error)
+	// One key's limit and its input and output tokens together in
+	// [from_at, to_at), for the check before each provider call. No row when the
+	// key has no limit. Sums through the (token_id, created_at) index.
+	GetAIKeyLimitState(ctx context.Context, arg GetAIKeyLimitStateParams) (GetAIKeyLimitStateRow, error)
 	GetAIPrompt(ctx context.Context, arg GetAIPromptParams) (AiPrompt, error)
 	GetAIRouter(ctx context.Context, arg GetAIRouterParams) (AiRouter, error)
 	// Resolves a router regardless of deleted_at (runtime + history lookups).
@@ -1309,6 +1350,8 @@ type Querier interface {
 	GetExtension(ctx context.Context, arg GetExtensionParams) (Extension, error)
 	GetExtensionIcon(ctx context.Context, arg GetExtensionIconParams) (GetExtensionIconRow, error)
 	GetExtensionPolicy(ctx context.Context, tenantID int64) ([]string, error)
+	// Whether the organization sends its feature use; no row is on.
+	GetFeatureUseSetting(ctx context.Context, tenantID int64) (bool, error)
 	// Internal: used by pipeline. For user-facing handlers, use GetFileTenant.
 	GetFile(ctx context.Context, id int64) (File, error)
 	// Tenant-scoped: returns file only if it belongs to the caller's tenant.
@@ -1418,9 +1461,8 @@ type Querier interface {
 	// works to it); the client's deadline reminds the vendor's managers
 	// (ListVendorTasksDueSoon).
 	//
-	// Uses idx_jsa_deadline (migration 046). Dedup is still keyed on the JOB id
-	// (reference_type='job'), so the existing idx_notifications_deadline_dedup
-	// (migration 027) and the downstream notification shape are unchanged.
+	// Uses idx_jsa_deadline. Dedup is keyed on the JOB id
+	// (reference_type='job'), which idx_notifications_deadline_dedup covers.
 	//
 	// The demo organization (tenants.kind = 'demo') is skipped:
 	// its assignees are synthetic users who get no email.
@@ -1691,7 +1733,7 @@ type Querier interface {
 	// The requirements of the sign-in rules that cover @user_id in @tenant_id
 	// (see the sign_in_requirements function).
 	GetSignInRequirements(ctx context.Context, arg GetSignInRequirementsParams) ([]string, error)
-	// What the Get started card reads for one person in one organization: the
+	// What the Start card reads for one person in one organization: the
 	// assistant's key (its vendor), whether the organization added an
 	// integration (an engine key, a content connection or an extension of its
 	// own) or has a project that is not a draft, whether the person has a live
@@ -1861,7 +1903,9 @@ type Querier interface {
 	// shared_*: on a server we host and share, the Store's newest answer for the
 	// org (a vendor org's client's, a test organization's organization's), NULL
 	// when it has none. A test organization (test_of) shows its organization's
-	// name.
+	// name. usage_counted: a Store plan counts the organization's usage, its own or
+	// the server's; false with no plan, or on a server that needs no license
+	// (own content).
 	GetTenantProfile(ctx context.Context, arg GetTenantProfileParams) (GetTenantProfileRow, error)
 	// The org's status and kind. The per-request gate reads GetTenantGate.
 	GetTenantStatus(ctx context.Context, id int64) (GetTenantStatusRow, error)
@@ -1963,6 +2007,10 @@ type Querier interface {
 	// one and those being deleted (with the test and vendor organizations of
 	// one), so their account must stay.
 	HasOrgMembership(ctx context.Context, userID int64) (bool, error)
+	// Whether @user_id has a membership in any organization but @tenant_id, a
+	// disabled one included. The test organization of @tenant_id has the same
+	// people and is not another organization.
+	HasOtherMembership(ctx context.Context, arg HasOtherMembershipParams) (bool, error)
 	// Whether a live term base is assigned to the settings profile for the
 	// language pair, with the same base-language match as LookupSettingsTerms.
 	HasSettingsTermBaseForPair(ctx context.Context, arg HasSettingsTermBaseForPairParams) (bool, error)
@@ -1986,11 +2034,15 @@ type Querier interface {
 	ImportBilingualTargets(ctx context.Context, arg ImportBilingualTargetsParams) (int64, error)
 	// Internal: the connection is tenant-checked by the caller.
 	InsertAIDeployment(ctx context.Context, arg InsertAIDeploymentParams) error
+	// Sets the models a key may call, each with its limit (0 in tokens_limits is
+	// none), after DeleteAIKeyModelLimits in the same transaction. The caller
+	// checks the key belongs to tenant_id.
+	InsertAIKeyModelLimits(ctx context.Context, arg InsertAIKeyModelLimitsParams) error
 	// One provider call's token cost. ai_engine_name is copied
 	// rather than joined: a system can be renamed or re-modelled, and past spend
 	// must keep saying what it actually was.
 	InsertAIUsageEvent(ctx context.Context, arg InsertAIUsageEventParams) error
-	// queries.sql — saved analyses (migration 042). Two tables: `analyses`
+	// queries.sql — saved analyses. Two tables: `analyses`
 	// (the entity) and `job_analysis`
 	// (per-(analysis, job, target_language) breakdown with 48 metric columns).
 	//
@@ -2089,7 +2141,7 @@ type Querier interface {
 	InsertTM(ctx context.Context, arg InsertTMParams) (TranslationMemory, error)
 	// Append a snapshot of the entry's fields BEFORE a change. Called in the
 	// same transaction as UpdateTMEntry so the history row + the update either
-	// both land or neither does. See migration 022 for the rationale.
+	// both land or neither does.
 	InsertTMHistory(ctx context.Context, arg InsertTMHistoryParams) error
 	// Snapshots the listed entries of ONE TM to history as they are now, in one
 	// statement. Runs in the transaction that then updates them.
@@ -2190,6 +2242,18 @@ type Querier interface {
 	// deleted_at IS NULL, and a deleted engine keeps no provider rows.
 	ListAIEngines(ctx context.Context, tenantID int64) ([]AiEngine, error)
 	ListAIEnginesUsingToken(ctx context.Context, arg ListAIEnginesUsingTokenParams) ([]ListAIEnginesUsingTokenRow, error)
+	// The models an organization's keys may call, or one key's when token_id is
+	// set, each with its limit (NULL is none) and its input and output tokens together in
+	// [from_at, to_at): the limit chips, the Usage box and the check before each
+	// provider call. Sums through the (token_id, created_at) index, which carries
+	// the model.
+	ListAIKeyModelLimitUsage(ctx context.Context, arg ListAIKeyModelLimitUsageParams) ([]ListAIKeyModelLimitUsageRow, error)
+	// Every key of an organization with its limit and its tokens in
+	// [from_at, to_at): the Integrations page's key rows.
+	ListAIKeyUsage(ctx context.Context, arg ListAIKeyUsageParams) ([]ListAIKeyUsageRow, error)
+	// One key's tokens in [from_at, to_at) per model and purpose, the most used
+	// first.
+	ListAIKeyUsageByModel(ctx context.Context, arg ListAIKeyUsageByModelParams) ([]ListAIKeyUsageByModelRow, error)
 	// Every addition belonging to a tenant's prompts, prompt by prompt. One query
 	// for the whole list rather than one per prompt: the AI page always renders all
 	// of them, and a prompt with no additions must still cost nothing.
@@ -3088,6 +3152,15 @@ type Querier interface {
 	// Internal: the sweep of every tenant: the views that became ready after
 	// @since, whose confirmed counts it counts again.
 	ListRecentReadyViews(ctx context.Context, since pgtype.Timestamptz) ([]ListRecentReadyViewsRow, error)
+	// Internal: the Store report while the server counts feature use — per
+	// organization, the number of different people with a counted call on @day
+	// or a successful MCP tool call in [day_start, day_end). Never who they are.
+	ListReportActiveUsers(ctx context.Context, arg ListReportActiveUsersParams) ([]ListReportActiveUsersRow, error)
+	// Internal: the Store report while the server counts feature use — the
+	// successful calls of each organization to each feature on @day, and its
+	// successful MCP tool calls in [day_start, day_end) as @mcp_feature. Counts
+	// only.
+	ListReportFeatureUses(ctx context.Context, arg ListReportFeatureUsesParams) ([]ListReportFeatureUsesRow, error)
 	// Internal: the Store report — every approved customer organization with
 	// its numbers, the most users first: the number of email domains, never the
 	// domains. test_of: the organization a test organization belongs to.
@@ -3097,6 +3170,18 @@ type Querier interface {
 	// first. Each number is one grouped sub-select; the *_added and *_day
 	// columns count the day [day_start, day_end).
 	ListReportOrganizations(ctx context.Context, arg ListReportOrganizationsParams) ([]ListReportOrganizationsRow, error)
+	// Internal: the Store report while the server counts feature use — per
+	// organization, whether it sends its feature use (no setting is on), when it
+	// made its first project, its first file, its first confirmed segment, its
+	// first key of a language model provider (@providers) and its first invite,
+	// and how many segments it confirmed, keys it added and invites it sent, in
+	// total and on @day. Deleted projects count, so a delete keeps the date. The
+	// counts come from app_store_usage_daily, so they start on the day the server
+	// began recording them; a key or invite removed after the day it was
+	// recorded still counts. The first confirmed
+	// day is the first day with a confirmed segment, or before that column, with
+	// new human words.
+	ListReportSteps(ctx context.Context, arg ListReportStepsParams) ([]ListReportStepsRow, error)
 	// Internal: not tenant-scoped; callers pass segment ids taken from
 	// tenant-scoped rows (ListApprovedForTMByIDs, or ListApprovedForTM after
 	// GetFileTenant).
@@ -3173,8 +3258,10 @@ type Querier interface {
 	// call at sign-up failed) or one that lets them work (the trial started,
 	// the approval did not). started: the Store's answer is saved. Only sign-ups
 	// older than 5 minutes, so a sign-up still waiting for its own Store call
-	// is left alone, and younger than 7 days, so one the Store never answers
-	// stops being asked; newest first, so old ones never hold back new ones.
+	// is left alone. One with no answer also only until it is 7 days old, so one
+	// the Store never answers stops being asked; newest first, so old ones never hold back new ones. One
+	// whose trial waits for its owner's click is never asked for, only approved
+	// when its trial already runs.
 	ListSignupsToRetry(ctx context.Context, max int32) ([]ListSignupsToRetryRow, error)
 	// ============================================================
 	// Spell check dictionary (per project + language)
@@ -3356,7 +3443,8 @@ type Querier interface {
 	// shows them: the words of the month and the storage of its newest day.
 	ListTenantUsageMonths(ctx context.Context, arg ListTenantUsageMonthsParams) ([]ListTenantUsageMonthsRow, error)
 	// Operator org list: every organization with its status + owner,
-	// pending first (they need action), then newest. LEFT JOIN owner so an org
+	// pending first (they need action), then newest. trial_waiting: a new org whose
+	// owner has not started its trial yet, which needs no action. LEFT JOIN owner so an org
 	// without one still appears (owner_email/name are then NULL).
 	// The demo organization is built and rebuilt by the server, not managed here.
 	// A vendor org has no owner and lists with its client's name. A test
@@ -3603,7 +3691,7 @@ type Querier interface {
 	ListVendorTokenKeys(ctx context.Context, arg ListVendorTokenKeysParams) ([]ListVendorTokenKeysRow, error)
 	// ── Vendor tokens (many API keys per vendor) ──
 	// All tokens for a tenant's vendors, excluding the ciphertext (never surfaced).
-	// key_last4 is a non-secret hint shown in the edit UI.
+	// key_last4 is a non-secret hint: the last 4 characters of the key.
 	ListVendorTokens(ctx context.Context, tenantID int64) ([]ListVendorTokensRow, error)
 	// The tasks a filtered view would join, with what the join checks.
 	// Tenant-scoped through the project: a task of another org is left out, so
@@ -3660,6 +3748,10 @@ type Querier interface {
 	// like LookupSettingsTermsByTokens (exact code or same base language), best
 	// priority first.
 	ListWritableTermBasesForPair(ctx context.Context, arg ListWritableTermBasesForPairParams) ([]ListWritableTermBasesForPairRow, error)
+	// An active account, locked while its email changes or an admin turns its
+	// two-step sign-in off; a new membership of the person waits too. ErrNoRows:
+	// gone or deactivated.
+	LockActiveUser(ctx context.Context, id int64) (User, error)
 	// Internal: waits until no other sync the Store asked for runs, on any pod;
 	// the lock is held until the session ends.
 	LockAppStoreSync(ctx context.Context) error
@@ -3785,9 +3877,6 @@ type Querier interface {
 	// locks through segmentlock.Lock (LockApproveTranslations), which also
 	// approves the segment.
 	LockTranslation(ctx context.Context, id int64) error
-	// The active account whose email changes, locked for the change. ErrNoRows:
-	// gone or deactivated.
-	LockUserForEmailChange(ctx context.Context, id int64) (User, error)
 	// Internal: locks a vendor org's row for its dashboard backfill. A second
 	// server starting at the same time waits here, then TenantHasDashboards (its
 	// own statement, so it sees what the first one committed) finds them.
@@ -3865,8 +3954,8 @@ type Querier interface {
 	//
 	// Plain equality on SPLIT_PART rather than `col = $n OR SPLIT_PART(...)`: the
 	// OR form can't use a btree index, and idx_tm_exact_match_base exists purely to
-	// keep this lookup off a sequential scan (see migration 017 — unindexed exact
-	// lookups took 6+ minutes on 12K segments). The OR was also redundant, since an
+	// keep this lookup off a sequential scan (unindexed exact lookups take
+	// minutes on 12K segments). The OR was also redundant, since an
 	// exact match implies a base match.
 	LookupTM(ctx context.Context, arg LookupTMParams) (TranslationMemory, error)
 	// Sublanguage-aware version of LookupTM. Returns every matching row, exact
@@ -4121,7 +4210,8 @@ type Querier interface {
 	// of a deleted project (its pending entries are gone by then), so the row
 	// delete's ON DELETE SET NULL has nothing left to update in one statement.
 	PurgeDeletedProjectTMLinkBatch(ctx context.Context, arg PurgeDeletedProjectTMLinkBatchParams) (int64, error)
-	// Internal: projectdelete. Up to @lim AI usage events of a deleted project.
+	// Internal: projectdelete. Up to @lim AI usage events of a deleted project
+	// that name no key.
 	PurgeDeletedProjectUsageBatch(ctx context.Context, arg PurgeDeletedProjectUsageBatchParams) (int64, error)
 	// Internal: the delivery sweeper, across tenants. The (project, language)
 	// groups with a pending delivery due now and not already queued, longest
@@ -4184,6 +4274,12 @@ type Querier interface {
 	// a person confirms for the first time that day (not the assistant, not a step
 	// hand-off), repetitions left out. MT and AI words count every translation an
 	// engine touched that day. Portal texts are no-match and processed words.
+	// Confirmed segments count every translation a person confirms for the first
+	// time that day, repetitions included. AI keys added are the keys of a
+	// language model provider (@providers) created that day, invites sent the
+	// invites created that day. Those three stay 0, unless the Store shares the
+	// server (@shared), for an organization whose feature use setting is off or
+	// changed on that day or later: counting starts with the next full UTC day.
 	// Every organization gets a row for every day, with its storage as it is now:
 	// the bytes of the files of its live projects. A test organization's rows
 	// are marked test. A day already recorded is never changed.
@@ -4232,6 +4328,9 @@ type Querier interface {
 	// The step that sends the job back drops its hand-off note: its next hand-off
 	// writes a new one, and the note in between would be stale.
 	RejectStepAssignment(ctx context.Context, arg RejectStepAssignmentParams) error
+	// Internal: aiusage.Limiter. Gives back a claimed warning that could not be
+	// sent, so a later call sends it.
+	ReleaseAIKeyLimitNotice(ctx context.Context, arg ReleaseAIKeyLimitNoticeParams) error
 	// Gives back leased rows untried: their connector is not installed.
 	ReleaseCMSDeliveries(ctx context.Context, arg ReleaseCMSDeliveriesParams) error
 	// Internal: claims whose email was not sent (it failed, or the sweep stopped
@@ -4531,6 +4630,9 @@ type Querier interface {
 	// Moves a dashboard between Shared (NULL) and one user's own. Name collisions
 	// surface as a unique violation, which the handler turns into a 409.
 	SetDashboardOwner(ctx context.Context, arg SetDashboardOwnerParams) (int64, error)
+	// Only a real change writes: an on with no row stays no row, and the same
+	// value saved again keeps changed_at, so the day's steps still count.
+	SetFeatureUseSetting(ctx context.Context, arg SetFeatureUseSettingParams) error
 	// Stores only a built-in or a live profile of the tenant of the format,
 	// holding a share lock on the profile row until the caller commits, so a
 	// concurrent delete either waits or runs first and this write stores nothing
@@ -4618,6 +4720,9 @@ type Querier interface {
 	SetSharedLicenseNotice(ctx context.Context, arg SetSharedLicenseNoticeParams) error
 	// Internal: the trial email @notice went to the organization's admins.
 	SetSharedTrialNotice(ctx context.Context, arg SetSharedTrialNoticeParams) error
+	// The trial of a new organization waits for an owner or admin to start it, or
+	// no longer does: the Store answered. The organization ticked the papers.
+	SetSignupTrialWaits(ctx context.Context, arg SetSignupTrialWaitsParams) error
 	// Internal: caller resolved the step from a tenant-verified job. Records what
 	// the step's last AI run sent and left out.
 	SetStepAILastRun(ctx context.Context, arg SetStepAILastRunParams) error
@@ -4733,6 +4838,8 @@ type Querier interface {
 	// Internal: the server shares its organizations: at least one has the
 	// store's answer of its own.
 	SharesOrganizations(ctx context.Context) (bool, error)
+	// Whether the new organization waits for an owner or admin to start its trial.
+	SignupTrialWaits(ctx context.Context, tenantID int64) (bool, error)
 	// One person's "Skip for now" on Connect MCP, in one organization.
 	SkipGetStartedMCP(ctx context.Context, arg SkipGetStartedMCPParams) error
 	// Remembers the organization's "Skip for now" or "Nothing to install" on one
@@ -5254,6 +5361,9 @@ type Querier interface {
 	// rejection recorded earlier no longer holds. A rename alone keeps it.
 	UpdateVendorToken(ctx context.Context, arg UpdateVendorTokenParams) (AiVendorToken, error)
 	UpdateWorkflowName(ctx context.Context, arg UpdateWorkflowNameParams) (Workflow, error)
+	// Sets a key's limit; NULL is no limit. The caller checks the key belongs
+	// to tenant_id.
+	UpsertAIKeyLimit(ctx context.Context, arg UpsertAIKeyLimitParams) error
 	// Ensure a vendor row exists for (tenant, provider); returns it. Creating a
 	// token calls this first so the vendor is present.
 	UpsertAIVendor(ctx context.Context, arg UpsertAIVendorParams) (AiVendor, error)

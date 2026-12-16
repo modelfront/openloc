@@ -21,7 +21,10 @@ vi.mock('./CustomersListPage', async (importOriginal) => ({
   ...(await importOriginal<object>()), ...(await import('@/test/people-page-mock')).peopleCardsMock,
 }))
 
-vi.mock('./MemberAccess', () => ({ MemberAccess: () => <p data-testid="member-access" /> }))
+vi.mock('./MemberAccess', () => ({
+  MemberAccess: () => <p data-testid="member-access" />,
+  MemberTwoStep: ({ member }: { member: MemberPageItem }) => <p data-testid="member-two-step">{member.name}</p>,
+}))
 
 import CustomerPage from './CustomerPage'
 
@@ -78,6 +81,7 @@ describe('CustomerPage', () => {
     expect(save().closest('[data-slot="dialog-footer"]')).not.toBeNull()
     expect(save()).toHaveAttribute('aria-disabled', 'true')
     expect(dialog).toContainElement(picker())
+    expect(screen.getByTestId('member-two-step')).toHaveTextContent('Finn Follows')
     // Access comes last, as on a team member's window.
     expect(picker().compareDocumentPosition(screen.getByTestId('member-access')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })

@@ -24,12 +24,13 @@ export function useSetTrialAICredit() {
 
 /**
  * After a chat turn: a turn on the credit spends it and may use it up, so
- * what is left, the chat's models and whether the assistant can still run
- * are read again.
+ * what is left, the chat's models, whether the assistant can still run and
+ * the Start page are read again.
  */
 export function refreshTrialAICreditAfterTurn(qc: QueryClient) {
   if (!qc.getQueryData<TrialAICredit>(queryKeys.trialAICredit)?.on) return
   void qc.invalidateQueries({ queryKey: queryKeys.trialAICredit })
+  void qc.invalidateQueries({ queryKey: queryKeys.getStarted })
   void qc.invalidateQueries({ queryKey: queryKeys.chat.models })
   void qc.invalidateQueries({ queryKey: queryKeys.chat.ready })
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,10 +71,13 @@ func CanMachineTranslate(p string) bool {
 	return IsLLMProvider(p)
 }
 
-// IsLLMProvider reports whether p is a text-generation vendor the platform
+// LLMProviders are the pre-installed text-generation vendors the platform
 // drives with a prompt.
+var LLMProviders = []string{ProviderOpenAI, ProviderClaude, ProviderAzure, ProviderGemini, ProviderLangdock}
+
+// IsLLMProvider reports whether p is one of LLMProviders.
 func IsLLMProvider(p string) bool {
-	return p == ProviderOpenAI || p == ProviderClaude || p == ProviderAzure || p == ProviderGemini || p == ProviderLangdock
+	return slices.Contains(LLMProviders, p)
 }
 
 // providerOpen reports whether the caller's org may hold keys for p: a
@@ -267,6 +271,10 @@ func failureReason(err error) string {
 // vendor's name and one next step, never the provider's body.
 func keyCheckReason(provider string, err error) string {
 	name := DisplayName(provider)
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		return assistantCheckReason(name, pe)
+	}
 	f, ok := asCallFailure(err)
 	if !ok {
 		return fmt.Sprintf("Could not check this key with %s. Check the endpoint address and try again.", name)
@@ -284,6 +292,29 @@ func keyCheckReason(provider string, err error) string {
 		return fmt.Sprintf("%s is having a problem right now. Try again in a few minutes.", name)
 	default:
 		return fmt.Sprintf("%s did not accept this key (error %d). Check the key and the endpoint address.", name, f.status)
+	}
+}
+
+// assistantCheckReason is keyCheckReason for a key the vendor knows but whose
+// models did not answer.
+func assistantCheckReason(name string, pe *ProviderError) string {
+	switch {
+	case pe.Kind == ProviderErrAuth:
+		return fmt.Sprintf("%s knows this key, but does not let it run a model. Check what the key is allowed to do.", name)
+	case pe.Kind == ProviderErrQuota:
+		return fmt.Sprintf("%s knows this key, but its account has no credit or quota to run a model. Check the plan and billing there, then add the key again.", name)
+	case pe.Kind == ProviderErrRateLimit:
+		return fmt.Sprintf("%s is limiting requests for this key. Wait a minute and try again. If it stays, check the plan and billing of the account.", name)
+	case pe.TimedOut:
+		return fmt.Sprintf("%s did not answer in time. Try again in a few minutes.", name)
+	case pe.Kind == ProviderErrUnreachable:
+		return fmt.Sprintf("Could not reach %s. Check the endpoint address and try again.", name)
+	case pe.Status >= 500:
+		return fmt.Sprintf("%s is having a problem right now. Try again in a few minutes.", name)
+	case pe.Status == 0:
+		return fmt.Sprintf("%s did not answer a test message with this key. Try again in a few minutes.", name)
+	default:
+		return fmt.Sprintf("%s did not answer a test message with this key (error %d). Check the plan and billing of the account.", name, pe.Status)
 	}
 }
 

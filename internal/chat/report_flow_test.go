@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,6 +91,8 @@ func TestReportFlowActive(t *testing.T) {
 	loaded := ToolCallSummary{Name: getPlaybookToolName, OK: true, Playbook: reportPlaybookName}
 	drafted := ToolCallSummary{Name: reportIssueToolName, OK: true, Preview: true}
 	sent := ToolCallSummary{Name: reportIssueToolName, OK: true}
+	failure := "Claude is having a problem right now."
+	failed := slices.Repeat([]db.ChatMessage{{Role: "assistant", Error: &failure}}, maxHistoryMessages)
 	for _, tc := range []struct {
 		name string
 		rows []db.ChatMessage
@@ -109,6 +112,7 @@ func TestReportFlowActive(t *testing.T) {
 		{"a reply preview does not", []db.ChatMessage{row(loaded), row(ToolCallSummary{Name: "openloc_reply_to_issue", OK: true, Preview: true})}, true},
 		{"the load left the history", append([]db.ChatMessage{row(loaded)}, make([]db.ChatMessage, maxHistoryMessages)...), false},
 		{"the load is the oldest row replayed", append([]db.ChatMessage{row(loaded)}, make([]db.ChatMessage, maxHistoryMessages-1)...), true},
+		{"failed turns take no place in the history", append([]db.ChatMessage{row(loaded)}, failed...), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := reportFlowActive(tc.rows); got != tc.want {

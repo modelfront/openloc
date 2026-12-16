@@ -45,6 +45,18 @@ echo "stale generated code fails"
 run 1 "$with_fake" v1.30.0 1
 has "is stale: run 'make sqlc'" "names the fix"
 
+echo "mock querier stubs the generator would not write fail, and stay as they were"
+printf '#!/bin/sh\necho generated > mock_querier_stubs_test.go\n' > "$T/bin/go"; chmod +x "$T/bin/go"
+mkdir -p "$T/repo/internal/worker"; touch "$T/repo/internal/worker/gen_mock_querier.go"
+stubs="$T/repo/internal/worker/mock_querier_stubs_test.go"
+echo generated > "$stubs"
+run 0 "$with_fake" v1.30.0 0
+echo edited > "$stubs"
+run 1 "$with_fake" v1.30.0 0
+has "internal/worker/mock_querier_stubs_test.go is stale" "names the stubs"
+[ "$(cat "$stubs")" = edited ] || { echo "  FAIL  the check changed the stubs"; failures=$((failures + 1)); }
+rm -r "$T/repo/internal/worker"
+
 echo "another sqlc version fails before diffing"
 run 1 "$with_fake" v1.31.0 0
 has "sqlc here is 'v1.31.0': install v1.30.0" "names both versions"

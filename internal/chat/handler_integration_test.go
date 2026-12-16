@@ -7,6 +7,7 @@ package chat_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,10 @@ type scriptedLLM struct {
 	seen  []chat.Request
 	// err, when set, fails every call, as a vendor refusing the key does.
 	err error
+	// failFrom, when above 0, fails that call and every later one (1-based).
+	failFrom int
+	// onStream, when set, runs at the start of every call.
+	onStream func()
 }
 
 // reset swaps the script and clears the record, so one fixture can drive
@@ -72,8 +77,14 @@ func (s *scriptedLLM) lastUser() string {
 func (s *scriptedLLM) Stream(_ context.Context, req chat.Request, onDelta func(string)) (*chat.Turn, error) {
 	i := len(s.seen)
 	s.seen = append(s.seen, req)
+	if s.onStream != nil {
+		s.onStream()
+	}
 	if s.err != nil {
 		return nil, s.err
+	}
+	if s.failFrom > 0 && i+1 >= s.failFrom {
+		return nil, errors.New("provider failed mid-turn")
 	}
 	if i >= len(s.turns) {
 		return &chat.Turn{Text: "(exhausted)", StopReason: "end_turn"}, nil

@@ -4,8 +4,8 @@ package mcp
 // project manager sees every issue of the organization, anyone else the ones
 // they reported.
 type ListIssuesIn struct {
-	Statuses   []string `json:"statuses,omitempty" jsonschema:"only issues in one of these statuses: open, in_progress, needs_info (the support team asked a question), qa (fixed, waiting for the reporter to test it), resolved, wont_fix, duplicate. Omit for every status."`
-	Kinds      []string `json:"kinds,omitempty" jsonschema:"only these kinds: bug, enhancement, feature_request. Omit for every kind."`
+	Statuses   []string `json:"statuses,omitempty" jsonschema:"only issues in one of these statuses: open, in_progress, needs_info (the support team asked a question), qa (fixed, waiting for the reporter to test it), resolved (a question: answered; feedback: read), wont_fix, duplicate. Omit for every status."`
+	Kinds      []string `json:"kinds,omitempty" jsonschema:"only these kinds: bug, enhancement, feature_request, question, feedback. Omit for every kind."`
 	Areas      []string `json:"areas,omitempty" jsonschema:"only these areas, the part of OpenLoc an issue is about (the same values as openloc_report_issue takes). Omit for every area."`
 	Severities []string `json:"severities,omitempty" jsonschema:"only bugs of these severities: minor, major, critical, blocker. Omit for every severity."`
 	Query      string   `json:"query,omitempty" jsonschema:"only issues whose title or description contains this text."`
@@ -29,8 +29,8 @@ type IssueSummary struct {
 	ID       int64   `json:"id"`
 	Kind     string  `json:"kind"`
 	Severity *string `json:"severity,omitempty"`
-	// Priority is the reporter's priority: low, medium or high; absent on an
-	// issue reported before priorities.
+	// Priority is the reporter's priority: low, medium or high; absent when
+	// the issue has none (a question, feedback, an issue from before priorities).
 	Priority *string  `json:"priority,omitempty"`
 	Areas    []string `json:"areas"`
 	Title    string   `json:"title"`
@@ -173,7 +173,7 @@ type ReplyToIssueIn struct {
 // empty stays as it is.
 type UpdateIssueIn struct {
 	IssueID     int64    `json:"issue_id" jsonschema:"the issue's id, from openloc_list_issues."`
-	Kind        string   `json:"kind,omitempty" jsonschema:"a new kind: bug, enhancement or feature_request. A bug takes the severity given with it, Major when none; any other kind has none."`
+	Kind        string   `json:"kind,omitempty" jsonschema:"a new kind: bug, enhancement, feature_request, question or feedback. A bug takes the severity given with it, Major when none; any other kind has none. A question or feedback has no priority either."`
 	Severity    string   `json:"severity,omitempty" jsonschema:"a new severity for a bug: minor, major, critical or blocker."`
 	Priority    string   `json:"priority,omitempty" jsonschema:"a new priority: low, medium or high."`
 	Areas       []string `json:"areas,omitempty" jsonschema:"the issue's areas, replacing the current ones (the same values as openloc_report_issue takes); an empty list leaves other. Omit to leave them."`

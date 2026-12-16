@@ -27,8 +27,8 @@ WHERE id = $1 AND tenant_id = $2 AND user_id = $3;
 -- name: InsertChatMessage :one
 -- Caller must have verified conversation ownership via GetChatConversation:
 -- the insert itself is scoped through the conversation FK.
-INSERT INTO chat_messages (conversation_id, role, content, tool_calls, input_tokens, output_tokens)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO chat_messages (conversation_id, role, content, tool_calls, input_tokens, output_tokens, error)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: ListChatMessages :many

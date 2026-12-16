@@ -91,12 +91,12 @@ test.describe("OAuth connector flow", () => {
       return route.abort();
     });
 
-    await page.goto("/login?next=" + encodeURIComponent("/\\evil.example/phish"));
+    await page.goto("/signin?next=" + encodeURIComponent("/\\evil.example/phish"));
 
     // Dev auto-login settles on a localhost app route (org picker or projects,
     // depending on org count) — which only happens if the hostile next was
-    // ignored. A followed redirect would leave /login for evil.example instead.
-    await page.waitForURL(/localhost:\d+\/(select-org|projects|tasks)\b/);
+    // ignored. A followed redirect would leave /signin for evil.example instead.
+    await page.waitForURL(/localhost:\d+\/(select-org|create-org|projects|tasks)\b/);
     expect(hitEvil).toBe(false);
     expect(new URL(page.url()).hostname).toBe("localhost");
   });

@@ -30,16 +30,17 @@ func TestStepContext_EndsAtTheEarlierOfItsLimitAndTheDeadline(t *testing.T) {
 
 // testLimits add up to more than their budget: the worker drain, the LLM
 // debug flush and the HTTP drain alone would take 1500 ms of 1500, so the
-// shared deadline has to cut the HTTP drain for the broker and the reports to
-// get their turn. The drain starts 600 ms before it is cut, so a late timer
-// under load still leaves it time of its own.
+// shared deadline has to cut the HTTP drain for the feature use flush, the
+// broker and the reports to get their turn. The drain starts 600 ms before
+// it is cut, so a late timer under load still leaves it time of its own.
 var testLimits = shutdownLimits{
-	budget:        1500 * time.Millisecond,
-	workers:       300 * time.Millisecond,
-	llmDebugFlush: 300 * time.Millisecond,
-	httpGrace:     900 * time.Millisecond,
-	brokerClose:   200 * time.Millisecond,
-	reportFlush:   100 * time.Millisecond,
+	budget:          1500 * time.Millisecond,
+	workers:         300 * time.Millisecond,
+	llmDebugFlush:   300 * time.Millisecond,
+	httpGrace:       900 * time.Millisecond,
+	featureUseFlush: 100 * time.Millisecond,
+	brokerClose:     200 * time.Millisecond,
+	reportFlush:     100 * time.Millisecond,
 }
 
 // startLog records when each step started, relative to the shutdown's start.
@@ -87,7 +88,7 @@ func TestShutdown_RunsEveryStepInOrderWithinItsBudget(t *testing.T) {
 	defer close(wedged)
 	log := newStartLog()
 	var httpTime time.Duration
-	var httpEnd, brokerEnd time.Time
+	var httpEnd, flushEnd, brokerEnd time.Time
 	steps := shutdownSteps{
 		stopWorkers: func() {
 			log.step("stopWorkers")
@@ -103,6 +104,11 @@ func TestShutdown_RunsEveryStepInOrderWithinItsBudget(t *testing.T) {
 			httpTime = time.Until(httpEnd)
 			<-ctx.Done()
 			return ctx.Err()
+		},
+		flushFeatureUse: func(ctx context.Context) {
+			log.step("flushFeatureUse")
+			flushEnd, _ = ctx.Deadline()
+			<-ctx.Done()
 		},
 		closeBroker: func(ctx context.Context) {
 			log.step("closeBroker")
@@ -122,7 +128,7 @@ func TestShutdown_RunsEveryStepInOrderWithinItsBudget(t *testing.T) {
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	want := []string{"stopWorkers", "flushLLMDebug", "drainHTTP", "closeBroker", "flushReports", "closePool"}
+	want := []string{"stopWorkers", "flushLLMDebug", "drainHTTP", "flushFeatureUse", "closeBroker", "flushReports", "closePool"}
 	if !slices.Equal(log.names, want) {
 		t.Fatalf("steps ran as %v, want %v", log.names, want)
 	}
@@ -132,20 +138,26 @@ func TestShutdown_RunsEveryStepInOrderWithinItsBudget(t *testing.T) {
 	// Each step waits out the one before it: timers never fire early, so a
 	// start before its earliest moment means a wait was cut short.
 	l := testLimits
-	drainBy := l.budget - l.reportFlush - l.brokerClose
+	flushBy := l.budget - l.reportFlush - l.brokerClose
+	drainBy := flushBy - l.featureUseFlush
 	for name, earliest := range map[string]time.Duration{
-		"flushLLMDebug": l.workers,
-		"drainHTTP":     l.workers + l.llmDebugFlush,
-		"closeBroker":   drainBy,
-		"flushReports":  l.budget - l.reportFlush,
+		"flushLLMDebug":   l.workers,
+		"drainHTTP":       l.workers + l.llmDebugFlush,
+		"flushFeatureUse": drainBy,
+		"closeBroker":     flushBy,
+		"flushReports":    l.budget - l.reportFlush,
 	} {
 		if got := log.starts[name]; got < earliest {
 			t.Errorf("%s started at %s, before %s: the step before it was not waited for", name, got, earliest)
 		}
 	}
 	// The deadlines, unlike start times, do not move with a late timer.
-	if want := end.Add(-l.reportFlush - l.brokerClose); !httpEnd.Equal(want) {
-		t.Errorf("the HTTP drain ends %s before the budget, want %s: it was not cut for the broker and the reports", end.Sub(httpEnd), l.reportFlush+l.brokerClose)
+	if want := end.Add(-l.reportFlush - l.brokerClose - l.featureUseFlush); !httpEnd.Equal(want) {
+		t.Errorf("the HTTP drain ends %s before the budget, want %s: it was not cut for the feature use flush, the broker and the reports",
+			end.Sub(httpEnd), l.reportFlush+l.brokerClose+l.featureUseFlush)
+	}
+	if want := end.Add(-l.reportFlush - l.brokerClose); !flushEnd.Equal(want) {
+		t.Errorf("the feature use flush ends %s before the budget, want %s, kept for the broker and the reports", end.Sub(flushEnd), l.reportFlush+l.brokerClose)
 	}
 	if want := end.Add(-l.reportFlush); !brokerEnd.Equal(want) {
 		t.Errorf("the broker close ends %s before the budget, want %s, kept for the reports", end.Sub(brokerEnd), l.reportFlush)
@@ -159,12 +171,13 @@ func TestShutdown_ASilentReportingServiceDoesNotHoldTheExit(t *testing.T) {
 	defer close(silent)
 	quick := func(context.Context) {}
 	steps := shutdownSteps{
-		stopWorkers:   func() {},
-		flushLLMDebug: quick,
-		drainHTTP:     func(context.Context) error { return nil },
-		closeBroker:   quick,
-		flushReports:  func() { <-silent },
-		closePool:     func() {},
+		stopWorkers:     func() {},
+		flushLLMDebug:   quick,
+		drainHTTP:       func(context.Context) error { return nil },
+		flushFeatureUse: quick,
+		closeBroker:     quick,
+		flushReports:    func() { <-silent },
+		closePool:       func() {},
 	}
 	if err := runShutdown(t, time.Now().Add(testLimits.budget), testLimits, steps); err != nil {
 		t.Errorf("shutdown returned %v for a drain that finished", err)
@@ -205,5 +218,34 @@ func TestShutdownBudget_FitsTheStopGracePeriod(t *testing.T) {
 	}
 	if reserved := l.workers + l.brokerClose + l.reportFlush; reserved >= l.budget {
 		t.Errorf("the workers, the broker and the error reports take %s, nothing of the %s budget", reserved, l.budget)
+	}
+}
+
+// A server that counts no feature use has no flush step, and its HTTP drain
+// keeps the time the flush would take.
+func TestShutdown_NoFeatureUseFlushReservesNoTime(t *testing.T) {
+	var httpEnd time.Time
+	quick := func(context.Context) {}
+	steps := shutdownSteps{
+		stopWorkers:   func() {},
+		flushLLMDebug: quick,
+		drainHTTP: func(ctx context.Context) error {
+			httpEnd, _ = ctx.Deadline()
+			return nil
+		},
+		closeBroker:  quick,
+		flushReports: func() {},
+		closePool:    func() {},
+	}
+	// A drain limit past the budget, so the shared deadline decides.
+	l := testLimits
+	l.httpGrace = l.budget
+	end := time.Now().Add(l.budget)
+	if err := runShutdown(t, end, l, steps); err != nil {
+		t.Fatal(err)
+	}
+	if want := end.Add(-l.reportFlush - l.brokerClose); !httpEnd.Equal(want) {
+		t.Errorf("the HTTP drain ends %s before the budget, want %s: time was kept for a flush that does not run",
+			end.Sub(httpEnd), l.reportFlush+l.brokerClose)
 	}
 }

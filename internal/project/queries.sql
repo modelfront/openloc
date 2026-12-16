@@ -391,13 +391,26 @@ WHERE id = ANY(ARRAY(
     LIMIT @lim
 ));
 
+-- name: DetachDeletedProjectKeyUsageBatch :execrows
+-- Internal: projectdelete. Up to @lim AI usage events of a deleted project
+-- that name a key lose their project and job and stay: a key's monthly token
+-- total, which its limit reads, is what the provider billed.
+UPDATE ai_usage_events SET project_id = NULL, job_id = NULL
+WHERE id = ANY(ARRAY(
+    SELECT e.id FROM ai_usage_events e
+    JOIN projects p ON p.id = e.project_id AND p.deleted_at IS NOT NULL
+    WHERE e.project_id = @project_id::bigint AND e.token_id IS NOT NULL
+    LIMIT @lim
+));
+
 -- name: PurgeDeletedProjectUsageBatch :execrows
--- Internal: projectdelete. Up to @lim AI usage events of a deleted project.
+-- Internal: projectdelete. Up to @lim AI usage events of a deleted project
+-- that name no key.
 DELETE FROM ai_usage_events
 WHERE id = ANY(ARRAY(
     SELECT e.id FROM ai_usage_events e
     JOIN projects p ON p.id = e.project_id AND p.deleted_at IS NOT NULL
-    WHERE e.project_id = @project_id::bigint
+    WHERE e.project_id = @project_id::bigint AND e.token_id IS NULL
     LIMIT @lim
 ));
 

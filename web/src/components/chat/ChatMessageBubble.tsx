@@ -32,6 +32,7 @@ export interface DisplayMessage {
 export function MessageBubble({
   message,
   working,
+  answering,
   replaced,
   elapsed,
   getConversationId,
@@ -40,6 +41,8 @@ export function MessageBubble({
 }: {
   message: DisplayMessage
   working?: boolean
+  /** An answer streams in the conversation, in this message or a newer one: confirm cards wait for it. */
+  answering?: boolean
   /** A newer message carries an ask: this one's card no longer takes an answer. */
   replaced?: boolean
   elapsed?: number
@@ -83,6 +86,7 @@ export function MessageBubble({
         <ConfirmAction
           key={ci}
           item={c}
+          waitReason={answering ? WAIT_FOR_ANSWER : undefined}
           getConversationId={getConversationId}
           onStateChange={state => onConfirmState(ci, state)}
         />

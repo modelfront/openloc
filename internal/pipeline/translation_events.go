@@ -37,7 +37,7 @@ import (
 //      edit-distance baseline (GetLatestHistoryTextForTranslation).
 //
 // Both helpers are BEST-EFFORT for the history insert: failure logs but
-// does not propagate, matching the migration 022 / TM-history precedent.
+// does not propagate, as for the TM history.
 // The reasoning: the canonical write (text update) already succeeded; an
 // audit-row failure is a secondary concern. If audit reliability ever
 // becomes a hard requirement, wrap the caller in an outer tx that includes

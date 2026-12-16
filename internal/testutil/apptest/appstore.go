@@ -10,7 +10,10 @@ import (
 	"openloc/internal/api"
 	"openloc/internal/appstore"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/featureuse"
 	"openloc/internal/file"
+	"openloc/internal/hold"
+	notif "openloc/internal/notification"
 	"openloc/internal/secrets"
 	"openloc/internal/tenantdelete"
 	"openloc/internal/testutil"
@@ -22,12 +25,13 @@ import (
 // the platform admins; none means org owners manage the connection.
 func NewTestRouterWithAppStore(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, operators []string) (chi.Router, *appstore.Service) {
 	t.Helper()
-	return NewTestRouterWithAppStoreAndTerms(t, pool, cfg, operators, nil)
+	return NewTestRouterWithAppStoreAndTerms(t, pool, cfg, operators, nil, nil)
 }
 
 // NewTestRouterWithAppStoreAndTerms is NewTestRouterWithAppStore on a server
-// whose image ships terms (nil: none).
-func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, operators []string, terms *storeapi.Terms) (chi.Router, *appstore.Service) {
+// whose image ships terms (nil: none) and that sends its emails, not the
+// Store connection's, through sender (nil: none).
+func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, operators []string, terms *storeapi.Terms, sender notif.Sender) (chi.Router, *appstore.Service) {
 	t.Helper()
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {
@@ -39,7 +43,26 @@ func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg app
 	deps.PlatformAdminEmails = operators
 	deps.AppStore = svc
 	deps.StoreTerms = terms
+	deps.EmailSender = sender
 	return api.NewRouter(deps), svc
+}
+
+// NewTestRouterWithFeatureUse is NewTestRouterWithAppStore with feature use
+// counted as the server counts it (CountsFeatureUse), and with the hold
+// streams' routes. The test flushes the counter itself; it has no timer.
+func NewTestRouterWithFeatureUse(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config) (chi.Router, *appstore.Service, *featureuse.Counter) {
+	t.Helper()
+	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := appstore.NewService(db.New(pool), enc, cfg)
+	counter := featureuse.New(db.New(pool), svc.CountsFeatureUse, svc.SharedNow)
+	deps := testDeps(pool, nil, "", testutil.TestAICatalog(pool), nil)
+	deps.AppStore = svc
+	deps.FeatureUse = counter
+	deps.HoldFeed = hold.NewFeed()
+	return api.NewRouter(deps), svc, counter
 }
 
 // NewTestRouterWithAppStoreExtensions is NewTestRouterWithAppStore with the

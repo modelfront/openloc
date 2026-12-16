@@ -5,7 +5,7 @@ import { orgBands } from '@/test/fixtures/analysis'
 export const customer = (id: number, over: Partial<MemberPageItem> = {}): MemberPageItem => ({
   id, name: `Customer ${id}`, email: `c${id}@example.com`, role: 'customer', roles: ['customer'],
   created_at: '2026-11-01T10:00:00Z', language_pairs: [], limits: { steps: [], domains: [] },
-  disabled_at: null, disabled_reason: null, previous_email: null,
+  disabled_at: null, disabled_reason: null, previous_email: null, two_step_enabled: false,
   portal_human: null, joined_via: 'invite', status: { status: 'active', on_hold_until: null, note: null }, ...over,
 })
 

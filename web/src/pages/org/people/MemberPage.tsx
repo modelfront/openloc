@@ -31,7 +31,7 @@ import { isAdminOnly, isCustomerRole, isLinguistRole, isVendorOrg, roleLabel } f
 import { PersonDialog } from './PeoplePage'
 import { MemberLimitsFields, limitIds, sameLimits, useLimitOptions, type LimitIds } from '../MemberLimitsFields'
 import { ORG_TEAM_PATH, orgCustomerPath } from '../org-paths'
-import { ASSIGNEE_KEYS, MemberAccess, useMemberAccessRights } from './MemberAccess'
+import { ASSIGNEE_KEYS, MemberAccess, MemberTwoStep, useMemberAccessRights } from './MemberAccess'
 import { usePeopleNav } from './people-nav'
 import { MemberRolesField, sameRoles, useMemberRoles } from './MemberRolesField'
 import { VendorStatusSection, statusCopy, useVendorStatusDraft } from '../VendorStatusSection'
@@ -229,6 +229,8 @@ function MemberEditor({ member, vendor }: { member: MemberPageItem; vendor: bool
               <MemberLimitsFields value={limits} onChange={setLimits} options={limitOptions} current={member.limits} testIdPrefix="member" />
             </SettingsCard>
           )}
+
+          <MemberTwoStep member={member} vendor={vendor} />
 
           <MemberAccess member={member} vendor={vendor} />
 

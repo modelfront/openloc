@@ -85,6 +85,7 @@ export default function NotificationsPage() {
             // eslint-disable-next-line no-restricted-syntax -- notification card target, not an action button
             <button
               key={n.id}
+              data-private="a notification"
               onClick={() => actions.open(n)}
               className={cn(listCardClass, 'w-full text-left cursor-pointer', !n.read && 'bg-primary/10')}
             >

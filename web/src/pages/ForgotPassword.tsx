@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { forgotPassword } from '../api'
+import { SIGN_IN_PATH } from '@/lib/auth-paths'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
@@ -46,7 +47,7 @@ export default function ForgotPassword() {
               </p>
             </div>
             <p className="text-center">
-              <TextLink to="/login" className="text-sm">
+              <TextLink to={SIGN_IN_PATH} className="text-sm">
                 Back to sign in
               </TextLink>
             </p>
@@ -68,7 +69,7 @@ export default function ForgotPassword() {
               {submitting ? 'Sending...' : 'Send reset link'}
             </Button>
             <p className="text-center">
-              <TextLink tone="muted" to="/login" className="text-xs">
+              <TextLink tone="muted" to={SIGN_IN_PATH} className="text-xs">
                 Back to sign in
               </TextLink>
             </p>

@@ -9,6 +9,7 @@ import (
 
 	"openloc/internal/ai"
 	"openloc/internal/aiprompt"
+	"openloc/internal/aiusage"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/enginehealth"
 	"openloc/internal/extension"
@@ -151,7 +152,7 @@ func (s *Service) resolveLLMPredictRunner(
 		}
 		bcfg := cfg
 		bcfg.Tagged = enc.Tagged
-		results, err := s.aiPredictor.PredictBatch(ctx, bcfg, inputs)
+		results, err := s.aiPredictor.PredictBatch(aiusage.WithTokenID(ctx, tok.ID), bcfg, inputs)
 		ai.NoteKeyResult(ctx, s.queries, keyUse, err)
 		if errors.Is(err, extension.ErrNotInstalled) {
 			return nil, aiStepUnusable(&EngineUnusableError{EngineName: engineName, Reason: enginehealth.NotInstalled})

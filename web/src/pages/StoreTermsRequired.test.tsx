@@ -85,9 +85,10 @@ describe('StoreTermsRequired', () => {
     const view = renderPage()
 
     expect(await screen.findByRole('heading', { name: 'Accept the terms' })).toBeInTheDocument()
+    // A browser puts a space before the hidden text; jsdom has no styles and does not.
     expect(screen.getByRole('checkbox', {
       name: 'I accept the Store Terms, the Hosted Terms and the Data Processing Agreement for this organization. I have read the Store Privacy Policy and the Hosted Privacy Notice.'
-        .replace(/(Terms|Agreement|Policy|Notice)(?=[ ,.])/g, '$1 (opens in a new tab)'),
+        .replace(/(Terms|Agreement|Policy|Notice)(?=[ ,.])/g, '$1(opens in a new tab)'),
     })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Hosted Privacy Notice/ })).toHaveAttribute('href', 'https://store.example.com/hosted-privacy')
     expect(screen.queryByTestId('store-terms-text')).toBeNull()

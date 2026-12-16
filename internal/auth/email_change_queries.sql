@@ -16,8 +16,9 @@ WHERE m.tenant_id IN (SELECT own.tenant_id FROM memberships own WHERE own.user_i
 ORDER BY m.tenant_id, m.user_id
 FOR UPDATE OF m;
 
--- name: LockUserForEmailChange :one
--- The active account whose email changes, locked for the change. ErrNoRows:
+-- name: LockActiveUser :one
+-- An active account, locked while its email changes or an admin turns its
+-- two-step sign-in off; a new membership of the person waits too. ErrNoRows:
 -- gone or deactivated.
 SELECT * FROM users WHERE id = $1 AND is_active = true FOR UPDATE;
 

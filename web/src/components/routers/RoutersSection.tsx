@@ -35,7 +35,7 @@ import { Button } from '@/components/ui/button'
 import { CreateButton } from '@/components/ui/create-button'
 import { Input } from '@/components/ui/input'
 import { AddItemButton } from '@/components/list/AddItemButton'
-import { listRowClass } from '@/components/list/list-row'
+import { listRowClass, listRowClickableClass } from '@/components/list/list-row'
 import { rowButtonProps } from '@/components/list/row-button'
 import { RouterEngineChip } from '../ai/ai-engine-chips'
 import type { UnusableReason } from '../../api'
@@ -256,7 +256,7 @@ function RouterCard({ router, unusable, testId, canWrite, onEdit, onDelete }: {
       // A link elsewhere can open this page pointing at the card (its key is
       // the test id, e.g. `ai-router-12`).
       ref={useAttentionTarget(testId)}
-      className={cn(listRowClass, canWrite && 'cursor-pointer transition-colors hover:bg-muted')}
+      className={cn(listRowClass, canWrite && listRowClickableClass)}
       {...rowButtonProps(canWrite ? onEdit : undefined)}
       data-testid={testId}
     >

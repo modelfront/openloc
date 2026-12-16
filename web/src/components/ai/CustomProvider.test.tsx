@@ -15,8 +15,9 @@ vi.mock('../../api', () => ({
   getStoreTermsStatus: vi.fn(), storeTermsPending: () => false,
   uploadExtension: (file: File) => uploadExtension(file),
   createAIConnection: vi.fn(), updateAIConnection: vi.fn(),
-  createVendorToken: vi.fn(), updateVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
+  createVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
   listEnginesUsingKey: vi.fn(), listKeylessEngines: vi.fn(), attachKeyToEngines: vi.fn(),
+  listAIKeyUsage: () => Promise.resolve([]),
 }))
 
 const MOCK_QE = {

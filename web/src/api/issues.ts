@@ -5,10 +5,12 @@ import { apiErrorCode, request } from './request'
 // with a pass this server asks for. Managers see their org's issues there,
 // other members their own.
 
-export type IssueKind = 'bug' | 'enhancement' | 'feature_request'
+export type IssueKind = 'bug' | 'enhancement' | 'feature_request' | 'question' | 'feedback'
+/** A question or feedback: words for the support team, with no severity, no priority and no title of its own. */
+export const isPlainIssueKind = (kind: IssueKind) => kind === 'question' || kind === 'feedback'
 /** Bugs only. */
 export type IssueSeverity = 'minor' | 'major' | 'critical' | 'blocker'
-/** How soon the reporter needs it. Every report has one. */
+/** How soon the reporter needs it. A bug, an enhancement and a feature request each have one. */
 export type IssuePriority = 'low' | 'medium' | 'high'
 export type IssueArea =
   | 'editor' | 'projects' | 'tasks' | 'tm' | 'terminology' | 'mt' | 'chat' | 'qa' | 'workflow' | 'file_filters'
@@ -77,10 +79,12 @@ export interface NewIssue {
   kind: IssueKind
   /** Bugs only. */
   severity?: IssueSeverity
-  priority: IssuePriority
+  /** Not for a question or feedback. */
+  priority?: IssuePriority
   /** None is Other. */
   areas: IssueArea[]
-  title: string
+  /** A question or feedback sent without one is titled by the server, from its first words. */
+  title?: string
   description: string
   context: IssueContext
   files?: File[]
@@ -96,9 +100,9 @@ export function createIssue(input: NewIssue): Promise<ReportedIssue> {
   const form = new FormData()
   form.append('kind', input.kind)
   if (input.kind === 'bug' && input.severity) form.append('severity', input.severity)
-  form.append('reported_priority', input.priority)
+  if (input.priority) form.append('reported_priority', input.priority)
   for (const a of input.areas) form.append('areas', a)
-  form.append('title', input.title)
+  if (input.title) form.append('title', input.title)
   form.append('description', input.description)
   form.append('context', JSON.stringify(input.context))
   if (input.verification) {

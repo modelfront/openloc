@@ -89,6 +89,7 @@ export default function NotificationBell() {
               // eslint-disable-next-line no-restricted-syntax -- notification row target, not an action button
               <button
                 key={n.id}
+                data-private="a notification"
                 onClick={() => handleClick(n)}
                 className={`w-full text-left px-3 py-2.5 border-b border-gray-50 dark:border-gray-800 last:border-b-0 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors ${
                   !n.read ? 'bg-primary/10' : ''

@@ -15,6 +15,7 @@ vi.mock('@/api', async (importOriginal) => ({
 const status: AppStoreStatus = {
   connected: true, managed: false, store_url: 'https://store.example.com', state: 'active',
   line: "This server's Store access is active.", notice: 'The license notice.', warn: false,
+  shared: false,
 }
 
 function renderBanner() {

@@ -1155,11 +1155,11 @@ WHERE t.id = @translation_id;
 -- must keep saying what it actually was.
 INSERT INTO ai_usage_events (
     tenant_id, ai_engine_id, ai_engine_name, purpose, provider, model,
-    project_id, job_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+    project_id, job_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, token_id
 ) VALUES (
     @tenant_id, sqlc.narg('ai_engine_id')::bigint, @ai_engine_name, @purpose, @provider, @model,
     sqlc.narg('project_id')::bigint, sqlc.narg('job_id')::bigint, @input_tokens, @output_tokens,
-    @cache_read_tokens, @cache_write_tokens
+    @cache_read_tokens, @cache_write_tokens, sqlc.narg('token_id')::bigint
 );
 
 -- name: ListJobSegmentsPage :many

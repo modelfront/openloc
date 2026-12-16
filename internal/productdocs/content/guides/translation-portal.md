@@ -3,7 +3,7 @@ title: "Portal"
 summary: "Translate text or files with your organization's own MT, TMs and term bases, then copy or download the result."
 order: 25
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-12
+updated_at: 2026-12-15
 sources:
   - web/src/pages/portal/**
   - web/src/components/editor/**
@@ -80,9 +80,10 @@ Click the line to show its languages, then each file, closed. A file reads
 language, with two icons: the arrow, **Download**, in the file's original
 format, and the pencil, **Open in editor** (point at an icon to see its name).
 Both show from the start and stay disabled while the language runs or has
-failed. Downloads are named with the language first ("de report.docx"), for
-one file and inside the zip that **Download all** gives for every finished
-file and language.
+failed. **Download all** waits the same way: it stays disabled until every
+language is done, and while one has failed. Downloads are named with the
+language first ("de report.docx"), for one file and inside the zip that
+**Download all** gives for every file and language.
 Before anything starts, every file is checked: if the portal cannot take one,
 nothing is sent and the message names it. A file that fails later is left out
 and named; the others go on. The **⋯** menu has

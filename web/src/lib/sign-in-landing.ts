@@ -1,11 +1,12 @@
 import type { NavigateFunction } from 'react-router-dom'
+import { SELECT_ORG_PATH, SIGN_IN_PATH } from './auth-paths'
 import { needsTwoStep, saveLoginResult, type AuthResult, type PasswordSignInResult } from '../api'
 
 /**
  * The sign-in form for another account: it shows even while a session is
- * live, where /login goes on into the app.
+ * live, where /signin goes on into the app.
  */
-export const SWITCH_ACCOUNT_LOGIN_PATH = '/login?switch=1'
+export const SWITCH_ACCOUNT_LOGIN_PATH = `${SIGN_IN_PATH}?switch=1`
 
 /** The code page of a password sign-in (TwoStepLoginPage). */
 export const TWO_STEP_LOGIN_PATH = '/login/two-step'
@@ -28,7 +29,7 @@ export function landSignIn(result: AuthResult, navigate: NavigateFunction, next?
     window.location.assign(next)
     return
   }
-  navigate(result.needs_org_selection ? '/select-org' : '/')
+  navigate(result.needs_org_selection ? SELECT_ORG_PATH : '/')
 }
 
 /**

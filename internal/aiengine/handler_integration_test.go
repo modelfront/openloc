@@ -231,7 +231,7 @@ func TestIntegrationAIEngines(t *testing.T) {
 		t.Fatalf("omitted purpose must default to qe_ape, got %q", created.Data.Purpose)
 	}
 
-	// Duplicate names are allowed (migration 083) — the form defaults every new
+	// Duplicate names are allowed — the form defaults every new
 	// engine to "New AI engine", so the second create must not collide.
 	rec = testutil.DoRequestWithRole(t, router, "POST", "/api/ai/engines",
 		map[string]any{"name": "Reviewer", "rows": []map[string]any{llmRow(nil)}},

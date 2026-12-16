@@ -268,8 +268,9 @@ func TestRunAIStep_VendorClientErrorIsNotRetried(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("status %d unreachable %v: got %q (%T %v), want %q", tc.status, tc.unreachable, got, err, err, tc.want)
 		}
-		if !strings.Contains(err.Error(), "refused") {
-			t.Errorf("status %d: the extension's message must reach the user, got %v", tc.status, err)
+		// In quotation marks: the app cuts quoted text from a report's recent actions.
+		if !strings.Contains(err.Error(), `"refused `+marker+`"`) {
+			t.Errorf("status %d: the extension's message must reach the user, in quotation marks, got %v", tc.status, err)
 		}
 		if tc.want != "client" && strings.Contains(logging.SafeErrorMessage(err), marker) {
 			t.Errorf("status %d: the extension's text reached the log text: %q", tc.status, logging.SafeErrorMessage(err))

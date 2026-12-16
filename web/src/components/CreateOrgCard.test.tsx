@@ -25,6 +25,7 @@ vi.mock('../api', () => {
   return {
     createOrg: (...args: unknown[]) => mockCreateOrg(...args),
     getAuthConfig: () => mockGetAuthConfig(),
+    START_TRIAL_PATH: '/free-trial',
     ApiError,
   }
 })
@@ -57,7 +58,7 @@ describe('CreateOrgCard', () => {
   })
 
   it('creates the org and redirects to awaiting-approval', async () => {
-    mockCreateOrg.mockResolvedValue({ token: 't', status: 'pending', tenant: {} })
+    mockCreateOrg.mockResolvedValue({ token: 't', status: 'pending', trial_waiting: false, tenant: {} })
     const user = userEvent.setup()
     renderCard('owner@acmecorp.com')
 
@@ -85,13 +86,14 @@ describe('CreateOrgCard', () => {
     )
   })
 
-  it('on a shared server, creates only after the one tick, and sends the papers it showed', async () => {
+  it('on a shared server, creates only after the one tick, sends the papers it showed, and goes on to the trial page', async () => {
     mockGetAuthConfig.mockResolvedValue({ google_enabled: false, dev_login_enabled: false, papers: TEST_PAPERS })
-    mockCreateOrg.mockResolvedValue({ token: 't', status: 'approved', tenant: {} })
+    mockCreateOrg.mockResolvedValue({ token: 't', status: 'pending', trial_waiting: true, tenant: {} })
     const user = userEvent.setup()
     renderCard('owner@acmecorp.com')
 
     const tick = await screen.findByTestId('accept-papers')
+    expect(screen.queryByText(/trial|reviewed by our team/i)).toBeNull()
     expect(screen.getByRole('link', { name: /Hosted Terms/ })).toHaveAttribute('href', 'https://store.example.com/hosted-terms')
     const create = screen.getByRole('button', { name: /create organization/i })
     expect(create).toHaveAttribute('aria-disabled', 'true')
@@ -100,6 +102,7 @@ describe('CreateOrgCard', () => {
     await user.click(tick)
     await user.click(screen.getByRole('button', { name: /create organization/i }))
     await waitFor(() => expect(mockCreateOrg).toHaveBeenCalledWith(undefined, TEST_PAPERS))
+    await waitFor(() => expect(window.location.href).toBe('/free-trial'))
   })
 
   it('on a shared server, a changed list unticks the box and loads the list again', async () => {

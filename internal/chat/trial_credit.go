@@ -16,9 +16,9 @@ import (
 	"openloc/internal/trialcredit"
 )
 
-// SetTrialCredit turns on the trial AI credit (nil: none): an organization
-// with no Assistant key of its own runs the Assistant on the credit's model
-// while the credit is active.
+// SetTrialCredit turns on the trial AI credit (nil: none). While the credit
+// is active, the Assistant of an organization with no key of its own runs on
+// the credit's model; beside an own key, that model is one more to pick.
 func (h *Handler) SetTrialCredit(c *trialcredit.Service) {
 	h.credit = c
 	if c != nil {
@@ -32,8 +32,12 @@ func (h *Handler) SetCreditLLMFactory(f func(onUsage func(inputTokens, outputTok
 	h.newCreditLLM = f
 }
 
+// CreditModelID is the credit's row in the picker, the same on every server:
+// a Bedrock id would change with the server's model.
+const CreditModelID = "trial-ai-credit"
+
 // creditUnavailable is what the user reads when the credit's model fails.
-const creditUnavailable = "The trial AI credit is not available right now. Try again, or add your own key."
+const creditUnavailable = "The trial AI credit is not available right now."
 
 // turn is the model a turn runs on and the key it spends: the
 // organization's own, or the trial AI credit.
@@ -41,28 +45,41 @@ type turn struct {
 	model, provider, apiKey, baseURL string
 	use                              ai.KeyUse
 	credit                           bool
+	ownKey                           bool
 }
 
 // turnModel picks the turn's model and key, the one check of the credit a
 // message gets. It answers the refusal itself and returns false.
 func (h *Handler) turnModel(w http.ResponseWriter, r *http.Request, tenantID int64, requested string) (turn, bool) {
 	ctx := r.Context()
-	credit, err := h.creditStatus(ctx, tenantID)
+	connected, err := h.connectedProviders(ctx, tenantID)
 	if err != nil {
-		logging.Error(ctx, err, "trial AI credit not read", "chat-trial-ai-credit-read-failed")
-		httputil.ServerError(w, "load", "the trial AI credit")
+		logging.Error(ctx, err, "chat provider list failed", "chat-list-providers-failed")
+		httputil.ServerError(w, "load", "AI provider key")
 		return turn{}, false
 	}
-	switch {
-	case credit != nil && credit.Active():
-		// The credit runs one model: the requested one is ignored.
-		return turn{model: h.credit.Model(), provider: ai.ProviderClaude, credit: true}, true
-	case credit != nil && credit.UsedUp():
-		httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_used_up", "The trial AI credit is used up.")
-		return turn{}, false
-	case credit != nil && credit.Ended():
-		httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_ended", "The trial AI credit has ended.")
-		return turn{}, false
+	ownKey := len(connected) > 0
+	// With no own key the credit is all there is, whatever model is asked for.
+	if picked := h.credit != nil && requested == CreditModelID; picked || !ownKey {
+		credit, err := h.credit.Status(ctx, tenantID)
+		if err != nil {
+			logging.Error(ctx, err, "trial AI credit not read", "chat-trial-ai-credit-read-failed")
+			httputil.ServerError(w, "load", "the trial AI credit")
+			return turn{}, false
+		}
+		switch {
+		case credit.Active():
+			return turn{model: h.credit.Model(), provider: ai.ProviderClaude, credit: true, ownKey: ownKey}, true
+		case ownKey:
+			httputil.ErrorCode(w, http.StatusConflict, "trial_ai_credit_unavailable", creditGoneText(credit)+" Pick another model.")
+			return turn{}, false
+		case credit.UsedUp():
+			httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_used_up", creditGoneText(credit))
+			return turn{}, false
+		case credit.Ended():
+			httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_ended", creditGoneText(credit))
+			return turn{}, false
+		}
 	}
 
 	model, ok, err := h.validateModel(ctx, tenantID, requested)
@@ -91,7 +108,18 @@ func (h *Handler) turnModel(w http.ResponseWriter, r *http.Request, tenantID int
 		httputil.ServerError(w, "load", "AI provider key")
 		return turn{}, false
 	}
-	return turn{model: model, provider: provider, apiKey: apiKey, baseURL: baseURL, use: use}, true
+	return turn{model: model, provider: provider, apiKey: apiKey, baseURL: baseURL, use: use, ownKey: ownKey}, true
+}
+
+// creditGoneText says why the credit runs no turn.
+func creditGoneText(st trialcredit.Status) string {
+	switch {
+	case st.UsedUp():
+		return "The trial AI credit is used up."
+	case st.Ended():
+		return "The trial AI credit has ended."
+	}
+	return "The trial AI credit is off."
 }
 
 // turnLLM builds the turn's model client; on the credit, each call's cost
@@ -145,13 +173,16 @@ func reportCreditFailure(turnCtx context.Context, err error) {
 }
 
 // turnErrorText is what the user reads when a turn fails. A vendor's error
-// on the credit is ours; on the organization's own key, while the credit is
-// active, it says the key may go.
+// on the credit is ours; on the organization's own key, it names the credit
+// the organization could use instead.
 func (h *Handler) turnErrorText(ctx context.Context, tenantID int64, t turn, err error) string {
 	var pe *ai.ProviderError
 	vendorErr := errors.As(err, &pe)
 	if t.credit && vendorErr {
-		return creditUnavailable
+		if t.ownKey {
+			return creditUnavailable + " Try again, or pick another model."
+		}
+		return creditUnavailable + " Try again, or add your own key."
 	}
 	text := userFacingLLMError(err)
 	if !t.credit && vendorErr && h.credit != nil {
@@ -159,36 +190,22 @@ func (h *Handler) turnErrorText(ctx context.Context, tenantID int64, t turn, err
 		if serr != nil {
 			logging.Warn(ctx, serr, "trial AI credit not read", "chat-trial-ai-credit-read-failed")
 		} else if st.Active() {
-			text = strings.TrimSuffix(text, ".") + ", or remove the key to use the trial AI credit."
+			text = strings.TrimSuffix(text, ".") + ". You can also pick the trial AI credit in the model menu."
+		} else if st.Offered && !st.On {
+			text = strings.TrimSuffix(text, ".") + ". An owner or admin can also turn on the trial AI credit."
 		}
 	}
 	return text
 }
 
-// creditStatus is the trial AI credit of an organization with no Assistant
-// key of its own; nil when it has one, or the server offers no credit.
-func (h *Handler) creditStatus(ctx context.Context, tenantID int64) (*trialcredit.Status, error) {
-	if h.credit == nil {
-		return nil, nil
-	}
-	connected, err := h.connectedProviders(ctx, tenantID)
-	if err != nil || len(connected) > 0 {
+// creditModels is the credit's row in the picker while the credit is active,
+// the default when the organization has no Assistant key of its own; none
+// otherwise.
+func (h *Handler) creditModels(ctx context.Context, tenantID int64, ownKey bool) ([]ChatModel, error) {
+	credit, err := h.credit.Status(ctx, tenantID)
+	if err != nil || !credit.Active() {
 		return nil, err
 	}
-	st, err := h.credit.Status(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	return &st, nil
-}
-
-// creditModels is the picker while the credit is active: its one model.
-// nil otherwise.
-func (h *Handler) creditModels(ctx context.Context, tenantID int64) ([]ChatModel, error) {
-	credit, err := h.creditStatus(ctx, tenantID)
-	if err != nil || credit == nil || !credit.Active() {
-		return nil, err
-	}
-	return []ChatModel{{Provider: ai.ProviderClaude, ID: h.credit.Model(), Label: "Claude · trial AI credit",
-		Connected: true, Selectable: true, Default: true}}, nil
+	return []ChatModel{{Provider: ai.ProviderClaude, ID: CreditModelID, Label: "Claude · trial AI credit",
+		Connected: true, Selectable: true, Default: !ownKey}}, nil
 }

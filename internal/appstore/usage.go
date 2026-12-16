@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/pkg/storeapi"
 )
@@ -39,7 +40,11 @@ func (s *Service) recordUsage(ctx context.Context, now time.Time) error {
 	if !from.Before(to) {
 		return nil
 	}
-	if err := s.q.RecordAppStoreUsage(ctx, db.RecordAppStoreUsageParams{FromAt: ts(from), ToAt: ts(to)}); err != nil {
+	shared, err := s.shared(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.q.RecordAppStoreUsage(ctx, db.RecordAppStoreUsageParams{FromAt: ts(from), ToAt: ts(to), Providers: ai.LLMProviders, Shared: shared}); err != nil {
 		return fmt.Errorf("record usage: %w", err)
 	}
 	return nil

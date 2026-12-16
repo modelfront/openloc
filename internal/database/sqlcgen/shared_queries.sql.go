@@ -174,7 +174,9 @@ FROM tenants t
 JOIN hosted_papers_acceptances h ON h.tenant_id = t.id
 LEFT JOIN shared_org_access a ON a.tenant_id = t.id
 WHERE t.status = 'pending' AND t.kind = 'customer' AND t.test_of IS NULL
-  AND t.created_at < now() - interval '5 minutes' AND t.created_at > now() - interval '7 days'
+  AND (NOT h.trial_waits OR a.state IN ('trial', 'active'))
+  AND t.created_at < now() - interval '5 minutes'
+  AND (a.tenant_id IS NOT NULL OR t.created_at > now() - interval '7 days')
   AND (a.tenant_id IS NULL OR a.state IN ('trial', 'active'))
 ORDER BY t.id DESC
 LIMIT $1
@@ -194,8 +196,10 @@ type ListSignupsToRetryRow struct {
 // call at sign-up failed) or one that lets them work (the trial started,
 // the approval did not). started: the Store's answer is saved. Only sign-ups
 // older than 5 minutes, so a sign-up still waiting for its own Store call
-// is left alone, and younger than 7 days, so one the Store never answers
-// stops being asked; newest first, so old ones never hold back new ones.
+// is left alone. One with no answer also only until it is 7 days old, so one
+// the Store never answers stops being asked; newest first, so old ones never hold back new ones. One
+// whose trial waits for its owner's click is never asked for, only approved
+// when its trial already runs.
 func (q *Queries) ListSignupsToRetry(ctx context.Context, max int32) ([]ListSignupsToRetryRow, error) {
 	rows, err := q.db.Query(ctx, listSignupsToRetry, max)
 	if err != nil {
@@ -390,6 +394,22 @@ func (q *Queries) SetSharedTrialNotice(ctx context.Context, arg SetSharedTrialNo
 	return err
 }
 
+const setSignupTrialWaits = `-- name: SetSignupTrialWaits :exec
+UPDATE hosted_papers_acceptances SET trial_waits = $1 WHERE tenant_id = $2
+`
+
+type SetSignupTrialWaitsParams struct {
+	Waits    bool  `json:"waits"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// The trial of a new organization waits for an owner or admin to start it, or
+// no longer does: the Store answered. The organization ticked the papers.
+func (q *Queries) SetSignupTrialWaits(ctx context.Context, arg SetSignupTrialWaitsParams) error {
+	_, err := q.db.Exec(ctx, setSignupTrialWaits, arg.Waits, arg.TenantID)
+	return err
+}
+
 const sharedTrialReady = `-- name: SharedTrialReady :one
 SELECT EXISTS (
     SELECT 1 FROM shared_trial_waiting w
@@ -417,6 +437,21 @@ SELECT EXISTS (SELECT 1 FROM shared_org_access)::bool
 // store's answer of its own.
 func (q *Queries) SharesOrganizations(ctx context.Context) (bool, error) {
 	row := q.db.QueryRow(ctx, sharesOrganizations)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const signupTrialWaits = `-- name: SignupTrialWaits :one
+SELECT EXISTS (
+    SELECT 1 FROM tenants t JOIN hosted_papers_acceptances h ON h.tenant_id = t.id
+    WHERE t.id = $1 AND t.status = 'pending' AND h.trial_waits
+)::bool
+`
+
+// Whether the new organization waits for an owner or admin to start its trial.
+func (q *Queries) SignupTrialWaits(ctx context.Context, tenantID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, signupTrialWaits, tenantID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

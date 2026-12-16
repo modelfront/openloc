@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TMProfilesList } from './TMProfilesList'
+import { clickTarget } from '@/lib/action-trail'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -19,7 +20,7 @@ vi.mock('../../api', () => ({
 function Page({ initialSearch }: { initialSearch: string }) {
   const [search, setSearch] = useState(initialSearch)
   const [regex, setRegex] = useState(false)
-  return <TMProfilesList search={search} onSearchChange={setSearch} regex={regex} onRegexChange={setRegex} canDelete={false} createOpen={false} onCreateClose={vi.fn()} />
+  return <TMProfilesList search={search} onSearchChange={setSearch} regex={regex} onRegexChange={setRegex} canDelete createOpen={false} onCreateClose={vi.fn()} />
 }
 
 function renderList(initialSearch = '') {
@@ -57,6 +58,9 @@ describe('TMProfilesList', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }))
 
     expect(await screen.findByTestId('tm-profile-row-4')).toHaveTextContent('Legal')
+    expect(clickTarget(screen.getByText('Legal'))).toBe('a TM profile')
+    // A button inside the row keeps its own name.
+    expect(clickTarget(within(screen.getByTestId('tm-profile-row-4')).getByRole('button'))).toBe('Delete')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

@@ -145,8 +145,11 @@ type Service struct {
 	// either is nil, resolving an AI engine as MT returns PhaseSkipNoProvider
 	// instead of translating. Set via SetAIProvider.
 	aiTranslator ai.Translator
-	aiPredictor  ai.Predictor
-	aiDecryptor  Decryptor
+	// keyLimits refuses AI calls on a key at its monthly token limit; nil
+	// until ConfigureAI.
+	keyLimits   *aiusage.Limiter
+	aiPredictor ai.Predictor
+	aiDecryptor Decryptor
 
 	// Extensions run QE+APE for engine rows without a system prompt. Nil
 	// until wired (SetExtensions).
@@ -647,6 +650,12 @@ func providerFailureReason(e *ai.ProviderError) string {
 		return fmt.Sprintf("%s rejected the API key. Check the key under Integrations.", name)
 	case e.Kind == ai.ProviderErrQuota:
 		return fmt.Sprintf("The %s account has no credit left. Check your plan and billing.", name)
+	case e.Kind == ai.ProviderErrKeyLimit && e.ModelOff:
+		return fmt.Sprintf("The %s key is set to call only some models, and %s is not one of them. An owner or admin can turn %s on for the key on Integrations.", name, e.Model, e.Model)
+	case e.Kind == ai.ProviderErrKeyLimit && e.Model != "":
+		return fmt.Sprintf("The %s key reached its monthly token limit for %s. AI calls to %s with it start again on the 1st (UTC), or when an owner or admin raises the limit on Integrations.", name, e.Model, e.Model)
+	case e.Kind == ai.ProviderErrKeyLimit:
+		return fmt.Sprintf("The %s key reached its monthly token limit. AI calls with it start again on the 1st (UTC), or when an owner or admin raises the limit on Integrations.", name)
 	case e.Kind == ai.ProviderErrRateLimit:
 		return fmt.Sprintf("%s is limiting requests. Wait a minute and try again.", name)
 	case e.Kind == ai.ProviderErrBlocked:
@@ -1019,7 +1028,7 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 		// The job, when there is one, is set on the debug meta by the worker.
 		ctx = aiusage.WithMeta(ctx, aiusage.Meta{
 			TenantID: tenantID, AIEngineID: engine.ID, AIEngineName: engine.Name, Purpose: engine.Purpose,
-			ProjectID: usageProjectID, JobID: llmdebug.MetaFromContext(ctx).JobID,
+			ProjectID: usageProjectID, JobID: llmdebug.MetaFromContext(ctx).JobID, TokenID: tok.ID,
 		})
 		cfg := ai.TranslateConfig{
 			TenantID:   tenantID,

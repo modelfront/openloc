@@ -8,7 +8,7 @@ import (
 	"openloc/internal/testutil"
 )
 
-// Saved-analysis schema (migration 042).
+// Saved-analysis schema.
 // Pins the schema-level guarantees: FK delete rules, CHECK constraints (the
 // auto_approved-as-subset invariant especially), the snapshot-survives-job-
 // deletion rule, and the GIN index on analyses.job_ids. Worker behavior is

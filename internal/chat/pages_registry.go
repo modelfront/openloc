@@ -171,6 +171,12 @@ var corePages = []pageDef{
 		},
 	},
 	{
+		name:     "start",
+		pattern:  regexp.MustCompile(`^/start$`),
+		describe: "the Start page (the first-setup steps: the AI assistant, connecting MCP, the Store and integrations, then the first project; a finished step opens to show what was set up); owners, admins and project managers",
+		path:     "/start",
+	},
+	{
 		name:     "about",
 		pattern:  regexp.MustCompile(`^/about$`),
 		describe: "the About page (what OpenLoc is and who supports it, and this instance's version, hosting, support (the issue tracker) and integrations (the Store), with whether each is connected)",
@@ -179,7 +185,7 @@ var corePages = []pageDef{
 	{
 		name:     "reported_issues",
 		pattern:  regexp.MustCompile(`^/issues$`),
-		describe: "Reported issues (bugs, enhancements and feature requests sent to the support team, with their status: a manager sees the whole organization's, anyone else their own)",
+		describe: "Reported issues (bugs, enhancements, feature requests, questions and feedback sent to the support team, with their status: a manager sees the whole organization's, anyone else their own)",
 		path:     "/issues",
 	},
 	{
@@ -649,12 +655,19 @@ var corePages = []pageDef{
 // public auth pages, redirects, create-mode aliases of a listed page, and
 // internal tools.
 var routesWithoutPage = map[string]string{
-	"/login":                    "public",
+	"/signin":                   "public",
+	"/create-account":           "public",
+	"/login":                    "redirects to /signin",
 	"/invite/:token":            "public",
 	"/forgot-password":          "public",
 	"/reset-password/:token":    "public",
 	"/confirm-email/:token":     "public (an emailed link)",
 	"/select-org":               "public",
+	"/create-org":               "public",
+	"/start-trial":              "redirects to /free-trial",
+	"/get-started":              "redirects to /start",
+	"/free-trial":               "shown outside the app until an owner or admin starts a waiting trial",
+	"/store-terms":              "shown outside the app until an owner or admin accepts the Store Terms",
 	"/awaiting-approval":        "public",
 	"/login/two-step":           "public (the code step of a password sign-in)",
 	"/setup":                    "public, only while the server has no organization (first-run setup)",
@@ -662,7 +675,7 @@ var routesWithoutPage = map[string]string{
 	"/shared/charts/:token":     "public (a chart share link)",
 	"/tour/:name/:step?":        "entry address of a saved tour link; opens the step's own page",
 	"/*":                        "layout wrapper",
-	"*":                         "signed out: anything but the help redirects to /login",
+	"*":                         "signed out: anything but the help redirects to /signin",
 	"/engines":                  "redirects to /mt/engines",
 	"/vendors":                  "redirects to /org/people/vendors",
 	"/org":                      "redirects to /org/people/team",

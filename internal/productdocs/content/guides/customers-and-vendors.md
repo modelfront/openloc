@@ -36,6 +36,8 @@ sources:
   - internal/auth/signin_rules.go
   - internal/auth/signin_rules_handler.go
   - web/src/pages/SignInRequired.tsx
+  - internal/auth/twostep_reset.go
+  - web/src/components/auth/ResetTwoStepButton.tsx
 related:
   - reference/roles-and-permissions
   - guides/projects-and-files
@@ -55,6 +57,7 @@ related:
 | Disable or enable a member of your organization | ✓ | ✓ | — |
 | Set a vendor's status | ✓ | ✓ | — |
 | Require two-step sign-in or one provider | ✓ | ✓ | — |
+| Reset a member's or customer's two-step sign-in | ✓ | ✓ | — |
 | Delete the organization | ✓ | — | — |
 
 Linguists see none of these pages. See [Roles and permissions](/docs/reference/roles-and-permissions).
@@ -116,6 +119,14 @@ On the **Settings** tab of **Organization settings**, the **Sign-in** card sets 
 - A person who does not meet a rule sees **Sign-in required** in place of the organization. They enter a code, set up two-step sign-in or sign in with the provider there, and go on. They can also open another organization or sign out. Access keys and AI-tool connections made earlier keep working; making a new one needs a session that meets the rule.
 
 A vendor has its own **Sign-in** card in its window (**People**, **Vendors** list), with one picker, **Vendor members**. A vendor organization sets no rules itself; its members follow the client's.
+
+## Reset someone's two-step sign-in (owner or admin)
+
+For a person who lost both their phone and their backup codes. Open their window from **Team** or **Customers**; while their two-step sign-in is on, a **Two-step sign-in** card shows **On** and **Reset two-step sign-in**. Confirm it.
+
+- **Who:** the same rank rule as [Disable a member by hand](#disable-a-member-by-hand-owner-or-admin): only a person whose role is below yours, never yourself. In a vendor organization, its admins reset their own members, other admins included.
+- **The person:** signs in with their password alone and gets an email saying so. Where a [sign-in rule](#require-how-people-sign-in-owner-or-admin) requires two-step sign-in, they are asked to set it up again. Sessions already open stay open.
+- **Refused** when the person is also in another organization: the server administrator resets it from **Organizations**, **Log in as**, by picking the person.
 
 ## Delete the organization (owner)
 

@@ -269,7 +269,7 @@ ci-wordseg: ## CI: run the Rust unit tests, then rebuild internal/wordseg/wordse
 	  rm -rf "$$tmp"; echo "ci-wordseg: the rebuild matches the files in the tree"; \
 	else rm -rf "$$tmp"; echo "ci-wordseg: a rebuild changes wordseg.wasm or licenses/: run 'make -C internal/wordseg' and commit the result"; exit 1; fi
 
-check-sqlc: ## The sqlc code in internal/database/sqlcgen matches the queries (needs the sqlc version it was generated with; tested by scripts/check-sqlc.test.sh)
+check-sqlc: ## The committed output of make sqlc (sqlcgen, mock querier stubs) matches the queries (needs the sqlc version it was generated with; tested by scripts/check-sqlc.test.sh)
 	scripts/check-sqlc.sh
 
 ci-lint: ## CI: frontend eslint with zero problems and the production-only import check (Node 24)

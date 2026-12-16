@@ -1,5 +1,5 @@
-// Integration test for migration 031 — polymorphic-ref cleanup
-// triggers on `notifications`.
+// Integration test for the polymorphic-ref cleanup triggers on
+// `notifications`.
 //
 // What we pin:
 //   1. Deleting a job clears its job-typed notifications.

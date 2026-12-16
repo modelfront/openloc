@@ -107,6 +107,50 @@ func TestIntegrationTestOrg_MadeOnFirstUseWithTheSamePeople(t *testing.T) {
 	}
 }
 
+// The test organization's banner says that its usage does not count toward the
+// organization's, only where a Store plan counts that: not on a server with no
+// plan, nor on one that needs no license (own content).
+func TestIntegrationTestOrg_SaysWhetherUsageIsCounted(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+	ctx := context.Background()
+
+	home := testutil.SeedTenant(t, q, "Home Org")
+	linguist := testutil.SeedUserWithRole(t, q, home.ID, "linguist@home.test", "pass", "linguist")
+	token, _ := enterTestOrg(t, router, linguist.ID, home.ID)
+	want := func(name string, counted bool) {
+		t.Helper()
+		rec := testutil.DoRequestWithRawToken(t, router, http.MethodGet, "/api/auth/me", nil, token)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		var me struct {
+			Data struct {
+				UsageCounted *bool `json:"usage_counted"`
+			} `json:"data"`
+		}
+		testutil.DecodeJSON(t, rec, &me)
+		if me.Data.UsageCounted == nil || *me.Data.UsageCounted != counted {
+			t.Errorf("%s: usage_counted = %v, want %v", name, me.Data.UsageCounted, counted)
+		}
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want("no Store connection", false)
+	exec(`INSERT INTO app_store_connection (instance_id, secret_encrypted, plan, instance_key, key_expires_at, company, admin_email)
+		VALUES ('iid-1', 'x', 'own_content', 'key', now() + interval '1 day', 'Acme', 'ops@acme.example')`)
+	want("own content", false)
+	exec(`INSERT INTO shared_org_access (tenant_id, state) VALUES ($1, 'trial')`, home.ID)
+	want("a plan of the organization's own", true)
+	exec(`DELETE FROM shared_org_access`)
+	exec(`UPDATE app_store_connection SET plan = 'team'`)
+	want("a licensed server", true)
+}
+
 // A test organization refuses changes of its people and its own delete; it
 // works only while its organization does, and is read-only when it is.
 func TestIntegrationTestOrg_GateFollowsItsOrganization(t *testing.T) {

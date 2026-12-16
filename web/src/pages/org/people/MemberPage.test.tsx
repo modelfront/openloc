@@ -28,6 +28,7 @@ const api = vi.hoisted(() => ({
   disableMember: vi.fn(),
   enableMember: vi.fn(),
   setMemberStatus: vi.fn(),
+  resetMemberTwoStep: vi.fn(),
 }))
 vi.mock('@/api', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }))
 
@@ -41,7 +42,7 @@ function member(over: Partial<MemberPageItem> = {}): MemberPageItem {
   const role = over.role ?? 'project_manager'
   return {
     id: 7, name: 'Dana', email: 'dana@example.com', role, roles: [role], created_at: '2026-10-01T00:00:00Z',
-    language_pairs: [], disabled_at: null, disabled_reason: null, previous_email: null, limits: { steps: [], domains: [] },
+    language_pairs: [], disabled_at: null, disabled_reason: null, previous_email: null, two_step_enabled: false, limits: { steps: [], domains: [] },
     portal_human: null, joined_via: null, status: { status: 'active', on_hold_until: null, note: null }, ...over,
   }
 }
@@ -254,6 +255,54 @@ describe('MemberPage roles', () => {
     // Translating too brings them back.
     await clickRoles(user, 'linguist')
     expect(await screen.findByRole('heading', { name: 'Language pairs' })).toBeInTheDocument()
+  })
+})
+
+describe('MemberPage — two-step sign-in', () => {
+  const withTwoStep = (m: MemberPageItem) => ({ ...m, two_step_enabled: true })
+
+  it('resets it after a confirm that says what happens, and then offers it no more', async () => {
+    const user = userEvent.setup()
+    renderPage({ m: withTwoStep(dana) })
+    api.resetMemberTwoStep.mockImplementation(async () => { api.getMember.mockResolvedValue(dana) })
+    await user.click(await screen.findByTestId('two-step-reset'))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(confirm).toHaveTextContent('Reset two-step sign-in for Dana?')
+    expect(confirm).toHaveTextContent('Their password alone will sign them in.')
+    expect(api.resetMemberTwoStep).not.toHaveBeenCalled()
+    await user.click(within(confirm).getByRole('button', { name: 'Reset' }))
+
+    await waitFor(() => expect(api.resetMemberTwoStep).toHaveBeenCalledWith(7))
+    await waitFor(() => expect(screen.queryByTestId('member-two-step')).toBeNull())
+    expect(toast.success).toHaveBeenCalledWith('Two-step sign-in is off for Dana. We sent them an email.')
+  })
+
+  it('shows why the server refuses, and keeps the button', async () => {
+    const user = userEvent.setup()
+    renderPage({ m: withTwoStep(dana) })
+    api.resetMemberTwoStep.mockRejectedValue(new ApiError(409, 'Ask the server administrator.'))
+    await user.click(await screen.findByTestId('two-step-reset'))
+    await user.click(await screen.findByTestId('two-step-reset-confirm'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not reset two-step sign-in: Ask the server administrator.'))
+    expect(screen.getByTestId('two-step-reset')).toBeInTheDocument()
+  })
+
+  it('is offered only while it is on, and only for a role below yours', async () => {
+    const off = renderPage()
+    // Disable access shows under the same rank rule, so the viewer is known.
+    await screen.findByTestId('member-disable')
+    expect(screen.queryByTestId('member-two-step')).toBeNull()
+    off.unmount()
+
+    const equal = renderPage({ m: withTwoStep(ari) })
+    await screen.findByTestId('member-roles')
+    await waitFor(() => expect(api.getMe).toHaveBeenCalled())
+    expect(screen.queryByTestId('member-two-step')).toBeNull()
+    equal.unmount()
+
+    viewer('owner')
+    renderPage({ m: withTwoStep(ari) })
+    expect(await screen.findByTestId('two-step-reset')).toBeInTheDocument()
   })
 })
 

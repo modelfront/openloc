@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { listPlatformOrgMembers, loginAsOrg, loginAsUser, type PlatformMember } from '../api'
+import { listPlatformOrgMembers, loginAsOrg, loginAsUser, platformResetTwoStep, type PlatformMember } from '../api'
 import { queryKeys } from '../lib/query-keys'
 import { roleLabel } from '../lib/roles'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import { Button } from '@/components/ui/button'
+import { ResetTwoStepButton } from '@/components/auth/ResetTwoStepButton'
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
@@ -24,7 +25,7 @@ export interface LoginAsOrg {
 
 // Platform console: log in to an org as yourself (owner access, your changes
 // under your name) or as one of its members (their role and access, changes
-// under their name).
+// under their name). A picked member's two-step sign-in can be reset here too.
 export function PlatformLoginAsDialog({ org, onClose }: { org: LoginAsOrg | null; onClose: () => void }) {
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState<PlatformMember | typeof YOURSELF | null>(null)
@@ -96,6 +97,17 @@ export function PlatformLoginAsDialog({ org, onClose }: { org: LoginAsOrg | null
               data-testid="platform-login-as-select"
             />
           </FormField>
+          {pickedMember?.two_step_enabled && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-gray-500 dark:text-gray-400">Two-step sign-in is on.</p>
+              <ResetTwoStepButton
+                key={pickedMember.id}
+                name={pickedMember.name}
+                reset={() => platformResetTwoStep(tenantId, pickedMember.id)}
+                onReset={() => setPicked(p => p === pickedMember ? { ...pickedMember, two_step_enabled: false } : p)}
+              />
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="outline" onClick={close} disabled={login.isPending}>Cancel</Button>
             <Button type="submit" disabled={!picked || login.isPending} disabledReason={picked ? undefined : 'Pick yourself or a user first.'}>

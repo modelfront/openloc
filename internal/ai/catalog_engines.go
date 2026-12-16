@@ -205,6 +205,19 @@ func (c *Catalog) CheckKey(ctx context.Context, tenantID int64, provider, apiKey
 	return c.engines.CheckEngineKey(ctx, tenantID, provider, engineKey(apiKey, baseURL))
 }
 
+// KeyModels is what Models would answer for a key that is not saved yet, read
+// from the vendor and not kept.
+func (c *Catalog) KeyModels(ctx context.Context, tenantID int64, provider, apiKey, baseURL string) ([]Model, error) {
+	if c.engines == nil {
+		return nil, errNoEngines
+	}
+	full, err := c.listFor(ctx, tenantID, provider, Credential{APIKey: apiKey, BaseURL: baseURL})
+	if err != nil {
+		return nil, err
+	}
+	return c.offered(provider, full), nil
+}
+
 // listsWithoutCall reports whether provider's model list for a key on
 // baseURL comes from a fixed table with no vendor call: OpenAI on an Azure
 // endpoint. Such a list says nothing about the key.

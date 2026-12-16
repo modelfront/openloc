@@ -41,11 +41,12 @@ test.describe("Delete organization", () => {
     expect((await deleted).status()).toBe(202);
 
     // Out of the org. The owner was in no other org, so their account goes
-    // with it, on the worker or in the request: the page ends on the org
-    // picker or, once the account is gone, on sign-in. While the account
-    // exists /api/auth/me answers 200 (pick an organization), and accounts
-    // go only after the org's row: a 401 means both are gone.
-    await expect(page).toHaveURL(/\/(select-org|login)/);
+    // with it, on the worker or in the request: the page ends on the
+    // create organization page or, once the account is gone, on sign-in.
+    // While the account exists /api/auth/me answers 200 (pick an
+    // organization), and accounts go only after the org's row: a 401 means
+    // both are gone.
+    await expect(page).toHaveURL(/\/(create-org|signin)/);
     await expect
       .poll(async () => (await page.request.get("/api/auth/me", { headers })).status(), { timeout: 10_000 })
       .toBe(401);

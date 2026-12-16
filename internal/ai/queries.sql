@@ -25,7 +25,7 @@ DELETE FROM ai_vendors WHERE tenant_id = $1 AND provider = $2;
 
 -- name: ListVendorTokens :many
 -- All tokens for a tenant's vendors, excluding the ciphertext (never surfaced).
--- key_last4 is a non-secret hint shown in the edit UI.
+-- key_last4 is a non-secret hint: the last 4 characters of the key.
 SELECT t.id, t.vendor_id, t.connection_id, v.provider, t.name, c.base_url, t.key_last4, t.purpose,
        (t.license_key_encrypted IS NOT NULL)::bool AS has_license_key, t.created_at, t.updated_at,
        t.rejected_at, t.rejected_reason

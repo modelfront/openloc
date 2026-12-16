@@ -11,11 +11,13 @@ vi.mock('@/components/ui/combobox', async () => (await import('@/test/combobox-m
 const listPlatformOrgMembers = vi.fn()
 const loginAsUser = vi.fn()
 const loginAsOrg = vi.fn()
+const platformResetTwoStep = vi.fn()
 vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
   listPlatformOrgMembers: (tenantId: number, q: string) => listPlatformOrgMembers(tenantId, q),
   loginAsUser: (tenantId: number, userId: number) => loginAsUser(tenantId, userId),
   loginAsOrg: (tenantId: number) => loginAsOrg(tenantId),
+  platformResetTwoStep: (tenantId: number, userId: number) => platformResetTwoStep(tenantId, userId),
 }))
 
 function renderDialog(isSelf = false) {
@@ -33,11 +35,12 @@ describe('PlatformLoginAsDialog', () => {
   const assign = vi.fn()
   beforeEach(() => {
     listPlatformOrgMembers.mockReset().mockResolvedValue([
-      { id: 2, name: 'Lin Guist', email: 'lin@example.com', role: 'linguist', disabled: false },
-      { id: 3, name: 'Pat Manager', email: 'pat@example.com', role: 'project_manager', disabled: false },
+      { id: 2, name: 'Lin Guist', email: 'lin@example.com', role: 'linguist', disabled: false, two_step_enabled: true },
+      { id: 3, name: 'Pat Manager', email: 'pat@example.com', role: 'project_manager', disabled: false, two_step_enabled: false },
     ])
     loginAsUser.mockReset().mockResolvedValue({ token: 't' })
     loginAsOrg.mockReset().mockResolvedValue({ token: 't' })
+    platformResetTwoStep.mockReset().mockResolvedValue(undefined)
     assign.mockReset()
     vi.mocked(toast.error).mockClear()
     vi.stubGlobal('location', { set href(v: string) { assign(v) } })
@@ -88,6 +91,24 @@ describe('PlatformLoginAsDialog', () => {
     expect(loginAsOrg).not.toHaveBeenCalled()
     expect(toast.error).not.toHaveBeenCalled()
     expect(assign).not.toHaveBeenCalled()
+  })
+
+  it("resets two-step sign-in of a picked member who has it on, without logging in", async () => {
+    renderDialog()
+    const select = await screen.findByTestId('platform-login-as-select')
+    await waitFor(() => expect(screen.getByRole('option', { name: /Lin Guist/ })).toBeInTheDocument())
+    await userEvent.selectOptions(select, '3')
+    expect(screen.queryByTestId('two-step-reset')).toBeNull()
+
+    await userEvent.selectOptions(select, '2')
+    await userEvent.click(screen.getByTestId('two-step-reset'))
+    expect(platformResetTwoStep).not.toHaveBeenCalled()
+    await userEvent.click(await screen.findByTestId('two-step-reset-confirm'))
+
+    await waitFor(() => expect(platformResetTwoStep).toHaveBeenCalledWith(5, 2))
+    await waitFor(() => expect(screen.queryByTestId('two-step-reset')).toBeNull())
+    expect(select).toHaveValue('2')
+    expect(loginAsUser).not.toHaveBeenCalled()
   })
 
   // The Yourself row keeps the list from ever being empty, so a failed member

@@ -194,6 +194,8 @@ func reference(e Event) (refType string, refID int64) {
 		return "issue", e.IssueID
 	case e.VendorOrgID > 0:
 		return "vendor_org", e.VendorOrgID
+	case e.KeyTokenID > 0:
+		return "ai_key", e.KeyTokenID
 	case e.JobID == 0 && e.ProjectID > 0:
 		return "project", e.ProjectID
 	}
@@ -239,6 +241,7 @@ func (s *Service) SendBells(ctx context.Context, e Event, recipients []int64) er
 	if err := s.queries.CreateBellNotifications(ctx, db.CreateBellNotificationsParams{
 		TenantID: e.TenantID, UserIds: recipients, EventType: string(e.Type),
 		Subject: Subject(e), BodyPreview: BodyPreview(e), ReferenceType: refType, ReferenceID: refID,
+		LinkPath: linkPath(e),
 	}); err != nil {
 		return fmt.Errorf("create bell notifications: %w", err)
 	}

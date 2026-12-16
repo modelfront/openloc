@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const getMe = vi.fn()
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
-  return { ...actual, getMe: () => getMe() }
+  return { ...actual, getMe: () => getMe(),
+    getAuthConfig: () => Promise.resolve({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false, hosting_region: 'eu' }) }
 })
 
 import AwaitingApproval from './AwaitingApproval'
@@ -15,12 +16,26 @@ function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter><AwaitingApproval /></MemoryRouter>
+      <MemoryRouter initialEntries={['/awaiting-approval']}>
+        <Routes>
+          <Route path="/awaiting-approval" element={<AwaitingApproval />} />
+          <Route path="/free-trial" element={<p>trial page</p>} />
+        </Routes>
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
 describe('AwaitingApproval', () => {
+  it('sends the owner of a new organization to start its trial', async () => {
+    getMe.mockResolvedValue({
+      id: 1, email: 'ana@acme.test', name: 'Ana', needs_org_selection: false, tenant_id: 4, role: 'owner',
+      tenant_name: 'Acme', tenant_kind: 'customer', org_pending: true, tenant_status: 'pending', trial_waiting: true,
+    })
+    renderPage()
+    expect(await screen.findByText('trial page')).toBeInTheDocument()
+  })
+
   it('tells a disabled vendor member why, and offers their other orgs', async () => {
     getMe.mockResolvedValue({
       id: 1, email: 'lina@acme.test', name: 'Lina', needs_org_selection: false, tenant_id: 3,
@@ -55,7 +70,7 @@ describe('AwaitingApproval', () => {
     expect(await screen.findByRole('heading', { name: 'Acme Vendors is not available' })).toBeInTheDocument()
     expect(screen.getByText(/The organization this vendor works for is not active right now/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open another organization' })).toHaveAttribute('href', '/select-org')
-    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument()
     expect(screen.queryByText(/under review/)).toBeNull()
   })
 
@@ -80,6 +95,12 @@ describe('AwaitingApproval', () => {
     renderPage()
     expect(await screen.findByRole('heading', { name: 'No new trial for Acme' })).toBeInTheDocument()
     expect(screen.getByTestId('trial-refused')).toHaveTextContent('Your company already had its trial.')
+    expect(screen.getByText('This page updates after you buy managed hosting.')).toBeInTheDocument()
+    // The same frame as the trial page the owner comes from.
+    expect(screen.getByRole('link', { name: 'OpenLoc' })).toHaveAttribute('href', 'https://openloc.com')
+    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('You’re on EU hosting.')
+    expect(screen.getByText('ana@acme.test')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
     expect(screen.queryByText(/under review/)).toBeNull()
   })
 })

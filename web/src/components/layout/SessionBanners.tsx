@@ -30,7 +30,7 @@ export function AppBanners({ impersonating, demo, isInstanceAdmin, assistant }: 
       {!demo && assistant && <AssistantKeyBanner />}
       {/* A test organization: the mark on every page, under the trial it shares. */}
       <TestOrgBanner />
-      {/* Get started, while it is not done: on every page but its own. */}
+      {/* Start, while it is not done: on every page but its own. */}
       <GetStartedStrip />
     </>
   )

@@ -618,6 +618,11 @@ func TestIntegrationReimportXLIFF_DuplicateKeys_BadRequest(t *testing.T) {
 	rec := testutil.DoFileUploadWithRole(t, router, reimportPath(fx.FileID, fx.TargetTag, "", ""),
 		"reimport.xliff", xliff, fx.AdminID, fx.TenantID, "admin")
 	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	// A PO key is source text: in quotation marks, the app cuts it from a
+	// report's recent actions.
+	if body := rec.Body.String(); !strings.Contains(body, `Keys: [\"u1\"]`) {
+		t.Errorf("the refusal must name the key in quotation marks, got %s", body)
+	}
 
 	// Anti-tautology guard: the row must not have been mutated by the
 	// "second wins" silent-drop path.

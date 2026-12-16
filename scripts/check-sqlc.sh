@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fails when the committed sqlc output in internal/database/sqlcgen is not what
-# sqlc generates from the queries, or when the installed sqlc is not the
+# Fails when the committed output of make sqlc is not what it generates from
+# the queries: the sqlc code in internal/database/sqlcgen and the mock querier
+# stubs made from it. Also when the installed sqlc is not the
 # version that generated it: another version rewrites every file's header, so
 # its diff would fail for the wrong reason.
 #
@@ -24,4 +25,17 @@ if ! sqlc diff; then
   echo "check-sqlc: internal/database/sqlcgen is stale: run 'make sqlc' and commit the result"
   exit 1
 fi
+for dir in internal/pipeline internal/worker; do
+  [ -f "$dir/gen_mock_querier.go" ] || continue
+  stubs="$dir/mock_querier_stubs_test.go"
+  committed="$(mktemp)"
+  cp "$stubs" "$committed"
+  (cd "$dir" && go run gen_mock_querier.go) > /dev/null && cmp -s "$committed" "$stubs"
+  same=$?
+  cp "$committed" "$stubs"; rm -f "$committed"
+  if [ "$same" != 0 ]; then
+    echo "check-sqlc: $stubs is stale: run 'make sqlc' and commit the result"
+    exit 1
+  fi
+done
 echo "check-sqlc: internal/database/sqlcgen matches the queries (sqlc $want)"

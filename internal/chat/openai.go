@@ -115,12 +115,7 @@ type oaStreamChunk struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
 	} `json:"usage"`
-	// Only the message is read: Gemini's compatible endpoint sends a numeric
-	// code where OpenAI sends a string, and a frame that fails to decode is
-	// skipped, which would lose the error.
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error *streamError `json:"error"`
 }
 
 func (o *openaiLLM) Stream(ctx context.Context, req Request, onDelta func(string)) (*Turn, error) {
@@ -215,7 +210,7 @@ func (o *openaiLLM) readStream(resp *http.Response, onDelta func(string)) (*Turn
 			continue
 		}
 		if chunk.Error != nil {
-			return nil, classifyOpenAIErr(0, chunk.Error.Message)
+			return nil, chunk.Error.classify()
 		}
 		if chunk.Usage != nil {
 			turn.InputTokens = chunk.Usage.PromptTokens
@@ -353,6 +348,40 @@ func toOpenAITools(defs []ToolDef) []map[string]any {
 	return out
 }
 
+// streamError is an error a vendor sends inside a 200 stream. Code stays raw:
+// Gemini sends a number where OpenAI sends a string, and a frame that fails to
+// decode is skipped, which would lose the error.
+type streamError struct {
+	Code    json.RawMessage `json:"code"`
+	Message string          `json:"message"`
+}
+
+func (e *streamError) classify() error {
+	return classifyStreamErr(strings.Trim(string(e.Code), `"`), e.Message)
+}
+
+// classifyStreamErr is classifyOpenAIErr for an error inside the stream. The
+// vendor was reached, so it is never a transport failure.
+func classifyStreamErr(code, message string) error {
+	kind := ai.ProviderErrProvider
+	switch {
+	case quotaExhausted(code + " " + message):
+		kind = ai.ProviderErrQuota
+	case code == "429" || code == "rate_limit_exceeded":
+		kind = ai.ProviderErrRateLimit
+	}
+	return &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: kind, Code: code, Detail: clipDetail(message)}
+}
+
+// clipDetail bounds a vendor's error text.
+func clipDetail(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 500 {
+		return s[:500]
+	}
+	return s
+}
+
 // classifyOpenAIErr maps transport/HTTP failures onto the same ai.ProviderError
 // kinds the Anthropic adapter emits, so the handler's user-facing messages stay
 // provider-neutral.
@@ -368,15 +397,11 @@ func classifyOpenAIErr(status int, detail string) error {
 	case status == http.StatusPaymentRequired:
 		kind = ai.ProviderErrQuota
 	case status == http.StatusTooManyRequests:
-		if strings.Contains(strings.ToLower(detail), "insufficient_quota") {
+		if quotaExhausted(detail) {
 			kind = ai.ProviderErrQuota
 		} else {
 			kind = ai.ProviderErrRateLimit
 		}
 	}
-	detail = strings.TrimSpace(detail)
-	if len(detail) > 500 {
-		detail = detail[:500]
-	}
-	return &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: status, Kind: kind, Detail: detail}
+	return &ai.ProviderError{Provider: ai.ProviderOpenAI, Status: status, Kind: kind, Detail: clipDetail(detail)}
 }

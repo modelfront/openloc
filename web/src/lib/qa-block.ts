@@ -1,4 +1,5 @@
 import { ApiError } from '../api/request'
+import { withTrailLine } from './action-trail'
 
 /**
  * A single QA issue surfaced in a 422 confirm-block response.
@@ -63,11 +64,15 @@ export function getQAIssuesFromError(err: unknown): QaIssue[] {
  * Ignored findings are excluded: they neither block the confirm nor belong in
  * the count, and quoting one as the sample would name a finding the user has
  * already accepted.
+ *
+ * A finding can quote the segment, so the action trail keeps only the fixed line.
  */
 export function formatQAErrorToast(issues: { check_type: string; severity: string; message: string; ignored?: boolean }[]): string {
   const errors = issues.filter(i => i.severity === 'error' && !i.ignored)
   if (errors.length === 0) return 'Fix QA errors before confirming'
   const sample = errors[0].message
-  if (errors.length === 1) return `Fix QA error before confirming: ${sample}`
-  return `Fix ${errors.length} QA errors before confirming (e.g. ${sample})`
+  const notice = errors.length === 1
+    ? `Fix QA error before confirming: ${sample}`
+    : `Fix ${errors.length} QA errors before confirming (e.g. ${sample})`
+  return withTrailLine(notice, 'Fix QA errors before confirming')
 }

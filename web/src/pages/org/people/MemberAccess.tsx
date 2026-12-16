@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { PowerOff } from 'lucide-react'
+import { KeyRound, PowerOff } from 'lucide-react'
 import { SettingsCard } from '@/components/layout/SettingsCard'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Chip } from '@/components/ui/chip'
 import ConfirmDialog from '@/components/ConfirmDialog'
-import { disableMember, enableMember, getMe, type MemberDisabledReason, type MemberPageItem } from '@/api'
+import { ResetTwoStepButton } from '@/components/auth/ResetTwoStepButton'
+import { disableMember, enableMember, getMe, resetMemberTwoStep, type MemberDisabledReason, type MemberPageItem } from '@/api'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 import { queryKeys } from '@/lib/query-keys'
 import { count } from '@/lib/plural'
@@ -124,6 +126,29 @@ export function MemberAccess({ member, vendor }: { member: MemberPageItem; vendo
         onConfirm={() => disableMut.mutate()}
         testId="member-disable-confirm"
       />
+    </SettingsCard>
+  )
+}
+
+/**
+ * A member's two-step sign-in, on their page: only while it is on, and only
+ * for a viewer who may turn their access off too. The server refuses a person
+ * who is also in another organization.
+ */
+export function MemberTwoStep({ member, vendor }: { member: MemberPageItem; vendor: boolean }) {
+  const { accessChangeable } = useMemberAccessRights(member, vendor)
+  if (!member.two_step_enabled || !accessChangeable) return null
+  return (
+    <SettingsCard
+      title="Two-step sign-in"
+      icon={<KeyRound />}
+      summary={<Chip color="green" size="small">On</Chip>}
+      action={<ResetTwoStepButton name={member.name} reset={() => resetMemberTwoStep(member.id)} />}
+      data-testid="member-two-step"
+    >
+      <p className="text-xs text-gray-500 dark:text-gray-400">
+        Reset it if they lost both their phone and their backup codes and can't sign in.
+      </p>
     </SettingsCard>
   )
 }

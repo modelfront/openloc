@@ -111,13 +111,16 @@ func TestValidateRegexRuleConfig_KeepsTextExactly(t *testing.T) {
 	}
 }
 
-func TestValidateRegexRuleConfig_SlowPatternRejected(t *testing.T) {
-	old := regexTestTimeout
-	regexTestTimeout = time.Nanosecond
-	defer func() { regexTestTimeout = old }()
+// spentBudget is a context whose deadline has passed but whose timer has not
+// fired yet: only the end of the run can tell it missed the budget.
+type spentBudget struct{ context.Context }
 
+func (spentBudget) Deadline() (time.Time, bool) { return time.Unix(0, 0), true }
+
+// A run that ends after the budget is too slow, also when the timer is late.
+func TestValidateRegexRuleConfig_SlowPatternRejected(t *testing.T) {
 	raw := []byte(`{"name":"n","mode":"target_must_not_match","pattern":"(\\w+\\s?)+x","message":"m"}`)
-	_, err := ValidateRegexRuleConfig(context.Background(), raw)
+	_, err := ValidateRegexRuleConfig(spentBudget{context.Background()}, raw)
 	msg, ok := httputil.AsClientError(err)
 	if !ok || !strings.Contains(msg, "too slow") {
 		t.Fatalf("want a too-slow client error, got %v", err)

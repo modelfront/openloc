@@ -16,3 +16,11 @@ export function chatStarter(role: string | undefined, hasProjects: boolean | und
   if (hasProjects === undefined) return undefined
   return hasProjects ? WORK_STARTER : SETUP_STARTER
 }
+
+/**
+ * What "Give feedback" (the button of an empty conversation, the row of the
+ * chat history menu) puts in the message box, for the user to finish. The assistant knows a message that
+ * starts with these words as feedback to draft (feedbackPrefix in
+ * internal/chat/light_report.go).
+ */
+export const FEEDBACK_PROMPT = 'My feedback for the support team: '

@@ -89,6 +89,7 @@ export function MatchCardButton({ percent, stale, className, tooltip, ...props }
       {/* eslint-disable-next-line no-restricted-syntax -- whole-card target, not an action button */}
       <button
         type="button"
+        data-private="a translation match"
         {...props}
         className={cn(
           'block w-full text-left rounded border px-2 py-1.5',

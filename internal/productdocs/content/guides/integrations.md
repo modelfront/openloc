@@ -3,7 +3,7 @@ title: "Integrations"
 summary: "One list of everything OpenLoc works with: content systems, machine translation and AI providers. Add one, then manage its keys or repos on its own page."
 order: 80
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-16
 sources:
   - web/src/components/ai/TrialAICreditCard.tsx
   - internal/extension/sdklevel.go
@@ -17,6 +17,10 @@ sources:
   - web/src/lib/integrations.ts
   - web/src/pages/IntegrationsStorePage.tsx
   - web/src/components/ai/ProviderKeysPanel.tsx
+  - web/src/components/ai/KeyUsageSection.tsx
+  - web/src/components/ai/KeyLimit.tsx
+  - web/src/components/ai/ConnectionKeys.tsx
+  - internal/ai/keyusage.go
   - web/src/components/ai/vendor-catalog.ts
   - web/src/components/ai/ConnectionDeployments.tsx
   - internal/appstore/storegate.go
@@ -52,7 +56,7 @@ A row ends with **Added** when your organization has the integration, and an add
 
 Filters combine. **Clear filters** removes them all. The page address keeps the filters, so you can share or bookmark a filtered list.
 
-OpenAI, Claude, Microsoft Azure, Google Gemini, Langdock, DeepL and Google Translate are always listed. Each of OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock is followed by its **<Provider> · Assistant** integration, whose own keys serve the [AI assistant](/docs/guides/ai-assistant). Engine keys never serve the assistant, and Assistant keys never run an engine. Where your organization is offered the trial AI credit, the **Claude · Assistant** page also shows a **Trial AI credit** block with a switch (owners and admins; others read it) and what is left; see the [AI assistant](/docs/guides/ai-assistant). Integrations from the Store follow. Under the list, **See more integrations in the Store** opens the Store in a new tab. The Store also lists the integrations we have not built yet, marked **Requested** or **In progress**; on one of these, **Get notified about launch** asks us to tell you when it launches.
+OpenAI, Claude, Microsoft Azure, Google Gemini, Langdock, DeepL and Google Translate are always listed. Each of OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock is followed by its **<Provider> · Assistant** integration, whose own keys serve the [AI assistant](/docs/guides/ai-assistant). Engine keys never serve the assistant, and Assistant keys never run an engine. Where your organization is offered the trial AI credit, each provider's Assistant page also shows a **Trial AI credit** block with a switch (owners and admins; others read it) and what is left; see the [AI assistant](/docs/guides/ai-assistant). Integrations from the Store follow. Under the list, **See more integrations in the Store** opens the Store in a new tab. The Store also lists the integrations we have not built yet, marked **Requested** or **In progress**; on one of these, **Get notified about launch** asks us to tell you when it launches.
 
 Click a row to open the integration's own page. Keys, repos and everything else an integration holds are managed there, not in the list.
 
@@ -70,7 +74,7 @@ Owners and admins add, update and remove integrations, and everything on an inte
 
 The trust levels are explained in [Control which integrations may be added](/docs/guides/ai-engines-and-prompts#control-which-integrations-may-be-added).
 
-When your server is not connected to the Store, or the Store has ended its access (expired or revoked), a notice at the top of the page says so. The list then holds no Store integrations, and the integrations you added from the Store stop working until the access returns. **Pre-installed** and **Custom** integrations keep working, and uploading a zip file works as before. On a server shared by several organizations, your organization's own trial or license decides this instead, and when it ends the whole organization becomes [read-only](/docs/reference/settings#openloc-integration-store). A platform admin also gets a link to the Store settings, where the [connection state](/docs/reference/settings#openloc-integration-store) is shown.
+When your server is not connected to the Store, or the Store has ended its access (expired or revoked), a notice at the top of the page says so. The list then holds no Store integrations, and the integrations you added from the Store stop working until the access returns. **Pre-installed** and **Custom** integrations keep working, and uploading a zip file works as before. On a server shared by several organizations, your organization's own trial or managed hosting decides this instead, and when it ends the whole organization becomes [read-only](/docs/reference/settings#openloc-integration-store). A platform admin also gets a link to the Store settings, where the [connection state](/docs/reference/settings#openloc-integration-store) is shown.
 
 Each integration version needs a minimum OpenLoc. When the Store's version needs a newer OpenLoc than your server is, the integration's row is grey and ends with a **Needs newer OpenLoc** chip instead of **Add**; hover it to see the level it needs and the level your server has. Its page shows the same chip instead of **Add integration**, and says "Version X needs a newer OpenLoc." under the description. A line above the list says to upgrade OpenLoc to install or update such integrations. One you already added keeps **Added** and keeps running its installed version; no update is offered until you upgrade OpenLoc. A job whose engine uses an integration that needs a newer OpenLoc fails with a reason asking your server administrator to upgrade.
 
@@ -92,7 +96,7 @@ These steps apply on a self-hosted server and on one hosted for a single custome
 
 One tick accepts, for the organization, the Store Terms, the Hosted Terms and the Data Processing Agreement, and confirms that you have read the Store Privacy Policy and the Hosted Privacy Notice. Each of the five names links to its paper. At sign-up, the person who creates the organization ticks the box.
 
-Every customer organization ticks, whatever its plan. An organization that never ticked is held at its next sign-in: its members wait, and an owner or admin sees **Accept the terms** and ticks once, then everyone gets in. Its test organization follows it. A waiting trial starts only after this tick.
+Every customer organization ticks, whatever its plan. An organization that never ticked is held at its next sign-in: its members wait, and an owner or admin sees **Accept the terms** and ticks once, then everyone gets in. Its test organization follows it. The tick starts no trial: an owner or admin starts it after the tick, with **Start trial** ([Settings](/docs/reference/settings)).
 
 An operator signed in as your organization cannot accept for it.
 
@@ -145,9 +149,11 @@ A repo's status reads **Active**, **Last sync failed** or **Integration removed*
 
 A provider that reviews translations can run [quality estimation and post-editing](/docs/concepts/quality-estimation), and each one needs its own API key for your organization — nothing runs before somebody adds one.
 
-On **Integrations**, find the provider's row. A status such as **1 key** means it has a key and can be picked for a QE+APE step; machine translation providers (DeepL, Google Translate) only translate. A row that reads **No keys**, or ends with **Add**, has none: a step pointing at that provider approves nothing, and its machine translations go straight to human review. Open the provider's page to add or replace the API key under **Keys**.
+On **Integrations**, find the provider's row. A status such as **1 key** means it has a key and can be picked for a QE+APE step; machine translation providers (DeepL, Google Translate) only translate. A row that reads **No keys**, or ends with **Add**, has none: a step pointing at that provider approves nothing, and its machine translations go straight to human review. Open the provider's page to add an API key under **Keys**. A key is not edited in place: to change one, remove it (the trash icon at the end of its row) and add a new one. The new key starts with no limits and its own count for the month: set its limits again.
 
-A status in red such as **1 key rejected** means the provider refused a key (error 401 or 403). Under **Keys**, that key shows a red **Rejected** chip and a reason, for example "The provider rejected this key (error 401). Check the key, or replace it." Any call that uses the key sets the mark: machine translation, an AI step, the assistant, or loading the provider's models. The next call the key passes clears it. Entering a new key, which is checked when saved, changing the connection's endpoint, or moving the key to another connection clears it too; renaming the key does not.
+When you add a key to an **Assistant** integration, OpenLoc asks one of its models for a short answer. If none answers, for example because the provider account has no billing set up, the key is not saved and the form says why. A **Microsoft Azure** key is asked only once its deployments are listed.
+
+A status in red such as **1 key rejected** means the provider refused a key (error 401 or 403). Under **Keys**, that key shows a red **Rejected** chip and a reason, for example "The provider rejected this key (error 401). Check the key, or remove it and add a new one." Any call that uses the key sets the mark: machine translation, an AI step, the assistant, or loading the provider's models. The next call the key passes clears it, and so does changing the endpoint. A new key is checked when you add it.
 
 ### Connect Microsoft Azure
 
@@ -177,6 +183,18 @@ Every text model of the workspace in the saved region can be picked for an [AI e
 ### What leaves your organization
 
 While a check runs, the segments being judged go to the provider you picked for that step. No provider receives anything once the check is done.
+
+## Limit what an AI key uses
+
+Owners and admins can cap the tokens a key uses per calendar month (UTC), as the provider counts them: one limit over all models, or a choice of the models the key may call, each with or without its own limit. Machine translation by an AI engine, AI steps (quality estimation and post-editing) and the assistant all count. Project managers and linguists see no usage or limits.
+
+On a language model provider's page (OpenAI, Claude, Microsoft Azure, Google Gemini, Langdock, or your own language model integration), each key's row under **Keys** has a limit chip: **No limit**, **N% of limit** (yellow from 80%) or a red **Limit reached**. With **Per model**, the chip reads **N models on**, or **N% of a model limit** (yellow from 80%) and a red **Model limit reached** for the fullest model limit. Hover over it to see each model that is on, with its tokens this month and its limit. Click the chip and the row opens the limit form under the key (click it again to close it). Pick **One limit** and enter a whole number of tokens above 0, or leave the field empty for no limit. Or pick **Per model**: it lists the provider's models, and any model the key used this month or has a limit for, each with its tokens this month and **Off** until you tick it. Tick each model the key may call, then enter its limit or leave the field empty for no limit. The key calls no model left off, nor a model the provider adds later, until you tick it. Tick at least one model. Then click **Save**; when it is greyed, its tooltip says why. Saving one kind of limit removes the other. A change applies to the next AI call, at most a few seconds later. Owners and admins also get a notification at 80% and another at 100%.
+
+The **Usage** box after the box with **Keys** and **Endpoint** shows one key in one month. Its heading reads **Usage of key** *key* **in** *month*: pick the key and one of the last 12 months there, or click the chart button (**Show usage**) on a key's row, which also scrolls to the box and highlights it. It shows the key's **Tokens** with a bar against its limit, and a table of **Model**, what it was **Used for** (**MT**, **QE** and **APE** together for an AI review step, or **Assistant**) and its tokens.
+
+For your own language model integration, only the tokens it reports count: a limit stops nothing if it reports none.
+
+At the limit OpenLoc sends no more calls with that key (with a model limit, to that model) until the 1st of the next month (UTC), or until an owner or admin raises or clears the limit. Segments refused at the limit fail with a message that names the key and the limit (and the model, for a model limit), and are not retried by themselves. The assistant says its key reached its limit, and names the model for a model limit. A call to a model that is off for the key is refused the same way, with a message that names the model and says it is off. The trial AI credit is not a key of yours: it has its own limit and counts toward no key's limit.
 
 ## In a vendor organization
 

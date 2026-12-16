@@ -62,7 +62,7 @@ func TestConfigureAI_WiresTranslatorAndDecryptor(t *testing.T) {
 	svc := newBareService(t)
 	engines := &helloEngines{}
 
-	dec, err := svc.ConfigureAI(testSecretsKey, engines, nil)
+	dec, err := svc.ConfigureAI(testSecretsKey, engines, nil, nil)
 	if err != nil {
 		t.Fatalf("ConfigureAI: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestConfigureAI_MissingKeyLeavesAIUnwired(t *testing.T) {
 	// An EMPTY key is what secrets.NewEncryptor rejects (it SHA-256s anything
 	// non-empty into a valid AES key), and empty is the real-world case: the env
 	// var unset in a deployment.
-	if _, err := svc.ConfigureAI("", &helloEngines{}, nil); err == nil {
+	if _, err := svc.ConfigureAI("", &helloEngines{}, nil, nil); err == nil {
 		t.Fatal("expected an error for a missing secrets key")
 	}
 	if svc.aiTranslator != nil || svc.aiPredictor != nil {

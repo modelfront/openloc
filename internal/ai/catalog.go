@@ -168,8 +168,13 @@ func (c *Catalog) WithKeyStatus(w KeyStatusWriter) *Catalog {
 // key seconds ago) still renders a populated dropdown. A fetch failure with a
 // previous entry serves that entry: stale beats empty.
 func (c *Catalog) Models(ctx context.Context, tenantID int64, provider string) []Model {
+	return c.offered(provider, c.full(ctx, tenantID, provider))
+}
+
+// offered is the part of a vendor's full list a picker shows (Models).
+func (c *Catalog) offered(provider string, full []Model) []Model {
 	out := make([]Model, 0, c.limit)
-	for _, m := range c.full(ctx, tenantID, provider) {
+	for _, m := range full {
 		if len(out) == c.limit && provider != ProviderLangdock {
 			break
 		}

@@ -162,6 +162,30 @@ func (q *Queries) GetSignInRequirements(ctx context.Context, arg GetSignInRequir
 	return requirements, err
 }
 
+const hasOtherMembership = `-- name: HasOtherMembership :one
+SELECT EXISTS (
+  SELECT 1 FROM memberships m
+  JOIN tenants t ON t.id = m.tenant_id
+  WHERE m.user_id = $1 AND m.tenant_id <> $2
+    AND t.test_of IS DISTINCT FROM $2::bigint
+)
+`
+
+type HasOtherMembershipParams struct {
+	UserID   int64 `json:"user_id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// Whether @user_id has a membership in any organization but @tenant_id, a
+// disabled one included. The test organization of @tenant_id has the same
+// people and is not another organization.
+func (q *Queries) HasOtherMembership(ctx context.Context, arg HasOtherMembershipParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOtherMembership, arg.UserID, arg.TenantID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertRecoveryCodes = `-- name: InsertRecoveryCodes :exec
 INSERT INTO user_recovery_codes (user_id, code_hash)
 SELECT $1, unnest($2::text[])

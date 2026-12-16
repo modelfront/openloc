@@ -102,6 +102,8 @@ var ErrStoreNotUp = errors.New("the Store is not up")
 
 // Service holds the connection logic.
 type Service struct {
+	// now is the heartbeat's clock; nil is time.Now.
+	now    func() time.Time
 	q      db.Querier
 	enc    *secrets.Encryptor
 	client *Client
@@ -113,6 +115,8 @@ type Service struct {
 	// closer closes an organization on its delete date; nil closes none.
 	closer OrgCloser
 	gate   gateCache
+	// featureUse keeps the feature use setting (CountsFeatureUse).
+	featureUse featureUseCache
 	// updates is nil when pre-installed integrations are not updated from
 	// the Store.
 	updates *preinstalledUpdates
@@ -266,6 +270,13 @@ func (s *Service) heartbeat(ctx context.Context, reuse time.Duration) error {
 	// The Usage page reads the recorded days, also on a server that is not
 	// connected.
 	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	// Whatever the Store answers, no active person is kept past the day
+	// before the usage day.
+	s.forgetActiveUsersBefore(ctx, reportDay(now).AddDate(0, 0, -1))
+	s.forgetFeatureUseWhileOff(ctx)
 	if err := s.recordUsage(ctx, now); err != nil {
 		return err
 	}
@@ -314,6 +325,7 @@ func (s *Service) heartbeat(ctx context.Context, reuse time.Duration) error {
 	if resp.Access == nil {
 		return errNoAccess
 	}
+	s.forgetActiveUsersBefore(ctx, reportDay(now))
 	if !c.saved {
 		// A hosted server's first report: keep the key where a connected
 		// server keeps it. Its secret stays in the deployment.
@@ -389,7 +401,12 @@ func (s *Service) shared(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return s.isHosted(a) && (a.conn == nil || a.conn.Shared), nil
+	return s.isShared(a), nil
+}
+
+// isShared is shared for a connection already read.
+func (s *Service) isShared(a access) bool {
+	return s.isHosted(a) && (a.conn == nil || a.conn.Shared)
 }
 
 // refuseHosted refuses a change of the Store connection on a server we host.

@@ -205,7 +205,9 @@ type RunOptions struct {
 
 // Run drives the agent loop: model → tools → model, until the model stops
 // asking for tools or the iteration cap trips. onEvent receives streaming
-// text deltas and tool lifecycle markers in emission order.
+// text deltas and tool lifecycle markers in emission order. With a model
+// error the Result still holds the tokens of the model calls that finished,
+// which the provider billed.
 func Run(ctx context.Context, llm LLM, session toolSession, system SystemPrompt, history []Message, opts RunOptions, onEvent func(Event)) (*Result, error) {
 	tools, writes, err := listTools(ctx, session, opts.AllowWrites)
 	if err != nil {
@@ -272,7 +274,7 @@ func Run(ctx context.Context, llm LLM, session toolSession, system SystemPrompt,
 				res.stopEarly(timeLimitNotice, onEvent)
 				return res, nil
 			}
-			return nil, err
+			return res, err
 		}
 		res.InputTokens += turn.InputTokens
 		res.OutputTokens += turn.OutputTokens

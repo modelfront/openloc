@@ -135,6 +135,40 @@ func (q *Queries) ListActiveUsersByIDs(ctx context.Context, ids []int64) ([]List
 	return items, nil
 }
 
+const lockActiveUser = `-- name: LockActiveUser :one
+SELECT id, last_tenant_id, email, password_hash, name, created_at, is_active, deactivated_at, date_format, time_format, password_changed_at, email_changed_at, time_zone, totp_secret_encrypted, totp_pending_secret_encrypted, totp_enabled_at, totp_last_step, totp_failed_attempts, totp_locked_until FROM users WHERE id = $1 AND is_active = true FOR UPDATE
+`
+
+// An active account, locked while its email changes or an admin turns its
+// two-step sign-in off; a new membership of the person waits too. ErrNoRows:
+// gone or deactivated.
+func (q *Queries) LockActiveUser(ctx context.Context, id int64) (User, error) {
+	row := q.db.QueryRow(ctx, lockActiveUser, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.LastTenantID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Name,
+		&i.CreatedAt,
+		&i.IsActive,
+		&i.DeactivatedAt,
+		&i.DateFormat,
+		&i.TimeFormat,
+		&i.PasswordChangedAt,
+		&i.EmailChangedAt,
+		&i.TimeZone,
+		&i.TotpSecretEncrypted,
+		&i.TotpPendingSecretEncrypted,
+		&i.TotpEnabledAt,
+		&i.TotpLastStep,
+		&i.TotpFailedAttempts,
+		&i.TotpLockedUntil,
+	)
+	return i, err
+}
+
 const lockEmailChangeMembers = `-- name: LockEmailChangeMembers :many
 SELECT m.tenant_id, t.name AS tenant_name, t.kind AS tenant_kind,
        m.user_id, m.role, m.disabled_at, m.disabled_reason, u.is_active AS active_user
@@ -192,39 +226,6 @@ func (q *Queries) LockEmailChangeMembers(ctx context.Context, userID int64) ([]L
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockUserForEmailChange = `-- name: LockUserForEmailChange :one
-SELECT id, last_tenant_id, email, password_hash, name, created_at, is_active, deactivated_at, date_format, time_format, password_changed_at, email_changed_at, time_zone, totp_secret_encrypted, totp_pending_secret_encrypted, totp_enabled_at, totp_last_step, totp_failed_attempts, totp_locked_until FROM users WHERE id = $1 AND is_active = true FOR UPDATE
-`
-
-// The active account whose email changes, locked for the change. ErrNoRows:
-// gone or deactivated.
-func (q *Queries) LockUserForEmailChange(ctx context.Context, id int64) (User, error) {
-	row := q.db.QueryRow(ctx, lockUserForEmailChange, id)
-	var i User
-	err := row.Scan(
-		&i.ID,
-		&i.LastTenantID,
-		&i.Email,
-		&i.PasswordHash,
-		&i.Name,
-		&i.CreatedAt,
-		&i.IsActive,
-		&i.DeactivatedAt,
-		&i.DateFormat,
-		&i.TimeFormat,
-		&i.PasswordChangedAt,
-		&i.EmailChangedAt,
-		&i.TimeZone,
-		&i.TotpSecretEncrypted,
-		&i.TotpPendingSecretEncrypted,
-		&i.TotpEnabledAt,
-		&i.TotpLastStep,
-		&i.TotpFailedAttempts,
-		&i.TotpLockedUntil,
-	)
-	return i, err
 }
 
 const setUserEmail = `-- name: SetUserEmail :exec

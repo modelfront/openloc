@@ -3,6 +3,9 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { START_TRIAL_PATH } from '@/api/request'
+import { SIGN_IN_PATH } from '@/lib/auth-paths'
+import { GET_STARTED_PATH } from '@/lib/get-started'
 import { MovedRoute } from './MovedRoute'
 
 function Where() {
@@ -52,19 +55,21 @@ describe('MovedRoute', () => {
   })
 })
 
-// The redirect routes App.tsx declares with a literal target, each mounted in
-// the app's nesting, so a wrong target or a lost path in App.tsx fails here.
+// The redirect routes App.tsx declares with a literal or a path constant as
+// target, each mounted in the app's nesting, so a wrong target or a lost path
+// in App.tsx fails here.
+const PATHS: Record<string, string> = { GET_STARTED_PATH, SIGN_IN_PATH, START_TRIAL_PATH }
 const appSource = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8')
 const appRedirects = [...appSource.matchAll(/<Route path="([^"]+)" element=\{<(MovedRoute|Navigate)([^>]*)\/>\} \/>/g)]
   .map(([, path, kind, props]) => {
     const prop = (name: string) => props.match(new RegExp(`${name}="([^"]+)"`))?.[1]
-    return { path, kind, to: prop('to'), from: prop('from') }
+    return { path, kind, to: prop('to') ?? PATHS[props.match(/to=\{(\w+)\}/)?.[1] ?? ''], from: prop('from') }
   })
   .filter((r): r is typeof r & { to: string } => r.to !== undefined)
 
-describe('App.tsx log redirects', () => {
+describe('App.tsx redirects', () => {
   it('reads the redirect routes from App.tsx', () => {
-    expect(appRedirects.length).toBeGreaterThanOrEqual(6)
+    expect(appRedirects.length).toBeGreaterThanOrEqual(8)
   })
 
   it.each([
@@ -76,6 +81,9 @@ describe('App.tsx log redirects', () => {
     ['/debug/llm', '/platform/logs'],
     ['/mt/calls?job_id=3', '/mt/logs?job_id=3'],
     ['/ai/calls', '/ai/logs'],
+    ['/login?error=x&next=%2Fprojects', '/signin?error=x&next=%2Fprojects'],
+    ['/start-trial?a=1', '/free-trial?a=1'],
+    ['/get-started?a=1', '/start?a=1'],
   ])('sends %s to %s', (from, to) => {
     const routes = appRedirects.map(r => (
       <Route key={r.path} path={r.path} element={r.kind === 'Navigate'

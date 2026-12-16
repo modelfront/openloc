@@ -355,10 +355,10 @@ no plan but its own.
 
 ## Issue reports
 
-Users report bugs and requests to an issue tracker, a separate service named by `TRACKER_URL`
+Users report bugs and requests, ask questions and give feedback to an issue tracker, a separate service named by `TRACKER_URL`
 (`internal/tracker`, contract in `pkg/trackerapi`). The server calls it with its Store instance key and
-names the acting user in a header; a server without Store access has no tracker. The report form posts to
-`POST /api/issues`, which this server forwards; **Reported issues** (`/issues`) frames the tracker's own pages,
+names the acting user in a header; a server without Store access has no tracker. The report form, and the
+assistant's card for a question or feedback, post to `POST /api/issues`, which this server forwards; **Reported issues** (`/issues`) frames the tracker's own pages,
 opened with a single-use pass from `POST /api/issues/embed-pass` and framed only by this server's origin. On a
 server the tracker names for it (`TRACKER_TEAM_VIEW`), a platform admin gets the support team's view of every
 organization's issues at `/platform/issues`, through `POST /api/platform/issues/embed-pass`. The
@@ -584,7 +584,7 @@ Two invariants worth knowing before touching this code:
 
 ```mermaid
 graph LR
-    Login["/login"] --> Home
+    Login["/signin"] --> Home
     AcceptInvite["/invite/:token<br/>(public)"] --> Home
 
     subgraph "Main Navigation"

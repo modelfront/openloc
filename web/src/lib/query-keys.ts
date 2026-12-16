@@ -364,9 +364,11 @@ export const queryKeys = {
     all: ['ai-vendors'] as const,
     keylessEngines: (provider: string, tokenId: number) => ['ai-vendors', 'keyless-engines', provider, tokenId] as const,
     enginesUsing: (provider: string, tokenId: number) => ['ai-vendors', 'engines-using', provider, tokenId] as const,
+    keyUsage: ['ai-vendors', 'key-usage'] as const,
+    keyMonthUsage: (provider: string, tokenId: number, month: string) => ['ai-vendors', 'key-usage', provider, tokenId, month] as const,
   },
   extensionPolicy:   { all: ['extension-policy'] as const },
-  appStore:          { status: ['app-store', 'status'] as const, report: ['app-store', 'report'] as const, catalog: ['app-store', 'catalog'] as const },
+  appStore:          { status: ['app-store', 'status'] as const, report: ['app-store', 'report'] as const, featureUse: ['app-store', 'feature-use'] as const, catalog: ['app-store', 'catalog'] as const },
   storeTerms:        ['store-terms'] as const,
 
   // --- Integrations: content connectors and their connections. A
@@ -396,7 +398,7 @@ export const queryKeys = {
   // --- Current user (getMe) ---
   me:                { all: ['me'] as const },
 
-  // --- The Get started page and its strip ---
+  // --- The Start page and its strip ---
   getStarted:        ['get-started'] as const,
   trialAICredit:     ['trial-ai-credit'] as const,
 

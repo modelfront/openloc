@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/errtrack"
 	"openloc/internal/logging"
 )
 
@@ -30,6 +32,8 @@ const (
 
 // enqueueBackfill queues the backfill task on the long queue. One at a time:
 // a second enqueue while one is queued or running is a no-op.
+// asynq's retries are for a run that timed out or whose worker died
+// (handleBackfill).
 func (ix *Indexer) enqueueBackfill() error {
 	if ix.enq == nil {
 		return nil
@@ -42,14 +46,107 @@ func (ix *Indexer) enqueueBackfill() error {
 	return err
 }
 
-// handleBackfill runs the queued backfill; asynq retries a failure.
+// handleBackfill runs the queued backfill. A failure ends the task: the next
+// drain (an outbox notice, a database reconnect or the minute sweep) queues
+// it again, and it goes on where it stopped. Returned to asynq, the failed
+// task would hold its uniqueness while it waits for its retry, and every
+// build the drains ask for would be dropped as its duplicate.
 func (ix *Indexer) handleBackfill(ctx context.Context, _ *asynq.Task) error {
-	err := ix.Backfill(ctx)
-	if errors.Is(err, errBackfillRunning) {
-		logging.Info(ctx, "TM index backfill already running elsewhere", "tm-index-backfill-skipped")
+	if ix.failed.pausing() {
 		return nil
 	}
-	return err
+	err := ix.Backfill(ctx)
+	switch {
+	case errors.Is(err, errBackfillRunning):
+		logging.Info(ctx, "TM index backfill already running elsewhere", "tm-index-backfill-skipped")
+	case err != nil:
+		logging.Error(ctx, err, "TM index backfill failed; a later drain starts it again", "tm-index-backfill-failed")
+		ix.failed.add()
+		ix.noticeStuckBuild(ctx, err)
+	default:
+		ix.failed.reset()
+	}
+	return nil
+}
+
+const (
+	// minBuildPause follows the second failed build in a row and doubles
+	// with each further one, up to maxBuildPause: under a minute, so every
+	// minute sweep finds the pause over.
+	minBuildPause = 5 * time.Second
+	maxBuildPause = 30 * time.Second
+	// stuckBuildAfter is how long an index may be under construction before a
+	// failed run sends a notice, and the pause between two notices.
+	stuckBuildAfter = time.Hour
+)
+
+// buildClock is the time failed builds go by; a test moves it.
+var buildClock = time.Now
+
+// failedBuilds counts this process's failed builds in a row. Drains run back
+// to back while TMs are written, so a build that keeps failing has to pause
+// by itself; the first failure, often a cut connection, is tried again at
+// once.
+type failedBuilds struct {
+	mu            sync.Mutex
+	inRow         int
+	last, noticed time.Time
+}
+
+func (f *failedBuilds) add() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inRow++
+	f.last = buildClock()
+}
+
+func (f *failedBuilds) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inRow = 0
+}
+
+// pausing reports whether the last failure is too recent to try again.
+func (f *failedBuilds) pausing() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.inRow < 2 {
+		return false
+	}
+	pause := minBuildPause
+	for n := 2; n < f.inRow && pause < maxBuildPause; n++ {
+		pause *= 2
+	}
+	return buildClock().Sub(f.last) < min(pause, maxBuildPause)
+}
+
+// noticeDue reports whether a notice may be sent now, and counts it as sent.
+func (f *failedBuilds) noticeDue() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := buildClock()
+	if now.Sub(f.noticed) < stuckBuildAfter {
+		return false
+	}
+	f.noticed = now
+	return true
+}
+
+// noticeStuckBuild reports a build that keeps failing. While an older live
+// index still answers searches no alert sees it, and a failed run is not a
+// failed task, so this notice is the only sign.
+func (ix *Indexer) noticeStuckBuild(ctx context.Context, cause error) {
+	st, err := ix.es.state(ctx)
+	if err != nil {
+		return // Elasticsearch is down: the reachability alert says so
+	}
+	if st.building == "" || buildClock().Sub(st.buildingSince) < stuckBuildAfter || !ix.failed.noticeDue() {
+		return
+	}
+	errtrack.Capture(ctx, cause, errtrack.CaptureOptions{
+		Class: errtrack.ClassWorkerTaskFail, Message: "The TM index build keeps failing",
+		Subsystem: "tmsearch", Event: "tm-index-backfill-failed",
+	})
 }
 
 // Rebuild builds a fresh index beside the live one and swaps it in: the

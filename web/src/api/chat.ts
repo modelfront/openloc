@@ -22,6 +22,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   tool_calls: ChatToolCall[] | null;
+  /** What the user read when this answer failed; absent on an answer. */
+  error?: string;
   created_at: string;
 }
 
@@ -261,6 +263,8 @@ export async function sendChatMessage(
     visible_anchors?: string[];
     /** The screenshot the user approved for this message. */
     screenshot_upload_id?: string;
+    /** A question or feedback waits on a card: its state lives only in the browser. */
+    plain_draft_waiting?: boolean;
   },
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,

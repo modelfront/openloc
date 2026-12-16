@@ -15,15 +15,19 @@ func TestUserFacingLLMErrorUsesCompleteSentences(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"authentication", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrAuth}, "Your Claude assistant key was rejected — replace it under Integrations → Claude · Assistant."},
-		{"quota", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrQuota}, "Your Claude account is out of credit."},
-		{"rate limit", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrRateLimit}, "Claude is rate-limiting requests — try again in a moment."},
+		{"authentication", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrAuth}, "Your Claude assistant key was rejected — remove it and add a new one under Integrations → Claude · Assistant."},
+		{"quota", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrQuota}, "Your Claude account has no credit or quota left for this model. Check the plan and billing there, or pick another model."},
+		{"key limit", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrKeyLimit}, "Your Claude assistant key reached its monthly token limit. It works again on the 1st (UTC), or when an owner or admin raises the limit under Integrations → Claude · Assistant."},
+		{"model limit", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrKeyLimit, Model: "claude-opus-5-5"}, "Your Claude assistant key reached its monthly token limit for claude-opus-5-5. Pick another model, or wait for the 1st (UTC), or ask an owner or admin to raise the limit under Integrations → Claude · Assistant."},
+		{"rate limit", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrRateLimit}, "Claude is limiting requests for your key. Wait a minute and try again. If it stays, check the plan and billing there, or pick another model."},
 		{"unreachable", &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrUnreachable}, "Could not reach Claude — check your network and try again."},
 		// The message must name the vendor that actually failed, so a GPT-4o
 		// user is not told to reconnect a Claude key.
-		{"openai auth", &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrAuth}, "Your OpenAI assistant key was rejected — replace it under Integrations → OpenAI · Assistant."},
-		{"openai rate limit", &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrRateLimit}, "OpenAI is rate-limiting requests — try again in a moment."},
-		{"provider fallback", &ai.ProviderError{}, "The AI provider returned an error — try again."},
+		{"openai auth", &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrAuth}, "Your OpenAI assistant key was rejected — remove it and add a new one under Integrations → OpenAI · Assistant."},
+		{"openai rate limit", &ai.ProviderError{Provider: ai.ProviderOpenAI, Kind: ai.ProviderErrRateLimit}, "OpenAI is limiting requests for your key. Wait a minute and try again. If it stays, check the plan and billing there, or pick another model."},
+		{"vendor down", &ai.ProviderError{Provider: ai.ProviderGemini, Kind: ai.ProviderErrProvider, Status: 503}, "Google Gemini is having a problem right now. Try again in a few minutes."},
+		{"vendor refuses", &ai.ProviderError{Provider: ai.ProviderGemini, Kind: ai.ProviderErrProvider, Status: 400}, "Google Gemini did not accept the request (error 400). Try again, or pick another model."},
+		{"provider fallback", &ai.ProviderError{}, "AI returned an error. Try again, or pick another model."},
 		{"timeout", context.DeadlineExceeded, "This question took too long to answer — try a narrower one."},
 		// The shutdown drain cancels the turn context while the client is still
 		// connected — the one cancellation a user can see.

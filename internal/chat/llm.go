@@ -80,6 +80,9 @@ type Request struct {
 	Messages       []Message
 	Tools          []ToolDef
 	MaxTokens      int
+	// NoRetry turns off the vendor SDK's own retries, which wait as long as
+	// the vendor's Retry-After asks.
+	NoRetry bool
 }
 
 // Turn is the model's complete response to one Request.

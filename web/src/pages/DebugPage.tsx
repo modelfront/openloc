@@ -14,7 +14,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { Bell, Settings, ListFilter, LogOut, Building2, ChevronDown, Search, SlidersHorizontal, Check, LineChart, BarChart3, PieChart, Undo2, Workflow, Languages, TriangleAlert, FileText, FileSpreadsheet, Download, Plus, Pencil, RefreshCw, BookOpen, KeyRound, Mail, Upload, History } from 'lucide-react'
+import { Bell, Settings, ListFilter, LogOut, Building2, ChevronDown, Search, SlidersHorizontal, Check, LineChart, BarChart3, PieChart, Undo2, Workflow, Languages, TriangleAlert, FileText, FileSpreadsheet, Download, Plus, Pencil, RefreshCw, BookOpen, KeyRound, Mail, Upload, History, Rocket } from 'lucide-react'
 import { Alert } from '@/components/ui/alert'
 import { Progress } from '@/components/ui/progress'
 import { SettingsCard } from '@/components/layout/SettingsCard'
@@ -86,6 +86,7 @@ import { AddFilterMenu, AssetFilterBar, FilterChip, FilterOption, InlineRenameFi
 import { FormField } from '@/components/ui/form-field'
 import { InlineCreateForm } from '@/components/ui/inline-create-form'
 import { CheckboxField } from '@/components/ui/checkbox-field'
+import { Switch } from '@/components/ui/switch'
 import { StoreTermsConsent } from '@/components/store-terms/StoreTermsConsent'
 import { CheckboxList } from '@/components/ui/checkbox-list'
 import { SearchOptionsFields } from '@/components/SearchOptions'
@@ -236,7 +237,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-const BUTTON_VARIANTS = ['default', 'outline', 'ghost', 'destructive', 'success', 'final', 'deliver', 'success-outline', 'warning-outline'] as const
+const BUTTON_VARIANTS = ['default', 'contrast', 'outline', 'ghost', 'destructive', 'success', 'final', 'deliver', 'success-outline', 'warning-outline'] as const
 const BUTTON_SIZES = ['xs', 'sm', 'default'] as const
 const CHIP_COLORS: ChipColor[] = ['grey', 'blue', 'yellow', 'green', 'red']
 
@@ -706,6 +707,18 @@ function StoreTermsConsentDemo() {
   )
 }
 
+function SwitchDemo() {
+  const [on, setOn] = useState(true)
+  return (
+    <Row label="On · disabled · loading">
+      <Switch checked={on} onCheckedChange={setOn} aria-label="Demo switch" />
+      <Switch checked={false} onCheckedChange={() => {}} disabled aria-label="Disabled switch" />
+      <Switch checked onCheckedChange={() => {}} loading aria-label="Saving switch" />
+      <Switch checked={false} onCheckedChange={() => {}} loading aria-label="Saving switch, off" />
+    </Row>
+  )
+}
+
 function CheckboxFieldDemo() {
   const [prefs, setPrefs] = useState({ a: true, b: false, c: true })
   const set = (k: 'a' | 'b' | 'c') => (v: boolean) => setPrefs(p => ({ ...p, [k]: v }))
@@ -715,6 +728,7 @@ function CheckboxFieldDemo() {
       <CheckboxField checked={prefs.b} onChange={set('b')} label="Deadline approaching" description="When a job deadline is within 24 hours" />
       <CheckboxField checked={prefs.c} onChange={set('c')} label="Label only (no description)" />
       <CheckboxField checked disabled onChange={() => {}} label="Disabled" description="Not interactive" />
+      <CheckboxField size="legal" checked={prefs.c} onChange={set('c')} label={<>I accept the <TextLink href="https://example.com" newTab newTabIcon={false} wrap>Store Terms</TextLink> and the <TextLink href="https://example.com" newTab newTabIcon={false} wrap>Hosted Data Processing Agreement</TextLink> for this organization.</>} />
       <div className="flex items-center gap-3 pt-2">
         <CheckboxField size="compact" checked={prefs.a} onChange={set('a')} label="Aa" />
         <CheckboxField size="compact" checked={prefs.b} onChange={set('b')} label="Include locked" />
@@ -1167,7 +1181,7 @@ export default function DebugPage() {
               A caption keeps its size: <TextLink to="/projects">a route</TextLink> · <TextLink tone="muted" to="/projects">a muted one</TextLink>.
             </p>
             <p className="mt-2 text-sm">
-              In a new tab: <TextLink to="/memories" newTab>Main TM</TextLink> · without the icon: <TextLink to="/memories" newTab newTabIcon={false}>Main TM</TextLink>
+              In a new tab: <TextLink to="/memories" newTab>Main TM</TextLink> · without the icon: <TextLink to="/memories" newTab newTabIcon={false}>Main TM</TextLink> · in a sentence, where it breaks over lines: <TextLink to="/memories" newTab wrap>Main TM</TextLink>
             </p>
           </SubSection>
           <SubSection
@@ -2008,7 +2022,11 @@ export default function DebugPage() {
           </Row>
         </Section>
 
-        <Section title="CheckboxField" description="Labeled checkbox row (components/ui/checkbox-field.tsx): a native checkbox + title + optional description, the whole strip clickable. Hover feedback is a subtle full-row background tint (hover:bg-accent) — the accent color is reserved for the checked state, not hover. The checkbox is vertically centered against the text. Used by the Settings + org notification lists.">
+        <Section title="Switch" description="An on/off control that commits at once, with no save button (components/ui/switch.tsx): on, disabled, and loading on and off. loading puts a spinner in the thumb and takes no clicks while the change is saved, keeping the full colour so the new position reads as the one asked for. Used where the change is the action: an MT engine on or off, Send feature use on the Integration Store page.">
+          <SwitchDemo />
+        </Section>
+
+        <Section title="CheckboxField" description="Labeled checkbox row (components/ui/checkbox-field.tsx): a native checkbox + title + optional description, the whole strip clickable. Hover feedback is a subtle full-row background tint (hover:bg-accent) — the accent color is reserved for the checked state, not hover. The checkbox is vertically centered against the text. size=&quot;legal&quot; is a sentence to agree to: small, regular and over several lines (PapersConsent). Used by the Settings + org notification lists.">
           <CheckboxFieldDemo />
         </Section>
 
@@ -2069,7 +2087,7 @@ export default function DebugPage() {
             <div className="w-64"><Progress value={null} size="sm" tone="blue" aria-label="Import progress" /></div>
           </Row>
         </Section>
-        <Section title="AuthCard" description="A sign-in card (components/auth/AuthCard.tsx): its own heading, a muted line, then the body. AuthScreen centres it on the page colour, for the pages outside the app's shell. The email-change confirm page uses both. With an icon (iconTone grey or amber) it is a centered notice: the org picker's &quot;Ask an admin to invite you&quot;.">
+        <Section title="AuthCard" description="A sign-in card (components/auth/AuthCard.tsx): its own heading, a muted line, then the body. AuthScreen centres it on the page colour, for the pages outside the app's shell. The email-change confirm page uses both; HostedAuthScreen (components/auth/HostedAuthScreen.tsx) adds the wordmark and the hosting region around the card on the sign-in and organization pages, and SignedInAs (components/auth/SignedInAs.tsx) says who is signed in there. width wide makes the card 416px, for a card with a list to read (Try OpenLoc free and easy). With an icon (iconTone grey or amber) it is a centered notice: the create organization page's &quot;Ask an admin to invite you&quot;.">
           <AuthCard title="Confirm your new sign-in email" subtitle="A muted line under the heading.">
             <div className="space-y-4">
               <Button type="button" variant="outline" className="w-full">Continue with a provider</Button>
@@ -2077,6 +2095,9 @@ export default function DebugPage() {
               <OrDivider />
               <Button type="button" className="w-full">Confirm new email</Button>
             </div>
+          </AuthCard>
+          <AuthCard width="wide" title="Try OpenLoc free and easy" subtitle="A muted line under the heading.">
+            <p className="text-sm">The body.</p>
           </AuthCard>
           <AuthCard icon={<Mail />} title="Ask an admin to invite you" subtitle="A muted line under the heading.">
             <p className="text-sm">The body, centered.</p>
@@ -2300,7 +2321,7 @@ export default function DebugPage() {
           </Row>
         </Section>
 
-        <Section title="SessionBanner" description="The strip above the header while the session is not the user's own org (components/layout/SessionBanner.tsx): an operator viewing an org, or a visit to the shared demo organization. It also carries the instance admin's notice that the server's Store access needs a look (StoreAccessBanner), and the notice that the assistant has no key (AssistantKeyBanner). Every banner is mounted in AppFrame's banners (AppBanners, PortalBanners), so it spans the window. The action is a link or a link-styled button. tone='blue' is a guide the user follows in their own org: the Get started strip (GetStartedStrip).">
+        <Section title="SessionBanner" description="The strip above the header while the session is not the user's own org (components/layout/SessionBanner.tsx): an operator viewing an org, or a visit to the shared demo organization. It also carries the instance admin's notice that the server's Store access needs a look (StoreAccessBanner), and the notice that the assistant has no key (AssistantKeyBanner). Every banner is mounted in AppFrame's banners (AppBanners, PortalBanners), so it spans the window. An optional icon goes before the text. The action is a link or a link-styled button. tone='blue' is a guide the user follows in their own org: the Start strip (GetStartedStrip).">
           <div className="space-y-2">
             <SessionBanner action={<SessionBannerAction href="#">Exit</SessionBannerAction>}>
               You&rsquo;re viewing <strong>Acme Localization</strong> as a platform operator.
@@ -2311,8 +2332,8 @@ export default function DebugPage() {
             <SessionBanner action={<SessionBannerAction href="#">OpenLoc Integration Store</SessionBannerAction>}>
               Trial, 5 days left. Talk to us for a license.
             </SessionBanner>
-            <SessionBanner tone="blue" action={<SessionBannerAction onClick={() => {}}>Back to setup</SessionBannerAction>}>
-              Get started · Step 2 of 4: connect to the Store
+            <SessionBanner tone="blue" icon={Rocket} action={<SessionBannerAction onClick={() => {}}>Start</SessionBannerAction>}>
+              Want to start using OpenLoc for real? Your next step: connect to the Store
             </SessionBanner>
           </div>
         </Section>

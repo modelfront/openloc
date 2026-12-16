@@ -1,8 +1,8 @@
-// Package getstarted serves the Get started page (/get-started): the
+// Package getstarted serves the Start page (/start): the
 // steps a new organization takes before its first project, which of them the
 // caller may see and do, and how far the organization got. A step ticks
 // itself from real data; clicks are remembered: a skipped step per
-// organization, a skipped Connect MCP and "Hide" per person.
+// organization, a skipped Connect MCP and a guide put away per person.
 package getstarted
 
 import (
@@ -20,9 +20,9 @@ import (
 // Steps, in the order the card shows them.
 const (
 	StepAI           = "ai"
+	StepMCP          = "mcp"
 	StepStore        = "store"
 	StepIntegrations = "integrations"
-	StepMCP          = "mcp"
 )
 
 const (
@@ -68,6 +68,8 @@ type Response struct {
 	// with a limit of TrialAICreditCents.
 	TrialAICredit      bool  `json:"trial_ai_credit"`
 	TrialAICreditCents int64 `json:"trial_ai_credit_cents,omitempty"`
+	// TrialAICreditOn: the credit is offered and turned on.
+	TrialAICreditOn bool `json:"trial_ai_credit_on,omitempty"`
 	// HasProject: the organization has a project that is not a draft.
 	HasProject bool `json:"has_project"`
 }
@@ -115,7 +117,7 @@ func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 	case StepStore:
 		show, _, err := h.storeStep(r)
 		if err != nil {
-			logging.Error(r.Context(), err, "Get started: Store status", "get-started-store-failed")
+			logging.Error(r.Context(), err, "Start: Store status", "get-started-store-failed")
 			httputil.ServerError(w, "load", "the Store connection")
 			return
 		}
@@ -129,7 +131,7 @@ func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 	}
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if err := h.q.SkipGetStartedStep(r.Context(), db.SkipGetStartedStepParams{TenantID: claims.TenantID, Step: req.Step}); err != nil {
-		logging.Error(r.Context(), err, "Get started: skip a step", "get-started-skip-failed")
+		logging.Error(r.Context(), err, "Start: skip a step", "get-started-skip-failed")
 		httputil.ServerError(w, "save", "the step")
 		return
 	}
@@ -137,14 +139,15 @@ func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSkipMCP is POST /api/get-started/mcp-skip: the person's "Skip for now"
-// on Connect MCP, a project manager's only step.
+// on Connect MCP, an optional step of an owner's or admin's and a project
+// manager's only one.
 func (h *Handler) HandleSkipMCP(w http.ResponseWriter, r *http.Request) {
 	if !h.mayWrite(w, r) {
 		return
 	}
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if err := h.q.SkipGetStartedMCP(r.Context(), db.SkipGetStartedMCPParams{TenantID: claims.TenantID, UserID: claims.UserID}); err != nil {
-		logging.Error(r.Context(), err, "Get started: skip MCP", "get-started-mcp-skip-failed")
+		logging.Error(r.Context(), err, "Start: skip MCP", "get-started-mcp-skip-failed")
 		httputil.ServerError(w, "save", "the step")
 		return
 	}
@@ -155,8 +158,8 @@ type hiddenRequest struct {
 	Hidden bool `json:"hidden"`
 }
 
-// HandleHidden is PUT /api/get-started/hidden: the person hides the card or
-// brings it back.
+// HandleHidden is PUT /api/get-started/hidden: the person puts the guide
+// away (Ask the assistant) or brings it back (Start in the account menu).
 func (h *Handler) HandleHidden(w http.ResponseWriter, r *http.Request) {
 	if !h.mayWrite(w, r) {
 		return
@@ -168,7 +171,7 @@ func (h *Handler) HandleHidden(w http.ResponseWriter, r *http.Request) {
 	}
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if err := h.q.SetGetStartedHidden(r.Context(), db.SetGetStartedHiddenParams{TenantID: claims.TenantID, UserID: claims.UserID, Hidden: req.Hidden}); err != nil {
-		logging.Error(r.Context(), err, "Get started: hide", "get-started-hide-failed")
+		logging.Error(r.Context(), err, "Start: hide", "get-started-hide-failed")
 		httputil.ServerError(w, "save", "the card")
 		return
 	}
@@ -180,7 +183,7 @@ func (h *Handler) HandleHidden(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) mayWrite(w http.ResponseWriter, r *http.Request) bool {
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if audience(claims) == AudienceNone {
-		httputil.Error(w, http.StatusForbidden, "Get started is not shown here.")
+		httputil.Error(w, http.StatusForbidden, "Start is not shown here.")
 		return false
 	}
 	return true
@@ -189,8 +192,8 @@ func (h *Handler) mayWrite(w http.ResponseWriter, r *http.Request) bool {
 func (h *Handler) answer(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.status(r)
 	if err != nil {
-		logging.Error(r.Context(), err, "Get started: load", "get-started-load-failed")
-		httputil.ServerError(w, "load", "the Get started steps")
+		logging.Error(r.Context(), err, "Start: load", "get-started-load-failed")
+		httputil.ServerError(w, "load", "the steps of the Start page")
 		return
 	}
 	httputil.Data(w, resp)
@@ -215,7 +218,7 @@ func (h *Handler) status(r *http.Request) (Response, error) {
 	resp.Hidden, resp.MCPConnected, resp.HasProject = f.Hidden, f.McpConnected, f.HasProject
 	resp.TrialAICredit = credit.Offered
 	if credit.Offered {
-		resp.TrialAICreditCents = credit.LimitCents
+		resp.TrialAICreditCents, resp.TrialAICreditOn = credit.LimitCents, credit.On
 	}
 	ai := Step{ID: StepAI, State: StateTodo}
 	switch {
@@ -232,7 +235,8 @@ func (h *Handler) status(r *http.Request) (Response, error) {
 		resp.Steps = []Step{{ID: StepMCP, State: doneOrSkipped(f.McpConnected, f.McpSkipped)}}
 		return resp, nil
 	}
-	resp.Steps = append(resp.Steps, ai)
+	mcp := Step{ID: StepMCP, State: doneOrSkipped(f.McpConnected, f.McpSkipped)}
+	resp.Steps = append(resp.Steps, ai, mcp)
 	showStore, connected, err := h.storeStep(r)
 	if err != nil {
 		return resp, err
@@ -241,6 +245,11 @@ func (h *Handler) status(r *http.Request) (Response, error) {
 		resp.Steps = append(resp.Steps, Step{ID: StepStore, State: doneOrSkipped(connected, f.StoreSkipped)})
 	}
 	resp.Steps = append(resp.Steps, Step{ID: StepIntegrations, State: doneOrSkipped(f.IntegrationsAdded, f.IntegrationsSkipped)})
+	// Connect MCP is optional: alone it does not keep an organization that
+	// already works in its setup, nor bring an admin who joins it back there.
+	if f.HasProject && onlyLeft(resp.Steps, StepMCP) {
+		resp.Steps[1].State = StateSkipped
+	}
 	return resp, nil
 }
 
@@ -281,6 +290,16 @@ func audience(c *auth.Claims) string {
 		return AudienceManager
 	}
 	return AudienceNone
+}
+
+// onlyLeft: the step with this id is to do, and every other one is finished.
+func onlyLeft(steps []Step, id string) bool {
+	for _, s := range steps {
+		if (s.State == StateTodo) != (s.ID == id) {
+			return false
+		}
+	}
+	return true
 }
 
 func doneOrSkipped(ok, skipped bool) string {

@@ -208,6 +208,18 @@ func newestSonnet(models []ai.Model) string {
 	return best
 }
 
+// geminiZeroQuota is how Gemini says that the plan has no quota at all for a
+// model ("limit: 0"), with the 429 it also gives for too many requests.
+var geminiZeroQuota = regexp.MustCompile(`limit: 0([^.\d]|$)`)
+
+// quotaExhausted reports whether a 429's body says that the account cannot run
+// the model until its plan or billing changes: waiting does not help.
+func quotaExhausted(body string) bool {
+	body = strings.ToLower(body)
+	return strings.Contains(body, "insufficient_quota") || strings.Contains(body, "credit_balance_exhausted") ||
+		geminiZeroQuota.MatchString(body)
+}
+
 // outOfCredit reports whether a provider error means the account has no
 // credit left: OpenAI's quota codes, Gemini's 402, or Anthropic's 400 whose
 // message is the only signal.

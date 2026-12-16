@@ -14,8 +14,9 @@ import (
 	"openloc/pkg/storeapi"
 )
 
-// A sign-up whose Store call failed waits for approval; the retry asks the
-// Store again with the creator's tick, starts the trial, approves the
+// An organization without the mark that its trial waits for a click asked for
+// the trial at sign-up. With no answer it waits; the retry asks the Store
+// again with the creator's tick, starts the trial, approves the
 // organization and emails its owner. A refusal keeps it waiting with the
 // Store's message, and an organization with an answer is not asked again.
 func TestIntegrationAppStore_RetrySignupsAfterTheStoreFailed(t *testing.T) {
@@ -31,7 +32,7 @@ func TestIntegrationAppStore_RetrySignupsAfterTheStoreFailed(t *testing.T) {
 
 	store.signupFails = http.StatusServiceUnavailable
 	for _, email := range []string{"owner@downco.example", "owner@usedlater.example"} {
-		if body := signUp(t, router, q, email); body["status"] != "pending" {
+		if body := signUp(t, router, q, email); body["start_failed"] != http.StatusServiceUnavailable {
 			t.Fatalf("sign-up %s with the Store down: %v", email, body)
 		}
 	}
@@ -84,8 +85,9 @@ func TestIntegrationAppStore_RetrySignupsAfterTheStoreFailed(t *testing.T) {
 	}
 }
 
-// The trial started in the Store, but the sign-up could not approve the
-// organization: the retry approves it without asking the Store again.
+// The click started the trial in the Store, but the organization could not be
+// approved: the retry approves it without asking the Store again, however old
+// the organization is.
 func TestIntegrationAppStore_RetrySignupsApprovesAStartedTrial(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -94,11 +96,16 @@ func TestIntegrationAppStore_RetrySignupsApprovesAStartedTrial(t *testing.T) {
 	if err := svc.Heartbeat(testutil.Ctx()); err != nil {
 		t.Fatal(err)
 	}
-	signUp(t, router, q, "owner@halfway.example")
+	token := createOrg(t, router, q, "owner@halfway.example")["token"].(string)
 	tn := tenantByDomain(t, q, "halfway.example")
-	testutil.Exec(t, pool, `UPDATE tenants SET status = 'pending' WHERE id = $1`, tn.ID)
-	ageSignups(t, pool, 10*time.Minute, "halfway.example")
+	failing, _ := apptest.NewTestRouterWithAppStore(t, testutil.FailingPool(t, "ApproveWaitingSharedTenant"),
+		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, nil)
+	testutil.AssertStatus(t, startSignupTrial(t, failing, token), http.StatusServiceUnavailable)
+	testutil.Exec(t, pool, `UPDATE tenants SET created_at = now() - interval '30 days' WHERE id = $1`, tn.ID)
 	asked := len(store.signups)
+	if asked != 1 || tenantStatusByID(t, q, tn.ID) != "pending" {
+		t.Fatalf("after the click: %d trials asked for, status %q", asked, tenantStatusByID(t, q, tn.ID))
+	}
 	if err := svc.RetrySignups(testutil.Ctx()); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +119,8 @@ func TestIntegrationAppStore_RetrySignupsApprovesAStartedTrial(t *testing.T) {
 
 // The retry leaves alone a sign-up that may still wait for its own Store
 // call, one older than a week, an organization whose creator never ticked
-// the papers, a test organization and a vendor organization.
+// the papers, one whose trial waits for its owner's click, a test
+// organization and a vendor organization.
 func TestIntegrationAppStore_RetrySignupsSkipsTheOthers(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -127,6 +135,9 @@ func TestIntegrationAppStore_RetrySignupsSkipsTheOthers(t *testing.T) {
 	signUp(t, router, q, "owner@fresh.example")
 	signUp(t, router, q, "owner@old.example")
 	ageSignups(t, pool, 8*24*time.Hour, "old.example")
+	ageSignups(t, pool, 0, "fresh.example")
+	createOrg(t, router, q, "owner@noclick.example")
+	testutil.Exec(t, pool, `UPDATE tenants SET created_at = now() - interval '1 hour' WHERE domain = 'noclick.example'`)
 	ticked := tenantByDomain(t, q, "fresh.example")
 
 	unticked := testutil.SeedTenant(t, q, "Unticked")
@@ -148,7 +159,7 @@ func TestIntegrationAppStore_RetrySignupsSkipsTheOthers(t *testing.T) {
 	if len(store.signups) != asked {
 		t.Fatalf("the retry asked the Store for %+v", store.signups[asked:])
 	}
-	for _, id := range append(others, ticked.ID, tenantByDomain(t, q, "old.example").ID) {
+	for _, id := range append(others, ticked.ID, tenantByDomain(t, q, "old.example").ID, tenantByDomain(t, q, "noclick.example").ID) {
 		if st := tenantStatusByID(t, q, id); st != "pending" {
 			t.Errorf("organization %d: status %q, want pending", id, st)
 		}
@@ -185,10 +196,13 @@ func TestIntegrationAppStore_RetrySignupsNewestFirst(t *testing.T) {
 }
 
 // ageSignups moves the creation of the organizations of these domains back
-// by d.
+// by d, and removes the mark that their trial waits for a click: without it,
+// the trial was asked for at sign-up.
 func ageSignups(t *testing.T, pool *pgxpool.Pool, d time.Duration, domains ...string) {
 	t.Helper()
 	testutil.Exec(t, pool, `UPDATE tenants SET created_at = created_at - $2::float8 * interval '1 second' WHERE domain = ANY($1)`, domains, d.Seconds())
+	testutil.Exec(t, pool, `UPDATE hosted_papers_acceptances SET trial_waits = false
+		WHERE tenant_id IN (SELECT id FROM tenants WHERE domain = ANY($1))`, domains)
 }
 
 // sentTo reports whether an email whose subject contains word went to addr.

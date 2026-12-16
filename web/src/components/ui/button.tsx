@@ -13,6 +13,10 @@ const buttonColorVariants = {
   // Filled: the one action the user came for (a dialog submit, sign in, a
   // page's save).
   default: "bg-primary text-primary-foreground hover:bg-primary/80",
+  // Filled in the text colour (black, white in dark mode): the one action of
+  // a page that keeps colour out of its design (Sign in, Try OpenLoc free and
+  // easy).
+  contrast: "bg-foreground text-background hover:bg-foreground/80",
   // `aria-pressed` gives an on/off toggle its pressed look.
   outline:
     "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground aria-pressed:border-foreground/40 aria-pressed:bg-foreground/10 aria-pressed:text-foreground aria-pressed:shadow-inner dark:border-input dark:bg-input/30 dark:hover:bg-input/50 dark:aria-pressed:border-foreground/40 dark:aria-pressed:bg-foreground/15",

@@ -510,6 +510,32 @@ type AiEngineRow struct {
 	Provider       *string            `json:"provider"`
 }
 
+type AiKeyLimit struct {
+	TokenID     int64              `json:"token_id"`
+	TenantID    int64              `json:"tenant_id"`
+	TokensLimit *int64             `json:"tokens_limit"`
+	UpdatedBy   *int64             `json:"updated_by"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AiKeyLimitNotice struct {
+	TokenID    int64              `json:"token_id"`
+	Month      pgtype.Date        `json:"month"`
+	Level      int16              `json:"level"`
+	LimitValue int64              `json:"limit_value"`
+	SentAt     pgtype.Timestamptz `json:"sent_at"`
+	Model      string             `json:"model"`
+}
+
+type AiKeyModelLimit struct {
+	TokenID     int64              `json:"token_id"`
+	TenantID    int64              `json:"tenant_id"`
+	Model       string             `json:"model"`
+	TokensLimit *int64             `json:"tokens_limit"`
+	UpdatedBy   *int64             `json:"updated_by"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AiPrompt struct {
 	ID              int64              `json:"id"`
 	TenantID        int64              `json:"tenant_id"`
@@ -571,6 +597,7 @@ type AiUsageEvent struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	CacheReadTokens  int64              `json:"cache_read_tokens"`
 	CacheWriteTokens int64              `json:"cache_write_tokens"`
+	TokenID          *int64             `json:"token_id"`
 }
 
 type AiVendor struct {
@@ -666,18 +693,21 @@ type AppStoreConnection struct {
 }
 
 type AppStoreUsageDaily struct {
-	Day              pgtype.Date `json:"day"`
-	TenantID         int64       `json:"tenant_id"`
-	WordsRepetitions int64       `json:"words_repetitions"`
-	MtWords          int64       `json:"mt_words"`
-	AiWords          int64       `json:"ai_words"`
-	WordsExact       int64       `json:"words_exact"`
-	WordsFuzzy       int64       `json:"words_fuzzy"`
-	WordsNoMatch     int64       `json:"words_no_match"`
-	NewHumanWords    int64       `json:"new_human_words"`
-	ProcessedWords   int64       `json:"processed_words"`
-	StorageBytes     int64       `json:"storage_bytes"`
-	Test             bool        `json:"test"`
+	Day               pgtype.Date `json:"day"`
+	TenantID          int64       `json:"tenant_id"`
+	WordsRepetitions  int64       `json:"words_repetitions"`
+	MtWords           int64       `json:"mt_words"`
+	AiWords           int64       `json:"ai_words"`
+	WordsExact        int64       `json:"words_exact"`
+	WordsFuzzy        int64       `json:"words_fuzzy"`
+	WordsNoMatch      int64       `json:"words_no_match"`
+	NewHumanWords     int64       `json:"new_human_words"`
+	ProcessedWords    int64       `json:"processed_words"`
+	StorageBytes      int64       `json:"storage_bytes"`
+	Test              bool        `json:"test"`
+	SegmentsConfirmed int64       `json:"segments_confirmed"`
+	AiKeysAdded       int64       `json:"ai_keys_added"`
+	InvitesSent       int64       `json:"invites_sent"`
 }
 
 type AssigneeDomainLimit struct {
@@ -746,6 +776,7 @@ type ChatMessage struct {
 	InputTokens    int64              `json:"input_tokens"`
 	OutputTokens   int64              `json:"output_tokens"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Error          *string            `json:"error"`
 }
 
 type ChatUpload struct {
@@ -940,6 +971,25 @@ type ExtensionPolicy struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
+type FeatureActiveUser struct {
+	TenantID int64       `json:"tenant_id"`
+	Day      pgtype.Date `json:"day"`
+	UserID   int64       `json:"user_id"`
+}
+
+type FeatureUseDaily struct {
+	TenantID int64       `json:"tenant_id"`
+	Day      pgtype.Date `json:"day"`
+	Feature  string      `json:"feature"`
+	Uses     int64       `json:"uses"`
+}
+
+type FeatureUseSetting struct {
+	TenantID  int64              `json:"tenant_id"`
+	Send      bool               `json:"send"`
+	ChangedAt pgtype.Timestamptz `json:"changed_at"`
+}
+
 type File struct {
 	ID                  int64              `json:"id"`
 	ProjectID           int64              `json:"project_id"`
@@ -1028,6 +1078,7 @@ type HostedPapersAcceptance struct {
 	UserID     *int64             `json:"user_id"`
 	Papers     []byte             `json:"papers"`
 	AcceptedAt pgtype.Timestamptz `json:"accepted_at"`
+	TrialWaits bool               `json:"trial_waits"`
 }
 
 type Invite struct {
@@ -1268,10 +1319,6 @@ type Membership struct {
 	OnHoldUntil                pgtype.Timestamptz `json:"on_hold_until"`
 	StatusBeforeHold           *string            `json:"status_before_hold"`
 	StatusNote                 *string            `json:"status_note"`
-}
-
-type MfEngine struct {
-	EngineID int64 `json:"engine_id"`
 }
 
 type MtEngine struct {

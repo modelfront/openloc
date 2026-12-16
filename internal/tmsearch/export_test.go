@@ -64,6 +64,13 @@ func SetAfterBackfillBatch(t interface{ Cleanup(func()) }, fn func() error) {
 	t.Cleanup(func() { afterBackfillBatch = nil })
 }
 
+// SetBuildClockAhead lets d pass for the pauses and the notices of a build
+// that keeps failing.
+func SetBuildClockAhead(t interface{ Cleanup(func()) }, d time.Duration) {
+	buildClock = func() time.Time { return time.Now().Add(d) }
+	t.Cleanup(func() { buildClock = time.Now })
+}
+
 // SetBackfillBatchForTest makes each backfill bulk carry n entries.
 func SetBackfillBatchForTest(t interface{ Cleanup(func()) }, n int32) {
 	old := backfillBatch

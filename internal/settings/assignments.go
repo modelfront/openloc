@@ -90,7 +90,7 @@ func ApplyTMAssignments(ctx context.Context, q AssignmentQuerier, tenantID, prof
 	}
 
 	// Dedupe by tm_id — a full-replace with duplicate tm_ids would violate the
-	// UNIQUE(settings_profile_id, tm_id) constraint (migration 051).
+	// UNIQUE(settings_profile_id, tm_id) constraint.
 	seen := make(map[int64]bool, len(assignments))
 	for _, a := range assignments {
 		if seen[a.TmID] {

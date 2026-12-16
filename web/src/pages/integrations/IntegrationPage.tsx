@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Plus, RefreshCw } from 'lucide-react'
 import type { Extension, StoreApp } from '@/api'
 import { sendsDataTo } from '@/lib/extensions'
-import { assistantRowId, type IntegrationRow } from '@/lib/integrations'
+import { type IntegrationRow } from '@/lib/integrations'
 import { usePageTitle } from '@/hooks/usePageTitle'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { SettingsCard } from '@/components/layout/SettingsCard'
@@ -81,7 +81,7 @@ export default function IntegrationPage() {
             This server supplies it. There is nothing to set up.
           </p>
         )}
-        {row.id === assistantRowId('claude') && <TrialAICreditCard canWrite={canWrite} />}
+        {row.purpose === 'assistant' && <TrialAICreditCard canWrite={canWrite} />}
         {row.provider && row.purpose && row.added && (
           <section data-testid="integration-keys">
             <ProviderKeysPanel

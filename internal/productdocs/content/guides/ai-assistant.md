@@ -3,7 +3,7 @@ title: "AI assistant"
 summary: "Ask the built-in assistant about your projects, get charts, and let it act for you in write mode."
 order: 120
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 sources:
   - web/src/components/layout/AssistantKeyBanner.tsx
   - web/src/pages/vendor-org/VendorIntegrationsPage.tsx
@@ -42,7 +42,7 @@ The AI assistant is a chat panel that is available on every page. You ask questi
 
 The title bar, **AI assistant**, has these buttons:
 
-- **Chat history** lists your earlier conversations, newest first. Pick one to reopen it, or click the trash icon beside it to delete it for good.
+- **Chat history** lists your earlier conversations, newest first, under **Give feedback** (see [Ask the support team or send feedback](#ask-the-support-team-or-send-feedback)). Pick one to reopen it, or click the trash icon beside it to delete it for good.
 - **New chat** starts an empty conversation.
 - **Expand** makes the panel twice its default size, as far as the window allows. Click it again (**Restore size**) to go back to the default size.
 - **Minimize** hides the panel. The conversation stays: click the round button to continue it. To start over, click **New chat**.
@@ -71,23 +71,23 @@ Every role can also ask the assistant to read an attached file, for example "Sum
 
 ## Choose a model
 
-The model picker sits under the message box. It lists the models the assistant's own keys can reach, so what you see follows those keys rather than a fixed list. The assistant has its own keys: **Claude · Assistant**, **OpenAI · Assistant**, **Microsoft Azure · Assistant**, **Google Gemini · Assistant** and **Langdock · Assistant** on **Integrations** (type chip **Assistant**). It never uses the keys your engines run with. The chat, its dashboard suggestions and its voice (**OpenAI · Assistant**) all use only these keys. For Claude, OpenAI and Google Gemini, the list shows the newest models, up to eight per provider. For Microsoft Azure, it shows the deployments listed on the resource of the Azure assistant key, each shown as the deployment name with the model it runs in brackets. For Langdock, it shows every text model of your Langdock workspace (OpenAI, Claude, Gemini, Mistral, Llama and others) as Langdock models, separate from the same-named models of an OpenAI or Claude key. The list updates as soon as a key is added, changed or removed. Your choice is remembered. The default model is the newest Sonnet your organization's Claude assistant key lists, or Sonnet 5 when the list has none.
+The model picker sits under the message box. It lists the models the assistant's own keys can reach (and the [trial AI credit](#use-the-trial-ai-credit) while it is on), so what you see follows those keys rather than a fixed list. The assistant has its own keys: **Claude · Assistant**, **OpenAI · Assistant**, **Microsoft Azure · Assistant**, **Google Gemini · Assistant** and **Langdock · Assistant** on **Integrations** (type chip **Assistant**). It never uses the keys your engines run with. The chat, its dashboard suggestions and its voice (**OpenAI · Assistant**) all use only these keys. For Claude, OpenAI and Google Gemini, the list shows the newest models, up to eight per provider. For Microsoft Azure, it shows the deployments listed on the resource of the Azure assistant key, each shown as the deployment name with the model it runs in brackets. For Langdock, it shows every text model of your Langdock workspace (OpenAI, Claude, Gemini, Mistral, Llama and others) as Langdock models, separate from the same-named models of an OpenAI or Claude key. The list updates as soon as a key is added, changed or removed. A model you pick is remembered in your browser; until you pick one, you get the default. The default model is the newest Sonnet your organization's Claude assistant key lists, or Sonnet 5 when the list has none.
 
 A provider whose Assistant integration has no key lists no models, and neither does an Azure resource with no deployments listed. Under the models, each provider without a key has a row of its own. An owner or admin sees **Add a key** on it, which opens that provider's Assistant integration page under **Integrations**. Everyone else sees the row greyed with **No key**. When no model is listed and a key exists, the list says which case you are in: **Loading models…** while it is still fetching, **Couldn't load models** if the fetch failed, or **No models**.
 
-With no key at all, the panel says so as soon as it opens, for the provider of the model you used last in this browser (Claude if none). An owner or admin reads "You haven't added a Claude key." (with that provider's name) and an **Add a key** button to the provider's Assistant integration page. Everyone else reads "Your organization has no Claude key." and "Ask an owner or admin to add one."
+With no key at all, the panel says so as soon as it opens. It names the provider whose key you used last in this browser; if you never used one, it names no provider. An owner or admin reads "You haven't added a Claude key." (with that provider's name, or "an AI key") and an **Add a key** button to the provider's Assistant integration page (Claude's when no provider is named). Everyone else reads "Your organization has no Claude key." (or "no AI key") and "Ask an owner or admin to add one."
 
-While the assistant has no key and no trial AI credit to run on, a bar at the top of every page says so. An owner or admin sees a link, **Add a key** (to **Integrations**, filtered to the Assistant rows), or **Set up the assistant** (to **Integrations** → **Claude · Assistant**) while the trial AI credit is offered and off. Everyone else reads "The AI assistant is off: your organization has no key for it. Ask an owner or admin to add one." The bar goes away once the organization has an assistant key or the credit is on. It does not show in the demo organization, to customers, in a vendor organization whose client switched the assistant off, or in an organization that is read-only because its trial or license ended.
+While the assistant has no key and no trial AI credit to run on, a bar at the top of every page says so. An owner or admin sees a link, **Add a key** (to **Integrations**, filtered to the Assistant rows), or **Set up the assistant** (to **Integrations** → **Claude · Assistant**) while the trial AI credit is offered and off. Everyone else reads "The AI assistant is off because your organization has no valid key for an AI provider yet. Ask an owner or admin to add one." The bar goes away once the organization has an assistant key or the credit is on. It does not show in the demo organization, to customers, in a vendor organization whose client switched the assistant off, or in an organization that is read-only because its trial or managed hosting ended.
 
 ## Use the trial AI credit
 
-On a server OpenLoc hosts and shares, an organization in its 14-day trial can run the assistant with no key of its own. An owner or admin turns the credit on with **Turn on** on the **Get started** page, or with the **Trial AI credit** switch on **Integrations** → **Claude · Assistant**. That block shows **US$x of US$y left**; the limit is set for your organization (US$10 by default). Switch it off there at any time.
+On a server OpenLoc hosts and shares, an organization in its 14-day trial can run the assistant with no key of its own. An owner or admin turns the credit on with **Turn on** on the **Start** page, or with the **Trial AI credit** switch on any provider's Assistant page under **Integrations**. That block shows **US$x of US$y left**; the limit is set for your organization (US$10 by default). Switch it off there at any time.
 
-- While the credit is offered and off, the chat says "Turn on the US$10 trial AI credit, or add your own key." (with your organization's limit), and an owner or admin gets a **Set up the assistant** button to **Integrations** → **Claude · Assistant**. Everyone else is told to ask an owner or admin to turn on the trial AI credit or add a key.
-- The assistant runs on one Claude model at Amazon Web Services, in your server's region, and the only model the picker lists is **Claude · trial AI credit**. What the assistant reads goes to that model.
+- While the credit is offered and off and there is no assistant key, the chat says "Turn on the US$10 trial AI credit, or add your own key." (with your organization's limit), and an owner or admin gets a **Set up the assistant** button to **Integrations** → **Claude · Assistant**. Everyone else is told to ask an owner or admin to turn on the trial AI credit or add a key.
+- The assistant runs on one Claude model at Amazon Web Services, in your server's region, listed in the model picker as **Claude · trial AI credit**. What the assistant reads goes to that model.
 - The credit is for the assistant only. Chart suggestions do not use it.
-- An assistant key of your own always wins: while the organization has one, the credit is not used.
-- When the credit is used up or the trial ends, the chat says so. An owner or admin gets an **Add your own key** button to the selected provider's Assistant integration page; everyone else is told to ask an owner or admin. An answer that uses up the credit stops there. The bar at the top of every page tells an owner or admin the same: "The trial AI credit is used up." or "The trial AI credit has ended.", then "Add your own key to keep using the AI assistant."
+- With an assistant key of your own and the credit on, the model picker lists your key's models and **Claude · trial AI credit**. Your key's models stay the default. Each person switches in the picker, and only messages sent on **Claude · trial AI credit** use the credit; the assistant never switches to it by itself. When it is used up or the trial ends, it leaves the picker and your key keeps working.
+- Without a key, the chat says when the credit is used up or the trial ends. An owner or admin gets an **Add your own key** button to the selected provider's Assistant integration page; everyone else is told to ask an owner or admin. An answer that uses up the credit stops there. The bar at the top of every page tells an owner or admin the same: "The trial AI credit is used up." or "The trial AI credit has ended.", then "Add your own key to keep using the AI assistant."
 
 ## Ask about your work
 
@@ -128,9 +128,15 @@ The assistant knows which page you are on. On a project page, "this project" mea
 
 ## Report a problem to the support team
 
-Tell the assistant something in OpenLoc is broken, or ask for a change, and it writes a short report for the support team. Every role can do this, in read-only mode too, where your OpenLoc takes reports. The assistant checks the problem by looking: it reads the data behind the page you are on. It may ask you for a screenshot or to repeat the steps while your browser records them, and you review and send the report yourself; see [Report an issue](/docs/guides/report-an-issue#report-it-with-the-assistant).
+Tell the assistant something in OpenLoc is broken, or ask to report a problem or a change, and it asks what it needs, checks, and writes a short report for the support team. Every role can do this, in read-only mode too, where your OpenLoc takes reports. The assistant checks the problem by looking: it reads the data behind the page you are on. It may ask you for a screenshot or to repeat the steps while your browser records them, and you review and send the report yourself; see [Report an issue](/docs/guides/report-an-issue#report-it-with-the-assistant).
 
-It may first offer a smarter model for the report, and asks for the priority with buttons; see [Report it with the assistant](/docs/guides/report-an-issue#report-it-with-the-assistant).
+For a problem or a change, it may first offer a smarter model for the report, and asks for the priority with buttons; see [Report it with the assistant](/docs/guides/report-an-issue#report-it-with-the-assistant).
+
+### Ask the support team or send feedback
+
+When it finds no answer, when you say its answer did not help, when you give an opinion about OpenLoc, or when you want something OpenLoc does not do or something does not work as you expect, the assistant offers reply buttons: **Ask the support team**, **Send feedback** or both, and **No, thanks**. It never sends anything by itself. You can also ask it yourself, or click **Give feedback**, under the example question of an empty conversation or at the top of **Chat history** during a conversation, which puts "My feedback for the support team: " in the message box and sends nothing. **Chat history** keeps what you already typed, after those words. **Give feedback** shows wherever **Report an issue** does: not in the Playground, and not when your OpenLoc takes no reports.
+
+When you accept, the assistant drafts a short text at once. It asks nothing, except one question when your words are too unclear to write from, and it offers no smarter model. A card shows the whole text and the line "The page you are on and your recent actions go with it.", with a **What's sent** link to [the full list](/docs/guides/report-an-issue#what-goes-with-your-report). Click **Send** to send it at once, **Edit** to open the [report form](/docs/guides/report-an-issue#report-it-with-the-assistant) filled in, or **Cancel**. You can also tell the assistant what to change; it writes a new draft and the older card is cancelled. The support team answers a question under **Reported issues**; feedback is read, not answered.
 
 The assistant also lists and reads the reports you can see on the **Reported issues** page, in either mode.
 
@@ -206,13 +212,17 @@ Every role in a vendor organization has the assistant. It runs on the vendor org
 
 | Message | What to do |
 |---|---|
-| **You haven't added a Claude key.** (or **Your organization has no Claude key.**, or **No Claude assistant key is configured**) | An owner or admin adds a key with **Add a key**, or under **Integrations** on the Assistant row of the provider you picked. |
-| **The trial AI credit is not available right now. Try again, or add your own key.** | Ask again later, or add your own key under **Integrations** → **Claude · Assistant**. |
-| Your assistant key was rejected | Replace the key under **Integrations**, on the same Assistant row, where it reads [**Rejected**](/docs/guides/integrations#check-that-an-ai-provider-is-connected). |
+| **You haven't added a Claude key.** or **an AI key** (or **Your organization has no Claude key.**, or **No Claude assistant key is configured**) | An owner or admin adds a key with **Add a key**, or under **Integrations** on the Assistant row of the provider you picked. |
+| **The trial AI credit is not available right now.** | Ask again later, or add your own key under **Integrations** → **Claude · Assistant**. If you have a key, pick one of its models. |
+| **The trial AI credit is used up. Pick another model.** (or **has ended**, or **is off**) | Pick a model of your own key in the model picker. |
+| Your assistant key was rejected | Remove the key under **Integrations**, on the same Assistant row, where it reads [**Rejected**](/docs/guides/integrations#check-that-an-ai-provider-is-connected), and add a new one. |
 | **Voice needs an OpenAI assistant key** | Add one under **Integrations** → **OpenAI · Assistant**. |
-| The provider is rate-limiting requests, or is out of credit | Wait a moment, or check the account with the provider. |
+| The provider is limiting requests for your key | Wait a minute and ask again. If it stays, check the plan and billing with the provider, or [pick another model](#choose-a-model). |
+| Your account has no credit or quota left for this model | Check the plan and billing with the provider, or [pick another model](#choose-a-model). |
 | **Translation memory search is unavailable. Try again later.** | A TM lookup or **Apply TM** could not run. Ask again later. |
 | Stopped: too many tool calls, the answer got too long, or it took too long | Press **Continue**. The assistant goes on from where it stopped. |
 | The connection went quiet and was closed, or the connection to the assistant was interrupted | Press **Try again**. The assistant answers the same question again. In **Allow write** mode the button does not show once the assistant has started an action: check what changed before you ask again. |
+
+The message of a failed answer stays in the conversation, so you still see it when you reopen the chat.
 
 To use OpenLoc from Claude Desktop, Claude Code or ChatGPT instead, see [MCP settings](/docs/guides/mcp).

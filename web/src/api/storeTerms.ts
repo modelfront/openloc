@@ -23,7 +23,7 @@ export interface StoreTermsStatus {
   sign_in_required: boolean
   /** On a shared server: the papers the organization must still tick, with one tick (the Store Terms too); else empty. */
   papers: Paper[]
-  /** Staff gave the organization a trial in the Store that has not started: an owner or admin starts it on "Your trial", once the organization accepted. */
+  /** Staff gave the organization a trial in the Store that has not started: an owner or admin starts it once the organization accepted. */
   trial_waiting: boolean
   version?: string
   /** The terms as Markdown. */

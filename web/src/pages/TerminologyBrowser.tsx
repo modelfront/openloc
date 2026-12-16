@@ -106,7 +106,7 @@ function DomainCell({ concept, editApi }: { concept: Concept; editApi: EditApi }
   }
   const start = (e: React.MouseEvent) => { e.stopPropagation(); editApi.startDomain(concept.id, concept.definition, concept.domain) }
   return concept.domain
-    ? <ChipButton color="grey" onClick={start}>{concept.domain}</ChipButton>
+    ? <ChipButton color="grey" data-private="a domain" onClick={start}>{concept.domain}</ChipButton>
     : <button type="button" onClick={start} className="opacity-0 group-hover:opacity-100 text-xs italic text-gray-400 dark:text-gray-500">+ domain</button> // eslint-disable-line no-restricted-syntax -- inline click-to-edit trigger (domain), not an action button
 }
 

@@ -10,6 +10,9 @@ import { cn } from '@/lib/utils'
  *
  * `size="compact"` is the flag beside a search or find field ("Aa", "Exact"):
  * small grey text on one line, no row padding or tint, no description.
+ *
+ * `size="legal"` is a sentence to agree to: small regular grey text over
+ * several lines, the box beside its first line.
  */
 export function CheckboxField({
   checked, onChange, label, description, disabled = false, size = 'default', className, id, 'data-testid': testId,
@@ -19,7 +22,7 @@ export function CheckboxField({
   label: ReactNode
   description?: ReactNode
   disabled?: boolean
-  size?: 'default' | 'compact'
+  size?: 'default' | 'compact' | 'legal'
   className?: string
   id?: string
   'data-testid'?: string
@@ -51,17 +54,19 @@ export function CheckboxField({
       </label>
     )
   }
+  const legal = size === 'legal'
   return (
     <label
       className={cn(
-        'flex items-center gap-3 rounded-md -mx-2 px-2 py-1.5 transition-colors',
+        'flex gap-3 rounded-md -mx-2 px-2 py-1.5 transition-colors',
+        legal ? 'items-start' : 'items-center',
         disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-accent',
         className,
       )}
     >
       {input}
       <div className="min-w-0">
-        <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{label}</span>
+        <span className={legal ? 'block text-xs leading-4 text-gray-600 dark:text-gray-400' : 'text-sm font-medium text-gray-900 dark:text-gray-100'}>{label}</span>
         {description && <p className="text-xs text-muted-foreground">{description}</p>}
       </div>
     </label>

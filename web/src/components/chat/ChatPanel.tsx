@@ -21,8 +21,9 @@ import { getMe, listChatModels, listChatMessages } from '../../api'
 import { trialCreditEndedNotice, trialCreditOffer } from '@/api/trial-ai-credit'
 import { queryKeys } from '../../lib/query-keys'
 import { useAssistantStatus } from '@/hooks/useAssistantStatus'
+import { useCanReportIssues } from '@/hooks/useCanReportIssues'
 import { isAdminRole, isVendorOrg } from '../../lib/roles'
-import { CHAT_CLOSE_EVENT, CHAT_OPEN_EVENT, CHAT_PROMPT_EVENT, type ChatPromptDetail } from '../../lib/chat-bus'
+import { CHAT_CLOSE_EVENT, CHAT_OPEN_EVENT, CHAT_PROMPT_EVENT, openChatWithPrompt, type ChatPromptDetail } from '../../lib/chat-bus'
 import type { ConfirmState } from './ConfirmAction'
 import { MessageBubble, type DisplayMessage } from './ChatMessageBubble'
 import { ChatHistoryMenu } from './ChatHistoryMenu'
@@ -34,7 +35,7 @@ import { refreshTrialAICreditAfterTurn, useTrialAICredit } from '@/hooks/useTria
 import { FileDropOverlay } from '@/components/ui/file-drop-overlay'
 import { VerticalDivider } from '@/components/ui/vertical-divider'
 import { useChatPanelSize } from './useChatPanelSize'
-import { loadActiveConversation, saveActiveConversation, toDisplayMessages } from './chat-history'
+import { hasWaitingPlainDraft, loadActiveConversation, saveActiveConversation, toDisplayMessages, withConfirmRequest } from './chat-history'
 import { ApiError } from '../../api/request'
 import { visibleAnchors } from '../../lib/guide'
 import { clearHeldRecording } from '../../lib/watch-recording'
@@ -43,6 +44,7 @@ import { reportSendFailure } from './chat-send-failure'
 import { siteLink, useAppConfig } from '@/pages/docs/DocsHost'
 import { ChatReplies } from './ChatReplies'
 import { ChatEmptyState } from './ChatEmptyState'
+import { FEEDBACK_PROMPT } from './chat-starters'
 import { ChatLauncher, ChatTitleBar, chatWindowClassName } from './ChatLauncher'
 import { drivesChat, vendorName } from '@/components/ai/vendor-catalog'
 import { assistantRowId, TRIAL_CREDIT_PATH } from '@/lib/integrations'
@@ -53,7 +55,8 @@ import { Hint } from '@/components/ui/tooltip'
 
 
 
-const PROVIDER_STORAGE_KEY = 'openloc-chat-provider'
+// Not 'openloc-chat-provider': browsers still hold that key with providers that had no key.
+const PROVIDER_STORAGE_KEY = 'openloc-chat-key-provider'
 
 export function ChatPanel() {
   // Three states. minimized (the X button) keeps the window MOUNTED but
@@ -71,12 +74,13 @@ export function ChatPanel() {
     staleTime: 5 * 60_000,
   })
   const current = models?.find(m => m.id === model) ?? models?.find(m => m.default)
-  // The provider of the last model the menu showed, so the no-key message
-  // names it once no key lists a model.
+  // The provider of the last model with a key, so the no-key message names it
+  // once the key is gone. Empty when no key was used in this browser.
   const [lastProvider, setLastProvider] = useStoredState<string>(PROVIDER_STORAGE_KEY, stored => (stored && drivesChat(stored) ? stored : ''), { raw: true })
+  const keyProvider = current?.connected ? current.provider : lastProvider
   useEffect(() => {
-    if (current?.provider) setLastProvider(current.provider)
-  }, [current?.provider, setLastProvider])
+    if (keyProvider) setLastProvider(keyProvider)
+  }, [keyProvider, setLastProvider])
   const provider = current?.provider ?? (lastProvider || 'claude')
   // The server's answer, not the model rows: a key that lists no models still answers.
   const ready = useAssistantStatus().data?.assistant_ready
@@ -127,9 +131,14 @@ export function ChatPanel() {
           model={model}
           onSelectModel={setModel}
           provider={provider}
+          keyProvider={keyProvider}
           keyless={keyless}
           onMinimize={() => setState('minimized')}
-          onClose={() => setState('closed')}
+          onClose={() => {
+            // The next window starts empty, not with the last prefill.
+            setPendingPrompt(null)
+            setState('closed')
+          }}
         />
       )}
     </>
@@ -143,7 +152,7 @@ const STALL_TIMEOUT_MS = 60_000
 // conversation, so this short message is enough for the assistant to answer it.
 const RETRY_REPLY = 'Try again'
 
-function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, keyless, onMinimize, onClose }: { hidden: boolean; pendingPrompt: { text?: string; hint?: string; seq: number } | null; model: string; onSelectModel: (m: string) => void; provider: string; keyless: boolean; onMinimize: () => void; onClose: () => void }) {
+function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, keyProvider, keyless, onMinimize, onClose }: { hidden: boolean; pendingPrompt: { text?: string; hint?: string; seq: number } | null; model: string; onSelectModel: (m: string) => void; provider: string; keyProvider: string; keyless: boolean; onMinimize: () => void; onClose: () => void }) {
   const [messages, setMessages] = useState<DisplayMessage[]>([])
   const [input, setInput] = useState('')
   // A phone keyboard has no Shift+Enter, so on a touch screen Enter adds a
@@ -164,7 +173,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
   const noKey = keyless || keyRefused
   // Why there is no key to use: the trial AI credit is used up or ended.
   const [keyNotice, setKeyNotice] = useState<string>()
-  const credit = useTrialAICredit(keyless)
+  const credit = useTrialAICredit()
   const notice = keyNotice ?? (keyless ? trialCreditEndedNotice(credit.data) : undefined)
   // The trial AI credit is offered and off: turning it on is the way in.
   const offer = !notice && keyless ? trialCreditOffer(credit.data) : undefined
@@ -298,6 +307,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
         {
           conversation_id: conversationIdRef.current, message, model: extra?.model ?? (model || undefined), allow_writes: allowWrites || undefined,
           page_path: pathRef.current, visible_anchors: visibleAnchors(), screenshot_upload_id: extra?.screenshotUploadId,
+          plain_draft_waiting: hasWaitingPlainDraft(messages) || undefined,
         },
         {
           onText: delta => patchLast(m => ({ ...m, content: m.content + delta })),
@@ -326,8 +336,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
           onAlive: () => {
             lastAliveRef.current = Date.now()
           },
-          onConfirmRequired: request =>
-            patchLast(m => ({ ...m, confirmations: [...m.confirmations, { request, state: 'pending' }] })),
+          onConfirmRequired: request => setMessages(prev => withConfirmRequest(prev, request)),
           onClientAction: (action, payload) =>
             handleClientAction(action, payload, {
               navigate,
@@ -363,7 +372,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
       else refreshTrialAICreditAfterTurn(queryClient)
     }
     return answered
-  }, [input, attachments, streaming, uploading, model, allowWrites, navigate, patchLast, onMinimize, setConversation, queryClient, appConfig, offerRetry])
+  }, [input, attachments, messages, streaming, uploading, model, allowWrites, navigate, patchLast, onMinimize, setConversation, queryClient, appConfig, offerRetry])
 
   // Reply buttons outlive the render that created them (the highlight card
   // calls back later), so they go through the current send.
@@ -435,6 +444,9 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
   // for an issue report comes through its own request card.
   const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
   const vendor = isVendorOrg(me)
+  const canReport = useCanReportIssues()
+  // From the history menu: a message half typed during a conversation stays.
+  const startFeedback = () => openChatWithPrompt(input.startsWith(FEEDBACK_PROMPT.trimEnd()) ? input : FEEDBACK_PROMPT + input)
   const drop = useFileDrop(files => void uploads.add(files), streaming || noKey || vendor)
   const canSend = (input.trim() !== '' || attachments.length > 0) && !uploading
   // Only the newest ask takes an answer: an older card would send its
@@ -480,6 +492,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
           onOpen={id => void openConversation(id)}
           // Deleting the open conversation leaves it, like New chat.
           onDeleted={id => { if (id === conversationId) reset() }}
+          onGiveFeedback={canReport && !noKey ? startFeedback : undefined}
         />
         <Button variant="ghost" size="icon-xs" onClick={reset} tooltip="New chat" data-testid="chat-new">
           <SquarePen className="h-4 w-4" />
@@ -499,14 +512,14 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
             {/* Only an owner or admin can add a key, so only they get the link. */}
             {isAdminRole(me?.role) ? (
               <>
-                <p>{offer || notice || `You haven't added ${withArticle(vendorName(provider))} key.`}</p>
-                <Button variant="outline" size="sm" nativeButton={false} render={<Link to={offer ? TRIAL_CREDIT_PATH : `/integrations/${assistantRowId(provider)}`} />} onClick={onClose}>
+                <p>{offer || notice || `You haven't added ${keyProvider ? withArticle(vendorName(keyProvider)) : 'an AI'} key.`}</p>
+                <Button variant="outline" size="sm" nativeButton={false} render={<Link to={offer ? TRIAL_CREDIT_PATH : `/integrations/${assistantRowId(keyProvider || provider)}`} />} onClick={onClose}>
                   {offer ? 'Set up the assistant' : notice ? 'Add your own key' : 'Add a key'}
                 </Button>
               </>
             ) : (
               <>
-                <p>{notice || `Your organization has no ${vendorName(provider)} key.`}</p>
+                <p>{notice || `Your organization has no ${keyProvider ? vendorName(keyProvider) : 'AI'} key.`}</p>
                 <p>{offer ? 'Ask an owner or admin to turn on the trial AI credit or add a key.' : 'Ask an owner or admin to add one.'}</p>
               </>
             )}
@@ -519,6 +532,7 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
               key={i}
               message={m}
               working={streaming && i === messages.length - 1}
+              answering={streaming}
               replaced={i < lastAskIndex}
               elapsed={elapsed}
               getConversationId={getConversationId}

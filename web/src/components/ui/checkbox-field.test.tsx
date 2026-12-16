@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CheckboxField } from './checkbox-field'
+import { TextLink } from './text-link'
 
 describe('CheckboxField', () => {
   it('renders label + description and toggles via the whole row', async () => {
@@ -14,6 +15,15 @@ describe('CheckboxField', () => {
 
     // Clicking the label text (not just the box) toggles — the label wraps the input.
     await user.click(screen.getByText('Task assignment'))
+    expect(onChange).toHaveBeenCalledWith(true)
+  })
+
+  it('legal: a sentence with links that break over lines like its text', async () => {
+    const onChange = vi.fn()
+    render(<CheckboxField size="legal" checked={false} onChange={onChange} label={<>I accept the <TextLink href="https://example.com/terms" newTab newTabIcon={false} wrap>Terms</TextLink>, all of them</>} />)
+    expect(screen.getByRole('link')).not.toHaveClass('inline-flex')
+    expect(screen.getByRole('link').querySelector('.truncate')).toBeNull()
+    await userEvent.click(screen.getByText(/I accept the/))
     expect(onChange).toHaveBeenCalledWith(true)
   })
 

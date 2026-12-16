@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { authHeaders, inviteMember, login, openInviteDialog, openMemberPage, signInWithToken } from "./helpers";
 import { emailedLink } from "./outbox";
+import { totpCode } from "./totp";
 
 const API = "";
 
@@ -177,6 +178,45 @@ test.describe("Org Settings", () => {
     const updated = members.find((m: any) => m.id === memberUserId);
     expect(updated, "updated member should still be in the list").toBeTruthy();
     expect(updated.role, `member ${memberEmail} role should be persisted as "${newRole}"`).toBe(newRole);
+  });
+
+  test("an owner resets two-step sign-in of a member who lost their codes", async ({ page, playwright, baseURL }) => {
+    const email = `org-two-step-${Date.now()}@test.com`;
+    const ownerHeaders = await authHeaders(page);
+    const { userId, token } = await inviteMember(page, email);
+    createdMember = { userId, ownerHeaders };
+
+    // The member turns it on. Their own request context, so the owner's page
+    // keeps its session cookie.
+    const member = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+    try {
+      const setup = await member.post("/api/auth/two-step/setup");
+      expect(setup.ok(), `setup: ${setup.status()} ${await setup.text()}`).toBe(true);
+      const { secret } = (await setup.json()).data as { secret: string };
+      const enable = await member.post("/api/auth/two-step/enable", { data: { code: totpCode(secret) } });
+      expect(enable.ok(), `enable: ${enable.status()} ${await enable.text()}`).toBe(true);
+
+      const memberPage = await openMemberPage(page, userId, email);
+      const card = memberPage.getByTestId("member-two-step");
+      await expect(card).toContainText("On");
+      await card.getByTestId("two-step-reset").click();
+      const isReset = (r: { url(): string; method(): string }) => r.url().endsWith(`/api/members/${userId}/two-step/reset`) && r.method() === "POST";
+      let resets = 0;
+      page.on("request", r => { if (isReset(r)) resets++; });
+      const reset = page.waitForResponse(r => isReset(r.request()));
+      // A double click: the dialog is still fading out at the second click.
+      await page.getByTestId("two-step-reset-confirm").dblclick();
+      expect((await reset).status()).toBe(204);
+
+      // The page reloads the member, who has nothing left to reset.
+      await expect(card).toHaveCount(0);
+      expect(resets, "a double click resets once").toBe(1);
+      const status = await member.get("/api/auth/two-step");
+      expect(status.ok(), `status: ${status.status()}`).toBe(true);
+      expect((await status.json()).data.enabled).toBe(false);
+    } finally {
+      await member.dispose();
+    }
   });
 
   // The API never returns invite links, so Resend is how a lost one comes back.

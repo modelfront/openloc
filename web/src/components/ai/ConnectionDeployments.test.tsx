@@ -15,8 +15,9 @@ vi.mock('../../api', () => ({
   createAIConnection: vi.fn(),
   updateAIConnection: (...args: unknown[]) => updateAIConnection(...args),
   uploadExtension: vi.fn(), deleteExtension: vi.fn(),
-  createVendorToken: vi.fn(), updateVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
+  createVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
   listEnginesUsingKey: vi.fn(), listKeylessEngines: vi.fn(), attachKeyToEngines: vi.fn(),
+  listAIKeyUsage: () => Promise.resolve([]),
 }))
 
 const AZURE_CONNECTION = {

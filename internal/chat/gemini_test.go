@@ -158,3 +158,25 @@ func TestGeminiStream_402IsQuota(t *testing.T) {
 		t.Fatalf("want a quota error, got %v", err)
 	}
 }
+
+// Gemini answers 429 both for too many requests and for a plan with no quota
+// for the model; only the second stays until the plan changes.
+func TestGeminiStream_429QuotaOrRateLimit(t *testing.T) {
+	const quota = `[{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.\\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: %s, model: gemini-3-pro","status":"RESOURCE_EXHAUSTED"}}]`
+	for limit, want := range map[string]string{"0": ai.ProviderErrQuota, "5": ai.ProviderErrRateLimit, "0.5": ai.ProviderErrRateLimit} {
+		t.Run("limit "+limit, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(strings.Replace(quota, "%s", limit, 1)))
+			}))
+			defer srv.Close()
+
+			_, err := newGemini("gk", srv.URL, "gemini-3-pro").
+				Stream(context.Background(), Request{Messages: []Message{{Role: "user", Text: "hi"}}}, nil)
+			var pe *ai.ProviderError
+			if !errors.As(err, &pe) || pe.Kind != want {
+				t.Fatalf("want %s, got %v", want, err)
+			}
+		})
+	}
+}

@@ -38,7 +38,7 @@ async function openMenu(role: string, orgs?: unknown[]) {
         <Routes>
           <Route path="/about" element={<p>About page</p>} />
           <Route path="/projects" element={<p>Projects page</p>} />
-          <Route path="/get-started" element={<p>Get started page</p>} />
+          <Route path="/start" element={<p>Start page</p>} />
           <Route path="/logs" element={<p>Logs page</p>} />
           <Route path="/issues" element={<p>Member issues page</p>} />
           <Route path="/platform/issues" element={<p>Team issues page</p>} />
@@ -197,20 +197,20 @@ describe('UserMenu — About', () => {
   })
 })
 
-describe('UserMenu — Get started', () => {
+describe('UserMenu — Start', () => {
   const left = (hidden: boolean) => ({
     audience: 'admin', hidden, mcp_connected: false, assistant_ready: false, trial_ai_credit: false, has_project: false,
     steps: [{ id: 'ai', state: 'done', detail: 'claude' }, { id: 'integrations', state: 'todo' }],
   })
 
-  it('brings a hidden guide back and opens the Get started page', async () => {
+  it('brings a hidden guide back and opens the Start page', async () => {
     getMe.mockResolvedValue({ name: 'Ann', email: 'test@test.com', tenant_kind: 'customer', role: 'admin' })
     getStarted.getGetStarted.mockResolvedValue(left(true))
     getStarted.setGetStartedHidden.mockResolvedValue(left(false))
     await openMenu('admin')
     await userEvent.click(await screen.findByTestId('user-menu-get-started'))
     expect(getStarted.setGetStartedHidden).toHaveBeenCalledWith(false, expect.anything())
-    expect(await screen.findByText('Get started page')).toBeInTheDocument()
+    expect(await screen.findByText('Start page')).toBeInTheDocument()
   })
 
   it('is there for the first project: every step done, the assistant works and no project yet', async () => {
@@ -220,14 +220,15 @@ describe('UserMenu — Get started', () => {
     expect(await screen.findByTestId('user-menu-get-started')).toBeInTheDocument()
   })
 
-  it('is not there once every step is done and the organization has a project', async () => {
+  it('stays once every step is done and the organization has a project, and opening it changes nothing', async () => {
     getMe.mockResolvedValue({ name: 'Ann', email: 'test@test.com', tenant_kind: 'customer', role: 'admin' })
-    const status = { ...left(false), assistant_ready: true, has_project: true, steps: [{ id: 'ai', state: 'done', detail: 'claude' }] }
-    getStarted.getGetStarted.mockResolvedValue(status)
-    const qc = await openMenu('admin')
-    await screen.findByTestId('user-menu-mcp-settings')
-    await waitFor(() => expect(qc.getQueryState(queryKeys.getStarted)?.status).toBe('success'))
-    expect(screen.queryByTestId('user-menu-get-started')).toBeNull()
+    getStarted.getGetStarted.mockResolvedValue({ ...left(true), assistant_ready: true, has_project: true, steps: [{ id: 'ai', state: 'done', detail: 'claude' }] })
+    await openMenu('admin')
+    const item = await screen.findByTestId('user-menu-get-started')
+    expect(item).toHaveTextContent(/^Start$/)
+    await userEvent.click(item)
+    expect(await screen.findByText('Start page')).toBeInTheDocument()
+    expect(getStarted.setGetStartedHidden).not.toHaveBeenCalled()
   })
 
   it('is not there for a linguist, who is not asked', async () => {

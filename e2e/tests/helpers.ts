@@ -122,16 +122,16 @@ export async function login(page: Page) {
 }
 
 /**
- * Store `token` as the signed-in identity. Dev auto-login fires when /login
+ * Store `token` as the signed-in identity. Dev auto-login fires when /signin
  * mounts and would overwrite the token (DEV_AUTO_LOGIN is on in the test env),
  * so it is blocked for the rest of the test. The page opened is the sign-in
- * form for another account: plain /login goes on into the app when the
+ * form for another account: plain /signin goes on into the app when the
  * context already holds a session. Navigate afterwards to load the app as
  * that identity.
  */
 export async function signInWithToken(page: Page, token: string) {
   await page.route("**/api/auth/dev-login", (route) => route.abort());
-  await page.goto("/login?switch=1");
+  await page.goto("/signin?switch=1");
   await page.evaluate((t) => localStorage.setItem("token", t), token);
 }
 

@@ -212,6 +212,77 @@ func (q *Queries) AcquireTMSourceLocks(ctx context.Context, arg AcquireTMSourceL
 	return err
 }
 
+const addFeatureActiveUsers = `-- name: AddFeatureActiveUsers :exec
+INSERT INTO feature_active_users (tenant_id, day, user_id)
+SELECT u.tenant_id, u.day, u.user_id
+FROM (
+    SELECT unnest($1::bigint[]) AS tenant_id, unnest($2::date[]) AS day,
+           unnest($3::bigint[]) AS user_id
+) u
+WHERE EXISTS (SELECT 1 FROM tenants t WHERE t.id = u.tenant_id)
+  AND EXISTS (SELECT 1 FROM users p WHERE p.id = u.user_id)
+  AND ($4::boolean OR COALESCE((SELECT s.send FROM feature_use_settings s WHERE s.tenant_id = u.tenant_id), true))
+ON CONFLICT DO NOTHING
+`
+
+type AddFeatureActiveUsersParams struct {
+	TenantIds []int64       `json:"tenant_ids"`
+	Days      []pgtype.Date `json:"days"`
+	UserIds   []int64       `json:"user_ids"`
+	Shared    bool          `json:"shared"`
+}
+
+// Internal: the feature-use buffer's flush, the people with a counted call
+// per organization and UTC day. An organization or person deleted since the
+// call is skipped. A row is written only on a shared server (@shared) or
+// while its organization's setting is not off, so counts a pod buffered
+// against a stale setting never land after the switch went off.
+func (q *Queries) AddFeatureActiveUsers(ctx context.Context, arg AddFeatureActiveUsersParams) error {
+	_, err := q.db.Exec(ctx, addFeatureActiveUsers,
+		arg.TenantIds,
+		arg.Days,
+		arg.UserIds,
+		arg.Shared,
+	)
+	return err
+}
+
+const addFeatureUses = `-- name: AddFeatureUses :exec
+INSERT INTO feature_use_daily (tenant_id, day, feature, uses)
+SELECT u.tenant_id, u.day, u.feature, u.uses
+FROM (
+    SELECT unnest($1::bigint[]) AS tenant_id, unnest($2::date[]) AS day,
+           unnest($3::text[]) AS feature, unnest($4::bigint[]) AS uses
+) u
+WHERE EXISTS (SELECT 1 FROM tenants t WHERE t.id = u.tenant_id)
+  AND ($5::boolean OR COALESCE((SELECT s.send FROM feature_use_settings s WHERE s.tenant_id = u.tenant_id), true))
+ON CONFLICT (tenant_id, day, feature) DO UPDATE SET uses = feature_use_daily.uses + EXCLUDED.uses
+`
+
+type AddFeatureUsesParams struct {
+	TenantIds []int64       `json:"tenant_ids"`
+	Days      []pgtype.Date `json:"days"`
+	Features  []string      `json:"features"`
+	Uses      []int64       `json:"uses"`
+	Shared    bool          `json:"shared"`
+}
+
+// Internal: the feature-use buffer's flush, one row per (organization, UTC
+// day, feature), added to what the day holds. An organization deleted since
+// the call is skipped. A row is written only on a shared server (@shared) or
+// while its organization's setting is not off, so counts a pod buffered
+// against a stale setting never land after the switch went off.
+func (q *Queries) AddFeatureUses(ctx context.Context, arg AddFeatureUsesParams) error {
+	_, err := q.db.Exec(ctx, addFeatureUses,
+		arg.TenantIds,
+		arg.Days,
+		arg.Features,
+		arg.Uses,
+		arg.Shared,
+	)
+	return err
+}
+
 const addSpellcheckDictionaryWord = `-- name: AddSpellcheckDictionaryWord :one
 INSERT INTO spellcheck_dictionary (tenant_id, project_id, language, word, created_by)
 VALUES ($1, $2, $3, $4, $5)
@@ -852,6 +923,51 @@ WHERE jsa.id = $1
 func (q *Queries) CarryStepPredictions(ctx context.Context, assignmentID int64) error {
 	_, err := q.db.Exec(ctx, carryStepPredictions, assignmentID)
 	return err
+}
+
+const claimAIKeyLimitNotice = `-- name: ClaimAIKeyLimitNotice :many
+INSERT INTO ai_key_limit_notices (token_id, month, model, level, limit_value)
+VALUES ($1, $2::date, $3, $4, $5)
+ON CONFLICT DO NOTHING
+RETURNING token_id
+`
+
+type ClaimAIKeyLimitNoticeParams struct {
+	TokenID    int64       `json:"token_id"`
+	Month      pgtype.Date `json:"month"`
+	Model      string      `json:"model"`
+	Level      int16       `json:"level"`
+	LimitValue int64       `json:"limit_value"`
+}
+
+// Internal: aiusage.Limiter, after GetAIKeyLimitState found the key in its
+// organization. Takes the right to send one warning (” model: the key's one
+// limit): a row back means this caller sends it, none means it was sent
+// already.
+func (q *Queries) ClaimAIKeyLimitNotice(ctx context.Context, arg ClaimAIKeyLimitNoticeParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, claimAIKeyLimitNotice,
+		arg.TokenID,
+		arg.Month,
+		arg.Model,
+		arg.Level,
+		arg.LimitValue,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var token_id int64
+		if err := rows.Scan(&token_id); err != nil {
+			return nil, err
+		}
+		items = append(items, token_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const claimAttachBatchFile = `-- name: ClaimAttachBatchFile :one
@@ -4322,9 +4438,9 @@ func (q *Queries) CreateAttachBatchFile(ctx context.Context, arg CreateAttachBat
 }
 
 const createBellNotifications = `-- name: CreateBellNotifications :exec
-INSERT INTO notifications (tenant_id, user_id, event_type, subject, body_preview, reference_type, reference_id, emailed)
-SELECT $1, recipient, $2, $3, $4, $5, $6, false
-FROM unnest($7::bigint[]) AS recipient
+INSERT INTO notifications (tenant_id, user_id, event_type, subject, body_preview, reference_type, reference_id, link_path, emailed)
+SELECT $1, recipient, $2, $3, $4, $5, $6, $7::text, false
+FROM unnest($8::bigint[]) AS recipient
 `
 
 type CreateBellNotificationsParams struct {
@@ -4334,6 +4450,7 @@ type CreateBellNotificationsParams struct {
 	BodyPreview   string  `json:"body_preview"`
 	ReferenceType string  `json:"reference_type"`
 	ReferenceID   int64   `json:"reference_id"`
+	LinkPath      *string `json:"link_path"`
 	UserIds       []int64 `json:"user_ids"`
 }
 
@@ -4347,6 +4464,7 @@ func (q *Queries) CreateBellNotifications(ctx context.Context, arg CreateBellNot
 		arg.BodyPreview,
 		arg.ReferenceType,
 		arg.ReferenceID,
+		arg.LinkPath,
 		arg.UserIds,
 	)
 	return err
@@ -6864,6 +6982,24 @@ func (q *Queries) DeleteAIEngineRows(ctx context.Context, engineID int64) error 
 	return err
 }
 
+const deleteAIKeyModelLimits = `-- name: DeleteAIKeyModelLimits :exec
+DELETE FROM ai_key_model_limits
+WHERE token_id = $1 AND tenant_id = $2
+`
+
+type DeleteAIKeyModelLimitsParams struct {
+	TokenID  int64 `json:"token_id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// Clears a key's per-model limits, inside the transaction that saves its
+// limits again. A limit is a setting replaced as a whole, not an entity
+// someone deletes. The caller checks the key belongs to tenant_id.
+func (q *Queries) DeleteAIKeyModelLimits(ctx context.Context, arg DeleteAIKeyModelLimitsParams) error {
+	_, err := q.db.Exec(ctx, deleteAIKeyModelLimits, arg.TokenID, arg.TenantID)
+	return err
+}
+
 const deleteAIPrompt = `-- name: DeleteAIPrompt :exec
 DELETE FROM ai_prompts WHERE id = $1 AND tenant_id = $2
 `
@@ -7623,12 +7759,12 @@ func (q *Queries) DeleteTMEntry(ctx context.Context, arg DeleteTMEntryParams) (i
 }
 
 const deleteTMIndexOutboxWrittenBefore = `-- name: DeleteTMIndexOutboxWrittenBefore :execrows
-DELETE FROM tm_index_outbox WHERE seq IN (
+DELETE FROM tm_index_outbox WHERE seq = ANY(ARRAY(
     SELECT seq FROM tm_index_outbox
     WHERE written_at < $1::timestamptz
     LIMIT $2::int
     FOR UPDATE SKIP LOCKED
-)
+))
 `
 
 type DeleteTMIndexOutboxWrittenBeforeParams struct {
@@ -7638,7 +7774,9 @@ type DeleteTMIndexOutboxWrittenBeforeParams struct {
 
 // Internal: up to batch_limit rows written before a refresh that has since
 // run, so searchable. Rows another session is deleting are skipped, never
-// waited for.
+// waited for. ARRAY(...) picks the batch once; as IN (SELECT ...) Postgres may
+// pick it again for every row of the table, which takes seconds on a large
+// queue and deletes past the limit.
 func (q *Queries) DeleteTMIndexOutboxWrittenBefore(ctx context.Context, arg DeleteTMIndexOutboxWrittenBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteTMIndexOutboxWrittenBefore, arg.Before, arg.BatchLimit)
 	if err != nil {
@@ -7648,12 +7786,12 @@ func (q *Queries) DeleteTMIndexOutboxWrittenBefore(ctx context.Context, arg Dele
 }
 
 const deleteTMIndexOutboxWrittenBeforeForTMs = `-- name: DeleteTMIndexOutboxWrittenBeforeForTMs :execrows
-DELETE FROM tm_index_outbox WHERE seq IN (
+DELETE FROM tm_index_outbox WHERE seq = ANY(ARRAY(
     SELECT seq FROM tm_index_outbox
     WHERE tm_id = ANY($1::bigint[]) AND written_at < $2::timestamptz
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
-)
+))
 `
 
 type DeleteTMIndexOutboxWrittenBeforeForTMsParams struct {
@@ -7981,6 +8119,32 @@ func (q *Queries) DemoWorkspacePresent(ctx context.Context, arg DemoWorkspacePre
 	var present bool
 	err := row.Scan(&present)
 	return present, err
+}
+
+const detachDeletedProjectKeyUsageBatch = `-- name: DetachDeletedProjectKeyUsageBatch :execrows
+UPDATE ai_usage_events SET project_id = NULL, job_id = NULL
+WHERE id = ANY(ARRAY(
+    SELECT e.id FROM ai_usage_events e
+    JOIN projects p ON p.id = e.project_id AND p.deleted_at IS NOT NULL
+    WHERE e.project_id = $1::bigint AND e.token_id IS NOT NULL
+    LIMIT $2
+))
+`
+
+type DetachDeletedProjectKeyUsageBatchParams struct {
+	ProjectID int64 `json:"project_id"`
+	Lim       int32 `json:"lim"`
+}
+
+// Internal: projectdelete. Up to @lim AI usage events of a deleted project
+// that name a key lose their project and job and stay: a key's monthly token
+// total, which its limit reads, is what the provider billed.
+func (q *Queries) DetachDeletedProjectKeyUsageBatch(ctx context.Context, arg DetachDeletedProjectKeyUsageBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, detachDeletedProjectKeyUsageBatch, arg.ProjectID, arg.Lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const disableInactiveVendorMemberships = `-- name: DisableInactiveVendorMemberships :many
@@ -9487,6 +9651,64 @@ func (q *Queries) GetAIEngine(ctx context.Context, arg GetAIEngineParams) (AiEng
 		&i.Enabled,
 		&i.DeletedAt,
 	)
+	return i, err
+}
+
+const getAIKeyLimit = `-- name: GetAIKeyLimit :one
+SELECT tokens_limit
+FROM ai_key_limits
+WHERE token_id = $1 AND tenant_id = $2
+`
+
+type GetAIKeyLimitParams struct {
+	TokenID  int64 `json:"token_id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+func (q *Queries) GetAIKeyLimit(ctx context.Context, arg GetAIKeyLimitParams) (*int64, error) {
+	row := q.db.QueryRow(ctx, getAIKeyLimit, arg.TokenID, arg.TenantID)
+	var tokens_limit *int64
+	err := row.Scan(&tokens_limit)
+	return tokens_limit, err
+}
+
+const getAIKeyLimitState = `-- name: GetAIKeyLimitState :one
+SELECT l.tokens_limit,
+       COALESCE(u.tokens, 0)::bigint AS tokens
+FROM ai_key_limits l
+LEFT JOIN LATERAL (
+    SELECT sum(e.input_tokens + e.output_tokens) AS tokens
+    FROM ai_usage_events e
+    WHERE e.token_id = l.token_id AND e.tenant_id = l.tenant_id
+      AND e.created_at >= $1::timestamptz AND e.created_at < $2::timestamptz
+) u ON true
+WHERE l.token_id = $3 AND l.tenant_id = $4
+`
+
+type GetAIKeyLimitStateParams struct {
+	FromAt   pgtype.Timestamptz `json:"from_at"`
+	ToAt     pgtype.Timestamptz `json:"to_at"`
+	TokenID  int64              `json:"token_id"`
+	TenantID int64              `json:"tenant_id"`
+}
+
+type GetAIKeyLimitStateRow struct {
+	TokensLimit *int64 `json:"tokens_limit"`
+	Tokens      int64  `json:"tokens"`
+}
+
+// One key's limit and its input and output tokens together in
+// [from_at, to_at), for the check before each provider call. No row when the
+// key has no limit. Sums through the (token_id, created_at) index.
+func (q *Queries) GetAIKeyLimitState(ctx context.Context, arg GetAIKeyLimitStateParams) (GetAIKeyLimitStateRow, error) {
+	row := q.db.QueryRow(ctx, getAIKeyLimitState,
+		arg.FromAt,
+		arg.ToAt,
+		arg.TokenID,
+		arg.TenantID,
+	)
+	var i GetAIKeyLimitStateRow
+	err := row.Scan(&i.TokensLimit, &i.Tokens)
 	return i, err
 }
 
@@ -11850,9 +12072,8 @@ type GetJobsApproachingDeadlineRow struct {
 // works to it); the client's deadline reminds the vendor's managers
 // (ListVendorTasksDueSoon).
 //
-// Uses idx_jsa_deadline (migration 046). Dedup is still keyed on the JOB id
-// (reference_type='job'), so the existing idx_notifications_deadline_dedup
-// (migration 027) and the downstream notification shape are unchanged.
+// Uses idx_jsa_deadline. Dedup is keyed on the JOB id
+// (reference_type='job'), which idx_notifications_deadline_dedup covers.
 //
 // The demo organization (tenants.kind = 'demo') is skipped:
 // its assignees are synthetic users who get no email.
@@ -12179,7 +12400,7 @@ SELECT
     p.settings_profile_id AS settings_profile_id,
     p.deadline        AS project_deadline,
     -- A job's EFFECTIVE deadline is its active step's deadline:
-    -- jobs.deadline was dropped in migration 046 and there is deliberately NO
+    -- jobs has no deadline column, and there is deliberately NO
     -- project fallback. Selecting both separately keeps them from being
     -- conflated — an earlier version of this query exposed only the project
     -- deadline and the tool reported it as the job's, which is worse than
@@ -12408,7 +12629,7 @@ func (q *Queries) GetMTRouterAny(ctx context.Context, arg GetMTRouterAnyParams) 
 
 const getMemberProfile = `-- name: GetMemberProfile :one
 SELECT u.id, u.email, u.name, m.role, m.extra_roles, m.portal_human, m.joined_via, u.created_at, m.disabled_at, m.disabled_reason, m.previous_email,
-       m.work_status, m.on_hold_until, m.status_note
+       m.work_status, m.on_hold_until, m.status_note, (u.totp_enabled_at IS NOT NULL)::bool AS two_step_enabled
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 WHERE m.tenant_id = $1 AND m.user_id = $2 AND u.is_active = true
@@ -12434,6 +12655,7 @@ type GetMemberProfileRow struct {
 	WorkStatus     string             `json:"work_status"`
 	OnHoldUntil    pgtype.Timestamptz `json:"on_hold_until"`
 	StatusNote     *string            `json:"status_note"`
+	TwoStepEnabled bool               `json:"two_step_enabled"`
 }
 
 // One active member of the org, as the Members list shows them.
@@ -12455,6 +12677,7 @@ func (q *Queries) GetMemberProfile(ctx context.Context, arg GetMemberProfilePara
 		&i.WorkStatus,
 		&i.OnHoldUntil,
 		&i.StatusNote,
+		&i.TwoStepEnabled,
 	)
 	return i, err
 }
@@ -14147,7 +14370,7 @@ type GetStartedFactsRow struct {
 	Hidden              bool   `json:"hidden"`
 }
 
-// What the Get started card reads for one person in one organization: the
+// What the Start card reads for one person in one organization: the
 // assistant's key (its vendor), whether the organization added an
 // integration (an engine key, a content connection or an extension of its
 // own) or has a project that is not a draft, whether the person has a live
@@ -15563,8 +15786,9 @@ const getTenantProfile = `-- name: GetTenantProfile :one
 SELECT t.id, COALESCE(r.name, t.name)::text AS name, t.slug, t.test_of, COALESCE(r.status, t.status)::text AS status, t.kind AS tenant_kind, c.name AS client_org_name, c.status AS client_status,
        t.ai_mcp_allowed, t.ai_assistant_allowed, t.ai_edits_allowed, t.vendor_disabled_at, t.online_only,
        t.linguist_comments_allowed, m.disabled_at AS member_disabled_at,
-       a.state AS shared_state, a.reason AS shared_reason, a.access_ends_at AS shared_access_ends_at,
-       a.delete_at AS shared_delete_at
+       a.state AS shared_state, a.reason AS shared_reason, a.since AS shared_since, a.access_ends_at AS shared_access_ends_at,
+       a.delete_at AS shared_delete_at,
+       (a.tenant_id IS NOT NULL OR EXISTS (SELECT 1 FROM app_store_connection s WHERE s.plan <> 'own_content'))::boolean AS usage_counted
 FROM tenants t
 LEFT JOIN tenants c ON c.id = t.client_tenant_id
 LEFT JOIN tenants r ON r.id = t.test_of
@@ -15596,8 +15820,10 @@ type GetTenantProfileRow struct {
 	MemberDisabledAt        pgtype.Timestamptz `json:"member_disabled_at"`
 	SharedState             *string            `json:"shared_state"`
 	SharedReason            *string            `json:"shared_reason"`
+	SharedSince             pgtype.Timestamptz `json:"shared_since"`
 	SharedAccessEndsAt      pgtype.Timestamptz `json:"shared_access_ends_at"`
 	SharedDeleteAt          pgtype.Timestamptz `json:"shared_delete_at"`
+	UsageCounted            bool               `json:"usage_counted"`
 }
 
 // The selected org as /api/auth/me shows it. client_org_name and
@@ -15611,7 +15837,9 @@ type GetTenantProfileRow struct {
 // shared_*: on a server we host and share, the Store's newest answer for the
 // org (a vendor org's client's, a test organization's organization's), NULL
 // when it has none. A test organization (test_of) shows its organization's
-// name.
+// name. usage_counted: a Store plan counts the organization's usage, its own or
+// the server's; false with no plan, or on a server that needs no license
+// (own content).
 func (q *Queries) GetTenantProfile(ctx context.Context, arg GetTenantProfileParams) (GetTenantProfileRow, error) {
 	row := q.db.QueryRow(ctx, getTenantProfile, arg.UserID, arg.TenantID)
 	var i GetTenantProfileRow
@@ -15633,8 +15861,10 @@ func (q *Queries) GetTenantProfile(ctx context.Context, arg GetTenantProfilePara
 		&i.MemberDisabledAt,
 		&i.SharedState,
 		&i.SharedReason,
+		&i.SharedSince,
 		&i.SharedAccessEndsAt,
 		&i.SharedDeleteAt,
+		&i.UsageCounted,
 	)
 	return i, err
 }
@@ -16840,14 +17070,45 @@ func (q *Queries) InsertAIDeployment(ctx context.Context, arg InsertAIDeployment
 	return err
 }
 
+const insertAIKeyModelLimits = `-- name: InsertAIKeyModelLimits :exec
+INSERT INTO ai_key_model_limits (token_id, tenant_id, model, tokens_limit, updated_by)
+SELECT $1::bigint, $2::bigint, m.model, NULLIF(m.tokens_limit, 0), $3::bigint
+FROM (
+    SELECT unnest($4::text[])          AS model,
+           unnest($5::bigint[]) AS tokens_limit
+) m
+`
+
+type InsertAIKeyModelLimitsParams struct {
+	TokenID      int64    `json:"token_id"`
+	TenantID     int64    `json:"tenant_id"`
+	UpdatedBy    *int64   `json:"updated_by"`
+	Models       []string `json:"models"`
+	TokensLimits []int64  `json:"tokens_limits"`
+}
+
+// Sets the models a key may call, each with its limit (0 in tokens_limits is
+// none), after DeleteAIKeyModelLimits in the same transaction. The caller
+// checks the key belongs to tenant_id.
+func (q *Queries) InsertAIKeyModelLimits(ctx context.Context, arg InsertAIKeyModelLimitsParams) error {
+	_, err := q.db.Exec(ctx, insertAIKeyModelLimits,
+		arg.TokenID,
+		arg.TenantID,
+		arg.UpdatedBy,
+		arg.Models,
+		arg.TokensLimits,
+	)
+	return err
+}
+
 const insertAIUsageEvent = `-- name: InsertAIUsageEvent :exec
 INSERT INTO ai_usage_events (
     tenant_id, ai_engine_id, ai_engine_name, purpose, provider, model,
-    project_id, job_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+    project_id, job_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, token_id
 ) VALUES (
     $1, $2::bigint, $3, $4, $5, $6,
     $7::bigint, $8::bigint, $9, $10,
-    $11, $12
+    $11, $12, $13::bigint
 )
 `
 
@@ -16864,6 +17125,7 @@ type InsertAIUsageEventParams struct {
 	OutputTokens     int64  `json:"output_tokens"`
 	CacheReadTokens  int64  `json:"cache_read_tokens"`
 	CacheWriteTokens int64  `json:"cache_write_tokens"`
+	TokenID          *int64 `json:"token_id"`
 }
 
 // One provider call's token cost. ai_engine_name is copied
@@ -16883,6 +17145,7 @@ func (q *Queries) InsertAIUsageEvent(ctx context.Context, arg InsertAIUsageEvent
 		arg.OutputTokens,
 		arg.CacheReadTokens,
 		arg.CacheWriteTokens,
+		arg.TokenID,
 	)
 	return err
 }
@@ -16923,7 +17186,7 @@ type InsertAnalysisParams struct {
 	VendorTenantID   *int64  `json:"vendor_tenant_id"`
 }
 
-// queries.sql — saved analyses (migration 042). Two tables: `analyses`
+// queries.sql — saved analyses. Two tables: `analyses`
 // (the entity) and `job_analysis`
 // (per-(analysis, job, target_language) breakdown with 48 metric columns).
 //
@@ -16988,18 +17251,19 @@ func (q *Queries) InsertCMSDeliveriesForFile(ctx context.Context, arg InsertCMSD
 }
 
 const insertChatMessage = `-- name: InsertChatMessage :one
-INSERT INTO chat_messages (conversation_id, role, content, tool_calls, input_tokens, output_tokens)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, conversation_id, role, content, tool_calls, input_tokens, output_tokens, created_at
+INSERT INTO chat_messages (conversation_id, role, content, tool_calls, input_tokens, output_tokens, error)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, conversation_id, role, content, tool_calls, input_tokens, output_tokens, created_at, error
 `
 
 type InsertChatMessageParams struct {
-	ConversationID int64  `json:"conversation_id"`
-	Role           string `json:"role"`
-	Content        string `json:"content"`
-	ToolCalls      []byte `json:"tool_calls"`
-	InputTokens    int64  `json:"input_tokens"`
-	OutputTokens   int64  `json:"output_tokens"`
+	ConversationID int64   `json:"conversation_id"`
+	Role           string  `json:"role"`
+	Content        string  `json:"content"`
+	ToolCalls      []byte  `json:"tool_calls"`
+	InputTokens    int64   `json:"input_tokens"`
+	OutputTokens   int64   `json:"output_tokens"`
+	Error          *string `json:"error"`
 }
 
 // Caller must have verified conversation ownership via GetChatConversation:
@@ -17012,6 +17276,7 @@ func (q *Queries) InsertChatMessage(ctx context.Context, arg InsertChatMessagePa
 		arg.ToolCalls,
 		arg.InputTokens,
 		arg.OutputTokens,
+		arg.Error,
 	)
 	var i ChatMessage
 	err := row.Scan(
@@ -17023,6 +17288,7 @@ func (q *Queries) InsertChatMessage(ctx context.Context, arg InsertChatMessagePa
 		&i.InputTokens,
 		&i.OutputTokens,
 		&i.CreatedAt,
+		&i.Error,
 	)
 	return i, err
 }
@@ -17788,7 +18054,7 @@ type InsertTMHistoryParams struct {
 
 // Append a snapshot of the entry's fields BEFORE a change. Called in the
 // same transaction as UpdateTMEntry so the history row + the update either
-// both land or neither does. See migration 022 for the rationale.
+// both land or neither does.
 func (q *Queries) InsertTMHistory(ctx context.Context, arg InsertTMHistoryParams) error {
 	_, err := q.db.Exec(ctx, insertTMHistory,
 		arg.EntryID,
@@ -18718,6 +18984,190 @@ func (q *Queries) ListAIEnginesUsingToken(ctx context.Context, arg ListAIEngines
 	for rows.Next() {
 		var i ListAIEnginesUsingTokenRow
 		if err := rows.Scan(&i.ID, &i.Name, &i.Purpose); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAIKeyModelLimitUsage = `-- name: ListAIKeyModelLimitUsage :many
+SELECT ml.token_id, ml.model, ml.tokens_limit,
+       COALESCE(u.tokens, 0)::bigint AS tokens
+FROM ai_key_model_limits ml
+LEFT JOIN LATERAL (
+    SELECT sum(e.input_tokens + e.output_tokens) AS tokens
+    FROM ai_usage_events e
+    WHERE e.token_id = ml.token_id AND e.tenant_id = ml.tenant_id AND e.model = ml.model
+      AND e.created_at >= $1::timestamptz AND e.created_at < $2::timestamptz
+) u ON true
+WHERE ml.tenant_id = $3
+  AND ($4::bigint IS NULL OR ml.token_id = $4)
+ORDER BY ml.token_id, ml.model
+`
+
+type ListAIKeyModelLimitUsageParams struct {
+	FromAt   pgtype.Timestamptz `json:"from_at"`
+	ToAt     pgtype.Timestamptz `json:"to_at"`
+	TenantID int64              `json:"tenant_id"`
+	TokenID  *int64             `json:"token_id"`
+}
+
+type ListAIKeyModelLimitUsageRow struct {
+	TokenID     int64  `json:"token_id"`
+	Model       string `json:"model"`
+	TokensLimit *int64 `json:"tokens_limit"`
+	Tokens      int64  `json:"tokens"`
+}
+
+// The models an organization's keys may call, or one key's when token_id is
+// set, each with its limit (NULL is none) and its input and output tokens together in
+// [from_at, to_at): the limit chips, the Usage box and the check before each
+// provider call. Sums through the (token_id, created_at) index, which carries
+// the model.
+func (q *Queries) ListAIKeyModelLimitUsage(ctx context.Context, arg ListAIKeyModelLimitUsageParams) ([]ListAIKeyModelLimitUsageRow, error) {
+	rows, err := q.db.Query(ctx, listAIKeyModelLimitUsage,
+		arg.FromAt,
+		arg.ToAt,
+		arg.TenantID,
+		arg.TokenID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAIKeyModelLimitUsageRow{}
+	for rows.Next() {
+		var i ListAIKeyModelLimitUsageRow
+		if err := rows.Scan(
+			&i.TokenID,
+			&i.Model,
+			&i.TokensLimit,
+			&i.Tokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAIKeyUsage = `-- name: ListAIKeyUsage :many
+SELECT t.id AS token_id, v.provider,
+       l.tokens_limit,
+       COALESCE(u.input_tokens, 0)::bigint AS input_tokens,
+       COALESCE(u.output_tokens, 0)::bigint AS output_tokens
+FROM ai_vendor_tokens t
+JOIN ai_vendors v ON v.id = t.vendor_id
+LEFT JOIN ai_key_limits l ON l.token_id = t.id AND l.tenant_id = v.tenant_id
+LEFT JOIN LATERAL (
+    SELECT sum(e.input_tokens) AS input_tokens, sum(e.output_tokens) AS output_tokens
+    FROM ai_usage_events e
+    WHERE e.token_id = t.id AND e.tenant_id = v.tenant_id
+      AND e.created_at >= $1::timestamptz AND e.created_at < $2::timestamptz
+) u ON true
+WHERE v.tenant_id = $3
+ORDER BY t.id
+`
+
+type ListAIKeyUsageParams struct {
+	FromAt   pgtype.Timestamptz `json:"from_at"`
+	ToAt     pgtype.Timestamptz `json:"to_at"`
+	TenantID int64              `json:"tenant_id"`
+}
+
+type ListAIKeyUsageRow struct {
+	TokenID      int64  `json:"token_id"`
+	Provider     string `json:"provider"`
+	TokensLimit  *int64 `json:"tokens_limit"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+}
+
+// Every key of an organization with its limit and its tokens in
+// [from_at, to_at): the Integrations page's key rows.
+func (q *Queries) ListAIKeyUsage(ctx context.Context, arg ListAIKeyUsageParams) ([]ListAIKeyUsageRow, error) {
+	rows, err := q.db.Query(ctx, listAIKeyUsage, arg.FromAt, arg.ToAt, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAIKeyUsageRow{}
+	for rows.Next() {
+		var i ListAIKeyUsageRow
+		if err := rows.Scan(
+			&i.TokenID,
+			&i.Provider,
+			&i.TokensLimit,
+			&i.InputTokens,
+			&i.OutputTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAIKeyUsageByModel = `-- name: ListAIKeyUsageByModel :many
+SELECT e.model, e.purpose,
+       sum(e.input_tokens)::bigint AS input_tokens,
+       sum(e.output_tokens)::bigint AS output_tokens,
+       count(*)::bigint AS calls
+FROM ai_usage_events e
+WHERE e.token_id = $1::bigint AND e.tenant_id = $2
+  AND e.created_at >= $3::timestamptz AND e.created_at < $4::timestamptz
+GROUP BY e.model, e.purpose
+ORDER BY sum(e.input_tokens + e.output_tokens) DESC, e.model, e.purpose
+`
+
+type ListAIKeyUsageByModelParams struct {
+	TokenID  int64              `json:"token_id"`
+	TenantID int64              `json:"tenant_id"`
+	FromAt   pgtype.Timestamptz `json:"from_at"`
+	ToAt     pgtype.Timestamptz `json:"to_at"`
+}
+
+type ListAIKeyUsageByModelRow struct {
+	Model        string `json:"model"`
+	Purpose      string `json:"purpose"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	Calls        int64  `json:"calls"`
+}
+
+// One key's tokens in [from_at, to_at) per model and purpose, the most used
+// first.
+func (q *Queries) ListAIKeyUsageByModel(ctx context.Context, arg ListAIKeyUsageByModelParams) ([]ListAIKeyUsageByModelRow, error) {
+	rows, err := q.db.Query(ctx, listAIKeyUsageByModel,
+		arg.TokenID,
+		arg.TenantID,
+		arg.FromAt,
+		arg.ToAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAIKeyUsageByModelRow{}
+	for rows.Next() {
+		var i ListAIKeyUsageByModelRow
+		if err := rows.Scan(
+			&i.Model,
+			&i.Purpose,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.Calls,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -20257,7 +20707,7 @@ func (q *Queries) ListChatConversations(ctx context.Context, arg ListChatConvers
 }
 
 const listChatMessages = `-- name: ListChatMessages :many
-SELECT m.id, m.conversation_id, m.role, m.content, m.tool_calls, m.input_tokens, m.output_tokens, m.created_at FROM chat_messages m
+SELECT m.id, m.conversation_id, m.role, m.content, m.tool_calls, m.input_tokens, m.output_tokens, m.created_at, m.error FROM chat_messages m
 JOIN chat_conversations c ON c.id = m.conversation_id
 WHERE m.conversation_id = $1 AND c.tenant_id = $2 AND c.user_id = $3
 ORDER BY m.id
@@ -20287,6 +20737,7 @@ func (q *Queries) ListChatMessages(ctx context.Context, arg ListChatMessagesPara
 			&i.InputTokens,
 			&i.OutputTokens,
 			&i.CreatedAt,
+			&i.Error,
 		); err != nil {
 			return nil, err
 		}
@@ -26094,7 +26545,8 @@ func (q *Queries) ListMembersByTenant(ctx context.Context, arg ListMembersByTena
 
 const listMembersPage = `-- name: ListMembersPage :many
 SELECT u.id, u.email, u.name, m.role, m.extra_roles, m.portal_human, m.joined_via, u.created_at, m.disabled_at, m.disabled_reason, m.previous_email,
-       m.work_status, m.on_hold_until, m.status_note, count(*) OVER () AS total
+       m.work_status, m.on_hold_until, m.status_note, (u.totp_enabled_at IS NOT NULL)::bool AS two_step_enabled,
+       count(*) OVER () AS total
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 WHERE m.tenant_id = $1
@@ -26143,6 +26595,7 @@ type ListMembersPageRow struct {
 	WorkStatus     string             `json:"work_status"`
 	OnHoldUntil    pgtype.Timestamptz `json:"on_hold_until"`
 	StatusNote     *string            `json:"status_note"`
+	TwoStepEnabled bool               `json:"two_step_enabled"`
 	Total          int64              `json:"total"`
 }
 
@@ -26191,6 +26644,7 @@ func (q *Queries) ListMembersPage(ctx context.Context, arg ListMembersPageParams
 			&i.WorkStatus,
 			&i.OnHoldUntil,
 			&i.StatusNote,
+			&i.TwoStepEnabled,
 			&i.Total,
 		); err != nil {
 			return nil, err
@@ -31521,9 +31975,11 @@ func (q *Queries) ListTenantProjectIDsPage(ctx context.Context, arg ListTenantPr
 
 const listTenantsForPlatform = `-- name: ListTenantsForPlatform :many
 SELECT t.id AS tenant_id, t.name, t.slug, t.domain, t.status, t.kind, t.created_at,
-       u.email AS owner_email, u.name AS owner_name, c.name AS client_org_name
+       u.email AS owner_email, u.name AS owner_name, c.name AS client_org_name,
+       (t.status = 'pending' AND COALESCE(h.trial_waits, false))::bool AS trial_waiting
 FROM tenants t
 LEFT JOIN tenants c ON c.id = t.client_tenant_id
+LEFT JOIN hosted_papers_acceptances h ON h.tenant_id = t.id
 LEFT JOIN LATERAL (
     SELECT m.user_id FROM memberships m
     WHERE m.tenant_id = t.id AND m.role = 'owner'
@@ -31532,7 +31988,7 @@ LEFT JOIN LATERAL (
 ) owner ON true
 LEFT JOIN users u ON u.id = owner.user_id
 WHERE t.kind IN ('customer', 'vendor') AND t.status <> 'deleting' AND t.test_of IS NULL
-ORDER BY (t.status = 'pending') DESC, t.created_at DESC
+ORDER BY (t.status = 'pending' AND NOT COALESCE(h.trial_waits, false)) DESC, t.created_at DESC
 `
 
 type ListTenantsForPlatformRow struct {
@@ -31546,10 +32002,12 @@ type ListTenantsForPlatformRow struct {
 	OwnerEmail    *string            `json:"owner_email"`
 	OwnerName     *string            `json:"owner_name"`
 	ClientOrgName *string            `json:"client_org_name"`
+	TrialWaiting  bool               `json:"trial_waiting"`
 }
 
 // Operator org list: every organization with its status + owner,
-// pending first (they need action), then newest. LEFT JOIN owner so an org
+// pending first (they need action), then newest. trial_waiting: a new org whose
+// owner has not started its trial yet, which needs no action. LEFT JOIN owner so an org
 // without one still appears (owner_email/name are then NULL).
 // The demo organization is built and rebuilt by the server, not managed here.
 // A vendor org has no owner and lists with its client's name. A test
@@ -31574,6 +32032,7 @@ func (q *Queries) ListTenantsForPlatform(ctx context.Context) ([]ListTenantsForP
 			&i.OwnerEmail,
 			&i.OwnerName,
 			&i.ClientOrgName,
+			&i.TrialWaiting,
 		); err != nil {
 			return nil, err
 		}
@@ -34326,7 +34785,7 @@ type ListVendorTokensRow struct {
 
 // ── Vendor tokens (many API keys per vendor) ──
 // All tokens for a tenant's vendors, excluding the ciphertext (never surfaced).
-// key_last4 is a non-secret hint shown in the edit UI.
+// key_last4 is a non-secret hint: the last 4 characters of the key.
 func (q *Queries) ListVendorTokens(ctx context.Context, tenantID int64) ([]ListVendorTokensRow, error) {
 	rows, err := q.db.Query(ctx, listVendorTokens, tenantID)
 	if err != nil {
@@ -35893,8 +36352,8 @@ type LookupTMParams struct {
 //
 // Plain equality on SPLIT_PART rather than `col = $n OR SPLIT_PART(...)`: the
 // OR form can't use a btree index, and idx_tm_exact_match_base exists purely to
-// keep this lookup off a sequential scan (see migration 017 — unindexed exact
-// lookups took 6+ minutes on 12K segments). The OR was also redundant, since an
+// keep this lookup off a sequential scan (unindexed exact lookups take
+// minutes on 12K segments). The OR was also redundant, since an
 // exact match implies a base match.
 func (q *Queries) LookupTM(ctx context.Context, arg LookupTMParams) (TranslationMemory, error) {
 	row := q.db.QueryRow(ctx, lookupTM,
@@ -37396,7 +37855,7 @@ DELETE FROM ai_usage_events
 WHERE id = ANY(ARRAY(
     SELECT e.id FROM ai_usage_events e
     JOIN projects p ON p.id = e.project_id AND p.deleted_at IS NOT NULL
-    WHERE e.project_id = $1::bigint
+    WHERE e.project_id = $1::bigint AND e.token_id IS NULL
     LIMIT $2
 ))
 `
@@ -37406,7 +37865,8 @@ type PurgeDeletedProjectUsageBatchParams struct {
 	Lim       int32 `json:"lim"`
 }
 
-// Internal: projectdelete. Up to @lim AI usage events of a deleted project.
+// Internal: projectdelete. Up to @lim AI usage events of a deleted project
+// that name no key.
 func (q *Queries) PurgeDeletedProjectUsageBatch(ctx context.Context, arg PurgeDeletedProjectUsageBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeDeletedProjectUsageBatch, arg.ProjectID, arg.Lim)
 	if err != nil {
@@ -37937,6 +38397,32 @@ type RejectStepAssignmentParams struct {
 // writes a new one, and the note in between would be stale.
 func (q *Queries) RejectStepAssignment(ctx context.Context, arg RejectStepAssignmentParams) error {
 	_, err := q.db.Exec(ctx, rejectStepAssignment, arg.ID, arg.RejectionReason)
+	return err
+}
+
+const releaseAIKeyLimitNotice = `-- name: ReleaseAIKeyLimitNotice :exec
+DELETE FROM ai_key_limit_notices
+WHERE token_id = $1 AND month = $2::date AND model = $3 AND level = $4 AND limit_value = $5
+`
+
+type ReleaseAIKeyLimitNoticeParams struct {
+	TokenID    int64       `json:"token_id"`
+	Month      pgtype.Date `json:"month"`
+	Model      string      `json:"model"`
+	Level      int16       `json:"level"`
+	LimitValue int64       `json:"limit_value"`
+}
+
+// Internal: aiusage.Limiter. Gives back a claimed warning that could not be
+// sent, so a later call sends it.
+func (q *Queries) ReleaseAIKeyLimitNotice(ctx context.Context, arg ReleaseAIKeyLimitNoticeParams) error {
+	_, err := q.db.Exec(ctx, releaseAIKeyLimitNotice,
+		arg.TokenID,
+		arg.Month,
+		arg.Model,
+		arg.Level,
+		arg.LimitValue,
+	)
 	return err
 }
 
@@ -44931,6 +45417,35 @@ func (q *Queries) UpdateWorkflowName(ctx context.Context, arg UpdateWorkflowName
 		&i.SystemKey,
 	)
 	return i, err
+}
+
+const upsertAIKeyLimit = `-- name: UpsertAIKeyLimit :exec
+INSERT INTO ai_key_limits (token_id, tenant_id, tokens_limit, updated_by)
+VALUES ($1, $2, $3::bigint, $4::bigint)
+ON CONFLICT (token_id) DO UPDATE
+SET tokens_limit = EXCLUDED.tokens_limit,
+    updated_by = EXCLUDED.updated_by,
+    updated_at = now()
+WHERE ai_key_limits.tenant_id = EXCLUDED.tenant_id
+`
+
+type UpsertAIKeyLimitParams struct {
+	TokenID     int64  `json:"token_id"`
+	TenantID    int64  `json:"tenant_id"`
+	TokensLimit *int64 `json:"tokens_limit"`
+	UpdatedBy   *int64 `json:"updated_by"`
+}
+
+// Sets a key's limit; NULL is no limit. The caller checks the key belongs
+// to tenant_id.
+func (q *Queries) UpsertAIKeyLimit(ctx context.Context, arg UpsertAIKeyLimitParams) error {
+	_, err := q.db.Exec(ctx, upsertAIKeyLimit,
+		arg.TokenID,
+		arg.TenantID,
+		arg.TokensLimit,
+		arg.UpdatedBy,
+	)
+	return err
 }
 
 const upsertAIVendor = `-- name: UpsertAIVendor :one

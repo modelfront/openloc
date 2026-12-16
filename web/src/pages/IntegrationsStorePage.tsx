@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
-import { Store, Send, RefreshCw } from 'lucide-react'
+import { Store, Send, RefreshCw, Activity } from 'lucide-react'
 import {
-  getMe, getAppStoreStatus, getAppStoreReport, startAppStoreConnect, disconnectAppStore, syncAppStore,
-  type AppStoreStatus, type AppStoreUsage, type AppStoreReportOrganization,
+  getMe, getAppStoreStatus, getAppStoreReport, getAppStoreFeatureUse, startAppStoreConnect, disconnectAppStore, syncAppStore, setAppStoreFeatureUse,
+  type AppStoreStatus, type AppStoreFeatureUse, type AppStoreUsage, type AppStoreReportOrganization, type AppStoreFirstSteps,
 } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { storePlanLabel } from '@/lib/store-plan'
@@ -21,6 +21,7 @@ import { LoadFailed } from '@/components/layout/LoadFailed'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Chip, type ChipColor } from '@/components/ui/chip'
+import { Switch } from '@/components/ui/switch'
 import { DataTable } from '@/components/ui/data-table'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { AllowedIntegrationsCard } from '@/components/extensions/AllowedIntegrationsCard'
@@ -90,6 +91,7 @@ export default function IntegrationsStorePage() {
       <PageHeader title="OpenLoc Integration Store" subtitle="Where this organization's connectors and AI providers come from." />
       <div className="space-y-5">
         {me.is_instance_admin && <StoreConnection />}
+        {isAdminRole(me.role) && <FeatureUseCard />}
         {isAdminRole(me.role) && <AllowedIntegrationsCard canWrite />}
       </div>
     </PageContainer>
@@ -107,7 +109,7 @@ function StoreConnection() {
   })
 
   // Announce the outcome once, then drop it from the address. A connect
-  // started from Get started goes back to the Get started page for the next step.
+  // begun on Start goes back to the Start page for the next step.
   const result = params.get('result')
   useEffect(() => {
     if (!result) return
@@ -162,7 +164,7 @@ function StoreConnection() {
         onSync={() => sync.mutate()}
         onDisconnect={() => setConfirmDisconnect(true)}
       />
-      <ReportCard connected={data.connected} />
+      <ReportCard status={data} />
       <ConfirmDialog
         open={confirmDisconnect}
         onOpenChange={setConfirmDisconnect}
@@ -301,10 +303,123 @@ const ORGANIZATION_COLUMNS: ColumnDef<AppStoreReportOrganization>[] = [
   { id: 'users', header: 'Users', size: 130, meta: NUMBER_CELL, cell: ({ row }) => (row.original.total?.users ?? 0).toLocaleString() },
 ]
 
+// The report's feature names as the preview shows them, in its order.
+const FEATURE_LABELS: Record<string, string> = {
+  projects: 'Projects', files: 'Files', editor: 'Editor', tm: 'Translation memories', terms: 'Terminology',
+  mt: 'Machine translation', ai_steps: 'AI steps', qa: 'QA', workflows: 'Workflows', views: 'Views',
+  vendors: 'Vendors', portal: 'Portal', assistant: 'Assistant', dashboards: 'Dashboards',
+  integrations: 'Integrations', api: 'API', mcp: 'MCP',
+}
+const FEATURE_ORDER = Object.keys(FEATURE_LABELS)
+// A feature the preview does not know yet goes last.
+function featureRank(f: string) {
+  const i = FEATURE_ORDER.indexOf(f)
+  return i < 0 ? FEATURE_ORDER.length : i
+}
+
+/** An organization's feature use as one line: "Editor 5, MCP 2". */
+function featureUseLine(uses?: Record<string, number>): string {
+  const entries = Object.entries(uses ?? {}).sort(([a], [b]) => featureRank(a) - featureRank(b))
+  if (!entries.length) return '—'
+  return entries.map(([f, n]) => `${FEATURE_LABELS[f] ?? f} ${n.toLocaleString()}`).join(', ')
+}
+
+const FEATURE_USE_COLUMNS: ColumnDef<AppStoreReportOrganization>[] = [
+  { id: 'active_users', header: 'Active users', size: 130, meta: NUMBER_CELL, cell: ({ row }) => (row.original.active_users ?? 0).toLocaleString() },
+  { id: 'feature_uses', header: 'Calls per feature', cell: ({ row }) => featureUseLine(row.original.feature_uses) },
+]
+
+// Each step with how many the organization has in total: projects and files
+// from its usual numbers, the other three from its step counts.
+const FIRST_STEPS: { key: keyof AppStoreFirstSteps; label: string; total: (o: AppStoreReportOrganization) => number }[] = [
+  { key: 'project', label: 'Projects created', total: o => o.total?.projects ?? 0 },
+  { key: 'file', label: 'Files uploaded', total: o => o.total?.files ?? 0 },
+  { key: 'confirmed_segment', label: 'Segments confirmed', total: o => o.steps_total?.confirmed_segments ?? 0 },
+  { key: 'ai_key', label: 'AI keys added', total: o => o.steps_total?.ai_keys ?? 0 },
+  { key: 'invite', label: 'Invites sent', total: o => o.steps_total?.invites ?? 0 },
+]
+
+const FIRST_STEP_COLUMNS: ColumnDef<AppStoreReportOrganization>[] = [
+  ...FIRST_STEPS.map(({ key, label, total }): ColumnDef<AppStoreReportOrganization> => ({
+    id: key, header: label, size: 150,
+    cell: ({ row }) => {
+      const day = row.original.first_steps?.[key]
+      // A day with no time: UTC, so no zone moves it.
+      return day ? `${formatDate(day, { timeZone: 'UTC' })} · ${total(row.original).toLocaleString()}` : '—'
+    },
+  })),
+]
+
+/** Feature use and first steps of the organization signed in to, while the server counts them. */
+function FeatureUseTables({ organizations, day }: { organizations: AppStoreReportOrganization[]; day: string }) {
+  return (
+    <>
+      <div className="space-y-2">
+        <h4 className="text-sm font-medium">Feature use on {day}</h4>
+        <DataTable columns={FEATURE_USE_COLUMNS} data={organizations} rowTestId={o => `app-store-feature-use-${o.id}`} />
+      </div>
+      <div className="space-y-2">
+        <h4 className="text-sm font-medium">First steps</h4>
+        <p className="text-xs text-muted-foreground">The date each was first done, and how many times in total. Only dates and counts are sent.</p>
+        <DataTable columns={FIRST_STEP_COLUMNS} data={organizations} rowTestId={o => `app-store-first-steps-${o.id}`} />
+      </div>
+    </>
+  )
+}
+
+/** The organization's own feature use setting: owner/admin only, so a member of another role never asks for it.
+ *  Only the switch changes it, and the switch invalidates it, so the card and the report share one read. */
+function useFeatureUse(enabled: boolean) {
+  return useQuery({ queryKey: queryKeys.appStore.featureUse, queryFn: getAppStoreFeatureUse, enabled, staleTime: Infinity })
+}
+
+/** The organization's own feature use switch, for its owner or admin, on a server the Store does not share; a shared one always sends feature use.
+ *  The cached setting follows the click at once, so the report tables it hides go with it; a failed save puts it back. */
+function FeatureUseCard() {
+  const queryClient = useQueryClient()
+  const { data, error, refetch } = useFeatureUse(true)
+  const setCached = (send: boolean) =>
+    queryClient.setQueryData<AppStoreFeatureUse>(queryKeys.appStore.featureUse, old => old && { ...old, send })
+  const mutation = useMutationWithToast({
+    mutationFn: setAppStoreFeatureUse,
+    successMessage: (_, send) => send ? 'This organization sends feature use.' : 'This organization no longer sends feature use.',
+    errorMessage: 'Could not change feature use',
+    invalidateKeys: [queryKeys.appStore.featureUse, queryKeys.appStore.status, queryKeys.appStore.report],
+    onError: (_, send) => setCached(!send),
+  })
+  if (data?.shared || (!data && !error)) return null
+  const toggle = (send: boolean) => {
+    setCached(send)
+    mutation.mutate(send)
+  }
+  return (
+    <SettingsCard title="Feature use" icon={<Activity />} data-testid="app-store-feature-use">
+      {!data ? <LoadFailed what="feature use setting" error={error} onRetry={() => refetch()} /> : (
+        <label className="flex cursor-pointer items-start gap-3">
+          <Switch
+            checked={data.send}
+            onCheckedChange={toggle}
+            loading={mutation.isPending}
+            aria-label="Send feature use"
+            data-testid="app-store-feature-use-switch"
+          />
+          <span>
+            <span className="block text-sm font-medium">Send feature use</span>
+            <span className="block text-xs text-muted-foreground">
+              Counts of how this organization uses OpenLoc. No names, emails or content.
+            </span>
+          </span>
+        </label>
+      )}
+    </SettingsCard>
+  )
+}
+
 const REPORT_CONTENT = 'exactly this: numbers and organization names. Never user email addresses or their domains, never file names, never translation content.'
 
 /** What the daily report carries. It has a query of its own: the counts run over big tables. */
-function ReportCard({ connected }: { connected: boolean }) {
+function ReportCard({ status }: { status: AppStoreStatus }) {
+  const connected = status.connected
   const { data: report, isLoading, error, refetch } = useQuery({
     queryKey: queryKeys.appStore.report,
     queryFn: getAppStoreReport,
@@ -315,8 +430,15 @@ function ReportCard({ connected }: { connected: boolean }) {
     title,
     rows: rows.map(({ key, label }) => ({ key, label, total: report?.total[key] ?? 0, lastDay: report?.last_day[key] ?? 0 })),
   })), [report])
+  const { data: me } = useQuery({ queryKey: queryKeys.me.all, queryFn: getMe })
+  // Read only by an owner or admin; for anyone else the report alone decides.
+  const { data: featureUse } = useFeatureUse(isAdminRole(me?.role))
   const organizations = report?.organizations ?? []
   const more = (report?.organization_count ?? 0) - organizations.length
+  // Feature use is each organization's own: the tables show only the one signed in to,
+  // and only when the report carries its feature use (it sends it).
+  const own = organizations.filter(o => me?.tenant_id !== undefined && o.id === String(me.tenant_id)
+    && (o.feature_uses !== undefined || o.first_steps !== undefined || o.active_users !== undefined))
   return (
     <SettingsCard
       title="What this server sends"
@@ -348,6 +470,7 @@ function ReportCard({ connected }: { connected: boolean }) {
           {organizations.length > 0 && (
             <DataTable columns={ORGANIZATION_COLUMNS} data={organizations} rowTestId={o => `app-store-organization-${o.id}`} />
           )}
+          {featureUse?.send !== false && own.length > 0 && <FeatureUseTables organizations={own} day={day} />}
           {more > 0 && (
             <p className="text-sm text-muted-foreground" data-testid="app-store-more-organizations">
               {more === 1 ? '1 more organization.' : `${more.toLocaleString()} more organizations.`}

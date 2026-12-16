@@ -25,7 +25,7 @@ const flushTimeout = 10 * time.Second
 // whatever the span's children already claimed, and only SelfMS may be summed.
 //
 // Field tags are load-bearing: they're the object keys merge_stage_timings()
-// reads in migration 086, so renaming one silently stops the merge from
+// reads, so renaming one silently stops the merge from
 // finding the old value.
 type Stage struct {
 	N       int64             `json:"n"`

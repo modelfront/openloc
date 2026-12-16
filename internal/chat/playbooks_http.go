@@ -77,7 +77,12 @@ func (h *Handler) SetTracker(t *tracker.Service) {
 	h.tracker = t
 }
 
-// issueReports reports whether the server takes issue reports now.
+// issueReports reports whether the caller can send an issue report now: the
+// server takes reports, and the session is not an operator's view of an
+// organization, which sends none.
 func (h *Handler) issueReports(ctx context.Context) bool {
+	if c, ok := auth.ClaimsFromContext(ctx); ok && c.Impersonated {
+		return false
+	}
 	return h.tracker.Configured() && h.tracker.Enabled(ctx)
 }

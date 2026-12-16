@@ -17,13 +17,16 @@ import (
 // dependencies for MT (run by a handler) and QE+APE (run by the worker).
 //
 // A bad secrets key leaves the AI provider unwired.
-func (s *Service) ConfigureAI(secretsKey string, engines ai.Engines, models ai.ModelInfo) (*secrets.Encryptor, error) {
+func (s *Service) ConfigureAI(secretsKey string, engines ai.Engines, models ai.ModelInfo, keyLimits *aiusage.Limiter) (*secrets.Encryptor, error) {
 	enc, err := secrets.NewEncryptor(secretsKey)
 	if err != nil {
 		return nil, err
 	}
 
-	llm := ai.NewEngineClient(engines, models).WithUsageRecorder(aiusage.NewStore(s.queries))
+	s.keyLimits = keyLimits
+	llm := ai.NewEngineClient(engines, models).
+		WithUsageRecorder(aiusage.NewStore(s.queries).WithLimiter(s.keyLimits)).
+		WithKeyLimits(s.keyLimits)
 	s.SetAIProvider(llm, llm, enc)
 	return enc, nil
 }

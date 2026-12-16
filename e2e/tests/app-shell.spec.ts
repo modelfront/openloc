@@ -64,7 +64,7 @@ test.describe("App shell", () => {
 // edge, over the nav rail too, in the app and in a customer's portal.
 //
 // The answers are faked: a real test organization would move the shared seed
-// user, and a real open Get started step depends on what other specs set up.
+// user, and a real open step on Start depends on what other specs set up.
 
 /** /me as a test organization: the test-organization banner shows. */
 async function asTestOrg(page: Page) {
@@ -77,7 +77,7 @@ async function asTestOrg(page: Page) {
   });
 }
 
-/** Get started with a step left, not hidden: the Get started strip shows. */
+/** Start with a step left, not hidden: the Start strip shows. */
 async function withGetStartedLeft(page: Page) {
   await page.route("**/api/get-started", (route) => route.fulfill({
     json: {
@@ -101,13 +101,17 @@ async function expectFullWidth(page: Page, testId: string) {
 }
 
 test.describe("Banners", () => {
-  test("the test-organization banner and the Get started strip span the app's window", async ({ page }) => {
-    await asTestOrg(page);
+  test("the Start strip spans the app's window", async ({ page }) => {
     await withGetStartedLeft(page);
     await page.goto("/projects");
-    await expect(page.getByTestId("session-banner").filter({ hasText: "Test organization of" })).toBeVisible();
-    await expectFullWidth(page, "session-banner");
     await expectFullWidth(page, "get-started-strip");
+  });
+
+  test("the test-organization banner spans the app's window", async ({ page }) => {
+    await asTestOrg(page);
+    await page.goto("/projects");
+    await expect(page.getByTestId("session-banner").filter({ hasText: "completely separate from prod" })).toBeVisible();
+    await expectFullWidth(page, "session-banner");
   });
 
   test("the test-organization banner spans a customer's portal", async ({ browser }) => {
@@ -115,7 +119,7 @@ test.describe("Banners", () => {
     await asTestOrg(customer);
     await customer.goto("/portal");
     await expect(customer.getByTestId("portal-shell")).toBeVisible();
-    await expect(customer.getByTestId("session-banner").filter({ hasText: "Test organization of" })).toBeVisible();
+    await expect(customer.getByTestId("session-banner").filter({ hasText: "completely separate from prod" })).toBeVisible();
     await expectFullWidth(customer, "session-banner");
   });
 });

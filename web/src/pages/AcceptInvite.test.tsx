@@ -61,7 +61,7 @@ describe('AcceptInvite', () => {
   it('sends an existing account to the sign-in form for another account', async () => {
     lookupInvite.mockResolvedValue({ ...MEMBER_INVITE, user_exists: true } satisfies InviteLookup)
     renderPage()
-    expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?switch=1')
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/signin?switch=1')
   })
 
   it('joins at once when already signed in with the invited address', async () => {
@@ -86,7 +86,7 @@ describe('AcceptInvite', () => {
     renderPage()
     const note = await screen.findByTestId('invite-other-account')
     expect(note).toHaveTextContent("You're signed in as other@example.com. This invitation is for new@example.com.")
-    expect(screen.getByRole('link', { name: 'Sign in as new@example.com' })).toHaveAttribute('href', '/login?switch=1')
+    expect(screen.getByRole('link', { name: 'Sign in as new@example.com' })).toHaveAttribute('href', '/signin?switch=1')
     expect(joinInvite).not.toHaveBeenCalled()
   })
 

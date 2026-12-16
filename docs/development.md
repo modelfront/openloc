@@ -16,7 +16,9 @@ How to run OpenLoc from source on your own machine. For the project's rules and 
 # Start dependencies (Postgres, Redis, Elasticsearch, SeaweedFS, LanguageTool, parser sidecar)
 make dev
 
-# Run database migrations
+# Run database migrations. If it says "this database is from an older version",
+# run `make reset` instead: it deletes your local data and starts fresh. To keep
+# the data, check out v0.3.0, run `make migrate-up` there, then come back.
 make migrate-up
 
 # Seed demo data
@@ -106,6 +108,6 @@ the same values, and the self-hosting stack sets its own.
 | `GOOGLE_CLIENT_SECRET` | — | Google OAuth client secret |
 | `BASE_URL` | `http://localhost:9000` | Base URL for OAuth callbacks |
 | `DEV_AUTO_LOGIN` | `false` | Enable one-click dev login (dev only) |
-| `HOSTING_REGION` | empty | On the servers we host, the region code of this one, such as `eu`: the sign-in page says **You are on the EU instance**. 2 to 12 lower-case letters, digits or hyphens; anything else stops the start. Empty shows nothing |
-| `HOSTING_OTHER_INSTANCES` | empty | The other hosted instances the sign-in page links to (**Go to the US instance**), as `code=url`, comma-separated, such as `us=https://app.example.com`. Shown only with `HOSTING_REGION` set; a bad entry stops the start |
+| `HOSTING_REGION` | empty | On the servers we host, the region code of this one, such as `eu`: the sign-in and create organization pages say **You're on EU hosting**. 2 to 12 lower-case letters, digits or hyphens; anything else stops the start. Empty shows nothing |
+| `HOSTING_OTHER_INSTANCES` | empty | The other hosted instances those pages link to (**Switch to US**), as `code=url`, comma-separated, such as `us=https://app.example.com`. Shown only with `HOSTING_REGION` set; a bad entry stops the start |
 | `DEMO_ORG` | `true` unless `ENV=production` | Keep the shared, read-only demo organization: built or refreshed in the background at server start, refreshed daily (independent of `RUN_SCHEDULER`), and built by `make seed` |

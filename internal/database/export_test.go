@@ -7,3 +7,6 @@ var MigrateFS = migrate
 // MigrateConfig exposes migrateConfig, so a test can dial the migrate
 // connections itself and cut them the way a killed pod does.
 var MigrateConfig = migrateConfig
+
+// SquashedVersions exposes the versions the squashed migration replaces.
+var SquashedVersions = squashedVersions

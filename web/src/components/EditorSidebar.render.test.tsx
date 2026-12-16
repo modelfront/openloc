@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PanelInsert } from '../lib/panel-insert'
 import EditorSidebar from './EditorSidebar'
 import { expectTooltip } from '@/test/tooltip'
+import { clickTarget } from '@/lib/action-trail'
 import type { TMMatch, TermLookupResult } from '../api'
 import type { QaFinding } from '../lib/qa-findings'
 
@@ -381,6 +382,7 @@ describe('References section', () => {
     expect(section).toHaveTextContent('{Dry}')
     expect(section).toHaveTextContent('untranslated')
     expect(section).toHaveTextContent('#128')
+    expect(clickTarget(screen.getByText('Feucht'))).toBe('a reference')
   })
 
   it('clicking an entry fires onJumpToReference with that entry\'s key', () => {

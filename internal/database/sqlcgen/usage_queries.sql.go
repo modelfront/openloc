@@ -436,7 +436,7 @@ WITH touched AS (
            bool_or(h.ai_engine_id IS NOT NULL) AS ai
     FROM tenants tn
     JOIN translation_history h ON h.tenant_id = tn.id
-     AND h.created_at >= $1::timestamptz AND h.created_at < $2::timestamptz
+     AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
     WHERE tn.kind = 'customer'
     GROUP BY h.tenant_id, day, h.translation_id
 ), worked AS (
@@ -485,47 +485,70 @@ WITH touched AS (
            sum(words) FILTER (WHERE first_confirm AND rn_confirm = 1 AND band = 'no_match') AS new_human_words,
            sum(words) FILTER (WHERE handled) AS processed_words,
            sum(words) FILTER (WHERE mt) AS mt_words,
-           sum(words) FILTER (WHERE ai) AS ai_words
+           sum(words) FILTER (WHERE ai) AS ai_words,
+           count(*) FILTER (WHERE first_confirm) AS segments_confirmed
     FROM ranked
     GROUP BY tenant_id, day
     UNION ALL
     SELECT p.tenant_id, (p.created_at AT TIME ZONE 'UTC')::date AS day,
            0, 0, 0, sum(p.words), 0, sum(p.words),
            sum(p.words) FILTER (WHERE p.engine = 'mt'),
-           sum(p.words) FILTER (WHERE p.engine = 'ai')
+           sum(p.words) FILTER (WHERE p.engine = 'ai'),
+           0
     FROM tenants tn
     JOIN portal_text_usage p ON p.tenant_id = tn.id
-     AND p.created_at >= $1::timestamptz AND p.created_at < $2::timestamptz
+     AND p.created_at >= $2::timestamptz AND p.created_at < $3::timestamptz
     WHERE tn.kind = 'customer'
     GROUP BY p.tenant_id, day
 ), stored AS (
-    SELECT tn.id AS tenant_id, tn.test_of IS NOT NULL AS test, COALESCE(sum(f.size_bytes), 0)::bigint AS storage_bytes
+    SELECT tn.id AS tenant_id, tn.test_of IS NOT NULL AS test, COALESCE(sum(f.size_bytes), 0)::bigint AS storage_bytes,
+           COALESCE(fs.send, true) AS send, fs.changed_at
     FROM tenants tn
+    LEFT JOIN feature_use_settings fs ON fs.tenant_id = tn.id
     LEFT JOIN projects pr ON pr.tenant_id = tn.id AND pr.deleted_at IS NULL
     LEFT JOIN files f ON f.project_id = pr.id
     WHERE tn.kind = 'customer'
-    GROUP BY tn.id, tn.test_of
+    GROUP BY tn.id, tn.test_of, fs.send, fs.changed_at
 ), days AS (
     SELECT (d AT TIME ZONE 'UTC')::date AS day
-    FROM generate_series($1::timestamptz, $2::timestamptz, '1 day'::interval) AS d
-    WHERE d < $2::timestamptz
+    FROM generate_series($2::timestamptz, $3::timestamptz, '1 day'::interval) AS d
+    WHERE d < $3::timestamptz
+), steps AS (
+    SELECT d.day, st.tenant_id,
+           $4::boolean OR (st.send AND (st.changed_at IS NULL OR st.changed_at < (d.day::timestamp AT TIME ZONE 'UTC'))) AS on
+    FROM days d
+    CROSS JOIN stored st
 )
 INSERT INTO app_store_usage_daily (day, tenant_id, words_exact, words_fuzzy, words_repetitions, words_no_match,
-                                   new_human_words, processed_words, mt_words, ai_words, storage_bytes, test)
+                                   new_human_words, processed_words, mt_words, ai_words, segments_confirmed,
+                                   ai_keys_added, invites_sent, storage_bytes, test)
 SELECT d.day, st.tenant_id,
        COALESCE(sum(c.words_exact), 0), COALESCE(sum(c.words_fuzzy), 0), COALESCE(sum(c.words_repetitions), 0),
        COALESCE(sum(c.words_no_match), 0), COALESCE(sum(c.new_human_words), 0), COALESCE(sum(c.processed_words), 0),
-       COALESCE(sum(c.mt_words), 0), COALESCE(sum(c.ai_words), 0), st.storage_bytes, st.test
+       COALESCE(sum(c.mt_words), 0), COALESCE(sum(c.ai_words), 0),
+       CASE WHEN sp.on THEN COALESCE(sum(c.segments_confirmed), 0) ELSE 0 END,
+       CASE WHEN sp.on THEN (SELECT count(*) FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id
+        WHERE v.tenant_id = st.tenant_id AND v.provider = ANY($1::text[])
+          AND t.created_at >= (d.day::timestamp AT TIME ZONE 'UTC')
+          AND t.created_at < ((d.day + 1)::timestamp AT TIME ZONE 'UTC')) ELSE 0 END,
+       CASE WHEN sp.on THEN (SELECT count(*) FROM invites i
+        WHERE i.tenant_id = st.tenant_id
+          AND i.created_at >= (d.day::timestamp AT TIME ZONE 'UTC')
+          AND i.created_at < ((d.day + 1)::timestamp AT TIME ZONE 'UTC')) ELSE 0 END,
+       st.storage_bytes, st.test
 FROM days d
 CROSS JOIN stored st
+JOIN steps sp ON sp.day = d.day AND sp.tenant_id = st.tenant_id
 LEFT JOIN counted c ON c.day = d.day AND c.tenant_id = st.tenant_id
-GROUP BY d.day, st.tenant_id, st.storage_bytes, st.test
+GROUP BY d.day, st.tenant_id, st.storage_bytes, st.test, sp.on
 ON CONFLICT (day, tenant_id) DO NOTHING
 `
 
 type RecordAppStoreUsageParams struct {
-	FromAt pgtype.Timestamptz `json:"from_at"`
-	ToAt   pgtype.Timestamptz `json:"to_at"`
+	Providers []string           `json:"providers"`
+	FromAt    pgtype.Timestamptz `json:"from_at"`
+	ToAt      pgtype.Timestamptz `json:"to_at"`
+	Shared    bool               `json:"shared"`
 }
 
 // Internal: the Store report and the Usage page — words per
@@ -539,11 +562,22 @@ type RecordAppStoreUsageParams struct {
 // a person confirms for the first time that day (not the assistant, not a step
 // hand-off), repetitions left out. MT and AI words count every translation an
 // engine touched that day. Portal texts are no-match and processed words.
+// Confirmed segments count every translation a person confirms for the first
+// time that day, repetitions included. AI keys added are the keys of a
+// language model provider (@providers) created that day, invites sent the
+// invites created that day. Those three stay 0, unless the Store shares the
+// server (@shared), for an organization whose feature use setting is off or
+// changed on that day or later: counting starts with the next full UTC day.
 // Every organization gets a row for every day, with its storage as it is now:
 // the bytes of the files of its live projects. A test organization's rows
 // are marked test. A day already recorded is never changed.
 func (q *Queries) RecordAppStoreUsage(ctx context.Context, arg RecordAppStoreUsageParams) error {
-	_, err := q.db.Exec(ctx, recordAppStoreUsage, arg.FromAt, arg.ToAt)
+	_, err := q.db.Exec(ctx, recordAppStoreUsage,
+		arg.Providers,
+		arg.FromAt,
+		arg.ToAt,
+		arg.Shared,
+	)
 	return err
 }
 

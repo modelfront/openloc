@@ -17,7 +17,7 @@ function useInAudience(): boolean | undefined {
 }
 
 /**
- * The Get started guide for the signed-in person. Asked only of owners,
+ * The Start guide for the signed-in person. Asked only of owners,
  * admins and project managers of their own organization: the server refuses
  * everyone else, and a vendor organization, the demo and an operator's view
  * get no guide.

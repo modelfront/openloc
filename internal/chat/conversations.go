@@ -71,13 +71,18 @@ type messageView struct {
 	Role           string          `json:"role"`
 	Content        string          `json:"content"`
 	ToolCalls      json.RawMessage `json:"tool_calls"`
-	CreatedAt      string          `json:"created_at"`
+	// Error is what the user read when this answer failed; absent on an answer.
+	Error     string `json:"error,omitempty"`
+	CreatedAt string `json:"created_at"`
 }
 
 func toMessageView(m db.ChatMessage) messageView {
 	v := messageView{ID: m.ID, ConversationID: m.ConversationID, Role: m.Role, Content: m.Content}
 	if len(m.ToolCalls) > 0 {
 		v.ToolCalls = json.RawMessage(m.ToolCalls)
+	}
+	if m.Error != nil {
+		v.Error = *m.Error
 	}
 	if m.CreatedAt.Valid {
 		v.CreatedAt = m.CreatedAt.Time.UTC().Format(time.RFC3339)

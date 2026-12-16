@@ -15,13 +15,14 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
 	"openloc/internal/logging"
+	"openloc/internal/ptr"
 	"openloc/internal/storeterms"
 	"openloc/pkg/storeapi"
 )
 
 // A server we host and share: the Store keeps a trial and a plan per
-// organization. A new organization asks for its trial (SignUpOrganization);
-// each report's answer brings every organization's state (saveOrganizations)
+// organization. A new organization's owner or admin asks for its trial
+// (StartSignupTrial); each report's answer brings every organization's state (saveOrganizations)
 // and the trials staff gave that wait for an owner or admin to start them
 // (StartWaitingTrial).
 // An expired, revoked or refused one is read-only (the tenant gate), its admins hear
@@ -37,7 +38,7 @@ func (s *Service) HostedPapers(ctx context.Context) (papers []storeapi.Paper, sh
 	if err != nil {
 		return nil, false, err
 	}
-	if !s.isHosted(a) || (a.conn != nil && !a.conn.Shared) {
+	if !s.isShared(a) {
 		return nil, false, nil
 	}
 	if a.conn == nil || a.conn.Papers == nil {
@@ -53,6 +54,20 @@ func (s *Service) HostedPapers(ctx context.Context) (papers []storeapi.Paper, sh
 func (s *Service) Shared(ctx context.Context) (bool, error) {
 	_, shared, err := s.HostedPapers(ctx)
 	return shared, err
+}
+
+// SharedNow is Shared from the state StoreGate keeps, without reading the
+// papers: cheap enough for every request. A server that can never be shared
+// reads nothing.
+func (s *Service) SharedNow(ctx context.Context) (bool, error) {
+	if !s.MayShare() {
+		return false, nil
+	}
+	a, err := s.gateAccess(ctx, time.Now())
+	if err != nil {
+		return false, err
+	}
+	return s.isShared(a), nil
 }
 
 // MayShare reports whether the Store can ever share this server: one we
@@ -78,9 +93,59 @@ func (s *Service) signupPapers(ctx context.Context, now time.Time) ([]storeapi.P
 	return nil, storeterms.ErrPapersNotLoaded
 }
 
-// AcceptPapers records the creator's tick on q (storeterms.AcceptPapers).
-func (s *Service) AcceptPapers(ctx context.Context, q db.Querier, tenantID, userID int64, list []storeapi.Paper, shown []storeapi.AcceptedPaper) ([]storeapi.AcceptedPaper, error) {
-	return storeterms.AcceptPapers(ctx, q, tenantID, userID, list, shown)
+// AcceptPapers records the creator's tick on q (storeterms.AcceptPapers) and
+// that the trial waits for StartSignupTrial.
+func (s *Service) AcceptPapers(ctx context.Context, q db.Querier, tenantID, userID int64, list []storeapi.Paper, shown []storeapi.AcceptedPaper) error {
+	if _, err := storeterms.AcceptPapers(ctx, q, tenantID, userID, list, shown); err != nil {
+		return err
+	}
+	if err := q.SetSignupTrialWaits(ctx, db.SetSignupTrialWaitsParams{TenantID: tenantID, Waits: true}); err != nil {
+		return fmt.Errorf("record the waiting trial: %w", err)
+	}
+	return nil
+}
+
+// StartSignupTrial asks the Store for the trial of a new organization that
+// waits for it, with the creator's tick, and approves the organization when
+// the trial runs. Once the Store answered, the trial no longer waits: a
+// refused organization waits for approval. On an error the trial still
+// waits, and asking again is safe: the Store answers the same organization
+// the same. It goes on when the person leaves the page: the trial may already
+// run in the Store. When the Store's answer is saved but the approval fails,
+// RetrySignups approves the organization.
+func (s *Service) StartSignupTrial(ctx context.Context, tenantID int64) (auth.TrialOutcome, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startSignupTrialTimeout)
+	defer cancel()
+	waits, err := s.q.SignupTrialWaits(ctx, tenantID)
+	if err != nil {
+		return auth.TrialOutcome{}, fmt.Errorf("read the waiting trial: %w", err)
+	}
+	if !waits {
+		return auth.TrialOutcome{}, auth.ErrNoTrialWaits
+	}
+	tenant, err := s.q.GetTenant(ctx, tenantID)
+	if err != nil {
+		return auth.TrialOutcome{}, fmt.Errorf("read the organization: %w", err)
+	}
+	papers, err := s.tickOf(ctx, tenantID)
+	if err != nil {
+		return auth.TrialOutcome{}, err
+	}
+	call, cancelCall := context.WithTimeout(ctx, waitingTrialTimeout)
+	defer cancelCall()
+	out, err := s.SignUpOrganization(call, tenantID, ptr.Deref(tenant.Domain), tenant.Name, papers)
+	if err != nil {
+		return auth.TrialOutcome{}, err
+	}
+	if out.Started {
+		if _, err := s.q.ApproveWaitingSharedTenant(ctx, tenantID); err != nil {
+			return auth.TrialOutcome{}, fmt.Errorf("approve the organization: %w", err)
+		}
+	}
+	if err := s.q.SetSignupTrialWaits(ctx, db.SetSignupTrialWaitsParams{TenantID: tenantID, Waits: false}); err != nil {
+		return auth.TrialOutcome{}, fmt.Errorf("end the waiting trial: %w", err)
+	}
+	return out, nil
 }
 
 // SignUpOrganization asks the Store for the trial of a new organization
@@ -88,7 +153,8 @@ func (s *Service) AcceptPapers(ctx context.Context, q db.Querier, tenantID, user
 // Store shares asks for. Without the tick, or on a server the Store does not
 // share, it starts nothing and refuses nothing: the organization waits for
 // approval as usual. A refusal (a used trial, a blocked company, a personal
-// email domain) keeps it waiting with the Store's message.
+// email domain) keeps it waiting with the Store's message. ctx bounds the
+// Store call; the answer is saved also when ctx ends right after it.
 func (s *Service) SignUpOrganization(ctx context.Context, tenantID int64, emailDomain, company string, papers []storeapi.AcceptedPaper) (auth.TrialOutcome, error) {
 	if len(papers) == 0 {
 		return auth.TrialOutcome{}, nil
@@ -100,6 +166,8 @@ func (s *Service) SignUpOrganization(ctx context.Context, tenantID int64, emailD
 	org, err := s.client.Signup(ctx, storeapi.SignupRequest{InstanceID: c.id, Secret: c.secret,
 		Organization: strconv.FormatInt(tenantID, 10), EmailDomain: cutText(emailDomain, storeapi.MaxReportText), Company: cutText(company, storeapi.MaxReportText),
 		TermsAccepted: true, Papers: papers})
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveAnswerTimeout)
+	defer cancel()
 	var se *StoreError
 	switch {
 	case errors.As(err, &se) && se.Code == storeapi.ErrNotShared:
@@ -110,22 +178,26 @@ func (s *Service) SignUpOrganization(ctx context.Context, tenantID int64, emailD
 			logging.Warn(ctx, se, "Store refused a sign-up as invalid", "app-store-signup-invalid", logging.TenantID(tenantID))
 		}
 		refused := storeapi.OrganizationAccess{Access: storeapi.Access{State: auth.SharedStateTrialRefused, Reason: se.Message}}
-		if err := s.saveOrganization(ctx, tenantID, refused); err != nil {
+		if err := s.saveOrganization(save, tenantID, refused); err != nil {
 			return auth.TrialOutcome{}, err
 		}
 		return auth.TrialOutcome{Refusal: se.Message}, nil
 	case err != nil:
 		return auth.TrialOutcome{}, err
 	}
-	if err := s.saveOrganization(ctx, tenantID, org); err != nil {
+	if err := s.saveOrganization(save, tenantID, org); err != nil {
 		return auth.TrialOutcome{}, err
 	}
 	return auth.TrialOutcome{Started: usableState(org.Access.State)}, nil
 }
 
-// waitingTrialTimeout bounds the Store call that starts a waiting trial: an
-// owner or admin waits for it on a page.
+// waitingTrialTimeout bounds the Store call that starts a trial: an owner or
+// admin waits for it on a page.
 const waitingTrialTimeout = 5 * time.Second
+
+const saveAnswerTimeout = 5 * time.Second
+
+const startSignupTrialTimeout = waitingTrialTimeout + 2*saveAnswerTimeout
 
 // StartWaitingTrial starts the trial staff gave tenantID in the Store, once
 // the organization accepted the Store Terms. It does nothing when no trial

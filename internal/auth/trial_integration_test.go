@@ -58,6 +58,47 @@ func TestIntegrationMe_TrialDaysLeft(t *testing.T) {
 	}
 }
 
+// /api/auth/me says how long the whole trial is, from the start and the end
+// the Store sent: a trial made longer is not a 14-day one, however few days
+// are left.
+func TestIntegrationMe_TrialLength(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := apptest.NewTestRouter(pool)
+	org := testutil.SeedTenant(t, q, "Trial Org")
+	owner := testutil.SeedUserWithRole(t, q, org.ID, "owner@trial.test", "pass", "owner")
+	testutil.Exec(t, pool, `INSERT INTO shared_org_access (tenant_id, state) VALUES ($1, 'trial')`, org.ID)
+
+	day := 24 * time.Hour
+	now := time.Now()
+	at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+	for _, c := range []struct {
+		name, state string
+		since, end  *time.Time
+		want        string
+	}{
+		{"a usual trial", "trial", at(-5 * day), at(9 * day), "14"},
+		{"a trial made longer, with few days left", "trial", at(-20 * day), at(10 * day), "30"},
+		{"a trial with no start", "trial", nil, at(9 * day), ""},
+		{"a bought organization", "active", at(-5 * day), at(9 * day), ""},
+	} {
+		testutil.Exec(t, pool, `UPDATE shared_org_access SET state = $2, since = $3, access_ends_at = $4 WHERE tenant_id = $1`, org.ID, c.state, c.since, c.end)
+		rec := testutil.DoRequest(t, router, "GET", "/api/auth/me", nil, owner.ID, org.ID)
+		testutil.AssertStatus(t, rec, http.StatusOK)
+		var body struct {
+			Data struct {
+				SharedAccess struct {
+					TrialDays json.RawMessage `json:"trial_days"`
+				} `json:"shared_access"`
+			} `json:"data"`
+		}
+		testutil.DecodeJSON(t, rec, &body)
+		if got := string(body.Data.SharedAccess.TrialDays); got != c.want {
+			t.Errorf("%s: trial_days = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // An organization whose trial or license access has ended is read-only on its
 // end date, before the Store's next answer says so, and /api/auth/me says it
 // ended instead of counting a last day.

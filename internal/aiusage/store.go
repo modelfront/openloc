@@ -14,9 +14,20 @@ import (
 // a small write next to the call itself, and a queue that drops under load
 // would make every total quietly wrong. A failure is logged and swallowed: the
 // translation is the work, this is the receipt.
-type Store struct{ q db.Querier }
+type Store struct {
+	q db.Querier
+	// limits, when set, hears every recorded call so its cached month
+	// totals stay current between reads.
+	limits *Limiter
+}
 
 func NewStore(q db.Querier) *Store { return &Store{q: q} }
+
+// WithLimiter tells l about every recorded call. Returns s.
+func (s *Store) WithLimiter(l *Limiter) *Store {
+	s.limits = l
+	return s
+}
 
 func (s *Store) Record(ctx context.Context, provider, model string, u Usage) {
 	if u.Empty() {
@@ -43,7 +54,12 @@ func (s *Store) Record(ctx context.Context, provider, model string, u Usage) {
 
 		CacheReadTokens:  u.CacheReadTokens,
 		CacheWriteTokens: u.CacheWriteTokens,
+		TokenID:          ptr.NilIfZero(m.TokenID),
 	}); err != nil {
 		logging.Error(ctx, err, "recording AI usage failed", "ai-usage-insert-failed")
+		return
+	}
+	if s.limits != nil {
+		s.limits.added(m.TokenID, model, u)
 	}
 }

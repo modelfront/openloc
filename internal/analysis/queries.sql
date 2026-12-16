@@ -1,4 +1,4 @@
--- queries.sql — saved analyses (migration 042). Two tables: `analyses`
+-- queries.sql — saved analyses. Two tables: `analyses`
 -- (the entity) and `job_analysis`
 -- (per-(analysis, job, target_language) breakdown with 48 metric columns).
 --

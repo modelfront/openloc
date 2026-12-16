@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
@@ -104,7 +105,11 @@ func (a *anthropicLLM) buildAnthropicParams(req Request) anthropic.MessageNewPar
 func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(string)) (*Turn, error) {
 	params := a.buildAnthropicParams(req)
 
-	stream := a.client.Messages.NewStreaming(ctx, params)
+	var opts []option.RequestOption
+	if req.NoRetry {
+		opts = append(opts, option.WithMaxRetries(0))
+	}
+	stream := a.client.Messages.NewStreaming(ctx, params, opts...)
 	acc := anthropic.Message{}
 	if a.onUsage != nil {
 		defer func() { a.onUsage(inputTokens(acc.Usage), acc.Usage.OutputTokens) }()
@@ -229,6 +234,10 @@ func classifyAnthropicErr(err error) error {
 	if !errors.As(err, &apierr) {
 		return &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrUnreachable, Detail: err.Error()}
 	}
+	status := apierr.StatusCode
+	if status == http.StatusOK {
+		status = 0 // sent inside the stream: the HTTP status says nothing
+	}
 	kind := ai.ProviderErrProvider
 	switch {
 	case apierr.StatusCode == 401 || apierr.StatusCode == 403:
@@ -240,7 +249,7 @@ func classifyAnthropicErr(err error) error {
 	}
 	return &ai.ProviderError{
 		Provider: ai.ProviderClaude,
-		Status:   apierr.StatusCode,
+		Status:   status,
 		Kind:     kind,
 		Detail:   apierr.Error(),
 	}
