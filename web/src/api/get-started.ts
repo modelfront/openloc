@@ -30,6 +30,8 @@ export interface GetStartedStatus {
   translation_provider?: string
   /** The vendor rejected that key. */
   translation_key_rejected?: boolean
+  /** AI translation adds a Hybrid step that checks and fixes the translation with AI; without it, people translate and review. */
+  ai_review: boolean
   /** An owner or admin skipped the key for translation. */
   translation_skipped?: boolean
   /** Projects still translate on the trial AI credit, although the organization has that key. */

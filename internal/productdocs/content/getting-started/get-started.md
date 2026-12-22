@@ -40,7 +40,7 @@ Under the title, owners and admins read **Setup guide for owners and admins**. *
 
 The project depends on whether AI can translate:
 
-- **With a key for translation, or the credit when you have no such key** — AI translates each file on upload. Then one Hybrid step checks the translation and fixes it with AI (QE + APE), and a person finishes it. For an owner or admin, the message asks the assistant to create the template **<your name> · AI translation** with its engines, routers and workflow first, then the project. Project managers cannot create AI engines, so OpenLoc makes the template **AI translation** for them when they click the button; from then on, every message uses that template. You can use the template for other projects and change it like any other.
+- **With a key for translation, or the credit when you have no such key** — AI translates each file on upload. Then one Hybrid step checks the translation and fixes it with AI (QE + APE), and a person finishes it. On a server without that AI review step, people translate and review what AI translated, and the step says so. For an owner or admin, the message asks the assistant to create the template **<your name> · AI translation** with the parts it needs first, then the project. Project managers cannot create AI engines, so OpenLoc makes the template **AI translation** for them when they click the button; from then on, every message uses that template. You can use the template for other projects and change it like any other.
 - **Without** — the **Default** workflow: people translate, then review. The step tells you how to get AI translation.
 
 While the assistant is off, the step has **New project** instead, which opens the [New project](/docs/getting-started/first-project) page.

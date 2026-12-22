@@ -13,6 +13,7 @@ import (
 	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"openloc/internal/aiengine"
+	"openloc/internal/aiprompt"
 	"openloc/internal/aisetup"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/extension"
@@ -76,6 +77,7 @@ func deploy(t *testing.T, q db.Querier, connectionID int64, name, base string) {
 // model of that key's own connection; and the organization's own language
 // model counts as a key.
 func TestIntegrationEnsure_PicksTheKey(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	const azure = "https://acme.openai.azure.com/openai"
 	for _, tc := range []struct {
 		name string
@@ -156,6 +158,7 @@ func TestIntegrationSources_OwnLanguageModel(t *testing.T) {
 // model, also while the vendor lists no model or rejected the key. A setup that
 // runs is answered without asking the vendor.
 func TestIntegrationOwnKeyRulesTheCreditOut(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -191,6 +194,7 @@ func TestIntegrationOwnKeyRulesTheCreditOut(t *testing.T) {
 // its deployment) does not count as running, and moves to another key only when
 // a person asks for it again: the sweep leaves it.
 func TestIntegrationStoppedSetupWaitsForAPerson(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	openai := func(t *testing.T, q db.Querier, tenantID int64) {
 		testutil.SeedAIVendorToken(t, q, tenantID, "openai", "Engines", "enc")
 	}
@@ -255,6 +259,7 @@ func TestIntegrationStoppedSetupWaitsForAPerson(t *testing.T) {
 // An organization whose own prompts took the built-in names gets copies of the
 // built-in ones, and its own stay as they are.
 func TestIntegrationEnsure_PromptNamesTaken(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -298,6 +303,7 @@ func create(t *testing.T, router chi.Router, owner db.User, org db.Tenant, metho
 // an Azure key does it once its deployments are saved. An assistant key and
 // another organization's key do not.
 func TestIntegrationSavedKeyTakesOverFromTheCredit(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	credit := testutil.TestTrialCredit(t, q)
@@ -334,6 +340,7 @@ func TestIntegrationSavedKeyTakesOverFromTheCredit(t *testing.T) {
 // sweep, and one organization's silent vendor does not hold up another's. The
 // gauge counts the organizations that still wait, not the one without a key.
 func TestIntegrationSweepRepeatsTheTakeover(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()

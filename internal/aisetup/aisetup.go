@@ -16,6 +16,7 @@ import (
 	"openloc/internal/aiengine"
 	"openloc/internal/aiprompt"
 	"openloc/internal/airouter"
+	"openloc/internal/auth"
 	"openloc/internal/chat"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
@@ -40,6 +41,11 @@ const (
 	MTPrompt     = "Default"
 	ReviewPrompt = "Default QE+APE"
 )
+
+// Reviews: this build has ReviewPrompt, so the setup adds a Hybrid step that
+// checks and fixes the translation with AI. The public code has no reviewing
+// prompt: there the setup runs the organization's default workflow.
+func Reviews() bool { return aiprompt.HasDefault(ReviewPrompt) }
 
 // ErrNoAI: the organization has no key it can translate with, and no credit.
 var ErrNoAI = errors.New("no AI to translate with")
@@ -291,8 +297,8 @@ func runEnginesOn(ctx context.Context, q db.Querier, tenantID int64, src Source,
 	return nil
 }
 
-// create makes the engines, the routers, the one-step workflow and the
-// template, on the caller's transaction.
+// create makes the engines, the routers, the workflow and the template, on
+// the caller's transaction.
 func (s *Service) create(ctx context.Context, tx pgx.Tx, q db.Querier, tenantID int64, src Source, model string) (db.Template, error) {
 	if err := aiprompt.EnsureDefaultPrompts(ctx, q, tenantID); err != nil {
 		return db.Template{}, fmt.Errorf("ensure default prompts: %w", err)
@@ -319,11 +325,6 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, q db.Querier, tenantID 
 	if err != nil {
 		return db.Template{}, err
 	}
-	reviewEngine, err := engine(ReviewName, aiengine.PurposeQEAPE, ReviewPrompt)
-	if err != nil {
-		return db.Template{}, err
-	}
-
 	mtRouters, err := q.ListMTRouters(ctx, tenantID)
 	if err != nil {
 		return db.Template{}, fmt.Errorf("list MT routers: %w", err)
@@ -335,42 +336,23 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, q db.Querier, tenantID 
 	if err != nil {
 		return db.Template{}, fmt.Errorf("create MT router: %w", err)
 	}
-	aiRouters, err := q.ListAIRouters(ctx, tenantID)
-	if err != nil {
-		return db.Template{}, fmt.Errorf("list AI routers: %w", err)
-	}
-	aiRouter, _, err := airouter.Create(ctx, q, tenantID, airouter.Input{
-		Name:            freeName(ReviewName, aiRouters, func(r db.AiRouter) string { return r.Name }),
-		DefaultEngineID: &reviewEngine,
-	})
-	if err != nil {
-		return db.Template{}, fmt.Errorf("create AI router: %w", err)
-	}
-	steps, err := q.ListStepDefinitions(ctx, tenantID)
-	if err != nil {
-		return db.Template{}, fmt.Errorf("list steps: %w", err)
-	}
-	step, err := stepdef.Create(ctx, q, tenantID, stepdef.Input{
-		Name:     freeName(ReviewName, steps, func(d db.ListStepDefinitionsRow) string { return d.Name }),
-		StepType: stepdef.TypeHybrid, AIRouterID: &aiRouter.ID,
-	})
-	if err != nil {
+	var reviewEngine *int64
+	var workflowID int64
+	if Reviews() {
+		id, err := engine(ReviewName, aiengine.PurposeQEAPE, ReviewPrompt)
+		if err != nil {
+			return db.Template{}, err
+		}
+		reviewEngine = &id
+		if workflowID, err = reviewWorkflow(ctx, q, tenantID, id); err != nil {
+			return db.Template{}, err
+		}
+	} else if workflowID, err = defaultWorkflow(ctx, q, tenantID); err != nil {
 		return db.Template{}, err
-	}
-	workflows, err := q.ListWorkflows(ctx, tenantID)
-	if err != nil {
-		return db.Template{}, fmt.Errorf("list workflows: %w", err)
-	}
-	wf, err := workflowlib.Create(ctx, q, tenantID, workflowlib.Input{
-		Name:  freeName(Name, workflows, func(w db.Workflow) string { return w.Name }),
-		Steps: []workflowlib.StepInput{{StepDefinitionID: step.ID}},
-	})
-	if err != nil {
-		return db.Template{}, fmt.Errorf("create workflow: %w", err)
 	}
 	tmpl, _, err := template.Create(ctx, q, tx, tenantID, template.CreateInput{
 		Name: Name, MtOnUpload: ptr.To(true),
-		Setup: settings.Setup{MTRouterID: &mtRouter.ID, WorkflowID: &wf.ID},
+		Setup: settings.Setup{MTRouterID: &mtRouter.ID, WorkflowID: &workflowID},
 	})
 	if err != nil {
 		return db.Template{}, fmt.Errorf("create template: %w", err)
@@ -381,6 +363,58 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, q db.Querier, tenantID 
 		return db.Template{}, fmt.Errorf("remember the AI setup: %w", err)
 	}
 	return tmpl, nil
+}
+
+// reviewWorkflow makes the AI router to the review engine, a Hybrid step on it
+// and a workflow of that one step.
+func reviewWorkflow(ctx context.Context, q db.Querier, tenantID, reviewEngine int64) (int64, error) {
+	aiRouters, err := q.ListAIRouters(ctx, tenantID)
+	if err != nil {
+		return 0, fmt.Errorf("list AI routers: %w", err)
+	}
+	aiRouter, _, err := airouter.Create(ctx, q, tenantID, airouter.Input{
+		Name:            freeName(ReviewName, aiRouters, func(r db.AiRouter) string { return r.Name }),
+		DefaultEngineID: &reviewEngine,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("create AI router: %w", err)
+	}
+	steps, err := q.ListStepDefinitions(ctx, tenantID)
+	if err != nil {
+		return 0, fmt.Errorf("list steps: %w", err)
+	}
+	step, err := stepdef.Create(ctx, q, tenantID, stepdef.Input{
+		Name:     freeName(ReviewName, steps, func(d db.ListStepDefinitionsRow) string { return d.Name }),
+		StepType: stepdef.TypeHybrid, AIRouterID: &aiRouter.ID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	workflows, err := q.ListWorkflows(ctx, tenantID)
+	if err != nil {
+		return 0, fmt.Errorf("list workflows: %w", err)
+	}
+	wf, err := workflowlib.Create(ctx, q, tenantID, workflowlib.Input{
+		Name:  freeName(Name, workflows, func(w db.Workflow) string { return w.Name }),
+		Steps: []workflowlib.StepInput{{StepDefinitionID: step.ID}},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("create workflow: %w", err)
+	}
+	return wf.ID, nil
+}
+
+// defaultWorkflow is the organization's default workflow, made again when it
+// was renamed or deleted.
+func defaultWorkflow(ctx context.Context, q db.Querier, tenantID int64) (int64, error) {
+	if err := auth.EnsureDefaultWorkflow(ctx, q, tenantID); err != nil {
+		return 0, err
+	}
+	wf, err := q.GetWorkflowByName(ctx, db.GetWorkflowByNameParams{TenantID: tenantID, Name: auth.DefaultWorkflowName})
+	if err != nil {
+		return 0, fmt.Errorf("get the default workflow: %w", err)
+	}
+	return wf.ID, nil
 }
 
 // builtInPrompt is the organization's built-in prompt of that name. An

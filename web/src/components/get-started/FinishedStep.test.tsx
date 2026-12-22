@@ -28,7 +28,7 @@ function Where() {
 
 function renderCard(steps: GetStartedStep[], over: Partial<GetStartedStatus> = {}) {
   getGetStarted.mockResolvedValue({
-    audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: true, translation_provider: 'openai', has_project: true, steps, ...over,
+    audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: true, translation_provider: 'openai', ai_review: true, has_project: true, steps, ...over,
   } satisfies GetStartedStatus)
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

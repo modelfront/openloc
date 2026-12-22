@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"openloc/internal/aiengine"
+	"openloc/internal/aiprompt"
 	"openloc/internal/aisetup"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
@@ -58,6 +59,7 @@ func wantRows(t *testing.T, q db.Querier, tenantID int64, who, want string) {
 // QE+APE engine. Asking again, also at once, makes no second one, and names a
 // person already took are left alone.
 func TestIntegrationEnsure(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -134,6 +136,7 @@ func TestIntegrationEnsure(t *testing.T) {
 // organization's own takes them over, also after the credit ended, and a key
 // for the assistant does not. Another organization's engines stay.
 func TestIntegrationKeyTakesOverFromTheCredit(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -193,6 +196,7 @@ func TestIntegrationKeyTakesOverFromTheCredit(t *testing.T) {
 // that lost its key is refused without a new one: the credit is never a way
 // around the key.
 func TestIntegrationEditKeepsTheCredit(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()

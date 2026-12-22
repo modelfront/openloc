@@ -32,7 +32,7 @@ ON CONFLICT (tenant_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id;
 UPDATE get_started_org
 SET ai_template_id = @template_id::bigint,
     ai_mt_engine_id = @mt_engine_id::bigint,
-    ai_review_engine_id = @review_engine_id::bigint
+    ai_review_engine_id = sqlc.narg(review_engine_id)::bigint
 WHERE tenant_id = @tenant_id;
 
 -- name: ListTranslationKeys :many

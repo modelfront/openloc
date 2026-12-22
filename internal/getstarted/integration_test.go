@@ -43,6 +43,7 @@ type card struct {
 	TrialAICreditTranslationCents int64  `json:"trial_ai_credit_translation_cents"`
 	HasProject                    bool   `json:"has_project"`
 	TranslationReady              bool   `json:"translation_ready"`
+	AIReview                      bool   `json:"ai_review"`
 
 	TranslationProvider                string `json:"translation_provider"`
 	TranslationKeyRejected             bool   `json:"translation_key_rejected"`

@@ -9317,7 +9317,7 @@ export interface SendBackVendorTasksRow {
 export interface SetAISetupParams {
   template_id: number /* int64 */;
   mt_engine_id: number /* int64 */;
-  review_engine_id: number /* int64 */;
+  review_engine_id?: number /* int64 */;
   tenant_id: number /* int64 */;
 }
 export interface SetAnalysisJobIDsParams {

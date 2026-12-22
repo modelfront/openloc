@@ -63,7 +63,15 @@ func (h *Handler) HandleFirstProject(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, FirstProject{Prompt: prompt})
 }
 
-const aiProject = "AI translates each file, then one Hybrid step checks and fixes the translation with AI (QE + APE) before a person finishes it"
+// aiProject says what a project made with AI translation does with a file:
+// with a reviewing prompt in this build (aisetup.Reviews), a Hybrid step
+// checks the translation with AI; without one, people translate and review.
+func aiProject() string {
+	if aisetup.Reviews() {
+		return "AI translates each file, then one Hybrid step checks and fixes the translation with AI (QE + APE) before a person finishes it"
+	}
+	return "AI translates each file, then people translate and review it (Translation → Review)"
+}
 
 // prefix goes in front of the names of the parts the message creates, so one
 // person's parts are told apart from another person's. The person names the
@@ -105,14 +113,22 @@ func (h *Handler) aiProjectPrompt(ctx context.Context, tenantID int64, who strin
 			return "", err
 		}
 		if !made {
-			return fromScratchPrompt(who, src, model), nil
+			var wf *db.Workflow
+			if !aisetup.Reviews() {
+				d, err := h.defaultWorkflow(ctx, tenantID)
+				if err != nil {
+					return "", err
+				}
+				wf = &d
+			}
+			return fromScratchPrompt(who, src, model, wf), nil
 		}
 	}
 	tmpl, err := h.setup.Ensure(ctx, tenantID)
 	if err != nil {
 		return "", err
 	}
-	return projectPrompt(aiProject, fmt.Sprintf("template_id %d (the template %q). Do not pass workflow_id", tmpl.ID, tmpl.Name)), nil
+	return projectPrompt(aiProject(), fmt.Sprintf("template_id %d (the template %q). Do not pass workflow_id", tmpl.ID, tmpl.Name)), nil
 }
 
 // defaultWorkflow is the workflow every organization starts with, made again
@@ -155,8 +171,10 @@ const (
 // later projects can start from it too. Each name begins with who, so one
 // person's parts stay apart from another's. A part of the same name is used
 // again, so a second try after a failure, or for another project, makes no
-// copies; an engine of that name on another key is pointed at this one.
-func fromScratchPrompt(who string, src aisetup.Source, model string) string {
+// copies; an engine of that name on another key is pointed at this one. With
+// wf (a build without a reviewing prompt) the template takes that workflow,
+// and no review engine, AI router, step or workflow is made.
+func fromScratchPrompt(who string, src aisetup.Source, model string, wf *db.Workflow) string {
 	runsOn := fmt.Sprintf("token_id %d and model %q", src.TokenID, model)
 	// openloc_update_ai_engine takes a key and a model, not the credit.
 	repoint := " When an engine of that name runs on another key or model, point it at " + runsOn + " with openloc_update_ai_engine."
@@ -164,20 +182,34 @@ func fromScratchPrompt(who string, src aisetup.Source, model string) string {
 		runsOn = "on_trial_credit true, with no key and no model"
 		repoint = ""
 	}
+	name, review := who+aisetup.Name, who+aisetup.ReviewName
+	look := "openloc_list_ai_prompts, openloc_list_ai_engines, openloc_list_mt_routers, openloc_list_ai_routers, openloc_list_step_definitions, openloc_list_workflows and openloc_list_templates"
+	parts := []string{
+		fmt.Sprintf("The engine that translates: openloc_create_ai_engine with name %q, purpose mt, %s, and the built-in prompt %q.", name, runsOn, aisetup.MTPrompt),
+	}
+	tmpl := fmt.Sprintf("openloc_create_template with name %q, that workflow, that MT router and mt_on_upload true.", name)
+	if wf == nil {
+		parts = append(parts,
+			fmt.Sprintf("The engine that checks and fixes: openloc_create_ai_engine with name %q, purpose qe_ape, %s, and the built-in prompt %q.", review, runsOn, aisetup.ReviewPrompt),
+			fmt.Sprintf("openloc_create_mt_router with name %q and the first engine as default_ai_engine_id.", name),
+			fmt.Sprintf("openloc_create_ai_router with name %q and the second engine as default_ai_engine_id.", review),
+			fmt.Sprintf("openloc_create_step_definition with name %q, step_type hybrid and that AI router.", review),
+			fmt.Sprintf("openloc_create_workflow with name %q and only that step.", name),
+		)
+	} else {
+		look = "openloc_list_ai_prompts, openloc_list_ai_engines, openloc_list_mt_routers and openloc_list_templates"
+		parts = append(parts, fmt.Sprintf("openloc_create_mt_router with name %q and that engine as default_ai_engine_id.", name))
+		tmpl = fmt.Sprintf("openloc_create_template with name %q, workflow_id %d (the workflow %q), that MT router and mt_on_upload true.", name, wf.ID, wf.Name)
+	}
+	parts = append(parts, tmpl)
 	return fmt.Sprintf(`Create a translation project for me, and everything it needs, from scratch. In it, %[1]s.
 
 1. %[2]s Ask nothing else: the choices are below.
-2. Look at what is there with openloc_list_ai_prompts, openloc_list_ai_engines, openloc_list_mt_routers, openloc_list_ai_routers, openloc_list_step_definitions, openloc_list_workflows and openloc_list_templates. When a part below is there with the same name, use it and do not create it again.%[9]s
+2. Look at what is there with %[3]s. When a part below is there with the same name, use it and do not create it again.%[4]s
 3. Create these parts one after the other, each with the ids you got before:
-   - The engine that translates: openloc_create_ai_engine with name %[3]q, purpose mt, %[5]s, and the built-in prompt %[6]q.
-   - The engine that checks and fixes: openloc_create_ai_engine with name %[4]q, purpose qe_ape, %[5]s, and the built-in prompt %[7]q.
-   - openloc_create_mt_router with name %[3]q and the first engine as default_ai_engine_id.
-   - openloc_create_ai_router with name %[4]q and the second engine as default_ai_engine_id.
-   - openloc_create_step_definition with name %[4]q, step_type hybrid and that AI router.
-   - openloc_create_workflow with name %[3]q and only that step.
-   - openloc_create_template with name %[3]q, that workflow, that MT router and mt_on_upload true.
+   - %[5]s
 4. Create the project with openloc_create_project and the template_id of that template. Do not pass workflow_id.
-5. %[8]s
+5. %[6]s
 6. Tell me in a few short sentences what you created and what happens next. If a part fails, stop there and tell me which one and why.`,
-		aiProject, askForProject, who+aisetup.Name, who+aisetup.ReviewName, runsOn, aisetup.MTPrompt, aisetup.ReviewPrompt, attachFiles, repoint)
+		aiProject(), askForProject, look, repoint, strings.Join(parts, "\n   - "), attachFiles)
 }

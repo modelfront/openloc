@@ -29,8 +29,13 @@ type defaultPrompt struct {
 }
 
 // DefaultPrompts are the stock templates. Display order is enforced in the FE
-// by DEFAULT_MODE_ORDER; the slice order here only affects provisioning.
-var DefaultPrompts = []defaultPrompt{
+// by DEFAULT_MODE_ORDER; the slice order here only affects provisioning. The
+// reviewing ones are not in the public code, so a feature that needs one asks
+// HasDefault first.
+var DefaultPrompts = publicDefaults
+
+// publicDefaults are the templates the public code has.
+var publicDefaults = []defaultPrompt{
 	{
 		// Plain "Default" — the MT engines page lists this one alone, and the card
 		// carries an MT mode badge.
@@ -42,6 +47,16 @@ var DefaultPrompts = []defaultPrompt{
 			"For each segment return \"target\" with the translation.",
 		OutText: true, OutNote: true,
 	},
+}
+
+// HasDefault: this build has the built-in prompt of that name.
+func HasDefault(name string) bool {
+	for _, p := range DefaultPrompts {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // EnsureDefaultPrompts provisions the built-in templates for a tenant and

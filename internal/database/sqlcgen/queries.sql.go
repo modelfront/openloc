@@ -41471,10 +41471,10 @@ WHERE tenant_id = $4
 `
 
 type SetAISetupParams struct {
-	TemplateID     int64 `json:"template_id"`
-	MtEngineID     int64 `json:"mt_engine_id"`
-	ReviewEngineID int64 `json:"review_engine_id"`
-	TenantID       int64 `json:"tenant_id"`
+	TemplateID     int64  `json:"template_id"`
+	MtEngineID     int64  `json:"mt_engine_id"`
+	ReviewEngineID *int64 `json:"review_engine_id"`
+	TenantID       int64  `json:"tenant_id"`
 }
 
 func (q *Queries) SetAISetup(ctx context.Context, arg SetAISetupParams) error {

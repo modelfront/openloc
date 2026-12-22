@@ -92,6 +92,10 @@ type Response struct {
 	TranslationReady       bool   `json:"translation_ready"`
 	TranslationProvider    string `json:"translation_provider,omitempty"`
 	TranslationKeyRejected bool   `json:"translation_key_rejected,omitempty"`
+	// AIReview: AI translation adds a Hybrid step that checks and fixes the
+	// translation with AI (aisetup.Reviews). Without it, people translate and
+	// review what AI translated.
+	AIReview bool `json:"ai_review"`
 	// TranslationSkipped: an owner or admin skipped the key for translation.
 	TranslationSkipped bool `json:"translation_skipped,omitempty"`
 	// TranslationOnCredit: projects still translate on the trial AI credit,
@@ -319,6 +323,7 @@ func (h *Handler) status(r *http.Request, as string) (Response, error) {
 	}
 	resp.TranslationReady, resp.TranslationProvider, resp.TranslationKeyRejected = translation.Ready, translation.Provider, translation.KeyRejected
 	resp.TranslationOnCredit, resp.TranslationSkipped = translation.OnCredit, f.TranslationSkipped
+	resp.AIReview = aisetup.Reviews()
 	working := f.AssistantProvider != "" && !f.AssistantKeyRejected
 	setAI := Step{ID: StepAI, State: StateTodo}
 	switch {

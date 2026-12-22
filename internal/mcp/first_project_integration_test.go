@@ -13,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/aiprompt"
+	"openloc/internal/aisetup"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
 	"openloc/internal/testutil/apptest"
@@ -20,6 +22,7 @@ import (
 )
 
 func TestIntegrationFirstProjectMessage_ToolSequence(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	for _, onCredit := range []bool{false, true} {
 		name := "own key"
 		if onCredit {
