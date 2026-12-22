@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"openloc/internal/aiengine"
+	"openloc/internal/aiprompt"
 	"openloc/internal/aisetup"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/mt/mttest"
@@ -142,6 +143,7 @@ func TestIntegrationTrialCreditTranslates(t *testing.T) {
 // translation and its postedit replaces it. A credit that is used up fails
 // the step and leaves the text alone.
 func TestIntegrationTrialCreditRunsTheHybridStep(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	e := newCreditEnv(t, `"approved":false,"score":40,"postedit":"Bonjour le monde","postedit_approved":true`)
 	ctx := context.Background()
 	router := testutil.SeedRouterForEngine(t, e.q, e.tenant.ID, e.engines[aiengine.PurposeQEAPE])

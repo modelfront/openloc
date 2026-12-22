@@ -12,6 +12,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/aiprompt"
+	"openloc/internal/aisetup"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
@@ -37,6 +39,7 @@ func firstProject(t *testing.T, router chi.Router, userID, tenantID int64, role 
 // it was deleted; with it, the AI template the server prepares, because a
 // project manager may not create engines. A linguist and a customer get nothing.
 func TestIntegrationFirstProjectPrompt(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	router := apptest.NewTestRouter(pool)
@@ -78,6 +81,7 @@ func TestIntegrationFirstProjectPrompt(t *testing.T) {
 // click makes nothing. Once the server prepared a setup, for a project manager,
 // they get its template too.
 func TestIntegrationFirstProjectPrompt_FromScratch(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	router := apptest.NewTestRouter(pool)
@@ -236,6 +240,7 @@ func TestIntegrationFirstProject_KeyWithoutAModel(t *testing.T) {
 // people translate; a setup that runs on the credit goes on beside an Azure
 // key with no deployment, and a new one is never made on it beside a key.
 func TestIntegrationFirstProject_PageAndButtonAgree(t *testing.T) {
+	aiprompt.WithStandInDefault(t, aisetup.ReviewPrompt)
 	const azure = "https://acme.openai.azure.com/openai"
 	reject := func(t *testing.T, pool *pgxpool.Pool, tokenID int64) {
 		t.Helper()
@@ -302,6 +307,9 @@ func TestIntegrationFirstProject_PageAndButtonAgree(t *testing.T) {
 			c := call(t, router, "GET", "/api/get-started", nil, owner.ID, acme.ID, "owner", http.StatusOK)
 			if c.TranslationReady != tc.ready || c.TranslationProvider != tc.provider || c.TranslationKeyRejected != tc.rejected || c.TranslationOnCredit != tc.onCredit {
 				t.Errorf("page: ready %v, provider %q, rejected %v, on the credit %v", c.TranslationReady, c.TranslationProvider, c.TranslationKeyRejected, c.TranslationOnCredit)
+			}
+			if !c.AIReview {
+				t.Error("page: ai_review false, but this build has the review prompt")
 			}
 			for _, u := range []db.User{owner, pm} {
 				role := map[int64]string{owner.ID: "owner", pm.ID: "project_manager"}[u.ID]

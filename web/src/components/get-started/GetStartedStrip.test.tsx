@@ -49,7 +49,7 @@ function renderAt(url: string) {
 }
 
 const ownServer: GetStartedStatus = {
-  audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: false, has_project: false,
+  audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: false, ai_review: true, has_project: false,
   steps: [
     { id: 'ai', state: 'done', detail: 'claude' },
     { id: 'store', state: 'todo' },

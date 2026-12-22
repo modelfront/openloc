@@ -38,7 +38,7 @@ function renderAt(url: string) {
 }
 
 const status = (over: Partial<GetStartedStatus> = {}): GetStartedStatus => ({
-  audience: 'manager', hidden: false, mcp_connected: false, assistant_ready: false, trial_ai_credit: false, translation_ready: false, has_project: false,
+  audience: 'manager', hidden: false, mcp_connected: false, assistant_ready: false, trial_ai_credit: false, translation_ready: false, ai_review: true, has_project: false,
   steps: [{ id: 'mcp', state: 'todo' }],
   ...over,
 })

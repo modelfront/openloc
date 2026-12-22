@@ -55,7 +55,7 @@ const admin = (over: Partial<GetStartedStatus> = {}): GetStartedStatus => ({
   hidden: false,
   mcp_connected: false,
   assistant_ready: false,
-  trial_ai_credit: false, translation_ready: false,
+  trial_ai_credit: false, translation_ready: false, ai_review: true,
   has_project: false,
   steps: [
     { id: 'ai', state: 'todo' },
@@ -486,6 +486,7 @@ describe('GetStartedCard', () => {
 
   it.each([
     ['AI translates', { translation_ready: true }, 'one Hybrid step (QE + APE)'],
+    ['AI translates on a server without the AI review step', { translation_ready: true, ai_review: false }, 'AI translates your files, then people translate and review them.'],
     ['people translate', {}, 'add an AI key for translation in Set up AI'],
     ['the translation key cannot run', { translation_provider: 'claude', translation_key_rejected: true }, 'AI cannot translate yet: your key for translation does not work, see Set up AI.'],
   ])('asks the assistant for the first project with the server’s message when %s', async (_, over, how) => {

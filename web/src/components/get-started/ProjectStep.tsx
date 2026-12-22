@@ -43,7 +43,9 @@ export function ProjectStep({ status, done, todo, current }: { status: GetStarte
     <div className={STEP_BODY}>
       <p className="text-sm text-muted-foreground" data-testid="get-started-project-how">
         {status.translation_ready
-          ? 'AI translates your files and checks them in one Hybrid step (QE + APE). A person finishes each file.'
+          ? status.ai_review
+            ? 'AI translates your files and checks them in one Hybrid step (QE + APE). A person finishes each file.'
+            : 'AI translates your files, then people translate and review them.'
           : `People translate your files, then review them. AI cannot translate yet: ${translationNeeds(manager, !!status.translation_provider)}.`}
       </p>
       {status.assistant_ready ? (
