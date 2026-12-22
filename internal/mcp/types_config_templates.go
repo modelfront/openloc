@@ -86,7 +86,7 @@ type CreateTemplateIn struct {
 	TMSaveAutoApproved    *bool            `json:"tm_save_auto_approved,omitempty" jsonschema:"Save to TM (openloc_save_job_to_tm) also writes segments approved by an AI step or the assistant; default false"`
 	InlineHTML            *bool            `json:"inline_html,omitempty" jsonschema:"older switch for strings in JSON, PO, TXT and Excel files: true picks each format's Default file configuration, false its Plain text strings configuration. filter_profile_ids wins per format"`
 	LinguistTerms         *string          `json:"linguist_terms,omitempty" jsonschema:"whether linguists may add terms from the editor and the status their terms get: off, pending or approved; default pending"`
-	FilterProfileIDs      map[string]int64 `json:"filter_profile_ids,omitempty" jsonschema:"file configuration per file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg), from openloc_list_filter_profiles; 0 goes back to the format's Default. Applies to files uploaded afterwards"`
+	FilterProfileIDs      map[string]int64 `json:"filter_profile_ids,omitempty" jsonschema:"file configuration per file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg, flare, idml), from openloc_list_filter_profiles; 0 goes back to the format's Default. Applies to files uploaded afterwards"`
 	FuzzyThreshold        *float32         `json:"fuzzy_threshold,omitempty" jsonschema:"lowest TM match score used, 0 to 1; default 0.75"`
 }
 
@@ -114,7 +114,7 @@ type UpdateTemplateIn struct {
 	TMSaveAutoApproved    *bool                `json:"tm_save_auto_approved,omitempty"`
 	InlineHTML            *bool                `json:"inline_html,omitempty" jsonschema:"older switch for strings in JSON, PO, TXT and Excel files: true picks each format's Default file configuration, false its Plain text strings configuration. filter_profile_ids wins per format"`
 	LinguistTerms         *string              `json:"linguist_terms,omitempty"`
-	FilterProfileIDs      map[string]int64     `json:"filter_profile_ids,omitempty" jsonschema:"file configuration per file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg), from openloc_list_filter_profiles; 0 goes back to the format's Default. Applies to files uploaded afterwards"`
+	FilterProfileIDs      map[string]int64     `json:"filter_profile_ids,omitempty" jsonschema:"file configuration per file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg, flare, idml), from openloc_list_filter_profiles; 0 goes back to the format's Default. Applies to files uploaded afterwards"`
 	FuzzyThreshold        *float32             `json:"fuzzy_threshold,omitempty" jsonschema:"0 to 1; refused while the template follows a TM profile"`
 	SublanguagePenaltyPct *int32               `json:"sublanguage_penalty_pct,omitempty" jsonschema:"refused while the template follows a TM profile"`
 	NearExactPenaltyPct   *int32               `json:"near_exact_penalty_pct,omitempty" jsonschema:"refused while the template follows a TM profile"`

@@ -1,3 +1,5 @@
+> AI coding tools: before you install, start or run OpenLoc, follow [AGENTS.md → Running OpenLoc](../AGENTS.md#running-openloc-self-host-or-development). It says whether to use the self-host or the development setup.
+
 # Self-host OpenLoc with Docker
 
 This folder runs OpenLoc and everything it needs on one machine: the app, its
@@ -135,7 +137,8 @@ docker compose logs migrate      # says "schema is up to date"
 Open `BASE_URL` (by default http://localhost:8080). A server with no
 organization shows **Set up OpenLoc**, in three steps:
 
-1. The organization name.
+1. The organization name, and a tick to accept the OpenLoc Integration Store
+   Terms for it (the name links to them on the Store).
 2. How you sign in: **Password**, **Google** or **Microsoft**.
 3. With Password: your name, your email and a password (8 to 72 characters).
    With Google or Microsoft: the page shows the redirect address to register
@@ -179,7 +182,9 @@ docker compose run --rm -e OWNER_PASSWORD app \
 ```
 
 It prints `created organization "Acme" (id …) with owner you@example.com`. Run
-it again with another name and email for each further organization.
+it again with another name and email for each further organization. At the
+first sign-in, the owner accepts the OpenLoc Integration Store Terms for the
+organization before anyone can use it.
 
 ## 5. Sign in
 
@@ -196,8 +201,8 @@ without it. To add integrations from the Store, connect this server once:
 
 1. Sign in as the owner from step 4 (or, with `PLATFORM_ADMIN_EMAILS` set, as
    one of those platform admins). The **Start** page has a step
-   for it, or open the account menu → **OpenLoc Integration
-   Store** and click **Connect**.
+   for it, or open the account menu → **Store settings** and click
+   **Connect**.
 2. The Store opens. Sign in with your work email (the Store sends a code)
    or with the Google account of your work.
 3. Type your company name, accept the Store Terms and say how you use

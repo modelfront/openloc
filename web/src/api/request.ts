@@ -136,11 +136,31 @@ export async function logout({ returnHere = false }: { returnHere?: boolean } = 
   window.location.href = returnHere ? withReturnTo(login) : login;
 }
 
+// True while asContinuedPart starts a request.
+let continuedPart = false;
+
+/**
+ * Starts `send` as a later part of one action that goes in several requests
+ * (a bulk action on a long selection): the server's feature use then counts
+ * the action once, with its first part. `send` must call request() before
+ * its first await, as the API functions do: the mark holds only while
+ * `send` runs synchronously.
+ */
+export function asContinuedPart<R>(send: () => Promise<R>): Promise<R> {
+  continuedPart = true;
+  try {
+    return send();
+  } finally {
+    continuedPart = false;
+  }
+}
+
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   // A FormData body sets its own multipart Content-Type, boundary included.
   const headers: Record<string, string> = {
     ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...authHeaders(),
+    ...(continuedPart ? { 'X-Feature-Use': 'continued' } : {}),
   };
 
   const res = await fetch(`${BASE}${path}`, {

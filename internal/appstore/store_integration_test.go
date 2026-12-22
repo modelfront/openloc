@@ -381,3 +381,34 @@ func TestIntegrationAppStoreTab_UnavailableStoreIsAskedOnce(t *testing.T) {
 		t.Fatalf("store asked %d times, want 1", n)
 	}
 }
+
+// An install from the Store takes the catalog's name and summary, and the
+// next catalog fetch writes a renamed listing onto the installed one.
+func TestIntegrationAppStoreTab_CatalogNamesInstalled(t *testing.T) {
+	store := newCatalogStore(t)
+	router, q, cleanup := storeRouter(t, store, time.Nanosecond)
+	defer cleanup()
+	connect(t, q, time.Now().Add(storeapi.KeyLifetime))
+	tenant := testutil.SeedTenant(t, q, "Acme")
+	owner := testutil.SeedUserWithRole(t, q, tenant.ID, "owner@acme.example", "pw", "owner")
+	store.publish("1.0.0", extsign.TierVerified, exttest.SignedZip(t, "1.0.0", seedKey(1), seedKey(2), extsign.Statement{}, "store1"))
+	rename := func(name, summary string) {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		store.apps[0].Name, store.apps[0].Summary = name, summary
+	}
+	rename("Acme QE", "Scores translations.")
+
+	rec := install(t, router, owner.ID, tenant.ID, "owner")
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"name":"Acme QE"`) ||
+		!strings.Contains(rec.Body.String(), `"description":"Scores translations."`) {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body)
+	}
+
+	rename("Acme Quality", "Scores and post-edits.")
+	getCatalog(t, router, owner.ID, tenant.ID, "owner")
+	row, err := q.GetExtension(context.Background(), db.GetExtensionParams{TenantID: tenant.ID, ExtID: apptest.MockExtensionID})
+	if err != nil || row.Name != "Acme Quality" || row.Description != "Scores and post-edits." {
+		t.Fatalf("after the catalog fetch: %q %q, %v", row.Name, row.Description, err)
+	}
+}

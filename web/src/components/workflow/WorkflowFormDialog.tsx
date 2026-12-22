@@ -28,9 +28,9 @@ interface Props {
   stepsHint?: string
   /** Renders a placeholder instead of the form (the workflow is still loading). */
   loading?: boolean
+  /** Seeds the name when the form becomes ready (open and not loading). */
   initialName: string
-  /** Seeds the step draft. Pass a stable reference — a new array reseeds the
-   *  draft, dropping edits in progress. */
+  /** Seeds the step draft when the form becomes ready (open and not loading). */
   initialSteps: WorkflowStep[]
   onSubmit: (input: { name: string; steps: WorkflowStep[] }) => Promise<unknown>
   /** `<prefix>-dialog`, `<prefix>-name` and `<prefix>-save` test ids. */
@@ -48,12 +48,15 @@ export function WorkflowFormDialog({
   useScrollToError(errors)
   const [drafts, setDrafts] = useState<WorkflowStep[]>(initialSteps)
 
-  // Seed the form whenever the dialog opens or its source changes (the edit
-  // dialog's workflow arrives after the dialog is already open).
+  // Seed the form once each time it becomes ready: on open, or when the edit
+  // dialog's workflow finishes loading. A later new `initialName` or
+  // `initialSteps` (a refetch of the step library or the workflow) leaves the
+  // edits in progress alone.
+  const ready = open && !loading
   useEffect(() => {
-    if (open) reset({ name: initialName })
-  }, [open, initialName, reset])
-  useOnChange([open, initialName, initialSteps], () => { if (open) setDrafts(initialSteps) })
+    if (ready) reset({ name: initialName })
+  }, [ready, reset]) // eslint-disable-line react-hooks/exhaustive-deps -- the name as of becoming ready
+  useOnChange([ready], () => { if (ready) setDrafts(initialSteps) })
 
   const submit = handleSubmit(async ({ name }) => {
     if (drafts.length === 0) {

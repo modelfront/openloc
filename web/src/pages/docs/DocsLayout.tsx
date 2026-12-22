@@ -16,14 +16,17 @@ import { useAppConfig } from './DocsHost'
  * without the app's nav rail. Signed in on the app's address, it leads back
  * into the app; signed out, and always on the docs host, "Open app" opens the
  * app on its own address. Signed in, a test organization's mark is on top.
+ * `banner` is the docs set's own strip across the top of the window (the API
+ * docs' StoreDeveloperBanner), under the test organization's mark.
  */
-export function DocsLayout({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
+export function DocsLayout({ signedIn, banner, children }: { signedIn: boolean; banner?: ReactNode; children: ReactNode }) {
   return (
     <div className="h-screen flex flex-col bg-background overflow-clip">
       {/* Signed out there is no saved appearance to fetch; the palette still
           follows the theme button. */}
       <PaletteProvider anonymous={!signedIn} />
       {signedIn && <TestOrgBanner />}
+      {banner}
       <header className="relative isolate h-12 shrink-0 border-b border-gray-200 dark:border-gray-800 bg-card">
         <HeaderDecorations />
         <PageContainer width="docsBar" className="flex h-full items-center justify-between">
@@ -43,11 +46,12 @@ export function DocsLayout({ signedIn, children }: { signedIn: boolean; children
   )
 }
 
-// The public release this build is, linked to the source code. A build that is
-// not a release (a development or self-built one) shows nothing.
+// The public release this build is, linked to the source code, on the public
+// docs sites only. The app's own docs and a build that is not a release (a
+// development or self-built one) show nothing.
 function ReleaseVersion() {
   const { data: config } = useAppConfig()
-  if (!config?.release_version) return null
+  if (!config?.release_version || !(config.docs_host || config.developer_host)) return null
   return (
     <TextLink tone="muted" href={SOURCE_URL} newTab newTabIcon={false} className="text-xs">
       {config.release_version}

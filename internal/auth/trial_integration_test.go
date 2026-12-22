@@ -47,8 +47,8 @@ func TestIntegrationMe_TrialDaysLeft(t *testing.T) {
 		t.Errorf("a trial that just started: days_left = %q, want 14", n)
 	}
 	lastMinute := time.Now().Add(time.Minute)
-	if n := daysLeft("trial", &lastMinute); n != "1" {
-		t.Errorf("a trial's last minute: days_left = %q, want 1", n)
+	if n := daysLeft("trial", &lastMinute); n != "0" {
+		t.Errorf("a trial's last minute: days_left = %q, want 0", n)
 	}
 	if n := daysLeft("trial", nil); n != "" {
 		t.Errorf("a trial with no end: days_left = %s, want none", n)

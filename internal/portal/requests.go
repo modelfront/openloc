@@ -62,6 +62,9 @@ type Config struct {
 	// MaxSendBytes caps all the files of one request together.
 	MaxSendBytes int64  `json:"max_send_bytes"`
 	LastSetupID  *int64 `json:"last_setup_id"`
+	// FileEndings are the extra file endings of the organization's file
+	// configurations, which the portal takes as well as OpenLoc's own.
+	FileEndings []string `json:"file_endings"`
 }
 
 // GetConfig reads the portal's configuration as a portal user sees it.
@@ -74,10 +77,18 @@ func (s *Service) GetConfig(ctx context.Context, tenantID, userID int64) (Config
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Config{}, fmt.Errorf("get last setup: %w", err)
 	}
+	rows, err := s.q.ListFilterProfileExtensions(ctx, tenantID)
+	if err != nil {
+		return Config{}, fmt.Errorf("list file endings: %w", err)
+	}
+	endings := make([]string, len(rows))
+	for i, r := range rows {
+		endings[i] = r.Extension
+	}
 	return Config{
 		Ready:        ready,
 		MaxTextChars: MaxTextChars, MaxFileBytes: file.MaxUploadSize, MaxTargets: maxTargets, MaxFiles: MaxFiles, MaxSendBytes: maxSendBytes,
-		LastSetupID: last,
+		LastSetupID: last, FileEndings: endings,
 	}, nil
 }
 

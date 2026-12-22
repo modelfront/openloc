@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
@@ -32,7 +31,10 @@ func OrgDefaults(ctx context.Context, q db.Querier, tenantID int64) ([]Choice, e
 // the tenant, or a built-in, of that format. A nil id goes back to the
 // built-in Default.
 func SetOrgDefault(ctx context.Context, q db.Querier, tenantID, userID int64, format string, id *int64) error {
-	if !slices.Contains(Formats, format) {
+	if format == FormatRegex {
+		return httputil.NewClientError("Regex text configurations cannot be an organization default: a file reaches one only through its file endings.")
+	}
+	if !Pickable(format) {
 		return httputil.NewClientError(fmt.Sprintf("%q has no file configurations.", format))
 	}
 	if id == nil {

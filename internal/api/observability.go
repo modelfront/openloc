@@ -28,8 +28,8 @@ import (
 
 // probePaths are high-frequency, low-signal paths: kubelet probes plus the
 // SPA's bootstrap config. /version takes a liveness probe every 10s plus a
-// readiness probe every 5s — 18 requests/minute per pod, and with 2 replicas
-// that is roughly 52k log lines a day of pure noise against 90 day retention;
+// readiness probe every 5s — 18 requests/minute per pod, roughly 26k log
+// lines a day per replica of pure noise against 90 day retention;
 // /api/config is fetched once per browser page load. Skipped for logging; a
 // 5xx from one is still reported, because a failing health check is a real
 // signal.

@@ -467,6 +467,13 @@ describe('file.downloaded rendering', () => {
   })
 })
 
+describe('file.flare_downloaded rendering', () => {
+  it('names the MadCap Flare project and the language', () => {
+    const text = sentenceText(makeEvent('file.flare_downloaded', { package_name: 'Printer.flprjzip', target_language: 'de', files: 7 }))
+    expect(text).toBe('downloaded the MadCap Flare project Printer.flprjzip (de)')
+  })
+})
+
 describe('project.published rendering', () => {
   it('says the project was published', () => {
     expect(sentenceText(makeEvent('project.published', {}))).toBe('published the project')

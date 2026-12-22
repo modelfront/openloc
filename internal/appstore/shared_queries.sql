@@ -2,13 +2,15 @@
 -- Internal: the Store's newest answer for one organization on a server we host
 -- and share. A new trial end clears the trial email already sent, a new
 -- license end the license email, a new delete date the warning. @tenant_id comes from the
--- store's answer and is checked against tenants: an unknown one is skipped.
+-- store's answer and is checked against tenants: an unknown one is skipped,
+-- and one being deleted, whose row may go before this one is saved.
 -- The trial AI credit's on, who and when, and spent stay as the server keeps them.
-INSERT INTO shared_org_access (tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, ai_credit_cents)
+-- ai_credit_translation_cents is NULL when the Store names no translation limit.
+INSERT INTO shared_org_access (tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, ai_credit_cents, ai_credit_translation_cents)
 SELECT tn.id, @plan::text, sqlc.narg(limits)::jsonb, @state::text, @reason::text, sqlc.narg(since)::timestamptz,
        sqlc.narg(license_ends_at)::timestamptz, sqlc.narg(access_ends_at)::timestamptz, sqlc.narg(delete_at)::timestamptz,
-       @ai_credit_cents::bigint
-FROM tenants tn WHERE tn.id = @tenant_id
+       @ai_credit_cents::bigint, sqlc.narg(ai_credit_translation_cents)::bigint
+FROM tenants tn WHERE tn.id = @tenant_id AND tn.status <> 'deleting'
 ON CONFLICT (tenant_id) DO UPDATE SET
     plan = EXCLUDED.plan, limits = EXCLUDED.limits, since = EXCLUDED.since,
     -- A refused sign-up keeps its state and reason while the Store lists it
@@ -19,6 +21,7 @@ ON CONFLICT (tenant_id) DO UPDATE SET
                   THEN shared_org_access.reason ELSE EXCLUDED.reason END,
     license_ends_at = EXCLUDED.license_ends_at, access_ends_at = EXCLUDED.access_ends_at,
     delete_at = EXCLUDED.delete_at, ai_credit_cents = EXCLUDED.ai_credit_cents,
+    ai_credit_translation_cents = EXCLUDED.ai_credit_translation_cents,
     trial_notice = CASE WHEN shared_org_access.access_ends_at IS NOT DISTINCT FROM EXCLUDED.access_ends_at
                         THEN shared_org_access.trial_notice ELSE '' END,
     license_notice = CASE WHEN shared_org_access.license_ends_at IS NOT DISTINCT FROM EXCLUDED.license_ends_at
@@ -132,13 +135,13 @@ WHERE t.id = @tenant_id;
 -- Internal: the organizations whose trial, given by staff in the Store,
 -- waits for an owner or admin to start it; each report's answer on a server
 -- we host and share replaces the list, and an empty one clears it. Only
--- customer organizations, never a test one.
+-- customer organizations, never a test one or one being deleted.
 WITH gone AS (
     DELETE FROM shared_trial_waiting WHERE NOT (tenant_id = ANY(@waiting::bigint[]))
 )
 INSERT INTO shared_trial_waiting (tenant_id)
 SELECT tn.id FROM tenants tn
-WHERE tn.id = ANY(@waiting::bigint[]) AND tn.kind = 'customer' AND tn.test_of IS NULL
+WHERE tn.id = ANY(@waiting::bigint[]) AND tn.kind = 'customer' AND tn.test_of IS NULL AND tn.status <> 'deleting'
 ON CONFLICT (tenant_id) DO NOTHING;
 
 -- name: SharedTrialReady :one
@@ -155,3 +158,13 @@ SELECT EXISTS (
 -- name: DeleteSharedTrialWaiting :exec
 -- The organization's waiting trial started, or the Store refused to start it.
 DELETE FROM shared_trial_waiting WHERE tenant_id = @tenant_id;
+
+-- name: ListReportOrganizationIDs :many
+-- Internal: the organizations a Store report lists (ListReportOrganizations).
+SELECT id FROM tenants WHERE kind = 'customer' AND status = 'approved' ORDER BY id;
+
+-- name: ListDeletedOrganizations :many
+-- Internal: those of @ids, organizations the Store has a record of, that are
+-- gone here or being deleted.
+SELECT r.id::bigint AS id FROM unnest(@ids::bigint[]) AS r(id)
+WHERE NOT EXISTS (SELECT 1 FROM tenants tn WHERE tn.id = r.id AND tn.status <> 'deleting');

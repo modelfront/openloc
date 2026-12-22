@@ -6,13 +6,14 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.f
 vi.mock('@/api', async () => {
   const actual = await vi.importActual<typeof import('@/api')>('@/api')
   return {
-    ...actual, getMe: vi.fn(), listConnectors: vi.fn(), listConnections: vi.fn(), uploadExtension: vi.fn(),
+    ...actual, getMe: vi.fn(), listConnectors: vi.fn(), listConnections: vi.fn(), uploadExtension: vi.fn(), inspectExtension: vi.fn(),
     listAIVendors: vi.fn(), listMTEngineCatalog: vi.fn(), listPreinstalledIntegrations: vi.fn(async () => []), getAppStoreCatalog: vi.fn(),
     getAppConfig: vi.fn(),
   }
 })
 
-import { getAppConfig, uploadExtension, type AppConfig } from '@/api'
+import { getAppConfig, inspectExtension, uploadExtension, type AppConfig, type ExtensionPreview } from '@/api'
+import { ApiError } from '@/api/request'
 import {
   FRESH, GITEA, NOT_CONNECTED, connected, location, newIntegrationButton, row, setupIntegrationsPage as setup, userKnown,
 } from '@/test/integrations-page'
@@ -65,23 +66,101 @@ describe('IntegrationsPage — New integration', () => {
 })
 
 describe('NewIntegrationDialog — upload a zip', () => {
-  it('uploads the picked zip and lands on the new integration\'s page', async () => {
-    vi.mocked(uploadExtension).mockResolvedValue({ ...GITEA, id: 'acme-cms', name: 'Acme CMS', provider: 'ext:acme-cms' })
-    const user = setup()
+  const preview = (over: Partial<ExtensionPreview> = {}): ExtensionPreview =>
+    ({ id: 'acme-cms', version: '1.0.0', name: 'Acme CMS', description: 'Syncs pages.', installed: false, listed: false, ...over })
+  const zip = new File(['zip'], 'acme-cms.zip', { type: 'application/zip' })
+
+  async function pick(user: UserEvent) {
     const dialog = await openDialog(user)
     expect(within(dialog).getByTestId('new-integration-upload')).toHaveTextContent('Upload zip file')
-
-    const zip = new File(['zip'], 'acme-cms.zip', { type: 'application/zip' })
     await user.upload(within(dialog).getByTestId('new-integration-file'), zip)
+    return screen.findByTestId('new-integration-details')
+  }
 
+  it('checks the picked zip, shows its details filled in, and adds it with them', async () => {
+    vi.mocked(inspectExtension).mockResolvedValue(preview())
+    vi.mocked(uploadExtension).mockResolvedValue({ ...GITEA, id: 'acme-cms', name: 'Acme CMS', provider: 'ext:acme-cms' })
+    const user = setup()
+    const form = await pick(user)
+    expect(inspectExtension).toHaveBeenCalledWith(zip)
+    expect(uploadExtension).not.toHaveBeenCalled()
+    expect(within(form).getByTestId('new-integration-details-name')).toHaveValue('Acme CMS')
+    expect(within(form).getByTestId('new-integration-details-description')).toHaveValue('Syncs pages.')
+
+    await user.click(screen.getByTestId('new-integration-details-submit'))
     expect(await screen.findByText('Integration page')).toBeInTheDocument()
     expect(location()).toBe('/integrations/acme-cms')
-    expect(uploadExtension).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(uploadExtension).mock.calls[0][0]).toBe(zip)
+    expect(uploadExtension).toHaveBeenCalledWith(zip, { name: 'Acme CMS', description: 'Syncs pages.', icon: null })
+  })
+
+  it('asks for a name when the zip names nothing, and sends the one typed', async () => {
+    vi.mocked(inspectExtension).mockResolvedValue(preview({ name: '', description: '' }))
+    vi.mocked(uploadExtension).mockResolvedValue({ ...GITEA, id: 'acme-cms', name: 'Our CMS', provider: 'ext:acme-cms' })
+    const user = setup()
+    const form = await pick(user)
+    await user.click(screen.getByTestId('new-integration-details-submit'))
+    expect(await within(form).findByText('Enter a name.')).toBeInTheDocument()
+    expect(uploadExtension).not.toHaveBeenCalled()
+
+    await user.type(within(form).getByTestId('new-integration-details-name'), 'Our CMS')
+    await user.click(screen.getByTestId('new-integration-details-submit'))
+    await vi.waitFor(() => expect(uploadExtension).toHaveBeenCalledWith(zip, { name: 'Our CMS', description: '', icon: null }))
+  })
+
+  it('sends a picked logo, and shows the server\'s refusal of it under the field', async () => {
+    vi.mocked(inspectExtension).mockResolvedValue(preview())
+    vi.mocked(uploadExtension).mockRejectedValue(new ApiError(400, 'The logo must be square',
+      { error: { field: 'icon', message: 'The logo must be square' } }))
+    const user = setup()
+    const form = await pick(user)
+    const logo = new File(['png'], 'logo.png', { type: 'image/png' })
+    await user.upload(within(form).getByTestId('new-integration-details-logo'), logo)
+    await user.click(screen.getByTestId('new-integration-details-submit'))
+
+    expect(await within(form).findByText('The logo must be square')).toBeInTheDocument()
+    expect(vi.mocked(uploadExtension).mock.calls[0][1]).toEqual({ name: 'Acme CMS', description: 'Syncs pages.', icon: logo })
+    expect(location()).toBe('/integrations')
+  })
+
+  it('shows the Store listing of a zip the Store signed without letting it change, and sends no details', async () => {
+    vi.mocked(inspectExtension).mockResolvedValue(preview({ listed: true }))
+    vi.mocked(uploadExtension).mockResolvedValue({ ...GITEA, id: 'acme-cms', name: 'Acme CMS', provider: 'ext:acme-cms' })
+    const user = setup()
+    const form = await pick(user)
+    expect(within(form).getByTestId('new-integration-details-name')).toHaveAttribute('readonly')
+    expect(within(form).getByTestId('new-integration-details-description')).toHaveAttribute('readonly')
+    expect(within(form).queryByRole('button', { name: /logo/ })).toBeNull()
+    expect(within(form).getByTestId('new-integration-details-listed')).toBeInTheDocument()
+    await user.click(screen.getByTestId('new-integration-details-submit'))
+    await vi.waitFor(() => expect(uploadExtension).toHaveBeenCalledWith(zip, {}))
+  })
+
+  it('counts a name in characters as the server does', async () => {
+    vi.mocked(inspectExtension).mockResolvedValue(preview({ name: '' }))
+    vi.mocked(uploadExtension).mockResolvedValue({ ...GITEA, id: 'acme-cms', name: 'x', provider: 'ext:acme-cms' })
+    const user = setup()
+    const form = await pick(user)
+    const name = within(form).getByTestId('new-integration-details-name')
+    await user.type(name, '🚀'.repeat(81))
+    await user.click(screen.getByTestId('new-integration-details-submit'))
+    expect(await within(form).findByText('At most 80 characters.')).toBeInTheDocument()
+    await user.type(name, '{Backspace}{Backspace}')
+    await user.click(screen.getByTestId('new-integration-details-submit'))
+    await vi.waitFor(() => expect(uploadExtension).toHaveBeenCalledWith(zip, { name: '🚀'.repeat(80), description: 'Syncs pages.', icon: null }))
+  })
+
+  it('says Update for a zip of an added integration, and Back returns to the choice', async () => {
+    vi.mocked(inspectExtension).mockResolvedValue(preview({ installed: true }))
+    const user = setup()
+    await pick(user)
+    expect(screen.getByRole('heading', { name: 'Update integration' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByTestId('new-integration-upload-option')).toBeInTheDocument()
+    expect(uploadExtension).not.toHaveBeenCalled()
   })
 
   it('shows why the server refused a zip, and stays on the dialog', async () => {
-    vi.mocked(uploadExtension).mockRejectedValue(new Error('manifest.json is missing'))
+    vi.mocked(inspectExtension).mockRejectedValue(new Error('manifest.json is missing'))
     const user = setup({ at: '/integrations?type=content' })
     const dialog = await openDialog(user)
     await user.upload(within(dialog).getByTestId('new-integration-file'), new File(['x'], 'bad.zip', { type: 'application/zip' }))

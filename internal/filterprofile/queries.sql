@@ -156,3 +156,30 @@ DELETE FROM filter_profile_defaults WHERE tenant_id = $1 AND format = $2;
 -- name: IsFilterProfileDefault :one
 -- Whether a profile is the tenant's default for its format.
 SELECT EXISTS (SELECT 1 FROM filter_profile_defaults WHERE tenant_id = $1 AND filter_profile_id = $2);
+
+-- ============================================================
+-- Extra file endings of the org's profiles
+-- ============================================================
+
+-- name: ListFilterProfileExtensions :many
+-- Every extra ending of the tenant's live profiles.
+SELECT e.filter_profile_id, e.extension
+FROM filter_profile_extensions e
+JOIN filter_profiles p ON p.id = e.filter_profile_id AND p.tenant_id = e.tenant_id
+WHERE e.tenant_id = $1 AND p.deleted_at IS NULL
+ORDER BY e.extension;
+
+-- name: GetFilterProfileByExtension :one
+-- The live profile of the tenant that reads files with this ending.
+SELECT p.id, p.name, p.format
+FROM filter_profile_extensions e
+JOIN filter_profiles p ON p.id = e.filter_profile_id AND p.tenant_id = e.tenant_id
+WHERE e.tenant_id = $1 AND e.extension = $2 AND p.deleted_at IS NULL;
+
+-- name: AddFilterProfileExtension :exec
+INSERT INTO filter_profile_extensions (tenant_id, extension, filter_profile_id)
+VALUES (@tenant_id, @extension, @filter_profile_id);
+
+-- name: DeleteFilterProfileExtensions :exec
+-- A profile's endings, before it gets new ones or is deleted.
+DELETE FROM filter_profile_extensions WHERE tenant_id = $1 AND filter_profile_id = $2;

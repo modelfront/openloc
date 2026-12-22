@@ -54,6 +54,8 @@ interface SegmentEditorProps {
   termSuggestions?: readonly TermCandidate[]
   /** The source term beside each suggestion runs in this language. */
   sourceLanguage?: string
+  /** A term suggestion was accepted. */
+  onTermInserted?: () => void
 }
 
 const NO_TERM_SUGGESTIONS: readonly TermCandidate[] = []
@@ -157,6 +159,7 @@ const SegmentEditor = forwardRef<SegmentEditorHandle, SegmentEditorProps>(functi
     onClearTranslation,
     termSuggestions = NO_TERM_SUGGESTIONS,
     sourceLanguage = '',
+    onTermInserted,
   } = props
 
   // Refs keep the keymap closure pointing at the latest callbacks without
@@ -180,6 +183,8 @@ const SegmentEditor = forwardRef<SegmentEditorHandle, SegmentEditorProps>(functi
   useEffect(() => { readOnlyRef.current = readOnly }, [readOnly])
   const termSuggestionsRef = useRef(termSuggestions)
   useEffect(() => { termSuggestionsRef.current = termSuggestions }, [termSuggestions])
+  const onTermInsertedRef = useRef(onTermInserted)
+  useEffect(() => { onTermInsertedRef.current = onTermInserted }, [onTermInserted])
   const initialCaretRef = useRef(initialCaret)
   useEffect(() => { initialCaretRef.current = initialCaret }, [initialCaret])
 
@@ -207,6 +212,7 @@ const SegmentEditor = forwardRef<SegmentEditorHandle, SegmentEditorProps>(functi
     getCandidates: () => termSuggestionsRef.current,
     readOnly: () => readOnlyRef.current,
     onChange: setSuggestion,
+    onAccept: () => onTermInsertedRef.current?.(),
   }))
 
   return (

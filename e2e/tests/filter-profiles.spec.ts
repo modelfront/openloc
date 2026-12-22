@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
-import { authHeaders, createProjectViaAPI, login, openFilterProfiles, pickComboboxValue, signInWithToken, startFromScratch, deleteProjectForGood } from "./helpers";
+import { authHeaders, createProjectViaAPI, login, pickComboboxValue, signInWithToken, deleteProjectForGood } from "./helpers";
 
 /**
  * Filter profiles: an Excel profile made on its page reads a workbook's
@@ -311,6 +311,109 @@ test.describe("Filter profiles", () => {
     expect(((await segRes.json()).data as { source_text: string }[]).map(s => s.source_text)).toEqual(["Energy saving"]);
   });
 
+  test("an InDesign profile made on its page leaves parent pages out of an upload", async ({ page }) => {
+    // UI create, then an upload: more than the default 10s.
+    test.setTimeout(30_000);
+    const name = `E2E no parent pages ${Date.now()}`;
+    await page.goto("/file-configurations/filter-profiles/new");
+    await pickComboboxValue(page, "filter-profile-format", "idml");
+    await page.getByTestId("filter-profile-name").fill(name);
+    const parentPages = page.getByTestId("filter-idml-parent-pages");
+    await expect(parentPages).toBeChecked();
+    await parentPages.click();
+    await expect(parentPages).not.toBeChecked();
+
+    const [created] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/filter-profiles") && r.request().method() === "POST"),
+      page.getByTestId("filter-profile-save").click(),
+    ]);
+    expect(created.status()).toBe(201);
+    const profile = (await created.json()).data;
+    profileIds.push(profile.id);
+    expect(profile).toMatchObject({ format: "idml", options: { idml: { parent_pages: false } } });
+    await openFilterProfilesList(page);
+    await expect(page.getByRole("row").filter({ hasText: name })).toContainText("Parent pages skipped");
+
+    const projectId = await createProjectViaAPI(page, `idml profile ${Date.now()}`, { target_languages: ["de"] });
+    projectIds.push(projectId);
+    const res = await page.request.post(`/api/projects/${projectId}/files`, {
+      headers,
+      multipart: {
+        file: { name: "parent-pages.idml", mimeType: "application/vnd.adobe.indesign-idml-package", buffer: readFileSync(join(__dirname, "..", "fixtures", "parent-pages.idml")) },
+        filter_profile_id: String(profile.id),
+      },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+    const file = (await res.json()).data as { id: number };
+    const segRes = await page.request.get(`/api/files/${file.id}/segments`, { headers });
+    expect(segRes.ok()).toBe(true);
+    // The header is on a document page too; the designer note and its callout are only on the parent page.
+    expect(((await segRes.json()).data as { source_text: string }[]).map(s => s.source_text)).toEqual(["Body text.", "Header", "Unplaced"]);
+  });
+
+  test("an XML profile's attributes are translated through upload and export", async ({ page }) => {
+    // UI create, an upload, a save and an export: more than the default 10s.
+    test.setTimeout(30_000);
+    const name = `E2E contents ${Date.now()}`;
+    await page.goto("/file-configurations/filter-profiles/new");
+    await pickComboboxValue(page, "filter-profile-format", "xml");
+    await page.getByTestId("filter-profile-name").fill(name);
+    await page.getByTestId("filter-xml-attr-add").click();
+    await page.getByTestId("filter-xml-attr-row-0").getByLabel("Element", { exact: true }).fill("TocEntry");
+    const popover = page.locator('[data-slot="popover-content"]');
+    // A link is never text: the form says so and sends nothing.
+    await page.getByTestId("filter-xml-attr-attributes-0").click();
+    await page.keyboard.type("href");
+    await popover.getByTestId("filter-xml-attr-attributes-0-action-create-option").click();
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await page.getByTestId("filter-profile-save").click();
+    await expect(page.getByText('The attribute "href" cannot be translated: identifiers, links, languages, styles and scripts are never text.')).toBeVisible();
+    await page.getByRole("button", { name: "Remove href" }).click();
+    await page.getByTestId("filter-xml-attr-attributes-0").click();
+    await page.keyboard.type("Title");
+    await popover.getByTestId("filter-xml-attr-attributes-0-action-create-option").click();
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+
+    const [created] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/filter-profiles") && r.request().method() === "POST"),
+      page.getByTestId("filter-profile-save").click(),
+    ]);
+    expect(created.status()).toBe(201);
+    const profile = (await created.json()).data;
+    profileIds.push(profile.id);
+    expect(profile).toMatchObject({ format: "xml", options: { xml: { attributes: { TocEntry: ["Title"] } } } });
+    await openFilterProfilesList(page);
+    await expect(page.getByRole("row").filter({ hasText: name })).toContainText("attributes of TocEntry");
+
+    const projectId = await createProjectViaAPI(page, `xml attributes ${Date.now()}`, { target_languages: ["de"] });
+    projectIds.push(projectId);
+    const toc = '<?xml version="1.0" encoding="utf-8"?>\n<CatapultToc Version="1">\n' +
+      '  <TocEntry Title="Getting started" Link="/Content/Start.htm">\n    <TocEntry Title="Install" Link="/Content/Install.htm" />\n  </TocEntry>\n</CatapultToc>\n';
+    const res = await page.request.post(`/api/projects/${projectId}/files`, {
+      headers,
+      multipart: { file: { name: "contents.xml", mimeType: "application/xml", buffer: Buffer.from(toc) }, filter_profile_id: String(profile.id) },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+    const file = (await res.json()).data as { id: number };
+    const segRes = await page.request.get(`/api/files/${file.id}/segments`, { headers });
+    expect(segRes.ok()).toBe(true);
+    expect(((await segRes.json()).data as { source_text: string }[]).map(s => s.source_text)).toEqual(["Getting started", "Install"]);
+
+    const list = await page.request.get(`/api/files/${file.id}/translations?lang=de`, { headers });
+    expect(list.ok()).toBe(true);
+    const [first] = (await list.json()).data as { id: number }[];
+    const saved = await page.request.put(`/api/files/${file.id}/translations/${first.id}`, {
+      headers, data: { human_text: 'Erste "Schritte" & mehr', editing_time_ms: 0 },
+    });
+    expect(saved.ok(), `save: ${saved.status()} ${await saved.text()}`).toBe(true);
+    const exported = await page.request.get(`/api/files/${file.id}/export?lang=de`, { headers });
+    expect(exported.ok(), `export: ${exported.status()}`).toBe(true);
+    // Only the translated value changes; the untranslated attribute keeps its source.
+    expect(await exported.text()).toBe(toc.replace('Title="Getting started"', 'Title="Erste &quot;Schritte&quot; &amp; mehr"'));
+  });
+
   // The org default changes what every new project of the org starts with, so
   // this test runs in an organization of its own: specs running beside it in
   // the seed org never see it. A fresh org has no "Standard" workflow, so its
@@ -364,13 +467,7 @@ test.describe("Filter profiles", () => {
     await expandAll.click();
     await expect(jsonToggle).toHaveAttribute("aria-expanded", "false");
 
-    // The New project form starts with it…
-    await page.goto("/projects/new");
-    await startFromScratch(page);
-    await openFilterProfiles(page);
-    await expect(page.getByTestId("filter-profile-select-json_i18n")).toContainText(name);
-
-    // …and a project created without a template names it.
+    // A project created without a template takes it.
     const projectRes = await page.request.post("/api/projects", {
       headers: own, data: { name: `Org default ${runId}`, source_language: "en", target_languages: ["de"], status: "draft" },
     });
@@ -394,5 +491,101 @@ test.describe("Filter profiles", () => {
     // Once it is not the default it can go; a draft project is deleted with it.
     expect((await page.request.delete(`/api/projects/${projectId}`, { headers: own })).status()).toBe(204);
     expect((await page.request.delete(`/api/filter-profiles/${profile.id}`, { headers: own })).status()).toBe(204);
+  });
+  // A file ending OpenLoc does not know is read with the
+  // configuration that names it, in that configuration's format.
+  test("an extra file ending added on the page lets an upload with that ending in", async ({ page }) => {
+    test.setTimeout(30_000);
+    const stamp = Date.now() % 1_000_000;
+    const name = `E2E ending ${stamp}`;
+    const ending = `.e2e${stamp}`;
+    await page.goto("/file-configurations/filter-profiles/new");
+    // Plain text, which has an org configuration in the seed already: a new
+    // JSON one would make other specs' .json drops ask for a configuration.
+    await pickComboboxValue(page, "filter-profile-format", "txt");
+    await page.getByTestId("filter-profile-name").fill(name);
+    const popover = page.locator('[data-slot="popover-content"]');
+    await page.getByTestId("filter-profile-extensions").click();
+    // Typed without the dot and in capitals: stored as the ending.
+    await page.keyboard.type(ending.slice(1).toUpperCase());
+    await expect(popover.getByTestId("filter-profile-extensions-action-create-option")).toHaveText(`Add ${ending}`);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    const [created] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/filter-profiles") && r.request().method() === "POST"),
+      page.getByTestId("filter-profile-save").click(),
+    ]);
+    expect(created.status(), await created.text()).toBe(201);
+    const profile = (await created.json()).data;
+    profileIds.push(profile.id);
+    expect(profile.extensions).toEqual([ending]);
+
+    await openFilterProfilesList(page);
+    await expect(page.getByTestId(`filter-profile-extensions-${profile.id}`)).toHaveText(ending);
+
+    // The project's file picker offers the ending, and an upload with it is read as plain text.
+    const projectId = await createProjectViaAPI(page, `file ending ${stamp}`, { target_languages: ["de"] });
+    projectIds.push(projectId);
+    await page.goto(`/projects/${projectId}/files`);
+    await expect(page.getByTestId("project-files").locator('input[type="file"]')).toHaveAttribute("accept", new RegExp(`\\${ending}(,|$)`));
+    const res = await page.request.post(`/api/projects/${projectId}/files`, {
+      headers,
+      multipart: { file: { name: `app_en${ending}`, mimeType: "application/octet-stream", buffer: Buffer.from("Hello\nBye\n") } },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+    const file = (await res.json()).data;
+    expect(file.format).toBe("txt");
+    expect(file.segment_count).toBe(2);
+    // The Files tab names the configuration it was read with.
+    await page.reload();
+    await expect(page.getByTestId(`file-configuration-${file.id}`)).toHaveText(name);
+  });
+
+  // A text file OpenLoc has no parser for is read by the rules of a regex
+  // text configuration made on its page, through the configuration's ending.
+  test("a regex text configuration made on its page reads an upload with its ending by its rules", async ({ page }) => {
+    test.setTimeout(30_000);
+    const stamp = Date.now() % 1_000_000;
+    const name = `E2E regex text ${stamp}`;
+    const ending = `.rx${stamp}`;
+    await page.goto("/file-configurations/filter-profiles/new");
+    await pickComboboxValue(page, "filter-profile-format", "regex");
+    await page.getByTestId("filter-profile-name").fill(name);
+    // Neither an ending nor a rule yet: the form says what is missing.
+    await page.getByTestId("filter-profile-save").click();
+    await expect(page.getByText("Add at least one file ending")).toBeVisible();
+    await expect(page.getByText("Add at least one rule with a source group.")).toBeVisible();
+
+    await page.getByTestId("filter-profile-extensions").click();
+    await page.keyboard.type(ending);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("filter-regex-rule-presets").click();
+    await page.getByTestId("filter-regex-rule-preset-Key = text").click();
+    const [created] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/filter-profiles") && r.request().method() === "POST"),
+      page.getByTestId("filter-profile-save").click(),
+    ]);
+    expect(created.status(), await created.text()).toBe(201);
+    const profile = (await created.json()).data;
+    profileIds.push(profile.id);
+    expect(profile).toMatchObject({ format: "regex", extensions: [ending], options: { regex: { rules: [{ name: "Key = text" }] } } });
+
+    await openFilterProfilesList(page);
+    await expect(page.getByTestId(`filter-profile-summary-${profile.id}`)).toHaveText("1 rule");
+
+    const projectId = await createProjectViaAPI(page, `regex text ${stamp}`, { target_languages: ["de"] });
+    projectIds.push(projectId);
+    const res = await page.request.post(`/api/projects/${projectId}/files`, {
+      headers,
+      multipart: { file: { name: `app${ending}`, mimeType: "application/octet-stream", buffer: Buffer.from("# comment\ntitle = Welcome\nbutton = Save\n") } },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+    const file = (await res.json()).data as { id: number; format: string };
+    expect(file.format).toBe("regex");
+    const segRes = await page.request.get(`/api/files/${file.id}/segments`, { headers });
+    expect(segRes.ok()).toBe(true);
+    expect(((await segRes.json()).data as { source_text: string }[]).map(s => s.source_text)).toEqual(["Welcome", "Save"]);
   });
 });

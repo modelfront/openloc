@@ -287,7 +287,7 @@ func TestIntegrationInstall_RefusesServerID(t *testing.T) {
 	store := file.NewMemoryStore()
 	svc := serverService(q, store)
 	tenant := testutil.SeedTenant(t, q, "ServerIDCo")
-	if _, err := svc.Install(ctx, tenant.ID, nil, exttest.Zip(t, nil)); err != nil {
+	if _, err := svc.Install(ctx, tenant.ID, nil, exttest.Zip(t, nil), extension.Details{}); err != nil {
 		t.Fatalf("before any pre-installed one: %v", err)
 	}
 	if err := svc.Delete(ctx, tenant.ID, apptest.MockExtensionID); err != nil {
@@ -296,7 +296,7 @@ func TestIntegrationInstall_RefusesServerID(t *testing.T) {
 	if _, err := svc.InstallPreinstalled(ctx, pinDir(t, apptest.MockExtensionID, "1.0.0", preinstalledZip(t, "1.0.0"))); err != nil {
 		t.Fatal(err)
 	}
-	_, err := svc.Install(ctx, tenant.ID, nil, exttest.Zip(t, nil))
+	_, err := svc.Install(ctx, tenant.ID, nil, exttest.Zip(t, nil), extension.Details{})
 	var invalid *extension.InvalidPackageError
 	if !errors.As(err, &invalid) || !strings.Contains(invalid.Msg, "is taken") {
 		t.Fatalf("install under a pre-installed id = %v, want InvalidPackageError", err)

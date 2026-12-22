@@ -136,6 +136,10 @@ export interface IntegrationRow {
   /** Why this added integration from the Store does not run now (its Store access stopped). */
   stopped?: string
   description?: string
+  /** An owner or admin may change its name, description and logo: an extension uploaded by hand. */
+  editable?: boolean
+  /** When the added extension last changed; part of its logo's address. */
+  updatedAt?: string
 }
 
 /** The row id of a provider's Assistant integration. */
@@ -169,7 +173,7 @@ const stoppedStatus = (why: string): IntegrationStatus => ({ label: 'Stopped', c
  */
 export function integrationRows({ connectors, vendors, connections, builtInTypes, storeApps = [], sdkLevel = 1, preinstalled = [] }: {
   /** Added content connectors. */
-  connectors: Pick<Extension, 'id' | 'name' | 'capabilities' | 'tier' | 'description' | 'stopped' | 'version'>[]
+  connectors: (Pick<Extension, 'id' | 'name' | 'capabilities' | 'tier' | 'description' | 'stopped' | 'version' | 'editable'> & Partial<Pick<Extension, 'updated_at'>>)[]
   /** AI providers, added QE/APE extensions among them. */
   vendors: Pick<AIVendorStatus, 'provider' | 'display_name' | 'tokens' | 'extension'>[]
   connections: Pick<Connection, 'ext_id' | 'last_error'>[]
@@ -245,7 +249,7 @@ export function integrationRows({ connectors, vendors, connections, builtInTypes
     const noun = instanceNoun(c.id)
     addExtension({
       id: c.id, name: c.name, types: typesOf(c.capabilities), added: true, builtIn: false, tier: c.tier, extId: c.id,
-      connector: true, description: c.description, stopped: c.stopped, version: c.version,
+      connector: true, description: c.description, stopped: c.stopped, version: c.version, editable: c.editable, updatedAt: c.updated_at,
       status: used?.failed ? { label: 'Sync failed', color: 'red' }
         : used ? { label: plural(used.count, noun), color: 'green' }
         : { label: `No ${noun[1]}`, color: 'grey' },
@@ -257,7 +261,7 @@ export function integrationRows({ connectors, vendors, connections, builtInTypes
     addExtension({
       id: ext.id, name: v.display_name, types: typesOf(ext.capabilities), added: true, builtIn: false, tier: ext.tier,
       extId: ext.id, connector: false, provider: v.provider, purpose: 'engine', status: keyStatus(keysOf(v.provider, 'engine')),
-      stopped: ext.stopped, version: ext.version,
+      stopped: ext.stopped, version: ext.version, description: ext.description, editable: ext.editable, updatedAt: ext.updated_at,
     })
   }
   for (const a of storeApps) {

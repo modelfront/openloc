@@ -98,7 +98,7 @@ func (h *Handler) HandleResetPassword(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
-	if err := ValidatePassword(req.Password); err != nil {
+	if err := ValidateNewPassword(req.Password); err != nil {
 		httputil.BadRequest(w, err.Error())
 		return
 	}

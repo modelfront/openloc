@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,9 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+
+	"openloc/internal/ai"
+	"openloc/internal/testutil"
 )
 
 const bedrockStream = `event: message_start
@@ -80,5 +84,39 @@ func TestBedrockSignsAndCountsTokens(t *testing.T) {
 	_, _ = llm.Stream(context.Background(), Request{Messages: []Message{{Role: "user", Text: "hi"}}, MaxTokens: 100}, func(string) {})
 	if in != 15 || out != 1 {
 		t.Errorf("cut stream counted in=%d out=%d; want 15, 1", in, out)
+	}
+}
+
+// An exception Bedrock sends inside a stream comes from a vendor that was
+// reached, and its text, which can repeat the request, stays out of the logs.
+// A dropped connection is the unreachable one.
+func TestBedrockStreamFailures(t *testing.T) {
+	const echoed = "Confidential source text"
+	for _, tc := range []struct {
+		name, kind string
+		serve      http.HandlerFunc
+	}{
+		{"exception inside the stream", ai.ProviderErrProvider, func(w http.ResponseWriter, _ *http.Request) {
+			testutil.WriteBedrockException(w, "validationException", echoed)
+		}},
+		{"dropped connection", ai.ProviderErrUnreachable, func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+			srv := httptest.NewServer(tc.serve)
+			defer srv.Close()
+			cfg := aws.Config{Region: "eu-central-1", Credentials: credentials.NewStaticCredentialsProvider("AKIDTEST", "secret", "")}
+			llm := newBedrock(cfg, "eu.anthropic.claude-test", func(_, _ int64) {}, option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
+			_, err := llm.Stream(t.Context(), Request{Messages: []Message{{Role: "user", Text: echoed}}, MaxTokens: 100}, func(string) {})
+			var pe *ai.ProviderError
+			if !errors.As(err, &pe) || pe.Kind != tc.kind {
+				t.Fatalf("err = %v, want kind %s", err, tc.kind)
+			}
+			if strings.Contains(pe.LogMessage(), echoed) {
+				t.Errorf("the log message repeats the vendor's text: %s", pe.LogMessage())
+			}
+		})
 	}
 }

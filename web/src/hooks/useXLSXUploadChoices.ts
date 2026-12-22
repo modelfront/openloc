@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import { inspectXLSX, type XLSXInspection } from '@/api'
 import type { LayoutAnswer } from '@/hooks/useUploadQueue'
+import { useFilterProfiles } from '@/hooks/useFilterProfiles'
 import { useOnChange } from '@/hooks/useOnChange'
 import { useUploadInspections } from '@/hooks/useUploadInspections'
 import { queryKeys } from '@/lib/query-keys'
@@ -38,8 +39,9 @@ export function useXLSXUploadChoices(
   enabled: boolean,
   filterProfileOf: (file: File) => number | undefined = () => undefined,
 ) {
+  const { endings } = useFilterProfiles()
   const { inspections, batch } = useUploadInspections(
-    projectId, files.filter(isXLSXFile), enabled, filterProfileOf, queryKeys.xlsxInspect.byFile, inspectXLSX,
+    projectId, files.filter(f => isXLSXFile(f, endings)), enabled, filterProfileOf, queryKeys.xlsxInspect.byFile, inspectXLSX,
   )
   const [edits, setEdits] = useState<Record<string, SheetChoice[]>>({})
   // Each opening starts from the suggestions. Keyed on the files' names, not

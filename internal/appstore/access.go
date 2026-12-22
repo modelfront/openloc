@@ -154,13 +154,16 @@ func (a access) refused(now time.Time) *NotConnectedError {
 	return &NotConnectedError{State: StateRefused, Msg: a.line(now) + " " + LicenseNotice}
 }
 
-// daysLeft is auth.DaysLeft as text: "1 day" or "N days".
+// daysLeft is auth.DaysLeft as text: "less than a day", "1 day" or "N days".
 func daysLeft(end, now time.Time) string {
-	n := auth.DaysLeft(end, now)
-	if n == 1 {
+	switch n := auth.DaysLeft(end, now); n {
+	case 0:
+		return "less than a day"
+	case 1:
 		return "1 day"
+	default:
+		return fmt.Sprintf("%d days", n)
 	}
-	return fmt.Sprintf("%d days", n)
 }
 
 // recordAccess keeps the state the store gave instanceID, once per change.

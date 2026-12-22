@@ -76,6 +76,8 @@ describe('bulk result', () => {
     expect(bulkSummary('lock', res)).toBe('Locked 3 segments · 2 already locked · 1 not in this task')
     expect(bulkSummary('clear', { applied: [1], skipped: [{ id: 2, reason: 'locked' }, { id: 3, reason: 'empty' }] }))
       .toBe('Cleared 1 segment · 1 locked · 1 already empty')
+    expect(bulkSummary('unconfirm', { applied: [1, 2], skipped: [{ id: 3, reason: 'unchanged' }, { id: 4, reason: 'locked' }] }))
+      .toBe('Unconfirmed 2 segments · 1 not confirmed · 1 locked')
     expect(bulkSummary('confirm', { applied: [1], skipped: [{ id: 2, reason: 'held' }] }))
       .toBe('Confirmed 1 segment · 1 being edited by someone else')
     expect(bulkSummary('confirm', {

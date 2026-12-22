@@ -45,7 +45,7 @@ beforeEach(() => {
   vi.mocked(createIssue).mockReset().mockResolvedValue(ISSUE)
   vi.mocked(getAppConfig).mockResolvedValue({
     version: 'abc123', app_url: '', docs_url: '', docs_host: false, developer_url: '', developer_host: false,
-    playground: false, issues: true, tracker_url: "", issues_team: false, llm_log: false,
+    playground: false, issues: true, tracker_url: "", issues_team: false, llm_log: false, store_developer_url: "",
   })
 })
 

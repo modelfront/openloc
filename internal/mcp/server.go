@@ -533,7 +533,7 @@ func addTool[In, Out any](
 			}
 			return resultOf(out), out, nil
 		}
-		record(ctx, s.deps.Audit, name, in, outcomeOK, "", started)
+		recordRead(ctx, s.deps.Audit, name, in, spec.download, started)
 		return resultOf(out), out, nil
 	})
 }

@@ -144,7 +144,7 @@ export default function SettingsPage({ customer = false }: { customer?: boolean 
             </Button>
           </form>
         </SettingsCard>
-        {changingEmail && <ChangeEmailDialog from="settings" onClose={() => setChangingEmail(false)} />}
+        {changingEmail && <ChangeEmailDialog onClose={() => setChangingEmail(false)} />}
 
         <TwoStepSection locked={emailLocked} />
 

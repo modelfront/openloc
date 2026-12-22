@@ -104,7 +104,7 @@ func InstallMockExtension(t testing.TB, q db.Querier, store file.BlobStore, tena
 		t.Fatalf("InstallMockExtension encryptor: %v", err)
 	}
 	inst, err := extension.NewService(q, store, enc, extension.NewRuntime(nil, nil)).
-		Install(context.Background(), tenantID, nil, exttest.Zip(t, nil))
+		Install(context.Background(), tenantID, nil, exttest.Zip(t, nil), extension.Details{})
 	if err != nil {
 		t.Fatalf("InstallMockExtension: %v", err)
 	}
@@ -125,7 +125,7 @@ func InstallMockConnector(t testing.TB, q db.Querier, store file.BlobStore, tena
 		t.Fatalf("InstallMockConnector encryptor: %v", err)
 	}
 	inst, err := extension.NewService(q, store, enc, extension.NewRuntime(nil, nil)).
-		Install(context.Background(), tenantID, nil, exttest.ConnectorZip(t))
+		Install(context.Background(), tenantID, nil, exttest.ConnectorZip(t), extension.Details{})
 	if err != nil {
 		t.Fatalf("InstallMockConnector: %v", err)
 	}

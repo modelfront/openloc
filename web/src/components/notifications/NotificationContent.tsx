@@ -16,6 +16,7 @@ const EVENT_ICONS: Record<string, string> = {
   issue_resolved: '✔️',
   vendor_admin_added: '🤝',
   ai_key_limit: '🔑',
+  join_requested: '🙋',
   vendor_task_received: '📥',
   vendor_task_ready: '📦',
   vendor_task_declined: '🚫',

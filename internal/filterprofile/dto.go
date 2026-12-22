@@ -21,9 +21,12 @@ type Profile struct {
 	OrgDefault  bool   `json:"org_default"`
 	Description string `json:"description"`
 	// BasedOn is the id of the profile this one was copied from.
-	BasedOn   *int64    `json:"based_on"`
-	Options   Options   `json:"options"`
-	CreatedAt time.Time `json:"created_at"`
+	BasedOn *int64  `json:"based_on"`
+	Options Options `json:"options"`
+	// Extensions are the extra file endings the profile reads (".arb"),
+	// lower case with the dot; none on a built-in.
+	Extensions []string  `json:"extensions"`
+	CreatedAt  time.Time `json:"created_at"`
 	// UpdatedAt is what a save sends back to detect a concurrent edit.
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -36,6 +39,9 @@ type Input struct {
 	Format  string   `json:"format,omitempty"`
 	Options *Options `json:"options"`
 	From    *int64   `json:"from,omitempty"`
+	// Extensions replace the extra file endings; nil keeps them on update
+	// and means none on create (a copy never takes the endings it copies).
+	Extensions *[]string `json:"extensions,omitempty"`
 	// UpdatedAt must equal the stored value on update.
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }

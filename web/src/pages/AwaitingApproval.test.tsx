@@ -98,7 +98,7 @@ describe('AwaitingApproval', () => {
     expect(screen.getByText('This page updates after you buy managed hosting.')).toBeInTheDocument()
     // The same frame as the trial page the owner comes from.
     expect(screen.getByRole('link', { name: 'OpenLoc' })).toHaveAttribute('href', 'https://openloc.com')
-    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('You’re on EU hosting.')
+    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('Your data is stored in the EU data region.')
     expect(screen.getByText('ana@acme.test')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
     expect(screen.queryByText(/under review/)).toBeNull()

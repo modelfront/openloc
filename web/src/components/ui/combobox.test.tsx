@@ -582,6 +582,38 @@ describe('onCreateOption', () => {
     expect(onCreateOption).toHaveBeenCalledWith('Papiamento')
   })
 
+  it('creates the typed text on Enter, and shows it as the caller will store it', async () => {
+    const user = userEvent.setup()
+    const onCreateOption = vi.fn()
+    render(
+      <MultiCombobox
+        options={[]}
+        value={[]}
+        onChange={vi.fn()}
+        onCreateOption={onCreateOption}
+        createOptionLabel={t => `Add .${t}`}
+        data-testid="picker"
+      />,
+    )
+    await user.click(screen.getByTestId('picker'))
+    await user.type(screen.getByPlaceholderText('Search…'), 'props')
+    expect(screen.getByTestId('picker-action-create-option')).toHaveTextContent('Add .props')
+    await user.keyboard('{Enter}')
+    expect(onCreateOption).toHaveBeenCalledExactlyOnceWith('props')
+  })
+
+  it('picks the highlighted list row on Enter, not the typed text', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const onCreateOption = vi.fn()
+    render(<MultiCombobox options={options} value={[]} onChange={onChange} onCreateOption={onCreateOption} data-testid="picker" />)
+    await user.click(screen.getByTestId('picker'))
+    await user.type(screen.getByPlaceholderText('Search…'), 'goo')
+    await user.keyboard('{Enter}')
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(['google'])
+    expect(onCreateOption).not.toHaveBeenCalled()
+  })
+
   it('does not offer to create something the list already has', async () => {
     const user = userEvent.setup()
     render(

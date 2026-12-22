@@ -82,12 +82,53 @@ func New(w Writer, counts TenantCheck, shared Check) *Counter {
 	}
 }
 
-// Middleware counts each successful (2xx) call of a signed-in person in an
-// organization to a route that maps to a feature (Of), while the server
-// counts feature use (counts). The calls the web app makes on its own count
-// nothing. It sits after the middleware that sets the claims; an
-// impersonated session counts nothing. A nil Counter counts nothing, and a
-// count never changes or fails the request.
+// PartHeader, set to PartContinued, marks a call as a later part of one
+// action the web app sends in several calls (a bulk action on a long
+// selection): it makes the person active and is no use, and a run it does
+// counts nothing (AddRun), so the action counts once, with its first part.
+const (
+	PartHeader    = "X-Feature-Use"
+	PartContinued = "continued"
+)
+
+// mark is what a handler says about its own call (NoUse, CountAs), which the
+// route alone cannot tell.
+type mark struct {
+	noUse bool
+	as    string
+	// continued: the call is a later part of one action (PartHeader).
+	continued bool
+}
+
+type markKey struct{}
+
+// NoUse makes the call no use of the web app's feature, though its route is
+// one: the person is still active. The same handler behind /api/v1 still
+// counts as the API, where every write is a use. A call the Middleware does
+// not count ignores it.
+func NoUse(ctx context.Context) {
+	if m, ok := ctx.Value(markKey{}).(*mark); ok {
+		m.noUse = true
+	}
+}
+
+// CountAs counts the call as one use of feature, in place of what its route
+// counts. A call the Middleware does not count ignores it.
+func CountAs(ctx context.Context, feature string) {
+	if m, ok := ctx.Value(markKey{}).(*mark); ok {
+		m.as = feature
+	}
+}
+
+// Middleware makes a signed-in person active in their organization with each
+// successful (2xx) call to a route that maps to a feature or manages the
+// organization, and counts the call as a use when it is an action (count),
+// while the server counts feature use (counts). The handler may change that
+// for its own call (NoUse, CountAs), and a later part of one action is no
+// use (PartHeader). The calls the web app makes on its own do neither. It
+// sits after the middleware that sets the claims; an impersonated session
+// counts nothing. A nil Counter counts nothing, and a count never changes or
+// fails the request.
 func (c *Counter) Middleware(next http.Handler) http.Handler {
 	if c == nil {
 		return next
@@ -106,6 +147,8 @@ func (c *Counter) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		m := &mark{continued: r.Header.Get(PartHeader) == PartContinued}
+		r = r.WithContext(context.WithValue(r.Context(), markKey{}, m))
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
 		// net/http answers 200 to a handler that writes nothing.
@@ -119,19 +162,61 @@ func (c *Counter) Middleware(next http.Handler) http.Handler {
 		if rc == nil {
 			return
 		}
-		if f := Of(r.Method, rc.RoutePattern()); f != "" {
-			c.Add(claims.TenantID, claims.UserID, f)
+		use, active := count(r.Method, rc.RoutePattern())
+		if m.as != "" {
+			use, active = m.as, true
+		}
+		if (m.noUse && use != API) || m.continued {
+			use = ""
+		}
+		switch {
+		case use != "":
+			c.Add(claims.TenantID, claims.UserID, use)
+		case active:
+			c.addActive(claims.TenantID, claims.UserID)
 		}
 	})
 }
 
-// Add counts one call of userID in tenantID to feature, on today's UTC day.
+// Add counts one use of feature by userID in tenantID, on today's UTC day.
 func (c *Counter) Add(tenantID, userID int64, feature string) {
 	day := utcDay(c.now())
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.uses[useKey{tenantID, day, feature}]++
 	c.users[userKey{tenantID, day, userID}] = struct{}{}
+}
+
+// addActive makes userID active in tenantID on today's UTC day, with no use.
+func (c *Counter) addActive(tenantID, userID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.users[userKey{tenantID, utcDay(c.now()), userID}] = struct{}{}
+}
+
+// AddRun counts one use of feature by a run that did its work in tenantID:
+// the TM or MT phase or the AI step of one job, or a text translated, whoever
+// or whatever started it. It makes nobody active. A run inside a call that is
+// a later part of one action (PartHeader) counts nothing: the first part
+// counted it. A nil Counter counts nothing, and a count never fails the run.
+func (c *Counter) AddRun(ctx context.Context, tenantID int64, feature string) {
+	if c == nil {
+		return
+	}
+	if m, ok := ctx.Value(markKey{}).(*mark); ok && m.continued {
+		return
+	}
+	counts, err := c.counts(ctx, tenantID)
+	if err != nil {
+		logging.Warn(ctx, err, "feature use: count check failed, run not counted", "feature-use-check-failed")
+	}
+	if !counts {
+		return
+	}
+	day := utcDay(c.now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.uses[useKey{tenantID, day, feature}]++
 }
 
 // Start flushes every FlushEvery until Close.

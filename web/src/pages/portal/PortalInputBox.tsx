@@ -8,7 +8,7 @@ import { AttachmentsField, FileChip } from '@/components/issues/AttachmentsField
 import { useFileDrop } from '@/hooks/useFileDrop'
 import { formatFileSize } from '@/lib/file-size'
 import { wordCount } from '@/lib/portal'
-import { SOURCE_FILE_ACCEPT } from '@/lib/source-file-formats'
+import { sourceFileAccept } from '@/lib/source-file-formats'
 
 /**
  * One box for a text or files. It keeps its shape whatever it holds: the
@@ -19,7 +19,7 @@ import { SOURCE_FILE_ACCEPT } from '@/lib/source-file-formats'
  */
 export function PortalInputBox({
   text, onTextChange, onSubmitText, onFiles, uploading, draft, onClearDraft, clearing, maxTextChars, busy, invalid, textField,
-  takesText = true,
+  takesText = true, fileEndings,
 }: {
   text: string
   onTextChange: (text: string) => void
@@ -39,6 +39,8 @@ export function PortalInputBox({
   takesText?: boolean
   /** The textarea's name, ref and blur from the form. */
   textField: { name: string; ref: (el: HTMLTextAreaElement | null) => void; onBlur: () => void }
+  /** The org's extra file endings, offered by Add files too. */
+  fileEndings: string[]
 }) {
   const { dragging, handlers } = useFileDrop(onFiles, busy)
   const holdsFiles = uploading.length > 0 || (draft?.files.length ?? 0) > 0
@@ -109,7 +111,7 @@ export function PortalInputBox({
           onAdd={onFiles}
           onRemove={() => {}}
           disabled={busy}
-          accept={SOURCE_FILE_ACCEPT}
+          accept={sourceFileAccept(fileEndings)}
           label="Add files"
           testId="portal-files"
         />

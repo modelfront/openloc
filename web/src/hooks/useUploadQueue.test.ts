@@ -7,11 +7,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import type { UploadResult, XLSXInspection, XMLLimitInspection } from '../api'
+import type { Profile } from '../types/filterprofile'
 
 const api = vi.hoisted(() => ({
   uploadFile: vi.fn(),
   inspectXLSX: vi.fn(),
   inspectXMLLimit: vi.fn(),
+  listFilterProfiles: vi.fn(async (): Promise<Profile[]> => []),
   ApiError: class ApiError extends Error {
     status: number
     constructor(status: number, message: string) {
@@ -24,9 +26,15 @@ vi.mock('../api', () => api)
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
 import { useUploadQueue } from './useUploadQueue'
+import { withQueryClient } from '../test/query-client'
+import { makeFilterProfile } from '../test/fixtures/filter-profile'
+import { queryKeys } from '../lib/query-keys'
 import { toast } from 'sonner'
 
 const file = (name: string) => new File(['x'], name, { type: 'text/plain' })
+/** The queue in a fresh query client, as a screen renders it. */
+const renderQueue = (onUploaded?: Parameters<typeof useUploadQueue>[0]) =>
+  renderHook(() => useUploadQueue(onUploaded), { wrapper: withQueryClient().wrapper })
 const result = (name: string): UploadResult => ({ data: { name } } as unknown as UploadResult)
 
 /** A promise plus the handle to settle it — one per queued upload. */
@@ -46,7 +54,7 @@ describe('useUploadQueue', () => {
     const first = deferred<UploadResult>()
     const second = deferred<UploadResult>()
     api.uploadFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const { result: hook } = renderHook(() => useUploadQueue())
+    const { result: hook } = renderQueue()
 
     act(() => { hook.current.start(7, [file('a.txt'), file('b.txt')]) })
 
@@ -72,7 +80,7 @@ describe('useUploadQueue', () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(rest[0].promise)
       .mockReturnValueOnce(rest[1].promise)
-    const { result: hook } = renderHook(() => useUploadQueue())
+    const { result: hook } = renderQueue()
 
     act(() => { hook.current.start(7, [file('a.txt')]) })
     await waitFor(() => expect(hook.current.progress?.total).toBe(1))
@@ -95,7 +103,7 @@ describe('useUploadQueue', () => {
     const done = result('a.txt')
     api.uploadFile.mockResolvedValue(done)
     const onUploaded = vi.fn()
-    const { result: hook } = renderHook(() => useUploadQueue(onUploaded))
+    const { result: hook } = renderQueue(onUploaded)
 
     await act(async () => { hook.current.start(42, [file('a.txt')]) })
     await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(1))
@@ -110,7 +118,7 @@ describe('useUploadQueue', () => {
       .mockRejectedValueOnce(new Error('boom'))
       .mockResolvedValueOnce(result('b.txt'))
     const onUploaded = vi.fn()
-    const { result: hook } = renderHook(() => useUploadQueue(onUploaded))
+    const { result: hook } = renderQueue(onUploaded)
 
     await act(async () => { hook.current.start(7, [file('a.txt'), file('b.txt')]) })
     await waitFor(() => expect(hook.current.progress).toBeNull())
@@ -124,7 +132,7 @@ describe('useUploadQueue', () => {
 
   it('surfaces the server warnings a finished upload carries', async () => {
     api.uploadFile.mockResolvedValue({ data: {}, warnings: ['pre-translation could not be queued for fr'] } as unknown as UploadResult)
-    const { result: hook } = renderHook(() => useUploadQueue())
+    const { result: hook } = renderQueue()
 
     await act(async () => { hook.current.start(7, [file('a.txt')]) })
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(
@@ -133,7 +141,7 @@ describe('useUploadQueue', () => {
   })
 
   it('an empty batch is not a batch', () => {
-    const { result: hook } = renderHook(() => useUploadQueue())
+    const { result: hook } = renderQueue()
     act(() => { hook.current.start(7, []) })
     expect(api.uploadFile).not.toHaveBeenCalled()
     expect(hook.current.progress).toBeNull()
@@ -151,7 +159,7 @@ describe('useUploadQueue', () => {
     it('waits for its columns, then uploads with them', async () => {
       api.inspectXLSX.mockResolvedValueOnce(inspection)
       api.uploadFile.mockResolvedValueOnce(result('catalog.xlsx'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xlsx('catalog.xlsx')], { analyze: true }) })
       await waitFor(() => expect(hook.current.layoutQuestion?.file.name).toBe('catalog.xlsx'))
@@ -168,7 +176,7 @@ describe('useUploadQueue', () => {
     it('uploads cell by cell on null and skips the file on skip', async () => {
       api.inspectXLSX.mockResolvedValue(inspection)
       api.uploadFile.mockResolvedValue(result('a.xlsx'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xlsx('a.xlsx'), xlsx('b.xlsx')]) })
       await waitFor(() => expect(hook.current.layoutQuestion?.file.name).toBe('a.xlsx'))
@@ -185,7 +193,7 @@ describe('useUploadQueue', () => {
     it('takes an answer given with the batch without asking', async () => {
       const file = xlsx('given.xlsx')
       api.uploadFile.mockResolvedValueOnce(result('given.xlsx'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [file], { layouts: new Map([[file, layout]]) }) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -196,7 +204,7 @@ describe('useUploadQueue', () => {
 
     it('reads the workbook again after a failure that is not the workbook\'s', async () => {
       api.inspectXLSX.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(inspection)
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xlsx('catalog.xlsx')]) })
       await waitFor(() => expect(hook.current.layoutQuestion?.file.name).toBe('catalog.xlsx'), { timeout: 3000 })
@@ -206,7 +214,7 @@ describe('useUploadQueue', () => {
 
     it('skips the file when it still cannot be read, rather than upload it unasked', async () => {
       api.inspectXLSX.mockRejectedValue(new api.ApiError(503, 'Service unavailable'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xlsx('catalog.xlsx')]) })
       await waitFor(() => expect(hook.current.progress).toBeNull(), { timeout: 3000 })
@@ -218,7 +226,7 @@ describe('useUploadQueue', () => {
     it('uploads a workbook the server refuses, for the upload to report it', async () => {
       api.inspectXLSX.mockRejectedValueOnce(new api.ApiError(400, 'could not read the xlsx file'))
       api.uploadFile.mockResolvedValueOnce(result('broken.xlsx'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xlsx('broken.xlsx')]) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -229,7 +237,7 @@ describe('useUploadQueue', () => {
     it('asks nothing for a bilingual workbook', async () => {
       api.inspectXLSX.mockResolvedValueOnce({ ...inspection, bilingual: true, suggested_layout: undefined })
       api.uploadFile.mockResolvedValueOnce(result('bi.xlsx'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xlsx('bi.xlsx')]) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -240,7 +248,7 @@ describe('useUploadQueue', () => {
       const picked = xlsx('picked.xlsx')
       api.inspectXLSX.mockResolvedValue({ ...inspection, bilingual: true, suggested_layout: undefined })
       api.uploadFile.mockResolvedValue(result('x'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [picked, xlsx('other.xlsx')], { filterProfiles: new Map([[picked, 60]]) }) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledTimes(2))
@@ -261,7 +269,7 @@ describe('useUploadQueue', () => {
     it('waits for where the limit is, then uploads with the answer', async () => {
       api.inspectXMLLimit.mockResolvedValueOnce(inspection)
       api.uploadFile.mockResolvedValueOnce(result('strings.xml'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xml('strings.xml')]) })
       await waitFor(() => expect(hook.current.limitQuestion?.file.name).toBe('strings.xml'))
@@ -274,10 +282,28 @@ describe('useUploadQueue', () => {
       expect(hook.current.limitQuestion).toBeNull()
     })
 
+    it("asks for a file whose ending an XML configuration of the org names, and for no other unknown ending", async () => {
+      // The upload's screen has the org's configurations in the cache; the queue reads them.
+      const { qc, wrapper } = withQueryClient()
+      qc.setQueryData(queryKeys.filterProfiles.list(), [makeFilterProfile(5, 'xml', 'PXML', undefined, { extensions: ['.pxml'] })])
+      api.inspectXMLLimit.mockResolvedValueOnce(inspection)
+      api.uploadFile.mockResolvedValue(result('c.pxml'))
+      const { result: hook } = renderHook(() => useUploadQueue(), { wrapper })
+
+      act(() => { hook.current.start(7, [xml('c.pxml')]) })
+      await waitFor(() => expect(hook.current.limitQuestion?.file.name).toBe('c.pxml'))
+      act(() => { hook.current.answerLimit(maxlen) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
+
+      act(() => { hook.current.start(7, [xml('c.qxml')]) })
+      await waitFor(() => expect(api.uploadFile).toHaveBeenCalledTimes(2))
+      expect(api.inspectXMLLimit).toHaveBeenCalledOnce()
+    })
+
     it('uploads with "no limit" when the uploader says so, and skips the file on skip', async () => {
       api.inspectXMLLimit.mockResolvedValue(inspection)
       api.uploadFile.mockResolvedValue(result('a.xml'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xml('a.xml'), xml('b.xml')]) })
       await waitFor(() => expect(hook.current.limitQuestion?.file.name).toBe('a.xml'))
@@ -298,7 +324,7 @@ describe('useUploadQueue', () => {
     ])('asks nothing for a file with %s', async (_what, read) => {
       api.inspectXMLLimit.mockResolvedValueOnce(read)
       api.uploadFile.mockResolvedValueOnce(result('plain.xml'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xml('plain.xml')]) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -309,7 +335,7 @@ describe('useUploadQueue', () => {
     it('takes an answer given with the batch without reading the file', async () => {
       const file = xml('given.xml')
       api.uploadFile.mockResolvedValueOnce(result('given.xml'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [file], { limits: new Map([[file, maxlen]]) }) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -326,7 +352,7 @@ describe('useUploadQueue', () => {
     ])('uploads without asking a file that %s', async (_what, failure) => {
       api.inspectXMLLimit.mockRejectedValue(failure)
       api.uploadFile.mockResolvedValueOnce(result('strings.xml'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [xml('strings.xml')]) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -341,7 +367,7 @@ describe('useUploadQueue', () => {
       const picked = xml('picked.xml')
       api.inspectXMLLimit.mockResolvedValueOnce({ candidates: [] })
       api.uploadFile.mockResolvedValueOnce(result('picked.xml'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [picked], { filterProfiles: new Map([[picked, 80]]) }) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledOnce())
@@ -350,7 +376,7 @@ describe('useUploadQueue', () => {
 
     it('reads no other format', async () => {
       api.uploadFile.mockResolvedValue(result('x'))
-      const { result: hook } = renderHook(() => useUploadQueue())
+      const { result: hook } = renderQueue()
 
       act(() => { hook.current.start(7, [file('a.txt'), new File(['{}'], 'b.json')]) })
       await waitFor(() => expect(api.uploadFile).toHaveBeenCalledTimes(2))

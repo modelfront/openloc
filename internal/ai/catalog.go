@@ -32,8 +32,8 @@ const DefaultModelLimit = 8
 const DefaultRefreshInterval = 30 * time.Minute
 
 // lazyFetchTimeout bounds the on-demand fetch a cache miss triggers. Tight,
-// because it runs INSIDE an HTTP request and the Integrations page fetches two
-// vendors in sequence — the page's worst case is twice this. A healthy vendor
+// because it runs INSIDE an HTTP request; the Integrations list fetches its
+// vendors at once, so its worst case is this once. A healthy vendor
 // answers /v1/models in well under a second; an unreachable one should give the
 // page an empty dropdown rather than hold it open. The periodic refresh runs in
 // the background and is not bound by this.

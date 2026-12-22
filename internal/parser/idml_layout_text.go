@@ -135,7 +135,7 @@ func (w *idmlTextWriter) inline(n *xmlNode, run map[string]string, depth int) {
 				continue
 			}
 			w.inline(c, idmlMerge(w.r.styles.text(c.attr("AppliedCharacterStyle")), idmlSettings(w.src, c)), depth+1)
-		case "HyperlinkTextSource", "XMLElement":
+		case "HyperlinkTextSource", "CrossReferenceSource", "XMLElement":
 			w.inline(c, run, depth+1)
 		case "Change":
 			if c.attr("ChangeType") != "DeletedText" {

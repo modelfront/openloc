@@ -71,8 +71,10 @@ type Values = z.infer<ReturnType<typeof schemaFor>>
  * (filled in when the server has them), then the provider's sign-in.
  * The person the provider verifies becomes the owner.
  */
-export function SetupProviderStep({ orgName, provider, providers, initialError, onBack, onSetupDone }: {
+export function SetupProviderStep({ orgName, acceptStoreTerms, provider, providers, initialError, onBack, onSetupDone }: {
   orgName: string
+  /** The tick on the Store Terms, from the first step. */
+  acceptStoreTerms: boolean
   provider: SetupProvider
   providers: SetupProviders
   initialError: string
@@ -94,7 +96,7 @@ export function SetupProviderStep({ orgName, provider, providers, initialError, 
   const onSubmit = async (v: Values) => {
     setServerError('')
     try {
-      const { redirect } = await setUpWithProvider({ org_name: orgName, provider, client_id: v.clientId.trim(), client_secret: v.clientSecret.trim() })
+      const { redirect } = await setUpWithProvider({ org_name: orgName, provider, client_id: v.clientId.trim(), client_secret: v.clientSecret.trim(), accept_store_terms: acceptStoreTerms })
       window.location.assign(redirect)
     } catch (err) {
       if ((err as AuthRequestError).code === 'setup_done') return onSetupDone()

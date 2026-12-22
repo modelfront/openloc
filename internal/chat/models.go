@@ -222,7 +222,7 @@ func (h *Handler) HandleReady(w http.ResponseWriter, r *http.Request) {
 			httputil.ServerError(w, "load", "the trial AI credit")
 			return
 		}
-		ready = credit.Active()
+		ready = credit.Assistant.Active()
 	}
 	providers := make([]ReadyProvider, 0, len(chatProviders))
 	for _, p := range chatProviders {

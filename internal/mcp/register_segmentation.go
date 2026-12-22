@@ -43,6 +43,7 @@ func registerSegmentation(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		name:        toolExportSegmentationSRX,
 		title:       "Export segmentation profile as SRX",
 		description: "Return a segmentation profile as an SRX 2.0 file, for other translation tools.",
+		download:    true,
 	}, b.ExportSegmentationSRX)
 
 	addTool(s, srv, tr, toolSpec{

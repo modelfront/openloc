@@ -19,6 +19,7 @@ export const CMS_CONNECTORS: CmsConnector[] = [
   { id: 'github', name: 'GitHub', instance: ['repo', 'repos'], deliveryLink: 'Open pull request' },
   { id: 'zendesk', name: 'Zendesk', instance: ['account', 'accounts'] },
   { id: 'figma', name: 'Figma' },
+  { id: 'hubspot', name: 'HubSpot', instance: ['account', 'accounts'] },
 ]
 
 const SOURCE = ['source', 'sources'] as const

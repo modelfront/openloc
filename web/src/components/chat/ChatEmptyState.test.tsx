@@ -18,7 +18,7 @@ import { ChatEmptyState } from './ChatEmptyState'
 const ME = { id: 1, email: 'test@test.com', name: 'A', needs_org_selection: false, role: 'owner' } as UserProfile
 const CONFIG: AppConfig = {
   version: 'abc123', app_url: '', docs_url: '', docs_host: false, developer_url: '', developer_host: false,
-  playground: false, issues: true, tracker_url: '', issues_team: false, llm_log: false,
+  playground: false, issues: true, tracker_url: '', issues_team: false, llm_log: false, store_developer_url: '',
 }
 
 let qc: QueryClient

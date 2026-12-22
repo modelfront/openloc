@@ -1,17 +1,20 @@
 import type { ReactNode } from 'react'
 import type { AuthConfig } from '@/api'
 import { Wordmark } from '@/components/layout/Wordmark'
+import { LinkTile } from '@/components/ui/link-tile'
 import { TextLink } from '@/components/ui/text-link'
+import { regionCode, regionName } from '@/lib/regions'
 import { AuthScreen } from './AuthCard'
 
-const FLAGS: Record<string, string> = { us: '🇺🇸', eu: '🇪🇺' }
 const HOSTING_URL = 'https://openloc.com/hosting'
 
 /**
  * The page around the sign-in and organization cards: a header with the
  * wordmark, a link to openloc.com, and who is signed in (`account`); above
  * the card who hosts the server (ModelFront on a server with a region, else
- * self-hosted), then the region and a link to each other one; at the bottom
+ * self-hosted), then a card for each region, this server's first and
+ * selected, the others linking to their servers, and the line naming where
+ * the data is stored; at the bottom
  * of the screen a footer with a link to each paper.
  */
 export function HostedAuthScreen({ config, account, children }: { config: AuthConfig | null | undefined; account?: ReactNode; children: ReactNode }) {
@@ -36,7 +39,7 @@ export function HostedAuthScreen({ config, account, children }: { config: AuthCo
   return (
     <AuthScreen header={header} footer={footer} start="high">
       {config && (
-        <div className="mb-3 flex flex-col items-center gap-7 text-center text-xs text-gray-500 md:mb-6 dark:text-gray-400">
+        <div className="mb-3 flex flex-col items-center gap-4 text-center text-xs text-gray-500 md:mb-6 dark:text-gray-400">
           <p className="text-base text-pretty text-gray-900 dark:text-gray-100" data-testid="hosted-by">
             This deployment of OpenLoc is{' '}
             <TextLink tone="inherit" underlined href={HOSTING_URL} newTab newTabIcon={false} wrap>
@@ -45,13 +48,15 @@ export function HostedAuthScreen({ config, account, children }: { config: AuthCo
             {region ? ' and supported by ModelFront.' : '.'}
           </p>
           {region && (
-            <div className="flex flex-col items-center gap-0.5 text-[11px] leading-snug font-normal text-muted-foreground" data-testid="hosting-region">
-              {FLAGS[region] && <span className="mb-1 text-2xl leading-none" aria-hidden>{FLAGS[region]}</span>}
-              <p>You’re on {region.toUpperCase()} hosting. Your data is stored in the {region.toUpperCase()}.</p>
-              {config.hosting_instances?.map(({ region: other, url }) => (
-                <TextLink key={`${other} ${url}`} tone="inherit" underlined href={url}>Switch to {other.toUpperCase()}</TextLink>
-              ))}
-            </div>
+            <nav aria-label="Data region" className="flex flex-col items-center gap-2" data-testid="hosting-region">
+              <div className="flex flex-wrap justify-center gap-3">
+                <LinkTile size="small" current title={regionCode(region)} hint={regionName(region)} />
+                {config.hosting_instances?.map(({ region: other, url }) => (
+                  <LinkTile key={`${other} ${url}`} size="small" href={url} newTab={false} title={regionCode(other)} hint={regionName(other)} />
+                ))}
+              </div>
+              <p className="text-muted-foreground">Your data is stored in the {regionCode(region)} data region.</p>
+            </nav>
           )}
         </div>
       )}

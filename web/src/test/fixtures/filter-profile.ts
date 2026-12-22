@@ -6,7 +6,7 @@ import type { FilterProfile } from '@/api'
 export function makeFilterProfile(id: number, format: string, name: string, builtinKey?: string, overrides: Partial<FilterProfile> = {}): FilterProfile {
   return {
     id, format, name, builtin: !!builtinKey, builtin_key: builtinKey, org_default: false,
-    description: '', options: {}, created_at: '', updated_at: '',
+    description: '', options: {}, extensions: [], created_at: '', updated_at: '',
     ...overrides,
   }
 }

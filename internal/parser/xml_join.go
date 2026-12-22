@@ -68,7 +68,7 @@ func xmlRunContent(doc *xmlDoc, refs referenceIndex, sentences []xmlSegmentSpec,
 
 // xmlRunEdits writes each translation stored under a range key over its run
 // of sentences, and reports which specs it covered.
-func xmlRunEdits(doc *xmlDoc, refs referenceIndex, specs []xmlSegmentSpec, translations map[string]string, refContent func(*xmlNode) (string, bool)) ([]spliceEdit, map[int]bool) {
+func xmlRunEdits(doc *xmlDoc, refs referenceIndex, specs []xmlSegmentSpec, translations map[string]string, refContent func(*xmlNode) (string, bool), tags xmlStartTags) ([]spliceEdit, map[int]bool) {
 	ranges := numberedRanges(translations)
 	edits := make([]spliceEdit, 0, len(specs))
 	joined := map[int]bool{}
@@ -88,7 +88,7 @@ func xmlRunEdits(doc *xmlDoc, refs referenceIndex, specs []xmlSegmentSpec, trans
 			u := xmlRunContent(doc, refs, sentences, start, r.j)
 			edits = append(edits, spliceEdit{
 				rng:  TextRange{Start: sentences[start].rng.Start, End: sentences[r.j].rng.End},
-				text: xmlChipsToMarkup(t, u, doc.src, refContent),
+				text: xmlChipsToMarkup(t, u, doc.src, refContent, tags),
 			})
 			for k := start; k <= r.j; k++ {
 				joined[offset+k] = true

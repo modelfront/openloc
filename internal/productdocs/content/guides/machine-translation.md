@@ -3,7 +3,7 @@ title: "MT"
 summary: "Connect MT engines, route each target language to one with an MT router, and pre-translate with TM first and MT second."
 order: 70
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-21
 sources:
   - web/src/pages/mt/**
   - internal/llmlog/**
@@ -70,8 +70,6 @@ Engines that *check* a translation are not MT engines, so they are not in either
 2. Click the provider's row (**DeepL** or **Google Translate**). Its page opens, with the keys first and the endpoint under them.
 3. Under **Keys**, click **Add key**. Enter the **API key** the provider gave you, give the key a **Name**, and save. The key is stored encrypted and checked when you save it. A key that fails the check is not stored: the form shows why under the field, with what to do next. The provider's row in the list then shows how many keys it holds, for example **1 key**.
 4. Leave the **Endpoint** field at the bottom of the page empty unless the provider gave you a special address.
-
-The organization's first key for DeepL or Google Translate also asks you to [accept the Store Terms](/docs/guides/integrations#accept-the-store-terms), once.
 
 A key the provider refuses later reads [**Rejected**](/docs/guides/integrations#check-that-an-ai-provider-is-connected).
 

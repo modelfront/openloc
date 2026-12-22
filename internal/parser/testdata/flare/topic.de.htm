@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd" xml:lang="de-de" MadCap:conditions="Default.Online">
+    <head>
+        <title>«Install the printer»</title>
+        <link href="../Resources/Stylesheets/Main.css" rel="stylesheet" />
+    </head>
+    <body>
+        <h1>«Install the printer»<MadCap:keyword term="«Printer;Setup»" /></h1>
+        <p>«Welcome to <MadCap:variable name="General.ProductName" />.» «This guide takes five minutes.»</p>
+        <p class="note" MadCap:conditions="Default.Print">«Keep the <b>power cable</b> away from water &amp; heat.»</p>
+        <p>«For the paper sizes, see <MadCap:xref href="Paper.htm">"Paper sizes" on page 4</MadCap:xref>.»</p>
+        <p><MadCap:xref href="Safety.htm">See "Safety"</MadCap:xref></p>
+        <MadCap:snippetBlock src="../Resources/Snippets/Warning.flsnp" />
+        <ol>
+            <li>«Open the <span class="ui">Printers</span> page.»</li>
+            <li>«Press <img src="../Resources/Images/add.png" alt="«Add printer»" title="«Add»" />.»</li>
+        </ol>
+        <MadCap:dropDown>
+            <MadCap:dropDownHead>
+                <MadCap:dropDownHotspot>«More options»</MadCap:dropDownHotspot>
+            </MadCap:dropDownHead>
+            <MadCap:dropDownBody>
+                <p>«Choose a tray.» «<MadCap:conditionalText MadCap:conditions="Default.Pro">The Pro model has three.</MadCap:conditionalText>»</p>
+            </MadCap:dropDownBody>
+        </MadCap:dropDown>
+        <pre>lpadmin -p office -E</pre>
+        <p translate="no">ACME-PRN-2000</p>
+        <table>
+            <tr>
+                <td>«A4»</td>
+                <td>«210 × 297 mm»</td>
+            </tr>
+        </table>
+    </body>
+</html>

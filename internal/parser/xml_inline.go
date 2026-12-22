@@ -164,6 +164,9 @@ func buildXMLContent(src string, rng TextRange, node *xmlNode, refs referenceInd
 			// them on hover — an ST4 <meta-ref> is only identifiable by its
 			// linkid, and the ctype alone can't express that.
 			origin := chipOriginalMarkup(child.startTag(src), len(child.attrs))
+			if child.token {
+				ctype, origin = tokenChip(child, src)
+			}
 
 			// A resolvable cross-reference records WHICH segment supplies its
 			// text, so the editor can show the translated term and export can
@@ -262,8 +265,9 @@ type refContentFunc func(n *xmlNode) (string, bool)
 // a broken tag.
 //
 // Text goes back the way the source wrote it: escaped, or, when the source
-// range holds a CDATA section, inside CDATA sections.
-func xmlChipsToMarkup(text string, c xmlContent, src string, refContent refContentFunc) string {
+// range holds a CDATA section, inside CDATA sections. A start tag goes back
+// as tags has it, which carries its translated attributes.
+func xmlChipsToMarkup(text string, c xmlContent, src string, refContent refContentFunc, tags xmlStartTags) string {
 	inlines := c.inlines
 	escape := xmlEscapeText
 	if c.cdata {
@@ -321,27 +325,29 @@ func xmlChipsToMarkup(text string, c xmlContent, src string, refContent refConte
 				// so ST4 does not fill it in at publish — exporting the source
 				// content would ship an untranslated term.
 				if term, ok := refContent(n); ok {
-					out.WriteString(n.startTag(src))
+					out.WriteString(tags.of(n, src))
 					out.WriteString(xmlEscapeText(term))
 					out.WriteString(n.endTag(src))
 					break
 				}
-				// Otherwise the element's whole byte range, verbatim. For a
-				// genuinely self-closing `<br />` that IS the start tag, so
-				// this is a generalisation rather than a special case.
-				out.WriteString(src[n.outerStart:n.outerEnd])
+				// Otherwise the element's whole byte range: its start tag,
+				// then the rest verbatim. For a genuinely self-closing
+				// `<br />` the start tag IS the element, so this is a
+				// generalisation rather than a special case.
+				out.WriteString(tags.of(n, src))
+				out.WriteString(src[n.innerStart:n.outerEnd])
 			}
 		case tag.selfClosing:
 			// <g id="N"/> with no content — degenerate but well-formed.
 			if n := chipNode(inlines, tag.id); n != nil {
 				dropAddedSpace(&out, n, src)
-				out.WriteString(n.startTag(src))
+				out.WriteString(tags.of(n, src))
 				out.WriteString(n.endTag(src))
 			}
 		default: // opening <g>
 			if n := chipNode(inlines, tag.id); n != nil {
 				dropAddedSpace(&out, n, src)
-				out.WriteString(n.startTag(src))
+				out.WriteString(tags.of(n, src))
 				open = append(open, n.endTag(src))
 			} else {
 				// Unknown id: keep the inner text, drop the tag.

@@ -71,6 +71,9 @@ const (
 	// Download menu). Distinct from job.exported, which covers deliverables
 	// reconstructed from translations.
 	TypeFileDownloaded = "file.downloaded"
+	// The project's MadCap Flare zip, downloaded translated into one language
+	// (details: package_name, target_language, files).
+	TypeFlareDownloaded = "file.flare_downloaded"
 
 	TypeJobTMApplyStarted = "job.tm_apply_started"
 	TypeJobMTApplyStarted = "job.mt_apply_started"
@@ -181,6 +184,16 @@ func ActorFromContext(ctx context.Context) (*int64, string) {
 func PersonName(u db.User) string {
 	if name := strings.TrimSpace(u.Name); name != "" {
 		return name
+	}
+	return u.Email
+}
+
+// PersonWithEmail names a person with their address, "Ana (ana@example.com)",
+// or the address alone when they have no name: for an admin who must reach
+// or invite them.
+func PersonWithEmail(u db.User) string {
+	if name := PersonName(u); name != u.Email {
+		return name + " (" + u.Email + ")"
 	}
 	return u.Email
 }

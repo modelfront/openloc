@@ -35,6 +35,10 @@ var importMessages = []struct {
 	{ErrXLSXLegacy, msgXLSXLegacy},
 	{errTooManyElements, "This file has too many elements or attributes to translate (more than 2,000,000 elements or 4,000,000 attributes). Split it into smaller files and upload them separately."},
 	{ErrXMLTooDeep, "This file's elements are nested too deeply (more than 1,000 levels). Check that the file is valid, fix it, and upload it again."},
+	{ErrRegexNoRules, "The file configuration of this file has no patterns. Add a rule with a source group to it, and upload the file again."},
+	{ErrRegexEmpty, "The patterns of this file's configuration find no text to translate in it. Check that the file matches them, or change the rules under File configurations."},
+	{ErrRegexNotUTF8, "This file is not UTF-8 text. Save it as UTF-8 and upload it again."},
+	{ErrRegexTooCostly, "The rules of this file's configuration take too long to run on a file this size. Split the file, or use fewer or simpler rules under File configurations."},
 	{segmentation.ErrTooCostly, "The rules of this project's segmentation profile take too long to run on this file. An owner, admin or project manager can pick another profile in the project's settings, or make the profile's patterns more specific under File configurations → Segmentation profiles."},
 }
 
@@ -56,6 +60,10 @@ func ImportMessage(err error) (msg string, ok bool) {
 	var noText *XLSXNoTextError
 	if errors.As(err, &noText) {
 		return noText.Msg, true
+	}
+	var regexErr *RegexImportError
+	if errors.As(err, &regexErr) {
+		return regexErr.Msg, true
 	}
 	var layout *XLSXLayoutError
 	if errors.As(err, &layout) {

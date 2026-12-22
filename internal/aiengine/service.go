@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"openloc/internal/ai"
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 )
@@ -32,6 +33,9 @@ type RowInput struct {
 	Model          string
 	SystemPromptID *int64
 	Settings       map[string]any
+	// OnCredit runs the engine on the trial AI credit, with no TokenID. The
+	// caller checks that the credit translates.
+	OnCredit bool
 }
 
 // ValidationError carries a message that is safe to show the caller.
@@ -53,7 +57,7 @@ func AsValidation(err error) (string, bool) {
 // The two writes share a transaction on purpose: an engine row with no provider
 // row passes every read path as "configured" and then fails at translate time
 // with no row for the language pair.
-func Create(ctx context.Context, q db.Querier, pool *pgxpool.Pool, catalog *ai.Catalog, tenantID int64, in Input) (db.AiEngine, []db.AiEngineRow, error) {
+func Create(ctx context.Context, q db.Querier, pool database.TxBeginner, catalog *ai.Catalog, tenantID int64, in Input) (db.AiEngine, []db.AiEngineRow, error) {
 	purpose := in.Purpose
 	if purpose == "" {
 		purpose = PurposeQEAPE
@@ -75,6 +79,7 @@ func Create(ctx context.Context, q db.Querier, pool *pgxpool.Pool, catalog *ai.C
 			TokenID:        tokenID,
 			Model:          in.Row.Model,
 			Settings:       in.Row.Settings,
+			onCredit:       in.Row.OnCredit,
 		}},
 	}
 	// The same validator the REST handler runs — it also normalizes the row
@@ -205,6 +210,14 @@ func validateUpdate(ctx context.Context, q db.Querier, catalog *ai.Catalog, tena
 	}
 	if catalog == nil {
 		catalog = ai.NewCatalog(nil, nil, ai.DefaultModelLimit)
+	}
+	// An edit that names no key keeps an engine on the trial AI credit there.
+	if len(in.Rows) == 1 && in.Rows[0].TokenID == nil {
+		rows, err := q.ListAIEngineRows(ctx, existing.ID)
+		if err != nil {
+			return db.AiEngine{}, fmt.Errorf("list AI engine rows: %w", err)
+		}
+		in.Rows[0].onCredit = len(rows) == 1 && onCredit(rows[0])
 	}
 	h := &Handler{queries: q, catalog: catalog}
 	if msg, err := h.validate(ctx, tenantID, in, existing.Purpose); err != nil {

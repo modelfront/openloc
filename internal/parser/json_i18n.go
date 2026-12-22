@@ -12,18 +12,25 @@ import (
 
 // JSONi18n parses flat or nested JSON i18n files (e.g. {"key": "value"} or {"ns": {"key": "value"}}).
 // Every non-empty string value in an object is a segment, keyed by its dotted
-// path, in file order. Strings inside lists are not translated.
+// path, in file order, unless Options leave its key out. Strings inside lists
+// are not translated.
 type JSONi18n struct {
 	// PlainText says the file's strings are plain text, not HTML (see GetParserFor).
 	PlainText bool
+	// Options are the file's filter options; nil translates every key.
+	Options *JSONOptions
 }
 
 func (p JSONi18n) Parse(content []byte) ([]Segment, error) {
+	skip, err := compileJSONKeyFilter(p.Options)
+	if err != nil {
+		return nil, err
+	}
 	var segments []Segment
 	seen := map[string]bool{}
-	err := walkJSONStrings(content, func(s jsonString) {
+	err = walkJSONStrings(content, func(s jsonString) {
 		// A repeated key is one segment; export writes its translation to every copy.
-		if strings.TrimSpace(s.value) == "" || seen[s.key] {
+		if strings.TrimSpace(s.value) == "" || seen[s.key] || skip.excluded(s.key) {
 			return
 		}
 		seen[s.key] = true
@@ -43,15 +50,20 @@ func (p JSONi18n) Parse(content []byte) ([]Segment, error) {
 }
 
 // Reconstruct rewrites only the translated string values in place. Everything
-// else — key order, whitespace, escapes, numbers, lists — keeps the original
-// bytes, so the exported file differs from the upload only where text changed.
+// else — key order, whitespace, escapes, numbers, lists, left-out keys — keeps
+// the original bytes, so the exported file differs from the upload only where
+// text changed.
 func (p JSONi18n) Reconstruct(original []byte, translations map[string]string) ([]byte, error) {
+	skip, err := compileJSONKeyFilter(p.Options)
+	if err != nil {
+		return nil, err
+	}
 	var out bytes.Buffer
 	last := 0
 	var encErr error
-	err := walkJSONStrings(original, func(s jsonString) {
+	err = walkJSONStrings(original, func(s jsonString) {
 		translated, ok := translations[s.key]
-		if !ok || encErr != nil {
+		if !ok || encErr != nil || skip.excluded(s.key) {
 			return
 		}
 		enc, err := encodeJSONString(exportString(translated, s.value, p.PlainText))
@@ -200,6 +212,8 @@ func FormatFromFilename(name string) string {
 		return "idml"
 	case strings.HasSuffix(lower, ".svg"):
 		return "svg"
+	case isFlareFilename(lower):
+		return "flare"
 	case strings.HasSuffix(lower, ".strings"):
 		return "apple_strings"
 	case strings.HasSuffix(lower, ".xml"):
@@ -213,19 +227,37 @@ func FormatFromFilename(name string) string {
 	}
 }
 
+// KnownExtension reports whether OpenLoc already has a rule for files with
+// this ending (".json", ".xls"): it reads them, refuses them with its own
+// message, or takes them as a MadCap Flare package (.zip). ext is lower case
+// with its leading dot.
+func KnownExtension(ext string) bool {
+	if ext == ".zip" || FormatFromFilename("f"+ext) != "" {
+		return true
+	}
+	_, refused := UnsupportedFormatMessage("f" + ext)
+	return refused
+}
+
 // DetectFormat resolves a file to a format, sniffing the content where the
 // extension alone can't decide.
 //
-// Only .xml is ambiguous: Android string resources and generic XML documents
-// (SCHEMA ST4, DocBook, DITA, in-house schemas) share the extension but need
-// completely different parsers. The root element tells them apart. Every other extension resolves by name alone.
+// Two extensions are ambiguous, and the root element tells the formats
+// apart. .xml: Android string resources and generic XML documents (SCHEMA
+// ST4, DocBook, DITA, in-house schemas) need completely different parsers.
+// .htm and .html: a MadCap Flare topic is XML that the HTML parser would
+// write back in a form Flare cannot open. Every other extension resolves by
+// name alone.
 //
 // Callers that have the file content should prefer this over
 // FormatFromFilename.
 func DetectFormat(name string, content []byte) string {
 	format := FormatFromFilename(name)
-	if format == "android_xml" && !isAndroidResources(content) {
+	switch {
+	case format == "android_xml" && !isAndroidResources(content):
 		return "xml"
+	case format == "html" && isFlareTopic(content):
+		return "flare"
 	}
 	return format
 }
@@ -281,6 +313,11 @@ func GetParser(format string) (Parser, error) {
 		return IDML{}, nil
 	case "svg":
 		return SVG{}, nil
+	case "flare":
+		return Flare{}, nil
+	case "regex":
+		// The rules come with the file's options (GetParserWith).
+		return sentenceSegmenter{inner: RegexText{}, richExport: true}, nil
 	case "docx":
 		return sentenceSegmenter{inner: DocxSidecar{BaseURL: SidecarURL}, richExport: true}, nil
 	case "pdf":

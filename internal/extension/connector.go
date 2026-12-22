@@ -50,7 +50,7 @@ func (s *Service) Connector(ctx context.Context, tenantID int64, p ConnectorPara
 }
 
 // Name is the connector's display name.
-func (c *Connector) Name() string { return c.inst.Manifest.Name }
+func (c *Connector) Name() string { return c.inst.Name() }
 
 func (c *Connector) context(targetLang string) extsdk.Context {
 	cc := callContext(c.sourceLang, targetLang, c.baseURL)

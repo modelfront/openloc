@@ -1,6 +1,9 @@
 package auth
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 // freeEmailDomains is the blocklist of public/personal email providers. A
 // person signing in with one of these can join an org by invite, but cannot
@@ -56,12 +59,28 @@ func IsFreeEmailDomain(domain string) bool {
 	return freeEmailDomains[d]
 }
 
-// emailDomain returns the lowercased domain part of an email, or "" if the
+// EmailDomain returns the lowercased domain part of an email, or "" if the
 // email isn't in a parseable "local@domain" shape.
-func emailDomain(email string) string {
+func EmailDomain(email string) string {
 	parts := strings.SplitN(strings.ToLower(strings.TrimSpace(email)), "@", 2)
 	if len(parts) != 2 || parts[1] == "" {
 		return ""
 	}
 	return parts[1]
+}
+
+// mayCreateIdentity reports whether a sign-in may create the account of a
+// new person with email. A personal address gets one only with a pending
+// invite (an invite link is one, for its own address) or as a platform
+// operator: without either the account could do nothing, as a personal
+// address creates no organization and backs no organization's domain.
+func (h *Handler) mayCreateIdentity(ctx context.Context, email string) (bool, error) {
+	if !IsFreeEmailDomain(EmailDomain(email)) || h.IsPlatformAdmin(email) {
+		return true, nil
+	}
+	invites, err := h.queries.GetPendingInvitesByEmail(ctx, email)
+	if err != nil {
+		return false, err
+	}
+	return len(invites) > 0, nil
 }

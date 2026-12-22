@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -45,7 +44,8 @@ var errDownloadBusy = &downloadError{http.StatusServiceUnavailable,
 // downloadSlots holds one slot per archive being built or sent. Each spools
 // up to maxDownloadBytes to the pod's temporary disk (6 GiB in the kube
 // template), so three at once use at most half of it and leave the rest for
-// upload spools and logs. One tenant holds at most two, so another tenant's
+// upload spools, the MadCap Flare package spools (two zips of up to 500 MB,
+// attachbatch.OpenPackageZip) and logs. One tenant holds at most two, so another tenant's
 // download always has a slot to wait for. A request waits 5 s for a slot
 // before errDownloadBusy.
 var downloadSlots = limiter.New(3, 2, 5*time.Second, errDownloadBusy)
@@ -145,73 +145,9 @@ func (h *Handler) serveDownload(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 
-	release, err := downloadSlots.Acquire(r.Context(), auth.TenantIDFromContext(r.Context()), 1)
-	if err != nil {
-		writeDownloadError(w, err)
-		return
-	}
-	defer release()
-
-	spool, size, err := spoolArchive(r.Context(), items, maxDownloadBytes)
-	if err != nil {
-		var de *downloadError
-		if !errors.As(err, &de) {
-			logging.Error(r.Context(), err, "download archive build failed", "download-zip-failed", logging.ProjectID(projectID))
-		}
-		writeDownloadError(w, err)
-		return
-	}
-	defer spool.Close()
-
-	h.emitDownloadEvents(r.Context(), items)
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	httputil.SetAttachmentFilename(w, zipName)
-	// A writer that cannot take a deadline (a test recorder) sends without one.
-	// net/http clears the deadline once the response ends, so on a kept-alive
-	// connection it does not reach the next response.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(sendDeadlineFor(size))); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		logging.Warn(r.Context(), err, "download send deadline not set", "download-deadline-failed", logging.ProjectID(projectID))
-	}
-	if _, err := io.Copy(w, spool); err != nil {
-		logging.Warn(r.Context(), err, "download archive send failed", "download-send-failed", logging.ProjectID(projectID))
-	}
-}
-
-// spoolArchive builds the archive into a temporary file and returns it rewound,
-// with its size. The file is unlinked as soon as it is created, so its content
-// lives only as long as the open handle: a process killed mid-download leaves
-// nothing on disk. Reading an unlinked file through its handle works on Linux
-// and macOS, where the server runs; on Windows the unlink fails and so does
-// the download.
-func spoolArchive(ctx context.Context, items []downloadItem, maxBytes int64) (*os.File, int64, error) {
-	spool, err := os.CreateTemp("", "openloc-download-*.zip")
-	if err != nil {
-		return nil, 0, fmt.Errorf("create spool: %w", err)
-	}
-	if err := os.Remove(spool.Name()); err != nil {
-		spool.Close()
-		os.Remove(spool.Name())
-		return nil, 0, fmt.Errorf("unlink spool: %w", err)
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			spool.Close()
-		}
-	}()
-	if err := writeArchive(ctx, spool, items, maxBytes); err != nil {
-		return nil, 0, err
-	}
-	size, err := spool.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return nil, 0, fmt.Errorf("measure spool: %w", err)
-	}
-	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		return nil, 0, fmt.Errorf("rewind spool: %w", err)
-	}
-	ok = true
-	return spool, size, nil
+	SendArchive(w, r, projectID, zipName,
+		func(ctx context.Context, out io.Writer) error { return writeArchive(ctx, out, items, maxDownloadBytes) },
+		func() { h.emitDownloadEvents(r.Context(), items) })
 }
 
 // writeArchive builds and compresses one item at a time into out, so at most

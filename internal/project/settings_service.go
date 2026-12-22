@@ -10,7 +10,6 @@ import (
 	"openloc/internal/analysisbands"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
-	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/mtrouter"
@@ -47,9 +46,6 @@ type SettingsPatch struct {
 	// SegmentationProfileID picks the profile new uploads are split with; it
 	// must fit the project's source language. There is no clear.
 	SegmentationProfileID *int64
-	// FilterProfileIDs picks the filter profile per format: a nil id goes
-	// back to the format's Default, a format left out keeps its choice.
-	FilterProfileIDs map[string]*int64
 	// AnalysisBands sets own analysis bands with their weights, or follows
 	// the organization's again; unset keeps them.
 	AnalysisBands analysisbands.Patch
@@ -152,9 +148,6 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 			return ProjectSettings{}, err
 		}
 	}
-	if err := filterprofile.ValidateChoices(ctx, h.queries, tenantID, p.FilterProfileIDs); err != nil {
-		return ProjectSettings{}, err
-	}
 	if p.AnalysisBands.Setup != nil {
 		if err := p.AnalysisBands.Setup.Validate(); err != nil {
 			return ProjectSettings{}, err
@@ -177,7 +170,6 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 	// One transaction: a refused pick (a profile deleted since the checks
 	// above) saves nothing, and no event is written for half a patch.
 	var updated db.SettingsProfile
-	var filtersBefore, filtersAfter []filterprofile.Choice
 	err = database.InTx(ctx, h.pool, func(tx pgx.Tx, q db.Querier) error {
 		var err error
 		updated, err = q.UpdateSettingsProfile(ctx, db.UpdateSettingsProfileParams{
@@ -225,29 +217,13 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 				return err
 			}
 		}
-		if filtersBefore, err = filterprofile.Choices(ctx, q, project.SettingsProfileID); err != nil {
-			return err
-		}
-		if err := filterprofile.SetChoices(ctx, q, tenantID, project.SettingsProfileID, p.FilterProfileIDs); err != nil {
-			return err
-		}
-		filtersAfter, err = filterprofile.Choices(ctx, q, project.SettingsProfileID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return ProjectSettings{}, err
 	}
 
 	changes := projectevents.Diff(settingsMap(profile), settingsMap(updated))
-	from, to := filterNames(filtersBefore), filterNames(filtersAfter)
-	for _, format := range filterprofile.Formats {
-		if from[format] != to[format] {
-			if changes == nil {
-				changes = map[string]projectevents.Change{}
-			}
-			changes["filter_profile_"+format] = projectevents.Change{From: from[format], To: to[format]}
-		}
-	}
 	if changes != nil {
 		if ch, ok := changes["qa_profile_id"]; ok {
 			changes["qa_profile_name"] = projectevents.Change{
@@ -345,17 +321,4 @@ func deref[T any](p *T, fallback T) T {
 		return fallback
 	}
 	return *p
-}
-
-// filterNames is a project's filter profile name per format, for the
-// settings event; a format without a pick is its Default.
-func filterNames(choices []filterprofile.Choice) map[string]string {
-	out := make(map[string]string, len(filterprofile.Formats))
-	for _, f := range filterprofile.Formats {
-		out[f] = "Default"
-	}
-	for _, c := range choices {
-		out[c.Format] = c.Name
-	}
-	return out
 }

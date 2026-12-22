@@ -191,11 +191,12 @@ func TestIntegrationPortalPersonActionKeepsRawMTRequest(t *testing.T) {
 	}
 }
 
-// A person's lock, unlock, bulk Confirm or "Approve all" of machine-approved
-// rows while the job's machine run is still open keeps the request, after the
-// run closes the job later. The control request goes through the same steps
-// with no action and is deleted; with markPersonWrite a no-op, every case is
-// deleted too.
+// A person's lock, unlock, unconfirm, bulk Confirm or "Approve all" of
+// machine-approved rows while the job's machine run is still open keeps the
+// request, after the run closes the job later. The control request goes
+// through the same steps with no action and is deleted. So is every case but
+// an unconfirm with markPersonWrite a no-op, and an unconfirm that records no
+// history event.
 func TestIntegrationPortalPersonWriteDuringRunKeepsRawMTRequest(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -237,6 +238,14 @@ func TestIntegrationPortalPersonWriteDuringRunKeepsRawMTRequest(t *testing.T) {
 			pm("POST", path("/api/jobs/%d/translations/confirm", x.job), map[string]any{"translation_ids": []int64{x.translation}})
 		}},
 		{"approve all", false, "status = 'auto_approved'", func(x target) { pm("POST", path("/api/jobs/%d/translations/confirm-all", x.job), nil) }},
+		{"unconfirm", false, "status = 'needs_review'", func(x target) {
+			sql(`UPDATE translations SET status = 'auto_approved' WHERE id = $1`, x.translation)
+			pm("POST", path("/api/files/%d/translations/%d/unconfirm", x.file, x.translation), nil)
+		}},
+		{"unconfirm a selection", false, "status = 'needs_review'", func(x target) {
+			sql(`UPDATE translations SET status = 'auto_approved' WHERE id = $1`, x.translation)
+			pm("POST", path("/api/jobs/%d/translations/unconfirm", x.job), map[string]any{"translation_ids": []int64{x.translation}})
+		}},
 	}
 	prepare := func(name string, locked bool, wrote string, act func(target)) target {
 		t.Helper()

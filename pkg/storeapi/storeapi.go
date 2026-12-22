@@ -13,7 +13,7 @@ import (
 // Paths on the store.
 const (
 	// PathConnect is the page a platform admin is sent to. Query:
-	// redirect_uri, state, code_challenge (S256 of the verifier).
+	// redirect_uri, state, code_challenge (S256 of the verifier), QueryEmail.
 	PathConnect = "/connect"
 	// PathExchange swaps the one-time code for the instance credentials.
 	PathExchange = "/v1/instances/exchange"
@@ -27,12 +27,21 @@ const (
 	// PathSignup asks for the trial of an organization that signs up on a
 	// server we host and share. Only such a server may call it.
 	PathSignup = "/v1/organizations/signup"
+	// PathOrganizationsDeleted tells the store which organizations of
+	// HeartbeatResponse.OrganizationRecords the server no longer has. No body
+	// in the answer. Only a server we host may call it.
+	PathOrganizationsDeleted = "/v1/organizations/deleted"
 	// PathSyncRequest is on the OpenLoc server, not the store: the store
 	// knocks there after a staff change that the server learns when it syncs,
 	// and the server then syncs with its own credentials. The knock is signed
 	// with the store's signing key (extsign.SignSyncRequest). No body either way.
 	PathSyncRequest = "/api/app-store/sync-request"
 )
+
+// QueryEmail is the PathConnect query key for the email of the OpenLoc user
+// who pressed Connect, trimmed and in lower case: the Store connects only as
+// that email.
+const QueryEmail = "email"
 
 // Callback query values the store sends back to redirect_uri.
 const (
@@ -120,6 +129,17 @@ type ExchangeRequest struct {
 type DisconnectRequest struct {
 	InstanceID string `json:"instance_id"`
 	Secret     string `json:"secret"`
+}
+
+// OrganizationsDeletedRequest names organizations that are deleted on the
+// server, by the server's own number for each, at most
+// MaxReportOrganizations. The store marks its records of them and skips one
+// it does not know. The mark changes no access, and a later report that
+// lists the organization takes it away.
+type OrganizationsDeletedRequest struct {
+	InstanceID    string   `json:"instance_id"`
+	Secret        string   `json:"secret"`
+	Organizations []string `json:"organizations"`
 }
 
 // Credentials identify an instance to the store. Secret never leaves the
@@ -225,16 +245,24 @@ type ReportOrganization struct {
 	// keeps the first it gets of each paper.
 	Papers []AcceptedPaper `json:"papers,omitempty"`
 	// AICreditSpentCents is what the organization has spent of its trial AI
-	// credit so far, in US cents.
+	// credit so far, in US cents: both budgets together.
 	AICreditSpentCents int64 `json:"ai_credit_spent_cents,omitempty"`
+	// AICreditAssistantSpentCents and AICreditTranslationSpentCents are what
+	// each budget of the credit spent so far, in US cents, rounded up.
+	AICreditAssistantSpentCents   int64 `json:"ai_credit_assistant_spent_cents,omitempty"`
+	AICreditTranslationSpentCents int64 `json:"ai_credit_translation_spent_cents,omitempty"`
+	// AICreditOn and AICreditTranslationOn: an owner or admin turned the
+	// assistant's budget, or AI translation's, on.
+	AICreditOn            bool `json:"ai_credit_on,omitempty"`
+	AICreditTranslationOn bool `json:"ai_credit_translation_on,omitempty"`
 	// Only for an organization whose feature use the server counts (always
 	// on a shared server; on any other while the organization's setting is
 	// on), for the report's usage day:
-	// FeatureUses is the organization's successful calls per feature name
-	// (a fixed list in the sender; a feature with none is left out), and
-	// ActiveUsers the number of different people who made one. The calls
-	// the sender's web app makes on its own (on load, on a timer) are not
-	// among them. Counts only.
+	// FeatureUses is how often the organization used each feature, by name
+	// (a fixed list in the sender; a feature with none is left out): what
+	// people did and the runs that did work, not the pages they opened.
+	// ActiveUsers is the number of different people who opened or did
+	// something. Counts only.
 	FeatureUses map[string]int64 `json:"feature_uses,omitempty"`
 	ActiveUsers int64            `json:"active_users,omitempty"`
 	// FirstSteps comes with FeatureUses: the UTC days of the
@@ -309,6 +337,12 @@ type HeartbeatResponse struct {
 	// Papers are what a person ticks for an organization on a shared server,
 	// in the order the tick names them; only on a shared server.
 	Papers []Paper `json:"papers,omitempty"`
+	// OrganizationRecords are the organizations a server we host has a record
+	// of in the store, by the server's own number for each, without those its
+	// report lists and those it said are deleted; at most
+	// MaxReportOrganizations. The server answers with the ones it no longer
+	// has (PathOrganizationsDeleted). The list says nothing about access.
+	OrganizationRecords []string `json:"organization_records,omitempty"`
 }
 
 // Paper ids.
@@ -391,9 +425,13 @@ type OrganizationAccess struct {
 	// bought, 30 days after that end: the server deletes the organization's
 	// data then, and emails its admins before.
 	DeleteAt *time.Time `json:"delete_at,omitempty"`
-	// AICreditCents is the organization's trial AI credit limit in US cents.
-	// Absent or 0: no credit is offered.
+	// AICreditCents is the limit of the trial AI credit's assistant budget in
+	// US cents. Absent or 0: no credit for the assistant is offered.
 	AICreditCents int64 `json:"ai_credit_cents,omitempty"`
+	// AICreditTranslationCents is the limit of its AI translation budget in US
+	// cents. Absent: AICreditCents is translation's limit too. 0: no credit
+	// for translation is offered.
+	AICreditTranslationCents *int64 `json:"ai_credit_translation_cents,omitempty"`
 }
 
 // Error is the body of every non-2xx store response. Message is safe to

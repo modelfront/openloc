@@ -4,20 +4,17 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ConnectionKeys } from './ConnectionKeys'
 import { queryKeys } from '../../lib/query-keys'
-import type { AIKeyUsage, AIModel, AIVendorToken, StoreTermsStatus } from '../../api'
+import type { AIKeyUsage, AIModel, AIVendorToken } from '../../api'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const createVendorToken = vi.fn()
 const deleteVendorToken = vi.fn()
-const getStoreTermsStatus = vi.fn()
 const listAIKeyUsage = vi.fn(() => Promise.resolve([] as AIKeyUsage[]))
 const setAIKeyLimit = vi.fn()
-vi.mock('../../api', async () => ({
+vi.mock('../../api', () => ({
   listAIKeyUsage: () => listAIKeyUsage(),
   setAIKeyLimit: (...args: unknown[]) => setAIKeyLimit(...args),
-  storeTermsPending: (await vi.importActual<typeof import('../../api/storeTerms')>('../../api/storeTerms')).storeTermsPending,
-  getStoreTermsStatus: () => getStoreTermsStatus(),
   createVendorToken: (...args: unknown[]) => createVendorToken(...args),
   deleteVendorToken: (...args: unknown[]) => deleteVendorToken(...args),
   listEnginesUsingKey: () => Promise.resolve([]),
@@ -119,52 +116,23 @@ describe('ConnectionKeys license key', () => {
 })
 
 describe('ConnectionKeys Store Terms', () => {
-  const pending: StoreTermsStatus = {
-    shipped: true, accepted: false, sign_in_required: false, trial_waiting: false, version: '1', markdown: '# Store Terms', preinstalled: ['deepl'], papers: [],
-  }
-  function renderProvider(provider: 'deepl' | 'openai') {
+  // The organization accepted the Store Terms when it was made: a key for a
+  // pre-installed integration asks nothing more.
+  it('saves a key for a pre-installed integration with no tick', async () => {
+    createVendorToken.mockReset().mockResolvedValue({ ...token, id: 9 })
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-    return render(
+    render(
       <QueryClientProvider client={qc}>
-        <ConnectionKeys provider={provider} entries={[]} ensureConnectionId={() => Promise.resolve(1)} />
+        <ConnectionKeys provider="deepl" entries={[]} ensureConnectionId={() => Promise.resolve(1)} />
       </QueryClientProvider>,
     )
-  }
-
-  it('the first key for a pre-installed integration needs the box ticked and sends the yes', async () => {
-    getStoreTermsStatus.mockResolvedValue(pending)
-    createVendorToken.mockReset().mockResolvedValue({ ...token, id: 9 })
     const user = userEvent.setup()
-    renderProvider('deepl')
     await user.click(screen.getByTestId('ai-token-add'))
-    expect(await screen.findByText('Store Terms')).toBeInTheDocument()
     await user.type(screen.getByTestId('ai-token-api-key'), 'dk-1')
-
-    expect(screen.getByRole('button', { name: 'Add' })).toHaveAttribute('aria-disabled', 'true')
-    await user.click(screen.getByRole('button', { name: 'Add' }))
-    expect(createVendorToken).not.toHaveBeenCalled()
-
-    await user.click(screen.getByTestId('store-terms-accept'))
+    expect(screen.queryByTestId('accept-papers')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Add' }))
     await vi.waitFor(() => expect(createVendorToken).toHaveBeenCalledWith('deepl',
-      { name: 'Default', api_key: 'dk-1', accept_store_terms: true, connection_id: 1, purpose: 'engine' }))
-  })
-
-  it('asks nothing for a provider that is not pre-installed, or once accepted', async () => {
-    for (const [provider, status] of [['openai', pending], ['deepl', { ...pending, accepted: true, preinstalled: [] }]] as const) {
-      getStoreTermsStatus.mockResolvedValue(status)
-      createVendorToken.mockReset().mockResolvedValue({ ...token, id: 9 })
-      const user = userEvent.setup()
-      const view = renderProvider(provider)
-      await user.click(screen.getByTestId('ai-token-add'))
-      await vi.waitFor(() => expect(getStoreTermsStatus).toHaveBeenCalled())
-      await user.type(screen.getByTestId('ai-token-api-key'), 'k-1')
-      await user.click(screen.getByRole('button', { name: 'Add' }))
-      await vi.waitFor(() => expect(createVendorToken).toHaveBeenCalledWith(provider,
-        { name: 'Default', api_key: 'k-1', connection_id: 1, purpose: 'engine' }))
-      expect(screen.queryByTestId('store-terms-accept')).toBeNull()
-      view.unmount()
-    }
+      { name: 'Default', api_key: 'dk-1', connection_id: 1, purpose: 'engine' }))
   })
 })
 

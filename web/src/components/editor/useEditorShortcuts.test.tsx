@@ -2,7 +2,8 @@
 // editor (a sidebar button, the page) reach the open row through the
 // window-level listener, with the same confirm targets as inside the editor.
 // Alt+Shift+T, J and G act on the open segment from its own editor, never
-// from another text box such as the comment box.
+// from another text box such as the comment box. Alt+Shift+Enter unconfirms
+// the open segment, from its editor or from outside it.
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { cleanup, fireEvent, renderHook } from '@testing-library/react'
@@ -11,13 +12,14 @@ import { useEditorShortcuts } from './useEditorShortcuts'
 
 afterEach(cleanup)
 
-function setup() {
+function setup({ unconfirmable = true } = {}) {
   const confirm = vi.fn()
+  const unconfirm = vi.fn()
   const split = vi.fn()
   const joinNext = vi.fn()
   const undoJoin = vi.fn(() => true)
   const openQuickAddTerm = vi.fn(async () => {})
-  const activeInsertRef = { current: { selectAndReplace: () => {}, selectTerm: () => {}, confirm, split, joinNext, undoJoin } as SegmentRowHandle }
+  const activeInsertRef = { current: { selectAndReplace: () => {}, selectTerm: () => {}, confirm, split, joinNext, undoJoin, unconfirm: unconfirmable ? unconfirm : undefined } as SegmentRowHandle }
   renderHook(() => useEditorShortcuts({
     active: { activeSegmentIdxRef: { current: 0 }, activeInsertRef },
     canEdit: true,
@@ -31,7 +33,7 @@ function setup() {
   }))
   const button = document.createElement('button')
   document.body.appendChild(button)
-  return { confirm, split, joinNext, undoJoin, openQuickAddTerm, button }
+  return { confirm, unconfirm, split, joinNext, undoJoin, openQuickAddTerm, button }
 }
 
 describe('useEditorShortcuts — confirm from outside the editor', () => {
@@ -87,6 +89,45 @@ describe('useEditorShortcuts — Alt+Shift segment shortcuts', () => {
     // character (Option+Shift+J on a Mac) must still go in.
     expect(keys).toEqual([true, true, true])
     remove()
+  })
+})
+
+describe('useEditorShortcuts — Alt+Shift+Enter unconfirms', () => {
+  const altShiftEnter = { key: 'Enter', code: 'Enter', altKey: true, shiftKey: true }
+
+  it('runs from the open segment editor, and the key never goes in as a line break', () => {
+    const { unconfirm, confirm, button } = setup()
+    const { box, remove } = textBox(true)
+    expect(fireEvent.keyDown(box, altShiftEnter)).toBe(false)
+    expect(unconfirm).toHaveBeenCalledOnce()
+    expect(confirm).not.toHaveBeenCalled()
+    remove()
+    button.remove()
+  })
+
+  it('runs with focus outside the editor, such as a sidebar button', () => {
+    const { unconfirm, button } = setup()
+    fireEvent.keyDown(button, altShiftEnter)
+    expect(unconfirm).toHaveBeenCalledOnce()
+    button.remove()
+  })
+
+  it('on a segment that is not confirmed it does nothing, and still adds no line break', () => {
+    const { confirm, button } = setup({ unconfirmable: false })
+    const { box, remove } = textBox(true)
+    expect(fireEvent.keyDown(box, altShiftEnter)).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+    remove()
+    button.remove()
+  })
+
+  it('does nothing in another text box such as the comment box, and leaves the key to it', () => {
+    const { unconfirm, button } = setup()
+    const { box, remove } = textBox(false)
+    expect(fireEvent.keyDown(box, altShiftEnter)).toBe(true)
+    expect(unconfirm).not.toHaveBeenCalled()
+    remove()
+    button.remove()
   })
 })
 

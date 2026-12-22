@@ -16,17 +16,16 @@ import { Alert } from '@/components/ui/alert'
 import { OrDivider } from '@/components/auth/OrDivider'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { errorText } from '@/lib/error-text'
-import { TRIAL_DAYS } from '@/lib/store-plan'
-import { Chip } from '@/components/ui/chip'
+import { PasswordSignUp } from '@/components/auth/PasswordSignUp'
 
 // Sign-in: Google/Microsoft SSO or email+password. After
 // authenticating, the backend decides where to land: straight into the app
 // (single org) or the org picker (0 or multiple orgs).
 //
 // With `createAccount` it is the sign-up page of a server we host and share:
-// the Google and Microsoft buttons alone, since they create the account of a
-// new person. A password account starts from an invitation. Any other server
-// has no sign-up page and goes on to the sign-in form.
+// Google, Microsoft, and a work email with a password, confirmed by a code
+// the server emails. Any other server has no sign-up page and goes on to the
+// sign-in form.
 export default function LoginPage({ createAccount = false }: { createAccount?: boolean }) {
   usePageTitle(createAccount ? 'Create your account' : 'Sign in')
   const navigate = useNavigate()
@@ -45,7 +44,7 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
   useEffect(() => {
     // Also cleared here: both forms are one component, which stays mounted
     // when the person goes from one to the other.
-    setServerError(searchParams.get('error') ? 'Sign in failed. Please try again.' : '')
+    setServerError(signInErrorText(searchParams.get('error')))
 
     getAuthConfig()
       .then(setConfig)
@@ -135,7 +134,8 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
   // A server we host and share: a new person signs up with the same buttons.
   const shared = !!config?.papers?.length
 
-  const canCreateAccount = shared && !!(showGoogle || showMicrosoft)
+  const showPasswordSignup = !!config?.password_signup_enabled
+  const canCreateAccount = shared && !!(showGoogle || showMicrosoft || showPasswordSignup)
   if (createAccount && config && !canCreateAccount) return <Navigate to={{ pathname: SIGN_IN_PATH, search: searchParams.toString() }} replace />
 
   // The other form keeps the page to open and which account is wanted, not
@@ -162,18 +162,22 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
           <LoadingPlaceholder size="sm" />
         ) : (
           <div className="space-y-4">
-            {createAccount && (
-              <div className="flex flex-col items-center gap-1.5 text-center">
-                <Chip color="green">{TRIAL_DAYS}-day trial</Chip>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  You start the trial after you create your organization.
-                </p>
-              </div>
-            )}
-
             {showGoogle && <GoogleSignInButton next={next} label="Google" />}
 
             {showMicrosoft && <MicrosoftSignInButton next={next} label="Microsoft" />}
+
+            {createAccount && showPasswordSignup && !passwordOpen && (
+              <Button type="button" variant="outline" className="w-full" onClick={() => setPasswordOpen(true)}>
+                Email and password
+              </Button>
+            )}
+
+            {createAccount && showPasswordSignup && passwordOpen && (
+              <>
+                {(showGoogle || showMicrosoft) && <OrDivider />}
+                <PasswordSignUp next={next} />
+              </>
+            )}
 
             {showPassword && !createAccount && !passwordFormOpen && (
               <Button type="button" variant="outline" className="w-full" onClick={() => setPasswordOpen(true)}>
@@ -275,4 +279,14 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
       </AuthCard>
     </HostedAuthScreen>
   )
+}
+
+// signInErrorText is the message for the ?error= code a failed Google or
+// Microsoft sign-in comes back with.
+function signInErrorText(code: string | null): string {
+  if (!code) return ''
+  if (code === 'personal_email') {
+    return 'Personal email addresses can’t create an account. Sign in with your work email, or ask your team for an invitation.'
+  }
+  return 'Sign in failed. Please try again.'
 }

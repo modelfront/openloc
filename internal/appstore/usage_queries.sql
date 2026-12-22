@@ -12,7 +12,7 @@ SELECT max(day)::date AS day FROM app_store_usage_daily;
 -- project, language and source text was handled that day. Processed words are
 -- every handled word. New human words are the no-match words of a translation
 -- a person confirms for the first time that day (not the assistant, not a step
--- hand-off), repetitions left out. MT and AI words count every translation an
+-- hand-off, not the text a cancelled view puts back), repetitions left out. MT and AI words count every translation an
 -- engine touched that day. Portal texts are no-match and processed words.
 -- Confirmed segments count every translation a person confirms for the first
 -- time that day, repetitions included. AI keys added are the keys of a
@@ -21,15 +21,16 @@ SELECT max(day)::date AS day FROM app_store_usage_daily;
 -- server (@shared), for an organization whose feature use setting is off or
 -- changed on that day or later: counting starts with the next full UTC day.
 -- Every organization gets a row for every day, with its storage as it is now:
--- the bytes of the files of its live projects. A test organization's rows
--- are marked test. A day already recorded is never changed.
+-- tenant_storage, the files and MadCap Flare project zips of its live
+-- projects. A test organization's rows are marked test. A day already
+-- recorded is never changed.
 WITH touched AS (
     SELECT h.tenant_id, (h.created_at AT TIME ZONE 'UTC')::date AS day, h.translation_id,
            min(h.created_at) AS first_at,
            min(h.created_at) FILTER (
                WHERE h.kind IN ('human', 'approved') AND h.created_by IS NOT NULL
                  AND COALESCE(h.details->>'confirmed_via', '') <> 'assistant'
-                 AND COALESCE(h.details->>'source', '') <> 'step_handoff'
+                 AND COALESCE(h.details->>'source', '') NOT IN ('step_handoff', 'filtered_view_cancel')
            ) AS confirmed_at,
            bool_or(h.kind = 'mt' AND h.mt_engine_id IS NOT NULL) AS mt,
            bool_or(h.ai_engine_id IS NOT NULL) AS ai
@@ -49,7 +50,7 @@ WITH touched AS (
                WHERE e.translation_id = tc.translation_id AND e.created_at < tc.confirmed_at
                  AND e.kind IN ('human', 'approved') AND e.created_by IS NOT NULL
                  AND COALESCE(e.details->>'confirmed_via', '') <> 'assistant'
-                 AND COALESCE(e.details->>'source', '') <> 'step_handoff'
+                 AND COALESCE(e.details->>'source', '') NOT IN ('step_handoff', 'filtered_view_cancel')
            ) AS first_confirm,
            CASE
                WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN 'exact'
@@ -100,14 +101,12 @@ WITH touched AS (
     WHERE tn.kind = 'customer'
     GROUP BY p.tenant_id, day
 ), stored AS (
-    SELECT tn.id AS tenant_id, tn.test_of IS NOT NULL AS test, COALESCE(sum(f.size_bytes), 0)::bigint AS storage_bytes,
+    SELECT tn.id AS tenant_id, tn.test_of IS NOT NULL AS test, s.storage_bytes,
            COALESCE(fs.send, true) AS send, fs.changed_at
     FROM tenants tn
+    JOIN tenant_storage s ON s.tenant_id = tn.id
     LEFT JOIN feature_use_settings fs ON fs.tenant_id = tn.id
-    LEFT JOIN projects pr ON pr.tenant_id = tn.id AND pr.deleted_at IS NULL
-    LEFT JOIN files f ON f.project_id = pr.id
     WHERE tn.kind = 'customer'
-    GROUP BY tn.id, tn.test_of, fs.send, fs.changed_at
 ), days AS (
     SELECT (d AT TIME ZONE 'UTC')::date AS day
     FROM generate_series(@from_at::timestamptz, @to_at::timestamptz, '1 day'::interval) AS d
@@ -147,7 +146,7 @@ ON CONFLICT (day, tenant_id) DO NOTHING;
 -- its numbers, the most users first: the number of email domains, never the
 -- domains. test_of: the organization a test organization belongs to.
 -- papers: its tick on the hosted papers, NULL when none.
--- ai_credit_spent_micros: what it spent of its trial AI credit. Test
+-- ai_credit_*: its trial AI credit, each budget's spend and switch. Test
 -- organizations come after the others, so a cut report leaves them out
 -- first. Each number is one grouped sub-select; the *_added and *_day
 -- columns count the day [day_start, day_end).
@@ -168,7 +167,10 @@ SELECT tn.id, tn.name, tn.test_of,
        COALESCE(w.ai_words, 0)::bigint AS ai_words, COALESCE(w.day_ai_words, 0)::bigint AS day_ai_words,
        COALESCE(w.storage_bytes, 0)::bigint AS storage_bytes,
        hp.papers AS papers, hp.accepted_at AS papers_accepted_at,
-       COALESCE(sa.ai_credit_spent_micros, 0)::bigint AS ai_credit_spent_micros
+       COALESCE(sa.ai_credit_spent_micros, 0)::bigint AS ai_credit_assistant_spent_micros,
+       COALESCE(sa.ai_credit_translation_spent_micros, 0)::bigint AS ai_credit_translation_spent_micros,
+       COALESCE(sa.ai_credit_on, false)::bool AS ai_credit_on,
+       COALESCE(sa.ai_credit_translation_on, false)::bool AS ai_credit_translation_on
 FROM tenants tn
 LEFT JOIN (
     SELECT m.tenant_id, count(*) AS total,
@@ -295,19 +297,15 @@ FROM app_store_usage_daily
 WHERE day >= @from_day::date AND NOT test;
 
 -- name: GetTenantStorageBytes :one
--- The bytes of the files of an organization's live projects, now.
-SELECT COALESCE(sum(f.size_bytes), 0)::bigint
-FROM projects pr
-JOIN files f ON f.project_id = pr.id
-WHERE pr.tenant_id = @tenant_id AND pr.deleted_at IS NULL;
+-- The bytes an organization stores now (tenant_storage).
+SELECT COALESCE((SELECT s.storage_bytes FROM tenant_storage s WHERE s.tenant_id = @tenant_id), 0)::bigint;
 
 -- name: GetServerStorageBytes :one
--- Internal: the bytes of the files of the live projects of every customer
--- organization but the test ones, now.
-SELECT COALESCE(sum(f.size_bytes), 0)::bigint
+-- Internal: the bytes every customer organization but the test ones stores
+-- now (tenant_storage).
+SELECT COALESCE(sum(s.storage_bytes), 0)::bigint
 FROM tenants tn
-JOIN projects pr ON pr.tenant_id = tn.id AND pr.deleted_at IS NULL
-JOIN files f ON f.project_id = pr.id
+JOIN tenant_storage s ON s.tenant_id = tn.id
 WHERE tn.kind = 'customer' AND tn.test_of IS NULL;
 
 -- name: TakePlanDayWords :one

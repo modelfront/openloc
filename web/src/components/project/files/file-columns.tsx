@@ -14,10 +14,12 @@ import type { ColumnDef, DataTableColumnMeta } from '@/components/ui/data-table'
 import { Button } from '@/components/ui/button'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { TruncatedText } from '@/components/ui/truncated-text'
 import { Database } from 'lucide-react'
 import { DotSeparator } from '@/components/ui/dot-separator'
 import { FileReadiness } from './FileReadiness'
 import { OpenFileInEditor } from './OpenFileInEditor'
+import { fileFormatLabel } from '@/lib/filter-formats'
 
 export interface FilesTableMeta {
   projectId: number
@@ -85,7 +87,16 @@ export const FILE_COLUMNS: ColumnDef<FileSummary>[] = [
       <div className="flex min-w-0 flex-col">
         <EditableTitle name={row.original.name} canEdit={false} className="text-sm font-medium text-gray-900 dark:text-gray-100" />
         <span className="truncate text-xs text-gray-500 dark:text-gray-400">
-          {row.original.format.toUpperCase()}
+          {fileFormatLabel(row.original.format)}
+          {row.original.configuration && (
+            <>
+              <DotSeparator />
+              {/* Capped, so a long name leaves the counts and the date in view. */}
+              <span data-testid={`file-configuration-${row.original.fileId}`}>
+                <TruncatedText focusable className="inline-block max-w-40 align-bottom">{row.original.configuration}</TruncatedText>
+              </span>
+            </>
+          )}
           <DotSeparator />
           <CountMeta items={[{ count: row.original.segments, noun: 'segment' }, { count: row.original.words, noun: 'word' }]} />
           <DotSeparator />

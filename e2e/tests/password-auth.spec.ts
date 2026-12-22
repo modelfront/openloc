@@ -51,7 +51,7 @@ test.describe("Password auth", () => {
 
   test("invite → set password → land → sign back in with password", async ({ page }) => {
     const email = `pw-e2e-${Date.now()}@test.com`;
-    const password = "e2e-password-42";
+    const password = "E2e-password-42";
 
     const invite = await createInviteViaAPI(page, email, "project_manager");
     createdOwnerToken = invite.ownerToken;

@@ -28,6 +28,7 @@ export function KeyboardShortcutsButton() {
       shortcuts: [
         { keys: ['mod', 'Enter'], desc: 'Confirm segment & go to the next unconfirmed one' },
         { keys: ['mod', 'alt', 'Enter'], desc: 'Confirm segment & go to the next one' },
+        { keys: ['alt', 'shift', 'Enter'], desc: 'Unconfirm segment, keep the text' },
         { keys: ['mod', 'shift', 'Backspace'], desc: 'Clear translation' },
       ],
     },

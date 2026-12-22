@@ -7,7 +7,11 @@ const devLogin = vi.fn()
 const DEV_ONLY = { google_enabled: false, microsoft_enabled: false, dev_login_enabled: true }
 const authConfig = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
 const session = vi.hoisted(() => ({ live: false }))
+const signup = vi.hoisted(() => ({ request: vi.fn(), verify: vi.fn() }))
 vi.mock('../api', () => ({
+  requestSignupCode: signup.request,
+  verifySignupCode: signup.verify,
+  needsTwoStep: () => false,
   getAuthConfig: () => Promise.resolve(authConfig.current),
   devLogin: (who?: unknown) => devLogin(who),
   passwordLogin: vi.fn(),
@@ -151,17 +155,77 @@ describe('Sign in and create account on a server we host and share', () => {
     expect(screen.getByTestId('address')).toHaveTextContent(/^\/create-account\?switch=1&next=%2Fprojects$/)
   })
 
-  it('the create account page has Google and Microsoft, the 14-day trial and no password form', async () => {
+  it('the create account page has Google and Microsoft, no trial, and no password form where the server takes no password sign-up', async () => {
     authConfig.current = SHARED
     visit('/create-account?next=%2Fprojects')
     expect(await screen.findByRole('link', { name: 'Google' })).toHaveAttribute('href', '/api/auth/google?next=%2Fprojects')
     expect(screen.getByRole('heading', { name: 'Create your account' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Microsoft' })).toBeInTheDocument()
-    expect(screen.getByText('14-day trial')).toBeInTheDocument()
+    expect(screen.queryByText(/trial/i)).toBeNull()
     expect(screen.queryByLabelText('Password')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Email and password' })).toBeNull()
     await userEvent.click(screen.getByRole('link', { name: 'Sign in' }))
     expect(screen.getByTestId('address')).toHaveTextContent(/^\/signin\?next=%2Fprojects$/)
+  })
+
+  it('creates an account with a work email, a password and the emailed code', async () => {
+    authConfig.current = { ...SHARED, password_signup_enabled: true }
+    signup.request.mockReset().mockResolvedValue({ ok: true, signup_token: 'tok-1' })
+    signup.verify.mockReset().mockResolvedValue({ token: 't', needs_org_selection: true, orgs: [] })
+    visit('/create-account')
+    await userEvent.click(await screen.findByRole('button', { name: 'Email and password' }))
+    expect(screen.queryByText(/trial/i)).toBeNull()
+    await userEvent.type(screen.getByLabelText('Your name'), 'Pat Doe')
+    await userEvent.type(screen.getByLabelText('Work email'), 'pat@acme.example')
+    await userEvent.type(screen.getByLabelText('Password'), 'A-long-passw0rd')
+    await userEvent.type(screen.getByLabelText('Repeat password'), 'A-long-passw0rd')
+    await userEvent.click(screen.getByRole('button', { name: 'Send code' }))
+    expect(signup.request).toHaveBeenCalledWith('pat@acme.example', 'A-long-passw0rd', 'Pat Doe')
+    expect(await screen.findByText('pat@acme.example')).toBeInTheDocument()
+
+    expect(screen.getByText('Code from the email')).toBeInTheDocument()
+    await userEvent.type(screen.getByTestId('two-step-code'), '123456')
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(signup.verify).toHaveBeenCalledWith('pat@acme.example', '123456', 'tok-1')
+    await waitFor(() => expect(screen.getByTestId('address')).toHaveTextContent(/^\/select-org$/))
+  })
+
+  it('refuses a password without the full mix before sending a code', async () => {
+    authConfig.current = { ...SHARED, password_signup_enabled: true }
+    signup.request.mockReset().mockResolvedValue({ ok: true, signup_token: 'tok-1' })
+    visit('/create-account')
+    await userEvent.click(await screen.findByRole('button', { name: 'Email and password' }))
+    expect(screen.getByText('At least 8 characters, with an uppercase letter, a lowercase letter, a number and a special character.')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Your name'), 'Pat Doe')
+    await userEvent.type(screen.getByLabelText('Work email'), 'pat@acme.example')
+    await userEvent.type(screen.getByLabelText('Password'), 'long-enough-password')
+    await userEvent.type(screen.getByLabelText('Repeat password'), 'long-enough-password')
+    await userEvent.click(screen.getByRole('button', { name: 'Send code' }))
+    expect(await screen.findByText('Use an uppercase letter, a lowercase letter, a number and a special character.')).toBeInTheDocument()
+    expect(signup.request).not.toHaveBeenCalled()
+  })
+
+  it('shows why the code was refused and keeps the code step', async () => {
+    authConfig.current = { ...SHARED, password_signup_enabled: true }
+    signup.request.mockReset().mockResolvedValue({ ok: true, signup_token: 'tok-1' })
+    signup.verify.mockReset().mockRejectedValue(new Error('This code is wrong. Check the email and try again.'))
+    visit('/create-account')
+    await userEvent.click(await screen.findByRole('button', { name: 'Email and password' }))
+    await userEvent.type(screen.getByLabelText('Your name'), 'Pat Doe')
+    await userEvent.type(screen.getByLabelText('Work email'), 'pat@acme.example')
+    await userEvent.type(screen.getByLabelText('Password'), 'A-long-passw0rd')
+    await userEvent.type(screen.getByLabelText('Repeat password'), 'A-long-passw0rd')
+    await userEvent.click(screen.getByRole('button', { name: 'Send code' }))
+    await userEvent.type(await screen.findByTestId('two-step-code'), '000000')
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(await screen.findByText('This code is wrong. Check the email and try again.')).toBeInTheDocument()
+    expect(screen.getByTestId('two-step-code')).toBeInTheDocument()
+  })
+
+  it('says why a Google sign-in from a personal address was refused', async () => {
+    authConfig.current = SHARED
+    visit('/signin?error=personal_email')
+    expect(await screen.findByText(/Personal email addresses can.t create an account/)).toBeInTheDocument()
   })
 
   it('any other server has no create account page: it goes on to the sign-in form', async () => {
@@ -171,6 +235,13 @@ describe('Sign in and create account on a server we host and share', () => {
     expect(screen.getByTestId('address')).toHaveTextContent(/^\/signin\?next=%2Fprojects$/)
     expect(screen.queryByRole('link', { name: 'Create your account' })).toBeNull()
     expect(screen.queryByText(/trial/i)).toBeNull()
+  })
+
+  it('a shared server with only password sign-up keeps its create account page', async () => {
+    authConfig.current = { ...SHARED, google_enabled: false, microsoft_enabled: false, password_signup_enabled: true }
+    visit('/create-account')
+    expect(await screen.findByRole('button', { name: 'Email and password' })).toBeInTheDocument()
+    expect(screen.getByTestId('address')).toHaveTextContent(/^\/create-account$/)
   })
 
   it('a shared server with neither Google nor Microsoft has none either', async () => {
@@ -188,22 +259,33 @@ describe('LoginPage hosting region', () => {
   const visit = async (instances: typeof US[]) => {
     authConfig.current = { ...DEV_ONLY, hosting_region: 'eu', hosting_instances: instances }
     renderPage()
-    expect(await screen.findByText('You’re on EU hosting. Your data is stored in the EU.')).toBeInTheDocument()
+    const region = await screen.findByRole('navigation', { name: 'Data region' })
     expect(screen.getByTestId('hosted-by')).toHaveTextContent(/^This deployment of OpenLoc is hosted ?\(opens in a new tab\) and supported by ModelFront\.$/)
     expect(screen.getByRole('link', { name: /^hosted/ })).toHaveAttribute('href', 'https://openloc.com/hosting')
-    return screen.queryAllByRole('link', { name: /^Switch to/ }).map(a => [a.textContent, a.getAttribute('href')])
+    expect(region).toHaveTextContent(/Your data is stored in the EU data region\.$/)
+    // This server's card comes first, selected and not a link.
+    const [first, ...rest] = Array.from(region.querySelectorAll('[aria-current], a'))
+    expect(first).toHaveAttribute('aria-current', 'true')
+    expect(first).toHaveTextContent('EUEuropean Union')
+    expect(first.tagName).toBe('DIV')
+    return rest.map(a => [a.textContent, a.getAttribute('href'), a.getAttribute('target')])
   }
 
-  it('names the region, with no link when there is no other instance', async () => {
+  it('shows only its own region card when there is no other instance', async () => {
     expect(await visit([])).toEqual([])
   })
 
-  it('links to the other instance', async () => {
-    expect(await visit([US])).toEqual([['Switch to US', US.url]])
+  it('links to the other instance in the same tab, with its full name', async () => {
+    expect(await visit([US])).toEqual([['USUnited States', US.url, null]])
   })
 
-  it('links to each other instance, in the order given', async () => {
-    expect(await visit([US, APAC])).toEqual([['Switch to US', US.url], ['Switch to APAC', APAC.url]])
+  it('links to each other instance, in the order given; a region with no known name shows its code', async () => {
+    expect(await visit([US, APAC])).toEqual([['USUnited States', US.url, null], ['APAC', APAC.url, null]])
+  })
+
+  it('shows no flag', async () => {
+    await visit([US])
+    expect(document.body.textContent).not.toMatch(/🇪🇺|🇺🇸/u)
   })
 
   it('says it is self-hosted on a server with no region, and names no region', async () => {

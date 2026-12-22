@@ -2,9 +2,9 @@ package filterprofile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +16,14 @@ import (
 // ErrProfileNotFound refuses a profile id that is not a live profile of the
 // tenant or a built-in, including one deleted while a save was on its way.
 var ErrProfileNotFound = httputil.NewClientError("File configuration not found.")
+
+// ErrProjectChoice refuses a request that sets a project's configuration per
+// format (`filter_profile_ids`): a project takes it from its template or the
+// organization's defaults, and a file gets another one when it is uploaded.
+// Templates still set theirs.
+var ErrProjectChoice = httputil.WithField("filter_profile_ids", httputil.NewClientError(
+	"A project takes its file configuration per format from its template or the organization's defaults. "+
+		"Choose another configuration for a file when you upload it (filter_profile_id)."))
 
 // Check refuses an id that is not a live profile of the tenant (or a
 // built-in) of format, with a client error.
@@ -43,7 +51,7 @@ func SetChoices(ctx context.Context, q db.Querier, tenantID, settingsProfileID i
 	}
 	sort.Strings(formats) // a stable lock order
 	for _, format := range formats {
-		if !slices.Contains(Formats, format) {
+		if !Pickable(format) {
 			return httputil.NewClientError(fmt.Sprintf("%q has no file configurations.", format))
 		}
 		id := choices[format]
@@ -70,7 +78,7 @@ func SetChoices(ctx context.Context, q db.Querier, tenantID, settingsProfileID i
 // ValidateChoices checks choices as SetChoices would, without storing them.
 func ValidateChoices(ctx context.Context, q db.Querier, tenantID int64, choices map[string]*int64) error {
 	for format, id := range choices {
-		if !slices.Contains(Formats, format) {
+		if !Pickable(format) {
 			return httputil.NewClientError(fmt.Sprintf("%q has no file configurations.", format))
 		}
 		if id != nil {
@@ -123,6 +131,20 @@ func Resolve(ctx context.Context, q db.Querier, tenantID, settingsProfileID int6
 		}
 		return nil, nil
 	}
+	// A .htm file is a Flare topic or a web page by its root element. A caller
+	// may send a pick for the other of the two (the customer API, a dialog
+	// that did not inspect the file), so a pick of the tenant for the other
+	// format is ignored, not refused.
+	if override != nil && (format == FormatFlare || format == FormatHTML) {
+		p, err := get(ctx, q, tenantID, *override)
+		if err == nil && p.Format != format && (p.Format == FormatHTML || p.Format == FormatFlare) {
+			override = nil
+		}
+	}
+	if format == FormatRegex && override == nil {
+		// Reached only through a profile's extra endings, which name it.
+		return nil, httputil.NewClientError("Pick a regex text file configuration for this file.")
+	}
 	var row db.FilterProfileCatalog
 	switch {
 	case override != nil:
@@ -158,8 +180,12 @@ func Resolve(ctx context.Context, q db.Querier, tenantID, settingsProfileID int6
 
 // InlineHTML is what a snapshot says about tags in strings: on unless the
 // profile turns it off. A nil snapshot (a format without profiles, or a file
-// stored before them) is on.
+// stored before them) is on. A regex text file's strings are always plain
+// text.
 func (s *Snapshot) InlineHTML() bool {
+	if s != nil && s.Format == FormatRegex {
+		return false
+	}
 	return s == nil || s.Options.InlineHTML == nil || *s.Options.InlineHTML
 }
 
@@ -190,4 +216,49 @@ func InlineHTMLChoices(ctx context.Context, q db.Querier, on bool, explicit map[
 func plainKey(format string) *string {
 	k := "builtin:" + format + "-plain@1"
 	return &k
+}
+
+// SnapshotName is the name of the configuration a file was read with, from
+// its stored snapshot; nil for a file read before configurations existed, or
+// a format without them.
+func SnapshotName(raw []byte) *string {
+	var s Snapshot
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s.Name == "" {
+		return nil
+	}
+	return &s.Name
+}
+
+// AllChoices is what a settings row names for every pickable format: its
+// profile, or nil for the format's Default. Set onto another row with
+// SetChoices, it makes that row name exactly the same.
+func AllChoices(ctx context.Context, q db.Querier, settingsProfileID int64) (map[string]*int64, error) {
+	choices, err := Choices(ctx, q, settingsProfileID)
+	if err != nil {
+		return nil, err
+	}
+	return complete(choices), nil
+}
+
+// OrgChoices is the organization's default for every pickable format, nil
+// for a format without one.
+func OrgChoices(ctx context.Context, q db.Querier, tenantID int64) (map[string]*int64, error) {
+	defaults, err := OrgDefaults(ctx, q, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return complete(defaults), nil
+}
+
+func complete(choices []Choice) map[string]*int64 {
+	out := map[string]*int64{}
+	for _, f := range Formats {
+		if Pickable(f) {
+			out[f] = nil
+		}
+	}
+	for _, c := range choices {
+		out[c.Format] = &c.ID
+	}
+	return out
 }

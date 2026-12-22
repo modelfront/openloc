@@ -50,18 +50,9 @@ func notifyVendorAdminAdded(reqCtx context.Context, q db.Querier, n *notif.Servi
 	e := notif.Event{
 		Type: notif.EventVendorAdminAdded, TenantID: *vendor.ClientTenantID,
 		ActorID: actor.UserID, ActorName: projectevents.PersonName(promoter),
-		VendorOrgID: vendor.ID, VendorOrgName: vendor.Name, MemberName: memberLabel(member),
+		VendorOrgID: vendor.ID, VendorOrgName: vendor.Name, MemberName: projectevents.PersonWithEmail(member),
 	}
 	if err := n.SendBells(ctx, e, recipients); err != nil {
 		logging.Error(ctx, err, "sending the vendor admin notice failed", "vendor-admin-notice-failed")
 	}
-}
-
-// memberLabel names a person with their email, which is how the client's
-// Vendors list shows a vendor admin.
-func memberLabel(u db.User) string {
-	if name := projectevents.PersonName(u); name != u.Email {
-		return name + " (" + u.Email + ")"
-	}
-	return u.Email
 }

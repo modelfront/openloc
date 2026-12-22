@@ -53,8 +53,8 @@ func TestSetupProvider_AnEmptySecretKeepsTheSavedOne(t *testing.T) {
 	t.Run("same client ID: nothing is written", func(t *testing.T) {
 		envFile := savedEnvFile(t)
 		router := newSetupRouter(pool, envFile, "")
-		rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]string{
-			"org_name": "Acme", "provider": "google", "client_id": "saved-id.apps.example.com", "client_secret": "",
+		rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]any{
+			"accept_store_terms": true, "org_name": "Acme", "provider": "google", "client_id": "saved-id.apps.example.com", "client_secret": "",
 		})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body)
@@ -66,8 +66,8 @@ func TestSetupProvider_AnEmptySecretKeepsTheSavedOne(t *testing.T) {
 
 	t.Run("nothing saved: the secret is required", func(t *testing.T) {
 		router := newSetupRouter(pool, tempEnvFile(t), "")
-		rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]string{
-			"org_name": "Acme", "provider": "google", "client_id": "id.apps.example.com", "client_secret": "",
+		rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]any{
+			"accept_store_terms": true, "org_name": "Acme", "provider": "google", "client_id": "id.apps.example.com", "client_secret": "",
 		})
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400, got %d %s", rec.Code, rec.Body)
@@ -89,14 +89,14 @@ func TestSetupProvider_SavedKeysWorkWithAReadOnlyFile(t *testing.T) {
 	if google["client_id"] != "saved-id.apps.example.com" {
 		t.Fatalf("a read-only file is still read, got %v", google)
 	}
-	rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]string{
-		"org_name": "Acme", "provider": "google", "client_id": "saved-id.apps.example.com", "client_secret": "",
+	rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]any{
+		"accept_store_terms": true, "org_name": "Acme", "provider": "google", "client_id": "saved-id.apps.example.com", "client_secret": "",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with the saved keys, got %d %s", rec.Code, rec.Body)
 	}
-	rec = send(t, router, "POST", "/api/auth/setup/provider", map[string]string{
-		"org_name": "Acme", "provider": "google", "client_id": "other-id.apps.example.com", "client_secret": "x",
+	rec = send(t, router, "POST", "/api/auth/setup/provider", map[string]any{
+		"accept_store_terms": true, "org_name": "Acme", "provider": "google", "client_id": "other-id.apps.example.com", "client_secret": "x",
 	})
 	if rec.Code != http.StatusConflict || errCode(decodeBody(t, rec)) != "not_writable" {
 		t.Fatalf("changing the keys needs a writable file, expected 409 not_writable, got %d %s", rec.Code, rec.Body)

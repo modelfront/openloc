@@ -13,8 +13,9 @@ import (
 )
 
 // An email change proved by Google or Microsoft starts at
-// /api/auth/{google,microsoft}?purpose=email_change&from=settings|orgs from
-// a signed-in browser. Its OAuth state is
+// /api/auth/{google,microsoft}?purpose=email_change&from=settings from a
+// signed-in browser (the app's only entry is Settings → Profile); any other
+// `from` returns a refusal to /select-org. Its OAuth state is
 //
 //	ec.<from>.<user id>.<random>
 //

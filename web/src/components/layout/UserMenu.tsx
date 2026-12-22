@@ -114,7 +114,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
         {!customer && !isVendorOrg(me) && (me?.is_instance_admin || isAdmin(role)) && (
           <DropdownMenuItem onClick={() => navigate('/integrations-store')} data-testid="user-menu-integrations-store">
             <Store className="w-4 h-4" />
-            OpenLoc Integration Store
+            Store settings
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={() => navigate('/mcp-settings')} data-testid="user-menu-mcp-settings">

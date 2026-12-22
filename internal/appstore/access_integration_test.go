@@ -110,7 +110,7 @@ func TestIntegrationAppStoreAccess_StateFollowsTheStore(t *testing.T) {
 	store.access = &storeapi.Access{State: storeapi.StateTrial, AccessEndsAt: &trialEnds}
 	connectThroughStore(t, router, store, owner.ID, tenant.ID)
 	st := statusOf(t, router, owner.ID, tenant.ID)
-	if st.State != storeapi.StateTrial || st.Line != "Trial, 11 days left. Talk to us for a license." || !st.Warn ||
+	if st.State != storeapi.StateTrial || st.Line != "Trial, 10 days left. Talk to us for a license." || !st.Warn ||
 		st.Notice != appstore.LicenseNotice || st.AccessEndsAt == nil || !st.AccessEndsAt.Equal(trialEnds.Truncate(time.Microsecond)) ||
 		st.KeyExpiresAt == nil {
 		t.Fatalf("after connecting: %+v", st)

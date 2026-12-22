@@ -9,7 +9,10 @@ import { TEST_PAPERS } from '../test/fixtures/papers'
 const listOrgs = vi.fn()
 const getMe = vi.fn()
 const createOrg = vi.fn()
+const requestToJoin = vi.fn()
 const logout = vi.fn()
+const HOSTED = { google_enabled: false, microsoft_enabled: false, dev_login_enabled: false, hosting_region: 'eu', papers: TEST_PAPERS }
+const getAuthConfig = vi.fn()
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
@@ -17,8 +20,9 @@ vi.mock('../api', async () => {
     listOrgs: () => listOrgs(),
     getMe: () => getMe(),
     createOrg: (...args: unknown[]) => createOrg(...args),
+    requestToJoin: () => requestToJoin(),
     logout: () => logout(),
-    getAuthConfig: () => Promise.resolve({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false, hosting_region: 'eu', papers: TEST_PAPERS }),
+    getAuthConfig: () => getAuthConfig(),
   }
 })
 
@@ -48,7 +52,9 @@ beforeEach(() => {
   listOrgs.mockReset().mockResolvedValue([])
   getMe.mockReset()
   createOrg.mockReset()
+  requestToJoin.mockReset()
   logout.mockReset()
+  getAuthConfig.mockReset().mockResolvedValue(HOSTED)
 })
 
 describe('CreateOrgPage', () => {
@@ -56,7 +62,7 @@ describe('CreateOrgPage', () => {
     getMe.mockResolvedValue(ME)
     renderPage('/select-org?next=%2Fprojects')
     expect(await screen.findByRole('heading', { name: 'Create your organization' })).toBeInTheDocument()
-    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('You’re on EU hosting. Your data is stored in the EU.')
+    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('Your data is stored in the EU data region.')
     expect(screen.getByTestId('address')).toHaveTextContent(/^\/create-org\?next=%2Fprojects$/)
   })
 
@@ -79,11 +85,13 @@ describe('CreateOrgPage', () => {
     expect(screen.queryByTestId('org-picker-change-email')).toBeNull()
   })
 
-  it('sends a person whose domain has an organization to an admin, with no create form', async () => {
+  it('offers a person whose domain has an organization to ask its admins, with no create form', async () => {
     getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
     renderPage()
-    expect(await screen.findByRole('heading', { name: 'Ask an admin to invite you' })).toBeInTheDocument()
-    expect(screen.getByTestId('ask-admin')).toHaveTextContent('taken.test already has an organization on OpenLoc. Ask one of its admins for an invite. You’ll get an email when they invite you.')
+    expect(await screen.findByRole('heading', { name: 'Looks like your team’s already on OpenLoc.' })).toBeInTheDocument()
+    expect(screen.getByTestId('join-org')).toHaveTextContent(/^There is already a taken\.test organization on OpenLoc\.$/)
+    expect(screen.getByRole('button', { name: 'Request to join' })).toBeEnabled()
+    expect(screen.getByTestId('join-org-note')).toHaveTextContent('Notifies the admins. They decide who joins.')
     expect(screen.getByTestId('org-picker-email')).toHaveTextContent(/^ana@taken\.test$/)
     expect(screen.queryByTestId('org-picker-change-email')).toBeNull()
     expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument()
@@ -91,20 +99,59 @@ describe('CreateOrgPage', () => {
     expect(screen.queryByRole('heading', { name: 'Create your organization' })).toBeNull()
   })
 
-  it('says the organization is under review while it waits for approval', async () => {
-    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_pending' })
+  it('sends the request, then says it is sent and what comes next', async () => {
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
+    requestToJoin.mockResolvedValue(undefined)
     renderPage()
-    expect(await screen.findByRole('heading', { name: 'Your organization is under review' })).toBeInTheDocument()
-    expect(screen.getByTestId('ask-admin')).toHaveTextContent('Someone from taken.test already created an organization. Once our team approves it, ask them to invite you. You’ll get an email when they invite you.')
-    expect(screen.queryByRole('button', { name: 'Create organization' })).toBeNull()
+    await userEvent.click(await screen.findByRole('button', { name: 'Request to join' }))
+    expect(requestToJoin).toHaveBeenCalledOnce()
+    expect(await screen.findByTestId('join-request-sent')).toHaveTextContent('Request sent')
+    expect(screen.queryByRole('button', { name: 'Request to join' })).toBeNull()
+    expect(screen.getByTestId('join-org-note')).toHaveTextContent('You’ll get an email when an admin approves your request.')
   })
 
-  it('sends a coworker to whoever created the organization while its trial has not started', async () => {
-    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_trial_waiting' })
+  it('remembers a request sent in the last day', async () => {
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken', join_requested_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() })
     renderPage()
-    expect(await screen.findByRole('heading', { name: 'Your organization is almost ready' })).toBeInTheDocument()
-    expect(screen.getByTestId('ask-admin')).toHaveTextContent('Someone from taken.test already created an organization. Ask them to start its trial and invite you. You’ll get an email when they invite you.')
-    expect(screen.queryByText(/under review/)).toBeNull()
+    expect(await screen.findByTestId('join-request-sent')).toHaveTextContent('Request sent')
+    expect(screen.queryByRole('button', { name: 'Request to join' })).toBeNull()
+    expect(requestToJoin).not.toHaveBeenCalled()
+  })
+
+  it('offers to ask again once a day has passed', async () => {
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken', join_requested_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString() })
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Request to join' })).toBeEnabled()
+  })
+
+  it('says why a request was refused', async () => {
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
+    requestToJoin.mockRejectedValue(new ApiError(409, 'You already belong to this organization.', { error: { code: 'already_member' } }))
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'Request to join' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('You already belong to this organization.')
+  })
+
+  it.each(['domain_pending', 'domain_trial_waiting'] as const)('offers the same request while the organization is %s', async (block) => {
+    getMe.mockResolvedValue({ ...ME, signup_blocked: block })
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Looks like your team’s already on OpenLoc.' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Request to join' })).toBeEnabled()
+  })
+
+  it('links to our team by email on a server we host, with no subject filled in', async () => {
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
+    renderPage()
+    const contact = await screen.findByRole('link', { name: 'Contact the OpenLoc team' })
+    expect(contact).toHaveAttribute('href', 'mailto:support@openloc.com')
+  })
+
+  it('has no link to our team on a server someone else runs', async () => {
+    getAuthConfig.mockResolvedValue({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false, papers: [] })
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
+    renderPage()
+    await screen.findByRole('button', { name: 'Request to join' })
+    expect(screen.queryByTestId('contact-team')).toBeNull()
   })
 
   it('links to openloc.com above the card, and to each paper in a footer named OpenLoc', async () => {
@@ -127,8 +174,9 @@ describe('CreateOrgPage', () => {
     getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_inactive' })
     renderPage()
     expect(await screen.findByRole('heading', { name: 'Your organization is not active' })).toBeInTheDocument()
-    expect(screen.getByTestId('ask-admin')).toHaveTextContent('The organization for taken.test isn’t currently available. If you think this is a mistake, contact our team.')
-    expect(screen.getByTestId('ask-admin')).not.toHaveTextContent('invite')
+    expect(screen.getByTestId('join-org')).toHaveTextContent('The organization for taken.test isn’t currently available. If you think this is a mistake, contact our team.')
+    expect(screen.queryByRole('button', { name: 'Request to join' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Contact the OpenLoc team' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create organization' })).toBeNull()
   })
 
@@ -136,7 +184,7 @@ describe('CreateOrgPage', () => {
     getMe.mockResolvedValue(ME)
     renderPage()
     expect(await screen.findByRole('button', { name: 'Create organization' })).toBeInTheDocument()
-    expect(screen.queryByTestId('ask-admin')).toBeNull()
+    expect(screen.queryByTestId('join-org')).toBeNull()
   })
 
   it('shows no heading before it knows whether the person has an organization', async () => {
@@ -156,7 +204,7 @@ describe('CreateOrgPage', () => {
     expect(screen.queryByRole('button', { name: 'Create organization' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Create your organization' })).toBeNull()
     await act(async () => { answer({ ...ME, signup_blocked: 'domain_taken' }) })
-    expect(await screen.findByTestId('ask-admin')).toBeInTheDocument()
+    expect(await screen.findByTestId('join-org')).toBeInTheDocument()
   })
 
   it('offers a retry, never the create form, when it cannot find out about the domain', async () => {
@@ -166,7 +214,7 @@ describe('CreateOrgPage', () => {
     expect(screen.queryByRole('button', { name: 'Create organization' })).toBeNull()
     getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
     await userEvent.click(retry)
-    expect(await screen.findByTestId('ask-admin')).toBeInTheDocument()
+    expect(await screen.findByTestId('join-org')).toBeInTheDocument()
   })
 
   it('switches to the page when someone else took the domain while the form was open', async () => {
@@ -176,6 +224,6 @@ describe('CreateOrgPage', () => {
     await userEvent.click(await screen.findByTestId('accept-papers'))
     getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_pending' })
     await userEvent.click(screen.getByRole('button', { name: 'Create organization' }))
-    expect(await screen.findByRole('heading', { name: 'Your organization is under review' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Looks like your team’s already on OpenLoc.' })).toBeInTheDocument()
   })
 })

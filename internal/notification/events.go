@@ -44,6 +44,10 @@ const (
 	// and a call was refused. For the org's owners and admins; bell only.
 	EventAIKeyLimit EventType = "ai_key_limit"
 
+	// Someone whose email domain is the org's asked to join it. For the
+	// org's owners and admins, who also get an email; bell only.
+	EventJoinRequested EventType = "join_requested"
+
 	// A client put tasks in a vendor org's queue (for the vendor's admins and
 	// project managers, who assign them), or the vendor gave several tasks
 	// to one member at once (for that member). The org rules do not apply (a
@@ -84,7 +88,7 @@ const (
 
 // bellOnly reports whether an event skips the org rules and email.
 func (t EventType) bellOnly() bool {
-	return t == EventJobFailed || t == EventMTFailed || t == EventIssueResolved || t == EventVendorAdminAdded || t == EventAIKeyLimit
+	return t == EventJobFailed || t == EventMTFailed || t == EventIssueResolved || t == EventVendorAdminAdded || t == EventAIKeyLimit || t == EventJoinRequested
 }
 
 // skipsOrgRules reports whether the org's admin switches do not apply.
@@ -156,6 +160,10 @@ type Event struct {
 	// FailedCount is how many of TaskCount failed (portal_request_ready,
 	// where TaskCount counts every translation of the request).
 	FailedCount int
+
+	// JoinRequestID is the join request a join_requested event is about;
+	// MemberName names who asked.
+	JoinRequestID int64
 
 	// Comment events: the comment's text with each mention as @Name, and
 	// where in the app it opens (LinkPath, a path from the app's root).

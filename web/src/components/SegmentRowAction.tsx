@@ -23,8 +23,8 @@ type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'type' 
 }
 
 /**
- * A compact text action on the active segment's borders: Clear on the
- * translation's, Split on the source's. 9px text in a SegmentRowActionBar
+ * A compact text action on the active segment's borders: Unconfirm and Clear
+ * on the translation's, Split on the source's. 9px text in a SegmentRowActionBar
  * cell, filled on hover. Anywhere else, use Button.
  */
 export function SegmentRowAction({ tone = 'neutral', disabled, disabledReason, onClick, tooltip, ...props }: Props) {
@@ -60,7 +60,7 @@ type BarProps = Omit<HTMLAttributes<HTMLDivElement>, 'className'> & {
  * on the border at the right and reaches half its height past the open row,
  * so it has its own fill and border: it covers the row line it overlaps.
  * Its cells sit edge to edge, clipped to its corners, with a divider between
- * the formatting group and Clear.
+ * the formatting group and each action.
  */
 export function SegmentRowActionBar({ placement = 'top', ...props }: BarProps) {
   const edge = placement === 'top' ? 'top-0 -translate-y-1/2' : 'bottom-0 translate-y-1/2'

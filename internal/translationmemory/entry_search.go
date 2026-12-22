@@ -13,7 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 )
 
-// Search scopes for EntryFilter.Scope. "" means ScopeBoth.
+// Search scopes, as SearchScope reads them. "" means ScopeBoth.
 const (
 	ScopeSource = "source"
 	ScopeTarget = "target"
@@ -32,8 +32,9 @@ const (
 // compile or finds too complex.
 const pgInvalidRegex = "2201B"
 
-// searchScope reports which fields a search tests.
-func searchScope(scope string) (inSource, inTarget bool, err error) {
+// SearchScope reports which sides a search with this scope tests. An unknown
+// scope is a ValidationError.
+func SearchScope(scope string) (inSource, inTarget bool, err error) {
 	switch scope {
 	case "", ScopeBoth:
 		return true, true, nil

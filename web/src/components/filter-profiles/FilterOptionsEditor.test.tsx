@@ -13,13 +13,15 @@ vi.mock('@/api', async () => {
   }
 })
 import type { FilterFormat } from '@/lib/filter-formats'
-import { valuesOf, type FilterOptionValues } from '@/lib/filter-options'
+import { DEFAULT_FLARE, DEFAULT_XML, valuesOf, type FilterOptionValues } from '@/lib/filter-options'
 import { FilterOptionsEditor } from './FilterOptionsEditor'
 
-function Harness({ format, readOnly = false, onValues }: {
+function Harness({ format, readOnly = false, onValues, stored }: {
   format: FilterFormat; readOnly?: boolean; onValues?: (v: FilterOptionValues) => void
+  /** The stored options the editor opens with; none: a new profile. */
+  stored?: Parameters<typeof valuesOf>[0]
 }) {
-  const [value, setValue] = useState(valuesOf(undefined))
+  const [value, setValue] = useState(valuesOf(stored))
   const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
   return (
     <QueryClientProvider client={qc}>
@@ -38,6 +40,19 @@ describe('FilterOptionsEditor', () => {
     expect(box.checked).toBe(true)
     fireEvent.click(box)
     expect(latest?.inlineHTML).toBe(false)
+  })
+
+  it('offers keys to leave out for JSON only', () => {
+    let latest: FilterOptionValues | undefined
+    render(<Harness format="json_i18n" onValues={v => { latest = v }} />)
+    const keys = screen.getByTestId('filter-json-exclude-keys') as HTMLInputElement
+    fireEvent.change(keys, { target: { value: '^@' } })
+    expect(latest?.jsonExcludeKeys).toEqual(['^@'])
+  })
+
+  it('shows no keys to leave out for PO', () => {
+    render(<Harness format="po" />)
+    expect(screen.queryByTestId('filter-json-exclude-keys')).toBeNull()
   })
 
   it('adds the Excel rules for Excel', () => {
@@ -91,6 +106,56 @@ describe('FilterOptionsEditor', () => {
     expect(screen.queryByTestId('filter-inline-html')).toBeNull()
   })
 
+  it('offers only the parent pages switch for InDesign, on for a new profile', () => {
+    let latest: FilterOptionValues | undefined
+    render(<Harness format="idml" onValues={v => { latest = v }} />)
+    const box = screen.getByTestId('filter-idml-parent-pages') as HTMLInputElement
+    expect(box.checked).toBe(true)
+    expect(screen.queryByTestId('filter-tag-patterns')).toBeNull()
+    expect(screen.queryByTestId('filter-inline-html')).toBeNull()
+    fireEvent.click(box)
+    expect(latest?.idmlParentPages).toBe(false)
+  })
+
+  it('shows the XML lists for MadCap Flare, with how to write a MadCap name', () => {
+    const { unmount } = render(<Harness format="flare" stored={{ xml: DEFAULT_FLARE }} />)
+    for (const id of ['filter-xml-skip', 'filter-xml-no-translate', 'filter-xml-inline', 'filter-xml-ref-elements', 'filter-xml-ref-attributes']) {
+      expect(screen.getByTestId(id)).toBeTruthy()
+    }
+    expect(screen.getByTestId('filter-xml-attr-row-0')).toBeTruthy()
+    expect(screen.getByTestId('filter-xml-options').textContent).toContain('variable, not MadCap:variable')
+    expect(screen.queryByTestId('filter-tag-patterns')).toBeNull()
+    unmount()
+    render(<Harness format="xml" />)
+    expect(screen.getByTestId('filter-xml-options').textContent).not.toContain('MadCap')
+  })
+
+  it('adds, names and deletes XML attribute rows, starting with none', () => {
+    let latest: FilterOptionValues | undefined
+    render(<Harness format="xml" onValues={v => { latest = v }} />)
+    expect(screen.queryByTestId('filter-xml-attr-row-0')).toBeNull()
+    fireEvent.click(screen.getByTestId('filter-xml-attr-add'))
+    fireEvent.click(screen.getByTestId('filter-xml-attr-add'))
+    const [first, second] = screen.getAllByLabelText('Element')
+    fireEvent.change(first, { target: { value: 'TocEntry' } })
+    fireEvent.change(second, { target: { value: '*' } })
+    // XML names keep their case.
+    expect(latest?.xmlAttributes).toEqual([{ element: 'TocEntry', attributes: [] }, { element: '*', attributes: [] }])
+    fireEvent.click(screen.getByTestId('filter-xml-attr-row-delete-0'))
+    expect(latest?.xmlAttributes).toEqual([{ element: '*', attributes: [] }])
+  })
+
+  it('shows XML attribute rows read-only without add or delete', () => {
+    render(<Harness format="xml" readOnly stored={{ xml: { ...DEFAULT_XML, attributes: { TocEntry: ['Title'] } } }} />)
+    const row = screen.getByTestId('filter-xml-attr-row-0')
+    const element = within(row).getByLabelText('Element') as HTMLInputElement
+    expect(element.value).toBe('TocEntry')
+    expect(element.disabled).toBe(true)
+    expect((within(row).getByTestId('filter-xml-attr-attributes-0') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByTestId('filter-xml-attr-row-delete-0')).toBeNull()
+    expect(screen.queryByTestId('filter-xml-attr-add')).toBeNull()
+  })
+
   it('sets where an XML file stores its character limit', async () => {
     const user = userEvent.setup()
     let latest: FilterOptionValues | undefined
@@ -133,5 +198,27 @@ describe('FilterOptionsEditor', () => {
     render(<Harness format="txt" readOnly />)
     expect(screen.getByTestId('filter-tag-patterns')).toBeTruthy()
     expect(screen.queryByTestId('filter-tag-pattern-add')).toBeNull()
+  })
+})
+
+describe('FilterOptionsEditor for regex text', () => {
+  it('edits the rules, from a preset too, beside the tag patterns', async () => {
+    const user = userEvent.setup()
+    let latest: FilterOptionValues | undefined
+    render(<Harness format="regex" onValues={v => { latest = v }} />)
+    expect(screen.getByTestId('filter-tag-patterns')).toBeTruthy()
+    expect(screen.queryByTestId('filter-inline-html')).toBeNull()
+    await user.click(screen.getByTestId('filter-regex-rule-presets'))
+    await user.click(await screen.findByTestId('filter-regex-rule-preset-Quoted text'))
+    expect(latest?.regexRules).toEqual([{ name: 'Quoted text', pattern: expect.stringContaining('(?P<source>') }])
+    await user.type(screen.getByTestId('filter-regex-rule-name-0'), '!')
+    expect(latest?.regexRules[0].name).toBe('Quoted text!')
+    // The box only wraps: a pasted or typed line break is no part of the rule.
+    fireEvent.change(screen.getByTestId('filter-regex-rule-regex-0'), { target: { value: '(?P<source>a)\r\n' } })
+    expect(latest?.regexRules[0].pattern).toBe('(?P<source>a)')
+    await user.type(screen.getByTestId('filter-regex-rule-regex-0'), '{Enter}b')
+    expect(latest?.regexRules[0].pattern).toBe('(?P<source>a)b')
+    await user.click(screen.getByTestId('filter-regex-rule-delete-0'))
+    expect(latest?.regexRules).toEqual([])
   })
 })

@@ -48,8 +48,10 @@ func (s *Service) checkSelectedRows(ctx context.Context, checker *qa.JobChecker,
 
 // reapproveRows puts machine-approved rows of the job back to auto_approved in
 // one statement, under the job lock, and marks the job as a person's write. A
+// row whose auto-approval an Unconfirm took away gets a history event for the
+// approval that came back; a re-approval after a step advance records none. A
 // row changed since it was read is a conflict.
-func (s *Service) reapproveRows(ctx context.Context, job db.Job, tenantID int64, rows []segmentbulk.Row, reasons map[int64]segmentbulk.SkipReason) ([]int64, error) {
+func (s *Service) reapproveRows(ctx context.Context, job db.Job, tenantID, userID int64, rows []segmentbulk.Row, task taskedit.Result, reasons map[int64]segmentbulk.SkipReason) ([]int64, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -64,6 +66,9 @@ func (s *Service) reapproveRows(ctx context.Context, job db.Job, tenantID int64,
 		if written, err = q.ReapproveMachineTranslations(ctx, db.ReapproveMachineTranslationsParams{Ids: ids, ExpectedUpdatedAt: expected}); err != nil {
 			return err
 		}
+		if err := recordReapproval(ctx, q, written, userID, activeStep(task), reapprovedByConfirm); err != nil {
+			return err
+		}
 		return markPersonWrite(ctx, q, written)
 	}); err != nil {
 		return nil, fmt.Errorf("reapprove translations: %w", err)
@@ -75,6 +80,31 @@ func (s *Service) reapproveRows(ctx context.Context, job db.Job, tenantID int64,
 		}
 	}
 	return written, nil
+}
+
+// What put an auto-approval back after an Unconfirm: details.source of the
+// `auto_approved` history event. The reports' auto_approved measure leaves
+// events with these sources out (metrics.notReapproval).
+const (
+	reapprovedByConfirm = "confirm"
+	reapprovedByLock    = "lock"
+)
+
+// recordReapproval writes an `auto_approved` history event for each of ids
+// whose newest event is an Unconfirm, so History does not end on an Unconfirm
+// for a segment that is approved again. It runs in the transaction of the
+// write that re-approved the rows, before anything else records history.
+func recordReapproval(ctx context.Context, q db.Querier, ids []int64, userID int64, stepID *int64, source string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := q.InsertReapprovedHistoryBatch(ctx, db.InsertReapprovedHistoryBatchParams{
+		TranslationIds: ids, CreatedBy: userID, JobStepAssignmentID: stepID,
+		VendorTenantID: auth.ActingVendorID(ctx), Source: source,
+	}); err != nil {
+		return fmt.Errorf("record re-approval: %w", err)
+	}
+	return nil
 }
 
 // confirmRowsBatch is commitConfirm for many rows of one job with the text

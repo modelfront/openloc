@@ -150,11 +150,17 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) (IngestResult, 
 		httputil.BadRequest(w, "invalid filter_profile_id")
 		return IngestResult{}, false
 	}
+	acceptChanges, valid := ParseTrackedChanges(r.FormValue("tracked_changes"))
+	if !valid {
+		httputil.BadRequest(w, BadTrackedChanges)
+		return IngestResult{}, false
+	}
 	res, err := h.Ingest(r.Context(), up.project, up.filename, up.content, IngestOptions{
-		Analyze:         r.FormValue("analyze") == "true",
-		XLSXLayout:      layout,
-		XMLLimit:        xmlLimit,
-		FilterProfileID: filterID,
+		Analyze:              r.FormValue("analyze") == "true",
+		XLSXLayout:           layout,
+		XMLLimit:             xmlLimit,
+		FilterProfileID:      filterID,
+		AcceptTrackedChanges: acceptChanges,
 	})
 	if err != nil {
 		httputil.ServiceError(w, err, "upload", "file")
@@ -347,6 +353,9 @@ type upload struct {
 	project  db.Project
 	filename string
 	content  []byte
+	// endingProfile is the org's file configuration that names the file's
+	// ending, when OpenLoc does not know the ending itself.
+	endingProfile *int64
 }
 
 // readUpload resolves the {projectID} route param tenant-scoped — a foreign id

@@ -19,11 +19,13 @@ func registerFilterProfiles(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		name:  toolListFilterProfiles,
 		title: "List file configurations",
 		description: "List the file configurations (filter profiles in the API and in tool and field names): named import options " +
-			"for one file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg), the read-only built-ins and the organization's own. " +
+			"for one file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg, flare, idml, regex), the read-only built-ins and the organization's own. " +
 			"Other supported formats are read the same way every time and need no configuration. " +
-			"Each project and template names one per " +
-			"format in its settings (filter_profile_ids); a format it leaves out uses its Default. org_default marks " +
-			"the organization's default for the format.",
+			"Each template names one per format in its settings (filter_profile_ids); a format it leaves out uses its Default. " +
+			"A project takes its template's, or without a template the org defaults; an upload can pick another (filter_profile_id on the tools that add a file). org_default marks " +
+			"the organization's default for the format. " +
+			"regex (regex text) is the exception: it has no built-in, no project or template pick and no default; " +
+			"a file reaches such a configuration only through its extensions.",
 	}, b.ListFilterProfiles)
 
 	addTool(s, srv, tr, toolSpec{
@@ -44,7 +46,7 @@ func registerFilterProfiles(s *Server, srv *sdk.Server, tr tier, b Backend) {
 	addGuardedTool(s, srv, tr, toolSpec{
 		name:  toolUpdateFilterProfile,
 		title: "Update file configuration",
-		description: "Change a file configuration's name or options; its format never changes. Files already uploaded " +
+		description: "Change a file configuration's name, options or extra file endings; its format never changes. Files already uploaded " +
 			"keep the options they were read with." + guardedCallsNote,
 		requireManager: true,
 	}, b.PreviewUpdateFilterProfile, b.UpdateFilterProfile)

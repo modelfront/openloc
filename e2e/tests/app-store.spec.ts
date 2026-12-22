@@ -29,6 +29,8 @@ let store: http.Server;
 let tracker: FakeTracker;
 let storePort: number;
 let zip: Buffer;
+/** The version of the Store Terms the fake store serves at /v1/terms. */
+let termsVersion = "";
 
 /** Answers like the Store: health check, connect, exchange, heartbeat, catalog, download. */
 function fakeStore(): http.Server {
@@ -63,6 +65,8 @@ function fakeStore(): http.Server {
       json(200, { instance_id: "e2e-instance", secret: "e2e-secret", plan: "own_content", key: INSTANCE_KEY, key_expires_at: expires, access });
     } else if (url.pathname === "/v1/instances/heartbeat") {
       json(200, { plan: "own_content", key: INSTANCE_KEY, key_expires_at: expires, access });
+    } else if (url.pathname === "/v1/terms" && termsVersion) {
+      json(200, { version: termsVersion, markdown: "# OpenLoc Integration Store Terms" });
     } else if (url.pathname === "/v1/catalog") {
       if (!keyed()) return;
       json(200, {
@@ -193,6 +197,39 @@ test.describe("OpenLoc Integration Store", () => {
     await expect(ops.getByTestId("app-store-state")).toHaveText("Connected");
   });
 
+  test("an owner accepts newer Store Terms from the banner", async ({ page, browser }) => {
+    // The platform admin's sync reads the Store Terms' version after its
+    // report. The Store names a version by the day it is in force from. The
+    // first version is older than the seed's tick, which takes it; the second
+    // is another day of this run, so the organization's record, from the
+    // first or an earlier run, differs from it.
+    const { page: ops } = await sessionAs(browser, OPERATOR);
+    const sync = async (version: string) => {
+      termsVersion = version;
+      const res = await ops.request.post("/api/platform/app-store/sync", { headers: await authHeaders(ops) });
+      expect(res.status(), await res.text()).toBe(200);
+    };
+    const day = new Date(Date.UTC(2000, 0, 1) + (Date.now() % 36500) * 86_400_000).toISOString().slice(0, 10);
+    await sync("1999-01-01");
+    await sync(day);
+
+    await login(page);
+    await page.goto("/projects");
+    const banner = page.getByTestId("store-terms-banner");
+    await expect(banner).toContainText("A new version of the OpenLoc Integration Store Terms");
+    await expect(banner.getByRole("link", { name: /OpenLoc Integration Store Terms/ }))
+      .toHaveAttribute("href", `http://localhost:${storePort}/terms`);
+    const [res] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/api/store-terms/accept") && r.request().method() === "POST"),
+      banner.getByRole("button", { name: "Accept" }).click(),
+    ]);
+    expect(res.status()).toBe(200);
+    expect(JSON.parse(res.request().postData()!)).toEqual({ accept_papers: [{ id: "store-terms", version: day }] });
+    await expect(banner).toHaveCount(0);
+    const status = await page.request.get("/api/store-terms", { headers: await authHeaders(page) });
+    expect((await status.json()).data.changed).toEqual([]);
+  });
+
   trackerFlows(() => tracker, OPERATOR);
 
   test("an owner adds a Store integration from the list", async ({ page }) => {
@@ -223,20 +260,15 @@ test.describe("OpenLoc Integration Store", () => {
     await expect(page.getByTestId("integration-add")).toHaveText("Add integration");
 
     // Add in the list adds it in place: the list stays, the row turns Added.
-    // The organization's first install asks for the Store Terms the test
-    // stack ships; the box must be ticked first.
+    // The organization accepted the Store Terms when it was made, so nothing
+    // more is asked.
     await page.goto("/integrations");
-    await row.getByTestId("integration-add").click();
-    const terms = page.getByTestId("store-terms-dialog");
-    await expect(terms.getByTestId("store-terms-text")).not.toBeEmpty();
-    await expect(terms.getByTestId("store-terms-dialog-accept")).toHaveAttribute("aria-disabled", "true");
-    await terms.getByTestId("store-terms-accept").check();
     const [res] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith(`/api/app-store/apps/${APP_ID}/install`) && r.request().method() === "POST"),
-      terms.getByTestId("store-terms-dialog-accept").click(),
+      row.getByTestId("integration-add").click(),
     ]);
     expect(res.status()).toBe(201);
-    await expect(terms).toHaveCount(0);
+    await expect(page.getByTestId("accept-papers")).toHaveCount(0);
     await expect(row.getByTestId("integration-added")).toBeVisible();
     await expect(page).toHaveURL(/\/integrations$/);
 

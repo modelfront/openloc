@@ -31,6 +31,7 @@ func newTestDocsRouter(t *testing.T) http.Handler {
 		DocPages: DocPages(base, docsHost, devHost, docs, apiDocs, spec),
 		BaseURL:  base, DocsHost: docsHost, DeveloperHost: devHost,
 		Environment: "production", Revision: "v1.2.3", ReleaseVersion: "v0.9.0",
+		StoreDeveloperURL: "https://store.example.com/developer",
 	})
 }
 
@@ -106,16 +107,17 @@ func TestDocsRouter_Config(t *testing.T) {
 		t.Fatalf("decode %q: %v", rec.Body.String(), err)
 	}
 	want := map[string]any{
-		"version":         "v1.2.3",
-		"release_version": "v0.9.0",
-		"app_url":         "https://app.example.com",
-		"docs_url":        "https://docs.example.com",
-		"docs_host":       false,
-		"developer_url":   "https://developer.example.com",
-		"developer_host":  true,
-		"error_reporting": false,
-		"playground":      false,
-		"issues":          false,
+		"version":             "v1.2.3",
+		"release_version":     "v0.9.0",
+		"app_url":             "https://app.example.com",
+		"docs_url":            "https://docs.example.com",
+		"docs_host":           false,
+		"developer_url":       "https://developer.example.com",
+		"developer_host":      true,
+		"error_reporting":     false,
+		"playground":          false,
+		"issues":              false,
+		"store_developer_url": "https://store.example.com/developer",
 	}
 	for k, v := range want {
 		if got[k] != v {

@@ -33,7 +33,7 @@ func newLoginAsUserEnv(t *testing.T) loginAsUserEnv {
 	r := newSignupRouter(pool, []string{"ops@example.com"}, &fakeSender{})
 
 	owner := testutil.SeedIdentity(t, q, "owner@acmecorp.com")
-	if code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(owner.ID), map[string]any{}); code != http.StatusCreated {
+	if code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(owner.ID), map[string]any{"accept_store_terms": true}); code != http.StatusCreated {
 		t.Fatalf("signup failed: %d", code)
 	}
 	domain := "acmecorp.com"
@@ -176,7 +176,7 @@ func TestPlatformLoginAsUser_StaysInTheOrg(t *testing.T) {
 	}{
 		{"GET", "/api/auth/orgs", nil},
 		{"POST", "/api/auth/orgs/" + strconv.FormatInt(other.ID, 10) + "/select", nil},
-		{"POST", "/api/auth/orgs", map[string]any{}},
+		{"POST", "/api/auth/orgs", map[string]any{"accept_store_terms": true}},
 		{"PATCH", "/api/auth/me", map[string]any{"name": "Changed"}},
 		{"POST", "/api/api-tokens", map[string]any{"name": "mine", "capability": "read"}},
 	} {

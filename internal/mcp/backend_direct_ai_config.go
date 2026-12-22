@@ -16,6 +16,7 @@ import (
 	"openloc/internal/settings"
 	"openloc/internal/sliceutil"
 	"openloc/internal/stepdef"
+	"openloc/internal/trialcredit"
 	"openloc/internal/workflowlib"
 )
 
@@ -415,6 +416,14 @@ func (b *directBackend) UpdateAIPrompt(ctx context.Context, in UpdateAIPromptIn)
 	}, nil
 }
 
+// WireTrialCredit lets openloc_create_ai_engine run an engine on the trial AI
+// credit. Without it the tool answers that the credit is not on.
+func WireTrialCredit(b Backend, credit *trialcredit.Service) {
+	if d, ok := b.(*directBackend); ok {
+		d.credit = credit
+	}
+}
+
 func (b *directBackend) CreateAIEngine(ctx context.Context, in CreateAIEngineIn) (CreateAIEngineResult, error) {
 	tenantID, _ := scope(ctx)
 	// The engine and its provider row are two inserts that must land
@@ -422,7 +431,19 @@ func (b *directBackend) CreateAIEngine(ctx context.Context, in CreateAIEngineIn)
 	if err := b.needPool("creating an AI engine"); err != nil {
 		return CreateAIEngineResult{}, err
 	}
-	row := aiengine.RowInput{TokenID: in.TokenID, Model: in.Model, SystemPromptID: ptr.NilIfZero(in.SystemPromptID)}
+	if in.OnTrialCredit {
+		if in.TokenID != 0 {
+			return CreateAIEngineResult{}, invalidf("give token_id or on_trial_credit, not both")
+		}
+		credit, err := b.credit.Status(ctx, tenantID)
+		if err != nil {
+			return CreateAIEngineResult{}, err
+		}
+		if !credit.Translation.Active() {
+			return CreateAIEngineResult{}, invalidf("the trial AI credit is not on for translation here — an owner or admin turns it on, on the Start page")
+		}
+	}
+	row := aiengine.RowInput{TokenID: in.TokenID, Model: in.Model, SystemPromptID: ptr.NilIfZero(in.SystemPromptID), OnCredit: in.OnTrialCredit}
 	engine, _, err := aiengine.Create(ctx, b.q, b.pool, b.catalog, tenantID, aiengine.Input{
 		Name: in.Name, Purpose: in.Purpose, Row: row,
 	})

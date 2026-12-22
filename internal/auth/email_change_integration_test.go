@@ -479,7 +479,7 @@ func TestIntegrationEmailChange_PasswordResetEndsTheLink(t *testing.T) {
 		}
 	}
 	e.mail.mu.Unlock()
-	if code, body := do(t, e.router, http.MethodPost, "/api/auth/reset-password", "", map[string]string{"token": reset, "password": "a-new-password-9"}); code != http.StatusOK {
+	if code, body := do(t, e.router, http.MethodPost, "/api/auth/reset-password", "", map[string]string{"token": reset, "password": "A-new-password-9"}); code != http.StatusOK {
 		t.Fatalf("reset-password = %d %v", code, body)
 	}
 

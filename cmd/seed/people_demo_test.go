@@ -21,7 +21,6 @@ func TestSeedPeopleAndVendorsDemo(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	clientID, ownerID := seedCoreData(ctx, q)
 	seedSecondOrg(ctx, q, ownerID)
 	healTenantFields(ctx, pool, clientID)

@@ -17,7 +17,10 @@
 // disagreeing about whether a job should run.
 package enginehealth
 
-import db "openloc/internal/database/sqlcgen"
+import (
+	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/trialcredit"
+)
 
 // Reason is why an engine cannot translate; "" means it can.
 type Reason string
@@ -99,6 +102,13 @@ func Of(enabled, needsKey, hasKey bool) Reason {
 	return OK
 }
 
+// RowRuns reports whether an AI engine's row has something to run on: a key,
+// or the trial AI credit, which needs none. A row's key is required at save,
+// so a row with neither lost its key.
+func RowRuns(tokenID *int64, provider *string) bool {
+	return tokenID != nil || (provider != nil && *provider == trialcredit.Provider)
+}
+
 // Lookup answers "can this engine translate?" for a whole tenant at once, so a
 // handler assembling many routers asks the database twice rather than per rule.
 //
@@ -139,15 +149,14 @@ func NewLookup(
 	for _, e := range mtEngines {
 		out.mt[e.ID] = Of(e.Enabled, needsKey(e.EngineType), e.TokenID != nil)
 	}
-	// An AI engine authenticates through its rows, and a row's token is
-	// required at save — so a null one means the key was deleted. An engine
-	// with no rows at all cannot run either.
+	// An AI engine authenticates through its rows. An engine with no rows at
+	// all cannot run either.
 	hasKey := map[int64]bool{}
 	for _, r := range aiRows {
 		if _, seen := hasKey[r.EngineID]; !seen {
 			hasKey[r.EngineID] = true
 		}
-		if r.TokenID == nil {
+		if !RowRuns(r.TokenID, r.Provider) {
 			hasKey[r.EngineID] = false
 		}
 	}

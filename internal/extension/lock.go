@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,46 +29,9 @@ const LockFile = "integrations.lock"
 const lockHeader = `# integrations.lock: the pre-installed integrations the image holds and
 # every server installs. One line per integration:
 #   <id> <version> <SHA-256 of the signed zip>
-# and, with them, one line for the Store Terms the image ships:
-#   store-terms <version> <SHA-256 of store-terms-<version>.json>
 # Written by ` + "`server integrations lock`" + ` from the Store's list;
 # do not edit it by hand.
 `
-
-// termsLockID starts the Store Terms line, so no integration in a lock may
-// have this id.
-const termsLockID = "store-terms"
-
-// Lock is a whole lock file: the integrations, and the Store Terms when the
-// image ships them.
-type Lock struct {
-	Entries []LockEntry
-	Terms   *TermsPin
-}
-
-// TermsPin is the lock's Store Terms line: the version of the terms and the
-// SHA-256 of the file that holds them (storeapi.Terms as JSON, exactly as
-// the Store serves it).
-type TermsPin struct {
-	Version string
-	SHA256  string
-}
-
-// FileName is the terms file in the folder of pre-installed integrations.
-func (p TermsPin) FileName() string { return termsLockID + "-" + p.Version + ".json" }
-
-// termsVersionPattern keeps the version usable in a file name.
-var termsVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
-
-func (p TermsPin) validate() error {
-	if !termsVersionPattern.MatchString(p.Version) {
-		return fmt.Errorf("store terms: version %q is not a plain version", p.Version)
-	}
-	if !sha256Pattern.MatchString(p.SHA256) {
-		return fmt.Errorf("store terms: %q is not a lowercase hex SHA-256", p.SHA256)
-	}
-	return nil
-}
 
 // LockEntry is one line of the lock.
 type LockEntry struct {
@@ -98,16 +59,10 @@ func (e LockEntry) validate() error {
 	return nil
 }
 
-// ParseLock reads a lock file's integrations.
+// ParseLock reads a lock file. Blank lines and lines starting with # are
+// skipped; an id may appear once.
 func ParseLock(r io.Reader) ([]LockEntry, error) {
-	l, err := ParseLockFile(r)
-	return l.Entries, err
-}
-
-// ParseLockFile reads a lock file. Blank lines and lines starting with # are
-// skipped; an id may appear once, and so may the Store Terms line.
-func ParseLockFile(r io.Reader) (Lock, error) {
-	var out Lock
+	var out []LockEntry
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
@@ -117,69 +72,48 @@ func ParseLockFile(r io.Reader) (Lock, error) {
 		}
 		f := strings.Fields(line)
 		if len(f) != 3 {
-			return Lock{}, fmt.Errorf("%s line %d: want <id> <version> <sha256>", LockFile, n)
+			return nil, fmt.Errorf("%s line %d: want <id> <version> <sha256>", LockFile, n)
 		}
 		if seen[f[0]] {
-			return Lock{}, fmt.Errorf("%s line %d: %s is listed twice", LockFile, n, f[0])
+			return nil, fmt.Errorf("%s line %d: %s is listed twice", LockFile, n, f[0])
 		}
 		seen[f[0]] = true
-		if f[0] == termsLockID {
-			p := TermsPin{Version: f[1], SHA256: f[2]}
-			if err := p.validate(); err != nil {
-				return Lock{}, fmt.Errorf("%s line %d: %w", LockFile, n, err)
-			}
-			out.Terms = &p
-			continue
-		}
 		e := LockEntry{ID: f[0], Version: f[1], SHA256: f[2]}
 		if err := e.validate(); err != nil {
-			return Lock{}, fmt.Errorf("%s line %d: %w", LockFile, n, err)
+			return nil, fmt.Errorf("%s line %d: %w", LockFile, n, err)
 		}
-		out.Entries = append(out.Entries, e)
+		out = append(out, e)
 	}
 	if err := sc.Err(); err != nil {
-		return Lock{}, fmt.Errorf("read %s: %w", LockFile, err)
+		return nil, fmt.Errorf("read %s: %w", LockFile, err)
 	}
 	return out, nil
 }
 
-// ReadLock reads the integrations of dir's lock. A missing folder or lock
-// pins nothing.
+// ReadLock reads dir's lock. A missing folder or lock pins nothing.
 func ReadLock(dir string) ([]LockEntry, error) {
-	l, err := ReadLockFile(dir)
-	return l.Entries, err
-}
-
-// ReadLockFile reads dir's lock. A missing folder or lock pins nothing.
-func ReadLockFile(dir string) (Lock, error) {
 	if dir == "" {
-		return Lock{}, nil
+		return nil, nil
 	}
 	f, err := os.Open(filepath.Join(dir, LockFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return Lock{}, nil
+		return nil, nil
 	}
 	if err != nil {
-		return Lock{}, err
+		return nil, err
 	}
 	defer f.Close()
-	return ParseLockFile(f)
+	return ParseLock(f)
 }
 
-// FormatLock writes a lock file of integrations only, sorted by id.
-func FormatLock(entries []LockEntry) []byte { return FormatLockFile(Lock{Entries: entries}) }
-
-// FormatLockFile writes a lock file, sorted by id, the Store Terms line last.
-func FormatLockFile(l Lock) []byte {
-	sorted := slices.Clone(l.Entries)
+// FormatLock writes a lock file, sorted by id.
+func FormatLock(entries []LockEntry) []byte {
+	sorted := slices.Clone(entries)
 	slices.SortFunc(sorted, func(a, b LockEntry) int { return strings.Compare(a.ID, b.ID) })
 	var b bytes.Buffer
 	b.WriteString(lockHeader)
 	for _, e := range sorted {
 		fmt.Fprintf(&b, "%s %s %s\n", e.ID, e.Version, e.SHA256)
-	}
-	if l.Terms != nil {
-		fmt.Fprintf(&b, "%s %s %s\n", termsLockID, l.Terms.Version, l.Terms.SHA256)
 	}
 	return b.Bytes()
 }
@@ -203,9 +137,6 @@ func FetchLock(ctx context.Context, client *http.Client, storeURL string) ([]Loc
 	seen := map[string]bool{}
 	for _, p := range list.Integrations {
 		e := LockEntry{ID: p.ID, Version: p.Version, SHA256: strings.ToLower(p.SHA256)}
-		if e.ID == termsLockID {
-			return nil, fmt.Errorf("the Store's list names an integration %s, the lock's word for the Store Terms", termsLockID)
-		}
 		if err := e.validate(); err != nil {
 			return nil, fmt.Errorf("the Store's list: %w", err)
 		}
@@ -216,41 +147,6 @@ func FetchLock(ctx context.Context, client *http.Client, storeURL string) ([]Loc
 		out = append(out, e)
 	}
 	return out, nil
-}
-
-// maxTermsBytes caps the Store Terms file.
-const maxTermsBytes = 1 << 20
-
-// FetchTermsPin asks the store's keyless Store Terms and returns their lock
-// line, the version they carry and the SHA-256 of the answer's bytes, with
-// those bytes: the file, named TermsPin.FileName, the image ships.
-func FetchTermsPin(ctx context.Context, client *http.Client, storeURL string) (TermsPin, []byte, error) {
-	raw, err := storeGet(ctx, client, storeURL, storeapi.PathTerms, maxTermsBytes)
-	if err != nil {
-		return TermsPin{}, nil, err
-	}
-	t, err := DecodeTerms(raw)
-	if err != nil {
-		return TermsPin{}, nil, fmt.Errorf("the Store's terms: %w", err)
-	}
-	sum := sha256.Sum256(raw)
-	p := TermsPin{Version: t.Version, SHA256: hex.EncodeToString(sum[:])}
-	if err := p.validate(); err != nil {
-		return TermsPin{}, nil, fmt.Errorf("the Store's terms: %w", err)
-	}
-	return p, raw, nil
-}
-
-// DecodeTerms reads a Store Terms file; both fields must be set.
-func DecodeTerms(raw []byte) (storeapi.Terms, error) {
-	var t storeapi.Terms
-	if err := json.Unmarshal(raw, &t); err != nil {
-		return storeapi.Terms{}, fmt.Errorf("decode: %w", err)
-	}
-	if strings.TrimSpace(t.Version) == "" || strings.TrimSpace(t.Markdown) == "" {
-		return storeapi.Terms{}, errors.New("version and text are both required")
-	}
-	return t, nil
 }
 
 // storeGet reads one keyless path of the store, at most limit bytes.

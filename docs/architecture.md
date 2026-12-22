@@ -271,10 +271,16 @@ the code in the guide); the test integrations
 show each capability. The API docs (`/api-docs/integrations/first-integration`)
 cover the manifest, the functions, testing and publishing.
 
-Before an organization saves its first key for a pre-installed integration,
-an owner or admin accepts the Store Terms that ship in the image (their
-version and SHA-256 are in `integrations.lock`); an organization that existed
-before pre-installed integrations accepts at its first sign-in instead.
+Every organization accepts the Store Terms once, with a tick whose label links
+to the Store's Terms page: the person who makes it ticks on the setup page or
+at sign-up, and an organization made with no one to tick (by `server
+create-org`, for example) is held at its first owner's or admin's sign-in
+until one ticks. The server keeps who accepted, when and the version it knew,
+and no copy of the text. Until then the organization can use nothing, so it
+saves no key and installs nothing. A server connected to the Store reads the
+version of the Store Terms after each report; when the Store publishes a newer
+version than the one an organization accepted, its owners and admins see a
+banner with **Accept**, and nobody is held.
 
 `translate` and `complete` are *exchanges*: the module exports
 `<name>_request`, which returns the one vendor request, and

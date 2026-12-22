@@ -14,7 +14,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { Bell, Settings, ListFilter, LogOut, Building2, ChevronDown, Search, SlidersHorizontal, Check, LineChart, BarChart3, PieChart, Undo2, Workflow, Languages, TriangleAlert, FileText, FileSpreadsheet, Download, Plus, Pencil, RefreshCw, BookOpen, KeyRound, Mail, Upload, History, Rocket } from 'lucide-react'
+import { Bell, ScrollText, Settings, ListFilter, LogOut, Building2, ChevronDown, Search, SlidersHorizontal, Check, LineChart, BarChart3, PieChart, Undo2, Workflow, Languages, TriangleAlert, FileText, FileSpreadsheet, Download, Plus, Pencil, RefreshCw, BookOpen, KeyRound, Mail, Upload, History, Rocket } from 'lucide-react'
 import { Alert } from '@/components/ui/alert'
 import { Progress } from '@/components/ui/progress'
 import { SettingsCard } from '@/components/layout/SettingsCard'
@@ -87,7 +87,7 @@ import { FormField } from '@/components/ui/form-field'
 import { InlineCreateForm } from '@/components/ui/inline-create-form'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { Switch } from '@/components/ui/switch'
-import { StoreTermsConsent } from '@/components/store-terms/StoreTermsConsent'
+import { PapersConsent } from '@/components/store-terms/PapersConsent'
 import { CheckboxList } from '@/components/ui/checkbox-list'
 import { SearchOptionsFields } from '@/components/SearchOptions'
 import { type SearchScope, type TextSearchOptions } from '@/lib/text-search'
@@ -687,22 +687,23 @@ function SearchOptionsDemo() {
   return (
     <div className="space-y-3">
       <Row label="TM browser">
-        <SearchOptionsFields options={tm} onChange={p => setTm(o => ({ ...o, ...p }))} targetLabel="Target" withExactMatch regexHelp="tm" testIdPrefix="gallery-tm-search" />
+        <SearchOptionsFields options={tm} onChange={p => setTm(o => ({ ...o, ...p }))} withExactMatch regexHelp="tm" testIdPrefix="gallery-tm-search" />
       </Row>
       <Row label="with error">
-        <SearchOptionsFields options={{ ...tm, useRegex: true }} onChange={() => {}} targetLabel="Target" withExactMatch regexError="Invalid regular expression" regexHelp="tm" testIdPrefix="gallery-tm-search-error" />
+        <SearchOptionsFields options={{ ...tm, useRegex: true }} onChange={() => {}} withExactMatch regexError="Invalid regular expression" regexHelp="tm" testIdPrefix="gallery-tm-search-error" />
       </Row>
     </div>
   )
 }
 
-// CheckboxField — labeled checkbox rows; the gallery holds their checked state.
-function StoreTermsConsentDemo() {
+// PapersConsent — the one tick on the papers an organization accepts.
+function PapersConsentDemo() {
   const [checked, setChecked] = useState(false)
   return (
     <div className="max-w-md">
-      <StoreTermsConsent checked={checked} onChange={setChecked}
-        markdown={'## 1. Use of the Store\n\nThe text the server ships, as Markdown, in its own scroll.\n\n## 2. Changes\n\nA later version of these terms has a new date.'} />
+      <PapersConsent checked={checked} onChange={setChecked} papers={[
+        { id: 'store-terms', name: 'OpenLoc Integration Store Terms', url: 'https://store.openloc.com/terms', version: '', accept: true },
+      ]} />
     </div>
   )
 }
@@ -719,6 +720,7 @@ function SwitchDemo() {
   )
 }
 
+// CheckboxField — labeled checkbox rows; the gallery holds their checked state.
 function CheckboxFieldDemo() {
   const [prefs, setPrefs] = useState({ a: true, b: false, c: true })
   const set = (k: 'a' | 'b' | 'c') => (v: boolean) => setPrefs(p => ({ ...p, [k]: v }))
@@ -814,6 +816,11 @@ function DisclosureToggleDemo() {
           </DisclosureToggle>
         </Row>
       ))}
+      <Row label="row, trailing">
+        <DisclosureToggle variant="row" chevron="trailing" open={!!open.trailing} onToggle={() => toggle('trailing')} className="max-w-sm">
+          Set up AI
+        </DisclosureToggle>
+      </Row>
     </div>
   )
 }
@@ -2030,8 +2037,8 @@ export default function DebugPage() {
           <CheckboxFieldDemo />
         </Section>
 
-        <Section title="StoreTermsConsent" description="The Store Terms the server ships and the box to tick (components/store-terms/StoreTermsConsent.tsx): the text in a height-capped frame with its own scroll, then a CheckboxField. Asked once per organization: the key form of a pre-installed integration, StoreTermsDialog before a first Store install, and the held page after sign-in.">
-          <StoreTermsConsentDemo />
+        <Section title="PapersConsent" description="The one tick on the papers an organization accepts (components/store-terms/PapersConsent.tsx): a legal-size CheckboxField whose label links each paper in a new tab. On a server we host and share, the Store's list; on any other, the Store Terms alone (shown here). Asked when the organization is made (setup, sign-up), or on the held page after sign-in.">
+          <PapersConsentDemo />
         </Section>
 
         <Section title="CheckboxList" description="A labeled, scrollable list of CheckboxField rows with Select all / Clear in the label row (components/ui/checkbox-list.tsx), controlled by a Set of keys. placeholder replaces the list while it has no items. Used by New analysis (jobs) and Save to TM on a file (target languages).">
@@ -2321,13 +2328,16 @@ export default function DebugPage() {
           </Row>
         </Section>
 
-        <Section title="SessionBanner" description="The strip above the header while the session is not the user's own org (components/layout/SessionBanner.tsx): an operator viewing an org, or a visit to the shared demo organization. It also carries the instance admin's notice that the server's Store access needs a look (StoreAccessBanner), and the notice that the assistant has no key (AssistantKeyBanner). Every banner is mounted in AppFrame's banners (AppBanners, PortalBanners), so it spans the window. An optional icon goes before the text. The action is a link or a link-styled button. tone='blue' is a guide the user follows in their own org: the Start strip (GetStartedStrip).">
+        <Section title="SessionBanner" description="The strip above the header while the session is not the user's own org (components/layout/SessionBanner.tsx): an operator viewing an org, or a visit to the shared demo organization. It also carries the instance admin's notice that the server's Store access needs a look (StoreAccessBanner), the notice that the assistant has no key (AssistantKeyBanner), and, for owners and admins, a newer version of a paper the organization accepted, with Accept (StoreTermsBanner). Every banner is mounted in AppFrame's banners (AppBanners, PortalBanners), so it spans the window. An optional icon goes before the text. The action is a link or a link-styled button. tone='blue' is a guide the user follows in their own org: the Start strip (GetStartedStrip).">
           <div className="space-y-2">
             <SessionBanner action={<SessionBannerAction href="#">Exit</SessionBannerAction>}>
               You&rsquo;re viewing <strong>Acme Localization</strong> as a platform operator.
             </SessionBanner>
             <SessionBanner action={<SessionBannerAction onClick={() => {}}>Back to Acme Localization</SessionBannerAction>}>
               You&rsquo;re in the <strong>Playground</strong>: sample data, look around freely. Changes won&rsquo;t be saved.
+            </SessionBanner>
+            <SessionBanner icon={ScrollText} action={<SessionBannerAction onClick={() => {}}>Accept</SessionBannerAction>}>
+              A new version of the <TextLink href="#" tone="inherit" underlined>OpenLoc Integration Store Terms</TextLink> is in force. Accept it for your organization.
             </SessionBanner>
             <SessionBanner action={<SessionBannerAction href="#">OpenLoc Integration Store</SessionBannerAction>}>
               Trial, 5 days left. Talk to us for a license.
@@ -2359,7 +2369,7 @@ export default function DebugPage() {
           </div>
         </Section>
 
-        <Section title="DisclosureToggle" description="The inline show/hide control (components/ui/disclosure-toggle.tsx): a chevron that turns when open, aria-expanded and aria-controls. default for small sentence-case text, caps for the 11px section labels inside AI cards, field for a whole form field that starts collapsed, row for the name of a list or table row that opens in place (the Analyses tab's accordion rows). Page-level sections use SlimCollapsibleSection instead.">
+        <Section title="DisclosureToggle" description="The inline show/hide control (components/ui/disclosure-toggle.tsx): a chevron that turns when open, aria-expanded and aria-controls. default for small sentence-case text, caps for the 11px section labels inside AI cards, field for a whole form field that starts collapsed, row for the name of a list or table row that opens in place (the Analyses tab's accordion rows). The trailing chevron puts it at the right end of a full-width toggle (the Start page's steps). Page-level sections use SlimCollapsibleSection instead.">
           <DisclosureToggleDemo />
         </Section>
 
@@ -2405,11 +2415,17 @@ export default function DebugPage() {
           </Row>
         </Section>
 
-        <Section title="LinkTile" description="A large link (components/ui/link-tile.tsx): an icon, a title and a line on what it opens, in a new tab. For a short row of big choices that leave the page, such as the AI apps and the API on the Portal page. to for an app page, href for one elsewhere; centered stacks it in the middle for a row of logos. LinkTileIcon is the square behind a lucide icon, tinted in the link colour or grey.">
+        <Section title="LinkTile" description="A large link (components/ui/link-tile.tsx): an icon, a title and a line on what it opens, in a new tab. For a short row of big choices that leave the page, such as the AI apps and the API on the Portal page. to for an app page, href for one elsewhere; centered stacks it in the middle for a row of logos. LinkTileIcon is the square behind a lucide icon, tinted in the link colour or grey. size small is a short card with no icon, for a row of places to go (the hosting regions on the sign-in pages); current marks the one the person is on with a dark border and a check, and is not a link; newTab false opens the others in the same tab.">
           <Row label="centered, in a row / plain">
             <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
               <LinkTile to="/mcp-settings" centered icon={<LinkTileIcon><Plus /></LinkTileIcon>} title="More AI apps" hint="Any app with MCP" />
               <LinkTile to="/api" icon={<LinkTileIcon tinted><KeyRound /></LinkTileIcon>} title="Create an access key" hint="Your scripts sign in with it." />
+            </div>
+          </Row>
+          <Row label="small: current / other">
+            <div className="flex flex-wrap gap-3">
+              <LinkTile size="small" current title="EU" hint="European Union" />
+              <LinkTile size="small" href="#" newTab={false} title="US" hint="United States" />
             </div>
           </Row>
         </Section>

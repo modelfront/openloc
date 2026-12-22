@@ -46,11 +46,25 @@ func (h *Handler) orgCloser() *tenantdelete.Closer {
 	return tenantdelete.NewCloser(h.pool, h.platformAdmins.Emails())
 }
 
-// startTenantDelete deletes an organization already marked 'deleting': on
-// the worker, or in the request when there is no worker queue. A delete that
-// could not be queued is left to the sweep, since the organization is closed
-// already.
+// StoreSync queues a sync with the Store, which then learns that an
+// organization is deleted (appstore.Service).
+type StoreSync interface {
+	RequestSync(ctx context.Context) error
+}
+
+// SetStoreSync tells the Store of each organization delete at once.
+func (h *Handler) SetStoreSync(s StoreSync) { h.storeSync = s }
+
+// startTenantDelete asks for a sync with the Store, then deletes an
+// organization already marked 'deleting': on the worker, or in the request
+// when there is no worker queue. A delete that could not be queued is left to
+// the sweep, since the organization is closed already.
 func (h *Handler) startTenantDelete(ctx context.Context, tenantID int64) error {
+	if h.storeSync != nil {
+		if err := h.storeSync.RequestSync(ctx); err != nil {
+			logging.Warn(ctx, err, "Store sync after an organization delete not queued; the daily report tells it", "tenant-delete-store-sync-failed")
+		}
+	}
 	if h.deleteQueue == nil {
 		return tenantdelete.New(h.pool, nil, h.platformAdmins.Emails()).WithStore(h.fileStore).Delete(ctx, tenantID)
 	}

@@ -13,11 +13,14 @@ type Values = z.infer<typeof schema>
 /**
  * One field for a two-step code: the authenticator app's 6 digits, or a
  * backup code (xxxxx-xxxxx) when `backup` allows it. The sign-in code page,
- * the sign-in-required screen and the settings dialogs use it.
+ * the sign-in-required screen and the settings dialogs use it, and the
+ * sign-up page for the code sent by email.
  */
-export function TwoStepCodeForm({ id, submitLabel, pending, onSubmit, backup = true, hideSubmit = false, autoFocus = true }: {
+export function TwoStepCodeForm({ id, label, submitLabel, pending, onSubmit, backup = true, hideSubmit = false, autoFocus = true }: {
   /** The form's id, for a submit button outside it (a dialog footer). */
   id?: string
+  /** The field's label; by default it names the authenticator app. */
+  label?: string
   submitLabel: string
   pending: boolean
   onSubmit: (code: string) => void
@@ -34,7 +37,7 @@ export function TwoStepCodeForm({ id, submitLabel, pending, onSubmit, backup = t
   })
   return (
     <form id={id} onSubmit={handleSubmit(v => onSubmit(v.code.trim()))} className="space-y-3">
-      <FormField label={backup ? 'Code from your app, or a backup code' : 'Code from your app'} error={errors.code?.message} required>
+      <FormField label={label ?? (backup ? 'Code from your app, or a backup code' : 'Code from your app')} error={errors.code?.message} required>
         <Input
           {...register('code')}
           autoComplete="one-time-code"

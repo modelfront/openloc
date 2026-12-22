@@ -9,16 +9,18 @@ import { TEST_PAPERS } from '../test/fixtures/papers'
 const getMe = vi.fn()
 const getStoreTermsStatus = vi.fn()
 const acceptStoreTerms = vi.fn()
+const TERMS_URL = 'https://store.example.com/terms'
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
-  return { ...actual, getMe: () => getMe(), getStoreTermsStatus: () => getStoreTermsStatus(), acceptStoreTerms: (s: unknown) => acceptStoreTerms(s) }
+  return {
+    ...actual, getMe: () => getMe(), getStoreTermsStatus: () => getStoreTermsStatus(), acceptStoreTerms: (s: unknown) => acceptStoreTerms(s),
+    getAuthConfig: async () => ({ google_enabled: false, dev_login_enabled: false, store_terms: { id: 'store-terms', name: 'OpenLoc Integration Store Terms', url: TERMS_URL, version: '', accept: true } }),
+  }
 })
 
 import StoreTermsRequired from './StoreTermsRequired'
 
-const held: StoreTermsStatus = {
-  shipped: true, accepted: false, sign_in_required: true, trial_waiting: false, version: '1', markdown: '## Use of the Store', preinstalled: [], papers: [],
-}
+const held: StoreTermsStatus = { accepted: false, sign_in_required: true, trial_waiting: false, papers: [], changed: [] }
 const me = (role: string, extra = {}) => ({
   id: 1, email: 'a@acme.test', name: 'A', needs_org_selection: false, tenant_id: 3, tenant_name: 'Acme', role, ...extra,
 })
@@ -45,20 +47,20 @@ describe('StoreTermsRequired', () => {
     vi.stubGlobal('location', { ...window.location, assign })
   })
 
-  it('an owner reads the terms, ticks the box and gets in', async () => {
+  it('an owner ticks the box, whose name links to the Store Terms page, and gets in', async () => {
     getMe.mockResolvedValue(me('owner'))
     getStoreTermsStatus.mockResolvedValue(held)
     acceptStoreTerms.mockResolvedValue({ ...held, accepted: true, sign_in_required: false })
     const user = userEvent.setup()
     renderPage()
 
-    expect(await screen.findByRole('heading', { name: 'Use of the Store' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: /OpenLoc Integration Store Terms/ })).toHaveAttribute('href', TERMS_URL)
     const accept = screen.getByRole('button', { name: 'Accept and continue' })
     expect(accept).toHaveAttribute('aria-disabled', 'true')
     await user.click(accept)
     expect(acceptStoreTerms).not.toHaveBeenCalled()
 
-    await user.click(screen.getByTestId('store-terms-accept'))
+    await user.click(screen.getByTestId('accept-papers'))
     await user.click(screen.getByRole('button', { name: 'Accept and continue' }))
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
     expect(acceptStoreTerms).toHaveBeenCalledTimes(1)
@@ -70,7 +72,7 @@ describe('StoreTermsRequired', () => {
       getStoreTermsStatus.mockResolvedValue(held)
       const view = renderPage()
       expect(await screen.findByRole('heading', { name: 'Waiting for an owner or admin' })).toBeInTheDocument()
-      expect(screen.queryByTestId('store-terms-accept')).toBeNull()
+      expect(screen.queryByTestId('accept-papers')).toBeNull()
       expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
       view.unmount()
     }
@@ -127,18 +129,16 @@ describe('StoreTermsRequired', () => {
     expect(await screen.findByText("Couldn't load the Store Terms: server down")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('heading', { name: 'Use of the Store' })).toBeInTheDocument()
+    expect(await screen.findByTestId('accept-papers')).toBeInTheDocument()
   })
 
-  it('while a trial waits, an owner ticks here first, also when the organization is not held; once accepted it moves on', async () => {
+  it('while a trial waits, an owner ticks here first; once accepted it moves on', async () => {
     getMe.mockResolvedValue(me('owner'))
-    for (const status of [{ ...held, trial_waiting: true }, { ...held, sign_in_required: false, trial_waiting: true }]) {
-      getStoreTermsStatus.mockResolvedValue(status)
-      const view = renderPage()
-      expect(await screen.findByRole('heading', { name: 'Use of the Store' })).toBeInTheDocument()
-      expect(assign).not.toHaveBeenCalled()
-      view.unmount()
-    }
+    getStoreTermsStatus.mockResolvedValue({ ...held, trial_waiting: true })
+    const view = renderPage()
+    expect(await screen.findByTestId('accept-papers')).toBeInTheDocument()
+    expect(assign).not.toHaveBeenCalled()
+    view.unmount()
 
     getStoreTermsStatus.mockResolvedValue({ ...held, accepted: true, sign_in_required: false, trial_waiting: true })
     renderPage()

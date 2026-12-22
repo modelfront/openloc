@@ -1,10 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
-import { login, authHeaders, createIsolatedCATJob, getSeedTemplateMTRouter, openFindStrip, seedDrafts, deleteProjectForGood } from "./helpers";
+import { login, authHeaders, createIsolatedCATJob, getSeedTemplateMTRouter, openFindStrip, seedDrafts, segmentEditor, segmentRow, deleteProjectForGood } from "./helpers";
 
 // Multi-segment selection in the CAT editor: the # checkboxes, Shift range,
-// Cmd/Ctrl+click, select-all, and the bulk Lock / Unlock / Clear actions on
-// the selection bar. Each test works on its own isolated job and checks the
-// result through the API, not only the toast.
+// Cmd/Ctrl+click, select-all, and the bulk Confirm / Unconfirm / Lock /
+// Unlock / Clear actions on the selection bar. Each test works on its own
+// isolated job and checks the result through the API, not only the toast.
 
 const LINES = ["Line one", "Line two", "Line three", "Line four", "Line five"];
 // Words, not digits: the job's Standard QA profile flags a number that the
@@ -130,6 +130,59 @@ test.describe("Segment selection", () => {
     // The locked row was approved by its lock, not by this confirm.
     expect((await rows(page, job.jobId)).map(r => r.status))
       .toEqual(["approved", "approved", "approved", "approved", "needs_review"]);
+  });
+
+  test("Unconfirm takes confirmations back and keeps the text, on a selection and on the open segment by button and by key", async ({ page }) => {
+    const job = await createIsolatedCATJob(page, {
+      onCreated: id => projectIds.push(id),
+      fileName: `seg-select-unconfirm-${Date.now()}.txt`,
+      content: LINES.join("\n"),
+    });
+    await seedDrafts(page, job, TARGETS);
+    const before = await rows(page, job.jobId);
+    // Rows 1 to 3 and 5 are confirmed, and row 3 is locked too.
+    const confirm = await page.request.post(`/api/jobs/${job.jobId}/translations/confirm`, {
+      data: { translation_ids: [...before.slice(0, 3), before[4]].map(r => r.id) },
+    });
+    expect(confirm.ok()).toBe(true);
+    const lock = await page.request.post(`/api/jobs/${job.jobId}/translations/lock`, {
+      data: { translation_ids: [before[2].id] },
+    });
+    expect(lock.ok()).toBe(true);
+    await job.navigateToEditor(/Line one/);
+
+    await page.getByTestId("segment-select-2").click();
+    await page.getByTestId("segment-select-4").click({ modifiers: ["Shift"] });
+    const unconfirmed = bulkResponse(page, "unconfirm");
+    await page.getByTestId("segment-bulk-unconfirm").click();
+    expect((await unconfirmed).status()).toBe(200);
+    await expect(page.getByText("Unconfirmed 1 segment · 1 locked · 1 not confirmed")).toBeVisible();
+    expect((await rows(page, job.jobId)).map(r => r.status))
+      .toEqual(["approved", "needs_review", "approved", "needs_review", "approved"]);
+
+    // The open segment has the same action on its editor.
+    const unconfirmedOne = () => page.waitForResponse(
+      r => /\/translations\/\d+\/unconfirm$/.test(r.url().split("?")[0]) && r.request().method() === "POST",
+    );
+    await page.keyboard.press("Escape");
+    await segmentRow(page, 0).locator("[data-translation-cell]").click();
+    const one = unconfirmedOne();
+    await page.getByTestId("unconfirm-translation-btn").click();
+    expect((await one).status()).toBe(200);
+    await expect(page.getByTestId("unconfirm-translation-btn")).toHaveCount(0);
+
+    // And Alt+Shift+Enter, pressed in the open segment's editor.
+    await segmentRow(page, 4).locator("[data-translation-cell]").click();
+    await expect(page.getByTestId("unconfirm-translation-btn")).toBeVisible();
+    await expect(segmentEditor(page).first()).toBeFocused();
+    const byKey = unconfirmedOne();
+    await page.keyboard.press("Alt+Shift+Enter");
+    expect((await byKey).status()).toBe(200);
+    await expect(page.getByTestId("unconfirm-translation-btn")).toHaveCount(0);
+
+    const after = await rows(page, job.jobId);
+    expect(after.map(r => r.status)).toEqual(["needs_review", "needs_review", "approved", "needs_review", "needs_review"]);
+    expect(after.map(r => r.active_text)).toEqual(TARGETS);
   });
 
   test("Run QA checks only the selected rows", async ({ page }) => {

@@ -90,6 +90,24 @@ func (s *Service) runLocked(ctx context.Context, tenantID, batchID int64) error 
 	if err != nil {
 		return fmt.Errorf("list attach batch files: %w", err)
 	}
+	var pkg *packageZip
+	if b.FlarePackageID != nil {
+		z, ok, err := s.openPackage(ctx, b)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return s.finish(ctx, b, errPackageGone)
+		}
+		defer z.Close()
+		pkg = z
+	}
+	// The vendors hear once about the jobs this run made, even when a later
+	// file or the run's end stops it: each file commits its own jobs, and a
+	// retry skips them.
+	var vendorJobs []int64
+	var notified db.Project
+	defer func() { s.files.NotifyVendorJobs(context.WithoutCancel(actx), notified, vendorJobs) }()
 	for _, f := range files {
 		if f.Status != StatusQueued && f.Status != StatusRunning {
 			continue
@@ -104,7 +122,8 @@ func (s *Service) runLocked(ctx context.Context, tenantID, batchID int64) error 
 		if err != nil {
 			return fmt.Errorf("get project: %w", err)
 		}
-		if err := s.addFile(actx, b, project, f); err != nil {
+		notified = project
+		if err := s.addFile(actx, b, project, f, pkg, &vendorJobs); err != nil {
 			return err
 		}
 	}
@@ -138,9 +157,10 @@ func (s *Service) actAs(ctx context.Context, b db.AttachBatch) (context.Context,
 	return auth.WithUserEmail(ctx, u.Email), true, nil
 }
 
-// addFile adds one file. A problem with the file itself fails its row and the
+// addFile adds one file, read from its chat upload or from pkg, the zip of
+// the batch's package. A problem with the file itself fails its row and the
 // batch goes on; anything else is returned so the task is retried.
-func (s *Service) addFile(ctx context.Context, b db.AttachBatch, project db.Project, f db.AttachBatchFile) error {
+func (s *Service) addFile(ctx context.Context, b db.AttachBatch, project db.Project, f db.AttachBatchFile, pkg *packageZip, vendorJobs *[]int64) error {
 	f, err := s.q.ClaimAttachBatchFile(ctx, db.ClaimAttachBatchFileParams{ID: f.ID, TenantID: b.TenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -154,12 +174,20 @@ func (s *Service) addFile(ctx context.Context, b db.AttachBatch, project db.Proj
 	if f.Attempts > maxAttempts {
 		return s.failFile(ctx, f, errTooManyTries)
 	}
-	content, ok, err := s.readUpload(ctx, b, f)
+	var content []byte
+	var ok bool
+	gone := errUploadGone
+	if f.PackageFileID != nil && pkg != nil {
+		content, ok, err = s.readPackageFile(ctx, pkg, f)
+		gone = errPackageGone
+	} else if f.UploadID.Valid {
+		content, ok, err = s.readUpload(ctx, b, f)
+	}
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return s.failFile(ctx, f, errUploadGone)
+		return s.failFile(ctx, f, gone)
 	}
 	layout, err := unmarshalAnswer[parser.XLSXLayout](f.XlsxLayout)
 	if err != nil {
@@ -170,11 +198,22 @@ func (s *Service) addFile(ctx context.Context, b db.AttachBatch, project db.Proj
 		return s.failFile(ctx, f, "The character limit of this file could not be read.")
 	}
 	res, err := s.files.Ingest(ctx, project, f.Filename, content, file.IngestOptions{
-		Analyze: b.RunAnalysis, XLSXLayout: layout, XMLLimit: xmlLimit,
+		Analyze: b.RunAnalysis, XLSXLayout: layout, XMLLimit: xmlLimit, FilterProfileID: f.FilterProfileID,
+		AcceptTrackedChanges: b.AcceptTrackedChanges, VendorJobs: vendorJobs,
 		InTx: func(ctx context.Context, q *db.Queries, added db.File) error {
 			n, err := q.MarkAttachBatchFileAdded(ctx, db.MarkAttachBatchFileAddedParams{FileID: &added.ID, ID: f.ID, TenantID: f.TenantID})
 			if err != nil {
 				return fmt.Errorf("mark attach batch file added: %w", err)
+			}
+			if n != 1 {
+				return errNotAdded
+			}
+			if f.PackageFileID == nil {
+				return nil
+			}
+			n, err = q.SetFlarePackageFileAdded(ctx, db.SetFlarePackageFileAddedParams{FileID: &added.ID, ID: *f.PackageFileID, TenantID: f.TenantID})
+			if err != nil {
+				return fmt.Errorf("link flare package file: %w", err)
 			}
 			if n != 1 {
 				return errNotAdded

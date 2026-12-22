@@ -179,7 +179,7 @@ func sameBlock(format db.FileFormat, a, b string) bool {
 	var re *regexp.Regexp
 	switch format {
 	case db.FileFormatTxt, db.FileFormatHtml, db.FileFormatMarkdown, db.FileFormatMdx, db.FileFormatJsonI18n,
-		db.FileFormatDocx, db.FileFormatPdf, db.FileFormatXml, db.FileFormatSvg, db.FileFormatPptx, db.FileFormatIdml:
+		db.FileFormatDocx, db.FileFormatPdf, db.FileFormatXml, db.FileFormatSvg, db.FileFormatFlare, db.FileFormatPptx, db.FileFormatIdml:
 		re = numberedSentenceKey
 	case db.FileFormatXliff:
 		re = mrkSentenceKey

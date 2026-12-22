@@ -10,7 +10,7 @@ vi.mock('./request', () => ({
   BASE: '/api',
 }))
 
-import { advanceJobStep, mergeApplyResponses, rejectJobStep } from './analytics'
+import { advanceJobStep, concordanceSearch, mergeApplyResponses, rejectJobStep } from './analytics'
 
 beforeEach(() => {
   mockRequest.mockReset()
@@ -59,5 +59,21 @@ describe('mergeApplyResponses', () => {
     ])
     expect(merged.waiting).toBe(true)
     expect(mergeApplyResponses([{ message: 'ok', job_id: 7 }]).waiting).toBeUndefined()
+  })
+})
+
+describe('concordanceSearch', () => {
+  const base = '/tms/concordance?project_id=7&source_language=en&target_language=es&q=piece%20of'
+
+  it('names a single side as scope, and combines it with whole words', async () => {
+    await concordanceSearch(7, 'en', 'es', 'piece of', { scope: 'source' })
+    expect(mockRequest).toHaveBeenLastCalledWith(`${base}&scope=source`)
+    await concordanceSearch(7, 'en', 'es', 'piece of', { scope: 'target', wholeWord: true })
+    expect(mockRequest).toHaveBeenLastCalledWith(`${base}&whole_word=true&scope=target`)
+  })
+
+  it('sends no scope for both sides, the server default', async () => {
+    await concordanceSearch(7, 'en', 'es', 'piece of', { scope: 'both' })
+    expect(mockRequest).toHaveBeenLastCalledWith(base)
   })
 })

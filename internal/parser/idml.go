@@ -15,6 +15,7 @@ import (
 //
 // It translates the stories of the document in reading order: the stories
 // placed on spreads, then on master spreads, then any story placed nowhere.
+// Options can leave out the stories placed only on master spreads.
 // Text on hidden layers, in hidden page items, in hidden conditions and in
 // InDesign notes is left as it is. Tables, footnotes and anchored frames
 // follow the paragraph that holds them.
@@ -27,6 +28,8 @@ type IDML struct {
 	// Segmenter splits a paragraph into sentences; nil is the conservative
 	// built-in set.
 	Segmenter *segmentation.Segmenter
+	// Options are the file's filter options; nil is DefaultIDMLOptions.
+	Options *IDMLOptions
 }
 
 var (
@@ -84,7 +87,7 @@ func (p IDML) collect(content []byte) (*idmlPackage, []*idmlPara, error) {
 		return nil, nil, err
 	}
 	c := &idmlCollector{pkg: pkg, seg: segmenterOr(p.Segmenter), visited: map[string]bool{}}
-	if err := c.run(); err != nil {
+	if err := c.run(p.parentPages()); err != nil {
 		return nil, nil, err
 	}
 	return pkg, c.units, nil

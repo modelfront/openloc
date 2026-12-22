@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { CreditCardX, HandFist, ShieldCheck } from 'lucide-react'
-import { acceptDue, ApiError, getAuthConfig, getMe, getStoreTermsStatus, startSignupTrial, startWaitingTrial, START_TRIAL_PATH, STORE_TERMS_PATH, type StoreTermsStatus } from '../api'
+import { ApiError, getAuthConfig, getMe, getStoreTermsStatus, startSignupTrial, startWaitingTrial, START_TRIAL_PATH, STORE_TERMS_PATH, type StoreTermsStatus } from '../api'
 import { AuthCard, AuthScreen } from '@/components/auth/AuthCard'
 import { HostedAuthScreen } from '@/components/auth/HostedAuthScreen'
 import { SignedInAs } from '@/components/auth/SignedInAs'
@@ -55,7 +55,7 @@ function useMayStartTrial(): boolean {
 }
 
 /** An owner or admin is sent to "Try OpenLoc free and easy" while one waits. */
-export function useStartTrialDue(status: StoreTermsStatus | undefined): boolean {
+function useStartTrialDue(status: StoreTermsStatus | undefined): boolean {
   return useMayStartTrial() && !!status?.trial_waiting && !startLater()
 }
 
@@ -93,7 +93,7 @@ export default function StartTrial() {
   // The texts below depend on who hosts the server: never pick them before
   // the server's settings are in.
   const failed = me.isError ? me : status.isError ? status : config.isError ? config : null
-  if (!done && acceptDue(status.data)) return <Navigate to={STORE_TERMS_PATH} replace />
+  if (!done && status.data?.sign_in_required) return <Navigate to={STORE_TERMS_PATH} replace />
   if (!failed && (!me.data || !config.data || (!signup && !status.data) || done)) return <AuthScreen><LoadingPlaceholder /></AuthScreen>
 
   // A region means we host this server: managed hosting. Without one it is

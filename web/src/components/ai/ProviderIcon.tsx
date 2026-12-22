@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Ellipsis, Puzzle, type LucideIcon } from 'lucide-react'
+import { Ellipsis, Puzzle, Sparkles, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { isExtensionProvider } from './vendor-catalog'
+import { isExtensionProvider, TRIAL_CREDIT_PROVIDER } from './vendor-catalog'
 import { CopilotMark } from './CopilotMark'
 import { McpIcon } from './McpIcon'
 
@@ -9,7 +9,7 @@ import { McpIcon } from './McpIcon'
 // zip, which the Store ships: the app draws no vendor logo of its own, so the
 // app and the Store always show the same one. Only the badges that stand for
 // no integration are drawn here: AI tools that connect over MCP, "any other
-// tool", and the mock test engine.
+// tool", the trial AI credit, and the mock test engine.
 
 // A mark drawn in its own colours, which a one-colour path cannot hold: it
 // sits on a light badge, as on its app icon.
@@ -19,10 +19,11 @@ const COLOUR_MARK: Record<string, (props: { className?: string }) => React.React
 
 // Badges that stand for a group, not one brand: `more` is "any other AI tool"
 // on MCP settings, three dots on a neutral grey; `mcp` is any MCP client,
-// black on light and white on dark.
+// black on light and white on dark; the trial AI credit has no vendor of its own.
 const GLYPH: Record<string, { Icon: LucideIcon | ((props: { className?: string }) => React.ReactNode); className: string }> = {
   more: { Icon: Ellipsis, className: 'bg-gray-500 text-white dark:bg-gray-600' },
   mcp: { Icon: McpIcon, className: 'bg-black text-white dark:bg-white dark:text-black' },
+  [TRIAL_CREDIT_PROVIDER]: { Icon: Sparkles, className: 'bg-gray-500 text-white dark:bg-gray-600' },
 }
 
 // Grey says "not a real vendor"; K keeps it apart from a real provider's M.
@@ -33,12 +34,20 @@ const BADGE = 'inline-flex size-5 shrink-0 items-center justify-center rounded t
 /**
  * Where the server serves an integration's icon: the Store's, for one the
  * Store signed, else the one in its zip. `fromZip` asks for the zip's copy,
- * for when the Store's image does not load.
+ * for when the Store's image does not load. `version` (the integration's
+ * `updated_at`) changes the address when its logo changes, so the browser
+ * loads the new one.
  */
-export const integrationIconURL = (id: string, fromZip = false) =>
-  `/api/ai/extensions/${encodeURIComponent(id)}/icon${fromZip ? '?from=zip' : ''}`
+export const integrationIconURL = (id: string, fromZip = false, version?: string) => {
+  const query = new URLSearchParams()
+  if (fromZip) query.set('from', 'zip')
+  if (version) query.set('v', version)
+  const qs = query.toString()
+  return `/api/ai/extensions/${encodeURIComponent(id)}/icon${qs ? `?${qs}` : ''}`
+}
 
-export function ProviderIcon({ provider, className }: { provider: string; className?: string }) {
+/** `version` is an added extension's `updated_at` (integrationIconURL). */
+export function ProviderIcon({ provider, className, version }: { provider: string; className?: string; version?: string }) {
   const ColourMark = COLOUR_MARK[provider]
   if (ColourMark) {
     return (
@@ -63,7 +72,8 @@ export function ProviderIcon({ provider, className }: { provider: string; classN
 
   const ext = isExtensionProvider(provider)
   const id = ext ? provider.slice('ext:'.length) : provider
-  return <IntegrationIcon key={provider} src={integrationIconURL(id)} retrySrc={integrationIconURL(id, true)} testId={`integration-icon-${id}`}
+  const src = integrationIconURL(id, false, version)
+  return <IntegrationIcon key={src} src={src} retrySrc={integrationIconURL(id, true, version)} testId={`integration-icon-${id}`}
     fallback={ext ? <Puzzle className="size-[60%]" /> : (id[0] ?? '?').toUpperCase()} className={cn(BADGE, className)} />
 }
 

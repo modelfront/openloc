@@ -3,6 +3,7 @@ package parser
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -86,6 +87,9 @@ type pptxParagraph struct {
 	// ctype, when set, names a chip in place of chipCtype; a format whose
 	// run properties are not DrawingML sets it.
 	ctype func(piece pptxPiece) string
+	// notBase, when set, keeps a piece's style from being the base while
+	// another text piece can be: that piece's text then stays a chip.
+	notBase func(piece pptxPiece) bool
 }
 
 // pptxSentence is one segment of a paragraph.
@@ -226,17 +230,23 @@ func (p *pptxParagraph) layout() {
 }
 
 // pickBase chooses the style covering the most characters; the earliest wins
-// a tie.
+// a tie. A piece notBase refuses is chosen only when no other text is.
 func (p *pptxParagraph) pickBase() {
 	count := map[string]int{}
+	eligible := func(piece pptxPiece) bool { return piece.kind == pptxText }
+	if p.notBase != nil && slices.ContainsFunc(p.pieces, func(piece pptxPiece) bool {
+		return piece.kind == pptxText && !p.notBase(piece)
+	}) {
+		eligible = func(piece pptxPiece) bool { return piece.kind == pptxText && !p.notBase(piece) }
+	}
 	for _, piece := range p.pieces {
-		if piece.kind == pptxText {
+		if eligible(piece) {
 			count[piece.style] += len(piece.text)
 		}
 	}
 	best := -1
 	for i, piece := range p.pieces {
-		if piece.kind != pptxText {
+		if !eligible(piece) {
 			continue
 		}
 		if c := count[piece.style]; c > best {

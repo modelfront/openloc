@@ -50,7 +50,7 @@ func LoadTypes(ctx context.Context, q db.Querier, tenantID int64) (Types, error)
 			options = i.Manifest.MT.Options
 		}
 		t := Type{
-			EngineType: i.EngineType, Name: i.Manifest.Name,
+			EngineType: i.EngineType, Name: i.Name,
 			NeedsToken: extension.HasSetting(i.Manifest, extsdk.SettingToken),
 			Params:     ai.ParamsFrom(options),
 			deployment: extension.DeploymentAddress(i.Manifest),

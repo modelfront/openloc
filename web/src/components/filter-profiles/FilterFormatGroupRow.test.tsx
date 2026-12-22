@@ -14,6 +14,11 @@ describe('FilterFormatGroupRow', () => {
     expect(container).toHaveTextContent('Excel.xlsx · Org default: Catalog3 configurations')
   })
 
+  it("adds the org's extra file endings to the format's own", () => {
+    const { container } = render(<FilterFormatGroupRow format="txt" count={2} orgDefault={undefined} extraEndings={['.properties', '.props']} open={false} onToggle={() => {}} />)
+    expect(container).toHaveTextContent('Plain text.txt, .properties, .props2 configurations')
+  })
+
   it('marks a built-in default as built-in, counts one configuration in the singular, and explains XML', () => {
     const { container } = render(<FilterFormatGroupRow format="xml" count={1} orgDefault={DEFAULT} open={false} onToggle={() => {}} />)
     expect(container).toHaveTextContent('XML.xml · Org default: Default (built-in)1 configuration')

@@ -13,6 +13,7 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
 	"openloc/internal/job"
 	"openloc/internal/logging"
@@ -53,8 +54,7 @@ type projectCreate struct {
 	// SegmentationProfileID, left out, keeps the template's profile while it
 	// fits the source language, else takes the suggested one.
 	SegmentationProfileID *int64 `json:"segmentation_profile_id"`
-	// FilterProfileIDs is the filter profile per file format; a format left
-	// out keeps the template's, else its Default.
+	// Decoded only to be refused (filterprofile.ErrProjectChoice).
 	FilterProfileIDs map[string]*int64 `json:"filter_profile_ids"`
 	CustomerID       json.RawMessage   `json:"customer_id"`
 	Client           json.RawMessage   `json:"client"`
@@ -71,6 +71,10 @@ func (h Handlers) createProject(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, customerFieldsMessage)
 		return
 	}
+	if req.FilterProfileIDs != nil {
+		httputil.ServiceError(w, filterprofile.ErrProjectChoice, "create", "project")
+		return
+	}
 	params := project.CreateParams{
 		Name:            req.Name,
 		Description:     req.Description,
@@ -85,7 +89,7 @@ func (h Handlers) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	p, err := project.CreateWithSetup(ctx, h.Pool, h.Queries, auth.TenantIDFromContext(ctx), auth.UserIDFromContext(ctx),
-		params, templateID, project.SetupConfig{WorkflowID: req.WorkflowID, SegmentationProfileID: req.SegmentationProfileID, FilterProfileIDs: req.FilterProfileIDs})
+		params, templateID, project.SetupConfig{WorkflowID: req.WorkflowID, SegmentationProfileID: req.SegmentationProfileID})
 	if err != nil {
 		project.WriteCreateError(w, r, err)
 		return

@@ -15,7 +15,7 @@ import { isVendorOrg } from '../lib/roles'
 import { invalidateJobContext } from '../lib/query-invalidation'
 import { queryKeys } from '../lib/query-keys'
 import {
-  bulkSummary, mapChunks, mergeResults,
+  bulkSummary, isUnconfirmable, mapChunks, mergeResults,
   type SegmentBulkAction, type SegmentBulkResult,
 } from '../lib/segment-bulk'
 import { count } from '../lib/plural'
@@ -40,7 +40,7 @@ interface Props {
   selectedCount: number
   /** Index rows by translation id: what the counts on the buttons read. */
   translationsById: ReadonlyMap<number, Pick<IndexRow, 'locked' | 'hasText' | 'status'>>
-  /** Confirm: the task takes edits. */
+  /** Confirm and Unconfirm: the task takes edits. */
   canConfirm: boolean
   /** Lock approves the segments: managers, while the task takes edits. */
   canLock: boolean
@@ -68,7 +68,9 @@ interface Props {
   onClearSelection: () => void
 }
 
-const pending: Record<SegmentBulkAction, string> = { confirm: 'Confirming…', lock: 'Locking…', unlock: 'Unlocking…', clear: 'Clearing…' }
+const pending: Record<SegmentBulkAction, string> = {
+  confirm: 'Confirming…', unconfirm: 'Unconfirming…', lock: 'Locking…', unlock: 'Unlocking…', clear: 'Clearing…',
+}
 
 /** Why every action is off when the filter hides the whole selection. */
 const NOTHING_SHOWN = 'The filter hides every selected segment.'
@@ -112,6 +114,8 @@ interface EditButtonsProps {
   shown: number
   /** How many of those are locked. */
   lockedCount: number
+  /** How many of those Unconfirm would write (isUnconfirmable). */
+  confirmedCount: number
   busy: boolean
   /** The action running now, if any. */
   running: SegmentBulkAction | undefined
@@ -119,11 +123,12 @@ interface EditButtonsProps {
 }
 
 /**
- * Confirm, Lock and Unlock on a segment selection: the editor's selection bar
- * and the multi-file editor's. Lock shows while something shown is unlocked,
+ * Confirm, Unconfirm, Lock and Unlock on a segment selection: the editor's
+ * selection bar and the multi-file editor's. Unconfirm shows while something
+ * shown is confirmed and not locked, Lock while something shown is unlocked,
  * Unlock while something shown is locked.
  */
-export function SegmentEditButtons({ canConfirm, canLock, canUnlock, shown, lockedCount, busy, running, onRun }: EditButtonsProps) {
+export function SegmentEditButtons({ canConfirm, canLock, canUnlock, shown, lockedCount, confirmedCount, busy, running, onRun }: EditButtonsProps) {
   const nothingShown = shown === 0
   const button = (action: SegmentBulkAction, label: string, icon?: ReactNode) => (
     <Button
@@ -143,6 +148,7 @@ export function SegmentEditButtons({ canConfirm, canLock, canUnlock, shown, lock
       {canConfirm && (
         <>
           {button('confirm', 'Confirm')}
+          {(nothingShown || confirmedCount > 0) && button('unconfirm', 'Unconfirm')}
           <SelectionBarDivider />
         </>
       )}
@@ -213,7 +219,7 @@ export function SegmentSelectionBar({
 
   const rows = picked.map(id => translationsById.get(id))
   const lockedCount = rows.filter(t => t?.locked).length
-  const confirmedCount = rows.filter(t => !t?.locked && t?.hasText && (t.status === 'approved' || t.status === 'auto_approved')).length
+  const confirmedCount = rows.filter(isUnconfirmable).length
 
   // Every action runs on the selected rows the filter shows; when it hides
   // them all, the buttons say so.
@@ -240,6 +246,7 @@ export function SegmentSelectionBar({
           canUnlock={canUnlock}
           shown={rows.length}
           lockedCount={lockedCount}
+          confirmedCount={confirmedCount}
           busy={busy}
           running={running}
           onRun={run}

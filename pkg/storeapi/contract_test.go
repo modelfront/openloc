@@ -21,11 +21,13 @@ func TestContract(t *testing.T) {
 		Limits: &Limits{Period: LimitsPerYear, ProcessedWords: 1, NewHumanWords: 1, StorageBytes: 1, ProcessedWordsPerDayOver: 1}}
 	usage := &Usage{WordsExact: 1, WordsFuzzy: 1, WordsRepetitions: 1, WordsNoMatch: 1, NewHumanWords: 1, ProcessedWords: 1,
 		MTWords: 1, AIWords: 1, Users: 1, EmailDomains: 1, Memories: 1, MemoryEntries: 1, Projects: 1, Files: 1, StorageBytes: 1}
-	orgAccess := OrganizationAccess{Access: *access, DeleteAt: &at, AICreditCents: 1}
+	one := int64(1)
+	orgAccess := OrganizationAccess{Access: *access, DeleteAt: &at, AICreditCents: 1, AICreditTranslationCents: &one}
 	accepted := []AcceptedPaper{{ID: PaperStoreTerms, Version: "2026-11-27", AcceptedAt: at}}
 	snapshot := map[string]any{
 		"paths": []string{PathConnect, PathExchange, PathHeartbeat, PathSignup, PathCatalog, DownloadPath("acme qe", "1.0.0"),
-			PathPreinstalled, PreinstalledDownloadPath("acme qe", "1.0.0"), PathTerms, PathSyncRequest, PathDisconnect, IconPath("acme qe", "1.0.0"), LatestIconPath("acme qe"), ListingPath("acme qe")},
+			PathPreinstalled, PreinstalledDownloadPath("acme qe", "1.0.0"), PathTerms, PathSyncRequest, PathDisconnect, IconPath("acme qe", "1.0.0"), LatestIconPath("acme qe"), ListingPath("acme qe"), PathOrganizationsDeleted},
+		"connect_query":      []string{QueryEmail},
 		"statuses":           []string{StatusConnected, StatusSales, StatusCancelled},
 		"plans":              []string{PlanOwnContent, PlanHosted, PlanTrial, PlanTeam, PlanBusiness, PlanEnterprise},
 		"states":             []string{StateTrial, StateActive, StateExpired, StateRevoked},
@@ -40,17 +42,19 @@ func TestContract(t *testing.T) {
 		"heartbeat_request": HeartbeatRequest{Report: Report{
 			Extensions: []ReportExtension{{}}, UsageDay: "2026-01-01", LastDay: usage, Total: usage, OrganizationCount: 1,
 			Organizations: []ReportOrganization{{LastDay: usage, Total: usage, TestOf: "1", Papers: accepted, AICreditSpentCents: 1,
+				AICreditAssistantSpentCents: 1, AICreditTranslationSpentCents: 1, AICreditOn: true, AICreditTranslationOn: true,
 				FeatureUses: map[string]int64{"editor": 1}, ActiveUsers: 1,
 				FirstSteps:   &FirstSteps{Project: "2026-01-01", File: "2026-01-01", ConfirmedSegment: "2026-01-01", AIKey: "2026-01-01", Invite: "2026-01-01"},
 				StepsLastDay: &StepCounts{ConfirmedSegments: 1, AIKeys: 1, Invites: 1}, StepsTotal: &StepCounts{ConfirmedSegments: 1, AIKeys: 1, Invites: 1}}},
 		}},
 		"heartbeat_response": HeartbeatResponse{Access: access, Organizations: []OrganizationAccess{orgAccess}, Preinstalled: []Preinstalled{{}}, Shared: true,
-			TrialsWaiting: []string{"1"}, Papers: []Paper{{ID: PaperHostedTerms, Name: "Hosted Terms", URL: "https://store.example.com/hosted-terms", Version: "2026-12-11", Accept: true}}},
-		"signup":       SignupRequest{TermsAccepted: true, Waiting: true, Papers: accepted},
-		"organization": orgAccess,
-		"preinstalled": PreinstalledList{Integrations: []Preinstalled{{SDKLevel: 1}}},
-		"terms":        Terms{},
-		"error":        Error{Access: access},
+			TrialsWaiting: []string{"1"}, OrganizationRecords: []string{"1"}, Papers: []Paper{{ID: PaperHostedTerms, Name: "Hosted Terms", URL: "https://store.example.com/hosted-terms", Version: "2026-12-11", Accept: true}}},
+		"signup":                SignupRequest{TermsAccepted: true, Waiting: true, Papers: accepted},
+		"organization":          orgAccess,
+		"organizations_deleted": OrganizationsDeletedRequest{Organizations: []string{"1"}},
+		"preinstalled":          PreinstalledList{Integrations: []Preinstalled{{SDKLevel: 1}}},
+		"terms":                 Terms{},
+		"error":                 Error{Access: access},
 		"catalog": Catalog{Apps: []CatalogApp{{
 			SourceReviewed: true, Preinstalled: true, SDKLevel: 1, IconURL: "/icons/acme-qe/1.0.0", PricingNote: "Free", Homepage: "https://example.com",
 			SupportEmail: "support@example.com", SourceURL: "https://example.com/src",

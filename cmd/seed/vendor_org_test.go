@@ -21,7 +21,6 @@ func TestSeedVendorOrg(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	clientID, _ := seedCoreData(ctx, q)
 	healTenantFields(ctx, pool, clientID)
 
@@ -104,7 +103,6 @@ func TestSeedVendorWork(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	clientID, _ := seedCoreData(ctx, q)
 	vendorID := seedVendorOrg(ctx, q, clientID)
 	project := testutil.SeedProject(t, q, clientID, "Vendor demo", "en", []string{"de"})
@@ -139,7 +137,6 @@ func TestSeedVendorAnswers(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	clientID, _ := seedCoreData(ctx, q)
 	vendorID := seedVendorOrg(ctx, q, clientID)
 	project := testutil.SeedProject(t, q, clientID, "Vendor answers", "en", []string{"de", "fr"})

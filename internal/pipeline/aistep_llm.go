@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"openloc/internal/ai"
 	"openloc/internal/aiprompt"
@@ -17,6 +16,7 @@ import (
 	"openloc/internal/logging"
 	"openloc/internal/ptr"
 	"openloc/internal/segmentprompt"
+	"openloc/internal/trialcredit"
 )
 
 // resolveLLMPredictRunner builds the QE+APE batch runner for an engine row
@@ -48,33 +48,16 @@ func (s *Service) resolveLLMPredictRunner(
 	if s.aiPredictor == nil || s.aiDecryptor == nil {
 		return benignSkip("LLM QE+APE is not configured on this server")
 	}
-	// The row carries its own token/model/settings — no
-	// ai_providers hop.
-	if row.TokenID == nil {
-		return benignSkip(fmt.Sprintf("AI engine row %d has no model configured", row.ID))
-	}
-	tok, err := s.queries.GetEngineVendorToken(ctx, db.GetEngineVendorTokenParams{ID: *row.TokenID, TenantID: tenantID})
+	creds, err := s.rowCredentials(ctx, tenantID, *row)
 	if err != nil {
-		return benignSkip(fmt.Sprintf("load token %d failed: %v", *row.TokenID, err))
+		return benignSkip(err.Error())
 	}
-	provider := strings.TrimSpace(tok.Provider)
 	// An organization's own integration is checked by the predictor, which
 	// knows the organization's integrations.
-	if _, own := extension.IDFromProvider(provider); !own && !ai.CanPredict(provider) {
-		return benignSkip(fmt.Sprintf("provider %q cannot run LLM QE+APE", provider))
+	if _, own := extension.IDFromProvider(creds.provider); !own && creds.provider != trialcredit.Provider && !ai.CanPredict(creds.provider) {
+		return benignSkip(fmt.Sprintf("provider %q cannot run LLM QE+APE", creds.provider))
 	}
-	apiKey, err := s.aiDecryptor.Decrypt(tok.ApiKeyEncrypted)
-	if err != nil {
-		return benignSkip(fmt.Sprintf("decrypt provider %q key failed: %v", provider, err))
-	}
-	keyUse := ai.KeyUse{TenantID: tenantID, TokenID: tok.ID, Ciphertext: tok.ApiKeyEncrypted}
-	// From the token's CONNECTION; "" = the vendor's public API.
-	baseURL := strings.TrimSpace(tok.BaseUrl)
-	model = strings.TrimSpace(row.Model)
-	baseModel, err := ai.BaseModelFor(ctx, s.queries, tenantID, provider, tok.ConnectionID, model)
-	if err != nil {
-		return benignSkip(fmt.Sprintf("resolve model failed: %v", err))
-	}
+	model = creds.model
 
 	// A step runs one language pair, so the additions resolve once here rather
 	// than per batch.
@@ -83,11 +66,11 @@ func (s *Service) resolveLLMPredictRunner(
 
 	cfg := ai.PredictConfig{
 		TenantID:   tenantID,
-		Provider:   provider,
+		Provider:   creds.provider,
 		Model:      model,
-		BaseModel:  baseModel,
-		APIKey:     apiKey,
-		BaseURL:    baseURL,
+		BaseModel:  creds.baseModel,
+		APIKey:     creds.apiKey,
+		BaseURL:    creds.baseURL,
 		PromptText: promptText,
 		SourceLang: sourceLang,
 		TargetLang: targetLang,
@@ -152,8 +135,8 @@ func (s *Service) resolveLLMPredictRunner(
 		}
 		bcfg := cfg
 		bcfg.Tagged = enc.Tagged
-		results, err := s.aiPredictor.PredictBatch(aiusage.WithTokenID(ctx, tok.ID), bcfg, inputs)
-		ai.NoteKeyResult(ctx, s.queries, keyUse, err)
+		results, err := s.aiPredictor.PredictBatch(aiusage.WithTokenID(ctx, creds.use.TokenID), bcfg, inputs)
+		ai.NoteKeyResult(ctx, s.queries, creds.use, err)
 		if errors.Is(err, extension.ErrNotInstalled) {
 			return nil, aiStepUnusable(&EngineUnusableError{EngineName: engineName, Reason: enginehealth.NotInstalled})
 		}
@@ -164,7 +147,7 @@ func (s *Service) resolveLLMPredictRunner(
 			return nil, aiStepUnusable(stopped)
 		}
 		if err != nil {
-			logging.Warn(ctx, err, "LLM predict batch failed", "ai-step-llm-batch-failed", logging.JobID(jobID), logging.WorkflowStep(stepName), logging.Provider(provider), logging.Label("batch_index", strconv.Itoa(batchIdx)))
+			logging.Warn(ctx, err, "LLM predict batch failed", "ai-step-llm-batch-failed", logging.JobID(jobID), logging.WorkflowStep(stepName), logging.Provider(creds.provider), logging.Label("batch_index", strconv.Itoa(batchIdx)))
 			if vErr, ok := vendorFailure(err, aiStepProviderMessage); ok {
 				return nil, vErr
 			}
@@ -191,7 +174,7 @@ func (s *Service) resolveLLMPredictRunner(
 		}
 		return out, nil
 	}
-	return runner, mode, provider, model, "", nil
+	return runner, mode, creds.provider, model, "", nil
 }
 
 // mapLLMPredictResult normalizes one LLM result to the verdict shape the

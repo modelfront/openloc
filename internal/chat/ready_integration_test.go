@@ -9,6 +9,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
+	"openloc/internal/trialcredit"
 )
 
 func (f *chatFixture) ready(t *testing.T, user db.User, tenantID int64) bool {
@@ -57,14 +58,14 @@ func TestIntegrationChatReady_TrialCredit(t *testing.T) {
 		t.Fatal("a credit that is offered but off runs nothing")
 	}
 
-	if _, err := svc.SetOn(ctx, f.tenantB.ID, f.ownerB.ID, true); err != nil {
+	if _, err := svc.SetOn(ctx, f.tenantB.ID, f.ownerB.ID, trialcredit.Assistant, true); err != nil {
 		t.Fatal(err)
 	}
 	if !f.ready(t, f.ownerB, f.tenantB.ID) {
 		t.Fatal("the credit is on and unspent: want ready")
 	}
 
-	svc.Count(ctx, f.tenantB.ID, 10_000_000, 0)
+	svc.Count(ctx, f.tenantB.ID, trialcredit.Assistant, 10_000_000, 0)
 	if f.ready(t, f.ownerB, f.tenantB.ID) {
 		t.Fatal("the credit is used up: want not ready")
 	}

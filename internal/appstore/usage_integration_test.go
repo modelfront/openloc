@@ -182,8 +182,8 @@ func TestIntegrationAppStoreUsage_DailyWords(t *testing.T) {
 
 // New human words are the no-match words a person confirms for the first
 // time that day, once per translation and source text. A TM match, the
-// assistant, a step hand-off, a system row, an earlier confirm and a
-// repetition add none. Confirmed segments count each first confirm of the
+// assistant, a step hand-off, a view cancel, a system row, an earlier confirm
+// and a repetition add none. Confirmed segments count each first confirm of the
 // day, repetitions and TM matches too. Storage is the size of the files of
 // live projects.
 func TestIntegrationAppStoreUsage_NewHumanWordsAndStorage(t *testing.T) {
@@ -204,6 +204,11 @@ func TestIntegrationAppStoreUsage_NewHumanWordsAndStorage(t *testing.T) {
 	w.confirm(w.translation("Matched", 7, "tm", 80), "human", noon, user.ID, "") // a TM match
 	w.confirm(w.translation("Assistant", 11, "mt", 0), "approved", noon, user.ID, `{"confirmed_via": "assistant"}`)
 	w.confirm(w.translation("Hand-off", 13, "mt", 0), "human", noon, user.ID, `{"source": "step_handoff"}`)
+	const viewCancel = `{"source": "filtered_view_cancel"}`
+	w.confirm(w.translation("View cancelled", 23, "mt", 0), "human", noon, user.ID, viewCancel)
+	later := w.translation("Confirmed after a view cancel", 29, "mt", 0)
+	w.confirm(later, "human", noon.AddDate(0, 0, -1), user.ID, viewCancel)
+	w.confirm(later, "approved", noon, user.ID, "")
 	w.history(w.translation("System", 17, "mt", 0), "human", noon, 0, 0)
 	before := w.translation("Before", 19, "mt", 0)
 	w.confirm(before, "human", noon.AddDate(0, 0, -2), user.ID, "")
@@ -223,14 +228,15 @@ func TestIntegrationAppStoreUsage_NewHumanWordsAndStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := dayRow(t, pool, acme.ID, day)
-	if got.NewHumanWords != 3+5 || got.StorageBytes != 1000 {
-		t.Fatalf("new human words %d, storage %d; want 8 and 1000", got.NewHumanWords, got.StorageBytes)
+	if got.NewHumanWords != 3+5+29 || got.StorageBytes != 1000 {
+		t.Fatalf("new human words %d, storage %d; want 37 and 1000", got.NewHumanWords, got.StorageBytes)
 	}
-	// Confirmed segments: Edited, Approved, the repetition and the TM match,
-	// each once; not the assistant's, the hand-off, the system row or Before,
-	// which a person confirmed two days earlier.
-	if n := testutil.CountRows(t, pool, `SELECT segments_confirmed FROM app_store_usage_daily WHERE tenant_id = $1 AND day = $2`, acme.ID, day); n != 4 {
-		t.Fatalf("segments confirmed %d, want 4", n)
+	// Confirmed segments: Edited, Approved, the repetition, the TM match and
+	// the one confirmed after a view cancel, each once; not the assistant's,
+	// the hand-off, the view cancel, the system row or Before, which a person
+	// confirmed two days earlier.
+	if n := testutil.CountRows(t, pool, `SELECT segments_confirmed FROM app_store_usage_daily WHERE tenant_id = $1 AND day = $2`, acme.ID, day); n != 5 {
+		t.Fatalf("segments confirmed %d, want 5", n)
 	}
 }
 

@@ -8,10 +8,13 @@
 --
 -- vendor_tenant_id names the vendor org a vendor member's call on the client's
 -- job worked for; tenant_id is then the client's.
+--
+-- feature_use: the call is a use of the MCP in the Store report (a tool that
+-- writes or hands out a file, and succeeded).
 INSERT INTO mcp_tool_calls (
     tenant_id, user_id, token_id, tool, args_digest, outcome, error_code, duration_ms,
-    vendor_tenant_id
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+    vendor_tenant_id, feature_use
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
 
 -- name: ListMCPToolCalls :many
 -- Tenant-scoped audit read for the org settings UI and for support ("what did

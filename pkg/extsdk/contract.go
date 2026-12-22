@@ -19,7 +19,7 @@ const APIVersion = 1
 // placeholder). The build writes it into a zip's manifest as sdk_level
 // (extension.mk), and a server runs a zip only when its own Level is at least
 // the zip's.
-const Level = 2
+const Level = 3
 
 // Capability names. An extension exports one function per capability it
 // lists in its manifest.
@@ -61,13 +61,18 @@ const LicenseKeyPlaceholder = "{{secret.license_key}}"
 type Manifest struct {
 	// ID is a stable slug (lowercase letters, digits, dashes). Uploading a zip
 	// with an ID that is already installed replaces that extension.
-	ID         string `json:"id"`
-	Name       string `json:"name"`
+	ID string `json:"id"`
+	// Name may be left out from SDK level 3: the Store's listing names an
+	// integration (extsign.Listing), and OpenLoc asks for a name when a zip
+	// without one is uploaded by hand.
+	Name       string `json:"name,omitempty"`
 	Version    string `json:"version"`
 	APIVersion int    `json:"api_version"`
 	// SDKLevel is the Level of the SDK the zip was built with, written by the
 	// build. A manifest without it has level 1.
-	SDKLevel     int       `json:"sdk_level,omitempty"`
+	SDKLevel int `json:"sdk_level,omitempty"`
+	// Description is optional. The Store's listing describes an
+	// integration; this one is shown only for a zip uploaded by hand.
 	Description  string    `json:"description,omitempty"`
 	Capabilities []string  `json:"capabilities"`
 	Settings     []Setting `json:"settings"`
@@ -77,8 +82,9 @@ type Manifest struct {
 	Limits       Limits   `json:"limits"`
 	// Entry is the WASM file inside the zip.
 	Entry string `json:"entry"`
-	// Icon is an optional square PNG inside the zip, shown on the provider's
-	// tile.
+	// Icon is an optional square PNG inside the zip. The Store's listing has
+	// the logo; this one is shown only where there is no listing: a zip
+	// uploaded by hand, or a server that cannot reach the Store.
 	Icon string `json:"icon,omitempty"`
 	// Config are the non-secret fields of a cms_connector's connection
 	// (see cms.go). Other capabilities declare none.

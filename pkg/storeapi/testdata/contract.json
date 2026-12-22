@@ -24,6 +24,9 @@
     ]
   },
   "code_challenge": "fPc7wtmTs3M3V70EldOc7-yL4fAeQRnBhGAixq3XYqw",
+  "connect_query": [
+    "email"
+  ],
   "credentials": {
     "instance_id": "",
     "secret": "",
@@ -183,6 +186,10 @@
             }
           ],
           "ai_credit_spent_cents": 1,
+          "ai_credit_assistant_spent_cents": 1,
+          "ai_credit_translation_spent_cents": 1,
+          "ai_credit_on": true,
+          "ai_credit_translation_on": true,
           "feature_uses": {
             "editor": 1
           },
@@ -245,7 +252,8 @@
           }
         },
         "delete_at": "2026-01-02T03:04:05Z",
-        "ai_credit_cents": 1
+        "ai_credit_cents": 1,
+        "ai_credit_translation_cents": 1
       }
     ],
     "preinstalled": [
@@ -267,6 +275,9 @@
         "version": "2026-12-11",
         "accept": true
       }
+    ],
+    "organization_records": [
+      "1"
     ]
   },
   "key_lifetime_hours": 168,
@@ -293,7 +304,15 @@
       }
     },
     "delete_at": "2026-01-02T03:04:05Z",
-    "ai_credit_cents": 1
+    "ai_credit_cents": 1,
+    "ai_credit_translation_cents": 1
+  },
+  "organizations_deleted": {
+    "instance_id": "",
+    "secret": "",
+    "organizations": [
+      "1"
+    ]
   },
   "papers": [
     "store-terms",
@@ -316,7 +335,8 @@
     "/v1/instances/disconnect",
     "/icons/acme%20qe/1.0.0",
     "/icons/acme%20qe",
-    "/integrations/acme%20qe"
+    "/integrations/acme%20qe",
+    "/v1/organizations/deleted"
   ],
   "plans": [
     "own_content",

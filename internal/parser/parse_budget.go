@@ -69,7 +69,7 @@ func buildsTree(p Parser) bool {
 		return buildsTree(v.inner)
 	case langPatternTagger:
 		return buildsTree(v.inner)
-	case XML, HTML, SVG:
+	case XML, HTML, SVG, Flare:
 		return true
 	}
 	return false

@@ -3,7 +3,7 @@ title: "Integrations"
 summary: "One list of everything OpenLoc works with: content systems, machine translation and AI providers. Add one, then manage its keys or repos on its own page."
 order: 80
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-16
+updated_at: 2026-12-21
 sources:
   - web/src/components/ai/TrialAICreditCard.tsx
   - internal/extension/sdklevel.go
@@ -24,7 +24,10 @@ sources:
   - web/src/components/ai/vendor-catalog.ts
   - web/src/components/ai/ConnectionDeployments.tsx
   - internal/appstore/storegate.go
+  - web/src/components/layout/StoreTermsBanner.tsx
   - internal/extension/server_update.go
+  - internal/extension/details.go
+  - internal/extension/handler_details.go
 limitations:
   - cms-connector-gaps
 related:
@@ -36,7 +39,7 @@ Owners, admins and project managers see **Integrations** in the left menu. Lingu
 
 ## Find an integration
 
-Each row shows the integration's logo, its name, and its type chips: **MT**, **QE**, **APE**, **Assistant** or **Content**. OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock show **MT**, **QE** and **APE**: a language model can translate, score and post-edit. On a second line, under the name, an integration from the Store or from a zip file shows its trust level: **Verified** or **Custom**. An **Assistant** integration is part of OpenLoc and shows **Verified** and **Source reviewed**: we review its source code when we build OpenLoc. A Store integration can also show **Source reviewed** beside **Verified**; an added one shows it while its version is the one the Store lists. An integration your server installs for every organization shows **Pre-installed**, with **Verified** when the Store reviewed it, and **Source reviewed** while your server is connected to the Store and runs the version the Store lists; its page shows its description and developer from the integration itself. An **Assistant** integration shows **Built in**: it is part of OpenLoc.
+Each row shows the integration's logo, its name, and its type chips: **MT**, **QE**, **APE**, **Assistant** or **Content**. OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock show **MT**, **QE** and **APE**: a language model can translate, score and post-edit. On a second line, under the name, an integration from the Store or from a zip file shows its trust level: **Verified** or **Custom**. An **Assistant** integration is part of OpenLoc and shows **Verified** and **Source reviewed**: we review its source code when we build OpenLoc. A Store integration can also show **Source reviewed** beside **Verified**; an added one shows it while its version is the one the Store lists. An integration your server installs for every organization shows **Pre-installed**, with **Verified** when the Store reviewed it, and **Source reviewed** while your server is connected to the Store and runs the version the Store lists; its page shows its description from its Store listing and its developer. An **Assistant** integration shows **Built in**: it is part of OpenLoc.
 
 A row ends with **Added** when your organization has the integration, and an added integration also shows a status. An integration in the Store that you do not have ends with **Add** and has no status.
 
@@ -56,7 +59,7 @@ A row ends with **Added** when your organization has the integration, and an add
 
 Filters combine. **Clear filters** removes them all. The page address keeps the filters, so you can share or bookmark a filtered list.
 
-OpenAI, Claude, Microsoft Azure, Google Gemini, Langdock, DeepL and Google Translate are always listed. Each of OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock is followed by its **<Provider> · Assistant** integration, whose own keys serve the [AI assistant](/docs/guides/ai-assistant). Engine keys never serve the assistant, and Assistant keys never run an engine. Where your organization is offered the trial AI credit, each provider's Assistant page also shows a **Trial AI credit** block with a switch (owners and admins; others read it) and what is left; see the [AI assistant](/docs/guides/ai-assistant). Integrations from the Store follow. Under the list, **See more integrations in the Store** opens the Store in a new tab. The Store also lists the integrations we have not built yet, marked **Requested** or **In progress**; on one of these, **Get notified about launch** asks us to tell you when it launches.
+OpenAI, Claude, Microsoft Azure, Google Gemini, Langdock, DeepL and Google Translate are always listed. Each of OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock is followed by its **<Provider> · Assistant** integration, whose own keys serve the [AI assistant](/docs/guides/ai-assistant). Engine keys never serve the assistant, and Assistant keys never run an engine. Where your organization is offered the trial AI credit, each provider's Assistant page also shows a **Trial AI credit** block with a switch (owners and admins; others read it) and what is left of the assistant's credit. AI translation has a credit of its own, turned on from the Start page; see the [AI assistant](/docs/guides/ai-assistant). Integrations from the Store follow. Under the list, **See more integrations in the Store** opens the Store in a new tab. The Store also lists the integrations we have not built yet, marked **Requested** or **In progress**; on one of these, **Get notified about launch** asks us to tell you when it launches.
 
 Click a row to open the integration's own page. Keys, repos and everything else an integration holds are managed there, not in the list.
 
@@ -69,7 +72,7 @@ Owners and admins add, update and remove integrations, and everything on an inte
 - **A provider OpenLoc comes with** (OpenAI, DeepL and the others above) is always **Added**. Open its page and add a key under **Keys**; until then its status reads **No keys**.
 - **An integration from the Store** that you do not have: click **Add** at the end of its row, or open its page and click **Add integration** at the top right. Once it is added, **Added** shows in that place. The page shows its developer and its pricing note. It goes through the checks in [Control which integrations may be added](/docs/guides/ai-engines-and-prompts#control-which-integrations-may-be-added). Then add a key, or for a content connector a repo, on the same page.
 - **An integration that is not in the list**, a zip file you received or built: click **New integration** at the top of the page. Its **How to build one** link opens the developer guide to building an integration. The dialog offers two ways:
-  - **For your organization only**: click **Upload zip file**. The integration is added at once, shows as **Custom**, and you land on its page. Its name, type and version come from the zip. You upload it at your own risk and on your own responsibility; ModelFront is not responsible for it. An integration only for your own use needs no Store.
+  - **For your organization only**: click **Upload zip file**. OpenLoc checks the zip, then shows a step with **Name**, **Description** and **Logo** (a square PNG of at most 64 KB) filled in from the zip. **Name** is required when the zip names nothing. Click **Add integration** (**Update integration** when you already have it); **Back** returns to the choice. The integration shows as **Custom** and you land on its page. Its type and version come from the zip. When the Store signed the zip, its listing supplies the name, description and logo, and the step shows them without letting you change them. You upload it at your own risk and on your own responsibility; ModelFront is not responsible for it. An integration only for your own use needs no Store.
   - **For every OpenLoc user**: publish it in the Store. **Open the developer platform** opens the Store's developer platform in a new tab; you upload the integration there and we review it. After that, any organization can add it from the list. On a server with no Store set up, the dialog says so.
 
 The trust levels are explained in [Control which integrations may be added](/docs/guides/ai-engines-and-prompts#control-which-integrations-may-be-added).
@@ -78,17 +81,16 @@ When your server is not connected to the Store, or the Store has ended its acces
 
 Each integration version needs a minimum OpenLoc. When the Store's version needs a newer OpenLoc than your server is, the integration's row is grey and ends with a **Needs newer OpenLoc** chip instead of **Add**; hover it to see the level it needs and the level your server has. Its page shows the same chip instead of **Add integration**, and says "Version X needs a newer OpenLoc." under the description. A line above the list says to upgrade OpenLoc to install or update such integrations. One you already added keeps **Added** and keeps running its installed version; no update is offered until you upgrade OpenLoc. A job whose engine uses an integration that needs a newer OpenLoc fails with a reason asking your server administrator to upgrade.
 
-When the status reads **Update available**, the Store has a newer version: click **Update** on the integration's page. Your server updates **Pre-installed** integrations from the Store by itself, unless the new version would send data to a new address or do something new; that version waits for the next server update. To update a custom integration, upload its new zip the same way; it replaces the one you have. An integration signed by its developer is replaced only by a zip signed with the same key; otherwise remove it first.
+When the status reads **Update available**, the Store has a newer version: click **Update** on the integration's page. Your server updates **Pre-installed** integrations from the Store by itself, unless the new version would send data to a new address or do something new; that version waits for the next server update. To update a custom integration, upload its new zip the same way; it replaces the one you have and keeps the name, description and logo you saved. To change only those, click **Edit details** on the page of an integration you uploaded by hand (owners and admins); no new zip is needed. A Store or pre-installed integration takes them from the Store's listing and has no **Edit details**. An integration signed by its developer is replaced only by a zip signed with the same key; otherwise remove it first.
 
 To remove an integration, click the trash icon at the end of its row in the list (**Remove**), or on its page (**Remove integration**), then confirm. The providers OpenLoc comes with have no trash icon. Removing a provider deletes its keys, and engines that use them stop until you choose a new key for them. Removing a content connector keeps its repos, with their settings and history, but they read **Integration removed** and stop syncing and sending translations until you add it again.
 
 ## Accept the Store Terms
 
-Each organization accepts the OpenLoc Integration Store Terms once. Only an owner or admin can accept. The text is the one your server ships; if it ships none, nothing is asked.
+Each organization accepts the OpenLoc Integration Store Terms once, with one tick. The tick's name links to the Terms page of the Store, which opens in a new tab. Adding a key for a provider OpenLoc comes with, or installing from the Store, asks nothing more.
 
-- **At the first key for a provider OpenLoc comes with:** the key form shows the terms and a box, **I accept the OpenLoc Integration Store Terms for my organization**. The key cannot be saved until the box is ticked.
-- **At the first install from the Store:** clicking **Add** opens the terms in a dialog. Tick the box and confirm.
-- **An organization that existed before the terms were introduced:** nobody gets in until its first owner or admin accepts on the page that opens at sign-in. Other members see that an owner or admin must accept, and can sign out.
+- **When the organization is made:** the person who creates it ticks the box on the setup page or at sign-up.
+- **An organization made with no one to tick** (created from the command line, or a vendor organization made when its admin accepts an invitation): nobody gets in until its first owner or admin ticks on the page that opens at sign-in. Other members see that an owner or admin must accept, and can sign out.
 
 These steps apply on a self-hosted server and on one hosted for a single customer.
 
@@ -99,6 +101,12 @@ One tick accepts, for the organization, the Store Terms, the Hosted Terms and th
 Every customer organization ticks, whatever its plan. An organization that never ticked is held at its next sign-in: its members wait, and an owner or admin sees **Accept the terms** and ticks once, then everyone gets in. Its test organization follows it. The tick starts no trial: an owner or admin starts it after the tick, with **Start trial** ([Settings](/docs/reference/settings)).
 
 An operator signed in as your organization cannot accept for it.
+
+### When the Store publishes a new version
+
+When the Store publishes a new version of a paper your organization accepted (on a shared server, also the Hosted Terms and the Data Processing Agreement), owners and admins see a banner at the top of the app. The paper's name links to the new text, which opens in a new tab. **Accept** accepts it for the whole organization and records who accepted it, when, and which version. Nothing is blocked while the banner shows, other members see nothing, and the demo organization never shows it.
+
+A server learns of a new version from the Store after its next report, the daily one or **Sync now**. A server that never connects to the Store never shows the banner.
 
 ## Connect a content system
 

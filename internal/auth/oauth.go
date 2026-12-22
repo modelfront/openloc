@@ -262,18 +262,27 @@ func (h *Handler) oauthCallback(source func() *oauth2.Config, relay OAuthRelay, 
 			}
 		}
 
-		// Resolve the identity: find the existing user, or create one. ANY
-		// account may sign in with their Google/Microsoft
-		// account. Whether they can actually *do*
-		// anything is governed by org membership downstream — an identity with
-		// no orgs lands on the empty picker (where they can create a new org),
-		// not rejected.
+		// Resolve the identity: find the existing user, or create one. Any
+		// work address gets an account; a personal address only with an
+		// invite or as a platform operator (mayCreateIdentity). What the account can do is governed by
+		// org membership downstream: an identity with no orgs lands on the
+		// empty picker, where it can create a new org.
 		user, err := h.queries.GetUserByEmail(r.Context(), providerUser.Email)
 		var userID int64
 		switch {
 		case err == nil:
 			userID = user.ID
 		case errors.Is(err, pgx.ErrNoRows):
+			allowed, iErr := h.mayCreateIdentity(r.Context(), providerUser.Email)
+			if iErr != nil {
+				logging.Error(r.Context(), iErr, "invite check for a personal email failed", "auth-oauth-personal-email-check-failed")
+				h.failSignIn(w, r, "server_error")
+				return
+			}
+			if !allowed {
+				h.failSignIn(w, r, "personal_email")
+				return
+			}
 			name := providerUser.Name
 			if name == "" {
 				name = providerUser.Email
@@ -409,6 +418,11 @@ func (h *Handler) devProvisionTenant(w http.ResponseWriter, r *http.Request, ema
 		httputil.ServerError(w, "create", "membership")
 		return
 	}
+	// Its owner ticks the Store Terms, as on a real sign-up.
+	if err := RecordStoreTerms(r.Context(), h.queries, tenant.ID, user.ID, h.storeTermsVersion(r.Context())); err != nil {
+		httputil.ServerError(w, "record", "the Store Terms")
+		return
+	}
 	if err := EnsureDefaultWorkflow(r.Context(), h.queries, tenant.ID); err != nil {
 		httputil.ServerError(w, "create", "default workflow")
 		return
@@ -467,12 +481,17 @@ func (h *Handler) HandleAuthConfig() http.HandlerFunc {
 			// Email+password login. Always on: password accounts are
 			// created via invites, which exist regardless of OAuth config.
 			"password_enabled": true,
+			// Sign-up with a work email, a password and an emailed code.
+			"password_signup_enabled": h.passwordSignupWith(papers),
 			// On a server we host and share, creating an organization ticks
 			// these papers; empty on any other server.
 			"papers": papers,
 			// The server is not set up yet: the sign-in page sends the
 			// visitor to the first-run setup page.
 			"setup_needed": !setUp,
+			// The Store Terms, the paper the tick of a new organization
+			// shows on any other server; its name links to the Store's page.
+			"store_terms": h.storeTermsTick(r.Context()),
 			// The region code of this hosted instance; "" on any other server.
 			"hosting_region": h.hostingRegion,
 			// The other hosted instances the sign-in page links to.

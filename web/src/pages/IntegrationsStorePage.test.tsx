@@ -55,7 +55,7 @@ function renderPage(path = '/integrations-store', qc = new QueryClient({ default
 const assign = vi.fn()
 beforeEach(() => {
   vi.clearAllMocks()
-  getMe.mockResolvedValue({ role: 'owner', is_instance_admin: true, tenant_id: 11 })
+  getMe.mockResolvedValue({ role: 'owner', is_instance_admin: true, tenant_id: 11, email: 'owner@acme.example' })
   getAppStoreReport.mockResolvedValue(report)
   getAppStoreFeatureUse.mockResolvedValue({ send: true, shared: false })
   vi.stubGlobal('location', { ...window.location, assign })
@@ -96,6 +96,10 @@ describe('IntegrationsStorePage', () => {
     // Nothing to warn about, and no notice before a connection.
     expect(screen.queryByTestId('app-store-warning')).not.toBeInTheDocument()
     expect(screen.queryByTestId('app-store-notice')).not.toBeInTheDocument()
+    // The Store connects only a Store account with the same email as this login.
+    expect(screen.getByTestId('app-store-same-email')).toHaveTextContent(
+      'Sign in to the Store with owner@acme.example, your OpenLoc login. The Store accepts work emails only.',
+    )
 
     await user.click(screen.getByTestId('app-store-connect'))
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://store.example.com/connect?state=x'))
@@ -244,6 +248,8 @@ describe('IntegrationsStorePage', () => {
     expect(chip).toHaveTextContent('Revoked')
     expectChipColor(chip, 'red')
     expect(screen.getByTestId('app-store-warning')).toHaveTextContent('was revoked')
+    // A hosted server has no Connect, so no sign-in line either.
+    expect(screen.queryByTestId('app-store-same-email')).not.toBeInTheDocument()
   })
 
   it('shows no warning for an active connection, and a plan it does not know as its text', async () => {

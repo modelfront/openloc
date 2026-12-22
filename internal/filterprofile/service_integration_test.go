@@ -19,7 +19,7 @@ type profileResp struct {
 	Data filterprofile.Profile `json:"data"`
 }
 
-// Every format has a Default, every string format a Plain text strings
+// Every format but regex text has a Default, every string format a Plain text strings
 // built-in, and the stored options are the normalized form the API returns,
 // so a copy of a built-in starts from exactly what the list shows.
 func TestIntegrationFilterBuiltins(t *testing.T) {
@@ -29,6 +29,10 @@ func TestIntegrationFilterBuiltins(t *testing.T) {
 	svc := filterprofile.NewService(q, pool)
 
 	for _, format := range filterprofile.Formats {
+		if !filterprofile.Pickable(format) {
+			// Regex text has no built-in: its profiles are reached by ending.
+			continue
+		}
 		if _, err := q.GetDefaultFilterProfile(testutil.Ctx(), format); err != nil {
 			t.Errorf("%s has no Default built-in: %v", format, err)
 		}
@@ -58,6 +62,48 @@ func TestIntegrationFilterBuiltins(t *testing.T) {
 		if !plain[format] {
 			t.Errorf("%s has no Plain text strings built-in", format)
 		}
+	}
+}
+
+// The MadCap Flare Default stores the parser's own defaults, so a file read
+// with it and a file read with no configuration give the same segments.
+func TestIntegrationFilterFlareDefaultIsTheParsersDefault(t *testing.T) {
+	_, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	row, err := q.GetDefaultFilterProfile(testutil.Ctx(), filterprofile.FormatFlare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.BuiltinKey == nil || *row.BuiltinKey != "builtin:flare-default@1" || row.Name != "Default" {
+		t.Errorf("the Flare default is %+v", row)
+	}
+	var stored filterprofile.Options
+	if err := json.Unmarshal(row.Options, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if want := parser.DefaultFlareOptions(); stored.XML == nil || !reflect.DeepEqual(*stored.XML, want) {
+		t.Errorf("stored options = %+v\nwant %+v", stored.XML, want)
+	}
+}
+
+// The InDesign Default stores the parser's own defaults, so a file read with
+// it and a file read with no configuration give the same segments.
+func TestIntegrationFilterIDMLDefaultIsTheParsersDefault(t *testing.T) {
+	_, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	row, err := q.GetDefaultFilterProfile(testutil.Ctx(), filterprofile.FormatIDML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.BuiltinKey == nil || *row.BuiltinKey != "builtin:idml-default@1" || row.Name != "Default" {
+		t.Errorf("the InDesign default is %+v", row)
+	}
+	var stored filterprofile.Options
+	if err := json.Unmarshal(row.Options, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if want := parser.DefaultIDMLOptions(); stored.IDML == nil || *stored.IDML != want {
+		t.Errorf("stored options = %+v, want %+v", stored.IDML, want)
 	}
 }
 
@@ -300,6 +346,9 @@ func TestIntegrationFilterHTMLAndXMLOptions(t *testing.T) {
 		"empty no-name": {XML: &parser.XMLOptions{NoTranslate: []parser.XMLAttrValue{{Name: "bad name", Value: "x"}}}},
 		"empty marker":  {XML: &parser.XMLOptions{NoTranslate: []parser.XMLAttrValue{{Name: "translate", Value: ""}}}},
 		"meta content":  {HTML: &parser.HTMLOptions{Attributes: map[string][]string{"meta": {"content"}}}},
+		"xml link":      {XML: &parser.XMLOptions{Attributes: map[string][]string{"a": {"href"}}}},
+		"xml prefix":    {XML: &parser.XMLOptions{Attributes: map[string][]string{"image": {"xlink:title"}}}},
+		"xml bad attr":  {XML: &parser.XMLOptions{Attributes: map[string][]string{"image": {"1alt"}}}},
 		"too many":      {XML: &parser.XMLOptions{SkipElements: manyNames(5000)}},
 		// Refused by length before normalizing: the copies would collapse to one.
 		"too many copies": {XML: &parser.XMLOptions{SkipElements: copies("note", 5000)}},
@@ -321,8 +370,28 @@ func TestIntegrationFilterHTMLAndXMLOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if x := xml.Options.XML; !reflect.DeepEqual(x.InlineElements, []string{"term"}) || !reflect.DeepEqual(x.SkipElements, []string{"code"}) || len(x.NoTranslate) != 0 {
+	if x := xml.Options.XML; !reflect.DeepEqual(x.InlineElements, []string{"term"}) || !reflect.DeepEqual(x.SkipElements, []string{"code"}) || len(x.NoTranslate) != 0 ||
+		x.Attributes == nil || len(x.Attributes) != 0 {
 		t.Errorf("xml options = %+v", x)
+	}
+	// Attribute names keep their case, and the element * is every element.
+	titles, err := svc.Create(ctx, tenant.ID, 0, filterprofile.Input{Name: "Titles", Format: "xml", Options: &filterprofile.Options{
+		XML: &parser.XMLOptions{Attributes: map[string][]string{" TocEntry ": {"Title", " Title "}, "*": {"alt"}, "p": {}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := titles.Options.XML.Attributes, map[string][]string{"TocEntry": {"Title"}, "*": {"alt"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("xml attributes = %v, want %v", got, want)
+	}
+	// A profile stored without the field reads as translating no attribute.
+	if _, err := pool.Exec(ctx, `UPDATE filter_profiles SET options = options #- '{xml,attributes}' WHERE id = $1`, titles.ID); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := svc.Get(ctx, tenant.ID, titles.ID); err != nil {
+		t.Fatal(err)
+	} else if a := stored.Options.XML.Attributes; a == nil || len(a) != 0 {
+		t.Errorf("attributes of a profile stored without them = %v, want an empty map", a)
 	}
 	def, err := q.GetDefaultFilterProfile(ctx, "xml")
 	if err != nil {

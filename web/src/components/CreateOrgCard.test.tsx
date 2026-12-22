@@ -7,6 +7,7 @@ import { CreateOrgCard } from './CreateOrgCard'
 import { TEST_PAPERS } from '../test/fixtures/papers'
 import { ApiError } from '../api'
 
+const TERMS_URL = 'https://store.example.com/terms'
 const mockCreateOrg = vi.fn()
 const mockGetAuthConfig = vi.fn()
 vi.mock('../api', () => {
@@ -34,7 +35,7 @@ vi.mock('../api', () => {
 beforeEach(() => {
   mockCreateOrg.mockReset()
   mockGetAuthConfig.mockReset()
-  mockGetAuthConfig.mockResolvedValue({ google_enabled: false, dev_login_enabled: false })
+  mockGetAuthConfig.mockResolvedValue({ google_enabled: false, dev_login_enabled: false, store_terms: { id: 'store-terms', name: 'OpenLoc Integration Store Terms', url: TERMS_URL, version: '', accept: true } })
   Object.defineProperty(window, 'location', { value: { href: '' }, writable: true })
 })
 
@@ -57,13 +58,20 @@ describe('CreateOrgCard', () => {
     expect(screen.getByRole('button', { name: /create organization/i })).toBeInTheDocument()
   })
 
-  it('creates the org and redirects to awaiting-approval', async () => {
+  it('creates the org only after the Store Terms tick, sends it, and redirects to awaiting-approval', async () => {
     mockCreateOrg.mockResolvedValue({ token: 't', status: 'pending', trial_waiting: false, tenant: {} })
     const user = userEvent.setup()
     renderCard('owner@acmecorp.com')
 
+    const tick = await screen.findByTestId('accept-papers')
+    expect(screen.getByRole('link', { name: /OpenLoc Integration Store Terms/ })).toHaveAttribute('href', TERMS_URL)
+    const create = screen.getByRole('button', { name: /create organization/i })
+    expect(create).toHaveAttribute('aria-disabled', 'true')
+    await user.click(create)
+    expect(mockCreateOrg).not.toHaveBeenCalled()
+    await user.click(tick)
     await user.click(screen.getByRole('button', { name: /create organization/i }))
-    await waitFor(() => expect(mockCreateOrg).toHaveBeenCalled())
+    await waitFor(() => expect(mockCreateOrg).toHaveBeenCalledWith(undefined, { acceptStoreTerms: true }))
     await waitFor(() => expect(window.location.href).toBe('/awaiting-approval'))
   })
 
@@ -80,6 +88,7 @@ describe('CreateOrgCard', () => {
     const user = userEvent.setup()
     renderCard('weird@corp-that-looks-real.com')
 
+    await user.click(await screen.findByTestId('accept-papers'))
     await user.click(screen.getByRole('button', { name: /create organization/i }))
     await waitFor(() =>
       expect(screen.getByText(/personal email addresses can.t create an organization/i)).toBeInTheDocument(),
@@ -101,7 +110,7 @@ describe('CreateOrgCard', () => {
     expect(mockCreateOrg).not.toHaveBeenCalled()
     await user.click(tick)
     await user.click(screen.getByRole('button', { name: /create organization/i }))
-    await waitFor(() => expect(mockCreateOrg).toHaveBeenCalledWith(undefined, TEST_PAPERS))
+    await waitFor(() => expect(mockCreateOrg).toHaveBeenCalledWith(undefined, { papers: TEST_PAPERS }))
     await waitFor(() => expect(window.location.href).toBe('/free-trial'))
   })
 

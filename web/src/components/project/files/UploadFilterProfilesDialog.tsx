@@ -1,7 +1,8 @@
-// The New project wizard's filter profile question: asked at upload, where no
-// other upload dialog opens, when a file's format has profiles of the org's
-// own. The project page asks inside its upload dialog. Open while `files` is
-// set; Upload → `onConfirm` with the picks other than the form's, Cancel →
+// The New project wizard's upload questions: asked at upload, where no other
+// upload dialog opens, when a file's format has profiles of the org's own or
+// a MadCap Flare file has tracked changes. The project page asks inside its
+// upload dialog. Open while `files` is set; Upload → `onConfirm` with the
+// picks other than the form's and the tracked changes answers, Cancel →
 // discard the files.
 //
 // Access: managers, like the upload and the wizard.
@@ -18,33 +19,42 @@ import {
 } from '@/components/ui/alert-dialog'
 import type { FilterProfile, FilterProfileChoice } from '@/api'
 import { useLastNonNull } from '@/hooks/useLastNonNull'
+import { uploadKey, useMarkupUploadChoices, type MarkupRead, type TrackedChangesAnswer } from '@/hooks/useMarkupUploadChoices'
 import { useUploadFilterPicks } from '@/hooks/useUploadFilterPicks'
-import { filterFormatOfFilename, type FilterFormat } from '@/lib/filter-formats'
+import { uploadFilterFormat, type FileEndings, type FilterFormat } from '@/lib/filter-formats'
 import { UploadFilterProfileRows } from './UploadFilterProfileRows'
+import { UploadTrackedChangesRows } from './UploadTrackedChangesRows'
 
-/** Whether any of `files` has a format with a profile of the org's own: only
- *  then is there a pick the project's settings do not already offer. */
-export function asksFilterProfile(files: File[], byFormat: Record<FilterFormat, FilterProfile[]>): boolean {
-  return files.some(f => {
-    const format = filterFormatOfFilename(f.name)
-    return format !== null && byFormat[format].some(p => !p.builtin)
+/** Whether the upload of `files` has a question: a file read in a format
+ *  with more than one configuration, as the project page's upload dialog
+ *  asks, a file with tracked changes, or a file the server could not read. */
+export function asksAtUpload(files: File[], byFormat: Record<FilterFormat, FilterProfile[]>, read: MarkupRead, endings?: FileEndings): boolean {
+  if (Object.keys(read.failed).length > 0) return true
+  return files.some((f, i) => {
+    const inspection = read.inspections[uploadKey(f, i)]
+    if (inspection?.tracked_changes) return true
+    const format = uploadFilterFormat(f.name, inspection, endings)
+    return format !== null && byFormat[format].length > 1
   })
 }
 
 interface Props {
+  /** The draft the files go to. */
+  projectId: number
   /** The files waiting for their picks; null closes the dialog. */
   files: File[] | null
   /** The form's filter profile per format; a format left out uses its Default. */
   filterChoices: FilterProfileChoice[] | null | undefined
   onCancel: () => void
-  onConfirm: (filterProfiles: ReadonlyMap<File, number>) => void
+  onConfirm: (filterProfiles: ReadonlyMap<File, number>, trackedChanges: ReadonlyMap<File, TrackedChangesAnswer>) => void
 }
 
-export function UploadFilterProfilesDialog({ files: queued, filterChoices, onCancel, onConfirm }: Props) {
+export function UploadFilterProfilesDialog({ projectId, files: queued, filterChoices, onCancel, onConfirm }: Props) {
   const open = queued !== null
   // Rendered through the close animation, after the parent clears the queue.
   const files = useLastNonNull(queued) ?? []
-  const filters = useUploadFilterPicks(files, filterChoices, open)
+  const markup = useMarkupUploadChoices(projectId, files, open)
+  const filters = useUploadFilterPicks(files, filterChoices, open, markup.inspections)
 
   return (
     <AlertDialog open={open} onOpenChange={o => { if (!o) onCancel() }}>
@@ -59,10 +69,16 @@ export function UploadFilterProfilesDialog({ files: queued, filterChoices, onCan
         </AlertDialogHeader>
 
         <UploadFilterProfileRows picks={filters.picks} />
+        <UploadTrackedChangesRows markup={markup} />
 
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={() => onConfirm(filters.overrides())} data-testid="upload-filter-confirm">
+          <AlertDialogAction
+            onClick={() => onConfirm(filters.overrides(), markup.answers())}
+            disabled={markup.hold !== null}
+            disabledReason={markup.hold ?? undefined}
+            data-testid="upload-filter-confirm"
+          >
             Upload
           </AlertDialogAction>
         </AlertDialogFooter>

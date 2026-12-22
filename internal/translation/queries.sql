@@ -297,14 +297,15 @@ UPDATE translations SET locked = FALSE, updated_at = now() WHERE id = $1;
 -- a bulk action checks before writing. The file comes from a tenant-scoped job
 -- lookup, so the file filter is the tenant scope. IDs outside the job are
 -- simply not returned. held_by_other: a user other than @actor_id holds the
--- row now (any holder when the actor is NULL). machine_approved: the text is
--- the one an AI verdict approved and no person has touched it (an earlier
--- step's auto-approval that the step advance took back). outside_part: the
+-- row now (any holder when the actor is NULL). machine_approved
+-- (translation_machine_approved): no person has touched the text, and an AI
+-- verdict approved it (an earlier step's auto-approval that the step advance
+-- took back) or an Unconfirm took its auto-approval back. outside_part: the
 -- row is in no open part of @part_actor on a split task (NULL: no limit).
 SELECT t.id, t.locked, t.status, t.active_text, t.active_rich_text, t.updated_at,
        s.source_text, s.source_rich_text, s.max_length,
        translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint) AS held_by_other,
-       COALESCE(t.edited_by IS NULL AND t.predict_outcome IN ('approved', 'ape_approved'), false)::bool AS machine_approved,
+       translation_machine_approved(t.id, t.edited_by, t.predict_outcome)::bool AS machine_approved,
        translation_outside_part(t.id, sqlc.narg('part_actor')::bigint)::bool AS outside_part
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
@@ -351,6 +352,59 @@ WHERE segment_id IN (SELECT id FROM segments WHERE file_id = @file_id)
   AND locked
 RETURNING id;
 
+-- name: LockUnconfirmableJobTranslations :many
+-- The rows of @ids in the job's file + target language (tenant scope as in
+-- ListJobTranslationsByIDs) that an unconfirm writes, locked for the
+-- transaction, each with the status it has. Locked rows, rows that are not
+-- confirmed and rows a user other than @actor_id holds are left out.
+SELECT t.id, t.status
+FROM translations t
+JOIN segments s ON s.id = t.segment_id
+WHERE s.file_id = @file_id
+  AND t.target_language = @target_language
+  AND t.id = ANY(@ids::bigint[])
+  AND t.status IN ('approved', 'auto_approved')
+  AND NOT t.locked
+  AND NOT translation_held_by_other(t.id, sqlc.narg('actor_id')::bigint)
+ORDER BY t.id
+FOR UPDATE OF t;
+
+-- name: UnconfirmJobTranslations :exec
+-- Takes the confirmation away from the rows of @ids in the job's file + target
+-- language: each goes to needs_review, and nothing else on it changes. @ids
+-- are rows LockUnconfirmableJobTranslations returned in this transaction.
+UPDATE translations
+SET status = 'needs_review', updated_at = now()
+WHERE segment_id IN (SELECT id FROM segments WHERE file_id = @file_id)
+  AND translations.target_language = @target_language
+  AND id = ANY(@ids::bigint[]);
+
+-- name: InsertUnconfirmedHistoryBatch :exec
+-- One text-less `unconfirmed` event per id, for a confirmation a person took
+-- away without changing the text: details.source = 'unconfirm' tells it from
+-- the event a draft save writes, and details.from is the status the row had
+-- (@prior_statuses, in the order of @translation_ids), which
+-- translation_unconfirmed_from reads. Internal: the caller resolved
+-- @translation_ids tenant-scoped.
+INSERT INTO translation_history (translation_id, kind, created_by, job_step_assignment_id, vendor_tenant_id, details)
+SELECT u.id, 'unconfirmed', @created_by::bigint,
+       sqlc.narg('job_step_assignment_id')::bigint, sqlc.narg('vendor_tenant_id')::bigint,
+       jsonb_build_object('source', 'unconfirm', 'from', u.prior_status)
+FROM (SELECT unnest(@translation_ids::bigint[]) AS id, unnest(@prior_statuses::text[]) AS prior_status) u;
+
+-- name: InsertReapprovedHistoryBatch :exec
+-- One text-less `auto_approved` event for each row of @translation_ids whose
+-- newest history event is an Unconfirm: a bulk Confirm or a Lock (@source) put
+-- its auto-approval back, and History would otherwise end on the Unconfirm.
+-- Rows nobody unconfirmed get no event. Internal: the caller resolved
+-- @translation_ids tenant-scoped.
+INSERT INTO translation_history (translation_id, kind, created_by, job_step_assignment_id, vendor_tenant_id, details)
+SELECT u.id, 'auto_approved', @created_by::bigint,
+       sqlc.narg('job_step_assignment_id')::bigint, sqlc.narg('vendor_tenant_id')::bigint,
+       jsonb_build_object('source', @source::text)
+FROM unnest(@translation_ids::bigint[]) AS u(id)
+WHERE translation_unconfirmed_from(u.id) IS NOT NULL;
+
 -- name: ListJobUnconfirmedTranslationIDs :many
 -- The job's segments that have a translation and are not approved or
 -- auto-approved, in file order: what "Approve all" in the Complete step
@@ -390,7 +444,7 @@ SET locked = true,
     updated_at = now()
 FROM (
     SELECT t2.id, t2.status, t2.confirmed_via,
-           COALESCE(t2.edited_by IS NULL AND t2.predict_outcome IN ('approved', 'ape_approved'), false) AS machine_approved
+           translation_machine_approved(t2.id, t2.edited_by, t2.predict_outcome) AS machine_approved
     FROM translations t2
     JOIN segments s ON s.id = t2.segment_id
     WHERE s.file_id = @file_id
@@ -752,11 +806,11 @@ WHERE f.project_id = @project_id AND h.tenant_id = @tenant_id
 -- predict_outcome IS NULL`), but a linguist confirming a segment in another
 -- tab between the fetch and the write would otherwise be clobbered. The
 -- mirrored WHERE clause makes this write a no-op once a row has been
--- approved, human-edited, predict-finalized, locked or held by a user other
--- than @actor_id (as in UpdateTranslationMT); the :one return value is
--- then pgx.ErrNoRows and the caller (applyExactMatch / applyFuzzyMatch)
--- treats it as "row no longer eligible, skip — including the paired
--- UpdateTranslationHuman auto-approve call in the exact-match path".
+-- approved, human-edited, predict-finalized, locked, unconfirmed by a person
+-- or held by a user other than @actor_id (as in UpdateTranslationMT); the :one
+-- return value is then pgx.ErrNoRows and the caller (applyExactMatch /
+-- applyFuzzyMatch) treats it as "row no longer eligible, skip — including the
+-- paired UpdateTranslationHuman auto-approve call in the exact-match path".
 -- active_rich_text carries the source segment's inline tags
 -- projected onto the TM target. NULL for tag-free segments — COALESCE keeps
 -- any existing value rather than blanking it, so a tag-free match can never
@@ -772,6 +826,7 @@ WHERE id = $1
   AND NOT origin_edited
   AND predict_outcome IS NULL
   AND locked = false
+  AND translation_unconfirmed_from(translations.id) IS NULL
   AND NOT translation_held_by_other(translations.id, sqlc.narg('actor_id')::bigint)
 RETURNING *;
 
@@ -963,6 +1018,8 @@ WHERE s.id = @segment_id;
 --   - human-edited needs_review — edited_by IS NOT NULL; excluded.
 --   - locked — never pre-translated; excluded.
 --   - tag-only (source_text '') — nothing to match; excluded.
+--   - unconfirmed by a person (translation_unconfirmed_from) — it waits for a
+--     person, with the text it has; excluded.
 -- @ids narrows it to a selection; NULL = every row. held_by_other as in
 -- ListUntranslatedByFile.
 SELECT t.id, t.segment_id, t.target_language, s.source_text, s.source_rich_text,
@@ -978,6 +1035,7 @@ WHERE s.file_id = @file_id
   AND t.locked = false
   AND s.source_text <> ''
   AND (sqlc.narg('ids')::bigint[] IS NULL OR t.id = ANY(sqlc.narg('ids')::bigint[]))
+  AND translation_unconfirmed_from(t.id) IS NULL
 ORDER BY s.position, s.sub_position;
 
 -- name: ListPreTranslatedByFile :many

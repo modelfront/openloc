@@ -41,6 +41,8 @@ export function createTermSuggest(opts: {
   getCandidates: () => readonly TermCandidate[]
   readOnly: () => boolean
   onChange: (s: TermSuggestion | null) => void
+  /** A suggestion was accepted: a term went into the text. */
+  onAccept?: () => void
 }): TermSuggestController {
   let view: EditorView | null = null
   let current: TermSuggestion | null = null
@@ -75,6 +77,7 @@ export function createTermSuggest(opts: {
     set(null)
     v.dispatch(v.state.tr.insertText(option.insert, s.pos - option.length, s.pos).scrollIntoView())
     v.focus()
+    opts.onAccept?.()
   }
 
   const move = (step: number) => {

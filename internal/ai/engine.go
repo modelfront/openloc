@@ -10,6 +10,7 @@ import (
 	"openloc/internal/aiusage"
 	"openloc/internal/extension"
 	"openloc/internal/llmdebug"
+	"openloc/internal/trialcredit"
 	"openloc/pkg/extsdk"
 )
 
@@ -54,7 +55,8 @@ var errReplyBlocked = errors.New("reply blocked by the provider")
 // model's text, errOutputCapReached when the reply was cut off, or
 // errReplyBlocked when the provider withheld it.
 func (t *EngineClient) complete(ctx context.Context, cc callConfig, req request) (string, error) {
-	if t.engines == nil {
+	onCredit := cc.provider == trialcredit.Provider
+	if t.engines == nil && !onCredit {
 		return "", errors.New("AI engines are not configured")
 	}
 	if strings.TrimSpace(cc.model) == "" {
@@ -84,8 +86,13 @@ func (t *EngineClient) complete(ctx context.Context, cc callConfig, req request)
 	}
 	dctx, cancel := context.WithTimeout(ctx, t.deadline(max(cc.segments, 1), req.context != ""))
 	defer cancel()
-	resp, err := t.engines.Complete(dctx, cc.tenantID, cc.provider,
-		extension.EngineKey{Token: cc.apiKey, BaseURL: cc.baseURL, KeyHint: keyHint(cc.apiKey)}, in, log)
+	var resp extsdk.CompleteResponse
+	if onCredit {
+		resp, err = t.completeOnCredit(dctx, cc.tenantID, in)
+	} else {
+		resp, err = t.engines.Complete(dctx, cc.tenantID, cc.provider,
+			extension.EngineKey{Token: cc.apiKey, BaseURL: cc.baseURL, KeyHint: keyHint(cc.apiKey)}, in, log)
+	}
 	if err != nil {
 		return "", providerError(ctx, dctx, cc.provider, err)
 	}

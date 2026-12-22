@@ -14,9 +14,9 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { RowDeleteAction } from '@/components/list/RowAction'
-import { TagPatternsField } from './TagPatternsField'
+import { RegexRulesField, TagPatternsField } from './TagPatternsField'
 import type { FilterFormat } from '@/lib/filter-formats'
-import { columnNumber, type FilterOptionValues } from '@/lib/filter-options'
+import { columnNumber, type AttributeRow, type FilterOptionValues } from '@/lib/filter-options'
 
 export interface FilterOptionErrors {
   sheets?: string
@@ -30,10 +30,13 @@ export interface FilterOptionErrors {
   xmlRefElements?: string
   xmlRefAttributes?: string
   xmlSkip?: string
+  xmlAttributes?: string
   xmlLimit?: string
   svgSkip?: string
   svgNoTranslate?: string
   tagPatterns?: string
+  jsonExcludeKeys?: string
+  regexRules?: string
 }
 
 interface Props {
@@ -51,6 +54,17 @@ export function FilterOptionsEditor({ format, value, onChange, readOnly, errors 
   )
   switch (format) {
     case 'json_i18n':
+      return (
+        <div className="grid gap-4">
+          <InlineHTMLField value={value} onChange={onChange} readOnly={readOnly} />
+          <NameList label="Keys to leave out" field="jsonExcludeKeys" testId="filter-json-exclude-keys" readOnly={readOnly}
+            value={value.jsonExcludeKeys} onChange={jsonExcludeKeys => onChange({ jsonExcludeKeys })}
+            error={errors?.jsonExcludeKeys} placeholder="None" searchPlaceholder="Type a regular expression"
+            suggestions={JSON_EXCLUDE_KEY_PRESETS}
+            hint="Text under a matching key is not translated. Each entry is a regular expression on the key path, such as menu.title." />
+          {tagPatterns}
+        </div>
+      )
     case 'po':
     case 'txt':
       return (
@@ -74,12 +88,28 @@ export function FilterOptionsEditor({ format, value, onChange, readOnly, errors 
       return <HTMLFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
     case 'xml':
       return <XMLFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
+    case 'flare':
+      return <XMLFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} flare />
     case 'svg':
       return (
         <div className="grid gap-4">
           <SVGFields value={value} onChange={onChange} readOnly={readOnly} errors={errors} />
           {tagPatterns}
         </div>
+      )
+    case 'regex':
+      return (
+        <div className="grid gap-4">
+          <RegexRulesField value={value.regexRules} onChange={regexRules => onChange({ regexRules })} readOnly={readOnly}
+            error={errors?.regexRules} />
+          {tagPatterns}
+        </div>
+      )
+    case 'idml':
+      return (
+        <CheckboxField checked={value.idmlParentPages} onChange={idmlParentPages => onChange({ idmlParentPages })}
+          disabled={readOnly} data-testid="filter-idml-parent-pages" label="Translate text on parent pages"
+          description="Headers, footers and notes on InDesign parent pages. When off, they stay in the source language." />
       )
   }
 }
@@ -233,17 +263,25 @@ function TargetColumnsFields({ value, onChange, readOnly, errors }: FieldProps) 
   )
 }
 
+/** Common "Keys to leave out" patterns, offered in the picker. */
+const JSON_EXCLUDE_KEY_PRESETS: ComboboxOption[] = [{ value: '^@', label: '^@', description: 'Flutter .arb metadata' }]
+
 /** A list of names typed in one by one: elements, attributes or markers. */
-function NameList({ label, hint, value, onChange, readOnly, error, placeholder, testId, field }: {
+function NameList({ label, hint, value, onChange, readOnly, error, placeholder, testId, field, searchPlaceholder = 'Type a name', suggestions = [] }: {
   label: string; hint: string; value: string[]; onChange: (v: string[]) => void; readOnly: boolean
-  error?: string; placeholder: string; testId: string; field: string
+  error?: string; placeholder: string; testId: string; field: string; searchPlaceholder?: string
+  /** Common values offered before anything is typed. */
+  suggestions?: ComboboxOption[]
 }) {
-  const options: ComboboxOption[] = value.map(v => ({ value: v, label: v }))
+  const options: ComboboxOption[] = [
+    ...suggestions,
+    ...value.filter(v => !suggestions.some(s => s.value === v)).map(v => ({ value: v, label: v })),
+  ]
   return (
     <FormField label={label} error={error}>
       <div data-field={field}>
         <MultiCombobox value={value} options={options} wrap disabled={readOnly}
-          placeholder={placeholder} searchPlaceholder="Type a name" createOptionLabel={'Add "{}"'}
+          placeholder={placeholder} searchPlaceholder={searchPlaceholder} createOptionLabel={'Add "{}"'}
           onCreateOption={text => { const v = text.trim(); if (v && !value.includes(v)) onChange([...value, v]) }}
           onChange={onChange} aria-label={label} aria-invalid={!!error} data-testid={testId} />
         <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
@@ -252,46 +290,62 @@ function NameList({ label, hint, value, onChange, readOnly, error, placeholder, 
   )
 }
 
+/** The attributes translated per element, one row per element. */
+function AttributeRows({ rows, onChange, readOnly, error, field, testId, hint, elementPlaceholder, lower }: {
+  rows: AttributeRow[]; onChange: (rows: AttributeRow[]) => void; readOnly: boolean; error?: string
+  /** The form field the rows belong to, for scrolling to its error. */
+  field: string
+  /** Prefix of the rows' and the Add button's test ids. */
+  testId: string
+  hint: string; elementPlaceholder: string
+  /** Lower-case a typed attribute: HTML names are case-insensitive. */
+  lower: boolean
+}) {
+  const setRow = (i: number, row: Partial<AttributeRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...row } : r)))
+  return (
+    <FormField label="Attributes to translate" error={error}>
+      <div data-field={field} className="grid gap-2">
+        <p className="text-xs text-muted-foreground">{hint}</p>
+        <TooltipProvider delay={200}>
+          {rows.map((row, i) => (
+            <div key={i} className="grid grid-cols-[10rem_1fr_auto] items-start gap-2" data-testid={`${testId}-row-${i}`}>
+              <Input value={row.element} disabled={readOnly} placeholder={elementPlaceholder}
+                aria-label="Element" onChange={e => setRow(i, { element: e.target.value })} />
+              <MultiCombobox value={row.attributes} options={row.attributes.map(a => ({ value: a, label: a }))} wrap
+                disabled={readOnly} placeholder="Attributes, such as alt" searchPlaceholder="Type an attribute"
+                createOptionLabel={'Add "{}"'} aria-label={`Attributes of ${row.element || 'the element'}`}
+                data-testid={`${testId}-attributes-${i}`}
+                onCreateOption={text => {
+                  const a = lower ? text.trim().toLowerCase() : text.trim()
+                  if (a && !row.attributes.includes(a)) setRow(i, { attributes: [...row.attributes, a] })
+                }}
+                onChange={attributes => setRow(i, { attributes })} />
+              {!readOnly && (
+                <RowDeleteAction label={`Delete ${row.element || 'this element'}`} testId={`${testId}-row-delete-${i}`}
+                  onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+              )}
+            </div>
+          ))}
+        </TooltipProvider>
+        {!readOnly && (
+          <div>
+            <Button variant="outline" size="sm" data-testid={`${testId}-add`}
+              onClick={() => onChange([...rows, { element: '', attributes: [] }])}>
+              Add element
+            </Button>
+          </div>
+        )}
+      </div>
+    </FormField>
+  )
+}
+
 function HTMLFields({ value, onChange, readOnly, errors }: FieldProps) {
-  const rows = value.htmlAttributes
-  const setRow = (i: number, row: Partial<(typeof rows)[number]>) =>
-    onChange({ htmlAttributes: rows.map((r, j) => (j === i ? { ...r, ...row } : r)) })
   return (
     <div className="grid gap-4" data-testid="filter-html-options">
-      <FormField label="Attributes to translate" error={errors?.htmlAttributes}>
-        <div data-field="htmlAttributes" className="grid gap-2">
-          <p className="text-xs text-muted-foreground">
-            Text between tags is always translated. These attributes are translated too, per element. Only text
-            attributes can be added, such as alt, title, placeholder, label and aria-label, and value on an input; the
-            attributes of meta, link, base, html and head cannot.
-          </p>
-          <TooltipProvider delay={200}>
-            {rows.map((row, i) => (
-              <div key={i} className="grid grid-cols-[10rem_1fr_auto] items-start gap-2" data-testid={`filter-html-row-${i}`}>
-                <Input value={row.element} disabled={readOnly} placeholder="Element, such as img"
-                  aria-label="Element" onChange={e => setRow(i, { element: e.target.value })} />
-                <MultiCombobox value={row.attributes} options={row.attributes.map(a => ({ value: a, label: a }))} wrap
-                  disabled={readOnly} placeholder="Attributes, such as alt" searchPlaceholder="Type an attribute"
-                  createOptionLabel={'Add "{}"'} aria-label={`Attributes of ${row.element || 'the element'}`}
-                  onCreateOption={text => { const a = text.trim().toLowerCase(); if (a && !row.attributes.includes(a)) setRow(i, { attributes: [...row.attributes, a] }) }}
-                  onChange={attributes => setRow(i, { attributes })} />
-                {!readOnly && (
-                  <RowDeleteAction label={`Delete ${row.element || 'this element'}`} testId={`filter-html-row-delete-${i}`}
-                    onClick={() => onChange({ htmlAttributes: rows.filter((_, j) => j !== i) })} />
-                )}
-              </div>
-            ))}
-          </TooltipProvider>
-          {!readOnly && (
-            <div>
-              <Button variant="outline" size="sm" data-testid="filter-html-add"
-                onClick={() => onChange({ htmlAttributes: [...rows, { element: '', attributes: [] }] })}>
-                Add element
-              </Button>
-            </div>
-          )}
-        </div>
-      </FormField>
+      <AttributeRows rows={value.htmlAttributes} onChange={htmlAttributes => onChange({ htmlAttributes })} readOnly={readOnly}
+        error={errors?.htmlAttributes} field="htmlAttributes" testId="filter-html" lower elementPlaceholder="Element, such as img"
+        hint="Text between tags is always translated. These attributes are translated too, per element. Only text attributes can be added, such as alt, title, placeholder, label and aria-label, and value on an input; the attributes of meta, link, base, html and head cannot." />
       <CheckboxField checked={value.metaDescription} onChange={metaDescription => onChange({ metaDescription })}
         disabled={readOnly} data-testid="filter-html-meta" label="Translate the meta description"
         description='The page summary in <meta name="description">, which search engines show.' />
@@ -302,11 +356,13 @@ function HTMLFields({ value, onChange, readOnly, errors }: FieldProps) {
   )
 }
 
-function XMLFields({ value, onChange, readOnly, errors }: FieldProps) {
+/** The options of a generic XML file and of a MadCap Flare file, which is read with XML options. */
+function XMLFields({ value, onChange, readOnly, errors, flare = false }: FieldProps & { flare?: boolean }) {
   return (
     <div className="grid gap-4" data-testid="filter-xml-options">
       <p className="text-xs text-muted-foreground">
         Every element with text is translated, except what these lists leave out. Names are case-sensitive, as in XML.
+        {flare && ' Write a MadCap name without its prefix: variable, not MadCap:variable.'}
       </p>
       <NameList label="Elements to skip" field="xmlSkip" testId="filter-xml-skip" readOnly={readOnly}
         value={value.xmlSkip} onChange={xmlSkip => onChange({ xmlSkip })} error={errors?.xmlSkip} placeholder="None"
@@ -323,6 +379,10 @@ function XMLFields({ value, onChange, readOnly, errors }: FieldProps) {
       <NameList label="Reference attributes" field="xmlRefAttributes" testId="filter-xml-ref-attributes" readOnly={readOnly}
         value={value.xmlRefAttributes} onChange={xmlRefAttributes => onChange({ xmlRefAttributes })} error={errors?.xmlRefAttributes}
         placeholder="None" hint="An element with one of these attributes set is a cross-reference too." />
+      <AttributeRows rows={value.xmlAttributes} onChange={xmlAttributes => onChange({ xmlAttributes })} readOnly={readOnly}
+        error={errors?.xmlAttributes} field="xmlAttributes" testId="filter-xml-attr" lower={false}
+        elementPlaceholder="Element, or * for all"
+        hint="Text in these attributes is translated too, each value as a segment of its own. Write names without a prefix; the element * means every element. Identifiers, links, languages, styles and scripts (names such as onclick) cannot be translated." />
       <FormField label="Character limit" error={errors?.xmlLimit}>
         <div data-field="xmlLimitName" className="flex flex-wrap items-center gap-2">
           <ChoiceToggle size="sm" aria-label="Where the character limit is stored" data-testid="filter-xml-limit-kind"

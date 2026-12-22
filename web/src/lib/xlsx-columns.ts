@@ -3,6 +3,7 @@
 // (internal/parser/xlsx_layout.go).
 
 import { ApiError, type XLSXColumnInfo, type XLSXInspection, type XLSXLayout, type XLSXSheetInfo, type XLSXTargetColumn } from '@/api'
+import { filterFormatOfFilename, type FileEndings } from './filter-formats'
 import { contextColumnProblem, limitColumnProblem, targetColumnLabel, targetColumnsProblem } from './filter-options'
 
 /**
@@ -14,9 +15,10 @@ export function inspectRefused(err: unknown): boolean {
   return err instanceof ApiError && err.status >= 400 && err.status < 500
 }
 
-/** Whether a picked file is an Excel workbook the upload may ask about. */
-export function isXLSXFile(file: File): boolean {
-  return file.name.toLowerCase().endsWith('.xlsx')
+/** Whether a picked file is an Excel workbook the upload may ask about: an
+ *  .xlsx, or an ending an Excel configuration of the org names. */
+export function isXLSXFile(file: File, endings?: FileEndings): boolean {
+  return filterFormatOfFilename(file.name, endings) === 'xlsx'
 }
 
 /** "A" → 1, "AA" → 27; 0 for anything that is not a column. */

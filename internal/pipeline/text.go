@@ -8,6 +8,7 @@ import (
 
 	"openloc/internal/ai"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/featureuse"
 	"openloc/internal/httputil"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
@@ -51,6 +52,8 @@ var ErrNoTextEngine = errors.New("no machine translation engine for this languag
 // penalty) when there is one, and the rest go to the profile's MT engine, as
 // the MT phase sends them. Nothing reaches a TM, and no project, file or
 // segment row is made; an AI engine's tokens are recorded without a project.
+// It counts one use of TM when a match translated a segment, and one of MT
+// when the engine translated one.
 func (s *Service) TranslateText(ctx context.Context, in TextInput) (TextOutput, error) {
 	ctx = llmdebug.WithMeta(ctx, llmdebug.Meta{Step: "text"})
 	p, segs, err := s.splitText(ctx, in)
@@ -117,6 +120,12 @@ func (s *Service) TranslateText(ctx context.Context, in TextInput) (TextOutput, 
 		return TextOutput{}, fmt.Errorf("rebuild text: %w", err)
 	}
 	out.Text = string(rebuilt)
+	if out.TMSegments > 0 {
+		s.featureUse.AddRun(ctx, in.TenantID, featureuse.TM)
+	}
+	if len(rows) > 0 {
+		s.featureUse.AddRun(ctx, in.TenantID, featureuse.MT)
+	}
 	return out, nil
 }
 

@@ -54,6 +54,7 @@ import AwaitingApproval from './pages/AwaitingApproval'
 import SignInRequired from './pages/SignInRequired'
 import StoreTermsRequired from './pages/StoreTermsRequired'
 import StartTrial, { StartTrialRedirect } from './pages/StartTrial'
+import { OrgFromAddress } from './components/OrgFromAddress'
 import TwoStepLoginPage from './pages/TwoStepLoginPage'
 import PlatformOrgs from './pages/PlatformOrgs'
 import IntegrationsStorePage from './pages/IntegrationsStorePage'
@@ -74,6 +75,7 @@ import { setIdentity as setErrtrackIdentity } from './lib/errtrack'
 import { PaletteProvider } from './components/PaletteProvider'
 import { DateTimeFormatScope } from './components/DateTimeFormatScope'
 import { DocsLayout } from './pages/docs/DocsLayout'
+import { StoreDeveloperBanner } from './components/layout/StoreDeveloperBanner'
 import { useAppConfig } from './pages/docs/DocsHost'
 import SettingsPage from './pages/SettingsPage'
 import PeoplePage from './pages/org/people/PeoplePage'
@@ -243,9 +245,9 @@ function AuthGuard({ children, anonymous }: {
   )
 }
 
-function SignedInDocs({ title, children }: { title: string; children: React.ReactNode }) {
+function SignedInDocs({ title, banner, children }: { title: string; banner?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <DocsLayout signedIn>
+    <DocsLayout signedIn banner={banner}>
       <ErrorBoundary title={title}><Suspense fallback={<LoadingPlaceholder continues />}>{children}</Suspense></ErrorBoundary>
     </DocsLayout>
   )
@@ -307,9 +309,8 @@ export default function App() {
           the organization has not accepted. */}
       <Route path={START_TRIAL_PATH} element={<StartTrial />} />
       <Route path="/start-trial" element={<MovedRoute to={START_TRIAL_PATH} />} />
-      {/* An organization from before the Store Terms step, until an owner
-          or admin accepts them; request.ts sends every refused call here.
-          An owner or admin also ticks here before a waiting trial starts. */}
+      {/* An organization that has not accepted the Store Terms, until an
+          owner or admin ticks them; request.ts sends every refused call here. */}
       <Route path={STORE_TERMS_PATH} element={<StoreTermsRequired />} />
       <Route
         path="/*"
@@ -328,12 +329,14 @@ export default function App() {
             return (
             <>
             {!demo && <StartTrialRedirect />}
+            {/* A link from an email that names its org enters it first; the pages wait, so no redirect drops the org. */}
+            <OrgFromAddress>
             <Routes>
             {/* The docs and the API docs have their own frame, without the nav
                 rail. Every role (no linguistBlock): the server filters pages
                 per role, and any member may hold an access key. */}
             <Route path="/docs/*" element={<SignedInDocs title="Docs crashed"><DocsPage /></SignedInDocs>} />
-            <Route path="/api-docs/*" element={<SignedInDocs title="API docs crashed"><ApiDocsPage /></SignedInDocs>} />
+            <Route path="/api-docs/*" element={<SignedInDocs title="API docs crashed" banner={<StoreDeveloperBanner />}><ApiDocsPage /></SignedInDocs>} />
             {/* The CAT editor's document preview in its own window: the whole
                 window is the document, without the nav rail. Every role, as the
                 editor; the server gates the job. */}
@@ -538,6 +541,7 @@ export default function App() {
             </AppFrame>
             )} />
             </Routes>
+            </OrgFromAddress>
             </>
             )
             }}

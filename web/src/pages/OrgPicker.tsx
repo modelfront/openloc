@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Building2 } from 'lucide-react'
 import { getAuthConfig, listOrgs, getMe, selectOrg, adoptCookieSession, EMAIL_CHANGE_ERRORS, type MemberDisabledReason, type Org } from '../api'
 import { queryKeys } from '../lib/query-keys'
+import { loadInOrg } from '../lib/load-in-org'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import { MemberStateChip, VendorOrgChip } from '../components/ui/chip-presets'
 import { Alert } from '../components/ui/alert'
@@ -28,8 +29,8 @@ const DISABLED_TEXT: Record<MemberDisabledReason, string> = {
 // The org picker. Rendered after
 // authentication when the sign-in opened no org. Selecting an org exchanges
 // the identity token for a tenant-scoped token and drops into the app. A person
-// with no org goes on to the create organization page. It is the main place to
-// change the sign-in email, which changes for every org listed.
+// with no org goes on to the create organization page. A sign-in email change,
+// started in Settings, comes back here once confirmed.
 export default function OrgPicker() {
   const [params, setParams] = useSearchParams()
   // A confirmed change comes back here with the fresh session in the cookie
@@ -60,9 +61,7 @@ export default function OrgPicker() {
     mutationFn: (tenantId: number) => selectOrg(tenantId),
     successMessage: 'Organization selected',
     errorMessage: 'Could not enter organization',
-    // Full reload so every cached query (me, projects, …) refetches under the
-    // newly-selected org's token rather than the previous org's.
-    onSuccess: () => { window.location.href = next ?? '/' },
+    onSuccess: () => loadInOrg(next ?? '/'),
   })
 
   // A failed automatic entry shows the list, to pick the org by hand.
@@ -78,7 +77,7 @@ export default function OrgPicker() {
   if (noOrgs) return <Navigate to={withNext(CREATE_ORG_PATH, next)} replace />
 
   return (
-    <HostedAuthScreen config={config} account={<SignedInAs me={me} changeEmail />}>
+    <HostedAuthScreen config={config} account={<SignedInAs me={me} />}>
       <div className="w-full max-w-sm space-y-4">
         {notice.error && (
           <Alert tone="error" data-testid="email-change-error">

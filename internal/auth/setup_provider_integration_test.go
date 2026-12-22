@@ -103,8 +103,8 @@ func setupProviders(t *testing.T, r chi.Router, cookies ...*http.Cookie) map[str
 	return sp
 }
 
-var googleSetup = map[string]string{
-	"org_name": "Acme Translations", "provider": "google", "client_id": "wizard-id.apps.example.com", "client_secret": "wizard-secret",
+var googleSetup = map[string]any{
+	"accept_store_terms": true, "org_name": "Acme Translations", "provider": "google", "client_id": "wizard-id.apps.example.com", "client_secret": "wizard-secret",
 }
 
 func TestSetupProvider_SavesKeysAndSendsToTheProvider(t *testing.T) {

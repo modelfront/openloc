@@ -50,8 +50,8 @@ func TestSetup_FirstVisitorCreatesOrgAndIsSignedIn(t *testing.T) {
 		t.Fatal("a server with only the demo organization must need setup")
 	}
 
-	status, body := do(t, router, "POST", "/api/auth/setup", "", map[string]string{
-		"org_name": " Acme Translations ", "name": "Ada Owner", "email": "Ada@Acme.example.com", "password": "first-run-pass",
+	status, body := do(t, router, "POST", "/api/auth/setup", "", map[string]any{
+		"accept_store_terms": true, "org_name": " Acme Translations ", "name": "Ada Owner", "email": "Ada@Acme.example.com", "password": "first-run-pass",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("setup: expected 200, got %d (%v)", status, body)
@@ -93,8 +93,8 @@ func TestSetup_FirstVisitorCreatesOrgAndIsSignedIn(t *testing.T) {
 	if setupNeeded(t, pool) {
 		t.Fatal("setup_needed must be false once an organization exists")
 	}
-	status, body = do(t, router, "POST", "/api/auth/setup", "", map[string]string{
-		"org_name": "Intruder Org", "name": "Mallory", "email": "mallory@example.com", "password": "intruder-pass",
+	status, body = do(t, router, "POST", "/api/auth/setup", "", map[string]any{
+		"accept_store_terms": true, "org_name": "Intruder Org", "name": "Mallory", "email": "mallory@example.com", "password": "intruder-pass",
 	})
 	if status != http.StatusConflict || errCode(body) != "setup_done" {
 		t.Fatalf("second setup: expected 409 setup_done, got %d (%v)", status, body)
@@ -116,8 +116,8 @@ func TestSetup_RefusedOnceAnOrgExistsFromTheCommandLine(t *testing.T) {
 	if setupNeeded(t, pool) {
 		t.Fatal("setup_needed must be false once create-org made an organization")
 	}
-	status, body := do(t, newSignupRouter(pool, nil, nil), "POST", "/api/auth/setup", "", map[string]string{
-		"org_name": "Second", "name": "Eve", "email": "eve@example.com", "password": "second-pass",
+	status, body := do(t, newSignupRouter(pool, nil, nil), "POST", "/api/auth/setup", "", map[string]any{
+		"accept_store_terms": true, "org_name": "Second", "name": "Eve", "email": "eve@example.com", "password": "second-pass",
 	})
 	if status != http.StatusConflict || errCode(body) != "setup_done" {
 		t.Fatalf("expected 409 setup_done, got %d (%v)", status, body)
@@ -129,10 +129,10 @@ func TestSetup_InvalidInputCreatesNothing(t *testing.T) {
 	defer cleanup()
 	router := newSignupRouter(pool, nil, nil)
 
-	cases := map[string]map[string]string{
-		"no org name":    {"org_name": "  ", "name": "A", "email": "a@example.com", "password": "long-enough-pass"},
-		"bad email":      {"org_name": "Org", "name": "A", "email": "not-an-email", "password": "long-enough-pass"},
-		"short password": {"org_name": "Org", "name": "A", "email": "a@example.com", "password": "short"},
+	cases := map[string]map[string]any{
+		"no org name":    {"accept_store_terms": true, "org_name": "  ", "name": "A", "email": "a@example.com", "password": "long-enough-pass"},
+		"bad email":      {"accept_store_terms": true, "org_name": "Org", "name": "A", "email": "not-an-email", "password": "long-enough-pass"},
+		"short password": {"accept_store_terms": true, "org_name": "Org", "name": "A", "email": "a@example.com", "password": "short"},
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -162,9 +162,10 @@ func TestSetUpFirstOrg_ConcurrentVisitorsOnlyOneWins(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, _, errs[i] = auth.SetUpFirstOrg(context.Background(), pool, auth.NewOrg{
-				OrgName:  "Race Org",
-				Email:    "visitor" + string(rune('a'+i)) + "@example.com",
-				Password: "race-password",
+				OrgName:          "Race Org",
+				Email:            "visitor" + string(rune('a'+i)) + "@example.com",
+				Password:         "race-password",
+				AcceptStoreTerms: true,
 			})
 		}()
 	}

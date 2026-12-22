@@ -14,6 +14,9 @@ vi.mock('../api', () => ({
 }))
 
 import SetupPage from './SetupPage'
+
+const TERMS_URL = 'https://store.example.com/terms'
+const STORE_TERMS = { id: 'store-terms', name: 'OpenLoc Integration Store Terms', url: TERMS_URL, version: '', accept: true }
 import { withQueryClient } from '@/test/query-client'
 
 const providers = (over: Record<string, unknown> = {}) => ({
@@ -37,9 +40,14 @@ function renderPage(url = '/setup') {
 
 type User = ReturnType<typeof userEvent.setup>
 
-async function chooseMethod(user: User, method: 'Email and password' | 'Google' | 'Microsoft') {
+async function nameTheOrg(user: User) {
   await user.type(await screen.findByLabelText('Organization name'), 'Acme')
+  await user.click(screen.getByTestId('accept-papers'))
   await user.click(screen.getByRole('button', { name: 'Next' }))
+}
+
+async function chooseMethod(user: User, method: 'Email and password' | 'Google' | 'Microsoft') {
+  await nameTheOrg(user)
   await user.click(screen.getByRole('radio', { name: new RegExp(`^${method}`) }))
   await user.click(screen.getByRole('button', { name: 'Next' }))
 }
@@ -48,7 +56,7 @@ const originalLocation = window.location
 let assigned = ''
 
 beforeEach(() => {
-  authConfig.current = { setup_needed: true, setup_providers: providers() }
+  authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers() }
   setUpFirstOrg.mockReset()
   setUpWithProvider.mockReset()
   assigned = ''
@@ -66,8 +74,20 @@ describe('SetupPage wizard', () => {
   it('asks for the organization name before going on', async () => {
     const user = userEvent.setup()
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await user.click(await screen.findByTestId('accept-papers'))
+    await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(screen.getByText('Enter the organization name.')).toBeInTheDocument()
+    expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
+  })
+
+  it('asks for the tick on the Store Terms, linked to the Store, before going on', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.type(await screen.findByLabelText('Organization name'), 'Acme')
+    expect(screen.getByRole('link', { name: /OpenLoc Integration Store Terms/ })).toHaveAttribute('href', TERMS_URL)
+    const next = screen.getByRole('button', { name: 'Next' })
+    expect(next).toHaveAttribute('aria-disabled', 'true')
+    await user.click(next)
     expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
   })
 
@@ -82,7 +102,7 @@ describe('SetupPage wizard', () => {
     await user.type(screen.getByLabelText('Repeat password'), 'first-run-pass')
     await user.click(screen.getByRole('button', { name: 'Create organization & sign in' }))
     await waitFor(() => expect(setUpFirstOrg).toHaveBeenCalledWith({
-      org_name: 'Acme', name: 'Ada Owner', email: 'ada@example.com', password: 'first-run-pass',
+      org_name: 'Acme', name: 'Ada Owner', email: 'ada@example.com', password: 'first-run-pass', accept_store_terms: true,
     }))
   })
 
@@ -100,7 +120,7 @@ describe('SetupPage wizard', () => {
   })
 
   it('on localhost, shows the testing address and a hosted example, both to copy', async () => {
-    authConfig.current = { setup_needed: true, setup_providers: providers({ google: { preset: false, redirect_url: 'http://localhost:9020/api/auth/google/callback', client_id: '', secret_saved: false } }) }
+    authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers({ google: { preset: false, redirect_url: 'http://localhost:9020/api/auth/google/callback', client_id: '', secret_saved: false } }) }
     const user = userEvent.setup()
     renderPage()
     await chooseMethod(user, 'Google')
@@ -128,13 +148,13 @@ describe('SetupPage wizard', () => {
     await user.type(screen.getByLabelText('Client secret'), 'test-secret')
     await user.click(screen.getByRole('button', { name: 'Continue with Google' }))
     await waitFor(() => expect(setUpWithProvider).toHaveBeenCalledWith({
-      org_name: 'Acme', provider: 'google', client_id: 'id.apps.example.com', client_secret: 'test-secret',
+      org_name: 'Acme', provider: 'google', client_id: 'id.apps.example.com', client_secret: 'test-secret', accept_store_terms: true,
     }))
     await waitFor(() => expect(assigned).toBe('/api/auth/google'))
   })
 
   it('with keys from the environment, shows them read-only', async () => {
-    authConfig.current = { setup_needed: true, setup_providers: providers({ microsoft: { preset: true, redirect_url: 'x', client_id: 'env-id', secret_saved: true } }) }
+    authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers({ microsoft: { preset: true, redirect_url: 'x', client_id: 'env-id', secret_saved: true } }) }
     setUpWithProvider.mockResolvedValue({ redirect: '/api/auth/microsoft' })
     const user = userEvent.setup()
     renderPage()
@@ -146,7 +166,7 @@ describe('SetupPage wizard', () => {
   })
 
   it('fills in saved keys, and an empty secret keeps the saved one', async () => {
-    authConfig.current = { setup_needed: true, setup_providers: providers({ google: { preset: false, redirect_url: 'x', client_id: 'saved-id', secret_saved: true } }) }
+    authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers({ google: { preset: false, redirect_url: 'x', client_id: 'saved-id', secret_saved: true } }) }
     setUpWithProvider.mockResolvedValue({ redirect: '/api/auth/google' })
     const user = userEvent.setup()
     renderPage()
@@ -155,12 +175,12 @@ describe('SetupPage wizard', () => {
     expect(screen.getByLabelText('Client secret')).toHaveAttribute('placeholder', 'Saved. Leave empty to keep it.')
     await user.click(screen.getByRole('button', { name: 'Continue with Google' }))
     await waitFor(() => expect(setUpWithProvider).toHaveBeenCalledWith({
-      org_name: 'Acme', provider: 'google', client_id: 'saved-id', client_secret: '',
+      org_name: 'Acme', provider: 'google', client_id: 'saved-id', client_secret: '', accept_store_terms: true,
     }))
   })
 
   it('asks for the secret again when the saved client ID is changed', async () => {
-    authConfig.current = { setup_needed: true, setup_providers: providers({ google: { preset: false, redirect_url: 'x', client_id: 'saved-id', secret_saved: true } }) }
+    authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers({ google: { preset: false, redirect_url: 'x', client_id: 'saved-id', secret_saved: true } }) }
     const user = userEvent.setup()
     renderPage()
     await chooseMethod(user, 'Google')
@@ -173,22 +193,20 @@ describe('SetupPage wizard', () => {
   })
 
   it('turns Google and Microsoft off when the server cannot save keys', async () => {
-    authConfig.current = { setup_needed: true, setup_providers: providers({ save_problem: 'no_env_file' }) }
+    authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers({ save_problem: 'no_env_file' }) }
     const user = userEvent.setup()
     renderPage()
-    await user.type(await screen.findByLabelText('Organization name'), 'Acme')
-    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await nameTheOrg(user)
     expect(screen.getByRole('radio', { name: /^Google/ })).toBeDisabled()
     expect(screen.getByRole('radio', { name: /^Microsoft/ })).toBeDisabled()
     expect(screen.getByRole('radio', { name: /^Email and password/ })).toBeEnabled()
   })
 
   it('keeps a provider with saved keys when the server cannot save keys', async () => {
-    authConfig.current = { setup_needed: true, setup_providers: providers({ save_problem: 'not_writable', google: { preset: false, redirect_url: 'x', client_id: 'saved-id', secret_saved: true } }) }
+    authConfig.current = { setup_needed: true, store_terms: STORE_TERMS, setup_providers: providers({ save_problem: 'not_writable', google: { preset: false, redirect_url: 'x', client_id: 'saved-id', secret_saved: true } }) }
     const user = userEvent.setup()
     renderPage()
-    await user.type(await screen.findByLabelText('Organization name'), 'Acme')
-    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await nameTheOrg(user)
     expect(screen.getByRole('radio', { name: /^Google/ })).toBeEnabled()
     expect(screen.getByRole('radio', { name: /^Microsoft/ })).toBeDisabled()
   })

@@ -25,7 +25,7 @@ function contentOf(item: SourceInsert) {
  * placeable goes in as plain text, as the source writes it, and a term as its
  * target term.
  */
-export function useSourceInserts({ sourceRich, flatSource, placeables, terms, missingTags, isActive, readOnly, target, editorRef }: {
+export function useSourceInserts({ sourceRich, flatSource, placeables, terms, missingTags, isActive, readOnly, target, editorRef, onTermInserted }: {
   sourceRich: string | null | undefined
   /** The source as the reader sees it, chips flattened out. */
   flatSource: string
@@ -38,6 +38,8 @@ export function useSourceInserts({ sourceRich, flatSource, placeables, terms, mi
   /** The target as plain text. */
   target: string
   editorRef: RefObject<SegmentEditorHandle | null>
+  /** F8 or Alt+F8 inserted a term. */
+  onTermInserted?: () => void
 }) {
   const missingPlaceables = isActive && placeables.length > 0 ? getMissingPlaceables(placeables, target) : NO_PLACEABLES
   const missingTerms = isActive && terms.length > 0 ? getMissingTerms(terms, flatSource, target) : NO_MISSING_TERMS
@@ -54,8 +56,14 @@ export function useSourceInserts({ sourceRich, flatSource, placeables, terms, mi
   const insertText = useCallback((text: string) => { if (text) insert({ type: 'text', text }) }, [insert])
 
   // Plain functions: the editor's keymap reads them through refs.
+  const termsIn = (inserted: readonly SourceInsert[]) => {
+    if (!readOnly && inserted.some(item => 'term' in item)) onTermInserted?.()
+  }
+
   const insertNext = () => {
-    if (items.length > 0) insert(contentOf(items[0]))
+    if (items.length === 0) return
+    insert(contentOf(items[0]))
+    termsIn(items.slice(0, 1))
   }
 
   const insertAll = () => {
@@ -66,6 +74,7 @@ export function useSourceInserts({ sourceRich, flatSource, placeables, terms, mi
       content.push(contentOf(item))
     })
     insert(content)
+    termsIn(items)
   }
 
   return { insertTag, insertText, insertNext, insertAll }

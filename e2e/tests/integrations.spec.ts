@@ -110,9 +110,12 @@ test.describe("Content connectors", () => {
     await page.getByTestId("integration-new").click();
     const dialog = page.getByTestId("new-integration-dialog");
     await expect(dialog.getByTestId("new-integration-upload")).toBeVisible();
+    await dialog.getByTestId("new-integration-file").setInputFiles({ name: "mockcms.zip", mimeType: "application/zip", buffer: zip });
+    // The server checked it: the details come filled from the manifest.
+    await expect(dialog.getByTestId("new-integration-details-name")).toHaveValue("Mock CMS");
     const [upload] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith("/api/ai/extensions") && r.request().method() === "POST"),
-      dialog.getByTestId("new-integration-file").setInputFiles({ name: "mockcms.zip", mimeType: "application/zip", buffer: zip }),
+      dialog.getByTestId("new-integration-details-submit").click(),
     ]);
     expect(upload.status()).toBe(201);
 

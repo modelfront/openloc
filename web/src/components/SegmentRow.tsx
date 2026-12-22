@@ -8,6 +8,7 @@ import {
   saveTranslationDraft,
   unlockTranslation,
   lookupTerms,
+  markTermInserted,
   propagateTranslation,
   runTranslationQA,
   type Segment,
@@ -15,12 +16,13 @@ import {
   type TermLookupResult,
 } from '../api'
 import { useClearSegment } from '../hooks/useClearTranslations'
+import { useUnconfirmSegment } from '../hooks/useUnconfirmSegment'
 import { refResolver, type RefTerms } from '../lib/ref-terms'
 import ConfirmDialog from './ConfirmDialog'
 import { isSaveConflictError, isSegmentHeldError, isSuggestionGoneError, getConflictPayload, type ConflictPayload } from '../lib/save-conflict'
 import { SegmentHeldIcon, SegmentHeldNotice, SegmentPartIcon, SegmentPartNotice } from './SegmentHoldIndicators'
 import { handleTaskLocked, handleTaskReopened, isTaskLockedError } from '../lib/task-edit'
-import { warnHeldSkipped } from '../lib/segment-bulk'
+import { isUnconfirmable, warnHeldSkipped } from '../lib/segment-bulk'
 import { isQABlockError, getQAIssuesFromError, formatQAErrorToast } from '../lib/qa-block'
 import { highlightText } from '../lib/text-highlight'
 import { searchHighlightRegex } from '../lib/text-search'
@@ -60,7 +62,7 @@ import ConflictBanner from './ConflictBanner'
 import { useSegmentEditingTimer } from '../hooks/useSegmentEditingTimer'
 import { useSourceCaret } from '../hooks/useSourceCaret'
 import { useSourceSelection } from '../hooks/useSourceSelection'
-import { altKey } from '../lib/platform'
+import { altKey, formatShortcut } from '../lib/platform'
 import type { LineCaret } from '../lib/line-caret'
 import { isLineCaret, type EntryCaret, type TextCaret } from '../lib/entry-caret'
 import { textCaretAt } from '../lib/source-caret'
@@ -141,6 +143,9 @@ export interface SegmentRowHandle {
   /** Inserts text at the caret: the symbols menu's pick. */
   insertText?: (text: string) => void
   clear?: () => void
+  /** Alt+Shift+Enter: takes the confirmation back and keeps the text. Undefined
+   *  when the segment is not confirmed, so the key does nothing there. */
+  unconfirm?: () => void
   split?: () => void
   joinNext?: () => void
   /** Ctrl+Z on the row a join just made: undoes the join while the
@@ -865,6 +870,11 @@ export const SegmentRow = memo(function SegmentRow({
     })
   }, [translation, effectiveReadOnly, editText, fileId, projectId, dirtyRef, queryClient, jobId, editorId, guardSave, clearMut, loadVersion, onQARefreshRef, segment.source_text, plainText, tagOnly, syncSaved])
 
+  const unconfirm = useUnconfirmSegment({
+    fileId, jobId, projectId: projectId ?? 0, translationId: translation?.id, guardSave, dirtyRef, saveDraft, syncSaved,
+  })
+  const canUnconfirm = !effectiveReadOnly && isUnconfirmable(translation)
+
   // Split and join replace this row, so its draft is saved first and the
   // write carries the version that save left.
   const splitAtCaret = useCallback(async () => {
@@ -976,6 +986,7 @@ export const SegmentRow = memo(function SegmentRow({
     editor.replaceRange(from, to, targetTerm)
     cursorPosRef.current = result.cursor
     tiptap.commands.setTextSelection(from + targetTerm.length)
+    markTermInserted(jobId)
   }
 
   // A confirm of this row is saving. Cmd+Enter pressed again meanwhile is
@@ -1057,6 +1068,7 @@ export const SegmentRow = memo(function SegmentRow({
     flatSource,
     placeables, terms: matchingTerms, missingTags, isActive, readOnly: effectiveReadOnly, editorRef,
     target: isActive ? plainTargetText(editorHandle, editText) : '',
+    onTermInserted: () => markTermInserted(jobId),
   })
   // The target terms the editor completes while the translator types.
   const termCandidates = useMemo(
@@ -1120,6 +1132,7 @@ export const SegmentRow = memo(function SegmentRow({
       copySource: effectiveReadOnly ? undefined : copySourceToTarget,
       insertText: effectiveReadOnly ? undefined : insertText,
       clear: canClear ? requestClear : undefined,
+      unconfirm: canUnconfirm ? () => void unconfirm.run() : undefined,
       split: !effectiveReadOnly && onSplit ? () => void splitAtCaret() : undefined,
       joinNext: !effectiveReadOnly && onJoinNext ? () => void joinWithNext() : undefined,
       undoJoin: !effectiveReadOnly && onUndoJoin ? () => {
@@ -1364,11 +1377,19 @@ export const SegmentRow = memo(function SegmentRow({
             {/* segment-editor-frame (index.css): activating a row keeps its
                 height and the text stays where the preview drew it. */}
             <div className="segment-editor-frame relative">
-              {/* The toolbar and Clear are for an editable box only; a
-                  read-only box draws no bar, rather than an empty one. */}
+              {/* The toolbar, Unconfirm and Clear are for an editable box only;
+                  a read-only box draws no bar, rather than an empty one. */}
               {!effectiveReadOnly && (
                 <SegmentRowActionBar placement={actionsBelow ? 'bottom' : 'top'} data-testid="segment-editor-actions">
                   <SegmentEditorToolbar editor={editorHandle?.getEditor() ?? null} />
+                  {isActive && canUnconfirm && (
+                    <SegmentRowAction
+                      onClick={() => void unconfirm.run()}
+                      disabled={unconfirm.isPending}
+                      tooltip={`Take the confirmation back and keep the text (${formatShortcut(['alt', 'shift', 'Enter'])})`}
+                      data-testid="unconfirm-translation-btn"
+                    >↩ Unconfirm</SegmentRowAction>
+                  )}
                   {isActive && canClear && (
                     <SegmentRowAction
                       tone="danger"
@@ -1417,6 +1438,7 @@ export const SegmentRow = memo(function SegmentRow({
                 onClearTranslation={() => { if (canClear) requestClear() }}
                 termSuggestions={termCandidates}
                 sourceLanguage={sourceLanguage}
+                onTermInserted={() => markTermInserted(jobId)}
               />
             </div>
           </div>

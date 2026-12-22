@@ -6,14 +6,16 @@
       "Tier": "sideloaded",
       "Marketplace": true,
       "Preinstalled": false,
-      "DeveloperName": ""
+      "DeveloperName": "",
+      "Listing": null
     },
     "official": {
       "DeveloperKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
       "Tier": "verified",
       "Marketplace": true,
       "Preinstalled": false,
-      "DeveloperName": ""
+      "DeveloperName": "",
+      "Listing": null
     }
   },
   "signature": {
@@ -23,8 +25,8 @@
     },
     "marketplace": {
       "key_id": "store1",
-      "statement": "eyJleHRfaWQiOiJhY21lLXFlIiwidmVyc2lvbiI6IjEuMC4wIiwidGllciI6InZlcmlmaWVkIiwiZGlnZXN0IjoiMGU3NTlhMWYyYjkwOTBmODgyNjc0ODkwZTc0NTFmZGI5MTQ5NGRlM2UzNmE4MDcyMDMwY2ViZTljZGY2ZmM3NiIsImRldmVsb3Blcl9rZXkiOiJpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInByZWluc3RhbGxlZCI6dHJ1ZSwiZGV2ZWxvcGVyX25hbWUiOiJBY21lIEluYy4ifQ==",
-      "signature": "X/sdo3mBgK0vF1p7m9Z84K5GkBMA8C7edYAIT4K2A6aZLyNDr0iyQX7Qpvrs0UFhTZ1hxC0IgFV5z0u01n78BQ=="
+      "statement": "eyJleHRfaWQiOiJhY21lLXFlIiwidmVyc2lvbiI6IjEuMC4wIiwidGllciI6InZlcmlmaWVkIiwiZGlnZXN0IjoiMGU3NTlhMWYyYjkwOTBmODgyNjc0ODkwZTc0NTFmZGI5MTQ5NGRlM2UzNmE4MDcyMDMwY2ViZTljZGY2ZmM3NiIsImRldmVsb3Blcl9rZXkiOiJpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInByZWluc3RhbGxlZCI6dHJ1ZSwiZGV2ZWxvcGVyX25hbWUiOiJBY21lIEluYy4iLCJsaXN0aW5nIjp7Im5hbWUiOiJBY21lIFFFIiwic3VtbWFyeSI6IlNjb3JlcyB0cmFuc2xhdGlvbnMuIiwiZGVzY3JpcHRpb24iOiJBcHByb3ZlcyBvciByZWplY3RzIGVhY2ggc2VnbWVudC4iLCJpY29uIjoiY0c1biJ9fQ==",
+      "signature": "EKLulP4SdfBsoXUJ16IF4GH6diD966obICRYWaKzNT0N/VPFfgSJpLVNECWJWkth7/A4IQBmBHfkX9HbjAvMCQ=="
     }
   },
   "sync_request": {
@@ -48,6 +50,12 @@
     "Tier": "verified",
     "Marketplace": true,
     "Preinstalled": true,
-    "DeveloperName": "Acme Inc."
+    "DeveloperName": "Acme Inc.",
+    "Listing": {
+      "name": "Acme QE",
+      "summary": "Scores translations.",
+      "description": "Approves or rejects each segment.",
+      "icon": "cG5n"
+    }
   }
 }

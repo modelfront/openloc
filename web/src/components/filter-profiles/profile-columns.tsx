@@ -5,7 +5,7 @@ import type { FilterProfile } from '@/api'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { Chip } from '@/components/ui/chip'
 import { RowAction, RowActionSlot, RowDeleteAction, RowDuplicateAction } from '@/components/list/RowAction'
-import { isFilterFormat } from '@/lib/filter-formats'
+import { isFilterFormat, isPickableFilterFormat } from '@/lib/filter-formats'
 import { optionsSummary } from '@/lib/filter-options'
 
 export interface FilterProfileTableMeta {
@@ -36,6 +36,11 @@ export const FILTER_PROFILE_COLUMNS: ColumnDef<FilterProfile>[] = [
           {metaOf(table).defaultIds.has(p.id) && <Chip data-testid={`filter-profile-org-default-${p.id}`}>Org default</Chip>}
         </div>
         {p.description && <span className="truncate text-xs text-muted-foreground">{p.description}</span>}
+        {(p.extensions?.length ?? 0) > 0 && (
+          <span className="truncate text-xs text-muted-foreground">
+            {p.format === 'regex' ? 'Reads' : 'Also reads'} <span data-testid={`filter-profile-extensions-${p.id}`}>{p.extensions.join(', ')}</span>
+          </span>
+        )}
       </div>
     ),
   },
@@ -57,8 +62,9 @@ export const FILTER_PROFILE_COLUMNS: ColumnDef<FilterProfile>[] = [
       if (!m.canWrite) return null
       return (
         <div className="flex justify-end gap-1">
-          {/* A filled radio marks the default: the radio sets it, and clicking it again removes it. */}
-          {p.org_default ? (
+          {/* A filled radio marks the default: the radio sets it, and clicking it again removes it.
+              Regex text has no default: its configurations are reached by their endings. */}
+          {!isPickableFilterFormat(p.format) ? <RowActionSlot /> : p.org_default ? (
             <RowAction label="Remove org default" disabled={m.busy} onClick={() => m.onOrgDefault(p, false)}
               testId={`filter-profile-unset-default-${p.id}`}>
               <CircleDot />

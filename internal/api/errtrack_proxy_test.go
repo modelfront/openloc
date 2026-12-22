@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"openloc/internal/appstore"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack/errtracktest"
@@ -620,8 +621,11 @@ func TestConfigEndpoint(t *testing.T) {
 			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
 				t.Fatalf("response is not JSON: %v", err)
 			}
-			if len(body) != 14 {
-				t.Errorf("response has %d keys, want exactly version/release_version/environment/error_reporting/app_url/docs_host/docs_url/developer_host/developer_url/playground/issues/tracker_url/issues_team/llm_log", len(body))
+			if len(body) != 15 {
+				t.Errorf("response has %d keys, want exactly version/release_version/environment/error_reporting/app_url/docs_host/docs_url/developer_host/developer_url/playground/issues/tracker_url/issues_team/llm_log/store_developer_url", len(body))
+			}
+			if body["store_developer_url"] != "" {
+				t.Errorf("store_developer_url = %v, want empty without a Store", body["store_developer_url"])
 			}
 			if body["issues"] != false || body["tracker_url"] != "" || body["issues_team"] != false {
 				t.Errorf("issues = %v, tracker_url = %v, issues_team = %v, want off without a tracker", body["issues"], body["tracker_url"], body["issues_team"])
@@ -782,5 +786,22 @@ func TestProxyIdentityIgnoresASessionFromBeforeAPasswordChange(t *testing.T) {
 	ctx := noticeContext(t, hb)
 	if _, present := ctx["user_id"]; present {
 		t.Errorf("user_id = %v, want absent for an ended session", ctx["user_id"])
+	}
+}
+
+func TestConfigEndpoint_StoreDeveloperURL(t *testing.T) {
+	deps := Deps{AppStore: appstore.NewService(nil, nil, appstore.Config{StoreURL: "https://store.example.com"})}
+	captureLogs(t)
+	r := testRouter(t, func(r chi.Router) {
+		r.Get("/api/config", handleAppConfig(deps))
+	})
+	res := httptest.NewRecorder()
+	r.ServeHTTP(res, httptest.NewRequest("GET", "/api/config", nil))
+	var body map[string]any
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatalf("response is not JSON: %v", err)
+	}
+	if want := "https://store.example.com/developer"; body["store_developer_url"] != want {
+		t.Errorf("store_developer_url = %v, want %s", body["store_developer_url"], want)
 	}
 }

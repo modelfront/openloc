@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd">
+    <head>
+    </head>
+    <body>
+        <MadCap:breadcrumbsProxy />
+        <MadCap:bodyProxy />
+        <div class="footer">
+            <p><MadCap:variable name="General.ProductName" />
+            </p>
+            <p>«Questions?» «Write to the help desk.»</p>
+        </div>
+    </body>
+</html>

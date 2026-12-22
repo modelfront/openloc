@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -181,13 +182,18 @@ func (f *keyFixture) listening(t *testing.T) listening {
 	return o
 }
 
+// lastProbe numbers the probes of sync: each sync has a tenant of its own.
+var lastProbe atomic.Int64
+
 // sync returns once every notice committed so far has been handled: notices
 // arrive in commit order, so it sends a probe and waits until the probe's
 // pair is forgotten. The probe tenant holds no key, so a forgotten probe
-// reads as an empty list.
+// reads as an empty list. Each sync has its own probe tenant: the probes an
+// earlier sync sent while it waited can still arrive, and with a shared one
+// they would end this sync before the notices it waits for.
 func (o listening) sync(t *testing.T) {
 	t.Helper()
-	const probeTenant = -1
+	probeTenant := -lastProbe.Add(1)
 	o.Set(probeTenant, ai.ProviderClaude, []ai.Model{{ID: "claude-opus-5"}})
 	testutil.WaitFor(t, func() bool {
 		if _, err := o.f.pool.Exec(context.Background(), `SELECT pg_notify($1, $2)`,

@@ -28,9 +28,8 @@ func TestIntegrationAppStore_WaitingTrial(t *testing.T) {
 	store := newFakeStore(t)
 	store.papers = nil // a Store that gives no papers holds nobody
 	store.plan = storeapi.PlanHosted
-	terms := &storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"}
 	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool,
-		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"}, terms, nil)
+		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"}, true, nil)
 	ctx := testutil.Ctx()
 
 	// fresh: has not accepted the Store Terms. before: accepted before.
@@ -100,10 +99,13 @@ func TestIntegrationAppStore_WaitingTrial(t *testing.T) {
 		return testutil.DoRequestWithRole(t, router, "POST", "/api/store-terms/start-trial", nil, userID, tenantID, role)
 	}
 
-	// Nobody is held for it, also where the Store Terms are not accepted
-	// yet; a member cannot start it, nor an operator signed in as the owner,
-	// and the Store Terms accept starts nothing.
-	testutil.AssertStatus(t, request(t, router, "GET", "/api/about", freshLinguist, fresh.ID, "linguist"), http.StatusOK)
+	// Nobody is held for it: only the Store Terms not accepted hold an
+	// organization. A member cannot start it, nor an operator signed in as
+	// the owner, and the Store Terms accept starts nothing.
+	rec := request(t, router, "GET", "/api/about", freshLinguist, fresh.ID, "linguist")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), storeterms.CodeRequired) {
+		t.Fatalf("an organization that has not accepted: %d %s, want held", rec.Code, rec.Body)
+	}
 	testutil.AssertStatus(t, request(t, router, "GET", "/api/about", beforeLinguist, before.ID, "linguist"), http.StatusOK)
 	testutil.AssertStatus(t, request(t, router, "POST", "/api/store-terms/accept", beforeOwner, before.ID, "owner"), http.StatusOK)
 	if waitingSignups() != 0 || !waiting(beforeOwner, before.ID) {
@@ -114,7 +116,7 @@ func TestIntegrationAppStore_WaitingTrial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := testutil.DoRequestWithRawToken(t, router, "POST", "/api/store-terms/start-trial", map[string]any{}, imp)
+	rec = testutil.DoRequestWithRawToken(t, router, "POST", "/api/store-terms/start-trial", map[string]any{}, imp)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "store_terms_impersonated") || waitingSignups() != 0 {
 		t.Fatalf("impersonated start: %d %s", rec.Code, rec.Body)
 	}
@@ -188,7 +190,7 @@ func TestIntegrationAppStore_WaitingTrialNeedsTheTick(t *testing.T) {
 	store.plan = storeapi.PlanHosted
 	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool,
 		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"},
-		&storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"}, nil)
+		true, nil)
 	ctx := testutil.Ctx()
 	acme := testutil.SeedTenant(t, q, "Acme")
 	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@acme.example", "pw", "owner").ID

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -124,7 +125,7 @@ func (h *Handler) signupBlock(ctx context.Context, domain string) (string, error
 // create-organization form. A failed check is logged and reports nothing, as
 // HandleCreateOrg checks again.
 func (h *Handler) signupBlockFor(ctx context.Context, email string) string {
-	block, err := h.signupBlock(ctx, emailDomain(email))
+	block, err := h.signupBlock(ctx, EmailDomain(email))
 	if err != nil {
 		logging.Error(ctx, err, "signup domain check failed", "auth-signup-domain-check-failed")
 		return ""
@@ -152,7 +153,7 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	domain := emailDomain(user.Email)
+	domain := EmailDomain(user.Email)
 	if domain == "" {
 		httputil.BadRequest(w, "your account has no valid email domain")
 		return
@@ -193,6 +194,9 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		// organization, where this server asks for it: the id and version of
 		// each paper the page showed.
 		AcceptPapers []storeapi.AcceptedPaper `json:"accept_papers"`
+		// AcceptStoreTerms is the creator's tick on the Store Terms, for the
+		// whole organization, on any other server.
+		AcceptStoreTerms bool `json:"accept_store_terms"`
 	}
 	_ = httputil.Decode(r, &req) // body optional
 	papers, err := h.signupPapers(r.Context())
@@ -206,6 +210,10 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(papers) > 0 && len(req.AcceptPapers) == 0 {
 		httputil.ErrorCode(w, http.StatusBadRequest, "papers_required", "Accept the terms to create the organization.")
+		return
+	}
+	if len(papers) == 0 && !req.AcceptStoreTerms {
+		refuseStoreTerms(w)
 		return
 	}
 	name := strings.TrimSpace(req.Name)
@@ -262,7 +270,13 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "update", "user")
 		return
 	}
-	if len(papers) > 0 {
+	if len(papers) == 0 {
+		if err := RecordStoreTerms(r.Context(), q, tenant.ID, userID, h.storeTermsVersion(r.Context())); err != nil {
+			logging.Error(r.Context(), err, "Store Terms record failed", "auth-org-store-terms-record-failed")
+			httputil.ServerError(w, "record", "the Store Terms")
+			return
+		}
+	} else {
 		err := h.trials.AcceptPapers(r.Context(), q, tenant.ID, userID, papers, req.AcceptPapers)
 		if httputil.WriteCodedError(w, err) {
 			return
@@ -315,4 +329,19 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	logging.Info(r.Context(), "org signup created "+statusPending, "auth-org-signup-"+statusPending, logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("domain", domain))
+}
+
+// joinRequestedAt is when the person asked to join the organization of their
+// email domain, nil when they never did. A failed read is logged and reports
+// nothing: the page then offers the request again, which is harmless.
+func (h *Handler) joinRequestedAt(ctx context.Context, user db.User) *time.Time {
+	domain := EmailDomain(user.Email)
+	at, err := h.queries.GetJoinRequestForUser(ctx, db.GetJoinRequestForUserParams{UserID: user.ID, Domain: &domain})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			logging.Error(ctx, err, "join request check failed", "auth-join-request-check-failed")
+		}
+		return nil
+	}
+	return &at.Time
 }

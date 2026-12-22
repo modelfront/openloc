@@ -7,7 +7,7 @@ export function useTrialAICredit(enabled = true) {
   return useQuery({ queryKey: queryKeys.trialAICredit, queryFn: getTrialAICredit, enabled })
 }
 
-/** Turns the credit on or off (owner/admin). The card and the chat's models change with it. */
+/** Turns one budget of the credit on or off (owner/admin). The card and the chat's models change with it. */
 export function useSetTrialAICredit() {
   const qc = useQueryClient()
   return useMutationWithToast({
@@ -28,7 +28,7 @@ export function useSetTrialAICredit() {
  * the Start page are read again.
  */
 export function refreshTrialAICreditAfterTurn(qc: QueryClient) {
-  if (!qc.getQueryData<TrialAICredit>(queryKeys.trialAICredit)?.on) return
+  if (!qc.getQueryData<TrialAICredit>(queryKeys.trialAICredit)?.assistant.on) return
   void qc.invalidateQueries({ queryKey: queryKeys.trialAICredit })
   void qc.invalidateQueries({ queryKey: queryKeys.getStarted })
   void qc.invalidateQueries({ queryKey: queryKeys.chat.models })

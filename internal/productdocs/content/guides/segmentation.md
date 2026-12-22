@@ -3,7 +3,7 @@ title: "Segmentation profiles"
 summary: "Choose where files are split into segments: a segmentation profile per project and template, with break and no-break rules, abbreviation lists, a live preview, and SRX import and export."
 order: 87
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-11
+updated_at: 2026-12-22
 sources:
   - web/src/pages/segmentation/**
   - web/src/pages/file-configurations/**
@@ -60,9 +60,9 @@ after the field opens the selected profile's page in a new tab.
   made from it starts with the profile for its own language.
 - When you change the source language and the profile no longer suits it, the
   field moves to the built-in profile for the new language.
-- Below it, under **File import settings**, the same section has one picker per file
-  format. They decide how each format is read, not how it is split: see
-  [File configurations](/docs/guides/filter-profiles).
+- On a template, below it, under **File import settings**, the same section has
+  one picker per file format. They decide how each format is read, not how it
+  is split: see [File configurations](/docs/guides/filter-profiles).
 - A project keeps its profile when someone later changes that profile's
   language. Its **Settings** tab then shows the profile marked
   **(not for this language)** until you pick another.

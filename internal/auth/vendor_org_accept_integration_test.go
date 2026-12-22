@@ -207,7 +207,7 @@ func TestVendorOrgAccept_PasswordAccept(t *testing.T) {
 	inv := seedVendorOrgInvite(t, q, client.ID, owner.ID, "fresh@vendor.test", "Vendor Co")
 
 	status, body := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-		"token": inv.Token, "password": "brand-new-pw-1", "name": "Fresh Boss",
+		"token": inv.Token, "password": "Brand-new-pw-1", "name": "Fresh Boss",
 	})
 	if status != http.StatusOK || body["needs_org_selection"] != false {
 		t.Fatalf("accept = %d %v; want a direct landing", status, body)

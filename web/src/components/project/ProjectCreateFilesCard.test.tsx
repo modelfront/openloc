@@ -1,6 +1,9 @@
 // The wizard's Files card pages through the draft's files: the server sends
 // 100 at a time, and scrolling to the end loads the next page. A dropped file
-// whose format has profiles of the org's own asks for its filter profile.
+// whose format has more than one configuration asks for its configuration,
+// starting from the draft's stored choice (what the server uses for a file
+// left alone), and a MadCap Flare file with tracked changes asks what to do
+// with them.
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup, waitFor, act, fireEvent } from '@testing-library/react'
@@ -11,7 +14,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 const mockListFiles = vi.fn()
 const mockListFilterProfiles = vi.fn()
 const mockUploadFile = vi.fn()
+const mockInspectMarkup = vi.fn()
 const mockInspectXMLLimit = vi.fn()
+const mockGetProjectSettings = vi.fn()
 const mockToastError = vi.fn()
 vi.mock('sonner', () => ({ toast: { error: (...a: unknown[]) => mockToastError(...a), success: vi.fn() } }))
 vi.mock('../../api', async (importOriginal) => ({
@@ -19,7 +24,9 @@ vi.mock('../../api', async (importOriginal) => ({
   listFiles: (...a: unknown[]) => mockListFiles(...a),
   listFilterProfiles: (...a: unknown[]) => mockListFilterProfiles(...a),
   uploadFile: (...a: unknown[]) => mockUploadFile(...a),
+  inspectMarkup: (...a: unknown[]) => mockInspectMarkup(...a),
   inspectXMLLimit: (...a: unknown[]) => mockInspectXMLLimit(...a),
+  getProjectSettings: (...a: unknown[]) => mockGetProjectSettings(...a),
 }))
 
 // jsdom has no layout, so the virtualizer would mount no rows: render every
@@ -43,6 +50,9 @@ vi.mock('@/components/ui/virtual-data-table', () => ({
 import { ProjectCreateFilesCard } from './ProjectCreateFilesCard'
 import { makeFilterProfile } from '@/test/fixtures/filter-profile'
 
+// A Flare file names the MadCap namespace; only such a file is sent to be inspected.
+const TOPIC = '<html xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd" />'
+
 const file = (id: number) => ({ id, project_id: 5, name: `file-${id}.txt`, original_name: null, format: 'txt', segment_count: 3 })
 const page = (from: number, count: number, more: boolean) => ({
   data: Array.from({ length: count }, (_, i) => file(from + i)),
@@ -56,14 +66,18 @@ afterEach(() => {
   mockListFiles.mockReset()
   mockListFilterProfiles.mockReset()
   mockUploadFile.mockReset()
+  mockInspectMarkup.mockReset()
   mockInspectXMLLimit.mockReset()
+  mockGetProjectSettings.mockReset()
 })
 
-function renderCard(filterChoices?: FilterProfileChoice[], ensureDraft: () => Promise<number> = async () => 5) {
+/** `stored` is the draft's choice per format, from its template or the org. */
+function renderCard(stored: FilterProfileChoice[] = [], ensureDraft: () => Promise<number> = async () => 5) {
+  mockGetProjectSettings.mockResolvedValue({ project: { filter_profiles: stored } })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
-      <ProjectCreateFilesCard draftId={5} ensureDraft={ensureDraft} analyze={false} onAnalyzeChange={() => {}} filterChoices={filterChoices} />
+      <ProjectCreateFilesCard draftId={5} ensureDraft={ensureDraft} analyze={false} onAnalyzeChange={() => {}} />
     </QueryClientProvider>,
   )
 }
@@ -104,7 +118,23 @@ function drop(files: File[]) {
 }
 
 describe('ProjectCreateFilesCard — filter profiles', () => {
-  it('uploads straight away when the format has only built-ins', async () => {
+  it('uploads straight away when the format has one configuration', async () => {
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue([...builtins, profile(6, 'markdown', 'Default', 'builtin:markdown-default@1')])
+    mockUploadFile.mockResolvedValue({ data: {} })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File(['# Hi'], 'notes.md')])
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(screen.queryByTestId('upload-filter-dialog')).toBeNull()
+    expect(mockUploadFile.mock.calls[0][3].filterProfileId).toBeUndefined()
+  })
+
+  // As on the project page: built-in alternatives, such as Plain text
+  // strings, are a choice too.
+  it('asks when the format has only built-ins, more than one', async () => {
+    const user = userEvent.setup()
     mockListFiles.mockResolvedValue(page(1, 0, false))
     mockListFilterProfiles.mockResolvedValue(builtins)
     mockUploadFile.mockResolvedValue({ data: {} })
@@ -112,12 +142,16 @@ describe('ProjectCreateFilesCard — filter profiles', () => {
     await profilesLoaded()
 
     drop([new File(['{}'], 'strings.json')])
+    const picker = await screen.findByTestId('upload-filter-strings.json')
+    await waitFor(() => expect(picker).toHaveTextContent('Default'))
+    await user.click(picker)
+    await user.click(screen.getByTestId('upload-filter-strings.json-option-2'))
+    await user.click(screen.getByTestId('upload-filter-confirm'))
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
-    expect(screen.queryByTestId('upload-filter-dialog')).toBeNull()
-    expect(mockUploadFile.mock.calls[0][3].filterProfileId).toBeUndefined()
+    expect(mockUploadFile.mock.calls[0][3]).toMatchObject({ filterProfileId: 2 })
   })
 
-  it('asks when the org has its own profile, starting from the form\'s pick, and sends a changed one', async () => {
+  it("asks when the org has its own profile, starting from the draft's stored choice, and sends a changed one", async () => {
     const user = userEvent.setup()
     mockListFiles.mockResolvedValue(page(1, 0, false))
     mockListFilterProfiles.mockResolvedValue([...builtins, profile(70, 'json_i18n', 'App strings')])
@@ -136,6 +170,96 @@ describe('ProjectCreateFilesCard — filter profiles', () => {
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
     expect(mockUploadFile.mock.calls[0][0]).toBe(5)
     expect(mockUploadFile.mock.calls[0][3]).toMatchObject({ filterProfileId: 70 })
+  })
+
+  // An .htm file may be a MadCap Flare topic: the org's own Flare
+  // configuration is a pick for it even with no HTML configuration of its own.
+  it('asks for a Flare topic when the org has its own Flare configuration', async () => {
+    const user = userEvent.setup()
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue([
+      profile(4, 'html', 'Default', 'builtin:html-default@1'),
+      profile(5, 'flare', 'Default', 'builtin:flare-default@1'),
+      profile(90, 'flare', 'Topics only'),
+    ])
+    mockUploadFile.mockResolvedValue({ data: {} })
+    renderCard()
+    await profilesLoaded()
+
+    mockInspectMarkup.mockResolvedValue({ format: 'flare', tracked_changes: false })
+    drop([new File([TOPIC], 'Install.htm')])
+    const picker = await screen.findByTestId('upload-filter-Install.htm')
+    await waitFor(() => expect(picker).toHaveAccessibleName('MadCap Flare file configuration of Install.htm'))
+    await user.click(picker)
+    await user.click(screen.getByTestId('upload-filter-Install.htm-option-90'))
+    await user.click(screen.getByTestId('upload-filter-confirm'))
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(mockUploadFile.mock.calls[0][3]).toMatchObject({ filterProfileId: 90 })
+  })
+
+  // The server says what an .htm file is: a web page is not asked about the
+  // org's Flare configurations.
+  it("uploads a web page straight away when only Flare has configurations of the org's own", async () => {
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue([profile(4, 'html', 'Default', 'builtin:html-default@1'), profile(90, 'flare', 'Topics only')])
+    mockInspectMarkup.mockResolvedValue({ format: 'html', tracked_changes: false })
+    mockUploadFile.mockResolvedValue({ data: {} })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File(['<html />'], 'Hours.htm')])
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(screen.queryByTestId('upload-filter-dialog')).toBeNull()
+    // A page that never names MadCap is not sent to be inspected.
+    expect(mockInspectMarkup).not.toHaveBeenCalled()
+  })
+
+  it("asks what to do with a Flare file's tracked changes, and sends the answer", async () => {
+    const user = userEvent.setup()
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    mockInspectMarkup.mockResolvedValue({ format: 'flare', tracked_changes: true })
+    mockUploadFile.mockResolvedValue({ data: {} })
+    renderCard()
+    await profilesLoaded()
+
+    const pump = new File([TOPIC], 'Pump.htm')
+    const warning = new File([TOPIC], 'Warning.flsnp')
+    drop([pump, warning])
+    await screen.findByTestId('upload-tracked-changes')
+    expect(mockUploadFile).not.toHaveBeenCalled()
+    expect(screen.getByTestId('upload-filter-confirm')).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByTestId('upload-tracked-changes-Pump.htm-accept'))
+    expect(screen.getByTestId('upload-filter-confirm')).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByTestId('upload-tracked-changes-Warning.flsnp-skip'))
+    await user.click(screen.getByTestId('upload-filter-confirm'))
+
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
+    expect(mockUploadFile.mock.calls[0][1]).toBe(pump)
+    expect(mockUploadFile.mock.calls[0][3]).toMatchObject({ acceptTrackedChanges: true })
+  })
+
+  // A file the server could not read opens the dialog, which waits for a
+  // retry: the file never uploads without being checked.
+  it('asks for a Flare file the server could not read, and uploads it after a retry', async () => {
+    const user = userEvent.setup()
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    let down = true
+    mockInspectMarkup.mockImplementation(() => (down ? Promise.reject(new Error('network down')) : Promise.resolve({ format: 'flare', tracked_changes: false })))
+    mockUploadFile.mockResolvedValue({ data: {} })
+    renderCard()
+    await profilesLoaded()
+
+    drop([new File([TOPIC], 'Install.htm')])
+    const retry = await screen.findByRole('button', { name: 'Retry' }, { timeout: 5000 })
+    expect(mockUploadFile).not.toHaveBeenCalled()
+    expect(screen.getByTestId('upload-filter-confirm')).toHaveAttribute('aria-disabled', 'true')
+    down = false
+    await user.click(retry)
+    await waitFor(() => expect(screen.getByTestId('upload-filter-confirm')).not.toHaveAttribute('aria-disabled'))
+    await user.click(screen.getByTestId('upload-filter-confirm'))
+    await waitFor(() => expect(mockUploadFile).toHaveBeenCalledOnce())
   })
 
   // A file dropped before the org's profiles have loaded still asks: the
@@ -180,6 +304,21 @@ describe('ProjectCreateFilesCard — filter profiles', () => {
 
     drop([new File(['{}'], 'strings.json')])
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('offline')))
+    expect(mockUploadFile).not.toHaveBeenCalled()
+  })
+
+  // The dialog would show the Default while the server reads the file with the
+  // draft's own choice: it says what failed instead of guessing.
+  it("says so when the draft's settings cannot be read, and asks and uploads nothing", async () => {
+    mockListFiles.mockResolvedValue(page(1, 0, false))
+    mockListFilterProfiles.mockResolvedValue(builtins)
+    renderCard()
+    mockGetProjectSettings.mockRejectedValue(new Error('settings offline'))
+    await profilesLoaded()
+
+    drop([new File(['{}'], 'strings.json')])
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('settings offline')))
+    expect(screen.queryByTestId('upload-filter-dialog')).toBeNull()
     expect(mockUploadFile).not.toHaveBeenCalled()
   })
 

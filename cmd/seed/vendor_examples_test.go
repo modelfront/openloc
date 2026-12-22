@@ -18,7 +18,6 @@ func TestSeedVendorExamples(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	clientID, _ := seedCoreData(ctx, q)
 	healTenantFields(ctx, pool, clientID)
 

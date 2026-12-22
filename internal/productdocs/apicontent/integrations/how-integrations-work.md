@@ -3,7 +3,7 @@ title: "How integrations work"
 summary: "An integration is a zip file: manifest.json and a WebAssembly module. OpenLoc runs the module in a sandbox and sends its vendor requests for it."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-18
 sources:
   - pkg/extsdk/contract.go
   - pkg/extsdk/cms.go
@@ -105,6 +105,22 @@ read shows **Source reviewed** beside **Verified**
 ([Publish in the Store](/api-docs/integrations/publish-in-the-store#send-the-source-code)). Owners and admins choose which of the two may be
 added, under **Allowed integrations** on the **OpenLoc Integration Store** page. By
 default both are allowed.
+
+## Name, description and logo
+
+OpenLoc shows each field from the first of these that has it:
+
+1. The Store's catalog, while the server is connected to the Store.
+2. The Store's listing signed into the zip when the Store approved it.
+3. The saved value: what an owner or admin entered in the upload dialog or in **Edit
+   details**, which a new version keeps.
+4. The manifest.
+
+From SDK level 3 the manifest's `name` is optional, and so are `description` and `icon`.
+A zip with none of them, no Store listing and no saved name is refused with "This zip does
+not name its integration. Give it a name." Enter one in the upload dialog. A zip that
+sets them keeps working. **Edit details** is for an integration uploaded by hand; one
+from the Store answers `409` with code `store_listed`.
 
 ## SDK level
 

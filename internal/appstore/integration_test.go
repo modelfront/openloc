@@ -64,7 +64,15 @@ type fakeStore struct {
 	// trialsWaiting is every report answer's list; signupFails, when set,
 	// answers every sign-up with that status and no body.
 	trialsWaiting []string
-	signupFails   int
+	// records are the organizations every report's answer says the Store has a
+	// record of; one the server says is deleted leaves it for deletedOrgs,
+	// unless deletedFails.
+	records      []string
+	deletedOrgs  []string
+	deletedFails bool
+	// deletedCalls is how many organizations each such call named.
+	deletedCalls []int
+	signupFails  int
 	// onSignup runs when a sign-up arrives, before the answer.
 	onSignup func()
 	// preinstalled is the heartbeat answer's list; zips serves their keyless
@@ -73,7 +81,11 @@ type fakeStore struct {
 	preinstalled []storeapi.Preinstalled
 	zips         map[string][]byte
 	downloadAuth []string
-	srv          *httptest.Server
+	// terms is the Store Terms the keyless terms path serves (nil: 404);
+	// termsReads counts the reads.
+	terms      *storeapi.Terms
+	termsReads int
+	srv        *httptest.Server
 }
 
 // testPapers are the papers the fake store gives a shared server.
@@ -126,7 +138,7 @@ func newFakeStore(t *testing.T) *fakeStore {
 			}
 			resp := storeapi.HeartbeatResponse{Plan: f.plan, Key: "key-2",
 				KeyExpiresAt: time.Now().Add(storeapi.KeyLifetime), Access: f.access, Organizations: f.orgs, Preinstalled: f.preinstalled, Shared: !f.notShared,
-				TrialsWaiting: f.trialsWaiting}
+				TrialsWaiting: f.trialsWaiting, OrganizationRecords: f.records}
 			if resp.Shared {
 				resp.Papers = f.papers
 			}
@@ -143,6 +155,17 @@ func newFakeStore(t *testing.T) *fakeStore {
 				_ = json.NewEncoder(w).Encode(storeapi.Error{Code: f.disconnectCode, Message: "refused"})
 				return
 			}
+			w.WriteHeader(http.StatusNoContent)
+		case storeapi.PathOrganizationsDeleted:
+			var req storeapi.OrganizationsDeletedRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			f.deletedCalls = append(f.deletedCalls, len(req.Organizations))
+			if f.deletedFails {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			f.deletedOrgs = append(f.deletedOrgs, req.Organizations...)
+			f.records = slices.DeleteFunc(slices.Clone(f.records), func(id string) bool { return slices.Contains(req.Organizations, id) })
 			w.WriteHeader(http.StatusNoContent)
 		case storeapi.PathSignup:
 			var req storeapi.SignupRequest
@@ -165,6 +188,13 @@ func newFakeStore(t *testing.T) *fakeStore {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(storeapi.OrganizationAccess{ID: req.Organization, Plan: storeapi.PlanOwnContent, Access: f.signupAccess})
+		case storeapi.PathTerms:
+			f.termsReads++
+			if f.terms == nil {
+				w.WriteHeader(404)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(f.terms)
 		default:
 			for _, p := range f.preinstalled {
 				if r.URL.Path == storeapi.PreinstalledDownloadPath(p.ID, p.Version) {
@@ -323,6 +353,11 @@ func TestIntegrationAppStore_ConnectReportDisconnect(t *testing.T) {
 	u, _ := url.Parse(start.Data.RedirectURL)
 	if u.Path != storeapi.PathConnect || u.Query().Get("redirect_uri") != baseURL+appstore.CallbackPath || u.Query().Get("state") == "" {
 		t.Fatalf("redirect = %s", u)
+	}
+	// The Store connects only a Store account with the same email as the
+	// OpenLoc login that pressed Connect.
+	if got := u.Query().Get(storeapi.QueryEmail); got != owner.Email {
+		t.Fatalf("email = %q, want the caller's login %q", got, owner.Email)
 	}
 	store.challenge = u.Query().Get("code_challenge")
 	var pending *http.Cookie

@@ -22,7 +22,6 @@ func TestHealWordsegDemo_SeedsOnceAndShowsWholeWordTerms(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	tenantID, userID := seedCoreData(ctx, q)
 	healWordsegDemo(ctx, q, pool, tenantID, userID)
 	healWordsegDemo(ctx, q, pool, tenantID, userID)

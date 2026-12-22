@@ -117,6 +117,9 @@ func (h *Handler) HandleSetupProvider(w http.ResponseWriter, r *http.Request) {
 		Provider     string `json:"provider"`
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
+		// AcceptStoreTerms is the owner's tick on the Store Terms, for the
+		// organization. Required.
+		AcceptStoreTerms bool `json:"accept_store_terms"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "invalid request body")
@@ -130,6 +133,9 @@ func (h *Handler) HandleSetupProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	case !known:
 		httputil.BadRequest(w, "provider must be google or microsoft")
+		return
+	case !req.AcceptStoreTerms:
+		refuseStoreTerms(w)
 		return
 	}
 	preset := h.oauth.FromEnv(req.Provider)
@@ -192,6 +198,8 @@ func (h *Handler) finishSetupOAuth(w http.ResponseWriter, r *http.Request, provi
 	}
 	_, owner, err := SetUpFirstOrg(r.Context(), h.pool, NewOrg{
 		OrgName: st.OrgName, OwnerName: user.Name, Email: user.Email, ProviderVerified: true,
+		// Only a setup with the tick gets a cookie (HandleSetupProvider).
+		AcceptStoreTerms: true, StoreTermsVersion: h.storeTermsVersion(r.Context()),
 	})
 	if errors.Is(err, ErrSetupDone) {
 		h.setCookie(w, r, setupCookie, "", -1)

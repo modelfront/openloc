@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	"openloc/internal/file"
+	"openloc/internal/filterprofile"
+	"openloc/internal/parser"
 	"openloc/internal/testutil"
 )
 
@@ -39,6 +42,41 @@ func TestIntegrationMCPReadUploadedFile(t *testing.T) {
 		if out.Filename != "style-guide.txt" || out.Format != "txt" ||
 			!strings.Contains(out.Text, "Use the formal you.") || !strings.Contains(out.Text, "Keep product names in English.") {
 			t.Fatalf("result: %+v", out)
+		}
+	})
+
+	t.Run("reads a file by the ending its organization's configuration names", func(t *testing.T) {
+		arb := []byte(`{"title": "Welcome back"}`)
+		var out uploadTextOut
+		if isErr, _ := read(stage("app_en.arb", arb), &out); !isErr {
+			t.Fatalf("an .arb with no configuration was read: %+v", out)
+		}
+		if _, err := filterprofile.NewService(f.q, f.pool).Create(context.Background(), f.tenantA.ID, 0, filterprofile.Input{
+			Name: "ARB", Format: "json_i18n", Options: &filterprofile.Options{}, Extensions: &[]string{".arb"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if isErr, text := read(stage("app_en.arb", arb), &out); isErr {
+			t.Fatalf("read_uploaded_file: %s", text)
+		}
+		if out.Format != "json_i18n" || !strings.Contains(out.Text, "Welcome back") {
+			t.Fatalf("result: %+v, want the JSON strings", out)
+		}
+	})
+
+	t.Run("reads a regex text file by its configuration's rules", func(t *testing.T) {
+		if _, err := filterprofile.NewService(f.q, f.pool).Create(context.Background(), f.tenantA.ID, 0, filterprofile.Input{
+			Name: "Game strings", Format: filterprofile.FormatRegex, Extensions: &[]string{".lng"},
+			Options: &filterprofile.Options{Regex: &parser.RegexOptions{Rules: []parser.RegexRule{{Pattern: `^\w+\t(?P<source>[^\t\n]*)\t(?P<target>[^\t\n]*)$`}}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var out uploadTextOut
+		if isErr, text := read(stage("game.lng", []byte("# header\nquit\tQuit game\tQuitter\n")), &out); isErr {
+			t.Fatalf("read_uploaded_file: %s", text)
+		}
+		if out.Format != "regex" || out.Text != "Quit game\tQuitter\n" {
+			t.Fatalf("result: %+v, want the matched text and its translation", out)
 		}
 	})
 

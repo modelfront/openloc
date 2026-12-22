@@ -1,5 +1,5 @@
 // Package getstarted serves the Start page (/start): the
-// steps a new organization takes before its first project, which of them the
+// steps a new organization takes to its first project, which of them the
 // caller may see and do, and how far the organization got. A step ticks
 // itself from real data; clicks are remembered: a skipped step per
 // organization, a skipped Connect MCP and a guide put away per person.
@@ -8,22 +8,33 @@ package getstarted
 import (
 	"context"
 	"net/http"
+	"slices"
 
+	"openloc/internal/ai"
+	"openloc/internal/aisetup"
 	"openloc/internal/appstore"
 	"openloc/internal/auth"
+	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/trialcredit"
+	"openloc/pkg/storeapi"
 )
 
 // Steps, in the order the card shows them.
 const (
+	StepStore        = "store"
 	StepAI           = "ai"
 	StepMCP          = "mcp"
-	StepStore        = "store"
+	StepProject      = "project"
+	StepInvite       = "invite"
 	StepIntegrations = "integrations"
 )
+
+// SkipTranslation is the skip of the AI step's key for translation. The
+// assistant's key has none: the trial AI credit is its other way.
+const SkipTranslation = "translation"
 
 const (
 	StateTodo    = "todo"
@@ -44,6 +55,8 @@ const (
 // Store is this server's Store connection (appstore.Service).
 type Store interface {
 	Status(ctx context.Context) (appstore.Status, error)
+	// HostedPapers: the papers of a server the Store shares.
+	HostedPapers(ctx context.Context) (papers []storeapi.Paper, shared bool, err error)
 }
 
 // Step is one step of the card. Detail says how a done step was done: the
@@ -59,17 +72,54 @@ type Response struct {
 	Audience string `json:"audience"`
 	Hidden   bool   `json:"hidden"`
 	Steps    []Step `json:"steps"`
+	// ViewOnly: the caller looks at these steps and does none of them: an owner
+	// or admin looking at a project manager's, or an operator viewing the
+	// organization.
+	ViewOnly bool `json:"view_only,omitempty"`
 	// MCPConnected: the person has a live connection on MCP settings.
 	MCPConnected bool `json:"mcp_connected"`
-	// AssistantReady: the organization's assistant has a key, or runs on
-	// the trial AI credit.
+	// AssistantReady: the organization's assistant has a key that its vendor
+	// does not refuse, or can run on the trial AI credit.
 	AssistantReady bool `json:"assistant_ready"`
+	// AssistantKeyRejected: the vendor refuses the key the assistant would use,
+	// and no other vendor's key works.
+	AssistantKeyRejected bool `json:"assistant_key_rejected,omitempty"`
+	// TranslationReady: AI can translate in projects, on a key of the
+	// organization's own or on the trial AI credit. TranslationProvider is the
+	// key's vendor, also of a key that cannot run: one the vendor rejected
+	// (TranslationKeyRejected), or an Azure key whose connection lists no
+	// deployment.
+	TranslationReady       bool   `json:"translation_ready"`
+	TranslationProvider    string `json:"translation_provider,omitempty"`
+	TranslationKeyRejected bool   `json:"translation_key_rejected,omitempty"`
+	// TranslationSkipped: an owner or admin skipped the key for translation.
+	TranslationSkipped bool `json:"translation_skipped,omitempty"`
+	// TranslationOnCredit: projects still translate on the trial AI credit,
+	// although the organization has that key.
+	TranslationOnCredit bool `json:"translation_on_credit,omitempty"`
 	// TrialAICredit: the trial AI credit is offered to this organization,
-	// with a limit of TrialAICreditCents.
-	TrialAICredit      bool  `json:"trial_ai_credit"`
-	TrialAICreditCents int64 `json:"trial_ai_credit_cents,omitempty"`
-	// TrialAICreditOn: the credit is offered and turned on.
-	TrialAICreditOn bool `json:"trial_ai_credit_on,omitempty"`
+	// its assistant budget with a limit of TrialAICreditCents, its AI
+	// translation budget with TrialAICreditTranslationCents; a budget with
+	// no limit is not offered.
+	TrialAICredit                 bool  `json:"trial_ai_credit"`
+	TrialAICreditCents            int64 `json:"trial_ai_credit_cents,omitempty"`
+	TrialAICreditTranslationCents int64 `json:"trial_ai_credit_translation_cents,omitempty"`
+	// TrialAICreditAssistantOn and TrialAICreditTranslationOn: the credit is
+	// offered, and the budget of the assistant, or of AI translation, is on.
+	TrialAICreditAssistantOn   bool `json:"trial_ai_credit_assistant_on,omitempty"`
+	TrialAICreditTranslationOn bool `json:"trial_ai_credit_translation_on,omitempty"`
+	// TrialAICreditAssistantSpentCents and TrialAICreditTranslationSpentCents:
+	// what each budget spent, rounded up.
+	TrialAICreditAssistantSpentCents   int64 `json:"trial_ai_credit_assistant_spent_cents,omitempty"`
+	TrialAICreditTranslationSpentCents int64 `json:"trial_ai_credit_translation_spent_cents,omitempty"`
+	// TrialAICreditTranslationUsedUp: translation's budget is on and its limit
+	// is spent, so the credit translates nothing.
+	TrialAICreditTranslationUsedUp bool `json:"trial_ai_credit_translation_used_up,omitempty"`
+	// TrialAICreditArea is where the credit's model runs: "eu", "us" or empty.
+	TrialAICreditArea string `json:"trial_ai_credit_area,omitempty"`
+	// TrialAICreditPrivacyURL is the hosted privacy notice the Store gives
+	// the server, linked beside the credit.
+	TrialAICreditPrivacyURL string `json:"trial_ai_credit_privacy_url,omitempty"`
 	// HasProject: the organization has a project that is not a draft.
 	HasProject bool `json:"has_project"`
 }
@@ -83,6 +133,8 @@ type Handler struct {
 	credit *trialcredit.Service
 	// instanceAdmin tells the person who may connect this server to the Store.
 	instanceAdmin func(ctx context.Context, email string, claims *auth.Claims) bool
+	setup         AISetup
+	pool          database.TxBeginner
 }
 
 // NewHandler returns a Handler. store may be nil: the server has no Store,
@@ -91,9 +143,29 @@ func NewHandler(q db.Querier, store Store, credit *trialcredit.Service, instance
 	return &Handler{q: q, store: store, credit: credit, instanceAdmin: instanceAdmin}
 }
 
-// HandleGet is GET /api/get-started.
+// WithFirstProject serves the first project's prompt: setup prepares the AI
+// translation it uses.
+func (h *Handler) WithFirstProject(setup AISetup, pool database.TxBeginner) *Handler {
+	h.setup, h.pool = setup, pool
+	return h
+}
+
+// HandleGet is GET /api/get-started. With ?as=manager an owner or admin gets
+// the steps a new project manager of the organization sees, to look at.
 func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
-	h.answer(w, r)
+	switch r.URL.Query().Get("as") {
+	case "":
+		h.answer(w, r)
+	case AudienceManager:
+		claims, _ := auth.ClaimsFromContext(r.Context())
+		if audience(claims) != AudienceAdmin {
+			httputil.Error(w, http.StatusForbidden, "Only an owner or admin sees another role's steps.")
+			return
+		}
+		h.answerAs(w, r, AudienceManager)
+	default:
+		httputil.BadRequest(w, "as must be 'manager'")
+	}
 }
 
 type skipRequest struct {
@@ -101,8 +173,9 @@ type skipRequest struct {
 }
 
 // HandleSkip is POST /api/get-started/skip, owner/admin: "Skip for now" on
-// the Store step, "Nothing to install" on the integrations step. The
-// Store step only for whom the card shows it.
+// the Store, first project and invite steps and on the key for translation in
+// Set up AI, "Nothing to install" on the integrations step.
+// The Store step only for whom the card shows it.
 func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 	if !h.mayWrite(w, r) {
 		return
@@ -112,8 +185,9 @@ func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
+	claims, _ := auth.ClaimsFromContext(r.Context())
 	switch req.Step {
-	case StepIntegrations:
+	case StepIntegrations, StepInvite, StepProject, SkipTranslation:
 	case StepStore:
 		show, _, err := h.storeStep(r)
 		if err != nil {
@@ -126,10 +200,9 @@ func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		httputil.BadRequest(w, "step must be 'store' or 'integrations'")
+		httputil.BadRequest(w, "step must be 'store', 'integrations', 'invite', 'project' or 'translation'")
 		return
 	}
-	claims, _ := auth.ClaimsFromContext(r.Context())
 	if err := h.q.SkipGetStartedStep(r.Context(), db.SkipGetStartedStepParams{TenantID: claims.TenantID, Step: req.Step}); err != nil {
 		logging.Error(r.Context(), err, "Start: skip a step", "get-started-skip-failed")
 		httputil.ServerError(w, "save", "the step")
@@ -139,8 +212,7 @@ func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSkipMCP is POST /api/get-started/mcp-skip: the person's "Skip for now"
-// on Connect MCP, an optional step of an owner's or admin's and a project
-// manager's only one.
+// on Connect MCP, an optional step.
 func (h *Handler) HandleSkipMCP(w http.ResponseWriter, r *http.Request) {
 	if !h.mayWrite(w, r) {
 		return
@@ -178,19 +250,28 @@ func (h *Handler) HandleHidden(w http.ResponseWriter, r *http.Request) {
 	h.answer(w, r)
 }
 
-// mayWrite refuses a write from whom the card is not shown: the demo and an
-// operator viewing the organization.
+// mayWrite refuses a write from whom the card is not shown, as in the demo,
+// and from an operator, who only looks at it.
 func (h *Handler) mayWrite(w http.ResponseWriter, r *http.Request) bool {
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if audience(claims) == AudienceNone {
 		httputil.Error(w, http.StatusForbidden, "Start is not shown here.")
 		return false
 	}
+	if claims.Impersonated {
+		httputil.Error(w, http.StatusForbidden, "Only the organization's own people do the steps of Start.")
+		return false
+	}
 	return true
 }
 
 func (h *Handler) answer(w http.ResponseWriter, r *http.Request) {
-	resp, err := h.status(r)
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	h.answerAs(w, r, audience(claims))
+}
+
+func (h *Handler) answerAs(w http.ResponseWriter, r *http.Request, as string) {
+	resp, err := h.status(r, as)
 	if err != nil {
 		logging.Error(r.Context(), err, "Start: load", "get-started-load-failed")
 		httputil.ServerError(w, "load", "the steps of the Start page")
@@ -199,17 +280,24 @@ func (h *Handler) answer(w http.ResponseWriter, r *http.Request) {
 	httputil.Data(w, resp)
 }
 
-// status builds the card for the caller.
-func (h *Handler) status(r *http.Request) (Response, error) {
+// status builds the card of an audience: the caller's own, or the one an
+// owner or admin looks at.
+func (h *Handler) status(r *http.Request, as string) (Response, error) {
 	ctx := r.Context()
 	claims, _ := auth.ClaimsFromContext(ctx)
-	resp := Response{Audience: audience(claims), Steps: []Step{}}
-	if resp.Audience == AudienceNone {
+	resp := Response{Audience: as, Steps: []Step{}}
+	if as == AudienceNone {
 		return resp, nil
 	}
-	f, err := h.q.GetStartedFacts(ctx, db.GetStartedFactsParams{TenantID: claims.TenantID, UserID: claims.UserID})
+	f, err := h.q.GetStartedFacts(ctx, db.GetStartedFactsParams{TenantID: claims.TenantID, UserID: claims.UserID, LlmProviders: ai.LLMProviders})
 	if err != nil {
 		return resp, err
+	}
+	preview := as != audience(claims)
+	resp.ViewOnly = preview || claims.Impersonated
+	if preview {
+		// The caller's own clicks and connection are not the project manager's.
+		f.Hidden, f.McpConnected, f.McpSkipped = false, false, false
 	}
 	credit, err := h.credit.Status(ctx, claims.TenantID)
 	if err != nil {
@@ -218,25 +306,44 @@ func (h *Handler) status(r *http.Request) (Response, error) {
 	resp.Hidden, resp.MCPConnected, resp.HasProject = f.Hidden, f.McpConnected, f.HasProject
 	resp.TrialAICredit = credit.Offered
 	if credit.Offered {
-		resp.TrialAICreditCents, resp.TrialAICreditOn = credit.LimitCents, credit.On
+		resp.TrialAICreditCents, resp.TrialAICreditTranslationCents = offeredLimit(credit.Assistant), offeredLimit(credit.Translation)
+		resp.TrialAICreditAssistantOn, resp.TrialAICreditTranslationOn = credit.Assistant.On, credit.Translation.On
+		resp.TrialAICreditAssistantSpentCents, resp.TrialAICreditTranslationSpentCents = credit.Assistant.SpentCents, credit.Translation.SpentCents
+		resp.TrialAICreditTranslationUsedUp = credit.Translation.UsedUp()
+		resp.TrialAICreditArea = credit.Area
+		resp.TrialAICreditPrivacyURL = h.privacyURL(ctx)
 	}
-	ai := Step{ID: StepAI, State: StateTodo}
+	translation, err := aisetup.Translation(ctx, h.q, credit, claims.TenantID)
+	if err != nil {
+		return resp, err
+	}
+	resp.TranslationReady, resp.TranslationProvider, resp.TranslationKeyRejected = translation.Ready, translation.Provider, translation.KeyRejected
+	resp.TranslationOnCredit, resp.TranslationSkipped = translation.OnCredit, f.TranslationSkipped
+	working := f.AssistantProvider != "" && !f.AssistantKeyRejected
+	setAI := Step{ID: StepAI, State: StateTodo}
 	switch {
-	case f.AssistantProvider != "":
-		ai.State, ai.Detail = StateDone, f.AssistantProvider
-	// On counts also once the credit is no longer offered: a trial that ended
-	// does not bring the step back.
-	case credit.On:
-		ai.State, ai.Detail = StateDone, DetailTrialAICredit
+	case working:
+		setAI.State, setAI.Detail = StateDone, f.AssistantProvider
+	// The assistant's budget, on, finishes the step; the translation budget
+	// does not. On counts also once the credit is no longer offered: a trial
+	// that ended does not bring the step back.
+	case credit.Assistant.On:
+		setAI.State, setAI.Detail = StateDone, DetailTrialAICredit
+	// An organization with a project is past its setup: a key that stops
+	// working does not bring its admins back there.
+	case f.AssistantKeyRejected && f.HasProject:
+		setAI.State, setAI.Detail = StateDone, f.AssistantProvider
 	}
-	resp.AssistantReady = f.AssistantProvider != "" || credit.Active()
+	resp.AssistantReady, resp.AssistantKeyRejected = working || credit.Assistant.Active(), f.AssistantKeyRejected
 
+	mcp := Step{ID: StepMCP, State: doneOrSkipped(f.McpConnected, f.McpSkipped)}
+	project := Step{ID: StepProject, State: doneOrSkipped(f.HasProject, false)}
 	if resp.Audience == AudienceManager {
-		resp.Steps = []Step{{ID: StepMCP, State: doneOrSkipped(f.McpConnected, f.McpSkipped)}}
+		resp.Steps = []Step{mcp, project}
 		return resp, nil
 	}
-	mcp := Step{ID: StepMCP, State: doneOrSkipped(f.McpConnected, f.McpSkipped)}
-	resp.Steps = append(resp.Steps, ai, mcp)
+	// The owners' and admins' skip: a project manager's guide still asks for one.
+	project.State = doneOrSkipped(f.HasProject, f.ProjectSkipped)
 	showStore, connected, err := h.storeStep(r)
 	if err != nil {
 		return resp, err
@@ -244,13 +351,35 @@ func (h *Handler) status(r *http.Request) (Response, error) {
 	if showStore {
 		resp.Steps = append(resp.Steps, Step{ID: StepStore, State: doneOrSkipped(connected, f.StoreSkipped)})
 	}
-	resp.Steps = append(resp.Steps, Step{ID: StepIntegrations, State: doneOrSkipped(f.IntegrationsAdded, f.IntegrationsSkipped)})
+	steps := append(resp.Steps, setAI, mcp, project,
+		Step{ID: StepInvite, State: doneOrSkipped(f.TeamInvited, f.InviteSkipped)},
+		Step{ID: StepIntegrations, State: doneOrSkipped(f.IntegrationsAdded, f.IntegrationsSkipped)})
 	// Connect MCP is optional: alone it does not keep an organization that
 	// already works in its setup, nor bring an admin who joins it back there.
-	if f.HasProject && onlyLeft(resp.Steps, StepMCP) {
-		resp.Steps[1].State = StateSkipped
+	if f.HasProject && onlyLeft(steps, StepMCP) {
+		steps[slices.IndexFunc(steps, func(s Step) bool { return s.ID == StepMCP })].State = StateSkipped
 	}
+	resp.Steps = steps
 	return resp, nil
+}
+
+// privacyURL is the hosted privacy notice of a server the Store shares;
+// empty without one. Papers it cannot read cost the link, not the page.
+func (h *Handler) privacyURL(ctx context.Context) string {
+	if h.store == nil {
+		return ""
+	}
+	papers, _, err := h.store.HostedPapers(ctx)
+	if err != nil {
+		logging.Warn(ctx, err, "Start: the Store's papers", "get-started-privacy-url-failed")
+		return ""
+	}
+	for _, p := range papers {
+		if p.ID == storeapi.PaperHostedPrivacy {
+			return p.URL
+		}
+	}
+	return ""
 }
 
 // storeStep: the card shows the Store step to the caller, and whether the
@@ -276,11 +405,11 @@ func (h *Handler) storeStep(r *http.Request) (show, connected bool, err error) {
 	return !st.Managed, st.Connected, nil
 }
 
-// audience: owners and admins get every step, project managers only MCP.
-// Nobody else, and nobody in the demo or while an operator
-// views the organization.
+// audience: owners and admins get every step, project managers Connect MCP and
+// the first project: the rest is an owner's or admin's to do.
+// Nobody else, and nobody in the demo.
 func audience(c *auth.Claims) string {
-	if c == nil || c.Demo || c.Impersonated {
+	if c == nil || c.Demo {
 		return AudienceNone
 	}
 	switch c.Role {
@@ -310,4 +439,12 @@ func doneOrSkipped(ok, skipped bool) string {
 		return StateSkipped
 	}
 	return StateTodo
+}
+
+// offeredLimit is a budget's limit while it is offered, else 0.
+func offeredLimit(b trialcredit.Budget) int64 {
+	if !b.Offered {
+		return 0
+	}
+	return b.LimitCents
 }

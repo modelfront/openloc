@@ -3,9 +3,9 @@
 // (pre-translation or AI), every job is completed, and no person worked in
 // it: nobody edited, confirmed, locked, commented on or reopened anything,
 // and its history holds only what starting it, the machine run, the
-// analysis an upload asked for, a download of the original and an export of
-// the finished file write, and no content connector delivery of it waits or
-// failed. A re-run, a person's job completion and an export of a bilingual
+// analysis an upload asked for, a download of the original, a download of the
+// translated MadCap Flare project and an export of the finished file write,
+// and no content connector delivery of it waits or failed. A re-run, a person's job completion and an export of a bilingual
 // or review file are a person's work. Such a project is deleted whole, with
 // its files, 30 days after its last change, as a person's delete is. A
 // project with a human step, or with any human work, is never deleted here.
@@ -48,6 +48,7 @@ var machineEvents = []string{
 	projectevents.TypeStepAutoCompleted,
 	projectevents.TypeAutoCompleted,
 	projectevents.TypeFileDownloaded,
+	projectevents.TypeFlareDownloaded,
 }
 
 // NewSweepTask is the daily sweep task.

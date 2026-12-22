@@ -1,5 +1,5 @@
-// The sign-up tick for the Store Terms reaches the server as
-// accept_store_terms (internal/auth signup.go).
+// The sign-up tick reaches the server as accept_papers on a shared server,
+// else as accept_store_terms (internal/auth signup.go).
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockRequest = vi.fn()
@@ -20,12 +20,17 @@ beforeEach(() => {
 
 describe('createOrg', () => {
   it('sends the tick: the id and version of each paper shown', async () => {
-    await createOrg(undefined, TEST_PAPERS.slice(0, 2))
+    await createOrg(undefined, { papers: TEST_PAPERS.slice(0, 2) })
     expect(mockRequest).toHaveBeenCalledWith('/auth/orgs', { method: 'POST',
       body: '{"accept_papers":[{"id":"store-terms","version":"2026-11-27"},{"id":"hosted-terms","version":"2026-12-11"}]}' })
   })
 
-  it('without the tick, sends no accept_papers', async () => {
+  it('sends the Store Terms tick where no papers are listed', async () => {
+    await createOrg('Acme', { acceptStoreTerms: true })
+    expect(mockRequest).toHaveBeenCalledWith('/auth/orgs', { method: 'POST', body: '{"name":"Acme","accept_store_terms":true}' })
+  })
+
+  it('without a tick, sends neither', async () => {
     await createOrg('Acme')
     expect(mockRequest).toHaveBeenCalledWith('/auth/orgs', { method: 'POST', body: '{"name":"Acme"}' })
   })

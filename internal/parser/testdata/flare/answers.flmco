@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MicroContentSet
+  Comment="Short answers." xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd"
+  MadCap:isSortedByPhrase="True">
+  <MicroContent
+    id="paper-jam">
+    <MicroContentPhrase>Paper jam</MicroContentPhrase>
+    <MicroContentResponse>
+      <xhtml:html xmlns:xhtml="http://www.w3.org/1999/xhtml">
+        <xhtml:body>
+          <xhtml:p>Open the back door and pull the paper out slowly.</xhtml:p>
+          <MadCap:snippetBlock src="../Resources/Snippets/Warning.flsnp" />
+        </xhtml:body>
+      </xhtml:html>
+    </MicroContentResponse>
+  </MicroContent>
+</MicroContentSet>

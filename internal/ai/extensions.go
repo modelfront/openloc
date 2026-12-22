@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
@@ -59,13 +60,22 @@ type extensionInfo struct {
 	Tier string `json:"tier"`
 	// Stopped is why an integration from the Store does not run now; empty
 	// while it runs (extension.Response.Stopped).
-	Stopped string `json:"stopped,omitempty"`
+	Stopped     string `json:"stopped,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Editable: an owner or admin may change its name, description and
+	// logo here, as for one uploaded by hand.
+	Editable bool `json:"editable"`
+	// UpdatedAt changes when its details or version do; the page puts it in
+	// the logo's address, so a new logo shows at once.
+	UpdatedAt string `json:"updated_at"`
 }
 
 func extensionInfoOf(inst extension.Installed) *extensionInfo {
 	return &extensionInfo{
 		ID: inst.Row.ExtID, Version: inst.Row.Version, Capabilities: inst.Manifest.Capabilities,
 		Settings: inst.Manifest.Settings, AllowedHosts: inst.Manifest.AllowedHosts, Tier: inst.Row.Tier,
+		Description: inst.Row.Description, Editable: inst.Editable(),
+		UpdatedAt: inst.Row.UpdatedAt.Time.Format(time.RFC3339),
 	}
 }
 
@@ -116,11 +126,11 @@ func (h *Handler) requireProvider(w http.ResponseWriter, r *http.Request, provid
 	return true
 }
 
-// displayName is the vendor name users see; for an extension, its manifest
-// name.
+// displayName is the vendor name users see; for an extension, its name
+// (extension.Details).
 func (h *Handler) displayName(r *http.Request, provider string) string {
 	if inst, ok, _ := h.installedExtension(r, provider); ok {
-		return inst.Manifest.Name
+		return inst.Name()
 	}
 	return DisplayName(provider)
 }

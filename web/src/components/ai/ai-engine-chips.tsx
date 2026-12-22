@@ -10,7 +10,7 @@ import {
   EngineDisabledChip, EngineNoKeyChip, RouterEngineNoKeyChip, RouterEngineOffChip,
 } from '@/components/ui/chip-presets'
 import { extensionMode, flagsToMode, MODE_LABELS } from './output-mode'
-import { vendorLabel } from './vendor-catalog'
+import { TRIAL_CREDIT_PROVIDER, vendorLabel } from './vendor-catalog'
 import { ProviderModelChip } from './ProviderModelChip'
 import type { UnusableReason } from '../../api'
 
@@ -76,7 +76,8 @@ export function aiEngineChips(
       const vendor = r.token_id != null ? vendorByToken.get(r.token_id) : undefined
       // An organization's own language model shows its manifest name.
       const name = vendor?.extension ? vendorLabel(vendor) : undefined
-      chip = p ? { provider: vendor?.provider, name, model: r.model, mode: MODE_LABELS[flagsToMode(p)] } : null
+      const runsOn = r.trial_credit ? { provider: TRIAL_CREDIT_PROVIDER, model: null } : { provider: vendor?.provider, name, model: r.model }
+      chip = p ? { ...runsOn, mode: MODE_LABELS[flagsToMode(p)] } : null
     }
     if (!chip) continue
     const key = `${chip.provider ?? ''}|${chip.model ?? ''}|${chip.mode}`

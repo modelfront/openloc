@@ -19,7 +19,8 @@ const maxMatchesInResponse = 10
 // Concordance + per-job TM matches.
 
 // HandleConcordanceSearch searches all TMs assigned to a project (or template) for substring matches,
-// or, with whole_word=true, for the query as a word of its own.
+// or, with whole_word=true, for the query as a word of its own. scope (source | target | both, default
+// both) names the side searched, in the TMs and the term bases.
 // Accepts project_id (preferred) or template_id (backwards compat).
 // Both resolve to a settings_profile_id and use the unified SettingsConcordanceSearch query.
 func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +36,11 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 	}
 	wholeWord := r.URL.Query().Get("whole_word") == "true"
 	wordPattern := WholeWordPattern(query)
+	inSource, inTarget, err := SearchScope(r.URL.Query().Get("scope"))
+	if err != nil {
+		httputil.BadRequest(w, err.Error())
+		return
+	}
 
 	limit := int32(20)
 	if l := r.URL.Query().Get("limit"); l != "" {
@@ -126,6 +132,8 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 			Query:             &query,
 			WholeWord:         wholeWord,
 			WordPattern:       wordPattern,
+			InSource:          inSource,
+			InTarget:          inTarget,
 			EntryLimit:        limit,
 			ProjectID:         pendingProjectID,
 		})
@@ -147,6 +155,8 @@ func (h *Handler) HandleConcordanceSearch(w http.ResponseWriter, r *http.Request
 			Query:             &query,
 			WholeWord:         wholeWord,
 			WordPattern:       wordPattern,
+			InSource:          inSource,
+			InTarget:          inTarget,
 			EntryLimit:        limit,
 		})
 		termCh <- termResult{data: results, err: err}

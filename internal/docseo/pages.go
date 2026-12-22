@@ -16,9 +16,25 @@ const (
 	endpointsSummary = "Every endpoint, by group. Each page lists who may call it, its fields and errors, and request samples."
 )
 
+// sourceURL is OpenLoc's public source code, which the docs header links in a
+// browser; the plain HTML links it at the end of every page.
+const sourceURL = "https://github.com/modelfront/openloc"
+
 // Page renders the page at path on the site's host. False when no anonymous
 // reader may see a page there.
 func (site *Site) Page(path string) (Page, bool) {
+	p, ok := site.page(path)
+	if !ok {
+		return Page{}, false
+	}
+	var b htmlBuilder
+	b.raw(string(p.Body))
+	b.link("p", sourceURL, "Source code on GitHub")
+	p.Body = b.html()
+	return p, true
+}
+
+func (site *Site) page(path string) (Page, bool) {
 	path = strings.Trim(path, "/")
 	parts := strings.Split(path, "/")
 	switch {

@@ -3,7 +3,7 @@ title: "Manifest"
 summary: "Every field of manifest.json, the rules OpenLoc checks at upload, and the messages it answers with."
 order: 30
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-18
 sources:
   - pkg/extsdk/contract.go
   - pkg/extsdk/cms.go
@@ -25,7 +25,7 @@ not know refuses the upload.
 | Field | Required | Rules |
 |---|---|---|
 | `id` | Yes | 1 to 40 lowercase letters, digits or dashes, starting with a letter or digit. Uploading a zip with an id your organization has replaces that integration. |
-| `name` | Yes | 1 to 80 characters. Shown on **Integrations**. |
+| `name` | From SDK level 3 no; before, yes | 1 to 80 characters when given. Shown on **Integrations** only where the Store has no listing for the integration (see below). A zip uploaded by hand without a name asks the admin for one. |
 | `version` | Yes | 1 to 40 characters, such as `1.2.0`. |
 | `api_version` | Yes | `1`. |
 | `description` | No | At most 500 characters. |
@@ -38,6 +38,10 @@ not know refuses the upload.
 | `mt` | No | `mt_engine` only; see [MT section](#mt-section). |
 | `config` | No | `cms_connector` only; see [Config fields](#config-fields). |
 | `auth` | No | OAuth client credentials; see [OAuth](#oauth). |
+
+The Store's listing names, describes and draws an integration it lists. The manifest's
+`name`, `description` and `icon` show only where there is no listing: a zip uploaded by
+hand, or a server that cannot reach the Store.
 
 Never write `sdk_level` yourself: the build adds it (see
 [SDK level](/api-docs/integrations/how-integrations-work#sdk-level)), and refuses a source
@@ -167,7 +171,8 @@ The upload answers with one of these messages, shown under **Upload zip file**.
 - `manifest.json is not valid: <reason>`: not JSON, or a field OpenLoc does not know.
 - `This integration needs a newer OpenLoc (SDK level <n>; this server has <m>).`
 - `id must be 1-40 lowercase letters, digits or dashes`
-- `name must be 1-80 characters`
+- `name must be 1-80 characters`: a name is required below SDK level 3, and at most 80 characters from level 3.
+- `This zip does not name its integration. Give it a name.`: no name in the manifest or a Store listing; the upload dialog asks for one.
 - `version must be 1-40 characters`
 - `api_version <n> is not supported (this server supports 1)`
 - `capabilities must list at least one of: qe, ape, cms_connector, mt_engine, ai_engine`

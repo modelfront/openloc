@@ -170,7 +170,7 @@ func (s *Service) ListEntries(ctx context.Context, tmID int64, f EntryFilter) (E
 	src := langcode.Normalize(f.SourceLanguage)
 	tgt := langcode.Normalize(f.TargetLanguage)
 	if f.Query != "" {
-		inSource, inTarget, err := searchScope(f.Scope)
+		inSource, inTarget, err := SearchScope(f.Scope)
 		if err != nil {
 			return EntryPage{}, err
 		}

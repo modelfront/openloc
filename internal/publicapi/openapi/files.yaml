@@ -78,10 +78,21 @@ paths:
                   description: |
                     The filter profile this file is read with, from
                     `GET /filter-profiles`; it must be for the file's format.
-                    Left out, the project's profile for the format is used,
-                    else the format's Default. An Excel profile with column
+                    Left out, a file whose ending a profile lists in its
+                    `extensions` is read with that profile, any other file
+                    with the project's for the format (from its template or
+                    the organization's default), else the format's Default. An Excel profile with column
                     rules gives a workbook its layout when `xlsx_layout` is
                     left out.
+                tracked_changes:
+                  type: string
+                  enum: [accept]
+                  description: |
+                    For a MadCap Flare file with tracked changes: `accept`
+                    reads it as if every change were accepted. Deleted text
+                    is left out, inserted text is kept, and the translated
+                    file has no change marks. Without it, such a file is
+                    refused (400).
       responses:
         "201":
           description: The stored file.

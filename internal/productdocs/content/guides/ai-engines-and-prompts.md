@@ -3,7 +3,7 @@ title: "AI"
 summary: "Set up the AI engines that check and post-edit translations, the routers that pick an engine for each target language, and the prompts that tell the model what to send back."
 order: 75
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-21
 sources:
   - web/src/pages/ai/**
   - web/src/pages/LLMCallPage.tsx
@@ -69,7 +69,7 @@ One system prompt can be used by any number of AI engines, so the wording stays 
 
 ## Create an AI engine
 
-You need an engine key for the provider first: on **Integrations**, open the provider's page and add one under **Keys**. Every provider needs its own. The organization's first key for a provider OpenLoc comes with also asks you to [accept the Store Terms](/docs/guides/integrations#accept-the-store-terms), once. Keys on the "<Provider> · Assistant" rows (Claude, OpenAI, Microsoft Azure, Google Gemini, Langdock) serve only the built-in chat and are never offered for an engine.
+You need an engine key for the provider first: on **Integrations**, open the provider's page and add one under **Keys**. Every provider needs its own. Keys on the "<Provider> · Assistant" rows (Claude, OpenAI, Microsoft Azure, Google Gemini, Langdock) serve only the built-in chat and are never offered for an engine.
 
 1. On the **Engines** tab, click **New AI engine**.
 2. Give it a name.
@@ -87,7 +87,7 @@ For **Microsoft Azure**, the **Model** list holds the deployments listed for tha
 
 To change an engine later, click its card. Deleting one asks you to confirm; remove it from every AI router first, or the delete is refused.
 
-When its key is removed, an engine keeps its settings and routes, is marked **No key**, and stops working: a step that reaches it fails with a message that names the engine and tells you to choose a key for it in **AI** → **Engines**. Open the engine and pick a key under **Provider**. A new key for that provider also offers itself to the engines without one — see [Add a provider key](/docs/guides/machine-translation#add-a-provider-key-owner-or-admin).
+When its key is removed, an engine keeps its settings and routes, is marked **No key**, and stops working: a step that reaches it fails with a message that names the engine and tells you to choose a key for it in **AI** → **Engines**. An engine that shows **Trial AI credit** needs no key while the [credit](/docs/guides/ai-assistant#use-the-trial-ai-credit) lasts; pick a key under **Provider** to move it to your own. Open the engine and pick a key under **Provider**. A new key for that provider also offers itself to the engines without one — see [Add a provider key](/docs/guides/machine-translation#add-a-provider-key-owner-or-admin).
 
 An engine whose integration [needs a newer OpenLoc](/docs/guides/integrations#add-an-integration) fails its step, its machine translation preview and its text translation at once, with a message asking your server administrator to upgrade OpenLoc.
 
@@ -104,7 +104,7 @@ Custom providers (machine translation, language models, QE and APE) and connecto
 
 A Store integration also shows **Source reviewed**, beside **Verified**, when the Store's team also read the source code of the listed version and checked that the package is built from it. An added one shows it while its version is the listed one.
 
-The **Allowed integrations** section on the **OpenLoc Integration Store** page, in the account menu, has one checkbox per level and covers every kind. By default both levels are allowed. Owners and admins change it, and each change saves at once. It decides what may be added from then on: integrations already added keep working. An upload at a level that is not allowed is refused, and the message says why.
+The **Allowed integrations** section under **Store settings** in the account menu has one checkbox per level and covers every kind. By default both levels are allowed. Owners and admins change it, and each change saves at once. It decides what may be added from then on: integrations already added keep working. An upload at a level that is not allowed is refused, and the message says why.
 
 An update must be signed with the same developer key as the version you have. Otherwise remove the integration first, then add it again.
 
@@ -113,7 +113,6 @@ An update must be signed with the same developer key as the version you have. Ot
 The list on **Integrations** includes every integration in the Store: content connectors and quality estimation (QE) and post-editing (APE) providers. Owners, admins and project managers see them; owners and admins add them. An integration that sells licenses asks for its license key in its own settings.
 
 - Click **Add** at the end of an integration's row to add it at once. Or click the row to open the integration's page, with its type, trust level, developer and pricing note, and click **Add integration** there. The integration goes through the same checks as an uploaded zip, including **Allowed integrations**, and then reads **Added**. For a QE or APE provider, the same page holds its keys and endpoint, its version and where it sends data.
-- The first time your organization adds anything from the Store, a dialog shows the **OpenLoc Integration Store Terms**. Tick the box and click **Accept and add**. The Terms are asked once for the whole organization.
 - A row that reads **Update available** has a newer version in the Store. Open its page and click **Update**.
 - The trash icon on the page, or at the end of its row in the list, removes the integration.
 

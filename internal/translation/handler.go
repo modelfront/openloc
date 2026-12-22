@@ -13,6 +13,7 @@ import (
 
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/featureuse"
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
 	"openloc/internal/logging"
@@ -363,8 +364,21 @@ func (h *Handler) HandleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.emitUnapproval(r.Context(), id, existing.Status, userID, activeStep(task))
+	if claims != nil {
+		featureuse.CountAs(r.Context(), suggestionFeature(claims.Kind))
+	}
 
 	httputil.JSON(w, http.StatusOK, taskedit.WithReopened(map[string]any{"data": t}, task.Reopened))
+}
+
+// suggestionFeature is the feature a person uses by inserting a suggestion
+// of kind k: the editor reads matches and suggestions on its own, so only an
+// insert is a use.
+func suggestionFeature(k suggestion.Kind) string {
+	if k == suggestion.KindTM {
+		return featureuse.TM
+	}
+	return featureuse.MT
 }
 
 // HandleLock locks and approves one segment. Managers only (route gate). A

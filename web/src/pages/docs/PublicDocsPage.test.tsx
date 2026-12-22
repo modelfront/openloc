@@ -62,6 +62,14 @@ describe('PublicDocsPage', () => {
       expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     }
   })
+
+  it('shows no Store developer banner on the help pages', async () => {
+    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: false, docs_url: '', store_developer_url: 'https://store.example.com/developer' })
+    renderAt(<PublicDocsPage />)
+    await screen.findByTestId('docs-home')
+    await waitFor(() => expect(screen.getByText('Open app').closest('a')).toHaveAttribute('href', 'https://app.example.com/'))
+    expect(screen.queryByTestId('store-developer-banner')).toBeNull()
+  })
 })
 
 describe('DocsLayout', () => {
@@ -79,15 +87,25 @@ describe('DocsLayout', () => {
     expect(await screen.findByTestId('session-banner')).toHaveTextContent('You’re on Acme test.')
   })
 
-  it('shows the release version in the header, linked to the source code', async () => {
-    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: false, docs_url: '', release_version: 'v0.9.0' })
+  it.each([['docs_host'], ['developer_host']])('on the %s, shows the release version in the header, linked to the source code', async host => {
+    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: false, developer_host: false, docs_url: '', [host]: true, release_version: 'v0.9.0' })
     renderAt(<DocsLayout signedIn={false}><DocsPage /></DocsLayout>)
     const link = await screen.findByRole('link', { name: /^v0\.9\.0/ })
     expect(link).toHaveAttribute('href', 'https://github.com/modelfront/openloc')
     expect(link).toHaveAttribute('target', '_blank')
   })
 
+  it('on the app\'s own address, shows no version', async () => {
+    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: false, developer_host: false, docs_url: '', release_version: 'v0.9.0' })
+    renderAt(<DocsLayout signedIn><DocsPage /></DocsLayout>)
+    await screen.findByTestId('docs-home')
+    await waitFor(() => expect(api.getAppConfig).toHaveBeenCalled())
+    expect(screen.getByText('Back to app')).toBeInTheDocument()
+    expect(screen.queryByText('v0.9.0')).toBeNull()
+  })
+
   it('shows no version when the build is not a release', async () => {
+    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com/', docs_host: true, docs_url: '' })
     renderAt(<DocsLayout signedIn={false}><DocsPage /></DocsLayout>)
     await screen.findByTestId('docs-home')
     await waitFor(() => expect(screen.getByText('Open app').closest('a')).toHaveAttribute('href', 'https://app.example.com/'))

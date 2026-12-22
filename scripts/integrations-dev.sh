@@ -16,8 +16,7 @@
 #     signed with a development Store key, marked pre-installed;
 #   - the "mock" MT test integration (internal/extension/testdata/mock),
 #     signed the same way;
-#   - integrations.lock for all of them, and a development copy of the Store
-#     Terms (a store-terms line and store-terms-<version>.json).
+#   - integrations.lock for all of them.
 #
 # The development key lives in the user cache folder (scripts/lib/
 # integrations.sh), never in the repository; the first run creates it. The
@@ -37,7 +36,6 @@ if [ -n "$src" ]; then
 fi
 mock_src=internal/extension/testdata/mock
 key_id=openloc-dev
-terms_version=0.0.0-dev
 
 cache="$(integrations_cache_dir)"
 key="$cache/dev-store.key"
@@ -139,15 +137,9 @@ while read -r id version sha; do
   echo "integrations-dev: $id $version (from $INTEGRATIONS_STORE_URL)" >&2
 done < "$tmp/locked"
 
-# A development copy of the Store Terms (storeapi.Terms).
-terms="store-terms-$terms_version.json"
-printf '{"version":"%s","markdown":"Development copy of the OpenLoc Integration Store Terms. The real text ships with the image."}\n' \
-  "$terms_version" > "$stage/$terms"
-
 {
   echo "# Development lock written by scripts/integrations-dev.sh; never shipped."
   LC_ALL=C sort "$tmp/lock"
-  printf 'store-terms %s %s\n' "$terms_version" "$(integrations_sha256 "$stage/$terms")"
 } > "$stage/integrations.lock"
 printf '%s\n' "$trusted" > "$stage/trusted-keys"
 printf '%s\n' "$hash" > "$stage/.inputs"

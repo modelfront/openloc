@@ -20,6 +20,7 @@ vi.mock('@/api', async (importOriginal) => {
     ...actual,
     deleteFile: (...a: unknown[]) => mockDeleteFile(...a),
     saveFileToTM: (...a: unknown[]) => mockSaveFileToTM(...a),
+    listFlarePackages: () => Promise.resolve([]),
   }
 })
 
@@ -33,6 +34,8 @@ const jobs = [
   makeJob({ id: 2, file_id: 10, file_name: 'guide.docx', target_language: 'de' }),
   // api.md: done everywhere.
   makeJob({ id: 3, file_id: 20, file_name: 'api.md', target_language: 'de', pipeline_status: 'completed' }),
+  // messages.properties: read as plain text with the org's Java properties configuration.
+  makeJob({ id: 5, file_id: 40, file_name: 'messages.properties', file_format: 'txt', file_configuration: 'Java properties', target_language: 'de' }),
 ]
 
 beforeEach(() => {
@@ -62,6 +65,7 @@ function renderTab({ isAdmin = true, isManager = true, url = '/projects/42/files
           uploading={false}
           uploadLabel="Upload files"
           onPickFiles={() => {}}
+          targetLanguages={['fr', 'de']}
           readOnly={readOnly}
         />
         <Routes><Route path="*" element={<Where />} /></Routes>
@@ -75,10 +79,18 @@ const rowOf = (name: string) => screen.getByText(name).closest('tr')!
 describe('ProjectFilesTab', () => {
   it('lists one row per file with how ready it is', () => {
     renderTab()
-    expect(screen.getAllByRole('row')).toHaveLength(3) // header + 2 files
+    expect(screen.getAllByRole('row')).toHaveLength(4) // header + 3 files
     expect(within(rowOf('guide.docx')).getByText('In progress')).toBeInTheDocument()
     expect(within(rowOf('guide.docx')).getByText('1 of 2 ready')).toBeInTheDocument()
     expect(within(rowOf('api.md')).getByText('Ready')).toBeInTheDocument()
+  })
+
+  it("names the configuration a file was read with after its format, and none for a file read without one", () => {
+    renderTab()
+    expect(rowOf('messages.properties')).toHaveTextContent(/TXT\s*·\s*Java properties\s*·/)
+    expect(within(rowOf('api.md')).queryByTestId('file-configuration-20')).not.toBeInTheDocument()
+    // A long name is cut: the full one is reachable by keyboard.
+    expect(within(rowOf('messages.properties')).getByText('Java properties')).toHaveAttribute('tabindex', '0')
   })
 
   it('names the languages behind the count on hover', async () => {
@@ -127,7 +139,7 @@ describe('ProjectFilesTab', () => {
     renderTab()
     const header = screen.getByTestId('select-all-files').closest('th')!
     fireEvent.click(header)
-    expect(screen.getByTestId('file-selected-count')).toHaveTextContent('2 files selected')
+    expect(screen.getByTestId('file-selected-count')).toHaveTextContent('3 files selected')
     fireEvent.click(header)
     expect(screen.queryByTestId('file-actions-bar')).not.toBeInTheDocument()
   })

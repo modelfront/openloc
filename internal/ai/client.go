@@ -12,6 +12,7 @@ import (
 	"openloc/internal/jsonutil"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
+	"openloc/internal/trialcredit"
 )
 
 // AI-as-MT: an AI engine as a machine translator. The pipeline wires
@@ -65,6 +66,10 @@ const (
 	// ProviderErrKeyLimit is OpenLoc refusing the call: its key reached its
 	// monthly token limit set on Integrations; nothing was sent.
 	ProviderErrKeyLimit = "key_limit"
+	// ProviderErrCredit is the trial AI credit not running the call: it is
+	// off, used up or ended. Detail says which, in the user's words; nothing
+	// was sent.
+	ProviderErrCredit = "credit"
 )
 
 var _ logging.LogSafe = (*ProviderError)(nil)
@@ -89,7 +94,10 @@ func (e *ProviderError) LogMessage() string {
 // which may be our integration, so they still reach error tracking.
 func (e *ProviderError) UserFixable() bool {
 	switch e.Kind {
-	case ProviderErrAuth, ProviderErrQuota, ProviderErrRateLimit, ProviderErrBlocked, ProviderErrKeyLimit:
+	case ProviderErrRateLimit:
+		// The trial AI credit's model account is ours.
+		return e.Provider != trialcredit.Provider
+	case ProviderErrAuth, ProviderErrQuota, ProviderErrBlocked, ProviderErrKeyLimit, ProviderErrCredit:
 		return true
 	}
 	return false
@@ -99,7 +107,7 @@ func (e *ProviderError) UserFixable() bool {
 // key or the plan. A rate limit is the user's too, but it passes on its own.
 func (e *ProviderError) OutlastsRetry() bool {
 	switch e.Kind {
-	case ProviderErrAuth, ProviderErrQuota, ProviderErrBlocked, ProviderErrKeyLimit:
+	case ProviderErrAuth, ProviderErrQuota, ProviderErrBlocked, ProviderErrKeyLimit, ProviderErrCredit:
 		return true
 	}
 	return false
@@ -198,8 +206,9 @@ type EngineClient struct {
 	// callTimeout is the per-request deadline; nil means callTimeout, the
 	// package function. Tests shorten it.
 	callTimeout func(segments int, withContext bool) time.Duration
-	usage       aiusage.Recorder // nil = accounting off (tests, chat previews)
-	limits      *aiusage.Limiter // nil = no monthly key limits
+	usage       aiusage.Recorder     // nil = accounting off (tests, chat previews)
+	limits      *aiusage.Limiter     // nil = no monthly key limits
+	credit      *trialcredit.Service // nil = no trial AI credit
 }
 
 // ModelInfo says whether a run's model takes the answer's JSON schema.
@@ -218,7 +227,7 @@ var ErrNotLanguageModel = errors.New("not a language model")
 // organization's own ai_engine integration. A failed lookup comes back
 // wrapped, so a missing integration still reads as extension.ErrNotInstalled.
 func (t *EngineClient) requireLanguageModel(ctx context.Context, tenantID int64, provider, refusal string) error {
-	if CanMachineTranslate(provider) {
+	if CanMachineTranslate(provider) || provider == trialcredit.Provider {
 		return nil
 	}
 	if t.engines != nil {
@@ -246,6 +255,12 @@ func (t *EngineClient) WithUsageRecorder(r aiusage.Recorder) *EngineClient {
 // WithKeyLimits refuses calls on a key at its monthly token limit.
 func (t *EngineClient) WithKeyLimits(l *aiusage.Limiter) *EngineClient {
 	t.limits = l
+	return t
+}
+
+// WithCredit runs engines whose provider is the trial AI credit.
+func (t *EngineClient) WithCredit(c *trialcredit.Service) *EngineClient {
+	t.credit = c
 	return t
 }
 

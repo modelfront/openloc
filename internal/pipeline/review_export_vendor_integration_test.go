@@ -72,7 +72,7 @@ func TestIntegrationReviewExport_CommentAuthorsAcrossVendors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportReview xlsx: %v", err)
 	}
-	// The Excel file shows the comments in its Comments so far column (G).
+	// The Excel file shows the comments in its Existing comments column (G).
 	for format, authors := range map[string]string{"Word": commentAuthors(t, docx), "Excel": reviewSheet(t, xlsx)[1][6]} {
 		for _, want := range []string{"Ali Colleague", "Vendor Beta"} {
 			if !strings.Contains(authors, want) {

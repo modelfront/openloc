@@ -82,6 +82,11 @@ func withTaskScope(ctx context.Context, taskType string, tenantID, triggeredBy i
 }
 
 func reportTaskError(ctx context.Context, q db.Querier, t *asynq.Task, err error) {
+	// A task waiting for a busy resource has not failed: asynq retries it
+	// without counting an attempt, however many it used before.
+	if errors.Is(err, ErrWaiting) {
+		return
+	}
 	retried, _ := asynq.GetRetryCount(ctx)
 	maxRetry, _ := asynq.GetMaxRetry(ctx)
 	isPanic := asynq.IsPanicError(err)

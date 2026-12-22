@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -27,10 +26,7 @@ const integrationsUsage = `Usage:
                             write integrations.lock from the integrations
                             store's list of pre-installed integrations
                             (APP_STORE_URL; no key), sorted by id, to stdout
-                            or to file; with any integration listed, it also
-                            pins the Store's current Store Terms, and with
-                            -o writes them beside the file as
-                            store-terms-<version>.json, which the image ships
+                            or to file
   server integrations verify DIR
                             check each zip the lock in DIR pins as
                             "server migrate" would, without installing: its
@@ -77,49 +73,12 @@ func runIntegrationsLock(ctx context.Context, cfg config.Config, args []string, 
 	if err != nil {
 		return err
 	}
-	l := extension.Lock{Entries: entries}
-	// The Store Terms come with the pre-installed integrations: an image
-	// without any ships no terms, and no organization is asked.
-	var terms []byte
-	if len(entries) > 0 {
-		pin, raw, err := extension.FetchTermsPin(ctx, nil, cfg.AppStoreURL)
-		if err != nil {
-			return err
-		}
-		l.Terms, terms = &pin, raw
-	}
-	lock := extension.FormatLockFile(l)
+	lock := extension.FormatLock(entries)
 	if *out == "" {
 		_, err = stdout.Write(lock)
 		return err
 	}
-	if err := writeTermsFile(filepath.Dir(*out), l.Terms, terms); err != nil {
-		return err
-	}
 	return os.WriteFile(*out, lock, 0o644)
-}
-
-// writeTermsFile puts the pinned Store Terms beside the lock, the file the
-// image copies, and removes the files of other versions there. The image
-// never downloads the terms: the Store keeps a version's name while it edits
-// a draft, so only the committed file still matches the lock's SHA-256.
-func writeTermsFile(dir string, pin *extension.TermsPin, raw []byte) error {
-	old, err := filepath.Glob(filepath.Join(dir, "store-terms-*.json"))
-	if err != nil {
-		return err
-	}
-	for _, f := range old {
-		if pin != nil && filepath.Base(f) == pin.FileName() {
-			continue
-		}
-		if err := os.Remove(f); err != nil {
-			return err
-		}
-	}
-	if pin == nil {
-		return nil
-	}
-	return os.WriteFile(filepath.Join(dir, pin.FileName()), raw, 0o644)
 }
 
 func runIntegrationsVerify(args []string, stdout io.Writer) error {

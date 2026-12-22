@@ -195,6 +195,30 @@ describe('groupHistoryRows', () => {
     ]))).toEqual(['unconfirmed×1', 'human×1'])
   })
 
+  // Unconfirm takes an approval back and leaves the text, so no later edit
+  // says it happened: its event keeps a row wherever it is.
+  it('keeps the event of an Unconfirm, also under newer events', () => {
+    expect(shape(groupHistoryRows([
+      ev({ kind: 'approved', text: null }),
+      ev({ kind: 'unconfirmed', text: null, details: { source: 'unconfirm' } }),
+      ev({ text: 'A' }),
+    ]))).toEqual(['approved×1', 'unconfirmed×1', 'human×1'])
+  })
+
+  // Each Unconfirm is a person's decision: a second one is never folded into
+  // the first, with or without the approval that came back between them.
+  it('gives every Unconfirm its own row', () => {
+    const unconfirm = (over: Partial<SegmentHistoryEvent> = {}) =>
+      ev({ kind: 'unconfirmed', text: null, details: { source: 'unconfirm', from: 'auto_approved' }, ...over })
+    const reapproved = ev({ kind: 'auto_approved', text: null, details: { source: 'confirm' } })
+    const mt = machine({ kind: 'mt', text: 'Hola' })
+
+    expect(shape(groupHistoryRows([unconfirm({ created_by: 8 }), reapproved, unconfirm(), mt])))
+      .toEqual(['unconfirmed×1', 'auto_approved×1', 'unconfirmed×1', 'mt×1'])
+    expect(shape(groupHistoryRows([unconfirm({ created_by: 8 }), unconfirm(), mt])))
+      .toEqual(['unconfirmed×1', 'unconfirmed×1', 'mt×1'])
+  })
+
   it('returns nothing for an empty list', () => {
     expect(groupHistoryRows([])).toEqual([])
   })

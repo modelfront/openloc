@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated: 2026-12-16
+Updated: 2026-12-22
 
 This page shows what we work on now and what comes next. It is not a commitment: there are no dates, and the order can change. We build first what our Early Access Program participants need most.
 
@@ -12,16 +12,21 @@ Each line carries the area it belongs to.
 
 - `editor` Progress per job and workflow step: approved, edited and remaining words, with a CSV download
 - `editor` More segment filters and sort orders, such as segments with tags
-- `editor` Unconfirm a segment
-- `editor` Search only the source or only the target in concordance
 - `editor` Create a view from the open file with the current filter
+- `editor` Select a range of segments with Shift-click
+- `editor` Ignore several QA findings at once
 - `projects` Select several projects and change them in one go
-- `files` Choose the file configuration and segmentation profile per file
+- `projects` Upload a plain zip and add every supported file in it
+- `projects` Save a project as a template from its page
+- `files` Choose the segmentation profile per file
 - `files` Reference files on a project
 - `files` Match segments by string ID
 - `files` PowerPoint: chart text and slide masters
 - `files` Markdown: formatting and links protected as tags
+- `files` Bilingual Excel: pick the target column when you add the file
 - `memory` Select, label and filter translation memory entries, and delete several at once
+- `memory` Import a TMX from the New project page
+- `memory` Save pending entries to the memory before the project is complete
 - `terminology` Term base matches for plural and other inflected forms
 - `terminology` Import memoQ term base exports
 - `workflow` Workflow steps that do not block the next one
@@ -43,7 +48,7 @@ Each line carries the area it belongs to.
 - `connector` Salesforce Knowledge
 - `connector` Contentstack, Drupal, WordPress and Confluence
 - `connector` ServiceNow
-- `connector` Paligo and MadCap Flare
+- `connector` Paligo
 - `connector` GitLab
 - `connector` Adobe Commerce and Adobe Marketo Engage
 - `connector` Jira and Slack
@@ -60,6 +65,7 @@ The ones worth knowing about before you plan around them. Each is real, reproduc
 - `editor` Track changes marks nothing in a segment with bold, italic, superscript or subscript text.
 - `workflow` The Read box on a term base assignment has no effect.
 - `workflow` Project history and deadline reminder emails show deadlines in UTC or server time, not in your time zone.
+- `editor` The QA number check flags tag ids as added numbers.
 
 This is not the full list. Found another one? Report it from inside the app, or open an issue here.
 

@@ -35,8 +35,8 @@ func TestEmailDomain(t *testing.T) {
 		"trailing@":         "",
 	}
 	for email, want := range cases {
-		if got := emailDomain(email); got != want {
-			t.Errorf("emailDomain(%q) = %q, want %q", email, got, want)
+		if got := EmailDomain(email); got != want {
+			t.Errorf("EmailDomain(%q) = %q, want %q", email, got, want)
 		}
 	}
 }

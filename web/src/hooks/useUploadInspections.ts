@@ -1,5 +1,6 @@
 import { useQueries, useQueryClient, type QueryKey } from '@tanstack/react-query'
 
+import { uploadKey } from '@/hooks/useMarkupUploadChoices'
 import { inspectRefused } from '@/lib/xlsx-columns'
 
 export interface UploadInspection<T> {
@@ -32,7 +33,7 @@ export function useUploadInspections<T>(
   read: (projectId: number, file: File, filterProfileId?: number) => Promise<T>,
 ): { inspections: UploadInspection<T>[]; batch: string } {
   const queryClient = useQueryClient()
-  const keys = files.map((f, i) => `${i}-${f.name}-${f.size}-${f.lastModified}`)
+  const keys = files.map(uploadKey)
   const profiles = files.map(filterProfileOf)
   const readKeys = keys.map((k, i) => (profiles[i] === undefined ? k : `${k}@${profiles[i]}`))
   const settled = (key: string) => {

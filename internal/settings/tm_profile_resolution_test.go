@@ -49,7 +49,7 @@ func TestIntegrationTMProfile_LookupsResolveThroughLink(t *testing.T) {
 	lookupParams := db.LookupSettingsTMsParams{SettingsProfileID: project.SettingsProfileID, SourceLanguage: "en", TargetLanguage: "fr"}
 	writeParams := db.LookupSettingsWriteTMsParams{SettingsProfileID: project.SettingsProfileID, SourceLanguage: "en", TargetLanguage: "fr"}
 	query := "Hello"
-	concParams := db.SettingsConcordanceSearchParams{SettingsProfileID: project.SettingsProfileID, SourceLanguage: "en", TargetLanguage: "fr", Query: &query, EntryLimit: 10}
+	concParams := db.SettingsConcordanceSearchParams{SettingsProfileID: project.SettingsProfileID, SourceLanguage: "en", TargetLanguage: "fr", Query: &query, InSource: true, InTarget: true, EntryLimit: 10}
 
 	// --- Unlinked: everything comes from the project's own row. ---
 	rows, err := q.LookupSettingsTMs(ctx, lookupParams)

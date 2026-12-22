@@ -17,6 +17,7 @@ import (
 	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/ptr"
@@ -118,13 +119,19 @@ func saveDraft(ctx context.Context, pool database.TxBeginner, tenantID, id int64
 			return fmt.Errorf("update draft: %w", err)
 		}
 
-		// Template provenance is stamped, never applied: the wizard resolved the
-		// template into the settings this body carries.
+		// The wizard resolved the template into the settings this body carries,
+		// all but the file configuration per format (below).
 		if !ptr.Equal(templateID, project.TemplateID) {
 			if project, err = q.SetProjectTemplate(ctx, db.SetProjectTemplateParams{
 				ID: project.ID, TenantID: tenantID, TemplateID: templateID,
 			}); err != nil {
 				return fmt.Errorf("stamp template: %w", err)
+			}
+			// The body carries no file configuration per format: the draft
+			// takes the new template's, or the organization's defaults when
+			// the template is cleared.
+			if cfg.FilterProfileIDs, err = startingFilterChoices(ctx, q, tenantID, templateID); err != nil {
+				return err
 			}
 		}
 
@@ -158,6 +165,19 @@ func saveDraft(ctx context.Context, pool database.TxBeginner, tenantID, id int64
 		return db.Project{}, err
 	}
 	return project, nil
+}
+
+// startingFilterChoices is the file configuration per format of a project
+// made from templateID, or without a template.
+func startingFilterChoices(ctx context.Context, q db.Querier, tenantID int64, templateID *int64) (map[string]*int64, error) {
+	if templateID == nil {
+		return filterprofile.OrgChoices(ctx, q, tenantID)
+	}
+	tmpl, err := q.GetTemplate(ctx, db.GetTemplateParams{ID: *templateID, TenantID: tenantID})
+	if err != nil {
+		return nil, fmt.Errorf("get template: %w", err)
+	}
+	return filterprofile.AllChoices(ctx, q, tmpl.SettingsProfileID)
 }
 
 // HandlePublish — POST /api/projects/{projectID}/publish. Manager surface.

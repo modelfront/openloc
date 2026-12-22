@@ -1,5 +1,5 @@
-// The multi-file editor's bar for a segment selection: Confirm, Lock and
-// Unlock, each sent per file to that file's job, with the single-file
+// The multi-file editor's bar for a segment selection: Confirm, Unconfirm,
+// Lock and Unlock, each sent per file to that file's job, with the single-file
 // editor's per-row rules (lib/segment-bulk). Rows of a file the caller may not
 // edit now are left out and counted. Join takes rows of one file; Run QA,
 // Spell check and Find & replace run on the selection in every file.
@@ -15,7 +15,7 @@ import { useSpellLanguageNote } from '@/hooks/useSpellLanguageNote'
 import type { IndexRow } from '@/lib/editor-index'
 import { groupByJob } from '@/lib/editor-scope'
 import { invalidateJobsContext } from '@/lib/query-invalidation'
-import { bulkSummary, mapChunks, mergeResults, type SegmentBulkAction, type SegmentBulkResult } from '@/lib/segment-bulk'
+import { bulkSummary, isUnconfirmable, mapJobChunks, mergeResults, type SegmentBulkAction, type SegmentBulkResult } from '@/lib/segment-bulk'
 import { selectionLabel } from '@/lib/segment-selection'
 import { spellCheckOffReason } from '@/lib/spellcheck-language'
 import { handleTaskReopened } from '@/lib/task-edit'
@@ -65,8 +65,8 @@ export function ScopeSelectionBar({
       await beforeRun()
       const { byJob, readOnly } = groupByJob(picked, id => { const row = rowOf(id); return row && rowFile(row.fileIdx) })
       const results: SegmentBulkResult[] = []
-      for (const [jobId, ids] of byJob) {
-        const res = mergeResults(await mapChunks(ids, part => bulkSegmentAction(jobId, action, part)))
+      for await (const [jobId, parts] of mapJobChunks(byJob, (jobId, part) => bulkSegmentAction(jobId, action, part))) {
+        const res = mergeResults(parts)
         if (res.workflow_reopened || res.task_reopened) handleTaskReopened(queryClient, projectId, jobId)
         results.push(res)
       }
@@ -95,6 +95,7 @@ export function ScopeSelectionBar({
         canUnlock
         shown={picked.length}
         lockedCount={picked.filter(id => rowOf(id)?.locked).length}
+        confirmedCount={picked.filter(id => isUnconfirmable(rowOf(id))).length}
         busy={busy}
         running={mut.isPending ? mut.variables : undefined}
         onRun={action => mut.mutate(action)}

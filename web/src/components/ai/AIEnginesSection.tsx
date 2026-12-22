@@ -46,10 +46,10 @@ import { Switch } from '@/components/ui/switch'
 // An AI engine is exactly one row = a provider (+ prompt for LLMs; an
 // extension reviews with its own predict and needs none). The LLM-conditional
 // fields are validated at submit time (they depend on which providers are
-// extensions), so the schema only requires a provider here.
+// extensions), and so is the key, which an engine on the trial AI credit has not.
 const rowSchema = z.object({
   system_prompt_id: z.number().int(),
-  token_id: z.number().int().positive('Select a key'),
+  token_id: z.number().int(),
   model: z.string(),
   settings: z.record(z.string(), z.union([z.number(), z.boolean(), z.string()])),
 })
@@ -275,7 +275,7 @@ function EngineCard({
 // collapsible settings.
 function EngineRow({
   index, control, errors, systemOptions, systemPrompts, vendors, extensionFor, tokenFilter, setValue,
-  purpose,
+  onCredit, purpose,
 }: {
   index: number
   control: Control<EngineFormValues>
@@ -288,6 +288,8 @@ function EngineRow({
   extensionFor: (tokenID?: number | null, model?: string | null) => AIVendorStatus | undefined
   tokenFilter: (v: AIVendorStatus) => boolean
   setValue: UseFormSetValue<EngineFormValues>
+  /** The engine runs on the trial AI credit until a key is picked. */
+  onCredit: boolean
   /** Which section's prompts this row picks from — decides where both links go. */
   purpose: EnginePurpose
 }) {
@@ -358,6 +360,7 @@ function EngineRow({
           tokenError={rowErr?.token_id?.message}
           modelError={rowErr?.model?.message}
           tokenFilter={tokenFilter}
+          onCredit={onCredit}
           onTokenChange={(_id, vendor) => {
             // A reviewer row carries no system prompt; clear it so the hidden
             // field can't fail validation.
@@ -445,6 +448,7 @@ function EngineForm({
     },
   })
   const { fields } = useFieldArray({ control, name: 'rows' })
+  const onCredit = !!initial?.rows[0]?.trial_credit
   // Which providers an AI engine can actually be built on.
   //
   // MT providers (DeepL, Google) are excluded for BOTH purposes:
@@ -561,6 +565,7 @@ function EngineForm({
 
   const onFormSubmit = (data: EngineFormValues) => {
     const r = data.rows[0]
+    if (r.token_id <= 0 && !onCredit) { setError('rows.0.token_id', { message: 'Select a key' }); return }
     const extVendor = extensionFor(r.token_id, r.model)
     // An extension takes no prompts. LLM providers need an engine prompt;
     // validate it here since the schema can't (it doesn't know which
@@ -588,8 +593,9 @@ function EngineForm({
         : {
             source_lang: '*',
             target_langs: ['*'],
-            token_id: r.token_id,
-            model: r.model,
+            // No key keeps the engine on the trial AI credit.
+            token_id: r.token_id || null,
+            model: r.token_id ? r.model : '',
             settings: r.settings as ModelSettings,
             system_prompt_id: r.system_prompt_id,
           }],
@@ -644,6 +650,7 @@ function EngineForm({
             extensionFor={extensionFor}
             tokenFilter={tokenFilter}
             setValue={setValue}
+            onCredit={onCredit}
             purpose={purpose}
           />
         ))}

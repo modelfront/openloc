@@ -76,10 +76,19 @@ func (s *Service) withOrgDefaults(ctx context.Context, tenantID int64, rows []db
 	if err != nil {
 		return nil, err
 	}
-	if err := markOrgDefaults(ctx, s.q, tenantID, profiles); err != nil {
+	if err := s.decorate(ctx, tenantID, profiles); err != nil {
 		return nil, err
 	}
 	return profiles, nil
+}
+
+// decorate marks the tenant's defaults among profiles and sets their file
+// endings.
+func (s *Service) decorate(ctx context.Context, tenantID int64, profiles []Profile) error {
+	if err := markOrgDefaults(ctx, s.q, tenantID, profiles); err != nil {
+		return err
+	}
+	return attachExtensions(ctx, s.q, tenantID, profiles)
 }
 
 // Get returns one profile: a built-in or one of the org's.
@@ -91,10 +100,11 @@ func (s *Service) Get(ctx context.Context, tenantID, id int64) (Profile, error) 
 	return s.marked(ctx, tenantID, p)
 }
 
-// marked returns p with OrgDefault set when it is the tenant's default.
+// marked returns p with OrgDefault set when it is the tenant's default, and
+// its file endings.
 func (s *Service) marked(ctx context.Context, tenantID int64, p Profile) (Profile, error) {
 	one := []Profile{p}
-	if err := markOrgDefaults(ctx, s.q, tenantID, one); err != nil {
+	if err := s.decorate(ctx, tenantID, one); err != nil {
 		return Profile{}, err
 	}
 	return one[0], nil
@@ -148,6 +158,15 @@ func (s *Service) Create(ctx context.Context, tenantID, userID int64, in Input) 
 	if err != nil {
 		return Profile{}, err
 	}
+	var exts []string
+	if in.Extensions != nil {
+		if exts, err = normalizeExtensions(format, *in.Extensions, nil); err != nil {
+			return Profile{}, err
+		}
+	}
+	if err := requireEnding(format, exts); err != nil {
+		return Profile{}, err
+	}
 	var createdBy *int64
 	if userID != 0 {
 		createdBy = &userID
@@ -160,10 +179,16 @@ func (s *Service) Create(ctx context.Context, tenantID, userID int64, in Input) 
 		if err != nil {
 			return nameTaken(err)
 		}
+		if err := setExtensions(ctx, txq, tenantID, id, exts); err != nil {
+			return err
+		}
 		out, err = get(ctx, txq, tenantID, id)
 		return err
 	})
-	return out, err
+	if err != nil {
+		return Profile{}, err
+	}
+	return s.marked(ctx, tenantID, out)
 }
 
 // Update replaces an org profile's name and options. in.UpdatedAt must match
@@ -184,6 +209,15 @@ func (s *Service) Update(ctx context.Context, tenantID, id int64, in Input) (Pro
 	if err != nil {
 		return Profile{}, err
 	}
+	var exts []string
+	if in.Extensions != nil {
+		if exts, err = normalizeExtensions(cur.Format, *in.Extensions, cur.Extensions); err != nil {
+			return Profile{}, err
+		}
+		if err := requireEnding(cur.Format, exts); err != nil {
+			return Profile{}, err
+		}
+	}
 	var out Profile
 	err = s.inTx(ctx, func(txq *db.Queries) error {
 		_, err := txq.UpdateFilterProfile(ctx, db.UpdateFilterProfileParams{
@@ -197,6 +231,11 @@ func (s *Service) Update(ctx context.Context, tenantID, id int64, in Input) (Pro
 		if err != nil {
 			return nameTaken(err)
 		}
+		if in.Extensions != nil {
+			if err := setExtensions(ctx, txq, tenantID, id, exts); err != nil {
+				return err
+			}
+		}
 		out, err = get(ctx, txq, tenantID, id)
 		return err
 	})
@@ -206,7 +245,7 @@ func (s *Service) Update(ctx context.Context, tenantID, id int64, in Input) (Pro
 	return s.marked(ctx, tenantID, out)
 }
 
-// Delete soft-deletes an org profile. A template that uses it must move to
+// Delete soft-deletes an org profile and frees its file endings. A template that uses it must move to
 // another profile first, and so must the org default; the projects that use
 // it go back to the format's Default in the same transaction, and files keep
 // their snapshot.
@@ -241,6 +280,10 @@ func (s *Service) Delete(ctx context.Context, tenantID, id int64) error {
 		}
 		if _, err := txq.ClearFilterProfileFromProjects(ctx, db.ClearFilterProfileFromProjectsParams{TenantID: tenantID, ID: id}); err != nil {
 			return fmt.Errorf("clear filter profile from projects: %w", err)
+		}
+		// Its endings are free for another profile.
+		if err := txq.DeleteFilterProfileExtensions(ctx, db.DeleteFilterProfileExtensionsParams{TenantID: tenantID, FilterProfileID: id}); err != nil {
+			return fmt.Errorf("clear file endings: %w", err)
 		}
 		return nil
 	})

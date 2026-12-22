@@ -98,7 +98,6 @@ export function TMEntryFilters({ langPairs, selectedPair, onSelectPair, status, 
       <SearchOptionsFields
         options={search.options}
         onChange={patch => search.setOptions(o => ({ ...o, ...patch }))}
-        targetLabel="Target"
         withExactMatch
         regexError={searchError}
         regexHelp="tm"

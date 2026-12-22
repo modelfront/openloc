@@ -43,7 +43,8 @@ DELETE FROM ai_engine_rows WHERE engine_id = $1;
 -- name: CreateAIEngineRow :one
 -- provider_id is intentionally absent: a row carries its own token/model/
 -- settings. The column still exists but is dead.
--- provider is copied from the key's vendor here, so every insert keeps it.
+-- provider is copied from the key's vendor here, so every insert keeps it; a
+-- row with no key keeps the caller's, which is the trial AI credit.
 INSERT INTO ai_engine_rows (
     engine_id, source_lang, target_langs, system_prompt_id,
     sort_order, token_id, model, settings, provider
@@ -51,7 +52,8 @@ INSERT INTO ai_engine_rows (
 -- settings is jsonb NOT NULL; COALESCE so a caller that leaves it nil gets the
 -- empty object rather than a not-null violation.
 VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(sqlc.narg(settings)::jsonb, '{}'::jsonb),
-    (SELECT v.provider FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id WHERE t.id = $6))
+    COALESCE((SELECT v.provider FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id WHERE t.id = $6),
+        sqlc.narg(provider)::text))
 RETURNING *;
 
 -- name: CountAIRouterRefsForAIEngine :one

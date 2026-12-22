@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import ApiDocsPage from './ApiDocsPage'
 import { DocsLayout } from '@/pages/docs/DocsLayout'
+import { StoreDeveloperBanner } from '@/components/layout/StoreDeveloperBanner'
 import { siteHref, useAppConfig } from '@/pages/docs/DocsHost'
 import { API_DOCS_SET, type DocsSet } from '@/pages/docs/docs-set'
 
@@ -16,7 +17,7 @@ export default function PublicApiDocsPage({ atRoot = false }: { atRoot?: boolean
     [atRoot, config],
   )
   return (
-    <DocsLayout signedIn={false}>
+    <DocsLayout signedIn={false} banner={<StoreDeveloperBanner />}>
       <ApiDocsPage set={set} />
     </DocsLayout>
   )

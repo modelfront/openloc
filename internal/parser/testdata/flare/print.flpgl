@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PageStyles>
+    <Page Name="Normal" Width="8.5in" Height="11in" PageSize="Letter">
+        <Frame Flow="header" Height="0.5in" X="0px" Y="-0.75in">
+            <Content>
+                <xhtml:html xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd">
+                    <xhtml:body>
+                        <xhtml:p xhtml:style="text-align: center;">Acme Printer<xhtml:sup>®</xhtml:sup> User Guide</xhtml:p>
+                    </xhtml:body>
+                </xhtml:html>
+            </Content>
+        </Frame>
+        <Frame Flow="body" ColumnCount="1" />
+        <Frame Flow="footer" Height="0.5in" X="0px" Y="10.5in">
+            <Content>
+                <xhtml:html xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd">
+                    <xhtml:body>
+                        <xhtml:p xhtml:style="text-align: right;">Page <MadCap:variable xhtml:name="System.PageNumber" /> of <MadCap:variable xhtml:name="System.PageCount" /></xhtml:p>
+                        <xhtml:p><MadCap:variable xhtml:name="System.Title" /></xhtml:p>
+                    </xhtml:body>
+                </xhtml:html>
+            </Content>
+        </Frame>
+    </Page>
+</PageStyles>

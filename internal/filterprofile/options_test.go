@@ -221,6 +221,45 @@ func TestFormatOf_SVG(t *testing.T) {
 	}
 }
 
+// A MadCap Flare profile stores XML options: Flare's defaults when left out,
+// trimmed and de-duplicated like an XML profile's, and checked like them.
+func TestNormalized_Flare(t *testing.T) {
+	if f, ok := FormatOf("flare"); !ok || f != FormatFlare {
+		t.Errorf("FormatOf(flare) = %q, %v", f, ok)
+	}
+	if got, want := normalized(FormatFlare, Options{}).XML, parser.DefaultFlareOptions(); got == nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("no options = %#v, want Flare's defaults %#v", got, want)
+	}
+	if got, want := normalized(FormatXML, Options{}).XML, parser.DefaultXMLOptions(); got == nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("an XML profile's defaults = %#v, want %#v", got, want)
+	}
+	in := &parser.XMLOptions{
+		InlineElements: []string{" b ", "b", "variable"},
+		SkipElements:   []string{"pre", "", "pre"},
+		Attributes:     map[string][]string{" TocEntry ": {"Title", " Title "}, "img": {}},
+	}
+	got := normalized(FormatFlare, Options{XML: in, SVG: &parser.SVGOptions{}, TagPatterns: []parser.TagPattern{{Pattern: `x+`}}})
+	want := parser.XMLOptions{
+		InlineElements: []string{"b", "variable"},
+		NoTranslate:    []parser.XMLAttrValue{},
+		RefElements:    []string{},
+		RefAttributes:  []string{},
+		SkipElements:   []string{"pre"},
+		Attributes:     map[string][]string{"TocEntry": {"Title"}},
+	}
+	if got.XML == nil || !reflect.DeepEqual(*got.XML, want) {
+		t.Errorf("xml = %#v\nwant %#v", got.XML, want)
+	}
+	if got.SVG != nil || got.HTML != nil || got.InlineHTML != nil || len(got.TagPatterns) != 0 {
+		t.Errorf("a Flare profile kept another format's options: %#v", got)
+	}
+	bad := normalized(FormatFlare, Options{XML: &parser.XMLOptions{Attributes: map[string][]string{"a": {"href"}}}})
+	var ce *httputil.ClientError
+	if err := validate(bad); !errors.As(err, &ce) || !strings.Contains(err.Error(), `"href" cannot be translated`) {
+		t.Errorf("validate = %v, want the never-text attribute refused", err)
+	}
+}
+
 // An SVG profile stores its own options, defaults filled in, lists trimmed
 // and de-duplicated; another format never keeps them.
 func TestNormalized_SVG(t *testing.T) {
@@ -282,5 +321,224 @@ func TestValidate_SVG(t *testing.T) {
 	}
 	if err := checkSizes(Options{SVG: &parser.SVGOptions{NoTranslate: make([]parser.XMLAttrValue, maxNames+1)}}); err == nil {
 		t.Error("checkSizes let too many markers through")
+	}
+}
+
+// An XML profile stores its translated attributes trimmed and merged, names
+// kept in their case; a profile stored without any reads back as an empty
+// map, never null.
+func TestNormalized_XMLAttributes(t *testing.T) {
+	for name, in := range map[string]Options{
+		"no options":        {},
+		"stored without it": {XML: &parser.XMLOptions{InlineElements: []string{"b"}}},
+	} {
+		got := normalized(FormatXML, in).XML
+		if got == nil || got.Attributes == nil || len(got.Attributes) != 0 {
+			t.Errorf("%s: attributes = %#v, want an empty map", name, got)
+		}
+	}
+
+	x := parser.DefaultXMLOptions()
+	x.Attributes = map[string][]string{
+		" TocEntry ": {" Title ", "Title", ""},
+		"img":        {"alt", "ALT"},
+		"":           {"alt"},
+		"empty":      {" "},
+		"*":          {"title"},
+	}
+	got := normalized(FormatXML, Options{XML: &x}).XML.Attributes
+	want := map[string][]string{"TocEntry": {"Title"}, "img": {"alt", "ALT"}, "*": {"title"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("attributes = %#v, want %#v", got, want)
+	}
+}
+
+func TestValidate_XMLAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		attrs map[string][]string
+		want  string
+	}{
+		{"bad element", map[string][]string{"1img": {"alt"}}, `"1img" is not an element name`},
+		{"bad attribute", map[string][]string{"img": {"a b"}}, `"a b" is not an attribute name`},
+		{"prefixed attribute", map[string][]string{"img": {"xlink:title"}}, `Write the name without it: "title"`},
+		{"prefixed element", map[string][]string{"MadCap:keyword": {"term"}}, `Write the name without it: "keyword"`},
+		{"link", map[string][]string{"a": {"href"}}, `The attribute "href" cannot be translated`},
+		{"identifier on any element", map[string][]string{"*": {"id"}}, `The attribute "id" cannot be translated`},
+		{"language", map[string][]string{"p": {"lang"}}, `The attribute "lang" cannot be translated`},
+		// A browser that reads the file as HTML ignores the case of a name.
+		{"link in capitals", map[string][]string{"a": {"HREF"}}, `The attribute "HREF" cannot be translated`},
+		{"style with a capital", map[string][]string{"*": {"Style"}}, `The attribute "Style" cannot be translated`},
+		// A browser runs an on… attribute of an exported page as script.
+		{"event handler", map[string][]string{"*": {"onclick"}}, `The attribute "onclick" cannot be translated`},
+		{"event handler in capitals", map[string][]string{"button": {"onLoad"}}, `The attribute "onLoad" cannot be translated`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := parser.DefaultXMLOptions()
+			x.Attributes = tc.attrs
+			err := validate(Options{XML: &x})
+			var ce *httputil.ClientError
+			if !errors.As(err, &ce) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want a client error with %q", err, tc.want)
+			}
+		})
+	}
+
+	x := parser.DefaultXMLOptions()
+	// "on" alone, or with anything but letters after it, is no event handler.
+	x.Attributes = map[string][]string{"*": {"alt", "title", "on", "on-label"}, "TocEntry": {"Title"}}
+	if err := validate(normalized(FormatXML, Options{XML: &x})); err != nil {
+		t.Errorf("valid attributes do not validate: %v", err)
+	}
+
+	many := map[string][]string{}
+	for i := 0; i <= maxNames; i++ {
+		many["e"+strings.Repeat("x", i)] = []string{"alt"}
+	}
+	if err := checkSizes(Options{XML: &parser.XMLOptions{Attributes: many}}); err == nil {
+		t.Error("checkSizes let too many elements through")
+	}
+	if err := checkSizes(Options{XML: &parser.XMLOptions{Attributes: map[string][]string{"img": make([]string, maxNames+1)}}}); err == nil {
+		t.Error("checkSizes let too many attributes of one element through")
+	}
+}
+
+// An attribute that is never text is not translated even when a stored
+// configuration names it.
+func TestXMLNeverTextAttributeIsNotASegment(t *testing.T) {
+	x := parser.DefaultXMLOptions()
+	x.Attributes = map[string][]string{"a": {"href", "SRC", "title", "onclick"}}
+	segments, err := parser.XML{Options: &x}.Parse([]byte(`<doc><a href="https://example.com" SRC="a.png" title="Tip" onclick="go()"/></doc>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segments) != 1 || segments[0].Key != "/doc/a/@title" {
+		t.Errorf("segments = %+v, want only the title", segments)
+	}
+}
+
+// An InDesign profile reads parent pages unless it says otherwise, and keeps
+// no other format's options.
+func TestNormalized_IDML(t *testing.T) {
+	if f, ok := FormatOf("idml"); !ok || f != FormatIDML {
+		t.Errorf("FormatOf(idml) = %q, %v", f, ok)
+	}
+	if got := normalized(FormatIDML, Options{}).IDML; got == nil || !got.ParentPages {
+		t.Errorf("no options = %#v, want parent pages read", got)
+	}
+	got := normalized(FormatIDML, Options{IDML: &parser.IDMLOptions{ParentPages: false}, SVG: &parser.SVGOptions{}, TagPatterns: []parser.TagPattern{{Pattern: `x+`}}})
+	if got.IDML == nil || got.IDML.ParentPages {
+		t.Errorf("idml = %#v, want parent pages off", got.IDML)
+	}
+	if got.SVG != nil || got.XML != nil || got.HTML != nil || got.InlineHTML != nil || len(got.TagPatterns) != 0 {
+		t.Errorf("an InDesign profile kept another format's options: %#v", got)
+	}
+	if got := normalized(FormatSVG, Options{IDML: &parser.IDMLOptions{}}).IDML; got != nil {
+		t.Errorf("an SVG profile kept InDesign options: %#v", got)
+	}
+}
+
+func TestNormalized_JSONExcludeKeys(t *testing.T) {
+	got := normalized(FormatJSON, Options{JSON: &parser.JSONOptions{ExcludeKeys: []string{" ^@ ", "", "^@", `\.type$`}}}).JSON
+	if got == nil || !reflect.DeepEqual(got.ExcludeKeys, []string{"^@", `\.type$`}) {
+		t.Errorf("exclude_keys = %#v, want trimmed, without empties and repeats", got)
+	}
+	if got := normalized(FormatJSON, Options{}).JSON; got == nil || got.ExcludeKeys == nil || len(got.ExcludeKeys) != 0 {
+		t.Errorf("no options = %#v, want an empty list", got)
+	}
+	if got := normalized(FormatPO, Options{JSON: &parser.JSONOptions{ExcludeKeys: []string{"^@"}}}).JSON; got != nil {
+		t.Errorf("json options kept on po: %#v", got)
+	}
+}
+
+func TestValidate_JSONExcludeKeys(t *testing.T) {
+	many := make([]string, maxKeyPatterns+1)
+	for i := range many {
+		many[i] = "k" + strings.Repeat("x", i)
+	}
+	for _, tc := range []struct {
+		name string
+		keys []string
+		want string
+	}{
+		{"fine", []string{"^@", `(^|\.)@`}, ""},
+		{"bad regex", []string{"^@", "("}, "Key pattern 2 is not a valid regular expression"},
+		{"every key", []string{".*"}, "Key pattern 1 matches every key"},
+		{"too long", []string{strings.Repeat("a", maxKeyPatternLen+1)}, "Key pattern 1 is too long"},
+		{"too many", many, "at most 20 key patterns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validate(normalized(FormatJSON, Options{JSON: &parser.JSONOptions{ExcludeKeys: tc.keys}}))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("validate: %v", err)
+				}
+				return
+			}
+			var ce *httputil.ClientError
+			if !errors.As(err, &ce) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("validate = %v, want a client error with %q", err, tc.want)
+			}
+		})
+	}
+	if err := checkSizes(Options{JSON: &parser.JSONOptions{ExcludeKeys: many}}); err == nil {
+		t.Error("checkSizes let too many key patterns through")
+	}
+}
+
+func TestNormalized_Regex(t *testing.T) {
+	got := normalized(FormatRegex, Options{Regex: &parser.RegexOptions{Rules: []parser.RegexRule{
+		{Name: " Entry ", Pattern: `^(?P<source>.+)$`}, {Pattern: ""}, {Name: "Again", Pattern: `^(?P<source>.+)$`},
+	}}}).Regex
+	if got == nil || !reflect.DeepEqual(got.Rules, []parser.RegexRule{{Name: "Entry", Pattern: `^(?P<source>.+)$`}}) {
+		t.Errorf("rules = %#v, want the name trimmed, without empty and repeated patterns", got)
+	}
+	if got := normalized(FormatRegex, Options{}).Regex; got == nil || got.Rules == nil || len(got.Rules) != 0 {
+		t.Errorf("no options = %#v, want an empty list", got)
+	}
+	if got := normalized(FormatTXT, Options{Regex: &parser.RegexOptions{Rules: []parser.RegexRule{{Pattern: "(?P<source>x)"}}}}).Regex; got != nil {
+		t.Errorf("regex options kept on txt: %#v", got)
+	}
+	if !parser.TagPatternFormat(FormatRegex) {
+		t.Error("regex text takes no tag patterns")
+	}
+}
+
+func TestValidate_Regex(t *testing.T) {
+	many := make([]parser.RegexRule, maxRegexRules+1)
+	for i := range many {
+		many[i] = parser.RegexRule{Pattern: "(?P<source>a" + strings.Repeat("x", i) + ")"}
+	}
+	for _, tc := range []struct {
+		name  string
+		rules []parser.RegexRule
+		want  string
+	}{
+		{"fine", []parser.RegexRule{{Pattern: `^(?P<key>\w+)=(?P<source>.+)$`}}, ""},
+		{"none", nil, "at least one rule"},
+		{"no source", []parser.RegexRule{{Pattern: `^(\w+)=(.+)$`}}, "Rule 1 needs a group named source"},
+		{"bad regex", []parser.RegexRule{{Pattern: `(?P<source>a)`}, {Pattern: "("}}, "Rule 2 is not a valid regular expression"},
+		{"too long", []parser.RegexRule{{Pattern: "(?P<source>" + strings.Repeat("a", maxRegexPatternLen) + ")"}}, "Rule 1 is too long"},
+		{"too many", many, "at most 20 rules"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validate(normalized(FormatRegex, Options{Regex: &parser.RegexOptions{Rules: tc.rules}}))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("validate: %v", err)
+				}
+				return
+			}
+			var ce *httputil.ClientError
+			if !errors.As(err, &ce) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("validate = %v, want a client error with %q", err, tc.want)
+			}
+		})
+	}
+	if err := checkSizes(Options{Regex: &parser.RegexOptions{Rules: many}}); err == nil {
+		t.Error("checkSizes let too many rules through")
+	}
+	if Pickable(FormatRegex) || !Pickable(FormatTXT) || Pickable("pdf") {
+		t.Error("Pickable: want every format but regex text")
 	}
 }

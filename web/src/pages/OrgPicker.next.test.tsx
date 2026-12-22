@@ -25,7 +25,7 @@ vi.mock('../api', async () => {
 
 import OrgPicker from './OrgPicker'
 
-const location = { href: '', origin: 'http://localhost', replace: vi.fn() }
+const location = { href: '', origin: 'http://localhost', replace: vi.fn(), assign: vi.fn((to: string) => { location.href = to }) }
 
 function renderAt(url: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

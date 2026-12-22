@@ -274,7 +274,9 @@ export async function uploadFileViaAPI(
   projectId: number,
   filename: string,
   content: string | Buffer,
-  contentType = "text/plain"
+  contentType = "text/plain",
+  /** The file configuration to read the file with; left out, the project's. */
+  filterProfileId?: number,
 ) {
   const response = await page.request.post(
     `${API_BASE}/api/projects/${projectId}/files`,
@@ -286,6 +288,7 @@ export async function uploadFileViaAPI(
           mimeType: contentType,
           buffer: Buffer.from(content),
         },
+        ...(filterProfileId !== undefined ? { filter_profile_id: String(filterProfileId) } : {}),
       },
     }
   );
@@ -1176,8 +1179,8 @@ export async function createIsolatedCATJob(
     /** Pass `null` to skip auto-assigning a QA profile. Default: assigns the
      *  first profile from `/api/qa-profiles` so `Run QA` works. */
     qaProfile?: null;
-    /** Picks, before the upload, each string format's Default (true) or
-     *  Plain text strings (false) filter profile. Default: the project's. */
+    /** Reads the file with its format's Default (true) or Plain text strings
+     *  (false) configuration. Default: the project's. */
     inlineHTML?: boolean;
     /** Gets the project id right after the create, so an `afterEach` can
      *  delete it even when a later setup step fails. */
@@ -1225,7 +1228,6 @@ export async function createIsolatedCATJob(
     settingsPatch.mt_on_upload = false;
     settingsPatch.tm_on_upload = false;
   }
-  if (opts.inlineHTML !== undefined) settingsPatch.filter_profile_ids = await stringFilterProfiles(page, opts.inlineHTML);
   if (opts.qaProfile !== null) {
     const profilesRes = await page.request.get(`${API_BASE}/api/qa-profiles`, { headers });
     if (profilesRes.ok()) {
@@ -1254,7 +1256,8 @@ export async function createIsolatedCATJob(
 
   // 3. Upload the file. With pre-translate disabled, this commits
   // synchronously (file + segments + translations + job) and returns.
-  const upload = await uploadFileViaAPI(page, projectId, opts.fileName, opts.content, contentType);
+  const filterProfileId = opts.inlineHTML === undefined ? undefined : await stringFilterProfile(page, opts.fileName, opts.inlineHTML);
+  const upload = await uploadFileViaAPI(page, projectId, opts.fileName, opts.content, contentType, filterProfileId);
   const fileId: number = upload.data?.id ?? upload.id;
 
   // 4. Get the job for the (single) target language. With one target lang
@@ -1666,20 +1669,27 @@ export async function openInviteDialog(page: Page, prefix: "member-invite" | "ve
   await expect(dialog.locator("input").first()).toBeFocused();
 }
 
-/** The filter_profile_ids that read JSON, PO, TXT and Excel strings as HTML
- *  (each format's Default: null) or as plain text (the Plain text strings
- *  built-ins). */
-export async function stringFilterProfiles(page: Page, inlineHTML: boolean): Promise<Record<string, number | null>> {
-  const formats = ["json_i18n", "po", "txt", "xlsx"];
-  if (inlineHTML) return Object.fromEntries(formats.map(f => [f, null]));
+/** Drops a file on the New project page's Files card and keeps the preselected
+ *  file configuration. For a format with more than one configuration (JSON, PO,
+ *  TXT, Excel): the page asks for one before it uploads. */
+export async function dropInWizard(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
+  await page.locator('[data-testid="create-file-dropzone"] input[type="file"]').setInputFiles(file);
+  await page.getByTestId("upload-filter-confirm").click();
+}
+
+/** The built-in configuration that reads a JSON, PO, TXT or Excel file's
+ *  strings as HTML (its Default) or as plain text (Plain text strings). */
+export async function stringFilterProfile(page: Page, fileName: string, inlineHTML: boolean): Promise<number> {
+  const formats: Record<string, string> = { json: "json_i18n", po: "po", txt: "txt", xlsx: "xlsx" };
+  const format = formats[fileName.slice(fileName.lastIndexOf(".") + 1).toLowerCase()];
+  expect(format, `${fileName}: not a JSON, PO, TXT or Excel file`).toBeTruthy();
   const res = await page.request.get(`${API_BASE}/api/filter-profiles`, { headers: await authHeaders(page) });
   expect(res.ok(), `list filter profiles: ${res.status()}`).toBe(true);
   const profiles: { id: number; builtin_key?: string }[] = (await res.json()).data;
-  return Object.fromEntries(formats.map(f => {
-    const plain = profiles.find(p => p.builtin_key === `builtin:${f}-plain@1`);
-    expect(plain, `no Plain text strings built-in for ${f}`).toBeTruthy();
-    return [f, plain!.id];
-  }));
+  const key = `builtin:${format}-${inlineHTML ? "default" : "plain"}@1`;
+  const profile = profiles.find(p => p.builtin_key === key);
+  expect(profile, `no ${key}`).toBeTruthy();
+  return profile!.id;
 }
 
 /**

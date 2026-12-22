@@ -34,12 +34,21 @@ func (s *Service) URL() string {
 }
 
 // DeveloperURL is the address of the store's developer platform, or "" when
-// this server names no store.
+// this server names no store or the Service is nil.
 func (s *Service) DeveloperURL() string {
-	if s.cfg.StoreURL == "" {
+	if s == nil {
 		return ""
 	}
-	return strings.TrimSuffix(s.cfg.StoreURL, "/") + developerPath
+	return DeveloperURL(s.cfg.StoreURL)
+}
+
+// DeveloperURL is the developer platform of the store at storeURL, or "" when
+// storeURL is empty.
+func DeveloperURL(storeURL string) string {
+	if storeURL == "" {
+		return ""
+	}
+	return strings.TrimSuffix(storeURL, "/") + developerPath
 }
 
 // ListingURL is the address of an app's public page on the store, or ""
@@ -143,7 +152,9 @@ type Pending struct {
 }
 
 // Start returns the store page to send the admin to, or ErrStoreNotUp.
-func (s *Service) Start(ctx context.Context) (Pending, error) {
+// email is the admin's OpenLoc login: the store connects only a Store account
+// with the same email.
+func (s *Service) Start(ctx context.Context, email string) (Pending, error) {
 	if err := s.refuseHosted(ctx); err != nil {
 		return Pending{}, err
 	}
@@ -162,9 +173,10 @@ func (s *Service) Start(ctx context.Context) (Pending, error) {
 		return Pending{}, err
 	}
 	q := url.Values{
-		"redirect_uri":   {s.callbackURL()},
-		"state":          {state},
-		"code_challenge": {storeapi.CodeChallenge(verifier)},
+		"redirect_uri":      {s.callbackURL()},
+		"state":             {state},
+		"code_challenge":    {storeapi.CodeChallenge(verifier)},
+		storeapi.QueryEmail: {email},
 	}
 	return Pending{RedirectURL: s.cfg.StoreURL + storeapi.PathConnect + "?" + q.Encode(), State: state, Verifier: verifier}, nil
 }
@@ -287,7 +299,11 @@ func (s *Service) heartbeat(ctx context.Context, reuse time.Duration) error {
 	if err != nil {
 		return err
 	}
-	report, err := s.reports.get(c.company, c.adminEmail, now, reuse, func() (storeapi.Report, error) {
+	listed, err := s.q.ListReportOrganizationIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("list the organizations to report: %w", err)
+	}
+	report, err := s.reports.get(c.company, c.adminEmail, listed, now, reuse, func() (storeapi.Report, error) {
 		return s.Report(ctx, c.company, c.adminEmail, now)
 	})
 	if err != nil {
@@ -366,6 +382,14 @@ func (s *Service) heartbeat(ctx context.Context, reuse time.Duration) error {
 		return err
 	}
 	s.updatePreinstalled(ctx, resp.Preinstalled)
+	if err := s.reportDeleted(ctx, c, resp.OrganizationRecords); err != nil {
+		// The next report's answer lists them again.
+		const message, event = "Store not told which organizations are deleted", "app-store-organizations-deleted-failed"
+		logging.Warn(ctx, err, message, event)
+		errtrack.Capture(ctx, err, errtrack.CaptureOptions{
+			Class: errtrack.ClassDependencyDegraded, Message: message, Subsystem: "appstore", Event: event,
+		})
+	}
 	return nil
 }
 

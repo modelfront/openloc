@@ -1,7 +1,6 @@
 import type { ReviewFormat } from './download'
-import { ApiError, getToken } from './request'
-
-const BASE = '/api'
+import { postForm } from './post-form'
+import { ApiError } from './request'
 
 /** One segment an import changes, for the preview. Texts are chip text: inline tags as `<1>`, `{2}`. */
 export interface ReimportChange {
@@ -111,7 +110,6 @@ export interface ReimportOptions {
  * POST `/api/files/{fileID}/reimport` with an XLIFF or a review file (.docx or .xlsx);
  * the server reads the kind from the file name.
  *
- * Uses XHR like the other multipart uploads (`uploadFile`, `importTMFile`).
  * Status-code branching is explicit so callers can distinguish:
  *   - 200 → conflict report, may have `force_required=true`
  *   - 400 → user-fixable input error (parse fail, dup keys, oversized lang param)
@@ -138,56 +136,20 @@ export const reimportViewTask = (
 ): Promise<ReimportResult> => postReimport(`views/${viewId}/tasks/${taskId}/reimport`, file, opts)
 
 function postReimport(path: string, file: File, opts: Partial<ReimportOptions>): Promise<ReimportResult> {
-  return new Promise<ReimportResult>((resolve, reject) => {
-    const params = new URLSearchParams()
-    if (opts.lang) params.set('lang', opts.lang)
-    if (opts.force) params.set('force', 'true')
-    if (opts.keepLocks) params.set('keep_locks', 'true')
-    if (opts.dryRun) params.set('dry_run', 'true')
-    if (opts.confirmChanged) params.set('confirm_changed', 'true')
+  const params = new URLSearchParams()
+  if (opts.lang) params.set('lang', opts.lang)
+  if (opts.force) params.set('force', 'true')
+  if (opts.keepLocks) params.set('keep_locks', 'true')
+  if (opts.dryRun) params.set('dry_run', 'true')
+  if (opts.confirmChanged) params.set('confirm_changed', 'true')
 
-    const xhr = new XMLHttpRequest()
-    const form = new FormData()
-    form.append('file', file)
-    // A person's name: in the body, not in the URL access logs keep.
-    if (opts.reviewer?.trim()) form.append('reviewer', opts.reviewer.trim())
-    if (opts.ifSnapshot) form.append('if_snapshot', opts.ifSnapshot)
-    xhr.open('POST', `${BASE}/${path}?${params.toString()}`)
-    const token = getToken()
-    if (token && token !== '__cookie_auth__') {
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-    }
-    xhr.withCredentials = true
-
-    xhr.onload = () => {
-      // Try to parse the body once — both success and error responses use JSON.
-      let body: unknown
-      try {
-        body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined
-      } catch {
-        reject(new ApiError(xhr.status, 'Invalid response from server'))
-        return
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const data = (body as { data?: ReimportResult } | undefined)?.data
-        if (!data) {
-          reject(new ApiError(xhr.status, 'Malformed response: missing data'))
-          return
-        }
-        resolve(data)
-        return
-      }
-      // Error path. Carry the full body for the caller.
-      const errMsg =
-        (body as { error?: { message?: string } | string } | undefined)?.error
-      const message =
-        typeof errMsg === 'string'
-          ? errMsg
-          : errMsg?.message || xhr.statusText || 'Import failed'
-      reject(new ApiError(xhr.status, message, body))
-    }
-    xhr.onerror = () => reject(new ApiError(0, 'Network error during import'))
-    xhr.onabort = () => reject(new ApiError(0, 'Import cancelled'))
-    xhr.send(form)
+  const form = new FormData()
+  form.append('file', file)
+  // A person's name: in the body, not in the URL access logs keep.
+  if (opts.reviewer?.trim()) form.append('reviewer', opts.reviewer.trim())
+  if (opts.ifSnapshot) form.append('if_snapshot', opts.ifSnapshot)
+  return postForm<{ data?: ReimportResult }>(`/${path}?${params.toString()}`, form).promise.then(body => {
+    if (!body?.data) throw new ApiError(200, 'Malformed response: missing data')
+    return body.data
   })
 }

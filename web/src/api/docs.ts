@@ -39,6 +39,8 @@ export type AppConfig = {
   issues_team: boolean
   /** The server keeps an LLM call log: the AI and MT pages show a Logs tab. */
   llm_log: boolean
+  /** The Store's developer portal, where developers publish integrations; empty when the server names no Store. */
+  store_developer_url: string
 }
 export const getAppConfig = () => request<AppConfig>('/config')
 

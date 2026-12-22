@@ -51,11 +51,12 @@ function SelectCombobox({ value, onChange, options, actions, disabled, className
   )
 }
 
-function JoinedInput({ value, onChange, placeholder, 'data-testid': testId }: MultiComboboxProps) {
+function JoinedInput({ value, onChange, placeholder, disabled, 'data-testid': testId }: MultiComboboxProps) {
   return (
     <input
       aria-label={placeholder}
       data-testid={testId}
+      disabled={disabled}
       value={(value ?? []).join(',')}
       onChange={(e) => onChange(e.target.value ? e.target.value.split(',') : [])}
     />

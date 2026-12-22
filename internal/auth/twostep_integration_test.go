@@ -292,7 +292,7 @@ func TestIntegrationTwoStep_ResetAsksForCode(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rec := testutil.DoRequestWithRawToken(t, f.router, "POST", "/api/auth/reset-password", map[string]any{"token": "reset-token-for-test", "password": "a-new-password-9"}, "")
+	rec := testutil.DoRequestWithRawToken(t, f.router, "POST", "/api/auth/reset-password", map[string]any{"token": "reset-token-for-test", "password": "A-new-password-9"}, "")
 	testutil.AssertStatus(t, rec, http.StatusOK)
 	var resp struct {
 		NeedsTwoStep bool   `json:"needs_two_step"`

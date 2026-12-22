@@ -140,7 +140,7 @@ func TestIntegrationPasswordReset_EndsOtherSessions(t *testing.T) {
 	sender.mu.Lock()
 	raw := resetLinkRe.FindStringSubmatch(sender.sent[0].Body)[1]
 	sender.mu.Unlock()
-	status, body := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": raw, "password": "new-password-9"})
+	status, body := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": raw, "password": "New-password-9"})
 	if status != http.StatusOK {
 		t.Fatalf("reset: %d %v", status, body)
 	}

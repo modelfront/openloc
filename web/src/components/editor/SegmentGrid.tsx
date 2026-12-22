@@ -20,6 +20,7 @@ import type { useSegmentSplitJoin } from '@/hooks/useSegmentSplitJoin'
 import type { ActiveSegment } from './useActiveSegment'
 import type { SegmentGridState } from './useSegmentGrid'
 import { isSelectToggleClick, type SegmentSelection } from './useEditorSelection'
+import { useRowSlide } from './useRowSlide'
 import { Hint } from '@/components/ui/tooltip'
 import { useWordSegForLanguages } from '@/hooks/useWordSeg'
 
@@ -129,6 +130,8 @@ export function SegmentGrid({
   useWordSegForLanguages(sourceLanguage, targetLanguage)
   const { segmentScrollRef, headerRef, headerHeight, columnDrag, rowVirtualizer, captureAnchorBeforeActivate, goToSegment, goToNextToConfirm, rowAt } = grid
   const { activeSegmentIdx, entryCaret, switchActiveSegment } = active
+  const virtualRows = rowVirtualizer.getVirtualItems()
+  const rowTransition = useRowSlide(virtualRows)
   // The header draws no border after its last visible column.
   const lastHeader = extrasWidth > 0 ? SEGMENT_HEADER_CELLS.length - 1 : LAST_LABELLED_HEADER
 
@@ -172,7 +175,7 @@ export function SegmentGrid({
         ))}
       </div>
       <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, width: '100%', position: 'relative' }}>
-        {rowVirtualizer.getVirtualItems().map(virtualRow => {
+        {virtualRows.map(virtualRow => {
           const idx = filteredIndices[virtualRow.index]
           const indexRow = rows[idx]
           const loaded = rowAt(idx)
@@ -224,7 +227,7 @@ export function SegmentGrid({
                 // header height); the spacer already sits below the
                 // header in flow, so subtract it to avoid double-counting.
                 transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
-                transition: 'transform 150ms ease-out',
+                transition: rowTransition(virtualRow.key, virtualRow.start),
                 zIndex: activeSegmentIdx === idx ? 10 : 0,
               }}
             >

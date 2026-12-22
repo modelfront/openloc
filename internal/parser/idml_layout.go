@@ -203,7 +203,7 @@ func (r *idmlLayoutReader) read() (IDMLLayout, error) {
 	r.drawn = map[string]bool{}
 	// Which stories are placed, read first with the spreads kept, so the
 	// drawing below reads no part a second time.
-	placed, err := r.pkg.placedStoriesKeeping(true)
+	placed, err := r.pkg.placedStoriesKeeping(true, true)
 	if err != nil {
 		return IDMLLayout{}, err
 	}

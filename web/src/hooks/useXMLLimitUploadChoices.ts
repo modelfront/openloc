@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import { inspectXMLLimit, type XMLLimit, type XMLLimitInspection } from '@/api'
 import type { XMLLimitAnswer } from '@/hooks/useUploadQueue'
+import { useFilterProfiles } from '@/hooks/useFilterProfiles'
 import { useOnChange } from '@/hooks/useOnChange'
 import { useUploadInspections } from '@/hooks/useUploadInspections'
 import { queryKeys } from '@/lib/query-keys'
@@ -31,8 +32,9 @@ export function useXMLLimitUploadChoices(
   enabled: boolean,
   filterProfileOf: (file: File) => number | undefined = () => undefined,
 ) {
+  const { endings } = useFilterProfiles()
   const { inspections, batch } = useUploadInspections(
-    projectId, files.filter(isXMLFile), enabled, filterProfileOf, queryKeys.xmlLimitInspect.byFile, inspectXMLLimit,
+    projectId, files.filter(f => isXMLFile(f, endings)), enabled, filterProfileOf, queryKeys.xmlLimitInspect.byFile, inspectXMLLimit,
   )
   const [edits, setEdits] = useState<Record<string, XMLLimit>>({})
   useOnChange([batch, enabled], () => setEdits({}))

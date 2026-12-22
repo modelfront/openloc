@@ -219,6 +219,10 @@ var wipedTables = []string{
 	"app_store_usage_daily",
 	// No foreign key: the pre-installed integrations are the server's.
 	"server_extensions",
+	// No foreign key: a waiting sign-up and a wrong code belong to no user
+	// or organization yet.
+	"signup_codes",
+	"signup_code_failures",
 	"projects",
 	"users",
 	"tenants",

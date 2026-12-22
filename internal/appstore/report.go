@@ -124,7 +124,11 @@ func organization(ctx context.Context, r db.ListReportOrganizationsRow) storeapi
 			WordsNoMatch: r.DayWordsNoMatch, NewHumanWords: r.DayNewHumanWords, ProcessedWords: r.DayProcessedWords,
 			MTWords: r.DayMtWords, AIWords: r.DayAiWords, Users: r.UsersAdded, EmailDomains: r.EmailDomainsAdded,
 			Memories: r.MemoriesAdded, MemoryEntries: r.MemoryEntriesAdded, Projects: r.ProjectsAdded, Files: r.FilesAdded},
-		AICreditSpentCents: trialcredit.SpentCents(r.AiCreditSpentMicros),
+		AICreditSpentCents:            trialcredit.SpentCents(r.AiCreditAssistantSpentMicros + r.AiCreditTranslationSpentMicros),
+		AICreditAssistantSpentCents:   trialcredit.SpentCents(r.AiCreditAssistantSpentMicros),
+		AICreditTranslationSpentCents: trialcredit.SpentCents(r.AiCreditTranslationSpentMicros),
+		AICreditOn:                    r.AiCreditOn,
+		AICreditTranslationOn:         r.AiCreditTranslationOn,
 	}
 	if r.TestOf != nil {
 		o.TestOf = strconv.FormatInt(*r.TestOf, 10)

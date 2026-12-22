@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from 'zod'
 import { setUpFirstOrg, type AuthRequestError } from '@/api'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -10,31 +9,28 @@ import { FormField } from '@/components/ui/form-field'
 import { Input } from '@/components/ui/input'
 import { landPasswordSignIn } from '@/lib/sign-in-landing'
 import { errorText } from '@/lib/error-text'
+import { newAccountSchema, type NewAccountValues } from '@/lib/new-account-schema'
 
-const schema = z
-  .object({
-    name: z.string().trim().min(1, 'Enter your name.'),
-    email: z.string().trim().email('Enter a valid email address.'),
-    password: z.string().min(8, 'Use at least 8 characters.').max(72, 'Use at most 72 characters.'),
-    confirm: z.string(),
-  })
-  .refine((v) => v.password === v.confirm, { message: 'The passwords do not match.', path: ['confirm'] })
-
-type Values = z.infer<typeof schema>
 
 /** The setup wizard's last step with Password: the owner's account. */
-export function SetupPasswordStep({ orgName, onBack, onSetupDone }: { orgName: string; onBack: () => void; onSetupDone: () => void }) {
+export function SetupPasswordStep({ orgName, acceptStoreTerms, onBack, onSetupDone }: {
+  orgName: string
+  /** The tick on the Store Terms, from the first step. */
+  acceptStoreTerms: boolean
+  onBack: () => void
+  onSetupDone: () => void
+}) {
   const navigate = useNavigate()
   const [serverError, setServerError] = useState('')
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<Values>({
-    resolver: zodResolver(schema),
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<NewAccountValues>({
+    resolver: zodResolver(newAccountSchema),
     defaultValues: { name: '', email: '', password: '', confirm: '' },
   })
 
-  const onSubmit = async (v: Values) => {
+  const onSubmit = async (v: NewAccountValues) => {
     setServerError('')
     try {
-      landPasswordSignIn(await setUpFirstOrg({ org_name: orgName, name: v.name.trim(), email: v.email.trim(), password: v.password }), navigate)
+      landPasswordSignIn(await setUpFirstOrg({ org_name: orgName, name: v.name.trim(), email: v.email.trim(), password: v.password, accept_store_terms: acceptStoreTerms }), navigate)
     } catch (err) {
       if ((err as AuthRequestError).code === 'setup_done') return onSetupDone()
       setServerError(errorText(err, 'Could not set up the server.'))

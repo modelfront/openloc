@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { listFilterProfiles, type FilterProfile, type FilterProfileChoice } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { FILTER_FORMATS, type FilterFormat } from '../lib/filter-formats'
+import { FILTER_FORMATS, fileEndingsOf, type FilterFormat } from '../lib/filter-formats'
 
 /** The query of every filter profile, for useQuery and for a handler that
  *  must wait for the list (queryClient.ensureQueryData). */
@@ -25,7 +25,9 @@ export function profilesByFormat(profiles: FilterProfile[]): Record<FilterFormat
 export function useFilterProfiles({ enabled = true }: { enabled?: boolean } = {}) {
   const query = useQuery({ ...filterProfilesQuery(), enabled })
   const byFormat = useMemo(() => profilesByFormat(query.data ?? []), [query.data])
-  return { profiles: query.data ?? [], byFormat, isLoading: query.isLoading, isSuccess: query.isSuccess, error: query.error, refetch: query.refetch }
+  // The org's extra file endings, to the configuration that reads each.
+  const endings = useMemo(() => fileEndingsOf(query.data ?? []), [query.data])
+  return { profiles: query.data ?? [], byFormat, endings, isLoading: query.isLoading, isSuccess: query.isSuccess, error: query.error, refetch: query.refetch }
 }
 
 /** The Default built-in of a format: what a project that names none uses. */

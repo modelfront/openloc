@@ -3,7 +3,7 @@ title: "Translation memories"
 summary: "Create translation memories, group them in TM profiles, assign them to projects, import TMX, XLIFF, Excel or CSV, and export TMX."
 order: 30
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-10
+updated_at: 2026-12-15
 sources:
   - web/src/components/sheet-import/SheetMappingDialog.tsx
   - web/src/pages/TMList.tsx
@@ -193,7 +193,7 @@ Before you run it, the dialog says whether the project lets AI-approved segments
 
 ## Use TM matches while translating
 
-In the CAT editor, the **TM matches** section of the sidebar lists matches for the active segment with their scores, plus the project's own pending entries; a match from a TM used in the reverse language pair is marked **Reversed**; click one (or press Ctrl/Cmd+1 to 5) to insert it. The insert is saved as a **Draft** and **Match** shows the card's percentage, as after pre-translation; an exact match is then approved. Press Cmd/Ctrl+K (or click **Concordance**) to search the project's TMs for a selected phrase; tick **Whole words** to skip hits where the phrase sits inside a longer word. See [Search the TM with concordance](/docs/guides/cat-editor#search-the-tm-with-concordance).
+In the CAT editor, the **TM matches** section of the sidebar lists matches for the active segment with their scores, plus the project's own pending entries; a match from a TM used in the reverse language pair is marked **Reversed**; click one (or press Ctrl/Cmd+1 to 5) to insert it. The insert is saved as a **Draft** and **Match** shows the card's percentage, as after pre-translation; an exact match is then approved. Press Cmd/Ctrl+K (or click **Concordance**) to search the project's TMs for a selected phrase; choose **Search in** Both, Source or Target, and tick **Whole words** to skip hits where the phrase sits inside a longer word. See [Search the TM with concordance](/docs/guides/cat-editor#search-the-tm-with-concordance).
 
 A match that differs from the segment only in placeables or terms comes with the segment's values; see [Placeables in a match](/docs/concepts/tm-matching#placeables-in-a-match).
 

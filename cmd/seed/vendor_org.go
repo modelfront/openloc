@@ -82,6 +82,10 @@ func ensureVendorTenant(ctx context.Context, q *db.Queries, name, slug string, c
 		log.Printf("⚠ Slug %q is taken by an org that is not a seed vendor org; skipped", slug)
 		return nil
 	}
+	// Accepted, so its people are not held at sign-in.
+	if err := auth.RecordStoreTerms(ctx, q, tenant.ID, 0, ""); err != nil {
+		log.Printf("⚠ Failed to accept the Store Terms for %s: %v", name, err)
+	}
 	return &tenant
 }
 

@@ -3,12 +3,12 @@ import type { Paper } from '../../api'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { TextLink } from '@/components/ui/text-link'
 
-/** "the A, the B and the C", each name a link to its paper. */
-function names(papers: Paper[]): ReactNode {
+/** "the A, the B and the C", each name a link to its paper; `tone` as TextLink's. */
+export function paperNames(papers: Paper[], tone?: 'inherit'): ReactNode {
   return papers.map((p, i) => (
     <Fragment key={p.id}>
       {i === 0 ? '' : i === papers.length - 1 ? ' and ' : ', '}
-      the <TextLink href={p.url} newTab newTabIcon={false} wrap>{p.name}</TextLink>
+      the <TextLink href={p.url} newTab newTabIcon={false} wrap tone={tone} underlined={!!tone}>{p.name}</TextLink>
     </Fragment>
   ))
 }
@@ -34,9 +34,9 @@ export function PapersConsent({ papers, checked, onChange, className }: {
       className={className}
       data-testid="accept-papers"
       label={<>
-        {accept.length > 0 && <>I accept {names(accept)} for this organization.</>}
+        {accept.length > 0 && <>I accept {paperNames(accept)} for this organization.</>}
         {accept.length > 0 && read.length > 0 && ' '}
-        {read.length > 0 && <>I have read {names(read)}.</>}
+        {read.length > 0 && <>I have read {paperNames(read)}.</>}
       </>}
     />
   )

@@ -61,7 +61,7 @@ func (s *Service) AddFiles(ctx context.Context, ing Ingester, tenantID, userID, 
 	if err != nil {
 		return Request{}, fmt.Errorf("list request files: %w", err)
 	}
-	if err := checkFiles(files, p.TargetLanguages, len(stored)); err != nil {
+	if err := s.checkFiles(ctx, tenantID, files, p.TargetLanguages, len(stored)); err != nil {
 		return Request{}, err
 	}
 	notSent, err := s.ingestAll(ctx, ing, p, files)
@@ -158,7 +158,7 @@ func (s *Service) checkDraftFiles(ctx context.Context, src SourceReader, tenantI
 		if err != nil {
 			return fmt.Errorf("read draft file %d: %w", f.ID, err)
 		}
-		if err := checkFile(f.Name, content, targets); err != nil {
+		if err := checkFormat(f.Name, string(f.Format), content, targets); err != nil {
 			msg, _ := httputil.AsClientError(err)
 			bad = append(bad, NotSent{Name: f.Name, Error: msg})
 		}

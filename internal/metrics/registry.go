@@ -169,10 +169,11 @@ var measures = map[string]measure{
 			"'segment_type' to split MT from TM, or by 'predict_outcome' to split accepted-as-is " +
 			"from APE-corrected. Returns words, segments and source characters.",
 		from: historyGraph,
-		// Only the approval events count, so a later edit neither re-dates the
-		// approval nor adds a 'human' bucket. ape_needs_review and rejected are
-		// excluded: APE produced something, but a person still had to look.
-		where: "t.predict_outcome IN ('approved', 'ape_approved') AND (th.kind = 'auto_approved' " +
+		// Only the approval events count, so a later edit, or an approval a
+		// person puts back after an Unconfirm, neither re-dates the approval nor
+		// adds a 'human' bucket. ape_needs_review and rejected are excluded: APE
+		// produced something, but a person still had to look.
+		where: "t.predict_outcome IN ('approved', 'ape_approved') AND ((th.kind = 'auto_approved' AND " + notReapproval + ") " +
 			"OR (th.kind = 'ape' AND th.details->>'predict_outcome' = 'ape_approved')) AND " + notLockOnly,
 		timeExpr:     "th.created_at",
 		distinctUnit: historyUnit,

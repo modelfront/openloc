@@ -407,6 +407,13 @@ const RENDERERS: Record<string, Renderer> = {
   // The untouched upload leaving the system. Distinct from
   // job.exported, which covers deliverables rebuilt from translations.
   'file.downloaded': (ev) => <>downloaded the source file {str(ev.details['file_name'], '?')}</>,
+  // The whole MadCap Flare project, translated into one language.
+  'file.flare_downloaded': (ev) => (
+    <>
+      downloaded the MadCap Flare project {str(ev.details['package_name'], '?')}
+      {' '}({str(ev.details['target_language'], '?')})
+    </>
+  ),
   'file.reimported': (ev) => {
     const statusChanged = num(ev.details['status_changed']) ?? 0
     const locked = num(ev.details['locked']) ?? 0

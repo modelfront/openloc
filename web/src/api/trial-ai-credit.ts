@@ -1,31 +1,42 @@
 import { request } from './request'
 
 // The trial AI credit (/api/trial-ai-credit): in a trial on a server we host
-// and share, the Assistant may run without a key of the organization's own.
-export interface TrialAICredit {
-  /** The credit is offered to this organization. */
+// and share, the Assistant and AI translation may run without a key of the
+// organization's own. Each has a budget of its own, with its own limit,
+// turned on and used up apart from the other.
+export type TrialAICreditUse = 'assistant' | 'translation'
+
+export interface TrialAICreditBudget {
+  /** This budget is offered to the organization: a limit above 0, in its trial. */
   offered: boolean
-  on: boolean
   limit_cents: number
+  on: boolean
   spent_cents: number
+}
+
+export interface TrialAICredit {
+  /** At least one budget is offered. */
+  offered: boolean
+  assistant: TrialAICreditBudget
+  translation: TrialAICreditBudget
 }
 
 export const getTrialAICredit = () =>
   request<{ data: TrialAICredit }>('/trial-ai-credit').then(r => r.data)
 
-export const setTrialAICredit = (on: boolean) =>
-  request<{ data: TrialAICredit }>('/trial-ai-credit', { method: 'PUT', body: JSON.stringify({ on }) }).then(r => r.data)
+export const setTrialAICredit = ({ use, on }: { use: TrialAICreditUse; on: boolean }) =>
+  request<{ data: TrialAICredit }>('/trial-ai-credit', { method: 'PUT', body: JSON.stringify({ use, on }) }).then(r => r.data)
 
 /** Why a credit that was on no longer runs the assistant: used up, or no longer offered. */
 export function trialCreditEndedNotice(credit: TrialAICredit | undefined): string | undefined {
-  if (!credit?.on) return undefined
-  return credit.offered ? 'The trial AI credit is used up.' : 'The trial AI credit has ended.'
+  if (!credit?.assistant.on) return undefined
+  return credit.assistant.offered ? 'The trial AI credit is used up.' : 'The trial AI credit has ended.'
 }
 
-/** What to do while the credit is offered and off: turn it on, or add a key. */
+/** What to do while the assistant's credit is offered and off: turn it on, or add a key. */
 export function trialCreditOffer(credit: TrialAICredit | undefined): string | undefined {
-  if (!credit?.offered || credit.on) return undefined
-  return `Turn on the ${usd(credit.limit_cents)} trial AI credit, or add your own key.`
+  if (!credit?.assistant.offered || credit.assistant.on) return undefined
+  return `Turn on the ${usd(credit.assistant.limit_cents)} trial AI credit, or add your own key.`
 }
 
 /** US cents as "US$10" or "US$6.40". */

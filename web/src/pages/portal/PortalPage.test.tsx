@@ -32,7 +32,7 @@ import { NO_TEXT_SETUP_MESSAGE } from './PortalForm'
 
 const config: PortalConfig = {
   ready: true,
-  max_text_chars: 100, max_file_bytes: 1024 * 1024, max_targets: 2, max_files: 3, max_send_bytes: 3 * 1024 * 1024, last_setup_id: 9,
+  max_text_chars: 100, max_file_bytes: 1024 * 1024, max_targets: 2, max_files: 3, max_send_bytes: 3 * 1024 * 1024, last_setup_id: 9, file_endings: [],
 }
 const setups: PortalSetup[] = [
   { id: 1, name: 'General', is_default: true, kind: 'ai', automated: true, text: true, engines: [{ provider: 'deepl', name: 'DeepL' }], source_language: 'en', target_languages: ['de', 'fr'] },
@@ -180,6 +180,13 @@ describe('PortalPage', () => {
     await userEvent.selectOptions(setup, '1')
     await waitFor(() => expect(source).toHaveValue('en'))
     expect(screen.getByTestId('portal-targets')).toHaveValue('de,fr')
+  })
+
+  it("offers the organization's extra file endings in Add files", async () => {
+    api.getPortalConfig.mockResolvedValue({ ...config, file_endings: ['.arb'] })
+    renderPage()
+    const accept = (await screen.findByTestId('portal-files-input')).getAttribute('accept')?.split(',')
+    expect(accept).toEqual(expect.arrayContaining(['.json', '.arb']))
   })
 
   it('refuses a text over the limit before it reaches the server', async () => {

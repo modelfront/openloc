@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"unicode"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -47,6 +48,36 @@ func ValidatePassword(password string) error {
 	}
 	if len(password) > maxPasswordLen {
 		return fmt.Errorf("password must be at most %d characters", maxPasswordLen)
+	}
+	return nil
+}
+
+var errWeakPassword = errors.New("The password needs at least one uppercase letter, one lowercase letter, one number and one special character.")
+
+// ValidateNewPassword is ValidatePassword plus the mix of characters that a
+// password chosen at sign-up, on an invitation or at a reset needs: an uppercase letter,
+// a lowercase letter, a number and a special character (anything that is not
+// a letter or a number). Sign-in compares only the stored hash, so a password
+// set without this rule keeps working.
+func ValidateNewPassword(password string) error {
+	if err := ValidatePassword(password); err != nil {
+		return err
+	}
+	var upper, lower, digit, special bool
+	for _, r := range password {
+		switch {
+		case unicode.IsUpper(r):
+			upper = true
+		case unicode.IsLower(r):
+			lower = true
+		case unicode.IsDigit(r):
+			digit = true
+		case !unicode.IsLetter(r):
+			special = true
+		}
+	}
+	if !upper || !lower || !digit || !special {
+		return errWeakPassword
 	}
 	return nil
 }

@@ -3,8 +3,11 @@ title: "Your first project"
 summary: "Create a project, upload a file, pre-translate it, edit in the CAT editor and download the result."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-16
+updated_at: 2026-12-17
 sources:
+  - web/src/pages/LoginPage.tsx
+  - web/src/components/auth/PasswordSignUp.tsx
+  - internal/auth/signup_code*.go
   - web/src/components/editor-toolbar/EditorToolbar.tsx
   - web/src/pages/ProjectCreate.tsx
   - web/src/components/project/ProjectCreateWorkflowCard.tsx
@@ -54,7 +57,9 @@ It helps, but is not required, to have an MT router set up on the **MT** page. W
 
 ## Step 1: Sign in
 
-Depending on how your organization is set up, you sign in with Google, with Microsoft, or with your email and password. After sign-in you land on the **Projects** page, or as an owner or admin with first-setup steps or the first project left on [Start](/docs/getting-started/get-started) (when you belong to several organizations, the one you used last opens; the first time, you choose one); when a link brought you to the sign-in, the linked page opens instead.
+Depending on how your organization is set up, you sign in with Google, with Microsoft, or with your email and password. After sign-in you land on the **Projects** page, or as an owner or admin with Start steps left on [Start](/docs/getting-started/get-started) (when you belong to several organizations, the one you used last opens; the first time, you choose one); when a link brought you to the sign-in, the linked page opens instead.
+
+On an OpenLoc server that hosts many companies, **Create your account** offers Google, Microsoft, and **Email and password**: enter your name, your work email and a password, select **Send code**, then type the 6-digit code from the email and select **Create account**. The code expires in 15 minutes and works only in the browser where you asked for it. The password needs at least 8 characters, with an uppercase letter, a lowercase letter, a number and a special character. Personal addresses such as gmail.com cannot create an account, also not with Google or Microsoft; if you were invited with one, use the link in your invitation email.
 
 ## Step 2: Create the project
 

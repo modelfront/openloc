@@ -1,6 +1,6 @@
 import { useRef, type ChangeEvent } from 'react'
 import { TriangleAlert } from 'lucide-react'
-import { uploadExtension, type Extension } from '@/api'
+import { uploadExtension, type Extension, type ExtensionDetailsInput } from '@/api'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 import { serverFieldError } from '@/lib/server-field-error'
 import { Alert } from '@/components/ui/alert'
@@ -9,20 +9,23 @@ import { Alert } from '@/components/ui/alert'
  * Uploads an extension zip through a hidden file input. `installed` holds the
  * provider ids (`ext:<id>`) already installed, so the toast says whether the
  * zip added an extension or updated one. A refused zip is returned as `error`,
- * for the caller to show next to the control that picked it.
+ * for the caller to show next to the control that picked it. With `onPicked`,
+ * a picked zip goes there instead, and `upload` sends it later with its
+ * details.
  */
-export function useExtensionUpload({ installed, testId, invalidateKeys, onUploaded, onRefused }: {
+export function useExtensionUpload({ installed, testId, invalidateKeys, onUploaded, onRefused, onPicked }: {
   installed: ReadonlySet<string>
   testId: string
   /** Every query the new or replaced extension makes stale. */
   invalidateKeys: readonly (readonly unknown[])[]
   onUploaded?: (ext: Extension) => void
   onRefused?: () => void
+  onPicked?: (file: File) => void
 }) {
   const fileInput = useRef<HTMLInputElement>(null)
   const mut = useMutationWithToast({
-    mutationFn: async (file: File) => {
-      const ext = await uploadExtension(file)
+    mutationFn: async ({ file, details }: { file: File; details?: ExtensionDetailsInput }) => {
+      const ext = await uploadExtension(file, details)
       return { ext, replaced: installed.has(ext.provider) }
     },
     successMessage: ({ ext, replaced }) =>
@@ -37,7 +40,9 @@ export function useExtensionUpload({ installed, testId, invalidateKeys, onUpload
     const file = e.target.files?.[0]
     // Cleared so picking the same file again (after fixing it) fires a change.
     e.target.value = ''
-    if (file) mut.mutate(file)
+    if (!file) return
+    if (onPicked) onPicked(file)
+    else mut.mutate({ file })
   }
 
   const input = (
@@ -53,6 +58,8 @@ export function useExtensionUpload({ installed, testId, invalidateKeys, onUpload
   return {
     input,
     pick: () => fileInput.current?.click(),
+    upload: (file: File, details: ExtensionDetailsInput) => mut.mutate({ file, details }),
+    reset: mut.reset,
     isPending: mut.isPending,
     error: serverFieldError(mut.error),
   }

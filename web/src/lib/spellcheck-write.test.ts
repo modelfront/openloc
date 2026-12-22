@@ -4,10 +4,10 @@
 //
 // Anti-tautology: dropping the `warnHeldSkipped(result.held.length)` call
 // makes "warns when someone else has a corrected segment open" fail.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { toast } from 'sonner'
 import { writeSpellFixes, type WriteSpellFixesArgs } from './spellcheck-write'
-import { ApiError } from '../api/request'
+import { ApiError, request } from '../api/request'
 import type { BatchDraftResult } from '../api/spellcheck'
 import type { SpellError } from './spellcheck-run'
 import type { Translation } from '../api'
@@ -154,5 +154,33 @@ describe('writeSpellFixes', () => {
     await expect(writeSpellFixes(a)).resolves.toBeNull()
     expect(a.onTaskLocked).toHaveBeenCalledWith(locked, 1)
     expect(toast.warning).toHaveBeenCalledWith('1 file could not be saved, try again')
+  })
+})
+
+describe('one fix-all over several files', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const threeFiles = (id: number) => ({ jobId: id, fileId: id * 11 })
+
+  function sendThroughFetch(status: (n: number) => number = () => 200) {
+    const headers: (string | undefined)[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      headers.push((init?.headers as Record<string, string>)['X-Feature-Use'])
+      return new Response(JSON.stringify({}), { status: status(headers.length) })
+    }))
+    mockBatchDraft.mockImplementation((fileId: number) => request(`/files/${fileId}/translations/batch-draft`, { method: 'PUT' }).then(() => result()))
+    return headers
+  }
+
+  it('is one action: every request after the first carries the continued mark', async () => {
+    const headers = sendThroughFetch()
+    await writeSpellFixes(args({ fileOf: threeFiles, errors: [typo(1), typo(2), typo(3)] }))
+    expect(headers).toEqual([undefined, 'continued', 'continued'])
+  })
+
+  it('a first file that fails does not use up the count', async () => {
+    const headers = sendThroughFetch(n => (n === 1 ? 500 : 200))
+    await writeSpellFixes(args({ fileOf: threeFiles, errors: [typo(1), typo(2), typo(3)] }))
+    expect(headers).toEqual([undefined, undefined, 'continued'])
   })
 })

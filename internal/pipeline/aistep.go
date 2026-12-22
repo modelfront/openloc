@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"openloc/internal/ai"
@@ -16,6 +17,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/enginehealth"
 	"openloc/internal/extension"
+	"openloc/internal/featureuse"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
 	"openloc/internal/planlimit"
@@ -228,9 +230,8 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 		res.SkipReason = PhaseSkipNoAIStep
 		return res, nil
 	}
-	// The key this row ran with was deleted from Integrations. A row's token is
-	// required at save, so a null one can only mean that.
-	if matchedRow.TokenID == nil {
+	// The key this row ran with was deleted from Integrations.
+	if !enginehealth.RowRuns(matchedRow.TokenID, matchedRow.Provider) {
 		return res, aiStepUnusable(&EngineUnusableError{EngineName: engine.Name, Reason: enginehealth.NoKey})
 	}
 
@@ -350,6 +351,7 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 	totalBatches := (len(pending) + batchSize - 1) / batchSize
 	predictions := predictConcurrently(ctx, runPredict, pending, day, batchSize, aiPredictMaxInFlight, predictStage, predictMeta)
 	defer predictions.stop()
+	countRun := sync.OnceFunc(func() { s.featureUse.AddRun(ctx, tenantID, featureuse.AISteps) })
 	var failed error
 	for batchIdx := 0; batchIdx < totalBatches; batchIdx++ {
 		start := batchIdx * batchSize
@@ -373,6 +375,8 @@ func (s *Service) RunAIStep(ctx context.Context, tenantID, jobID int64, onProgre
 				continue
 			}
 		}
+
+		countRun()
 
 		// Everything from here to the end of the batch is local routing and
 		// DB writes — separated from the provider call so a slow QE+APE step

@@ -19,9 +19,6 @@ export interface EmailChangeCheck {
   link_available: boolean
 }
 
-/** Where a change starts; a refused Google or Microsoft change comes back there. */
-export type EmailChangeFrom = 'orgs' | 'settings'
-
 export const getEmailChange = () =>
   request<{ data: EmailChangeCheck }>('/auth/email-change').then(r => r.data)
 
@@ -53,9 +50,9 @@ export const confirmEmailChange = (token: string) =>
     return body.data as { email: string; orgs: EmailChangeOrg[] }
   })
 
-/** The Google or Microsoft sign-in that proves the new address. */
-export const emailChangeSsoHref = (provider: 'google' | 'microsoft', from: EmailChangeFrom) =>
-  `${BASE}/auth/${provider}?purpose=email_change&from=${from}`
+/** The Google or Microsoft sign-in that proves the new address; a refused change comes back to Settings. */
+export const emailChangeSsoHref = (provider: 'google' | 'microsoft') =>
+  `${BASE}/auth/${provider}?purpose=email_change&from=settings`
 
 /** Why a change was refused, by the code the server sends back. */
 export const EMAIL_CHANGE_ERRORS: Record<string, string> = {

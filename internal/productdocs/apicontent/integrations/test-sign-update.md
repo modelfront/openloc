@@ -3,7 +3,7 @@ title: "Test, sign and update"
 summary: "Pin your integration's behaviour with case files that replay on the OpenLoc host, sign the zip with your own key, and ship a new version."
 order: 50
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-18
 sources:
   - internal/enginegolden/golden.go
   - internal/enginegolden/vendor.go
@@ -101,7 +101,15 @@ Never turn dev mode on for a server other people use.
 
 Raise `version` in the manifest, run `make`, and upload the new zip on **Integrations**
 the same way. A zip with the `id` of an integration your organization has replaces it:
-its keys, repos and steps keep working.
+its keys, repos and steps keep working, and so do the name, description and logo the
+organization saved for it.
+
+The upload form takes optional `name`, `description` and `icon` (a PNG) fields next to
+`file`. They set what OpenLoc shows for the integration; a `description` sent empty
+clears it. Without them it shows the first it finds of: the Store's listing, the values
+the organization saved, then the manifest. When none of these gives a name, the upload
+fails and asks for one. A name is at most 80 characters, a description 500. A zip the
+Store signed ignores the fields: its listing names it.
 
 ## Sign a zip
 

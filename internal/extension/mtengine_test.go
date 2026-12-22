@@ -195,7 +195,7 @@ func TestInstall_RefusesDeploymentAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	zip := exttest.MTZip(t, raw)
-	_, err = NewService(nil, nil, nil, nil).Install(context.Background(), 1, nil, zip)
+	_, err = NewService(nil, nil, nil, nil).Install(context.Background(), 1, nil, zip, Details{})
 	var ipe *InvalidPackageError
 	if !errors.As(err, &ipe) || !strings.Contains(ipe.Msg, "deployment") {
 		t.Fatalf("err = %v, want the deployment address refused", err)

@@ -18,7 +18,7 @@ async function box(l: Locator) {
 test("a settings card centers its info chip and pads a lone description evenly", async ({ page }) => {
   await page.route("**/api/trial-ai-credit", async (route, req) => {
     if (req.method() !== "GET") return route.continue();
-    await route.fulfill({ json: { data: { offered: true, on: true, limit_cents: 1000, spent_cents: 0 } } });
+    await route.fulfill({ json: { data: { offered: true, assistant: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 } } } });
   });
   await login(page);
   await page.goto("/integrations/claude-assistant");

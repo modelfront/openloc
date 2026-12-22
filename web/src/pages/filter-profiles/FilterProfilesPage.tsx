@@ -106,6 +106,7 @@ export default function FilterProfilesPage() {
       onToggle: toggle,
       header: (format, groupRows) => (
         <FilterFormatGroupRow format={format as FilterFormat} count={groupRows.length} orgDefault={defaults.get(format)}
+          extraEndings={groupRows.flatMap(p => p.extensions ?? [])}
           open={isOpen(format)} onToggle={() => toggle(format)} />
       ),
     }

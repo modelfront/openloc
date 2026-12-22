@@ -4,11 +4,12 @@
 // trimmed and de-duplicated, column letters upper-cased.
 
 import { z } from 'zod'
-import type { FilterOptions, FilterXLSXRules, TagPattern, XLSXTargetColumn } from '@/api'
+import type { FilterOptions, FilterXLSXRules, RegexRule, TagPattern, XLSXTargetColumn } from '@/api'
 import { FILTER_FORMATS, INLINE_HTML_FORMATS, TAG_PATTERN_FORMATS, type FilterFormat } from './filter-formats'
+import { SOURCE_FILE_EXTENSIONS } from './source-file-formats'
 
-/** One element's translated attributes, as the HTML editor lists them. */
-export interface HTMLAttributeRow {
+/** One element's translated attributes, as the HTML and XML editors list them. */
+export interface AttributeRow {
   element: string
   attributes: string[]
 }
@@ -25,7 +26,7 @@ export interface FilterOptionValues {
   contextColumn: string
   /** The letter of the column whose cell is the most characters its row's translation may have; '' for none. */
   limitColumn: string
-  htmlAttributes: HTMLAttributeRow[]
+  htmlAttributes: AttributeRow[]
   metaDescription: boolean
   skipPre: boolean
   xmlInline: string[]
@@ -34,6 +35,8 @@ export interface FilterOptionValues {
   xmlRefElements: string[]
   xmlRefAttributes: string[]
   xmlSkip: string[]
+  /** Translated attributes per element; the element "*" is every element. */
+  xmlAttributes: AttributeRow[]
   /** Where an XML file stores its character limit: 'attribute', 'tag', or '' for none. */
   xmlLimitKind: string
   /** The name of that attribute or tag. */
@@ -42,13 +45,23 @@ export interface FilterOptionValues {
   /** "name=value" markers. */
   svgNoTranslate: string[]
   svgTitleDesc: boolean
+  /** InDesign: translate the text placed only on parent pages. */
+  idmlParentPages: boolean
   /** Regular expressions whose matches become protected tags. */
   tagPatterns: TagPattern[]
+  /** JSON: regular expressions on the dotted key path; a matched key is not translated. */
+  jsonExcludeKeys: string[]
+  /** Regex text: the rules whose named groups say what to translate. */
+  regexRules: RegexRule[]
 }
 
 /** The server's caps (internal/filterprofile). */
 export const MAX_TAG_PATTERNS = 20
 export const MAX_TAG_PATTERN = 200
+export const MAX_KEY_PATTERNS = 20
+export const MAX_KEY_PATTERN = 200
+export const MAX_REGEX_RULES = 20
+export const MAX_REGEX_RULE = 1000
 
 /** Common patterns the editor adds in one click, with an example of what each protects. */
 export const TAG_PATTERN_PRESETS: readonly (TagPattern & { example: string })[] = [
@@ -59,8 +72,16 @@ export const TAG_PATTERN_PRESETS: readonly (TagPattern & { example: string })[] 
   { name: 'printf placeholder', pattern: String.raw`%(?:\d+\$)?[-+ 0#]*\d*(?:\.\d+)?[sdif]`, example: '%s, %1$d' },
 ]
 
+/** Common regex text rules, written as Go RE2 patterns, with an example line each reads. */
+export const REGEX_RULE_PRESETS: readonly (TagPattern & { example: string })[] = [
+  { name: 'Key = text', pattern: String.raw`^[ \t]*(?P<key>[^=#;\s][^=\n]*?)[ \t]*=[ \t]*(?P<source>.*)$`, example: 'title = Welcome' },
+  { name: 'Quoted text', pattern: String.raw`"(?P<source>(?:[^"\\\n]|\\.)*)"`, example: '"Welcome"' },
+  { name: 'Key, text and translation in tabs', pattern: String.raw`^(?P<key>[^\t\n]*)\t(?P<source>[^\t\n]*)\t(?P<target>[^\t\n]*)$`, example: 'title⇥Welcome⇥Bienvenue' },
+]
+
 // The parser's defaults (internal/parser DefaultHTMLOptions,
-// DefaultXMLOptions and DefaultSVGOptions): what a new HTML, XML or SVG
+// DefaultXMLOptions, DefaultFlareOptions, DefaultSVGOptions and
+// DefaultIDMLOptions): what a new HTML, XML, MadCap Flare, SVG or InDesign
 // profile starts with.
 export const DEFAULT_HTML_ATTRIBUTES: Record<string, string[]> = {
   a: ['title'], abbr: ['title'], img: ['alt', 'title'], input: ['alt', 'value', 'title', 'placeholder'], td: ['abbr'], th: ['abbr'],
@@ -71,11 +92,31 @@ export const DEFAULT_XML: Omit<Required<NonNullable<FilterOptions['xml']>>, 'lim
   ref_elements: ['meta-ref'],
   ref_attributes: ['linkid'],
   skip_elements: [],
+  attributes: {},
+}
+/** A MadCap Flare profile's defaults (internal/parser DefaultFlareOptions): XML
+ *  options, with names written without the MadCap: prefix. */
+export const DEFAULT_FLARE: typeof DEFAULT_XML = {
+  inline_elements: [
+    'b', 'i', 'em', 'strong', 'u', 'sup', 'sub', 'br', 'span', 'a', 'code', 'tt', 'small', 'big',
+    'img', 'kbd', 'var', 'samp', 'cite', 'q', 'abbr', 'mark', 's', 'font',
+    'variable', 'snippetText', 'conditionalText', 'keyword', 'concept', 'conceptLink',
+    'annotation', 'toggler', 'footnote', 'glossaryTerm', 'xref',
+    'expanding', 'expandingHead', 'expandingBody', 'popup', 'popupHead', 'popupBody', 'dropDownHotspot',
+  ],
+  no_translate: [{ name: 'translate', value: 'no' }, { name: 'Type', value: 'DateTime' }],
+  ref_elements: ['xref'],
+  ref_attributes: [],
+  skip_elements: ['script', 'style', 'pre', 'codeSnippetBody', 'codeSnippetCopyButton'],
+  attributes: { TocEntry: ['Title'], keyword: ['term'], '*': ['alt', 'title'] },
 }
 export const DEFAULT_SVG: Required<NonNullable<FilterOptions['svg']>> = {
   skip_elements: [],
   no_translate: [{ name: 'translate', value: 'no' }],
   title_and_desc: true,
+}
+export const DEFAULT_IDML: Required<NonNullable<FilterOptions['idml']>> = {
+  parent_pages: true,
 }
 
 /** Lines and links inside an SVG text: tags of its segment, which cannot be
@@ -95,11 +136,26 @@ function isTextHTMLAttribute(element: string, attribute: string): boolean {
   return TEXT_ATTRS.has(name) || (name === 'value' && element.toLowerCase() === 'input')
 }
 
+/** The element name that stands for every element in an XML profile's
+ *  translated attributes (internal/parser XMLAnyElement). */
+const XML_ANY_ELEMENT = '*'
+/** XML attributes that are never text, by name without prefix, in lower case:
+ *  identifiers, links, the language and styles (internal/parser
+ *  xmlNeverTextAttrs). */
+const XML_NEVER_TEXT_ATTRS = new Set(['xmlns', 'id', 'lang', 'space', 'base', 'href', 'src', 'class', 'style'])
+/** Whether an XML attribute can never be translated, in any case: one of the
+ *  names above, or the shape of an event handler, "on" and then letters only,
+ *  which a browser runs as script (internal/parser XMLNeverTextAttribute). */
+const isXMLNeverTextAttribute = (name: string) => XML_NEVER_TEXT_ATTRS.has(name.toLowerCase()) || /^on[a-z]+$/i.test(name)
+
 /** Excel's limits: a sheet name has 1 to 31 characters, the last column is XFD. */
 export const MAX_SHEET_NAME = 31
 const MAX_COLUMN = 16384
 /** The server's cap on a profile name. */
 export const MAX_NAME = 100
+
+/** The most extra file endings a configuration has (internal/filterprofile MaxExtensions). */
+export const MAX_FILE_ENDINGS = 20
 
 export const hasInlineHTML = (format: FilterFormat) => INLINE_HTML_FORMATS.includes(format)
 export const hasTagPatterns = (format: FilterFormat) => TAG_PATTERN_FORMATS.includes(format)
@@ -200,10 +256,56 @@ function infoColumnProblem(letter: string, role: string, example: string, column
   return null
 }
 
+/** Stored attributes as editor rows, by element name. */
+function attributeRows(attributes: Record<string, string[]>): AttributeRow[] {
+  return Object.entries(attributes)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([element, names]) => ({ element, attributes: [...names] }))
+}
+
+/** Editor rows as stored: names trimmed (lower-cased for HTML, whose names
+ *  are case-insensitive), an element named twice merged, empty rows dropped. */
+function attributesOf(rows: AttributeRow[], lower: boolean): Record<string, string[]> {
+  const fold = (s: string) => (lower ? s.trim().toLowerCase() : s.trim())
+  const attributes: Record<string, string[]> = {}
+  for (const row of [...rows].sort((a, b) => a.element.localeCompare(b.element))) {
+    const element = fold(row.element)
+    const names = uniqueTrimmed([...(attributes[element] ?? []), ...row.attributes.map(fold)], false)
+    if (element && names.length) attributes[element] = names
+  }
+  return attributes
+}
+
+/** Whether a format's profile holds XML options: generic XML and MadCap Flare. */
+export const hasXMLOptions = (format: FilterFormat) => format === 'xml' || format === 'flare'
+
+type XMLValues = Pick<
+  FilterOptionValues,
+  'xmlInline' | 'xmlNoTranslate' | 'xmlRefElements' | 'xmlRefAttributes' | 'xmlSkip' | 'xmlAttributes' | 'xmlLimitKind' | 'xmlLimitName'
+>
+
+/** The editor's XML fields for stored XML options. */
+function xmlValues(xml: NonNullable<FilterOptions['xml']>): XMLValues {
+  return {
+    xmlInline: [...xml.inline_elements],
+    xmlNoTranslate: xml.no_translate.map(markerText),
+    xmlRefElements: [...xml.ref_elements],
+    xmlRefAttributes: [...xml.ref_attributes],
+    xmlSkip: [...xml.skip_elements],
+    // A profile stored without attributes has none.
+    xmlAttributes: attributeRows(xml.attributes ?? {}),
+    xmlLimitKind: xml.limit?.kind ?? '',
+    xmlLimitName: xml.limit?.name ?? '',
+  }
+}
+
+/** The XML fields a new profile of format starts with: generic XML and
+ *  MadCap Flare share the fields, each with defaults of its own. */
+export const xmlDefaultValues = (format: FilterFormat): XMLValues => xmlValues(format === 'flare' ? DEFAULT_FLARE : DEFAULT_XML)
+
 /** The editor's values for stored options; a format's missing fields take their defaults. */
 export function valuesOf(options: FilterOptions | undefined): FilterOptionValues {
   const html = options?.html
-  const xml: NonNullable<FilterOptions['xml']> = options?.xml ?? DEFAULT_XML
   const svg = options?.svg ?? DEFAULT_SVG
   return {
     inlineHTML: options?.inline_html ?? true,
@@ -213,22 +315,17 @@ export function valuesOf(options: FilterOptions | undefined): FilterOptionValues
     targetColumns: (options?.xlsx?.target_columns ?? []).map(t => ({ ...t })),
     contextColumn: options?.xlsx?.context_column ?? '',
     limitColumn: options?.xlsx?.limit_column ?? '',
-    htmlAttributes: Object.entries(html?.attributes ?? DEFAULT_HTML_ATTRIBUTES)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([element, attributes]) => ({ element, attributes: [...attributes] })),
+    htmlAttributes: attributeRows(html?.attributes ?? DEFAULT_HTML_ATTRIBUTES),
     metaDescription: html?.meta_description ?? true,
     skipPre: html?.skip_pre ?? true,
-    xmlInline: [...xml.inline_elements],
-    xmlNoTranslate: xml.no_translate.map(markerText),
-    xmlRefElements: [...xml.ref_elements],
-    xmlRefAttributes: [...xml.ref_attributes],
-    xmlSkip: [...xml.skip_elements],
-    xmlLimitKind: xml.limit?.kind ?? '',
-    xmlLimitName: xml.limit?.name ?? '',
+    ...xmlValues(options?.xml ?? DEFAULT_XML),
     svgSkip: [...svg.skip_elements],
     svgNoTranslate: svg.no_translate.map(markerText),
     svgTitleDesc: svg.title_and_desc,
+    idmlParentPages: (options?.idml ?? DEFAULT_IDML).parent_pages,
     tagPatterns: (options?.tag_patterns ?? []).map(p => ({ ...p })),
+    jsonExcludeKeys: [...(options?.json?.exclude_keys ?? [])],
+    regexRules: (options?.regex?.rules ?? []).map(r => ({ ...r })),
   }
 }
 
@@ -257,21 +354,16 @@ export function optionsOf(format: FilterFormat, v: FilterOptionValues): FilterOp
     }
   }
   if (format === 'html') {
-    const attributes: Record<string, string[]> = {}
-    for (const row of [...v.htmlAttributes].sort((a, b) => a.element.localeCompare(b.element))) {
-      const element = row.element.trim().toLowerCase()
-      const names = uniqueTrimmed([...(attributes[element] ?? []), ...row.attributes.map(a => a.toLowerCase())], false)
-      if (element && names.length) attributes[element] = names
-    }
-    out.html = { attributes, meta_description: v.metaDescription, skip_pre: v.skipPre }
+    out.html = { attributes: attributesOf(v.htmlAttributes, true), meta_description: v.metaDescription, skip_pre: v.skipPre }
   }
-  if (format === 'xml') {
+  if (hasXMLOptions(format)) {
     out.xml = {
       inline_elements: uniqueTrimmed(v.xmlInline, false),
       no_translate: markersOf(v.xmlNoTranslate),
       ref_elements: uniqueTrimmed(v.xmlRefElements, false),
       ref_attributes: uniqueTrimmed(v.xmlRefAttributes, false),
       skip_elements: uniqueTrimmed(v.xmlSkip, false),
+      attributes: attributesOf(v.xmlAttributes, false),
     }
     // Names are matched by their local part: a namespace prefix is dropped.
     const name = v.xmlLimitName.trim()
@@ -280,6 +372,9 @@ export function optionsOf(format: FilterFormat, v: FilterOptionValues): FilterOp
   if (format === 'svg') {
     out.svg = { skip_elements: uniqueTrimmed(v.svgSkip, false), no_translate: markersOf(v.svgNoTranslate), title_and_desc: v.svgTitleDesc }
   }
+  if (format === 'idml') out.idml = { parent_pages: v.idmlParentPages }
+  if (format === 'json_i18n') out.json = { exclude_keys: uniqueTrimmed(v.jsonExcludeKeys, false) }
+  if (format === 'regex') out.regex = { rules: tagPatternsOf(v.regexRules) }
   return out
 }
 
@@ -305,11 +400,13 @@ export function optionsSummary(format: FilterFormat, options: FilterOptions | un
       v.skipPre ? '<pre> kept as is' : '<pre> translated',
     ].join(' · ')
   }
-  if (format === 'xml') {
+  if (hasXMLOptions(format)) {
     const v = valuesOf(options)
     const parts = [`${v.xmlInline.length} inline ${v.xmlInline.length === 1 ? 'element' : 'elements'}`]
     if (v.xmlSkip.length) parts.push(`skips ${listText(v.xmlSkip)}`)
     if (v.xmlNoTranslate.length) parts.push(listText(v.xmlNoTranslate))
+    const elements = v.xmlAttributes.map(r => (r.element === XML_ANY_ELEMENT ? 'every element' : r.element))
+    if (elements.length) parts.push(`attributes of ${listText(elements)}`)
     if (v.xmlLimitKind) parts.push(`character limit in the ${v.xmlLimitName} ${v.xmlLimitKind}`)
     return parts.join(' · ')
   }
@@ -321,6 +418,11 @@ export function optionsSummary(format: FilterFormat, options: FilterOptions | un
     if (v.svgSkip.length) parts.push(`skips ${listText(v.svgSkip)}`)
     if (v.svgNoTranslate.length) parts.push(listText(v.svgNoTranslate))
     return [...parts, ...patternText].join(' · ')
+  }
+  if (format === 'idml') return valuesOf(options).idmlParentPages ? 'Parent pages translated' : 'Parent pages skipped'
+  if (format === 'regex') {
+    const rules = options?.regex?.rules.length ?? 0
+    return [rules === 1 ? '1 rule' : `${rules} rules`, ...patternText].join(' · ')
   }
   if (!hasInlineHTML(format)) return patternText[0] ?? 'Default reading'
   const parts: string[] = []
@@ -338,6 +440,8 @@ export function optionsSummary(format: FilterFormat, options: FilterOptions | un
     }
   }
   parts.push((options?.inline_html ?? true) ? 'Strings contain HTML' : 'Plain text strings')
+  const keys = format === 'json_i18n' ? (options?.json?.exclude_keys ?? []) : []
+  if (keys.length) parts.push(`leaves out ${listText(keys)}`)
   return [...parts, ...patternText].join(' · ')
 }
 
@@ -362,11 +466,46 @@ function markersRefine(markers: string[], ctx: z.RefinementCtx) {
   if (bad !== undefined) ctx.addIssue({ code: 'custom', message: `"${bad}" is not a marker: write attribute=value, such as translate=no.` })
 }
 
-/** The editor's form: name, format (picked on create) and the options. */
+/** The shape of an extra file ending as stored: a dot, then letters, digits,
+ *  - and _ (internal/filterprofile extensionPattern). */
+const FILE_ENDING = /^\.[a-z0-9][a-z0-9_-]{0,19}$/
+
+/** A typed file ending as stored: trimmed, lower case, with its dot. */
+export function normalizeFileEnding(text: string): string {
+  const v = text.trim().toLowerCase()
+  return v && !v.startsWith('.') ? `.${v}` : v
+}
+
+/** Endings OpenLoc reads on its own (`.zip` is a Flare package); the server
+ *  refuses a few more, such as .doc. */
+const KNOWN_ENDINGS = new Set<string>([...SOURCE_FILE_EXTENSIONS, '.zip'])
+
+/** Same wording as the server. */
+const notAnEnding = (ending: string) => `"${ending}" is not a file ending. Use a dot and up to 20 letters or digits, such as .arb.`
+
+/** Adds a typed ending to the list, or says why it cannot be added. */
+export function addFileEnding(endings: string[], text: string): { endings: string[] } | { error: string } {
+  const e = normalizeFileEnding(text)
+  if (endings.includes(e)) return { endings }
+  if (!FILE_ENDING.test(e)) return { error: notAnEnding(e) }
+  if (KNOWN_ENDINGS.has(e)) return { error: `OpenLoc already reads ${e} files. Add only endings it does not read.` }
+  if (endings.length >= MAX_FILE_ENDINGS) return { error: `A file configuration can have at most ${MAX_FILE_ENDINGS} extra file endings.` }
+  return { endings: [...endings, e] }
+}
+
+/** The editor's form: name, format (picked on create), extra file endings
+ *  and the options. */
 export const filterProfileSchema = z.object({
   name: z.string().trim().min(1, 'Enter a name.').max(MAX_NAME, `A name has at most ${MAX_NAME} characters.`),
   // Kept a plain string: the form starts with no format picked.
   format: z.string().refine(f => (FILTER_FORMATS as readonly string[]).includes(f), 'Choose a format.'),
+  extensions: z.array(z.string()).superRefine((endings, ctx) => {
+    // Only the shape: a stored ending OpenLoc has learned to read since stays,
+    // and a known one is refused when it is added (addFileEnding).
+    const bad = endings.find(e => !FILE_ENDING.test(e))
+    if (bad !== undefined) ctx.addIssue({ code: 'custom', message: notAnEnding(bad) })
+    if (endings.length > MAX_FILE_ENDINGS) ctx.addIssue({ code: 'custom', message: `A file configuration can have at most ${MAX_FILE_ENDINGS} extra file endings.` })
+  }),
   options: z.object({
     inlineHTML: z.boolean(),
     sheets: z.array(z.string()).superRefine((sheets, ctx) => {
@@ -409,6 +548,33 @@ export const filterProfileSchema = z.object({
     xmlRefElements: z.array(z.string()).superRefine(namesRefine('element')),
     xmlRefAttributes: z.array(z.string()).superRefine(namesRefine('attribute')),
     xmlSkip: z.array(z.string()).superRefine(namesRefine('element')),
+    xmlAttributes: z.array(z.object({ element: z.string(), attributes: z.array(z.string()) })).superRefine((rows, ctx) => {
+      for (const row of rows) {
+        const element = row.element.trim()
+        if (!element && row.attributes.length === 0) continue
+        if (element !== XML_ANY_ELEMENT && !isMarkupName(element)) {
+          ctx.addIssue({ code: 'custom', message: `"${element}" is not an element name.` })
+          return
+        }
+        const names = row.attributes.map(a => a.trim())
+        const bad = names.find(a => !isMarkupName(a))
+        if (bad !== undefined) {
+          ctx.addIssue({ code: 'custom', message: `"${bad}" is not an attribute name.` })
+          return
+        }
+        // The parser matches names without their prefix.
+        const prefixed = [element, ...names].find(n => n.includes(':'))
+        if (prefixed !== undefined) {
+          ctx.addIssue({ code: 'custom', message: `"${prefixed}" has a prefix. Write the name without it: "${prefixed.slice(prefixed.lastIndexOf(':') + 1)}".` })
+          return
+        }
+        const never = names.find(isXMLNeverTextAttribute)
+        if (never !== undefined) {
+          ctx.addIssue({ code: 'custom', message: `The attribute "${never}" cannot be translated: identifiers, links, languages, styles and scripts are never text.` })
+          return
+        }
+      }
+    }),
     xmlLimitKind: z.string(),
     xmlLimitName: z.string(),
     svgSkip: z.array(z.string()).superRefine(namesRefine('element')).superRefine((names, ctx) => {
@@ -417,6 +583,7 @@ export const filterProfileSchema = z.object({
     }),
     svgNoTranslate: z.array(z.string()).superRefine(markersRefine),
     svgTitleDesc: z.boolean(),
+    idmlParentPages: z.boolean(),
     targetColumns: z.array(z.object({ language: z.string(), column: z.string() })),
     contextColumn: z.string(),
     limitColumn: z.string(),
@@ -428,6 +595,16 @@ export const filterProfileSchema = z.object({
       const unnamed = rows.findIndex(r => r.name.trim() && !r.pattern)
       if (unnamed >= 0) ctx.addIssue({ code: 'custom', message: `Tag pattern ${unnamed + 1} has a name but no pattern.` })
     }),
+    jsonExcludeKeys: z.array(z.string()).superRefine((patterns, ctx) => {
+      const kept = uniqueTrimmed(patterns, false)
+      if (kept.length > MAX_KEY_PATTERNS) ctx.addIssue({ code: 'custom', message: `A file configuration can have at most ${MAX_KEY_PATTERNS} key patterns.` })
+      const long = kept.findIndex(p => p.length > MAX_KEY_PATTERN)
+      if (long >= 0) ctx.addIssue({ code: 'custom', message: `Key pattern ${long + 1} is too long: at most ${MAX_KEY_PATTERN} characters.` })
+    }),
+    regexRules: z.array(z.object({ name: z.string(), pattern: z.string() })).superRefine((rows, ctx) => {
+      const problem = regexRulesProblem(rows)
+      if (problem) ctx.addIssue({ code: 'custom', message: problem })
+    }),
   }).superRefine((o, ctx) => {
     const problem = targetColumnsProblem(o.columns, o.targetColumns)
     if (problem) ctx.addIssue({ code: 'custom', path: ['targetColumns'], message: problem })
@@ -438,7 +615,28 @@ export const filterProfileSchema = z.object({
     const xmlLimit = xmlLimitProblem(o.xmlLimitKind, o.xmlLimitName)
     if (xmlLimit) ctx.addIssue({ code: 'custom', path: ['xmlLimitName'], message: xmlLimit })
   }),
+}).superRefine((v, ctx) => {
+  // A regex text configuration is reached only by its endings, and reads only what its rules find.
+  if (v.format !== 'regex') return
+  if (v.extensions.length === 0) ctx.addIssue({ code: 'custom', path: ['extensions'], message: 'Add at least one file ending: a regex text configuration reads only files with its endings.' })
+  if (tagPatternsOf(v.options.regexRules).length === 0) ctx.addIssue({ code: 'custom', path: ['options', 'regexRules'], message: 'Add at least one rule with a source group.' })
 })
+
+/** A group named source, as Go writes it: (?P<source>…) or (?<source>…). */
+const SOURCE_GROUP = /\(\?P?<source>/
+
+/** Why regex text rules cannot be saved, or null. The server checks the
+ *  rest (internal/parser ValidateRegexRule). */
+export function regexRulesProblem(rows: RegexRule[]): string | null {
+  if (tagPatternsOf(rows).length > MAX_REGEX_RULES) return `A file configuration can have at most ${MAX_REGEX_RULES} rules.`
+  const long = rows.findIndex(r => r.pattern.length > MAX_REGEX_RULE)
+  if (long >= 0) return `Rule ${long + 1} is too long: at most ${MAX_REGEX_RULE} characters.`
+  const unnamed = rows.findIndex(r => r.name.trim() && !r.pattern)
+  if (unnamed >= 0) return `Rule ${unnamed + 1} has a name but no pattern.`
+  const noSource = rows.findIndex(r => r.pattern && !SOURCE_GROUP.test(r.pattern))
+  if (noSource >= 0) return `Rule ${noSource + 1} needs a group named source, such as (?P<source>.+).`
+  return null
+}
 
 export type FilterProfileForm = z.infer<typeof filterProfileSchema>
 

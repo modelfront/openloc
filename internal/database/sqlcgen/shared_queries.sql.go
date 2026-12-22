@@ -60,7 +60,7 @@ func (q *Queries) GetOrgStoreAccess(ctx context.Context, tenantID int64) (GetOrg
 }
 
 const getSharedOrgAccess = `-- name: GetSharedOrgAccess :one
-SELECT tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, trial_notice, license_notice, delete_warned_at, updated_at, ai_credit_cents, ai_credit_on, ai_credit_on_by, ai_credit_on_at, ai_credit_spent_micros FROM shared_org_access WHERE tenant_id = $1
+SELECT tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, trial_notice, license_notice, delete_warned_at, updated_at, ai_credit_cents, ai_credit_on, ai_credit_on_by, ai_credit_on_at, ai_credit_spent_micros, ai_credit_translation, ai_credit_translation_cents, ai_credit_translation_on, ai_credit_translation_spent_micros FROM shared_org_access WHERE tenant_id = $1
 `
 
 // The Store's newest answer for the organization, on a server we host and
@@ -87,12 +87,68 @@ func (q *Queries) GetSharedOrgAccess(ctx context.Context, tenantID int64) (Share
 		&i.AiCreditOnBy,
 		&i.AiCreditOnAt,
 		&i.AiCreditSpentMicros,
+		&i.AiCreditTranslation,
+		&i.AiCreditTranslationCents,
+		&i.AiCreditTranslationOn,
+		&i.AiCreditTranslationSpentMicros,
 	)
 	return i, err
 }
 
+const listDeletedOrganizations = `-- name: ListDeletedOrganizations :many
+SELECT r.id::bigint AS id FROM unnest($1::bigint[]) AS r(id)
+WHERE NOT EXISTS (SELECT 1 FROM tenants tn WHERE tn.id = r.id AND tn.status <> 'deleting')
+`
+
+// Internal: those of @ids, organizations the Store has a record of, that are
+// gone here or being deleted.
+func (q *Queries) ListDeletedOrganizations(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listDeletedOrganizations, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportOrganizationIDs = `-- name: ListReportOrganizationIDs :many
+SELECT id FROM tenants WHERE kind = 'customer' AND status = 'approved' ORDER BY id
+`
+
+// Internal: the organizations a Store report lists (ListReportOrganizations).
+func (q *Queries) ListReportOrganizationIDs(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listReportOrganizationIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSharedOrgsToNotify = `-- name: ListSharedOrgsToNotify :many
-SELECT a.tenant_id, a.plan, a.limits, a.state, a.reason, a.since, a.license_ends_at, a.access_ends_at, a.delete_at, a.trial_notice, a.license_notice, a.delete_warned_at, a.updated_at, a.ai_credit_cents, a.ai_credit_on, a.ai_credit_on_by, a.ai_credit_on_at, a.ai_credit_spent_micros, tn.name, (a.updated_at > now() - interval '12 hours')::bool AS fresh
+SELECT a.tenant_id, a.plan, a.limits, a.state, a.reason, a.since, a.license_ends_at, a.access_ends_at, a.delete_at, a.trial_notice, a.license_notice, a.delete_warned_at, a.updated_at, a.ai_credit_cents, a.ai_credit_on, a.ai_credit_on_by, a.ai_credit_on_at, a.ai_credit_spent_micros, a.ai_credit_translation, a.ai_credit_translation_cents, a.ai_credit_translation_on, a.ai_credit_translation_spent_micros, tn.name, (a.updated_at > now() - interval '12 hours')::bool AS fresh
 FROM shared_org_access a
 JOIN tenants tn ON tn.id = a.tenant_id AND tn.status = 'approved'
 WHERE (a.state IN ('trial', 'expired') AND a.license_ends_at IS NULL AND a.access_ends_at IS NOT NULL AND a.trial_notice <> 'ended')
@@ -101,26 +157,30 @@ WHERE (a.state IN ('trial', 'expired') AND a.license_ends_at IS NULL AND a.acces
 `
 
 type ListSharedOrgsToNotifyRow struct {
-	TenantID            int64              `json:"tenant_id"`
-	Plan                string             `json:"plan"`
-	Limits              []byte             `json:"limits"`
-	State               string             `json:"state"`
-	Reason              string             `json:"reason"`
-	Since               pgtype.Timestamptz `json:"since"`
-	LicenseEndsAt       pgtype.Timestamptz `json:"license_ends_at"`
-	AccessEndsAt        pgtype.Timestamptz `json:"access_ends_at"`
-	DeleteAt            pgtype.Timestamptz `json:"delete_at"`
-	TrialNotice         string             `json:"trial_notice"`
-	LicenseNotice       string             `json:"license_notice"`
-	DeleteWarnedAt      pgtype.Timestamptz `json:"delete_warned_at"`
-	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
-	AiCreditCents       int64              `json:"ai_credit_cents"`
-	AiCreditOn          bool               `json:"ai_credit_on"`
-	AiCreditOnBy        *int64             `json:"ai_credit_on_by"`
-	AiCreditOnAt        pgtype.Timestamptz `json:"ai_credit_on_at"`
-	AiCreditSpentMicros int64              `json:"ai_credit_spent_micros"`
-	Name                string             `json:"name"`
-	Fresh               bool               `json:"fresh"`
+	TenantID                       int64              `json:"tenant_id"`
+	Plan                           string             `json:"plan"`
+	Limits                         []byte             `json:"limits"`
+	State                          string             `json:"state"`
+	Reason                         string             `json:"reason"`
+	Since                          pgtype.Timestamptz `json:"since"`
+	LicenseEndsAt                  pgtype.Timestamptz `json:"license_ends_at"`
+	AccessEndsAt                   pgtype.Timestamptz `json:"access_ends_at"`
+	DeleteAt                       pgtype.Timestamptz `json:"delete_at"`
+	TrialNotice                    string             `json:"trial_notice"`
+	LicenseNotice                  string             `json:"license_notice"`
+	DeleteWarnedAt                 pgtype.Timestamptz `json:"delete_warned_at"`
+	UpdatedAt                      pgtype.Timestamptz `json:"updated_at"`
+	AiCreditCents                  int64              `json:"ai_credit_cents"`
+	AiCreditOn                     bool               `json:"ai_credit_on"`
+	AiCreditOnBy                   *int64             `json:"ai_credit_on_by"`
+	AiCreditOnAt                   pgtype.Timestamptz `json:"ai_credit_on_at"`
+	AiCreditSpentMicros            int64              `json:"ai_credit_spent_micros"`
+	AiCreditTranslation            bool               `json:"ai_credit_translation"`
+	AiCreditTranslationCents       *int64             `json:"ai_credit_translation_cents"`
+	AiCreditTranslationOn          bool               `json:"ai_credit_translation_on"`
+	AiCreditTranslationSpentMicros int64              `json:"ai_credit_translation_spent_micros"`
+	Name                           string             `json:"name"`
+	Fresh                          bool               `json:"fresh"`
 }
 
 // Internal: the daily pass over shared-hosting organizations — the live ones
@@ -155,6 +215,10 @@ func (q *Queries) ListSharedOrgsToNotify(ctx context.Context) ([]ListSharedOrgsT
 			&i.AiCreditOnBy,
 			&i.AiCreditOnAt,
 			&i.AiCreditSpentMicros,
+			&i.AiCreditTranslation,
+			&i.AiCreditTranslationCents,
+			&i.AiCreditTranslationOn,
+			&i.AiCreditTranslationSpentMicros,
 			&i.Name,
 			&i.Fresh,
 		); err != nil {
@@ -282,25 +346,25 @@ WITH gone AS (
 )
 INSERT INTO shared_trial_waiting (tenant_id)
 SELECT tn.id FROM tenants tn
-WHERE tn.id = ANY($1::bigint[]) AND tn.kind = 'customer' AND tn.test_of IS NULL
+WHERE tn.id = ANY($1::bigint[]) AND tn.kind = 'customer' AND tn.test_of IS NULL AND tn.status <> 'deleting'
 ON CONFLICT (tenant_id) DO NOTHING
 `
 
 // Internal: the organizations whose trial, given by staff in the Store,
 // waits for an owner or admin to start it; each report's answer on a server
 // we host and share replaces the list, and an empty one clears it. Only
-// customer organizations, never a test one.
+// customer organizations, never a test one or one being deleted.
 func (q *Queries) ReplaceSharedTrialsWaiting(ctx context.Context, waiting []int64) error {
 	_, err := q.db.Exec(ctx, replaceSharedTrialsWaiting, waiting)
 	return err
 }
 
 const saveSharedOrgAccess = `-- name: SaveSharedOrgAccess :exec
-INSERT INTO shared_org_access (tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, ai_credit_cents)
+INSERT INTO shared_org_access (tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, ai_credit_cents, ai_credit_translation_cents)
 SELECT tn.id, $1::text, $2::jsonb, $3::text, $4::text, $5::timestamptz,
        $6::timestamptz, $7::timestamptz, $8::timestamptz,
-       $9::bigint
-FROM tenants tn WHERE tn.id = $10
+       $9::bigint, $10::bigint
+FROM tenants tn WHERE tn.id = $11 AND tn.status <> 'deleting'
 ON CONFLICT (tenant_id) DO UPDATE SET
     plan = EXCLUDED.plan, limits = EXCLUDED.limits, since = EXCLUDED.since,
     -- A refused sign-up keeps its state and reason while the Store lists it
@@ -311,6 +375,7 @@ ON CONFLICT (tenant_id) DO UPDATE SET
                   THEN shared_org_access.reason ELSE EXCLUDED.reason END,
     license_ends_at = EXCLUDED.license_ends_at, access_ends_at = EXCLUDED.access_ends_at,
     delete_at = EXCLUDED.delete_at, ai_credit_cents = EXCLUDED.ai_credit_cents,
+    ai_credit_translation_cents = EXCLUDED.ai_credit_translation_cents,
     trial_notice = CASE WHEN shared_org_access.access_ends_at IS NOT DISTINCT FROM EXCLUDED.access_ends_at
                         THEN shared_org_access.trial_notice ELSE '' END,
     license_notice = CASE WHEN shared_org_access.license_ends_at IS NOT DISTINCT FROM EXCLUDED.license_ends_at
@@ -321,23 +386,26 @@ ON CONFLICT (tenant_id) DO UPDATE SET
 `
 
 type SaveSharedOrgAccessParams struct {
-	Plan          string             `json:"plan"`
-	Limits        []byte             `json:"limits"`
-	State         string             `json:"state"`
-	Reason        string             `json:"reason"`
-	Since         pgtype.Timestamptz `json:"since"`
-	LicenseEndsAt pgtype.Timestamptz `json:"license_ends_at"`
-	AccessEndsAt  pgtype.Timestamptz `json:"access_ends_at"`
-	DeleteAt      pgtype.Timestamptz `json:"delete_at"`
-	AiCreditCents int64              `json:"ai_credit_cents"`
-	TenantID      int64              `json:"tenant_id"`
+	Plan                     string             `json:"plan"`
+	Limits                   []byte             `json:"limits"`
+	State                    string             `json:"state"`
+	Reason                   string             `json:"reason"`
+	Since                    pgtype.Timestamptz `json:"since"`
+	LicenseEndsAt            pgtype.Timestamptz `json:"license_ends_at"`
+	AccessEndsAt             pgtype.Timestamptz `json:"access_ends_at"`
+	DeleteAt                 pgtype.Timestamptz `json:"delete_at"`
+	AiCreditCents            int64              `json:"ai_credit_cents"`
+	AiCreditTranslationCents *int64             `json:"ai_credit_translation_cents"`
+	TenantID                 int64              `json:"tenant_id"`
 }
 
 // Internal: the Store's newest answer for one organization on a server we host
 // and share. A new trial end clears the trial email already sent, a new
 // license end the license email, a new delete date the warning. @tenant_id comes from the
-// store's answer and is checked against tenants: an unknown one is skipped.
+// store's answer and is checked against tenants: an unknown one is skipped,
+// and one being deleted, whose row may go before this one is saved.
 // The trial AI credit's on, who and when, and spent stay as the server keeps them.
+// ai_credit_translation_cents is NULL when the Store names no translation limit.
 func (q *Queries) SaveSharedOrgAccess(ctx context.Context, arg SaveSharedOrgAccessParams) error {
 	_, err := q.db.Exec(ctx, saveSharedOrgAccess,
 		arg.Plan,
@@ -349,6 +417,7 @@ func (q *Queries) SaveSharedOrgAccess(ctx context.Context, arg SaveSharedOrgAcce
 		arg.AccessEndsAt,
 		arg.DeleteAt,
 		arg.AiCreditCents,
+		arg.AiCreditTranslationCents,
 		arg.TenantID,
 	)
 	return err

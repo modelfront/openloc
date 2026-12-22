@@ -24,6 +24,9 @@ func (h *Handler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		// AcceptStoreTerms is the owner's tick on the Store Terms, for the
+		// organization. Required.
+		AcceptStoreTerms bool `json:"accept_store_terms"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "invalid request body")
@@ -31,11 +34,15 @@ func (h *Handler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	_, user, err := SetUpFirstOrg(r.Context(), h.pool, NewOrg{
 		OrgName: req.OrgName, OwnerName: req.Name, Email: req.Email, Password: req.Password,
+		AcceptStoreTerms: req.AcceptStoreTerms, StoreTermsVersion: h.storeTermsVersion(r.Context()),
 	})
 	var inputErr *InputError
 	switch {
 	case errors.As(err, &inputErr):
 		httputil.BadRequest(w, inputErr.Error())
+		return
+	case errors.Is(err, ErrStoreTermsRequired):
+		refuseStoreTerms(w)
 		return
 	case errors.Is(err, ErrSetupDone):
 		httputil.ErrorCode(w, http.StatusConflict, "setup_done", "this server is already set up — sign in instead")

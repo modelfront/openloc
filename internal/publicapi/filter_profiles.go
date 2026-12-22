@@ -21,26 +21,28 @@ type FilterProfile struct {
 	Description string                `json:"description"`
 	BasedOnID   *int64                `json:"based_on_id"`
 	Options     filterprofile.Options `json:"options"`
+	Extensions  []string              `json:"extensions"`
 	CreatedAt   string                `json:"created_at"`
 	UpdatedAt   string                `json:"updated_at"`
 }
 
 // filterProfileInput is the body of a create or a replace.
 type filterProfileInput struct {
-	Name      string                 `json:"name"`
-	Format    string                 `json:"format"`
-	Options   *filterprofile.Options `json:"options"`
-	FromID    *int64                 `json:"from_id"`
-	UpdatedAt *time.Time             `json:"updated_at"`
+	Name       string                 `json:"name"`
+	Format     string                 `json:"format"`
+	Options    *filterprofile.Options `json:"options"`
+	FromID     *int64                 `json:"from_id"`
+	Extensions *[]string              `json:"extensions"`
+	UpdatedAt  *time.Time             `json:"updated_at"`
 }
 
 func (in filterProfileInput) service() filterprofile.Input {
-	return filterprofile.Input{Name: in.Name, Format: in.Format, Options: in.Options, From: in.FromID, UpdatedAt: in.UpdatedAt}
+	return filterprofile.Input{Name: in.Name, Format: in.Format, Options: in.Options, From: in.FromID, Extensions: in.Extensions, UpdatedAt: in.UpdatedAt}
 }
 
 func filterProfileDTO(p filterprofile.Profile) FilterProfile {
 	out := FilterProfile{
-		ID: p.ID, Name: p.Name, Format: p.Format, Builtin: p.Builtin, OrgDefault: p.OrgDefault, Description: p.Description, BasedOnID: p.BasedOn, Options: p.Options,
+		ID: p.ID, Name: p.Name, Format: p.Format, Builtin: p.Builtin, OrgDefault: p.OrgDefault, Description: p.Description, BasedOnID: p.BasedOn, Options: p.Options, Extensions: p.Extensions,
 		// Fractional seconds: a replace sends updated_at back, and it must
 		// match the stored value exactly.
 		CreatedAt: p.CreatedAt.UTC().Format(time.RFC3339Nano), UpdatedAt: p.UpdatedAt.UTC().Format(time.RFC3339Nano),

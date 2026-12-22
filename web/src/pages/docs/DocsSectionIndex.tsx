@@ -42,14 +42,14 @@ function PageCards({ pages, routeBase }: { pages: DocPageMeta[]; routeBase: stri
 // Landing page for one section: the breadcrumb names it (no h1 — that is the
 // convention for a titled entity), then its intro and page cards.
 export function DocsSectionIndex({ section, routeBase }: { section: DocSection; routeBase: string }) {
-  const { label, sectionSummaries } = useDocsSet()
+  const { label, sectionSummaries, linkHref } = useDocsSet()
   usePageTitle(section.title, label)
   return (
     <div className="max-w-3xl" data-testid="docs-section">
       <Breadcrumbs items={[{ label, to: routeBase || '/' }, { label: section.title }]} />
       {sectionSummaries && <p className="text-base text-gray-500 dark:text-gray-400">{section.summary}</p>}
       {section.body && (
-        <Markdown variant="docs" className={sectionSummaries ? 'mt-2' : undefined}>
+        <Markdown variant="docs" className={sectionSummaries ? 'mt-2' : undefined} linkHref={linkHref}>
           {section.body}
         </Markdown>
       )}
@@ -63,9 +63,9 @@ export function DocsSectionIndex({ section, routeBase }: { section: DocSection; 
 /** The id of a section heading on the docs home, the target of "On this page". */
 export const docsSectionId = (slug: string) => `docs-section-${slug}`
 
-// A set's root: every section the caller may see, with its pages.
+// A set's root: every section the caller may see, with its intro and pages.
 export function DocsHome({ tree, routeBase }: { tree: DocSection[]; routeBase: string }) {
-  const { homeHeader, sectionSummaries } = useDocsSet()
+  const { homeHeader, sectionSummaries, linkHref } = useDocsSet()
   return (
     <div data-testid="docs-home">
       <PageHeader title={homeHeader.title} subtitle={homeHeader.subtitle} />
@@ -78,6 +78,7 @@ export function DocsHome({ tree, routeBase }: { tree: DocSection[]; routeBase: s
               </h2>
               {sectionSummaries && <span className="text-sm text-gray-500 dark:text-gray-400">{section.summary}</span>}
             </div>
+            {section.body && <Markdown variant="docs" className="mb-3" linkHref={linkHref}>{section.body}</Markdown>}
             <PageCards pages={section.pages} routeBase={routeBase} />
           </section>
         ))}

@@ -90,7 +90,7 @@ export default function IntegrationsStorePage() {
     <PageContainer>
       <PageHeader title="OpenLoc Integration Store" subtitle="Where this organization's connectors and AI providers come from." />
       <div className="space-y-5">
-        {me.is_instance_admin && <StoreConnection />}
+        {me.is_instance_admin && <StoreConnection email={me.email} />}
         {isAdminRole(me.role) && <FeatureUseCard />}
         {isAdminRole(me.role) && <AllowedIntegrationsCard canWrite />}
       </div>
@@ -98,8 +98,8 @@ export default function IntegrationsStorePage() {
   )
 }
 
-/** This server's Store connection and what it reports. */
-function StoreConnection() {
+/** This server's Store connection and what it reports. email is the caller's login. */
+function StoreConnection({ email }: { email: string }) {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [confirmDisconnect, setConfirmDisconnect] = useState(false)
@@ -157,6 +157,7 @@ function StoreConnection() {
   return (
     <>
       <ConnectionCard
+        email={email}
         status={data}
         connecting={connect.isPending}
         onConnect={() => connect.mutate()}
@@ -178,7 +179,8 @@ function StoreConnection() {
   )
 }
 
-function ConnectionCard({ status, connecting, onConnect, syncing, onSync, onDisconnect }: {
+function ConnectionCard({ email, status, connecting, onConnect, syncing, onSync, onDisconnect }: {
+  email: string
   status: AppStoreStatus
   connecting: boolean
   onConnect: () => void
@@ -203,7 +205,10 @@ function ConnectionCard({ status, connecting, onConnect, syncing, onSync, onDisc
       action={action}
       description={status.connected
         ? 'This server reports to the Store once a day, which renews its access.'
-        : 'Connecting opens the Store, where you sign in with your work email, accept the Store Terms and choose how you use OpenLoc. Free access is for organizations that translate their own content.'}
+        : <>
+          Connecting opens the Store, where you sign in, accept the Store Terms and choose how you use OpenLoc. Free access is for organizations that translate their own content.
+          {!status.managed && <span className="mt-1 block" data-testid="app-store-same-email">Sign in to the Store with <strong>{email}</strong>, your OpenLoc login. The Store accepts work emails only.</span>}
+        </>}
       data-testid="app-store-connection"
     >
       {status.warn && (
@@ -326,7 +331,7 @@ function featureUseLine(uses?: Record<string, number>): string {
 
 const FEATURE_USE_COLUMNS: ColumnDef<AppStoreReportOrganization>[] = [
   { id: 'active_users', header: 'Active users', size: 130, meta: NUMBER_CELL, cell: ({ row }) => (row.original.active_users ?? 0).toLocaleString() },
-  { id: 'feature_uses', header: 'Calls per feature', cell: ({ row }) => featureUseLine(row.original.feature_uses) },
+  { id: 'feature_uses', header: 'Uses per feature', cell: ({ row }) => featureUseLine(row.original.feature_uses) },
 ]
 
 // Each step with how many the organization has in total: projects and files

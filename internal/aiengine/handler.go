@@ -24,6 +24,8 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
 	"openloc/internal/logging"
+	"openloc/internal/ptr"
+	"openloc/internal/trialcredit"
 )
 
 // Engine purposes: an engine is used EITHER as an MT engine
@@ -101,6 +103,9 @@ type rowInput struct {
 	TokenID  *int64         `json:"token_id"`
 	Model    string         `json:"model"`
 	Settings map[string]any `json:"settings"`
+	// onCredit runs the row on the trial AI credit, with no key. Never read
+	// from a request: only a row that is on the credit stays on it.
+	onCredit bool
 }
 
 // engineRow is the read shape for a row.
@@ -112,6 +117,9 @@ type engineRow struct {
 	TokenID        *int64          `json:"token_id"`
 	Model          string          `json:"model"`
 	Settings       json.RawMessage `json:"settings"`
+	// TrialCredit: the row runs on the trial AI credit and has no key.
+	TrialCredit bool `json:"trial_credit"`
+	provider    *string
 }
 
 // engineResponse is an engine with its rows nested. `enabled` rides along on
@@ -127,13 +135,13 @@ type engineResponse struct {
 
 // health reports whether an AI engine can translate.
 //
-// A row's token is required at save (`validateRow`), so a null one means the
-// key was DELETED from Integrations — the engine kept its prompts, model and
-// routes, and this is what says it can no longer run.
+// A row with nothing to run on lost its key to a delete on Integrations: the
+// engine kept its prompts, model and routes, and this is what says it can no
+// longer run.
 func health(engine db.AiEngine, rows []engineRow) enginehealth.Reason {
 	hasKey := len(rows) > 0
 	for _, r := range rows {
-		if r.TokenID == nil {
+		if !enginehealth.RowRuns(r.TokenID, r.provider) {
 			hasKey = false
 			break
 		}
@@ -163,7 +171,14 @@ func toEngineRow(r db.AiEngineRow) engineRow {
 		TokenID:        r.TokenID,
 		Model:          r.Model,
 		Settings:       settings,
+		TrialCredit:    onCredit(r),
+		provider:       r.Provider,
 	}
+}
+
+// onCredit reports whether a row runs on the trial AI credit.
+func onCredit(r db.AiEngineRow) bool {
+	return r.TokenID == nil && r.Provider != nil && *r.Provider == trialcredit.Provider
 }
 
 // validate normalizes the input and checks every row against the engine's
@@ -183,8 +198,12 @@ func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput,
 	row := &in.Rows[0]
 	row.SourceLang = langcode.Wildcard
 	row.TargetLangs = []string{langcode.Wildcard}
-	if row.TokenID == nil {
+	if row.TokenID == nil && !row.onCredit {
 		return "select a model", nil
+	}
+	if row.onCredit {
+		row.Model, row.Settings = trialcredit.Provider, nil
+		return h.validatePrompt(ctx, tenantID, row, purpose)
 	}
 	// The token's vendor decides extension vs LLM, and gates which
 	// models + settings are legal.
@@ -220,8 +239,13 @@ func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput,
 		return "", nil
 	}
 
-	// A language model — a mode-compatible system prompt is required. The
-	// per-segment context lives on the prompt.
+	return h.validatePrompt(ctx, tenantID, row, purpose)
+}
+
+// validatePrompt checks a language model's row: a system prompt of the
+// tenant's, in a mode the engine's purpose takes. The per-segment context
+// lives on the prompt.
+func (h *Handler) validatePrompt(ctx context.Context, tenantID int64, row *rowInput, purpose string) (string, error) {
 	if row.SystemPromptID == nil {
 		return "select a system prompt", nil
 	}
@@ -241,12 +265,16 @@ func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput,
 }
 
 // insertRows writes the rows for an engine in order, returning the created rows.
-func insertRows(ctx context.Context, qtx *db.Queries, engineID int64, rows []rowInput) ([]db.AiEngineRow, error) {
+func insertRows(ctx context.Context, qtx db.Querier, engineID int64, rows []rowInput) ([]db.AiEngineRow, error) {
 	out := make([]db.AiEngineRow, 0, len(rows))
 	for i, row := range rows {
 		settings, err := SettingsBytes(row.Settings)
 		if err != nil {
 			return nil, err
+		}
+		var provider *string
+		if row.onCredit {
+			provider = ptr.To(trialcredit.Provider)
 		}
 		created, err := qtx.CreateAIEngineRow(ctx, db.CreateAIEngineRowParams{
 			EngineID:       engineID,
@@ -257,6 +285,7 @@ func insertRows(ctx context.Context, qtx *db.Queries, engineID int64, rows []row
 			TokenID:        row.TokenID,
 			Model:          row.Model,
 			Settings:       settings,
+			Provider:       provider,
 		})
 		if err != nil {
 			return nil, err

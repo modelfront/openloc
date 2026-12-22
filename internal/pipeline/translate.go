@@ -22,6 +22,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/enginehealth"
 	"openloc/internal/extension"
+	"openloc/internal/featureuse"
 	"openloc/internal/httputil"
 	"openloc/internal/label"
 	"openloc/internal/langcode"
@@ -39,6 +40,7 @@ import (
 	"openloc/internal/stepdef"
 	"openloc/internal/timing"
 	"openloc/internal/translationmemory"
+	"openloc/internal/trialcredit"
 )
 
 // FileStorage is the minimal slice of storage behavior the pipeline needs
@@ -165,6 +167,18 @@ type Service struct {
 
 	// The plan's allowance of words a day (SetAllowance). Nil limits nothing.
 	allowance planlimit.Allowance
+
+	// The organizations' feature use (SetFeatureUse). Nil counts nothing.
+	featureUse *featureuse.Counter
+}
+
+// SetFeatureUse wires the count of TM, MT and AI runs in the organization's
+// feature use: one per job and phase that filled or reviewed a segment, and
+// one per engine that translated a segment of a text (TranslateText).
+// Returns s for chaining.
+func (s *Service) SetFeatureUse(c *featureuse.Counter) *Service {
+	s.featureUse = c
+	return s
 }
 
 // QAFindingsSource runs a job's QA checks for a prompt's qa context
@@ -439,10 +453,16 @@ func (s *Service) TranslateFile(ctx context.Context, tenantID, fileID int64, sou
 			return outcome, err
 		}
 		outcome.TMSkipReason, outcome.TMExact, outcome.TMFuzzy, outcome.TMNames = reason, filled.exact, filled.fuzzy, names
+		if filled.total() > 0 {
+			s.featureUse.AddRun(ctx, tenantID, featureuse.TM)
+		}
 	}
 	if phases.UseMT {
 		run, reason, err := s.runMTPhase(ctx, tenantID, fileID, project, sourceLang, targetLang, phases, held, onProgress)
 		outcome.MTSkipReason, outcome.MTTranslated, outcome.MTEngine = reason, run.translated, run.engine
+		if run.translated > 0 {
+			s.featureUse.AddRun(ctx, tenantID, featureuse.MT)
+		}
 		if err != nil {
 			return outcome, &MTFailureError{Err: err}
 		}
@@ -646,6 +666,10 @@ func aiStepProviderMessage(e *ai.ProviderError) string {
 func providerFailureReason(e *ai.ProviderError) string {
 	name := ai.DisplayName(e.Provider)
 	switch {
+	case e.Kind == ai.ProviderErrCredit:
+		return e.Detail + " An owner or admin can add your own AI key on Integrations and choose it for the engine."
+	case e.Provider == trialcredit.Provider && e.Kind == ai.ProviderErrProvider:
+		return "The trial AI credit is not available right now. Try again in a few minutes."
 	case e.Kind == ai.ProviderErrAuth:
 		return fmt.Sprintf("%s rejected the API key. Check the key under Integrations.", name)
 	case e.Kind == ai.ProviderErrQuota:
@@ -949,9 +973,8 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 		return nil, "", "", engineRef{}, PhaseSkipNoProvider,
 			fmt.Errorf("AI engine %d has no row for %s→%s", aiEngineID, sourceLang, targetLang)
 	}
-	// The key this row ran with was deleted from Integrations. A row's token is
-	// required at save, so a null one can only mean that.
-	if matched.TokenID == nil {
+	// The key this row ran with was deleted from Integrations.
+	if !enginehealth.RowRuns(matched.TokenID, matched.Provider) {
 		return nil, "", "", engineRef{}, "", &EngineUnusableError{EngineName: engine.Name, Reason: enginehealth.NoKey}
 	}
 	// A row without a system prompt runs a reviewing integration, which
@@ -964,27 +987,10 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 	if err != nil {
 		return nil, "", "", engineRef{}, PhaseSkipNoAssignment, fmt.Errorf("load system prompt %d: %w", *matched.SystemPromptID, err)
 	}
-	// Token + model live on the row itself; the vendor comes
-	// from the token.
-	if matched.TokenID == nil {
-		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("AI engine %d row for %s→%s has no model configured", aiEngineID, sourceLang, targetLang)
-	}
-	tok, err := s.queries.GetEngineVendorToken(ctx, db.GetEngineVendorTokenParams{ID: *matched.TokenID, TenantID: tenantID})
+	creds, err := s.rowCredentials(ctx, tenantID, *matched)
 	if err != nil {
-		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("load token %d: %w", *matched.TokenID, err)
+		return nil, "", "", engineRef{}, PhaseSkipNoProvider, err
 	}
-	provider := strings.TrimSpace(tok.Provider)
-	model := strings.TrimSpace(matched.Model)
-	baseModel, err := ai.BaseModelFor(ctx, s.queries, tenantID, provider, tok.ConnectionID, model)
-	if err != nil {
-		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("resolve model: %w", err)
-	}
-	apiKey, err := s.aiDecryptor.Decrypt(tok.ApiKeyEncrypted)
-	if err != nil {
-		return nil, "", "", engineRef{}, PhaseSkipNoProvider, fmt.Errorf("decrypt provider %q key: %w", provider, err)
-	}
-	baseURL := ""
-	baseURL = strings.TrimSpace(tok.BaseUrl)
 	promptText := prompt.PromptText
 	// Fetched once per run; applied per request below, because an MT engine
 	// serves several target languages and each batch carries its own pair.
@@ -1028,15 +1034,15 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 		// The job, when there is one, is set on the debug meta by the worker.
 		ctx = aiusage.WithMeta(ctx, aiusage.Meta{
 			TenantID: tenantID, AIEngineID: engine.ID, AIEngineName: engine.Name, Purpose: engine.Purpose,
-			ProjectID: usageProjectID, JobID: llmdebug.MetaFromContext(ctx).JobID, TokenID: tok.ID,
+			ProjectID: usageProjectID, JobID: llmdebug.MetaFromContext(ctx).JobID, TokenID: creds.use.TokenID,
 		})
 		cfg := ai.TranslateConfig{
 			TenantID:   tenantID,
-			Provider:   provider,
-			Model:      model,
-			BaseModel:  baseModel,
-			APIKey:     apiKey,
-			BaseURL:    baseURL,
+			Provider:   creds.provider,
+			Model:      creds.model,
+			BaseModel:  creds.baseModel,
+			APIKey:     creds.apiKey,
+			BaseURL:    creds.baseURL,
 			PromptText: applyLanguageAdditions(promptText, langAdditions, req.TargetLang),
 			SourceLang: req.SourceLang,
 			TargetLang: req.TargetLang,
@@ -1094,9 +1100,9 @@ func (s *Service) resolveAIMTEngine(ctx context.Context, tenantID, aiEngineID in
 	llm := mt.LLMEngine{EngineName: "ai:" + engine.Name, Fn: fn}
 	// Attributed by ai_engine_id, not mt_engine_id: an AI engine has no
 	// mt_engines row, and the two are charted separately.
-	return llm, baseURL, fmt.Sprintf("ai-mt %q (provider=%s, model=%s)", engine.Name, provider, model), engineRef{
+	return llm, creds.baseURL, fmt.Sprintf("ai-mt %q (provider=%s, model=%s)", engine.Name, creds.provider, creds.model), engineRef{
 		AIEngineID: engine.ID, Name: engine.Name,
-		Key: ai.KeyUse{TenantID: tenantID, TokenID: tok.ID, Ciphertext: tok.ApiKeyEncrypted},
+		Key: creds.use,
 	}, "", nil
 }
 

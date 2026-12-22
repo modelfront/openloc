@@ -51,8 +51,6 @@ func main() {
 	// Self-healing: check each component and create/fix what's missing.
 	// This makes `make seed` safe to run at any time, not just on a fresh DB.
 
-	healLanguages(ctx, pool)
-
 	tenantID, userID := seedCoreData(ctx, q)
 
 	// Second org so the Slack-style org picker is exercised in dev: the owner
@@ -144,6 +142,7 @@ func main() {
 	// projects in every state. After the other demo projects, so their ids
 	// stay put.
 	seedPeopleDemo(ctx, q, pool, tenantID, userID)
+	seedJoinRequestDemo(ctx, q, tenantID)
 	seedVendorListDemo(ctx, q, pool, tenantID, userID, vendorID)
 	healPortalSetupsDemo(ctx, q, pool, tenantID)
 	healRequestsDemo(ctx, q, pool, cfg, tenantID)
@@ -258,67 +257,6 @@ func healLinguist(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, tenant
 	log.Printf("  ✓ Assigned one demo job to %s", seedid.LinguistEmail)
 }
 
-// healLanguages ensures the languages table is populated. If empty, inserts common ISO 639-1 languages.
-func healLanguages(ctx context.Context, pool *pgxpool.Pool) {
-	var count int64
-	err := pool.QueryRow(ctx, "SELECT count(*) FROM languages").Scan(&count)
-	if err != nil {
-		log.Printf("⚠ Could not check languages table: %v", err)
-		return
-	}
-	// Always upsert — ON CONFLICT DO NOTHING handles existing rows.
-	// This ensures new regional variants are added on subsequent seeds.
-	langs := [][2]string{
-		{"af", "Afrikaans"}, {"sq", "Albanian"}, {"am", "Amharic"}, {"ar", "Arabic"},
-		{"hy", "Armenian"}, {"az", "Azerbaijani"}, {"eu", "Basque"}, {"be", "Belarusian"},
-		{"bn", "Bengali"}, {"bs", "Bosnian"}, {"bg", "Bulgarian"}, {"ca", "Catalan"},
-		{"zh", "Chinese"}, {"hr", "Croatian"}, {"cs", "Czech"}, {"da", "Danish"},
-		{"nl", "Dutch"}, {"en", "English"}, {"et", "Estonian"}, {"fi", "Finnish"},
-		{"fr", "French"}, {"gl", "Galician"}, {"ka", "Georgian"}, {"de", "German"},
-		{"el", "Greek"}, {"gu", "Gujarati"}, {"ht", "Haitian Creole"}, {"he", "Hebrew"},
-		{"hi", "Hindi"}, {"hu", "Hungarian"}, {"is", "Icelandic"}, {"id", "Indonesian"},
-		{"ga", "Irish"}, {"it", "Italian"}, {"ja", "Japanese"}, {"kn", "Kannada"},
-		{"kk", "Kazakh"}, {"km", "Khmer"}, {"ko", "Korean"}, {"ku", "Kurdish"},
-		{"ky", "Kyrgyz"}, {"lo", "Lao"}, {"lv", "Latvian"}, {"lt", "Lithuanian"},
-		{"mk", "Macedonian"}, {"ms", "Malay"}, {"ml", "Malayalam"}, {"mt", "Maltese"},
-		{"mr", "Marathi"}, {"mn", "Mongolian"}, {"ne", "Nepali"}, {"nb", "Norwegian"},
-		{"or", "Odia"}, {"ps", "Pashto"}, {"fa", "Persian"}, {"pl", "Polish"},
-		{"pt", "Portuguese"}, {"pa", "Punjabi"}, {"ro", "Romanian"}, {"ru", "Russian"},
-		{"sr", "Serbian"}, {"si", "Sinhala"}, {"sk", "Slovak"}, {"sl", "Slovenian"},
-		{"so", "Somali"}, {"es", "Spanish"}, {"sw", "Swahili"}, {"sv", "Swedish"},
-		{"tl", "Tagalog"}, {"tg", "Tajik"}, {"ta", "Tamil"}, {"te", "Telugu"},
-		{"th", "Thai"}, {"tr", "Turkish"}, {"uk", "Ukrainian"}, {"ur", "Urdu"},
-		{"uz", "Uzbek"}, {"vi", "Vietnamese"}, {"cy", "Welsh"}, {"xh", "Xhosa"},
-		{"yi", "Yiddish"}, {"yo", "Yoruba"}, {"zu", "Zulu"},
-		// Regional variants commonly used in translation
-		{"en-us", "English (US)"}, {"en-gb", "English (UK)"}, {"en-au", "English (Australia)"},
-		{"es-mx", "Spanish (Mexico)"}, {"es-us", "Spanish (US)"}, {"es-es", "Spanish (Spain)"},
-		{"es-419", "Spanish (Latin America)"}, {"es-ar", "Spanish (Argentina)"}, {"es-co", "Spanish (Colombia)"},
-		{"fr-fr", "French (France)"}, {"fr-ca", "French (Canada)"}, {"fr-be", "French (Belgium)"},
-		{"pt-br", "Portuguese (Brazil)"}, {"pt-pt", "Portuguese (Portugal)"},
-		{"zh-hans", "Chinese (Simplified)"}, {"zh-hant", "Chinese (Traditional)"},
-		{"zh-cn", "Chinese (China)"}, {"zh-tw", "Chinese (Taiwan)"}, {"zh-hk", "Chinese (Hong Kong)"},
-		{"de-de", "German (Germany)"}, {"de-at", "German (Austria)"}, {"de-ch", "German (Switzerland)"},
-		{"it-it", "Italian (Italy)"}, {"nl-nl", "Dutch (Netherlands)"}, {"nl-be", "Dutch (Belgium)"},
-		{"ja-jp", "Japanese (Japan)"}, {"ko-kr", "Korean (Korea)"},
-		{"ar-sa", "Arabic (Saudi Arabia)"}, {"ar-ae", "Arabic (UAE)"}, {"ar-eg", "Arabic (Egypt)"},
-		{"hi-in", "Hindi (India)"}, {"ru-ru", "Russian (Russia)"},
-		{"sv-se", "Swedish (Sweden)"}, {"da-dk", "Danish (Denmark)"}, {"nb-no", "Norwegian (Norway)"},
-		{"fi-fi", "Finnish (Finland)"}, {"pl-pl", "Polish (Poland)"}, {"cs-cz", "Czech (Czech Republic)"},
-		{"ro-ro", "Romanian (Romania)"}, {"hu-hu", "Hungarian (Hungary)"}, {"tr-tr", "Turkish (Turkey)"},
-		{"th-th", "Thai (Thailand)"}, {"vi-vn", "Vietnamese (Vietnam)"}, {"id-id", "Indonesian (Indonesia)"},
-	}
-	for _, l := range langs {
-		if _, err := pool.Exec(ctx,
-			"INSERT INTO languages (code, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-			l[0], l[1],
-		); err != nil {
-			log.Printf("⚠ Failed to insert language %s: %v", l[0], err)
-		}
-	}
-	log.Printf("✓ Languages: seeded %d rows", len(langs))
-}
-
 // seedCoreData ensures the seed tenant, the owner identity, and the owner's
 // membership all exist. Self-healing: safe to run repeatedly.
 // Returns (tenantID, userID).
@@ -359,6 +297,10 @@ func seedCoreData(ctx context.Context, q *db.Queries) (int64, int64) {
 		log.Printf("⚠ Failed to heal owner role: %v", err)
 	}
 	log.Printf("✓ Membership: %s → %s (owner)", seedid.OwnerEmail, seedid.OrgName)
+	// The owner ticked the Store Terms, as at sign-up.
+	if err := auth.RecordStoreTerms(ctx, q, tenant.ID, user.ID, ""); err != nil {
+		log.Fatalf("Failed to accept the Store Terms: %v", err)
+	}
 
 	return tenant.ID, user.ID
 }
@@ -387,6 +329,9 @@ func seedSecondOrg(ctx context.Context, q *db.Queries, userID int64) int64 {
 	if err := q.CreateMembership(ctx, db.CreateMembershipParams{UserID: userID, TenantID: tenant.ID, Role: "admin"}); err != nil {
 		log.Printf("⚠ Failed to create Acme membership: %v", err)
 		return tenant.ID
+	}
+	if err := auth.RecordStoreTerms(ctx, q, tenant.ID, userID, ""); err != nil {
+		log.Printf("⚠ Failed to accept the Store Terms for Acme: %v", err)
 	}
 	log.Printf("✓ Membership: %s → Acme Localization (admin)", seedid.OwnerEmail)
 	// Acme's customers must use two-step sign-in: the Sign-in card shows a

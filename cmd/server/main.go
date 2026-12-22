@@ -20,11 +20,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
 	"openloc/internal/ai"
+	"openloc/internal/aisetup"
 	"openloc/internal/aiusage"
 	"openloc/internal/analysis"
 	"openloc/internal/api"
 	"openloc/internal/appstore"
 	"openloc/internal/attachbatch"
+	"openloc/internal/auth"
 	"openloc/internal/chat"
 	"openloc/internal/cms"
 	"openloc/internal/config"
@@ -50,9 +52,7 @@ import (
 	"openloc/internal/portal"
 	"openloc/internal/projectdelete"
 	"openloc/internal/promexport"
-	"openloc/internal/qa"
 	"openloc/internal/secrets"
-	"openloc/internal/storeterms"
 	"openloc/internal/tenantdelete"
 	"openloc/internal/testorg"
 	"openloc/internal/tracker"
@@ -179,11 +179,6 @@ func main() {
 	if err := checkEngineIntegrations(ctx, queries); err != nil {
 		logging.Error(ctx, err, "an MT engine's integration is not installed", "startup-engine-integration-missing")
 	}
-	// The Store Terms the lock pins must be the file beside it, byte for byte.
-	storeTerms, err := storeterms.Load(cfg.ExtensionPreinstalledDir)
-	if err != nil {
-		fatal(ctx, err, "the Store Terms this image pins are missing or changed", "startup-store-terms-invalid")
-	}
 
 	// Vendor orgs made before vendor orgs had dashboards get their defaults.
 	// Not fatal: the server serves without them, and the next start retries.
@@ -248,15 +243,8 @@ func main() {
 	// leaving the dev viewer empty.
 	llmDebugRecorder := llmdebug.Multi(llmDebugRing, llmDebugStore)
 
-	// Pipeline service used by both the worker and synchronous handlers
-	pipelineSvc := pipeline.NewService(queries, pipeline.NewPgxTxRunner(pool), storage).SetTMSearch(tmSearch, tmIndex).
-		SetQAFindings(qa.NewService(queries))
-	// AI-as-MT: the worker runs Apply MT jobs, so its pipeline needs
-	// the LLM translator + secret decryptor to resolve AI engines of type 'mt'.
-	//
-	// ConfigureAI is shared with the HTTP router (internal/api). The log line
-	// says whether capture is wired on the worker's integrations runtime,
-	// which runs QE+APE.
+	// Whether capture is wired on the worker's integrations runtime, which
+	// runs QE+APE.
 	log.Printf("[worker] pipeline llm debug capture: %v", llmDebugRecorder != nil)
 	// The worker runs AI translation, QE+APE, MT and content connector
 	// syncs, which call integrations; nil when the AI secrets key is unusable,
@@ -283,11 +271,6 @@ func main() {
 	// The worker's AI calls check the AI keys' monthly token limits; its
 	// warnings go out once the notifications are built, below.
 	workerKeyLimits := aiusage.NewLimiter(queries, nil)
-	if _, err := pipelineSvc.ConfigureAI(cfg.AISecretsKey, aiEngines, aiCatalog, workerKeyLimits); err != nil {
-		log.Printf("AI-as-MT disabled: %v", err)
-	} else {
-		pipelineSvc.SetExtensions(extSvc).SetMTIntegrations(mt.FromExtensions(extSvc))
-	}
 
 	extTrustedKeys, err := extension.TrustedKeys(cfg.ExtensionTrustedKeys)
 	if err != nil {
@@ -303,13 +286,22 @@ func main() {
 	// A trial past its delete date closes like any organization delete:
 	// with its people's accounts, platform admins' aside.
 	appStore.SetOrgCloser(tenantdelete.NewCloser(pool, cfg.PlatformAdminEmails))
+	// The credit runs the Assistant here and AI engines in both processes.
+	trialCredit := trialcredit.New(ctx, queries, cfg.TrialAICredit, appStore.Shared)
 	// The organizations' feature use for the Store report: always on a
 	// server the Store shares, else while the feature use setting is on.
 	featureUse := featureuse.New(queries, appStore.CountsFeatureUse, appStore.SharedNow)
 	featureUse.Start()
-	// Past its processed words a plan's machine pre-translation and AI steps
-	// run on an allowance of words a day.
-	pipelineSvc.SetAllowance(appStore)
+	// Pipeline service used by both the worker and synchronous handlers
+	pipelineSvc := newWorkerPipeline(queries, pool, storage, appStore, featureUse).SetTMSearch(tmSearch, tmIndex)
+	// AI-as-MT: the worker runs Apply MT jobs, so its pipeline needs
+	// the LLM translator + secret decryptor to resolve AI engines of type 'mt'.
+	// ConfigureAI is shared with the HTTP router (internal/api).
+	if _, err := pipelineSvc.ConfigureAI(cfg.AISecretsKey, aiEngines, aiCatalog, workerKeyLimits, trialCredit); err != nil {
+		log.Printf("AI-as-MT disabled: %v", err)
+	} else {
+		pipelineSvc.SetExtensions(extSvc).SetMTIntegrations(mt.FromExtensions(extSvc))
+	}
 	extRuntime.WithStoreGate(appStore.StoreGate)
 	if cfg.ExtensionUpdates == "on" {
 		appStore.WithPreinstalledUpdates(extension.NewService(queries, storage, nil, nil).WithTrustedKeys(extTrustedKeys),
@@ -358,6 +350,9 @@ func main() {
 			Concurrency:     spec.Concurrency,
 			LogLevel:        asynq.WarnLevel,
 			ShutdownTimeout: asynqShutdownTimeout,
+			// A task waiting for a busy resource is retried without using
+			// one of its attempts.
+			IsFailure: worker.IsFailure,
 			RetryDelayFunc: func(n int, e error, t *asynq.Task) time.Duration {
 				return time.Duration(1<<uint(n)) * time.Minute // 1m, 2m, 4m
 			},
@@ -488,6 +483,8 @@ func main() {
 	}
 	// Sweep of expired segment holds.
 	hold.NewSweeper(queries).RegisterHandlers(mux)
+	// Sweep of sign-ups whose code expired: they hold a stranger's address.
+	auth.NewSignupSweeper(queries).RegisterHandlers(mux)
 	worker.NewWaitSweeper(pool, queries, appStore, enqueuer).RegisterHandlers(mux)
 	// Sweep of TMX imports whose process died.
 	translationmemory.NewImportSweeper(queries).RegisterHandlers(mux)
@@ -513,6 +510,8 @@ func main() {
 	}
 	vendoridle.New(pool, queries, idleSender, cfg.BaseURL).RegisterHandlers(mux)
 	testorg.New(queries).RegisterHandlers(mux)
+	aisetup.NewService(queries, pool, aiCatalog, trialCredit).RegisterHandlers(mux)
+	promexport.Register(aisetup.NewCollector(queries))
 	if cfg.DeleteMachineOnlyProjects {
 		machineonly.New(queries).RegisterHandlers(mux)
 	}
@@ -665,6 +664,17 @@ func main() {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
 
+	// A waiting sign-up lives 15 minutes; the sweep deletes it once expired,
+	// and wrong codes once the per-domain day is over.
+	if _, err := asynqScheduler.Register(
+		"@every 5m",
+		auth.NewSignupSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(5*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
 	// A run that waits for its plan's allowance goes back to the queue when
 	// the plan has room: within 5 minutes of the new UTC day. Unique for the
 	// window, so several replicas enqueue one sweep; no retries, the next run
@@ -745,6 +755,20 @@ func main() {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
 
+	// Engines on the trial AI credit move to the organization's own key. Saving
+	// the key does it at once, unless its vendor does not answer. No retries:
+	// the next run is the retry.
+	if _, err := asynqScheduler.Register(
+		"@every 10m",
+		aisetup.NewSweepTask(),
+		asynq.Queue(taskQueue),
+		asynq.Unique(10*time.Minute),
+		asynq.MaxRetry(0),
+		asynq.Timeout(9*time.Minute),
+	); err != nil {
+		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+	}
+
 	// The projects of test organizations go 60 days after their last change.
 	// Daily, unique for the day, so several replicas enqueue one sweep.
 	if _, err := asynqScheduler.Register(
@@ -792,11 +816,15 @@ func main() {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
 	// Attach batches whose run was lost are queued again; old ones are removed.
+	// No retries and a timeout under the window: the next run is the retry,
+	// and a failed run is reported at once.
 	if _, err := asynqScheduler.Register(
 		"@every 15m",
 		attachbatch.NewSweepTask(),
 		asynq.Queue(taskQueue),
 		asynq.Unique(15*time.Minute),
+		asynq.MaxRetry(0),
+		asynq.Timeout(10*time.Minute),
 	); err != nil {
 		fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 	}
@@ -947,8 +975,8 @@ func main() {
 		ExtensionTrustedKeys:         extTrustedKeys,
 		AppStore:                     appStore,
 		FeatureUse:                   featureUse,
-		TrialCredit:                  trialcredit.New(ctx, queries, cfg.TrialAICredit, appStore.Shared),
-		StoreTerms:                   storeTerms,
+		TrialCredit:                  trialCredit,
+		StoreTermsHold:               true,
 		AICatalog:                    aiCatalog,
 		SpellcheckLTURL:              cfg.SpellcheckLTURL,
 		LLMDebugRing:                 llmDebugRing,

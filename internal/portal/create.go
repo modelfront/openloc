@@ -14,6 +14,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
 	"openloc/internal/file"
+	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
 	"openloc/internal/langcode"
 	"openloc/internal/logging"
@@ -90,7 +91,7 @@ func (s *Service) Create(ctx context.Context, ing Ingester, tenantID, userID int
 			return Request{}, err
 		}
 	}
-	if err := checkFiles(in.Files, params.TargetLanguages, 0); err != nil {
+	if err := s.checkFiles(ctx, tenantID, in.Files, params.TargetLanguages, 0); err != nil {
 		return Request{}, err
 	}
 	// The Portal chip on the project list says where it came from.
@@ -348,7 +349,7 @@ func listName(names []string) string {
 // checkFiles checks every file of a send, reading one at a time; one the
 // portal cannot take refuses the send, naming each such file. stored is how
 // many files the request already holds.
-func checkFiles(files []InFile, targets []string, stored int) error {
+func (s *Service) checkFiles(ctx context.Context, tenantID int64, files []InFile, targets []string, stored int) error {
 	if len(files) == 0 {
 		return httputil.NewClientError("upload a file; translate text with the portal's translate call")
 	}
@@ -364,7 +365,11 @@ func checkFiles(files []InFile, targets []string, stored int) error {
 	}
 	var bad []NotSent
 	for _, f := range files {
-		if msg := fileProblem(f, targets); msg != "" {
+		msg, err := s.fileProblem(ctx, tenantID, f, targets)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
 			bad = append(bad, NotSent{Name: f.Name, Error: msg})
 		}
 	}
@@ -375,19 +380,28 @@ func checkFiles(files []InFile, targets []string, stored int) error {
 }
 
 // fileProblem says why the portal cannot take a file, or "" when it can.
-func fileProblem(f InFile, targets []string) string {
+func (s *Service) fileProblem(ctx context.Context, tenantID int64, f InFile, targets []string) (string, error) {
 	if f.Size > file.MaxUploadSize {
-		return fmt.Sprintf("the file is larger than %d MB", file.MaxUploadSize>>20)
+		return fmt.Sprintf("the file is larger than %d MB", file.MaxUploadSize>>20), nil
 	}
 	content, err := f.Read()
 	if err != nil {
-		return "the file could not be read"
+		return "the file could not be read", nil
 	}
-	if err := checkFile(f.Name, content, targets); err != nil {
+	if len(content) == 0 {
+		return "the file is empty", nil
+	}
+	// The organization's file configurations may name endings OpenLoc does
+	// not read itself, as on a project upload.
+	format, _, err := filterprofile.DetectFormat(ctx, s.q, tenantID, f.Name, content)
+	if err != nil {
+		return "", err
+	}
+	if err := checkFormat(f.Name, format, content, targets); err != nil {
 		msg, _ := httputil.AsClientError(err)
-		return msg
+		return msg, nil
 	}
-	return ""
+	return "", nil
 }
 
 // notSentText names each file with why it was not taken.
@@ -399,12 +413,9 @@ func notSentText(files []NotSent) string {
 	return strings.Join(parts, "; ")
 }
 
-// checkFile accepts a file whose format can be written back in its own form.
-func checkFile(name string, content []byte, targets []string) error {
-	if len(content) == 0 {
-		return httputil.NewClientError("the file is empty")
-	}
-	format := parser.DetectFormat(name, content)
+// checkFormat accepts a file of format (as detected; "" when unknown) that
+// can be written back in its own form.
+func checkFormat(name, format string, content []byte, targets []string) error {
 	if format == "" {
 		if msg, ok := parser.UnsupportedFormatMessage(name); ok {
 			return httputil.NewClientError(msg)

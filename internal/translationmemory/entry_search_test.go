@@ -54,12 +54,12 @@ func TestSearchScope(t *testing.T) {
 		{ScopeTarget, false, true},
 	}
 	for _, c := range cases {
-		s, tg, err := searchScope(c.scope)
+		s, tg, err := SearchScope(c.scope)
 		if err != nil || s != c.inSource || tg != c.inTarget {
-			t.Errorf("searchScope(%q) = %v, %v, %v; want %v, %v, nil", c.scope, s, tg, err, c.inSource, c.inTarget)
+			t.Errorf("SearchScope(%q) = %v, %v, %v; want %v, %v, nil", c.scope, s, tg, err, c.inSource, c.inTarget)
 		}
 	}
-	if _, _, err := searchScope("everywhere"); err == nil {
+	if _, _, err := SearchScope("everywhere"); err == nil {
 		t.Error("an unknown scope must be rejected")
 	}
 }

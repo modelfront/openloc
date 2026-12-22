@@ -23,7 +23,7 @@ func TestIntegrationAppStore_SignupTrialWaitsForTheClick(t *testing.T) {
 	defer cleanup()
 	store := newFakeStore(t)
 	mail := &fakeMailer{}
-	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool, appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"}, nil, mail)
+	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool, appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"}, false, mail)
 	if err := svc.Heartbeat(testutil.Ctx()); err != nil {
 		t.Fatal(err)
 	}

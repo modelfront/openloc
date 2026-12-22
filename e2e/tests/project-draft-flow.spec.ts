@@ -6,7 +6,7 @@
 // on a timer — the autosave is debounced, so a sleep would be a guess.
 
 import { test, expect } from '@playwright/test'
-import { authHeaders, login, pickProjectWorkflow, selectTargetLanguages, standardWorkflow, startFromScratch, startFromTemplate, submitProjectWizard, deleteProjectForGood } from './helpers'
+import { authHeaders, dropInWizard, login, pickProjectWorkflow, selectTargetLanguages, standardWorkflow, startFromScratch, startFromTemplate, submitProjectWizard, deleteProjectForGood } from './helpers'
 
 const TS = Date.now()
 
@@ -123,7 +123,7 @@ test.describe('Draft projects', () => {
     // ── 5. A file goes into the draft — stored, no jobs.
     const [uploadResp] = await Promise.all([
       page.waitForResponse(r => r.url().endsWith(`/api/projects/${draftId}/files`) && r.request().method() === 'POST'),
-      page.locator('[data-testid="create-file-dropzone"] input[type="file"]').setInputFiles({
+      dropInWizard(page, {
         name: 'draft-upload.json',
         mimeType: 'application/json',
         buffer: Buffer.from('{"greeting":"Hello world","farewell":"Goodbye"}'),
@@ -139,7 +139,7 @@ test.describe('Draft projects', () => {
     //        (the API half is pinned in internal/file's integration tests).
     const [strayResp] = await Promise.all([
       page.waitForResponse(r => r.url().endsWith(`/api/projects/${draftId}/files`) && r.request().method() === 'POST'),
-      page.locator('[data-testid="create-file-dropzone"] input[type="file"]').setInputFiles({
+      dropInWizard(page, {
         name: 'dropped-by-mistake.json',
         mimeType: 'application/json',
         buffer: Buffer.from('{"oops":"wrong file"}'),
@@ -335,7 +335,7 @@ test.describe('Draft projects', () => {
     // and the count has to read as English on both sides of the plural.
     await Promise.all([
       page.waitForResponse(r => r.url().endsWith(`/api/projects/${draftId}/files`) && r.request().method() === 'POST'),
-      page.locator('[data-testid="create-file-dropzone"] input[type="file"]').setInputFiles({
+      dropInWizard(page, {
         name: 'discard-me.json',
         mimeType: 'application/json',
         buffer: Buffer.from('{"greeting":"Hello world"}'),
@@ -361,7 +361,7 @@ test.describe('Draft projects', () => {
 
     await Promise.all([
       page.waitForResponse(r => r.url().endsWith(`/api/projects/${draftId}/files`) && r.request().method() === 'POST'),
-      page.locator('[data-testid="create-file-dropzone"] input[type="file"]').setInputFiles({
+      dropInWizard(page, {
         name: 'discard-me-too.json',
         mimeType: 'application/json',
         buffer: Buffer.from('{"farewell":"Goodbye"}'),

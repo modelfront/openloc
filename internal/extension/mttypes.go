@@ -13,7 +13,9 @@ type MTType struct {
 	// EngineType is the engine row's type: a pre-installed integration's id,
 	// or "ext:<id>" for the organization's own.
 	EngineType string
-	Manifest   extsdk.Manifest
+	// Name is the name people see (Details).
+	Name     string
+	Manifest extsdk.Manifest
 }
 
 // MTTypes lists the MT engine integrations tenantID can build engines on:
@@ -31,12 +33,12 @@ func MTTypes(ctx context.Context, q db.Querier, tenantID int64) ([]MTType, error
 	var out []MTType
 	for _, si := range server {
 		if HasCapability(si.Manifest, extsdk.CapabilityMT) {
-			out = append(out, MTType{EngineType: si.Row.ExtID, Manifest: si.Manifest})
+			out = append(out, MTType{EngineType: si.Row.ExtID, Name: si.Row.Name, Manifest: si.Manifest})
 		}
 	}
 	for _, i := range own {
 		if HasCapability(i.Manifest, extsdk.CapabilityMT) {
-			out = append(out, MTType{EngineType: i.Provider(), Manifest: i.Manifest})
+			out = append(out, MTType{EngineType: i.Provider(), Name: i.Name(), Manifest: i.Manifest})
 		}
 	}
 	return out, nil

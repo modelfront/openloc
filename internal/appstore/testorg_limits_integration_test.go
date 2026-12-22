@@ -264,6 +264,9 @@ func TestIntegrationTestOrgReport(t *testing.T) {
 	for _, tenantID := range []int64{acme.ID, test} {
 		p := testutil.SeedProject(t, q, tenantID, "P", "en", []string{"de"})
 		testutil.Exec(t, pool, `UPDATE files SET size_bytes = 7 WHERE id = $1`, testutil.SeedFile(t, q, p.ID, "f.txt", db.FileFormatTxt).ID)
+		// A MadCap Flare project zip is storage too; a replaced one is not.
+		seedFlareZip(t, pool, tenantID, p.ID, 3, false)
+		seedFlareZip(t, pool, tenantID, testutil.SeedProject(t, q, tenantID, "Old", "en", []string{"de"}).ID, 100, true)
 	}
 	day := reportDay()
 	if err := q.RecordAppStoreUsage(ctx, db.RecordAppStoreUsageParams{
@@ -280,14 +283,14 @@ func TestIntegrationTestOrgReport(t *testing.T) {
 	if w, err := q.SumServerWordsSince(ctx, pgtype.Date{Time: day, Valid: true}); err != nil || w.ProcessedWords != 5 {
 		t.Fatalf("server words %+v, err %v; want the organization's 5", w, err)
 	}
-	if n, err := q.GetServerStorageBytes(ctx); err != nil || n != 7 {
-		t.Fatalf("server storage %d, err %v; want the organization's 7", n, err)
+	if n, err := q.GetServerStorageBytes(ctx); err != nil || n != 10 {
+		t.Fatalf("server storage %d, err %v; want the organization's file and zip, 10", n, err)
 	}
 
 	operator := testutil.SeedIdentity(t, q, "ops@openloc.example")
 	withOps, _ := apptest.NewTestRouterWithAppStore(t, pool, appstore.Config{StoreURL: "http://localhost:1", BaseURL: baseURL}, []string{"ops@openloc.example"})
 	r := preview(t, withOps, operator.ID, acme.ID)
-	if r.Total.ProcessedWords != 5 || r.Total.StorageBytes != 7 {
+	if r.Total.ProcessedWords != 5 || r.Total.StorageBytes != 10 {
 		t.Fatalf("server total %+v; want the organization's words and storage only", r.Total)
 	}
 	acmeID, testID := strconv.FormatInt(acme.ID, 10), strconv.FormatInt(test, 10)

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { Columns3, Ruler } from 'lucide-react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import { deleteFile, listFiles } from '../../api'
+import { deleteFile, getProjectSettings, listFiles } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { toast } from 'sonner'
@@ -13,14 +13,16 @@ import { CheckboxField } from '@/components/ui/checkbox-field'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { VirtualDataTable } from '@/components/ui/virtual-data-table'
 import type { ColumnDef } from '@/components/ui/data-table'
-import { SOURCE_FILE_ACCEPT } from '@/lib/source-file-formats'
+import { fileEndingsOf } from '@/lib/filter-formats'
+import { sourceFileAccept } from '@/lib/source-file-formats'
 import type { FileRecord, FilterProfileChoice } from '@/api'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { EditXLSXColumnsDialog } from './files/EditXLSXColumnsDialog'
 import { EditXMLLimitDialog } from './files/EditXMLLimitDialog'
 import { UploadLayoutQuestion } from './files/XLSXLayoutDialog'
 import { UploadXMLLimitQuestion } from './files/XMLLimitDialog'
-import { UploadFilterProfilesDialog, asksFilterProfile } from './files/UploadFilterProfilesDialog'
+import { UploadFilterProfilesDialog, asksAtUpload } from './files/UploadFilterProfilesDialog'
+import { inspectMarkupFiles } from '../../hooks/useMarkupUploadChoices'
 
 const FILES_PAGE = 100
 const ROW_HEIGHT = 36
@@ -34,9 +36,6 @@ interface Props {
   ensureDraft: () => Promise<number>
   analyze: boolean
   onAnalyzeChange: (v: boolean) => void
-  /** The form's filter profile per format, preselected for each upload; a
-   *  format left out uses its Default. */
-  filterChoices?: FilterProfileChoice[] | null
 }
 
 /**
@@ -45,16 +44,20 @@ interface Props {
  * survive leaving the page; publish creates the jobs. "Run analysis on
  * upload" travels with the publish request instead of the uploads.
  */
-export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyzeChange, filterChoices }: Props) {
+export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyzeChange }: Props) {
   const queryClient = useQueryClient()
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const [columnsTarget, setColumnsTarget] = useState<FileRecord | null>(null)
   const [limitTarget, setLimitTarget] = useState<FileRecord | null>(null)
-  // Files waiting for their filter profiles, with the draft they go to.
-  const [awaitingFilters, setAwaitingFilters] = useState<{ draftId: number; files: File[] } | null>(null)
+  // Files waiting for their filter profiles, with the draft they go to and its
+  // stored choice per format: what the server reads a file left alone with.
+  const [awaitingFilters, setAwaitingFilters] = useState<{ draftId: number; files: File[]; choices: FilterProfileChoice[] } | null>(null)
+  // The draft the upload dialog's files go to; it stays mounted through its
+  // close animation.
+  const uploadTarget = awaitingFilters?.draftId ?? draftId
   // Starts loading the org's profiles; a drop waits for them (addFiles).
-  useFilterProfiles()
+  const { endings } = useFilterProfiles()
 
   // The server sends the files a page at a time; the list loads the next page
   // as it is scrolled to its end.
@@ -80,10 +83,27 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
       return null
     })
     if (id == null) return
-    // A file dropped before the profiles load must still ask, so wait for them.
-    const profiles = await queryClient.ensureQueryData(filterProfilesQuery()).catch(() => [])
-    if (asksFilterProfile(picked, profilesByFormat(profiles))) setAwaitingFilters({ draftId: id, files: picked })
-    else start(id, picked)
+    // A file dropped before the profiles load must still ask, so wait for
+    // them, and for what the .htm and Flare files are (cached for the dialog).
+    const [profiles, markup] = await Promise.all([
+      queryClient.ensureQueryData(filterProfilesQuery()).catch(() => []),
+      inspectMarkupFiles(queryClient, id, picked),
+    ])
+    if (!asksAtUpload(picked, profilesByFormat(profiles), markup, fileEndingsOf(profiles))) {
+      start(id, picked)
+      return
+    }
+    // The dialog starts from the draft's stored choice, which the save above
+    // may just have changed. Unknown, it would show one configuration while
+    // the server reads a file left alone with another.
+    try {
+      const settings = await queryClient.fetchQuery({
+        queryKey: queryKeys.project.settings(id), queryFn: () => getProjectSettings(id), staleTime: 0,
+      })
+      setAwaitingFilters({ draftId: id, files: picked, choices: settings.project.filter_profiles ?? [] })
+    } catch (err) {
+      toast.error(`Files not uploaded: couldn't read the project's file configurations. ${errorText(err, String(err))}`)
+    }
   }
 
   const removeMut = useMutationWithToast({
@@ -187,7 +207,7 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
           ref={inputRef}
           type="file"
           multiple
-          accept={SOURCE_FILE_ACCEPT}
+          accept={sourceFileAccept(endings.keys())}
           className="hidden"
           onChange={e => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }}
         />
@@ -212,15 +232,18 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
         </TooltipProvider>
       )}
 
-      <UploadFilterProfilesDialog
-        files={awaitingFilters?.files ?? null}
-        filterChoices={filterChoices}
-        onCancel={() => setAwaitingFilters(null)}
-        onConfirm={filterProfiles => {
-          setAwaitingFilters(null)
-          if (awaitingFilters) start(awaitingFilters.draftId, awaitingFilters.files, { filterProfiles })
-        }}
-      />
+      {uploadTarget != null && (
+        <UploadFilterProfilesDialog
+          projectId={uploadTarget}
+          files={awaitingFilters?.files ?? null}
+          filterChoices={awaitingFilters?.choices}
+          onCancel={() => setAwaitingFilters(null)}
+          onConfirm={(filterProfiles, trackedChanges) => {
+            setAwaitingFilters(null)
+            if (awaitingFilters) start(awaitingFilters.draftId, awaitingFilters.files, { filterProfiles, trackedChanges })
+          }}
+        />
+      )}
       <UploadLayoutQuestion question={layoutQuestion} onAnswer={answerLayout} />
       <UploadXMLLimitQuestion question={limitQuestion} onAnswer={answerLimit} />
       {columnsTarget && draftId != null && (

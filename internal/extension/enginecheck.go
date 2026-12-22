@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"openloc/internal/ptr"
+	"openloc/internal/trialcredit"
 	"openloc/pkg/extsdk"
 )
 
@@ -133,6 +134,10 @@ func (s *Service) CheckEngines(ctx context.Context, live bool) (EngineCheck, err
 	ai := map[string]*ProviderCheck{}
 	for _, r := range aiRows {
 		orgs[r.TenantID] = true
+		// The trial AI credit runs no integration.
+		if r.Provider == trialcredit.Provider {
+			continue
+		}
 		if r.Provider == "" {
 			counter(ai, KeyDeletedVendorUnknown).Engines++
 			continue

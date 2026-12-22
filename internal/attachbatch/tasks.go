@@ -77,8 +77,13 @@ func (s *Service) Handle(ctx context.Context, t *asynq.Task) error {
 }
 
 // HandleSweep closes batches open for a day, queues the open ones no run
-// touched for 15 minutes, and deletes batches finished 30 days ago.
+// touched for 15 minutes, deletes batches finished 30 days ago, and removes
+// the Flare packages nobody imported.
 func (s *Service) HandleSweep(ctx context.Context, _ *asynq.Task) error {
+	// The Flare package sweep never stops the batch sweep below: its error is
+	// returned once the batches are closed and queued, so the task still
+	// fails and is reported.
+	pkgErr := s.sweepDiscardedPackages(ctx)
 	if _, err := s.q.FailAbandonedAttachBatchFiles(ctx, abandonedError); err != nil {
 		return fmt.Errorf("fail abandoned attach batch files: %w", err)
 	}
@@ -102,7 +107,7 @@ func (s *Service) HandleSweep(ctx context.Context, _ *asynq.Task) error {
 			return fmt.Errorf("delete finished attach batches: %w", err)
 		}
 		if n == 0 {
-			return nil
+			return pkgErr
 		}
 		logging.Info(ctx, "old attach batches removed", "attach-batch-purged", logging.Count(int(n)))
 	}

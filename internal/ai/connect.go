@@ -16,6 +16,7 @@ import (
 	"openloc/internal/extension"
 	"openloc/internal/logging"
 	"openloc/internal/netguard"
+	"openloc/internal/trialcredit"
 	"openloc/pkg/extsdk"
 )
 
@@ -439,6 +440,8 @@ func DisplayName(provider string) string {
 		return "DeepL"
 	case ProviderGoogle:
 		return "Google Translate"
+	case trialcredit.Provider:
+		return "Trial AI credit"
 	default:
 		return provider
 	}

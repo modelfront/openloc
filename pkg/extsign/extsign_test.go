@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -87,13 +88,19 @@ func TestVerify_TrustedCountersignGivesTier(t *testing.T) {
 	}
 }
 
-func TestVerify_StatementCarriesMarkAndName(t *testing.T) {
+func TestVerify_StatementCarriesMarkNameAndListing(t *testing.T) {
 	dev, mp := key(t, 1), key(t, 2)
-	files, raw := signedWith(t, dev, mp, extsign.Statement{ExtID: "acme", Version: "1.0.0", Preinstalled: true, DeveloperName: "Acme Inc."})
+	listing := &extsign.Listing{Name: "Acme QE", Summary: "Scores translations.", Description: "Longer words.", Icon: []byte("png")}
+	files, raw := signedWith(t, dev, mp, extsign.Statement{ExtID: "acme", Version: "1.0.0", Preinstalled: true, DeveloperName: "Acme Inc.", Listing: listing})
 	trusted := map[string]ed25519.PublicKey{"mp1": mp.Public().(ed25519.PublicKey)}
 	res, err := extsign.Verify(raw, digest(t, files), "acme", "1.0.0", trusted)
-	if err != nil || !res.Preinstalled || res.DeveloperName != "Acme Inc." {
+	if err != nil || !res.Preinstalled || res.DeveloperName != "Acme Inc." || !reflect.DeepEqual(res.Listing, listing) {
 		t.Fatalf("got %+v, %v", res, err)
+	}
+	// A statement signed before listings has none.
+	files, raw = signedWith(t, dev, mp, extsign.Statement{ExtID: "acme", Version: "1.0.0"})
+	if res, err := extsign.Verify(raw, digest(t, files), "acme", "1.0.0", trusted); err != nil || res.Listing != nil {
+		t.Fatalf("without a listing: %+v, %v", res, err)
 	}
 }
 

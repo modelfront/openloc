@@ -1,5 +1,6 @@
-import { request, getToken, logout, BASE } from './request';
+import { request } from './request';
 import { downloadFrom } from './download';
+import { postForm } from './post-form';
 import type { CreatorRef } from '../lib/creators';
 import type { CommentMention } from '../lib/comment-mentions';
 import type { CommentAnchor } from '../lib/comment-anchors';
@@ -298,8 +299,12 @@ export interface ProjectCreatePayload {
   deadline?: string | null;
   // Apply this template's settings + assignments at creation and stamp
   // provenance. Templates are create-time-only — there is no post-create
-  // apply endpoint; a draft save only re-stamps the provenance.
+  // apply endpoint; a draft save re-stamps the provenance and, when the
+  // template changes, takes its file configuration per format.
   template_id?: number | null;
+  // A Duplicate's original: the new project names its file configuration per
+  // format. Read on create; a draft save ignores it.
+  source_project_id?: number;
   // Optional initial configuration, applied atomically with creation so the
   // audit log records ONE project.created event instead of a burst of
   // settings/assignment "changes". Absent lists
@@ -544,14 +549,15 @@ export interface UploadFileOptions {
   /** The filter profile this one file is parsed with, instead of the
    *  project's for its format. */
   filterProfileId?: number;
+  /** A MadCap Flare file with tracked changes is read as if every change
+   *  were accepted; without it the server refuses such a file. */
+  acceptTrackedChanges?: boolean;
 }
 
 /**
  * Upload a file to a project. Optionally reports byte-level progress via the
  * `onUploadProgress` callback (0-100, percent of bytes uploaded).
  *
- * Uses `XMLHttpRequest`, not `fetch`: `fetch` exposes no upload progress
- * events. Same XHR pattern as the importTMFile / importGlossary helpers.
  * Returns a plain Promise<UploadResult> (no abort handle) to keep the API
  * surface narrow.
  */
@@ -559,63 +565,26 @@ export const uploadFile = (
   projectId: number,
   file: File,
   onUploadProgress?: (pct: number) => void,
-  { analyze, xlsxLayout, xmlLimit, filterProfileId }: UploadFileOptions = {},
+  { analyze, xlsxLayout, xmlLimit, filterProfileId, acceptTrackedChanges }: UploadFileOptions = {},
 ): Promise<UploadResult> => {
-  return new Promise<UploadResult>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const form = new FormData();
-    if (analyze) {
-      form.append('analyze', 'true');
-    }
-    if (xlsxLayout) {
-      form.append('xlsx_layout', JSON.stringify(xlsxLayout));
-    }
-    if (xmlLimit) {
-      form.append('xml_limit', JSON.stringify(xmlLimit));
-    }
-    if (filterProfileId !== undefined) {
-      form.append('filter_profile_id', String(filterProfileId));
-    }
-    form.append('file', file);
-    xhr.open('POST', `${BASE}/projects/${projectId}/files`);
-    const token = getToken();
-    if (token && token !== '__cookie_auth__') xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    xhr.withCredentials = true;
-
-    if (onUploadProgress) {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          onUploadProgress(Math.round((e.loaded / e.total) * 100));
-        }
-      };
-    }
-
-    xhr.onload = () => {
-      if (xhr.status === 401) {
-        logout({ returnHere: true });
-        reject(new Error('Session expired'));
-        return;
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText) as UploadResult);
-        } catch {
-          reject(new Error('Invalid response'));
-        }
-        return;
-      }
-      // Surface the backend's error message when present.
-      try {
-        const body = JSON.parse(xhr.responseText);
-        reject(new Error(body.error?.message || 'Upload failed'));
-      } catch {
-        reject(new Error('Upload failed'));
-      }
-    };
-    xhr.onerror = () => reject(new Error('Upload failed'));
-    xhr.onabort = () => reject(new Error('Upload cancelled'));
-    xhr.send(form);
-  });
+  const form = new FormData();
+  if (analyze) {
+    form.append('analyze', 'true');
+  }
+  if (xlsxLayout) {
+    form.append('xlsx_layout', JSON.stringify(xlsxLayout));
+  }
+  if (xmlLimit) {
+    form.append('xml_limit', JSON.stringify(xmlLimit));
+  }
+  if (filterProfileId !== undefined) {
+    form.append('filter_profile_id', String(filterProfileId));
+  }
+  if (acceptTrackedChanges) {
+    form.append('tracked_changes', 'accept');
+  }
+  form.append('file', file);
+  return postForm<UploadResult>(`/projects/${projectId}/files`, form, onUploadProgress).promise;
 };
 
 /**
@@ -706,6 +675,11 @@ export type ClearScope = 'non_confirmed' | 'all';
 
 export const clearTranslation = (fileId: number, translationId: number): Promise<SavedTranslation> =>
   request<{ data: Translation } & TaskReopenedFlag>(`/files/${fileId}/translations/${translationId}/clear`, { method: 'POST' })
+    .then(r => ({ translation: r.data, taskReopened: taskReopenedOf(r) }));
+
+/** Takes one segment's confirmation back; its text and everything else stay. */
+export const unconfirmTranslation = (fileId: number, translationId: number): Promise<SavedTranslation> =>
+  request<{ data: Translation } & TaskReopenedFlag>(`/files/${fileId}/translations/${translationId}/unconfirm`, { method: 'POST' })
     .then(r => ({ translation: r.data, taskReopened: taskReopenedOf(r) }));
 
 // held: segments kept because someone else has them open.

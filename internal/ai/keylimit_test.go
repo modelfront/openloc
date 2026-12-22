@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"openloc/internal/trialcredit"
 )
 
 // Provider requests with one key share one limit across every run in the
@@ -48,4 +50,47 @@ func TestPredictBatch_ConcurrentRunsShareTheKeyLimit(t *testing.T) {
 	if p := peak.Load(); p != llmConcurrency {
 		t.Errorf("%d requests in flight for one key at the peak, want exactly %d", p, llmConcurrency)
 	}
+}
+
+// The trial AI credit is one account for every organization: together they get
+// creditConcurrency slots, and a wait for one gives the organization's own
+// slot back when it ends.
+func TestCreditSlotsAreSharedAcrossOrganizations(t *testing.T) {
+	on := func(tenant int) callConfig {
+		return callConfig{provider: trialcredit.Provider, tenantID: int64(tenant)}
+	}
+	var releases []func()
+	defer func() {
+		for _, r := range releases {
+			r()
+		}
+	}()
+	for i := range creditConcurrency {
+		release, err := keySlots.acquire(t.Context(), on(1000+i/llmConcurrency))
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
+	}
+	full := on(2000)
+	for range llmConcurrency + 1 {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+		_, err := keySlots.acquire(ctx, full)
+		cancel()
+		if err == nil {
+			t.Fatal("another organization got a slot past the credit's limit")
+		}
+	}
+	releases[0]()
+	releases = releases[1:]
+	release, err := keySlots.acquire(t.Context(), full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases = append(releases, release)
+	own, err := keySlots.acquire(t.Context(), callConfig{provider: ProviderClaude, apiKey: "sk-own-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own()
 }

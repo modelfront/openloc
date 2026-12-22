@@ -13,11 +13,18 @@ import (
 
 // The filter profile demos, so the Filter profiles page shows org profiles
 // next to the built-ins and an upload can pick them: an Excel profile that
-// translates column B under a header row, and a plain-text profile whose tag
-// patterns protect {placeholders} and [buttons].
+// translates column B under a header row, a plain-text profile whose tag
+// patterns protect {placeholders} and [buttons], a profile that reads Java
+// .properties files, an ending OpenLoc does not know, as plain text with each
+// line's key protected, and a regex text profile whose rules read .lng
+// files: tab-separated key, text and translation. The demos add no JSON
+// profile: an org profile of a format makes a New project upload of that
+// format ask for its profile, and the e2e suite drops .json files straight in.
 const (
 	demoFilterProfileName  = "Product sheet – column B"
 	demoTagPatternsProfile = "App strings – placeholders and buttons"
+	demoPropertiesProfile  = "Java properties"
+	demoRegexTextProfile   = "Game strings (.lng)"
 )
 
 func healFilterProfile(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, tenantID int64) {
@@ -32,6 +39,21 @@ func healFilterProfile(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, t
 			{Name: "Placeholder", Pattern: `\{[^{}\s]+\}`},
 			{Name: "Square brackets", Pattern: `\[[^\[\]]+\]`},
 		}},
+	})
+	healOneFilterProfile(ctx, q, pool, tenantID, filterprofile.Input{
+		Name: demoPropertiesProfile, Format: filterprofile.FormatTXT,
+		Options:    &filterprofile.Options{InlineHTML: &off, TagPatterns: []parser.TagPattern{{Name: "Key", Pattern: `^[^=:#!]+[=:]`}}},
+		Extensions: &[]string{".properties"},
+	})
+	healOneFilterProfile(ctx, q, pool, tenantID, filterprofile.Input{
+		Name: demoRegexTextProfile, Format: filterprofile.FormatRegex,
+		Options: &filterprofile.Options{
+			Regex: &parser.RegexOptions{Rules: []parser.RegexRule{
+				{Name: "Key, text and translation", Pattern: `^(?P<key>[^\t\n]*)\t(?P<source>[^\t\n]*)\t(?P<target>[^\t\n]*)$`},
+			}},
+			TagPatterns: []parser.TagPattern{{Name: "Placeholder", Pattern: `\{[^{}\s]+\}`}},
+		},
+		Extensions: &[]string{".lng"},
 	})
 }
 

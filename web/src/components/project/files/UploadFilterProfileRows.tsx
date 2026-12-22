@@ -1,7 +1,9 @@
 // The "Filter profile" picks of an upload: one row per file that has a filter
-// format, its name beside a picker of that format's profiles. Shared by the
+// format, its name and how it is read (the format) beside a picker of that
+// format's profiles. Shared by the
 // project page's upload dialog and the New project wizard's.
 
+import { Chip } from '@/components/ui/chip'
 import { Combobox } from '@/components/ui/combobox'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { EditableTitle } from '@/components/list/EditableTitle'
@@ -18,7 +20,12 @@ export function UploadFilterProfileRows({ picks }: { picks: UploadFilterPick[] }
         <div className="max-h-[30vh] space-y-1.5 overflow-y-auto">
           {picks.map(p => (
             <div key={p.key} className="flex items-center gap-2">
-              <div className="flex min-w-0 flex-1 text-sm"><EditableTitle name={p.file.name} canEdit={false} /></div>
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+                <EditableTitle name={p.file.name} canEdit={false} />
+                <Chip size="small" color="grey" className="shrink-0" data-testid={`upload-filter-format-${p.file.name}`}>
+                  {FILTER_FORMAT_LABELS[p.format]}
+                </Chip>
+              </div>
               <Combobox
                 value={p.value !== undefined ? String(p.value) : ''}
                 onChange={v => { if (v) p.setValue(Number(v)) }}

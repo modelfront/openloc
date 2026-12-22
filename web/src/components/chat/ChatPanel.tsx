@@ -58,6 +58,9 @@ import { Hint } from '@/components/ui/tooltip'
 // Not 'openloc-chat-provider': browsers still hold that key with providers that had no key.
 const PROVIDER_STORAGE_KEY = 'openloc-chat-key-provider'
 
+/** A prompt card's prefill; a new seq applies it again. */
+interface PendingPrompt { text?: string; hint?: string; allowWrites?: boolean; seq: number }
+
 export function ChatPanel() {
   // Three states. minimized (the X button) keeps the window MOUNTED but
   // hidden, so history, the conversation thread and even an in-flight stream
@@ -87,12 +90,12 @@ export function ChatPanel() {
   const keyless = ready === false
   // Prompt cards (chat-bus): open the window with the prompt prefilled. The
   // seq makes consecutive clicks of the SAME card re-apply the prefill.
-  const [pendingPrompt, setPendingPrompt] = useState<{ text?: string; hint?: string; seq: number } | null>(null)
+  const [pendingPrompt, setPendingPrompt] = useState<PendingPrompt | null>(null)
   useEffect(() => {
     const onPrompt = (e: Event) => {
       const detail = (e as CustomEvent<ChatPromptDetail>).detail
       if (!detail?.prompt && !detail?.hint) return
-      setPendingPrompt(prev => ({ text: detail.prompt, hint: detail.hint, seq: (prev?.seq ?? 0) + 1 }))
+      setPendingPrompt(prev => ({ text: detail.prompt, hint: detail.hint, allowWrites: detail.allowWrites, seq: (prev?.seq ?? 0) + 1 }))
       setState('open')
     }
     // A guided tour opens the panel to point at something inside it.
@@ -152,7 +155,7 @@ const STALL_TIMEOUT_MS = 60_000
 // conversation, so this short message is enough for the assistant to answer it.
 const RETRY_REPLY = 'Try again'
 
-function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, keyProvider, keyless, onMinimize, onClose }: { hidden: boolean; pendingPrompt: { text?: string; hint?: string; seq: number } | null; model: string; onSelectModel: (m: string) => void; provider: string; keyProvider: string; keyless: boolean; onMinimize: () => void; onClose: () => void }) {
+function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, keyProvider, keyless, onMinimize, onClose }: { hidden: boolean; pendingPrompt: PendingPrompt | null; model: string; onSelectModel: (m: string) => void; provider: string; keyProvider: string; keyless: boolean; onMinimize: () => void; onClose: () => void }) {
   const [messages, setMessages] = useState<DisplayMessage[]>([])
   const [input, setInput] = useState('')
   // A phone keyboard has no Shift+Enter, so on a touch screen Enter adds a
@@ -228,8 +231,9 @@ function ChatWindow({ hidden, pendingPrompt, model, onSelectModel, provider, key
       setInput('')
       setHint(pendingPrompt.hint)
     }
+    if (pendingPrompt.allowWrites) setStoredMode('write')
     inputRef.current?.focus()
-  }, [pendingPrompt])
+  }, [pendingPrompt, setStoredMode])
 
   // Follow the stream. Property assignment, not scrollTo(): jsdom implements
   // the former but throws on the latter (see testing.md jsdom-gap patterns).

@@ -162,7 +162,8 @@ func TestReader_MergesBothPodsInTimeOrder(t *testing.T) {
 }
 
 // The cursor must be derived from content, not from a per-process counter:
-// replicas=2 with no sticky sessions means consecutive polls hit different pods.
+// several replicas with no sticky sessions means consecutive polls hit
+// different pods.
 func TestReader_CursorIsEntryTimeSoAnyReplicaAgrees(t *testing.T) {
 	fs := newFakeReaderStore()
 	fs.add(1, "pod-a", 1, Entry{Kind: KindMT, Time: at(1)}, Entry{Kind: KindQE, Time: at(2)})

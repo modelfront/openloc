@@ -161,9 +161,9 @@ export const HISTORY_KIND_LABELS: Record<string, string> = {
   cleared:     'Cleared',
   // Status events — no text, so the row renders compact. Every row in the panel
   // names something that happened, so the `unconfirmed` kind reads "Unapproved":
-  // nobody unconfirms a segment, they edit it and the approval falls off. Same
-  // passive voice as Approved. The enum value stays as it is, like
-  // needs_review showing as "Draft" above.
+  // an edit made the approval fall off, or a person took it back with
+  // Unconfirm. Same passive voice as Approved. The enum value stays as it is,
+  // like needs_review showing as "Draft" above.
   approved:      'Approved',
   auto_approved: 'Auto-approved',
   unconfirmed:   'Unapproved',

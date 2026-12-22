@@ -56,6 +56,8 @@ export interface FileSummary {
   fileId: number
   name: string
   format: string
+  /** The file configuration it was read with, as named at upload. */
+  configuration: string | null
   uploadedAt: string
   jobs: Job[]
   segments: number
@@ -95,6 +97,7 @@ export function summarizeFiles(jobs: Job[]): FileSummary[] {
       fileId,
       name: first.file_name,
       format: first.file_format,
+      configuration: first.file_configuration ?? null,
       uploadedAt: first.file_created_at,
       jobs: fileJobs,
       segments: first.segment_count,

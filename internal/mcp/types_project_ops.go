@@ -183,9 +183,7 @@ type UpdateProjectSettingsIn struct {
 	MTOnUpload            *bool                `json:"mt_on_upload,omitempty" jsonschema:"pre-translate new uploads with machine translation"`
 	AutoComplete          *bool                `json:"auto_complete,omitempty" jsonschema:"complete the project automatically when its last job completes"`
 	TMSaveAutoApproved    *bool                `json:"tm_save_auto_approved,omitempty" jsonschema:"Save to TM (openloc_save_job_to_tm) also writes segments approved by an AI step or the assistant; default false"`
-	InlineHTML            *bool                `json:"inline_html,omitempty" jsonschema:"older switch for strings in JSON, PO, TXT and Excel files: true picks each format's Default file configuration, false its Plain text strings configuration. filter_profile_ids wins per format"`
 	LinguistTerms         *string              `json:"linguist_terms,omitempty" jsonschema:"whether linguists may add terms from the editor and the status their terms get: off, pending or approved"`
-	FilterProfileIDs      map[string]int64     `json:"filter_profile_ids,omitempty" jsonschema:"file configuration per file format (html, xlsx, json_i18n, po, txt, markdown, xml, svg), from openloc_list_filter_profiles; 0 goes back to the format's Default. Applies to files uploaded afterwards"`
 	FuzzyThreshold        *float32             `json:"fuzzy_threshold,omitempty" jsonschema:"lowest TM match score to use, as a fraction: 0.75 is 75%. Refused while the project follows a TM profile."`
 	SublanguagePenaltyPct *int32               `json:"sublanguage_penalty_pct,omitempty" jsonschema:"TM penalty for a sublanguage match, 0-100. Refused while the project follows a TM profile."`
 	NearExactPenaltyPct   *int32               `json:"near_exact_penalty_pct,omitempty" jsonschema:"TM penalty for a near-exact match, 0-100. Refused while the project follows a TM profile."`
@@ -323,6 +321,20 @@ type AttachUploadedFileIn struct {
 	XLSXLayout *parser.XLSXLayout `json:"xlsx_layout,omitempty" jsonschema:"for an .xlsx without language codes in row 1: the sheets to translate, each with whether row 1 is a header and the columns to translate (letters such as B; none for every text cell of the sheet) and optional target_columns ([{language, column}] with exactly one source column: each language is written into its own column and the source text stays) and an optional context_column (a letter whose cell is the context of its row's segments, never translated) and an optional limit_column (a letter whose cell is the most characters the translation of its row may have, a whole number above 0; never translated); without it every text cell of every visible sheet is translated. Translations are written back into their own cells"`
 	// XMLLimit says where a generic .xml file stores its character limit.
 	XMLLimit *parser.XMLLimit `json:"xml_limit,omitempty" jsonschema:"for a generic .xml file: where it stores the most characters a translation may have, as {kind, name}: kind attribute (read on the element that holds the text, else on its nearest parent that has it) or tag (an element next to the text under the same parent; its content is the number and it is never translated), and the name of that attribute or tag; an empty kind and name reads no limit. A whole number above 0 is a limit, any other value is none, and an element with a limit stays one segment. Without it the file configuration decides"`
+	FileConfigurationPick
+	TrackedChangesConsent
+}
+
+// FileConfigurationPick is the file configuration one uploaded file is read
+// with: a project takes no choice per format through the tools.
+type FileConfigurationPick struct {
+	FilterProfileID *int64 `json:"filter_profile_id,omitempty" jsonschema:"the file configuration this file is read with, from openloc_list_filter_profiles; it must be one of the file's format. Without it a file whose ending a configuration lists in its extensions is read with that one, any other file with the project's for the format (from its template or the organization's default)"`
+}
+
+// TrackedChangesConsent is the consent to read a MadCap Flare file's
+// tracked changes as accepted.
+type TrackedChangesConsent struct {
+	TrackedChanges string `json:"tracked_changes,omitempty" jsonschema:"for a MadCap Flare file with tracked changes: accept reads it as if every change were accepted (deleted text left out, inserted text kept, no change marks in the translated file); without it such a file is refused. Ask the user before you send accept"`
 }
 
 type UploadTextFileIn struct {
@@ -330,6 +342,8 @@ type UploadTextFileIn struct {
 	Filename  string `json:"filename" jsonschema:"the file's name with its extension, such as brochure.html; the extension decides the format"`
 	Content   string `json:"content" jsonschema:"the document's full text, exactly as in the file; at most 1 MB"`
 	Analyze   bool   `json:"analyze,omitempty" jsonschema:"run the automatic analysis once the jobs exist"`
+	FileConfigurationPick
+	TrackedChangesConsent
 }
 
 type AttachedFileOut struct {

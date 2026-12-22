@@ -20,6 +20,7 @@ import (
 	"openloc/internal/productdocs"
 	"openloc/internal/publicapi"
 	"openloc/internal/testutil"
+	"openloc/internal/trialcredit"
 )
 
 // NewTestRouter creates a full API router backed by a real database.
@@ -55,6 +56,14 @@ func NewTestRouterWithSpellcheck(pool *pgxpool.Pool, enqueuer api.TaskEnqueuer, 
 // when a vendor call goes wrong.
 func NewTestRouterWithCatalog(pool *pgxpool.Pool, enqueuer api.TaskEnqueuer, ltURL string, catalog *ai.Catalog) chi.Router {
 	return api.NewRouter(testDeps(pool, enqueuer, ltURL, catalog, nil))
+}
+
+// NewTestRouterWithTrialCredit is NewTestRouterWithCatalog on a server that
+// offers credit.
+func NewTestRouterWithTrialCredit(pool *pgxpool.Pool, catalog *ai.Catalog, credit *trialcredit.Service) chi.Router {
+	deps := testDeps(pool, nil, "", catalog, nil)
+	deps.TrialCredit = credit
+	return api.NewRouter(deps)
 }
 
 // NewTestRouterWithKeyLimits shares limits with the router: the limit

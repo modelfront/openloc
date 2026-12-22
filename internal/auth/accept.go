@@ -45,7 +45,7 @@ func (h *Handler) HandleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := ValidatePassword(req.Password); err != nil {
+	if err := ValidateNewPassword(req.Password); err != nil {
 		httputil.BadRequest(w, err.Error())
 		return
 	}

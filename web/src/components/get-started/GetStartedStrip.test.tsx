@@ -49,7 +49,7 @@ function renderAt(url: string) {
 }
 
 const ownServer: GetStartedStatus = {
-  audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, has_project: false,
+  audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: false, has_project: false,
   steps: [
     { id: 'ai', state: 'done', detail: 'claude' },
     { id: 'store', state: 'todo' },
@@ -84,6 +84,15 @@ describe('GetStartedStrip', () => {
     renderAt('/integrations-store')
     await waitFor(() => expect(guide.runGuide).toHaveBeenCalledTimes(1))
     expect(screen.queryByTestId('get-started-strip')).toBeNull()
+  })
+
+  it('marks the button that adds a member for the invite step', async () => {
+    api.getGetStarted.mockResolvedValue({ ...ownServer, has_project: true, steps: [{ id: 'project', state: 'done' }, { id: 'invite', state: 'todo' }] })
+    startTrip('invite')
+    renderAt('/org/people/team')
+    expect(await screen.findByTestId('get-started-strip')).toHaveTextContent('Your next step: invite your team members')
+    await waitFor(() => expect(guide.runGuide).toHaveBeenCalledTimes(1))
+    expect(guide.runGuide.mock.calls[0][0]).toEqual([expect.objectContaining({ anchor: 'org.invite' })])
   })
 
   it('marks the integrations list, where Add and the keys are, for the install step', async () => {

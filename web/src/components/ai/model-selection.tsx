@@ -87,7 +87,7 @@ export function pruneSettings(current: ModelSettings, params: AIModelParam[]): M
 export function ModelSelectionFields<T extends FieldValues>({
   control, vendors, tokenID, model, settings, setValue,
   tokenPath, modelPath, settingsPath, tokenError, modelError,
-  tokenFilter, onTokenChange, offerReview, testIdPrefix,
+  tokenFilter, onTokenChange, offerReview, onCredit, testIdPrefix,
 }: {
   control: Control<T>
   vendors: AIVendorStatus[]
@@ -106,6 +106,8 @@ export function ModelSelectionFields<T extends FieldValues>({
   onTokenChange?: (tokenID: number, vendor?: AIVendorStatus) => void
   /** Offer the integration's own review as a model (a QE+APE engine). */
   offerReview?: boolean
+  /** Runs on the trial AI credit while no token is picked: the credit brings its model. */
+  onCredit?: boolean
   testIdPrefix?: string
 }) {
   const vendor = vendorForToken(vendors, tokenID)
@@ -138,14 +140,14 @@ export function ModelSelectionFields<T extends FieldValues>({
                 onTokenChange?.(id, nextVendor)
               }}
               options={tokenOptionsFor(vendors, tokenFilter)}
-              placeholder="Select provider…"
+              placeholder={onCredit ? 'Trial AI credit' : 'Select provider…'}
               emptyText="Add a key under Integrations first"
               className="w-full"
               data-testid={testIdPrefix && `${testIdPrefix}-token`}
             />
           )} />
         </FormField>
-        {(!isExt || reviewOption) && (
+        {(!isExt || reviewOption) && (!onCredit || !!tokenID) && (
           <FormField label="Model" error={modelError} required>
             <Controller control={control} name={modelPath} render={({ field }) => (
               <Combobox

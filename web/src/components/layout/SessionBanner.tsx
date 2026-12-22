@@ -46,9 +46,13 @@ export function SessionBanner({ children, icon, action, tone = 'amber', 'data-te
   )
 }
 
-/** The banner's action: a link (`to` for a route of the app, `href` for a page that reloads it), or a button styled as one. */
-export function SessionBannerAction({ onClick, to, href, children }: { onClick?: () => void; to?: string; href?: string; children: ReactNode }) {
+/**
+ * The banner's action: a link (`to` for a route of the app, `href` for a page
+ * that reloads it, `newTab` to open that page in a new tab), or a button styled
+ * as one.
+ */
+export function SessionBannerAction({ onClick, to, href, newTab, children }: { onClick?: () => void; to?: string; href?: string; newTab?: boolean; children: ReactNode }) {
   if (to) return <TextLink to={to} tone="inherit" underlined>{children}</TextLink>
-  if (href) return <TextLink href={href} tone="inherit" underlined>{children}</TextLink>
+  if (href) return <TextLink href={href} newTab={newTab} tone="inherit" underlined>{children}</TextLink>
   return <TextLink tone="inherit" underlined onClick={() => onClick?.()}>{children}</TextLink>
 }

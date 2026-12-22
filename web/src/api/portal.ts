@@ -17,6 +17,8 @@ export interface PortalConfig {
   /** The most bytes all the files of one request may hold together. */
   max_send_bytes: number;
   last_setup_id: number | null;
+  /** The org's extra file endings (`.arb`), taken as well as OpenLoc's own. */
+  file_endings: string[];
 }
 
 /** The languages a setup takes, from its template: empty means any. */

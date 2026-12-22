@@ -16,7 +16,10 @@ import { rowsFromPairs, PairRowChip } from '../../components/userpair/LanguagePa
 import { orgTeamMemberPath } from './org-paths'
 import { PeopleInvites } from './people/PeopleInvites'
 import { usePeopleNav } from './people/people-nav'
-import { parsePeopleStatus } from './people/PeopleStatusFilter'
+import { PEOPLE_STATUS_KEY, parsePeopleStatus } from './people/PeopleStatusFilter'
+import { TextLink } from '@/components/ui/text-link'
+import { useUrlParamSetters } from '../../hooks/useUrlParamSetters'
+import { JoinRequests, useJoinRequestCount } from './people/JoinRequests'
 import { MembersFilterBar, parseMemberFilters, MEMBER_PAGE_KEY } from './MembersFilterBar'
 import { usePagedQuery } from '../../hooks/usePagedQuery'
 import { formatDate } from '@/lib/datetime-format'
@@ -137,13 +140,16 @@ export function MembersSummary({ group = TEAM, noun = 'member', testId = 'member
  * The People tab's Team list: searched, filtered and split into numbered
  * pages on the server, the most powerful role first. The page number sits in
  * the URL (`?page=`). A row opens the member's page. The Show filter shows
- * the team's pending or accepted invites instead. Owner/admin.
+ * the team's pending or accepted invites instead, or with `joinRequests` the
+ * requests to join it. Owner/admin.
  */
-export function MembersCard({ roles, vendor = false, actions }: {
+export function MembersCard({ roles, vendor = false, joinRequests = false, actions }: {
   /** The roles the Role filter offers; none or one hides it. */
   roles: string[]
   /** The list is a vendor org's: its admins take tasks, so they keep their languages, steps and domains. */
   vendor?: boolean
+  /** The Show filter offers the requests to join the org. */
+  joinRequests?: boolean
   /** The header's buttons: the invite popups. */
   actions?: ReactNode
 }) {
@@ -152,7 +158,9 @@ export function MembersCard({ roles, vendor = false, actions }: {
   const urlFilters = useMemo(() => parseMemberFilters(params), [params])
   const filters = useMemo(() => ({ ...urlFilters, ...TEAM }), [urlFilters])
   const columns = useMemo(() => memberColumns(vendor), [vendor])
-  const status = parsePeopleStatus(params)
+  const status = parsePeopleStatus(params, undefined, joinRequests)
+  const requestCount = useJoinRequestCount(joinRequests)
+  const { setParamValues } = useUrlParamSetters()
   const people = status === 'members'
   const paged = usePagedQuery({
     pageKey: MEMBER_PAGE_KEY,
@@ -169,8 +177,21 @@ export function MembersCard({ roles, vendor = false, actions }: {
       id="members"
       flush
       action={actions}
-      summary={people ? <MembersSummary filteredTotal={filtered ? paged.total : undefined} /> : undefined}
-      toolbar={<MembersFilterBar filters={filters} roles={roles} status={status} membersLabel="Members" />}
+      summary={people ? (
+        <>
+          <MembersSummary filteredTotal={filtered ? paged.total : undefined} />
+          {/* Requests to join wait behind the Show filter: say so here. */}
+          {!!requestCount && (
+            <>
+              {' · '}
+              <TextLink onClick={() => setParamValues({ [PEOPLE_STATUS_KEY]: 'requests', [MEMBER_PAGE_KEY]: null })} data-testid="join-requests-hint">
+                {count(requestCount, 'join request')}
+              </TextLink>
+            </>
+          )}
+        </>
+      ) : undefined}
+      toolbar={<MembersFilterBar filters={filters} roles={roles} status={status} membersLabel="Members" joinRequests={joinRequests ? requestCount ?? 0 : undefined} />}
       data-guide="org.members"
     >
       {people ? (
@@ -184,6 +205,8 @@ export function MembersCard({ roles, vendor = false, actions }: {
           rowClassName="cursor-pointer"
           testId="members-pages"
         />
+      ) : status === 'requests' ? (
+        <JoinRequests />
       ) : (
         <PeopleInvites group="team" status={status} />
       )}

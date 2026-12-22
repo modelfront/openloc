@@ -467,9 +467,12 @@ ORDER BY
 -- ============================================================
 
 -- name: SettingsConcordanceSearch :many
+-- @in_source / @in_target name the sides searched, in the searched direction:
+-- the source side of a reversed entry is its stored target.
 -- @whole_word narrows the substring hits to those where @word_pattern (the
--- query between word boundaries) matches; the ILIKE stays as the indexed
--- pre-filter.
+-- query between word boundaries) matches on a searched side.
+-- The ILIKE on the two stored columns is the indexed pre-filter: the trigram
+-- index cannot serve the direction-aware condition after it.
 -- source_rich_text / target_rich_text are returned alongside plain text so
 -- the Concordance modal can render inline tags as atomic chips.
 -- Frontend prefers rich_text when non-null, falls back to plain otherwise.
@@ -488,6 +491,10 @@ CROSS JOIN LATERAL (
   SELECT (SPLIT_PART(tm.source_language, '-', 1) = SPLIT_PART(@source_language, '-', 1)
           AND SPLIT_PART(tm.target_language, '-', 1) = SPLIT_PART(@target_language, '-', 1)) AS ok
 ) fwd
+CROSS JOIN LATERAL (
+  SELECT CASE WHEN fwd.ok THEN tm.source_text ELSE tm.target_text END AS source_side,
+         CASE WHEN fwd.ok THEN tm.target_text ELSE tm.source_text END AS target_side
+) dir
 WHERE sta.settings_profile_id = tm_scope_profile_id(@settings_profile_id)
   -- TM assignments carry no languages; filter concordance hits
   -- by the TM entry's own language pair (base-language fallback), either way
@@ -496,10 +503,12 @@ WHERE sta.settings_profile_id = tm_scope_profile_id(@settings_profile_id)
        OR (SPLIT_PART(tm.target_language, '-', 1) = SPLIT_PART(@source_language, '-', 1)
            AND SPLIT_PART(tm.source_language, '-', 1) = SPLIT_PART(@target_language, '-', 1)))
   AND (tm.source_text ILIKE '%' || @query || '%' OR tm.target_text ILIKE '%' || @query || '%')
-  AND (NOT @whole_word::bool OR tm.source_text ~* @word_pattern::text OR tm.target_text ~* @word_pattern::text)
+  AND ((@in_source::bool AND dir.source_side ILIKE '%' || @query || '%'
+        AND (NOT @whole_word::bool OR dir.source_side ~* @word_pattern::text))
+    OR (@in_target::bool AND dir.target_side ILIKE '%' || @query || '%'
+        AND (NOT @whole_word::bool OR dir.target_side ~* @word_pattern::text)))
   AND (tm.status = 'confirmed' OR tm.project_id = sqlc.narg(project_id)::bigint)
-ORDER BY CASE WHEN (CASE WHEN fwd.ok THEN tm.source_text ELSE tm.target_text END) ILIKE @query THEN 0 ELSE 1 END,
-         CASE WHEN fwd.ok THEN tm.source_text ELSE tm.target_text END
+ORDER BY CASE WHEN dir.source_side ILIKE @query THEN 0 ELSE 1 END, dir.source_side
 LIMIT @entry_limit;
 
 -- name: SettingsTermConcordanceSearch :many
@@ -527,8 +536,10 @@ WHERE EXISTS (
        OR SPLIT_PART(src.language, '-', 1) = SPLIT_PART(@source_language, '-', 1))
   AND (tgt.language = @target_language
        OR SPLIT_PART(tgt.language, '-', 1) = SPLIT_PART(@target_language, '-', 1))
-  AND (src.text ILIKE '%' || @query || '%' OR tgt.text ILIKE '%' || @query || '%')
-  AND (NOT @whole_word::bool OR src.text ~* @word_pattern::text OR tgt.text ~* @word_pattern::text)
+  AND ((@in_source::bool AND src.text ILIKE '%' || @query || '%'
+        AND (NOT @whole_word::bool OR src.text ~* @word_pattern::text))
+    OR (@in_target::bool AND tgt.text ILIKE '%' || @query || '%'
+        AND (NOT @whole_word::bool OR tgt.text ~* @word_pattern::text)))
 ORDER BY CASE WHEN src.text ILIKE @query THEN 0 ELSE 1 END, src.text
 LIMIT @entry_limit;
 

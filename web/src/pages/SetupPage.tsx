@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { getAuthConfig, type SetupProvider, type SetupProviders } from '../api'
+import { getAuthConfig, type Paper, type SetupProvider, type SetupProviders } from '../api'
 import { AuthCard, AuthScreen } from '@/components/auth/AuthCard'
 import { SetupPasswordStep } from '@/components/auth/SetupPasswordStep'
+import { PapersConsent } from '@/components/store-terms/PapersConsent'
 import { PROVIDER_NAME, SetupProviderStep, setupErrorText } from '@/components/auth/SetupProviderStep'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -32,8 +33,8 @@ const SAVE_PROBLEM: Record<Exclude<SetupProviders['save_problem'], ''>, string> 
 
 /**
  * First-run setup of a server that is not set up yet, in three steps: the
- * organization's name, how the owner signs in (password, Google or
- * Microsoft), then the owner. With a provider, the person it verifies becomes
+ * organization's name and the tick on the Store Terms, how the owner signs
+ * in (password, Google or Microsoft), then the owner. With a provider, the person it verifies becomes
  * the owner. Once any organization exists the page sends everyone to sign-in.
  */
 export default function SetupPage() {
@@ -41,10 +42,10 @@ export default function SetupPage() {
   const config = useQuery({ queryKey: queryKeys.auth.config, queryFn: getAuthConfig })
   if (config.isPending) return <AuthScreen><LoadingPlaceholder /></AuthScreen>
   if (config.data && !config.data.setup_needed) return <Navigate to={SIGN_IN_PATH} replace />
-  return <SetupWizard providers={config.data?.setup_providers} loadFailed={config.isError} onSetupDone={() => { void config.refetch() }} />
+  return <SetupWizard providers={config.data?.setup_providers} storeTerms={config.data?.store_terms} loadFailed={config.isError} onSetupDone={() => { void config.refetch() }} />
 }
 
-function SetupWizard({ providers, loadFailed, onSetupDone }: { providers?: SetupProviders; loadFailed: boolean; onSetupDone: () => void }) {
+function SetupWizard({ providers, storeTerms, loadFailed, onSetupDone }: { providers?: SetupProviders; storeTerms?: Paper; loadFailed: boolean; onSetupDone: () => void }) {
   const [searchParams] = useSearchParams()
   // Back from the provider (with an error, or after leaving it): resume on the
   // last step with what the visitor chose.
@@ -52,6 +53,8 @@ function SetupWizard({ providers, loadFailed, onSetupDone }: { providers?: Setup
   const [step, setStep] = useState<Step>(pending ? 'owner' : 'org')
   const [orgName, setOrgName] = useState(pending?.org_name ?? '')
   const [orgError, setOrgError] = useState('')
+  // A provider setup the browser started was ticked before it left.
+  const [acceptTerms, setAcceptTerms] = useState(!!pending)
   const [method, setMethod] = useState<Method>(pending?.provider ?? 'password')
   const [returnError, setReturnError] = useState(() => {
     const code = searchParams.get('error')
@@ -90,7 +93,8 @@ function SetupWizard({ providers, loadFailed, onSetupDone }: { providers?: Setup
               <Input autoFocus autoComplete="organization" aria-label="Organization name" placeholder="Acme Translations"
                 value={orgName} onChange={(e) => setOrgName(e.target.value)} />
             </FormField>
-            <Button type="submit" className="w-full">Next</Button>
+            {storeTerms && <PapersConsent papers={[storeTerms]} checked={acceptTerms} onChange={setAcceptTerms} />}
+            <Button type="submit" className="w-full" disabled={!acceptTerms} disabledReason="Tick the box first.">Next</Button>
           </form>
         )}
 
@@ -111,10 +115,10 @@ function SetupWizard({ providers, loadFailed, onSetupDone }: { providers?: Setup
         )}
 
         {step === 'owner' && method === 'password' && (
-          <SetupPasswordStep orgName={orgName.trim()} onBack={() => setStep('method')} onSetupDone={onSetupDone} />
+          <SetupPasswordStep orgName={orgName.trim()} acceptStoreTerms={acceptTerms} onBack={() => setStep('method')} onSetupDone={onSetupDone} />
         )}
         {step === 'owner' && method !== 'password' && providers && (
-          <SetupProviderStep key={`${method}:${returnError}`} orgName={orgName.trim()} provider={method} providers={providers}
+          <SetupProviderStep key={`${method}:${returnError}`} orgName={orgName.trim()} acceptStoreTerms={acceptTerms} provider={method} providers={providers}
             initialError={returnError} onBack={() => setStep('method')} onSetupDone={onSetupDone} />
         )}
       </AuthCard>

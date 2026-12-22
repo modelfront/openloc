@@ -16,8 +16,8 @@ import (
 // What keeps first-run setup closed: after the first organization (also once
 // it is deleted), to other sites, and to an expired cookie.
 
-var passwordSetup = map[string]string{
-	"org_name": "Acme Translations", "name": "Ada Owner", "email": "ada@example.com", "password": "first-run-pass",
+var passwordSetup = map[string]any{
+	"accept_store_terms": true, "org_name": "Acme Translations", "name": "Ada Owner", "email": "ada@example.com", "password": "first-run-pass",
 }
 
 func TestSetup_StaysClosedAfterTheFirstOrgIsDeleted(t *testing.T) {
@@ -50,10 +50,10 @@ func TestSetup_RefusesRequestsFromOtherSites(t *testing.T) {
 	cases := []struct {
 		name, path, contentType, site, body string
 	}{
-		{"password, another site", "/api/auth/setup", "application/json", "cross-site", `{"org_name":"Evil","name":"M","email":"m@example.com","password":"evil-pass-1"}`},
-		{"password, plain text form", "/api/auth/setup", "text/plain", "", `{"org_name":"Evil","name":"M","email":"m@example.com","password":"evil-pass-1"}`},
-		{"provider, another site", "/api/auth/setup/provider", "application/json", "same-site", `{"org_name":"Evil","provider":"google","client_id":"evil-id","client_secret":"evil"}`},
-		{"provider, plain text form", "/api/auth/setup/provider", "text/plain", "", `{"org_name":"Evil","provider":"google","client_id":"evil-id","client_secret":"evil"}`},
+		{"password, another site", "/api/auth/setup", "application/json", "cross-site", `{"accept_store_terms":true,"org_name":"Evil","name":"M","email":"m@example.com","password":"evil-pass-1"}`},
+		{"password, plain text form", "/api/auth/setup", "text/plain", "", `{"accept_store_terms":true,"org_name":"Evil","name":"M","email":"m@example.com","password":"evil-pass-1"}`},
+		{"provider, another site", "/api/auth/setup/provider", "application/json", "same-site", `{"accept_store_terms":true,"org_name":"Evil","provider":"google","client_id":"evil-id","client_secret":"evil"}`},
+		{"provider, plain text form", "/api/auth/setup/provider", "text/plain", "", `{"accept_store_terms":true,"org_name":"Evil","provider":"google","client_id":"evil-id","client_secret":"evil"}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -76,7 +76,7 @@ func TestSetup_RefusesRequestsFromOtherSites(t *testing.T) {
 		t.Fatalf("env file must not change, got:\n%s", got)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/setup", strings.NewReader(`{"org_name":"Acme","name":"Ada","email":"ada@example.com","password":"first-run-pass"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/setup", strings.NewReader(`{"accept_store_terms":true,"org_name":"Acme","name":"Ada","email":"ada@example.com","password":"first-run-pass"}`))
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	rec := httptest.NewRecorder()
@@ -152,8 +152,8 @@ func TestSetupProvider_ANewClientIDNeedsItsSecret(t *testing.T) {
 	defer cleanup()
 	envFile := savedEnvFile(t)
 	router := newSetupRouter(pool, envFile, "")
-	rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]string{
-		"org_name": "Acme Translations", "provider": "google", "client_id": "other-id.apps.example.com", "client_secret": "",
+	rec := send(t, router, "POST", "/api/auth/setup/provider", map[string]any{
+		"accept_store_terms": true, "org_name": "Acme Translations", "provider": "google", "client_id": "other-id.apps.example.com", "client_secret": "",
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("a new client ID with the old secret must be refused, got %d %s", rec.Code, rec.Body)

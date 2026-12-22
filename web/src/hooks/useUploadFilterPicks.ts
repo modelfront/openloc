@@ -2,8 +2,9 @@ import { useState } from 'react'
 
 import type { FilterProfile, FilterProfileChoice } from '@/api'
 import { defaultFilterProfile, useFilterProfiles } from '@/hooks/useFilterProfiles'
+import { uploadKey, type MarkupInspections } from '@/hooks/useMarkupUploadChoices'
 import { useOnChange } from '@/hooks/useOnChange'
-import { filterFormatOfFilename, type FilterFormat } from '@/lib/filter-formats'
+import { endingProfileOf, uploadFilterFormat, type FilterFormat } from '@/lib/filter-formats'
 
 export interface UploadFilterPick {
   file: File
@@ -12,8 +13,9 @@ export interface UploadFilterPick {
   format: FilterFormat
   /** The format's profiles, plus the project's pick when the list lacks it. */
   profiles: Pick<FilterProfile, 'id' | 'name'>[]
-  /** What the file is parsed with when left alone: the project's profile for
-   *  the format, else the format's Default. Undefined while profiles load. */
+  /** What the file is parsed with when left alone: the org's configuration
+   *  that names the file's ending, else the project's profile for the
+   *  format, else the format's Default. Undefined while profiles load. */
   preselected: number | undefined
   value: number | undefined
   setValue: (id: number) => void
@@ -38,12 +40,18 @@ export function filterProfileOverrides(picks: UploadFilterPick[]): Map<File, num
 
 /**
  * The filter profile of each file of an upload batch that has a filter
- * format, starting from the project's `choices`. `overrides` is what the
- * upload queue takes as `filterProfiles`.
+ * format, starting from the project's `choices`. `inspections` tell a
+ * MadCap Flare topic from a web page; an .htm file not inspected yet is a web
+ * page. `overrides` is what the upload queue takes as `filterProfiles`.
  */
-export function useUploadFilterPicks(files: File[], choices: FilterProfileChoice[] | null | undefined, enabled: boolean) {
-  const { byFormat } = useFilterProfiles()
-  const keys = files.map((f, i) => `${i}-${f.name}-${f.size}-${f.lastModified}`)
+export function useUploadFilterPicks(
+  files: File[],
+  choices: FilterProfileChoice[] | null | undefined,
+  enabled: boolean,
+  inspections: MarkupInspections,
+) {
+  const { byFormat, endings } = useFilterProfiles()
+  const keys = files.map(uploadKey)
   const [edits, setEdits] = useState<Record<string, number>>({})
   // Each opening starts from the project's choices. Keyed on the files' names,
   // not the array: a closed dialog passes a fresh empty one on every render.
@@ -51,20 +59,22 @@ export function useUploadFilterPicks(files: File[], choices: FilterProfileChoice
 
   const picks: UploadFilterPick[] = []
   files.forEach((file, i) => {
-    const format = filterFormatOfFilename(file.name)
-    if (!format) return
     const key = keys[i]
+    const format = uploadFilterFormat(file.name, inspections[key], endings)
+    if (!format) return
     const choice = choices?.find(c => c.format === format)
     const listed = byFormat[format]
     const profiles = choice && !listed.some(p => p.id === choice.id) ? [...listed, choice] : listed
-    const preselected = preselectedFilterProfile(listed, choice)
+    const preselected = endingProfileOf(file.name, endings)?.id ?? preselectedFilterProfile(listed, choice)
+    // A pick made before the file turned out to be a topic is of the other format.
+    const edited = edits[key]
     picks.push({
       file,
       key,
       format,
       profiles,
       preselected,
-      value: edits[key] ?? preselected,
+      value: edited !== undefined && profiles.some(p => p.id === edited) ? edited : preselected,
       setValue: id => setEdits(prev => ({ ...prev, [key]: id })),
     })
   })

@@ -231,6 +231,11 @@ var (
 // History panel can name the lock, and approve nothing.
 const notLockOnly = "(th.details->>'lock_only') IS DISTINCT FROM 'true'"
 
+// notReapproval keeps out the event a person's bulk Confirm or lock records
+// when it puts an unconfirmed auto-approval back: the AI approved the segment
+// once, and that earlier event is the approval.
+const notReapproval = "COALESCE(th.details->>'source', '') NOT IN ('confirm', 'lock')"
+
 // sqlList renders constant identifiers as a SQL IN list: 'a', 'b'.
 func sqlList(values []string) string {
 	quoted := make([]string, len(values))

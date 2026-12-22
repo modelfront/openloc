@@ -590,17 +590,17 @@ var corePages = []pageDef{
 	{
 		name:     "filter_profiles",
 		pattern:  regexp.MustCompile(`^/file-configurations/filter-profiles$`),
-		describe: "the File import settings tab of the File configurations page (file configurations: how uploaded files of one format are read: HTML, Excel, JSON, PO, plain text, Markdown or XML; other supported formats need no configuration; the built-in configurations and the organization's own; each project and template picks one per format; owners, admins and project managers)",
+		describe: "the File import settings tab of the File configurations page (file configurations: how uploaded files of one format are read: HTML, Excel, JSON, PO, plain text, Markdown or XML; other supported formats need no configuration; the built-in configurations and the organization's own; each template picks one per format, a project takes its template's or the organization's default, and each upload can pick another; owners, admins and project managers)",
 		path:     "/file-configurations/filter-profiles",
 		anchors: []Anchor{
-			{"filter_profiles.list", "the file configuration list", "built-in and organization file configurations with their format and a summary of their options"},
+			{"filter_profiles.list", "the file configuration list", "built-in and organization file configurations with their format, their extra file endings and a summary of their options"},
 		},
 	},
 	{
 		name:     "filter_profile",
 		pattern:  regexp.MustCompile(`^/file-configurations/filter-profiles/(\d+)$`),
 		idParams: []string{"filter_profile_id"},
-		describe: "file configuration %s (its format and import options)",
+		describe: "file configuration %s (its format, its extra file endings such as .arb read as JSON, and its import options)",
 		path:     "/file-configurations/filter-profiles/%d",
 		anchors: []Anchor{
 			{"filter_profiles.options", "the import options", "whether strings contain HTML, and for Excel which sheets and columns to translate and whether row 1 is a header"},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"openloc/internal/filterprofile"
 	"openloc/internal/logging"
 	"openloc/internal/parser"
 )
@@ -18,17 +19,30 @@ func (b *directBackend) ReadUploadedFile(ctx context.Context, in ReadUploadedFil
 		return UploadedFileTextOut{}, err
 	}
 	name := upload.Filename
-	format := parser.DetectFormat(name, content)
+	tenantID, _ := scope(ctx)
+	format, profileID, err := filterprofile.DetectFormat(ctx, b.q, tenantID, name, content)
+	if err != nil {
+		return UploadedFileTextOut{}, serviceErr(err, "read file")
+	}
 	p, err := parser.GetParser(format)
 	if format == "" || err != nil {
 		return UploadedFileTextOut{}, invalidf("OpenLoc cannot read %s: it is not a format a project accepts", name)
+	}
+	if format == filterprofile.FormatRegex && profileID != nil {
+		// A regex text file is read only by its configuration's rules.
+		prof, err := b.filterProfiles().Get(ctx, tenantID, *profileID)
+		if err != nil {
+			return UploadedFileTextOut{}, serviceErr(err, "read file")
+		}
+		if p, err = parser.GetParserWith(format, parser.ParseOptions{Regex: prof.Options.Regex}); err != nil {
+			return UploadedFileTextOut{}, serviceErr(err, "read file")
+		}
 	}
 	if format == "xlsx" {
 		// A project reads only the source column of a two-language workbook;
 		// a reader wants its every column and sheet.
 		p = parser.XLSX{AllCells: true}
 	}
-	tenantID, _ := scope(ctx)
 	segments, err := parser.ParseContext(ctx, p, content, tenantID)
 	if errors.Is(err, parser.ErrBusy) {
 		return UploadedFileTextOut{}, serviceErr(err, "read file")

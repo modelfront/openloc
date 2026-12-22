@@ -37,7 +37,7 @@ describe('OrgPicker', () => {
       </QueryClientProvider>,
     )
     expect(await screen.findByTestId('org-vendor-for-2')).toHaveTextContent('Vendor for Example Org')
-    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('You’re on EU hosting. Your data is stored in the EU.')
+    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('Your data is stored in the EU data region.')
     expect(screen.getByTestId('org-vendor-for-2').closest('button')).toHaveTextContent('Acme Vendors')
     expect(screen.queryByTestId('org-vendor-for-1')).toBeNull()
     expect(screen.getAllByText(/^Vendor for/)).toHaveLength(2)
@@ -72,11 +72,11 @@ describe('OrgPicker', () => {
     expect(screen.getByTestId('org-disabled-4').closest('button')).toContainElement(screen.getByTestId('member-email-changed'))
   })
 
-  it('shows the email with Change sign-in email, and after a change no extra notice', async () => {
+  it('shows the email with Switch account, and after a change no extra notice', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={qc}><MemoryRouter initialEntries={['/select-org?email_changed=1']}><OrgPicker /></MemoryRouter></QueryClientProvider>)
     expect(await screen.findByTestId('org-picker-email')).toHaveTextContent('me@example.com')
-    expect(screen.getByTestId('org-picker-change-email')).toHaveTextContent('Change sign-in email')
+    expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument()
     expect(screen.getAllByText('Ask an owner or admin to enable your access.')).toHaveLength(1)
     expect(document.querySelector('[data-slot="alert"]')).toBeNull()
   })

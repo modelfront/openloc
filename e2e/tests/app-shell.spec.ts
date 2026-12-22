@@ -82,7 +82,7 @@ async function withGetStartedLeft(page: Page) {
   await page.route("**/api/get-started", (route) => route.fulfill({
     json: {
       data: {
-        audience: "admin", hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, has_project: false,
+        audience: "admin", hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: false, has_project: false,
         steps: [{ id: "store", state: "todo" }, { id: "integrations", state: "todo" }],
       },
     },

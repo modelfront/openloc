@@ -100,9 +100,15 @@ func (f *confirmFixture) setText(t *testing.T, id int64, text string) {
 	f.exec(t, "UPDATE translations SET active_text = $2 WHERE id = $1", id, text)
 }
 
-// confirm sends the request as the fixture's user holding role: the
-// membership changes to it first, since the server reads the live role.
+// confirm sends the bulk confirm as the fixture's user holding role.
 func (f *confirmFixture) confirm(t *testing.T, ids []int64, role string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.bulk(t, "confirm", ids, role)
+}
+
+// bulk sends a bulk segment action as the fixture's user holding role: the
+// membership changes to it first, since the server reads the live role.
+func (f *confirmFixture) bulk(t *testing.T, action string, ids []int64, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	if err := f.q.UpdateMembershipRole(context.Background(), db.UpdateMembershipRoleParams{
 		UserID: f.userID, TenantID: f.tenantID, Role: role,
@@ -110,7 +116,7 @@ func (f *confirmFixture) confirm(t *testing.T, ids []int64, role string) *httpte
 		t.Fatalf("set role %s: %v", role, err)
 	}
 	return testutil.DoRequestWithRole(t, f.router, "POST",
-		fmt.Sprintf("/api/jobs/%d/translations/confirm", f.job.ID),
+		fmt.Sprintf("/api/jobs/%d/translations/%s", f.job.ID, action),
 		map[string]any{"translation_ids": ids}, f.userID, f.tenantID, role)
 }
 

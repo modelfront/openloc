@@ -38,3 +38,13 @@ func TestParse(t *testing.T) {
 		})
 	}
 }
+
+// The Start page names where the credit's model runs: the EU or the US, by
+// the Bedrock region; any other region names neither.
+func TestArea(t *testing.T) {
+	for region, want := range map[string]string{"eu-central-1": "eu", "eu-west-3": "eu", "us-east-1": "us", "us-west-2": "us", "ap-northeast-1": "", "": ""} {
+		if got := (Settings{Region: region}).Area(); got != want {
+			t.Errorf("%q: area %q, want %q", region, got, want)
+		}
+	}
+}

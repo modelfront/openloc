@@ -80,6 +80,19 @@ type Statement struct {
 	Preinstalled bool `json:"preinstalled,omitempty"`
 	// DeveloperName is the developer's legal name.
 	DeveloperName string `json:"developer_name,omitempty"`
+	// Listing is the integration's Store listing when the marketplace
+	// signed: what a server shows when it cannot ask the marketplace. A
+	// server older than this field skips it.
+	Listing *Listing `json:"listing,omitempty"`
+}
+
+// Listing is how the marketplace presents an integration.
+type Listing struct {
+	Name        string `json:"name"`
+	Summary     string `json:"summary,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Icon is the logo, a square PNG; base64 in the JSON.
+	Icon []byte `json:"icon,omitempty"`
 }
 
 // Digest is the hex SHA-256 over one line per entry except signature.json,
@@ -114,9 +127,9 @@ func Sign(digest string, key ed25519.PrivateKey) Signature {
 }
 
 // Countersign adds the marketplace statement to a developer signature. st
-// gives the id, the version, the mark and the developer's name; the tier is
-// Verified, and the digest and developer key are taken from the signature, so
-// they cannot disagree.
+// gives the id, the version, the mark, the developer's name and the listing;
+// the tier is Verified, and the digest and developer key are taken from the
+// signature, so they cannot disagree.
 func Countersign(sig *Signature, digest string, st Statement, keyID string, key ed25519.PrivateKey) error {
 	if keyID == "" {
 		return fmt.Errorf("key id is required")
@@ -142,9 +155,10 @@ type Result struct {
 	// Marketplace is true when a trusted marketplace key signed the
 	// statement, also one of an old level that verifies as Sideloaded.
 	Marketplace bool
-	// Preinstalled and DeveloperName are the statement's.
+	// Preinstalled, DeveloperName and Listing are the statement's.
 	Preinstalled  bool
 	DeveloperName string
+	Listing       *Listing
 }
 
 // ErrInvalid is a signature that is present but does not check out.
@@ -210,7 +224,7 @@ func Verify(raw []byte, digest, extID, version string, trusted map[string]ed2551
 	default:
 		return Result{}, invalid("the marketplace statement names an unknown trust level")
 	}
-	res.Marketplace, res.Preinstalled, res.DeveloperName = true, st.Preinstalled, st.DeveloperName
+	res.Marketplace, res.Preinstalled, res.DeveloperName, res.Listing = true, st.Preinstalled, st.DeveloperName, st.Listing
 	return res, nil
 }
 

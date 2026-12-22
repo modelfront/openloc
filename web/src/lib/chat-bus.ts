@@ -13,10 +13,12 @@ export interface ChatPromptDetail {
   prompt?: string
   /** Greyed placeholder only — NOT sendable; the user types from scratch. */
   hint?: string
+  /** Switches the chat to Allow write: the prompt asks for a change. The card that sends it says so. */
+  allowWrites?: boolean
 }
 
-export function openChatWithPrompt(prompt: string) {
-  window.dispatchEvent(new CustomEvent<ChatPromptDetail>(CHAT_PROMPT_EVENT, { detail: { prompt } }))
+export function openChatWithPrompt(prompt: string, { allowWrites }: { allowWrites?: boolean } = {}) {
+  window.dispatchEvent(new CustomEvent<ChatPromptDetail>(CHAT_PROMPT_EVENT, { detail: { prompt, allowWrites } }))
 }
 
 export function openChatWithHint(hint: string) {
