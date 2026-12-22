@@ -3,6 +3,7 @@
 // goes to Projects.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { GetStartedStatus } from '@/api/get-started'
@@ -11,8 +12,10 @@ const getMe = vi.fn()
 vi.mock('@/api', () => ({ getMe: () => getMe() }))
 const api = vi.hoisted(() => ({
   getGetStarted: vi.fn(),
+  getManagersGetStarted: vi.fn(),
   skipGetStartedStep: vi.fn(),
   skipGetStartedMCP: vi.fn(),
+  prepareFirstProject: vi.fn(),
   setGetStartedHidden: vi.fn(),
 }))
 vi.mock('@/api/get-started', () => api)
@@ -35,7 +38,7 @@ function renderAt(url: string) {
 }
 
 const status = (over: Partial<GetStartedStatus> = {}): GetStartedStatus => ({
-  audience: 'manager', hidden: false, mcp_connected: false, assistant_ready: false, trial_ai_credit: false, has_project: false,
+  audience: 'manager', hidden: false, mcp_connected: false, assistant_ready: false, trial_ai_credit: false, translation_ready: false, has_project: false,
   steps: [{ id: 'mcp', state: 'todo' }],
   ...over,
 })
@@ -65,10 +68,37 @@ describe('GetStartedPage', () => {
     expect(screen.queryByText('Projects page')).toBeNull()
   })
 
-  it('shows how to start the first project once every step is done and the assistant works', async () => {
-    api.getGetStarted.mockResolvedValue({ ...allDone, audience: 'admin', assistant_ready: true })
+  it('lets an admin look at the steps of a project manager, and starts on their own', async () => {
+    api.getGetStarted.mockResolvedValue(status({ audience: 'admin', steps: [{ id: 'ai', state: 'todo' }] }))
+    api.getManagersGetStarted.mockResolvedValue(status({ view_only: true, steps: [{ id: 'mcp', state: 'todo' }, { id: 'project', state: 'todo' }] }))
     renderAt('/start')
-    expect(await screen.findByTestId('get-started-done')).toBeInTheDocument()
+    const role = await screen.findByTestId('get-started-role')
+    expect(role).toHaveTextContent('See the setup guide for project managers')
+    expect(screen.getByTestId('get-started-subtitle')).toHaveTextContent('Setup guide for owners and admins. See the setup guide for project managers')
+    expect(screen.getByTestId('get-started-step-ai')).toBeInTheDocument()
+    expect(api.getManagersGetStarted).not.toHaveBeenCalled()
+    await userEvent.click(role)
+    expect(await screen.findByTestId('get-started-step-project')).toBeInTheDocument()
+    expect(screen.queryByTestId('get-started-step-ai')).toBeNull()
+    expect(screen.getByTestId('get-started-subtitle')).toHaveTextContent('Setup guide for project managers, read-only here. Back to the guide for owners and admins')
+    await userEvent.click(screen.getByTestId('get-started-role'))
+    expect(screen.getByTestId('get-started-step-ai')).toBeInTheDocument()
+    expect(screen.queryByTestId('get-started-step-project')).toBeNull()
+  })
+
+  it('offers a project manager no other role', async () => {
+    api.getGetStarted.mockResolvedValue(status())
+    renderAt('/start')
+    expect(await screen.findByTestId('get-started')).toBeInTheDocument()
+    expect(screen.queryByTestId('get-started-role')).toBeNull()
+    expect(screen.queryByTestId('get-started-subtitle')).toBeNull()
+  })
+
+  it('opens for a platform admin viewing the organization', async () => {
+    getMe.mockResolvedValue({ id: 1, role: 'owner', tenant_kind: 'customer', impersonating: true })
+    api.getGetStarted.mockResolvedValue(status({ audience: 'admin', view_only: true }))
+    renderAt('/start')
+    expect(await screen.findByTestId('get-started-subtitle')).toHaveTextContent('Setup guide for owners and admins, read-only here. See the setup guide for project managers')
   })
 
   it('sends a person outside the audience to Projects without asking', async () => {
@@ -90,16 +120,11 @@ describe('HomeRedirect', () => {
     ['the person hid it', status({ audience: 'admin', hidden: true })],
     ['every step is done and the organization has a project', { ...allDone, audience: 'admin' as const, assistant_ready: true, has_project: true }],
     ['the person is a project manager', status()],
+    ['a platform admin views the organization', status({ audience: 'admin', view_only: true })],
   ])('lands on Projects when %s', async (_, s) => {
     api.getGetStarted.mockResolvedValue(s)
     renderAt('/')
     expect(await screen.findByText('Projects page')).toBeInTheDocument()
-  })
-
-  it('lands an owner or admin on Start for the first project', async () => {
-    api.getGetStarted.mockResolvedValue({ ...allDone, audience: 'admin', assistant_ready: true })
-    renderAt('/')
-    expect(await screen.findByTestId('get-started-done')).toBeInTheDocument()
   })
 
   it('waits for the status before it lands anywhere', async () => {

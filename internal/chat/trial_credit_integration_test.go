@@ -53,7 +53,7 @@ func TestIntegrationChatTrialCredit_RunsCountsAndStops(t *testing.T) {
 	f, svc := creditFixture(t)
 	ctx := context.Background()
 	testutil.SeedSharedTrial(t, f.q, f.tenantB.ID, 1000)
-	if _, err := svc.SetOn(ctx, f.tenantB.ID, f.ownerB.ID, true); err != nil {
+	if _, err := svc.SetOn(ctx, f.tenantB.ID, f.ownerB.ID, trialcredit.Assistant, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,11 +72,11 @@ func TestIntegrationChatTrialCredit_RunsCountsAndStops(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello from the credit") {
 		t.Fatalf("send: %d %s", rec.Code, rec.Body.String())
 	}
-	if st, _ := svc.Status(ctx, f.tenantB.ID); st.SpentCents != 450 {
-		t.Fatalf("spent = %d cents, want 450", st.SpentCents)
+	if st, _ := svc.Status(ctx, f.tenantB.ID); st.Assistant.SpentCents != 450 {
+		t.Fatalf("spent = %d cents, want 450", st.Assistant.SpentCents)
 	}
 
-	svc.Count(ctx, f.tenantB.ID, 10_000_000, 0)
+	svc.Count(ctx, f.tenantB.ID, trialcredit.Assistant, 10_000_000, 0)
 	rec = f.do(t, "POST", "/api/chat", `{"message":"again"}`, f.ownerB, f.tenantB.ID)
 	if rec.Code != http.StatusPreconditionFailed || !strings.Contains(rec.Body.String(), "trial_ai_credit_used_up") {
 		t.Fatalf("used up: %d %s", rec.Code, rec.Body.String())
@@ -122,7 +122,7 @@ func TestIntegrationChatTrialCredit_BesideAnOwnKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return st.SpentCents
+		return st.Assistant.SpentCents
 	}
 	refused := func(why string) {
 		t.Helper()
@@ -133,7 +133,7 @@ func TestIntegrationChatTrialCredit_BesideAnOwnKey(t *testing.T) {
 		}
 	}
 	refused("The trial AI credit is off.")
-	if _, err := svc.SetOn(ctx, f.tenantA.ID, f.ownerA.ID, true); err != nil {
+	if _, err := svc.SetOn(ctx, f.tenantA.ID, f.ownerA.ID, trialcredit.Assistant, true); err != nil {
 		t.Fatal(err)
 	}
 	both := models()
@@ -152,7 +152,7 @@ func TestIntegrationChatTrialCredit_BesideAnOwnKey(t *testing.T) {
 	}
 
 	// Used up: the own key keeps working, and no answer says a key is missing.
-	svc.Count(ctx, f.tenantA.ID, 10_000_000, 0)
+	svc.Count(ctx, f.tenantA.ID, trialcredit.Assistant, 10_000_000, 0)
 	refused("The trial AI credit is used up.")
 	if code, body := send(""); code != http.StatusOK || !strings.Contains(body, "Hello") {
 		t.Errorf("own key after the credit: %d %s", code, body)
@@ -173,7 +173,7 @@ func TestIntegrationChatTrialCredit_Errors(t *testing.T) {
 	ctx := context.Background()
 	for _, tn := range []struct{ tenant, user int64 }{{f.tenantA.ID, f.ownerA.ID}, {f.tenantB.ID, f.ownerB.ID}} {
 		testutil.SeedSharedTrial(t, f.q, tn.tenant, 1000)
-		if _, err := svc.SetOn(ctx, tn.tenant, tn.user, true); err != nil {
+		if _, err := svc.SetOn(ctx, tn.tenant, tn.user, trialcredit.Assistant, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -192,7 +192,7 @@ func TestIntegrationChatTrialCredit_Errors(t *testing.T) {
 		{"own key, credit off", "", "Your Claude assistant key was rejected", ". An owner or admin can also turn on the trial AI credit.", false},
 		{"credit picked beside an own key", chat.CreditModelID, "The trial AI credit is not available right now.", " Try again, or pick another model.", true},
 	} {
-		if _, err := svc.SetOn(ctx, f.tenantA.ID, f.ownerA.ID, tc.on); err != nil {
+		if _, err := svc.SetOn(ctx, f.tenantA.ID, f.ownerA.ID, trialcredit.Assistant, tc.on); err != nil {
 			t.Fatal(err)
 		}
 		rec = f.do(t, "POST", "/api/chat", `{"message":"hello","model":"`+tc.model+`"}`, f.ownerA, f.tenantA.ID)
@@ -211,7 +211,7 @@ func TestIntegrationChatTrialCredit_StopsBetweenCallsAndEnds(t *testing.T) {
 	ctx := context.Background()
 	// US$4: the first call (US$4.50) uses it up.
 	testutil.SeedSharedTrial(t, f.q, f.tenantB.ID, 400)
-	if _, err := svc.SetOn(ctx, f.tenantB.ID, f.ownerB.ID, true); err != nil {
+	if _, err := svc.SetOn(ctx, f.tenantB.ID, f.ownerB.ID, trialcredit.Assistant, true); err != nil {
 		t.Fatal(err)
 	}
 	f.llm.reset([]*chat.Turn{

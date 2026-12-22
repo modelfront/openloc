@@ -79,9 +79,10 @@ type toolSpec struct {
 	// (vendor.go). Unset: never, like a route missing from the vendor barrier.
 	vendor vendorAccess
 
-	// download marks a tool that hands out a file of the client's job (a
-	// download link or the file's text): refused to a vendor org its client
-	// keeps online only, like the editor's download routes.
+	// download marks a tool that hands out a file (a download link or the
+	// file's text): a use of the MCP in the Store report, and refused to a
+	// vendor org its client keeps online only, like the editor's download
+	// routes.
 	download bool
 }
 

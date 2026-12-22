@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowLeft, Building2, Check, ChevronDown, FlaskConical } from 'lucide-react'
 import { getMe, listOrgs, selectOrg } from '../api'
+import { loadInOrg } from '@/lib/load-in-org'
 import { demoLeaveLabel, goToDemo, leavePlayground } from '../lib/demo'
 import { queryKeys } from '../lib/query-keys'
 import { useAppConfig } from '../pages/docs/DocsHost'
@@ -57,8 +58,7 @@ export function OrgSwitcher() {
   const switchOrg = async (tenantId: number) => {
     if (tenantId === currentId) return
     await selectOrg(tenantId)
-    // Full reload so all cached queries refetch under the new org's token.
-    window.location.assign('/')
+    loadInOrg('/')
   }
 
   const name = me?.tenant_name ?? ''

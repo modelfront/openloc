@@ -3,8 +3,9 @@ title: "Roles and permissions"
 summary: "The five roles — owner, admin, project manager, linguist, customer — and what each one can see and do."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-16
+updated_at: 2026-12-21
 sources:
+  - internal/joinrequest/**
   - internal/storeterms/handler.go
   - web/src/components/org/SignInRules.tsx
   - web/src/components/settings/TwoStepSection.tsx
@@ -91,8 +92,9 @@ On a server that OpenLoc hosts and shares between organizations, an organization
 | See **Tasks** in the left menu | ✓ (all tasks in the organization) | ✓ (all tasks in the organization) | ✓ (own tasks) | ✓ (own tasks) |
 | Open a job in the CAT editor | ✓ any job | ✓ any job | ✓ any job | ✓ only jobs assigned to them |
 | Open several jobs of one project and one target language together in the CAT editor (up to 500) | ✓ | ✓ | ✓ | ✓ only when every job is assigned to them; otherwise the whole set is refused |
-| See the **Start** page and the bar on other pages (always under **Start** in the account menu) with the first-setup steps | ✓ all steps (**Connect to the Store** only for whoever may connect this server to the Store, as in the Store row below) | ✓ all steps (same) | ✓ only **Connect MCP** | — |
-| **Skip for now** a **Start** step (never **Set up the AI assistant**) | ✓ (**Connect MCP** for themselves alone) | ✓ (same) | ✓ only **Connect MCP**, for themselves alone | — |
+| See the **Start** page and the bar on other pages (always under **Start** in the account menu) with the first-setup steps | ✓ all steps (**Connect to the Store** only for whoever may connect this server to the Store, as in the Store row below) | ✓ all steps (same) | ✓ only **Connect MCP** and **Create your first project** | — |
+| Look at a project manager's **Start** steps | ✓ | ✓ | — | — |
+| **Skip for now** a **Start** step or the key for translation in **Set up AI** (never **Set up AI** itself or the assistant's key) | ✓ (**Connect MCP** for themselves alone) | ✓ (same) | ✓ only **Connect MCP**, for themselves alone | — |
 | See **Learn** (guided tours, in the account menu, when the Playground is on) | ✓ | ✓ | ✓ | ✓ |
 | See **Docs** (in-app documentation) | ✓ | ✓ | ✓ | ✓ |
 | See **Developers** (API guides and endpoint list, in the account menu) | ✓ | ✓ | ✓ | ✓ |
@@ -123,7 +125,7 @@ On a server that OpenLoc hosts and shares between organizations, an organization
 | Complete a task a view created | ✓ | ✓ | ✓ | ✓ their own task |
 | Edit a segment of a completed task, which reopens the task | ✓ | ✓ | ✓ | — |
 | Run QA on a segment, export the QA report, and **Ignore** or **Un-ignore** a QA finding | ✓ | ✓ | ✓ | ✓ for own jobs |
-| Confirm a segment (which copies it to identical segments), and use find and replace across a job | ✓ | ✓ | ✓ | ✓ for own jobs |
+| Confirm a segment (which copies it to identical segments), unconfirm a confirmed one, and use find and replace across a job | ✓ | ✓ | ✓ | ✓ for own jobs |
 | Split and join segments, while the task takes edits (a completed task does not) | ✓ | ✓ | ✓ | ✓ for own jobs |
 | Add a word to the project's spell-check dictionary (**Ignore in this project**) | ✓ | ✓ | ✓ | — |
 | Remove a word from the project's spell-check dictionary | ✓ | ✓ | — | — |
@@ -171,17 +173,17 @@ An archived project is read-only for every role, owners included, and the server
 | View AI routers, AI engines and prompts (**AI** page) | ✓ | ✓ | ✓ | — |
 | Create, edit and delete AI routers, AI engines and prompts | ✓ | ✓ | — | — |
 | Add, edit and remove the organization's AI provider keys, including a provider's **Assistant** keys for the chat (on the provider's page under **Integrations**) | ✓ | ✓ | — | — |
-| Turn the **Trial AI credit** on or off (on the Assistant's page under **Integrations**; offered only during a trial on a server OpenLoc hosts and shares) | ✓ | ✓ | — | — |
-| See the **Trial AI credit** and what is left of it (**Integrations**, read-only) | ✓ | ✓ | ✓ | — |
+| Turn the **Trial AI credit** on or off: the assistant's credit on the **Start** page (**Set up AI**) or on the Assistant's page under **Integrations**, the AI translation credit on the **Start** page only (offered only during a trial on a server OpenLoc hosts and shares) | ✓ | ✓ | — | — |
+| See the **Trial AI credit** for the assistant and what is left of it (**Integrations**, read-only) | ✓ | ✓ | ✓ | — |
 | See the providers and key names (**Integrations**, read-only) | ✓ | ✓ | ✓ | — |
 | See content connectors, their repos or sources, the items and the sync history (**Integrations** page), and press **Sync now** or **Sync all files again** | ✓ | ✓ | ✓ | — |
-| Add, update and remove an integration, from the Store or as a custom zip file; add, edit and remove a content connector's repo or source, which holds an access token (the providers OpenLoc comes with cannot be removed by anyone) | ✓ | ✓ | — | — |
-| Accept the OpenLoc Integration Store Terms, once for the organization: with its first key for a provider OpenLoc comes with, with its first install from the Store, or on the page that holds an organization from before the step; on a server OpenLoc hosts and shares, one tick also accepts the Hosted Terms and the Data Processing Agreement, given at sign-up by the creator or later by an owner or admin (a platform operator signed in as the organization cannot) | ✓ | ✓ | — | — |
+| Add, update and remove an integration, from the Store or as a custom zip file (the upload dialog checks the zip first); edit the name, description and logo of an integration uploaded by hand (**Edit details**); add, edit and remove a content connector's repo or source, which holds an access token (the providers OpenLoc comes with cannot be removed by anyone) | ✓ | ✓ | — | — |
+| Accept the OpenLoc Integration Store Terms, once for the organization: by the tick, whose name links to the Store's Terms page, that the person making the organization gives (setup page, sign-up), or on the page that holds an organization made with no one to tick; on a server OpenLoc hosts and shares, one tick also accepts the Hosted Terms and the Data Processing Agreement, given at sign-up by the creator or later by an owner or admin (a platform operator signed in as the organization cannot); when the Store publishes a new version of an accepted paper, owners and admins see a banner with **Accept**, and other members see nothing and are never blocked | ✓ | ✓ | — | — |
 | Start the organization's trial: on a server OpenLoc hosts and shares, a new organization is locked until its owner or admin clicks **Start trial** on **Try OpenLoc free and easy** (a platform operator signed in as the organization cannot) | ✓ | ✓ | — | — |
-| Read the Store Terms and whether the organization accepted them | ✓ | ✓ | ✓ | ✓ |
-| Choose which trust levels of integration may be added (**Allowed integrations** on the **OpenLoc Integration Store** page, in the account menu) | ✓ | ✓ | — | — |
+| See whether the organization accepted the Store Terms | ✓ | ✓ | ✓ | ✓ |
+| Choose which trust levels of integration may be added (**Allowed integrations** under **Store settings**, in the account menu) | ✓ | ✓ | — | — |
 | See the Store's integrations in the list on the **Integrations** page | ✓ | ✓ | ✓ | — |
-| Connect this server to the Store and see the connection's state, the warning bar and what it reports (**OpenLoc Integration Store** page, in the account menu): a platform admin; on a server with no platform admins, an owner | ✓ only when the server has no platform admins | — | — | — |
+| Connect this server to the Store and see the connection's state, the warning bar and what it reports (**Store settings**, in the account menu): a platform admin; on a server with no platform admins, an owner | ✓ only when the server has no platform admins | — | — | — |
 | View dashboards and analytics | ✓ | ✓ | ✓ | — |
 | Create, edit and delete your own dashboards and their charts (**My dashboards**) | ✓ | ✓ | ✓ | — |
 | Edit or delete an organization dashboard or its charts | ✓ | ✓ | — | — |
@@ -190,7 +192,7 @@ An archived project is read-only for every role, owners included, and the server
 | Create or stop a share link for a chart (anyone who can change the chart) | ✓ | ✓ | ✓ | — |
 | Open a chart from a share link, and download it | ✓ | ✓ | ✓ | ✓ |
 
-An organization that has not accepted is held until its first owner or admin accepts: an organization from before the Store Terms step, and on a server OpenLoc hosts and shares any customer organization that never ticked, whatever its plan (its test organization follows it; vendor and demo organizations are never held). Every member, through the app, the API and a connected AI tool, gets a refusal (`store_terms_required` over the API) apart from signing out.
+An organization that has not accepted is held until its first owner or admin accepts: one made with no one to tick (from the command line, or a vendor organization made when its admin accepts an invitation), where only an owner or admin can accept and every other member is told to ask them; and on a server OpenLoc hosts and shares any customer organization that never ticked the hosted papers, whatever its plan (vendor organizations never tick them). A test organization follows its organization, and the shared demo organization is never held. Every member, through the app, the API and a connected AI tool, gets a refusal (`store_terms_required` over the API) apart from signing out.
 
 ### Customers, vendors and members
 
@@ -204,6 +206,7 @@ An organization that has not accepted is held until its first owner or admin acc
 | Switch a vendor organization's **Comments from linguists** (its linguists may share comment threads with you and reply in threads you read; off by default; a vendor organization cannot set it) | ✓ | ✓ | — | — |
 | Invite an admin, project manager or customer | ✓ | ✓ | — | — |
 | See, **Resend** or **Revoke** a pending invitation | ✓ | ✓ except an invitation to join as owner | ✓ only linguist invitations | — |
+| See the **Join requests** of people who asked to join the organization (**Show** filter on the **Team** list), **Invite** them or **Dismiss** a request | ✓ | ✓ | — | — |
 | Change a member's role or remove a member | ✓ | ✓ | — | — |
 | Remove another owner | ✓ | — | — | — |
 | **Disable access** or **Enable** a member of your organization (the member's window; a vendor organization sets statuses instead, below), only for a role below yours | ✓ admins, project managers, linguists, customers | ✓ project managers, linguists, customers | — | — |
@@ -264,6 +267,7 @@ In-house translators of a client are **Linguists** added with **Add member**.
 ## Inviting and changing roles
 
 - Owners and admins invite team members from the **Team** list on the **People** tab (**Add member**) and choose **Admin**, **Project manager** or **Linguist**, and customers from the **Customers** list. Nobody can invite an owner; ownership is given by changing an existing member's role. The first owner of a new server is the person who completes the setup page shown until the server's first organization is created, signing in with a password, Google or Microsoft.
+- A person who signs in with no organization, and whose email domain an organization already uses, can ask to join it, and its owners and admins decide: see [Join requests](/docs/guides/customers-and-vendors#join-requests).
 - Owners and admins invite vendor organizations from the **Vendors** list on the **People** tab (**Invite vendor**).
 - Domain sign-ups always join as **Customer**, and appear in the **Customers** list; the domain's window there turns sign-up on and holds the default portal rights for every customer.
 - Project managers can invite only linguists, through the API or a connected AI tool.

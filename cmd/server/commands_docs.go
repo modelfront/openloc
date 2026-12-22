@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"openloc/internal/api"
+	"openloc/internal/appstore"
 	"openloc/internal/config"
 	"openloc/internal/docseo"
 	"openloc/internal/errtrack"
@@ -70,6 +71,7 @@ func newDocsHandler(cfg config.Config) (http.Handler, error) {
 		Docs: set.docs, APIDocs: set.apiDocs, APISpec: set.spec, DocPages: set.pages,
 		BaseURL: cfg.BaseURL, DocsHost: cfg.DocsHost, DeveloperHost: cfg.DeveloperHost, DeveloperHostAliases: cfg.DeveloperHostAliases,
 		TrustedProxyHops: cfg.TrustedProxyHops, Environment: cfg.Environment, Revision: cfg.Revision, ReleaseVersion: cfg.ReleaseVersion,
+		StoreDeveloperURL: appstore.DeveloperURL(cfg.AppStoreURL),
 	})
 	addSPAHandler(r, cfg.StaticDir, set.pages)
 	return r, nil

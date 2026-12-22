@@ -58,15 +58,17 @@ type concordanceHits struct {
 	Terms []string
 }
 
-func runConcordance(t *testing.T, router http.Handler, userID, tenantID, templateID int64, query string, wholeWord bool) concordanceHits {
+// runConcordance searches a template's en→es assets; opts are extra query
+// parameters.
+func runConcordance(t *testing.T, router http.Handler, userID, tenantID, templateID int64, query string, opts map[string]string) concordanceHits {
 	t.Helper()
 	v := url.Values{}
 	v.Set("template_id", fmt.Sprint(templateID))
 	v.Set("source_language", "en")
 	v.Set("target_language", "es")
 	v.Set("q", query)
-	if wholeWord {
-		v.Set("whole_word", "true")
+	for k, o := range opts {
+		v.Set(k, o)
 	}
 	rec := testutil.DoRequest(t, router, "GET", "/api/tms/concordance?"+v.Encode(), nil, userID, tenantID)
 	testutil.AssertStatus(t, rec, http.StatusOK)
@@ -91,6 +93,33 @@ func runConcordance(t *testing.T, router http.Handler, userID, tenantID, templat
 	return out
 }
 
+// seedAssignedTerms puts en→es terms in a term base assigned to the profile.
+func seedAssignedTerms(t *testing.T, q db.Querier, tenantID, profileID int64, terms [][2]string) {
+	t.Helper()
+	ctx := context.Background()
+	base, err := q.CreateTermBase(ctx, db.CreateTermBaseParams{TenantID: tenantID, Name: "Words", SourceLanguage: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range terms {
+		concept, err := q.CreateTermConcept(ctx, db.CreateTermConceptParams{TermBaseID: base.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, lt := range [][2]string{{"en", term[0]}, {"es", term[1]}} {
+			if _, err := q.CreateTerm(ctx, db.CreateTermParams{ConceptID: concept.ID, Language: lt[0], Text: lt[1], Status: "approved"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := q.CreateSettingsTermAssignment(ctx, db.CreateSettingsTermAssignmentParams{
+		SettingsProfileID: profileID, TermBaseID: base.ID,
+		SourceLanguage: "en", TargetLanguage: "es", Mode: "read", Priority: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func assertHits(t *testing.T, label string, got, want []string) {
 	t.Helper()
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -104,7 +133,6 @@ func TestIntegrationConcordanceWholeWord(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	router := apptest.NewTestRouter(pool)
-	ctx := context.Background()
 	tenant := testutil.SeedTenant(t, q, "WholeWordCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "wholeword@test.com", "pass")
 	tmpl := testutil.SeedTemplate(t, q, tenant.ID, "Whole Word Template")
@@ -123,40 +151,20 @@ func TestIntegrationConcordanceWholeWord(t *testing.T) {
 	}
 	testutil.SeedTMAssignment(t, q, tmpl.SettingsProfileID, tm.ID, "read_write", 1)
 
-	base, err := q.CreateTermBase(ctx, db.CreateTermBaseParams{TenantID: tenant.ID, Name: "Words", SourceLanguage: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, term := range [][2]string{{"chin", "barbilla"}, {"machine", "máquina"}} {
-		concept, err := q.CreateTermConcept(ctx, db.CreateTermConceptParams{TermBaseID: base.ID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, lt := range [][2]string{{"en", term[0]}, {"es", term[1]}} {
-			if _, err := q.CreateTerm(ctx, db.CreateTermParams{ConceptID: concept.ID, Language: lt[0], Text: lt[1], Status: "approved"}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if _, err := q.CreateSettingsTermAssignment(ctx, db.CreateSettingsTermAssignmentParams{
-		SettingsProfileID: tmpl.SettingsProfileID, TermBaseID: base.ID,
-		SourceLanguage: "en", TargetLanguage: "es", Mode: "read", Priority: 1,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedAssignedTerms(t, q, tenant.ID, tmpl.SettingsProfileID, [][2]string{{"chin", "barbilla"}, {"machine", "máquina"}})
 
 	// Off (the default): plain substring matching.
-	sub := runConcordance(t, router, user.ID, tenant.ID, tmpl.ID, "chin", false)
+	sub := runConcordance(t, router, user.ID, tenant.ID, tmpl.ID, "chin", nil)
 	assertHits(t, "substring TM", sub.TM, []string{"Chin, then nose", "Continue watching", "Keep your chin up", "The machine stops"})
 	assertHits(t, "substring terms", sub.Terms, []string{"chin", "machine"})
 
 	// On: only "chin" as a word of its own, any case.
-	whole := runConcordance(t, router, user.ID, tenant.ID, tmpl.ID, "chin", true)
+	whole := runConcordance(t, router, user.ID, tenant.ID, tmpl.ID, "chin", map[string]string{"whole_word": "true"})
 	assertHits(t, "whole-word TM", whole.TM, []string{"Chin, then nose", "Keep your chin up"})
 	assertHits(t, "whole-word terms", whole.Terms, []string{"chin"})
 
 	// A query that ends in punctuation still works, and its regex characters
 	// are taken literally.
-	cpp := runConcordance(t, router, user.ID, tenant.ID, tmpl.ID, "C++", true)
+	cpp := runConcordance(t, router, user.ID, tenant.ID, tmpl.ID, "C++", map[string]string{"whole_word": "true"})
 	assertHits(t, "whole-word C++", cpp.TM, []string{"Written in C++", "Written in C++ today"})
 }

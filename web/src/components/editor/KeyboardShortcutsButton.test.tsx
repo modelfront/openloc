@@ -35,6 +35,7 @@ describe('KeyboardShortcutsButton', () => {
     const group = (title: string) => within(list).getByRole('group', { name: title })
 
     expect(within(group('Confirm & clear')).getByText('Clear translation')).toBeInTheDocument()
+    expect(within(group('Confirm & clear')).getByText('Alt+Shift+Enter')).toBeInTheDocument()
     expect(within(group('Split & join')).getByText('Alt+Shift+J')).toBeInTheDocument()
     expect(within(group('Select segments')).getByText('Shift+Click #')).toBeInTheDocument()
     expect(within(group('Move between segments')).queryByText('Clear translation')).toBeNull()

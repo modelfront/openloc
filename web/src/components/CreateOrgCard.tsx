@@ -27,9 +27,10 @@ function orgNameFromDomain(domain: string): string {
 
 // The create organization page's card: an identity with no org creates
 // one derived from their work-email domain and becomes its owner (pending
-// operator approval). Free-email accounts can't — they must be invited. On a
-// server we host and share, the creator ticks the papers for the whole
-// organization and goes on to the page that starts its trial.
+// operator approval). Free-email accounts can't — they must be invited. The
+// creator ticks the Store Terms for the whole organization; on a server we
+// host and share, the papers instead, and goes on to the page that starts
+// its trial.
 export function CreateOrgCard({ email }: { email?: string }) {
   const domain = emailDomain(email)
   const defaultName = orgNameFromDomain(domain)
@@ -41,9 +42,11 @@ export function CreateOrgCard({ email }: { email?: string }) {
   const config = useQuery({ queryKey: queryKeys.auth.config, queryFn: getAuthConfig })
   const papers = config.data?.papers ?? []
   const askPapers = papers.length > 0
+  // A server we host and share lists its papers; any other the Store Terms.
+  const tick = askPapers ? papers : config.data?.store_terms ? [config.data.store_terms] : []
 
   const create = useMutation({
-    mutationFn: () => createOrg(name.trim() || undefined, termsAccepted ? papers : []),
+    mutationFn: () => createOrg(name.trim() || undefined, askPapers ? { papers: termsAccepted ? papers : [] } : { acceptStoreTerms: termsAccepted }),
     onSuccess: (created) => {
       // Full reload — the returned token is for the new (pending) org.
       window.location.href = created.trial_waiting ? START_TRIAL_PATH : '/awaiting-approval'
@@ -86,7 +89,7 @@ export function CreateOrgCard({ email }: { email?: string }) {
         />
       </FormField>
 
-      {askPapers && <PapersConsent papers={papers} checked={termsAccepted} onChange={setTermsAccepted} className="mb-3" />}
+      {tick.length > 0 && <PapersConsent papers={tick} checked={termsAccepted} onChange={setTermsAccepted} className="mb-3" />}
 
       {error && (
         <p className="text-sm text-red-600 dark:text-red-400 mb-3">{error}</p>
@@ -94,8 +97,8 @@ export function CreateOrgCard({ email }: { email?: string }) {
 
       <Button
         onClick={() => { setError(''); create.mutate() }}
-        disabled={create.isPending || (askPapers && !termsAccepted)}
-        disabledReason={askPapers && !termsAccepted ? 'Tick the box first.' : undefined}
+        disabled={create.isPending || !termsAccepted}
+        disabledReason={!termsAccepted ? 'Tick the box first.' : undefined}
         className="w-full"
       >
         {create.isPending ? 'Creating…' : 'Create organization'}

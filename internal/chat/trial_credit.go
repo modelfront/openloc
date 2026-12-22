@@ -34,7 +34,7 @@ func (h *Handler) SetCreditLLMFactory(f func(onUsage func(inputTokens, outputTok
 
 // CreditModelID is the credit's row in the picker, the same on every server:
 // a Bedrock id would change with the server's model.
-const CreditModelID = "trial-ai-credit"
+const CreditModelID = trialcredit.Provider
 
 // creditUnavailable is what the user reads when the credit's model fails.
 const creditUnavailable = "The trial AI credit is not available right now."
@@ -68,16 +68,16 @@ func (h *Handler) turnModel(w http.ResponseWriter, r *http.Request, tenantID int
 			return turn{}, false
 		}
 		switch {
-		case credit.Active():
+		case credit.Assistant.Active():
 			return turn{model: h.credit.Model(), provider: ai.ProviderClaude, credit: true, ownKey: ownKey}, true
 		case ownKey:
-			httputil.ErrorCode(w, http.StatusConflict, "trial_ai_credit_unavailable", creditGoneText(credit)+" Pick another model.")
+			httputil.ErrorCode(w, http.StatusConflict, "trial_ai_credit_unavailable", credit.GoneText(trialcredit.Assistant)+" Pick another model.")
 			return turn{}, false
-		case credit.UsedUp():
-			httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_used_up", creditGoneText(credit))
+		case credit.Assistant.UsedUp():
+			httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_used_up", credit.GoneText(trialcredit.Assistant))
 			return turn{}, false
-		case credit.Ended():
-			httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_ended", creditGoneText(credit))
+		case credit.Assistant.Ended():
+			httputil.ErrorCode(w, http.StatusPreconditionFailed, "trial_ai_credit_ended", credit.GoneText(trialcredit.Assistant))
 			return turn{}, false
 		}
 	}
@@ -111,26 +111,15 @@ func (h *Handler) turnModel(w http.ResponseWriter, r *http.Request, tenantID int
 	return turn{model: model, provider: provider, apiKey: apiKey, baseURL: baseURL, use: use, ownKey: ownKey}, true
 }
 
-// creditGoneText says why the credit runs no turn.
-func creditGoneText(st trialcredit.Status) string {
-	switch {
-	case st.UsedUp():
-		return "The trial AI credit is used up."
-	case st.Ended():
-		return "The trial AI credit has ended."
-	}
-	return "The trial AI credit is off."
-}
-
 // turnLLM builds the turn's model client; on the credit, each call's cost
 // is counted.
 func (h *Handler) turnLLM(ctx context.Context, tenantID int64, t turn) LLM {
 	if t.credit {
 		return creditLLM{
-			LLM: h.newCreditLLM(func(in, out int64) { h.credit.Count(ctx, tenantID, in, out) }),
+			LLM: h.newCreditLLM(func(in, out int64) { h.credit.Count(ctx, tenantID, trialcredit.Assistant, in, out) }),
 			active: func(ctx context.Context) (bool, error) {
 				st, err := h.credit.Status(ctx, tenantID)
-				return st.Active(), err
+				return st.Assistant.Active(), err
 			},
 		}
 	}
@@ -189,9 +178,9 @@ func (h *Handler) turnErrorText(ctx context.Context, tenantID int64, t turn, err
 		st, serr := h.credit.Status(ctx, tenantID)
 		if serr != nil {
 			logging.Warn(ctx, serr, "trial AI credit not read", "chat-trial-ai-credit-read-failed")
-		} else if st.Active() {
+		} else if st.Assistant.Active() {
 			text = strings.TrimSuffix(text, ".") + ". You can also pick the trial AI credit in the model menu."
-		} else if st.Offered && !st.On {
+		} else if st.Assistant.Offered && !st.Assistant.On {
 			text = strings.TrimSuffix(text, ".") + ". An owner or admin can also turn on the trial AI credit."
 		}
 	}
@@ -203,7 +192,7 @@ func (h *Handler) turnErrorText(ctx context.Context, tenantID int64, t turn, err
 // otherwise.
 func (h *Handler) creditModels(ctx context.Context, tenantID int64, ownKey bool) ([]ChatModel, error) {
 	credit, err := h.credit.Status(ctx, tenantID)
-	if err != nil || !credit.Active() {
+	if err != nil || !credit.Assistant.Active() {
 		return nil, err
 	}
 	return []ChatModel{{Provider: ai.ProviderClaude, ID: CreditModelID, Label: "Claude · trial AI credit",

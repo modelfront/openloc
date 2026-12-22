@@ -96,7 +96,7 @@ var vendorWorkRules = []routeRule{
 	rule("GET", `^/api/jobs/\d+(/translations|/term-bases|/holds|/holds/stream|/step-statuses|/leverage|/tm-matches|/export|/preview|/qa-report|/workflow/steps)?$`),
 	rule("GET", `^/api/jobs/\d+/editor/(index|rows|search|refs|word|fuzzy|comment-counts|edits)$`),
 	rule("POST", `^/api/jobs/\d+/(segments/split|segments/join|segments/unjoin|terms|tm-apply|complete|find-replace|run-qa|qa-report/export|spellcheck|workflow/advance|workflow/reject)$`),
-	rule("POST", `^/api/jobs/\d+/translations/(unlock|clear|confirm|confirm-all)$`),
+	rule("POST", `^/api/jobs/\d+/translations/(unlock|clear|confirm|confirm-all|unconfirm)$`),
 	rule("PUT DELETE", `^/api/jobs/\d+/holds/\d+$`),
 	// Several files of a project in one editor (every job must be granted).
 	rule("GET", `^/api/projects/\d+/editor/(index|rows|search|refs|word|fuzzy|comment-counts|edits|holds|holds/stream|qa-report)$`),
@@ -104,7 +104,7 @@ var vendorWorkRules = []routeRule{
 	// A file's translations, for the languages the member works.
 	rule("GET", `^/api/files/\d+/(translations|translations/\d+|comment-counts|export|download)$`),
 	rule("PUT", `^/api/files/\d+/translations/(batch-draft|\d+|\d+/draft)$`),
-	rule("POST", `^/api/files/\d+/(translations/\d+/unlock|translations/\d+/clear|propagate|reimport|reimport-xliff)$`),
+	rule("POST", `^/api/files/\d+/(translations/\d+/(unlock|clear|unconfirm)|propagate|reimport|reimport-xliff)$`),
 	// One segment's side panels.
 	rule("GET", `^/api/translations/\d+/(comments|comments/mentionable|history|step-statuses|qa)$`),
 	rule("POST", `^/api/translations/\d+/(comments|comments/\d+/(resolve|reopen|share)|qa|qa/[a-z0-9_-]+/ignore)$`),

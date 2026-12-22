@@ -1,20 +1,39 @@
 // The boxes inside a step of the Start card.
 import type { ReactNode } from 'react'
 import { Check } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 
-/** One thing inside a step, to choose or already done: a title, a line on it and its button. */
-export function Option({ title, badge, children, action, testId }: { title: string; badge?: ReactNode; children?: ReactNode; action?: ReactNode; testId: string }) {
+/** The choices under a step's title, and the space between them. */
+export const STEP_BODY = 'mt-3 space-y-3'
+
+/** One thing inside a step, to choose or already done: an icon of the place in the app it sets up, a title, a line on it and its buttons under them. */
+export function Option({ title, icon, badge, children, action, testId }: { title: string; icon?: ReactNode; badge?: ReactNode; children?: ReactNode; action?: ReactNode; testId: string }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-md border border-border p-3" data-testid={testId}>
+    <div className="space-y-3 rounded-md border border-border p-3" data-testid={testId}>
       <div className="min-w-0">
-        <p className="flex items-center gap-2 text-sm font-medium text-foreground">{title}{badge}</p>
-        {children && <p className="mt-0.5 text-xs text-muted-foreground">{children}</p>}
+        <p className="flex items-center gap-2 text-sm font-medium text-foreground">{icon}{title}{badge}</p>
+        {children && <p className="mt-1 text-xs text-muted-foreground">{children}</p>}
       </div>
-      {action && <div className="flex shrink-0 items-center gap-3">{action}</div>}
+      {action && <Actions>{action}</Actions>}
     </div>
   )
 }
 
+/** A row of buttons and marks; on a narrow window it goes on to the next line. */
+export function Actions({ children }: { children: ReactNode }) {
+  return <div className="flex flex-wrap items-center gap-3">{children}</div>
+}
+
 export function DoneMark({ children }: { children: string }) {
-  return <span className="flex items-center gap-1 text-sm text-muted-foreground"><Check className="size-4" />{children}</span>
+  return <span className="flex items-center gap-1 text-xs text-muted-foreground"><Check className="size-3.5" />{children}</span>
+}
+
+/** " · Skipped" after the title of a step, or of a part of one, that was skipped. */
+export function SkippedMark() {
+  return <span className="text-xs font-normal text-muted-foreground"> · Skipped</span>
+}
+
+/** "Skip for now" beside a step's button, the same in every step, while there is something to skip. */
+export function SkipButton({ onClick, disabled, testId, children = 'Skip for now' }: { onClick: () => void; disabled?: boolean; testId: string; children?: string }) {
+  return <Button variant="ghost" size="sm" onClick={onClick} disabled={disabled} data-testid={testId}>{children}</Button>
 }

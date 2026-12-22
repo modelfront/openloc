@@ -47,6 +47,11 @@ export const queryKeys = {
     accepted: (group: string, q: string, page: number) => ['invites', 'accepted', group, q, page] as const,
     // One People list's pending invites; under `all`.
     pending: (group: string) => ['invites', 'pending', group] as const,
+    // The Team list's join requests: one page, and the count in the Show
+    // filter; under `all`, so an invite takes one off.
+    joinRequests: ['invites', 'join-requests'] as const,
+    joinRequestsPage: (q: string, page: number) => ['invites', 'join-requests', 'page', q, page] as const,
+    joinRequestsCount: ['invites', 'join-requests', 'count'] as const,
   },
 
   // --- Projects ---
@@ -90,8 +95,11 @@ export const queryKeys = {
     /** Under byProject, like xlsxLayout. */
     xmlLimit: (pid: number, fileId: number) => ['files', pid, 'xml-limit', fileId] as const,
   },
+  /** A project's MadCap Flare zip (none or one). */
+  flarePackages:     { byProject: (pid: number) => ['flare-packages', pid] as const },
   /** An .xlsx read before upload; `file` names the local file (name, size, date). */
   xlsxInspect:       { byFile: (pid: number, file: string) => ['xlsx-inspect', pid, file] as const },
+  markupInspect:     { byFile: (pid: number, file: string) => ['markup-inspect', pid, file] as const },
   /** An .xml read before upload, keyed like xlsxInspect. */
   xmlLimitInspect:   { byFile: (pid: number, file: string) => ['xml-limit-inspect', pid, file] as const },
 
@@ -400,6 +408,7 @@ export const queryKeys = {
 
   // --- The Start page and its strip ---
   getStarted:        ['get-started'] as const,
+  managersGetStarted: ['get-started', 'manager'] as const,
   trialAICredit:     ['trial-ai-credit'] as const,
 
   // --- Personal access tokens ---

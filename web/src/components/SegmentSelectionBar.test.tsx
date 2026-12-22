@@ -7,10 +7,12 @@ import { recordSpellLanguage } from '../lib/spellcheck-language'
 import { SegmentSelectionBar } from './SegmentSelectionBar'
 
 const mockToast = vi.hoisted(() => vi.fn())
+const mockBulk = vi.hoisted(() => vi.fn())
 vi.mock('sonner', () => ({ toast: { success: mockToast, error: vi.fn() } }))
 vi.mock('@/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api')>()),
   listLanguages: async () => [{ code: 'tr', name: 'Turkish' }],
+  bulkSegmentAction: mockBulk,
   runQA: async () => ({ issues: 1, excluded: 1, message: '' }),
   getQAReport: async () => ({
     summary: { error: 1, warning: 0, info: 0, ignored: 0 }, profile_assigned: true,
@@ -27,8 +29,8 @@ type Gates = {
   onSpellCheck?: () => void; targetLanguage?: string
 }
 
-function renderBar(gates: Gates, locked: boolean[], picked = locked.map((_, i) => i + 1), me = { role: 'owner', tenant_kind: 'customer' }, mtRouterId: number | null = 4) {
-  const translationsById = new Map(locked.map((l, i) => [i + 1, { locked: l, hasText: true, status: 'approved' as const }]))
+function renderBar(gates: Gates, locked: boolean[], picked = locked.map((_, i) => i + 1), me = { role: 'owner', tenant_kind: 'customer' }, mtRouterId: number | null = 4, statuses: string[] = []) {
+  const translationsById = new Map(locked.map((l, i) => [i + 1, { locked: l, hasText: true, status: statuses[i] ?? 'approved' }]))
   const qc = new QueryClient()
   qc.setQueryData(queryKeys.auth.me, me)
   qc.setQueryData(queryKeys.project.settings(1), { project: { mt_router_id: mtRouterId, mt_router_name: mtRouterId ? 'Default MT router' : null } })
@@ -102,6 +104,42 @@ describe('SegmentSelectionBar lock and unlock', () => {
     renderBar(manager, [true, false])
     const button = screen.getByRole('button', { name })
     expect(button.querySelector('[data-status-icon="locked"]')).not.toBeNull()
+  })
+})
+
+// Unconfirm takes a confirmation back, so it shows only while a selected row
+// is confirmed and not locked. It has Confirm's gate.
+describe('SegmentSelectionBar unconfirm', () => {
+  const unconfirm = () => screen.queryByTestId('segment-bulk-unconfirm')
+  const renderStatuses = (statuses: string[], locked = statuses.map(() => false), picked?: number[]) =>
+    renderBar(translator, locked, picked, undefined, undefined, statuses)
+
+  it.each(['approved', 'auto_approved'])('shows while a selected row is %s', status => {
+    renderStatuses(['needs_review', status])
+    expect(unconfirm()).not.toBeNull()
+  })
+
+  it('is hidden when no selected row is confirmed', () => {
+    renderStatuses(['needs_review', 'needs_review'])
+    expect(unconfirm()).toBeNull()
+  })
+
+  it('is hidden when every confirmed row is locked: unlock comes first', () => {
+    renderStatuses(['approved', 'needs_review'], [true, false])
+    expect(unconfirm()).toBeNull()
+  })
+
+  it('counts only the selected rows the filter shows', () => {
+    renderStatuses(['approved', 'needs_review'], [false, false], [2])
+    expect(unconfirm()).toBeNull()
+  })
+
+  it('sends the selection and says what happened to each row', async () => {
+    mockBulk.mockResolvedValue({ applied: [1], skipped: [{ id: 2, reason: 'unchanged' }, { id: 3, reason: 'locked' }] })
+    renderStatuses(['approved', 'needs_review', 'approved'])
+    await userEvent.click(unconfirm()!)
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Unconfirmed 1 segment · 1 not confirmed · 1 locked'))
+    expect(mockBulk).toHaveBeenCalledWith(1, 'unconfirm', [1, 2, 3])
   })
 })
 

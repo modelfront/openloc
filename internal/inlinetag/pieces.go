@@ -64,65 +64,75 @@ func Split(chipText string, t *Table) []Piece {
 }
 
 // SameTags reports whether target keeps the source's tags: every label the
-// source has, no other, each standalone chip ({1}, a placeholder) as often as
-// in the source, and every paired chip balanced, opening before closing. A
-// paired tag may appear more often than in the source: splitting a
-// formatting run around another tag is a legal translation. Both are chip
-// text encoded against t.
+// source has and no other, both encoded against t. A pair the source opens
+// and closes must be balanced in the target too, opening before closing, and
+// may appear more often: splitting a formatting run around another tag is a
+// legal translation. Any other label ({1}, a placeholder, a code such as <br>
+// that nothing closes) must appear as often as in the source.
 func SameTags(source, target string, t *Table) bool {
-	want := map[string]int{}
-	for _, p := range Split(source, t) {
-		if p.Label {
-			want[p.Text]++
-		}
-	}
-	got := map[string]int{}
-	open := map[string]int{}
-	for _, p := range Split(target, t) {
-		if !p.Label {
-			continue
-		}
-		if want[p.Text] == 0 {
+	want, srcUnbalanced := tagUse(Split(source, t))
+	got, unbalanced := tagUse(Split(target, t))
+	for label := range got {
+		if want[label] == 0 {
 			return false
-		}
-		got[p.Text]++
-		switch body, kind := pairedBody(p.Text); kind {
-		case '<':
-			open[body]++
-		case '/':
-			if open[body] == 0 {
-				return false
-			}
-			open[body]--
 		}
 	}
 	for label, n := range want {
-		if _, kind := pairedBody(label); kind != 0 {
-			if got[label] == 0 {
+		name, kind := pairedName(label)
+		switch {
+		case kind == 0 || srcUnbalanced[name]:
+			if got[label] != n {
 				return false
 			}
-			continue
-		}
-		if got[label] != n {
+		case unbalanced[name] || got[label] == 0:
 			return false
-		}
-	}
-	for _, n := range open {
-		if n != 0 {
+		case t.content[label] && got[label] < n:
+			// Each pair of a protected code is a tag of its own.
 			return false
 		}
 	}
 	return true
 }
 
-// pairedBody returns a paired chip's body and '<' for an opening chip, '/' for
-// a closing one, or 0 for a standalone chip or placeholder.
-func pairedBody(label string) (string, byte) {
+// tagUse counts each label of pieces, and names the paired tags that are not
+// opened and closed in order there.
+func tagUse(pieces []Piece) (count map[string]int, unbalanced map[string]bool) {
+	count, unbalanced = map[string]int{}, map[string]bool{}
+	open := map[string]int{}
+	for _, p := range pieces {
+		if !p.Label {
+			continue
+		}
+		count[p.Text]++
+		switch name, kind := pairedName(p.Text); kind {
+		case '<':
+			open[name]++
+		case '/':
+			if open[name] == 0 {
+				unbalanced[name] = true
+				continue
+			}
+			open[name]--
+		}
+	}
+	for name, n := range open {
+		if n != 0 {
+			unbalanced[name] = true
+		}
+	}
+	return count, unbalanced
+}
+
+// pairedName returns the name of a label that reads as half of a pair, without
+// attributes (<a href="#"> is closed by </a>), and '<' for an opening half,
+// '/' for a closing one; or 0 for any other label.
+func pairedName(label string) (string, byte) {
 	if !strings.HasPrefix(label, "<") || !strings.HasSuffix(label, ">") {
 		return "", 0
 	}
 	if strings.HasPrefix(label, "</") {
-		return label[2 : len(label)-1], '/'
+		return strings.TrimSpace(label[2 : len(label)-1]), '/'
 	}
-	return label[1 : len(label)-1], '<'
+	name, _, _ := strings.Cut(label[1:len(label)-1], " ")
+	return name, '<'
 }

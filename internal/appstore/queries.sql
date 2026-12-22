@@ -89,3 +89,23 @@ LIMIT 1;
 -- Internal: waits until no other sync the Store asked for runs, on any pod;
 -- the lock is held until the session ends.
 SELECT pg_advisory_lock(hashtextextended('app-store-sync', 0));
+
+-- name: GetStoreTermsVersion :one
+-- Internal: server-wide, no organization's data.
+-- The version of the Store Terms the Store serves, as last read; no row: not
+-- connected.
+SELECT store_terms_version FROM app_store_connection;
+
+-- name: SaveStoreTermsVersion :exec
+-- Internal: server-wide, for every organization at once; only the report's
+-- RefreshStoreTerms runs it, never a handler.
+-- Keeps the version the Store serves. A Store Terms acceptance with no
+-- version takes it when its tick is not older than the day the version is in
+-- force from (@since): its tick linked to that version. An older tick keeps
+-- no version, and the banner asks for this one. A NULL @since (a version
+-- with no date) gives none a version.
+WITH saved AS (
+    UPDATE app_store_connection SET store_terms_version = @version::text
+)
+UPDATE store_terms_acceptances SET terms_version = @version::text
+WHERE terms_version IS NULL AND accepted_at >= sqlc.narg(since)::timestamptz;

@@ -65,7 +65,7 @@ test.describe("Workflow libraries", () => {
 
   test("create, edit and delete a step definition; in-use delete is refused", async ({ page }) => {
     test.setTimeout(20_000);
-    const name = `E2E step ${Date.now()}`;
+    const name = `E2E step ${Date.now()}${process.pid}`;
     let workflowId: number | undefined;
     let definitionId: number | undefined;
     try {
@@ -108,7 +108,7 @@ test.describe("Workflow libraries", () => {
       await expect(row).toContainText(`${name} v2`);
 
       // Compose it into a workflow → delete is refused and names the workflow.
-      workflowId = await createWorkflowViaAPI(page, `E2E wf ${Date.now()}`, [{ name: `${name} v2` }]);
+      workflowId = await createWorkflowViaAPI(page, `E2E wf ${Date.now()}${process.pid}`, [{ name: `${name} v2` }]);
       await page.reload();
       await expect(row).toContainText(/in 1 workflow/i);
       await row.getByTestId(`delete-step-definition-${definitionId}`).click();
@@ -139,7 +139,7 @@ test.describe("Workflow libraries", () => {
 
   test("create a workflow from the library page, then reshape it in the edit dialog", async ({ page }) => {
     test.setTimeout(20_000);
-    const name = `E2E workflow ${Date.now()}`;
+    const name = `E2E workflow ${Date.now()}${process.pid}`;
     let workflowId: number | undefined;
     try {
       await page.goto("/workflows");
@@ -189,7 +189,7 @@ test.describe("Workflow libraries", () => {
 
   test("project Workflow tab: use a library workflow", async ({ page }) => {
     test.setTimeout(30_000);
-    const stamp = Date.now();
+    const stamp = `${Date.now()}${process.pid}`;
     let projectId: number | undefined;
     let libraryId: number | undefined;
     let proofreadId: number | undefined;
@@ -244,7 +244,7 @@ test.describe("Workflow libraries", () => {
 
   test("new project: workflow picker pre-fills the steps and stamps provenance", async ({ page }) => {
     test.setTimeout(30_000);
-    const stamp = Date.now();
+    const stamp = `${Date.now()}${process.pid}`;
     let projectId: number | undefined;
     let libraryId: number | undefined;
     let proofreadId: number | undefined;
@@ -289,7 +289,7 @@ test.describe("Workflow libraries", () => {
 
   test("new project: New workflow creates one in the library and uses it right away", async ({ page }) => {
     test.setTimeout(30_000);
-    const stamp = Date.now();
+    const stamp = `${Date.now()}${process.pid}`;
     const workflowName = `E2E wizard wf ${stamp}`;
     let projectId: number | undefined;
     let workflowId: number | undefined;
@@ -344,7 +344,7 @@ test.describe("Workflow libraries", () => {
 
   test("template Workflow tab uses a library workflow", async ({ page }) => {
     test.setTimeout(20_000);
-    const stamp = Date.now();
+    const stamp = `${Date.now()}${process.pid}`;
     const token = await page.evaluate(() => localStorage.getItem("token"));
     const headers = { Authorization: `Bearer ${token}` };
     let templateId: number | undefined;
@@ -378,7 +378,7 @@ test.describe("Workflow libraries", () => {
   // A name is user text: it can be one long unbreakable word. It must stay
   // inside its row instead of pushing the page sideways.
   test("a very long name stays inside its row on both library pages", async ({ page }) => {
-    const long = `${UNBREAKABLE_NAME}Workflow${Date.now()}`;
+    const long = `${UNBREAKABLE_NAME}Workflow${Date.now()}${process.pid}`;
     let workflowId: number | undefined;
     let definitionId: number | undefined;
     try {
@@ -412,7 +412,7 @@ test.describe("Workflow picker with long step names", () => {
   ];
   let workflowId: number | undefined;
   const stepIds: number[] = [];
-  const wfName = `E2E long steps ${Date.now()}`;
+  const wfName = `E2E long steps ${Date.now()}${process.pid}`;
 
   test.beforeEach(async ({ page }) => {
     await login(page);
@@ -479,7 +479,7 @@ test.describe("Editing a live project's workflow", () => {
 
   test("a step a job reached is locked; the steps after it can be added and removed", async ({ page }) => {
     test.setTimeout(30_000);
-    const stamp = Date.now();
+    const stamp = `${Date.now()}${process.pid}`;
     const proofread = `Proofread ${stamp}`;
     proofreadId = await ensureStepDefinitionViaAPI(page, { name: proofread });
     libraryId = await createWorkflowViaAPI(page, `E2E live ${stamp}`, [{ name: "Translation" }, { name: "Review" }]);
@@ -538,7 +538,7 @@ test.describe("Editing a live project's workflow", () => {
 
   test("dragging a step by its grip reorders the steps after the locked one", async ({ page }) => {
     test.setTimeout(30_000);
-    const stamp = Date.now();
+    const stamp = `${Date.now()}${process.pid}`;
     const proofread = `Proofread ${stamp}`;
     proofreadId = await ensureStepDefinitionViaAPI(page, { name: proofread });
     libraryId = await createWorkflowViaAPI(page, `E2E drag ${stamp}`, [{ name: "Translation" }, { name: "Review" }, { name: proofread }]);

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -65,7 +64,10 @@ type Response struct {
 	DeveloperName string `json:"developer_name,omitempty"`
 	// Stopped is why an integration from the Store does not run now (its
 	// Store access stopped); empty while it runs, and on every other one.
-	Stopped   string `json:"stopped,omitempty"`
+	Stopped string `json:"stopped,omitempty"`
+	// Editable: an owner or admin may change its name, description and
+	// logo here; not one from the Store or pre-installed.
+	Editable  bool   `json:"editable"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 }
@@ -73,7 +75,8 @@ type Response struct {
 // ResponseOf is the client view of an installed extension.
 func ResponseOf(i Installed) Response {
 	return Response{
-		ID: i.Row.ExtID, Name: i.Manifest.Name, Version: i.Manifest.Version, Description: i.Manifest.Description,
+		ID: i.Row.ExtID, Name: i.Row.Name, Version: i.Manifest.Version, Description: i.Row.Description,
+		Editable: i.Editable(),
 		Provider: i.Provider(), Capabilities: i.Manifest.Capabilities, Settings: i.Manifest.Settings,
 		AllowedHosts: i.Manifest.AllowedHosts, Config: sliceutil.NonNil(i.Manifest.Config),
 		Tier: i.Row.Tier, Developer: extsign.Fingerprint(ptr.Deref(i.Row.DeveloperKey)),
@@ -148,29 +151,22 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleUpload is POST /api/ai/extensions, a multipart form with the zip in
-// "file". An extension with the same id is replaced.
+// "file" and, optionally, "name", "description" and a PNG logo in "icon".
+// They win over the zip's; left out, a Store listing in the zip, the saved
+// ones of an installed id, then the manifest's apply. An extension with the
+// same id is replaced.
 func (h *Handler) HandleUpload(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, MaxZipBytes+1<<20)
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
-		httputil.BadRequest(w, "file too large or invalid form")
+	data, ok := readZipForm(w, r)
+	if !ok {
 		return
 	}
-	f, _, err := r.FormFile("file")
-	if err != nil {
-		httputil.BadRequest(w, "missing file field")
-		return
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxZipBytes+1))
-	if err != nil {
-		httputil.BadRequest(w, "could not read the file")
+	given, ok := readDetailsForm(w, r)
+	if !ok {
 		return
 	}
 	userID := auth.UserIDFromContext(r.Context())
-	inst, err := h.svc.Install(r.Context(), auth.TenantIDFromContext(r.Context()), &userID, data)
-	var invalid *InvalidPackageError
-	if errors.As(err, &invalid) {
-		httputil.FieldError(w, http.StatusBadRequest, "file", invalid.Msg)
+	inst, err := h.svc.Install(r.Context(), auth.TenantIDFromContext(r.Context()), &userID, data, given)
+	if writeInvalid(w, err) {
 		return
 	}
 	if err != nil {

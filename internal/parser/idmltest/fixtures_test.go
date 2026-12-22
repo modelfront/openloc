@@ -14,6 +14,7 @@ var update = flag.Bool("update", false, "rewrite the e2e IDML fixtures from thei
 var fixtures = map[string]func() Doc{
 	"../../../e2e/fixtures/journey-brochure.idml": JourneyDoc,
 	"../../../e2e/fixtures/preview-frames.idml":   PreviewFramesDoc,
+	"../../../e2e/fixtures/parent-pages.idml":     ParentPagesDoc,
 }
 
 // Each copy must hold the same parts as its document: compressed bytes may

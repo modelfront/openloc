@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/xuri/excelize/v2"
 
@@ -25,10 +24,23 @@ const (
 	FormatXLSX     = "xlsx"
 	FormatXML      = "xml"
 	FormatSVG      = "svg"
+	FormatFlare    = "flare"
+	FormatIDML     = "idml"
+	// FormatRegex is a text file read by the profile's own patterns. It has
+	// no ending of its own: a file is read with such a profile only through
+	// the profile's extra file endings, so it has no built-in, no org
+	// default and no project pick (Pickable).
+	FormatRegex = "regex"
 )
 
 // Formats lists the filter formats in display order.
-var Formats = []string{FormatHTML, FormatXLSX, FormatJSON, FormatPO, FormatTXT, FormatMarkdown, FormatMDX, FormatXML, FormatSVG}
+var Formats = []string{FormatHTML, FormatXLSX, FormatJSON, FormatPO, FormatTXT, FormatMarkdown, FormatMDX, FormatXML, FormatSVG, FormatFlare, FormatIDML, FormatRegex}
+
+// Pickable reports a format a project, template or org default may name a
+// profile for: every format but FormatRegex.
+func Pickable(format string) bool {
+	return slices.Contains(Formats, format) && format != FormatRegex
+}
 
 // FormatOf returns the filter format of a file format; false when the file
 // format has no filter profiles.
@@ -47,8 +59,8 @@ var inlineHTMLFormats = []string{FormatJSON, FormatPO, FormatTXT, FormatXLSX}
 
 // Options are a filter profile's import options. Only the fields of the
 // profile's format are set: InlineHTML for JSON, PO, TXT and Excel, XLSX for
-// Excel, HTML for HTML, XML for generic XML, SVG for SVG, and TagPatterns for
-// JSON, PO, TXT, Excel, Markdown, MDX and SVG.
+// Excel, HTML for HTML, XML for generic XML and for MadCap Flare, SVG for SVG,
+// IDML for InDesign, JSON for JSON, Regex for regex text, and TagPatterns for JSON, PO, TXT, Excel, Markdown, MDX, SVG and regex text.
 type Options struct {
 	// InlineHTML: tags in strings become protected tags; false reads them as
 	// plain text.
@@ -57,6 +69,10 @@ type Options struct {
 	HTML       *parser.HTMLOptions `json:"html,omitempty"`
 	XML        *parser.XMLOptions  `json:"xml,omitempty"`
 	SVG        *parser.SVGOptions  `json:"svg,omitempty"`
+	IDML       *parser.IDMLOptions `json:"idml,omitempty"`
+	JSON       *parser.JSONOptions `json:"json,omitempty"`
+	// Regex are the rules of a regex text profile.
+	Regex *parser.RegexOptions `json:"regex,omitempty"`
 	// TagPatterns: text they match becomes a protected tag.
 	TagPatterns []parser.TagPattern `json:"tag_patterns,omitempty"`
 }
@@ -110,6 +126,12 @@ const (
 	maxTagPatterns    = 20
 	maxTagPatternLen  = 200
 	maxTagPatternName = 100
+	// Each key pattern runs over every key of a file at import and export.
+	maxKeyPatterns   = 20
+	maxKeyPatternLen = 200
+	// Each rule runs over a whole regex text file at import and export.
+	maxRegexRules      = 20
+	maxRegexPatternLen = 1000
 )
 
 // normalized returns o for format: the format's fields, defaults filled in,
@@ -140,24 +162,17 @@ func normalized(format string, o Options) Options {
 		if o.HTML != nil {
 			h = *o.HTML
 		}
-		attrs := make(map[string][]string, len(h.Attributes))
-		for elem, names := range h.Attributes {
-			elem = strings.ToLower(strings.TrimSpace(elem))
-			if elem == "" {
-				continue
-			}
-			if names := uniqueLower(append(attrs[elem], names...)); len(names) > 0 {
-				attrs[elem] = names
-			}
-		}
-		h.Attributes = attrs
+		h.Attributes = normalizedAttributes(h.Attributes, true)
 		out.HTML = &h
 	}
 	if parser.TagPatternFormat(format) {
 		out.TagPatterns = normalizedTagPatterns(o.TagPatterns)
 	}
-	if format == FormatXML {
+	if format == FormatXML || format == FormatFlare {
 		x := parser.DefaultXMLOptions()
+		if format == FormatFlare {
+			x = parser.DefaultFlareOptions()
+		}
 		if o.XML != nil {
 			x = *o.XML
 		}
@@ -166,6 +181,7 @@ func normalized(format string, o Options) Options {
 		x.RefAttributes = uniqueTrimmed(x.RefAttributes, false)
 		x.SkipElements = uniqueTrimmed(x.SkipElements, false)
 		x.NoTranslate = normalizedMarks(x.NoTranslate)
+		x.Attributes = normalizedAttributes(x.Attributes, false)
 		x.Limit = x.Limit.Normalized()
 		out.XML = &x
 	}
@@ -177,6 +193,83 @@ func normalized(format string, o Options) Options {
 		v.SkipElements = uniqueTrimmed(v.SkipElements, false)
 		v.NoTranslate = normalizedMarks(v.NoTranslate)
 		out.SVG = &v
+	}
+	if format == FormatIDML {
+		d := parser.DefaultIDMLOptions()
+		if o.IDML != nil {
+			d = *o.IDML
+		}
+		out.IDML = &d
+	}
+	if format == FormatJSON {
+		j := parser.JSONOptions{}
+		if o.JSON != nil {
+			j = *o.JSON
+		}
+		j.ExcludeKeys = uniqueTrimmed(j.ExcludeKeys, false)
+		out.JSON = &j
+	}
+	if format == FormatRegex {
+		r := parser.RegexOptions{Rules: []parser.RegexRule{}}
+		if o.Regex != nil {
+			for _, p := range normalizedTagPatterns(regexRulesAsPatterns(o.Regex.Rules)) {
+				r.Rules = append(r.Rules, parser.RegexRule(p))
+			}
+		}
+		out.Regex = &r
+	}
+	return out
+}
+
+func regexRulesAsPatterns(rules []parser.RegexRule) []parser.TagPattern {
+	out := make([]parser.TagPattern, len(rules))
+	for i, r := range rules {
+		out[i] = parser.TagPattern(r)
+	}
+	return out
+}
+
+func validateRegex(r *parser.RegexOptions) error {
+	if r == nil {
+		return nil
+	}
+	if len(r.Rules) == 0 {
+		return httputil.WithField("regex", httputil.NewClientError("Add at least one rule with a source group."))
+	}
+	if len(r.Rules) > maxRegexRules {
+		return httputil.WithField("regex", httputil.NewClientError(fmt.Sprintf("A file configuration can have at most %d rules.", maxRegexRules)))
+	}
+	for i, p := range r.Rules {
+		if len([]rune(p.Pattern)) > maxRegexPatternLen {
+			return httputil.WithField("regex", httputil.NewClientError(fmt.Sprintf("Rule %d is too long: at most %d characters.", i+1, maxRegexPatternLen)))
+		}
+		if len([]rune(p.Name)) > maxTagPatternName {
+			return httputil.WithField("regex", httputil.NewClientError(fmt.Sprintf("The name of rule %d is too long: at most %d characters.", i+1, maxTagPatternName)))
+		}
+		if err := parser.ValidateRegexRule(p.Pattern); err != nil {
+			return httputil.WithField("regex", httputil.NewClientError(fmt.Sprintf("Rule %d %s.", i+1, err)))
+		}
+	}
+	return nil
+}
+
+// normalizedAttributes trims the element and attribute names of translated
+// attributes, lower-cased when lower is set (HTML names are
+// case-insensitive), merges an element named twice and drops empty names
+// and elements left with no attribute. Never nil.
+func normalizedAttributes(in map[string][]string, lower bool) map[string][]string {
+	out := make(map[string][]string, len(in))
+	for elem, names := range in {
+		elem = strings.TrimSpace(elem)
+		if lower {
+			elem, names = strings.ToLower(elem), lowerAll(names)
+		}
+		if elem == "" {
+			continue
+		}
+		if names := uniqueTrimmed(append(out[elem], names...), false); len(names) > 0 {
+			out[elem] = names
+		}
 	}
 	return out
 }
@@ -228,9 +321,33 @@ func validateTagPatterns(ps []parser.TagPattern) error {
 	return nil
 }
 
+func validateJSON(j *parser.JSONOptions) error {
+	if j == nil {
+		return nil
+	}
+	if len(j.ExcludeKeys) > maxKeyPatterns {
+		return httputil.NewClientError(fmt.Sprintf("A file configuration can have at most %d key patterns.", maxKeyPatterns))
+	}
+	for i, p := range j.ExcludeKeys {
+		if len([]rune(p)) > maxKeyPatternLen {
+			return httputil.NewClientError(fmt.Sprintf("Key pattern %d is too long: at most %d characters.", i+1, maxKeyPatternLen))
+		}
+		if err := parser.ValidateJSONKeyPattern(p); err != nil {
+			return httputil.NewClientError(fmt.Sprintf("Key pattern %d %s.", i+1, err))
+		}
+	}
+	return nil
+}
+
 // validate checks normalized options.
 func validate(o Options) error {
 	if err := validateTagPatterns(o.TagPatterns); err != nil {
+		return err
+	}
+	if err := validateJSON(o.JSON); err != nil {
+		return err
+	}
+	if err := validateRegex(o.Regex); err != nil {
 		return err
 	}
 	if err := validateHTML(o.HTML); err != nil {
@@ -291,11 +408,6 @@ func uniqueTrimmed(in []string, upper bool) []string {
 	return out
 }
 
-// uniqueLower is uniqueTrimmed for HTML names, which are case-insensitive.
-func uniqueLower(in []string) []string {
-	return uniqueTrimmed(lowerAll(in), false)
-}
-
 func lowerAll(in []string) []string {
 	out := make([]string, len(in))
 	for i, v := range in {
@@ -331,6 +443,12 @@ func checkSizes(o Options) error {
 	if o.XML != nil {
 		lists = append(lists, o.XML.InlineElements, o.XML.RefElements, o.XML.RefAttributes, o.XML.SkipElements)
 		marks = append(marks, o.XML.NoTranslate)
+		if len(o.XML.Attributes) > maxNames {
+			return httputil.NewClientError(fmt.Sprintf("A file configuration can name at most %d elements.", maxNames))
+		}
+		for _, attrs := range o.XML.Attributes {
+			lists = append(lists, attrs)
+		}
 	}
 	if o.SVG != nil {
 		lists = append(lists, o.SVG.SkipElements)
@@ -344,115 +462,16 @@ func checkSizes(o Options) error {
 	if len(o.TagPatterns) > maxTagPatterns {
 		return httputil.NewClientError(fmt.Sprintf("A file configuration can have at most %d tag patterns.", maxTagPatterns))
 	}
+	if o.Regex != nil && len(o.Regex.Rules) > maxRegexRules {
+		return httputil.NewClientError(fmt.Sprintf("A file configuration can have at most %d rules.", maxRegexRules))
+	}
+	if o.JSON != nil && len(o.JSON.ExcludeKeys) > maxKeyPatterns {
+		return httputil.NewClientError(fmt.Sprintf("A file configuration can have at most %d key patterns.", maxKeyPatterns))
+	}
 	for _, l := range lists {
 		if len(l) > maxNames {
 			return httputil.NewClientError(fmt.Sprintf("A file configuration can list at most %d names in a list.", maxNames))
 		}
 	}
 	return nil
-}
-
-func validateHTML(h *parser.HTMLOptions) error {
-	if h == nil {
-		return nil
-	}
-	if len(h.Attributes) > maxNames {
-		return httputil.NewClientError(fmt.Sprintf("A file configuration can name at most %d elements.", maxNames))
-	}
-	for elem, attrs := range h.Attributes {
-		if err := checkNames("element", []string{elem}); err != nil {
-			return err
-		}
-		if err := checkNames("attribute", attrs); err != nil {
-			return err
-		}
-	}
-	if err := h.Validate(); err != nil {
-		return httputil.NewClientError("Only text attributes can be translated: alt, title, placeholder, abbr, label, summary, aria-label and other text aria-* attributes, and value on an input. Attributes of meta, link, base, html and head cannot.")
-	}
-	return nil
-}
-
-func validateXML(x *parser.XMLOptions) error {
-	if x == nil {
-		return nil
-	}
-	for kind, names := range map[string][]string{
-		"element":   slices.Concat(x.InlineElements, x.RefElements, x.SkipElements),
-		"attribute": x.RefAttributes,
-	} {
-		if err := checkNames(kind, names); err != nil {
-			return err
-		}
-	}
-	if err := ValidateXMLLimit(x.Limit); err != nil {
-		return err
-	}
-	return validateMarks(x.NoTranslate)
-}
-
-func validateSVG(v *parser.SVGOptions) error {
-	if v == nil {
-		return nil
-	}
-	if err := checkNames("element", v.SkipElements); err != nil {
-		return err
-	}
-	for _, n := range v.SkipElements {
-		if slices.Contains(parser.SVGInlineElements, n) {
-			return httputil.NewClientError(fmt.Sprintf("%s is a line or a link inside a text: it cannot be skipped. Skip the text or the group around it.", n))
-		}
-	}
-	return validateMarks(v.NoTranslate)
-}
-
-// validateMarks checks do-not-translate markers: a valid attribute name and
-// a value.
-func validateMarks(marks []parser.XMLAttrValue) error {
-	if len(marks) > maxNames {
-		return httputil.NewClientError(fmt.Sprintf("A file configuration can list at most %d do-not-translate markers.", maxNames))
-	}
-	for _, m := range marks {
-		if err := checkNames("attribute", []string{m.Name}); err != nil {
-			return err
-		}
-		// An empty value matches every element without the attribute.
-		if m.Value == "" {
-			return httputil.NewClientError(fmt.Sprintf("The do-not-translate marker %q needs a value, such as %s=no.", m.Name, m.Name))
-		}
-		if len(m.Value) > maxNameLen {
-			return httputil.NewClientError(fmt.Sprintf("A do-not-translate value can be at most %d characters.", maxNameLen))
-		}
-	}
-	return nil
-}
-
-// checkNames refuses a list longer than maxNames or a name that is not an
-// XML-style name (letters, digits, '-', '_', '.', ':'; not starting with a
-// digit, '-' or '.').
-func checkNames(kind string, names []string) error {
-	if len(names) > maxNames {
-		return httputil.NewClientError(fmt.Sprintf("A file configuration can list at most %d %s names.", maxNames, kind))
-	}
-	for _, n := range names {
-		if !validName(n) {
-			return httputil.NewClientError(fmt.Sprintf("%q is not an %s name.", n, kind))
-		}
-	}
-	return nil
-}
-
-func validName(n string) bool {
-	if n == "" || len(n) > maxNameLen {
-		return false
-	}
-	for i, r := range n {
-		switch {
-		case unicode.IsLetter(r) || r == '_' || r == ':':
-		case i > 0 && (unicode.IsDigit(r) || r == '-' || r == '.'):
-		default:
-			return false
-		}
-	}
-	return true
 }

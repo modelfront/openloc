@@ -31,8 +31,13 @@ const (
 	xlsxColumns
 )
 
+// earlierHeader labels the column of the comments a segment already has. The
+// import never reads it, and the name says so: a reviewer who writes there
+// loses the text.
+const earlierHeader = "Existing comments (read-only)"
+
 var (
-	xlsxHeaders = [xlsxColumns]string{"#", "Source", "Target", "Comment", "Match", "Status", "Comments so far", "Key"}
+	xlsxHeaders = [xlsxColumns]string{"#", "Source", "Target", "Comment", "Match", "Status", earlierHeader, "Key"}
 	xlsxWidths  = [xlsxColumns]float64{7, 50, 50, 30, 10, 20, 40, 12}
 )
 
@@ -46,7 +51,7 @@ var xlsxInstructions = []string{
 	"• You may sort and filter. To sort, click one cell of the table, not a column, so each row stays together.",
 	hintLocked,
 	hintMatch,
-	"• Comments so far shows the comments a segment already has. Changes there are not imported.",
+	"• " + earlierHeader + " shows the comments a segment already has. It is not imported, and Excel refuses typing there: write new remarks in the Comment column.",
 	"• Save the file as .xlsx and send it back.",
 }
 
@@ -125,6 +130,11 @@ func WriteXLSX(t Table) (out []byte, err error) {
 }
 
 func writeReviewSheet(f *excelize.File, st xlsxStyles, rows []Row) error {
+	// The stream writer writes the worksheet it opens on, so a rule added
+	// before it ends up in the sheet.
+	if err := addEarlierReadOnly(f); err != nil {
+		return err
+	}
 	sw, err := f.NewStreamWriter(sheetReview)
 	if err != nil {
 		return fmt.Errorf("open review sheet: %w", err)
@@ -219,7 +229,32 @@ func chipCell(chips string, tbl *inlinetag.Table) any {
 	return runs
 }
 
-// earlierComments is the Comments so far cell: one line per comment, "Name:
+// addEarlierReadOnly makes Excel refuse what a reviewer types in the existing
+// comments column: a data validation that allows only an empty cell. The
+// cells written with the sheet keep their text, because Excel checks only
+// what is typed, and sorting and filtering still work, which sheet protection
+// would stop. A paste goes past the rule; the import ignores the column anyway.
+func addEarlierReadOnly(f *excelize.File) error {
+	col, err := excelize.ColumnNumberToName(colEarlier + 1)
+	if err != nil {
+		return fmt.Errorf("name existing comments column: %w", err)
+	}
+	comment, err := excelize.ColumnNumberToName(colComment + 1)
+	if err != nil {
+		return fmt.Errorf("name comment column: %w", err)
+	}
+	dv := excelize.NewDataValidation(true)
+	dv.Sqref = fmt.Sprintf("%s2:%s%d", col, col, excelize.TotalRows)
+	dv.Type, dv.Operator, dv.Formula1 = "textLength", "lessThanOrEqual", "0"
+	dv.SetError(excelize.DataValidationErrorStyleStop, "Read-only column",
+		fmt.Sprintf("Existing comments are not imported. Write your comment in the %s column (%s).", xlsxHeaders[colComment], comment))
+	if err := f.AddDataValidation(sheetReview, dv); err != nil {
+		return fmt.Errorf("make existing comments read-only: %w", err)
+	}
+	return nil
+}
+
+// earlierComments is the existing comments cell: one line per comment, "Name:
 // text", cut to what a cell holds. The import never reads it.
 func earlierComments(comments []Comment) string {
 	lines := make([]string, 0, len(comments))

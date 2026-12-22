@@ -147,7 +147,7 @@ func (s *Service) confirmRows(ctx context.Context, job db.Job, tenantID, userID 
 		if task, err = s.guard.Apply(ctx, tenantID, edit); err != nil {
 			return segmentbulk.Result{}, err
 		}
-		reapproved, err := s.reapproveRows(ctx, job, tenantID, machine, reasons)
+		reapproved, err := s.reapproveRows(ctx, job, tenantID, userID, machine, task, reasons)
 		if err != nil {
 			return segmentbulk.Result{}, err
 		}

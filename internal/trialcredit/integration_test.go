@@ -44,33 +44,39 @@ func TestIntegrationTrialCredit_OfferCountAndStoreAnswer(t *testing.T) {
 	other := testutil.SeedTenant(t, q, "Other")
 	testutil.SeedSharedTrial(t, q, other.ID, 1000)
 
-	if st := status(t, svc, acme.ID); !st.Offered || st.On || st.LimitCents != 1000 {
+	if st := status(t, svc, acme.ID); !st.Offered || st.Assistant.On || st.Translation.On || st.Assistant.LimitCents != 1000 || st.Translation.LimitCents != 1000 {
 		t.Fatalf("new trial: %+v", st)
 	}
-	if _, err := svc.SetOn(ctx, acme.ID, owner.ID, true); err != nil {
+	if _, err := svc.SetOn(ctx, acme.ID, owner.ID, trialcredit.Assistant, true); err != nil {
 		t.Fatalf("turn on: %v", err)
 	}
 	// 1M input tokens at US$3 and 100k output tokens at US$15: US$4.50,
 	// counted although the request that made the call is gone.
 	cut, cancel := context.WithCancel(ctx)
 	cancel()
-	svc.Count(cut, acme.ID, 1_000_000, 100_000)
+	svc.Count(cut, acme.ID, trialcredit.Assistant, 1_000_000, 100_000)
 	st := status(t, svc, acme.ID)
-	if !st.Active() || st.SpentCents != 450 {
-		t.Fatalf("after one call: %+v active=%v", st, st.Active())
+	if !st.Assistant.Active() || st.Assistant.SpentCents != 450 {
+		t.Fatalf("after one call: %+v active=%v", st, st.Assistant.Active())
 	}
 
-	if st := status(t, svc, other.ID); st.On || st.SpentCents != 0 {
+	if st := status(t, svc, other.ID); st.Assistant.On || st.Assistant.SpentCents != 0 {
 		t.Fatalf("the other organization's credit moved: %+v", st)
 	}
 
 	// Staff raise the limit to US$20: the answer keeps on and spent.
 	testutil.SeedSharedTrial(t, q, acme.ID, 2000)
-	if st := status(t, svc, acme.ID); !st.On || st.SpentCents != 450 || st.LimitCents != 2000 {
+	if st := status(t, svc, acme.ID); !st.Assistant.On || st.Assistant.SpentCents != 450 || st.Assistant.LimitCents != 2000 {
 		t.Fatalf("after the Store's answer: %+v", st)
 	}
 
-	// The daily report carries what was spent, in US cents.
+	// Translation spends from its own budget: US$0.30.
+	svc.Count(ctx, acme.ID, trialcredit.Translation, 100_000, 0)
+	if st := status(t, svc, acme.ID); st.Assistant.SpentCents != 450 || st.Translation.SpentCents != 30 {
+		t.Fatalf("after a translation call: %+v", st)
+	}
+
+	// The daily report carries what both budgets spent, in US cents.
 	report, err := appstore.NewService(q, nil, appstore.Config{StoreURL: "http://localhost:1"}).Report(ctx, "OpenLoc", "ops@example.com", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -79,13 +85,13 @@ func TestIntegrationTrialCredit_OfferCountAndStoreAnswer(t *testing.T) {
 	for _, o := range report.Organizations {
 		spent[o.ID] = o.AICreditSpentCents
 	}
-	if spent[strconv.FormatInt(acme.ID, 10)] != 450 || spent[strconv.FormatInt(other.ID, 10)] != 0 {
+	if spent[strconv.FormatInt(acme.ID, 10)] != 480 || spent[strconv.FormatInt(other.ID, 10)] != 0 {
 		t.Fatalf("report spent: %v", spent)
 	}
 
 	// Past the limit: used up.
-	svc.Count(ctx, acme.ID, 10_000_000, 0)
-	if st := status(t, svc, acme.ID); st.Active() || !st.UsedUp() {
+	svc.Count(ctx, acme.ID, trialcredit.Assistant, 10_000_000, 0)
+	if st := status(t, svc, acme.ID); st.Assistant.Active() || !st.Assistant.UsedUp() {
 		t.Fatalf("past the limit: %+v", st)
 	}
 
@@ -94,10 +100,10 @@ func TestIntegrationTrialCredit_OfferCountAndStoreAnswer(t *testing.T) {
 		AccessEndsAt: pgtype.Timestamptz{Time: time.Now().Add(-time.Hour), Valid: true}, AiCreditCents: 2000}); err != nil {
 		t.Fatal(err)
 	}
-	if st := status(t, svc, acme.ID); st.Offered || !st.Ended() {
+	if st := status(t, svc, acme.ID); st.Offered || !st.Assistant.Ended() {
 		t.Fatalf("trial ended: %+v", st)
 	}
-	if _, err := svc.SetOn(ctx, acme.ID, owner.ID, true); !errors.Is(err, trialcredit.ErrNotOffered) {
+	if _, err := svc.SetOn(ctx, acme.ID, owner.ID, trialcredit.Assistant, true); !errors.Is(err, trialcredit.ErrNotOffered) {
 		t.Errorf("turn on after the trial: err = %v, want ErrNotOffered", err)
 	}
 
@@ -127,11 +133,14 @@ func TestIntegrationTrialCredit_Routes(t *testing.T) {
 
 	rec := testutil.DoRequestWithRole(t, router, "GET", "/api/trial-ai-credit", nil, linguist.ID, acme.ID, "linguist")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]bool{"on": true}, pm.ID, acme.ID, "project_manager")
+	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]any{"use": "assistant", "on": true}, pm.ID, acme.ID, "project_manager")
 	testutil.AssertStatus(t, rec, http.StatusForbidden)
 	// This server has no credit settings: nothing is offered.
-	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]bool{"on": true}, owner.ID, acme.ID, "owner")
+	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]any{"use": "translation", "on": true}, owner.ID, acme.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusConflict)
+	// A turn names the budget it turns.
+	rec = testutil.DoRequestWithRole(t, router, "PUT", "/api/trial-ai-credit", map[string]any{"on": true}, owner.ID, acme.ID, "owner")
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
 }
 
 // The organization's own owner turns the credit on and off through the
@@ -166,23 +175,61 @@ func TestIntegrationTrialCredit_HandlerSetsOwnCreditOnly(t *testing.T) {
 	}
 	acmeOwner := auth.Claims{TenantID: acme.ID, UserID: owner.ID}
 
-	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Impersonated: true}, h.HandleSet, "PUT", `{"on":true}`, http.StatusForbidden)
-	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Demo: true, RealUserID: owner.ID}, h.HandleSet, "PUT", `{"on":true}`, http.StatusForbidden)
-	if st := do(acmeOwner, h.HandleGet, "GET", "", http.StatusOK); st.On {
+	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Impersonated: true}, h.HandleSet, "PUT", `{"use":"assistant","on":true}`, http.StatusForbidden)
+	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Demo: true, RealUserID: owner.ID}, h.HandleSet, "PUT", `{"use":"assistant","on":true}`, http.StatusForbidden)
+	if st := do(acmeOwner, h.HandleGet, "GET", "", http.StatusOK); st.Assistant.On {
 		t.Fatalf("an operator or the demo turned the credit on: %+v", st)
 	}
-	if st := do(acmeOwner, h.HandleSet, "PUT", `{"on":true}`, http.StatusOK); !st.On {
+	// The one-budget flag, which a pod of the code before this one reads,
+	// says translation only while both budgets are on.
+	oneBudgetFlag := func() bool {
+		t.Helper()
+		var flag bool
+		if err := pool.QueryRow(context.Background(), `SELECT ai_credit_translation FROM shared_org_access WHERE tenant_id = $1`, acme.ID).Scan(&flag); err != nil {
+			t.Fatal(err)
+		}
+		return flag
+	}
+	// It starts with the one-budget flag on and both budgets off.
+	if _, err := pool.Exec(context.Background(), `UPDATE shared_org_access SET ai_credit_translation = true WHERE tenant_id = $1`, acme.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"assistant","on":true}`, http.StatusOK); !st.Assistant.On || st.Translation.On {
 		t.Fatalf("turn on: %+v", st)
+	}
+	if oneBudgetFlag() {
+		t.Error("assistant on alone: the one-budget flag is on")
 	}
 	var by *int64
 	if err := pool.QueryRow(context.Background(), `SELECT ai_credit_on_by FROM shared_org_access WHERE tenant_id = $1`, acme.ID).Scan(&by); err != nil || by == nil || *by != owner.ID {
 		t.Errorf("turned on by %v (err %v), want %d", by, err, owner.ID)
 	}
-	if st := do(auth.Claims{TenantID: other.ID, UserID: otherOwner.ID}, h.HandleGet, "GET", "", http.StatusOK); st.On {
+	if st := do(auth.Claims{TenantID: other.ID, UserID: otherOwner.ID}, h.HandleGet, "GET", "", http.StatusOK); st.Assistant.On {
 		t.Errorf("the other organization reads acme's credit: %+v", st)
 	}
-	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Impersonated: true}, h.HandleSet, "PUT", `{"on":false}`, http.StatusForbidden)
-	if st := do(acmeOwner, h.HandleSet, "PUT", `{"on":false}`, http.StatusOK); st.On {
+	do(auth.Claims{TenantID: acme.ID, UserID: owner.ID, Impersonated: true}, h.HandleSet, "PUT", `{"use":"assistant","on":false}`, http.StatusForbidden)
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"translation","on":true}`, http.StatusOK); !st.Assistant.On || !st.Translation.On {
+		t.Fatalf("translation on: %+v", st)
+	}
+	if st := do(auth.Claims{TenantID: other.ID, UserID: otherOwner.ID}, h.HandleGet, "GET", "", http.StatusOK); st.Assistant.On || st.Translation.On {
+		t.Errorf("acme's switches reached the other organization: %+v", st)
+	}
+	if !oneBudgetFlag() {
+		t.Error("both budgets on: the one-budget flag is off")
+	}
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"translation","on":false}`, http.StatusOK); st.Translation.On || oneBudgetFlag() {
+		t.Fatalf("translation off: %+v, one-budget flag %v", st, oneBudgetFlag())
+	}
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"translation","on":true}`, http.StatusOK); !st.Translation.On || !oneBudgetFlag() {
+		t.Fatalf("translation on again: %+v", st)
+	}
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"assistant","on":false}`, http.StatusOK); st.Assistant.On || !st.Translation.On {
 		t.Fatalf("turn off: %+v", st)
+	}
+	if oneBudgetFlag() {
+		t.Error("assistant off: the one-budget flag is still on")
+	}
+	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"assistant","on":true}`, http.StatusOK); !st.Assistant.On || !oneBudgetFlag() {
+		t.Errorf("assistant on again beside translation: %+v, one-budget flag %v", st, oneBudgetFlag())
 	}
 }

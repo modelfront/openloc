@@ -2,13 +2,17 @@ package featureuse_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/api"
 	"openloc/internal/appstore"
 	"openloc/internal/auth"
 	"openloc/internal/featureuse"
@@ -26,9 +30,9 @@ var hosted = appstore.Config{StoreURL: "http://localhost:1", BaseURL: baseURL,
 var countDay = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
 // newCounting is the router and a counter whose clock stays on countDay.
-func newCounting(t *testing.T, pool *pgxpool.Pool, cfg appstore.Config) (http.Handler, *appstore.Service, *featureuse.Counter) {
+func newCounting(t *testing.T, pool *pgxpool.Pool, cfg appstore.Config, wire ...func(*api.Deps)) (http.Handler, *appstore.Service, *featureuse.Counter) {
 	t.Helper()
-	router, svc, counter := apptest.NewTestRouterWithFeatureUse(t, pool, cfg)
+	router, svc, counter := apptest.NewTestRouterWithFeatureUse(t, pool, cfg, wire...)
 	counter.SetNow(func() time.Time { return countDay.Add(13 * time.Hour) })
 	return router, svc, counter
 }
@@ -40,7 +44,23 @@ func call(t *testing.T, router http.Handler, path string, userID, tenantID int64
 
 func callAs(t *testing.T, router http.Handler, path, authorization string) int {
 	t.Helper()
-	req := httptest.NewRequest("GET", path, nil)
+	return request(t, router, "GET", path, "", authorization)
+}
+
+// act is one action: it creates a project label, a use of projects.
+func act(t *testing.T, router http.Handler, authorization string) int {
+	t.Helper()
+	return request(t, router, "POST", "/api/labels/", fmt.Sprintf(`{"name":"Label %d"}`, labels.Add(1)), authorization)
+}
+
+// labels numbers the labels act creates: a name is unique in its
+// organization.
+var labels atomic.Int64
+
+func request(t *testing.T, router http.Handler, method, path, body, authorization string) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", authorization)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -90,10 +110,11 @@ func flush(t *testing.T, c *featureuse.Counter) {
 	}
 }
 
-// On a shared server each organization's successful calls count under
-// their feature and their organization only; a failed call and a route with
-// no feature count nothing; a person counts once a day however often they
-// call, and a later flush adds to the day.
+// On a shared server each organization's actions count under their feature
+// and their organization only; a page opened is no use but makes the person
+// active; a failed call and a route with no feature count nothing; a person
+// counts once a day however often they call, and a later flush adds to the
+// day.
 func TestIntegrationFeatureUse_CountsPerOrganizationOnASharedServer(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -105,8 +126,8 @@ func TestIntegrationFeatureUse_CountsPerOrganizationOnASharedServer(t *testing.T
 	b1 := testutil.SeedUserWithRole(t, q, bravo.ID, "b1@bravo.example", "pw", "owner")
 
 	for range 3 {
-		if code := call(t, router, "/api/projects/", a1.ID, alpha.ID); code != 200 {
-			t.Fatalf("list projects: %d", code)
+		if code := act(t, router, testutil.AuthHeaderWithRole(a1.ID, alpha.ID, "owner")); code != 201 {
+			t.Fatalf("create a label: %d", code)
 		}
 	}
 	if code := call(t, router, "/api/tms/", a2.ID, alpha.ID); code != 200 {
@@ -118,13 +139,13 @@ func TestIntegrationFeatureUse_CountsPerOrganizationOnASharedServer(t *testing.T
 	if code := call(t, router, "/api/members", a2.ID, alpha.ID); code != 200 {
 		t.Fatalf("list members: %d", code)
 	}
-	if code := call(t, router, "/api/projects/", b1.ID, bravo.ID); code != 200 {
-		t.Fatalf("bravo lists projects: %d", code)
+	if code := act(t, router, testutil.AuthHeaderWithRole(b1.ID, bravo.ID, "owner")); code != 201 {
+		t.Fatalf("create a label: %d", code)
 	}
 	flush(t, counter)
 
-	if got := uses(t, pool, alpha.ID); len(got) != 2 || got[featureuse.Projects] != 3 || got[featureuse.TM] != 1 {
-		t.Fatalf("alpha's uses = %v, want projects 3 and tm 1 (no 404, no members)", got)
+	if got := uses(t, pool, alpha.ID); len(got) != 1 || got[featureuse.Projects] != 3 {
+		t.Fatalf("alpha's uses = %v, want projects 3 (no page, no 404, no members)", got)
 	}
 	if got := uses(t, pool, bravo.ID); len(got) != 1 || got[featureuse.Projects] != 1 {
 		t.Fatalf("bravo's uses = %v, want projects 1", got)
@@ -136,8 +157,8 @@ func TestIntegrationFeatureUse_CountsPerOrganizationOnASharedServer(t *testing.T
 		t.Fatalf("bravo has %d active people, want 1", n)
 	}
 
-	if code := call(t, router, "/api/projects/", a1.ID, alpha.ID); code != 200 {
-		t.Fatalf("list projects: %d", code)
+	if code := act(t, router, testutil.AuthHeaderWithRole(a1.ID, alpha.ID, "owner")); code != 201 {
+		t.Fatalf("create a label: %d", code)
 	}
 	flush(t, counter)
 	if got := uses(t, pool, alpha.ID); got[featureuse.Projects] != 4 {
@@ -173,8 +194,8 @@ func TestIntegrationFeatureUse_SelfHostedCountsByDefault(t *testing.T) {
 	}
 	acme := testutil.SeedTenant(t, q, "Acme")
 	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@acme.example", "pw", "owner")
-	if code := call(t, router, "/api/projects/", owner.ID, acme.ID); code != 200 {
-		t.Fatalf("list projects: %d", code)
+	if code := act(t, router, testutil.AuthHeaderWithRole(owner.ID, acme.ID, "owner")); code != 201 {
+		t.Fatalf("create a label: %d", code)
 	}
 	flush(t, counter)
 	if got, n := uses(t, pool, acme.ID), activeRows(t, pool, acme.ID); got[featureuse.Projects] != 1 || n != 1 {
@@ -193,15 +214,15 @@ func TestIntegrationFeatureUse_SettingOffCountsNothingForThatOrganization(t *tes
 	bravo := testutil.SeedTenant(t, q, "Bravo")
 	b1 := testutil.SeedUserWithRole(t, q, bravo.ID, "b1@bravo.example", "pw", "owner")
 	// The first call reads the setting, so the switch must reach the cache.
-	if code := call(t, router, "/api/projects/", owner.ID, acme.ID); code != 200 {
-		t.Fatalf("list projects: %d", code)
+	if code := act(t, router, testutil.AuthHeaderWithRole(owner.ID, acme.ID, "owner")); code != 201 {
+		t.Fatalf("create a label: %d", code)
 	}
 	if err := svc.SetFeatureUse(testutil.Ctx(), pool, acme.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ user, tenant int64 }{{owner.ID, acme.ID}, {b1.ID, bravo.ID}} {
-		if code := call(t, router, "/api/projects/", c.user, c.tenant); code != 200 {
-			t.Fatalf("list projects: %d", code)
+		if code := act(t, router, testutil.AuthHeaderWithRole(c.user, c.tenant, "owner")); code != 201 {
+			t.Fatalf("create a label: %d", code)
 		}
 	}
 	flush(t, counter)
@@ -224,8 +245,8 @@ func TestIntegrationFeatureUse_CallWhileOffIsNeverCounted(t *testing.T) {
 	if err := svc.SetFeatureUse(testutil.Ctx(), pool, acme.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if code := call(t, router, "/api/projects/", owner.ID, acme.ID); code != 200 {
-		t.Fatalf("list projects: %d", code)
+	if code := act(t, router, testutil.AuthHeaderWithRole(owner.ID, acme.ID, "owner")); code != 201 {
+		t.Fatalf("create a label: %d", code)
 	}
 	if err := svc.SetFeatureUse(testutil.Ctx(), pool, acme.ID, true); err != nil {
 		t.Fatal(err)
@@ -246,8 +267,8 @@ func TestIntegrationFeatureUse_SharedServerIgnoresTheSetting(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `INSERT INTO feature_use_settings (tenant_id, send) VALUES ($1, false)`, acme.ID); err != nil {
 		t.Fatal(err)
 	}
-	if code := call(t, router, "/api/projects/", owner.ID, acme.ID); code != 200 {
-		t.Fatalf("list projects: %d", code)
+	if code := act(t, router, testutil.AuthHeaderWithRole(owner.ID, acme.ID, "owner")); code != 201 {
+		t.Fatalf("create a label: %d", code)
 	}
 	flush(t, counter)
 	if got, n := uses(t, pool, acme.ID), activeRows(t, pool, acme.ID); got[featureuse.Projects] != 1 || n != 1 {
@@ -267,8 +288,8 @@ func TestIntegrationFeatureUse_ImpersonatedSessionCountsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code := callAs(t, router, "/api/projects/", "Bearer "+token); code != 200 {
-		t.Fatalf("operator lists projects: %d", code)
+	if code := act(t, router, "Bearer "+token); code != 201 {
+		t.Fatalf("operator creates a label: %d", code)
 	}
 	flush(t, counter)
 	if got, n := uses(t, pool, acme.ID), activeRows(t, pool, acme.ID); len(got) != 0 || n != 0 {

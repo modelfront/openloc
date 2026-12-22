@@ -3,7 +3,7 @@ title: "Translation portal"
 summary: "Machine-translate text on the spot, or files as requests, with your organization's portal setups."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-12
+updated_at: 2026-12-21
 sources:
   - internal/portal/handler.go
   - internal/portal/requests.go
@@ -36,6 +36,9 @@ GET /api/v1/portal/config
 request holds, sent together or added later (and the most requests one zip
 download takes), and
 `max_send_bytes` the most all the files of one request may hold together.
+`file_endings` lists the extra file endings of your organization's file
+configurations, such as `.arb`: the portal takes files with them as well as
+the endings OpenLoc reads itself.
 
 ## 2. Pick a portal setup
 

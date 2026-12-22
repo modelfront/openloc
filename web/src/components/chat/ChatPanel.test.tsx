@@ -101,7 +101,7 @@ const meMock = vi.mocked(getMe)
 const readyMock = vi.mocked(getAssistantStatus)
 const creditMock = vi.mocked(getTrialAICredit)
 const WITH_REPORTS = { app_url: 'http://localhost', docs_url: '', docs_host: false, developer_url: '', developer_host: false, issues: true } as AppConfig
-const NO_CREDIT = { offered: false, on: false, limit_cents: 0, spent_cents: 0 }
+const NO_CREDIT = { offered: false, assistant: { offered: false, limit_cents: 0, on: false, spent_cents: 0 }, translation: { offered: false, limit_cents: 0, on: false, spent_cents: 0 } }
 
 const CLIENT_ME = { id: 1, email: 'a@example.com', name: 'A', needs_org_selection: false, role: 'owner' }
 const VENDOR_ME = { ...CLIENT_ME, tenant_kind: 'vendor' as const, vendor_ai_access: { mcp: true, assistant: true, edits: true } }
@@ -426,7 +426,7 @@ describe('ChatPanel', () => {
   it('says the trial AI credit is used up as soon as it opens', async () => {
     modelsMock.mockResolvedValue([])
     readyMock.mockResolvedValue(assistantStatus(false))
-    creditMock.mockResolvedValue({ offered: true, on: true, limit_cents: 1000, spent_cents: 1000 })
+    creditMock.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: true, spent_cents: 1000 }, translation: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 } })
     renderPanel()
     openPanel()
     expect(await screen.findByText('The trial AI credit is used up.')).toBeInTheDocument()
@@ -435,7 +435,7 @@ describe('ChatPanel', () => {
 
   it('offers the trial AI credit while it is offered and off', async () => {
     readyMock.mockResolvedValue(assistantStatus(false))
-    creditMock.mockResolvedValue({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+    creditMock.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 } })
     renderPanel()
     openPanel()
     expect(await screen.findByText('Turn on the US$10 trial AI credit, or add your own key.')).toBeInTheDocument()
@@ -445,7 +445,7 @@ describe('ChatPanel', () => {
   it('tells a member who cannot turn the trial AI credit on to ask an owner or admin, with no link', async () => {
     meMock.mockResolvedValue({ ...CLIENT_ME, role: 'linguist' })
     readyMock.mockResolvedValue(assistantStatus(false))
-    creditMock.mockResolvedValue({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+    creditMock.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 } })
     renderPanel()
     openPanel()
     expect(await screen.findByText('Ask an owner or admin to turn on the trial AI credit or add a key.')).toBeInTheDocument()
@@ -455,7 +455,7 @@ describe('ChatPanel', () => {
   it('says the trial AI credit has ended as soon as it opens', async () => {
     modelsMock.mockResolvedValue([])
     readyMock.mockResolvedValue(assistantStatus(false))
-    creditMock.mockResolvedValue({ offered: false, on: true, limit_cents: 1000, spent_cents: 200 })
+    creditMock.mockResolvedValue({ offered: false, assistant: { offered: false, limit_cents: 1000, on: true, spent_cents: 200 }, translation: { offered: false, limit_cents: 1000, on: true, spent_cents: 0 } })
     renderPanel()
     openPanel()
     expect(await screen.findByText('The trial AI credit has ended.')).toBeInTheDocument()
@@ -477,6 +477,21 @@ describe('ChatPanel', () => {
     await waitFor(() => expect(within(screen.getByTestId('chat-launcher')).getByTestId('assistant-stars')).toBeInTheDocument())
     act(() => openChatWithPrompt('What needs my attention today?'))
     await waitFor(() => expect(screen.getByTestId('chat-input')).not.toBeDisabled())
+  })
+
+  it.each([
+    ['that asks for a change', { allowWrites: true }, true],
+    ['that only asks', undefined, undefined],
+  ])('a prompt card %s sends nothing by itself, and its message carries whether writing is allowed', async (_, options, allowed) => {
+    sendMock.mockResolvedValue(undefined)
+    renderPanel()
+    act(() => openChatWithPrompt('Create a translation project for me.', options))
+    await waitFor(() => expect(screen.getByTestId('chat-input')).toHaveValue('Create a translation project for me.'))
+    expect(screen.getByTestId('chat-mode-picker')).toHaveTextContent(allowed ? 'Allow write' : 'Read-only')
+    expect(sendMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
+    expect(sendMock.mock.calls[0][0].allow_writes).toBe(allowed)
   })
 
   it('tells a member who cannot add a key to ask an owner or admin, with no link', async () => {
@@ -547,7 +562,7 @@ describe('ChatPanel', () => {
   describe('what the bar at the top reads, after a turn', () => {
     it('asks whether the credit is on also when the organization has a key of its own', async () => {
       answer()
-      creditMock.mockResolvedValue({ offered: true, on: true, limit_cents: 1000, spent_cents: 990 })
+      creditMock.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: true, spent_cents: 990 }, translation: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 } })
       renderPanel()
       openPanel()
       await waitFor(() => expect(creditMock).toHaveBeenCalledTimes(1))
@@ -558,9 +573,9 @@ describe('ChatPanel', () => {
     })
 
     const renderWithCredit = (on: boolean) => {
-      creditMock.mockResolvedValue({ offered: true, on, limit_cents: 1000, spent_cents: 990 })
+      creditMock.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on, spent_cents: 990 }, translation: { offered: true, limit_cents: 1000, on: on, spent_cents: 0 } })
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      qc.setQueryData(queryKeys.trialAICredit, { offered: true, on, limit_cents: 1000, spent_cents: 990 })
+      qc.setQueryData(queryKeys.trialAICredit, { offered: true, assistant: { offered: true, limit_cents: 1000, on, spent_cents: 990 }, translation: { offered: true, limit_cents: 1000, on: on, spent_cents: 0 } })
       qc.setQueryData(queryKeys.chat.ready, assistantStatus(true))
       render(
         <QueryClientProvider client={qc}>

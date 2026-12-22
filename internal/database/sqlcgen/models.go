@@ -76,6 +76,8 @@ const (
 	FileFormatMdx          FileFormat = "mdx"
 	FileFormatIdml         FileFormat = "idml"
 	FileFormatSvg          FileFormat = "svg"
+	FileFormatFlare        FileFormat = "flare"
+	FileFormatRegex        FileFormat = "regex"
 )
 
 func (e *FileFormat) Scan(src interface{}) error {
@@ -675,21 +677,22 @@ type AppStoreAccessHistory struct {
 }
 
 type AppStoreConnection struct {
-	ID              bool               `json:"id"`
-	InstanceID      string             `json:"instance_id"`
-	SecretEncrypted string             `json:"-"`
-	Plan            string             `json:"plan"`
-	InstanceKey     string             `json:"-"`
-	KeyExpiresAt    pgtype.Timestamptz `json:"key_expires_at"`
-	Company         string             `json:"company"`
-	AdminEmail      string             `json:"admin_email"`
-	ConnectedBy     *int64             `json:"connected_by"`
-	ConnectedAt     pgtype.Timestamptz `json:"connected_at"`
-	LastReportAt    pgtype.Timestamptz `json:"last_report_at"`
-	LastError       *string            `json:"last_error"`
-	Limits          []byte             `json:"limits"`
-	Shared          bool               `json:"shared"`
-	Papers          []byte             `json:"papers"`
+	ID                bool               `json:"id"`
+	InstanceID        string             `json:"instance_id"`
+	SecretEncrypted   string             `json:"-"`
+	Plan              string             `json:"plan"`
+	InstanceKey       string             `json:"-"`
+	KeyExpiresAt      pgtype.Timestamptz `json:"key_expires_at"`
+	Company           string             `json:"company"`
+	AdminEmail        string             `json:"admin_email"`
+	ConnectedBy       *int64             `json:"connected_by"`
+	ConnectedAt       pgtype.Timestamptz `json:"connected_at"`
+	LastReportAt      pgtype.Timestamptz `json:"last_report_at"`
+	LastError         *string            `json:"last_error"`
+	Limits            []byte             `json:"limits"`
+	Shared            bool               `json:"shared"`
+	Papers            []byte             `json:"papers"`
+	StoreTermsVersion *string            `json:"store_terms_version"`
 }
 
 type AppStoreUsageDaily struct {
@@ -727,35 +730,39 @@ type AssigneeStepLimit struct {
 }
 
 type AttachBatch struct {
-	ID           int64              `json:"id"`
-	TenantID     int64              `json:"tenant_id"`
-	ProjectID    int64              `json:"project_id"`
-	UserID       int64              `json:"user_id"`
-	Role         string             `json:"role"`
-	Impersonated bool               `json:"impersonated"`
-	RunAnalysis  bool               `json:"run_analysis"`
-	Status       string             `json:"status"`
-	Error        string             `json:"error"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-	FinishedAt   pgtype.Timestamptz `json:"finished_at"`
+	ID                   int64              `json:"id"`
+	TenantID             int64              `json:"tenant_id"`
+	ProjectID            int64              `json:"project_id"`
+	UserID               int64              `json:"user_id"`
+	Role                 string             `json:"role"`
+	Impersonated         bool               `json:"impersonated"`
+	RunAnalysis          bool               `json:"run_analysis"`
+	Status               string             `json:"status"`
+	Error                string             `json:"error"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	FinishedAt           pgtype.Timestamptz `json:"finished_at"`
+	FlarePackageID       *int64             `json:"flare_package_id"`
+	AcceptTrackedChanges bool               `json:"accept_tracked_changes"`
 }
 
 type AttachBatchFile struct {
-	ID         int64       `json:"id"`
-	BatchID    int64       `json:"batch_id"`
-	TenantID   int64       `json:"tenant_id"`
-	Position   int32       `json:"position"`
-	UploadID   pgtype.UUID `json:"upload_id"`
-	Filename   string      `json:"filename"`
-	SizeBytes  int64       `json:"size_bytes"`
-	XlsxLayout []byte      `json:"xlsx_layout"`
-	Status     string      `json:"status"`
-	Attempts   int32       `json:"attempts"`
-	FileID     *int64      `json:"file_id"`
-	Warnings   []string    `json:"warnings"`
-	Error      string      `json:"error"`
-	XmlLimit   []byte      `json:"xml_limit"`
+	ID              int64       `json:"id"`
+	BatchID         int64       `json:"batch_id"`
+	TenantID        int64       `json:"tenant_id"`
+	Position        int32       `json:"position"`
+	UploadID        pgtype.UUID `json:"upload_id"`
+	Filename        string      `json:"filename"`
+	SizeBytes       int64       `json:"size_bytes"`
+	XlsxLayout      []byte      `json:"xlsx_layout"`
+	Status          string      `json:"status"`
+	Attempts        int32       `json:"attempts"`
+	FileID          *int64      `json:"file_id"`
+	Warnings        []string    `json:"warnings"`
+	Error           string      `json:"error"`
+	XmlLimit        []byte      `json:"xml_limit"`
+	PackageFileID   *int64      `json:"package_file_id"`
+	FilterProfileID *int64      `json:"filter_profile_id"`
 }
 
 type ChatConversation struct {
@@ -962,6 +969,7 @@ type Extension struct {
 	DeveloperKey      *string            `json:"developer_key"`
 	StoreSigned       bool               `json:"store_signed"`
 	StoreSignedSha256 *string            `json:"store_signed_sha256"`
+	Description       string             `json:"description"`
 }
 
 type ExtensionPolicy struct {
@@ -1054,9 +1062,41 @@ type FilterProfileDefault struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
+type FilterProfileExtension struct {
+	TenantID        int64  `json:"tenant_id"`
+	Extension       string `json:"extension"`
+	FilterProfileID int64  `json:"filter_profile_id"`
+}
+
 type FirstRunSetupDone struct {
 	ID     bool               `json:"id"`
 	DoneAt pgtype.Timestamptz `json:"done_at"`
+}
+
+type FlarePackage struct {
+	ID          int64              `json:"id"`
+	TenantID    int64              `json:"tenant_id"`
+	ProjectID   int64              `json:"project_id"`
+	CreatedBy   *int64             `json:"created_by"`
+	Name        string             `json:"name"`
+	StoragePath string             `json:"storage_path"`
+	SizeBytes   int64              `json:"size_bytes"`
+	ProjectFile string             `json:"project_file"`
+	Language    string             `json:"language"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ImportedAt  pgtype.Timestamptz `json:"imported_at"`
+	DeletedAt   pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type FlarePackageFile struct {
+	ID             int64  `json:"id"`
+	PackageID      int64  `json:"package_id"`
+	TenantID       int64  `json:"tenant_id"`
+	Path           string `json:"path"`
+	Name           string `json:"name"`
+	SizeBytes      int64  `json:"size_bytes"`
+	TrackedChanges bool   `json:"tracked_changes"`
+	FileID         *int64 `json:"file_id"`
 }
 
 type GetStartedMember struct {
@@ -1071,6 +1111,12 @@ type GetStartedOrg struct {
 	AiSkippedAt           pgtype.Timestamptz `json:"ai_skipped_at"`
 	StoreSkippedAt        pgtype.Timestamptz `json:"store_skipped_at"`
 	IntegrationsSkippedAt pgtype.Timestamptz `json:"integrations_skipped_at"`
+	InviteSkippedAt       pgtype.Timestamptz `json:"invite_skipped_at"`
+	AiTemplateID          *int64             `json:"ai_template_id"`
+	AiMtEngineID          *int64             `json:"ai_mt_engine_id"`
+	AiReviewEngineID      *int64             `json:"ai_review_engine_id"`
+	TranslationSkippedAt  pgtype.Timestamptz `json:"translation_skipped_at"`
+	ProjectSkippedAt      pgtype.Timestamptz `json:"project_skipped_at"`
 }
 
 type HostedPapersAcceptance struct {
@@ -1298,6 +1344,7 @@ type McpToolCall struct {
 	DurationMs     int32              `json:"duration_ms"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	VendorTenantID *int64             `json:"vendor_tenant_id"`
+	FeatureUse     bool               `json:"feature_use"`
 }
 
 type Membership struct {
@@ -1423,6 +1470,14 @@ type OauthToken struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt       pgtype.Timestamptz `json:"last_used_at"`
 	GrantedAt        pgtype.Timestamptz `json:"granted_at"`
+}
+
+type OrgJoinRequest struct {
+	ID          int64              `json:"id"`
+	TenantID    int64              `json:"tenant_id"`
+	UserID      int64              `json:"user_id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+	DismissedAt pgtype.Timestamptz `json:"dismissed_at"`
 }
 
 type OrgNotificationRule struct {
@@ -1684,6 +1739,7 @@ type ServerExtension struct {
 	Icon          []byte             `json:"icon"`
 	InstalledAt   pgtype.Timestamptz `json:"installed_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	Description   string             `json:"description"`
 }
 
 type SettingsProfile struct {
@@ -1737,24 +1793,28 @@ type SettingsTmAssignment struct {
 }
 
 type SharedOrgAccess struct {
-	TenantID            int64              `json:"tenant_id"`
-	Plan                string             `json:"plan"`
-	Limits              []byte             `json:"limits"`
-	State               string             `json:"state"`
-	Reason              string             `json:"reason"`
-	Since               pgtype.Timestamptz `json:"since"`
-	LicenseEndsAt       pgtype.Timestamptz `json:"license_ends_at"`
-	AccessEndsAt        pgtype.Timestamptz `json:"access_ends_at"`
-	DeleteAt            pgtype.Timestamptz `json:"delete_at"`
-	TrialNotice         string             `json:"trial_notice"`
-	LicenseNotice       string             `json:"license_notice"`
-	DeleteWarnedAt      pgtype.Timestamptz `json:"delete_warned_at"`
-	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
-	AiCreditCents       int64              `json:"ai_credit_cents"`
-	AiCreditOn          bool               `json:"ai_credit_on"`
-	AiCreditOnBy        *int64             `json:"ai_credit_on_by"`
-	AiCreditOnAt        pgtype.Timestamptz `json:"ai_credit_on_at"`
-	AiCreditSpentMicros int64              `json:"ai_credit_spent_micros"`
+	TenantID                       int64              `json:"tenant_id"`
+	Plan                           string             `json:"plan"`
+	Limits                         []byte             `json:"limits"`
+	State                          string             `json:"state"`
+	Reason                         string             `json:"reason"`
+	Since                          pgtype.Timestamptz `json:"since"`
+	LicenseEndsAt                  pgtype.Timestamptz `json:"license_ends_at"`
+	AccessEndsAt                   pgtype.Timestamptz `json:"access_ends_at"`
+	DeleteAt                       pgtype.Timestamptz `json:"delete_at"`
+	TrialNotice                    string             `json:"trial_notice"`
+	LicenseNotice                  string             `json:"license_notice"`
+	DeleteWarnedAt                 pgtype.Timestamptz `json:"delete_warned_at"`
+	UpdatedAt                      pgtype.Timestamptz `json:"updated_at"`
+	AiCreditCents                  int64              `json:"ai_credit_cents"`
+	AiCreditOn                     bool               `json:"ai_credit_on"`
+	AiCreditOnBy                   *int64             `json:"ai_credit_on_by"`
+	AiCreditOnAt                   pgtype.Timestamptz `json:"ai_credit_on_at"`
+	AiCreditSpentMicros            int64              `json:"ai_credit_spent_micros"`
+	AiCreditTranslation            bool               `json:"ai_credit_translation"`
+	AiCreditTranslationCents       *int64             `json:"ai_credit_translation_cents"`
+	AiCreditTranslationOn          bool               `json:"ai_credit_translation_on"`
+	AiCreditTranslationSpentMicros int64              `json:"ai_credit_translation_spent_micros"`
 }
 
 type SharedOrgTerm struct {
@@ -1777,6 +1837,24 @@ type SignInRule struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type SignupCode struct {
+	ID             int64              `json:"id"`
+	Email          string             `json:"email"`
+	CodeHash       string             `json:"code_hash"`
+	RequestHash    string             `json:"request_hash"`
+	PasswordHash   string             `json:"password_hash"`
+	Name           string             `json:"name"`
+	FailedAttempts int32              `json:"failed_attempts"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type SignupCodeFailure struct {
+	ID        int64              `json:"id"`
+	Domain    string             `json:"domain"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type SpellcheckDictionary struct {
@@ -1807,7 +1885,7 @@ type StepDefinition struct {
 type StoreTermsAcceptance struct {
 	TenantID     int64              `json:"tenant_id"`
 	UserID       *int64             `json:"user_id"`
-	TermsVersion string             `json:"terms_version"`
+	TermsVersion *string            `json:"terms_version"`
 	AcceptedAt   pgtype.Timestamptz `json:"accepted_at"`
 }
 
@@ -1948,6 +2026,11 @@ type Tenant struct {
 type TenantDeletePerson struct {
 	TenantID int64 `json:"tenant_id"`
 	UserID   int64 `json:"user_id"`
+}
+
+type TenantStorage struct {
+	TenantID     int64 `json:"tenant_id"`
+	StorageBytes int64 `json:"storage_bytes"`
 }
 
 type Term struct {

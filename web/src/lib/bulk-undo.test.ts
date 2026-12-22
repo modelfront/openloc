@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockBatch = vi.fn()
 vi.mock('../api/spellcheck', () => ({
   batchDraftTranslations: (...args: unknown[]) => mockBatch(...args),
 }))
 
-import { ApiError } from '../api/request'
+import { ApiError, request } from '../api/request'
 import { undoChanges, undoSummary, undoComplete, changedCount, type ChangedSegment, type FileChanges } from './bulk-undo'
 import { SEGMENT_BULK_MAX } from './segment-bulk'
 
@@ -115,5 +115,32 @@ describe('changedCount', () => {
   it('counts the segments of every file', () => {
     expect(changedCount([file(5, 11, [seg(1), seg(2)]), file(6, 12, [seg(3)])])).toBe(3)
     expect(changedCount([])).toBe(0)
+  })
+})
+
+describe('one undo over several files', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** Each save goes through the real request(), which answers `status(n)` to the nth one. */
+  function sendThroughFetch(status: (n: number) => number = () => 200) {
+    const headers: (string | undefined)[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      headers.push((init?.headers as Record<string, string>)['X-Feature-Use'])
+      return new Response(JSON.stringify({}), { status: status(headers.length) })
+    }))
+    mockBatch.mockImplementation((fileId: number) => request(`/files/${fileId}/translations/batch-draft`, { method: 'PUT' }).then(() => ok()))
+    return headers
+  }
+
+  it('is one action: every request after the first carries the continued mark', async () => {
+    const headers = sendThroughFetch()
+    await undoChanges([file(1, 11, [seg(1)]), file(2, 22, [seg(2)]), file(3, 33, [seg(3)])])
+    expect(headers).toEqual([undefined, 'continued', 'continued'])
+  })
+
+  it('a first file that fails does not use up the count', async () => {
+    const headers = sendThroughFetch(n => (n === 1 ? 500 : 200))
+    await undoChanges([file(1, 11, [seg(1)]), file(2, 22, [seg(2)]), file(3, 33, [seg(3)])])
+    expect(headers).toEqual([undefined, undefined, 'continued'])
   })
 })

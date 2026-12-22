@@ -113,6 +113,7 @@ func (h *Handler) HandleAssignProjectTasks(w http.ResponseWriter, r *http.Reques
 	if httputil.ServiceError(w, err, "assign", "tasks") {
 		return
 	}
+	to.CountUse(r.Context())
 	resp := to.Response()
 	resp["changed"] = n
 	httputil.Data(w, resp)

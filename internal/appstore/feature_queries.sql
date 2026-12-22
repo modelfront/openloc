@@ -1,8 +1,8 @@
 -- name: ListReportFeatureUses :many
--- Internal: the Store report while the server counts feature use — the
--- successful calls of each organization to each feature on @day, and its
--- successful MCP tool calls in [day_start, day_end) as @mcp_feature. Counts
--- only.
+-- Internal: the Store report while the server counts feature use — how
+-- often each organization used each feature on @day, and its
+-- successful MCP tool calls that are a use (feature_use) in
+-- [day_start, day_end) as @mcp_feature. Counts only.
 SELECT f.tenant_id, f.feature, f.uses
 FROM feature_use_daily f
 WHERE f.day = @day::date
@@ -12,7 +12,7 @@ FROM tenants tn
 CROSS JOIN LATERAL (
     SELECT count(*)::bigint AS uses
     FROM mcp_tool_calls m
-    WHERE m.tenant_id = tn.id AND m.outcome = 'ok'
+    WHERE m.tenant_id = tn.id AND m.outcome = 'ok' AND m.feature_use
       AND m.created_at >= @day_start::timestamptz AND m.created_at < @day_end::timestamptz
 ) c
 WHERE tn.kind = 'customer' AND c.uses > 0;

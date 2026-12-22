@@ -74,7 +74,7 @@ func newAIUsageEnv(t *testing.T, engines *testutil.FakeEngines) *aiUsageEnv {
 
 	svc := pipeline.NewService(q, pipeline.NewPgxTxRunner(pool), nil).SetMTIntegrations(mttest.Integrations{})
 	limits := aiusage.NewLimiter(q, nil)
-	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(pool, engines), limits); err != nil {
+	if _, err := svc.ConfigureAI(testutil.TestAISecretsKey, engines, testutil.TestAICatalogWith(pool, engines), limits, nil); err != nil {
 		t.Fatalf("ConfigureAI: %v", err)
 	}
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)

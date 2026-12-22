@@ -19,9 +19,9 @@ export const integrationPath = (id: string) => `/integrations/${encodeURICompone
  * out of reach, and for a zip the Store never saw), and the newest version's
  * for one not added.
  */
-export function IntegrationMark({ row }: { row: Pick<IntegrationRow, 'id' | 'name' | 'builtIn' | 'provider' | 'extId'> }) {
-  if (row.builtIn || row.provider) return <ProviderIcon provider={row.provider ?? row.id} className="size-9 rounded-lg text-sm" />
-  if (row.extId) return <ExtensionMark id={row.id} name={row.name} src={integrationIconURL(row.extId)} retrySrc={integrationIconURL(row.extId, true)} />
+export function IntegrationMark({ row }: { row: Pick<IntegrationRow, 'id' | 'name' | 'builtIn' | 'provider' | 'extId' | 'updatedAt'> }) {
+  if (row.builtIn || row.provider) return <ProviderIcon provider={row.provider ?? row.id} version={row.updatedAt} className="size-9 rounded-lg text-sm" />
+  if (row.extId) return <ExtensionMark id={row.id} name={row.name} src={integrationIconURL(row.extId, false, row.updatedAt)} retrySrc={integrationIconURL(row.extId, true, row.updatedAt)} />
   return <ExtensionMark id={row.id} name={row.name} src={integrationIconURL(row.id)} />
 }
 
@@ -87,7 +87,6 @@ export function IntegrationList({ rows, canWrite = false, instances }: {
       {/* Outside the rows: a click inside the dialog must not open a row. */}
       <RemoveIntegrationDialog row={removing} instances={removing ? instances?.get(removing.id) ?? 0 : 0}
         onClose={() => setRemoving(null)} />
-      {add.termsDialog}
     </>
   )
 }

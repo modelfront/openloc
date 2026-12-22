@@ -27,6 +27,8 @@ func TestIntegrationTranslation_LinguistLanguageScope(t *testing.T) {
 	trDE := testutil.SeedTranslation(t, q, seg.ID, "de", db.TranslationStatusNeedsReview)
 	trFR := testutil.SeedTranslation(t, q, seg.ID, "fr", db.TranslationStatusNeedsReview)
 	trFRLocked := testutil.SeedTranslation(t, q, seg2.ID, "fr", db.TranslationStatusNeedsReview)
+	seg3 := testutil.SeedSegment(t, q, file.ID, "approved source", 3)
+	trFRApproved := testutil.SeedTranslation(t, q, seg3.ID, "fr", db.TranslationStatusApproved)
 	jobDE := testutil.SeedJob(t, q, file.ID, "de")
 	jobFR := testutil.SeedJob(t, q, file.ID, "fr")
 
@@ -71,6 +73,7 @@ func TestIntegrationTranslation_LinguistLanguageScope(t *testing.T) {
 		{"draft", http.MethodPut, fr + "/draft", write},
 		{"clear", http.MethodPost, fr + "/clear", nil},
 		{"unlock", http.MethodPost, fmt.Sprintf("%s/translations/%d/unlock", files, trFRLocked.ID), nil},
+		{"unconfirm", http.MethodPost, fmt.Sprintf("%s/translations/%d/unconfirm", files, trFRApproved.ID), nil},
 		{"propagate", http.MethodPost, files + "/propagate", map[string]any{
 			"source_text": "same source", "target_language": "fr", "human_text": "should not land",
 		}},
@@ -111,6 +114,13 @@ func TestIntegrationTranslation_LinguistLanguageScope(t *testing.T) {
 	}
 	if after.Status != db.TranslationStatusNeedsReview {
 		t.Errorf("FR status = %s, want needs_review", after.Status)
+	}
+	approved, err := q.GetTranslation(testutil.Ctx(), trFRApproved.ID)
+	if err != nil {
+		t.Fatalf("reload approved: %v", err)
+	}
+	if approved.Status != db.TranslationStatusApproved {
+		t.Errorf("approved FR status = %s, want approved: the DE linguist unconfirmed it", approved.Status)
 	}
 	locked, err := q.GetTranslation(testutil.Ctx(), trFRLocked.ID)
 	if err != nil {

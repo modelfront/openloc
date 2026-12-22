@@ -196,6 +196,8 @@ func reference(e Event) (refType string, refID int64) {
 		return "vendor_org", e.VendorOrgID
 	case e.KeyTokenID > 0:
 		return "ai_key", e.KeyTokenID
+	case e.JoinRequestID > 0:
+		return "join_request", e.JoinRequestID
 	case e.JobID == 0 && e.ProjectID > 0:
 		return "project", e.ProjectID
 	}

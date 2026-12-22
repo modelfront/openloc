@@ -63,6 +63,12 @@ func (c *Client) Disconnect(ctx context.Context, req storeapi.DisconnectRequest)
 	return c.post(ctx, c.http, storeapi.PathDisconnect, req, nil)
 }
 
+// OrganizationsDeleted tells the store which organizations it has a record
+// of are deleted on this server.
+func (c *Client) OrganizationsDeleted(ctx context.Context, req storeapi.OrganizationsDeletedRequest) error {
+	return c.post(ctx, c.http, storeapi.PathOrganizationsDeleted, req, nil)
+}
+
 // Signup asks for the trial of an organization that signs up on a server we
 // host and share.
 func (c *Client) Signup(ctx context.Context, req storeapi.SignupRequest) (storeapi.OrganizationAccess, error) {

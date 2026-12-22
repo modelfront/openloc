@@ -29,11 +29,11 @@
 //   - Drop the task_reopened branch from onAfter → "an apply that reopened
 //     the task" fails; drop the isTaskLockedError branch from onFail → the
 //     task-lock test fails (the job steps are not reloaded).
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useJobPipelineActions } from './useJobPipelineActions'
-import { ApiError } from '../api/request'
+import { ApiError, request } from '../api/request'
 import { queryKeys } from '../lib/query-keys'
 
 const mockApplyTM = vi.fn()
@@ -145,6 +145,23 @@ describe('useJobPipelineActions', () => {
     expect(mockApplyTM).toHaveBeenNthCalledWith(2, 7, [501])
     expect(toastInfo).toHaveBeenCalledWith('Nothing in the selection to TM-match')
     expect(toastSuccess).not.toHaveBeenCalled()
+  })
+
+  describe('a selection in chunks is one action', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('a chunk with nothing to translate leaves the count to the next one', async () => {
+      const headers: (string | undefined)[] = []
+      vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+        headers.push((init?.headers as Record<string, string>)['X-Feature-Use'])
+        return new Response(JSON.stringify(headers.length === 1 ? { skip_reason: 'no_segments' } : {}), { status: 200 })
+      }))
+      mockApplyTM.mockImplementation((jobId: number) => request(`/jobs/${jobId}/tm-apply`, { method: 'POST' }))
+      const { result } = setup()
+      result.current.applyTM.mutate(Array.from({ length: 1001 }, (_, i) => i + 1))
+      await waitFor(() => expect(result.current.applyTM.isSuccess).toBe(true))
+      expect(headers).toEqual([undefined, undefined, 'continued'])
+    })
   })
 
   it('says how many segments the run skipped because someone else has them open', async () => {

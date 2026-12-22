@@ -80,7 +80,7 @@ func TestPasswordReset_RevokesTheUsersConnectedApps(t *testing.T) {
 		t.Fatal("no reset link in the email")
 	}
 	if status, body := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{
-		"token": match[1], "password": "new-password-9",
+		"token": match[1], "password": "New-password-9",
 	}); status != http.StatusOK {
 		t.Fatalf("reset: %d (%v)", status, body)
 	}

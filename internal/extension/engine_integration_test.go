@@ -71,7 +71,7 @@ func TestIntegrationEngine_CallsTheProvidersIntegration(t *testing.T) {
 	acme := testutil.SeedTenant(t, q, "Acme")
 	beta := testutil.SeedTenant(t, q, "Beta")
 	// Acme's own install comes first: an upload may not take a pre-installed id.
-	if _, err := svc.Install(ctx, acme.ID, nil, exttest.AIZip(t, nil)); err != nil {
+	if _, err := svc.Install(ctx, acme.ID, nil, exttest.AIZip(t, nil), extension.Details{}); err != nil {
 		t.Fatal(err)
 	}
 	zip := exttest.SignedZipOf(t, exttest.AIManifest(t), exttest.AIWasm(t), "1.0.0", storeDev, storeKey,

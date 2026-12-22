@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"openloc/internal/filterprofile"
 	"openloc/internal/testutil"
 	"openloc/internal/testutil/apptest"
 )
@@ -343,5 +344,48 @@ func TestIntegrationCMSSyncSkipsItemsWithoutText(t *testing.T) {
 	}
 	if len(run.Skipped) != 1 || run.Skipped[0].Path != "en/empty.json" {
 		t.Errorf("skipped = %+v, want en/empty.json", run.Skipped)
+	}
+}
+
+// A sync reads an item by its organization's extra file endings: an .arb
+// with no configuration that names its ending is skipped as unsupported, and
+// once a JSON configuration names it, the item is taken in as JSON at its
+// next change. Another organization's configuration never counts.
+func TestIntegrationCMSSyncReadsExtraFileEndings(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	f := newFixture(t, pool, q, "endings")
+	c := f.create(t, "App")
+	other := testutil.SeedTenant(t, q, "endings-other")
+	svc := filterprofile.NewService(q, pool)
+	arb := &[]string{".arb"}
+	if _, err := svc.Create(ctx, other.ID, 0, filterprofile.Input{Name: "Their ARB", Format: "json_i18n", Options: &filterprofile.Options{}, Extensions: arb}); err != nil {
+		t.Fatal(err)
+	}
+	item := func(version string) fakeItem {
+		return fakeItem{path: "l10n/app_en.arb", version: version, filename: "app_en.arb", content: []byte(`{"title": "Welcome"}`)}
+	}
+
+	f.cms.set("a", item("v1"))
+	run := f.syncNow(t, c.ID)
+	if run.ProjectID != nil || len(run.Skipped) != 1 || run.Skipped[0].Reason != "This file format is not supported" {
+		t.Fatalf("a sync without the ending = %+v, want the item skipped as unsupported", run)
+	}
+
+	if _, err := svc.Create(ctx, f.tenantID, 0, filterprofile.Input{Name: "ARB", Format: "json_i18n", Options: &filterprofile.Options{}, Extensions: arb}); err != nil {
+		t.Fatal(err)
+	}
+	f.cms.set("a", item("v2"))
+	run = f.syncNow(t, c.ID)
+	if run.Status != "succeeded" || run.ProjectID == nil || len(run.Skipped) != 0 {
+		t.Fatalf("a sync with the ending = %+v, want a project and nothing skipped", run)
+	}
+	var format string
+	if err := pool.QueryRow(ctx, `SELECT format::text FROM files WHERE project_id = $1`, *run.ProjectID).Scan(&format); err != nil {
+		t.Fatal(err)
+	}
+	if format != "json_i18n" {
+		t.Errorf("the .arb item is %s, want json_i18n", format)
 	}
 }

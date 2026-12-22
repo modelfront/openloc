@@ -6,11 +6,11 @@ package llmdebug
 // Two design points that are not obvious:
 //
 //   - **The cursor is entry time, not a sequence.** Ring.Seq is assigned
-//     per-process, and prod runs replicas=2 with no sticky sessions: consecutive
-//     polls land on different pods, so a pod-local counter would produce
-//     duplicates and gaps. Entry.Time in microseconds is derived from content,
-//     so every pod computes the same cursor for the same entry. Seq is
-//     overwritten with it on load.
+//     per-process, and prod runs several replicas with no sticky sessions:
+//     consecutive polls land on different pods, so a pod-local counter would
+//     produce duplicates and gaps. Entry.Time in microseconds is derived from
+//     content, so every pod computes the same cursor for the same entry. Seq
+//     is overwritten with it on load.
 //
 //   - **Objects are immutable, so parsing is cached by key.** A read lists the
 //     folder (cheap) and downloads only keys it has not seen, several at a

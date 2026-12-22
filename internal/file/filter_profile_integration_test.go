@@ -280,3 +280,47 @@ func TestIntegrationFilterProfileExportKeepsHTMLOptions(t *testing.T) {
 		t.Errorf("export changed the meta description the profile left out:\n%s", out)
 	}
 }
+
+// An XML profile's attributes become segments, and the export writes each
+// translation back into its attribute; without the profile the same file has
+// only its element text.
+func TestIntegrationFilterProfileXMLAttributes(t *testing.T) {
+	f := newSnapshotFixture(t, "FilterXMLAttributes")
+	ctx := testutil.Ctx()
+	project := testutil.SeedProject(t, f.q, f.tenant.ID, "Contents", "en", []string{"fr"})
+	doc := `<?xml version="1.0" encoding="utf-8"?><toc><entry title="Getting started" link="/start.htm"><entry title="Install"/></entry><p>See the <img alt="Settings icon" src="gear.png"/> menu.</p></toc>`
+
+	plain := f.uploadAs(t, project.ID, "toc.xml", "application/xml", doc)
+	if got := segmentTexts(t, f.pool, plain); !strings.Contains(got, "See the") || strings.Contains(got, "Getting started") || strings.Contains(got, "Settings icon") {
+		t.Errorf("Default segments = %q, want the paragraph and no attribute text", got)
+	}
+
+	titles, err := filterprofile.NewService(f.q, f.pool).Create(ctx, f.tenant.ID, 0, filterprofile.Input{Name: "Titles", Format: "xml", Options: &filterprofile.Options{
+		XML: &parser.XMLOptions{InlineElements: []string{"img"}, Attributes: map[string][]string{"entry": {"title"}, "*": {"alt"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filterprofile.SetChoices(ctx, f.q, f.tenant.ID, project.SettingsProfileID, map[string]*int64{"xml": &titles.ID}); err != nil {
+		t.Fatal(err)
+	}
+	fileID := f.uploadAs(t, project.ID, "toc.xml", "application/xml", doc)
+	got := segmentTexts(t, f.pool, fileID)
+	for _, want := range []string{"Getting started", "Install", "Settings icon"} {
+		if !strings.Contains("|"+got+"|", "|"+want+"|") {
+			t.Errorf("segments = %q, want %q as a segment of its own", got, want)
+		}
+	}
+	if strings.Contains(got, "/start.htm") || strings.Contains(got, "gear.png") {
+		t.Errorf("segments = %q, want no link or file name", got)
+	}
+
+	// The image is a tag inside the translated paragraph: its attribute is
+	// written into the tag the paragraph's translation carries.
+	out := f.exportRich(t, fileID)
+	for _, want := range []string{`title="FR:Getting started" link="/start.htm"`, `<entry title="FR:Install"/>`, `<p>FR:See the <img alt="FR:Settings icon" src="gear.png"/> menu.</p>`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("export lacks %s:\n%s", want, out)
+		}
+	}
+}

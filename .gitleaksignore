@@ -4,6 +4,6 @@
 # The signature contract golden file: a throwaway test key's public key and
 # a signed statement, no secret.
 pkg/extsign/testdata/contract.json:generic-api-key:5
-pkg/extsign/testdata/contract.json:generic-api-key:12
-pkg/extsign/testdata/contract.json:generic-api-key:26
-pkg/extsign/testdata/contract.json:generic-api-key:47
+pkg/extsign/testdata/contract.json:generic-api-key:13
+pkg/extsign/testdata/contract.json:generic-api-key:28
+pkg/extsign/testdata/contract.json:generic-api-key:49

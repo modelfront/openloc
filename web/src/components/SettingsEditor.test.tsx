@@ -289,21 +289,36 @@ describe('SettingsEditor', () => {
     expect(within(projectCard).getByTestId('settings-auto-complete')).toBeInTheDocument()
   })
 
-  // One filter profile picker per format; a format without a pick shows its
-  // Default, and picking the Default again goes back to null (no pick).
+  // A template has one filter profile picker per format; a format without a
+  // pick shows its Default, and picking the Default again goes back to null
+  // (no pick). A project has none: it takes the template's or the
+  // organization's, and each file gets its own pick when it is uploaded.
   describe('Filter profiles', () => {
+    const renderTemplate = (o: Partial<Parameters<typeof SettingsEditor>[0]> = {}) => renderEditor({ entity: 'template', ...o })
+
+    it("a project's settings have no per-format pickers, in edit and create mode", async () => {
+      for (const mode of ['edit', 'create'] as const) {
+        renderEditor({ mode, values: { ...baseValues, filterProfileIds: { xlsx: 202 } } })
+        const section = await screen.findByTestId('file-configurations-section')
+        expect(within(section).getByTestId('segmentation-profile-select')).toBeInTheDocument()
+        expect(screen.queryByTestId('filter-profiles-heading')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('filter-profiles-toggle')).not.toBeInTheDocument()
+        cleanup()
+      }
+    })
+
     const jsonPicker = () => screen.getByTestId('filter-profile-select-json_i18n')
     const toggle = () => screen.getByTestId('filter-profiles-toggle')
     // The rows sit behind the "File import settings" toggle, closed at first.
     const openFilters = () => userEvent.click(toggle())
 
     it('starts closed, with a summary of the formats that have a pick', async () => {
-      renderEditor()
+      renderTemplate()
       await waitFor(() => expect(toggle()).toHaveTextContent('All Default'))
       expect(toggle()).toHaveAttribute('aria-expanded', 'false')
       expect(screen.queryByTestId('filter-profile-select-json_i18n')).not.toBeInTheDocument()
       cleanup()
-      renderEditor({ values: { ...baseValues, filterProfileIds: { xlsx: 202, json_i18n: 101 } } })
+      renderTemplate({ values: { ...baseValues, filterProfileIds: { xlsx: 202, json_i18n: 101 } } })
       // The JSON pick is its Default, so only Excel counts.
       await waitFor(() => expect(toggle()).toHaveTextContent('Excel picked'))
       await openFilters()
@@ -314,7 +329,7 @@ describe('SettingsEditor', () => {
     it('a list that fails to load shows a plain heading and the error, not a toggle that opens nothing', async () => {
       const api = await import('../api')
       vi.mocked(api.listFilterProfiles).mockRejectedValueOnce(new Error('server unavailable'))
-      renderEditor()
+      renderTemplate()
       const section = await screen.findByTestId('file-configurations-section')
       await waitFor(() => expect(section).toHaveTextContent("Couldn't load the file configurations: server unavailable"))
       expect(screen.getByTestId('filter-profiles-heading')).toHaveTextContent('File import settings')
@@ -324,7 +339,7 @@ describe('SettingsEditor', () => {
     })
 
     it('names a built-in "(built-in)", as the segmentation picker does, and chips the org default', async () => {
-      renderEditor()
+      renderTemplate()
       await openFilters()
       const xlsxPicker = () => screen.getByTestId('filter-profile-select-xlsx')
       await waitFor(() => expect(xlsxPicker()).toHaveValue('201'))
@@ -334,7 +349,7 @@ describe('SettingsEditor', () => {
     })
 
     it('says under the rows that other file types need no configuration, with a link to the supported formats', async () => {
-      renderEditor()
+      renderTemplate()
       expect(screen.queryByTestId('other-file-types-note')).not.toBeInTheDocument()
       await openFilters()
       const note = screen.getByTestId('other-file-types-note')
@@ -343,17 +358,17 @@ describe('SettingsEditor', () => {
     })
 
     it('shows the Default until a profile is picked, then the pick', async () => {
-      renderEditor()
+      renderTemplate()
       await openFilters()
       await waitFor(() => expect(jsonPicker()).toHaveValue('101'))
       cleanup()
-      renderEditor({ values: { ...baseValues, filterProfileIds: { json_i18n: 102 } } })
+      renderTemplate({ values: { ...baseValues, filterProfileIds: { json_i18n: 102 } } })
       await openFilters()
       await waitFor(() => expect(jsonPicker()).toHaveValue('102'))
     })
 
     it('edit mode: a pick saves that format alone', async () => {
-      const { onUpdateScalars } = renderEditor()
+      const { onUpdateScalars } = renderTemplate()
       await openFilters()
       await waitFor(() => expect(jsonPicker()).toHaveValue('101'))
       await userEvent.selectOptions(jsonPicker(), '102')
@@ -361,7 +376,7 @@ describe('SettingsEditor', () => {
     })
 
     it('edit mode: picking the Default again sends null', async () => {
-      const { onUpdateScalars } = renderEditor({ values: { ...baseValues, filterProfileIds: { json_i18n: 102 } } })
+      const { onUpdateScalars } = renderTemplate({ values: { ...baseValues, filterProfileIds: { json_i18n: 102 } } })
       await openFilters()
       await waitFor(() => expect(jsonPicker()).toHaveValue('102'))
       await userEvent.selectOptions(jsonPicker(), '101')
@@ -370,7 +385,7 @@ describe('SettingsEditor', () => {
 
     it('create mode: a pick reaches the draft and keeps the other values', async () => {
       const onChange = vi.fn()
-      renderEditor({ mode: 'create', values: { ...baseValues, autoComplete: false, filterProfileIds: { xlsx: 202 } }, onChange, onUpdateScalars: undefined })
+      renderTemplate({ mode: 'create', values: { ...baseValues, autoComplete: false, filterProfileIds: { xlsx: 202 } }, onChange, onUpdateScalars: undefined })
       await openFilters()
       await waitFor(() => expect(jsonPicker()).toHaveValue('101'))
       await userEvent.selectOptions(jsonPicker(), '102')

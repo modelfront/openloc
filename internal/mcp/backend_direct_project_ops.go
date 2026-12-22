@@ -231,10 +231,6 @@ func (b *directBackend) UpdateProjectSettings(ctx context.Context, in UpdateProj
 		return ProjectSettingsOut{}, err
 	}
 	tenantID, _ := scope(ctx)
-	filters, err := filterChoices(ctx, b.q, in.InlineHTML, in.FilterProfileIDs)
-	if err != nil {
-		return ProjectSettingsOut{}, serviceErr(err, "update project settings")
-	}
 	bands, err := analysisBandsPatch(in.AnalysisBands, in.AnalysisBandsFollow)
 	if err != nil {
 		return ProjectSettingsOut{}, err
@@ -248,7 +244,6 @@ func (b *directBackend) UpdateProjectSettings(ctx context.Context, in UpdateProj
 		ReversePenaltyPct:     in.ReversePenaltyPct,
 		AutoComplete:          in.AutoComplete,
 		TMSaveAutoApproved:    in.TMSaveAutoApproved,
-		FilterProfileIDs:      filters,
 		LinguistTerms:         in.LinguistTerms,
 		QAProfileID:           in.QAProfileID,
 		MTRouterID:            in.MTRouterID,

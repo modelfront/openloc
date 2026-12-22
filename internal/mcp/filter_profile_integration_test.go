@@ -25,52 +25,33 @@ func TestIntegrationMCPFilterProfiles(t *testing.T) {
 		FilterProfiles []filterprofile.Choice `json:"filter_profiles"`
 	}
 
-	t.Run("project_settings", func(t *testing.T) {
+	// A project's configuration per format comes from its template or the
+	// organization: the settings tool takes none and still reports it.
+	t.Run("project_settings_refuse_a_pick", func(t *testing.T) {
 		pid := c.projectA.ID
-		var out settingsOut
-		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
-			"project_id": pid, "filter_profile_ids": map[string]any{"json_i18n": plainJSON},
-		}, &out); isErr {
-			t.Fatalf("update_project_settings: %s", text)
-		}
-		if got := testutil.FilterChoices(t, c.q, c.projectA.SettingsProfileID)["json_i18n"]; got != plainJSON {
-			t.Errorf("stored json_i18n = %d, want %d", got, plainJSON)
-		}
-		if got := testutil.ChoiceIDs(out.FilterProfiles)["json_i18n"]; got != plainJSON {
-			t.Errorf("update returned json_i18n = %d, want %d", got, plainJSON)
-		}
-		// 0 goes back to the Default.
-		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
-			"project_id": pid, "filter_profile_ids": map[string]any{"json_i18n": 0},
-		}, nil); isErr {
-			t.Fatalf("update_project_settings: %s", text)
-		}
-		if got, ok := testutil.FilterChoices(t, c.q, c.projectA.SettingsProfileID)["json_i18n"]; ok {
-			t.Errorf("json_i18n still names %d after 0", got)
-		}
-	})
-
-	t.Run("inline_html_maps_to_builtins", func(t *testing.T) {
-		pid := c.projectA.ID
-		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
-			"project_id": pid, "inline_html": false, "filter_profile_ids": map[string]any{"po": 0},
-		}, nil); isErr {
-			t.Fatalf("update_project_settings: %s", text)
-		}
-		got := testutil.FilterChoices(t, c.q, c.projectA.SettingsProfileID)
-		if got["json_i18n"] != plainJSON || got["xlsx"] != plainXLSX {
-			t.Errorf("inline_html false stored %v, want the plain built-ins", got)
-		}
-		if _, ok := got["po"]; ok {
-			t.Errorf("filter_profile_ids did not win for po: %v", got)
-		}
-		if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", map[string]any{
-			"project_id": pid, "inline_html": true,
-		}, nil); isErr {
-			t.Fatalf("update_project_settings: %s", text)
+		for name, args := range map[string]map[string]any{
+			"filter_profile_ids": {"project_id": pid, "filter_profile_ids": map[string]any{"json_i18n": plainJSON}},
+			"inline_html":        {"project_id": pid, "inline_html": false},
+		} {
+			if isErr, text := callTool(t, c.asManager(t), "openloc_update_project_settings", args, nil); !isErr {
+				t.Errorf("%s: accepted (%s), want refused", name, text)
+			}
 		}
 		if got := testutil.FilterChoices(t, c.q, c.projectA.SettingsProfileID); len(got) != 0 {
-			t.Errorf("inline_html true left %v, want every Default", got)
+			t.Errorf("stored %v after refused calls, want none", got)
+		}
+		if err := filterprofile.SetChoices(ctx, c.q, c.tenantA.ID, c.projectA.SettingsProfileID, map[string]*int64{"xlsx": &plainXLSX}); err != nil {
+			t.Fatal(err)
+		}
+		var out settingsOut
+		if isErr, text := callTool(t, c.asManager(t), "openloc_get_project_settings", map[string]any{"project_id": pid}, &out); isErr {
+			t.Fatalf("get_project_settings: %s", text)
+		}
+		if got := testutil.ChoiceIDs(out.FilterProfiles)["xlsx"]; got != plainXLSX {
+			t.Errorf("get returned xlsx = %d, want %d", got, plainXLSX)
+		}
+		if err := filterprofile.SetChoices(ctx, c.q, c.tenantA.ID, c.projectA.SettingsProfileID, map[string]*int64{"xlsx": nil}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -221,9 +202,79 @@ func TestIntegrationMCPFilterProfileTools(t *testing.T) {
 		svgProfile.Options.SVG == nil || !reflect.DeepEqual(*svgProfile.Options.SVG, want) {
 		t.Errorf("created svg = %+v, want options %+v", svgProfile, want)
 	}
+	// A JSON configuration takes its key patterns through the tool.
+	var jsonProfile mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{
+		"name": "ARB metadata left out", "format": "json_i18n", "options": map[string]any{"json": map[string]any{"exclude_keys": []string{"^@"}}},
+	}, &jsonProfile); isErr {
+		t.Fatalf("create json: %s", text)
+	}
+	if jsonProfile.Options.JSON == nil || !reflect.DeepEqual(jsonProfile.Options.JSON.ExcludeKeys, []string{"^@"}) {
+		t.Errorf("created json = %+v, want exclude_keys [^@]", jsonProfile.Options)
+	}
+	// An InDesign configuration can leave parent pages out; left out, they are translated.
+	var idmlProfile mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{
+		"name": "No parent pages", "format": "idml", "options": map[string]any{"idml": map[string]any{"parent_pages": false}},
+	}, &idmlProfile); isErr {
+		t.Fatalf("create idml: %s", text)
+	}
+	if idmlProfile.Format != "idml" || idmlProfile.Options.IDML == nil || idmlProfile.Options.IDML.ParentPages {
+		t.Errorf("created idml = %+v, want parent pages off", idmlProfile)
+	}
+	var idmlDefault mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{"name": "Brochures", "format": "idml", "options": map[string]any{}}, &idmlDefault); isErr {
+		t.Fatalf("create idml with no options: %s", text)
+	}
+	if idmlDefault.Options.IDML == nil || !idmlDefault.Options.IDML.ParentPages {
+		t.Errorf("created idml with no options = %+v, want parent pages on", idmlDefault.Options.IDML)
+	}
+	// A MadCap Flare configuration holds XML options; left out, they are Flare's defaults.
+	var flareProfile mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{"name": "Help topics", "format": "flare", "options": map[string]any{}}, &flareProfile); isErr {
+		t.Fatalf("create flare: %s", text)
+	}
+	if flareProfile.Format != "flare" || flareProfile.Options.XML == nil || !reflect.DeepEqual(*flareProfile.Options.XML, parser.DefaultFlareOptions()) {
+		t.Errorf("created flare = %+v, want Flare's defaults", flareProfile)
+	}
+	var noCode mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{
+		"name": "Help topics, no code", "format": "flare", "options": map[string]any{"xml": map[string]any{
+			"inline_elements": []string{"b", "variable"}, "no_translate": []map[string]string{}, "ref_elements": []string{"xref"},
+			"ref_attributes": []string{}, "skip_elements": []string{"pre", "code"}, "attributes": map[string][]string{"TocEntry": {"Title"}},
+		}},
+	}, &noCode); isErr {
+		t.Fatalf("create flare with options: %s", text)
+	}
+	if x := noCode.Options.XML; x == nil || !reflect.DeepEqual(x.SkipElements, []string{"pre", "code"}) || !reflect.DeepEqual(x.Attributes, map[string][]string{"TocEntry": {"Title"}}) {
+		t.Errorf("created flare with options = %+v", noCode.Options.XML)
+	}
 	if isErr, _ := confirmedCall(t, c.asManager(t), "openloc_update_filter_profile", map[string]any{"profile_id": xlsxDefault, "name": "Mine"}, nil); !isErr {
 		t.Error("updating a built-in succeeded")
 	}
+	// Extra file endings: stored as the ending, kept by an update that leaves
+	// them out, and replaced by one that sends them.
+	var arb mcp.FilterProfileDetail
+	if isErr, text := callTool(t, c.asManager(t), "openloc_create_filter_profile", map[string]any{
+		"name": "ARB", "format": "json_i18n", "options": map[string]any{}, "extensions": []string{"ARB"},
+	}, &arb); isErr {
+		t.Fatalf("create with endings: %s", text)
+	}
+	if !reflect.DeepEqual(arb.Extensions, []string{".arb"}) {
+		t.Errorf("created extensions = %v, want [.arb]", arb.Extensions)
+	}
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_filter_profile", map[string]any{"profile_id": arb.ProfileID, "name": "ARB files"}, nil); isErr {
+		t.Fatalf("update without endings: %s", text)
+	}
+	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_filter_profile", map[string]any{"profile_id": arb.ProfileID, "extensions": []string{".arb", "arb-src"}}, nil); isErr {
+		t.Fatalf("update endings: %s", text)
+	}
+	var arbNow mcp.FilterProfileDetail
+	if isErr, _ := callTool(t, asLinguist, "openloc_get_filter_profile", map[string]any{"profile_id": arb.ProfileID}, &arbNow); isErr ||
+		arbNow.Name != "ARB files" || !reflect.DeepEqual(arbNow.Extensions, []string{".arb", ".arb-src"}) {
+		t.Errorf("after the updates = %+v, want the new name and [.arb .arb-src]", arbNow)
+	}
+
 	if isErr, text := confirmedCall(t, c.asManager(t), "openloc_update_filter_profile", map[string]any{"profile_id": created.ProfileID, "name": "Column B only"}, nil); isErr {
 		t.Fatalf("update: %s", text)
 	}

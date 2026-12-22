@@ -92,6 +92,7 @@ const EMPTY_VALUE = '__combobox_empty__'
 // cmdk keys items by `value`; actions share that namespace, so they get a prefix
 // that can't collide with a real value (and that the filter keys off).
 const ACTION_PREFIX = '__action__:'
+const CREATE_OPTION_VALUE = `${ACTION_PREFIX}create-option`
 
 interface BaseProps {
   options: ComboboxOption[]
@@ -105,8 +106,9 @@ interface BaseProps {
    * instead, because those need a form, not a string.
    */
   onCreateOption?: (text: string) => void
-  /** Row label for `onCreateOption`; `{}` is replaced by the typed text. */
-  createOptionLabel?: string
+  /** Row label for `onCreateOption`: `{}` is replaced by the typed text, or a
+   *  function of it, to show the value as the caller will store it. */
+  createOptionLabel?: string | ((typed: string) => string)
   placeholder?: string
   searchPlaceholder?: string
   /**
@@ -230,6 +232,13 @@ function ComboboxBase(props: SingleProps | MultiProps) {
     onCreateOption != null &&
     typed !== '' &&
     !options.some((o) => o.label.toLowerCase() === typed.toLowerCase())
+  const createTyped = () => {
+    onCreateOption!(typed)
+    // The panel stays open and the box empties: adding values comes in runs,
+    // and the new one has to be visible to be ticked. Closing would cost a
+    // click per value.
+    setSearch('')
+  }
   // Whether anything would render under the create row. Mirrors the `filter`
   // below rather than counting `options`: typing a value nothing matches is the
   // usual way to reach the create row, and then the list under it is empty even
@@ -503,6 +512,14 @@ function ComboboxBase(props: SingleProps | MultiProps) {
           ref={listRef}
           tabIndex={searchable ? undefined : -1}
           className={searchable ? undefined : 'outline-none'}
+          // The create row is pinned above the list, out of the keyboard's
+          // reach: Enter adds what was typed when no list row is highlighted.
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || !canCreateTyped) return
+            if (listRef.current?.querySelector('[cmdk-item][aria-selected="true"]')) return
+            e.preventDefault()
+            createTyped()
+          }}
           shouldFilter={!onSearchChange}
           filter={(val, search) => {
             // Actions are pinned: cmdk filters every item regardless of where
@@ -520,19 +537,13 @@ function ComboboxBase(props: SingleProps | MultiProps) {
             <>
               <CommandGroup>
                 <CommandItem
-                  value={`${ACTION_PREFIX}create-option`}
+                  value={CREATE_OPTION_VALUE}
                   className="font-medium text-primary"
-                  onSelect={() => {
-                    onCreateOption!(typed)
-                    // The panel stays open and the box empties: adding values
-                    // comes in runs, and the new one has to be visible to be
-                    // ticked. Closing would cost a click per value.
-                    setSearch('')
-                  }}
+                  onSelect={createTyped}
                   data-testid={testId ? `${testId}-action-create-option` : undefined}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  {createOptionLabel.replace('{}', typed)}
+                  {typeof createOptionLabel === 'function' ? createOptionLabel(typed) : createOptionLabel.replace('{}', typed)}
                 </CommandItem>
               </CommandGroup>
               {/* Only with something below it. Typing a value nothing matches

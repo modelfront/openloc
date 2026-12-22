@@ -90,7 +90,7 @@ func (b *directBackend) batchFiles(ctx context.Context, in []AttachUpload) ([]at
 			return nil, err
 		}
 		total += row.SizeBytes
-		out = append(out, attachbatch.NewFile{UploadID: row.ID, Filename: row.Filename, SizeBytes: row.SizeBytes, XLSXLayout: f.XLSXLayout, XMLLimit: f.XMLLimit})
+		out = append(out, attachbatch.NewFile{UploadID: row.ID, Filename: row.Filename, SizeBytes: row.SizeBytes, XLSXLayout: f.XLSXLayout, XMLLimit: f.XMLLimit, FilterProfileID: f.FilterProfileID})
 	}
 	if total > maxAttachTotalBytes {
 		return nil, invalidf("the files are larger than %d MB together; add them in smaller batches", maxAttachTotalBytes>>20)

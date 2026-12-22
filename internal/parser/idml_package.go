@@ -165,19 +165,23 @@ type idmlPlaced struct {
 // a story anchored in another story: it is read with the story that holds
 // it, when its frame is visible. Within a spread, frames count in the order
 // they sit on the pages (idml_reading_order.go), and a story threaded
-// through several frames counts at its first.
-func (p *idmlPackage) placedStories() ([]idmlPlaced, error) {
-	return p.placedStoriesKeeping(false)
+// through several frames counts at its first. Without parentPages the
+// stories placed only on master spreads are left out, and so are the
+// stories anchored in them.
+func (p *idmlPackage) placedStories(parentPages bool) ([]idmlPlaced, error) {
+	return p.placedStoriesKeeping(parentPages, false)
 }
 
 // placedStoriesKeeping is placedStories that keeps the spreads it read, when
 // keep is set, for a caller that reads them next: each part is charged to
 // the budgets once.
-func (p *idmlPackage) placedStoriesKeeping(keep bool) ([]idmlPlaced, error) {
+func (p *idmlPackage) placedStoriesKeeping(parentPages, keep bool) ([]idmlPlaced, error) {
 	var out []idmlPlaced
 	seen := map[string]bool{}
 	hidden := map[string]bool{}
-	walk := func(parts []string, kind string) error {
+	// walk reads the spreads in parts; without emit it marks their stories
+	// as placed and lists none of them.
+	walk := func(parts []string, kind string, emit bool) error {
 		for i, part := range parts {
 			d, err := p.doc(part)
 			if err != nil {
@@ -230,7 +234,9 @@ func (p *idmlPackage) placedStoriesKeeping(keep bool) ([]idmlPlaced, error) {
 			for _, sp := range idmlReadingOrder(frames, holders) {
 				if !seen[sp] {
 					seen[sp] = true
-					out = append(out, idmlPlaced{part: sp, context: context})
+					if emit {
+						out = append(out, idmlPlaced{part: sp, context: context})
+					}
 				}
 			}
 			if !keep {
@@ -239,10 +245,10 @@ func (p *idmlPackage) placedStoriesKeeping(keep bool) ([]idmlPlaced, error) {
 		}
 		return nil
 	}
-	if err := walk(p.spreads, "spread"); err != nil {
+	if err := walk(p.spreads, "spread", true); err != nil {
 		return nil, err
 	}
-	if err := walk(p.masters, "master"); err != nil {
+	if err := walk(p.masters, "master", parentPages); err != nil {
 		return nil, err
 	}
 	anchored, err := p.anchoredStories()

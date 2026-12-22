@@ -11,6 +11,7 @@ import (
 	"openloc/internal/assignlimit"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/featureuse"
 	"openloc/internal/httputil"
 	"openloc/internal/notification"
 	"openloc/internal/projectevents"
@@ -62,6 +63,14 @@ func DecodeAssignRequest(w http.ResponseWriter, r *http.Request) (Target, bool) 
 // Limit is the target as the assignment limits name it.
 func (t Target) Limit() assignlimit.Target {
 	return assignlimit.Target{UserID: t.UserID, VendorID: t.VendorID}
+}
+
+// CountUse counts a task given to a vendor organization as a use of vendors,
+// in place of what the assign route counts.
+func (t Target) CountUse(ctx context.Context) {
+	if t.VendorID != 0 {
+		featureuse.CountAs(ctx, featureuse.Vendors)
+	}
 }
 
 // Response is what an assign endpoint answers: who the task went to.

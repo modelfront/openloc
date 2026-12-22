@@ -11,6 +11,8 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
+	"openloc/internal/filterprofile"
+	"openloc/internal/parser"
 	"openloc/internal/testutil"
 )
 
@@ -413,6 +415,20 @@ func TestIntegrationMCPUploadTextFile(t *testing.T) {
 		t.Fatalf("svg upload result: %+v", svg.File)
 	}
 
+	// So is a MadCap Flare file, known by its extension.
+	var flare struct {
+		File fileOut `json:"file"`
+	}
+	if isErr, text := callTool(t, s, "openloc_upload_text_file", map[string]any{
+		"project_id": f.projectA.ID, "filename": "Warning.flsnp",
+		"content": `<html xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd"><body><p>Unplug the printer. <MadCap:variable name="General.ProductName" /></p></body></html>`,
+	}, &flare); isErr {
+		t.Fatalf("upload_text_file flare: %s", text)
+	}
+	if flare.File.Format != "flare" || flare.File.SegmentCount != 1 {
+		t.Fatalf("flare upload result: %+v", flare.File)
+	}
+
 	refused := []struct {
 		args map[string]any
 		want string
@@ -567,5 +583,46 @@ func TestIntegrationMCPExportFileContent(t *testing.T) {
 		"file_id": added.File.ID, "target_language": "de", "include_content": true,
 	}, nil); !isErr || !strings.Contains(text, "not assigned to you") {
 		t.Errorf("linguist, another language: %v %s", isErr, text)
+	}
+}
+
+// A regex text file is text: the assistant uploads it by its
+// configuration's ending, and exports it as text.
+func TestIntegrationMCPUploadAndExportRegexText(t *testing.T) {
+	store := file.NewMemoryStore()
+	f := newFixtureWithStore(t, store)
+	s := connect(t, f.url, writeToken(t, f, f.tenantA.ID, f.ownerA.ID))
+	ctx := context.Background()
+	if _, err := filterprofile.NewService(f.q, f.pool).Create(ctx, f.tenantA.ID, 0, filterprofile.Input{
+		Name: "Game strings", Format: filterprofile.FormatRegex, Extensions: &[]string{".lng"},
+		Options: &filterprofile.Options{Regex: &parser.RegexOptions{Rules: []parser.RegexRule{{Pattern: `^\w+\t(?P<source>[^\t\n]*)\t(?P<target>[^\t\n]*)$`}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var added struct {
+		File fileOut `json:"file"`
+	}
+	if isErr, text := callTool(t, s, "openloc_upload_text_file", map[string]any{
+		"project_id": f.projectA.ID, "filename": "game.lng", "content": "# header\nquit\tQuit game\t\n",
+	}, &added); isErr {
+		t.Fatalf("upload: %s", text)
+	}
+	segs, err := f.q.ListSegmentsByFile(ctx, added.File.ID)
+	if err != nil || len(segs) != 1 || segs[0].SourceText != "Quit game" {
+		t.Fatalf("segments = %+v, %v; want the rule's source text", segs, err)
+	}
+	if tag, err := f.pool.Exec(ctx, `UPDATE translations SET active_text = 'Spiel beenden', status = 'approved'
+		WHERE segment_id = $1 AND target_language = 'de'`, segs[0].ID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("approve translation: %v", err)
+	}
+	var out struct {
+		Content      string `json:"content"`
+		ContentError string `json:"content_error"`
+	}
+	if isErr, text := callTool(t, s, "openloc_export_file", map[string]any{
+		"file_id": added.File.ID, "target_language": "de", "include_content": true,
+	}, &out); isErr || out.Content != "# header\nquit\tQuit game\tSpiel beenden\n" {
+		t.Errorf("export: %v %s %+v, want the translation in the target column", isErr, text, out)
 	}
 }

@@ -1,5 +1,5 @@
 import { request } from './request'
-import type { Choice, DefaultInput, Input, Options, Profile, TagPattern, XLSXRules, XLSXTargetColumn, XMLLimit } from '../types/filterprofile'
+import type { Choice, DefaultInput, Input, Options, Profile, RegexRule, TagPattern, XLSXRules, XLSXTargetColumn, XMLLimit } from '../types/filterprofile'
 
 // Filter profiles: named import options for one file format, the built-ins
 // (read-only) and the org's own. Every member reads; owners, admins and
@@ -9,6 +9,7 @@ export type {
   Options as FilterOptions,
   Profile as FilterProfile,
   XLSXRules as FilterXLSXRules,
+  RegexRule,
   TagPattern,
   XLSXTargetColumn,
   XMLLimit,

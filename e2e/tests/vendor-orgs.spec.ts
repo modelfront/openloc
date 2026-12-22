@@ -254,11 +254,20 @@ test("accepting a vendor invite sets up the vendor org", async ({ page, browser 
     `Set up ${vendorName} as a vendor for ${SEED_ORG_NAME}. You'll be its admin.`,
   );
   await invitee.getByLabel("Name").fill("E2E Vendor Admin");
-  await invitee.getByLabel("Password", { exact: true }).fill("e2e-password-42");
-  await invitee.getByLabel("Confirm password").fill("e2e-password-42");
+  await invitee.getByLabel("Password", { exact: true }).fill("E2e-password-42");
+  await invitee.getByLabel("Confirm password").fill("E2e-password-42");
   const accepted = invitee.waitForResponse((r) => r.url().includes("/api/auth/accept-invite"));
   await invitee.getByRole("button", { name: /create account & join/i }).click();
   expect((await accepted).status()).toBe(200);
+
+  // Its admin accepts the Store Terms for it first: no form ticked them when
+  // the invitation made the org.
+  await expect(invitee).toHaveURL(/\/store-terms$/);
+  await expect(invitee.getByRole("link", { name: /OpenLoc Integration Store Terms/ })).toBeVisible();
+  await invitee.getByTestId("accept-papers").check();
+  const termsAccepted = invitee.waitForResponse((r) => r.url().endsWith("/api/store-terms/accept") && r.request().method() === "POST");
+  await invitee.getByTestId("store-terms-accept-submit").click();
+  expect((await termsAccepted).status()).toBe(200);
 
   // The new org is open, limited like any vendor org, and names its client.
   await expect(invitee.getByRole("heading", { name: "Projects" })).toBeVisible();
@@ -272,17 +281,22 @@ test("accepting a vendor invite sets up the vendor org", async ({ page, browser 
 /**
  * A new vendor org of the seed owner, accepted through the API in the test's
  * own request context: the answer sets the new admin's session cookie, which
- * must not replace the owner's. Returns the admin's token headers.
+ * must not replace the owner's. Its admin accepts the Store Terms. Returns
+ * the admin's token headers.
  */
 async function acceptedVendor(owner: Page, request: APIRequestContext): Promise<{
   vendorName: string; adminEmail: string; vendorHeaders: Record<string, string>;
 }> {
   const { vendorName, adminEmail, link } = await inviteVendor(owner);
   const accepted = await request.post("/api/auth/accept-invite", {
-    data: { token: link.split("/invite/")[1], password: "e2e-password-42", name: "E2E Vendor Admin" },
+    data: { token: link.split("/invite/")[1], password: "E2e-password-42", name: "E2E Vendor Admin" },
   });
   expect(accepted.status(), `accept ${adminEmail}: ${await accepted.text()}`).toBe(200);
-  return { vendorName, adminEmail, vendorHeaders: { Authorization: `Bearer ${(await accepted.json()).token}` } };
+  const vendorHeaders = { Authorization: `Bearer ${(await accepted.json()).token}` };
+  // The admin accepts the Store Terms, as the held page asks at sign-in.
+  const terms = await request.post("/api/store-terms/accept", { headers: vendorHeaders });
+  expect(terms.status(), `Store Terms of ${vendorName}: ${await terms.text()}`).toBe(200);
+  return { vendorName, adminEmail, vendorHeaders };
 }
 
 test("a new vendor org's admin invites a linguist, who sees Tasks and API only", async ({ page, browser, request }) => {

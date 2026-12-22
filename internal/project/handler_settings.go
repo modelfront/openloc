@@ -84,8 +84,7 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		MTRouterID            json.RawMessage `json:"mt_router_id"`
 		// Absent or null keeps the current profile.
 		SegmentationProfileID *int64 `json:"segmentation_profile_id"`
-		// Per format; a null id goes back to the Default, a format left out
-		// keeps its choice.
+		// Decoded only to be refused (filterprofile.ErrProjectChoice).
 		FilterProfileIDs map[string]*int64 `json:"filter_profile_ids"`
 		// Absent keeps, null follows the organization, a setup sets own bands
 		// and weights.
@@ -93,6 +92,10 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "invalid request body")
+		return
+	}
+	if req.FilterProfileIDs != nil {
+		httputil.ServiceError(w, filterprofile.ErrProjectChoice, "update", "project settings")
 		return
 	}
 	bands, err := analysisbands.ParsePatch(req.AnalysisBands)
@@ -113,7 +116,6 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		LinguistTerms:         req.LinguistTerms,
 		TMLookupOrder:         req.TMLookupOrder,
 		SegmentationProfileID: req.SegmentationProfileID,
-		FilterProfileIDs:      req.FilterProfileIDs,
 		AnalysisBands:         bands,
 	}
 	if len(req.QAProfileID) > 0 {

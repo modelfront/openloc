@@ -12,8 +12,9 @@ type TermHitList struct {
 
 type SearchTMIn struct {
 	ProjectID      int64  `json:"project_id" jsonschema:"the project whose assigned translation memories to search; determines which TMs are in scope"`
-	Query          string `json:"query" jsonschema:"the text to search for; matches as a substring of stored source or target text unless whole_word is set"`
+	Query          string `json:"query" jsonschema:"the text to search for; matches as a substring of stored source or target text unless search_in or whole_word narrows it"`
 	WholeWord      bool   `json:"whole_word,omitempty" jsonschema:"match the query only as a word of its own, so chin does not match watching or machine. Default false (substring)."`
+	SearchIn       string `json:"search_in,omitempty" jsonschema:"which side the query must match: source, target or both. source is the text in source_language, also for a reversed hit. Default both."`
 	SourceLanguage string `json:"source_language,omitempty" jsonschema:"BCP-47 source language, e.g. en or en-US. Defaults to the project's source language."`
 	TargetLanguage string `json:"target_language" jsonschema:"BCP-47 target language to search translations for, e.g. de or pt-BR"`
 	Limit          int    `json:"limit,omitempty" jsonschema:"max matches to return (default 50, max 200)"`

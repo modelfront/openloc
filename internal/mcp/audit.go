@@ -57,7 +57,8 @@ func argsDigest(args any) string {
 // a mutation's audit row must not be lost to a database
 // blip, so the insert happens in-line and a failure is returned to the caller.
 // The write itself has already happened by then — the tool reports it as
-// executed-but-unaudited rather than pretending either way.
+// executed-but-unaudited rather than pretending either way. A successful
+// write is a use of the MCP in the Store report.
 func recordDurable(ctx context.Context, w auditWriter, tool string, args any, outcome string, errCode string, started time.Time) error {
 	if w == nil {
 		return nil
@@ -68,12 +69,13 @@ func recordDurable(ctx context.Context, w auditWriter, tool string, args any, ou
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return w.InsertMCPToolCall(writeCtx, toolCallRow(ctx, claims, tool, args, outcome, errCode, started))
+	return w.InsertMCPToolCall(writeCtx, toolCallRow(ctx, claims, tool, args, outcome, errCode, outcome == outcomeOK, started))
 }
 
-// toolCallRow is the audit row of one tool call. On a vendor member's call on
-// the client's job, claims are the client's and the row names the vendor.
-func toolCallRow(ctx context.Context, claims *auth.Claims, tool string, args any, outcome string, errCode string, started time.Time) db.InsertMCPToolCallParams {
+// toolCallRow is the audit row of one tool call; use: it is a use of the MCP
+// in the Store report. On a vendor member's call on the client's job, claims
+// are the client's and the row names the vendor.
+func toolCallRow(ctx context.Context, claims *auth.Claims, tool string, args any, outcome string, errCode string, use bool, started time.Time) db.InsertMCPToolCallParams {
 	// token_id references api_tokens, so it is set ONLY for a PAT. An OAuth
 	// grant has no api_tokens row — leaving this nil
 	// inserts NULL instead of a 0 that would violate the FK and drop the row.
@@ -97,6 +99,7 @@ func toolCallRow(ctx context.Context, claims *auth.Claims, tool string, args any
 		ErrorCode:      codePtr,
 		DurationMs:     int32(time.Since(started).Milliseconds()),
 		VendorTenantID: auth.ActingVendorID(ctx),
+		FeatureUse:     use,
 	}
 }
 
@@ -113,6 +116,16 @@ func toolCallRow(ctx context.Context, claims *auth.Claims, tool string, args any
 // context.WithoutCancel preserves the auth claims (unused here, but keeps the
 // detached context honest) while stripping the cancel signal.
 func record(ctx context.Context, w auditWriter, tool string, args any, outcome string, errCode string, started time.Time) {
+	recordAsync(ctx, w, tool, args, outcome, errCode, false, started)
+}
+
+// recordRead is record for a read that succeeded; download: the tool hands
+// out a file, which makes the call a use of the MCP in the Store report.
+func recordRead(ctx context.Context, w auditWriter, tool string, args any, download bool, started time.Time) {
+	recordAsync(ctx, w, tool, args, outcomeOK, "", download, started)
+}
+
+func recordAsync(ctx context.Context, w auditWriter, tool string, args any, outcome, errCode string, use bool, started time.Time) {
 	if w == nil {
 		return
 	}
@@ -125,7 +138,7 @@ func record(ctx context.Context, w auditWriter, tool string, args any, outcome s
 		return
 	}
 
-	params := toolCallRow(ctx, claims, tool, args, outcome, errCode, started)
+	params := toolCallRow(ctx, claims, tool, args, outcome, errCode, use, started)
 
 	bgCtx := context.WithoutCancel(ctx)
 	go func() {

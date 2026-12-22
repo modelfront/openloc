@@ -18,7 +18,7 @@ import { queryKeys } from '@/lib/query-keys'
 import { errorText } from '@/lib/error-text'
 import {
   ApiError, emailChangeSsoHref, getAuthConfig, getEmailChange, requestEmailChange,
-  type EmailChangeCheck, type EmailChangeFrom,
+  type EmailChangeCheck,
 } from '@/api'
 
 const schema = z.object({
@@ -34,7 +34,7 @@ type Values = z.infer<typeof schema>
  * or Microsoft with it. Any signed-in person; the server refuses an operator
  * logged in as an org and a platform operator's address.
  */
-export function ChangeEmailDialog({ from, onClose }: { from: EmailChangeFrom; onClose: () => void }) {
+export function ChangeEmailDialog({ onClose }: { onClose: () => void }) {
   const check = useQuery({ queryKey: queryKeys.auth.emailChange, queryFn: getEmailChange, staleTime: 0 })
   const { data: config } = useQuery({ queryKey: queryKeys.auth.config, queryFn: getAuthConfig })
   const [sentTo, setSentTo] = useState<string | null>(null)
@@ -78,8 +78,8 @@ export function ChangeEmailDialog({ from, onClose }: { from: EmailChangeFrom; on
             {/* The sign-in page's choices, in its order: providers, then email.
                 The line keeps people from picking the account they sign in with now. */}
             {sso && <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="change-email-sso-hint">Sign in with the new address:</p>}
-            {config?.google_enabled && <GoogleSignInButton href={emailChangeSsoHref('google', from)} label="Continue with Google" />}
-            {config?.microsoft_enabled && <MicrosoftSignInButton href={emailChangeSsoHref('microsoft', from)} label="Continue with Microsoft" />}
+            {config?.google_enabled && <GoogleSignInButton href={emailChangeSsoHref('google')} label="Continue with Google" />}
+            {config?.microsoft_enabled && <MicrosoftSignInButton href={emailChangeSsoHref('microsoft')} label="Continue with Microsoft" />}
             {sso && check.data.link_available && <OrDivider />}
             {check.data.link_available && (
               <form id="change-email-form" onSubmit={handleSubmit(v => send.mutate(v.email))}>

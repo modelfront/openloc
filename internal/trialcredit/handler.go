@@ -31,11 +31,12 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type setRequest struct {
-	On bool `json:"on"`
+	Use Use  `json:"use"`
+	On  bool `json:"on"`
 }
 
-// HandleSet is PUT /api/trial-ai-credit, owner/admin: turns the credit on
-// or off. Only the organization's own owner or admin decides: never an
+// HandleSet is PUT /api/trial-ai-credit, owner/admin: turns the budget of one
+// use, "assistant" or "translation", on or off. Only the organization's own owner or admin decides: never an
 // operator signed in as the organization, nor the demo.
 func (h *Handler) HandleSet(w http.ResponseWriter, r *http.Request) {
 	if c, _ := auth.ClaimsFromContext(r.Context()); c.Impersonated || c.Demo {
@@ -47,8 +48,12 @@ func (h *Handler) HandleSet(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "invalid request body")
 		return
 	}
+	if req.Use != Assistant && req.Use != Translation {
+		httputil.BadRequest(w, "use must be 'assistant' or 'translation'")
+		return
+	}
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	st, err := h.svc.SetOn(r.Context(), claims.TenantID, claims.UserID, req.On)
+	st, err := h.svc.SetOn(r.Context(), claims.TenantID, claims.UserID, req.Use, req.On)
 	if errors.Is(err, ErrNotOffered) {
 		httputil.Error(w, http.StatusConflict, "The trial AI credit is not offered to this organization.")
 		return

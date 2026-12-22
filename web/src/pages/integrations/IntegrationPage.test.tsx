@@ -12,17 +12,17 @@ vi.mock('@/api', async () => {
     ...actual, getMe: vi.fn(), listConnectors: vi.fn(), listConnections: vi.fn(), listAIVendors: vi.fn(),
     listMTEngineCatalog: vi.fn(), listPreinstalledIntegrations: vi.fn(async () => []), getAppStoreCatalog: vi.fn(), installStoreApp: vi.fn(), deleteExtension: vi.fn(),
     createAIConnection: vi.fn(), updateAIConnection: vi.fn(), uploadExtension: vi.fn(),
-    createVendorToken: vi.fn(), deleteVendorToken: vi.fn(),
+    createVendorToken: vi.fn(), deleteVendorToken: vi.fn(), updateExtensionDetails: vi.fn(),
     listEnginesUsingKey: vi.fn(), listKeylessEngines: vi.fn(), attachKeyToEngines: vi.fn(),
   }
 })
 
-vi.mock('@/api/trial-ai-credit', async importOriginal => ({ ...(await importOriginal<object>()), getTrialAICredit: vi.fn(async () => ({ offered: false, on: false, limit_cents: 0, spent_cents: 0 })) }))
+vi.mock('@/api/trial-ai-credit', async importOriginal => ({ ...(await importOriginal<object>()), getTrialAICredit: vi.fn(async () => ({ offered: false, assistant: { offered: false, limit_cents: 0, on: false, spent_cents: 0 }, translation: { offered: false, limit_cents: 0, on: false, spent_cents: 0 } })) }))
 
 import { getTrialAICredit } from '@/api/trial-ai-credit'
 import {
   deleteExtension, getAppStoreCatalog, getMe, installStoreApp, listAIVendors, listConnections, listConnectors,
-  listMTEngineCatalog, listPreinstalledIntegrations,
+  listMTEngineCatalog, listPreinstalledIntegrations, updateExtensionDetails,
 } from '@/api'
 import { toast } from 'sonner'
 import IntegrationPage from './IntegrationPage'
@@ -266,7 +266,7 @@ describe('IntegrationPage — keys', () => {
 
   it('keeps the trial AI credit on every Assistant page, with or without a key, and on no engine page', async () => {
     for (const id of ['claude-assistant', 'gemini-assistant']) {
-      vi.mocked(getTrialAICredit).mockResolvedValueOnce({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+      vi.mocked(getTrialAICredit).mockResolvedValueOnce({ offered: true, assistant: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 } })
       setup(id, { vendors: [CLAUDE] })
       expect(await screen.findByTestId('trial-ai-credit-left')).toHaveTextContent('US$10 of US$10 left')
       cleanup()
@@ -576,5 +576,46 @@ describe('IntegrationPage — in a vendor org', () => {
   it.each(['claude', 'deepl'])('finds no %s integration', async id => {
     setup(id, { role: 'admin', tenantKind: 'vendor', vendors: [CLAUDE] })
     expect(await screen.findByText('Integration not found.')).toBeInTheDocument()
+  })
+})
+
+describe('IntegrationPage — edit details', () => {
+  const HAND: AIVendorStatus = { ...ACME, extension: { ...ACME.extension!, tier: 'sideloaded', description: 'Our own scorer.', editable: true, updated_at: 'T1' } }
+  const logoSrc = () => screen.getByTestId('integration-icon-acme').querySelector('img')?.getAttribute('src')
+
+  it('edits the name, description and logo of an integration uploaded by hand', async () => {
+    vi.mocked(updateExtensionDetails).mockResolvedValue({ ...GITHUB, id: 'acme', name: 'Acme Review' })
+    const user = setup('acme', { vendors: [HAND] })
+    await summary()
+    await user.click(await writable('integration-edit-details'))
+    const dialog = await screen.findByTestId('integration-details-dialog')
+    const name = within(dialog).getByTestId('integration-details-name')
+    expect(name).toHaveValue('Acme QE')
+    expect(within(dialog).getByTestId('integration-details-description')).toHaveValue('Our own scorer.')
+    // Nothing to save until something changed.
+    expect(within(dialog).getByTestId('integration-details-submit')).toHaveAttribute('aria-disabled', 'true')
+    await user.clear(name)
+    await user.type(name, 'Acme Review')
+    expect(logoSrc()).toBe('/api/ai/extensions/acme/icon?v=T1')
+    // The saved integration comes back changed: its logo loads from a new address.
+    vi.mocked(listAIVendors).mockResolvedValue([{ ...HAND, display_name: 'Acme Review', extension: { ...HAND.extension!, updated_at: 'T2' } }])
+    await user.click(within(dialog).getByTestId('integration-details-submit'))
+
+    await waitFor(() => expect(screen.queryByTestId('integration-details-dialog')).not.toBeInTheDocument())
+    expect(updateExtensionDetails).toHaveBeenCalledWith('acme', { name: 'Acme Review', description: 'Our own scorer.', icon: null })
+    await waitFor(() => expect(logoSrc()).toBe('/api/ai/extensions/acme/icon?v=T2'))
+  })
+
+  it('offers no edit for one from the Store, nor to a project manager', async () => {
+    setup('acme', { vendors: [ACME] })
+    // Remove shows once the owner is known: the edit would sit beside it.
+    await screen.findByTestId('integration-remove')
+    expect(screen.queryByTestId('integration-edit-details')).toBeNull()
+    cleanup()
+    setup('github', { role: 'project_manager', connectors: [{ ...GITHUB, editable: true }], connections: [CONNECTION] })
+    await screen.findByTestId('connection-row-7')
+    // The disabled Add repo proves the role is in.
+    expect(screen.getByTestId('instance-add')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('integration-edit-details')).toBeNull()
   })
 })

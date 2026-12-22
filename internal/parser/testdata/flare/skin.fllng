@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Stylesheet xml:lang="en-us" webHelpEnabled="true">
+    <Styles>
+        <Style Name="Home Button">
+            <Properties>
+                <Property Name="LabelWithNoneOption">Home</Property>
+            </Properties>
+        </Style>
+        <Style Name="Search">
+            <Properties>
+                <Property Name="NoResultsFoundString">No results found.</Property>
+            </Properties>
+        </Style>
+        <Style Name="Cross-Reference">
+            <Properties>
+                <Property Name="CrossReferenceFormat">{paratext}</Property>
+                <Property Name="CrossReferencePrintFormat">"{paratext}" on page {pageref}</Property>
+            </Properties>
+        </Style>
+    </Styles>
+</Stylesheet>

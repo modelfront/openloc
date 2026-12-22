@@ -119,7 +119,9 @@ func registerAIConfig(s *Server, srv *sdk.Server, tr tier, b Backend) {
 			"connection. The purpose must match the system prompt's mode: an " +
 			"mt prompt makes an engine that translates, a qe, ape, qe_ape or comment prompt one that reviews. " +
 			"Get token_id from openloc_list_ai_connections and the prompt id from the " +
-			"prompt list tools; create any missing prompt first.",
+			"prompt list tools; create any missing prompt first. While the organization's " +
+			"trial AI credit is on for translation, on_trial_credit runs the engine on it, " +
+			"with no token_id and no model.",
 		requireManager:    true,
 		requireOwnerAdmin: true,
 		requireWrite:      true,

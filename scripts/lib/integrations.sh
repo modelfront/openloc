@@ -35,13 +35,13 @@ integrations_sha256() {
 }
 
 # integrations_lock_entries <lock>: prints "<id> <version> <sha256>" for each
-# integration the lock pins. Comments, blank lines and the store-terms line
-# are left out; a line with another shape fails.
+# integration the lock pins. Comments and blank lines are left out; a line
+# with another shape fails.
 integrations_lock_entries() {
   local id version sha rest
   [ -f "$1" ] || return 0
   while read -r id version sha rest || [ -n "$id" ]; do
-    case "$id" in ''|'#'*|store-terms) continue ;; esac
+    case "$id" in ''|'#'*) continue ;; esac
     if [ -z "$sha" ] || [ -n "$rest" ]; then
       echo "$1: bad line for $id: want <id> <version> <sha256>" >&2
       return 1

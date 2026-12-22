@@ -26,7 +26,7 @@ export async function createTemplateFromForm(input: TemplateFormInput): Promise<
     project_name: input.projectName.trim(),
     source_language: input.sourceLanguage,
     target_languages: input.targetLanguages,
-    ...buildProjectSetupPayload(input.workflowId, input.settings),
+    ...buildProjectSetupPayload(input.workflowId, input.settings, 'template'),
   })
   const picks = input.labelPicks
     .filter(p => p.value_id != null)

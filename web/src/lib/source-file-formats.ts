@@ -8,6 +8,10 @@
  * `.xml` covers both Android string resources and generic XML documents
  * (SCHEMA ST4, DocBook, DITA, in-house schemas); the backend picks the parser
  * by root element, so there's nothing to choose at upload time.
+ *
+ * `.htm` and `.html` cover MadCap Flare topics too, told apart by the MadCap
+ * namespace on the root element; the other Flare files have extensions of
+ * their own.
  */
 /** Bilingual XLIFF extensions: plain XLIFF and the Trados, Phrase and memoQ forms. */
 export const XLIFF_EXTENSIONS = ['.xliff', '.xlf', '.sdlxliff', '.mxliff', '.mqxliff'] as const
@@ -33,8 +37,23 @@ export const SOURCE_FILE_EXTENSIONS = [
   '.pptx',
   '.idml',
   '.svg',
+  '.flsnp',
+  '.flmsp',
+  '.fltoc',
+  '.flbrs',
+  '.flvar',
+  '.flglo',
+  '.flmco',
+  '.flpgl',
+  '.fllng',
+  '.fltar',
   '.pdf',
 ] as const
 
 /** Value for an `<input type="file">` accept attribute. */
 export const SOURCE_FILE_ACCEPT = SOURCE_FILE_EXTENSIONS.join(',')
+
+/** SOURCE_FILE_ACCEPT plus the org's extra file endings. */
+export function sourceFileAccept(endings: Iterable<string>): string {
+  return [SOURCE_FILE_ACCEPT, ...endings].join(',')
+}

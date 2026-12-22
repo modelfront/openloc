@@ -89,6 +89,7 @@ func TestIntegrationSweep_KeepsWhatAPersonTouched(t *testing.T) {
 	ctx := context.Background()
 	org := testutil.SeedTenant(t, q, "Acme")
 	person := testutil.SeedUserWithRole(t, q, org.ID, "pm@acme.test", "pw", "project_manager")
+	engine := testutil.SeedAIEngine(t, q, org.ID, "Reviewer", "qe_ape")
 	demo := testutil.SeedTenant(t, q, "Demo")
 	run(t, pool, `UPDATE tenants SET kind = 'demo' WHERE id = $1`, demo.ID)
 	now := time.Now()
@@ -218,10 +219,15 @@ func TestIntegrationSweep_KeepsWhatAPersonTouched(t *testing.T) {
 		{"event: the finished file exported", eventBy("job.exported", &person.ID, `{"format": "source"}`), true},
 		{"event: the analysis an upload asked for", eventBy("analysis.created", &person.ID, `{"name": "Auto analysis", "trigger": "auto"}`), true},
 		{"event: the original file downloaded", eventBy("file.downloaded", &person.ID, `{"file_name": "a.txt"}`), true},
+		{"event: a translated MadCap Flare project downloaded", eventBy("file.flare_downloaded", &person.ID, `{"package_name": "Help.zip", "target_language": "de"}`), true},
 		{"an AI comment", func(p machineProject) {
 			run(t, pool, `INSERT INTO segment_comments (translation_id, content) VALUES ($1, 'AI: consider a shorter word')`, p.translation)
 		}, true},
 		{"a delivered content connector delivery", delivery("delivered"), true},
+		{"history: unconfirmed by an AI engine", func(p machineProject) {
+			run(t, pool, `INSERT INTO translation_history (translation_id, tenant_id, kind, created_by, ai_engine_id) VALUES ($1, $2, 'unconfirmed', $3, $4)`,
+				p.translation, org.ID, person.ID, engine.ID)
+		}, true},
 		{"an exact TM match", func(p machineProject) {
 			run(t, pool, `UPDATE translations SET status = 'approved', locked = true, tm_match_percent = 101 WHERE id = $1`, p.translation)
 			run(t, pool, `INSERT INTO translation_history (translation_id, tenant_id, kind) VALUES ($1, $2, 'tm')`, p.translation, org.ID)

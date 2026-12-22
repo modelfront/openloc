@@ -210,7 +210,11 @@ func idmlTranslationOuts(p *pptxParagraph, tr string, chips []int, raw func(*xml
 			case ok && piece.kind != pptxText && !used[chips[tag.id-1]]:
 				used[chips[tag.id-1]] = true
 				o := idmlPieceOut(piece, raw)
-				if piece.kind == pptxBreak {
+				// A break goes where the text around it is. One that sits in the
+				// link or cross-reference the text before it is in stays there:
+				// leaving would close that element, which is written once, and
+				// push the link's text after the break out of it.
+				if piece.kind == pptxBreak && !idmlInOpenLink(outs, piece.rPr) {
 					o.ctx = current()
 				}
 				outs = append(outs, o)
@@ -232,6 +236,21 @@ func idmlTranslationOuts(p *pptxParagraph, tr string, chips []int, raw func(*xml
 		}
 	}
 	return outs
+}
+
+// idmlInOpenLink says whether n is inside a link or cross-reference that the
+// last output is in too.
+func idmlInOpenLink(outs []idmlOut, n *xmlNode) bool {
+	if len(outs) == 0 {
+		return false
+	}
+	last := idmlChain(outs[len(outs)-1].ctx)
+	for _, e := range idmlChain(n) {
+		if (e.name == "HyperlinkTextSource" || e.name == "CrossReferenceSource") && slices.Contains(last, e) {
+			return true
+		}
+	}
+	return false
 }
 
 // idmlWriter writes outputs, opening and closing the elements they sit in.

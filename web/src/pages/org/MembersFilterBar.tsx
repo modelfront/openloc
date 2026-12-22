@@ -27,15 +27,17 @@ export function parseMemberFilters(params: URLSearchParams): MemberFilters {
 
 /**
  * Search, status, role and language filters above a member list. While it
- * shows invites, only the search and the status apply.
+ * shows invites or join requests, only the search and the status apply.
  */
-export function MembersFilterBar({ filters, roles, status, membersLabel }: {
+export function MembersFilterBar({ filters, roles, status, membersLabel, joinRequests }: {
   /** The filters from the URL, with the list's group. */
   filters: MemberFilters
   roles: string[]
   status: PeopleStatus
   /** The Show filter's name for the people: "Members", "Customers". */
   membersLabel: string
+  /** How many requests to join are open, on a list that has them. */
+  joinRequests?: number
 }) {
   // Each filter offers only values with at least one member, given the others.
   const people = status === 'members'
@@ -64,7 +66,7 @@ export function MembersFilterBar({ filters, roles, status, membersLabel }: {
         className="text-sm max-w-xs"
         data-testid="member-search"
       />
-      <PeopleStatusFilterChip status={status} membersLabel={membersLabel} />
+      <PeopleStatusFilterChip status={status} membersLabel={membersLabel} requests={joinRequests} />
       {/* Invites have no role and no languages. */}
       {people && roles.length > 1 && (
         <FilterChip

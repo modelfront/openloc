@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getMe, listOrgs, selectOrg, selectTestOrg } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
+import { loadInOrg } from '@/lib/load-in-org'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 
 /**
@@ -27,7 +28,7 @@ export function useTestOrg() {
   // The old page keeps taking clicks while the new one loads, so the guard
   // holds a while; if the page is still here after that (a leave-page prompt
   // the person cancelled), the next click works again.
-  const reload = () => { window.location.assign('/'); setTimeout(done, STAY_MS) }
+  const reload = () => { loadInOrg('/'); setTimeout(done, STAY_MS) }
   const open = useMutationWithToast({
     mutationFn: (tenantId: number) => selectTestOrg(tenantId),
     successMessage: () => null,

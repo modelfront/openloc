@@ -86,6 +86,9 @@ type DocsDeps struct {
 	Revision             string
 	// ReleaseVersion is the public release this build is (v0.2.0); empty when unset.
 	ReleaseVersion string
+	// StoreDeveloperURL is the Store's developer portal, which the API docs
+	// link to; empty when the server names no Store.
+	StoreDeveloperURL string
 }
 
 // NewDocsRouter serves the documentation sites alone, from the binary's
@@ -104,14 +107,15 @@ func NewDocsRouter(d DocsDeps) chi.Router {
 	r.Get("/health", handleHealth)
 	r.Get("/api/config", func(w http.ResponseWriter, r *http.Request) {
 		httputil.JSON(w, http.StatusOK, withDocSiteConfig(r, d.BaseURL, d.DocsHost, d.DeveloperHost, map[string]any{
-			"version":         d.Revision,
-			"release_version": d.ReleaseVersion,
-			"environment":     d.Environment,
-			"error_reporting": false,
-			"playground":      false,
-			"issues":          false,
-			"issues_team":     false,
-			"llm_log":         false,
+			"version":             d.Revision,
+			"release_version":     d.ReleaseVersion,
+			"environment":         d.Environment,
+			"error_reporting":     false,
+			"playground":          false,
+			"issues":              false,
+			"issues_team":         false,
+			"llm_log":             false,
+			"store_developer_url": d.StoreDeveloperURL,
 		}))
 	})
 	r.Get("/robots.txt", robotsTxt(d.BaseURL, docHosts))

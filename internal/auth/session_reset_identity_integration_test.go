@@ -146,15 +146,16 @@ func TestIntegrationEveryRemadeSessionKeepsItsSignInTime(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, token string
 		router            chi.Router
+		body              map[string]any
 	}{
-		{"enter the demo", "/api/auth/demo/enter", tenantToken(owner.ID, home.ID), demoRouter},
-		{"leave the demo to the org", "/api/auth/demo/leave", demoToken(home.ID), demoRouter},
-		{"leave the demo to the org picker", "/api/auth/demo/leave", demoToken(0), demoRouter},
-		{"operator entry", fmt.Sprintf("/api/platform/orgs/%d/login", customer.ID), tenantToken(operator.ID, home.ID), adminRouter},
-		{"create an org", "/api/auth/orgs", founderToken, adminRouter},
+		{"enter the demo", "/api/auth/demo/enter", tenantToken(owner.ID, home.ID), demoRouter, nil},
+		{"leave the demo to the org", "/api/auth/demo/leave", demoToken(home.ID), demoRouter, nil},
+		{"leave the demo to the org picker", "/api/auth/demo/leave", demoToken(0), demoRouter, nil},
+		{"operator entry", fmt.Sprintf("/api/platform/orgs/%d/login", customer.ID), tenantToken(operator.ID, home.ID), adminRouter, nil},
+		{"create an org", "/api/auth/orgs", founderToken, adminRouter, map[string]any{"accept_store_terms": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, body := do(t, tc.router, http.MethodPost, tc.path, tc.token, nil)
+			status, body := do(t, tc.router, http.MethodPost, tc.path, tc.token, tc.body)
 			if data, ok := body["data"].(map[string]any); ok {
 				body = data
 			}

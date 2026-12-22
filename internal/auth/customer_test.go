@@ -105,6 +105,8 @@ func TestCustomerRequestAllowed(t *testing.T) {
 		{"PUT", "/api/files/1/translations/batch-draft", true},
 		{"POST", "/api/files/1/propagate", true},
 		{"POST", "/api/jobs/1/translations/confirm-all", true},
+		{"POST", "/api/jobs/1/translations/unconfirm", true},
+		{"POST", "/api/files/1/translations/9/unconfirm", true},
 		{"POST", "/api/jobs/1/workflow/advance", true},
 		{"POST", "/api/jobs/1/complete", true},
 		{"GET", "/api/jobs/1/export", true},

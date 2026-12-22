@@ -3,7 +3,7 @@ title: "Publish in the Store"
 summary: "Sign your zip, upload it on the Store's developer portal, with its source code if you want the Source reviewed level, and offer it to every OpenLoc user after review."
 order: 60
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-14
+updated_at: 2026-12-18
 sources:
   - cmd/extsign/main.go
   - pkg/extsdk/extension.mk
@@ -33,6 +33,12 @@ Every zip you upload to the Store is signed with your key. Make one with `extsig
 3. On the integration's page, click **Upload a version** and pick the signed zip. Every upload needs a new `version`.
 
 The portal shows each version's status: **Waiting for review**, **Published**, or **Rejected** with the reason. An approved version is counter-signed by the Store and listed.
+
+## Change the listing
+
+The listing names your integration everywhere in OpenLoc. Change the name, summary, description or logo on the portal; no new version is needed. OpenLoc servers connected to the Store show the new name and summary the next time someone there opens **Integrations** (the catalog is kept for at most 5 minutes). At approval the Store signs the listing, logo included, into the zip, so servers that cannot reach the Store show the listing of the version they run. A new logo goes live with no staff review.
+
+An organization's own upload keeps the name, description and logo its owner or admin gave it; the listing does not change those. From SDK level 3 the manifest `name` is optional, because the listing names the integration.
 
 ## Send the source code
 

@@ -30,6 +30,8 @@ import { deadlineChipProps } from '../lib/deadline'
 import { CreatorLabel } from '@/components/user/CreatorLabel'
 import { DeadlinePicker } from '../components/ui/deadline-picker'
 import { UploadConfirmDialog } from '../components/project/UploadConfirmDialog'
+import { FlarePackageDialog } from '@/components/project/files/FlarePackageDialog'
+import { sortUpload } from '@/lib/flare-package'
 import { ProcessingTimeButton } from '@/components/project/ProcessingTimeButton'
 import { useMutationWithToast } from '../hooks/use-mutation-with-toast'
 import { Chip } from '@/components/ui/chip'
@@ -66,6 +68,15 @@ export default function ProjectDetail({ customer = false }: { customer?: boolean
   const [pollUntil, setPollUntil] = useState(0) // timestamp — poll until this time
   // Files chosen but not yet uploaded — the confirm dialog is open for them.
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null)
+  // A MadCap Flare project zip goes to its own dialog, not the file upload.
+  const [pendingZip, setPendingZip] = useState<File | null>(null)
+  const closeZip = useCallback(() => setPendingZip(null), [])
+  const takeFiles = useCallback((files: File[]) => {
+    const sorted = sortUpload(files)
+    if (sorted.kind === 'refused') toast.error(sorted.message)
+    else if (sorted.kind === 'flare') setPendingZip(sorted.zip)
+    else setPendingFiles(sorted.files)
+  }, [])
 
   const { data: project } = useQuery({ queryKey: queryKeys.projects.detail(pid), queryFn: () => getProject(pid) })
   usePageTitle(project?.name)
@@ -181,8 +192,8 @@ export default function ProjectDetail({ customer = false }: { customer?: boolean
       toast.error(uploadLocked)
       return
     }
-    if (files.length > 0) setPendingFiles(files)
-  }, [uploadLocked, customer])
+    if (files.length > 0) takeFiles(files)
+  }, [uploadLocked, customer, takeFiles])
   // Only file drags show the drop view: internal element drags (the TM reorder
   // in the Settings tab) carry text, not files.
   const drop = useFileDrop(handleDropFiles)
@@ -375,8 +386,9 @@ export default function ProjectDetail({ customer = false }: { customer?: boolean
               uploadLabel={uploadProgress
                 ? `Uploading ${uploadProgress.current}/${uploadProgress.total}${uploadProgress.pct > 0 ? ` (${uploadProgress.pct}%)` : '...'}`
                 : 'Upload files'}
-              // The deadlines dialog opens first; the upload runs on confirm.
-              onPickFiles={setPendingFiles}
+              // The upload dialog opens first; the upload runs on confirm.
+              onPickFiles={takeFiles}
+              targetLanguages={project?.target_languages ?? []}
               readOnly={customer}
             />
           </div>
@@ -435,6 +447,9 @@ export default function ProjectDetail({ customer = false }: { customer?: boolean
       )}
       </div>
 
+      {project && !customer && (
+        <FlarePackageDialog projectId={pid} zip={pendingZip} onClose={closeZip} />
+      )}
       {project && !customer && (
         <UploadConfirmDialog
           projectId={pid}

@@ -80,17 +80,6 @@ func TestIntegrationProjectCreate_OrgFilterDefaults(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit_pick_and_explicit_default_win", func(t *testing.T) {
-		id := created(t, "/api/projects", newProject(map[string]any{"settings": map[string]any{"filter_profile_ids": map[string]any{"json_i18n": plainJSON}}}))
-		if got := projectPicks(t, id)["json_i18n"]; got != plainJSON {
-			t.Errorf("an explicit pick stored %d, want %d", got, plainJSON)
-		}
-		id = created(t, "/api/projects", newProject(map[string]any{"settings": map[string]any{"filter_profile_ids": map[string]any{"json_i18n": nil}}}))
-		if got := projectPicks(t, id); len(got) != 0 {
-			t.Errorf("an explicit Default stored %v, want no pick", got)
-		}
-	})
-
 	// project.Create (no template, no setup) stores the defaults itself.
 	t.Run("bare_create_starts_with_the_default", func(t *testing.T) {
 		p, err := project.Create(testutil.Ctx(), pool, q, tenant.ID, user.ID, project.CreateParams{

@@ -39,13 +39,20 @@ func layoutMessage(err error) string {
 // `file`, optional `filter_profile_id`). Reads a file without storing it, for
 // the question the upload asks about it: the columns of an .xlsx (whether it
 // is bilingual, the columns of each visible sheet that hold text, a suggested
-// layout), or where a generic .xml stores its character limit (`xml_limit`).
+// layout), where a generic .xml stores its character limit (`xml_limit`), or
+// for an .htm, .html or Flare file its format and whether it has tracked
+// changes (markupInspection).
 func (h *Handler) HandleInspect(w http.ResponseWriter, r *http.Request) {
 	up, ok := h.readUpload(w, r)
 	if !ok {
 		return
 	}
-	switch parser.DetectFormat(up.filename, up.content) {
+	format, endingProfile, err := filterprofile.DetectFormat(r.Context(), h.queries, up.project.TenantID, up.filename, up.content)
+	if httputil.ServiceError(w, err, "inspect", "file") {
+		return
+	}
+	up.endingProfile = endingProfile
+	switch format {
 	case "xlsx":
 		h.inspectXLSX(w, r, up)
 	case "xml":
@@ -54,19 +61,25 @@ func (h *Handler) HandleInspect(w http.ResponseWriter, r *http.Request) {
 		// An .xml is known to be Android string resources only once it is
 		// read: it has nothing to ask.
 		httputil.Data(w, xmlInspection{XMLLimit: xmlLimitInspection{XMLLimitScan: parser.XMLLimitScan{Candidates: []parser.XMLLimitCandidate{}}}})
+	case "html", "flare":
+		httputil.Data(w, inspectMarkup(format, up.content))
 	default:
-		httputil.BadRequest(w, "only .xlsx and .xml files can be inspected")
+		httputil.BadRequest(w, "only .xlsx, .xml, .htm, .html and MadCap Flare files can be inspected")
 	}
 }
 
 // inspectFilter resolves the filter profile the upload would use for a file
-// of format (the form's pick, else the project's), and writes the error
+// of format (the form's pick, else the one that names the file's ending,
+// else the project's), and writes the error
 // response when it cannot.
 func (h *Handler) inspectFilter(w http.ResponseWriter, r *http.Request, up upload, format string) (*filterprofile.Snapshot, bool) {
 	filterID, err := formID(r, "filter_profile_id")
 	if err != nil {
 		httputil.BadRequest(w, "invalid filter_profile_id")
 		return nil, false
+	}
+	if filterID == nil {
+		filterID = up.endingProfile
 	}
 	filter, err := filterprofile.Resolve(r.Context(), h.queries, up.project.TenantID, up.project.SettingsProfileID, format, filterID)
 	if httputil.ServiceError(w, err, "inspect", "file") {

@@ -44,55 +44,23 @@ func TestRepoLockIsFormatted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := ParseLockFile(bytes.NewReader(raw))
+	l, err := ParseLock(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := FormatLockFile(l); !bytes.Equal(got, raw) {
+	if got := FormatLock(l); !bytes.Equal(got, raw) {
 		t.Fatalf("%s is not as FormatLock writes it:\n%s", LockFile, got)
 	}
 }
 
 func TestFormatLockSortsAndParses(t *testing.T) {
 	in := []LockEntry{{"google", "1.0.0", lockTestSHA}, {"deepl", "1.0.0", lockTestSHA}}
-	out := FormatLockFile(Lock{Entries: in, Terms: &TermsPin{Version: "2026-12-01", SHA256: lockTestSHA}})
-	back, err := ParseLockFile(bytes.NewReader(out))
+	back, err := ParseLock(bytes.NewReader(FormatLock(in)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(back.Entries) != 2 || back.Entries[0].ID != "deepl" || back.Entries[1].ID != "google" {
-		t.Fatalf("FormatLockFile then ParseLockFile = %v, want deepl then google", back.Entries)
-	}
-	if back.Terms == nil || *back.Terms != (TermsPin{"2026-12-01", lockTestSHA}) {
-		t.Fatalf("the Store Terms line came back as %+v", back.Terms)
-	}
-}
-
-// The Store Terms line sits beside the integrations without being one.
-func TestParseLockFile_StoreTerms(t *testing.T) {
-	l, err := ParseLockFile(strings.NewReader("deepl 1.2.0 " + lockTestSHA + "\nstore-terms 1.0 " + lockTestSHA + "\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(l.Entries) != 1 || l.Entries[0].ID != "deepl" {
-		t.Fatalf("entries = %v, want deepl only", l.Entries)
-	}
-	if l.Terms == nil || l.Terms.Version != "1.0" || l.Terms.FileName() != "store-terms-1.0.json" {
-		t.Fatalf("terms = %+v", l.Terms)
-	}
-	if entries, err := ParseLock(strings.NewReader("store-terms 1.0 " + lockTestSHA + "\n")); err != nil || len(entries) != 0 {
-		t.Fatalf("ParseLock = %v, %v; want no integration", entries, err)
-	}
-
-	for name, in := range map[string]string{
-		"terms twice":         "store-terms 1.0 " + lockTestSHA + "\nstore-terms 1.1 " + lockTestSHA + "\n",
-		"version with slash":  "store-terms ../1.0 " + lockTestSHA + "\n",
-		"terms uppercase sha": "store-terms 1.0 " + strings.ToUpper(lockTestSHA) + "\n",
-		"terms two fields":    "store-terms 1.0\n",
-	} {
-		if _, err := ParseLockFile(strings.NewReader(in)); err == nil {
-			t.Errorf("%s: ParseLockFile accepted %q", name, in)
-		}
+	if len(back) != 2 || back[0].ID != "deepl" || back[1].ID != "google" {
+		t.Fatalf("FormatLock then ParseLock = %v, want deepl then google", back)
 	}
 }
 

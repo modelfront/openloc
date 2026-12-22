@@ -3,7 +3,7 @@ title: "Welcome to OpenLoc"
 summary: "What the TMS is, who it is for, and how a translation moves through it."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-16
+updated_at: 2026-12-21
 sources:
   - web/src/App.tsx
   - web/src/components/layout/NavRail.tsx
@@ -63,8 +63,8 @@ A linguist's left menu holds Tasks and API. Managers and admins see the full lef
 
 Managers work from **Projects**; linguists work from **Tasks**. The other entries hold the resources a project draws on: memories, term bases, labels, templates, workflows, MT routers and engines, AI engines, integrations, QA profiles and dashboards. **API**, last in the menu for every role, holds your personal access keys for tools that cannot sign in. The [Interface tour](/docs/getting-started/interface-tour) describes each one.
 
-Your personal **Settings**, **Organization settings** (owners and admins), **MCP settings** (connect an AI tool), **OpenLoc Integration Store** (owners and admins, not in a vendor organization), **Docs**, **Developers** and **About** live in the account menu — your name at the top right — together with **Sign out**.
+Your personal **Settings**, **Organization settings** (owners and admins), **MCP settings** (connect an AI tool), **Store settings** (owners and admins, not in a vendor organization), **Docs**, **Developers** and **About** live in the account menu — your name at the top right — together with **Sign out**.
 
-While first-setup steps or the first project are left, owners and admins open on the **Start** page; see [Start](/docs/getting-started/get-started).
+While first-setup steps are left, owners and admins open on the **Start** page; see [Start](/docs/getting-started/get-started).
 
 A vendor organization, created by [Invite vendor](/docs/guides/customers-and-vendors#invite-a-vendor-owner-or-admin), has a smaller menu; see [Run a vendor organization](/docs/guides/customers-and-vendors#run-a-vendor-organization).

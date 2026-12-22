@@ -211,5 +211,6 @@ func (h *Handler) HandleAssignJob(w http.ResponseWriter, r *http.Request) {
 	if httputil.ServiceError(w, err, "assign", "job") {
 		return
 	}
+	to.CountUse(r.Context())
 	httputil.Data(w, to.Response())
 }

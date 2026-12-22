@@ -6,6 +6,8 @@ import {
   inspectXLSX, inspectXMLLimit, uploadFile,
   type UploadResult, type XLSXInspection, type XLSXLayout, type XMLLimit, type XMLLimitInspection,
 } from '../api'
+import type { TrackedChangesAnswer } from './useMarkupUploadChoices'
+import { useFilterProfiles } from './useFilterProfiles'
 
 /** How often a failed read of a file is tried again, and the pause between. */
 const INSPECT_RETRIES = 2
@@ -49,6 +51,9 @@ export interface UploadBatchOptions {
   /** The filter profile picked for some of the files, instead of the
    *  project's for their format: their .xlsx is read, and they upload, with it. */
   filterProfiles?: ReadonlyMap<File, number>
+  /** What to do with each MadCap Flare file's tracked changes: read them as
+   *  accepted, or not upload the file. */
+  trackedChanges?: ReadonlyMap<File, TrackedChangesAnswer>
 }
 
 /**
@@ -110,13 +115,21 @@ export function useUploadQueue(onUploaded?: (projectId: number, file: File, resu
   const answeredRef = useRef(new Map<File, LayoutAnswer>())
   const limitsRef = useRef(new Map<File, XMLLimitAnswer>())
   const filterRef = useRef(new Map<File, number>())
+  const changesRef = useRef(new Map<File, TrackedChangesAnswer>())
   const onUploadedRef = useRef(onUploaded)
   useEffect(() => {
     onUploadedRef.current = onUploaded
   }, [onUploaded])
+  // The org's extra file endings: a .pxml read as XML may ask the XML question.
+  // Read from the cache the upload's own screen fills; the queue fetches nothing.
+  const { endings } = useFilterProfiles({ enabled: false })
+  const endingsRef = useRef(endings)
+  useEffect(() => {
+    endingsRef.current = endings
+  }, [endings])
 
   const askLayout = useCallback(async (projectId: number, file: File, filterProfileId: number | undefined): Promise<LayoutAnswer> => {
-    if (!isXLSXFile(file)) return null
+    if (!isXLSXFile(file, endingsRef.current)) return null
     const given = answeredRef.current.get(file)
     if (given !== undefined) {
       answeredRef.current.delete(file)
@@ -130,7 +143,7 @@ export function useUploadQueue(onUploaded?: (projectId: number, file: File, resu
   }, [askLayoutQuestion])
 
   const askLimit = useCallback(async (projectId: number, file: File, filterProfileId: number | undefined): Promise<XMLLimitAnswer> => {
-    if (!isXMLFile(file)) return null
+    if (!isXMLFile(file, endingsRef.current)) return null
     const given = limitsRef.current.get(file)
     if (given !== undefined) {
       limitsRef.current.delete(file)
@@ -156,13 +169,19 @@ export function useUploadQueue(onUploaded?: (projectId: number, file: File, resu
       try {
         const filterProfileId = filterRef.current.get(file)
         filterRef.current.delete(file)
+        const changes = changesRef.current.get(file)
+        changesRef.current.delete(file)
+        if (changes === 'skip') continue
         const answer = await askLayout(projectId, file, filterProfileId)
         if (answer === 'skip') continue
         const limit = await askLimit(projectId, file, filterProfileId)
         if (limit === 'skip') continue
         const result = await uploadFile(projectId, file, pct => {
           setProgress(prev => prev ? { ...prev, pct } : null)
-        }, { analyze: optionsRef.current.analyze, xlsxLayout: answer ?? undefined, xmlLimit: limit ?? undefined, filterProfileId })
+        }, {
+          analyze: optionsRef.current.analyze, xlsxLayout: answer ?? undefined, xmlLimit: limit ?? undefined, filterProfileId,
+          acceptTrackedChanges: changes === 'accept' || undefined,
+        })
         onUploadedRef.current?.(projectId, file, result)
         toast.success(`Uploaded ${file.name}`)
         for (const w of result.warnings ?? []) {
@@ -183,6 +202,7 @@ export function useUploadQueue(onUploaded?: (projectId: number, file: File, resu
     options.layouts?.forEach((answer, file) => answeredRef.current.set(file, answer))
     options.limits?.forEach((answer, file) => limitsRef.current.set(file, answer))
     options.filterProfiles?.forEach((id, file) => filterRef.current.set(file, id))
+    options.trackedChanges?.forEach((answer, file) => changesRef.current.set(file, answer))
     queueRef.current.push(...files)
     if (running) {
       setProgress(prev => prev ? { ...prev, total: prev.total + files.length } : null)

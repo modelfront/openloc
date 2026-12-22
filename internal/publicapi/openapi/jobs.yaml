@@ -87,8 +87,8 @@ paths:
         source, target, an empty comment column, the match (a translation
         memory percentage, MT, APE or File) and the status, for a reviewer
         who has no translation tool. `format=review_xlsx` returns the same
-        review file as an Excel workbook, with a column of the segment's
-        comments so far; a segment longer than an Excel cell (32,767
+        review file as an Excel workbook, with a read-only column of the
+        segment's existing comments; a segment longer than an Excel cell (32,767
         characters) answers 400. `include_locked=false` leaves locked
         segments out of the review file.
       tags: [Jobs]

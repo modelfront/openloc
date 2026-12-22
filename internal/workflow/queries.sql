@@ -694,7 +694,7 @@ WITH step AS (
     SELECT t.id, t.status, t.confirmed_via,
            COALESCE(step.scope -> 'lock_types'
                     ? step_scope_type(t.origin::text, t.tm_match_percent, t.origin_edited, t.edited_by, t.active_text, t.match_from_file), false) AS lock_it,
-           COALESCE(t.edited_by IS NULL AND t.predict_outcome IN ('approved', 'ape_approved'), false) AS machine_approved
+           translation_machine_approved(t.id, t.edited_by, t.predict_outcome) AS machine_approved
     FROM step, translations t
     JOIN segments s ON s.id = t.segment_id
     JOIN jobs j ON j.file_id = s.file_id AND j.target_language = t.target_language

@@ -11,7 +11,6 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.f
 const updateAIConnection = vi.fn()
 vi.mock('../../api', () => ({
   // No Store Terms to accept here (ConnectionKeys.test.tsx covers them).
-  getStoreTermsStatus: vi.fn(), storeTermsPending: () => false,
   createAIConnection: vi.fn(),
   updateAIConnection: (...args: unknown[]) => updateAIConnection(...args),
   uploadExtension: vi.fn(), deleteExtension: vi.fn(),

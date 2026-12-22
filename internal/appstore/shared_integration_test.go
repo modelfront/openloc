@@ -74,11 +74,11 @@ func startSignupTrial(t *testing.T, router http.Handler, token string) *httptest
 	return testutil.DoRequestWithRawToken(t, router, "POST", "/api/auth/start-trial", nil, token)
 }
 
-// createOrg creates an organization with the papers ticked; its trial has
-// not started.
+// createOrg creates an organization with the papers ticked, or on a server
+// that lists none the Store Terms; its trial has not started.
 func createOrg(t *testing.T, router http.Handler, q db.Querier, email string) map[string]any {
 	t.Helper()
-	rec := postSignUp(t, router, q, email, `{`+tickPapers+`}`)
+	rec := postSignUp(t, router, q, email, `{`+tickPapers+`, "accept_store_terms": true}`)
 	var body map[string]any
 	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
 		t.Fatalf("sign-up %s: %d %s", email, rec.Code, rec.Body)
@@ -196,7 +196,7 @@ func TestIntegrationAppStore_SharedSignupTrial(t *testing.T) {
 	}
 	trialco := tenantByDomain(t, q, "trialco.example")
 	if n := testutil.CountRows(t, pool, `SELECT count(*) FROM hosted_papers_acceptances h JOIN users u ON u.id = h.user_id
-		JOIN store_terms_acceptances a ON a.tenant_id = h.tenant_id AND a.terms_version = '2026-11-27'
+		JOIN store_terms_acceptances a ON a.tenant_id = h.tenant_id AND a.user_id = h.user_id AND a.terms_version = '2026-11-27'
 		WHERE h.tenant_id = $1 AND u.email = 'owner@trialco.example' AND jsonb_array_length(h.papers) = 3`, trialco.ID); n != 1 {
 		t.Fatalf("the tick is not recorded")
 	}

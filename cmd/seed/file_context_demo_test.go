@@ -22,7 +22,6 @@ func TestHealFileContextDemo_SeedsOnceWithTheFilesContext(t *testing.T) {
 	ctx := context.Background()
 	q := db.New(pool)
 
-	healLanguages(ctx, pool)
 	mainTenantID, userID := seedCoreData(ctx, q)
 	seedSecondOrg(ctx, q, userID)
 	acme, err := q.GetTenantBySlug(ctx, "acme")

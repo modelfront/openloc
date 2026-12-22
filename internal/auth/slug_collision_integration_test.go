@@ -78,7 +78,7 @@ func TestSameOrgNameGetsSuffixedSlug_SelfServeSignup(t *testing.T) {
 
 	for i, email := range []string{"owner@twin-one.com", "owner@twin-two.com"} {
 		user := testutil.SeedIdentity(t, q, email)
-		status, body := do(t, router, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"name": "Twin Org"})
+		status, body := do(t, router, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"name": "Twin Org", "accept_store_terms": true})
 		if status != http.StatusCreated {
 			t.Fatalf("signup %d: expected 201, got %d (%v)", i+1, status, body)
 		}

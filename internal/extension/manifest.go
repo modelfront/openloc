@@ -32,6 +32,17 @@ func IDFromProvider(provider string) (string, bool) {
 // key's connection URL.
 const BaseURLHost = "{settings." + extsdk.SettingBaseURL + "}"
 
+// NameOptionalLevel is the SDK level from which a manifest may leave out its
+// name (extsdk.Manifest.Name).
+const NameOptionalLevel = 3
+
+// The longest name and description: in bytes in a manifest, in characters
+// where a person or the Store catalog gives them (checkDetails).
+const (
+	maxNameLen        = 80
+	maxDescriptionLen = 500
+)
+
 const (
 	defaultBatchSize = 30
 	maxBatchSize     = 100
@@ -92,7 +103,7 @@ func Validate(m *extsdk.Manifest) error {
 		return fmt.Errorf("id must be 1-40 lowercase letters, digits or dashes")
 	}
 	m.Name = strings.TrimSpace(m.Name)
-	if m.Name == "" || len(m.Name) > 80 {
+	if (m.Name == "" && m.SDKLevel < NameOptionalLevel) || len(m.Name) > maxNameLen {
 		return fmt.Errorf("name must be 1-80 characters")
 	}
 	if strings.TrimSpace(m.Version) == "" || len(m.Version) > 40 {
@@ -104,7 +115,7 @@ func Validate(m *extsdk.Manifest) error {
 	if m.SDKLevel < 0 {
 		return fmt.Errorf("sdk_level must be at least 1, or left out")
 	}
-	if len(m.Description) > 500 {
+	if len(m.Description) > maxDescriptionLen {
 		return fmt.Errorf("description must be at most 500 characters")
 	}
 	if err := validateCapabilities(m.Capabilities); err != nil {

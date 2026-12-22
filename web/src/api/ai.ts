@@ -156,11 +156,15 @@ export interface AIVendorExtension {
   tier: ExtensionTier;
   /** Why this integration from the Store does not run now; absent while it runs. */
   stopped?: string;
+  description?: string;
+  /** An owner or admin may change its name, description and logo here: one uploaded by hand. */
+  editable?: boolean;
+  updated_at?: string;
 }
 
 export interface AIVendorStatus {
   provider: AIProviderId;
-  /** The name users see; for an extension, its manifest name. */
+  /** The name users see; for an extension, its name from the Store, its upload or its manifest. */
   display_name: string;
   /** Set only for an extension vendor. */
   extension?: AIVendorExtension;
@@ -197,8 +201,6 @@ export interface VendorTokenInput {
    * keeps the saved one on update; "" clears it.
    */
   license_key?: string;
-  /** On create only: the yes to the Store Terms, needed with the organization's first key for a pre-installed integration. */
-  accept_store_terms?: boolean;
 }
 
 export const listAIVendors = () =>
@@ -352,17 +354,59 @@ export interface Extension {
   developer_name?: string;
   /** Why this integration from the Store does not run now (Store access stopped); absent while it runs. */
   stopped?: string;
+  /** An owner or admin may change its name, description and logo here: one uploaded by hand. */
+  editable?: boolean;
   created_at: string;
   updated_at: string;
 }
 
-/** Installs a zip, replacing an installed extension with the same id. A bad
- *  zip or manifest rejects with a field error on `file`. */
-export const uploadExtension = (file: File) => {
+/** The name, description and logo people see for an integration. Empty
+ *  fields are left out: the server keeps or picks its own. */
+export interface ExtensionDetailsInput {
+  name?: string;
+  description?: string;
+  /** A square PNG. */
+  icon?: File | null;
+}
+
+const detailsForm = (details: ExtensionDetailsInput, file?: File) => {
   const form = new FormData();
-  form.append('file', file);
-  return request<{ data: Extension }>('/ai/extensions', { method: 'POST', body: form }).then(r => r.data);
+  if (file) form.append('file', file);
+  if (details.name) form.append('name', details.name);
+  if (details.description !== undefined) form.append('description', details.description);
+  if (details.icon) form.append('icon', details.icon);
+  return form;
 };
+
+/** Installs a zip, replacing an installed extension with the same id. A bad
+ *  zip or manifest rejects with a field error on `file`; a bad detail on
+ *  `name`, `description` or `icon`. */
+export const uploadExtension = (file: File, details: ExtensionDetailsInput = {}) =>
+  request<{ data: Extension }>('/ai/extensions', { method: 'POST', body: detailsForm(details, file) }).then(r => r.data);
+
+/** What a zip would install as, before it is installed. Mirrors extension.previewResponse. */
+export interface ExtensionPreview {
+  id: string;
+  version: string;
+  /** Empty when neither the zip nor a saved integration names it: the upload then needs one. */
+  name: string;
+  description: string;
+  /** The logo it would show, a base64 PNG; absent when it has none. */
+  icon?: string;
+  /** The organization has this id, so the zip updates it. */
+  installed: boolean;
+  /** The Store's signed listing names it. */
+  listed: boolean;
+}
+
+/** Checks a zip as an upload would, without installing it. Owner/admin. */
+export const inspectExtension = (file: File) =>
+  request<{ data: ExtensionPreview }>('/ai/extensions/inspect', { method: 'POST', body: detailsForm({}, file) }).then(r => r.data);
+
+/** Changes the name, description and logo of an integration uploaded by hand.
+ *  Without a logo the saved one stays. Owner/admin. */
+export const updateExtensionDetails = (id: string, details: Required<Pick<ExtensionDetailsInput, 'name' | 'description'>> & Pick<ExtensionDetailsInput, 'icon'>) =>
+  request<{ data: Extension }>(`/ai/extensions/${encodeURIComponent(id)}`, { method: 'PATCH', body: detailsForm(details) }).then(r => r.data);
 
 /** The integrations this server installs for every organization. Manager-level. */
 export const listPreinstalledIntegrations = () =>

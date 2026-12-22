@@ -13,23 +13,22 @@ import (
 	"openloc/internal/testutil/apptest"
 )
 
-// An organization from before the step is held, in the app, the customer API
-// and /mcp, until its first owner or admin accepts; the router has no Store
+// An organization that has not accepted (made by `server create-org`, an
+// operator, or from before) is held, in the app, the customer API and /mcp,
+// until its first owner or admin accepts; the router has no Store
 // connection, so none is needed. A member sees the state and may sign out
-// meanwhile. An organization made after the step is never held.
+// meanwhile. An organization that accepted when it was made gets in.
 func TestIntegrationStoreTerms_SignInGate(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := apptest.NewTestRouterWithStoreTerms(pool, file.NewMemoryStore(), shipped)
+	router := apptest.NewTestRouterWithStoreTerms(pool, file.NewMemoryStore(), true)
 
 	old := testutil.SeedTenant(t, q, "OldCo")
-	holdAtSignIn(t, pool, old.ID)
 	owner := testutil.SeedUserWithRole(t, q, old.ID, "owner@old.test", "pass", "owner")
 	linguist := testutil.SeedUserWithRole(t, q, old.ID, "ling@old.test", "pass", "linguist")
 	pat := testutil.SeedAPIToken(t, q, old.ID, owner.ID, "write", time.Hour)
 	// A second held organization: one organization's yes never lets it in.
 	other := testutil.SeedTenant(t, q, "OtherCo")
-	holdAtSignIn(t, pool, other.ID)
 	otherOwner := testutil.SeedUserWithRole(t, q, other.ID, "owner@other.test", "pass", "owner")
 
 	held := func(code int, body string) bool {
@@ -87,26 +86,27 @@ func TestIntegrationStoreTerms_SignInGate(t *testing.T) {
 		t.Fatalf("other organization after OldCo's yes: %d %s, want held", rec.Code, rec.Body)
 	}
 
-	// An organization made after the step gets in; it accepts at its first key.
+	// An organization that accepted when it was made gets in.
 	fresh := testutil.SeedTenant(t, q, "FreshCo")
+	freshOwner := testutil.SeedUserWithRole(t, q, fresh.ID, "owner@fresh.test", "pass", "owner")
 	freshLinguist := testutil.SeedUserWithRole(t, q, fresh.ID, "ling@fresh.test", "pass", "linguist")
+	accepted(t, q, fresh.ID, freshOwner.ID)
 	rec = testutil.DoRequestWithRole(t, router, "GET", "/api/about", nil, freshLinguist.ID, fresh.ID, "linguist")
 	testutil.AssertStatus(t, rec, http.StatusOK)
-	if st := status(t, router, freshLinguist.ID, fresh.ID, "linguist"); st.SignInRequired || st.Accepted {
+	if st := status(t, router, freshLinguist.ID, fresh.ID, "linguist"); st.SignInRequired || !st.Accepted {
 		t.Fatalf("fresh organization status = %+v", st)
 	}
 }
 
-// An organization from before the step whose trial or license ended on a
-// shared server is read-only; its owner can still accept the Store Terms,
+// An organization that has not accepted and whose trial or license ended on
+// a shared server is read-only; its owner can still accept the Store Terms,
 // and then read as any read-only organization; other writes stay refused.
 func TestIntegrationStoreTerms_ReadOnlyOrgCanAccept(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := apptest.NewTestRouterWithStoreTerms(pool, file.NewMemoryStore(), shipped)
+	router := apptest.NewTestRouterWithStoreTerms(pool, file.NewMemoryStore(), true)
 
 	old := testutil.SeedTenant(t, q, "OldCo")
-	holdAtSignIn(t, pool, old.ID)
 	testutil.Exec(t, pool, `INSERT INTO shared_org_access (tenant_id, state) VALUES ($1, 'expired')`, old.ID)
 	owner := testutil.SeedUserWithRole(t, q, old.ID, "owner@old.test", "pass", "owner")
 

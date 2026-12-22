@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { acceptStoreTerms, getMe, getStoreTermsStatus, storeTermsPending } from '../api'
+import { acceptStoreTerms, getAuthConfig, getMe, getStoreTermsStatus } from '../api'
 import { AuthCard, AuthScreen, SignOutButton } from '@/components/auth/AuthCard'
-import { StoreTermsConsent, STORE_TERMS_NAME } from '@/components/store-terms/StoreTermsConsent'
 import { PapersConsent } from '@/components/store-terms/PapersConsent'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -13,15 +12,14 @@ import { usePageTitle } from '../hooks/usePageTitle'
 import { errorText } from '@/lib/error-text'
 import { queryKeys } from '@/lib/query-keys'
 import { isAdminRole } from '@/lib/roles'
-import { useStartTrialDue } from './StartTrial'
 
 /**
- * Shown while the organization existed before the Store Terms step and has
- * not accepted them, or on a shared server has not ticked its papers:
- * nobody of it gets in until an owner or admin does. The owner or admin
- * accepts here; anyone else waits, and the page moves on by itself once
- * someone accepted. An owner or admin ticks here before a waiting trial
- * starts, also when the organization is not held.
+ * Shown while the organization has not accepted the Store Terms (it was made
+ * with no one to tick: `server create-org`, an operator, a vendor-org
+ * invite, or before the step), or on a shared server has not ticked its
+ * papers: nobody of it gets in until an owner or admin does. The owner or
+ * admin ticks here; anyone else waits, and the page moves on by itself once
+ * someone accepted.
  */
 export default function StoreTermsRequired() {
   const me = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
@@ -31,6 +29,7 @@ export default function StoreTermsRequired() {
     queryFn: getStoreTermsStatus,
     refetchInterval: mayAccept ? false : 15000,
   })
+  const config = useQuery({ queryKey: queryKeys.auth.config, queryFn: getAuthConfig })
   const [checked, setChecked] = useState(false)
   const accept = useMutation({
     mutationFn: () => acceptStoreTerms(status.data),
@@ -40,15 +39,16 @@ export default function StoreTermsRequired() {
   })
   const papers = status.data?.papers ?? []
   const shared = papers.length > 0
+  // A server we host and share lists its papers; any other the Store Terms.
+  const tick = shared ? papers : config.data?.store_terms ? [config.data.store_terms] : []
   usePageTitle(shared ? 'Terms' : 'Store Terms')
 
-  const trialDue = useStartTrialDue(status.data)
-  const done = !!status.data && !status.data.sign_in_required && !(trialDue && storeTermsPending(status.data))
+  const done = !!status.data && !status.data.sign_in_required
   useEffect(() => {
     if (done) window.location.assign('/')
   }, [done])
-  const failed = me.isError ? me : status.isError ? status : null
-  if (!failed && (!me.data || !status.data || done)) return <AuthScreen><LoadingPlaceholder /></AuthScreen>
+  const failed = me.isError ? me : status.isError ? status : config.isError ? config : null
+  if (!failed && (!me.data || !status.data || !config.data || done)) return <AuthScreen><LoadingPlaceholder /></AuthScreen>
 
   const orgName = me.data?.tenant_name ?? 'Your organization'
   return (
@@ -59,12 +59,10 @@ export default function StoreTermsRequired() {
         ) : mayAccept ? (
           <AuthCard
             title={shared ? 'Accept the terms' : 'Accept the Store Terms'}
-            subtitle={shared ? `${orgName} accepts these terms once, before anyone can use OpenLoc.` : `${orgName} accepts the ${STORE_TERMS_NAME} once, before anyone can use OpenLoc.`}
+            subtitle={shared ? `${orgName} accepts these terms once, before anyone can use OpenLoc.` : `${orgName} accepts the OpenLoc Integration Store Terms once, before anyone can use OpenLoc.`}
           >
             {accept.isError && <Alert tone="error" className="mb-4">{errorText(accept.error, 'The terms could not be accepted. Try again.')}</Alert>}
-            {shared
-              ? <PapersConsent papers={papers} checked={checked} onChange={setChecked} />
-              : <StoreTermsConsent markdown={status.data?.markdown ?? ''} checked={checked} onChange={setChecked} />}
+            <PapersConsent papers={tick} checked={checked} onChange={setChecked} />
             <Button
               type="button" className="mt-4 w-full" loading={accept.isPending}
               disabled={!checked} disabledReason="Tick the box first."
@@ -74,7 +72,7 @@ export default function StoreTermsRequired() {
             </Button>
           </AuthCard>
         ) : (
-          <AuthCard title="Waiting for an owner or admin" subtitle={`An owner or admin of ${orgName} must accept the ${shared ? 'terms' : STORE_TERMS_NAME} before anyone can use OpenLoc. This page updates once they do.`}>
+          <AuthCard title="Waiting for an owner or admin" subtitle={`An owner or admin of ${orgName} must accept the ${shared ? 'terms' : 'OpenLoc Integration Store Terms'} before anyone can use OpenLoc. This page updates once they do.`}>
             <p className="text-sm text-center">
               <TextLink to="/select-org">Open another organization</TextLink>
             </p>

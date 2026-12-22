@@ -15,10 +15,10 @@ WHERE tenant_id = $1 AND ext_id = $2 AND deleted_at IS NULL;
 -- Install, or replace the live extension with the same ext_id. A live
 -- extension signed by a developer is replaced only by a zip signed with the
 -- same key; otherwise no row is returned.
-INSERT INTO extensions (tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, created_by, icon, tier, developer_key, store_signed, store_signed_sha256)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $9)
+INSERT INTO extensions (tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, created_by, icon, tier, developer_key, store_signed, store_signed_sha256, description)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $9, $15)
 ON CONFLICT (tenant_id, ext_id) WHERE deleted_at IS NULL DO UPDATE
-SET name = EXCLUDED.name, version = EXCLUDED.version, api_version = EXCLUDED.api_version,
+SET name = EXCLUDED.name, description = EXCLUDED.description, version = EXCLUDED.version, api_version = EXCLUDED.api_version,
     capabilities = EXCLUDED.capabilities, manifest = EXCLUDED.manifest,
     storage_key = EXCLUDED.storage_key, sha256 = EXCLUDED.sha256, icon = EXCLUDED.icon,
     tier = EXCLUDED.tier, developer_key = EXCLUDED.developer_key, store_signed = EXCLUDED.store_signed,
@@ -26,6 +26,34 @@ SET name = EXCLUDED.name, version = EXCLUDED.version, api_version = EXCLUDED.api
     updated_at = now()
 WHERE extensions.developer_key IS NULL OR extensions.developer_key = EXCLUDED.developer_key
 RETURNING *;
+
+-- name: UpdateExtensionDetails :one
+-- The name, description and logo an owner or admin gives an integration
+-- they uploaded. A NULL icon keeps the saved one. An integration the Store
+-- signed is named by the Store's listing, so it is never changed here.
+UPDATE extensions
+SET name = @name, description = @description, icon = COALESCE(sqlc.narg(icon), icon), updated_at = now()
+WHERE tenant_id = @tenant_id AND ext_id = @ext_id AND deleted_at IS NULL AND NOT store_signed
+RETURNING *;
+
+-- name: SaveCatalogListings :exec
+-- Internal: the Store catalog is server-wide, so it renames every
+-- organization's integration from the Store, and no other: one uploaded by
+-- hand keeps the name its organization gave it. An empty name or summary
+-- keeps the saved one.
+UPDATE extensions e
+SET name = COALESCE(NULLIF(c.name, ''), e.name), description = COALESCE(NULLIF(c.summary, ''), e.description)
+FROM ROWS FROM (unnest(@ext_ids::text[]), unnest(@names::text[]), unnest(@summaries::text[])) AS c(ext_id, name, summary)
+WHERE e.ext_id = c.ext_id AND e.store_signed AND e.deleted_at IS NULL
+  AND (e.name, e.description) IS DISTINCT FROM (COALESCE(NULLIF(c.name, ''), e.name), COALESCE(NULLIF(c.summary, ''), e.description));
+
+-- name: SaveServerCatalogListings :exec
+-- Internal: pre-installed integrations are server-wide, not tenant data.
+UPDATE server_extensions e
+SET name = COALESCE(NULLIF(c.name, ''), e.name), description = COALESCE(NULLIF(c.summary, ''), e.description)
+FROM ROWS FROM (unnest(@ext_ids::text[]), unnest(@names::text[]), unnest(@summaries::text[])) AS c(ext_id, name, summary)
+WHERE e.ext_id = c.ext_id
+  AND (e.name, e.description) IS DISTINCT FROM (COALESCE(NULLIF(c.name, ''), e.name), COALESCE(NULLIF(c.summary, ''), e.description));
 
 -- name: RemoveExtension :one
 -- Soft-deletes the extension and hard-deletes its vendor row in one
@@ -65,8 +93,8 @@ SELECT * FROM server_extensions ORDER BY ext_id;
 -- name: InsertServerExtension :one
 -- Internal: pre-installed integrations are server-wide, not tenant data.
 -- Returns no row when another pod installed the id first.
-INSERT INTO server_extensions (ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO server_extensions (ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, description)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (ext_id) DO NOTHING
 RETURNING *;
 
@@ -77,7 +105,8 @@ RETURNING *;
 UPDATE server_extensions
 SET name = @name, version = @version, api_version = @api_version, capabilities = @capabilities,
     manifest = @manifest, sha256 = @sha256, zip_sha256 = @zip_sha256, storage_key = @storage_key,
-    developer_key = @developer_key, developer_name = @developer_name, icon = @icon, updated_at = now()
+    developer_key = @developer_key, developer_name = @developer_name, icon = @icon,
+    description = @description, updated_at = now()
 WHERE ext_id = @ext_id AND zip_sha256 = @old_zip_sha256
 RETURNING *;
 

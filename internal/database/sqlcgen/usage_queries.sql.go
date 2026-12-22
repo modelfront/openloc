@@ -127,15 +127,14 @@ func (q *Queries) GetReportServerWords(ctx context.Context, day pgtype.Date) (Ge
 }
 
 const getServerStorageBytes = `-- name: GetServerStorageBytes :one
-SELECT COALESCE(sum(f.size_bytes), 0)::bigint
+SELECT COALESCE(sum(s.storage_bytes), 0)::bigint
 FROM tenants tn
-JOIN projects pr ON pr.tenant_id = tn.id AND pr.deleted_at IS NULL
-JOIN files f ON f.project_id = pr.id
+JOIN tenant_storage s ON s.tenant_id = tn.id
 WHERE tn.kind = 'customer' AND tn.test_of IS NULL
 `
 
-// Internal: the bytes of the files of the live projects of every customer
-// organization but the test ones, now.
+// Internal: the bytes every customer organization but the test ones stores
+// now (tenant_storage).
 func (q *Queries) GetServerStorageBytes(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, getServerStorageBytes)
 	var column_1 int64
@@ -144,13 +143,10 @@ func (q *Queries) GetServerStorageBytes(ctx context.Context) (int64, error) {
 }
 
 const getTenantStorageBytes = `-- name: GetTenantStorageBytes :one
-SELECT COALESCE(sum(f.size_bytes), 0)::bigint
-FROM projects pr
-JOIN files f ON f.project_id = pr.id
-WHERE pr.tenant_id = $1 AND pr.deleted_at IS NULL
+SELECT COALESCE((SELECT s.storage_bytes FROM tenant_storage s WHERE s.tenant_id = $1), 0)::bigint
 `
 
-// The bytes of the files of an organization's live projects, now.
+// The bytes an organization stores now (tenant_storage).
 func (q *Queries) GetTenantStorageBytes(ctx context.Context, tenantID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, getTenantStorageBytes, tenantID)
 	var column_1 int64
@@ -194,7 +190,10 @@ SELECT tn.id, tn.name, tn.test_of,
        COALESCE(w.ai_words, 0)::bigint AS ai_words, COALESCE(w.day_ai_words, 0)::bigint AS day_ai_words,
        COALESCE(w.storage_bytes, 0)::bigint AS storage_bytes,
        hp.papers AS papers, hp.accepted_at AS papers_accepted_at,
-       COALESCE(sa.ai_credit_spent_micros, 0)::bigint AS ai_credit_spent_micros
+       COALESCE(sa.ai_credit_spent_micros, 0)::bigint AS ai_credit_assistant_spent_micros,
+       COALESCE(sa.ai_credit_translation_spent_micros, 0)::bigint AS ai_credit_translation_spent_micros,
+       COALESCE(sa.ai_credit_on, false)::bool AS ai_credit_on,
+       COALESCE(sa.ai_credit_translation_on, false)::bool AS ai_credit_translation_on
 FROM tenants tn
 LEFT JOIN (
     SELECT m.tenant_id, count(*) AS total,
@@ -269,48 +268,51 @@ type ListReportOrganizationsParams struct {
 }
 
 type ListReportOrganizationsRow struct {
-	ID                  int64              `json:"id"`
-	Name                string             `json:"name"`
-	TestOf              *int64             `json:"test_of"`
-	Users               int64              `json:"users"`
-	UsersAdded          int64              `json:"users_added"`
-	EmailDomains        int64              `json:"email_domains"`
-	EmailDomainsAdded   int64              `json:"email_domains_added"`
-	Memories            int64              `json:"memories"`
-	MemoriesAdded       int64              `json:"memories_added"`
-	MemoryEntries       int64              `json:"memory_entries"`
-	MemoryEntriesAdded  int64              `json:"memory_entries_added"`
-	Projects            int64              `json:"projects"`
-	ProjectsAdded       int64              `json:"projects_added"`
-	Files               int64              `json:"files"`
-	FilesAdded          int64              `json:"files_added"`
-	WordsExact          int64              `json:"words_exact"`
-	DayWordsExact       int64              `json:"day_words_exact"`
-	WordsFuzzy          int64              `json:"words_fuzzy"`
-	DayWordsFuzzy       int64              `json:"day_words_fuzzy"`
-	WordsRepetitions    int64              `json:"words_repetitions"`
-	DayWordsRepetitions int64              `json:"day_words_repetitions"`
-	WordsNoMatch        int64              `json:"words_no_match"`
-	DayWordsNoMatch     int64              `json:"day_words_no_match"`
-	NewHumanWords       int64              `json:"new_human_words"`
-	DayNewHumanWords    int64              `json:"day_new_human_words"`
-	ProcessedWords      int64              `json:"processed_words"`
-	DayProcessedWords   int64              `json:"day_processed_words"`
-	MtWords             int64              `json:"mt_words"`
-	DayMtWords          int64              `json:"day_mt_words"`
-	AiWords             int64              `json:"ai_words"`
-	DayAiWords          int64              `json:"day_ai_words"`
-	StorageBytes        int64              `json:"storage_bytes"`
-	Papers              []byte             `json:"papers"`
-	PapersAcceptedAt    pgtype.Timestamptz `json:"papers_accepted_at"`
-	AiCreditSpentMicros int64              `json:"ai_credit_spent_micros"`
+	ID                             int64              `json:"id"`
+	Name                           string             `json:"name"`
+	TestOf                         *int64             `json:"test_of"`
+	Users                          int64              `json:"users"`
+	UsersAdded                     int64              `json:"users_added"`
+	EmailDomains                   int64              `json:"email_domains"`
+	EmailDomainsAdded              int64              `json:"email_domains_added"`
+	Memories                       int64              `json:"memories"`
+	MemoriesAdded                  int64              `json:"memories_added"`
+	MemoryEntries                  int64              `json:"memory_entries"`
+	MemoryEntriesAdded             int64              `json:"memory_entries_added"`
+	Projects                       int64              `json:"projects"`
+	ProjectsAdded                  int64              `json:"projects_added"`
+	Files                          int64              `json:"files"`
+	FilesAdded                     int64              `json:"files_added"`
+	WordsExact                     int64              `json:"words_exact"`
+	DayWordsExact                  int64              `json:"day_words_exact"`
+	WordsFuzzy                     int64              `json:"words_fuzzy"`
+	DayWordsFuzzy                  int64              `json:"day_words_fuzzy"`
+	WordsRepetitions               int64              `json:"words_repetitions"`
+	DayWordsRepetitions            int64              `json:"day_words_repetitions"`
+	WordsNoMatch                   int64              `json:"words_no_match"`
+	DayWordsNoMatch                int64              `json:"day_words_no_match"`
+	NewHumanWords                  int64              `json:"new_human_words"`
+	DayNewHumanWords               int64              `json:"day_new_human_words"`
+	ProcessedWords                 int64              `json:"processed_words"`
+	DayProcessedWords              int64              `json:"day_processed_words"`
+	MtWords                        int64              `json:"mt_words"`
+	DayMtWords                     int64              `json:"day_mt_words"`
+	AiWords                        int64              `json:"ai_words"`
+	DayAiWords                     int64              `json:"day_ai_words"`
+	StorageBytes                   int64              `json:"storage_bytes"`
+	Papers                         []byte             `json:"papers"`
+	PapersAcceptedAt               pgtype.Timestamptz `json:"papers_accepted_at"`
+	AiCreditAssistantSpentMicros   int64              `json:"ai_credit_assistant_spent_micros"`
+	AiCreditTranslationSpentMicros int64              `json:"ai_credit_translation_spent_micros"`
+	AiCreditOn                     bool               `json:"ai_credit_on"`
+	AiCreditTranslationOn          bool               `json:"ai_credit_translation_on"`
 }
 
 // Internal: the Store report — every approved customer organization with
 // its numbers, the most users first: the number of email domains, never the
 // domains. test_of: the organization a test organization belongs to.
 // papers: its tick on the hosted papers, NULL when none.
-// ai_credit_spent_micros: what it spent of its trial AI credit. Test
+// ai_credit_*: its trial AI credit, each budget's spend and switch. Test
 // organizations come after the others, so a cut report leaves them out
 // first. Each number is one grouped sub-select; the *_added and *_day
 // columns count the day [day_start, day_end).
@@ -358,7 +360,10 @@ func (q *Queries) ListReportOrganizations(ctx context.Context, arg ListReportOrg
 			&i.StorageBytes,
 			&i.Papers,
 			&i.PapersAcceptedAt,
-			&i.AiCreditSpentMicros,
+			&i.AiCreditAssistantSpentMicros,
+			&i.AiCreditTranslationSpentMicros,
+			&i.AiCreditOn,
+			&i.AiCreditTranslationOn,
 		); err != nil {
 			return nil, err
 		}
@@ -430,7 +435,7 @@ WITH touched AS (
            min(h.created_at) FILTER (
                WHERE h.kind IN ('human', 'approved') AND h.created_by IS NOT NULL
                  AND COALESCE(h.details->>'confirmed_via', '') <> 'assistant'
-                 AND COALESCE(h.details->>'source', '') <> 'step_handoff'
+                 AND COALESCE(h.details->>'source', '') NOT IN ('step_handoff', 'filtered_view_cancel')
            ) AS confirmed_at,
            bool_or(h.kind = 'mt' AND h.mt_engine_id IS NOT NULL) AS mt,
            bool_or(h.ai_engine_id IS NOT NULL) AS ai
@@ -450,7 +455,7 @@ WITH touched AS (
                WHERE e.translation_id = tc.translation_id AND e.created_at < tc.confirmed_at
                  AND e.kind IN ('human', 'approved') AND e.created_by IS NOT NULL
                  AND COALESCE(e.details->>'confirmed_via', '') <> 'assistant'
-                 AND COALESCE(e.details->>'source', '') <> 'step_handoff'
+                 AND COALESCE(e.details->>'source', '') NOT IN ('step_handoff', 'filtered_view_cancel')
            ) AS first_confirm,
            CASE
                WHEN t.origin = 'tm' AND t.tm_match_percent >= 100 THEN 'exact'
@@ -501,14 +506,12 @@ WITH touched AS (
     WHERE tn.kind = 'customer'
     GROUP BY p.tenant_id, day
 ), stored AS (
-    SELECT tn.id AS tenant_id, tn.test_of IS NOT NULL AS test, COALESCE(sum(f.size_bytes), 0)::bigint AS storage_bytes,
+    SELECT tn.id AS tenant_id, tn.test_of IS NOT NULL AS test, s.storage_bytes,
            COALESCE(fs.send, true) AS send, fs.changed_at
     FROM tenants tn
+    JOIN tenant_storage s ON s.tenant_id = tn.id
     LEFT JOIN feature_use_settings fs ON fs.tenant_id = tn.id
-    LEFT JOIN projects pr ON pr.tenant_id = tn.id AND pr.deleted_at IS NULL
-    LEFT JOIN files f ON f.project_id = pr.id
     WHERE tn.kind = 'customer'
-    GROUP BY tn.id, tn.test_of, fs.send, fs.changed_at
 ), days AS (
     SELECT (d AT TIME ZONE 'UTC')::date AS day
     FROM generate_series($2::timestamptz, $3::timestamptz, '1 day'::interval) AS d
@@ -560,7 +563,7 @@ type RecordAppStoreUsageParams struct {
 // project, language and source text was handled that day. Processed words are
 // every handled word. New human words are the no-match words of a translation
 // a person confirms for the first time that day (not the assistant, not a step
-// hand-off), repetitions left out. MT and AI words count every translation an
+// hand-off, not the text a cancelled view puts back), repetitions left out. MT and AI words count every translation an
 // engine touched that day. Portal texts are no-match and processed words.
 // Confirmed segments count every translation a person confirms for the first
 // time that day, repetitions included. AI keys added are the keys of a
@@ -569,8 +572,9 @@ type RecordAppStoreUsageParams struct {
 // server (@shared), for an organization whose feature use setting is off or
 // changed on that day or later: counting starts with the next full UTC day.
 // Every organization gets a row for every day, with its storage as it is now:
-// the bytes of the files of its live projects. A test organization's rows
-// are marked test. A day already recorded is never changed.
+// tenant_storage, the files and MadCap Flare project zips of its live
+// projects. A test organization's rows are marked test. A day already
+// recorded is never changed.
 func (q *Queries) RecordAppStoreUsage(ctx context.Context, arg RecordAppStoreUsageParams) error {
 	_, err := q.db.Exec(ctx, recordAppStoreUsage,
 		arg.Providers,

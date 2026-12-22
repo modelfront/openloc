@@ -74,7 +74,7 @@ func TestPlatformCreateOrg_FullChain(t *testing.T) {
 
 	// Full chain: the invited owner accepts with a password and lands as owner.
 	status, acceptBody := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-		"token": inv.Token, "password": "owner-pw-12345", "name": "The Owner", // gitleaks:allow
+		"token": inv.Token, "password": "Owner-pw-12345", "name": "The Owner", // gitleaks:allow
 	})
 	if status != http.StatusOK {
 		t.Fatalf("owner accept failed: %d (%v)", status, acceptBody)
@@ -85,7 +85,7 @@ func TestPlatformCreateOrg_FullChain(t *testing.T) {
 	}
 	// And password login works thereafter.
 	status, _ = do(t, router, "POST", "/api/auth/login", "", map[string]string{
-		"email": "owner@acme.example.com", "password": "owner-pw-12345", // gitleaks:allow
+		"email": "owner@acme.example.com", "password": "Owner-pw-12345", // gitleaks:allow
 	})
 	if status != http.StatusOK {
 		t.Fatalf("owner must be able to password-login, got %d", status)
@@ -183,7 +183,7 @@ func TestPlatformCreateOrg_ExistingOwnerEmail(t *testing.T) {
 
 	// Accept endpoint refuses existing accounts (D2)...
 	status, acceptBody := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-		"token": inv.Token, "password": "whatever-pw-1",
+		"token": inv.Token, "password": "Whatever-pw-1",
 	})
 	if status != http.StatusConflict || errCode(acceptBody) != "account_exists" {
 		t.Fatalf("expected 409 account_exists, got %d (%v)", status, acceptBody)

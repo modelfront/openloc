@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/pkg/storeapi"
 )
@@ -18,9 +19,12 @@ import (
 // PaperSource gives the papers of a shared server. shared is false on any
 // other server; a shared server may have no list yet. MayShare is false on
 // a server the Store can never share, one we do not host.
+// StoreTermsVersion is the version of the Store Terms a connected server
+// last read from the Store; "" when it knows none.
 type PaperSource interface {
 	HostedPapers(ctx context.Context) (papers []storeapi.Paper, shared bool, err error)
 	MayShare() bool
+	StoreTermsVersion(ctx context.Context) (string, error)
 }
 
 // PapersError refuses a tick; it carries its own status and code.
@@ -51,7 +55,8 @@ type paperVersion struct {
 
 // AcceptPapers checks that shown names every paper of list with its
 // version, then records the tick of tenantID by userID on q: the papers,
-// and the Store Terms version as the organization's Store Terms record. A
+// and, when the list has the Store Terms, the organization's Store Terms
+// record, as every other yes writes it. A
 // tick in a test organization counts for its organization. The first tick
 // is kept. It returns the tick as the Store keeps it. Run it in a
 // transaction.
@@ -66,11 +71,11 @@ func AcceptPapers(ctx context.Context, q db.Querier, tenantID, userID int64, lis
 		return nil, ErrPapersChanged
 	}
 	kept := make([]paperVersion, len(list))
-	terms := ""
+	terms, termsVersion := false, ""
 	for i, p := range list {
 		kept[i] = paperVersion{p.ID, p.Version}
 		if p.ID == storeapi.PaperStoreTerms {
-			terms = p.Version
+			terms, termsVersion = true, p.Version
 		}
 	}
 	raw, err := json.Marshal(kept)
@@ -88,9 +93,9 @@ func AcceptPapers(ctx context.Context, q db.Querier, tenantID, userID int64, lis
 	if err := q.AcceptHostedPapers(ctx, db.AcceptHostedPapersParams{TenantID: tenantID, UserID: uid, Papers: raw}); err != nil {
 		return nil, fmt.Errorf("record the hosted papers: %w", err)
 	}
-	if terms != "" {
-		if err := q.AcceptStoreTerms(ctx, db.AcceptStoreTermsParams{TenantID: tenantID, UserID: uid, TermsVersion: terms}); err != nil {
-			return nil, fmt.Errorf("record Store Terms: %w", err)
+	if terms {
+		if err := auth.RecordStoreTerms(ctx, q, tenantID, userID, termsVersion); err != nil {
+			return nil, err
 		}
 	}
 	row, err := q.GetHostedPapers(ctx, tenantID)

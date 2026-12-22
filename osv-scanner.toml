@@ -2,3 +2,8 @@
 # why it is accepted for now, and an expiry date: when it passes, the check
 # fails again. Shipped packages get one month, dev and test tooling three.
 # Remove an entry when its package is upgraded.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-22
+reason = "pillow 13.0.0 ships in the parser sidecar (sidecars/parser/uv.lock). The crash needs an ImageMath integer divide or modulo; the sidecar never imports ImageMath or evaluates image expressions: it only renders PDF pages with pypdfium2 to a PIL image and hands it to pytesseract for OCR. No pillow release fixes it yet (13.0.0 is the latest); it goes when one ships (make sidecar-lock UPGRADE=1)."

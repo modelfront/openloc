@@ -52,16 +52,23 @@ describe('buildProjectCreatePayload', () => {
   })
 })
 
-// The wizard sends every format: its pick, or null for the Default, so a
-// template's pick the user set back to Default is not kept by the server.
-describe('buildProjectSetupPayload: filter_profile_ids', () => {
-  it('sends the picks and null for every other format', () => {
-    expect(buildProjectSetupPayload('', { ...DEFAULT_SETTINGS, filterProfileIds: { xlsx: 7 } }).settings.filter_profile_ids)
-      .toEqual({ html: null, xlsx: 7, json_i18n: null, po: null, txt: null, markdown: null, mdx: null, xml: null, svg: null })
+// A project takes its file configuration per format from its template or the
+// organization (the server refuses one), so the project body carries none.
+// "Save as template" sends every format: its pick, or null for the Default.
+describe('filter_profile_ids', () => {
+  it('a project body carries none', () => {
+    const sent = JSON.parse(JSON.stringify(buildProjectCreatePayload(form, { ...DEFAULT_SETTINGS, filterProfileIds: { xlsx: 7 } })))
+    expect(sent.settings).not.toHaveProperty('filter_profile_ids')
   })
 
-  it('sends null everywhere by default', () => {
-    expect(Object.values(buildProjectSetupPayload('', DEFAULT_SETTINGS).settings.filter_profile_ids)).toEqual([null, null, null, null, null, null, null, null, null])
+  it("a duplicate names the project it copies, for the server to copy its choice", () => {
+    expect(buildProjectCreatePayload({ ...form, sourceProjectId: '42' }, DEFAULT_SETTINGS).source_project_id).toBe(42)
+    expect(buildProjectCreatePayload(form, DEFAULT_SETTINGS).source_project_id).toBeUndefined()
+  })
+
+  it("a template body sends the picks and null for every other format", () => {
+    expect(buildProjectSetupPayload('', { ...DEFAULT_SETTINGS, filterProfileIds: { xlsx: 7 } }, 'template').settings.filter_profile_ids)
+      .toEqual({ html: null, xlsx: 7, json_i18n: null, po: null, txt: null, markdown: null, mdx: null, xml: null, svg: null, flare: null, idml: null })
   })
 })
 

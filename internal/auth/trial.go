@@ -134,14 +134,12 @@ const refusedTrialNoticeTimeout = 30 * time.Second
 // SetTrialSignup gives a new organization its trial step.
 func (h *Handler) SetTrialSignup(t TrialSignup) { h.trials = t }
 
-// storeClockSlack is how far the Store's clock, which sets every end, may be
-// ahead of this server's without adding a day to DaysLeft.
-const storeClockSlack = 5 * time.Minute
-
-// DaysLeft is the days from now to end, an end the Store set: rounded up, at
-// least 1.
+// DaysLeft is the days from now to end, an end the Store set, rounded to the
+// nearest whole day: never more than half a day off, and 0 in the last half
+// day. Rounding up would call 2 days and 1 hour "3 days"; rounding down would
+// call a trial that started a minute ago 13 days.
 func DaysLeft(end, now time.Time) int {
-	return max(1, int(math.Ceil((end.Sub(now)-storeClockSlack).Hours()/24)))
+	return max(0, int(math.Round(end.Sub(now).Hours()/24)))
 }
 
 // trialDays is the length of a trial in whole days, at least 1.

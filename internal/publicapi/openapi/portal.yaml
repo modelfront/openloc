@@ -439,7 +439,7 @@ components:
   schemas:
     PortalConfig:
       type: object
-      required: [ready, max_text_chars, max_file_bytes, max_targets, max_files, max_send_bytes]
+      required: [ready, max_text_chars, max_file_bytes, max_targets, max_files, max_send_bytes, file_endings]
       properties:
         ready: { type: boolean, description: "False until an admin has published a portal setup; until then a text or a new request answers 409 portal_not_set_up." }
         max_text_chars: { type: integer, description: "The longest text POST /portal/translate takes." }
@@ -448,6 +448,10 @@ components:
         max_files: { type: integer, description: "The most files one request holds, sent together or added later." }
         max_send_bytes: { type: integer, format: int64, description: "The most bytes all the files of one request may hold together." }
         last_setup_id: { type: integer, format: int64, nullable: true }
+        file_endings:
+          type: array
+          description: "File endings your organization's file configurations add, such as .arb, lower case with the dot. The portal takes files with these endings as well as the ones OpenLoc reads itself."
+          items: { type: string }
     PortalSetup:
       type: object
       required: [id, name, is_default, kind, automated, text, engines, source_language, target_languages]

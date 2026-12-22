@@ -85,25 +85,18 @@ RUN --mount=type=bind,source=scripts/third-party-notices.sh,target=/notices.sh \
 # Downloads each zip integrations.lock pins from the Store's
 # keyless path (storeapi.PreinstalledDownloadPath) and fails the build when
 # its SHA-256 differs from the lock. The server checks the store's signature
-# again when `server migrate` installs it. The lock's store-terms line pins
-# store-terms-<version>.json, which `server integrations lock` writes beside
-# the lock: it is copied, never downloaded (the Store may change the text
-# behind a version), and checked against the lock here and when the server
-# starts. With an empty lock only the lock is copied.
+# again when `server migrate` installs it. With an empty lock only the lock
+# is copied.
 FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/alpine:3.21.8@sha256:ce64758a109eb420d874a118f87920e625e12d3634e03b4a5573fd9f6e5d3507 AS integrations
 
 ARG APP_STORE_URL=https://store.openloc.com
 
 WORKDIR /integrations
-COPY integrations.lock store-terms-*.json ./
+COPY integrations.lock ./
 RUN set -eu; \
     grep -v '^[[:space:]]*#' integrations.lock | while read -r id version sha rest; do \
       [ -n "$id" ] || continue; \
       if [ -z "$sha" ] || [ -n "$rest" ]; then echo "integrations.lock: bad line for $id" >&2; exit 1; fi; \
-      if [ "$id" = store-terms ]; then \
-        echo "$sha  store-terms-$version.json" | sha256sum -c -; \
-        continue; \
-      fi; \
       wget -q -O "$id-$version.zip" "$APP_STORE_URL/v1/preinstalled/$id/versions/$version/download"; \
       echo "$sha  $id-$version.zip" | sha256sum -c -; \
     done

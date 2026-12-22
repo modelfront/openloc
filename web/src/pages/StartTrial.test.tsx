@@ -23,7 +23,7 @@ vi.mock('../api', async () => {
 import StartTrial, { StartTrialRedirect } from './StartTrial'
 import { queryKeys } from '@/lib/query-keys'
 
-const waiting: StoreTermsStatus = { shipped: true, accepted: true, sign_in_required: false, trial_waiting: true, markdown: '## Use of the Store', preinstalled: [], papers: [] }
+const waiting: StoreTermsStatus = { accepted: true, sign_in_required: false, trial_waiting: true, papers: [], changed: [] }
 const me = (role: string, extra = {}) => ({
   id: 1, email: 'a@acme.test', name: 'A', needs_org_selection: false, tenant_id: 3, tenant_name: 'Acme', role, ...extra,
 })
@@ -71,8 +71,8 @@ describe('StartTrial', () => {
     expect(perks).toHaveTextContent('Fully featuredAdd your team, vendors, AI, integrations and more')
     expect(perks).toHaveTextContent('Data privacySOC 2 certified private cloud in the EU, your AI only, deleted after 30 days')
     expect(perks).toHaveTextContent(/Data privacy.*No credit card$/)
-    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('You’re on EU hosting. Your data is stored in the EU.')
-    expect(screen.queryByTestId('store-terms-accept')).toBeNull()
+    expect(await screen.findByTestId('hosting-region')).toHaveTextContent('Your data is stored in the EU data region.')
+    expect(screen.queryByTestId('accept-papers')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Start trial' }))
     expect(await screen.findByText('The Store could not be reached to start your trial. Try again in a minute.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue to OpenLoc' })).toBeInTheDocument()
@@ -161,7 +161,7 @@ describe('StartTrial', () => {
 
   it('an owner whose organization has not accepted is sent to tick first, on a shared server too', async () => {
     getMe.mockResolvedValue(me('admin'))
-    for (const status of [{ ...waiting, accepted: false }, { ...waiting, accepted: false, sign_in_required: true, papers: TEST_PAPERS }]) {
+    for (const status of [{ ...waiting, accepted: false, sign_in_required: true }, { ...waiting, accepted: false, sign_in_required: true, papers: TEST_PAPERS }]) {
       getStoreTermsStatus.mockResolvedValue(status)
       const view = renderAt(<StartTrial />)
       expect(await screen.findByText('accept page')).toBeInTheDocument()

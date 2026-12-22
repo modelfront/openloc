@@ -39,7 +39,8 @@ SELECT j.id, j.file_id, j.target_language, j.word_count, j.status, j.current_ste
        f.name AS file_name, f.format AS file_format, f.inline_html AS file_inline_html,
        COALESCE((SELECT sum(st.segments) FROM job_translation_stats st
                  WHERE st.file_id = j.file_id AND st.target_language = j.target_language), 0)::int AS segment_count,
-       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout
+       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout,
+       COALESCE(f.filter_profile->>'name', '')::text AS file_configuration
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 WHERE f.project_id = $1
@@ -55,7 +56,8 @@ SELECT j.id, j.file_id, j.target_language, j.word_count, j.status, j.current_ste
        f.name AS file_name, f.format AS file_format, f.inline_html AS file_inline_html,
        COALESCE((SELECT sum(st.segments) FROM job_translation_stats st
                  WHERE st.file_id = j.file_id AND st.target_language = j.target_language), 0)::int AS segment_count,
-       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout
+       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout,
+       COALESCE(f.filter_profile->>'name', '')::text AS file_configuration
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 WHERE f.project_id = @project_id AND j.id = ANY(@job_ids::bigint[])
@@ -71,7 +73,8 @@ SELECT j.id, j.file_id, j.target_language, j.word_count, j.status, j.current_ste
        f.name AS file_name, f.format AS file_format, f.inline_html AS file_inline_html,
        COALESCE((SELECT sum(st.segments) FROM job_translation_stats st
                  WHERE st.file_id = j.file_id AND st.target_language = j.target_language), 0)::int AS segment_count,
-       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout
+       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout,
+       COALESCE(f.filter_profile->>'name', '')::text AS file_configuration
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 WHERE f.project_id = @project_id AND j.id > @cursor

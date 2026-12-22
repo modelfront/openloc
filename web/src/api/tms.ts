@@ -1,5 +1,6 @@
-import { request, getToken, BASE } from './request';
+import { request } from './request';
 import { downloadFrom } from './download';
+import { postForm, type FormPost } from './post-form';
 import type { TextSearchOptions } from '@/lib/text-search';
 import type { SheetMapping, SheetPreviewSheet } from './sheet-import';
 
@@ -333,50 +334,15 @@ export const importTMFile = (
   file: File,
   onUploadProgress?: (pct: number) => void,
   options: TMImportOptions = {},
-): { promise: Promise<TMImport>; abort: () => void } => {
-  const xhr = new XMLHttpRequest()
-  const promise = new Promise<TMImport>((resolve, reject) => {
-    const form = new FormData()
-    if (options.units) form.append('units', options.units)
-    if (options.includeLocked) form.append('include_locked', 'true')
-    if (options.mapping) form.append('mapping', JSON.stringify(options.mapping))
-    if (options.onConflict) form.append('on_conflict', options.onConflict)
-    form.append('file', file)
-    xhr.open('POST', `${BASE}/tms/${tmId}/import`)
-    const token = getToken()
-    if (token && token !== '__cookie_auth__') xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-    xhr.withCredentials = true
-
-    if (onUploadProgress) {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          onUploadProgress(Math.round((e.loaded / e.total) * 100))
-        }
-      }
-    }
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const body = JSON.parse(xhr.responseText)
-          resolve(body.data)
-        } catch {
-          reject(new Error('Invalid response'))
-        }
-      } else {
-        try {
-          const err = JSON.parse(xhr.responseText)
-          reject(new Error(err.error?.message || xhr.statusText))
-        } catch {
-          reject(new Error(xhr.statusText))
-        }
-      }
-    }
-    xhr.onerror = () => reject(new Error('Upload failed'))
-    xhr.onabort = () => reject(new Error('Upload cancelled'))
-    xhr.send(form)
-  })
-  return { promise, abort: () => xhr.abort() }
+): FormPost<TMImport> => {
+  const form = new FormData()
+  if (options.units) form.append('units', options.units)
+  if (options.includeLocked) form.append('include_locked', 'true')
+  if (options.mapping) form.append('mapping', JSON.stringify(options.mapping))
+  if (options.onConflict) form.append('on_conflict', options.onConflict)
+  form.append('file', file)
+  const post = postForm<{ data: TMImport }>(`/tms/${tmId}/import`, form, onUploadProgress)
+  return { promise: post.promise.then(body => body.data), abort: post.abort }
 }
 
 export const listTMImports = (tmId: number) =>

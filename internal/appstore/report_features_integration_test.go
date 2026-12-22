@@ -54,12 +54,13 @@ func featureData(t *testing.T, pool *pgxpool.Pool, q db.Querier) (alpha, bravo, 
 	exec(t, pool, `INSERT INTO feature_active_users (tenant_id, day, user_id) VALUES
 		($1, $4, $2), ($1, $4, $3), ($1, $5, $6), ($7, $4, $8)`,
 		alpha.ID, a1.ID, a2.ID, featureDay, featureDay.AddDate(0, 0, -1), a4.ID, bravo.ID, b1.ID)
-	// Two successful MCP tool calls on the day, one by a person already
-	// active and one by a3; a4's refused call and call the day before count
-	// nothing.
-	exec(t, pool, `INSERT INTO mcp_tool_calls (tenant_id, user_id, tool, outcome, created_at) VALUES
-		($1, $2, 'openloc_list_projects', 'ok', $5), ($1, $3, 'openloc_get_job', 'ok', $5),
-		($1, $4, 'openloc_delete_tm', 'denied', $5), ($1, $4, 'openloc_get_job', 'ok', $6)`,
+	// Two successful MCP tool calls that are a use on the day, by a person
+	// already active; a3's read makes a3 active and is no use; a4's refused
+	// call and call the day before count nothing.
+	exec(t, pool, `INSERT INTO mcp_tool_calls (tenant_id, user_id, tool, outcome, created_at, feature_use) VALUES
+		($1, $2, 'openloc_create_label', 'ok', $5, true), ($1, $2, 'openloc_create_tm', 'ok', $5, true),
+		($1, $2, 'openloc_list_projects', 'ok', $5, false), ($1, $3, 'openloc_get_job', 'ok', $5, false),
+		($1, $4, 'openloc_delete_tm', 'denied', $5, false), ($1, $4, 'openloc_create_tm', 'ok', $6, true)`,
 		alpha.ID, a1.ID, a3.ID, a4.ID, featureDay.Add(9*time.Hour), featureDay.Add(-time.Hour))
 
 	// First steps: the first project is deleted, yet its day stays.
@@ -279,24 +280,24 @@ func TestIntegrationAppStoreReport_HostedNotSharedFollowsTheSetting(t *testing.T
 	}
 	acme := testutil.SeedTenant(t, q, "Acme")
 	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@acme.example", "pw", "owner")
-	listProjects := func() {
+	addLabel := func(name string) {
 		t.Helper()
-		if rec := request(t, router, "GET", "/api/projects/", owner.ID, acme.ID, "owner"); rec.Code != 200 {
-			t.Fatalf("list projects: %d %s", rec.Code, rec.Body)
+		if rec := testutil.DoRequestWithRole(t, router, "POST", "/api/labels/", map[string]string{"name": name}, owner.ID, acme.ID, "owner"); rec.Code != 201 {
+			t.Fatalf("create a label: %d %s", rec.Code, rec.Body)
 		}
 		if err := counter.Flush(testutil.Ctx()); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	listProjects()
+	addLabel("One")
 	if n := keptFeatureRows(t, pool, 0); n != 2 {
 		t.Fatalf("%d feature use rows with the setting on, want 2 (projects, one person)", n)
 	}
 	if err := svc.SetFeatureUse(testutil.Ctx(), pool, acme.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	listProjects()
+	addLabel("Two")
 	if n := keptFeatureRows(t, pool, 0); n != 0 {
 		t.Fatalf("%d feature use rows with the setting off, want none", n)
 	}

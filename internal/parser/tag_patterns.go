@@ -27,7 +27,7 @@ const patternCtype = "x-pattern"
 
 // tagPatternFormats are the formats tag patterns apply to.
 var tagPatternFormats = map[string]bool{
-	"json_i18n": true, "po": true, "pot": true, "txt": true, "xlsx": true, "markdown": true, "mdx": true, "svg": true,
+	"json_i18n": true, "po": true, "pot": true, "txt": true, "xlsx": true, "markdown": true, "mdx": true, "svg": true, "regex": true,
 }
 
 // markdownLike reports Markdown and MDX: their strings are Markdown text
@@ -401,7 +401,9 @@ func tagPatternParser(format string, o ParseOptions) (Parser, error) {
 	case "txt":
 		inner = TXT{PlainText: plain}
 	case "json_i18n":
-		inner = JSONi18n{PlainText: plain}
+		inner = JSONi18n{PlainText: plain, Options: o.JSON}
+	case "regex":
+		inner = RegexText{Options: o.Regex}
 	case "mdx":
 		inner = MDX{}
 	default:

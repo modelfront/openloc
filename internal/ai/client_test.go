@@ -11,6 +11,7 @@ import (
 
 	"openloc/internal/extension"
 	"openloc/internal/llmdebug"
+	"openloc/internal/trialcredit"
 	"openloc/pkg/extsdk"
 )
 
@@ -360,5 +361,9 @@ func TestProviderErrorUserFixable(t *testing.T) {
 		if got := (&ProviderError{Kind: kind}).UserFixable(); got != want {
 			t.Errorf("%s: UserFixable() = %v, want %v", kind, got, want)
 		}
+	}
+	// The credit's model account is ours, so its rate limit is too.
+	if (&ProviderError{Provider: trialcredit.Provider, Kind: ProviderErrRateLimit}).UserFixable() {
+		t.Error("a rate limit on the trial AI credit is the user's to fix")
 	}
 }

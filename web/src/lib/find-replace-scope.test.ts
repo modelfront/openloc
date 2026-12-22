@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type ReplaceResult } from '../api'
+import { request } from '../api/request'
 import { findInJobs, replaceAllInJobs, replaceOneInJob, scopeReplaceSummary, type FindReplaceJobs } from './find-replace-scope'
 import { SEGMENT_BULK_MAX } from './segment-bulk'
 
@@ -125,5 +126,32 @@ describe('several jobs at once', () => {
     expect(await findInJobs(many, find)).toEqual([10, 20, 30, 40, 50, 60, 70, 80])
     expect(most).toBeGreaterThan(1)
     expect(most).toBeLessThanOrEqual(4)
+  })
+})
+
+describe('one replace over several jobs', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is one action: only one request goes without the continued mark', async () => {
+    const headers: (string | undefined)[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      headers.push((init?.headers as Record<string, string>)['X-Feature-Use'])
+      return new Response(JSON.stringify({}), { status: 200 })
+    }))
+    const replace = (jobId: number) => request(`/jobs/${jobId}/find-replace`, { method: 'POST' }).then(() => counts(1, 1))
+    await replaceAllInJobs({ jobIds: [1, 2, 3], jobOf: () => undefined }, replace)
+    expect(headers.sort()).toEqual(['continued', 'continued', undefined])
+  })
+
+  it('a first job that fails does not use up the count', async () => {
+    const headers: (string | undefined)[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      headers.push((init?.headers as Record<string, string>)['X-Feature-Use'])
+      return new Response(JSON.stringify({}), { status: url.includes('/jobs/1/') ? 500 : 200 })
+    }))
+    const replace = (jobId: number) => request(`/jobs/${jobId}/find-replace`, { method: 'POST' }).then(() => counts(1, 1))
+    await replaceAllInJobs({ jobIds: [1, 2, 3], jobOf: () => undefined }, replace)
+    expect(headers.filter(h => h === undefined)).toHaveLength(2)
+    expect(headers.filter(h => h === 'continued')).toHaveLength(1)
   })
 })

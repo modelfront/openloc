@@ -50,6 +50,13 @@ type IngestOptions struct {
 	// FilterProfileID overrides the project's filter profile for this file;
 	// nil uses the project's choice for the file's format.
 	FilterProfileID *int64
+	// AcceptTrackedChanges takes a MadCap Flare file with tracked changes,
+	// read as accepted; without it such a file is refused.
+	AcceptTrackedChanges bool
+	// VendorJobs, when set, collects the new jobs for a caller adding many
+	// files, which tells the vendors once with NotifyVendorJobs; nil tells
+	// them for this file alone.
+	VendorJobs *[]int64
 	// RequireText refuses a file with no text to translate, as a ClientError.
 	RequireText bool
 	// InTx runs in the transaction that writes the file, just before commit,
@@ -101,13 +108,21 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	}
 
 	// Format detection needs the content: .xml is ambiguous between Android
-	// string resources and generic XML until the root element is read.
-	format := parser.DetectFormat(filename, content)
+	// string resources and generic XML until the root element is read. An
+	// ending OpenLoc does not know is the format of the org's configuration
+	// that names it.
+	format, endingProfile, err := filterprofile.DetectFormat(ctx, h.queries, project.TenantID, filename, content)
+	if err != nil {
+		return IngestResult{}, err
+	}
 	if format == "" {
 		if msg, ok := parser.UnsupportedFormatMessage(filename); ok {
 			return IngestResult{}, httputil.NewClientError(msg)
 		}
 		return IngestResult{}, httputil.NewClientError("unsupported file format")
+	}
+	if err := checkTrackedChanges(format, content, opts.AcceptTrackedChanges); err != nil {
+		return IngestResult{}, err
 	}
 	settingsProfile, err := h.queries.GetSettingsProfile(ctx, project.SettingsProfileID)
 	if err != nil {
@@ -117,7 +132,13 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	// reference), so a later edit of the profile never re-reads it
 	// differently. "Strings contain HTML" applies to the InlineHTMLFormat
 	// formats only; every other file's strings are HTML.
-	filter, err := filterprofile.Resolve(ctx, h.queries, project.TenantID, project.SettingsProfileID, format, opts.FilterProfileID)
+	// A file whose ending only one of the org's configurations knows is read
+	// with that configuration, unless the uploader picked another.
+	filterID := opts.FilterProfileID
+	if filterID == nil {
+		filterID = endingProfile
+	}
+	filter, err := filterprofile.Resolve(ctx, h.queries, project.TenantID, project.SettingsProfileID, format, filterID)
 	if err != nil {
 		return IngestResult{}, err
 	}
@@ -125,7 +146,9 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	if err != nil {
 		return IngestResult{}, err
 	}
-	inlineHTML := filter.InlineHTML() || !parser.InlineHTMLFormat(format)
+	// Formats without the "Strings contain HTML" setting are markup, except
+	// regex text, whose strings are plain text.
+	inlineHTML := filter.InlineHTML() || (!parser.InlineHTMLFormat(format) && format != filterprofile.FormatRegex)
 	layout, err := ingestLayout(format, content, opts.XLSXLayout, filter)
 	if err != nil {
 		return IngestResult{}, err
@@ -235,6 +258,7 @@ func (h *Handler) Ingest(ctx context.Context, project db.Project, filename strin
 	in := ingest{
 		project: project, file: fileRecord, format: string(format), content: content,
 		segments: segments, segmentIDs: segmentIDs, wordCount: wordCount,
+		vendorJobs: opts.VendorJobs,
 	}
 
 	// A draft's target languages are still open, so everything from the
@@ -444,12 +468,13 @@ func ingestLayout(format string, content []byte, uploaded *parser.XLSXLayout, fi
 	return filter.Options.XLSX.Layout(in), nil
 }
 
-// withFilterOptions adds a filter snapshot's HTML, XML, SVG and tag pattern
-// options to o, and the uploader's XML character limit in place of the
-// snapshot's, as parser.FileOptions reads them back.
+// withFilterOptions adds a filter snapshot's HTML, XML, SVG, InDesign, JSON,
+// regex text and tag pattern options to o, and the uploader's XML character
+// limit in place of the snapshot's, as parser.FileOptions reads them back.
 func withFilterOptions(o parser.ParseOptions, filter *filterprofile.Snapshot, xmlLimit *parser.XMLLimit) parser.ParseOptions {
 	if filter != nil {
-		o.HTML, o.XML, o.SVG, o.TagPatterns = filter.Options.HTML, filter.Options.XML, filter.Options.SVG, filter.Options.TagPatterns
+		o.HTML, o.XML, o.SVG, o.IDML, o.JSON, o.TagPatterns = filter.Options.HTML, filter.Options.XML, filter.Options.SVG, filter.Options.IDML, filter.Options.JSON, filter.Options.TagPatterns
+		o.Regex = filter.Options.Regex
 	}
 	if xmlLimit != nil {
 		o.XML = o.XML.WithLimit(*xmlLimit)

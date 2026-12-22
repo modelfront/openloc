@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Plus, RefreshCw } from 'lucide-react'
+import { Pencil, Plus, RefreshCw } from 'lucide-react'
 import type { Extension, StoreApp } from '@/api'
 import { sendsDataTo } from '@/lib/extensions'
 import { type IntegrationRow } from '@/lib/integrations'
@@ -25,6 +25,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { AddedChip, IntegrationMark, NeedsNewerChip } from './IntegrationList'
 import { InstancesSection } from './InstancesSection'
 import { RemoveIntegrationDialog, useAddIntegration } from './RemoveIntegrationDialog'
+import { EditIntegrationDetailsDialog } from './EditIntegrationDetailsDialog'
 import { ADMIN_ONLY_REASON, useCanWriteIntegrations, useIntegrationRows } from './useIntegrations'
 
 /**
@@ -149,11 +150,12 @@ function StoreLine({ app }: { app: StoreApp }) {
 /**
  * Where the page says whether the organization has the integration: Add
  * integration for a Store one it does not have, else the Added
- * chip, with Update and Remove beside it where they apply.
+ * chip, with Update, Edit details and Remove beside it where they apply.
  */
 function IntegrationActions({ row, canWrite, instances }: { row: IntegrationRow; canWrite: boolean; instances: number }) {
   const navigate = useNavigate()
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [editing, setEditing] = useState(false)
   const app = row.storeApp
   const add = useAddIntegration({ update: row.added })
   const adminOnly = { disabled: !canWrite, disabledReason: canWrite ? undefined : ADMIN_ONLY_REASON }
@@ -166,12 +168,19 @@ function IntegrationActions({ row, canWrite, instances }: { row: IntegrationRow;
         </Button>
       )}
       {row.added && <AddedChip />}
-      {add.termsDialog}
       {app?.update_available && row.added && (
         <Button variant="outline" startIcon={<RefreshCw />} loading={add.isPending} onClick={() => add.mutate(row)} {...adminOnly}
           data-testid="integration-update">
           Update
         </Button>
+      )}
+      {row.extId && row.editable && canWrite && (
+        <>
+          <Button variant="outline" startIcon={<Pencil />} onClick={() => setEditing(true)} data-testid="integration-edit-details">
+            Edit details
+          </Button>
+          <EditIntegrationDetailsDialog row={editing ? row : null} onClose={() => setEditing(false)} />
+        </>
       )}
       {row.extId && canWrite && (
         <>

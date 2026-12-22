@@ -3,6 +3,8 @@ import type { LanguagePair } from './userpairs'
 import { request, setToken, BASE } from './request';
 import type { PasswordSignInResult, SignInRequirement } from './two-step';
 import { tickOf, type Paper } from './storeTerms';
+import type { JoinRequest } from '../types/joinrequest';
+export type { JoinRequest } from '../types/joinrequest';
 
 // tenants.kind. A vendor org belongs to one client org.
 export type TenantKind = 'customer' | 'demo' | 'vendor';
@@ -43,11 +45,16 @@ export interface AuthConfig {
   // Email+password login. Always true today; kept as a flag so the
   // login form stays server-driven like the SSO buttons.
   password_enabled?: boolean;
+  /** Sign-up with a work email, a password and an emailed code: a server we
+   *  host and share, with an email sender. */
+  password_signup_enabled?: boolean;
   /** On a server we host and share: the papers that creating an
    *  organization ticks, for the whole organization; empty elsewhere. */
   papers?: Paper[];
   /** No organization exists yet: the visitor sets up the server on /setup. */
   setup_needed?: boolean;
+  /** The Store Terms, the paper the tick of a new organization shows where `papers` is empty; its name links to the Store's page. */
+  store_terms?: Paper;
   /** While setup is needed: what the setup page needs to offer Google and Microsoft. */
   setup_providers?: SetupProviders;
   /** The region code of this hosted instance ("eu"); empty on any other server. */
@@ -131,6 +138,16 @@ export const lookupInvite = (token: string) =>
 export const acceptInvite = (token: string, password: string, name: string) =>
   authPost<PasswordSignInResult>('/auth/accept-invite', { token, password, name });
 
+// Start a sign-up: the server emails a code to the address and answers the
+// token that only this browser holds, which the verify step needs. Resolves
+// the same whether or not the address has an account.
+export const requestSignupCode = (email: string, password: string, name: string) =>
+  authPost<{ ok: boolean; signup_token: string }>('/auth/signup', { email, password, name });
+
+// Finish a sign-up with the emailed code: creates the account and signs in.
+export const verifySignupCode = (email: string, code: string, signupToken: string) =>
+  authPost<PasswordSignInResult>('/auth/signup/verify', { email, code, signup_token: signupToken });
+
 // Request a password-reset link. Always resolves — the backend never reveals
 // whether the account exists.
 export const forgotPassword = (email: string) =>
@@ -142,12 +159,12 @@ export const resetPassword = (token: string, password: string) =>
 
 // First-run setup of a server with no organization: creates the first
 // organization and its owner, and signs the owner in.
-export const setUpFirstOrg = (body: { org_name: string; name: string; email: string; password: string }) =>
+export const setUpFirstOrg = (body: { org_name: string; name: string; email: string; password: string; accept_store_terms: boolean }) =>
   authPost<PasswordSignInResult>('/auth/setup', body);
 
 // First-run setup with Google or Microsoft: saves the keys and answers where
 // to go to sign in with the provider.
-export const setUpWithProvider = (body: { org_name: string; provider: SetupProvider; client_id: string; client_secret: string }) =>
+export const setUpWithProvider = (body: { org_name: string; provider: SetupProvider; client_id: string; client_secret: string; accept_store_terms: boolean }) =>
   authPost<{ redirect: string }>('/auth/setup/provider', body);
 
 export const getAuthConfig = () =>
@@ -212,6 +229,8 @@ export interface UserProfile {
   // domain_trial_waiting: for its owner to start the trial;
   // domain_inactive: it is turned off.
   signup_blocked?: 'domain_taken' | 'domain_pending' | 'domain_trial_waiting' | 'domain_inactive';
+  // With signup_blocked: when the person asked to join that org, if they did.
+  join_requested_at?: string;
   // True for platform operators (PLATFORM_ADMIN_EMAILS) — unlocks the
   // pending-signup approvals surface.
   is_platform_admin?: boolean;
@@ -304,11 +323,18 @@ export interface CreateOrgResponse {
 export const startSignupTrial = () =>
   request<{ data: { status: OrgStatus; trial_refused: string } }>('/auth/start-trial', { method: 'POST' }).then(r => r.data);
 
-/** `papers`: the list the creator ticked, sent back with each version. */
-export const createOrg = (name?: string, papers: Paper[] = []) =>
+/**
+ * The creator's tick: on a server we host and share, `papers`, the list they
+ * ticked, sent back with each version; anywhere else `acceptStoreTerms`.
+ */
+export const createOrg = (name?: string, tick: { papers?: Paper[]; acceptStoreTerms?: boolean } = {}) =>
   request<CreateOrgResponse>('/auth/orgs', {
     method: 'POST',
-    body: JSON.stringify({ ...(name ? { name } : {}), ...(papers.length ? { accept_papers: tickOf(papers) } : {}) }),
+    body: JSON.stringify({
+      ...(name ? { name } : {}),
+      ...(tick.papers?.length ? { accept_papers: tickOf(tick.papers) } : {}),
+      ...(tick.acceptStoreTerms ? { accept_store_terms: true } : {}),
+    }),
   }).then(r => { setToken(r.token); return r; });
 
 // Platform operator surface: every org with its lifecycle status.
@@ -657,6 +683,31 @@ export const createInvite = (email: string, role: string, vendorOrgName?: string
 
 export const deleteInvite = (id: number) =>
   request<void>(`/invites/${id}`, { method: 'DELETE' });
+
+// A person with no org asks the owners and admins of their email domain's
+// org to invite them.
+export const requestToJoin = () =>
+  request<void>('/auth/join-request', { method: 'POST' });
+
+export interface JoinRequestsPage {
+  data: JoinRequest[];
+  cursor: number;
+  has_more: boolean;
+  /** Every match; left out on a page past the end. */
+  total?: number;
+}
+
+// One page of the Team list's open join requests, newest first; q matches the
+// email or the name (owner/admin).
+export const listJoinRequests = (q: string, cursor = 0, limit = 10) => {
+  const qs = new URLSearchParams({ cursor: String(cursor), limit: String(limit) });
+  if (q) qs.set('q', q);
+  return request<JoinRequestsPage>(`/join-requests?${qs.toString()}`);
+};
+
+// Dismisses one join request; the person is not told.
+export const dismissJoinRequest = (id: number) =>
+  request<void>(`/join-requests/${id}`, { method: 'DELETE' });
 
 // Emails the invite again with a new link; the old link stops working.
 export const resendInvite = (id: number) =>

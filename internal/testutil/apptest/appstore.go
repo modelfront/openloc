@@ -17,7 +17,6 @@ import (
 	"openloc/internal/secrets"
 	"openloc/internal/tenantdelete"
 	"openloc/internal/testutil"
-	"openloc/pkg/storeapi"
 )
 
 // NewTestRouterWithAppStore is the router with the Store connection on,
@@ -25,13 +24,25 @@ import (
 // the platform admins; none means org owners manage the connection.
 func NewTestRouterWithAppStore(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, operators []string) (chi.Router, *appstore.Service) {
 	t.Helper()
-	return NewTestRouterWithAppStoreAndTerms(t, pool, cfg, operators, nil, nil)
+	return newAppStoreRouter(t, pool, nil, cfg, operators, false, nil)
+}
+
+// NewTestRouterWithAppStoreStorage is NewTestRouterWithAppStore with a blob
+// store, for the routes that store what is uploaded.
+func NewTestRouterWithAppStoreStorage(t testing.TB, pool *pgxpool.Pool, store file.BlobStore, cfg appstore.Config) (chi.Router, *appstore.Service) {
+	t.Helper()
+	return newAppStoreRouter(t, pool, store, cfg, nil, false, nil)
 }
 
 // NewTestRouterWithAppStoreAndTerms is NewTestRouterWithAppStore on a server
-// whose image ships terms (nil: none) and that sends its emails, not the
-// Store connection's, through sender (nil: none).
-func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, operators []string, terms *storeapi.Terms, sender notif.Sender) (chi.Router, *appstore.Service) {
+// that holds an organization without the Store Terms when hold is set and
+// sends its emails, not the Store connection's, through sender (nil: none).
+func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, operators []string, hold bool, sender notif.Sender) (chi.Router, *appstore.Service) {
+	t.Helper()
+	return newAppStoreRouter(t, pool, nil, cfg, operators, hold, sender)
+}
+
+func newAppStoreRouter(t testing.TB, pool *pgxpool.Pool, store file.BlobStore, cfg appstore.Config, operators []string, hold bool, sender notif.Sender) (chi.Router, *appstore.Service) {
 	t.Helper()
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {
@@ -39,10 +50,10 @@ func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg app
 	}
 	svc := appstore.NewService(db.New(pool), enc, cfg)
 	svc.SetOrgCloser(tenantdelete.NewCloser(pool, operators))
-	deps := testDeps(pool, nil, "", testutil.TestAICatalog(pool), nil)
+	deps := testDeps(pool, nil, "", testutil.TestAICatalog(pool), store)
 	deps.PlatformAdminEmails = operators
 	deps.AppStore = svc
-	deps.StoreTerms = terms
+	deps.StoreTermsHold = hold
 	deps.EmailSender = sender
 	return api.NewRouter(deps), svc
 }
@@ -50,7 +61,8 @@ func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg app
 // NewTestRouterWithFeatureUse is NewTestRouterWithAppStore with feature use
 // counted as the server counts it (CountsFeatureUse), and with the hold
 // streams' routes. The test flushes the counter itself; it has no timer.
-func NewTestRouterWithFeatureUse(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config) (chi.Router, *appstore.Service, *featureuse.Counter) {
+// wire sets more of the router's dependencies, such as TMSearch.Wire.
+func NewTestRouterWithFeatureUse(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, wire ...func(*api.Deps)) (chi.Router, *appstore.Service, *featureuse.Counter) {
 	t.Helper()
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {
@@ -62,6 +74,9 @@ func NewTestRouterWithFeatureUse(t testing.TB, pool *pgxpool.Pool, cfg appstore.
 	deps.AppStore = svc
 	deps.FeatureUse = counter
 	deps.HoldFeed = hold.NewFeed()
+	for _, w := range wire {
+		w(&deps)
+	}
 	return api.NewRouter(deps), svc, counter
 }
 

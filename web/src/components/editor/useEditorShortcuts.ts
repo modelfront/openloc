@@ -23,10 +23,10 @@ interface Options {
 /**
  * Global keyboard shortcuts (editor level).
  *
- * Segment-level shortcuts (Mod+Enter and Mod+Alt+Enter confirm, Mod+Shift+S
- * copy-source) must work when focus is on a sidebar button, not only inside
+ * Segment-level shortcuts (Mod+Enter and Mod+Alt+Enter confirm, Alt+Shift+Enter
+ * unconfirm, Mod+Shift+S copy-source) must work when focus is on a sidebar button, not only inside
  * ProseMirror. The active SegmentRow populates `activeInsertRef` with
- * `confirm`/`copySource` handlers and this window-level listener routes to
+ * `confirm`/`unconfirm`/`copySource` handlers and this window-level listener routes to
  * them regardless of DOM focus. Skipped inside form inputs (F&R search,
  * etc.) and when TipTap has already handled the event, to avoid
  * double-firing.
@@ -142,6 +142,13 @@ export function useEditorShortcuts({
           e.preventDefault()
           run()
         }
+      }
+      // Alt+Shift+Enter unconfirms, from inside the editor too. The key is taken
+      // also on a segment that is not confirmed, so it never goes in as a line
+      // break.
+      if (activeSegmentIdxRef.current !== null && !inOtherTextBox && e.altKey && e.shiftKey && !mod && e.key === 'Enter') {
+        e.preventDefault()
+        activeInsertRef.current.unconfirm?.()
       }
       // Alt+Shift+G adds a term, from inside the editor too.
       if (activeSegmentIdxRef.current !== null && !inOtherTextBox && e.altKey && e.shiftKey && !mod && e.code === 'KeyG') {

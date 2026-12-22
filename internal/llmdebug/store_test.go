@@ -541,9 +541,10 @@ func TestStore_FlushesOnceTheQueueGoesQuiet(t *testing.T) {
 	})
 }
 
-// With replicas=2 an upload's MT and AI-step tasks can land on different pods,
-// so "which pod wrote the half that survived" is the first question when half a
-// job is missing. The ring leaves Host empty — it has no write side.
+// With several replicas an upload's MT and AI-step tasks can land on
+// different pods, so "which pod wrote the half that survived" is the first
+// question when half a job is missing. The ring leaves Host empty — it has no
+// write side.
 func TestStore_StampsTheWritingHost(t *testing.T) {
 	fs := newFakeStore()
 	s := testStore(t, fs, StoreOpts{BatchSize: 1, FlushInterval: time.Hour, Host: "pod-b"})

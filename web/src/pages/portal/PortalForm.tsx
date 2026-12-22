@@ -243,6 +243,7 @@ export function PortalForm({ config, setup, current, draft, onSent, onTranslated
             invalid={!!errors.text}
             textField={{ name: field.name, ref: field.ref, onBlur: field.onBlur }}
             takesText={takesText}
+            fileEndings={config.file_endings}
           />
           )} />
         </div>

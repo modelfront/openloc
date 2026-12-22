@@ -76,7 +76,8 @@ export function useJobPipelineActions(jobId: number, projectId: number) {
   // The variable is the segment selection (translation ids); none = the whole job.
   const onSelection = (apply: typeof applyJobTM) => async (ids: number[] | void): Promise<ApplyPhaseResponse> => {
     if (!ids) return apply(jobId)
-    return mergeApplyResponses(await mapChunks(ids, part => apply(jobId, part)))
+    // A part with nothing to translate ran nothing, so it counted nothing.
+    return mergeApplyResponses(await mapChunks(ids, part => apply(jobId, part), undefined, { counts: r => r.skip_reason !== 'no_segments' }))
   }
   const applyTM = useMutationWithToast<ApplyPhaseResponse, number[] | void>({
     mutationKey: runRequest,

@@ -14,6 +14,8 @@ import (
 	"openloc/internal/analysisbands"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/featureuse"
+	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/notification"
@@ -78,8 +80,9 @@ type createRequest struct {
 	Deadline        string   `json:"deadline"`
 	// Optional: apply this template's settings + assignments at creation.
 	// Templates are create-time-only — there is no post-create apply. A draft
-	// save only re-stamps the provenance; the wizard has already resolved the
-	// template into the settings it sends.
+	// save re-stamps the provenance and, when the template changes, takes its
+	// file configuration per format; the wizard has already resolved the rest
+	// of the template into the settings it sends.
 	TemplateID *int64 `json:"template_id"`
 	// Optional initial configuration, applied atomically with creation so
 	// the audit log records ONE project.created event instead of a burst
@@ -114,10 +117,14 @@ type createRequest struct {
 		// Segmentation profile; nil keeps the template's while it fits the
 		// source language, else the suggested one for it.
 		SegmentationProfileID *int64 `json:"segmentation_profile_id"`
-		// Filter profile per format; a format left out keeps the template's
-		// choice, else its Default.
+		// Decoded only to be refused (filterprofile.ErrProjectChoice).
 		FilterProfileIDs map[string]*int64 `json:"filter_profile_ids"`
 	} `json:"settings"`
+	// SourceProjectID is the project the New project page copies (Duplicate):
+	// the new project names the same file configuration per format. Read on
+	// create only: a draft holds the copy, so its saves do not need the
+	// original to exist.
+	SourceProjectID *int64                         `json:"source_project_id"`
 	TMAssignments   []settings.TMAssignmentInput   `json:"tm_assignments"`
 	TermAssignments []settings.TermAssignmentInput `json:"term_assignments"`
 	// Optional library workflow to copy onto the project.
@@ -166,7 +173,6 @@ func (req *createRequest) params() (CreateParams, SetupConfig, error) {
 			cfg.TMProfileID = req.Settings.TMProfileID
 		}
 		cfg.SegmentationProfileID = req.Settings.SegmentationProfileID
-		cfg.FilterProfileIDs = req.Settings.FilterProfileIDs
 		if len(req.Settings.QAProfileID) > 0 {
 			if raw := strings.TrimSpace(string(req.Settings.QAProfileID)); raw == "null" {
 				cfg.ClearQAProfile = true
@@ -201,6 +207,10 @@ func (h *Handler) decodeCreateRequest(w http.ResponseWriter, r *http.Request) (r
 		httputil.BadRequest(w, "invalid request body")
 		return req, params, cfg, false
 	}
+	if req.Settings != nil && req.Settings.FilterProfileIDs != nil {
+		httputil.ServiceError(w, filterprofile.ErrProjectChoice, "create", "project")
+		return req, params, cfg, false
+	}
 	params, cfg, err := req.params()
 	if err != nil {
 		httputil.BadRequest(w, err.Error())
@@ -216,6 +226,16 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	req, params, cfg, ok := h.decodeCreateRequest(w, r)
 	if !ok {
 		return
+	}
+	if req.SourceProjectID != nil {
+		source, err := h.queries.GetProject(r.Context(), db.GetProjectParams{ID: *req.SourceProjectID, TenantID: tenantID})
+		if httputil.DBError(w, err, "project") {
+			return
+		}
+		cfg.FilterProfileIDs, err = filterprofile.AllChoices(r.Context(), h.queries, source.SettingsProfileID)
+		if httputil.DBError(w, err, "project") {
+			return
+		}
 	}
 	project, err := CreateWithSetup(r.Context(), h.pool, h.queries, tenantID, userID, params, req.templateID(), cfg)
 	if err != nil {
@@ -295,6 +315,10 @@ func (h *Handler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if purgeNow && !h.purge(w, r, tenantID, id) {
 		return
+	}
+	// A draft discarded on the New project page made no project.
+	if purgeNow {
+		featureuse.NoUse(r.Context())
 	}
 	httputil.NoContent(w)
 }

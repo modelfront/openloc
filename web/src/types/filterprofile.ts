@@ -14,6 +14,7 @@ export interface XMLOptions {
   ref_elements: string[];
   ref_attributes: string[];
   skip_elements: string[];
+  attributes: Record<string, string[]>;
   limit?: XMLLimit;
 }
 export interface XMLLimit {
@@ -25,6 +26,12 @@ export interface SVGOptions {
   no_translate: XMLAttrValue[];
   title_and_desc: boolean;
 }
+export interface IDMLOptions {
+  parent_pages: boolean;
+}
+export interface JSONOptions {
+  exclude_keys: string[];
+}
 export interface XLSXTargetColumn {
   language: string;
   column: string;
@@ -32,6 +39,13 @@ export interface XLSXTargetColumn {
 export interface TagPattern {
   name: string;
   pattern: string;
+}
+export interface RegexRule {
+  name: string;
+  pattern: string;
+}
+export interface RegexOptions {
+  rules: RegexRule[];
 }
 
 //////////
@@ -65,6 +79,11 @@ export interface Profile {
    */
   based_on?: number /* int64 */;
   options: Options;
+  /**
+   * Extensions are the extra file endings the profile reads (".arb"),
+   * lower case with the dot; none on a built-in.
+   */
+  extensions: string[];
   created_at: string;
   /**
    * UpdatedAt is what a save sends back to detect a concurrent edit.
@@ -81,6 +100,11 @@ export interface Input {
   format?: string;
   options?: Options;
   from?: number /* int64 */;
+  /**
+   * Extensions replace the extra file endings; nil keeps them on update
+   * and means none on create (a copy never takes the endings it copies).
+   */
+  extensions?: string[];
   /**
    * UpdatedAt must equal the stored value on update.
    */
@@ -172,10 +196,29 @@ export const FormatXML = "xml";
  */
 export const FormatSVG = "svg";
 /**
+ * The filter formats: a file format, with .pot under "po". Android string
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
+ */
+export const FormatFlare = "flare";
+/**
+ * The filter formats: a file format, with .pot under "po". Android string
+ * resources, XLIFF, DOCX, PPTX, PDF and Apple .strings have no filter
+ * profiles.
+ */
+export const FormatIDML = "idml";
+/**
+ * FormatRegex is a text file read by the profile's own patterns. It has
+ * no ending of its own: a file is read with such a profile only through
+ * the profile's extra file endings, so it has no built-in, no org
+ * default and no project pick (Pickable).
+ */
+export const FormatRegex = "regex";
+/**
  * Options are a filter profile's import options. Only the fields of the
  * profile's format are set: InlineHTML for JSON, PO, TXT and Excel, XLSX for
- * Excel, HTML for HTML, XML for generic XML, SVG for SVG, and TagPatterns for
- * JSON, PO, TXT, Excel, Markdown, MDX and SVG.
+ * Excel, HTML for HTML, XML for generic XML and for MadCap Flare, SVG for SVG,
+ * IDML for InDesign, JSON for JSON, Regex for regex text, and TagPatterns for JSON, PO, TXT, Excel, Markdown, MDX, SVG and regex text.
  */
 export interface Options {
   /**
@@ -187,6 +230,12 @@ export interface Options {
   html?: HTMLOptions;
   xml?: XMLOptions;
   svg?: SVGOptions;
+  idml?: IDMLOptions;
+  json?: JSONOptions;
+  /**
+   * Regex are the rules of a regex text profile.
+   */
+  regex?: RegexOptions;
   /**
    * TagPatterns: text they match becomes a protected tag.
    */

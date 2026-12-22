@@ -490,7 +490,7 @@ func TestRequestLoggedOnce(t *testing.T) {
 }
 
 // TestProbePathsNotLogged — /version takes liveness every 10s plus readiness
-// every 5s, roughly 52k lines/day across two replicas, all of it noise.
+// every 5s, roughly 26k lines/day per replica, all of it noise.
 func TestProbePathsNotLogged(t *testing.T) {
 	errtracktest.Install(t)
 	buf := captureLogs(t)

@@ -13,13 +13,16 @@ let candidates: TermCandidate[]
 let readOnly: boolean
 /** What the editor's own keys did: the segment keymap the suggestion sits in front of. */
 let segmentKeys: string[]
+/** How many suggestions were accepted (onAccept). */
+let accepted: number
 
 function mount(content: string | object = '<p></p>') {
   open = null
   segmentKeys = []
   readOnly = false
+  accepted = 0
   candidates = [{ target: 'Kundenkonto', source: 'customer account' }, { target: 'Kundendienst', source: 'customer service' }]
-  suggest = createTermSuggest({ getCandidates: () => candidates, readOnly: () => readOnly, onChange: s => { open = s } })
+  suggest = createTermSuggest({ getCandidates: () => candidates, readOnly: () => readOnly, onChange: s => { open = s }, onAccept: () => { accepted++ } })
   const segmentKeymap = Extension.create({
     name: 'segmentKeymapStub',
     addKeyboardShortcuts() {
@@ -82,6 +85,16 @@ describe('term suggestions in the editor', () => {
     press('Enter')
     expect(editor.getText()).toBe('Kundendienst')
     expect(segmentKeys).toEqual([])
+  })
+
+  it('says when a term was accepted, and not for typing or closing', () => {
+    mount()
+    type('Kun')
+    press('Escape')
+    expect(accepted).toBe(0)
+    type('d')
+    press('Tab')
+    expect(accepted).toBe(1)
   })
 
   it('Escape closes it without inserting, and leaves Escape to the editor after', () => {

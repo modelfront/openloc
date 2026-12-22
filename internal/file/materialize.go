@@ -406,12 +406,12 @@ func (h *Handler) notifyVendorTasks(ctx context.Context, in ingest, jobs []langJ
 		*in.vendorJobs = append(*in.vendorJobs, ids...)
 		return
 	}
-	h.notifyVendorJobs(ctx, in.project, ids)
+	h.NotifyVendorJobs(ctx, in.project, ids)
 }
 
-// notifyVendorJobs tells each vendor once how many of the jobs' tasks went to
+// NotifyVendorJobs tells each vendor once how many of the jobs' tasks went to
 // its queue. Best effort.
-func (h *Handler) notifyVendorJobs(ctx context.Context, project db.Project, jobIDs []int64) {
+func (h *Handler) NotifyVendorJobs(ctx context.Context, project db.Project, jobIDs []int64) {
 	if h.notify == nil || len(jobIDs) == 0 {
 		return
 	}
@@ -448,7 +448,7 @@ func (h *Handler) MaterializeProjectFiles(ctx context.Context, tenantID, project
 	// retry skips them, so it would never tell. A retried or concurrent
 	// publish that makes no jobs tells nobody again.
 	var vendorJobs []int64
-	defer func() { h.notifyVendorJobs(ctx, project, vendorJobs) }()
+	defer func() { h.NotifyVendorJobs(ctx, project, vendorJobs) }()
 	for _, f := range files {
 		if err := h.materializeStoredFile(ctx, project, profile, f, analyze, &vendorJobs); err != nil {
 			return fmt.Errorf("file %d (%s): %w", f.ID, f.Name, err)

@@ -6,7 +6,7 @@ import { expectIntegrationPage } from "./integration-page";
 // Custom providers on Integrations: an owner uploads the mock QE extension
 // (built from internal/extension/testdata/mockqe — no binary is checked in)
 // as a custom integration, lands on its page with its details and keys, adds
-// a key there, and removes it again from the same page.
+// a key there, renames it, and removes it again from the same page.
 // Serial: the steps share one added extension in the shared seed tenant.
 test.describe.configure({ mode: "serial" });
 
@@ -56,10 +56,17 @@ test.describe("AI custom providers", () => {
     await page.getByTestId("integration-new").click();
     const dialog = page.getByTestId("new-integration-dialog");
     await expect(dialog.getByTestId("new-integration-upload")).toBeVisible();
+    // The server checks the zip first; a refusal is that answer, else the
+    // details step's Add sends it.
     return async (name: string, buffer: Buffer) => {
+      const [checked] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/api/ai/extensions/inspect") && r.request().method() === "POST"),
+        dialog.getByTestId("new-integration-file").setInputFiles({ name, mimeType: "application/zip", buffer }),
+      ]);
+      if (!checked.ok()) return checked;
       const [res] = await Promise.all([
         page.waitForResponse((r) => r.url().endsWith("/api/ai/extensions") && r.request().method() === "POST"),
-        dialog.getByTestId("new-integration-file").setInputFiles({ name, mimeType: "application/zip", buffer }),
+        dialog.getByTestId("new-integration-details-submit").click(),
       ]);
       return res;
     };
@@ -137,6 +144,28 @@ test.describe("AI custom providers", () => {
     await expect(row(page).getByTestId("integration-row-link")).toHaveText("Mock QE");
     await expect(row(page).getByTestId("integration-status")).toHaveText("1 key");
     await expect(row(page).getByTestId("integration-added")).toBeVisible();
+  });
+
+  test("edit its name and description on its page, with no new zip", async ({ page }) => {
+    // Sets the details through the dialog and checks the page shows them.
+    async function save(name: string, description: string) {
+      await page.goto(`/integrations/${EXT_ID}`);
+      await page.getByTestId("integration-edit-details").click();
+      const dialog = page.getByTestId("integration-details-dialog");
+      await dialog.getByTestId("integration-details-name").fill(name);
+      await dialog.getByTestId("integration-details-description").fill(description);
+      const [res] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith(`/api/ai/extensions/${EXT_ID}`) && r.request().method() === "PATCH"),
+        dialog.getByTestId("integration-details-submit").click(),
+      ]);
+      expect(res.status()).toBe(200);
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText(name);
+    }
+    await save("Mock Review", "Scores our own translations.");
+    await expect(page.getByTestId("integration-about")).toContainText("Scores our own translations.");
+    // Back to the manifest's name, which the next step reads.
+    await save("Mock QE", "");
   });
 
   test("remove the custom provider after confirming", async ({ page }) => {

@@ -41,6 +41,9 @@ type xmlSegmentSpec struct {
 	// block is the container's key when it splits into sentences, "" when
 	// it is one segment.
 	block string
+	// attr is the attribute of node whose value is the segment, as its start
+	// tag names it; "" for a segment of element content.
+	attr string
 	// maxLength is the most characters the translation may have; 0 is no
 	// limit.
 	maxLength int
@@ -55,6 +58,9 @@ func (p XML) parse(content []byte) (*xmlDoc, error) {
 	doc.rules = p.rules()
 	if doc.rules.xyLines {
 		markSVGLines(doc)
+	}
+	if doc.rules.textTokens != nil {
+		markTextTokens(doc, doc.rules.textTokens)
 	}
 	return doc, nil
 }
@@ -113,10 +119,11 @@ func (p XML) Reconstruct(original []byte, translations map[string]string) ([]byt
 		return term, ok && term != ""
 	}
 
-	edits, joined := xmlRunEdits(doc, refs, specs, translations, refContent)
+	tags := xmlTranslatedStartTags(doc.src, specs, translations, p.tagEdits(doc, specs, translations))
+	edits, joined := xmlRunEdits(doc, refs, specs, translations, refContent, tags)
 	edits = append(edits, p.extraEdits(doc)...)
 	for i, spec := range specs {
-		if joined[i] {
+		if joined[i] || spec.attr != "" {
 			continue
 		}
 		translated, ok := translations[spec.key]
@@ -125,26 +132,42 @@ func (p XML) Reconstruct(original []byte, translations map[string]string) ([]byt
 		}
 		edits = append(edits, spliceEdit{
 			rng:  spec.rng,
-			text: xmlChipsToMarkup(translated, spec.content, doc.src, refContent),
+			text: xmlChipsToMarkup(translated, spec.content, doc.src, refContent, tags),
 		})
 	}
+	// After the text edits: splice keeps the first of two overlapping edits.
+	edits = append(edits, tags.edits()...)
 	return []byte(splice(doc.src, edits)), nil
 }
 
 // collectXMLSegments walks the document and returns every translatable unit in
 // document order. Parse and Reconstruct both go through here, which is what
 // keeps their keys and ranges in lockstep.
+//
+// An element's translated attributes come before its content, so a document
+// whose text is all in attributes reads parent first. The attributes of the
+// tags inside a text come after all of that text's sentences, which keeps the
+// sentences next to each other for joining.
 func collectXMLSegments(doc *xmlDoc, seg *segmentation.Segmenter) ([]xmlSegmentSpec, error) {
 	var specs []xmlSegmentSpec
 	var splitErr error
 	// Built once per document: segment keys come from node position, so this
 	// doesn't depend on the segments themselves.
 	refs := buildReferenceIndex(doc)
+	attrs := doc.rules.orDefault().attrs != nil
+	refBlocksEmpty := doc.rules.orDefault().refBlocksEmpty
 
 	var walk func(n *xmlNode)
 	walk = func(n *xmlNode) {
 		if splitErr != nil || !doc.rules.isTranslatable(n) {
 			return
+		}
+		ref := doc.rules.isReferencePlaceholder(n)
+		if ref && refBlocksEmpty {
+			return
+		}
+		if attrs && !ref {
+			specs = append(specs, xmlAttrSpecs(doc, n)...)
 		}
 		if doc.rules.holdsSegments(n) && isSegmentContainer(doc, n) {
 			more, err := segmentsFor(doc, n, refs, seg)
@@ -153,6 +176,9 @@ func collectXMLSegments(doc *xmlDoc, seg *segmentation.Segmenter) ([]xmlSegmentS
 				return
 			}
 			specs = append(specs, more...)
+			if attrs {
+				specs = append(specs, xmlInlineAttrSpecs(doc, n)...)
+			}
 			return
 		}
 		for _, c := range n.children {
@@ -177,6 +203,14 @@ func segmentsFor(doc *xmlDoc, container *xmlNode, refs referenceIndex, seg *segm
 	node, rng := trimmedContentRange(doc.src, container)
 	if rng.Start >= rng.End {
 		return nil, nil
+	}
+	if doc.rules.orDefault().refBlocksEmpty {
+		// The wrappers between the container and its text.
+		for n := node; n != container; n = n.parent {
+			if doc.rules.isReferencePlaceholder(n) {
+				return nil, nil
+			}
+		}
 	}
 
 	key := xmlNodePath(node)
@@ -395,8 +429,33 @@ func siblingIndex(n *xmlNode) (int, bool) {
 // xmlNodeContext returns a short label describing where the segment sits —
 // the title of the nearest ancestor that has one. In ST4 files that's the
 // <tmsnode> title, which is what tells a translator that an isolated "Range"
-// belongs to a specification table. A title is not its own context.
+// belongs to a specification table. A title is not its own context. With the
+// headTitle rule, a segment with no title above it takes the page's title.
 func xmlNodeContext(doc *xmlDoc, n *xmlNode) string {
+	if ctx := xmlTitleContext(doc, n); ctx != "" || !doc.rules.orDefault().headTitle {
+		return ctx
+	}
+	return xmlHeadTitle(doc, n)
+}
+
+// xmlHeadTitle is the text of the <title> in the root's <head>, "" when
+// there is none or n is that title.
+func xmlHeadTitle(doc *xmlDoc, n *xmlNode) string {
+	for _, c := range doc.root.children {
+		if c.name != "head" {
+			continue
+		}
+		titles, texts := xmlTitles(doc, c)
+		if titles[0] != nil && titles[0] != n {
+			return texts[0]
+		}
+		return ""
+	}
+	return ""
+}
+
+// xmlTitleContext is xmlNodeContext from the titles above n alone.
+func xmlTitleContext(doc *xmlDoc, n *xmlNode) string {
 	if n.parent == nil {
 		return ""
 	}

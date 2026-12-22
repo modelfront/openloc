@@ -102,7 +102,7 @@ func installOAuthConnector(t *testing.T, f *fixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := extension.NewService(f.q, f.store, enc, extension.NewRuntime(nil, nil)).Install(context.Background(), f.tenantID, nil, zip); err != nil {
+	if _, err := extension.NewService(f.q, f.store, enc, extension.NewRuntime(nil, nil)).Install(context.Background(), f.tenantID, nil, zip, extension.Details{}); err != nil {
 		t.Fatalf("install the connector with auth: %v", err)
 	}
 }

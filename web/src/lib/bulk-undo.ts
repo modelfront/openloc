@@ -7,7 +7,7 @@
 
 import type { ApiError } from '../api'
 import { batchDraftTranslations, type BatchDraftFix } from '../api/spellcheck'
-import { heldSkipNote, SEGMENT_BULK_MAX } from './segment-bulk'
+import { actionParts, heldSkipNote, SEGMENT_BULK_MAX } from './segment-bulk'
 import { chunk } from './utils'
 import { isTaskLockedError } from './task-edit'
 import { count } from './plural'
@@ -75,11 +75,12 @@ export async function undoChanges(files: readonly FileChanges[], onProgress?: (s
     reverted: 0, changedSince: 0, held: 0, failed: 0, revertedIds: [], writtenJobs: [], reopenedJobs: [], locked: [], remaining: [],
   }
   let sent = 0
+  const send = actionParts()
   for (const file of files) {
     const parts = chunk(file.segments, SEGMENT_BULK_MAX)
     for (let i = 0; i < parts.length; i++) {
       try {
-        const r = await batchDraftTranslations(file.fileId, parts[i].map(undoFix))
+        const r = await send(() => batchDraftTranslations(file.fileId, parts[i].map(undoFix)))
         out.reverted += r.applied.length
         for (const row of r.applied) out.revertedIds.push(row.id)
         out.changedSince += r.conflicts.length + r.locked.length

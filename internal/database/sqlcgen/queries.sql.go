@@ -55,20 +55,21 @@ func (q *Queries) AcceptInvite(ctx context.Context, id int64) (Invite, error) {
 
 const acceptStoreTerms = `-- name: AcceptStoreTerms :exec
 INSERT INTO store_terms_acceptances (tenant_id, user_id, terms_version)
-VALUES ($1, $2, $3)
+SELECT COALESCE(t.test_of, t.id), $1::bigint, $2::text FROM tenants t WHERE t.id = $3
 ON CONFLICT (tenant_id) DO NOTHING
 `
 
 type AcceptStoreTermsParams struct {
-	TenantID     int64  `json:"tenant_id"`
-	UserID       *int64 `json:"user_id"`
-	TermsVersion string `json:"terms_version"`
+	UserID       *int64  `json:"user_id"`
+	TermsVersion *string `json:"terms_version"`
+	TenantID     int64   `json:"tenant_id"`
 }
 
-// The first acceptance is kept: a later one, also of a newer version,
-// changes nothing.
+// The organization's yes, by @user_id: who, when, and the version the server
+// knew (NULL: none). A test organization's yes counts for its organization.
+// The first acceptance is kept.
 func (q *Queries) AcceptStoreTerms(ctx context.Context, arg AcceptStoreTermsParams) error {
-	_, err := q.db.Exec(ctx, acceptStoreTerms, arg.TenantID, arg.UserID, arg.TermsVersion)
+	_, err := q.db.Exec(ctx, acceptStoreTerms, arg.UserID, arg.TermsVersion, arg.TenantID)
 	return err
 }
 
@@ -283,6 +284,22 @@ func (q *Queries) AddFeatureUses(ctx context.Context, arg AddFeatureUsesParams) 
 	return err
 }
 
+const addFilterProfileExtension = `-- name: AddFilterProfileExtension :exec
+INSERT INTO filter_profile_extensions (tenant_id, extension, filter_profile_id)
+VALUES ($1, $2, $3)
+`
+
+type AddFilterProfileExtensionParams struct {
+	TenantID        int64  `json:"tenant_id"`
+	Extension       string `json:"extension"`
+	FilterProfileID int64  `json:"filter_profile_id"`
+}
+
+func (q *Queries) AddFilterProfileExtension(ctx context.Context, arg AddFilterProfileExtensionParams) error {
+	_, err := q.db.Exec(ctx, addFilterProfileExtension, arg.TenantID, arg.Extension, arg.FilterProfileID)
+	return err
+}
+
 const addSpellcheckDictionaryWord = `-- name: AddSpellcheckDictionaryWord :one
 INSERT INTO spellcheck_dictionary (tenant_id, project_id, language, word, created_by)
 VALUES ($1, $2, $3, $4, $5)
@@ -323,20 +340,37 @@ func (q *Queries) AddSpellcheckDictionaryWord(ctx context.Context, arg AddSpellc
 	return i, err
 }
 
-const addTrialAICreditSpent = `-- name: AddTrialAICreditSpent :exec
+const addTrialAICreditAssistantSpent = `-- name: AddTrialAICreditAssistantSpent :exec
 UPDATE shared_org_access
 SET ai_credit_spent_micros = ai_credit_spent_micros + $1::bigint
 WHERE tenant_id = $2
 `
 
-type AddTrialAICreditSpentParams struct {
+type AddTrialAICreditAssistantSpentParams struct {
 	Micros   int64 `json:"micros"`
 	TenantID int64 `json:"tenant_id"`
 }
 
-// One model call's cost on the trial AI credit, in millionths of a dollar.
-func (q *Queries) AddTrialAICreditSpent(ctx context.Context, arg AddTrialAICreditSpentParams) error {
-	_, err := q.db.Exec(ctx, addTrialAICreditSpent, arg.Micros, arg.TenantID)
+// One assistant model call's cost, in millionths of a dollar.
+func (q *Queries) AddTrialAICreditAssistantSpent(ctx context.Context, arg AddTrialAICreditAssistantSpentParams) error {
+	_, err := q.db.Exec(ctx, addTrialAICreditAssistantSpent, arg.Micros, arg.TenantID)
+	return err
+}
+
+const addTrialAICreditTranslationSpent = `-- name: AddTrialAICreditTranslationSpent :exec
+UPDATE shared_org_access
+SET ai_credit_translation_spent_micros = ai_credit_translation_spent_micros + $1::bigint
+WHERE tenant_id = $2
+`
+
+type AddTrialAICreditTranslationSpentParams struct {
+	Micros   int64 `json:"micros"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// One AI translation or review call's cost, in millionths of a dollar.
+func (q *Queries) AddTrialAICreditTranslationSpent(ctx context.Context, arg AddTrialAICreditTranslationSpentParams) error {
+	_, err := q.db.Exec(ctx, addTrialAICreditTranslationSpent, arg.Micros, arg.TenantID)
 	return err
 }
 
@@ -585,7 +619,7 @@ WITH step AS (
     SELECT t.id, t.status, t.confirmed_via,
            COALESCE(step.scope -> 'lock_types'
                     ? step_scope_type(t.origin::text, t.tm_match_percent, t.origin_edited, t.edited_by, t.active_text, t.match_from_file), false) AS lock_it,
-           COALESCE(t.edited_by IS NULL AND t.predict_outcome IN ('approved', 'ape_approved'), false) AS machine_approved
+           translation_machine_approved(t.id, t.edited_by, t.predict_outcome) AS machine_approved
     FROM step, translations t
     JOIN segments s ON s.id = t.segment_id
     JOIN jobs j ON j.file_id = s.file_id AND j.target_language = t.target_language
@@ -974,7 +1008,7 @@ const claimAttachBatchFile = `-- name: ClaimAttachBatchFile :one
 UPDATE attach_batch_files
 SET status = 'running', attempts = attempts + 1
 WHERE id = $1 AND tenant_id = $2 AND status IN ('queued', 'running')
-RETURNING id, batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, status, attempts, file_id, warnings, error, xml_limit
+RETURNING id, batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, status, attempts, file_id, warnings, error, xml_limit, package_file_id, filter_profile_id
 `
 
 type ClaimAttachBatchFileParams struct {
@@ -1002,6 +1036,8 @@ func (q *Queries) ClaimAttachBatchFile(ctx context.Context, arg ClaimAttachBatch
 		&i.Warnings,
 		&i.Error,
 		&i.XmlLimit,
+		&i.PackageFileID,
+		&i.FilterProfileID,
 	)
 	return i, err
 }
@@ -1048,6 +1084,50 @@ func (q *Queries) ClaimCMSConnectionSync(ctx context.Context, arg ClaimCMSConnec
 		&i.LicenseKeyEncrypted,
 	)
 	return i, err
+}
+
+const claimDiscardedFlarePackages = `-- name: ClaimDiscardedFlarePackages :many
+UPDATE flare_packages SET deleted_at = coalesce(deleted_at, now())
+WHERE id IN (
+  SELECT id FROM flare_packages
+  WHERE imported_at IS NULL
+    AND (deleted_at IS NOT NULL OR created_at < now() - interval '24 hours')
+  ORDER BY id
+  LIMIT 200
+  FOR UPDATE SKIP LOCKED
+) AND imported_at IS NULL
+RETURNING id, tenant_id, storage_path
+`
+
+type ClaimDiscardedFlarePackagesRow struct {
+	ID          int64  `json:"id"`
+	TenantID    int64  `json:"tenant_id"`
+	StoragePath string `json:"storage_path"`
+}
+
+// Internal: flarepkg sweep. Packages never imported a day after the upload,
+// and packages a newer upload replaced. Marking them deleted first closes
+// them to Import (StartFlarePackageImport needs deleted_at IS NULL) before
+// their zips are removed; a claimed package whose zip could not be removed is
+// claimed again by the next sweep.
+func (q *Queries) ClaimDiscardedFlarePackages(ctx context.Context) ([]ClaimDiscardedFlarePackagesRow, error) {
+	rows, err := q.db.Query(ctx, claimDiscardedFlarePackages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDiscardedFlarePackagesRow{}
+	for rows.Next() {
+		var i ClaimDiscardedFlarePackagesRow
+		if err := rows.Scan(&i.ID, &i.TenantID, &i.StoragePath); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const claimDueCMSConnections = `-- name: ClaimDueCMSConnections :many
@@ -2593,6 +2673,48 @@ func (q *Queries) CountFilterProfileUses(ctx context.Context, arg CountFilterPro
 	return i, err
 }
 
+const countFlarePackageBatchesAfter = `-- name: CountFlarePackageBatchesAfter :one
+SELECT count(*)::int FROM attach_batches
+WHERE flare_package_id = $1 AND tenant_id = $2 AND id > $3
+`
+
+type CountFlarePackageBatchesAfterParams struct {
+	PackageID *int64 `json:"package_id"`
+	TenantID  int64  `json:"tenant_id"`
+	AfterID   int64  `json:"after_id"`
+}
+
+// The package's batches newer than the one a retry starts from, its own included.
+func (q *Queries) CountFlarePackageBatchesAfter(ctx context.Context, arg CountFlarePackageBatchesAfterParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countFlarePackageBatchesAfter, arg.PackageID, arg.TenantID, arg.AfterID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countFlarePackageFiles = `-- name: CountFlarePackageFiles :one
+SELECT count(*)::int AS files, (count(*) FILTER (WHERE tracked_changes))::int AS tracked
+FROM flare_package_files
+WHERE package_id = $1 AND tenant_id = $2
+`
+
+type CountFlarePackageFilesParams struct {
+	PackageID int64 `json:"package_id"`
+	TenantID  int64 `json:"tenant_id"`
+}
+
+type CountFlarePackageFilesRow struct {
+	Files   int32 `json:"files"`
+	Tracked int32 `json:"tracked"`
+}
+
+func (q *Queries) CountFlarePackageFiles(ctx context.Context, arg CountFlarePackageFilesParams) (CountFlarePackageFilesRow, error) {
+	row := q.db.QueryRow(ctx, countFlarePackageFiles, arg.PackageID, arg.TenantID)
+	var i CountFlarePackageFilesRow
+	err := row.Scan(&i.Files, &i.Tracked)
+	return i, err
+}
+
 const countHeldClearableByJob = `-- name: CountHeldClearableByJob :one
 SELECT count(*)::bigint
 FROM translation_holds h
@@ -4047,7 +4169,8 @@ INSERT INTO ai_engine_rows (
     sort_order, token_id, model, settings, provider
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::jsonb, '{}'::jsonb),
-    (SELECT v.provider FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id WHERE t.id = $6))
+    COALESCE((SELECT v.provider FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id WHERE t.id = $6),
+        $9::text))
 RETURNING id, engine_id, source_lang, target_langs, system_prompt_id, sort_order, created_at, token_id, model, settings, provider
 `
 
@@ -4060,11 +4183,13 @@ type CreateAIEngineRowParams struct {
 	TokenID        *int64   `json:"token_id"`
 	Model          string   `json:"model"`
 	Settings       []byte   `json:"settings"`
+	Provider       *string  `json:"provider"`
 }
 
 // provider_id is intentionally absent: a row carries its own token/model/
 // settings. The column still exists but is dead.
-// provider is copied from the key's vendor here, so every insert keeps it.
+// provider is copied from the key's vendor here, so every insert keeps it; a
+// row with no key keeps the caller's, which is the trial AI credit.
 // settings is jsonb NOT NULL; COALESCE so a caller that leaves it nil gets the
 // empty object rather than a not-null violation.
 func (q *Queries) CreateAIEngineRow(ctx context.Context, arg CreateAIEngineRowParams) (AiEngineRow, error) {
@@ -4077,6 +4202,7 @@ func (q *Queries) CreateAIEngineRow(ctx context.Context, arg CreateAIEngineRowPa
 		arg.TokenID,
 		arg.Model,
 		arg.Settings,
+		arg.Provider,
 	)
 	var i AiEngineRow
 	err := row.Scan(
@@ -4344,18 +4470,20 @@ func (q *Queries) CreateApprovedTenant(ctx context.Context, arg CreateApprovedTe
 }
 
 const createAttachBatch = `-- name: CreateAttachBatch :one
-INSERT INTO attach_batches (tenant_id, project_id, user_id, role, impersonated, run_analysis)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, tenant_id, project_id, user_id, role, impersonated, run_analysis, status, error, created_at, updated_at, finished_at
+INSERT INTO attach_batches (tenant_id, project_id, user_id, role, impersonated, run_analysis, flare_package_id, accept_tracked_changes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, tenant_id, project_id, user_id, role, impersonated, run_analysis, status, error, created_at, updated_at, finished_at, flare_package_id, accept_tracked_changes
 `
 
 type CreateAttachBatchParams struct {
-	TenantID     int64  `json:"tenant_id"`
-	ProjectID    int64  `json:"project_id"`
-	UserID       int64  `json:"user_id"`
-	Role         string `json:"role"`
-	Impersonated bool   `json:"impersonated"`
-	RunAnalysis  bool   `json:"run_analysis"`
+	TenantID             int64  `json:"tenant_id"`
+	ProjectID            int64  `json:"project_id"`
+	UserID               int64  `json:"user_id"`
+	Role                 string `json:"role"`
+	Impersonated         bool   `json:"impersonated"`
+	RunAnalysis          bool   `json:"run_analysis"`
+	FlarePackageID       *int64 `json:"flare_package_id"`
+	AcceptTrackedChanges bool   `json:"accept_tracked_changes"`
 }
 
 func (q *Queries) CreateAttachBatch(ctx context.Context, arg CreateAttachBatchParams) (AttachBatch, error) {
@@ -4366,6 +4494,8 @@ func (q *Queries) CreateAttachBatch(ctx context.Context, arg CreateAttachBatchPa
 		arg.Role,
 		arg.Impersonated,
 		arg.RunAnalysis,
+		arg.FlarePackageID,
+		arg.AcceptTrackedChanges,
 	)
 	var i AttachBatch
 	err := row.Scan(
@@ -4381,39 +4511,47 @@ func (q *Queries) CreateAttachBatch(ctx context.Context, arg CreateAttachBatchPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.FlarePackageID,
+		&i.AcceptTrackedChanges,
 	)
 	return i, err
 }
 
 const createAttachBatchFile = `-- name: CreateAttachBatchFile :one
-INSERT INTO attach_batch_files (batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, xml_limit, status, error)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, status, attempts, file_id, warnings, error, xml_limit
+INSERT INTO attach_batch_files (batch_id, tenant_id, position, upload_id, package_file_id, filename, size_bytes, xlsx_layout, xml_limit, filter_profile_id, status, error)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING id, batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, status, attempts, file_id, warnings, error, xml_limit, package_file_id, filter_profile_id
 `
 
 type CreateAttachBatchFileParams struct {
-	BatchID    int64       `json:"batch_id"`
-	TenantID   int64       `json:"tenant_id"`
-	Position   int32       `json:"position"`
-	UploadID   pgtype.UUID `json:"upload_id"`
-	Filename   string      `json:"filename"`
-	SizeBytes  int64       `json:"size_bytes"`
-	XlsxLayout []byte      `json:"xlsx_layout"`
-	XmlLimit   []byte      `json:"xml_limit"`
-	Status     string      `json:"status"`
-	Error      string      `json:"error"`
+	BatchID         int64       `json:"batch_id"`
+	TenantID        int64       `json:"tenant_id"`
+	Position        int32       `json:"position"`
+	UploadID        pgtype.UUID `json:"upload_id"`
+	PackageFileID   *int64      `json:"package_file_id"`
+	Filename        string      `json:"filename"`
+	SizeBytes       int64       `json:"size_bytes"`
+	XlsxLayout      []byte      `json:"xlsx_layout"`
+	XmlLimit        []byte      `json:"xml_limit"`
+	FilterProfileID *int64      `json:"filter_profile_id"`
+	Status          string      `json:"status"`
+	Error           string      `json:"error"`
 }
 
+// A file is a chat upload (upload_id) or a file of the batch's Flare package
+// (package_file_id), never both.
 func (q *Queries) CreateAttachBatchFile(ctx context.Context, arg CreateAttachBatchFileParams) (AttachBatchFile, error) {
 	row := q.db.QueryRow(ctx, createAttachBatchFile,
 		arg.BatchID,
 		arg.TenantID,
 		arg.Position,
 		arg.UploadID,
+		arg.PackageFileID,
 		arg.Filename,
 		arg.SizeBytes,
 		arg.XlsxLayout,
 		arg.XmlLimit,
+		arg.FilterProfileID,
 		arg.Status,
 		arg.Error,
 	)
@@ -4433,6 +4571,8 @@ func (q *Queries) CreateAttachBatchFile(ctx context.Context, arg CreateAttachBat
 		&i.Warnings,
 		&i.Error,
 		&i.XmlLimit,
+		&i.PackageFileID,
+		&i.FilterProfileID,
 	)
 	return i, err
 }
@@ -5014,6 +5154,61 @@ func (q *Queries) CreateFilterProfile(ctx context.Context, arg CreateFilterProfi
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const createFlarePackage = `-- name: CreateFlarePackage :one
+INSERT INTO flare_packages (tenant_id, project_id, created_by, name, storage_path, size_bytes, project_file, language)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, tenant_id, project_id, created_by, name, storage_path, size_bytes, project_file, language, created_at, imported_at, deleted_at
+`
+
+type CreateFlarePackageParams struct {
+	TenantID    int64  `json:"tenant_id"`
+	ProjectID   int64  `json:"project_id"`
+	CreatedBy   *int64 `json:"created_by"`
+	Name        string `json:"name"`
+	StoragePath string `json:"storage_path"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ProjectFile string `json:"project_file"`
+	Language    string `json:"language"`
+}
+
+func (q *Queries) CreateFlarePackage(ctx context.Context, arg CreateFlarePackageParams) (FlarePackage, error) {
+	row := q.db.QueryRow(ctx, createFlarePackage,
+		arg.TenantID,
+		arg.ProjectID,
+		arg.CreatedBy,
+		arg.Name,
+		arg.StoragePath,
+		arg.SizeBytes,
+		arg.ProjectFile,
+		arg.Language,
+	)
+	var i FlarePackage
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.CreatedBy,
+		&i.Name,
+		&i.StoragePath,
+		&i.SizeBytes,
+		&i.ProjectFile,
+		&i.Language,
+		&i.CreatedAt,
+		&i.ImportedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+type CreateFlarePackageFilesParams struct {
+	PackageID      int64  `json:"package_id"`
+	TenantID       int64  `json:"tenant_id"`
+	Path           string `json:"path"`
+	Name           string `json:"name"`
+	SizeBytes      int64  `json:"size_bytes"`
+	TrackedChanges bool   `json:"tracked_changes"`
 }
 
 const createInvite = `-- name: CreateInvite :one
@@ -7229,6 +7424,21 @@ func (q *Queries) DeleteFileTenant(ctx context.Context, arg DeleteFileTenantPara
 	return err
 }
 
+const deleteFilterProfileExtensions = `-- name: DeleteFilterProfileExtensions :exec
+DELETE FROM filter_profile_extensions WHERE tenant_id = $1 AND filter_profile_id = $2
+`
+
+type DeleteFilterProfileExtensionsParams struct {
+	TenantID        int64 `json:"tenant_id"`
+	FilterProfileID int64 `json:"filter_profile_id"`
+}
+
+// A profile's endings, before it gets new ones or is deleted.
+func (q *Queries) DeleteFilterProfileExtensions(ctx context.Context, arg DeleteFilterProfileExtensionsParams) error {
+	_, err := q.db.Exec(ctx, deleteFilterProfileExtensions, arg.TenantID, arg.FilterProfileID)
+	return err
+}
+
 const deleteFinishedAttachBatches = `-- name: DeleteFinishedAttachBatches :execrows
 DELETE FROM attach_batches
 WHERE id IN (
@@ -7247,6 +7457,22 @@ func (q *Queries) DeleteFinishedAttachBatches(ctx context.Context) (int64, error
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteFlarePackage = `-- name: DeleteFlarePackage :exec
+DELETE FROM flare_packages WHERE id = $1 AND tenant_id = $2 AND imported_at IS NULL
+`
+
+type DeleteFlarePackageParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// Internal: flarepkg sweep, once the zip is removed. A package never imported
+// added no file, so nothing else points at it.
+func (q *Queries) DeleteFlarePackage(ctx context.Context, arg DeleteFlarePackageParams) error {
+	_, err := q.db.Exec(ctx, deleteFlarePackage, arg.ID, arg.TenantID)
+	return err
 }
 
 const deleteInvite = `-- name: DeleteInvite :exec
@@ -8356,6 +8582,23 @@ func (q *Queries) DisableVendorOrgHoldEnded(ctx context.Context, arg DisableVend
 	return i, err
 }
 
+const discardWaitingFlarePackages = `-- name: DiscardWaitingFlarePackages :exec
+UPDATE flare_packages SET deleted_at = now()
+WHERE project_id = $1 AND tenant_id = $2 AND imported_at IS NULL AND deleted_at IS NULL
+`
+
+type DiscardWaitingFlarePackagesParams struct {
+	ProjectID int64 `json:"project_id"`
+	TenantID  int64 `json:"tenant_id"`
+}
+
+// A new upload replaces a package of the project still waiting for Import;
+// the sweep removes its zip.
+func (q *Queries) DiscardWaitingFlarePackages(ctx context.Context, arg DiscardWaitingFlarePackagesParams) error {
+	_, err := q.db.Exec(ctx, discardWaitingFlarePackages, arg.ProjectID, arg.TenantID)
+	return err
+}
+
 const dismissJobFailure = `-- name: DismissJobFailure :one
 WITH old AS (
     SELECT j.id, j.error_message FROM jobs j WHERE j.id = $2 AND j.status = 'failed' FOR UPDATE
@@ -8381,6 +8624,25 @@ func (q *Queries) DismissJobFailure(ctx context.Context, arg DismissJobFailurePa
 	var error_message *string
 	err := row.Scan(&error_message)
 	return error_message, err
+}
+
+const dismissJoinRequest = `-- name: DismissJoinRequest :execrows
+UPDATE org_join_requests SET dismissed_at = now()
+WHERE id = $1 AND tenant_id = $2 AND dismissed_at IS NULL
+`
+
+type DismissJoinRequestParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// An owner or admin dismisses one open request of their organization.
+func (q *Queries) DismissJoinRequest(ctx context.Context, arg DismissJoinRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, dismissJoinRequest, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const dueTrashedProject = `-- name: DueTrashedProject :execrows
@@ -9795,6 +10057,57 @@ func (q *Queries) GetAIRouterAny(ctx context.Context, arg GetAIRouterAnyParams) 
 	return i, err
 }
 
+const getAISetupTemplate = `-- name: GetAISetupTemplate :one
+
+SELECT t.id, t.name, t.created_at, t.updated_at, t.tenant_id, t.settings_profile_id, t.project_name, t.source_language, t.target_languages, t.customer_id,
+       ARRAY(SELECT r.id FROM ai_engine_rows r
+             LEFT JOIN ai_vendor_tokens k ON k.id = r.token_id
+             LEFT JOIN ai_vendors v ON v.id = k.vendor_id
+             WHERE r.engine_id IN (o.ai_mt_engine_id, o.ai_review_engine_id)
+               AND r.system_prompt_id IS NOT NULL AND r.provider IS DISTINCT FROM 'trial-ai-credit'
+               AND (k.id IS NULL OR k.rejected_at IS NOT NULL
+                    OR (v.provider = 'azure' AND NOT EXISTS (SELECT 1 FROM ai_deployments d WHERE d.connection_id = k.connection_id))))::bigint[] AS stuck_row_ids,
+       EXISTS (SELECT 1 FROM ai_engine_rows r
+               WHERE r.engine_id IN (o.ai_mt_engine_id, o.ai_review_engine_id)
+                 AND r.provider = 'trial-ai-credit')::bool AS on_credit
+FROM get_started_org o
+JOIN templates t ON t.id = o.ai_template_id AND t.tenant_id = o.tenant_id
+WHERE o.tenant_id = $1
+`
+
+type GetAISetupTemplateRow struct {
+	Template    Template `json:"template"`
+	StuckRowIds []int64  `json:"stuck_row_ids"`
+	OnCredit    bool     `json:"on_credit"`
+}
+
+// The AI translation setup the server makes for an organization: the template
+// a first project starts from, and the two AI engines it runs.
+// The organization's "AI translation" template, and the state of the engines
+// the setup made. stuck_row_ids: engine rows that are not on the trial AI
+// credit and cannot run, because their key was deleted, its vendor rejected
+// it, or it is an Azure key whose connection lists no deployment. on_credit:
+// one runs on the credit.
+func (q *Queries) GetAISetupTemplate(ctx context.Context, tenantID int64) (GetAISetupTemplateRow, error) {
+	row := q.db.QueryRow(ctx, getAISetupTemplate, tenantID)
+	var i GetAISetupTemplateRow
+	err := row.Scan(
+		&i.Template.ID,
+		&i.Template.Name,
+		&i.Template.CreatedAt,
+		&i.Template.UpdatedAt,
+		&i.Template.TenantID,
+		&i.Template.SettingsProfileID,
+		&i.Template.ProjectName,
+		&i.Template.SourceLanguage,
+		&i.Template.TargetLanguages,
+		&i.Template.CustomerID,
+		&i.StuckRowIds,
+		&i.OnCredit,
+	)
+	return i, err
+}
+
 const getAIVendor = `-- name: GetAIVendor :one
 SELECT id, tenant_id, provider, created_at, updated_at FROM ai_vendors
 WHERE tenant_id = $1 AND provider = $2
@@ -10126,7 +10439,7 @@ func (q *Queries) GetAnalysisToRun(ctx context.Context, arg GetAnalysisToRunPara
 }
 
 const getAppStoreConnection = `-- name: GetAppStoreConnection :one
-SELECT id, instance_id, secret_encrypted, plan, instance_key, key_expires_at, company, admin_email, connected_by, connected_at, last_report_at, last_error, limits, shared, papers FROM app_store_connection WHERE id
+SELECT id, instance_id, secret_encrypted, plan, instance_key, key_expires_at, company, admin_email, connected_by, connected_at, last_report_at, last_error, limits, shared, papers, store_terms_version FROM app_store_connection WHERE id
 `
 
 // Internal: the server's one Store connection (platform admins only).
@@ -10149,6 +10462,7 @@ func (q *Queries) GetAppStoreConnection(ctx context.Context) (AppStoreConnection
 		&i.Limits,
 		&i.Shared,
 		&i.Papers,
+		&i.StoreTermsVersion,
 	)
 	return i, err
 }
@@ -10212,7 +10526,7 @@ func (q *Queries) GetApplicableWorkflow(ctx context.Context, arg GetApplicableWo
 }
 
 const getAttachBatch = `-- name: GetAttachBatch :one
-SELECT id, tenant_id, project_id, user_id, role, impersonated, run_analysis, status, error, created_at, updated_at, finished_at FROM attach_batches WHERE id = $1 AND tenant_id = $2
+SELECT id, tenant_id, project_id, user_id, role, impersonated, run_analysis, status, error, created_at, updated_at, finished_at, flare_package_id, accept_tracked_changes FROM attach_batches WHERE id = $1 AND tenant_id = $2
 `
 
 type GetAttachBatchParams struct {
@@ -10236,6 +10550,8 @@ func (q *Queries) GetAttachBatch(ctx context.Context, arg GetAttachBatchParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.FlarePackageID,
+		&i.AcceptTrackedChanges,
 	)
 	return i, err
 }
@@ -11096,7 +11412,7 @@ func (q *Queries) GetEngineVendorToken(ctx context.Context, arg GetEngineVendorT
 }
 
 const getExtension = `-- name: GetExtension :one
-SELECT id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256 FROM extensions
+SELECT id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256, description FROM extensions
 WHERE tenant_id = $1 AND ext_id = $2 AND deleted_at IS NULL
 `
 
@@ -11128,6 +11444,7 @@ func (q *Queries) GetExtension(ctx context.Context, arg GetExtensionParams) (Ext
 		&i.DeveloperKey,
 		&i.StoreSigned,
 		&i.StoreSignedSha256,
+		&i.Description,
 	)
 	return i, err
 }
@@ -11261,6 +11578,32 @@ func (q *Queries) GetFilterProfile(ctx context.Context, arg GetFilterProfilePara
 	return i, err
 }
 
+const getFilterProfileByExtension = `-- name: GetFilterProfileByExtension :one
+SELECT p.id, p.name, p.format
+FROM filter_profile_extensions e
+JOIN filter_profiles p ON p.id = e.filter_profile_id AND p.tenant_id = e.tenant_id
+WHERE e.tenant_id = $1 AND e.extension = $2 AND p.deleted_at IS NULL
+`
+
+type GetFilterProfileByExtensionParams struct {
+	TenantID  int64  `json:"tenant_id"`
+	Extension string `json:"extension"`
+}
+
+type GetFilterProfileByExtensionRow struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Format string `json:"format"`
+}
+
+// The live profile of the tenant that reads files with this ending.
+func (q *Queries) GetFilterProfileByExtension(ctx context.Context, arg GetFilterProfileByExtensionParams) (GetFilterProfileByExtensionRow, error) {
+	row := q.db.QueryRow(ctx, getFilterProfileByExtension, arg.TenantID, arg.Extension)
+	var i GetFilterProfileByExtensionRow
+	err := row.Scan(&i.ID, &i.Name, &i.Format)
+	return i, err
+}
+
 const getFilterProfileForImport = `-- name: GetFilterProfileForImport :one
 SELECT id, tenant_id, builtin_key, name, format, description, options, based_on, created_at, updated_at, deleted_at FROM filter_profile_catalog
 WHERE id = $1 AND (tenant_id = $2 OR tenant_id IS NULL)
@@ -11342,6 +11685,137 @@ func (q *Queries) GetFirstVendorToken(ctx context.Context, arg GetFirstVendorTok
 		&i.RejectedAt,
 		&i.RejectedReason,
 		&i.BaseUrl,
+	)
+	return i, err
+}
+
+const getFlarePackage = `-- name: GetFlarePackage :one
+SELECT id, tenant_id, project_id, created_by, name, storage_path, size_bytes, project_file, language, created_at, imported_at, deleted_at FROM flare_packages
+WHERE id = $1 AND project_id = $2 AND tenant_id = $3 AND deleted_at IS NULL
+`
+
+type GetFlarePackageParams struct {
+	ID        int64 `json:"id"`
+	ProjectID int64 `json:"project_id"`
+	TenantID  int64 `json:"tenant_id"`
+}
+
+func (q *Queries) GetFlarePackage(ctx context.Context, arg GetFlarePackageParams) (FlarePackage, error) {
+	row := q.db.QueryRow(ctx, getFlarePackage, arg.ID, arg.ProjectID, arg.TenantID)
+	var i FlarePackage
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.CreatedBy,
+		&i.Name,
+		&i.StoragePath,
+		&i.SizeBytes,
+		&i.ProjectFile,
+		&i.Language,
+		&i.CreatedAt,
+		&i.ImportedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getFlarePackageBatch = `-- name: GetFlarePackageBatch :one
+SELECT b.id, b.status, b.error, b.accept_tracked_changes,
+       count(f.id) FILTER (WHERE f.status = 'added')::int AS added,
+       count(f.id) FILTER (WHERE f.status = 'failed')::int AS failed,
+       count(f.id)::int AS total
+FROM attach_batches b
+LEFT JOIN attach_batch_files f ON f.batch_id = b.id
+WHERE b.flare_package_id = $1 AND b.tenant_id = $2
+GROUP BY b.id
+ORDER BY b.id DESC
+LIMIT 1
+`
+
+type GetFlarePackageBatchParams struct {
+	PackageID *int64 `json:"package_id"`
+	TenantID  int64  `json:"tenant_id"`
+}
+
+type GetFlarePackageBatchRow struct {
+	ID                   int64  `json:"id"`
+	Status               string `json:"status"`
+	Error                string `json:"error"`
+	AcceptTrackedChanges bool   `json:"accept_tracked_changes"`
+	Added                int32  `json:"added"`
+	Failed               int32  `json:"failed"`
+	Total                int32  `json:"total"`
+}
+
+// The package's latest attach batch (its import, or the last retry), with its
+// file counts.
+func (q *Queries) GetFlarePackageBatch(ctx context.Context, arg GetFlarePackageBatchParams) (GetFlarePackageBatchRow, error) {
+	row := q.db.QueryRow(ctx, getFlarePackageBatch, arg.PackageID, arg.TenantID)
+	var i GetFlarePackageBatchRow
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.Error,
+		&i.AcceptTrackedChanges,
+		&i.Added,
+		&i.Failed,
+		&i.Total,
+	)
+	return i, err
+}
+
+const getFlarePackageByID = `-- name: GetFlarePackageByID :one
+SELECT id, tenant_id, project_id, created_by, name, storage_path, size_bytes, project_file, language, created_at, imported_at, deleted_at FROM flare_packages WHERE id = $1 AND tenant_id = $2
+`
+
+type GetFlarePackageByIDParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// The package of an attach batch, read by its run.
+func (q *Queries) GetFlarePackageByID(ctx context.Context, arg GetFlarePackageByIDParams) (FlarePackage, error) {
+	row := q.db.QueryRow(ctx, getFlarePackageByID, arg.ID, arg.TenantID)
+	var i FlarePackage
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.CreatedBy,
+		&i.Name,
+		&i.StoragePath,
+		&i.SizeBytes,
+		&i.ProjectFile,
+		&i.Language,
+		&i.CreatedAt,
+		&i.ImportedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getFlarePackageFile = `-- name: GetFlarePackageFile :one
+SELECT id, package_id, tenant_id, path, name, size_bytes, tracked_changes, file_id FROM flare_package_files WHERE id = $1 AND tenant_id = $2
+`
+
+type GetFlarePackageFileParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+func (q *Queries) GetFlarePackageFile(ctx context.Context, arg GetFlarePackageFileParams) (FlarePackageFile, error) {
+	row := q.db.QueryRow(ctx, getFlarePackageFile, arg.ID, arg.TenantID)
+	var i FlarePackageFile
+	err := row.Scan(
+		&i.ID,
+		&i.PackageID,
+		&i.TenantID,
+		&i.Path,
+		&i.Name,
+		&i.SizeBytes,
+		&i.TrackedChanges,
+		&i.FileID,
 	)
 	return i, err
 }
@@ -12107,6 +12581,26 @@ func (q *Queries) GetJobsApproachingDeadline(ctx context.Context, tenantID *int6
 		return nil, err
 	}
 	return items, nil
+}
+
+const getJoinRequestForUser = `-- name: GetJoinRequestForUser :one
+SELECT r.requested_at FROM org_join_requests r
+JOIN tenants t ON t.id = r.tenant_id
+WHERE r.user_id = $1 AND t.domain = $2
+`
+
+type GetJoinRequestForUserParams struct {
+	UserID int64   `json:"user_id"`
+	Domain *string `json:"domain"`
+}
+
+// Internal: the person's own request to join the organization of a domain,
+// dismissed or not: the person is never told of a dismiss.
+func (q *Queries) GetJoinRequestForUser(ctx context.Context, arg GetJoinRequestForUserParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getJoinRequestForUser, arg.UserID, arg.Domain)
+	var requested_at pgtype.Timestamptz
+	err := row.Scan(&requested_at)
+	return requested_at, err
 }
 
 const getLLMLogTargetTenant = `-- name: GetLLMLogTargetTenant :one
@@ -13520,6 +14014,36 @@ func (q *Queries) GetProjectByID(ctx context.Context, id int64) (Project, error)
 	return i, err
 }
 
+const getProjectFlarePackage = `-- name: GetProjectFlarePackage :one
+SELECT id, tenant_id, project_id, created_by, name, storage_path, size_bytes, project_file, language, created_at, imported_at, deleted_at FROM flare_packages
+WHERE project_id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+`
+
+type GetProjectFlarePackageParams struct {
+	ProjectID int64 `json:"project_id"`
+	TenantID  int64 `json:"tenant_id"`
+}
+
+func (q *Queries) GetProjectFlarePackage(ctx context.Context, arg GetProjectFlarePackageParams) (FlarePackage, error) {
+	row := q.db.QueryRow(ctx, getProjectFlarePackage, arg.ProjectID, arg.TenantID)
+	var i FlarePackage
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.CreatedBy,
+		&i.Name,
+		&i.StoragePath,
+		&i.SizeBytes,
+		&i.ProjectFile,
+		&i.Language,
+		&i.CreatedAt,
+		&i.ImportedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getProjectForProfile = `-- name: GetProjectForProfile :one
 SELECT p.target_languages, p.deadline, p.status FROM projects p WHERE p.settings_profile_id = $1
 `
@@ -14213,7 +14737,7 @@ func (q *Queries) GetSegmentationProfileForImport(ctx context.Context, arg GetSe
 }
 
 const getServerExtension = `-- name: GetServerExtension :one
-SELECT ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at FROM server_extensions WHERE ext_id = $1
+SELECT ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at, description FROM server_extensions WHERE ext_id = $1
 `
 
 // Internal: pre-installed integrations are server-wide, not tenant data.
@@ -14235,6 +14759,7 @@ func (q *Queries) GetServerExtension(ctx context.Context, extID string) (ServerE
 		&i.Icon,
 		&i.InstalledAt,
 		&i.UpdatedAt,
+		&i.Description,
 	)
 	return i, err
 }
@@ -14334,56 +14859,80 @@ func (q *Queries) GetSharedSegmentByKey(ctx context.Context, arg GetSharedSegmen
 }
 
 const getStartedFacts = `-- name: GetStartedFacts :one
+WITH assistant AS (
+    SELECT k.provider, k.rejected
+    FROM (SELECT DISTINCT ON (v.id) v.provider, t.rejected_at IS NOT NULL AS rejected, t.created_at, t.id
+          FROM ai_vendor_tokens t
+          JOIN ai_vendors v ON v.id = t.vendor_id
+          WHERE v.tenant_id = $1 AND t.purpose = 'assistant'
+          ORDER BY v.id, t.created_at, t.id) k
+    ORDER BY k.rejected, k.created_at, k.id
+    LIMIT 1)
 SELECT
-    COALESCE((SELECT v.provider
-     FROM ai_vendor_tokens t
-     JOIN ai_vendors v ON v.id = t.vendor_id
-     WHERE v.tenant_id = $1 AND t.purpose = 'assistant'
-     ORDER BY t.created_at, t.id
-     LIMIT 1), '')::text AS assistant_provider,
+    COALESCE((SELECT a.provider FROM assistant a), '')::text AS assistant_provider,
+    COALESCE((SELECT a.rejected FROM assistant a), false)::boolean AS assistant_key_rejected,
     (EXISTS (SELECT 1 FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id
-             WHERE v.tenant_id = $1 AND t.purpose = 'engine')
+             WHERE v.tenant_id = $1 AND t.purpose = 'engine'
+               AND NOT v.provider = ANY($2::text[]))
      OR EXISTS (SELECT 1 FROM cms_connections c WHERE c.tenant_id = $1 AND c.deleted_at IS NULL)
      OR EXISTS (SELECT 1 FROM extensions e WHERE e.tenant_id = $1 AND e.deleted_at IS NULL))::boolean AS integrations_added,
     EXISTS (SELECT 1 FROM projects p WHERE p.tenant_id = $1 AND p.deleted_at IS NULL AND p.status <> 'draft')::boolean AS has_project,
+    (EXISTS (SELECT 1 FROM memberships m WHERE m.tenant_id = $1 OFFSET 1)
+     OR EXISTS (SELECT 1 FROM invites i WHERE i.tenant_id = $1))::boolean AS team_invited,
+    COALESCE((SELECT o.invite_skipped_at IS NOT NULL FROM get_started_org o WHERE o.tenant_id = $1), false)::boolean AS invite_skipped,
     COALESCE((SELECT o.store_skipped_at IS NOT NULL FROM get_started_org o WHERE o.tenant_id = $1), false)::boolean AS store_skipped,
+    COALESCE((SELECT o.translation_skipped_at IS NOT NULL FROM get_started_org o WHERE o.tenant_id = $1), false)::boolean AS translation_skipped,
+    COALESCE((SELECT o.project_skipped_at IS NOT NULL FROM get_started_org o WHERE o.tenant_id = $1), false)::boolean AS project_skipped,
     COALESCE((SELECT o.integrations_skipped_at IS NOT NULL FROM get_started_org o WHERE o.tenant_id = $1), false)::boolean AS integrations_skipped,
-    EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.user_id = $2 AND t.tenant_id = $1
-            AND t.revoked_at IS NULL AND t.refresh_expires_at > now())::boolean AS mcp_connected,
-    COALESCE((SELECT m.mcp_done_at IS NOT NULL FROM get_started_member m WHERE m.tenant_id = $1 AND m.user_id = $2), false)::boolean AS mcp_skipped,
-    COALESCE((SELECT m.hidden_at IS NOT NULL FROM get_started_member m WHERE m.tenant_id = $1 AND m.user_id = $2), false)::boolean AS hidden
+    EXISTS (SELECT 1 FROM oauth_tokens ot WHERE ot.user_id = $3 AND ot.tenant_id = $1
+            AND ot.revoked_at IS NULL AND ot.refresh_expires_at > now())::boolean AS mcp_connected,
+    COALESCE((SELECT m.mcp_done_at IS NOT NULL FROM get_started_member m WHERE m.tenant_id = $1 AND m.user_id = $3), false)::boolean AS mcp_skipped,
+    COALESCE((SELECT m.hidden_at IS NOT NULL FROM get_started_member m WHERE m.tenant_id = $1 AND m.user_id = $3), false)::boolean AS hidden
 `
 
 type GetStartedFactsParams struct {
-	TenantID int64 `json:"tenant_id"`
-	UserID   int64 `json:"user_id"`
+	TenantID     int64    `json:"tenant_id"`
+	LlmProviders []string `json:"llm_providers"`
+	UserID       int64    `json:"user_id"`
 }
 
 type GetStartedFactsRow struct {
-	AssistantProvider   string `json:"assistant_provider"`
-	IntegrationsAdded   bool   `json:"integrations_added"`
-	HasProject          bool   `json:"has_project"`
-	StoreSkipped        bool   `json:"store_skipped"`
-	IntegrationsSkipped bool   `json:"integrations_skipped"`
-	McpConnected        bool   `json:"mcp_connected"`
-	McpSkipped          bool   `json:"mcp_skipped"`
-	Hidden              bool   `json:"hidden"`
+	AssistantProvider    string `json:"assistant_provider"`
+	AssistantKeyRejected bool   `json:"assistant_key_rejected"`
+	IntegrationsAdded    bool   `json:"integrations_added"`
+	HasProject           bool   `json:"has_project"`
+	TeamInvited          bool   `json:"team_invited"`
+	InviteSkipped        bool   `json:"invite_skipped"`
+	StoreSkipped         bool   `json:"store_skipped"`
+	TranslationSkipped   bool   `json:"translation_skipped"`
+	ProjectSkipped       bool   `json:"project_skipped"`
+	IntegrationsSkipped  bool   `json:"integrations_skipped"`
+	McpConnected         bool   `json:"mcp_connected"`
+	McpSkipped           bool   `json:"mcp_skipped"`
+	Hidden               bool   `json:"hidden"`
 }
 
 // What the Start card reads for one person in one organization: the
-// assistant's key (its vendor), whether the organization added an
-// integration (an engine key, a content connection or an extension of its
-// own) or has a project that is not a draft, whether the person has a live
-// MCP connection (the rows ListOAuthConnections lists), and the remembered
-// clicks. mcp_done_at is the person's skip of Connect MCP.
+// assistant's key (its vendor, and whether the vendor refused it; of each
+// vendor the oldest key, which the chat uses, a working one first), whether the organization added an
+// integration (a content connection, an extension of its own, or an engine
+// key that is not a language model's, which belongs to Set up AI), has a
+// project that is not a draft or invited anybody, whether the person has a
+// live MCP connection (the rows ListOAuthConnections lists), and the
+// remembered clicks. mcp_done_at is the person's skip of Connect MCP.
 func (q *Queries) GetStartedFacts(ctx context.Context, arg GetStartedFactsParams) (GetStartedFactsRow, error) {
-	row := q.db.QueryRow(ctx, getStartedFacts, arg.TenantID, arg.UserID)
+	row := q.db.QueryRow(ctx, getStartedFacts, arg.TenantID, arg.LlmProviders, arg.UserID)
 	var i GetStartedFactsRow
 	err := row.Scan(
 		&i.AssistantProvider,
+		&i.AssistantKeyRejected,
 		&i.IntegrationsAdded,
 		&i.HasProject,
+		&i.TeamInvited,
+		&i.InviteSkipped,
 		&i.StoreSkipped,
+		&i.TranslationSkipped,
+		&i.ProjectSkipped,
 		&i.IntegrationsSkipped,
 		&i.McpConnected,
 		&i.McpSkipped,
@@ -14592,46 +15141,67 @@ func (q *Queries) GetStepProductivityByProject(ctx context.Context, projectID in
 
 const getStoreTermsState = `-- name: GetStoreTermsState :one
 SELECT
-    EXISTS (SELECT 1 FROM store_terms_signin_required r WHERE r.tenant_id = t.id)::boolean AS signin_required,
+    (a.tenant_id IS NOT NULL)::boolean AS accepted,
+    a.user_id, a.accepted_at, a.terms_version,
+    h.papers AS hosted_papers,
     (EXISTS (SELECT 1 FROM shared_trial_waiting w WHERE w.tenant_id = t.id)
      AND NOT EXISTS (SELECT 1 FROM shared_org_access o WHERE o.tenant_id = t.id))::boolean AS trial_waiting,
-    a.user_id, a.terms_version, a.accepted_at,
     (t.kind = 'customer')::boolean AS customer,
-    EXISTS (SELECT 1 FROM hosted_papers_acceptances h WHERE h.tenant_id = COALESCE(t.test_of, t.id))::boolean AS papers_accepted
+    (t.kind = 'demo')::boolean AS demo,
+    (h.tenant_id IS NOT NULL)::boolean AS papers_accepted
 FROM tenants t
-LEFT JOIN store_terms_acceptances a ON a.tenant_id = t.id
+LEFT JOIN store_terms_acceptances a ON a.tenant_id = COALESCE(t.test_of, t.id)
+LEFT JOIN hosted_papers_acceptances h ON h.tenant_id = COALESCE(t.test_of, t.id)
 WHERE t.id = $1
 `
 
 type GetStoreTermsStateRow struct {
-	SigninRequired bool               `json:"signin_required"`
-	TrialWaiting   bool               `json:"trial_waiting"`
+	Accepted       bool               `json:"accepted"`
 	UserID         *int64             `json:"user_id"`
-	TermsVersion   *string            `json:"terms_version"`
 	AcceptedAt     pgtype.Timestamptz `json:"accepted_at"`
+	TermsVersion   *string            `json:"terms_version"`
+	HostedPapers   []byte             `json:"hosted_papers"`
+	TrialWaiting   bool               `json:"trial_waiting"`
 	Customer       bool               `json:"customer"`
+	Demo           bool               `json:"demo"`
 	PapersAccepted bool               `json:"papers_accepted"`
 }
 
-// The organization's Store Terms record, and whether it must accept them at
-// sign-in (it existed before the step). trial_waiting: staff gave it a
-// trial in the Store that has not started (a mark and no Store state yet).
-// For the hosted papers of a shared server, read through test_of (a test
-// organization follows its organization): whether it ticked them.
-// customer: vendor and demo organizations never tick.
+// The organization's Store Terms record. A test organization follows its
+// organization, for the Store Terms and for the hosted papers of a shared
+// server. trial_waiting: staff gave it a trial in the Store that has not
+// started (a mark and no Store state yet). customer: vendor and demo
+// organizations never tick the hosted papers; demo: the shared read-only
+// demo organization, which never accepts.
 func (q *Queries) GetStoreTermsState(ctx context.Context, id int64) (GetStoreTermsStateRow, error) {
 	row := q.db.QueryRow(ctx, getStoreTermsState, id)
 	var i GetStoreTermsStateRow
 	err := row.Scan(
-		&i.SigninRequired,
-		&i.TrialWaiting,
+		&i.Accepted,
 		&i.UserID,
-		&i.TermsVersion,
 		&i.AcceptedAt,
+		&i.TermsVersion,
+		&i.HostedPapers,
+		&i.TrialWaiting,
 		&i.Customer,
+		&i.Demo,
 		&i.PapersAccepted,
 	)
 	return i, err
+}
+
+const getStoreTermsVersion = `-- name: GetStoreTermsVersion :one
+SELECT store_terms_version FROM app_store_connection
+`
+
+// Internal: server-wide, no organization's data.
+// The version of the Store Terms the Store serves, as last read; no row: not
+// connected.
+func (q *Queries) GetStoreTermsVersion(ctx context.Context) (*string, error) {
+	row := q.db.QueryRow(ctx, getStoreTermsVersion)
+	var store_terms_version *string
+	err := row.Scan(&store_terms_version)
+	return store_terms_version, err
 }
 
 const getStoredMTForTranslation = `-- name: GetStoredMTForTranslation :one
@@ -16427,7 +16997,10 @@ func (q *Queries) GetTranslationTenant(ctx context.Context, arg GetTranslationTe
 }
 
 const getTrialAICredit = `-- name: GetTrialAICredit :one
-SELECT a.ai_credit_cents, a.ai_credit_on, a.ai_credit_spent_micros,
+SELECT a.ai_credit_cents,
+       COALESCE(a.ai_credit_translation_cents, a.ai_credit_cents)::bigint AS ai_credit_translation_cents,
+       a.ai_credit_on, a.ai_credit_translation_on,
+       a.ai_credit_spent_micros, a.ai_credit_translation_spent_micros,
        (a.state = 'trial' AND (a.access_ends_at IS NULL OR a.access_ends_at > now()))::bool AS in_trial
 FROM shared_org_access a
 JOIN tenants tn ON tn.id = a.tenant_id AND tn.kind = 'customer' AND tn.test_of IS NULL
@@ -16435,22 +17008,31 @@ WHERE a.tenant_id = $1
 `
 
 type GetTrialAICreditRow struct {
-	AiCreditCents       int64 `json:"ai_credit_cents"`
-	AiCreditOn          bool  `json:"ai_credit_on"`
-	AiCreditSpentMicros int64 `json:"ai_credit_spent_micros"`
-	InTrial             bool  `json:"in_trial"`
+	AiCreditCents                  int64 `json:"ai_credit_cents"`
+	AiCreditTranslationCents       int64 `json:"ai_credit_translation_cents"`
+	AiCreditOn                     bool  `json:"ai_credit_on"`
+	AiCreditTranslationOn          bool  `json:"ai_credit_translation_on"`
+	AiCreditSpentMicros            int64 `json:"ai_credit_spent_micros"`
+	AiCreditTranslationSpentMicros int64 `json:"ai_credit_translation_spent_micros"`
+	InTrial                        bool  `json:"in_trial"`
 }
 
 // The organization's trial AI credit, from its own Store answer only: a
 // vendor or test organization has none. in_trial: the answer says trial and
-// the trial has not ended.
+// the trial has not ended. ai_credit_cents, ai_credit_on and
+// ai_credit_spent_micros are the assistant's budget, the translation_ ones
+// AI translation's; with no translation limit of its own, translation's is
+// the assistant's.
 func (q *Queries) GetTrialAICredit(ctx context.Context, tenantID int64) (GetTrialAICreditRow, error) {
 	row := q.db.QueryRow(ctx, getTrialAICredit, tenantID)
 	var i GetTrialAICreditRow
 	err := row.Scan(
 		&i.AiCreditCents,
+		&i.AiCreditTranslationCents,
 		&i.AiCreditOn,
+		&i.AiCreditTranslationOn,
 		&i.AiCreditSpentMicros,
+		&i.AiCreditTranslationSpentMicros,
 		&i.InTrial,
 	)
 	return i, err
@@ -17688,8 +18270,8 @@ func (q *Queries) InsertJobAnalysis(ctx context.Context, arg InsertJobAnalysisPa
 const insertMCPToolCall = `-- name: InsertMCPToolCall :exec
 INSERT INTO mcp_tool_calls (
     tenant_id, user_id, token_id, tool, args_digest, outcome, error_code, duration_ms,
-    vendor_tenant_id
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    vendor_tenant_id, feature_use
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type InsertMCPToolCallParams struct {
@@ -17702,6 +18284,7 @@ type InsertMCPToolCallParams struct {
 	ErrorCode      *string `json:"error_code"`
 	DurationMs     int32   `json:"duration_ms"`
 	VendorTenantID *int64  `json:"vendor_tenant_id"`
+	FeatureUse     bool    `json:"feature_use"`
 }
 
 // Audit row for one MCP tool invocation. Written for every outcome,
@@ -17713,6 +18296,9 @@ type InsertMCPToolCallParams struct {
 //
 // vendor_tenant_id names the vendor org a vendor member's call on the client's
 // job worked for; tenant_id is then the client's.
+//
+// feature_use: the call is a use of the MCP in the Store report (a tool that
+// writes or hands out a file, and succeeded).
 func (q *Queries) InsertMCPToolCall(ctx context.Context, arg InsertMCPToolCallParams) error {
 	_, err := q.db.Exec(ctx, insertMCPToolCall,
 		arg.TenantID,
@@ -17724,6 +18310,7 @@ func (q *Queries) InsertMCPToolCall(ctx context.Context, arg InsertMCPToolCallPa
 		arg.ErrorCode,
 		arg.DurationMs,
 		arg.VendorTenantID,
+		arg.FeatureUse,
 	)
 	return err
 }
@@ -17883,11 +18470,44 @@ func (q *Queries) InsertPropagationHistoryBatch(ctx context.Context, arg InsertP
 	return err
 }
 
+const insertReapprovedHistoryBatch = `-- name: InsertReapprovedHistoryBatch :exec
+INSERT INTO translation_history (translation_id, kind, created_by, job_step_assignment_id, vendor_tenant_id, details)
+SELECT u.id, 'auto_approved', $1::bigint,
+       $2::bigint, $3::bigint,
+       jsonb_build_object('source', $4::text)
+FROM unnest($5::bigint[]) AS u(id)
+WHERE translation_unconfirmed_from(u.id) IS NOT NULL
+`
+
+type InsertReapprovedHistoryBatchParams struct {
+	CreatedBy           int64   `json:"created_by"`
+	JobStepAssignmentID *int64  `json:"job_step_assignment_id"`
+	VendorTenantID      *int64  `json:"vendor_tenant_id"`
+	Source              string  `json:"source"`
+	TranslationIds      []int64 `json:"translation_ids"`
+}
+
+// One text-less `auto_approved` event for each row of @translation_ids whose
+// newest history event is an Unconfirm: a bulk Confirm or a Lock (@source) put
+// its auto-approval back, and History would otherwise end on the Unconfirm.
+// Rows nobody unconfirmed get no event. Internal: the caller resolved
+// @translation_ids tenant-scoped.
+func (q *Queries) InsertReapprovedHistoryBatch(ctx context.Context, arg InsertReapprovedHistoryBatchParams) error {
+	_, err := q.db.Exec(ctx, insertReapprovedHistoryBatch,
+		arg.CreatedBy,
+		arg.JobStepAssignmentID,
+		arg.VendorTenantID,
+		arg.Source,
+		arg.TranslationIds,
+	)
+	return err
+}
+
 const insertServerExtension = `-- name: InsertServerExtension :one
-INSERT INTO server_extensions (ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO server_extensions (ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, description)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (ext_id) DO NOTHING
-RETURNING ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at
+RETURNING ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at, description
 `
 
 type InsertServerExtensionParams struct {
@@ -17903,6 +18523,7 @@ type InsertServerExtensionParams struct {
 	DeveloperKey  string   `json:"developer_key"`
 	DeveloperName string   `json:"developer_name"`
 	Icon          []byte   `json:"icon"`
+	Description   string   `json:"description"`
 }
 
 // Internal: pre-installed integrations are server-wide, not tenant data.
@@ -17921,6 +18542,7 @@ func (q *Queries) InsertServerExtension(ctx context.Context, arg InsertServerExt
 		arg.DeveloperKey,
 		arg.DeveloperName,
 		arg.Icon,
+		arg.Description,
 	)
 	var i ServerExtension
 	err := row.Scan(
@@ -17938,6 +18560,7 @@ func (q *Queries) InsertServerExtension(ctx context.Context, arg InsertServerExt
 		&i.Icon,
 		&i.InstalledAt,
 		&i.UpdatedAt,
+		&i.Description,
 	)
 	return i, err
 }
@@ -18313,6 +18936,39 @@ func (q *Queries) InsertTranslationHistory(ctx context.Context, arg InsertTransl
 		&i.VendorTenantID,
 	)
 	return i, err
+}
+
+const insertUnconfirmedHistoryBatch = `-- name: InsertUnconfirmedHistoryBatch :exec
+INSERT INTO translation_history (translation_id, kind, created_by, job_step_assignment_id, vendor_tenant_id, details)
+SELECT u.id, 'unconfirmed', $1::bigint,
+       $2::bigint, $3::bigint,
+       jsonb_build_object('source', 'unconfirm', 'from', u.prior_status)
+FROM (SELECT unnest($4::bigint[]) AS id, unnest($5::text[]) AS prior_status) u
+`
+
+type InsertUnconfirmedHistoryBatchParams struct {
+	CreatedBy           int64    `json:"created_by"`
+	JobStepAssignmentID *int64   `json:"job_step_assignment_id"`
+	VendorTenantID      *int64   `json:"vendor_tenant_id"`
+	TranslationIds      []int64  `json:"translation_ids"`
+	PriorStatuses       []string `json:"prior_statuses"`
+}
+
+// One text-less `unconfirmed` event per id, for a confirmation a person took
+// away without changing the text: details.source = 'unconfirm' tells it from
+// the event a draft save writes, and details.from is the status the row had
+// (@prior_statuses, in the order of @translation_ids), which
+// translation_unconfirmed_from reads. Internal: the caller resolved
+// @translation_ids tenant-scoped.
+func (q *Queries) InsertUnconfirmedHistoryBatch(ctx context.Context, arg InsertUnconfirmedHistoryBatchParams) error {
+	_, err := q.db.Exec(ctx, insertUnconfirmedHistoryBatch,
+		arg.CreatedBy,
+		arg.JobStepAssignmentID,
+		arg.VendorTenantID,
+		arg.TranslationIds,
+		arg.PriorStatuses,
+	)
+	return err
 }
 
 const insertUserLanguagePair = `-- name: InsertUserLanguagePair :exec
@@ -20377,7 +21033,7 @@ func (q *Queries) ListAssigneeLimits(ctx context.Context, arg ListAssigneeLimits
 }
 
 const listAttachBatchFiles = `-- name: ListAttachBatchFiles :many
-SELECT id, batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, status, attempts, file_id, warnings, error, xml_limit FROM attach_batch_files
+SELECT id, batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, status, attempts, file_id, warnings, error, xml_limit, package_file_id, filter_profile_id FROM attach_batch_files
 WHERE batch_id = $1 AND tenant_id = $2
 ORDER BY position
 `
@@ -20411,6 +21067,8 @@ func (q *Queries) ListAttachBatchFiles(ctx context.Context, arg ListAttachBatchF
 			&i.Warnings,
 			&i.Error,
 			&i.XmlLimit,
+			&i.PackageFileID,
+			&i.FilterProfileID,
 		); err != nil {
 			return nil, err
 		}
@@ -22709,7 +23367,7 @@ func (q *Queries) ListEngineModelsForToken(ctx context.Context, arg ListEngineMo
 }
 
 const listExtensions = `-- name: ListExtensions :many
-SELECT id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256 FROM extensions
+SELECT id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256, description FROM extensions
 WHERE tenant_id = $1 AND deleted_at IS NULL
 ORDER BY name, ext_id
 `
@@ -22743,6 +23401,7 @@ func (q *Queries) ListExtensions(ctx context.Context, tenantID int64) ([]Extensi
 			&i.DeveloperKey,
 			&i.StoreSigned,
 			&i.StoreSignedSha256,
+			&i.Description,
 		); err != nil {
 			return nil, err
 		}
@@ -23080,6 +23739,44 @@ func (q *Queries) ListFilterProfileDefaults(ctx context.Context, tenantID int64)
 	return items, nil
 }
 
+const listFilterProfileExtensions = `-- name: ListFilterProfileExtensions :many
+
+SELECT e.filter_profile_id, e.extension
+FROM filter_profile_extensions e
+JOIN filter_profiles p ON p.id = e.filter_profile_id AND p.tenant_id = e.tenant_id
+WHERE e.tenant_id = $1 AND p.deleted_at IS NULL
+ORDER BY e.extension
+`
+
+type ListFilterProfileExtensionsRow struct {
+	FilterProfileID int64  `json:"filter_profile_id"`
+	Extension       string `json:"extension"`
+}
+
+// ============================================================
+// Extra file endings of the org's profiles
+// ============================================================
+// Every extra ending of the tenant's live profiles.
+func (q *Queries) ListFilterProfileExtensions(ctx context.Context, tenantID int64) ([]ListFilterProfileExtensionsRow, error) {
+	rows, err := q.db.Query(ctx, listFilterProfileExtensions, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilterProfileExtensionsRow{}
+	for rows.Next() {
+		var i ListFilterProfileExtensionsRow
+		if err := rows.Scan(&i.FilterProfileID, &i.Extension); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFilterProfiles = `-- name: ListFilterProfiles :many
 
 
@@ -23182,6 +23879,162 @@ func (q *Queries) ListFilterProfilesPage(ctx context.Context, arg ListFilterProf
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFlarePackageFailures = `-- name: ListFlarePackageFailures :many
+SELECT pf.name, f.error
+FROM attach_batch_files f
+JOIN flare_package_files pf ON pf.id = f.package_file_id
+WHERE f.batch_id = $1 AND f.tenant_id = $2 AND f.status = 'failed'
+ORDER BY pf.name
+LIMIT 200
+`
+
+type ListFlarePackageFailuresParams struct {
+	BatchID  int64 `json:"batch_id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+type ListFlarePackageFailuresRow struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+// The files the import could not add, with the reason the user sees.
+func (q *Queries) ListFlarePackageFailures(ctx context.Context, arg ListFlarePackageFailuresParams) ([]ListFlarePackageFailuresRow, error) {
+	rows, err := q.db.Query(ctx, listFlarePackageFailures, arg.BatchID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFlarePackageFailuresRow{}
+	for rows.Next() {
+		var i ListFlarePackageFailuresRow
+		if err := rows.Scan(&i.Name, &i.Error); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFlarePackageFiles = `-- name: ListFlarePackageFiles :many
+SELECT id, package_id, tenant_id, path, name, size_bytes, tracked_changes, file_id FROM flare_package_files
+WHERE package_id = $1 AND tenant_id = $2
+ORDER BY name
+`
+
+type ListFlarePackageFilesParams struct {
+	PackageID int64 `json:"package_id"`
+	TenantID  int64 `json:"tenant_id"`
+}
+
+func (q *Queries) ListFlarePackageFiles(ctx context.Context, arg ListFlarePackageFilesParams) ([]FlarePackageFile, error) {
+	rows, err := q.db.Query(ctx, listFlarePackageFiles, arg.PackageID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FlarePackageFile{}
+	for rows.Next() {
+		var i FlarePackageFile
+		if err := rows.Scan(
+			&i.ID,
+			&i.PackageID,
+			&i.TenantID,
+			&i.Path,
+			&i.Name,
+			&i.SizeBytes,
+			&i.TrackedChanges,
+			&i.FileID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFlarePackageFilesToRetry = `-- name: ListFlarePackageFilesToRetry :many
+SELECT pf.id, pf.package_id, pf.tenant_id, pf.path, pf.name, pf.size_bytes, pf.tracked_changes, pf.file_id FROM flare_package_files pf
+JOIN attach_batch_files f ON f.package_file_id = pf.id
+WHERE f.batch_id = $1 AND f.tenant_id = $2 AND f.status = 'failed' AND pf.file_id IS NULL
+ORDER BY pf.name
+`
+
+type ListFlarePackageFilesToRetryParams struct {
+	BatchID  int64 `json:"batch_id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// The package files a batch could not add, and that no file came from since.
+// A file the user deleted was added, so it is not among them.
+func (q *Queries) ListFlarePackageFilesToRetry(ctx context.Context, arg ListFlarePackageFilesToRetryParams) ([]FlarePackageFile, error) {
+	rows, err := q.db.Query(ctx, listFlarePackageFilesToRetry, arg.BatchID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FlarePackageFile{}
+	for rows.Next() {
+		var i FlarePackageFile
+		if err := rows.Scan(
+			&i.ID,
+			&i.PackageID,
+			&i.TenantID,
+			&i.Path,
+			&i.Name,
+			&i.SizeBytes,
+			&i.TrackedChanges,
+			&i.FileID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFlarePackageTrackedChanges = `-- name: ListFlarePackageTrackedChanges :many
+SELECT name FROM flare_package_files
+WHERE package_id = $1 AND tenant_id = $2 AND tracked_changes
+ORDER BY name
+LIMIT 200
+`
+
+type ListFlarePackageTrackedChangesParams struct {
+	PackageID int64 `json:"package_id"`
+	TenantID  int64 `json:"tenant_id"`
+}
+
+// The first 200 files with tracked changes, by name; the count says how many.
+func (q *Queries) ListFlarePackageTrackedChanges(ctx context.Context, arg ListFlarePackageTrackedChangesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listFlarePackageTrackedChanges, arg.PackageID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -24206,7 +25059,7 @@ const listJobTranslationsByIDs = `-- name: ListJobTranslationsByIDs :many
 SELECT t.id, t.locked, t.status, t.active_text, t.active_rich_text, t.updated_at,
        s.source_text, s.source_rich_text, s.max_length,
        translation_held_by_other(t.id, $1::bigint) AS held_by_other,
-       COALESCE(t.edited_by IS NULL AND t.predict_outcome IN ('approved', 'ape_approved'), false)::bool AS machine_approved,
+       translation_machine_approved(t.id, t.edited_by, t.predict_outcome)::bool AS machine_approved,
        translation_outside_part(t.id, $2::bigint)::bool AS outside_part
 FROM translations t
 JOIN segments s ON s.id = t.segment_id
@@ -24242,9 +25095,10 @@ type ListJobTranslationsByIDsRow struct {
 // a bulk action checks before writing. The file comes from a tenant-scoped job
 // lookup, so the file filter is the tenant scope. IDs outside the job are
 // simply not returned. held_by_other: a user other than @actor_id holds the
-// row now (any holder when the actor is NULL). machine_approved: the text is
-// the one an AI verdict approved and no person has touched it (an earlier
-// step's auto-approval that the step advance took back). outside_part: the
+// row now (any holder when the actor is NULL). machine_approved
+// (translation_machine_approved): no person has touched the text, and an AI
+// verdict approved it (an earlier step's auto-approval that the step advance
+// took back) or an Unconfirm took its auto-approval back. outside_part: the
 // row is in no open part of @part_actor on a split task (NULL: no limit).
 func (q *Queries) ListJobTranslationsByIDs(ctx context.Context, arg ListJobTranslationsByIDsParams) ([]ListJobTranslationsByIDsRow, error) {
 	rows, err := q.db.Query(ctx, listJobTranslationsByIDs,
@@ -24487,7 +25341,8 @@ SELECT j.id, j.file_id, j.target_language, j.word_count, j.status, j.current_ste
        f.name AS file_name, f.format AS file_format, f.inline_html AS file_inline_html,
        COALESCE((SELECT sum(st.segments) FROM job_translation_stats st
                  WHERE st.file_id = j.file_id AND st.target_language = j.target_language), 0)::int AS segment_count,
-       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout
+       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout,
+       COALESCE(f.filter_profile->>'name', '')::text AS file_configuration
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 WHERE f.project_id = $1
@@ -24495,25 +25350,26 @@ ORDER BY f.created_at DESC, j.target_language
 `
 
 type ListJobsByProjectRow struct {
-	ID              int64              `json:"id"`
-	FileID          int64              `json:"file_id"`
-	TargetLanguage  string             `json:"target_language"`
-	WordCount       int32              `json:"word_count"`
-	Status          string             `json:"status"`
-	CurrentStep     string             `json:"current_step"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	ErrorMessage    *string            `json:"error_message"`
-	TranslatedCount *int32             `json:"translated_count"`
-	TotalCount      *int32             `json:"total_count"`
-	StopRequestedAt pgtype.Timestamptz `json:"stop_requested_at"`
-	MtSkipReason    *string            `json:"mt_skip_reason"`
-	FileName        string             `json:"file_name"`
-	FileFormat      FileFormat         `json:"file_format"`
-	FileInlineHtml  bool               `json:"file_inline_html"`
-	SegmentCount    int32              `json:"segment_count"`
-	FileCreatedAt   pgtype.Timestamptz `json:"file_created_at"`
-	FileXlsxLayout  json.RawMessage    `json:"file_xlsx_layout"`
+	ID                int64              `json:"id"`
+	FileID            int64              `json:"file_id"`
+	TargetLanguage    string             `json:"target_language"`
+	WordCount         int32              `json:"word_count"`
+	Status            string             `json:"status"`
+	CurrentStep       string             `json:"current_step"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	ErrorMessage      *string            `json:"error_message"`
+	TranslatedCount   *int32             `json:"translated_count"`
+	TotalCount        *int32             `json:"total_count"`
+	StopRequestedAt   pgtype.Timestamptz `json:"stop_requested_at"`
+	MtSkipReason      *string            `json:"mt_skip_reason"`
+	FileName          string             `json:"file_name"`
+	FileFormat        FileFormat         `json:"file_format"`
+	FileInlineHtml    bool               `json:"file_inline_html"`
+	SegmentCount      int32              `json:"segment_count"`
+	FileCreatedAt     pgtype.Timestamptz `json:"file_created_at"`
+	FileXlsxLayout    json.RawMessage    `json:"file_xlsx_layout"`
+	FileConfiguration string             `json:"file_configuration"`
 }
 
 func (q *Queries) ListJobsByProject(ctx context.Context, projectID int64) ([]ListJobsByProjectRow, error) {
@@ -24545,6 +25401,7 @@ func (q *Queries) ListJobsByProject(ctx context.Context, projectID int64) ([]Lis
 			&i.SegmentCount,
 			&i.FileCreatedAt,
 			&i.FileXlsxLayout,
+			&i.FileConfiguration,
 		); err != nil {
 			return nil, err
 		}
@@ -24563,7 +25420,8 @@ SELECT j.id, j.file_id, j.target_language, j.word_count, j.status, j.current_ste
        f.name AS file_name, f.format AS file_format, f.inline_html AS file_inline_html,
        COALESCE((SELECT sum(st.segments) FROM job_translation_stats st
                  WHERE st.file_id = j.file_id AND st.target_language = j.target_language), 0)::int AS segment_count,
-       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout
+       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout,
+       COALESCE(f.filter_profile->>'name', '')::text AS file_configuration
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 WHERE f.project_id = $1 AND j.id = ANY($2::bigint[])
@@ -24576,25 +25434,26 @@ type ListJobsByProjectIDsParams struct {
 }
 
 type ListJobsByProjectIDsRow struct {
-	ID              int64              `json:"id"`
-	FileID          int64              `json:"file_id"`
-	TargetLanguage  string             `json:"target_language"`
-	WordCount       int32              `json:"word_count"`
-	Status          string             `json:"status"`
-	CurrentStep     string             `json:"current_step"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	ErrorMessage    *string            `json:"error_message"`
-	TranslatedCount *int32             `json:"translated_count"`
-	TotalCount      *int32             `json:"total_count"`
-	StopRequestedAt pgtype.Timestamptz `json:"stop_requested_at"`
-	MtSkipReason    *string            `json:"mt_skip_reason"`
-	FileName        string             `json:"file_name"`
-	FileFormat      FileFormat         `json:"file_format"`
-	FileInlineHtml  bool               `json:"file_inline_html"`
-	SegmentCount    int32              `json:"segment_count"`
-	FileCreatedAt   pgtype.Timestamptz `json:"file_created_at"`
-	FileXlsxLayout  json.RawMessage    `json:"file_xlsx_layout"`
+	ID                int64              `json:"id"`
+	FileID            int64              `json:"file_id"`
+	TargetLanguage    string             `json:"target_language"`
+	WordCount         int32              `json:"word_count"`
+	Status            string             `json:"status"`
+	CurrentStep       string             `json:"current_step"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	ErrorMessage      *string            `json:"error_message"`
+	TranslatedCount   *int32             `json:"translated_count"`
+	TotalCount        *int32             `json:"total_count"`
+	StopRequestedAt   pgtype.Timestamptz `json:"stop_requested_at"`
+	MtSkipReason      *string            `json:"mt_skip_reason"`
+	FileName          string             `json:"file_name"`
+	FileFormat        FileFormat         `json:"file_format"`
+	FileInlineHtml    bool               `json:"file_inline_html"`
+	SegmentCount      int32              `json:"segment_count"`
+	FileCreatedAt     pgtype.Timestamptz `json:"file_created_at"`
+	FileXlsxLayout    json.RawMessage    `json:"file_xlsx_layout"`
+	FileConfiguration string             `json:"file_configuration"`
 }
 
 // Internal: no tenant filter. job.Service.ListByProjectIDs checks the project
@@ -24629,6 +25488,7 @@ func (q *Queries) ListJobsByProjectIDs(ctx context.Context, arg ListJobsByProjec
 			&i.SegmentCount,
 			&i.FileCreatedAt,
 			&i.FileXlsxLayout,
+			&i.FileConfiguration,
 		); err != nil {
 			return nil, err
 		}
@@ -24647,7 +25507,8 @@ SELECT j.id, j.file_id, j.target_language, j.word_count, j.status, j.current_ste
        f.name AS file_name, f.format AS file_format, f.inline_html AS file_inline_html,
        COALESCE((SELECT sum(st.segments) FROM job_translation_stats st
                  WHERE st.file_id = j.file_id AND st.target_language = j.target_language), 0)::int AS segment_count,
-       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout
+       f.created_at AS file_created_at, f.xlsx_layout AS file_xlsx_layout,
+       COALESCE(f.filter_profile->>'name', '')::text AS file_configuration
 FROM jobs j
 JOIN files f ON f.id = j.file_id
 WHERE f.project_id = $1 AND j.id > $2
@@ -24662,25 +25523,26 @@ type ListJobsByProjectPageParams struct {
 }
 
 type ListJobsByProjectPageRow struct {
-	ID              int64              `json:"id"`
-	FileID          int64              `json:"file_id"`
-	TargetLanguage  string             `json:"target_language"`
-	WordCount       int32              `json:"word_count"`
-	Status          string             `json:"status"`
-	CurrentStep     string             `json:"current_step"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	ErrorMessage    *string            `json:"error_message"`
-	TranslatedCount *int32             `json:"translated_count"`
-	TotalCount      *int32             `json:"total_count"`
-	StopRequestedAt pgtype.Timestamptz `json:"stop_requested_at"`
-	MtSkipReason    *string            `json:"mt_skip_reason"`
-	FileName        string             `json:"file_name"`
-	FileFormat      FileFormat         `json:"file_format"`
-	FileInlineHtml  bool               `json:"file_inline_html"`
-	SegmentCount    int32              `json:"segment_count"`
-	FileCreatedAt   pgtype.Timestamptz `json:"file_created_at"`
-	FileXlsxLayout  json.RawMessage    `json:"file_xlsx_layout"`
+	ID                int64              `json:"id"`
+	FileID            int64              `json:"file_id"`
+	TargetLanguage    string             `json:"target_language"`
+	WordCount         int32              `json:"word_count"`
+	Status            string             `json:"status"`
+	CurrentStep       string             `json:"current_step"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	ErrorMessage      *string            `json:"error_message"`
+	TranslatedCount   *int32             `json:"translated_count"`
+	TotalCount        *int32             `json:"total_count"`
+	StopRequestedAt   pgtype.Timestamptz `json:"stop_requested_at"`
+	MtSkipReason      *string            `json:"mt_skip_reason"`
+	FileName          string             `json:"file_name"`
+	FileFormat        FileFormat         `json:"file_format"`
+	FileInlineHtml    bool               `json:"file_inline_html"`
+	SegmentCount      int32              `json:"segment_count"`
+	FileCreatedAt     pgtype.Timestamptz `json:"file_created_at"`
+	FileXlsxLayout    json.RawMessage    `json:"file_xlsx_layout"`
+	FileConfiguration string             `json:"file_configuration"`
 }
 
 // Internal: no tenant filter. job.Service.ListPageByProject checks the
@@ -24715,6 +25577,7 @@ func (q *Queries) ListJobsByProjectPage(ctx context.Context, arg ListJobsByProje
 			&i.SegmentCount,
 			&i.FileCreatedAt,
 			&i.FileXlsxLayout,
+			&i.FileConfiguration,
 		); err != nil {
 			return nil, err
 		}
@@ -27078,6 +27941,74 @@ func (q *Queries) ListOpenJobTasksForProfile(ctx context.Context, settingsProfil
 			&i.StepOrder,
 			&i.Reached,
 			&i.InView,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenJoinRequestsPage = `-- name: ListOpenJoinRequestsPage :many
+SELECT r.id, r.requested_at, u.id AS user_id, u.email, u.name, count(*) OVER () AS total
+FROM org_join_requests r
+JOIN users u ON u.id = r.user_id
+WHERE r.tenant_id = $1 AND r.dismissed_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM invites i
+      WHERE i.tenant_id = r.tenant_id AND i.email = u.email AND i.accepted_at IS NULL
+  )
+  AND ($2::text IS NULL
+       OR strpos(lower(u.email), lower($2::text)) > 0
+       OR strpos(lower(u.name), lower($2::text)) > 0)
+ORDER BY r.requested_at DESC, r.id DESC
+LIMIT $4 OFFSET $3
+`
+
+type ListOpenJoinRequestsPageParams struct {
+	TenantID int64   `json:"tenant_id"`
+	Q        *string `json:"q"`
+	Off      int32   `json:"off"`
+	Lim      int32   `json:"lim"`
+}
+
+type ListOpenJoinRequestsPageRow struct {
+	ID          int64              `json:"id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+	UserID      int64              `json:"user_id"`
+	Email       string             `json:"email"`
+	Name        string             `json:"name"`
+	Total       int64              `json:"total"`
+}
+
+// One page of an organization's open requests, newest first: not dismissed,
+// from people who have no pending invite (a member's request is gone: joining
+// deletes it). q matches the email or the name as plain text. total counts
+// every match.
+func (q *Queries) ListOpenJoinRequestsPage(ctx context.Context, arg ListOpenJoinRequestsPageParams) ([]ListOpenJoinRequestsPageRow, error) {
+	rows, err := q.db.Query(ctx, listOpenJoinRequestsPage,
+		arg.TenantID,
+		arg.Q,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOpenJoinRequestsPageRow{}
+	for rows.Next() {
+		var i ListOpenJoinRequestsPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RequestedAt,
+			&i.UserID,
+			&i.Email,
+			&i.Name,
+			&i.Total,
 		); err != nil {
 			return nil, err
 		}
@@ -29739,7 +30670,7 @@ func (q *Queries) ListSegmentsByFileTenant(ctx context.Context, arg ListSegments
 }
 
 const listServerExtensions = `-- name: ListServerExtensions :many
-SELECT ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at FROM server_extensions ORDER BY ext_id
+SELECT ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at, description FROM server_extensions ORDER BY ext_id
 `
 
 // Internal: pre-installed integrations are server-wide, not tenant data.
@@ -29767,6 +30698,7 @@ func (q *Queries) ListServerExtensions(ctx context.Context) ([]ServerExtension, 
 			&i.Icon,
 			&i.InstalledAt,
 			&i.UpdatedAt,
+			&i.Description,
 		); err != nil {
 			return nil, err
 		}
@@ -31324,6 +32256,7 @@ WHERE s.file_id = $2
   AND t.locked = false
   AND s.source_text <> ''
   AND ($4::bigint[] IS NULL OR t.id = ANY($4::bigint[]))
+  AND translation_unconfirmed_from(t.id) IS NULL
 ORDER BY s.position, s.sub_position
 `
 
@@ -31355,6 +32288,8 @@ type ListTMTargetableByFileRow struct {
 //   - human-edited needs_review — edited_by IS NOT NULL; excluded.
 //   - locked — never pre-translated; excluded.
 //   - tag-only (source_text ”) — nothing to match; excluded.
+//   - unconfirmed by a person (translation_unconfirmed_from) — it waits for a
+//     person, with the text it has; excluded.
 //
 // @ids narrows it to a selection; NULL = every row. held_by_other as in
 // ListUntranslatedByFile.
@@ -31872,6 +32807,41 @@ func (q *Queries) ListTemplatesFiltered(ctx context.Context, arg ListTemplatesFi
 	return items, nil
 }
 
+const listTenantAdminContacts = `-- name: ListTenantAdminContacts :many
+SELECT u.id, u.email FROM memberships m
+JOIN users u ON u.id = m.user_id
+WHERE m.tenant_id = $1 AND u.is_active = true AND m.role IN ('admin', 'owner')
+  AND m.disabled_at IS NULL
+ORDER BY u.id
+`
+
+type ListTenantAdminContactsRow struct {
+	ID    int64  `json:"id"`
+	Email string `json:"email"`
+}
+
+// Internal: the organization's active owners and admins with an enabled
+// membership, with their addresses: who hears of a join request.
+func (q *Queries) ListTenantAdminContacts(ctx context.Context, tenantID int64) ([]ListTenantAdminContactsRow, error) {
+	rows, err := q.db.Query(ctx, listTenantAdminContacts, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTenantAdminContactsRow{}
+	for rows.Next() {
+		var i ListTenantAdminContactsRow
+		if err := rows.Scan(&i.ID, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantAdminIDs = `-- name: ListTenantAdminIDs :many
 SELECT m.user_id FROM memberships m
 JOIN users u ON u.id = m.user_id
@@ -32037,6 +33007,50 @@ func (q *Queries) ListTenantsForPlatform(ctx context.Context) ([]ListTenantsForP
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantsWithWaitingEngines = `-- name: ListTenantsWithWaitingEngines :many
+SELECT DISTINCT e.tenant_id
+FROM ai_engine_rows r
+JOIN ai_engines e ON e.id = r.engine_id AND e.deleted_at IS NULL
+WHERE r.token_id IS NULL AND r.system_prompt_id IS NOT NULL AND r.provider = 'trial-ai-credit'
+  AND ($1::bigint IS NULL OR e.tenant_id = $1::bigint)
+  AND EXISTS (SELECT 1 FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id
+              WHERE v.tenant_id = e.tenant_id AND t.purpose = 'engine' AND t.rejected_at IS NULL
+                AND (v.provider <> 'azure' OR EXISTS (SELECT 1 FROM ai_deployments d WHERE d.connection_id = t.connection_id))
+                AND (v.provider = ANY($2::text[])
+                     OR EXISTS (SELECT 1 FROM extensions x
+                                WHERE x.tenant_id = v.tenant_id AND x.deleted_at IS NULL
+                                  AND 'ext:' || x.ext_id = v.provider AND 'ai_engine' = ANY(x.capabilities))))
+ORDER BY e.tenant_id
+`
+
+type ListTenantsWithWaitingEnginesParams struct {
+	TenantID     *int64   `json:"tenant_id"`
+	LlmProviders []string `json:"llm_providers"`
+}
+
+// Internal: the organizations with engines on the trial AI credit and a key
+// that can take them over (ready, in ListTranslationKeys); with tenant_id,
+// only that one.
+func (q *Queries) ListTenantsWithWaitingEngines(ctx context.Context, arg ListTenantsWithWaitingEnginesParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listTenantsWithWaitingEngines, arg.TenantID, arg.LlmProviders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var tenant_id int64
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -32491,6 +33505,64 @@ func (q *Queries) ListTranslationIDsWithQAResults(ctx context.Context, ids []int
 			return nil, err
 		}
 		items = append(items, translation_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTranslationKeys = `-- name: ListTranslationKeys :many
+SELECT t.id, t.connection_id, v.provider,
+       (t.rejected_at IS NOT NULL)::bool AS rejected,
+       (t.rejected_at IS NULL AND (v.provider <> 'azure'
+        OR EXISTS (SELECT 1 FROM ai_deployments d WHERE d.connection_id = t.connection_id)))::bool AS ready
+FROM ai_vendor_tokens t
+JOIN ai_vendors v ON v.id = t.vendor_id
+WHERE v.tenant_id = $1 AND t.purpose = 'engine'
+  AND (v.provider = ANY($2::text[])
+       OR EXISTS (SELECT 1 FROM extensions e
+                  WHERE e.tenant_id = v.tenant_id AND e.deleted_at IS NULL
+                    AND 'ext:' || e.ext_id = v.provider AND 'ai_engine' = ANY(e.capabilities)))
+ORDER BY t.created_at, t.id
+`
+
+type ListTranslationKeysParams struct {
+	TenantID     int64    `json:"tenant_id"`
+	LlmProviders []string `json:"llm_providers"`
+}
+
+type ListTranslationKeysRow struct {
+	ID           int64  `json:"id"`
+	ConnectionID int64  `json:"connection_id"`
+	Provider     string `json:"provider"`
+	Rejected     bool   `json:"rejected"`
+	Ready        bool   `json:"ready"`
+}
+
+// The organization's engine keys an AI engine can translate with: of a
+// language model vendor, or of its own language model integration. Oldest
+// first. rejected: its vendor refused it. ready: it can run; an Azure key's
+// models are the deployments its connection lists.
+func (q *Queries) ListTranslationKeys(ctx context.Context, arg ListTranslationKeysParams) ([]ListTranslationKeysRow, error) {
+	rows, err := q.db.Query(ctx, listTranslationKeys, arg.TenantID, arg.LlmProviders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTranslationKeysRow{}
+	for rows.Next() {
+		var i ListTranslationKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionID,
+			&i.Provider,
+			&i.Rejected,
+			&i.Ready,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -35176,6 +36248,18 @@ func (q *Queries) ListWritableTermBasesForPair(ctx context.Context, arg ListWrit
 	return items, nil
 }
 
+const lockAISetup = `-- name: LockAISetup :exec
+INSERT INTO get_started_org (tenant_id) VALUES ($1)
+ON CONFLICT (tenant_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
+`
+
+// The organization's setup row, made when missing and locked, so two requests
+// at once make one setup.
+func (q *Queries) LockAISetup(ctx context.Context, tenantID int64) error {
+	_, err := q.db.Exec(ctx, lockAISetup, tenantID)
+	return err
+}
+
 const lockAppStoreSync = `-- name: LockAppStoreSync :exec
 SELECT pg_advisory_lock(hashtextextended('app-store-sync', 0))
 `
@@ -35199,7 +36283,7 @@ SET locked = true,
     updated_at = now()
 FROM (
     SELECT t2.id, t2.status, t2.confirmed_via,
-           COALESCE(t2.edited_by IS NULL AND t2.predict_outcome IN ('approved', 'ape_approved'), false) AS machine_approved
+           translation_machine_approved(t2.id, t2.edited_by, t2.predict_outcome) AS machine_approved
     FROM translations t2
     JOIN segments s ON s.id = t2.segment_id
     WHERE s.file_id = $2
@@ -35340,6 +36424,25 @@ func (q *Queries) LockFileTenant(ctx context.Context, arg LockFileTenantParams) 
 		&i.XmlLimit,
 	)
 	return i, err
+}
+
+const lockFlarePackage = `-- name: LockFlarePackage :one
+SELECT id FROM flare_packages WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
+`
+
+type LockFlarePackageParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// Runs in the transaction that creates a retry, before CountFlarePackageBatchesAfter.
+// NO KEY UPDATE: the new batch's foreign key already holds a key-share lock on
+// the row, which FOR UPDATE would wait on and deadlock with a second retry.
+func (q *Queries) LockFlarePackage(ctx context.Context, arg LockFlarePackageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockFlarePackage, arg.ID, arg.TenantID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockJobClose = `-- name: LockJobClose :exec
@@ -35931,6 +37034,61 @@ UPDATE translations SET locked = TRUE, updated_at = now() WHERE id = $1
 func (q *Queries) LockTranslation(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, lockTranslation, id)
 	return err
+}
+
+const lockUnconfirmableJobTranslations = `-- name: LockUnconfirmableJobTranslations :many
+SELECT t.id, t.status
+FROM translations t
+JOIN segments s ON s.id = t.segment_id
+WHERE s.file_id = $1
+  AND t.target_language = $2
+  AND t.id = ANY($3::bigint[])
+  AND t.status IN ('approved', 'auto_approved')
+  AND NOT t.locked
+  AND NOT translation_held_by_other(t.id, $4::bigint)
+ORDER BY t.id
+FOR UPDATE OF t
+`
+
+type LockUnconfirmableJobTranslationsParams struct {
+	FileID         int64   `json:"file_id"`
+	TargetLanguage string  `json:"target_language"`
+	Ids            []int64 `json:"ids"`
+	ActorID        *int64  `json:"actor_id"`
+}
+
+type LockUnconfirmableJobTranslationsRow struct {
+	ID     int64             `json:"id"`
+	Status TranslationStatus `json:"status"`
+}
+
+// The rows of @ids in the job's file + target language (tenant scope as in
+// ListJobTranslationsByIDs) that an unconfirm writes, locked for the
+// transaction, each with the status it has. Locked rows, rows that are not
+// confirmed and rows a user other than @actor_id holds are left out.
+func (q *Queries) LockUnconfirmableJobTranslations(ctx context.Context, arg LockUnconfirmableJobTranslationsParams) ([]LockUnconfirmableJobTranslationsRow, error) {
+	rows, err := q.db.Query(ctx, lockUnconfirmableJobTranslations,
+		arg.FileID,
+		arg.TargetLanguage,
+		arg.Ids,
+		arg.ActorID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockUnconfirmableJobTranslationsRow{}
+	for rows.Next() {
+		var i LockUnconfirmableJobTranslationsRow
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockVendorOrg = `-- name: LockVendorOrg :one
@@ -36884,6 +38042,7 @@ WITH candidates AS MATERIALIZED (
                  OR EXISTS (
                      SELECT 1 FROM translation_history h
                      WHERE h.translation_id = tr.id AND h.kind NOT IN ('tm', 'mt', 'ape', 'auto_approved', 'file_import')
+                       AND NOT (h.kind = 'unconfirmed' AND h.ai_engine_id IS NOT NULL)
                  )
                  OR EXISTS (
                      SELECT 1 FROM segment_comments sc
@@ -36925,7 +38084,8 @@ type MarkMachineOnlyProjectsDeletedRow struct {
 // and the project is live, not a draft, not archived and not in the demo
 // organization. Only then are its translations read: a person's edit,
 // confirm, step edit, history row, comment, resolved comment or ignored QA
-// finding keeps it. Returns the candidate's id (0 when none is left) and
+// finding keeps it. An 'unconfirmed' row that names an AI engine is the AI
+// step taking an approval back, not a person. Returns the candidate's id (0 when none is left) and
 // whether it was marked. projectdelete's sweep then purges it.
 func (q *Queries) MarkMachineOnlyProjectsDeleted(ctx context.Context, arg MarkMachineOnlyProjectsDeletedParams) (MarkMachineOnlyProjectsDeletedRow, error) {
 	row := q.db.QueryRow(ctx, markMachineOnlyProjectsDeleted,
@@ -38746,6 +39906,43 @@ func (q *Queries) RenewAppStoreKey(ctx context.Context, arg RenewAppStoreKeyPara
 	return err
 }
 
+const renewHostedPapers = `-- name: RenewHostedPapers :exec
+UPDATE hosted_papers_acceptances SET papers = $1, user_id = $2, accepted_at = now()
+WHERE tenant_id = $3
+`
+
+type RenewHostedPapersParams struct {
+	Papers   []byte `json:"papers"`
+	UserID   *int64 `json:"user_id"`
+	TenantID int64  `json:"tenant_id"`
+}
+
+// The organization's yes to newer versions of the hosted papers: the list
+// and the time are replaced.
+func (q *Queries) RenewHostedPapers(ctx context.Context, arg RenewHostedPapersParams) error {
+	_, err := q.db.Exec(ctx, renewHostedPapers, arg.Papers, arg.UserID, arg.TenantID)
+	return err
+}
+
+const renewStoreTerms = `-- name: RenewStoreTerms :exec
+INSERT INTO store_terms_acceptances (tenant_id, user_id, terms_version)
+SELECT COALESCE(t.test_of, t.id), $1::bigint, $2::text FROM tenants t WHERE t.id = $3
+ON CONFLICT (tenant_id) DO UPDATE
+SET user_id = EXCLUDED.user_id, terms_version = EXCLUDED.terms_version, accepted_at = now()
+`
+
+type RenewStoreTermsParams struct {
+	UserID       *int64 `json:"user_id"`
+	TermsVersion string `json:"terms_version"`
+	TenantID     int64  `json:"tenant_id"`
+}
+
+// The organization's yes to a newer version: it replaces the record.
+func (q *Queries) RenewStoreTerms(ctx context.Context, arg RenewStoreTermsParams) error {
+	_, err := q.db.Exec(ctx, renewStoreTerms, arg.UserID, arg.TermsVersion, arg.TenantID)
+	return err
+}
+
 const renumberLanguageRows = `-- name: RenumberLanguageRows :exec
 UPDATE segments s
 SET sub_position = r.n
@@ -38914,9 +40111,10 @@ const replaceServerExtension = `-- name: ReplaceServerExtension :one
 UPDATE server_extensions
 SET name = $1, version = $2, api_version = $3, capabilities = $4,
     manifest = $5, sha256 = $6, zip_sha256 = $7, storage_key = $8,
-    developer_key = $9, developer_name = $10, icon = $11, updated_at = now()
-WHERE ext_id = $12 AND zip_sha256 = $13
-RETURNING ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at
+    developer_key = $9, developer_name = $10, icon = $11,
+    description = $12, updated_at = now()
+WHERE ext_id = $13 AND zip_sha256 = $14
+RETURNING ext_id, name, version, api_version, capabilities, manifest, sha256, zip_sha256, storage_key, developer_key, developer_name, icon, installed_at, updated_at, description
 `
 
 type ReplaceServerExtensionParams struct {
@@ -38931,6 +40129,7 @@ type ReplaceServerExtensionParams struct {
 	DeveloperKey  string   `json:"developer_key"`
 	DeveloperName string   `json:"developer_name"`
 	Icon          []byte   `json:"icon"`
+	Description   string   `json:"description"`
 	ExtID         string   `json:"ext_id"`
 	OldZipSha256  string   `json:"old_zip_sha256"`
 }
@@ -38951,6 +40150,7 @@ func (q *Queries) ReplaceServerExtension(ctx context.Context, arg ReplaceServerE
 		arg.DeveloperKey,
 		arg.DeveloperName,
 		arg.Icon,
+		arg.Description,
 		arg.ExtID,
 		arg.OldZipSha256,
 	)
@@ -38970,6 +40170,7 @@ func (q *Queries) ReplaceServerExtension(ctx context.Context, arg ReplaceServerE
 		&i.Icon,
 		&i.InstalledAt,
 		&i.UpdatedAt,
+		&i.Description,
 	)
 	return i, err
 }
@@ -39700,6 +40901,41 @@ func (q *Queries) RevokeUserOAuthTokens(ctx context.Context, userID int64) error
 	return err
 }
 
+const runAISetupEnginesOn = `-- name: RunAISetupEnginesOn :execrows
+UPDATE ai_engine_rows r
+SET token_id = $1::bigint, model = $2::text,
+    provider = $3::text, settings = '{}'::jsonb
+FROM ai_engines e
+WHERE r.engine_id = e.id AND e.tenant_id = $4 AND e.deleted_at IS NULL
+  AND r.system_prompt_id IS NOT NULL
+  AND ((r.token_id IS NULL AND r.provider = 'trial-ai-credit') OR r.id = ANY($5::bigint[]))
+`
+
+type RunAISetupEnginesOnParams struct {
+	TokenID     *int64  `json:"token_id"`
+	Model       string  `json:"model"`
+	Provider    string  `json:"provider"`
+	TenantID    int64   `json:"tenant_id"`
+	StuckRowIds []int64 `json:"stuck_row_ids"`
+}
+
+// Points the organization's engines that run on the trial AI credit, and the
+// rows in @stuck_row_ids, at what @provider names: a key and its model, or the
+// credit, which has no key.
+func (q *Queries) RunAISetupEnginesOn(ctx context.Context, arg RunAISetupEnginesOnParams) (int64, error) {
+	result, err := q.db.Exec(ctx, runAISetupEnginesOn,
+		arg.TokenID,
+		arg.Model,
+		arg.Provider,
+		arg.TenantID,
+		arg.StuckRowIds,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const sampleTMEntryIDs = `-- name: SampleTMEntryIDs :many
 SELECT id FROM translation_memory WHERE tm_id = $1::bigint ORDER BY random() LIMIT $2::int
 `
@@ -39772,6 +41008,29 @@ func (q *Queries) SaveAppStoreConnection(ctx context.Context, arg SaveAppStoreCo
 	return err
 }
 
+const saveCatalogListings = `-- name: SaveCatalogListings :exec
+UPDATE extensions e
+SET name = COALESCE(NULLIF(c.name, ''), e.name), description = COALESCE(NULLIF(c.summary, ''), e.description)
+FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]), unnest($3::text[])) AS c(ext_id, name, summary)
+WHERE e.ext_id = c.ext_id AND e.store_signed AND e.deleted_at IS NULL
+  AND (e.name, e.description) IS DISTINCT FROM (COALESCE(NULLIF(c.name, ''), e.name), COALESCE(NULLIF(c.summary, ''), e.description))
+`
+
+type SaveCatalogListingsParams struct {
+	ExtIds    []string `json:"ext_ids"`
+	Names     []string `json:"names"`
+	Summaries []string `json:"summaries"`
+}
+
+// Internal: the Store catalog is server-wide, so it renames every
+// organization's integration from the Store, and no other: one uploaded by
+// hand keeps the name its organization gave it. An empty name or summary
+// keeps the saved one.
+func (q *Queries) SaveCatalogListings(ctx context.Context, arg SaveCatalogListingsParams) error {
+	_, err := q.db.Exec(ctx, saveCatalogListings, arg.ExtIds, arg.Names, arg.Summaries)
+	return err
+}
+
 const saveJobRunOutcome = `-- name: SaveJobRunOutcome :exec
 INSERT INTO job_run_outcomes (job_id, outcome)
 SELECT j.id, $1::jsonb
@@ -39792,6 +41051,51 @@ type SaveJobRunOutcomeParams struct {
 // job's project: a job id that is not the tenant's writes nothing.
 func (q *Queries) SaveJobRunOutcome(ctx context.Context, arg SaveJobRunOutcomeParams) error {
 	_, err := q.db.Exec(ctx, saveJobRunOutcome, arg.Outcome, arg.JobID, arg.TenantID)
+	return err
+}
+
+const saveServerCatalogListings = `-- name: SaveServerCatalogListings :exec
+UPDATE server_extensions e
+SET name = COALESCE(NULLIF(c.name, ''), e.name), description = COALESCE(NULLIF(c.summary, ''), e.description)
+FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]), unnest($3::text[])) AS c(ext_id, name, summary)
+WHERE e.ext_id = c.ext_id
+  AND (e.name, e.description) IS DISTINCT FROM (COALESCE(NULLIF(c.name, ''), e.name), COALESCE(NULLIF(c.summary, ''), e.description))
+`
+
+type SaveServerCatalogListingsParams struct {
+	ExtIds    []string `json:"ext_ids"`
+	Names     []string `json:"names"`
+	Summaries []string `json:"summaries"`
+}
+
+// Internal: pre-installed integrations are server-wide, not tenant data.
+func (q *Queries) SaveServerCatalogListings(ctx context.Context, arg SaveServerCatalogListingsParams) error {
+	_, err := q.db.Exec(ctx, saveServerCatalogListings, arg.ExtIds, arg.Names, arg.Summaries)
+	return err
+}
+
+const saveStoreTermsVersion = `-- name: SaveStoreTermsVersion :exec
+WITH saved AS (
+    UPDATE app_store_connection SET store_terms_version = $1::text
+)
+UPDATE store_terms_acceptances SET terms_version = $1::text
+WHERE terms_version IS NULL AND accepted_at >= $2::timestamptz
+`
+
+type SaveStoreTermsVersionParams struct {
+	Version string             `json:"version"`
+	Since   pgtype.Timestamptz `json:"since"`
+}
+
+// Internal: server-wide, for every organization at once; only the report's
+// RefreshStoreTerms runs it, never a handler.
+// Keeps the version the Store serves. A Store Terms acceptance with no
+// version takes it when its tick is not older than the day the version is in
+// force from (@since): its tick linked to that version. An older tick keeps
+// no version, and the banner asks for this one. A NULL @since (a version
+// with no date) gives none a version.
+func (q *Queries) SaveStoreTermsVersion(ctx context.Context, arg SaveStoreTermsVersionParams) error {
+	_, err := q.db.Exec(ctx, saveStoreTermsVersion, arg.Version, arg.Since)
 	return err
 }
 
@@ -40158,6 +41462,31 @@ func (q *Queries) SendBackVendorTasks(ctx context.Context, arg SendBackVendorTas
 	return items, nil
 }
 
+const setAISetup = `-- name: SetAISetup :exec
+UPDATE get_started_org
+SET ai_template_id = $1::bigint,
+    ai_mt_engine_id = $2::bigint,
+    ai_review_engine_id = $3::bigint
+WHERE tenant_id = $4
+`
+
+type SetAISetupParams struct {
+	TemplateID     int64 `json:"template_id"`
+	MtEngineID     int64 `json:"mt_engine_id"`
+	ReviewEngineID int64 `json:"review_engine_id"`
+	TenantID       int64 `json:"tenant_id"`
+}
+
+func (q *Queries) SetAISetup(ctx context.Context, arg SetAISetupParams) error {
+	_, err := q.db.Exec(ctx, setAISetup,
+		arg.TemplateID,
+		arg.MtEngineID,
+		arg.ReviewEngineID,
+		arg.TenantID,
+	)
+	return err
+}
+
 const setAnalysisJobIDs = `-- name: SetAnalysisJobIDs :exec
 UPDATE analyses
 SET job_ids = $1
@@ -40291,6 +41620,26 @@ func (q *Queries) SetFilterProfileDefault(ctx context.Context, arg SetFilterProf
 		arg.FilterProfileID,
 		arg.UpdatedBy,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setFlarePackageFileAdded = `-- name: SetFlarePackageFileAdded :execrows
+UPDATE flare_package_files SET file_id = $1
+WHERE id = $2 AND tenant_id = $3 AND file_id IS NULL
+`
+
+type SetFlarePackageFileAddedParams struct {
+	FileID   *int64 `json:"file_id"`
+	ID       int64  `json:"id"`
+	TenantID int64  `json:"tenant_id"`
+}
+
+// Runs inside the transaction that creates the file.
+func (q *Queries) SetFlarePackageFileAdded(ctx context.Context, arg SetFlarePackageFileAddedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setFlarePackageFileAdded, arg.FileID, arg.ID, arg.TenantID)
 	if err != nil {
 		return 0, err
 	}
@@ -41068,24 +42417,49 @@ func (q *Queries) SetTrgmSimilarityThreshold(ctx context.Context, threshold floa
 	return err
 }
 
-const setTrialAICreditOn = `-- name: SetTrialAICreditOn :exec
+const setTrialAICreditAssistantOn = `-- name: SetTrialAICreditAssistantOn :exec
 UPDATE shared_org_access
 SET ai_credit_on = $1::bool,
+    ai_credit_translation = $1::bool AND ai_credit_translation_on,
     ai_credit_on_by = CASE WHEN $1::bool THEN $2::bigint ELSE ai_credit_on_by END,
     ai_credit_on_at = CASE WHEN $1::bool THEN now() ELSE ai_credit_on_at END
 WHERE tenant_id = $3
 `
 
-type SetTrialAICreditOnParams struct {
+type SetTrialAICreditAssistantOnParams struct {
 	CreditOn bool  `json:"credit_on"`
 	UserID   int64 `json:"user_id"`
 	TenantID int64 `json:"tenant_id"`
 }
 
-// An owner or admin turns the organization's trial AI credit on or off; the
-// last one who turned it on, and when, stay.
-func (q *Queries) SetTrialAICreditOn(ctx context.Context, arg SetTrialAICreditOnParams) error {
-	_, err := q.db.Exec(ctx, setTrialAICreditOn, arg.CreditOn, arg.UserID, arg.TenantID)
+// An owner or admin turns the assistant's budget on or off; the last one who
+// turned a budget on, and when, stay. The one-budget flag
+// ai_credit_translation stays (ai_credit_on AND ai_credit_translation_on).
+func (q *Queries) SetTrialAICreditAssistantOn(ctx context.Context, arg SetTrialAICreditAssistantOnParams) error {
+	_, err := q.db.Exec(ctx, setTrialAICreditAssistantOn, arg.CreditOn, arg.UserID, arg.TenantID)
+	return err
+}
+
+const setTrialAICreditTranslationOn = `-- name: SetTrialAICreditTranslationOn :exec
+UPDATE shared_org_access
+SET ai_credit_translation_on = $1::bool,
+    ai_credit_translation = ai_credit_on AND $1::bool,
+    ai_credit_on_by = CASE WHEN $1::bool THEN $2::bigint ELSE ai_credit_on_by END,
+    ai_credit_on_at = CASE WHEN $1::bool THEN now() ELSE ai_credit_on_at END
+WHERE tenant_id = $3
+`
+
+type SetTrialAICreditTranslationOnParams struct {
+	CreditOn bool  `json:"credit_on"`
+	UserID   int64 `json:"user_id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// An owner or admin turns AI translation's budget on or off; the last one who
+// turned a budget on, and when, stay. The one-budget flag
+// ai_credit_translation stays (ai_credit_on AND ai_credit_translation_on).
+func (q *Queries) SetTrialAICreditTranslationOn(ctx context.Context, arg SetTrialAICreditTranslationOnParams) error {
+	_, err := q.db.Exec(ctx, setTrialAICreditTranslationOn, arg.CreditOn, arg.UserID, arg.TenantID)
 	return err
 }
 
@@ -41308,6 +42682,10 @@ CROSS JOIN LATERAL (
   SELECT (SPLIT_PART(tm.source_language, '-', 1) = SPLIT_PART($1, '-', 1)
           AND SPLIT_PART(tm.target_language, '-', 1) = SPLIT_PART($2, '-', 1)) AS ok
 ) fwd
+CROSS JOIN LATERAL (
+  SELECT CASE WHEN fwd.ok THEN tm.source_text ELSE tm.target_text END AS source_side,
+         CASE WHEN fwd.ok THEN tm.target_text ELSE tm.source_text END AS target_side
+) dir
 WHERE sta.settings_profile_id = tm_scope_profile_id($3)
   -- TM assignments carry no languages; filter concordance hits
   -- by the TM entry's own language pair (base-language fallback), either way
@@ -41316,11 +42694,13 @@ WHERE sta.settings_profile_id = tm_scope_profile_id($3)
        OR (SPLIT_PART(tm.target_language, '-', 1) = SPLIT_PART($1, '-', 1)
            AND SPLIT_PART(tm.source_language, '-', 1) = SPLIT_PART($2, '-', 1)))
   AND (tm.source_text ILIKE '%' || $4 || '%' OR tm.target_text ILIKE '%' || $4 || '%')
-  AND (NOT $5::bool OR tm.source_text ~* $6::text OR tm.target_text ~* $6::text)
-  AND (tm.status = 'confirmed' OR tm.project_id = $7::bigint)
-ORDER BY CASE WHEN (CASE WHEN fwd.ok THEN tm.source_text ELSE tm.target_text END) ILIKE $4 THEN 0 ELSE 1 END,
-         CASE WHEN fwd.ok THEN tm.source_text ELSE tm.target_text END
-LIMIT $8
+  AND (($5::bool AND dir.source_side ILIKE '%' || $4 || '%'
+        AND (NOT $6::bool OR dir.source_side ~* $7::text))
+    OR ($8::bool AND dir.target_side ILIKE '%' || $4 || '%'
+        AND (NOT $6::bool OR dir.target_side ~* $7::text)))
+  AND (tm.status = 'confirmed' OR tm.project_id = $9::bigint)
+ORDER BY CASE WHEN dir.source_side ILIKE $4 THEN 0 ELSE 1 END, dir.source_side
+LIMIT $10
 `
 
 type SettingsConcordanceSearchParams struct {
@@ -41328,8 +42708,10 @@ type SettingsConcordanceSearchParams struct {
 	TargetLanguage    string  `json:"target_language"`
 	SettingsProfileID int64   `json:"settings_profile_id"`
 	Query             *string `json:"query"`
+	InSource          bool    `json:"in_source"`
 	WholeWord         bool    `json:"whole_word"`
 	WordPattern       string  `json:"word_pattern"`
+	InTarget          bool    `json:"in_target"`
 	ProjectID         *int64  `json:"project_id"`
 	EntryLimit        int32   `json:"entry_limit"`
 }
@@ -41351,9 +42733,12 @@ type SettingsConcordanceSearchRow struct {
 // Concordance Search
 // Substring match across TMs assigned to a settings profile for a language pair.
 // ============================================================
+// @in_source / @in_target name the sides searched, in the searched direction:
+// the source side of a reversed entry is its stored target.
 // @whole_word narrows the substring hits to those where @word_pattern (the
-// query between word boundaries) matches; the ILIKE stays as the indexed
-// pre-filter.
+// query between word boundaries) matches on a searched side.
+// The ILIKE on the two stored columns is the indexed pre-filter: the trigram
+// index cannot serve the direction-aware condition after it.
 // source_rich_text / target_rich_text are returned alongside plain text so
 // the Concordance modal can render inline tags as atomic chips.
 // Frontend prefers rich_text when non-null, falls back to plain otherwise.
@@ -41368,8 +42753,10 @@ func (q *Queries) SettingsConcordanceSearch(ctx context.Context, arg SettingsCon
 		arg.TargetLanguage,
 		arg.SettingsProfileID,
 		arg.Query,
+		arg.InSource,
 		arg.WholeWord,
 		arg.WordPattern,
+		arg.InTarget,
 		arg.ProjectID,
 		arg.EntryLimit,
 	)
@@ -41423,19 +42810,23 @@ WHERE EXISTS (
        OR SPLIT_PART(src.language, '-', 1) = SPLIT_PART($2, '-', 1))
   AND (tgt.language = $3
        OR SPLIT_PART(tgt.language, '-', 1) = SPLIT_PART($3, '-', 1))
-  AND (src.text ILIKE '%' || $4 || '%' OR tgt.text ILIKE '%' || $4 || '%')
-  AND (NOT $5::bool OR src.text ~* $6::text OR tgt.text ~* $6::text)
-ORDER BY CASE WHEN src.text ILIKE $4 THEN 0 ELSE 1 END, src.text
-LIMIT $7
+  AND (($4::bool AND src.text ILIKE '%' || $5 || '%'
+        AND (NOT $6::bool OR src.text ~* $7::text))
+    OR ($8::bool AND tgt.text ILIKE '%' || $5 || '%'
+        AND (NOT $6::bool OR tgt.text ~* $7::text)))
+ORDER BY CASE WHEN src.text ILIKE $5 THEN 0 ELSE 1 END, src.text
+LIMIT $9
 `
 
 type SettingsTermConcordanceSearchParams struct {
 	SettingsProfileID int64   `json:"settings_profile_id"`
 	SourceLanguage    string  `json:"source_language"`
 	TargetLanguage    string  `json:"target_language"`
+	InSource          bool    `json:"in_source"`
 	Query             *string `json:"query"`
 	WholeWord         bool    `json:"whole_word"`
 	WordPattern       string  `json:"word_pattern"`
+	InTarget          bool    `json:"in_target"`
 	EntryLimit        int32   `json:"entry_limit"`
 }
 
@@ -41457,9 +42848,11 @@ func (q *Queries) SettingsTermConcordanceSearch(ctx context.Context, arg Setting
 		arg.SettingsProfileID,
 		arg.SourceLanguage,
 		arg.TargetLanguage,
+		arg.InSource,
 		arg.Query,
 		arg.WholeWord,
 		arg.WordPattern,
+		arg.InTarget,
 		arg.EntryLimit,
 	)
 	if err != nil {
@@ -41564,13 +42957,19 @@ func (q *Queries) SkipGetStartedMCP(ctx context.Context, arg SkipGetStartedMCPPa
 }
 
 const skipGetStartedStep = `-- name: SkipGetStartedStep :exec
-INSERT INTO get_started_org (tenant_id, store_skipped_at, integrations_skipped_at)
+INSERT INTO get_started_org (tenant_id, store_skipped_at, integrations_skipped_at, invite_skipped_at, translation_skipped_at, project_skipped_at)
 VALUES ($1,
         CASE WHEN $2::text = 'store' THEN now() END,
-        CASE WHEN $2::text = 'integrations' THEN now() END)
+        CASE WHEN $2::text = 'integrations' THEN now() END,
+        CASE WHEN $2::text = 'invite' THEN now() END,
+        CASE WHEN $2::text = 'translation' THEN now() END,
+        CASE WHEN $2::text = 'project' THEN now() END)
 ON CONFLICT (tenant_id) DO UPDATE
 SET store_skipped_at = COALESCE(get_started_org.store_skipped_at, EXCLUDED.store_skipped_at),
-    integrations_skipped_at = COALESCE(get_started_org.integrations_skipped_at, EXCLUDED.integrations_skipped_at)
+    integrations_skipped_at = COALESCE(get_started_org.integrations_skipped_at, EXCLUDED.integrations_skipped_at),
+    invite_skipped_at = COALESCE(get_started_org.invite_skipped_at, EXCLUDED.invite_skipped_at),
+    translation_skipped_at = COALESCE(get_started_org.translation_skipped_at, EXCLUDED.translation_skipped_at),
+    project_skipped_at = COALESCE(get_started_org.project_skipped_at, EXCLUDED.project_skipped_at)
 `
 
 type SkipGetStartedStepParams struct {
@@ -41579,7 +42978,8 @@ type SkipGetStartedStepParams struct {
 }
 
 // Remembers the organization's "Skip for now" or "Nothing to install" on one
-// step: 'store' or 'integrations'. A second click keeps the first time.
+// step: 'store', 'integrations', 'invite' or 'project', or on the key for
+// translation in Set up AI: 'translation'. A second click keeps the first time.
 func (q *Queries) SkipGetStartedStep(ctx context.Context, arg SkipGetStartedStepParams) error {
 	_, err := q.db.Exec(ctx, skipGetStartedStep, arg.TenantID, arg.Step)
 	return err
@@ -42054,6 +43454,25 @@ type StartAttachBatchParams struct {
 func (q *Queries) StartAttachBatch(ctx context.Context, arg StartAttachBatchParams) error {
 	_, err := q.db.Exec(ctx, startAttachBatch, arg.ID, arg.TenantID)
 	return err
+}
+
+const startFlarePackageImport = `-- name: StartFlarePackageImport :execrows
+UPDATE flare_packages SET imported_at = now()
+WHERE id = $1 AND tenant_id = $2 AND imported_at IS NULL AND deleted_at IS NULL
+`
+
+type StartFlarePackageImportParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// Import runs once per package.
+func (q *Queries) StartFlarePackageImport(ctx context.Context, arg StartFlarePackageImportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startFlarePackageImport, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const startJobRun = `-- name: StartJobRun :execrows
@@ -42764,6 +44183,28 @@ func (q *Queries) UnassignMemberOpenViewTasks(ctx context.Context, arg UnassignM
 	return result.RowsAffected(), nil
 }
 
+const unconfirmJobTranslations = `-- name: UnconfirmJobTranslations :exec
+UPDATE translations
+SET status = 'needs_review', updated_at = now()
+WHERE segment_id IN (SELECT id FROM segments WHERE file_id = $1)
+  AND translations.target_language = $2
+  AND id = ANY($3::bigint[])
+`
+
+type UnconfirmJobTranslationsParams struct {
+	FileID         int64   `json:"file_id"`
+	TargetLanguage string  `json:"target_language"`
+	Ids            []int64 `json:"ids"`
+}
+
+// Takes the confirmation away from the rows of @ids in the job's file + target
+// language: each goes to needs_review, and nothing else on it changes. @ids
+// are rows LockUnconfirmableJobTranslations returned in this transaction.
+func (q *Queries) UnconfirmJobTranslations(ctx context.Context, arg UnconfirmJobTranslationsParams) error {
+	_, err := q.db.Exec(ctx, unconfirmJobTranslations, arg.FileID, arg.TargetLanguage, arg.Ids)
+	return err
+}
+
 const unlockAttachBatch = `-- name: UnlockAttachBatch :one
 SELECT pg_advisory_unlock(hashtextextended('attach-batch:' || $1::bigint, 0))::bool AS unlocked
 `
@@ -43356,6 +44797,58 @@ func (q *Queries) UpdateDashboardFilters(ctx context.Context, arg UpdateDashboar
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateExtensionDetails = `-- name: UpdateExtensionDetails :one
+UPDATE extensions
+SET name = $1, description = $2, icon = COALESCE($3, icon), updated_at = now()
+WHERE tenant_id = $4 AND ext_id = $5 AND deleted_at IS NULL AND NOT store_signed
+RETURNING id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256, description
+`
+
+type UpdateExtensionDetailsParams struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Icon        []byte `json:"icon"`
+	TenantID    int64  `json:"tenant_id"`
+	ExtID       string `json:"ext_id"`
+}
+
+// The name, description and logo an owner or admin gives an integration
+// they uploaded. A NULL icon keeps the saved one. An integration the Store
+// signed is named by the Store's listing, so it is never changed here.
+func (q *Queries) UpdateExtensionDetails(ctx context.Context, arg UpdateExtensionDetailsParams) (Extension, error) {
+	row := q.db.QueryRow(ctx, updateExtensionDetails,
+		arg.Name,
+		arg.Description,
+		arg.Icon,
+		arg.TenantID,
+		arg.ExtID,
+	)
+	var i Extension
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ExtID,
+		&i.Name,
+		&i.Version,
+		&i.ApiVersion,
+		&i.Capabilities,
+		&i.Manifest,
+		&i.StorageKey,
+		&i.Sha256,
+		&i.Icon,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.Tier,
+		&i.DeveloperKey,
+		&i.StoreSigned,
+		&i.StoreSignedSha256,
+		&i.Description,
+	)
+	return i, err
 }
 
 const updateFileSegmentCount = `-- name: UpdateFileSegmentCount :exec
@@ -45102,6 +46595,7 @@ WHERE id = $1
   AND NOT origin_edited
   AND predict_outcome IS NULL
   AND locked = false
+  AND translation_unconfirmed_from(translations.id) IS NULL
   AND NOT translation_held_by_other(translations.id, $4::bigint)
 RETURNING id, segment_id, target_language, status, predict_outcome, active_text, created_at, updated_at, editing_time_ms, edit_distance, edited_by, locked, active_rich_text, origin, tm_match_percent, in_flight_phase, qe_note, confirmed_via, step_edited, status_from_file, origin_edited, match_from_file, tm_placeables_replaced, ai_sent_step_id
 `
@@ -45122,11 +46616,11 @@ type UpdateTranslationTMFuzzyParams struct {
 // predict_outcome IS NULL`), but a linguist confirming a segment in another
 // tab between the fetch and the write would otherwise be clobbered. The
 // mirrored WHERE clause makes this write a no-op once a row has been
-// approved, human-edited, predict-finalized, locked or held by a user other
-// than @actor_id (as in UpdateTranslationMT); the :one return value is
-// then pgx.ErrNoRows and the caller (applyExactMatch / applyFuzzyMatch)
-// treats it as "row no longer eligible, skip — including the paired
-// UpdateTranslationHuman auto-approve call in the exact-match path".
+// approved, human-edited, predict-finalized, locked, unconfirmed by a person
+// or held by a user other than @actor_id (as in UpdateTranslationMT); the :one
+// return value is then pgx.ErrNoRows and the caller (applyExactMatch /
+// applyFuzzyMatch) treats it as "row no longer eligible, skip — including the
+// paired UpdateTranslationHuman auto-approve call in the exact-match path".
 // active_rich_text carries the source segment's inline tags
 // projected onto the TM target. NULL for tag-free segments — COALESCE keeps
 // any existing value rather than blanking it, so a tag-free match can never
@@ -45556,17 +47050,17 @@ func (q *Queries) UpsertDefaultAIPrompt(ctx context.Context, arg UpsertDefaultAI
 }
 
 const upsertExtension = `-- name: UpsertExtension :one
-INSERT INTO extensions (tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, created_by, icon, tier, developer_key, store_signed, store_signed_sha256)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $9)
+INSERT INTO extensions (tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, created_by, icon, tier, developer_key, store_signed, store_signed_sha256, description)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $9, $15)
 ON CONFLICT (tenant_id, ext_id) WHERE deleted_at IS NULL DO UPDATE
-SET name = EXCLUDED.name, version = EXCLUDED.version, api_version = EXCLUDED.api_version,
+SET name = EXCLUDED.name, description = EXCLUDED.description, version = EXCLUDED.version, api_version = EXCLUDED.api_version,
     capabilities = EXCLUDED.capabilities, manifest = EXCLUDED.manifest,
     storage_key = EXCLUDED.storage_key, sha256 = EXCLUDED.sha256, icon = EXCLUDED.icon,
     tier = EXCLUDED.tier, developer_key = EXCLUDED.developer_key, store_signed = EXCLUDED.store_signed,
     store_signed_sha256 = EXCLUDED.store_signed_sha256,
     updated_at = now()
 WHERE extensions.developer_key IS NULL OR extensions.developer_key = EXCLUDED.developer_key
-RETURNING id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256
+RETURNING id, tenant_id, ext_id, name, version, api_version, capabilities, manifest, storage_key, sha256, icon, created_by, created_at, updated_at, deleted_at, tier, developer_key, store_signed, store_signed_sha256, description
 `
 
 type UpsertExtensionParams struct {
@@ -45584,6 +47078,7 @@ type UpsertExtensionParams struct {
 	Tier         string   `json:"tier"`
 	DeveloperKey *string  `json:"developer_key"`
 	StoreSigned  bool     `json:"store_signed"`
+	Description  string   `json:"description"`
 }
 
 // Install, or replace the live extension with the same ext_id. A live
@@ -45605,6 +47100,7 @@ func (q *Queries) UpsertExtension(ctx context.Context, arg UpsertExtensionParams
 		arg.Tier,
 		arg.DeveloperKey,
 		arg.StoreSigned,
+		arg.Description,
 	)
 	var i Extension
 	err := row.Scan(
@@ -45627,6 +47123,7 @@ func (q *Queries) UpsertExtension(ctx context.Context, arg UpsertExtensionParams
 		&i.DeveloperKey,
 		&i.StoreSigned,
 		&i.StoreSignedSha256,
+		&i.Description,
 	)
 	return i, err
 }
@@ -45696,6 +47193,34 @@ func (q *Queries) UpsertJobTiming(ctx context.Context, arg UpsertJobTimingParams
 		arg.QueueWaitMs,
 	)
 	return err
+}
+
+const upsertJoinRequest = `-- name: UpsertJoinRequest :one
+INSERT INTO org_join_requests (tenant_id, user_id) VALUES ($1, $2)
+ON CONFLICT (tenant_id, user_id) DO UPDATE SET requested_at = now(), dismissed_at = NULL
+WHERE org_join_requests.requested_at < now() - interval '24 hours'
+RETURNING id, tenant_id, user_id, requested_at, dismissed_at
+`
+
+type UpsertJoinRequestParams struct {
+	TenantID int64 `json:"tenant_id"`
+	UserID   int64 `json:"user_id"`
+}
+
+// Internal: a person asks to join an organization. A new request, or one
+// asked more than 24 hours ago, is (re)opened and returned; a request asked
+// less than 24 hours ago returns no row, so its admins hear of it only once.
+func (q *Queries) UpsertJoinRequest(ctx context.Context, arg UpsertJoinRequestParams) (OrgJoinRequest, error) {
+	row := q.db.QueryRow(ctx, upsertJoinRequest, arg.TenantID, arg.UserID)
+	var i OrgJoinRequest
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.UserID,
+		&i.RequestedAt,
+		&i.DismissedAt,
+	)
+	return i, err
 }
 
 const upsertNotificationPreferences = `-- name: UpsertNotificationPreferences :one

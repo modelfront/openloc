@@ -1,5 +1,6 @@
-import { request, getToken, BASE } from './request';
+import { request } from './request';
 import { downloadFrom } from './download';
+import { postForm, type FormPost } from './post-form';
 import type { SheetMapping, SheetPreviewSheet } from './sheet-import';
 
 // ─── Terminology ───
@@ -176,40 +177,11 @@ const postTermFile = <T>(
   endpoint: string,
   onUploadProgress?: (pct: number) => void,
   fields?: Record<string, string>,
-): { promise: Promise<T>; abort: () => void } => {
-  const xhr = new XMLHttpRequest()
-  const promise = new Promise<T>((resolve, reject) => {
-    const form = new FormData()
-    for (const [name, value] of Object.entries(fields ?? {})) form.append(name, value)
-    form.append('file', file)
-    xhr.open('POST', `${BASE}/terminology/${baseId}/${endpoint}`)
-    const token = getToken()
-    if (token && token !== '__cookie_auth__') xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-    xhr.withCredentials = true
-
-    if (onUploadProgress) {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          onUploadProgress(Math.round((e.loaded / e.total) * 100))
-        }
-      }
-    }
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try { resolve(JSON.parse(xhr.responseText)) } catch { reject(new Error('Invalid response')) }
-      } else {
-        try {
-          const err = JSON.parse(xhr.responseText)
-          reject(new Error(err.error?.message || xhr.statusText))
-        } catch { reject(new Error(xhr.statusText)) }
-      }
-    }
-    xhr.onerror = () => reject(new Error('Upload failed'))
-    xhr.onabort = () => reject(new Error('Upload cancelled'))
-    xhr.send(form)
-  })
-  return { promise, abort: () => xhr.abort() }
+): FormPost<T> => {
+  const form = new FormData()
+  for (const [name, value] of Object.entries(fields ?? {})) form.append(name, value)
+  form.append('file', file)
+  return postForm<T>(`/terminology/${baseId}/${endpoint}`, form, onUploadProgress)
 }
 
 // source/target set the default language pair for rows that don't carry their
@@ -310,6 +282,16 @@ export interface QuickAddTermResult {
 /** The term bases the editor's quick-add can write to, best priority first. */
 export const listJobTermBases = (jobId: number) =>
   request<{ data: JobTermBases }>(`/jobs/${jobId}/term-bases`).then(r => r.data);
+
+/**
+ * Tells the server a person inserted a term in a segment of the job (the
+ * Resources panel, the type-ahead or F8): a use of terms in the
+ * organization's feature use. Nothing waits for it, and a failure changes
+ * nothing for the person.
+ */
+export function markTermInserted(jobId: number): void {
+  request<void>(`/jobs/${jobId}/terms/inserted`, { method: 'POST' }).catch(() => {});
+}
 
 /** Adds a source/target pair, in the job's languages, from the editor. */
 export const quickAddJobTerm = (jobId: number, input: QuickAddTermInput) =>

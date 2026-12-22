@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"openloc/internal/extension"
 	"openloc/internal/logging"
 	"openloc/pkg/storeapi"
 )
@@ -90,7 +91,13 @@ func (s *Service) Catalog(ctx context.Context) (Listing, error) {
 		fctx := context.WithoutCancel(ctx)
 		cat, err := s.client.Catalog(fctx, key)
 		l := Listing{State: StateConnected, Apps: cat.Apps}
-		if err != nil {
+		if err == nil {
+			// The saved names are a copy: a failed write leaves the last one,
+			// and the catalog still answers.
+			if serr := extension.SaveCatalog(fctx, s.q, cat.Apps); serr != nil {
+				logging.Warn(fctx, serr, "Store listings not saved", "app-store-listings-save-failed")
+			}
+		} else {
 			l = s.refusal(fctx, err)
 			if l.State == StateUnavailable {
 				logging.Warn(fctx, err, "Store unreachable", "app-store-unreachable")

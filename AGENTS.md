@@ -5,23 +5,43 @@ read it, run it and change it.
 
 ## Running OpenLoc: self-host or development
 
-When someone asks you to get, start, install or run OpenLoc, pick the setup
-from the checkout and their words. When they name a version or "the
-release", check out its tag first (`git checkout vX.Y.Z`). Don't ask; say in
-one line what you picked, for example: "This is release v0.5.0, so I'm using
-the self-host setup. Say 'develop' for the development setup."
+When someone asks you to get, start, install, serve or run OpenLoc, pick the
+setup from their words and the checkout. Go down this list and stop at the
+first rule that fits:
 
-| Checkout | They say host, deploy, install, "for our team", production | Anything else ("start it", "run it") |
-|---|---|---|
-| HEAD is a release tag (`git describe --tags --exact-match` gives `vX.Y.Z`) | Self-host | Self-host |
-| A branch such as `main`, changed files, or no `.git` | Self-host | Development |
+1. **Words about the code** (fix, debug, change, test, reproduce, develop,
+   contribute) → **Development**, on any checkout, a release tag included.
+2. **Words about using it** (host, deploy, install, serve, use, try, set up,
+   "for our team", production) → **Self-host**, on any checkout.
+3. **HEAD is a release tag** (`git describe --tags --exact-match` gives
+   `vX.Y.Z`) → **Self-host**.
+4. **A fresh, unchanged clone**: on the default branch
+   (`git rev-parse --abbrev-ref origin/HEAD`), `git status --porcelain` prints
+   nothing, and there are no local commits ahead of origin
+   (`git rev-list @{u}..HEAD` prints nothing) → **Self-host of the latest
+   release**. Check out its tag first:
+   `git checkout $(git tag -l 'v*' --sort=-v:refname | head -1)`. With no
+   release tags, run `make selfhost` on the checkout as it is.
+5. **Anything else** (changed files, local commits, another branch) →
+   **Development**.
+
+When they name a version or "the release", check out its tag first
+(`git checkout vX.Y.Z`), then go down the list.
+
+| Checkout | Code words | Use words | Anything else ("start it", "run it") |
+|---|---|---|---|
+| HEAD is a release tag | Development | Self-host | Self-host |
+| Fresh, unchanged clone of the default branch | Development | Self-host, latest release | Self-host, latest release |
+| Changed files, local commits or another branch | Development | Self-host | Development |
 
 - **Self-host:** `make selfhost`, as in [deploy/README.md](deploy/README.md).
   On a release tag it runs that release's published images; anywhere else it
   builds them from the checkout.
 - **Development:** [docs/development.md](docs/development.md) (`make dev`).
-- Words about the code (fix, debug, change, test, reproduce) mean
-  development, also on a release tag.
+- Don't ask; say in one line what you picked and how to get the other one,
+  for example: "This is a fresh clone, so I'm self-hosting the latest
+  release, vX.Y.Z, at http://localhost:8080. Say 'develop' for the
+  development setup."
 - Never use the development setup for real use: it has fixed secrets, demo
   accounts and one-click Dev Login.
 

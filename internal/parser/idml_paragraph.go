@@ -85,8 +85,8 @@ type idmlCollector struct {
 	anchored []string
 }
 
-func (c *idmlCollector) run() error {
-	placed, err := c.pkg.placedStories()
+func (c *idmlCollector) run(parentPages bool) error {
+	placed, err := c.pkg.placedStories(parentPages)
 	if err != nil {
 		return err
 	}
@@ -229,7 +229,7 @@ func (c *idmlCollector) items(src string, n *xmlNode, out *[]idmlItem) {
 			contentItems(src, ch, n, out)
 		case "Br":
 			*out = append(*out, idmlItem{kind: idmlParaEnd, node: ch, parent: n})
-		case "CharacterStyleRange", "HyperlinkTextSource", "XMLElement":
+		case "CharacterStyleRange", "HyperlinkTextSource", "CrossReferenceSource", "XMLElement":
 			before := len(*out)
 			if !c.hiddenCSR(ch) {
 				c.items(src, ch, out)
@@ -287,6 +287,7 @@ func newIDMLParagraph(src string, items []idmlItem, seg *segmentation.Segmenter)
 	}
 	p := &pptxParagraph{src: src, basePiece: -1}
 	p.ctype = func(piece pptxPiece) string { return idmlChipCtype(p, piece) }
+	p.notBase = func(piece pptxPiece) bool { return idmlHas(idmlChain(piece.rPr), "CrossReferenceSource") }
 	return p.build(raw, seg)
 }
 
@@ -356,7 +357,7 @@ func idmlChipCtype(p *pptxParagraph, piece pptxPiece) string {
 		return "x-xml-" + piece.node.name
 	}
 	chain, base := idmlChain(piece.rPr), idmlChain(p.pieces[p.basePiece].rPr)
-	if idmlHas(chain, "HyperlinkTextSource") && !idmlHas(base, "HyperlinkTextSource") {
+	if idmlLink(chain) && !idmlLink(base) {
 		return "x-html-a"
 	}
 	csr, baseCSR := idmlCSR(chain), idmlCSR(base)
@@ -412,6 +413,12 @@ func idmlBold(fontStyle string) bool {
 func idmlItalic(fontStyle string) bool {
 	s := strings.ToLower(fontStyle)
 	return strings.Contains(s, "italic") || strings.Contains(s, "oblique")
+}
+
+// idmlLink says whether a chain is inside a hyperlink or a cross-reference,
+// whose text the translator sees as a link.
+func idmlLink(chain []*xmlNode) bool {
+	return idmlHas(chain, "HyperlinkTextSource") || idmlHas(chain, "CrossReferenceSource")
 }
 
 func idmlHas(chain []*xmlNode, name string) bool {

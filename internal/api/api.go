@@ -20,6 +20,7 @@ import (
 	"openloc/internal/aiengine"
 	"openloc/internal/aiprompt"
 	"openloc/internal/airouter"
+	"openloc/internal/aisetup"
 	"openloc/internal/aiusage"
 	"openloc/internal/analysis"
 	"openloc/internal/analysisbands"
@@ -43,11 +44,13 @@ import (
 	"openloc/internal/featureuse"
 	"openloc/internal/file"
 	"openloc/internal/filterprofile"
+	"openloc/internal/flarepkg"
 	"openloc/internal/getstarted"
 	"openloc/internal/hold"
 	"openloc/internal/httputil"
 	"openloc/internal/invite"
 	"openloc/internal/job"
+	"openloc/internal/joinrequest"
 	"openloc/internal/keyattach"
 	"openloc/internal/label"
 	"openloc/internal/language"
@@ -295,9 +298,10 @@ type Deps struct {
 	// The documentation sites' pages as plain HTML, for crawlers: /sitemap.xml
 	// here, the pages themselves in main.go's SPA handler. Built by DocPages.
 	DocPages *docseo.Sites
-	// StoreTerms are the Store Terms the image ships (storeterms.Load); nil
-	// turns the Store Terms step off.
-	StoreTerms *storeapi.Terms
+	// StoreTermsHold holds an organization that has not accepted the Store
+	// Terms at sign-in. Always on in the server; off only in tests that make
+	// organizations without the tick.
+	StoreTermsHold bool
 }
 
 // Per-key budget for /api/v1, documented in the API guides' errors page.
@@ -480,6 +484,7 @@ func NewRouter(deps Deps) chi.Router {
 	// trial.
 	if deps.AppStore != nil {
 		authHandler.SetTrialSignup(deps.AppStore)
+		authHandler.SetStoreSync(deps.AppStore)
 	}
 	oauthRelay := auth.NewOAuthRelay(deps.BaseURL, deps.OAuthRedirectBaseURL, deps.OAuthRelayDomain)
 	oauthProviders := auth.NewOAuthProviders(oauthRelay.RedirectBaseURL, deps.GoogleClientID, deps.GoogleClientSecret, deps.MicrosoftClientID, deps.MicrosoftClientSecret)
@@ -517,12 +522,16 @@ func NewRouter(deps Deps) chi.Router {
 	r.With(authLimiter.Middleware).Post("/api/auth/setup/provider", authHandler.HandleSetupProvider)
 	r.With(authLimiter.Middleware).Post("/api/auth/login/two-step", authHandler.HandleTwoStepLogin)
 	r.With(authLimiter.Middleware).Post("/api/auth/accept-invite", authHandler.HandleAcceptInvite)
+	// Sign-up with an emailed code, on a server we host and share.
+	r.With(authLimiter.Middleware).Post("/api/auth/signup", authHandler.HandleRequestSignupCode)
+	r.With(authLimiter.Middleware).Post("/api/auth/signup/verify", authHandler.HandleVerifySignupCode)
 	r.With(authLimiter.Middleware).Post("/api/auth/forgot-password", authHandler.HandleForgotPassword)
 	r.With(authLimiter.Middleware).Post("/api/auth/reset-password", authHandler.HandleResetPassword)
 	r.With(authLimiter.Middleware).Post("/api/auth/email-change/confirm", authHandler.HandleConfirmEmailChange)
 
 	// One invite service for REST and MCP: it holds the per-user email budget.
 	inviteSvc := invite.NewService(deps.Queries, deps.BaseURL, deps.EmailSender)
+	joinRequests := joinrequest.NewHandler(joinrequest.NewService(deps.Queries, deps.EmailSender, deps.NotificationService, deps.BaseURL, deps.PlatformAdminEmails))
 	inviteHandler := invite.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), deps.JWTSecret, inviteSvc)
 	// Public invite-token lookup for the accept page (flat 404 on any invalid
 	// token — not an oracle). Rate-limited like the other unauthenticated routes.
@@ -617,6 +626,9 @@ func NewRouter(deps Deps) chi.Router {
 		// Self-serve org signup: an identity with no org creates one
 		// (pending operator approval) and becomes its owner.
 		r.With(authLimiter.Middleware).Post("/api/auth/orgs", authHandler.HandleCreateOrg)
+		// A person whose email domain already has an org asks its owners and
+		// admins to invite them.
+		r.With(authLimiter.Middleware).Post("/api/auth/join-request", joinRequests.HandleRequest)
 		// On a server we host and share, an owner or admin of the new org
 		// starts its trial (the handler checks the role).
 		r.With(authLimiter.Middleware).Post("/api/auth/start-trial", authHandler.HandleStartSignupTrial)
@@ -699,13 +711,21 @@ func NewRouter(deps Deps) chi.Router {
 	// hold a task of it (vendorwork.NewGrant).
 	authMW := auth.Middleware(deps.JWTSecret, userExists, tenantActive, auth.NewPATResolver(deps.Queries), oauthserver.NewResolver(deps.Queries),
 		auth.WithVendorWork(vendorwork.NewGrant(deps.Queries)), auth.WithSessionRecheck(deps.SessionRecheck))
-	// An organization from before the Store Terms step gets in, by the app,
-	// /api/v1 or /mcp, only once an owner or admin accepted them; on a shared
-	// server, also only once it ticked the hosted papers.
-	storeTerms := storeterms.New(deps.Queries, deps.DB.(*pgxpool.Pool), deps.StoreTerms)
+	// An organization gets in, by the app, /api/v1 or /mcp, only once an
+	// owner or admin accepted the Store Terms; on a shared server, also only
+	// once it ticked the hosted papers. This also keeps an organization that
+	// has not accepted from saving a key for a pre-installed integration or
+	// installing from the Store.
+	storeTerms := storeterms.New(deps.Queries, deps.DB.(*pgxpool.Pool), deps.StoreTermsHold)
 	if deps.AppStore != nil {
 		storeTerms.SetPapers(deps.AppStore)
 	}
+	storeURL := deps.AppStore.URL()
+	if storeURL == "" {
+		storeURL = config.DefaultAppStoreURL
+	}
+	storeTerms.SetTermsURL(storeterms.TermsURL(storeURL))
+	authHandler.SetStoreTermsPaper(storeTerms.Paper)
 
 	// The user help and the API guides — public. A signed-in caller gets the
 	// pages for their role; an anonymous one (anyone, and every visitor on the
@@ -721,6 +741,7 @@ func NewRouter(deps Deps) chi.Router {
 		mcppkg.InsightDeps{AnalysisEnqueuer: deps.Enqueuer, Invites: inviteSvc})
 	mcppkg.WireTracker(mcpBackend, trackerSvc)
 	mcppkg.WireOperators(mcpBackend, deps.PlatformAdminEmails)
+	mcppkg.WireTrialCredit(mcpBackend, deps.TrialCredit)
 	// The LLM call log tools search the same log /debug/llm reads.
 	llmLog := llmLogOf(deps)
 	mcppkg.WireLLMLog(mcpBackend, llmLog)
@@ -828,6 +849,9 @@ func NewRouter(deps Deps) chi.Router {
 			r.Use(auth.RequireRole("owner", "admin"))
 			// The Members tab's Vendors list: the client's own vendor orgs.
 			r.Get("/api/vendor-orgs", authHandler.HandleListVendorOrgs)
+			// The Team list's join requests: list, and dismiss one.
+			r.Get("/api/join-requests", joinRequests.HandleList)
+			r.Delete("/api/join-requests/{requestID}", joinRequests.HandleDismiss)
 			// The Members tab's list: paged, searched and filtered; the
 			// filters offer only values with a hit.
 			r.Get("/api/members/page", authHandler.HandleListMembersPage)
@@ -947,15 +971,17 @@ func NewRouter(deps Deps) chi.Router {
 		// AI provider connections. Managers see connection status;
 		// connecting/disconnecting (which handles API keys) is owner/admin-only.
 		// Keys are verified live, then stored encrypted — never returned to JS.
+		aiSetup := aisetup.NewService(deps.Queries, deps.DB.(*pgxpool.Pool), catalog, deps.TrialCredit)
 		var aiHandler *ai.Handler
 		if enc, err := secrets.NewEncryptor(deps.AISecretsKey); err != nil {
 			logging.Error(context.Background(), err, "AI providers disabled", "ai-providers-disabled")
 		} else {
-			aiHandler = ai.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), enc, ai.NewHTTPTester(), catalog).WithStoreTerms(storeTerms).WithKeyLimits(keyLimits)
+			aiHandler = ai.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), enc, ai.NewHTTPTester(), catalog).WithKeyLimits(keyLimits).
+				WithEngineKeyAdded(aiSetup.KeyAdded)
 			if extSvc != nil {
 				aiHandler.WithExtensions(extSvc)
-				// Extensions: listing is manager-level like vendors; installing
-				// and removing one is owner/admin.
+				// Extensions: listing is manager-level like vendors; installing,
+				// renaming and removing one is owner/admin.
 				// The icon is for every member: it shows wherever the provider does.
 				extHandler := extension.NewHandler(extSvc).WithStoreURL(deps.AppStore.URL())
 				r.Route("/api/ai/extensions", func(r chi.Router) {
@@ -963,6 +989,8 @@ func NewRouter(deps Deps) chi.Router {
 					r.With(auth.RequireManager()).Get("/", extHandler.HandleList)
 					r.With(auth.RequireManager()).Get("/preinstalled", extHandler.HandleListPreinstalled)
 					r.With(auth.RequireRole("owner", "admin")).Post("/", extHandler.HandleUpload)
+					r.With(auth.RequireRole("owner", "admin")).Post("/inspect", extHandler.HandleInspect)
+					r.With(auth.RequireRole("owner", "admin")).Patch("/{extID}", extHandler.HandleUpdateDetails)
 					r.With(auth.RequireRole("owner", "admin")).Delete("/{extID}", extHandler.HandleDelete)
 					// Which trust levels may be installed: read like the
 					// list, changed by the people who install.
@@ -972,7 +1000,7 @@ func NewRouter(deps Deps) chi.Router {
 				// The store tab: browsing is for managers, like the
 				// extension list; installing is owner/admin, like an upload.
 				if deps.AppStore != nil {
-					storeHandler := appstore.NewStoreHandler(deps.AppStore, extSvc).WithStoreTerms(storeTerms)
+					storeHandler := appstore.NewStoreHandler(deps.AppStore, extSvc)
 					r.Route("/api/app-store", func(r chi.Router) {
 						r.With(auth.RequireManager()).Get("/catalog", storeHandler.HandleCatalog)
 						r.With(auth.RequireRole("owner", "admin")).Post("/apps/{appID}/install", storeHandler.HandleInstall)
@@ -1153,7 +1181,8 @@ func NewRouter(deps Deps) chi.Router {
 		segmentHandler := segment.NewHandler(deps.Queries)
 		pipelineSvc := pipeline.NewService(deps.Queries, pipeline.NewPgxTxRunner(deps.DB.(*pgxpool.Pool)), deps.Storage).
 			SetTMSearch(deps.tmFinder(), deps.tmWaiter()).
-			SetQAFindings(qa.NewService(deps.Queries))
+			SetQAFindings(qa.NewService(deps.Queries)).
+			SetFeatureUse(deps.FeatureUse)
 		// The runs a request does itself (Apply MT, Re-run AI step) count
 		// against the plan's allowance of words a day like the worker's.
 		if deps.AppStore != nil {
@@ -1173,7 +1202,7 @@ func NewRouter(deps Deps) chi.Router {
 		if aiEngines == nil && extSvc != nil {
 			aiEngines = extSvc
 		}
-		if _, err := pipelineSvc.ConfigureAI(deps.AISecretsKey, aiEngines, catalog, keyLimits); err != nil {
+		if _, err := pipelineSvc.ConfigureAI(deps.AISecretsKey, aiEngines, catalog, keyLimits, deps.TrialCredit); err != nil {
 			logging.Error(context.Background(), err, "AI-as-MT disabled", "ai-as-mt-disabled")
 		}
 		if extSvc != nil {
@@ -1198,6 +1227,17 @@ func NewRouter(deps Deps) chi.Router {
 		fileHandler.SetPlanLimits(planLimits)
 		// Publishing a draft turns its uploads into jobs.
 		projectHandler.SetFileMaterializer(fileHandler)
+		// Background batches of files: the assistant's uploads and the files of
+		// a MadCap Flare project. Without a long-task queue (tests) a batch runs
+		// before its request returns.
+		var attachQueue attachbatch.TaskEnqueuer
+		if q, ok := deps.Enqueuer.(attachbatch.TaskEnqueuer); ok {
+			attachQueue = q
+		}
+		attachBatches := attachbatch.New(deps.DB.(*pgxpool.Pool), fileHandler, deps.Storage, attachQueue)
+		flareSvc := flarepkg.New(deps.DB.(*pgxpool.Pool), deps.Storage, attachBatches, pipelineSvc)
+		flareSvc.SetPlanLimits(planLimits)
+		flareHandler := flarepkg.NewHandler(flareSvc)
 
 		// Content connectors: a connection holds an access token, so creating,
 		// editing and removing one is owner/admin; managers read connections,
@@ -1322,6 +1362,16 @@ func NewRouter(deps Deps) chi.Router {
 						// Owner/admin, plus any manager while the project is a draft —
 						// the handler checks the project.
 						r.Delete("/{fileID}", fileHandler.HandleDelete)
+					})
+					// A MadCap Flare project as one zip: upload, import its files,
+					// download it translated per language. Manager, as this group;
+					// the download is a read, so it stays open on an archived project.
+					r.Route("/{projectID}/flare-packages", func(r chi.Router) {
+						r.Get("/", flareHandler.HandleList)
+						r.Post("/", flareHandler.HandleUpload)
+						r.Post("/{packageID}/import", flareHandler.HandleImport)
+						r.Post("/{packageID}/retry", flareHandler.HandleRetry)
+						r.Get("/{packageID}/download", flareHandler.HandleDownload)
 					})
 				})
 			})
@@ -1582,6 +1632,9 @@ func NewRouter(deps Deps) chi.Router {
 				// GetTranslationInFileTenant — the role gate is the *additional* defense.
 				r.With(auth.RequireManager()).Post("/{translationID}/lock", translationHandler.HandleLock)
 				r.Post("/{translationID}/unlock", translationHandler.HandleUnlock)
+				// Unconfirm has the confirm's gate: everyone with access to the
+				// file's job.
+				r.Post("/{translationID}/unconfirm", translationHandler.HandleUnconfirm)
 				// Clear a segment's translation is an editor action — allowed for
 				// everyone with access to the file (managers + assigned linguists).
 				// File-level access is already
@@ -1671,14 +1724,9 @@ func NewRouter(deps Deps) chi.Router {
 
 		// Jobs: jobHandler is built above, before the file routes that use it.
 		// The MCP project and file tools run the same services as these routes.
-		// Without a long-task queue (tests) a batch runs before the tool returns.
-		var attachQueue attachbatch.TaskEnqueuer
-		if q, ok := deps.Enqueuer.(attachbatch.TaskEnqueuer); ok {
-			attachQueue = q
-		}
 		mcppkg.WireProjectOps(mcpBackend, mcppkg.ProjectOpsServices{
 			Projects: projectHandler, Files: fileHandler, Jobs: jobHandler, Exports: pipelineSvc,
-			AttachBatches: attachbatch.New(deps.DB.(*pgxpool.Pool), fileHandler, deps.Storage, attachQueue),
+			AttachBatches: attachBatches,
 		})
 		// Tasks — jobs assigned on each job's current step, plus the step names
 		// for the page's Step filter. Open to every authenticated role (this is
@@ -1932,6 +1980,7 @@ func NewRouter(deps Deps) chi.Router {
 				// handler saves a linguist's term as pending.
 				r.Get("/term-bases", termHandler.HandleListJobTermBases)
 				r.Post("/terms", termHandler.HandleQuickAddJobTerm)
+				r.Post("/terms/inserted", termHandler.HandleTermInserted)
 				// Segment holds: who has a segment open in the editor. Any member
 				// the group admits; taking one also needs an editable task.
 				r.Get("/holds", holdHandler.HandleList)
@@ -1967,6 +2016,8 @@ func NewRouter(deps Deps) chi.Router {
 				// Confirm has the single confirm's gate: any member with job access.
 				r.Post("/translations/confirm", translationHandler.HandleConfirmSegments)
 				r.Post("/translations/confirm-all", translationHandler.HandleConfirmAll)
+				// Unconfirm: the confirm's gate.
+				r.Post("/translations/unconfirm", translationHandler.HandleUnconfirmSegments)
 				r.Get("/export", jobHandler.HandleExport)
 				// The editor's document preview: the export's gate.
 				r.Get("/preview", jobHandler.HandlePreview)
@@ -2103,12 +2154,16 @@ func NewRouter(deps Deps) chi.Router {
 		if deps.AppStore != nil {
 			getStartedStore = deps.AppStore
 		}
-		getStartedHandler := getstarted.NewHandler(deps.Queries, getStartedStore, deps.TrialCredit, authHandler.IsInstanceAdmin)
+		getStartedHandler := getstarted.NewHandler(deps.Queries, getStartedStore, deps.TrialCredit, authHandler.IsInstanceAdmin).
+			WithFirstProject(aiSetup, deps.DB.(*pgxpool.Pool))
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireManager())
 			r.Get("/api/get-started", getStartedHandler.HandleGet)
 			r.Post("/api/get-started/mcp-skip", getStartedHandler.HandleSkipMCP)
 			r.Put("/api/get-started/hidden", getStartedHandler.HandleHidden)
+			// A project manager too: it prepares one fixed setup from the key
+			// or credit an owner or admin gave the organization.
+			r.Post("/api/get-started/first-project", getStartedHandler.HandleFirstProject)
 			r.With(auth.RequireRole("owner", "admin")).Post("/api/get-started/skip", getStartedHandler.HandleSkip)
 		})
 

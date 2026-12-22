@@ -13,6 +13,8 @@ import { slugifyHeading } from '@/lib/markdown-headings'
  * `#members` scrolls to it. Renders a `<section>` whose `h2` names it, so a
  * test finds it by heading.
  *
+ * With no `description` and no children the section is its header alone.
+ *
  * `flush` drops the body's padding, so a table runs from wall to wall right
  * under the header or the toolbar; the body then pads its own non-table parts.
  *
@@ -102,6 +104,7 @@ export function SettingsCard({
           {toolbar}
         </div>
       )}
+      {(children != null || description != null) && (
       <div className={cn(
         !flush && 'px-3 pb-3',
         !flush && toolbar != null && 'pt-3',
@@ -113,6 +116,7 @@ export function SettingsCard({
         )}
         {children}
       </div>
+      )}
     </section>
   )
 }

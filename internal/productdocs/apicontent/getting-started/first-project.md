@@ -3,7 +3,7 @@ title: "Your first project"
 summary: "Create a project, upload a file, wait for its jobs, download the translation, and archive the project."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-12
+updated_at: 2026-12-22
 sources:
   - internal/publicapi/**
 related: [getting-started/authentication, reference/pagination]
@@ -23,7 +23,7 @@ A project needs a workflow. Take a `workflow_id` from `GET /api/v1/workflows`, o
 
 The response holds the new project under `data`. Keep its `id`.
 
-How files are read is set per file format by a [filter profile](/api-docs/guides/filter-profiles). To pick one, add `filter_profile_ids` to the create, for example `"filter_profile_ids": {"xlsx": 412}`. A format left out takes the template's profile; without a template, the organization's default, else its Default. `null` picks the Default.
+How files are read is set per file format by a [filter profile](/api-docs/guides/filter-profiles): the template's, or without a template the organization's default. A format neither names uses its Default. To read one file with another profile, send `filter_profile_id` with its upload.
 
 The customer and the domain are labels. Find the value ids with `GET /api/v1/labels` (the built-in labels have `key` `customer` and `domain`), then set them:
 
@@ -61,6 +61,8 @@ curl {app_url}/api/v1/projects/42/files \
 
 Left out, an Excel profile with column rules lays the workbook out. To read one file with another profile, add a `filter_profile_id` field; it must be a profile of the file's format, else the answer is `400`.
 
+A MadCap Flare file with tracked changes is refused with `400` and a message that says so. Accept or reject the changes in Flare first, or add `tracked_changes=accept`: the file is then read as if every change were accepted, with deleted text left out and no change marks in the translated file. Any other value is `400`.
+
 A layout the workbook cannot satisfy is a `400` whose message says what to fix, for example `The workbook has no sheet named "Products".`, `Sheet "Notes" is hidden. Show it in Excel to translate it.` or `The chosen sheets and columns hold no text to translate.` The same `400` answers an `xlsx_layout` sent with a file that is not an `.xlsx`, or with a layout that reads a language column of a workbook with language codes in row 1 (the whole first sheet, or a column headed with a code): that workbook is read by its codes.
 
 A generic `.xml` file can carry a character limit. Add an `xml_limit` field as JSON text naming the attribute or tag that holds the most characters a translation may have:
@@ -90,7 +92,7 @@ curl -o catalog.de.docx {app_url}/api/v1/jobs/7/export \
   -H "Authorization: Bearer $OPENLOC_KEY"
 ```
 
-The export returns the file in its original format, with the translations filled in. Four other formats are one query parameter away: `?format=xliff` returns a bilingual XLIFF 1.2 file, `?format=sdlxliff` returns a bilingual SDLXLIFF to translate in Trados Studio (a file uploaded as SDLXLIFF comes back as that file), and `?format=review_docx` returns a Word table (segment number, source, target, an empty comment column, match, status) for a reviewer without a translation tool. `?format=review_xlsx` returns the same review file as an Excel workbook, with a column of the segment's comments so far; a segment longer than 32,767 characters (an Excel cell) answers 400, so use `review_docx` for that file. Add `include_locked=false` to leave locked segments out of either review file.
+The export returns the file in its original format, with the translations filled in. Four other formats are one query parameter away: `?format=xliff` returns a bilingual XLIFF 1.2 file, `?format=sdlxliff` returns a bilingual SDLXLIFF to translate in Trados Studio (a file uploaded as SDLXLIFF comes back as that file), and `?format=review_docx` returns a Word table (segment number, source, target, an empty comment column, match, status) for a reviewer without a translation tool. `?format=review_xlsx` returns the same review file as an Excel workbook, with a read-only column of the segment's existing comments; a segment longer than 32,767 characters (an Excel cell) answers 400, so use `review_docx` for that file. Add `include_locked=false` to leave locked segments out of either review file.
 
 ## 5. Archive the project
 

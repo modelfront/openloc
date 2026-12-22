@@ -445,7 +445,7 @@ func TestIntegrationExtensionReplaceInPlace(t *testing.T) {
 }
 
 // The icon is served to every member of the owning tenant, revalidated by
-// ETag, cleared by a replacement zip without one, and hidden from other
+// ETag, kept by a replacement zip without one, and hidden from other
 // tenants and after delete.
 func TestIntegrationExtensionIcon(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
@@ -486,14 +486,15 @@ func TestIntegrationExtensionIcon(t *testing.T) {
 	rec = testutil.DoRequestWithRole(t, router, "GET", iconURL, nil, otherOwner.ID, other.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusNotFound)
 
-	// A replacement without an icon clears it.
+	// A replacement without an icon keeps the saved one.
 	rec = testutil.DoFileUploadWithRole(t, router, "/api/ai/extensions", "mockqe.zip", string(exttest.Zip(t, nil)), owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusCreated)
 	rec = testutil.DoRequestWithRole(t, router, "GET", iconURL, nil, owner.ID, tenant.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusNotFound)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	if !bytes.Equal(rec.Body.Bytes(), icon) {
+		t.Error("the replacement without an icon dropped the saved one")
+	}
 
-	rec = testutil.DoFileUploadWithRole(t, router, "/api/ai/extensions", "mockqe.zip", string(exttest.ZipWithIcon(t, icon)), owner.ID, tenant.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusCreated)
 	rec = testutil.DoRequestWithRole(t, router, "DELETE", "/api/ai/extensions/mockqe", nil, owner.ID, tenant.ID, "owner")
 	testutil.AssertStatus(t, rec, http.StatusNoContent)
 	rec = testutil.DoRequestWithRole(t, router, "GET", iconURL, nil, owner.ID, tenant.ID, "owner")

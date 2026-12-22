@@ -3,7 +3,7 @@ title: "AI assistant"
 summary: "Ask the built-in assistant about your projects, get charts, and let it act for you in write mode."
 order: 120
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-16
+updated_at: 2026-12-21
 sources:
   - web/src/components/layout/AssistantKeyBanner.tsx
   - web/src/pages/vendor-org/VendorIntegrationsPage.tsx
@@ -57,6 +57,8 @@ An empty conversation offers one example question; click it to send it. A lingui
 2. Each file shows as a chip above the message box. Click the **✕** next to one to remove it.
 3. Say what to do with them, for example "Import this into the Marketing memory" or "Add these documents to the Helix project". You can also send the files without typing anything.
 
+A MadCap Flare file with tracked changes is left out of a project until you agree that every change is read as accepted; the assistant asks, then adds that file on its own. See [MadCap Flare files with tracked changes](/docs/guides/projects-and-files#madcap-flare-files-with-tracked-changes).
+
 When you send several documents for a project, the assistant adds them in the background, one at a time, so you can keep working. Ask the assistant how far it got: it tells you which files were added, and which ones it could not add and why.
 
 Owners, admins and project managers can import a TMX, XLIFF, Excel (.xlsx) or CSV file into a translation memory, import a CSV, TBX or Excel (.xlsx) file into a term base, or add a document to a project, just like an upload on the project page. An attached file is kept for 24 hours.
@@ -81,11 +83,11 @@ While the assistant has no key and no trial AI credit to run on, a bar at the to
 
 ## Use the trial AI credit
 
-On a server OpenLoc hosts and shares, an organization in its 14-day trial can run the assistant with no key of its own. An owner or admin turns the credit on with **Turn on** on the **Start** page, or with the **Trial AI credit** switch on any provider's Assistant page under **Integrations**. That block shows **US$x of US$y left**; the limit is set for your organization (US$10 by default). Switch it off there at any time.
+On a server OpenLoc hosts and shares, an organization in its 14-day trial can run the assistant and AI translation with no key of its own. The credit is two budgets, one for the assistant and one for AI translation. Each has its own limit, set for your organization (US$10 each by default), and each is turned on and used up on its own. An owner or admin turns the assistant's budget on with **Accept free credit** on the **Start** page (under **$10 free credit** beside the assistant's key in **Set up AI**), or with the **Trial AI credit** switch on any provider's Assistant page under **Integrations**. That block shows **US$x of US$y left** for the assistant. Switch it off there at any time. The translation budget is turned on with **Accept free credit** under the **$10 free credit** beside the translation key in **Set up AI**; turning on the assistant's budget does not turn it on.
 
 - While the credit is offered and off and there is no assistant key, the chat says "Turn on the US$10 trial AI credit, or add your own key." (with your organization's limit), and an owner or admin gets a **Set up the assistant** button to **Integrations** → **Claude · Assistant**. Everyone else is told to ask an owner or admin to turn on the trial AI credit or add a key.
-- The assistant runs on one Claude model at Amazon Web Services, in your server's region, listed in the model picker as **Claude · trial AI credit**. What the assistant reads goes to that model.
-- The credit is for the assistant only. Chart suggestions do not use it.
+- The assistant runs on one Claude model at Amazon Web Services (in the European Union for a server there, in the United States for a server there), listed in the model picker as **Claude · trial AI credit**. What the assistant reads goes to that model, and so do the files it translates.
+- A used-up translation budget does not stop the assistant, and the other way round. AI translation uses its budget only through the engines [Start](/docs/getting-started/get-started#your-first-project) makes, shown as **Trial AI credit** in the engine lists. When it is used up, has ended or is off, their step fails with "The trial AI credit for translation is used up." (or "has ended", "is off"). Chart suggestions do not use the credit.
 - With an assistant key of your own and the credit on, the model picker lists your key's models and **Claude · trial AI credit**. Your key's models stay the default. Each person switches in the picker, and only messages sent on **Claude · trial AI credit** use the credit; the assistant never switches to it by itself. When it is used up or the trial ends, it leaves the picker and your key keeps working.
 - Without a key, the chat says when the credit is used up or the trial ends. An owner or admin gets an **Add your own key** button to the selected provider's Assistant integration page; everyone else is told to ask an owner or admin. An answer that uses up the credit stops there. The bar at the top of every page tells an owner or admin the same: "The trial AI credit is used up." or "The trial AI credit has ended.", then "Add your own key to keep using the AI assistant."
 

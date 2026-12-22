@@ -67,6 +67,25 @@ func TestFailureSeries_StartsEachTaskTypeAtZero(t *testing.T) {
 	}
 }
 
+// A task waiting for a busy resource is neither counted nor reported, even
+// past its last attempt: it has not failed.
+func TestErrorHandler_WaitingIsNotAFailure(t *testing.T) {
+	rec := errtracktest.Install(t)
+	const task = "metrics-test:waiting"
+	before := failedForGood(t, task)
+
+	// A bare context has no retry metadata: any failure would be terminal.
+	worker.ErrorHandler(nil).HandleError(context.Background(), asynq.NewTask(task, []byte(`{"tenant_id":1}`)),
+		fmt.Errorf("every slot is taken: %w", worker.ErrWaiting))
+
+	if got := failedForGood(t, task) - before; got != 0 {
+		t.Errorf("a waiting task counted %v, want 0", got)
+	}
+	if rec.Len() != 0 {
+		t.Errorf("notices = %d, want 0", rec.Len())
+	}
+}
+
 // A task that fails for good through our own fault counts in
 // openloc_tasks_failed_total by task type, the number the dead-task alert
 // reads; one the user fixes does not, as it sends no notice either.

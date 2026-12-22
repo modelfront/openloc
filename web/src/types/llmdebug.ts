@@ -68,10 +68,10 @@ export interface Entry {
   user?: string;
   /**
    * Host is the pod that WROTE this entry (persisted feed only; empty for the
-   * dev in-memory ring). With replicas=2 an upload's MT task and AI-step task
-   * can be handled by different pods, so when one half of a job is missing the
-   * first question is "which pod persisted the half that survived" — and
-   * without this the feed cannot answer it.
+   * dev in-memory ring). With several replicas an upload's MT task and AI-step
+   * task can be handled by different pods, so when one half of a job is
+   * missing the first question is "which pod persisted the half that
+   * survived" — and without this the feed cannot answer it.
    */
   host?: string;
   /**

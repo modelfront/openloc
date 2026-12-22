@@ -461,6 +461,45 @@ func mcpReadTools(t *testing.T, f *fixture) {
 		}
 	})
 
+	t.Run("search_tm search_in", func(t *testing.T) {
+		tm := testutil.SeedTM(t, f.q, f.tenantA.ID, "Search In TM")
+		testutil.SeedTMEntry(t, f.q, tm.ID, "en", "de", "The gift shop", "Der Laden")
+		testutil.SeedTMEntry(t, f.q, tm.ID, "en", "de", "Poison", "Das Gift")
+		testutil.SeedTMAssignment(t, f.q, f.projectA.SettingsProfileID, tm.ID, "read", 10)
+		for _, c := range []struct {
+			args map[string]any
+			want []string
+		}{
+			{map[string]any{}, []string{"Poison", "The gift shop"}},
+			{map[string]any{"search_in": "both"}, []string{"Poison", "The gift shop"}},
+			{map[string]any{"search_in": "source"}, []string{"The gift shop"}},
+			{map[string]any{"search_in": "target"}, []string{"Poison"}},
+		} {
+			c.args["project_id"], c.args["query"], c.args["target_language"] = f.projectA.ID, "gift", "de"
+			var out struct {
+				Matches []struct {
+					SourceText string `json:"source_text"`
+				} `json:"matches"`
+			}
+			if isErr, text := callTool(t, s, "openloc_search_tm", c.args, &out); isErr {
+				t.Fatalf("search_in %v: unexpected tool error: %s", c.args["search_in"], text)
+			}
+			var got []string
+			for _, m := range out.Matches {
+				got = append(got, m.SourceText)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("search_in %v = %q, want %q", c.args["search_in"], got, c.want)
+			}
+		}
+		isErr, text := callTool(t, s, "openloc_search_tm", map[string]any{
+			"project_id": f.projectA.ID, "query": "gift", "target_language": "de", "search_in": "everywhere",
+		}, nil)
+		if !isErr || !strings.Contains(text, "search_in must be") {
+			t.Errorf("unknown search_in: isErr=%v, text %q; want the error that names the values", isErr, text)
+		}
+	})
+
 	t.Run("lookup_term", func(t *testing.T) {
 		ctx := context.Background()
 		base := testutil.SeedTermBase(t, f.q, f.tenantA.ID, "Greetings", "en", "de")

@@ -20,6 +20,7 @@ import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { errorText } from '@/lib/error-text'
+import { NEW_PASSWORD_HINT, newPasswordProblem } from '@/lib/new-account-schema'
 
 // Accepting an invite: the token is validated server-side on load. Someone
 // already signed in with the invited address joins at once, with no second
@@ -87,6 +88,11 @@ export default function AcceptInvite() {
 
   const handleAccept = async (e: React.FormEvent) => {
     e.preventDefault()
+    const problem = newPasswordProblem(password)
+    if (problem) {
+      setFormError(problem)
+      return
+    }
     if (password !== confirm) {
       setFormError('Passwords do not match')
       return
@@ -192,10 +198,11 @@ export default function AcceptInvite() {
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Password (min 8 characters)"
+                    placeholder="Password"
                     autoComplete="new-password"
                     aria-label="Password"
                   />
+                  <p className="text-xs text-gray-500 dark:text-gray-400">{NEW_PASSWORD_HINT}</p>
                   <Input
                     type="password"
                     value={confirm}

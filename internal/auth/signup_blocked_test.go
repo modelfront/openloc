@@ -97,7 +97,7 @@ func TestSignupDomainCheckFails(t *testing.T) {
 		t.Errorf("signup_blocked = %v after a failed check", got)
 	}
 
-	if code, body := do(t, r, "POST", "/api/auth/orgs", token, map[string]any{}); code != http.StatusInternalServerError {
+	if code, body := do(t, r, "POST", "/api/auth/orgs", token, map[string]any{"accept_store_terms": true}); code != http.StatusInternalServerError {
 		t.Fatalf("create org: expected 500, got %d (%v)", code, body)
 	}
 	var orgsOfDomain, memberships int

@@ -3,7 +3,7 @@ title: "How a translation flows"
 summary: "From upload to delivery: segments, jobs, pre-translation, editing, review and export."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-12
+updated_at: 2026-12-21
 sources:
   - internal/pipeline/**
   - internal/job/**
@@ -40,7 +40,9 @@ On upload, OpenLoc extracts only the translatable text: a Word document's paragr
 
 Each string also keeps what the file says about it, such as its key, the developer's notes and the comments in a Word, Excel or PowerPoint file; the editor shows them in the **Context** section of the **Resources** sidebar, and a row that has a note carries a note chip. [Supported file formats](/docs/reference/file-formats#context-from-the-file) lists what each format gives.
 
-For HTML, Excel, JSON, PO/POT, plain text, generic XML and SVG, a [file configuration](/docs/guides/filter-profiles) sets what counts as translatable. For JSON, PO/POT, plain text, Excel, Markdown, MDX and SVG it can also list tag patterns: text that matches, such as `{{ name }}`, becomes a tag chip, stays out of word counts and TM lookups, and the export writes the source's text back in its place.
+For HTML, Excel, JSON, PO/POT, plain text, generic XML, SVG, MadCap Flare and InDesign, a [file configuration](/docs/guides/filter-profiles) sets what counts as translatable. For InDesign it can leave out text placed only on parent pages, which stays in the source language in the translated file. For JSON, PO/POT, plain text, Excel, Markdown, MDX, SVG and Regex text it can also list tag patterns: text that matches, such as `{{ name }}`, becomes a tag chip, stays out of word counts and TM lookups, and the export writes the source's text back in its place.
+
+A UTF-8 text file in a format OpenLoc has no reader for can be read by a **Regex text** file configuration: its patterns, which have named groups `source`, `target` and `key`, pick out the text to translate, and a file reaches the configuration through its extra file endings. See [Regex text](/docs/guides/filter-profiles#regex-text).
 
 A bilingual file (SDLXLIFF, XLIFF 1.2 or 2.x, memoQ or Phrase XLIFF) also brings its targets, and a re-imported XLIFF does too. Each target keeps what the file says about it (in a re-import, the confirmation and lock only when an owner, admin or project manager imports): confirmed targets arrive **Approved**, the rest as **Pretranslated** (as **Draft** after a re-import); the **Match** chip shows the file's TM percentage or MT origin, and for an SDLXLIFF target a translator changed after such a fill, that fill's match marked as edited; a locked target arrives locked. A confirmation that comes from a file never goes to the translation memory, as no one confirmed it in OpenLoc. A target can arrive locked but unconfirmed, such as a Trados pre-translated match. It is read-only, and the AI step and **Approve all** skip it until someone unlocks it.
 
@@ -114,7 +116,7 @@ While the check works on a step, the task is locked and opens as soon as it fini
 
 A linguist opens the task and sees every segment with one of five statuses: **Untranslated**, **Pretranslated**, **Draft** (a person typed but has not confirmed), **Auto-approved** and **Approved** (confirmed by a person).
 
-Typing saves the segment as a **Draft** right away. **Ctrl+Enter** (Cmd+Enter on a Mac) confirms it as **Approved**. Editing an **Approved** or **Auto-approved** segment moves it back to **Draft**, because the text no longer matches what was approved.
+Typing saves the segment as a **Draft** right away. **Ctrl+Enter** (Cmd+Enter on a Mac) confirms it as **Approved**. Editing an **Approved** or **Auto-approved** segment moves it back to **Draft**, because the text no longer matches what was approved. **Unconfirm** takes a confirmation back and changes nothing else ([how](/docs/guides/cat-editor#confirm-a-segment)).
 
 A TM match or MT suggestion inserted from the **Resources** panel is saved as a **Draft** and keeps its origin in **Match**, as after pre-translation, and an exact TM match is then approved; see [Origins and other marks](/docs/reference/segment-statuses#origins-and-other-marks).
 

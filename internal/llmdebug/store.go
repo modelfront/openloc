@@ -4,11 +4,12 @@ package llmdebug
 // Ring holds in memory, written to object storage as NDJSON so a bad
 // translation can be investigated after the fact.
 //
-// Why object storage and not a file or memory: prod runs replicas=2 with the
-// asynq worker in-process, so provider calls originate in both pods, and app
-// pods have no volume — a local file would be two partial logs, both discarded
-// on every deploy. Both pods share one bucket (one object-store Service, one PVC), so
-// the bucket is the only place that is both shared and durable.
+// Why object storage and not a file or memory: prod runs several replicas
+// with the asynq worker in-process, so provider calls originate in every pod,
+// and app pods have no volume — a local file would be partial logs per pod,
+// all discarded on every deploy. All pods share one bucket (one object-store
+// Service, one PVC), so the bucket is the only place that is both shared and
+// durable.
 //
 // Three properties that matter more than they look:
 //
@@ -18,11 +19,11 @@ package llmdebug
 //     fail one.
 //   - **One object per org per flush batch**, never a growing one. S3 has no
 //     append, so a growing object would mean read-modify-rewrite on every
-//     flush and a lost-update race between the two pods. Small immutable
-//     objects need no coordination.
+//     flush and a lost-update race between pods. Small immutable objects need
+//     no coordination.
 //   - **The key carries the pod.** A shared bucket means a shared key namespace
 //     and PutObject replaces whole objects, so without a per-pod component the
-//     two replicas would overwrite each other.
+//     replicas would overwrite each other.
 //
 // Keys are laid out per organization (keys.go) and retention keeps each org's
 // last calls (prune.go). Store only writes; Reader reads the objects back.

@@ -175,3 +175,13 @@ func (h *Handler) HandleQuickAddJobTerm(w http.ResponseWriter, r *http.Request) 
 func (h *Handler) projectDomain(ctx context.Context, projectID int64) (string, error) {
 	return label.ProjectDomain(ctx, h.queries, auth.TenantIDFromContext(ctx), projectID)
 }
+
+// HandleTermInserted — POST /api/jobs/{jobID}/terms/inserted. The editor
+// calls it when a person inserts a term in a segment (the Resources panel,
+// the type-ahead or F8): it changes nothing, and the call itself is the use
+// of terms the organization's feature use counts. The editor's term lookups
+// are reads it makes on its own, so they count nothing. Any member the job
+// group admits.
+func (h *Handler) HandleTermInserted(w http.ResponseWriter, _ *http.Request) {
+	httputil.NoContent(w)
+}

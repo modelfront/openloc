@@ -3,9 +3,10 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import type { Invite, MemberFilters, MemberPageItem, MembersPage, UserProfile } from '@/api'
+import type { Invite, JoinRequest, MemberFilters, MemberPageItem, MembersPage, UserProfile } from '@/api'
 import { Where } from '@/test/router'
 import { TeamCard } from './TeamPage'
+import { queryKeys } from '@/lib/query-keys'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/components/ui/combobox', async () => (await import('@/test/combobox-mock')).comboboxSelectMock)
@@ -21,6 +22,8 @@ const api = vi.hoisted(() => ({
   listAcceptedInvites: vi.fn(),
   listLinguistsWithoutPairs: vi.fn(),
   listLanguages: vi.fn(),
+  listJoinRequests: vi.fn(),
+  dismissJoinRequest: vi.fn(),
 }))
 vi.mock('@/api', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }))
 
@@ -38,8 +41,10 @@ function pendingInvite(id: number, email: string): Invite {
 const first = pendingInvite(11, 'first@example.com')
 const second = pendingInvite(12, 'second@example.com')
 
+let qc: QueryClient
+
 function renderPage(url = '/org/people/team') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[url]}>
@@ -77,6 +82,7 @@ beforeEach(() => {
   api.listAcceptedInvites.mockResolvedValue({ data: [], cursor: 0, has_more: false, total: 0 })
   api.listLinguistsWithoutPairs.mockResolvedValue({ total: 0, members: [] })
   api.listLanguages.mockResolvedValue([])
+  api.listJoinRequests.mockResolvedValue({ data: [], cursor: 0, has_more: false, total: 0 })
 })
 
 /** The values of a role picker (a native select under the combobox mock). */
@@ -349,6 +355,112 @@ describe('TeamCard invite form', () => {
   })
 })
 
+const asked: JoinRequest = { id: 31, user_id: 41, email: 'new@example.com', name: 'Nora New', requested_at: '2026-12-20T10:00:00Z' }
+const other: JoinRequest = { id: 32, user_id: 42, email: 'other@example.com', name: 'other@example.com', requested_at: '2026-12-19T10:00:00Z' }
+
+describe('TeamCard join requests', () => {
+  beforeEach(() => {
+    api.listJoinRequests.mockImplementation(async (q: string, _cursor: number, limit: number) => {
+      const rows = [asked, other].filter(r => !q || r.email.includes(q) || r.name.toLowerCase().includes(q.toLowerCase()))
+      return { data: rows.slice(0, limit), cursor: rows.length, has_more: false, total: rows.length }
+    })
+  })
+
+  it('offers Join requests in the Show filter with how many are open', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByTestId('filter-status'))
+    const option = await screen.findByRole('button', { name: /Join requests/ })
+    await waitFor(() => expect(within(option).getByTestId('join-requests-count')).toHaveTextContent('2'))
+  })
+
+  it('says next to the team count that requests wait, and opens them', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    const hint = await screen.findByTestId('join-requests-hint')
+    expect(hint).toHaveTextContent(/^2 join requests$/)
+    await user.click(hint)
+    expect(screen.getByTestId('where')).toHaveTextContent('status=requests')
+    expect(await screen.findByTestId(`join-request-row-${asked.id}`)).toBeInTheDocument()
+  })
+
+  it('lists who asked in place of the members, searched by email or name', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByTestId('filter-status'))
+    await user.click(await screen.findByRole('button', { name: /^Join requests/ }))
+    expect(screen.getByTestId('where')).toHaveTextContent('status=requests')
+    const row = await screen.findByTestId(`join-request-row-${asked.id}`)
+    expect(row).toHaveTextContent('new@example.com')
+    expect(row).toHaveTextContent('Nora New')
+    // A person with no name of their own shows the address once.
+    expect(row).toHaveTextContent('new@example.com · Asked 12/20/2026')
+    expect(screen.getByTestId(`join-request-row-${other.id}`)).toHaveTextContent(/^other@example\.comAsked 12\/19\/2026$/)
+    expect(screen.queryByTestId('filter-role')).toBeNull()
+    await user.type(screen.getByTestId('member-search'), 'nora')
+    await waitFor(() => expect(screen.queryByTestId(`join-request-row-${other.id}`)).toBeNull())
+    expect(screen.getByTestId(`join-request-row-${asked.id}`)).toBeInTheDocument()
+    expect(api.listJoinRequests).toHaveBeenLastCalledWith('nora', 0, 10)
+  })
+
+  it('invites from a request with the address filled in, and lists the requests again', async () => {
+    const user = userEvent.setup()
+    api.createInvite.mockResolvedValue({ ...pendingInvite(50, asked.email) })
+    renderPage('/org/people/team?status=requests')
+    await user.click(await screen.findByTestId(`join-request-invite-${asked.id}`))
+    expect(screen.getByTestId('member-invite-email')).toHaveValue(asked.email)
+    expect(roleOptions('member-invite-role')).toEqual(['Admin', 'Project manager', 'Linguist'])
+    // No role is picked for a stranger: Add waits for one.
+    expect(screen.getByTestId('member-invite-role')).toHaveValue('')
+    expect(screen.getByTestId('member-invite-submit')).toHaveAttribute('aria-disabled', 'true')
+    await user.selectOptions(screen.getByTestId('member-invite-role'), 'linguist')
+    // Once invited, the server leaves the request out.
+    api.listJoinRequests.mockResolvedValue({ data: [other], cursor: 1, has_more: false, total: 1 })
+    await user.click(screen.getByTestId('member-invite-submit'))
+    await waitFor(() => expect(api.createInvite).toHaveBeenCalledWith(asked.email, 'linguist', undefined))
+    await waitFor(() => expect(screen.queryByTestId(`join-request-row-${asked.id}`)).toBeNull())
+    expect(screen.getByTestId(`join-request-row-${other.id}`)).toBeInTheDocument()
+  })
+
+  it('invites the person of the row, also after a search moved them up', async () => {
+    const user = userEvent.setup()
+    renderPage('/org/people/team?status=requests')
+    await screen.findByTestId(`join-request-row-${asked.id}`)
+    await user.type(screen.getByTestId('member-search'), 'other')
+    await waitFor(() => expect(screen.queryByTestId(`join-request-row-${asked.id}`)).toBeNull())
+    await user.click(screen.getByTestId(`join-request-invite-${other.id}`))
+    expect(screen.getByTestId('member-invite-email')).toHaveValue(other.email)
+  })
+
+  it('dismisses a request', async () => {
+    const user = userEvent.setup()
+    api.dismissJoinRequest.mockResolvedValue(undefined)
+    renderPage('/org/people/team?status=requests')
+    const dismiss = await screen.findByTestId(`join-request-dismiss-${asked.id}`)
+    expect(dismiss).toHaveAccessibleName(`Dismiss the request from ${asked.email}`)
+    api.listJoinRequests.mockResolvedValue({ data: [other], cursor: 1, has_more: false, total: 1 })
+    await user.click(dismiss)
+    await waitFor(() => expect(api.dismissJoinRequest).toHaveBeenCalledWith(asked.id))
+    await waitFor(() => expect(screen.queryByTestId(`join-request-row-${asked.id}`)).toBeNull())
+    expect(screen.getByTestId(`join-request-row-${other.id}`)).toBeInTheDocument()
+  })
+
+  it('says nothing next to the team count when nobody asked', async () => {
+    api.listJoinRequests.mockResolvedValue({ data: [], cursor: 0, has_more: false, total: 0 })
+    renderPage()
+    await screen.findByTestId('members-total')
+    // The count has its own query: wait for its answer before reading the header.
+    await waitFor(() => expect(qc.getQueryState(queryKeys.invites.joinRequestsCount)?.status).toBe('success'))
+    expect(screen.queryByTestId('join-requests-hint')).toBeNull()
+  })
+
+  it('says so when nobody asked', async () => {
+    api.listJoinRequests.mockResolvedValue({ data: [], cursor: 0, has_more: false, total: 0 })
+    renderPage('/org/people/team?status=requests')
+    expect(await screen.findByText('No join requests.')).toBeInTheDocument()
+  })
+})
+
 describe('TeamCard in a vendor org', () => {
   beforeEach(() => {
     api.getMe.mockResolvedValue(VENDOR_ADMIN)
@@ -372,6 +484,16 @@ describe('TeamCard in a vendor org', () => {
     const row = await screen.findByTestId('member-row-8')
     expect(within(row).getByTestId('vendor-status-on_hold')).toHaveTextContent('On hold')
     expect(within(screen.getByTestId('member-row-7')).queryByTestId('vendor-status-on_hold')).toBeNull()
+  })
+
+  it('has no join requests: a vendor org has no email domain', async () => {
+    const user = userEvent.setup()
+    renderPage('/org/people/team?status=requests')
+    expect(await screen.findByTestId('member-row-7')).toBeInTheDocument()
+    await user.click(screen.getByTestId('filter-status'))
+    await screen.findByRole('button', { name: 'Pending invites' })
+    expect(screen.queryByRole('button', { name: /Join requests/ })).toBeNull()
+    expect(api.listJoinRequests).not.toHaveBeenCalled()
   })
 
   it('invites project managers and linguists only, and offers no Owner in the Role filter', async () => {

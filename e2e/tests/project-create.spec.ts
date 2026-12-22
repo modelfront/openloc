@@ -28,6 +28,8 @@ import {
   projectLabelsViaAPI,
   setDeadline,
   standardWorkflowId,
+  stringFilterProfile,
+  dropInWizard,
 } from "./helpers";
 
 // Seed-data shape that A1/A2 depend on. Default Template pre-fills these
@@ -72,6 +74,8 @@ async function submitAndGetId(page: Page): Promise<number> {
 test.describe("Project Create Flows", () => {
   // Label values a test adds, as API paths; afterEach deletes them, best-effort.
   let labelValuePaths: string[] = [];
+  // Templates a test adds, deleted the same way.
+  let templateIds: number[] = [];
 
   test.beforeEach(async ({ page }) => {
     await login(page);
@@ -85,6 +89,8 @@ test.describe("Project Create Flows", () => {
     await deleteDraftFromURL(page);
     for (const path of labelValuePaths) await deleteViaAPI(page, path, "label value").catch(() => {});
     labelValuePaths = [];
+    for (const id of templateIds) await deleteViaAPI(page, `/api/templates/${id}`, "template").catch(() => {});
+    templateIds = [];
   });
 
   // ============================================================
@@ -244,12 +250,20 @@ test.describe("Project Create Flows", () => {
     try {
       const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('token'))}` };
 
-      // Source project with distinctive settings (fuzzy 0.65 + one TM) and a
-      // classification that must carry into the copy: its Customer and Domain
-      // labels.
+      // The copy must keep the source's settings, its Customer and Domain
+      // labels and its JSON file configuration. That one is set through a
+      // template, so the organization's default stays as the seed has it.
+      const plainJSON = await stringFilterProfile(page, 'strings.json', false);
+      const tmplResp = await page.request.post('/api/templates', {
+        headers,
+        data: { name: `E2E DupTemplate ${Date.now()}`, workflow_id: await standardWorkflowId(page), settings: { filter_profile_ids: { json_i18n: plainJSON } } },
+      });
+      expect(tmplResp.ok(), await tmplResp.text()).toBe(true);
+      const templateId: number = (await tmplResp.json()).data.id;
+      templateIds.push(templateId);
       const createResp = await page.request.post('/api/projects', {
         headers,
-        data: { name: sourceName, source_language: 'en', target_languages: ['fr', 'de'], workflow_id: await standardWorkflowId(page) },
+        data: { name: sourceName, source_language: 'en', target_languages: ['fr', 'de'], template_id: templateId, workflow_id: await standardWorkflowId(page) },
       });
       expect(createResp.ok()).toBe(true);
       sourceId = (await createResp.json()).data.id;
@@ -297,6 +311,8 @@ test.describe("Project Create Flows", () => {
       expect(copy.data.project.fuzzy_threshold).toBeCloseTo(0.65, 5);
       expect(copy.data.tm_assignments.length).toBe(1);
       expect(copy.data.tm_assignments[0].tm_id).toBe(tmId);
+      // The page has no picker for it: the server copies it from the source.
+      expect(copy.data.project.filter_profiles).toContainEqual(expect.objectContaining({ format: 'json_i18n', id: plainJSON }));
       // Ephemeral by design: "start from project" records no provenance.
       expect(copy.data.project.template_id).toBeNull();
       // Name and classification travel with the copy; status/deadline/files do not.
@@ -665,9 +681,7 @@ test.describe("Project Create Flows", () => {
       // upload lands on the draft right away.
       const [uploadResp] = await Promise.all([
         page.waitForResponse(r => /\/api\/projects\/\d+\/files$/.test(r.url()) && r.request().method() === "POST", { timeout: 10000 }),
-        page
-          .locator('[data-testid="create-file-dropzone"] input[type="file"]')
-          .setInputFiles({
+        dropInWizard(page, {
             name: "create-upload.json",
             mimeType: "application/json",
             buffer: Buffer.from('{"greeting":"Hello world"}'),

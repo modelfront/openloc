@@ -10,7 +10,6 @@ import (
 	"openloc/internal/extension"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
-	"openloc/internal/storeterms"
 	"openloc/pkg/extsdk"
 	"openloc/pkg/storeapi"
 )
@@ -19,21 +18,13 @@ import (
 // settings. The catalog is for managers and up, installing is owner/admin
 // (gated in api.go), like listing and uploading extensions.
 type StoreHandler struct {
-	svc   *Service
-	ext   *extension.Service
-	terms *storeterms.Service
+	svc *Service
+	ext *extension.Service
 }
 
 // NewStoreHandler returns a StoreHandler.
 func NewStoreHandler(svc *Service, ext *extension.Service) *StoreHandler {
 	return &StoreHandler{svc: svc, ext: ext}
-}
-
-// WithStoreTerms asks for the Store Terms at the organization's first
-// install. Returns h for chaining.
-func (h *StoreHandler) WithStoreTerms(t *storeterms.Service) *StoreHandler {
-	h.terms = t
-	return h
 }
 
 // CatalogResponse is the store tab. With no store access State says why and
@@ -106,14 +97,9 @@ func (h *StoreHandler) HandleCatalog(w http.ResponseWriter, r *http.Request) {
 // HandleInstall is POST /api/app-store/apps/{appID}/install: it installs the
 // store's current version through the same path as an upload, so the
 // signature, the trust level, the organization's policy and the developer
-// key rule apply. Installing over an installed version updates it. The
-// organization's first install needs `accept_store_terms` while the Store
-// Terms are not accepted.
+// key rule apply. Installing over an installed version updates it.
 func (h *StoreHandler) HandleInstall(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !h.acceptTerms(w, r) {
-		return
-	}
 	appID := chi.URLParam(r, "appID")
 	app, ok, err := h.svc.App(ctx, appID)
 	var nc *NotConnectedError
@@ -156,7 +142,7 @@ func (h *StoreHandler) HandleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := auth.UserIDFromContext(ctx)
-	inst, err := h.ext.Install(ctx, auth.TenantIDFromContext(ctx), &userID, zip)
+	inst, err := h.ext.InstallListed(ctx, auth.TenantIDFromContext(ctx), &userID, zip, app)
 	var invalid *extension.InvalidPackageError
 	if errors.As(err, &invalid) {
 		httputil.BadRequest(w, invalid.Msg)
@@ -171,31 +157,4 @@ func (h *StoreHandler) HandleInstall(w http.ResponseWriter, r *http.Request) {
 		logging.Label("extension_id", inst.Row.ExtID), logging.Label("extension_version", inst.Row.Version),
 		logging.Label("extension_tier", inst.Row.Tier), logging.Label("extension_source", "app_store"))
 	httputil.Created(w, extension.ResponseOf(inst))
-}
-
-// acceptTerms records the organization's yes to the Store Terms when it has
-// not accepted them yet, before the install. It returns false when it wrote
-// a refusal (storeterms.Service.CheckInstall).
-func (h *StoreHandler) acceptTerms(w http.ResponseWriter, r *http.Request) bool {
-	var body struct {
-		AcceptStoreTerms bool `json:"accept_store_terms"`
-	}
-	if r.ContentLength != 0 {
-		if err := httputil.Decode(r, &body); err != nil {
-			httputil.BadRequest(w, "the request body is not valid JSON")
-			return false
-		}
-	}
-	accept, ok := h.terms.CheckInstall(w, r, body.AcceptStoreTerms)
-	if !accept {
-		return ok
-	}
-	ctx := r.Context()
-	if err := h.terms.Accept(ctx, auth.TenantIDFromContext(ctx), auth.UserIDFromContext(ctx)); err != nil {
-		logging.Error(ctx, err, "Store Terms accept failed", "store-terms-accept-failed")
-		httputil.ServerError(w, "accept", "the Store Terms")
-		return false
-	}
-	logging.Info(ctx, "Store Terms accepted with a Store install", "store-terms-accepted")
-	return true
 }

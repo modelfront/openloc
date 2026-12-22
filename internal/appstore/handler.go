@@ -80,9 +80,16 @@ func (h *Handler) HandleReport(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleConnect starts a connection: it returns the store page to open and
-// keeps the state and the PKCE verifier in an HttpOnly cookie.
+// keeps the state, the PKCE verifier and the caller's user id in an HttpOnly
+// cookie.
 func (h *Handler) HandleConnect(w http.ResponseWriter, r *http.Request) {
-	p, err := h.svc.Start(r.Context())
+	admin, err := h.admin(r.Context())
+	if err != nil {
+		logging.Error(r.Context(), err, "load Store admin", "app-store-admin-failed")
+		httputil.ServerError(w, "load", "user")
+		return
+	}
+	p, err := h.svc.Start(r.Context(), admin.Email)
 	if errors.Is(err, ErrStoreNotUp) {
 		// Before launch this is expected; after it, the cause tells a wrong
 		// APP_STORE_URL, a blocked network or an outage apart.
@@ -101,7 +108,7 @@ func (h *Handler) HandleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: pendingCookie, Value: p.State + "." + p.Verifier, Path: CallbackPath,
+		Name: pendingCookie, Value: p.State + "." + p.Verifier + "." + strconv.FormatInt(admin.UserID, 10), Path: CallbackPath,
 		MaxAge: int(pendingLifetime.Seconds()), HttpOnly: true, Secure: httputil.SecureCookie(r, h.svc.cfg.BaseURL),
 		SameSite: http.SameSiteLaxMode,
 	})
@@ -119,12 +126,15 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, pagePath+"?result="+result, http.StatusSeeOther)
 	}
 	q := r.URL.Query()
-	var state, verifier string
-	ok := false
+	// The cookie holds the state, the verifier and the login that pressed
+	// Connect: the Store matched that login's email, so only that login may
+	// finish the connection.
+	var parts []string
 	if ck, err := r.Cookie(pendingCookie); err == nil {
-		state, verifier, ok = strings.Cut(ck.Value, ".")
+		parts = strings.Split(ck.Value, ".")
 	}
-	if !ok || subtle.ConstantTimeCompare([]byte(state), []byte(q.Get("state"))) != 1 {
+	if len(parts) != 3 || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(q.Get("state"))) != 1 ||
+		parts[2] != strconv.FormatInt(auth.UserIDFromContext(r.Context()), 10) {
 		back("expired")
 		return
 	}
@@ -139,7 +149,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	admin, err := h.admin(r.Context())
 	if err == nil {
-		err = h.svc.Finish(r.Context(), admin, q.Get("code"), verifier)
+		err = h.svc.Finish(r.Context(), admin, q.Get("code"), parts[1])
 	}
 	var se *StoreError
 	if errors.As(err, &se) && se.Code == storeapi.ErrSecondServer {

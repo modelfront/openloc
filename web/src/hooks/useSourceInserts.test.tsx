@@ -18,16 +18,17 @@ const term = (over: Partial<TermLookupResult> = {}): TermLookupResult => ({
 })
 
 /** An editable target wired to F8 / Alt+F8 the way SegmentRow wires it. */
-function Row({ source, placeables, terms, editorRef }: {
+function Row({ source, placeables, terms, editorRef, onTermInserted }: {
   source: string
   placeables: Placeable[]
   terms: TermLookupResult[]
   editorRef: RefObject<SegmentEditorHandle | null>
+  onTermInserted?: () => void
 }) {
   const [target, setTarget] = useState('')
   const { insertNext, insertAll } = useSourceInserts({
     sourceRich: null, flatSource: source, placeables, terms, missingTags: [],
-    isActive: true, readOnly: false, target, editorRef,
+    isActive: true, readOnly: false, target, editorRef, onTermInserted,
   })
   return (
     <SegmentEditor
@@ -49,8 +50,8 @@ describe('useSourceInserts with terms', () => {
   const editorRef = createRef<SegmentEditorHandle>() as RefObject<SegmentEditorHandle | null>
   afterEach(() => { editorRef.current?.destroy(); cleanup() })
 
-  async function mount(source: string, placeables: Placeable[], terms: TermLookupResult[]) {
-    render(<Row source={source} placeables={placeables} terms={terms} editorRef={editorRef} />)
+  async function mount(source: string, placeables: Placeable[], terms: TermLookupResult[], onTermInserted?: () => void) {
+    render(<Row source={source} placeables={placeables} terms={terms} editorRef={editorRef} onTermInserted={onTermInserted} />)
     await waitFor(() => expect(editorRef.current?.getEditor()).toBeTruthy())
     return editorRef.current!.getEditor()!.view.dom
   }
@@ -63,6 +64,21 @@ describe('useSourceInserts with terms', () => {
     expect(editorRef.current!.getText()).toBe('{name}Passwort')
     act(() => { fireEvent.keyDown(dom, { key: 'F8' }) })
     expect(editorRef.current!.getText()).toBe('{name}Passwort')
+  })
+
+  it('says when F8 or Alt+F8 inserted a term, and not for a placeable', async () => {
+    const onTermInserted = vi.fn()
+    const dom = await mount('Send {name} your password', [{ kind: 'variable', text: '{name}' }], [term()], onTermInserted)
+    act(() => { fireEvent.keyDown(dom, { key: 'F8' }) })
+    expect(onTermInserted).not.toHaveBeenCalled()
+    act(() => { fireEvent.keyDown(dom, { key: 'F8' }) })
+    expect(onTermInserted).toHaveBeenCalledTimes(1)
+    editorRef.current?.destroy()
+    cleanup()
+    const all = vi.fn()
+    const dom2 = await mount('Send your password', [], [term()], all)
+    act(() => { fireEvent.keyDown(dom2, { key: 'F8', altKey: true }) })
+    expect(all).toHaveBeenCalledTimes(1)
   })
 
   it('Alt+F8 inserts all of them, a space between text items, and no forbidden term', async () => {

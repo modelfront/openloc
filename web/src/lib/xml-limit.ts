@@ -1,12 +1,14 @@
 import type { XMLLimit, XMLLimitCandidate, XMLLimitInspection } from '@/api'
 import type { ComboboxOption } from '@/components/ui/combobox'
+import { filterFormatOfFilename, type FileEndings } from './filter-formats'
 
 /** The answer "this file has no character limit". */
 export const NO_XML_LIMIT: XMLLimit = { kind: '', name: '' }
 
-/** Whether a picked file is an XML file the upload may ask about. */
-export function isXMLFile(file: File): boolean {
-  return file.name.toLowerCase().endsWith('.xml')
+/** Whether a picked file is an XML file the upload may ask about: an .xml,
+ *  or an ending an XML configuration of the org names. */
+export function isXMLFile(file: File, endings?: FileEndings): boolean {
+  return filterFormatOfFilename(file.name, endings) === 'xml'
 }
 
 /**

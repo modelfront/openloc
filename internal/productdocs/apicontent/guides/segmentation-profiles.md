@@ -3,7 +3,7 @@ title: "Segmentation profiles"
 summary: "Copy a built-in segmentation profile, change it, and create projects that split their uploads with it."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-10-29
+updated_at: 2026-12-22
 sources:
   - internal/publicapi/segmentation.go
   - internal/publicapi/projects.go
@@ -99,8 +99,9 @@ The project needs a workflow too, as in [your first project](/api-docs/getting-s
 `segmentation_profile_id` out and the project takes its template's profile when
 it suits the language, else the built-in profile for the language.
 
-`filter_profile_ids` picks the import options per file format in the same
-request; see [Filter profiles](/api-docs/guides/filter-profiles).
+The import options per file format come from the template or the
+organization's defaults; an upload can pick another one. See
+[Filter profiles](/api-docs/guides/filter-profiles).
 
 ## SRX
 

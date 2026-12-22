@@ -1,19 +1,22 @@
 -- name: GetStoreTermsState :one
--- The organization's Store Terms record, and whether it must accept them at
--- sign-in (it existed before the step). trial_waiting: staff gave it a
--- trial in the Store that has not started (a mark and no Store state yet).
--- For the hosted papers of a shared server, read through test_of (a test
--- organization follows its organization): whether it ticked them.
--- customer: vendor and demo organizations never tick.
+-- The organization's Store Terms record. A test organization follows its
+-- organization, for the Store Terms and for the hosted papers of a shared
+-- server. trial_waiting: staff gave it a trial in the Store that has not
+-- started (a mark and no Store state yet). customer: vendor and demo
+-- organizations never tick the hosted papers; demo: the shared read-only
+-- demo organization, which never accepts.
 SELECT
-    EXISTS (SELECT 1 FROM store_terms_signin_required r WHERE r.tenant_id = t.id)::boolean AS signin_required,
+    (a.tenant_id IS NOT NULL)::boolean AS accepted,
+    a.user_id, a.accepted_at, a.terms_version,
+    h.papers AS hosted_papers,
     (EXISTS (SELECT 1 FROM shared_trial_waiting w WHERE w.tenant_id = t.id)
      AND NOT EXISTS (SELECT 1 FROM shared_org_access o WHERE o.tenant_id = t.id))::boolean AS trial_waiting,
-    a.user_id, a.terms_version, a.accepted_at,
     (t.kind = 'customer')::boolean AS customer,
-    EXISTS (SELECT 1 FROM hosted_papers_acceptances h WHERE h.tenant_id = COALESCE(t.test_of, t.id))::boolean AS papers_accepted
+    (t.kind = 'demo')::boolean AS demo,
+    (h.tenant_id IS NOT NULL)::boolean AS papers_accepted
 FROM tenants t
-LEFT JOIN store_terms_acceptances a ON a.tenant_id = t.id
+LEFT JOIN store_terms_acceptances a ON a.tenant_id = COALESCE(t.test_of, t.id)
+LEFT JOIN hosted_papers_acceptances h ON h.tenant_id = COALESCE(t.test_of, t.id)
 WHERE t.id = $1;
 
 -- name: GetPapersOrganization :one
@@ -21,17 +24,31 @@ WHERE t.id = $1;
 SELECT COALESCE(test_of, id)::bigint FROM tenants WHERE id = $1;
 
 -- name: AcceptStoreTerms :exec
--- The first acceptance is kept: a later one, also of a newer version,
--- changes nothing.
+-- The organization's yes, by @user_id: who, when, and the version the server
+-- knew (NULL: none). A test organization's yes counts for its organization.
+-- The first acceptance is kept.
 INSERT INTO store_terms_acceptances (tenant_id, user_id, terms_version)
-VALUES ($1, $2, $3)
+SELECT COALESCE(t.test_of, t.id), sqlc.narg(user_id)::bigint, sqlc.narg(terms_version)::text FROM tenants t WHERE t.id = @tenant_id
 ON CONFLICT (tenant_id) DO NOTHING;
+
+-- name: RenewStoreTerms :exec
+-- The organization's yes to a newer version: it replaces the record.
+INSERT INTO store_terms_acceptances (tenant_id, user_id, terms_version)
+SELECT COALESCE(t.test_of, t.id), sqlc.narg(user_id)::bigint, @terms_version::text FROM tenants t WHERE t.id = @tenant_id
+ON CONFLICT (tenant_id) DO UPDATE
+SET user_id = EXCLUDED.user_id, terms_version = EXCLUDED.terms_version, accepted_at = now();
 
 -- name: AcceptHostedPapers :exec
 -- The organization's tick on the hosted papers. The first one is kept.
 INSERT INTO hosted_papers_acceptances (tenant_id, user_id, papers)
 VALUES (@tenant_id, @user_id, @papers)
 ON CONFLICT (tenant_id) DO NOTHING;
+
+-- name: RenewHostedPapers :exec
+-- The organization's yes to newer versions of the hosted papers: the list
+-- and the time are replaced.
+UPDATE hosted_papers_acceptances SET papers = @papers, user_id = sqlc.narg(user_id), accepted_at = now()
+WHERE tenant_id = @tenant_id;
 
 -- name: GetHostedPapers :one
 -- The organization's tick on the hosted papers.

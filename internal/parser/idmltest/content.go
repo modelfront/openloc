@@ -87,6 +87,13 @@ func Link(self string, content ...string) string {
 		self, strings.Join(content, ""))
 }
 
+// CrossRef is a cross-reference source around content: the text InDesign
+// generated from the reference's destination.
+func CrossRef(self string, content ...string) string {
+	return fmt.Sprintf(`<CrossReferenceSource Self="%s" AppliedFormat="xf1" Name="ref" Hidden="false" AppliedCharacterStyle="n">%s</CrossReferenceSource>`,
+		self, strings.Join(content, ""))
+}
+
 // Table is a table whose cells hold the given paragraphs, one cell per
 // argument, in one row.
 func Table(self string, cells ...string) string {

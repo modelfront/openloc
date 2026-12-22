@@ -8,6 +8,7 @@ import type { ExportFormat } from './projects';
 import type { StepType } from './workflows';
 import type { TMEntryStatus } from './tms';
 import type { AIRunSummary } from '../lib/ai-run-summary';
+import type { SearchScope } from '../lib/text-search';
 import type { ListProjectPartWordsRow } from '../types/generated';
 import type { Setup as AnalysisBandsSetup } from '../types/analysisbands';
 
@@ -87,6 +88,9 @@ export interface Job {
   file_format: string;
   // False when the file's strings are plain text ("Strings contain HTML" off).
   file_inline_html?: boolean;
+  // The file configuration the file was read with, as named at upload; null
+  // for a file read before there were any.
+  file_configuration?: string | null;
   // An Excel file with a column per target language: the Files tab downloads
   // its languages as one workbook.
   file_multilingual?: boolean;
@@ -561,6 +565,12 @@ export interface ConcordanceResponse {
   term_matches: TermConcordanceResult[];
 }
 
-/** `wholeWord` matches the query only as a word of its own ("chin", not "watching"). */
-export const concordanceSearch = (projectId: number, sourceLang: string, targetLang: string, query: string, opts: { wholeWord?: boolean } = {}) =>
-  request<ConcordanceResponse>(`/tms/concordance?project_id=${projectId}&source_language=${sourceLang}&target_language=${targetLang}&q=${encodeURIComponent(query)}${opts.wholeWord ? '&whole_word=true' : ''}`);
+export interface ConcordanceOptions {
+  /** Match the query only as a word of its own ("chin", not "watching"). */
+  wholeWord?: boolean;
+  /** The side to search, in the TMs and the term bases; both when left out. */
+  scope?: SearchScope;
+}
+
+export const concordanceSearch = (projectId: number, sourceLang: string, targetLang: string, query: string, opts: ConcordanceOptions = {}) =>
+  request<ConcordanceResponse>(`/tms/concordance?project_id=${projectId}&source_language=${sourceLang}&target_language=${targetLang}&q=${encodeURIComponent(query)}${opts.wholeWord ? '&whole_word=true' : ''}${opts.scope && opts.scope !== 'both' ? `&scope=${opts.scope}` : ''}`);

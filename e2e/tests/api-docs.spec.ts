@@ -28,6 +28,9 @@ test.describe("API docs", () => {
     await expect(page).toHaveURL(/\/api-docs$/);
     await expect(page.getByTestId("nav-rail")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "API", exact: true, level: 1 })).toBeVisible();
+    // The API docs carry the strip to the Store's developer portal; the help pages do not.
+    const banner = page.getByTestId("store-developer-banner");
+    await expect(banner.getByRole("link", { name: /Open the developer portal/ })).toHaveAttribute("href", /\/developer$/);
 
     const sidebar = page.getByTestId("docs-sidebar");
     await expect(sidebar.getByRole("link", { name: "Authentication" })).toBeVisible();
@@ -36,6 +39,13 @@ test.describe("API docs", () => {
     await nav.getByRole("button", { name: "Jobs" }).click();
     await nav.getByRole("link", { name: /Get a job/ }).click();
     await expect(page).toHaveURL(/\/api-docs\/endpoints\/getJob$/);
+
+    // The banner renders only once /api/config is in: wait for it, or the absence proves nothing.
+    const config = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/config");
+    await page.goto("/docs");
+    await config;
+    await expect(page.getByTestId("docs-home")).toBeVisible();
+    await expect(banner).toHaveCount(0);
   });
 
   test("an endpoint page shows its contract and working samples", async ({ page }) => {

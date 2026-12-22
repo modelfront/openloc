@@ -1152,6 +1152,38 @@ test.describe("CAT Editor", () => {
     await expect.poll(worstOverlap, { message: "a search result row overlaps the next one", timeout: 3000 }).toBeLessThanOrEqual(0.5);
   });
 
+  test("rows never overlap while the editor first loads", async ({ page }) => {
+    const tall = (n: number) => `tall ${n} ` + "a long sentence that wraps over several lines of the source column. ".repeat(6).trim();
+    const lines = Array.from({ length: 12 }, (_, i) => (i % 2 ? tall(i) : `short line ${i}`));
+    const job = await createIsolatedCATJob(page, {
+      fileName: `load-overlap-${Date.now()}.txt`,
+      content: lines.join("\n") + "\n",
+      onCreated: (id) => projectIds.push(id),
+    });
+    // Every frame from the first paint on, record the largest overlap
+    // between a row and the one under it: the overlap lasts only a moment.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __worstRowOverlap: number };
+      w.__worstRowOverlap = 0;
+      const tick = () => {
+        const boxes = Array.from(document.querySelectorAll("[data-segment-idx]"))
+          .map(e => e.getBoundingClientRect())
+          .sort((a, b) => a.top - b.top);
+        for (let i = 0; i + 1 < boxes.length; i++) {
+          w.__worstRowOverlap = Math.max(w.__worstRowOverlap, boxes[i].bottom - boxes[i + 1].top);
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await job.navigateToEditor(/short line 0/);
+    await expect(page.getByText(/tall 11/)).toBeVisible();
+    // Let any settling finish before reading the record.
+    await page.waitForTimeout(1500);
+    const worst = await page.evaluate(() => (window as unknown as { __worstRowOverlap: number }).__worstRowOverlap);
+    expect(worst, "a row was drawn over the next one while the editor loaded").toBeLessThanOrEqual(0.5);
+  });
+
   test("search regex option filters and flags invalid patterns", async ({ page }) => {
     await page.getByRole("link", { name: /demo project/i }).click();
     await openJob(page, { fileName: "demo.txt" });
@@ -4295,6 +4327,11 @@ ${transUnits.join("\n")}
     });
 
     try {
+      // The clicks below only move around the editor: none may press Unconfirm.
+      const unconfirms: string[] = [];
+      page.on("request", r => {
+        if (new URL(r.url()).pathname.endsWith("/unconfirm")) unconfirms.push(r.url());
+      });
       await job.navigateToEditor(new RegExp(uniqueSrc));
       // Activating the segment opens the sidebar on it, and History is open, so
       // the fetch goes out with no interaction at all.
@@ -4329,8 +4366,10 @@ ${transUnits.join("\n")}
       expect(translationId, `translation id from ${saved.url()}`).toBeGreaterThan(0);
 
       // Confirm advances to the next segment; back on the first one, its
-      // history lists the confirmed edit.
-      await page.locator("[data-translation-cell]").first().click();
+      // history lists the confirmed edit. Clicked at the top left: on an open
+      // one-line row the action bar, Unconfirm included, sits under the
+      // cell's center.
+      await page.locator("[data-translation-cell]").first().click({ position: { x: 8, y: 8 } });
       await expect(editor).toBeVisible({ timeout: 5000 });
       const humanRow = page.locator('[data-testid="segment-history-row"][data-kind="human"]');
       await expect(humanRow).toHaveCount(1, { timeout: 5000 });
@@ -4353,12 +4392,13 @@ ${transUnits.join("\n")}
       // approved row with their text. These checks hold after the first
       // confirm too, so the fold of the second one into it is pinned by the
       // SegmentHistorySection component test, not here.
-      await page.locator("[data-translation-cell]").first().click();
+      await page.locator("[data-translation-cell]").first().click({ position: { x: 8, y: 8 } });
       const rows = page.getByTestId("segment-history-row");
       await expect(rows).toHaveCount(1, { timeout: 5000 });
       await expect(rows).toHaveAttribute("data-kind", "human");
       await expect(rows).toContainText("primera version");
       await expect(rows).toContainText("Approved");
+      expect(unconfirms, "a click pressed Unconfirm").toEqual([]);
     } finally {
       await job.cleanup();
     }

@@ -29,6 +29,7 @@ import (
 	"openloc/internal/terminology"
 	"openloc/internal/tracker"
 	"openloc/internal/translationmemory"
+	"openloc/internal/trialcredit"
 	"openloc/internal/vendorwork"
 	"openloc/internal/workflow"
 )
@@ -102,6 +103,8 @@ type directBackend struct {
 	// router validation. The zero value reads none: a router saves without
 	// the language check, same as an engine whose key is unreadable.
 	mtLangs mtengine.Languages
+	// credit is the trial AI credit (WireTrialCredit); nil: none is offered.
+	credit *trialcredit.Service
 	// llmLog is the captured AI provider calls (WireLLMLog). Optional: the log
 	// tools answer that there is no log when it is nil or has no log.
 	llmLog *llmlog.Service
@@ -391,6 +394,10 @@ func (b *directBackend) SearchTM(ctx context.Context, in SearchTMIn) (TMHitList,
 	if srcLang == "" {
 		srcLang = langcode.Normalize(p.SourceLanguage)
 	}
+	inSource, inTarget, err := translationmemory.SearchScope(in.SearchIn)
+	if err != nil {
+		return TMHitList{}, invalidf("search_in must be source, target or both")
+	}
 	query := in.Query
 	rows, err := b.q.SettingsConcordanceSearch(ctx, db.SettingsConcordanceSearchParams{
 		SettingsProfileID: p.SettingsProfileID,
@@ -399,6 +406,8 @@ func (b *directBackend) SearchTM(ctx context.Context, in SearchTMIn) (TMHitList,
 		Query:             &query,
 		WholeWord:         in.WholeWord,
 		WordPattern:       translationmemory.WholeWordPattern(query),
+		InSource:          inSource,
+		InTarget:          inTarget,
 		EntryLimit:        int32(clampLimit(in.Limit)),
 		ProjectID:         &p.ID,
 	})

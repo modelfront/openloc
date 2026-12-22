@@ -103,7 +103,26 @@ func (b *directBackend) AttachUploadedFile(ctx context.Context, in AttachUploade
 	if err != nil {
 		return AttachedFileOut{}, err
 	}
-	return b.attachUpload(ctx, fh, p, in.UploadID, file.IngestOptions{Analyze: in.Analyze, XLSXLayout: in.XLSXLayout, XMLLimit: in.XMLLimit})
+	accept, err := in.accept()
+	if err != nil {
+		return AttachedFileOut{}, err
+	}
+	return b.attachUpload(ctx, fh, p, in.UploadID, file.IngestOptions{
+		Analyze:              in.Analyze,
+		XLSXLayout:           in.XLSXLayout,
+		XMLLimit:             in.XMLLimit,
+		FilterProfileID:      in.FilterProfileID,
+		AcceptTrackedChanges: accept,
+	})
+}
+
+// accept reads the field: true for accept, an error for any other value.
+func (t TrackedChangesConsent) accept() (bool, error) {
+	accept, ok := file.ParseTrackedChanges(t.TrackedChanges)
+	if !ok {
+		return false, invalidf("%s", file.BadTrackedChanges)
+	}
+	return accept, nil
 }
 
 func (b *directBackend) attachUpload(ctx context.Context, fh *file.Handler, p db.Project, uploadID string, opts file.IngestOptions) (AttachedFileOut, error) {

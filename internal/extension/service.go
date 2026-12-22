@@ -18,6 +18,8 @@ import (
 	"openloc/internal/ptr"
 	"openloc/internal/secrets"
 	"openloc/pkg/extsdk"
+	"openloc/pkg/extsign"
+	"openloc/pkg/storeapi"
 )
 
 // Store is the object storage holding uploaded zips.
@@ -48,11 +50,20 @@ var ErrModuleDamaged = errors.New("stored integration module does not match its 
 // the server's secrets key changed. The key has to be entered again.
 var ErrKeyUnreadable = errors.New("integration key cannot be decrypted")
 
-// InvalidPackageError is a zip or manifest the admin must fix. Its message is
-// safe to show.
-type InvalidPackageError struct{ Msg string }
+// InvalidPackageError is a zip, manifest or upload field the admin must fix.
+// Its message is safe to show. Field names the upload form's field; empty is
+// the zip itself.
+type InvalidPackageError struct{ Field, Msg string }
 
 func (e *InvalidPackageError) Error() string { return e.Msg }
+
+// FormField is the upload form's field the error belongs to.
+func (e *InvalidPackageError) FormField() string {
+	if e.Field == "" {
+		return "file"
+	}
+	return e.Field
+}
 
 // Installed is a live extension with its decoded manifest.
 type Installed struct {
@@ -69,6 +80,13 @@ type Installed struct {
 
 // Provider is the AI vendor provider string of the extension.
 func (i Installed) Provider() string { return Provider(i.Row.ExtID) }
+
+// Name is the name people see (Details).
+func (i Installed) Name() string { return i.Row.Name }
+
+// Editable: an owner or admin may change its details here. One from the
+// Store, or pre-installed, has the Store's.
+func (i Installed) Editable() bool { return !i.Server && !i.Row.StoreSigned }
 
 // Service installs, lists and runs a tenant's extensions.
 type Service struct {
@@ -87,26 +105,40 @@ func NewService(q db.Querier, store Store, enc *secrets.Encryptor, rt *Runtime) 
 // Install validates a zip, checks its signature against the tenant's policy,
 // stores it and records the extension. A zip with an id that is already
 // installed replaces it; keys and engines keep working. When the installed
-// one is signed, the new zip must carry the same developer key.
-func (s *Service) Install(ctx context.Context, tenantID int64, userID *int64, zip []byte) (Installed, error) {
-	pkg, err := ReadPackage(zip)
-	if err != nil {
-		return Installed{}, &InvalidPackageError{Msg: err.Error()}
-	}
-	if DeploymentAddress(pkg.Manifest) {
-		return Installed{}, &InvalidPackageError{Msg: "only a pre-installed integration may use an address the server's deployment sets"}
-	}
-	if ReservedID(pkg.Manifest.ID) {
-		return Installed{}, &InvalidPackageError{Msg: fmt.Sprintf("id %q is reserved; choose another id", pkg.Manifest.ID)}
-	}
-	if taken, err := s.serverIDTaken(ctx, pkg.Manifest.ID); err != nil {
-		return Installed{}, err
-	} else if taken {
-		return Installed{}, &InvalidPackageError{Msg: fmt.Sprintf("id %q is taken by an integration this server installs for every organization; choose another id", pkg.Manifest.ID)}
-	}
-	trust, err := s.trust(ctx, tenantID, pkg)
+// one is signed, the new zip must carry the same developer key. given are
+// the details a person gives with a hand upload; empty fields fall back as
+// resolveDetails says, and a name must come from somewhere. A zip the Store
+// signed for this organization ignores them: the Store's listing names it.
+func (s *Service) Install(ctx context.Context, tenantID int64, userID *int64, zip []byte, given Details) (Installed, error) {
+	given, err := checkDetails(given)
 	if err != nil {
 		return Installed{}, err
+	}
+	return s.install(ctx, tenantID, userID, zip, given, false)
+}
+
+// InstallListed installs the zip of app from the Store, named and described
+// as its catalog entry says (CatalogDetails).
+func (s *Service) InstallListed(ctx context.Context, tenantID int64, userID *int64, zip []byte, app storeapi.CatalogApp) (Installed, error) {
+	return s.install(ctx, tenantID, userID, zip, CatalogDetails(app), true)
+}
+
+func (s *Service) install(ctx context.Context, tenantID int64, userID *int64, zip []byte, given Details, fromCatalog bool) (Installed, error) {
+	pkg, trust, err := s.check(ctx, tenantID, zip)
+	if err != nil {
+		return Installed{}, err
+	}
+	if fromStore(trust) && !fromCatalog {
+		given = Details{}
+	}
+	listing := listingOf(ctx, pkg.Manifest.ID, trust)
+	saved, err := s.savedDetails(ctx, tenantID, pkg.Manifest.ID)
+	if err != nil {
+		return Installed{}, err
+	}
+	details := resolveDetails(given, listing, saved, pkg.Manifest, pkg.Icon)
+	if details.Name == "" {
+		return Installed{}, &InvalidPackageError{Field: "name", Msg: errNameNeeded}
 	}
 	key := extkey.TenantZip(tenantID, pkg.Manifest.ID, pkg.SHA256)
 	if err := s.store.Put(ctx, key, bytes.NewReader(zip)); err != nil {
@@ -117,11 +149,11 @@ func (s *Service) Install(ctx context.Context, tenantID int64, userID *int64, zi
 		return Installed{}, fmt.Errorf("encode manifest: %w", err)
 	}
 	row, err := s.q.UpsertExtension(ctx, db.UpsertExtensionParams{
-		TenantID: tenantID, ExtID: pkg.Manifest.ID, Name: pkg.Manifest.Name, Version: pkg.Manifest.Version,
-		ApiVersion: int32(pkg.Manifest.APIVersion), Capabilities: pkg.Manifest.Capabilities,
-		Manifest: manifest, StorageKey: key, Sha256: pkg.SHA256, CreatedBy: userID, Icon: pkg.Icon,
+		TenantID: tenantID, ExtID: pkg.Manifest.ID, Name: details.Name, Description: details.Description,
+		Version: pkg.Manifest.Version, ApiVersion: int32(pkg.Manifest.APIVersion), Capabilities: pkg.Manifest.Capabilities,
+		Manifest: manifest, StorageKey: key, Sha256: pkg.SHA256, CreatedBy: userID, Icon: details.Icon,
 		Tier: trust.Tier, DeveloperKey: ptr.NilIfZero(trust.DeveloperKey),
-		StoreSigned: trust.Marketplace && !trust.Preinstalled,
+		StoreSigned: fromStore(trust),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Installed{}, &InvalidPackageError{Msg: errKeyChanged}
@@ -130,6 +162,32 @@ func (s *Service) Install(ctx context.Context, tenantID int64, userID *int64, zi
 		return Installed{}, fmt.Errorf("save integration: %w", err)
 	}
 	return Installed{Row: row, Manifest: pkg.Manifest, Store: storeSigned(row)}, nil
+}
+
+// fromStore: the Store signed the zip for organizations (not one this
+// server pre-installs), so its listing names it.
+func fromStore(trust extsign.Result) bool { return trust.Marketplace && !trust.Preinstalled }
+
+// check reads a zip and checks it as an organization's install does: the
+// manifest, the id, the signature and the tenant's policy.
+func (s *Service) check(ctx context.Context, tenantID int64, zip []byte) (Package, extsign.Result, error) {
+	pkg, err := ReadPackage(zip)
+	if err != nil {
+		return pkg, extsign.Result{}, &InvalidPackageError{Msg: err.Error()}
+	}
+	if DeploymentAddress(pkg.Manifest) {
+		return pkg, extsign.Result{}, &InvalidPackageError{Msg: "only a pre-installed integration may use an address the server's deployment sets"}
+	}
+	if ReservedID(pkg.Manifest.ID) {
+		return pkg, extsign.Result{}, &InvalidPackageError{Msg: fmt.Sprintf("id %q is reserved; choose another id", pkg.Manifest.ID)}
+	}
+	if taken, err := s.serverIDTaken(ctx, pkg.Manifest.ID); err != nil {
+		return pkg, extsign.Result{}, err
+	} else if taken {
+		return pkg, extsign.Result{}, &InvalidPackageError{Msg: fmt.Sprintf("id %q is taken by an integration this server installs for every organization; choose another id", pkg.Manifest.ID)}
+	}
+	trust, err := s.trust(ctx, tenantID, pkg)
+	return pkg, trust, err
 }
 
 // List returns the tenant's live extensions.
@@ -285,7 +343,7 @@ type Predictor struct {
 }
 
 // Name is the extension's display name.
-func (p *Predictor) Name() string { return p.inst.Manifest.Name }
+func (p *Predictor) Name() string { return p.inst.Name() }
 
 // Provider is the extension's AI vendor provider.
 func (p *Predictor) Provider() string { return p.inst.Provider() }

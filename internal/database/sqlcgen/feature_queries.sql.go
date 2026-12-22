@@ -128,7 +128,7 @@ FROM tenants tn
 CROSS JOIN LATERAL (
     SELECT count(*)::bigint AS uses
     FROM mcp_tool_calls m
-    WHERE m.tenant_id = tn.id AND m.outcome = 'ok'
+    WHERE m.tenant_id = tn.id AND m.outcome = 'ok' AND m.feature_use
       AND m.created_at >= $3::timestamptz AND m.created_at < $4::timestamptz
 ) c
 WHERE tn.kind = 'customer' AND c.uses > 0
@@ -147,10 +147,10 @@ type ListReportFeatureUsesRow struct {
 	Uses     int64  `json:"uses"`
 }
 
-// Internal: the Store report while the server counts feature use — the
-// successful calls of each organization to each feature on @day, and its
-// successful MCP tool calls in [day_start, day_end) as @mcp_feature. Counts
-// only.
+// Internal: the Store report while the server counts feature use — how
+// often each organization used each feature on @day, and its
+// successful MCP tool calls that are a use (feature_use) in
+// [day_start, day_end) as @mcp_feature. Counts only.
 func (q *Queries) ListReportFeatureUses(ctx context.Context, arg ListReportFeatureUsesParams) ([]ListReportFeatureUsesRow, error) {
 	rows, err := q.db.Query(ctx, listReportFeatureUses,
 		arg.Day,

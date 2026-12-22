@@ -57,10 +57,27 @@ describe('file configuration rows', () => {
     expect(screen.queryByTestId('filter-profile-unset-default-1')).not.toBeInTheDocument()
   })
 
+  it('offers no org default on a regex text configuration, which no project picks', () => {
+    renderRows([profile(3, { format: 'regex', extensions: ['.dat'], options: { regex: { rules: [{ name: '', pattern: '(?P<source>a)' }] } } })])
+    expect(screen.queryByTestId('filter-profile-set-default-3')).not.toBeInTheDocument()
+    expect(screen.getByTestId('filter-profile-copy-3')).toBeInTheDocument()
+    expect(screen.getByTestId('filter-profile-summary-3')).toHaveTextContent('1 rule')
+    expect(screen.getByTestId('filter-profile-extensions-3')).toHaveTextContent('.dat')
+    // It reads nothing but its endings: no "Also".
+    expect(screen.getByText('Reads')).toBeInTheDocument()
+  })
+
   it('keeps the label and drops the actions for a reader', () => {
     renderRows([profile(1, { builtin: true })], { canWrite: false, defaultIds: new Set([1]) })
     expect(screen.getByTestId('filter-profile-org-default-1')).toBeInTheDocument()
     expect(screen.queryByTestId('filter-profile-builtin-default-1')).not.toBeInTheDocument()
     expect(screen.queryByTestId('filter-profile-copy-1')).not.toBeInTheDocument()
+  })
+
+  it("shows a configuration's extra file endings under its name", () => {
+    renderRows([profile(1, { builtin: true, extensions: [] }), profile(2, { extensions: ['.arb', '.arb-src'] })])
+    expect(screen.getByTestId('filter-profile-extensions-2')).toHaveTextContent('.arb, .arb-src')
+    expect(screen.getByTestId('filter-profile-extensions-2').parentElement).toHaveTextContent('Also reads .arb, .arb-src')
+    expect(screen.queryByTestId('filter-profile-extensions-1')).not.toBeInTheDocument()
   })
 })

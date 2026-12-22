@@ -82,6 +82,13 @@ type NewOrg struct {
 	// ProviderVerified: Google or Microsoft verified the email. The owner has
 	// no password, and an existing account with the email becomes the owner.
 	ProviderVerified bool
+	// AcceptStoreTerms: the owner ticked the Store Terms for the
+	// organization. The setup page needs it; `server create-org` makes an
+	// organization without it, which is held until its owner accepts.
+	AcceptStoreTerms bool
+	// StoreTermsVersion is the version of the Store Terms the server knows
+	// when the owner ticks; "" when none.
+	StoreTermsVersion string
 }
 
 // CreateOrgWithOwner creates an approved organization and its owner, who signs
@@ -93,9 +100,13 @@ func CreateOrgWithOwner(ctx context.Context, pool *pgxpool.Pool, name, ownerEmai
 }
 
 // SetUpFirstOrg is CreateOrgWithOwner for the setup page: it refuses with
-// ErrSetupDone once the server has an organization. The check and the
-// creation run under one lock, so only the first of two visitors wins.
+// ErrSetupDone once the server has an organization, and with
+// ErrStoreTermsRequired without the tick. The check and the creation run
+// under one lock, so only the first of two visitors wins.
 func SetUpFirstOrg(ctx context.Context, pool *pgxpool.Pool, in NewOrg) (db.Tenant, db.User, error) {
+	if !in.AcceptStoreTerms {
+		return db.Tenant{}, db.User{}, ErrStoreTermsRequired
+	}
 	return createOrgWithOwner(ctx, pool, in, true)
 }
 
@@ -167,6 +178,11 @@ func createOrgWithOwner(ctx context.Context, pool *pgxpool.Pool, in NewOrg, firs
 	}
 	if err := q.CreateMembership(ctx, db.CreateMembershipParams{UserID: user.ID, TenantID: tenant.ID, Role: RoleOwner}); err != nil {
 		return db.Tenant{}, db.User{}, fmt.Errorf("create membership: %w", err)
+	}
+	if in.AcceptStoreTerms {
+		if err := RecordStoreTerms(ctx, q, tenant.ID, user.ID, in.StoreTermsVersion); err != nil {
+			return db.Tenant{}, db.User{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return db.Tenant{}, db.User{}, fmt.Errorf("commit: %w", err)

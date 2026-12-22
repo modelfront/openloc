@@ -53,6 +53,10 @@ type xmlNode struct {
 	// lineStart: the element starts a new line of its text (markSVGLines).
 	lineStart bool
 
+	// token: the node is code in its parent's text, not an element: its start
+	// tag is the code and it has no content (markTextTokens).
+	token bool
+
 	lookup *xmlLookup
 	keys   xmlKeyCache
 }

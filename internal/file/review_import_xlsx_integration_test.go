@@ -67,7 +67,7 @@ func cell(t *testing.T, f *excelize.File, col string, row int) string {
 // reviewerEditsXLSX is what the reviewer does in Excel: an edit of u1 with a
 // note on it, an edit of the approved u2, a deleted tag in u3, an edit of the
 // locked u4, a remark in u5's Comment column, and a line typed into u1's
-// Comments so far, which the import never reads.
+// existing comments, which the import never reads.
 func reviewerEditsXLSX(t *testing.T, xlsx []byte) []byte {
 	t.Helper()
 	return editWorkbook(t, xlsx, func(f *excelize.File, row func(string) int) {
@@ -79,7 +79,7 @@ func reviewerEditsXLSX(t *testing.T, xlsx []byte) []byte {
 		}
 		earlier := cell(t, f, "G", row("u1"))
 		if !strings.Contains(earlier, "Keep it short.") {
-			t.Fatalf("Comments so far of u1 = %q, want the team's comment", earlier)
+			t.Fatalf("existing comments of u1 = %q, want the team's comment", earlier)
 		}
 		setCell(t, f, "G", row("u1"), earlier+"\nTyped where it is never read")
 		setCell(t, f, "C", row("u2"), "À bientôt")
@@ -140,7 +140,7 @@ func TestIntegrationReviewXLSX_RoundTrip(t *testing.T) {
 	}
 
 	// Comments: the note under its author, the Comment column under the
-	// reviewer; nothing from Comments so far.
+	// reviewer; nothing from the existing comments column.
 	rows, err := pool.Query(ctx, `SELECT sc.translation_id, sc.content, COALESCE(sc.external_author, '')
 		FROM segment_comments sc ORDER BY sc.id`)
 	if err != nil {

@@ -187,6 +187,19 @@ describe('one API docs page', () => {
     expect(await screen.findByText('First call.')).toBeInTheDocument()
   })
 
+  it('shows a section intro under its heading on the home page and on its own page', async () => {
+    api.getDocsTree.mockResolvedValue([
+      ...guides,
+      { slug: 'integrations', title: 'Integrations', summary: 'Build one.', order: 18, body: 'Publish it on the [developer portal](https://store.example.com/developer).', pages: [] },
+    ])
+    const { unmount } = renderAt('/api-docs')
+    const home = await screen.findByRole('region', { name: 'Integrations' })
+    expect(within(home).getByRole('link', { name: 'developer portal' })).toHaveAttribute('href', 'https://store.example.com/developer')
+    unmount()
+    renderAt('/api-docs/integrations')
+    expect(await screen.findByRole('link', { name: 'developer portal' })).toHaveAttribute('href', 'https://store.example.com/developer')
+  })
+
   it('shows the endpoint groups on the home page', async () => {
     renderAt('/api-docs')
     const cards = await screen.findByRole('region', { name: 'API documentation' })
@@ -227,5 +240,37 @@ describe('API docs at the root of the developer host', () => {
     const nav = screen.getByTestId('api-endpoint-nav')
     expect(within(nav).getByRole('link', { name: 'API documentation' })).toHaveAttribute('href', '/endpoints')
     expect(screen.getByText('Open app').closest('a')).toHaveAttribute('href', 'https://app.example.com/')
+  })
+
+  it('shows the Store developer banner, its link opening in a new tab', async () => {
+    api.getAppConfig.mockResolvedValue({ app_url: 'https://app.example.com', docs_url: '', docs_host: false, developer_url: '', developer_host: false, store_developer_url: 'https://store.example.com/developer' })
+    renderRootAt('/')
+    const banner = await screen.findByTestId('store-developer-banner')
+    expect(banner).toHaveTextContent('Want to launch an integration on the Store?')
+    const link = within(banner).getByRole('link', { name: /Open the developer portal/ })
+    expect(link).toHaveAttribute('href', 'https://store.example.com/developer')
+    expect(link).toHaveAttribute('target', '_blank')
+  })
+
+  it('links a section intro to its guides without /api-docs, on the home page and on its own page', async () => {
+    api.getDocsTree.mockResolvedValue([
+      ...guides,
+      { slug: 'integrations', title: 'Integrations', summary: 'Build one.', order: 18, body: 'See [Publish in the Store](/api-docs/integrations/publish-in-the-store).', pages: [] },
+    ])
+    const { unmount } = renderRootAt('/')
+    await screen.findByText('Open app')
+    const home = await screen.findByRole('region', { name: 'Integrations' })
+    expect(within(home).getByRole('link', { name: 'Publish in the Store' })).toHaveAttribute('href', '/integrations/publish-in-the-store')
+    unmount()
+    renderRootAt('/integrations')
+    await screen.findByText('Open app')
+    expect(await screen.findByRole('link', { name: 'Publish in the Store' })).toHaveAttribute('href', '/integrations/publish-in-the-store')
+  })
+
+  it('shows no Store developer banner when the server names no Store', async () => {
+    renderRootAt('/')
+    await screen.findByTestId('docs-home')
+    await screen.findByText('Open app')
+    expect(screen.queryByTestId('store-developer-banner')).toBeNull()
   })
 })

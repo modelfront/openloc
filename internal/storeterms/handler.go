@@ -21,17 +21,9 @@ import (
 // app shows the Store Terms page on it.
 const CodeRequired = "store_terms_required"
 
-// FieldAccept is the request field that carries the yes with a key or an
-// install from the Store.
-const FieldAccept = "accept_store_terms"
-
-// MsgAcceptFirst refuses a key or an install that needs the yes and lacks it.
-const MsgAcceptFirst = "Accept the OpenLoc Integration Store Terms first."
-
 const (
 	msgRequired        = "An owner or admin of this organization must accept the OpenLoc Integration Store Terms before anyone can use OpenLoc."
 	msgPapersRequired  = "An owner or admin of this organization must accept the terms before anyone can use OpenLoc."
-	msgNotShipped      = "This server ships no Store Terms."
 	msgImpersonating   = "Only a member of the organization can accept the Store Terms, not an operator signed in as it."
 	msgTrialNotStarted = "The Store could not be reached to start your trial. Try again in a minute."
 )
@@ -63,16 +55,16 @@ func (h *Handler) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	h.writeStatus(w, r, auth.TenantIDFromContext(r.Context()))
 }
 
-// acceptBody is the tick of accept: the Store Terms
-// (FieldAccept), or on a shared server the hosted papers.
+// acceptBody is the tick of accept on a shared server, the hosted papers,
+// and the accept of the banner: the changed papers as it showed them.
 type acceptBody struct {
-	AcceptStoreTerms bool                     `json:"accept_store_terms"`
-	AcceptPapers     []storeapi.AcceptedPaper `json:"accept_papers"`
+	AcceptPapers []storeapi.AcceptedPaper `json:"accept_papers"`
 }
 
 // HandleAccept is POST /api/store-terms/accept: the organization accepts the
-// shipped terms, or on a shared server the papers it must still tick (the
-// request carries them). Accepting again changes nothing.
+// Store Terms, or on a shared server the papers it must still tick, or the
+// newer versions the banner shows (the request carries those). Accepting
+// again changes nothing.
 func (h *Handler) HandleAccept(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if RefuseImpersonated(w, r) {
@@ -95,9 +87,10 @@ func (h *Handler) HandleAccept(w http.ResponseWriter, r *http.Request) {
 		if !h.acceptPapers(w, r, tenantID, st.Papers, body.AcceptPapers) {
 			return
 		}
-	case !h.svc.Shipped():
-		httputil.ErrorCode(w, http.StatusConflict, "store_terms_not_shipped", msgNotShipped)
-		return
+	case len(st.Changed) > 0:
+		if !h.renew(w, r, tenantID, body.AcceptPapers) {
+			return
+		}
 	case !h.accept(w, r, tenantID):
 		return
 	}
@@ -107,8 +100,8 @@ func (h *Handler) HandleAccept(w http.ResponseWriter, r *http.Request) {
 // HandleStartTrial is POST /api/store-terms/start-trial: it starts the trial
 // staff gave the organization in the Store. It takes no tick and refuses
 // while the organization has not accepted (the papers on a shared server,
-// else the shipped Store Terms): the Gate lets this route through, so this
-// check is the rule.
+// else the Store Terms): the Gate lets this route through, so this check is
+// the rule.
 func (h *Handler) HandleStartTrial(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if RefuseImpersonated(w, r) {
@@ -121,7 +114,7 @@ func (h *Handler) HandleStartTrial(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "load", "the Store Terms")
 		return
 	}
-	if len(st.Papers) > 0 || (st.Shipped && !st.Accepted) {
+	if st.SignInRequired {
 		httputil.WriteCodedError(w, ErrPapersRequired)
 		return
 	}
@@ -153,6 +146,23 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request, tenantID int64)
 	return true
 }
 
+// renew records the yes to the changed papers of the banner; false when it
+// wrote an error.
+func (h *Handler) renew(w http.ResponseWriter, r *http.Request, tenantID int64, shown []storeapi.AcceptedPaper) bool {
+	ctx := r.Context()
+	err := h.svc.Renew(ctx, tenantID, auth.UserIDFromContext(ctx), shown)
+	if httputil.WriteCodedError(w, err) {
+		return false
+	}
+	if err != nil {
+		logging.Error(ctx, err, "Store Terms renew failed", "store-terms-renew-failed")
+		httputil.ServerError(w, "accept", "the terms")
+		return false
+	}
+	logging.Info(ctx, "newer Store papers accepted", "store-terms-renewed")
+	return true
+}
+
 // acceptPapers records the tick on the hosted papers of list; false when it
 // wrote an error.
 func (h *Handler) acceptPapers(w http.ResponseWriter, r *http.Request, tenantID int64, list []storeapi.Paper, shown []storeapi.AcceptedPaper) bool {
@@ -180,50 +190,11 @@ func (h *Handler) writeStatus(w http.ResponseWriter, r *http.Request, tenantID i
 		httputil.ServerError(w, "load", "the Store Terms")
 		return
 	}
+	// Only an owner or admin accepts a newer version: nobody else sees it.
+	if !auth.IsAdmin(r) {
+		st.Changed = []storeapi.Paper{}
+	}
 	httputil.Data(w, st)
-}
-
-// CheckKey runs before a new key for provider is saved. ok is false when it
-// wrote a refusal: the key needs the yes and the request lacks it, or an
-// operator signed in as the organization gives it. accept is true when the
-// key must be saved with the yes (Save). A nil Service asks nothing.
-func (s *Service) CheckKey(w http.ResponseWriter, r *http.Request, provider string, yes bool) (accept, ok bool) {
-	if s == nil {
-		return false, true
-	}
-	need, err := s.KeyNeedsTerms(r.Context(), auth.TenantIDFromContext(r.Context()), provider)
-	return require(w, r, need, err, yes)
-}
-
-// CheckInstall is CheckKey for an install from the Store: every first
-// install needs the yes while the organization has not accepted.
-func (s *Service) CheckInstall(w http.ResponseWriter, r *http.Request, yes bool) (accept, ok bool) {
-	if s == nil {
-		return false, true
-	}
-	need, err := s.Pending(r.Context(), auth.TenantIDFromContext(r.Context()))
-	return require(w, r, need, err, yes)
-}
-
-// require turns the answer to "does this request need the yes" into
-// CheckKey's result, writing the refusal when there is one.
-func require(w http.ResponseWriter, r *http.Request, need bool, err error, yes bool) (accept, ok bool) {
-	if err != nil {
-		logging.Error(r.Context(), err, "Store Terms check failed", "store-terms-check-failed")
-		httputil.ServerError(w, "check", "the Store Terms")
-		return false, false
-	}
-	if !need {
-		return false, true
-	}
-	if !yes {
-		httputil.FieldError(w, http.StatusBadRequest, FieldAccept, MsgAcceptFirst)
-		return false, false
-	}
-	if RefuseImpersonated(w, r) {
-		return false, false
-	}
-	return true, true
 }
 
 // RefuseImpersonated writes a 403 and returns true when a platform operator
@@ -246,7 +217,7 @@ var gateOpenPrefixes = []string{"/api/store-terms", "/api/auth/"}
 // middleware, so the tenant is known; it covers the app's API, /api/v1 and
 // /mcp alike.
 func (s *Service) Gate(next http.Handler) http.Handler {
-	if s.terms == nil && s.papers == nil {
+	if !s.hold && s.papers == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

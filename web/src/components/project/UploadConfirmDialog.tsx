@@ -1,8 +1,9 @@
 // Shown when uploading file(s) to a project: confirm what is about to be
 // uploaded and whether to analyze it, the filter profile of each file that has
-// one, for each Excel workbook without language codes in row 1, what to
-// translate in it, and, for each XML file with a likely character limit,
-// where the limit is. Open while `files` is set.
+// one, what to do with a MadCap Flare file's tracked changes, for each Excel
+// workbook without language codes in row 1 what to translate in it, and, for
+// each XML file with a likely character limit, where the limit is. Open while
+// `files` is set.
 // Confirm → upload; Cancel → discard the queued files.
 
 import { useState } from 'react'
@@ -23,7 +24,9 @@ import { CheckboxField } from '@/components/ui/checkbox-field'
 import { useLastNonNull } from '@/hooks/useLastNonNull'
 import type { FilterProfileChoice } from '@/api'
 import type { UploadBatchOptions } from '@/hooks/useUploadQueue'
+import { useMarkupUploadChoices } from '@/hooks/useMarkupUploadChoices'
 import { useUploadFilterPicks } from '@/hooks/useUploadFilterPicks'
+import { UploadTrackedChangesRows } from '@/components/project/files/UploadTrackedChangesRows'
 import { useXLSXUploadChoices } from '@/hooks/useXLSXUploadChoices'
 import { useXMLLimitUploadChoices } from '@/hooks/useXMLLimitUploadChoices'
 import { XLSXColumnsFields } from '@/components/project/files/XLSXColumnsFields'
@@ -41,7 +44,8 @@ interface Props {
   /** The project's filter profile per format; a format left out uses its Default. */
   filterChoices: FilterProfileChoice[] | null | undefined
   /** Called with whether the upload should be auto-analyzed, the Excel and
-   *  XML answers, and the filter profiles picked other than the project's. */
+   *  XML answers, the filter profiles picked other than the project's, and
+   *  what to do with each Flare file's tracked changes. */
   onConfirm: (options: Required<UploadBatchOptions>) => void
 }
 
@@ -54,17 +58,20 @@ export function UploadConfirmDialog({ projectId, files: queued, filterChoices, o
   const [analyze, setAnalyze] = useState(true)
 
   useOnChange([open], () => { if (open) setAnalyze(true) })
-  const filters = useUploadFilterPicks(files, filterChoices, open)
+  const markup = useMarkupUploadChoices(projectId, files, open)
+  const filters = useUploadFilterPicks(files, filterChoices, open, markup.inspections)
   const xlsx = useXLSXUploadChoices(projectId, files, open, filters.overrideOf)
   const asking = xlsx.entries.filter(e => e.pending || e.failed || e.choices)
   const xml = useXMLLimitUploadChoices(projectId, files, open, filters.overrideOf)
   // An XML file shows only once it asks: most have no limit to ask about.
   const askingLimit = xml.entries.flatMap(e => (e.choice && e.inspection ? [{ ...e, choice: e.choice, inspection: e.inspection }] : []))
   const wide = asking.length > 0 || askingLimit.length > 0 || filters.picks.length > 0
-  const hold = xlsx.hold ?? xml.hold
+  const hold = markup.hold ?? xlsx.hold ?? xml.hold
 
   const confirm = () => {
-    onConfirm({ analyze, layouts: xlsx.answers(), limits: xml.answers(), filterProfiles: filters.overrides() })
+    onConfirm({
+      analyze, layouts: xlsx.answers(), limits: xml.answers(), filterProfiles: filters.overrides(), trackedChanges: markup.answers(),
+    })
     onOpenChange(false)
   }
 
@@ -85,15 +92,17 @@ export function UploadConfirmDialog({ projectId, files: queued, filterChoices, o
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {files.length > 0 && (
+        {/* Files with a configuration row are named there already. */}
+        {files.some(f => !filters.picks.some(p => p.file === f)) && (
           <Hint label={files.map(f => f.name).join(', ')}>
-            <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+            <p className="text-xs text-gray-500 dark:text-gray-400 truncate" data-testid="upload-file-names">
               {files.map(f => f.name).join(', ')}
             </p>
           </Hint>
         )}
 
         <UploadFilterProfileRows picks={filters.picks} />
+        <UploadTrackedChangesRows markup={markup} />
 
         {asking.length > 0 && (
           <div className="max-h-[50vh] space-y-3 overflow-y-auto" data-testid="upload-xlsx-columns">

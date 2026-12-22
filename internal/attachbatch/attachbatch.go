@@ -1,9 +1,10 @@
-// Package attachbatch adds a batch of assistant uploads to one project in the
-// background. The assistant's tool records the batch and returns at once; a
-// long-queue task then adds the files one at a time, in order, in the name of
-// the user who sent them, as the project page does with several files. Each
-// file row is marked added in the transaction that creates the file, so a
-// retried run never adds a file twice.
+// Package attachbatch adds a batch of files to one project in the background:
+// assistant uploads, or the files of a MadCap Flare package (flarepkg). The
+// caller records the batch and returns at once; a long-queue task then adds
+// the files one at a time, in order, in the name of the user who sent them,
+// as the project page does with several files. Each file row is marked added
+// in the transaction that creates the file, so a retried run never adds a
+// file twice.
 package attachbatch
 
 import (
@@ -49,16 +50,21 @@ func New(pool *pgxpool.Pool, files *file.Handler, storage file.BlobStore, queue 
 	return &Service{pool: pool, q: db.New(pool), files: files, storage: storage, queue: queue}
 }
 
-// NewFile is one upload of a batch. A non-empty Error records the file as
-// failed from the start (an upload the sender cannot see).
+// NewFile is one file of a batch: a chat upload (UploadID), or a file of the
+// batch's Flare package (PackageFileID). A non-empty Error records the file
+// as failed from the start (an upload the sender cannot see).
 type NewFile struct {
-	UploadID   pgtype.UUID
-	Filename   string
-	SizeBytes  int64
-	XLSXLayout *parser.XLSXLayout
+	UploadID      pgtype.UUID
+	PackageFileID *int64
+	Filename      string
+	SizeBytes     int64
+	XLSXLayout    *parser.XLSXLayout
 	// XMLLimit says where a generic XML file stores its character limit.
 	XMLLimit *parser.XMLLimit
-	Error    string
+	// FilterProfileID is the file configuration the file is read with; nil
+	// is the project's for its format.
+	FilterProfileID *int64
+	Error           string
 }
 
 // NewBatch is what Create records. Project must come from a tenant-scoped
@@ -72,6 +78,15 @@ type NewBatch struct {
 	Impersonated bool
 	Analyze      bool
 	Files        []NewFile
+	// FlarePackageID is the package whose files the batch adds; nil for chat
+	// uploads.
+	FlarePackageID *int64
+	// AcceptTrackedChanges reads every MadCap Flare file with tracked changes
+	// as accepted; without it such a file fails.
+	AcceptTrackedChanges bool
+	// InTx runs in the transaction that records the batch, so the caller's
+	// own change commits with it; an error rolls the batch back.
+	InTx func(ctx context.Context, q *db.Queries) error
 }
 
 // Batch is a batch with its files in request order.
@@ -93,6 +108,7 @@ func (s *Service) Create(ctx context.Context, in NewBatch) (Batch, error) {
 	b, err := txq.CreateAttachBatch(ctx, db.CreateAttachBatchParams{
 		TenantID: in.TenantID, ProjectID: in.ProjectID, UserID: in.UserID, Role: in.Role,
 		Impersonated: in.Impersonated, RunAnalysis: in.Analyze,
+		FlarePackageID: in.FlarePackageID, AcceptTrackedChanges: in.AcceptTrackedChanges,
 	})
 	if err != nil {
 		return Batch{}, fmt.Errorf("create attach batch: %w", err)
@@ -110,18 +126,25 @@ func (s *Service) Create(ctx context.Context, in NewBatch) (Batch, error) {
 		status := StatusQueued
 		if f.Error != "" {
 			status = StatusFailed
-		} else {
+		} else if f.UploadID.Valid {
 			hold = append(hold, f.UploadID)
 		}
 		if _, err := txq.CreateAttachBatchFile(ctx, db.CreateAttachBatchFileParams{
-			BatchID: b.ID, TenantID: in.TenantID, Position: int32(i), UploadID: f.UploadID,
-			Filename: f.Filename, SizeBytes: f.SizeBytes, XlsxLayout: layout, XmlLimit: xmlLimit, Status: status, Error: f.Error,
+			BatchID: b.ID, TenantID: in.TenantID, Position: int32(i), UploadID: f.UploadID, PackageFileID: f.PackageFileID,
+			Filename: f.Filename, SizeBytes: f.SizeBytes, XlsxLayout: layout, XmlLimit: xmlLimit, FilterProfileID: f.FilterProfileID, Status: status, Error: f.Error,
 		}); err != nil {
 			return Batch{}, fmt.Errorf("create attach batch file: %w", err)
 		}
 	}
-	if err := txq.HoldChatUploads(ctx, db.HoldChatUploadsParams{Ids: hold, TenantID: in.TenantID, UserID: in.UserID}); err != nil {
-		return Batch{}, fmt.Errorf("hold uploads: %w", err)
+	if len(hold) > 0 {
+		if err := txq.HoldChatUploads(ctx, db.HoldChatUploadsParams{Ids: hold, TenantID: in.TenantID, UserID: in.UserID}); err != nil {
+			return Batch{}, fmt.Errorf("hold uploads: %w", err)
+		}
+	}
+	if in.InTx != nil {
+		if err := in.InTx(ctx, txq); err != nil {
+			return Batch{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Batch{}, fmt.Errorf("commit: %w", err)

@@ -155,7 +155,7 @@ func TestIntegrationLogin_OpensLastOrg(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed reset token: %v", err)
 		}
-		status, body := do(t, router, http.MethodPost, "/api/auth/reset-password", "", map[string]string{"token": raw, "password": "hunter2boat"})
+		status, body := do(t, router, http.MethodPost, "/api/auth/reset-password", "", map[string]string{"token": raw, "password": "Hunter2-boat"})
 		if status != http.StatusOK {
 			t.Fatalf("reset: want 200, got %d (%v)", status, body)
 		}
@@ -178,7 +178,7 @@ func TestIntegrationAcceptInvite_OpensTheLinkOrg(t *testing.T) {
 	seedInvite(t, q, c.ID, ownerC.ID, email, auth.RoleAdmin, 24*time.Hour)
 	link := seedInvite(t, q, b.ID, ownerB.ID, email, auth.RoleAdmin, 24*time.Hour)
 
-	status, body := do(t, router, http.MethodPost, "/api/auth/accept-invite", "", map[string]string{"token": link.Token, "password": "hunter2boat"})
+	status, body := do(t, router, http.MethodPost, "/api/auth/accept-invite", "", map[string]string{"token": link.Token, "password": "Hunter2-boat"})
 	if status != http.StatusOK || body["needs_org_selection"] != false {
 		t.Fatalf("accept: want a direct landing, got %d %v", status, body)
 	}

@@ -32,7 +32,7 @@ func TestIntegrationMarkStoreSigned(t *testing.T) {
 	install := func(name string, zip []byte) int64 {
 		t.Helper()
 		tenant := testutil.SeedTenant(t, q, "MarkStore "+name)
-		if _, err := svc.Install(ctx, tenant.ID, nil, zip); err != nil {
+		if _, err := svc.Install(ctx, tenant.ID, nil, zip, extension.Details{}); err != nil {
 			t.Fatalf("install %s: %v", name, err)
 		}
 		return tenant.ID

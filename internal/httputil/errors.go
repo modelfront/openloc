@@ -112,8 +112,24 @@ func AsForbiddenError(err error) (string, bool) {
 	return "", false
 }
 
+// FieldedError ties a client-safe error to the request field it is about,
+// so ServiceError answers it with `error.field` and a form can show it under
+// that field. The wrapped error keeps its own status (ClientError → 400,
+// ConflictError → 409).
+type FieldedError struct {
+	Field string
+	Err   error
+}
+
+func (e *FieldedError) Error() string { return e.Err.Error() }
+func (e *FieldedError) Unwrap() error { return e.Err }
+
+// WithField ties err to the request field field (its JSON key).
+func WithField(field string, err error) error { return &FieldedError{Field: field, Err: err} }
+
 // ServiceError writes the response for an error from a domain service:
-// pgx.ErrNoRows → 404 "<resource> not found", ClientError → 400,
+// pgx.ErrNoRows → 404 "<resource> not found", ClientError → 400 (with
+// `error.field` when a FieldedError names the field),
 // ForbiddenError → 403, ConflictError → 409, anything else → 500
 // "failed to <verb> <resource>". Returns true when err was non-nil.
 func ServiceError(w http.ResponseWriter, err error, verb, resource string) bool {
@@ -126,6 +142,17 @@ func ServiceError(w http.ResponseWriter, err error, verb, resource string) bool 
 	if errors.Is(err, pgx.ErrNoRows) {
 		NotFound(w, resource)
 		return true
+	}
+	var fe *FieldedError
+	if errors.As(err, &fe) {
+		if msg, ok := AsClientError(fe.Err); ok {
+			FieldError(w, http.StatusBadRequest, fe.Field, msg)
+			return true
+		}
+		if msg, ok := AsConflictError(fe.Err); ok {
+			FieldError(w, http.StatusConflict, fe.Field, msg)
+			return true
+		}
 	}
 	if msg, ok := AsClientError(err); ok {
 		BadRequest(w, msg)

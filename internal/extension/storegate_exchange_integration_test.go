@@ -47,7 +47,7 @@ func TestIntegrationExchange_StoreGate(t *testing.T) {
 		WithTrustedKeys(map[string]ed25519.PublicKey{"store1": storeKey.Public().(ed25519.PublicKey)})
 	tenant := testutil.SeedTenant(t, q, "Acme")
 	zip := exttest.SignedZipOf(t, exttest.MTManifest(t), exttest.MTWasm(t), "1.0.0", storeDev, storeKey, extsign.Statement{}, "store1")
-	if _, err := svc.Install(ctx, tenant.ID, nil, zip); err != nil {
+	if _, err := svc.Install(ctx, tenant.ID, nil, zip, extension.Details{}); err != nil {
 		t.Fatal(err)
 	}
 	engine, err := svc.MTEngine(ctx, tenant.ID, extension.Provider("mockmt"), extension.Secrets{Token: "tok"}, vendor.URL, nil)

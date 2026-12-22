@@ -12,7 +12,8 @@
 -- and the project is live, not a draft, not archived and not in the demo
 -- organization. Only then are its translations read: a person's edit,
 -- confirm, step edit, history row, comment, resolved comment or ignored QA
--- finding keeps it. Returns the candidate's id (0 when none is left) and
+-- finding keeps it. An 'unconfirmed' row that names an AI engine is the AI
+-- step taking an approval back, not a person. Returns the candidate's id (0 when none is left) and
 -- whether it was marked. projectdelete's sweep then purges it.
 WITH candidates AS MATERIALIZED (
     SELECT p.id
@@ -66,6 +67,7 @@ WITH candidates AS MATERIALIZED (
                  OR EXISTS (
                      SELECT 1 FROM translation_history h
                      WHERE h.translation_id = tr.id AND h.kind NOT IN ('tm', 'mt', 'ape', 'auto_approved', 'file_import')
+                       AND NOT (h.kind = 'unconfirmed' AND h.ai_engine_id IS NOT NULL)
                  )
                  OR EXISTS (
                      SELECT 1 FROM segment_comments sc

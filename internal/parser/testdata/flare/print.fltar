@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CatapultTarget
+  Version="2"
+  Comment="Printer guide for the shop"
+  Type="PDF"
+  Language="en-us"
+  MasterToc="/Project/TOCs/Print.fltoc">
+  <PrintedOutput
+    GenerateTOCProxy="true" />
+  <DocumentProperties
+    Title="Printer Guide"
+    Subject="Setting up the printer"
+    Author="Docs Team" />
+</CatapultTarget>

@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { SharedAccess } from '@/api'
-import { formatDate } from '@/lib/datetime-format'
+import { formatDate, formatTime } from '@/lib/datetime-format'
 import { runInBrowserZone } from '@/test/browser-zone'
 import { SharedAccessBanner, sharedAccessLine } from './SharedAccessBanner'
 
@@ -13,7 +13,7 @@ vi.mock('@/api', async (importOriginal) => ({
   getMe: () => getMe(),
 }))
 
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers(); focusManager.setFocused(undefined) })
 
 describe('sharedAccessLine', () => {
   it('shows the trial days left, for owners and admins only', () => {
@@ -23,16 +23,21 @@ describe('sharedAccessLine', () => {
     expect(sharedAccessLine({ state: 'trial' }, true)).toBeNull()
   })
 
+  it('says less than a day in the last half day, never 0 days', () => {
+    expect(sharedAccessLine({ state: 'trial', days_left: 0 }, true)).toMatch(/^Free trial: You've got less than a day left on /)
+  })
+
   describe('in a browser east of UTC', () => {
     // UTC+4 all year: a local-time rendering of 23:30 UTC falls on the next day.
     runInBrowserZone('Asia/Dubai')
 
-    it('names the UTC end date when the server sends it, and keeps the line as it is without it', () => {
+    it('names the UTC end date and hour when the server sends it, and keeps the line as it is without it', () => {
       const ends = '2026-12-25T23:30:00Z'
       expect(new Date(ends).getDate()).toBe(26) // the zone took effect
       const line = sharedAccessLine({ state: 'trial', days_left: 9, trial_days: 14, access_ends_at: ends }, true)
-      expect(line).toBe(`Free trial: You've got 9 days left on your 14-day free trial of OpenLoc managed hosting, ending ${formatDate(ends, { style: 'medium', timeZone: 'UTC' })}. Ping support@openloc.com to buy managed hosting and support.`)
+      expect(line).toBe(`Free trial: You've got 9 days left on your 14-day free trial of OpenLoc managed hosting, ending ${formatDate(ends, { style: 'medium', timeZone: 'UTC' })}, ${formatTime(ends, { timeZone: 'UTC' })} UTC. Ping support@openloc.com to buy managed hosting and support.`)
       expect(line).toContain('25')
+      expect(line).toMatch(/23:30|11:30\sPM/)
       expect(sharedAccessLine({ state: 'trial', days_left: 9, trial_days: 14 }, true))
         .toBe("Free trial: You've got 9 days left on your 14-day free trial of OpenLoc managed hosting. Ping support@openloc.com to buy managed hosting and support.")
     })
@@ -66,10 +71,12 @@ describe('sharedAccessLine', () => {
 })
 
 describe('SharedAccessBanner', () => {
+  // refetchOnWindowFocus off, as in the app's createQueryClient.
   function renderBanner(shared_access: SharedAccess) {
+    getMe.mockReset()
     getMe.mockResolvedValue({ role: 'owner', shared_access })
     return render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })}>
         <MemoryRouter><SharedAccessBanner /></MemoryRouter>
       </QueryClientProvider>,
     )
@@ -80,6 +87,39 @@ describe('SharedAccessBanner', () => {
     expect(await screen.findByText(/Free trial: You've got 14 days left/)).toBeInTheDocument()
     expect(container.querySelector('svg.lucide-gift')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Usage' })).toBeInTheDocument()
+  })
+
+  it('counts again every hour, so a tab left open does not keep an old count', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderBanner({ state: 'trial', days_left: 3 })
+    expect(await screen.findByText(/You've got 3 days left/)).toBeInTheDocument()
+    getMe.mockResolvedValue({ role: 'owner', shared_access: { state: 'trial', days_left: 2 } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60 * 1000) })
+    expect(await screen.findByText(/You've got 2 days left/)).toBeInTheDocument()
+  })
+
+  it('counts again when a hidden tab comes back, without waiting for the hour', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderBanner({ state: 'trial', days_left: 3 })
+    expect(await screen.findByText(/You've got 3 days left/)).toBeInTheDocument()
+    act(() => { focusManager.setFocused(false) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000 + 30 * 60 * 1000) })
+    getMe.mockResolvedValue({ role: 'owner', shared_access: { state: 'trial', days_left: 2 } })
+    act(() => { focusManager.setFocused(true) })
+    expect(await screen.findByText(/You've got 2 days left/, {}, { timeout: 2000 })).toBeInTheDocument()
+  })
+
+  it('does not fetch again for an org with no running trial', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderBanner({ state: 'expired' })
+    expect(await screen.findByText(/read-only/)).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(61 * 60 * 1000) })
+    expect(getMe).toHaveBeenCalledTimes(1)
+    act(() => { focusManager.setFocused(false) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000) })
+    act(() => { focusManager.setFocused(true) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(getMe).toHaveBeenCalledTimes(1)
   })
 
   it('has no gift once the trial ended', async () => {

@@ -5,7 +5,7 @@ import { Combobox } from '@/components/ui/combobox'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { HelpTip } from '@/components/ui/help-tip'
 import { profileLabel } from '@/lib/segmentation'
-import { FILTER_FORMATS, FILTER_FORMAT_LABELS, filterFormatHint, type FilterFormat } from '@/lib/filter-formats'
+import { PICKABLE_FILTER_FORMATS, FILTER_FORMAT_LABELS, filterFormatHint, type FilterFormat } from '@/lib/filter-formats'
 import { defaultFilterProfile } from '@/hooks/useFilterProfiles'
 import { OpenLinkButton } from '@/components/ui/open-link-button'
 import { filterProfilePath, segmentationProfilePath } from '@/lib/asset-links'
@@ -18,8 +18,6 @@ import { OtherFileTypesNote } from '@/components/filter-profiles/OtherFileTypesN
 export interface FilterPicks {
   byFormat: Record<FilterFormat, FilterProfile[]>
   values: Partial<Record<FilterFormat, number>>
-  /** The picks' names, for a read-only view that lists no profiles. */
-  names?: Partial<Record<FilterFormat, string>>
   error?: unknown
   onRetry?: () => void
   onChange: (format: FilterFormat, id: number | null) => void
@@ -27,7 +25,8 @@ export interface FilterPicks {
 
 /**
  * The File configurations card of the settings editor: the segmentation
- * profile that splits the files uploaded from now on, and the filter profile
+ * profile that splits the files uploaded from now on, and, on a template, the
+ * filter profile
  * each file format is read with.
  * `profiles` are the ones that suit the source language; a `value` outside
  * them is the stored profile, listed under `storedLabel` so the field still
@@ -41,13 +40,15 @@ export function FileConfigurationsSection({ profiles, value, storedLabel, missin
   missing?: string
   disabled?: boolean
   /** Shows the profiles with no control and no link to their pages; the
-   *  segmentation profile is named by `storedLabel`, the filter picks by
-   *  `filters.names`. */
+   *  segmentation profile is named by `storedLabel`. */
   readOnly?: boolean
   error?: unknown
   onRetry?: () => void
   onChange: (id: number) => void
-  filters: FilterPicks
+  /** The picker per file format: templates only. A project takes the
+   *  template's or the organization's, and a file gets its own pick when it
+   *  is uploaded. */
+  filters?: FilterPicks
 }) {
   const stored = value != null && !profiles.some(p => p.id === value)
   const options = [
@@ -81,7 +82,7 @@ export function FileConfigurationsSection({ profiles, value, storedLabel, missin
             {missing && <p className="col-start-2 text-xs text-destructive" role="alert" data-testid="segmentation-profile-missing">{missing}</p>}
           </>
         )}
-        <FilterProfilePickers filters={filters} disabled={disabled} readOnly={readOnly} />
+        {filters && <FilterProfilePickers filters={filters} disabled={disabled} readOnly={readOnly} />}
       </div>
     </div>
   )
@@ -95,7 +96,7 @@ export function FileConfigurationsSection({ profiles, value, storedLabel, missin
 function FilterProfilePickers({ filters, disabled, readOnly = false }: { filters: FilterPicks; disabled?: boolean; readOnly?: boolean }) {
   const [open, setOpen] = useState(false)
   const rowsId = useId()
-  const picked = FILTER_FORMATS.filter(format => {
+  const picked = PICKABLE_FILTER_FORMATS.filter(format => {
     const id = filters.values[format]
     return id != null && id !== defaultFilterProfile(filters.byFormat[format])?.id
   })
@@ -127,13 +128,13 @@ function FilterProfilePickers({ filters, disabled, readOnly = false }: { filters
       {heading}
       {open && (
         <div className="contents" id={rowsId} data-testid="filter-profile-pickers">
-          {FILTER_FORMATS.map(format => {
+          {PICKABLE_FILTER_FORMATS.map(format => {
             const profiles = filters.byFormat[format]
             const fallback = defaultFilterProfile(profiles)
             const value = filters.values[format] ?? fallback?.id
             return (
               <FilterProfileRow key={format} format={format} profiles={profiles} value={value} defaultId={fallback?.id}
-                name={filters.names?.[format]} readOnly={readOnly}
+                readOnly={readOnly}
                 disabled={disabled} onChange={id => filters.onChange(format, id === fallback?.id ? null : id)} />
             )
           })}
@@ -144,20 +145,17 @@ function FilterProfilePickers({ filters, disabled, readOnly = false }: { filters
   )
 }
 
-function FilterProfileRow({ format, profiles, value, defaultId, name, disabled, readOnly, onChange }: {
+function FilterProfileRow({ format, profiles, value, defaultId, disabled, readOnly, onChange }: {
   format: FilterFormat
   profiles: FilterProfile[]
   value: number | undefined
   defaultId: number | undefined
-  /** The pick's name when `profiles` does not hold it. */
-  name?: string
   disabled?: boolean
   readOnly?: boolean
   onChange: (id: number) => void
 }) {
   // "(built-in)" as in the segmentation picker; the chip marks the org default.
   const options = profiles.map(p => ({ value: String(p.id), label: profileLabel(p), chip: p.org_default ? 'Org default' : undefined }))
-  if (value != null && name && !profiles.some(p => p.id === value)) options.push({ value: String(value), label: name, chip: undefined })
   return (
     <>
       <Hint label={filterFormatHint(format)}><span className="pl-3 text-sm text-gray-700 dark:text-gray-300">{FILTER_FORMAT_LABELS[format]}</span></Hint>

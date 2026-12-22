@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/file"
 	"openloc/internal/projectdelete"
 	"openloc/internal/tasklist"
 	"openloc/internal/testutil"
@@ -160,19 +162,27 @@ func TestIntegrationProjectDelete_RequestHidesTheProjectAndQueuesThePurge(t *tes
 	}
 }
 
-// Without a worker queue the purge of a draft runs in the request.
+// Without a worker queue the purge of a draft runs in the request, its
+// stored files included.
 func TestIntegrationProjectDelete_WithoutAQueuePurgesInTheRequest(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
-	router := apptest.NewTestRouter(pool)
+	store := file.NewMemoryStore()
+	router := apptest.NewTestRouterWithStorage(pool, nil, store)
 	userID, tenantID := testutil.RegisterUser(t, q, "inline")
 	s := seedProject(t, pool, q, tenantID, "Inline", 10, "de")
 	testutil.MakeDraft(t, pool, s.project.ID)
+	if _, err := store.Upload(context.Background(), s.project.ID, "doc.txt", strings.NewReader("x")); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
 
 	resp := testutil.DoRequest(t, router, "DELETE", fmt.Sprintf("/api/projects/%d", s.project.ID), nil, userID, tenantID)
 	testutil.AssertStatus(t, resp, http.StatusNoContent)
 	if got := projectRows(t, pool, s); got != 0 {
 		t.Errorf("rows left = %d, want 0", got)
+	}
+	if left := storedKeys(t, store, fmt.Sprintf("projects/%d/", s.project.ID)); len(left) != 0 {
+		t.Errorf("stored files left = %d, want 0", len(left))
 	}
 }
 

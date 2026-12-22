@@ -40,6 +40,9 @@ func handleAppConfig(deps Deps) http.HandlerFunc {
 			"issues_team": deps.Tracker.TeamView(),
 			// The server keeps an LLM call log: the AI and MT pages show a Logs tab.
 			"llm_log": deps.LLMDebugRing != nil || deps.LLMDebugReader != nil,
+			// The Store's developer portal, where developers publish
+			// integrations; empty when the server names no Store.
+			"store_developer_url": deps.AppStore.DeveloperURL(),
 		}))
 	}
 }

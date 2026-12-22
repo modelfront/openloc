@@ -982,6 +982,67 @@ func qpEvent(t *testing.T, q db.Querier, translationID int64, kind, outcome stri
 	return row.ID
 }
 
+// The event a person's bulk Confirm or lock records when it puts an unconfirmed
+// auto-approval back is not a new auto-approval: the words stay counted once,
+// on the day the AI approved them, and under no person.
+func TestIntegrationMetricsAutoApprovedIgnoresAReapproval(t *testing.T) {
+	f := newMetricsFixture(t)
+	ctx := context.Background()
+	// One segment of 10 words for each way the approval comes back.
+	for i, source := range []string{"confirm", "lock"} {
+		seg := testutil.SeedSegment(t, f.q, f.fileA.ID, "qp again "+source, int32(460+i))
+		setWords(t, f.pool, seg.ID, 10)
+		tr := testutil.SeedTranslation(t, f.q, seg.ID, "de", "auto_approved")
+		if _, err := f.pool.Exec(ctx, "UPDATE translations SET predict_outcome = 'approved' WHERE id = $1", tr.ID); err != nil {
+			t.Fatalf("set outcome: %v", err)
+		}
+		backdate(t, f.pool, qpEvent(t, f.q, tr.ID, "mt", "", nil), 31)
+		backdate(t, f.pool, qpEvent(t, f.q, tr.ID, "auto_approved", "approved", nil), 30)
+		for _, ev := range []struct{ kind, details string }{
+			{"unconfirmed", `{"source":"unconfirm","from":"auto_approved"}`},
+			{"auto_approved", `{"source":"` + source + `"}`},
+		} {
+			if _, err := f.q.InsertTranslationHistory(ctx, db.InsertTranslationHistoryParams{
+				TranslationID: tr.ID, Kind: db.TranslationHistoryKind(ev.kind), CreatedBy: &f.userA.ID, Details: []byte(ev.details),
+			}); err != nil {
+				t.Fatalf("insert %s history: %v", ev.kind, err)
+			}
+		}
+	}
+
+	// The default range holds only the re-approvals.
+	for _, row := range f.run(t, f.tenantA.ID, metrics.Request{Measure: "auto_approved"}).Rows {
+		if got := asInt64(t, row["words"]); got != 0 {
+			t.Errorf("auto-approved words in the range of the re-approvals = %d, want 0", got)
+		}
+	}
+	byUser := wordsBy(t, f.run(t, f.tenantA.ID, metrics.Request{
+		Measure: "auto_approved", Dimensions: []string{"user"},
+	}), "user")
+	for user, words := range byUser {
+		if words != 0 {
+			t.Errorf("by user = %v: %d words under %q, want none in this range", byUser, words, user)
+		}
+	}
+
+	// The AI's approvals, a month old, are still counted: once each, under
+	// no person.
+	from, to := time.Now().AddDate(0, 0, -35), time.Now().AddDate(0, 0, -25)
+	res := f.run(t, f.tenantA.ID, metrics.Request{Measure: "auto_approved", From: from, To: to})
+	if len(res.Rows) != 1 {
+		t.Fatalf("rows a month ago = %+v, want one", res.Rows)
+	}
+	if words, segments := asInt64(t, res.Rows[0]["words"]), asInt64(t, res.Rows[0]["segments"]); words != 20 || segments != 2 {
+		t.Errorf("a month ago = %d words in %d segments, want 20 in 2", words, segments)
+	}
+	byUser = wordsBy(t, f.run(t, f.tenantA.ID, metrics.Request{
+		Measure: "auto_approved", Dimensions: []string{"user"}, From: from, To: to,
+	}), "user")
+	if len(byUser) != 1 || byUser[""] != 20 {
+		t.Errorf("by user a month ago = %v, want only the unattributed approvals (20)", byUser)
+	}
+}
+
 // The measure that says what quality prediction actually saved: words that went
 // out without a human looking at them. It counts the approval EVENTS, dated when
 // quality prediction approved, and splits them by where the text came from.

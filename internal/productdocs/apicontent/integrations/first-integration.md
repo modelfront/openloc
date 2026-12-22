@@ -3,8 +3,10 @@ title: "Your first integration"
 summary: "Build a quality estimation integration in Go, upload it to your organization and watch it review a translation."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-11
+updated_at: 2026-12-18
 sources:
+  - internal/extension/details.go
+  - internal/extension/handler_details.go
   - pkg/extsdk/contract.go
   - pkg/extsdk/guest.go
   - pkg/extsdk/extension.mk
@@ -219,9 +221,16 @@ The build writes `acme-qe-1.0.0.zip`, named after the manifest's `version`.
 ## 5. Upload it
 
 An owner or admin opens **Integrations**, clicks **New integration**, then **Upload
-zip file**, and picks the zip. The integration shows as **Custom** and its page opens. A
-zip the server refuses shows the reason under the button; the messages are listed in
-[Manifest](/api-docs/integrations/manifest#upload-errors).
+zip file**, and picks the zip. OpenLoc checks the zip first. A zip the server refuses
+shows the reason; the messages are listed in
+[Manifest](/api-docs/integrations/manifest#upload-errors). Then the dialog shows
+**Name**, **Description** and **Logo**, filled from the zip, and the owner or admin can
+change them before **Add integration**. A zip whose manifest has no name needs one
+typed here. The integration shows as **Custom** and its page opens.
+
+To upload without the dialog, `POST /api/ai/extensions` takes the zip in the form field
+`file`, and the optional fields `name`, `description` and `icon` (a square PNG of at
+most 64 KB) override what the zip says.
 
 On the integration's page, add the vendor's API key under **Keys**. OpenLoc runs
 `check_key` with it before it saves; an integration without `check_key` saves the key

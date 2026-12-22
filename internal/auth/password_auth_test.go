@@ -176,7 +176,7 @@ func TestAcceptInvite_NewUserFullFlow(t *testing.T) {
 	inv := seedInvite(t, q, tenant.ID, inviter.ID, "fresh@test.com", "project_manager", 7*24*time.Hour)
 
 	status, body := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-		"token": inv.Token, "password": "brand-new-pw-1", "name": "Fresh Person",
+		"token": inv.Token, "password": "Brand-new-pw-1", "name": "Fresh Person",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("expected 200, got %d (%v)", status, body)
@@ -204,7 +204,7 @@ func TestAcceptInvite_NewUserFullFlow(t *testing.T) {
 	}
 	// And the password actually logs in.
 	status, _ = do(t, router, "POST", "/api/auth/login", "", map[string]string{
-		"email": "fresh@test.com", "password": "brand-new-pw-1",
+		"email": "fresh@test.com", "password": "Brand-new-pw-1",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("password set at accept should log in, got %d", status)
@@ -232,7 +232,7 @@ func TestAcceptInvite_TokenOracle(t *testing.T) {
 		"used":    accepted.Token,
 	} {
 		status, _ := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-			"token": token, "password": "whatever-pw-1",
+			"token": token, "password": "Whatever-pw-1",
 		})
 		if status != http.StatusNotFound {
 			t.Fatalf("%s token: expected flat 404, got %d", name, status)
@@ -255,7 +255,7 @@ func TestAcceptInvite_ExistingUserUntouched(t *testing.T) {
 	inv := seedInvite(t, q, tenantB.ID, attacker.ID, "victim@test.com", "linguist", 7*24*time.Hour)
 
 	status, body := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-		"token": inv.Token, "password": "attacker-chosen-pw",
+		"token": inv.Token, "password": "Attacker-chosen-pw-1",
 	})
 	if status != http.StatusConflict || errCode(body) != "account_exists" {
 		t.Fatalf("expected 409 account_exists, got %d (%v)", status, body)
@@ -275,7 +275,7 @@ func TestAcceptInvite_ExistingUserUntouched(t *testing.T) {
 		t.Fatalf("victim's original password must still work, got %d", status)
 	}
 	status, _ = do(t, router, "POST", "/api/auth/login", "", map[string]string{
-		"email": "victim@test.com", "password": "attacker-chosen-pw",
+		"email": "victim@test.com", "password": "Attacker-chosen-pw-1",
 	})
 	if status != http.StatusUnauthorized {
 		t.Fatalf("attacker-chosen password must NOT work, got %d", status)
@@ -291,8 +291,13 @@ func TestAcceptInvite_PasswordPolicy(t *testing.T) {
 	inv := seedInvite(t, q, tenant.ID, inviter.ID, "weak@test.com", "linguist", 7*24*time.Hour)
 
 	for name, pw := range map[string]string{
-		"too short": "seven77",
-		"too long":  strings.Repeat("x", 73),
+		"too short":    "Sev3n!x",
+		"too long":     "Aa1!" + strings.Repeat("x", 69),
+		"no uppercase": "lower-case-1",
+		"no lowercase": "UPPER-CASE-1",
+		"no number":    "No-number-here",
+		"no special":   "NoSpecial123",
+		"length only":  "long-enough-password",
 	} {
 		status, _ := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
 			"token": inv.Token, "password": pw,
@@ -304,6 +309,28 @@ func TestAcceptInvite_PasswordPolicy(t *testing.T) {
 	// Rejections must not consume the invite or create the account.
 	if _, err := q.GetUserByEmail(context.Background(), "weak@test.com"); err == nil {
 		t.Fatal("no user may be created on policy rejection")
+	}
+	// A letter with no case (here Japanese) counts as neither upper nor lower
+	// case; a space is a special character.
+	if status, body := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
+		"token": inv.Token, "password": "Ok 1 パスワード x",
+	}); status != http.StatusOK {
+		t.Fatalf("a password with the full mix: %d %v", status, body)
+	}
+}
+
+// A password set before the stricter rule still signs in: sign-in checks
+// only the stored hash.
+func TestPasswordLogin_OldWeakPasswordStillWorks(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	router := newSignupRouter(pool, nil, nil)
+	tenant := testutil.SeedTenant(t, q, "Old Password Corp")
+	testutil.SeedUser(t, q, tenant.ID, "old@old-password.test", "lowercase-only")
+	if status, body := do(t, router, "POST", "/api/auth/login", "", map[string]string{
+		"email": "old@old-password.test", "password": "lowercase-only",
+	}); status != http.StatusOK {
+		t.Fatalf("login with a password from before the rule: %d %v", status, body)
 	}
 }
 
@@ -318,7 +345,7 @@ func TestAcceptInvite_NameTooLong(t *testing.T) {
 	inv := seedInvite(t, q, tenant.ID, inviter.ID, "longname@test.com", "linguist", 7*24*time.Hour)
 
 	status, _ := do(t, router, "POST", "/api/auth/accept-invite", "", map[string]string{
-		"token": inv.Token, "password": "long-enough-password", "name": strings.Repeat("é", 201),
+		"token": inv.Token, "password": "Long-enough-password-1", "name": strings.Repeat("é", 201),
 	})
 	if status != http.StatusBadRequest {
 		t.Fatalf("201-character name: expected 400, got %d", status)
@@ -365,9 +392,17 @@ func TestPasswordReset_FullFlow(t *testing.T) {
 	}
 	rawToken := match[1]
 
+	// A password without the full mix is refused and leaves the link usable.
+	status, _ = do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{
+		"token": rawToken, "password": "new-password-9",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("reset to a password with no uppercase letter: expected 400, got %d", status)
+	}
+
 	// Redeem: new password set, auto-logged-in.
 	status, body := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{
-		"token": rawToken, "password": "new-password-9",
+		"token": rawToken, "password": "New-password-9",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("reset: expected 200, got %d (%v)", status, body)
@@ -380,13 +415,13 @@ func TestPasswordReset_FullFlow(t *testing.T) {
 	if status != http.StatusUnauthorized {
 		t.Fatalf("old password must be rejected after reset, got %d", status)
 	}
-	status, _ = do(t, router, "POST", "/api/auth/login", "", map[string]string{"email": "resetme@test.com", "password": "new-password-9"})
+	status, _ = do(t, router, "POST", "/api/auth/login", "", map[string]string{"email": "resetme@test.com", "password": "New-password-9"})
 	if status != http.StatusOK {
 		t.Fatalf("new password must log in, got %d", status)
 	}
 	// Single-use: replaying the token fails.
 	status, body = do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{
-		"token": rawToken, "password": "another-pw-33",
+		"token": rawToken, "password": "Another-pw-33",
 	})
 	if status != http.StatusBadRequest || errCode(body) != "invalid_token" {
 		t.Fatalf("token replay must 400 invalid_token, got %d (%v)", status, body)
@@ -418,13 +453,13 @@ func TestPasswordReset_OAuthOnlyAccountGainsPassword(t *testing.T) {
 	sender.mu.Unlock()
 
 	status, _ = do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{
-		"token": rawToken, "password": "my-first-pw-1",
+		"token": rawToken, "password": "My-first-pw-1",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("reset on OAuth-only account: expected 200, got %d", status)
 	}
 	status, _ = do(t, router, "POST", "/api/auth/login", "", map[string]string{
-		"email": "google-person@test.com", "password": "my-first-pw-1",
+		"email": "google-person@test.com", "password": "My-first-pw-1",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("OAuth-only account must password-login after reset, got %d", status)
@@ -456,11 +491,11 @@ func TestPasswordReset_RerequestInvalidatesPrior(t *testing.T) {
 	second := resetLinkRe.FindStringSubmatch(sender.sent[1].Body)[1]
 	sender.mu.Unlock()
 
-	status, _ := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": first, "password": "should-not-work-1"})
+	status, _ := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": first, "password": "Should-not-work-1"})
 	if status != http.StatusBadRequest {
 		t.Fatalf("first (rotated-out) token must fail, got %d", status)
 	}
-	status, _ = do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": second, "password": "should-work-123"})
+	status, _ = do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": second, "password": "Should-work-123"})
 	if status != http.StatusOK {
 		t.Fatalf("second (current) token must work, got %d", status)
 	}
@@ -485,7 +520,7 @@ func TestPasswordReset_ExpiredToken(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed expired token: %v", err)
 	}
-	status, _ := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": raw, "password": "new-password-9"})
+	status, _ := do(t, router, "POST", "/api/auth/reset-password", "", map[string]string{"token": raw, "password": "New-password-9"})
 	if status != http.StatusBadRequest {
 		t.Fatalf("expired token must 400, got %d", status)
 	}

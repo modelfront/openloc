@@ -21,6 +21,7 @@ const config = (over: Partial<AppConfig> = {}): AppConfig => ({
   tracker_url: '',
   issues_team: false,
   llm_log: false,
+  store_developer_url: '',
   ...over,
 })
 

@@ -3,7 +3,7 @@ title: "Organization"
 summary: "Invite and manage your team, vendors and customers: roles, language pairs, statuses and access."
 order: 105
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-15
+updated_at: 2026-12-21
 sources:
   - web/src/pages/org/**
   - web/src/pages/AcceptInvite.tsx
@@ -12,6 +12,8 @@ sources:
   - internal/invite/**
   - internal/auth/join_invite.go
   - internal/api/vendor_admin_notice.go
+  - internal/joinrequest/**
+  - web/src/components/auth/JoinOrgCard.tsx
   - internal/vendoridle/**
   - internal/auth/member_enable.go
   - internal/auth/member_disable.go
@@ -77,6 +79,10 @@ The list shows each vendor with its admins, its **Status**, the languages its pe
 
 **Add member**, at the top of the **Team** list, opens a window with **Email** and a **Role**: **Admin**, **Project manager** or **Linguist**; **Add** sends someone new an invitation. A linguist you add here is an in-house linguist: they join your organization and see only their own tasks. Their invitation appears under **Pending invites** in the **Show** filter, with that role. When the email belongs to a customer of your organization, an owner or admin who clicks **Add** moves them to the team with that role at once, with no email, as **Move to team** does. Customers are invited from the **Customers** list, see [Customers and the email domain](#customers-and-the-email-domain).
 
+### Join requests
+
+Someone with an address on your organization's email domain who has no organization yet sees "There is already a {domain} organization on OpenLoc." with **Request to join**, then **Request sent**; they get an email when an admin approves the request. Owners and admins see these in the **Team** list: the count of open requests shows next to the number of members and opens them, and the **Show** filter offers **Join requests**, with the count in a chip. Each row shows the name and address and the day they asked, newest first; the search box narrows them. **Invite** opens the **Add member** window with the address filled in and no role picked, and the request leaves the list once the person has joined. **Dismiss** removes it without telling them. After a day, the person can click **Request to join** again: the request comes back and owners and admins are notified again. A vendor organization has no join requests. When **Anyone at @domain can join as a customer** is on, people of the domain join as customers and never see this page.
+
 ## Resend an invitation
 
 The invitation link is sent only by email. If the email does not arrive, choose **Pending invites** in the **Show** filter of the list the person was invited from, and click the send icon (**Resend invite**) on the invitation's row. A new link is emailed, valid for seven days, and the link in any earlier email stops working. While one invitation is being sent, the other send icons are unavailable; hovering one says **Wait until the other invite is sent.**
@@ -93,7 +99,7 @@ Under **Pending invites**, click the trash icon (**Revoke invite**) on the invit
 
 A member invitation arrives with the subject **Invite to** your organization's name **on OpenLoc**. It names who sent it (name and email), the organization ("the … team") and the role in words, such as "a project manager".
 
-The link opens a **Join organization** page. The invitee either signs in with Google or Microsoft, or, if they have no account yet, enters a **Name** and sets a **Password** (at least 8 characters). Someone who already has an account signs in with the invited address. A person with two-step sign-in on enters a code from their authenticator app after the password.
+The link opens a **Join organization** page. The invitee either signs in with Google or Microsoft, or, if they have no account yet, enters a **Name** and sets a **Password**: at least 8 characters, with an uppercase letter, a lowercase letter, a number and a special character. Someone who already has an account signs in with the invited address. A person with two-step sign-in on enters a code from their authenticator app after the password.
 
 Someone already signed in with the invited address joins at once, with no second sign-in. Signed in with another address, they see a warning, "You're signed in as X. This invitation is for Y.", with a link to sign in as Y. A link that is used, revoked or expired says **Already joined? Open the app**.
 

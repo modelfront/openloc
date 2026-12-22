@@ -18,10 +18,10 @@ import (
 // On a shared server, an organization that never ticked the papers is held,
 // with its test organization, until an owner or admin ticks them as the
 // page showed them; members wait. Every plan ticks; a vendor organization
-// is never held. A tick given in the test organization counts for its
+// that accepted the Store Terms is never held for the papers. A tick given in the test organization counts for its
 // organization. The tick records the Store Terms too, goes to the Store with
 // each report and with a waiting trial's start (after the tick), and a
-// server the Store does not share holds nobody.
+// server the Store does not share holds nobody for the papers.
 func TestIntegrationAppStore_HostedPapersHold(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -29,7 +29,7 @@ func TestIntegrationAppStore_HostedPapersHold(t *testing.T) {
 	store.plan = storeapi.PlanHosted
 	router, svc := apptest.NewTestRouterWithAppStoreAndTerms(t, pool,
 		appstore.Config{StoreURL: store.srv.URL, BaseURL: baseURL, Hosted: hosted}, []string{"ops@example.com"},
-		&storeapi.Terms{Version: "2026-12-01", Markdown: "# Store Terms"}, nil)
+		true, nil)
 	ctx := testutil.Ctx()
 
 	acme := testutil.SeedTenant(t, q, "Acme")
@@ -46,8 +46,10 @@ func TestIntegrationAppStore_HostedPapersHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testutil.Exec(t, pool, `INSERT INTO store_terms_signin_required (tenant_id) VALUES ($1)`, big.ID)
 	vendor := testutil.SeedVendorTenant(t, q, acme.ID, "Acme Vendor")
+	if err := auth.RecordStoreTerms(ctx, q, vendor.ID, 0, ""); err != nil {
+		t.Fatal(err)
+	}
 	vendorUser := testutil.SeedUserWithRole(t, q, vendor.ID, "ling@vendor.example", "pw", "linguist").ID
 	id := func(n int64) string { return strconv.FormatInt(n, 10) }
 	store.orgs = []storeapi.OrganizationAccess{{ID: id(big.ID), Plan: storeapi.PlanEnterprise, Access: storeapi.Access{State: storeapi.StateActive}}}
@@ -98,7 +100,7 @@ func TestIntegrationAppStore_HostedPapersHold(t *testing.T) {
 		t.Fatalf("the tick: %d", c)
 	}
 	if n := testutil.CountRows(t, pool, `SELECT count(*) FROM hosted_papers_acceptances h JOIN store_terms_acceptances a USING (tenant_id)
-		WHERE tenant_id = $1 AND h.user_id = $2 AND a.terms_version = '2026-11-27'`, acme.ID, owner); n != 1 {
+		WHERE tenant_id = $1 AND h.user_id = $2 AND a.user_id = $2 AND a.terms_version = '2026-11-27'`, acme.ID, owner); n != 1 {
 		t.Fatal("the tick is not recorded with the Store Terms")
 	}
 	testutil.AssertStatus(t, request(t, router, "POST", "/api/store-terms/start-trial", owner, acme.ID, "owner"), http.StatusOK)
@@ -141,9 +143,12 @@ func TestIntegrationAppStore_HostedPapersHold(t *testing.T) {
 		t.Fatalf("the report misses %v", ticked)
 	}
 
-	// A server the Store does not share holds nobody.
+	// A server the Store does not share holds nobody for the papers.
 	other := testutil.SeedTenant(t, q, "Other")
 	otherUser := testutil.SeedUserWithRole(t, q, other.ID, "ling@other.example", "pw", "linguist").ID
+	if err := auth.RecordStoreTerms(ctx, q, other.ID, 0, ""); err != nil {
+		t.Fatal(err)
+	}
 	store.notShared = true
 	if err := svc.Heartbeat(ctx); err != nil {
 		t.Fatal(err)

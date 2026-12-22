@@ -1,7 +1,7 @@
 import type { ProjectCreatePayload } from '../api'
 import type { SettingsValues } from '../components/SettingsEditor'
 import { workflowStepsToPayload } from './workflow-steps'
-import { FILTER_FORMATS, type FilterFormat } from './filter-formats'
+import { PICKABLE_FILTER_FORMATS, type FilterFormat } from './filter-formats'
 
 export interface ProjectCreateForm {
   name: string
@@ -11,6 +11,9 @@ export interface ProjectCreateForm {
   /** UTC ISO 8601; null = no deadline. */
   deadline: string | null
   templateId: string
+  /** The project a Duplicate copies; the server copies its file
+   *  configuration per format, which the page has no pickers for. */
+  sourceProjectId?: string
   workflowId: string
 }
 
@@ -33,6 +36,7 @@ export function buildProjectCreatePayload(form: ProjectCreateForm, s: SettingsVa
     // The server treats null, omit and "" identically (no deadline).
     deadline: form.deadline,
     template_id: form.templateId ? Number(form.templateId) : undefined,
+    source_project_id: form.sourceProjectId ? Number(form.sourceProjectId) : undefined,
     ...buildProjectSetupPayload(form.workflowId, s),
   }
 }
@@ -40,9 +44,11 @@ export function buildProjectCreatePayload(form: ProjectCreateForm, s: SettingsVa
 /**
  * The configuration half of the body: settings, the four assignment lists and
  * the workflow. Shared with "Save as template", which sends the same shape
- * under a template's own metadata, so the two can never drift.
+ * under a template's own metadata, so the two can never drift. Only a template
+ * takes a file configuration per format: a project gets it from its template
+ * or the organization.
  */
-export function buildProjectSetupPayload(workflowId: string, s: SettingsValues) {
+export function buildProjectSetupPayload(workflowId: string, s: SettingsValues, entity: 'project' | 'template' = 'project') {
   return {
     workflow_id: workflowId ? Number(workflowId) : undefined,
     settings: {
@@ -57,7 +63,7 @@ export function buildProjectSetupPayload(workflowId: string, s: SettingsValues) 
       tm_save_auto_approved: s.tmSaveAutoApproved,
       // null follows the organization's bands.
       analysis_bands: s.analysisBands,
-      filter_profile_ids: filterProfileIdsPayload(s.filterProfileIds),
+      filter_profile_ids: entity === 'template' ? filterProfileIdsPayload(s.filterProfileIds) : undefined,
       linguist_terms: s.linguistTerms,
       qa_profile_id: s.qaProfileId,
       segmentation_profile_id: s.segmentationProfileId ?? undefined,
@@ -80,5 +86,5 @@ export function buildProjectSetupPayload(workflowId: string, s: SettingsValues) 
 /** Every format's pick, null for its Default: the form sends what it shows,
  *  so a template's pick the user set back to Default is not kept. */
 export function filterProfileIdsPayload(ids: SettingsValues['filterProfileIds']): Record<FilterFormat, number | null> {
-  return Object.fromEntries(FILTER_FORMATS.map(f => [f, ids[f] ?? null])) as Record<FilterFormat, number | null>
+  return Object.fromEntries(PICKABLE_FILTER_FORMATS.map(f => [f, ids[f] ?? null])) as Record<FilterFormat, number | null>
 }

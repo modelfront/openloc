@@ -225,7 +225,7 @@ func TestIntegrationAppStore_AnswerOnAServerNotShared(t *testing.T) {
 }
 
 // Sync now runs to the end when the admin leaves, sends again a report of
-// the last hour, and says so when the Store cannot take the report.
+// the last hour unless an organization was added, and says so when the Store cannot take the report.
 func TestIntegrationAppStore_SyncNow(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -245,18 +245,20 @@ func TestIntegrationAppStore_SyncNow(t *testing.T) {
 		t.Fatalf("sync after the admin left saved plan %q", st.Plan)
 	}
 
-	orgs := func() int {
-		t.Helper()
-		return len(store.reports[len(store.reports)-1].Report.Organizations)
+	last := func() storeapi.Report { return store.reports[len(store.reports)-1].Report }
+	orgs, users := len(last().Organizations), last().Organizations[0].Total.Users
+	sent := len(store.reports)
+	testutil.SeedUserWithRole(t, q, tenant.ID, "pm@acme.example", "pw", "manager")
+	if err := svc.Sync(testutil.Ctx()); err != nil || len(store.reports) != sent+1 || last().Organizations[0].Total.Users != users {
+		t.Fatalf("a second sync within the hour: %v, %d reports sent, %d users, want one with the last report's %d",
+			err, len(store.reports)-sent, last().Organizations[0].Total.Users, users)
 	}
-	before, sent := orgs(), len(store.reports)
+	if err := svc.Heartbeat(testutil.Ctx()); err != nil || last().Organizations[0].Total.Users != users+1 {
+		t.Fatalf("the daily report: %v, %d users, want %d", err, last().Organizations[0].Total.Users, users+1)
+	}
 	testutil.SeedTenant(t, q, "Newco")
-	if err := svc.Sync(testutil.Ctx()); err != nil || len(store.reports) != sent+1 || orgs() != before {
-		t.Fatalf("a second sync within the hour: %v, %d reports sent, %d organizations, want one with the last report's %d",
-			err, len(store.reports)-sent, orgs(), before)
-	}
-	if err := svc.Heartbeat(testutil.Ctx()); err != nil || orgs() != before+1 {
-		t.Fatalf("the daily report: %v, %d organizations, want %d", err, orgs(), before+1)
+	if err := svc.Sync(testutil.Ctx()); err != nil || len(last().Organizations) != orgs+1 {
+		t.Fatalf("a sync after an organization was added: %v, %d organizations, want %d", err, len(last().Organizations), orgs+1)
 	}
 
 	store.heartbeatStatus = http.StatusInternalServerError

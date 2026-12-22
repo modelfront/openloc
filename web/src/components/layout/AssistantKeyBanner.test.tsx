@@ -20,7 +20,7 @@ vi.mock('@/api/trial-ai-credit', async (importOriginal) => ({
   getTrialAICredit: () => getTrialAICredit(),
 }))
 
-const noCredit: TrialAICredit = { offered: false, on: false, limit_cents: 0, spent_cents: 0 }
+const noCredit: TrialAICredit = { offered: false, assistant: { offered: false, limit_cents: 0, on: false, spent_cents: 0 }, translation: { offered: false, limit_cents: 0, on: false, spent_cents: 0 } }
 
 function renderBanner() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -40,17 +40,17 @@ function renderBanner() {
 
 describe('assistantKeyNotice', () => {
   it('offers an owner or admin the trial AI credit while it is offered and off', () => {
-    const n = assistantKeyNotice({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 }, true)
+    const n = assistantKeyNotice({ offered: true, assistant: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 } }, true)
     expect(n.off).toBe(true)
     expect(n.line).toBe('because you haven’t added a valid key for an AI provider yet. Turn on the US$10 trial AI credit, or add your own key.')
     expect(n.action).toEqual({ label: 'Set up the assistant', to: '/integrations/claude-assistant' })
   })
 
   it('says the credit is used up, or ended with the trial', () => {
-    const usedUp = assistantKeyNotice({ offered: true, on: true, limit_cents: 1000, spent_cents: 1000 }, true)
+    const usedUp = assistantKeyNotice({ offered: true, assistant: { offered: true, limit_cents: 1000, on: true, spent_cents: 1000 }, translation: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 } }, true)
     expect(usedUp.line).toBe('The trial AI credit is used up. Add your own key to keep using the AI assistant.')
     expect(usedUp.action).toEqual({ label: 'Add a key', to: '/integrations?type=assistant' })
-    const ended = assistantKeyNotice({ offered: false, on: true, limit_cents: 1000, spent_cents: 200 }, true)
+    const ended = assistantKeyNotice({ offered: false, assistant: { offered: false, limit_cents: 1000, on: true, spent_cents: 200 }, translation: { offered: false, limit_cents: 1000, on: true, spent_cents: 0 } }, true)
     expect(ended.line).toBe('The trial AI credit has ended. Add your own key to keep using the AI assistant.')
   })
 
@@ -64,7 +64,7 @@ describe('assistantKeyNotice', () => {
   })
 
   it('sends everyone else to an owner or admin, with no link, whatever the credit says', () => {
-    for (const credit of [noCredit, { offered: true, on: true, limit_cents: 1000, spent_cents: 1000 }, undefined]) {
+    for (const credit of [noCredit, { offered: true, assistant: { offered: true, limit_cents: 1000, on: true, spent_cents: 1000 }, translation: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 } }, undefined]) {
       expect(assistantKeyNotice(credit, false)).toEqual({
         off: true,
         line: 'because your organization has no valid key for an AI provider yet. Ask an owner or admin to add one.',
@@ -101,7 +101,7 @@ describe('AssistantKeyBanner', () => {
   })
 
   it('opens the page with the credit switch while the credit is offered', async () => {
-    getTrialAICredit.mockResolvedValue({ offered: true, on: false, limit_cents: 1000, spent_cents: 0 })
+    getTrialAICredit.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 } })
     renderBanner()
     await userEvent.setup().click(await screen.findByRole('link', { name: 'Set up the assistant' }))
     expect(await screen.findByText('The Claude assistant page')).toBeInTheDocument()

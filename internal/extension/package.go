@@ -77,7 +77,7 @@ func ReadPackage(data []byte) (Package, error) {
 		if !ok {
 			return p, fmt.Errorf("%s is missing from the zip root", p.Manifest.Icon)
 		}
-		if p.Icon, err = checkIcon(p.Manifest.Icon, icon); err != nil {
+		if p.Icon, err = CheckIcon(p.Manifest.Icon, icon); err != nil {
 			return p, err
 		}
 	}
@@ -94,9 +94,10 @@ func (p Package) Trust(trusted map[string]ed25519.PublicKey) (extsign.Result, er
 	return extsign.Verify(p.Signature, p.Digest, p.Manifest.ID, p.Manifest.Version, trusted)
 }
 
-// checkIcon checks the icon is a square PNG of a sensible size. Only the
-// header is decoded.
-func checkIcon(name string, b []byte) ([]byte, error) {
+// CheckIcon checks a logo is a square PNG of a sensible size, for the icon in
+// a zip and for one given apart from it. name names it in the error. Only
+// the header is decoded.
+func CheckIcon(name string, b []byte) ([]byte, error) {
 	if len(b) > MaxIconBytes {
 		return nil, fmt.Errorf("%s must be at most %d KB", name, MaxIconBytes>>10)
 	}

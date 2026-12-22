@@ -20,7 +20,6 @@ const listAIKeyUsage = vi.fn(() => Promise.resolve([] as AIKeyUsage[]))
 const getAIKeyUsage = vi.fn()
 vi.mock('../../api', async () => ({
   // No Store Terms to accept here (ConnectionKeys.test.tsx covers them).
-  getStoreTermsStatus: vi.fn(), storeTermsPending: () => false,
   // The error toast checks what kind of error it got.
   ApiError: (await vi.importActual<typeof import('../../api/request')>('../../api/request')).ApiError,
   createVendorToken: (...a: unknown[]) => createVendorToken(...a),

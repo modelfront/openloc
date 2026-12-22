@@ -35,7 +35,8 @@ func TestContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	sig := Sign(digest, seed(1))
-	st := Statement{ExtID: "acme-qe", Version: "1.0.0", Preinstalled: true, DeveloperName: "Acme Inc."}
+	st := Statement{ExtID: "acme-qe", Version: "1.0.0", Preinstalled: true, DeveloperName: "Acme Inc.",
+		Listing: &Listing{Name: "Acme QE", Summary: "Scores translations.", Description: "Approves or rejects each segment.", Icon: []byte("png")}}
 	if err := Countersign(&sig, digest, st, "store1", seed(2)); err != nil {
 		t.Fatal(err)
 	}

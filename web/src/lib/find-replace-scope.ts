@@ -4,7 +4,7 @@
 // reported and the other files are still written.
 
 import type { ApiError, ReplaceResult } from '../api'
-import { mapChunksUntilFailure } from './segment-bulk'
+import { actionParts, mapChunksUntilFailure } from './segment-bulk'
 import { sumReplaceCounts, replaceSummary, type ReplaceCounts } from './find-replace'
 import type { FileChanges } from './bulk-undo'
 import { groupByJob } from './editor-scope'
@@ -65,13 +65,15 @@ async function eachJob<R>(jobs: FindReplaceJobs, ids: readonly number[] | undefi
   const todo = perJob(jobs, ids)
   const out: JobOutcome<R>[] = new Array(todo.length)
   let next = 0
+  // One action over every job: the server counts it once.
+  const send = actionParts()
   const worker = async () => {
     while (next < todo.length) {
       const i = next++
       const [jobId, own] = todo[i]
       const { results, failed, error } = own
-        ? await mapChunksUntilFailure(own, part => fn(jobId, part))
-        : await mapChunksUntilFailure([jobId], () => fn(jobId))
+        ? await mapChunksUntilFailure(own, part => fn(jobId, part), undefined, { send })
+        : await mapChunksUntilFailure([jobId], () => fn(jobId), undefined, { send })
       out[i] = [jobId, results, failed ? error as Error : undefined]
     }
   }

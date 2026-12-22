@@ -34,10 +34,12 @@ type InviteFormValues = z.infer<ReturnType<typeof inviteSchema>>
  * The popup closes once the invite is sent. No useScrollToError: it focuses
  * the first invalid field whenever the errors change, so leaving the empty
  * first field for the second one would pull the cursor back; the errors show
- * under each field of this short form instead.
+ * under each field of this short form instead. `email` fills the address in
+ * and `trigger` replaces the header button, for a row that invites the person
+ * it shows (a join request).
  */
 export function InviteDialog({
-  title, submitLabel = 'Send invite', description, icon, roles, placeholder, testIdPrefix, guide, onInvited, emailLabel = 'Email', orgNameField,
+  title, submitLabel = 'Send invite', description, icon, roles, placeholder, testIdPrefix, guide, onInvited, emailLabel = 'Email', orgNameField, email = '', role = roles[0], trigger,
 }: {
   title: string
   /** The submit button's words. */
@@ -53,6 +55,12 @@ export function InviteDialog({
   onInvited?: () => void
   emailLabel?: string
   orgNameField?: { label: string; placeholder: string }
+  /** The address the form starts with. */
+  email?: string
+  /** The role the form starts with; empty makes the inviter pick one. */
+  role?: string
+  /** What opens the popup, in place of the header button. */
+  trigger?: (open: () => void) => ReactNode
 }) {
   const {
     register,
@@ -67,7 +75,7 @@ export function InviteDialog({
     // a field, and a blur check would flash its error as the popup fades. Send
     // stays disabled, with the reason, until the form is valid.
     mode: 'onSubmit',
-    defaultValues: { orgName: '', email: '', role: roles[0] },
+    defaultValues: { orgName: '', email, role },
   })
   const [open, setOpen] = useState(false)
 
@@ -85,6 +93,12 @@ export function InviteDialog({
       onInvited?.()
     },
   })
+  // Opening starts from `email` as it is now: a table re-uses a row's popup
+  // for whichever person moves into that row.
+  const openDialog = () => {
+    reset({ orgName: '', email, role })
+    setOpen(true)
+  }
   const close = (next: boolean) => {
     setOpen(next)
     if (!next) reset()
@@ -92,9 +106,11 @@ export function InviteDialog({
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)} data-testid={`${testIdPrefix}-open`} data-guide={guide} startIcon={icon}>
-        {title}
-      </Button>
+      {trigger ? trigger(openDialog) : (
+        <Button variant="outline" size="sm" onClick={openDialog} data-testid={`${testIdPrefix}-open`} data-guide={guide} startIcon={icon}>
+          {title}
+        </Button>
+      )}
       <Dialog open={open} onOpenChange={close} keepOpen={inviteMut.isPending}>
         <DialogContent className="sm:max-w-md" data-testid={`${testIdPrefix}-dialog`}>
           <form onSubmit={handleSubmit(v => inviteMut.mutate({ ...v, email: v.email.trim() }))}>
@@ -127,6 +143,7 @@ export function InviteDialog({
                         onChange={field.onChange}
                         options={roles.map(value => ({ value, label: roleLabel(value) }))}
                         searchable={false}
+                        placeholder="Pick a role"
                         className="w-full"
                         data-testid={`${testIdPrefix}-role`}
                       />
@@ -147,7 +164,7 @@ export function InviteDialog({
               <Button
                 type="submit"
                 disabled={inviteMut.isPending || !isValid}
-                disabledReason={isValid ? undefined : orgNameField ? MISSING_REQUIRED_REASON : 'Enter a valid email address first.'}
+                disabledReason={isValid ? undefined : orgNameField ? MISSING_REQUIRED_REASON : watch('role') ? 'Enter a valid email address first.' : 'Pick a role first.'}
                 loading={inviteMut.isPending}
                 data-testid={`${testIdPrefix}-submit`}
               >

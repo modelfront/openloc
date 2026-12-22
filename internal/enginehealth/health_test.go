@@ -5,6 +5,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/ptr"
+	"openloc/internal/trialcredit"
 )
 
 // The verdict every surface reads — engine lists, router warnings, and the
@@ -58,11 +59,13 @@ func TestNewLookup(t *testing.T) {
 			{ID: 3, EngineType: "mock", Enabled: true},  // needs none
 			{ID: 4, EngineType: "deepl", Enabled: false, TokenID: ptr.To[int64](9)},
 		},
-		[]db.AiEngine{{ID: 10, Enabled: true}, {ID: 11, Enabled: true}, {ID: 12, Enabled: false}},
+		[]db.AiEngine{{ID: 10, Enabled: true}, {ID: 11, Enabled: true}, {ID: 12, Enabled: false}, {ID: 13, Enabled: true}, {ID: 14, Enabled: true}},
 		[]db.AiEngineRow{
 			{EngineID: 10, TokenID: ptr.To[int64](9)},
 			{EngineID: 11, TokenID: nil}, // key deleted
 			{EngineID: 12, TokenID: ptr.To[int64](9)},
+			{EngineID: 13, Provider: ptr.To(trialcredit.Provider)}, // on the credit: needs no key
+			{EngineID: 14, Provider: ptr.To("claude")},             // key deleted
 		},
 		func(t string) bool { return t == "deepl" },
 	)
@@ -72,7 +75,7 @@ func TestNewLookup(t *testing.T) {
 			t.Errorf("MT(%d) = %q, want %q", id, got, want)
 		}
 	}
-	for id, want := range map[int64]Reason{10: OK, 11: NoKey, 12: Disabled} {
+	for id, want := range map[int64]Reason{10: OK, 11: NoKey, 12: Disabled, 13: OK, 14: NoKey} {
 		if got := l.AI(id); got != want {
 			t.Errorf("AI(%d) = %q, want %q", id, got, want)
 		}

@@ -141,10 +141,9 @@ interface SettingsEditorProps {
   afterProjectSettings?: ReactNode | ((live: { mtRouterName?: string; mtOnUpload: boolean }) => ReactNode)
   /** Edit mode, shown with no control: nothing saves, nothing links to the
    *  manager pages, and no profile list is read. The pickers name what the
-   *  props carry (the project settings' names); `filterProfileNames` names
-   *  the filter picks. A portal customer's view of their own request. */
+   *  props carry (the project settings' names). A portal customer's view of
+   *  their own request. */
   readOnly?: boolean
-  filterProfileNames?: Partial<Record<FilterFormat, string>>
 }
 
 
@@ -172,7 +171,6 @@ export function SettingsEditor({
   projectFields,
   afterProjectSettings,
   readOnly = false,
-  filterProfileNames,
 }: SettingsEditorProps) {
   const isCreate = mode === 'create'
   const [saving, setSaving] = useState(false)
@@ -193,7 +191,8 @@ export function SettingsEditor({
 
   const [localSwitches, setLocalSwitches] = useState(() => pickSwitches(values))
   const [localFilterProfileIds, setLocalFilterProfileIds] = useState(values.filterProfileIds)
-  const filterProfiles = useFilterProfiles({ enabled: !readOnly })
+  // The per-format pickers are a template's only.
+  const filterProfiles = useFilterProfiles({ enabled: !readOnly && entity === 'template' })
   const [localTmLookupOrder, setLocalTmLookupOrder] = useState(values.tmLookupOrder)
   const [localLinguistTerms, setLocalLinguistTerms] = useState(values.linguistTerms)
   // The wizard's own TM rows live in TMAssignmentSection and reach us only
@@ -847,14 +846,13 @@ export function SettingsEditor({
         error={segmentation.error}
         onRetry={() => { void segmentation.refetch() }}
         onChange={id => handleScalarChange({ segmentation_profile_id: id })}
-        filters={{
+        filters={entity === 'template' ? {
           byFormat: filterProfiles.byFormat,
           values: displayFilterProfileIds,
-          names: filterProfileNames,
           error: filterProfiles.error,
           onRetry: () => { void filterProfiles.refetch() },
           onChange: (format, id) => handleScalarChange({ filter_profile_ids: { [format]: id } }),
-        }}
+        } : undefined}
       />
 
       <AnalysisBandsSettings

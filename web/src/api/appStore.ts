@@ -26,9 +26,9 @@ export interface AppStoreReportOrganization {
   name: string
   last_day?: AppStoreUsage
   total?: AppStoreUsage
-  /** Only while the server counts feature use: successful calls per feature on the usage day. */
+  /** Only while the server counts feature use: uses per feature on the usage day. */
   feature_uses?: Record<string, number>
-  /** Only while the server counts feature use: people with a counted call on the usage day. */
+  /** Only while the server counts feature use: people active on the usage day. */
   active_users?: number
   /** Only while the server counts feature use: the UTC days of the first steps taken. */
   first_steps?: AppStoreFirstSteps
@@ -204,16 +204,9 @@ export interface AppStoreCatalog {
 export const getAppStoreCatalog = () =>
   request<{ data: AppStoreCatalog }>('/app-store/catalog').then(r => r.data)
 
-/**
- * Owner/admin. Installs, or updates to, the store's current version.
- * `acceptStoreTerms` carries the yes the organization's first install needs
- * while the Store Terms are not accepted.
- */
-export const installStoreApp = (id: string, acceptStoreTerms?: boolean) =>
-  request<{ data: Extension }>(`/app-store/apps/${encodeURIComponent(id)}/install`, {
-    method: 'POST',
-    ...(acceptStoreTerms ? { body: JSON.stringify({ accept_store_terms: true }) } : {}),
-  }).then(r => r.data)
+/** Owner/admin. Installs, or updates to, the store's current version. */
+export const installStoreApp = (id: string) =>
+  request<{ data: Extension }>(`/app-store/apps/${encodeURIComponent(id)}/install`, { method: 'POST' }).then(r => r.data)
 
 /** One UTC month of an organization's usage. */
 export interface OrgUsageMonth {

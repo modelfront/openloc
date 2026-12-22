@@ -20,10 +20,10 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/extension"
 	"openloc/internal/file"
+	"openloc/internal/filterprofile"
 	"openloc/internal/httputil"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
-	"openloc/internal/parser"
 	"openloc/internal/planlimit"
 	"openloc/internal/project"
 	"openloc/internal/sliceutil"
@@ -182,7 +182,11 @@ func (s *Service) sync(ctx context.Context, conn db.CmsConnection) (res syncResu
 		if err != nil {
 			return res, fmt.Errorf("fetch %s: %w", it.Path, err)
 		}
-		if parser.DetectFormat(f.Filename, f.Content) == "" {
+		format, _, err := filterprofile.DetectFormat(ctx, s.q, conn.TenantID, f.Filename, f.Content)
+		if err != nil {
+			return res, fmt.Errorf("detect format of %s: %w", it.Path, err)
+		}
+		if format == "" {
 			res.skipped = append(res.skipped, Skipped{Path: it.Path, Reason: "This file format is not supported"})
 			if err := s.recordItem(ctx, conn, it, nil); err != nil {
 				return res, err

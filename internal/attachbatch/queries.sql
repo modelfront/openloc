@@ -1,11 +1,13 @@
 -- name: CreateAttachBatch :one
-INSERT INTO attach_batches (tenant_id, project_id, user_id, role, impersonated, run_analysis)
-VALUES (@tenant_id, @project_id, @user_id, @role, @impersonated, @run_analysis)
+INSERT INTO attach_batches (tenant_id, project_id, user_id, role, impersonated, run_analysis, flare_package_id, accept_tracked_changes)
+VALUES (@tenant_id, @project_id, @user_id, @role, @impersonated, @run_analysis, sqlc.narg(flare_package_id), @accept_tracked_changes)
 RETURNING *;
 
 -- name: CreateAttachBatchFile :one
-INSERT INTO attach_batch_files (batch_id, tenant_id, position, upload_id, filename, size_bytes, xlsx_layout, xml_limit, status, error)
-VALUES (@batch_id, @tenant_id, @position, @upload_id, @filename, @size_bytes, @xlsx_layout, @xml_limit, @status, @error)
+-- A file is a chat upload (upload_id) or a file of the batch's Flare package
+-- (package_file_id), never both.
+INSERT INTO attach_batch_files (batch_id, tenant_id, position, upload_id, package_file_id, filename, size_bytes, xlsx_layout, xml_limit, filter_profile_id, status, error)
+VALUES (@batch_id, @tenant_id, @position, @upload_id, sqlc.narg(package_file_id), @filename, @size_bytes, @xlsx_layout, @xml_limit, sqlc.narg(filter_profile_id), @status, @error)
 RETURNING *;
 
 -- name: GetAttachBatch :one

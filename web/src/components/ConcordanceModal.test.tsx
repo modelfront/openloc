@@ -78,7 +78,7 @@ describe('ConcordanceModal', () => {
     renderModal('password')
 
     expect(await screen.findByText('Passwort zurücksetzen.')).toBeInTheDocument()
-    expect(mockSearch).toHaveBeenCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'password', { wholeWord: false })
+    expect(mockSearch).toHaveBeenCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'password', { wholeWord: false, scope: 'both' })
   })
 
   it('does not fire a search when opened without a selection', async () => {
@@ -260,7 +260,7 @@ describe('ConcordanceModal', () => {
         mockSearch.mockResolvedValue(tmHit('Reset your password.', 'Passwort zurücksetzen.', rich))
         const onInsert = vi.fn()
         renderModal('Reset your password.', { onInsert, plainText })
-        fireEvent.click(await screen.findByText('Source'))
+        fireEvent.click(await screen.findByText('Source', { selector: 'p' }))
         expect(onInsert).toHaveBeenCalledWith(want)
       })
     }
@@ -275,8 +275,8 @@ describe('ConcordanceModal', () => {
       'Turn <g id="1" ctype="bold">Bluetooth</g> on.',
     ))
     renderModal('bluetooth')
-    const sourceColumn = (await screen.findByText('Source')).parentElement!
-    const targetColumn = screen.getByText(/^Target/).parentElement!
+    const sourceColumn = (await screen.findByText('Source', { selector: 'p' })).parentElement!
+    const targetColumn = screen.getByText(/^Target/, { selector: 'p' }).parentElement!
     await waitFor(() => expect(sourceColumn.querySelector('.xliff-tag')).not.toBeNull())
     expect(targetColumn.querySelector('.xliff-tag')).not.toBeNull()
     expect(markTexts(sourceColumn, `span.${HIGHLIGHT_TINT}`)).toEqual(['Bluetooth'])
@@ -296,7 +296,7 @@ describe('ConcordanceModal', () => {
 
       await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
 
-      await waitFor(() => expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'chin', { wholeWord: true }))
+      await waitFor(() => expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'chin', { wholeWord: true, scope: 'both' }))
       await waitFor(() => expect(marked()).toEqual(['chin']))
     })
 
@@ -310,7 +310,7 @@ describe('ConcordanceModal', () => {
       await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
 
       await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(2))
-      expect(mockSearch.mock.calls[1][4]).toEqual({ wholeWord: true })
+      expect(mockSearch.mock.calls[1][4]).toEqual({ wholeWord: true, scope: 'both' })
       expect(await screen.findByText('Ánimo')).toBeInTheDocument()
       await act(async () => resolveFirst(tmHit('Continue watching', 'Seguir viendo')))
       expect(screen.queryByText('Seguir viendo')).not.toBeInTheDocument()
@@ -322,7 +322,7 @@ describe('ConcordanceModal', () => {
       await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
       await userEvent.type(screen.getByPlaceholderText(/search tm/i), ' chin {Enter}')
       await screen.findByText('Ánimo')
-      expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'chin', { wholeWord: true })
+      expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'chin', { wholeWord: true, scope: 'both' })
       expect(marked()).toEqual(['chin'])
     })
 
@@ -339,8 +339,73 @@ describe('ConcordanceModal', () => {
       await userEvent.type(input, 'up{Enter}')
 
       await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(2))
-      expect(mockSearch.mock.calls.map(c => c[4])).toEqual([{ wholeWord: true }, { wholeWord: true }])
+      expect(mockSearch.mock.calls.map(c => c[4])).toEqual([{ wholeWord: true, scope: 'both' }, { wholeWord: true, scope: 'both' }])
       expect(screen.getByRole('checkbox', { name: 'Whole words' })).toBeChecked()
+    })
+  })
+
+  describe('Search in', () => {
+    const scopeOption = (name: string) => screen.getByRole('radio', { name })
+    const columns = async () => ({
+      source: (await screen.findByText('Source', { selector: 'p' })).parentElement!,
+      target: screen.getByText(/^Target/, { selector: 'p' }).parentElement!,
+    })
+    const marks = (el: HTMLElement) => [...el.querySelectorAll('mark')].map(m => m.textContent)
+
+    it('is Both by default; each choice re-runs the search and marks only the searched side', async () => {
+      mockSearch.mockResolvedValue(tmHit('A piece of cake', 'Ein piece Kuchen'))
+      renderModal('piece')
+      const { source, target } = await columns()
+      expect(scopeOption('Both')).toBeChecked()
+      expect([marks(source), marks(target)]).toEqual([['piece'], ['piece']])
+
+      await userEvent.click(scopeOption('Source'))
+      await waitFor(() => expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'piece', { wholeWord: false, scope: 'source' }))
+      expect([marks(source), marks(target)]).toEqual([['piece'], []])
+
+      await userEvent.click(scopeOption('Target'))
+      await waitFor(() => expect(mockSearch).toHaveBeenLastCalledWith(PROJECT_ID, SOURCE_LANG, TARGET_LANG, 'piece', { wholeWord: false, scope: 'target' }))
+      expect([marks(source), marks(target)]).toEqual([[], ['piece']])
+    })
+
+    it('marks only the searched side on the Terminology tab', async () => {
+      mockSearch.mockResolvedValue({
+        tm_matches: [],
+        term_matches: [{ id: 1, source_term: 'centerpiece', target_term: 'piece', status: 'approved', notes: '', term_base_name: 'Glossary' }],
+      })
+      renderModal('piece')
+      await userEvent.click(await screen.findByRole('tab', { name: /^Terminology/ }))
+      await userEvent.click(scopeOption('Target'))
+      const source = screen.getByText('Source term').parentElement!
+      const target = screen.getByText(/^Target term/).parentElement!
+      await waitFor(() => expect([marks(source), marks(target)]).toEqual([[], ['piece']]))
+    })
+
+    it('combines with Whole words, and both stay for the next search', async () => {
+      mockSearch.mockResolvedValue(tmHit('A piece of cake', 'Ein Kuchen'))
+      renderModal('')
+      await userEvent.click(scopeOption('Source'))
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Whole words' }))
+      // Nothing searched yet, so there is nothing to run again.
+      expect(mockSearch).not.toHaveBeenCalled()
+
+      await userEvent.type(screen.getByPlaceholderText(/search tm/i), 'piece{Enter}')
+      await screen.findByText('Ein Kuchen')
+      expect(mockSearch.mock.calls.map(c => c[4])).toEqual([{ wholeWord: true, scope: 'source' }])
+    })
+
+    it('re-runs when changed while the first search is still running, and drops the stale reply', async () => {
+      let resolveFirst!: (v: ConcordanceResponse) => void
+      mockSearch.mockImplementationOnce(() => new Promise(r => { resolveFirst = r }))
+      mockSearch.mockResolvedValueOnce(tmHit('A piece of cake', 'Ein Kuchen'))
+      renderModal('piece')
+      await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(1))
+
+      await userEvent.click(scopeOption('Source'))
+
+      expect(await screen.findByText('Ein Kuchen')).toBeInTheDocument()
+      await act(async () => resolveFirst(tmHit('Start now', 'Empiece ya')))
+      expect(screen.queryByText('Empiece ya')).not.toBeInTheDocument()
     })
   })
 })

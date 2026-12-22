@@ -29,13 +29,19 @@ func (m *mockQuerier) AddFeatureActiveUsers(context.Context, db.AddFeatureActive
 func (m *mockQuerier) AddFeatureUses(context.Context, db.AddFeatureUsesParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) AddFilterProfileExtension(context.Context, db.AddFilterProfileExtensionParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) AddPinnedChart(context.Context, db.AddPinnedChartParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) AddSpellcheckDictionaryWord(context.Context, db.AddSpellcheckDictionaryWordParams) (db.SpellcheckDictionary, error) {
 	panic("not used")
 }
-func (m *mockQuerier) AddTrialAICreditSpent(context.Context, db.AddTrialAICreditSpentParams) error {
+func (m *mockQuerier) AddTrialAICreditAssistantSpent(context.Context, db.AddTrialAICreditAssistantSpentParams) error {
+	panic("not used")
+}
+func (m *mockQuerier) AddTrialAICreditTranslationSpent(context.Context, db.AddTrialAICreditTranslationSpentParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) AnswerVendorDeadlines(context.Context, db.AnswerVendorDeadlinesParams) ([]db.AnswerVendorDeadlinesRow, error) {
@@ -92,6 +98,9 @@ func (m *mockQuerier) ClaimAttachBatchFile(context.Context, db.ClaimAttachBatchF
 	panic("not used")
 }
 func (m *mockQuerier) ClaimCMSConnectionSync(context.Context, db.ClaimCMSConnectionSyncParams) (db.CmsConnection, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ClaimDiscardedFlarePackages(context.Context) ([]db.ClaimDiscardedFlarePackagesRow, error) {
 	panic("not used")
 }
 func (m *mockQuerier) ClaimDueCMSConnections(context.Context, int32) ([]db.ClaimDueCMSConnectionsRow, error) {
@@ -225,6 +234,12 @@ func (m *mockQuerier) CountFilesByProject(context.Context, int64) (int64, error)
 func (m *mockQuerier) CountFilterProfileUses(context.Context, db.CountFilterProfileUsesParams) (db.CountFilterProfileUsesRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) CountFlarePackageBatchesAfter(context.Context, db.CountFlarePackageBatchesAfterParams) (int32, error) {
+	panic("not used")
+}
+func (m *mockQuerier) CountFlarePackageFiles(context.Context, db.CountFlarePackageFilesParams) (db.CountFlarePackageFilesRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) CountHeldClearableByJob(context.Context, db.CountHeldClearableByJobParams) (int64, error) {
 	panic("not used")
 }
@@ -297,6 +312,9 @@ func (m *mockQuerier) CountSegmentationProfileUses(context.Context, db.CountSegm
 	panic("not used")
 }
 func (m *mockQuerier) CountSharedDashboards(context.Context, int64) (int64, error) { panic("not used") }
+func (m *mockQuerier) CountSignupCodeFailures(context.Context, db.CountSignupCodeFailuresParams) (int64, error) {
+	panic("not used")
+}
 func (m *mockQuerier) CountStepRefsForAIRouter(context.Context, db.CountStepRefsForAIRouterParams) (int32, error) {
 	panic("not used")
 }
@@ -435,6 +453,12 @@ func (m *mockQuerier) CreateFile(context.Context, db.CreateFileParams) (db.File,
 	panic("not used")
 }
 func (m *mockQuerier) CreateFilterProfile(context.Context, db.CreateFilterProfileParams) (int64, error) {
+	panic("not used")
+}
+func (m *mockQuerier) CreateFlarePackage(context.Context, db.CreateFlarePackageParams) (db.FlarePackage, error) {
+	panic("not used")
+}
+func (m *mockQuerier) CreateFlarePackageFiles(context.Context, []db.CreateFlarePackageFilesParams) (int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) CreateInvite(context.Context, db.CreateInviteParams) (db.Invite, error) {
@@ -618,16 +642,23 @@ func (m *mockQuerier) DeleteEmailChangeTokensForUser(context.Context, int64) err
 func (m *mockQuerier) DeleteExpiredChatUploads(context.Context, int32) (int64, error) {
 	panic("not used")
 }
-func (m *mockQuerier) DeleteExpiredHolds(context.Context) (int64, error)      { panic("not used") }
-func (m *mockQuerier) DeleteExpiredOAuthCodes(context.Context) (int64, error) { panic("not used") }
-func (m *mockQuerier) DeleteFile(context.Context, int64) error                { panic("not used") }
+func (m *mockQuerier) DeleteExpiredHolds(context.Context) (int64, error)       { panic("not used") }
+func (m *mockQuerier) DeleteExpiredOAuthCodes(context.Context) (int64, error)  { panic("not used") }
+func (m *mockQuerier) DeleteExpiredSignupCodes(context.Context) (int64, error) { panic("not used") }
+func (m *mockQuerier) DeleteFile(context.Context, int64) error                 { panic("not used") }
 func (m *mockQuerier) DeleteFileTenant(context.Context, db.DeleteFileTenantParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) DeleteFilterProfileExtensions(context.Context, db.DeleteFilterProfileExtensionsParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) DeleteFinishedAttachBatches(context.Context) (int64, error) { panic("not used") }
-func (m *mockQuerier) DeleteHistoryEntry(context.Context, int64) error            { panic("not used") }
-func (m *mockQuerier) DeleteInvite(context.Context, db.DeleteInviteParams) error  { panic("not used") }
-func (m *mockQuerier) DeleteJob(context.Context, int64) error                     { panic("not used") }
+func (m *mockQuerier) DeleteFlarePackage(context.Context, db.DeleteFlarePackageParams) error {
+	panic("not used")
+}
+func (m *mockQuerier) DeleteHistoryEntry(context.Context, int64) error           { panic("not used") }
+func (m *mockQuerier) DeleteInvite(context.Context, db.DeleteInviteParams) error { panic("not used") }
+func (m *mockQuerier) DeleteJob(context.Context, int64) error                    { panic("not used") }
 func (m *mockQuerier) DeleteJobLanguageSegments(context.Context, db.DeleteJobLanguageSegmentsParams) error {
 	panic("not used")
 }
@@ -654,6 +685,9 @@ func (m *mockQuerier) DeleteMembership(context.Context, db.DeleteMembershipParam
 }
 func (m *mockQuerier) DeleteOffFeatureUse(context.Context) error { panic("not used") }
 func (m *mockQuerier) DeleteOldResolvedTMImportConflicts(context.Context, int64) error {
+	panic("not used")
+}
+func (m *mockQuerier) DeleteOldSignupCodeFailures(context.Context, pgtype.Timestamptz) (int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) DeleteOldTMImportUnits(context.Context, int64) error { panic("not used") }
@@ -704,6 +738,7 @@ func (m *mockQuerier) DeleteSharedTrialWaiting(context.Context, int64) error    
 func (m *mockQuerier) DeleteSignInRule(context.Context, db.DeleteSignInRuleParams) (int64, error) {
 	panic("not used")
 }
+func (m *mockQuerier) DeleteSignupCode(context.Context, int64) error { panic("not used") }
 func (m *mockQuerier) DeleteTMEntry(context.Context, db.DeleteTMEntryParams) (int64, error) {
 	panic("not used")
 }
@@ -788,7 +823,13 @@ func (m *mockQuerier) DisableVendorOrg(context.Context, db.DisableVendorOrgParam
 func (m *mockQuerier) DisableVendorOrgHoldEnded(context.Context, db.DisableVendorOrgHoldEndedParams) (db.DisableVendorOrgHoldEndedRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) DiscardWaitingFlarePackages(context.Context, db.DiscardWaitingFlarePackagesParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) DismissJobFailure(context.Context, db.DismissJobFailureParams) (*string, error) {
+	panic("not used")
+}
+func (m *mockQuerier) DismissJoinRequest(context.Context, db.DismissJoinRequestParams) (int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) DueTrashedProject(context.Context, db.DueTrashedProjectParams) (int64, error) {
@@ -909,6 +950,9 @@ func (m *mockQuerier) GetAIKeyLimitState(context.Context, db.GetAIKeyLimitStateP
 func (m *mockQuerier) GetAIRouter(context.Context, db.GetAIRouterParams) (db.AiRouter, error) {
 	panic("not used")
 }
+func (m *mockQuerier) GetAISetupTemplate(context.Context, int64) (db.GetAISetupTemplateRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) GetAIVendor(context.Context, db.GetAIVendorParams) (db.AiVendor, error) {
 	panic("not used")
 }
@@ -1006,7 +1050,22 @@ func (m *mockQuerier) GetFeatureUseSetting(context.Context, int64) (bool, error)
 func (m *mockQuerier) GetFilterProfile(context.Context, db.GetFilterProfileParams) (db.FilterProfileCatalog, error) {
 	panic("not used")
 }
+func (m *mockQuerier) GetFilterProfileByExtension(context.Context, db.GetFilterProfileByExtensionParams) (db.GetFilterProfileByExtensionRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) GetFilterProfileForImport(context.Context, db.GetFilterProfileForImportParams) (db.FilterProfileCatalog, error) {
+	panic("not used")
+}
+func (m *mockQuerier) GetFlarePackage(context.Context, db.GetFlarePackageParams) (db.FlarePackage, error) {
+	panic("not used")
+}
+func (m *mockQuerier) GetFlarePackageBatch(context.Context, db.GetFlarePackageBatchParams) (db.GetFlarePackageBatchRow, error) {
+	panic("not used")
+}
+func (m *mockQuerier) GetFlarePackageByID(context.Context, db.GetFlarePackageByIDParams) (db.FlarePackage, error) {
+	panic("not used")
+}
+func (m *mockQuerier) GetFlarePackageFile(context.Context, db.GetFlarePackageFileParams) (db.FlarePackageFile, error) {
 	panic("not used")
 }
 func (m *mockQuerier) GetHoldTarget(context.Context, db.GetHoldTargetParams) (db.Translation, error) {
@@ -1057,6 +1116,9 @@ func (m *mockQuerier) GetJobWait(context.Context, db.GetJobWaitParams) (db.GetJo
 	panic("not used")
 }
 func (m *mockQuerier) GetJobsApproachingDeadline(context.Context, *int64) ([]db.GetJobsApproachingDeadlineRow, error) {
+	panic("not used")
+}
+func (m *mockQuerier) GetJoinRequestForUser(context.Context, db.GetJoinRequestForUserParams) (pgtype.Timestamptz, error) {
 	panic("not used")
 }
 func (m *mockQuerier) GetJoinUndo(context.Context, db.GetJoinUndoParams) (db.GetJoinUndoRow, error) {
@@ -1178,6 +1240,9 @@ func (m *mockQuerier) GetProductivityByTenant(context.Context, db.GetProductivit
 func (m *mockQuerier) GetProjectAnalysisSetup(context.Context, db.GetProjectAnalysisSetupParams) (db.GetProjectAnalysisSetupRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) GetProjectFlarePackage(context.Context, db.GetProjectFlarePackageParams) (db.FlarePackage, error) {
+	panic("not used")
+}
 func (m *mockQuerier) GetProjectForProfile(context.Context, int64) (db.GetProjectForProfileRow, error) {
 	panic("not used")
 }
@@ -1236,6 +1301,9 @@ func (m *mockQuerier) GetSharedSegmentByKey(context.Context, db.GetSharedSegment
 func (m *mockQuerier) GetSignInRequirements(context.Context, db.GetSignInRequirementsParams) ([]string, error) {
 	panic("not used")
 }
+func (m *mockQuerier) GetSignupCodeForUpdate(context.Context, string) (db.SignupCode, error) {
+	panic("not used")
+}
 func (m *mockQuerier) GetStartedFacts(context.Context, db.GetStartedFactsParams) (db.GetStartedFactsRow, error) {
 	panic("not used")
 }
@@ -1254,6 +1322,7 @@ func (m *mockQuerier) GetStepProductivityByProject(context.Context, int64) ([]db
 func (m *mockQuerier) GetStoreTermsState(context.Context, int64) (db.GetStoreTermsStateRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) GetStoreTermsVersion(context.Context) (*string, error) { panic("not used") }
 func (m *mockQuerier) GetStoredMTForTranslation(context.Context, db.GetStoredMTForTranslationParams) (db.GetStoredMTForTranslationRow, error) {
 	panic("not used")
 }
@@ -1480,12 +1549,16 @@ func (m *mockQuerier) InsertProjectEvents(context.Context, db.InsertProjectEvent
 func (m *mockQuerier) InsertPropagationHistoryBatch(context.Context, db.InsertPropagationHistoryBatchParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) InsertReapprovedHistoryBatch(context.Context, db.InsertReapprovedHistoryBatchParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) InsertRecoveryCodes(context.Context, db.InsertRecoveryCodesParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) InsertServerExtension(context.Context, db.InsertServerExtensionParams) (db.ServerExtension, error) {
 	panic("not used")
 }
+func (m *mockQuerier) InsertSignupCodeFailure(context.Context, string) error { panic("not used") }
 func (m *mockQuerier) InsertStepLimits(context.Context, db.InsertStepLimitsParams) error {
 	panic("not used")
 }
@@ -1509,6 +1582,9 @@ func (m *mockQuerier) InsertTaskViewMembers(context.Context, db.InsertTaskViewMe
 }
 func (m *mockQuerier) InsertTaskViewSnapshot(context.Context, int64) error { panic("not used") }
 func (m *mockQuerier) InsertTaskViewTask(context.Context, db.InsertTaskViewTaskParams) (int64, error) {
+	panic("not used")
+}
+func (m *mockQuerier) InsertUnconfirmedHistoryBatch(context.Context, db.InsertUnconfirmedHistoryBatchParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) InsertUserLanguagePair(context.Context, db.InsertUserLanguagePairParams) error {
@@ -1686,6 +1762,9 @@ func (m *mockQuerier) ListDashboardPreviewCharts(context.Context, db.ListDashboa
 func (m *mockQuerier) ListDashboards(context.Context, db.ListDashboardsParams) ([]db.ListDashboardsRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) ListDeletedOrganizations(context.Context, []int64) ([]int64, error) {
+	panic("not used")
+}
 func (m *mockQuerier) ListDeletedProjects(context.Context) ([]db.ListDeletedProjectsRow, error) {
 	panic("not used")
 }
@@ -1768,10 +1847,25 @@ func (m *mockQuerier) ListFilesWithoutJobs(context.Context, db.ListFilesWithoutJ
 func (m *mockQuerier) ListFilterProfileDefaults(context.Context, int64) ([]db.ListFilterProfileDefaultsRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) ListFilterProfileExtensions(context.Context, int64) ([]db.ListFilterProfileExtensionsRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) ListFilterProfiles(context.Context, db.ListFilterProfilesParams) ([]db.FilterProfileCatalog, error) {
 	panic("not used")
 }
 func (m *mockQuerier) ListFilterProfilesPage(context.Context, db.ListFilterProfilesPageParams) ([]db.FilterProfileCatalog, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ListFlarePackageFailures(context.Context, db.ListFlarePackageFailuresParams) ([]db.ListFlarePackageFailuresRow, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ListFlarePackageFiles(context.Context, db.ListFlarePackageFilesParams) ([]db.FlarePackageFile, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ListFlarePackageFilesToRetry(context.Context, db.ListFlarePackageFilesToRetryParams) ([]db.FlarePackageFile, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ListFlarePackageTrackedChanges(context.Context, db.ListFlarePackageTrackedChangesParams) ([]string, error) {
 	panic("not used")
 }
 func (m *mockQuerier) ListIgnoredQAResultsForTranslations(context.Context, []int64) ([]db.ListIgnoredQAResultsForTranslationsRow, error) {
@@ -1960,6 +2054,9 @@ func (m *mockQuerier) ListOAuthConnections(context.Context, db.ListOAuthConnecti
 func (m *mockQuerier) ListOpenJobTasksForProfile(context.Context, int64) ([]db.ListOpenJobTasksForProfileRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) ListOpenJoinRequestsPage(context.Context, db.ListOpenJoinRequestsPageParams) ([]db.ListOpenJoinRequestsPageRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) ListOpenPartHolders(context.Context, int64) ([]int64, error) { panic("not used") }
 func (m *mockQuerier) ListOpenStepTaskIDs(context.Context, db.ListOpenStepTaskIDsParams) ([]int64, error) {
 	panic("not used")
@@ -2072,6 +2169,7 @@ func (m *mockQuerier) ListReportActiveUsers(context.Context, db.ListReportActive
 func (m *mockQuerier) ListReportFeatureUses(context.Context, db.ListReportFeatureUsesParams) ([]db.ListReportFeatureUsesRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) ListReportOrganizationIDs(context.Context) ([]int64, error) { panic("not used") }
 func (m *mockQuerier) ListReportOrganizations(context.Context, db.ListReportOrganizationsParams) ([]db.ListReportOrganizationsRow, error) {
 	panic("not used")
 }
@@ -2237,6 +2335,9 @@ func (m *mockQuerier) ListTemplates(context.Context, int64) ([]db.Template, erro
 func (m *mockQuerier) ListTemplatesFiltered(context.Context, db.ListTemplatesFilteredParams) ([]db.Template, error) {
 	panic("not used")
 }
+func (m *mockQuerier) ListTenantAdminContacts(context.Context, int64) ([]db.ListTenantAdminContactsRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) ListTenantAdminEmails(context.Context, int64) ([]string, error) {
 	panic("not used")
 }
@@ -2251,6 +2352,9 @@ func (m *mockQuerier) ListTenantUsageMonths(context.Context, db.ListTenantUsageM
 	panic("not used")
 }
 func (m *mockQuerier) ListTenantsForPlatform(context.Context) ([]db.ListTenantsForPlatformRow, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ListTenantsWithWaitingEngines(context.Context, db.ListTenantsWithWaitingEnginesParams) ([]int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) ListTermBaseLanguages(context.Context, int64) ([]string, error) {
@@ -2275,6 +2379,9 @@ func (m *mockQuerier) ListTranslationHistory(context.Context, db.ListTranslation
 	panic("not used")
 }
 func (m *mockQuerier) ListTranslationIDsWithQAResults(context.Context, []int64) ([]int64, error) {
+	panic("not used")
+}
+func (m *mockQuerier) ListTranslationKeys(context.Context, db.ListTranslationKeysParams) ([]db.ListTranslationKeysRow, error) {
 	panic("not used")
 }
 func (m *mockQuerier) ListTranslationStepStatuses(context.Context, db.ListTranslationStepStatusesParams) ([]db.ListTranslationStepStatusesRow, error) {
@@ -2413,6 +2520,7 @@ func (m *mockQuerier) ListWorkflowsUsingStepDefinition(context.Context, db.ListW
 func (m *mockQuerier) ListWritableTermBasesForPair(context.Context, db.ListWritableTermBasesForPairParams) ([]db.ListWritableTermBasesForPairRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) LockAISetup(context.Context, int64) error               { panic("not used") }
 func (m *mockQuerier) LockActiveUser(context.Context, int64) (db.User, error) { panic("not used") }
 func (m *mockQuerier) LockAppStoreSync(context.Context) error                 { panic("not used") }
 func (m *mockQuerier) LockApproveTranslations(context.Context, db.LockApproveTranslationsParams) ([]db.LockApproveTranslationsRow, error) {
@@ -2429,7 +2537,10 @@ func (m *mockQuerier) LockFileTaskViewsInProgress(context.Context, db.LockFileTa
 func (m *mockQuerier) LockFileTenant(context.Context, db.LockFileTenantParams) (db.File, error) {
 	panic("not used")
 }
-func (m *mockQuerier) LockFirstRunSetup(context.Context) error                   { panic("not used") }
+func (m *mockQuerier) LockFirstRunSetup(context.Context) error { panic("not used") }
+func (m *mockQuerier) LockFlarePackage(context.Context, db.LockFlarePackageParams) (int64, error) {
+	panic("not used")
+}
 func (m *mockQuerier) LockJobClose(context.Context, db.LockJobCloseParams) error { panic("not used") }
 func (m *mockQuerier) LockJobForTaskEdit(context.Context, db.LockJobForTaskEditParams) (int64, error) {
 	panic("not used")
@@ -2471,6 +2582,7 @@ func (m *mockQuerier) LockProjectTasks(context.Context, db.LockProjectTasksParam
 func (m *mockQuerier) LockRowForJoin(context.Context, db.LockRowForJoinParams) (int64, error) {
 	panic("not used")
 }
+func (m *mockQuerier) LockSignupDomain(context.Context, string) error { panic("not used") }
 func (m *mockQuerier) LockStepDefinition(context.Context, db.LockStepDefinitionParams) (db.StepDefinition, error) {
 	panic("not used")
 }
@@ -2485,7 +2597,10 @@ func (m *mockQuerier) LockTemplate(context.Context, db.LockTemplateParams) error
 func (m *mockQuerier) LockTestOrgParent(context.Context, int64) (db.LockTestOrgParentRow, error) {
 	panic("not used")
 }
-func (m *mockQuerier) LockTranslation(context.Context, int64) error        { panic("not used") }
+func (m *mockQuerier) LockTranslation(context.Context, int64) error { panic("not used") }
+func (m *mockQuerier) LockUnconfirmableJobTranslations(context.Context, db.LockUnconfirmableJobTranslationsParams) ([]db.LockUnconfirmableJobTranslationsRow, error) {
+	panic("not used")
+}
 func (m *mockQuerier) LockVendorOrg(context.Context, int64) (int64, error) { panic("not used") }
 func (m *mockQuerier) LockVendorTasks(context.Context, db.LockVendorTasksParams) error {
 	panic("not used")
@@ -2664,6 +2779,9 @@ func (m *mockQuerier) RecordAppStoreUsage(context.Context, db.RecordAppStoreUsag
 func (m *mockQuerier) RecordDemoWorkspaceItem(context.Context, db.RecordDemoWorkspaceItemParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) RecordSignupCodeFailure(context.Context, int64) (int32, error) {
+	panic("not used")
+}
 func (m *mockQuerier) RecordTrackerEvent(context.Context, int64) error { panic("not used") }
 func (m *mockQuerier) ReevaluateProjectAutoComplete(context.Context, db.ReevaluateProjectAutoCompleteParams) ([]db.ProjectStatus, error) {
 	panic("not used")
@@ -2716,6 +2834,12 @@ func (m *mockQuerier) RenameTMCollection(context.Context, db.RenameTMCollectionP
 	panic("not used")
 }
 func (m *mockQuerier) RenewAppStoreKey(context.Context, db.RenewAppStoreKeyParams) error {
+	panic("not used")
+}
+func (m *mockQuerier) RenewHostedPapers(context.Context, db.RenewHostedPapersParams) error {
+	panic("not used")
+}
+func (m *mockQuerier) RenewStoreTerms(context.Context, db.RenewStoreTermsParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) RenumberLanguageRows(context.Context, db.RenumberLanguageRowsParams) error {
@@ -2816,16 +2940,28 @@ func (m *mockQuerier) RevokeOAuthTokenFamily(context.Context, pgtype.UUID) (int6
 	panic("not used")
 }
 func (m *mockQuerier) RevokeUserOAuthTokens(context.Context, int64) error { panic("not used") }
+func (m *mockQuerier) RunAISetupEnginesOn(context.Context, db.RunAISetupEnginesOnParams) (int64, error) {
+	panic("not used")
+}
 func (m *mockQuerier) SampleTMEntryIDs(context.Context, db.SampleTMEntryIDsParams) ([]int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) SaveAppStoreConnection(context.Context, db.SaveAppStoreConnectionParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) SaveCatalogListings(context.Context, db.SaveCatalogListingsParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) SaveJobRunOutcome(context.Context, db.SaveJobRunOutcomeParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) SaveServerCatalogListings(context.Context, db.SaveServerCatalogListingsParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) SaveSharedOrgAccess(context.Context, db.SaveSharedOrgAccessParams) error {
+	panic("not used")
+}
+func (m *mockQuerier) SaveStoreTermsVersion(context.Context, db.SaveStoreTermsVersionParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) SaveTranslationDraft(context.Context, db.SaveTranslationDraftParams) (db.Translation, error) {
@@ -2843,6 +2979,7 @@ func (m *mockQuerier) SeedMembershipIdle(context.Context, db.SeedMembershipIdleP
 func (m *mockQuerier) SendBackVendorTasks(context.Context, db.SendBackVendorTasksParams) ([]db.SendBackVendorTasksRow, error) {
 	panic("not used")
 }
+func (m *mockQuerier) SetAISetup(context.Context, db.SetAISetupParams) error { panic("not used") }
 func (m *mockQuerier) SetAnalysisJobIDs(context.Context, db.SetAnalysisJobIDsParams) error {
 	panic("not used")
 }
@@ -2862,6 +2999,9 @@ func (m *mockQuerier) SetFeatureUseSetting(context.Context, db.SetFeatureUseSett
 	panic("not used")
 }
 func (m *mockQuerier) SetFilterProfileDefault(context.Context, db.SetFilterProfileDefaultParams) (int64, error) {
+	panic("not used")
+}
+func (m *mockQuerier) SetFlarePackageFileAdded(context.Context, db.SetFlarePackageFileAddedParams) (int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) SetGetStartedHidden(context.Context, db.SetGetStartedHiddenParams) error {
@@ -2979,7 +3119,10 @@ func (m *mockQuerier) SetTrackerRefusal(context.Context, db.SetTrackerRefusalPar
 	panic("not used")
 }
 func (m *mockQuerier) SetTrgmSimilarityThreshold(context.Context, float32) error { panic("not used") }
-func (m *mockQuerier) SetTrialAICreditOn(context.Context, db.SetTrialAICreditOnParams) error {
+func (m *mockQuerier) SetTrialAICreditAssistantOn(context.Context, db.SetTrialAICreditAssistantOnParams) error {
+	panic("not used")
+}
+func (m *mockQuerier) SetTrialAICreditTranslationOn(context.Context, db.SetTrialAICreditTranslationOnParams) error {
 	panic("not used")
 }
 func (m *mockQuerier) SetUserEmail(context.Context, db.SetUserEmailParams) error { panic("not used") }
@@ -3099,6 +3242,9 @@ func (m *mockQuerier) SoftDeleteWorkflow(context.Context, db.SoftDeleteWorkflowP
 func (m *mockQuerier) StartAttachBatch(context.Context, db.StartAttachBatchParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) StartFlarePackageImport(context.Context, db.StartFlarePackageImportParams) (int64, error) {
+	panic("not used")
+}
 func (m *mockQuerier) StartJobRun(context.Context, db.StartJobRunParams) (int64, error) {
 	panic("not used")
 }
@@ -3175,6 +3321,9 @@ func (m *mockQuerier) UnassignMemberOpenTasks(context.Context, db.UnassignMember
 func (m *mockQuerier) UnassignMemberOpenViewTasks(context.Context, db.UnassignMemberOpenViewTasksParams) (int64, error) {
 	panic("not used")
 }
+func (m *mockQuerier) UnconfirmJobTranslations(context.Context, db.UnconfirmJobTranslationsParams) error {
+	panic("not used")
+}
 func (m *mockQuerier) UnlockAttachBatch(context.Context, int64) (bool, error) { panic("not used") }
 func (m *mockQuerier) UnlockCMSProjectDelivery(context.Context, int64) (bool, error) {
 	panic("not used")
@@ -3224,6 +3373,9 @@ func (m *mockQuerier) UpdateDashboardChart(context.Context, db.UpdateDashboardCh
 	panic("not used")
 }
 func (m *mockQuerier) UpdateDashboardFilters(context.Context, db.UpdateDashboardFiltersParams) (int64, error) {
+	panic("not used")
+}
+func (m *mockQuerier) UpdateExtensionDetails(context.Context, db.UpdateExtensionDetailsParams) (db.Extension, error) {
 	panic("not used")
 }
 func (m *mockQuerier) UpdateFileSegmentCount(context.Context, db.UpdateFileSegmentCountParams) error {
@@ -3369,6 +3521,9 @@ func (m *mockQuerier) UpsertExtensionPolicy(context.Context, db.UpsertExtensionP
 func (m *mockQuerier) UpsertJobTiming(context.Context, db.UpsertJobTimingParams) error {
 	panic("not used")
 }
+func (m *mockQuerier) UpsertJoinRequest(context.Context, db.UpsertJoinRequestParams) (db.OrgJoinRequest, error) {
+	panic("not used")
+}
 func (m *mockQuerier) UpsertNotificationPreferences(context.Context, db.UpsertNotificationPreferencesParams) (db.NotificationPreference, error) {
 	panic("not used")
 }
@@ -3388,6 +3543,9 @@ func (m *mockQuerier) UpsertQARule(context.Context, db.UpsertQARuleParams) (db.Q
 	panic("not used")
 }
 func (m *mockQuerier) UpsertSignInRule(context.Context, db.UpsertSignInRuleParams) (int64, error) {
+	panic("not used")
+}
+func (m *mockQuerier) UpsertSignupCode(context.Context, db.UpsertSignupCodeParams) (int64, error) {
 	panic("not used")
 }
 func (m *mockQuerier) UpsertUserAppearance(context.Context, db.UpsertUserAppearanceParams) (db.UpsertUserAppearanceRow, error) {

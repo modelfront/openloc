@@ -12,6 +12,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 
 	"openloc/internal/ai"
+	"openloc/internal/trialcredit"
 )
 
 // FallbackModel is the chat model when the tenant's Claude list names no
@@ -112,7 +113,7 @@ func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(str
 	stream := a.client.Messages.NewStreaming(ctx, params, opts...)
 	acc := anthropic.Message{}
 	if a.onUsage != nil {
-		defer func() { a.onUsage(inputTokens(acc.Usage), acc.Usage.OutputTokens) }()
+		defer func() { a.onUsage(trialcredit.InputTokens(acc.Usage), acc.Usage.OutputTokens) }()
 	}
 	for stream.Next() {
 		event := stream.Current()
@@ -137,7 +138,7 @@ func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(str
 
 	turn := &Turn{
 		StopReason:   string(acc.StopReason),
-		InputTokens:  inputTokens(acc.Usage),
+		InputTokens:  trialcredit.InputTokens(acc.Usage),
 		OutputTokens: acc.Usage.OutputTokens,
 	}
 	for _, block := range acc.Content {
@@ -157,11 +158,6 @@ func (a *anthropicLLM) Stream(ctx context.Context, req Request, onDelta func(str
 		turn.StopReason = StopToolUse
 	}
 	return turn, nil
-}
-
-// inputTokens counts every input token, cached or not.
-func inputTokens(u anthropic.Usage) int64 {
-	return u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
 }
 
 // toAnthropicMessages converts neutral history to SDK params. Tool results
@@ -232,7 +228,13 @@ func toAnthropicTools(defs []ToolDef) []anthropic.ToolUnionParam {
 func classifyAnthropicErr(err error) error {
 	var apierr *anthropic.Error
 	if !errors.As(err, &apierr) {
-		return &ai.ProviderError{Provider: ai.ProviderClaude, Kind: ai.ProviderErrUnreachable, Detail: err.Error()}
+		// Bedrock's exception inside a stream is a plain error with the
+		// vendor's own message, so it is no transport failure.
+		kind := ai.ProviderErrProvider
+		if ai.TransportError(err) {
+			kind = ai.ProviderErrUnreachable
+		}
+		return &ai.ProviderError{Provider: ai.ProviderClaude, Kind: kind, Detail: err.Error()}
 	}
 	status := apierr.StatusCode
 	if status == http.StatusOK {

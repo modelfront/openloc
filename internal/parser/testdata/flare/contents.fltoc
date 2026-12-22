@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CatapultToc
+  Version="1">
+  <TocEntry
+    Title="Getting started"
+    Link="/Content/Start.htm">
+    <TocEntry
+      Title="[%=System.LinkedTitle%]"
+      Link="/Content/Install.htm" />
+    <TocEntry
+      Title="Paper &amp; ink"
+      Link="/Content/Paper.htm" />
+  </TocEntry>
+</CatapultToc>

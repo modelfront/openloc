@@ -97,6 +97,34 @@ func TestIntegrationStepScope_LockKeepsAIApproval(t *testing.T) {
 	}
 }
 
+// A lock keeps an auto-approval a machine's when a person unconfirmed it and
+// no AI verdict stands behind it, as a bilingual import leaves it.
+func TestIntegrationStepScope_LockKeepsUnconfirmedAutoApproval(t *testing.T) {
+	f := setupRoundsSteps(t,
+		testutil.WorkflowStepSpec{Name: "Translation"},
+		testutil.WorkflowStepSpec{Name: "Review", Scope: `{"lock_types":["mt"]}`},
+	)
+	id := f.tr(t, 0).ID
+	if _, err := f.pool.Exec(f.ctx, `UPDATE translations SET status = 'auto_approved' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.UnconfirmJobTranslations(f.ctx, db.UnconfirmJobTranslationsParams{
+		FileID: f.fileID, TargetLanguage: "es", Ids: []int64{id},
+	}); err != nil {
+		t.Fatalf("unconfirm: %v", err)
+	}
+	if err := f.q.InsertUnconfirmedHistoryBatch(f.ctx, db.InsertUnconfirmedHistoryBatchParams{
+		TranslationIds: []int64{id}, PriorStatuses: []string{string(db.TranslationStatusAutoApproved)}, CreatedBy: f.ownerID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(t)
+
+	if got := f.tr(t, 0); !got.Locked || got.Status != db.TranslationStatusAutoApproved {
+		t.Errorf("unconfirmed auto-approval: locked=%v status=%s, want locked and auto_approved", got.Locked, got.Status)
+	}
+}
+
 // A step the job moves forward into again, after a send-back past it,
 // applies its scope once more.
 func TestIntegrationStepScope_ResumeAppliesScope(t *testing.T) {

@@ -2,12 +2,13 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ApiError, type FilterProfile, type FilterProfileChoice, type XLSXInspection, type XMLLimitInspection } from '@/api'
+import { ApiError, type FilterProfile, type FilterProfileChoice, type MarkupInspection, type XLSXInspection, type XMLLimitInspection } from '@/api'
 
-const api = vi.hoisted(() => ({ inspectXLSX: vi.fn(), inspectXMLLimit: vi.fn(), listFilterProfiles: vi.fn() }))
+const api = vi.hoisted(() => ({ inspectXLSX: vi.fn(), inspectMarkup: vi.fn(), inspectXMLLimit: vi.fn(), listFilterProfiles: vi.fn() }))
 vi.mock('@/api', async importOriginal => ({
   ...(await importOriginal<object>()),
   inspectXLSX: api.inspectXLSX,
+  inspectMarkup: api.inspectMarkup,
   inspectXMLLimit: api.inspectXMLLimit,
   listFilterProfiles: api.listFilterProfiles,
 }))
@@ -15,11 +16,22 @@ vi.mock('@/api', async importOriginal => ({
 import { UploadConfirmDialog } from './UploadConfirmDialog'
 import { makeFilterProfile } from '@/test/fixtures/filter-profile'
 
+// A Flare file names the MadCap namespace; only such a file is sent to be inspected.
+const TOPIC = '<html xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd" />'
+
 afterEach(() => cleanup())
 beforeEach(() => {
   vi.resetAllMocks()
   api.listFilterProfiles.mockResolvedValue(profiles)
+  api.inspectMarkup.mockImplementation((_: number, file: File) => Promise.resolve(markup[file.name] ?? { format: 'html', tracked_changes: false }))
 })
+
+// What the server says about each .htm and Flare file of these tests.
+const markup: Record<string, MarkupInspection> = {
+  'Install.htm': { format: 'flare', tracked_changes: false },
+  'Pump.htm': { format: 'flare', tracked_changes: true },
+  'Warning.flsnp': { format: 'flare', tracked_changes: true },
+}
 
 const profile = makeFilterProfile
 const profiles: FilterProfile[] = [
@@ -28,8 +40,11 @@ const profiles: FilterProfile[] = [
   profile(3, 'xlsx', 'Default', 'builtin:xlsx-default@1'),
   profile(4, 'xlsx', 'Plain text strings', 'builtin:xlsx-plain@1'),
   profile(5, 'markdown', 'Default', 'builtin:markdown-default@1'),
+  profile(6, 'html', 'Default', 'builtin:html-default@1'),
+  profile(7, 'flare', 'Default', 'builtin:flare-default@1'),
   profile(50, 'txt', 'Subtitles'),
   profile(60, 'xlsx', 'Catalog columns'),
+  profile(70, 'flare', 'Topics only'),
 ]
 
 function setup(onConfirm = vi.fn(), files = [new File(['x'], 'doc.txt')], filterChoices: FilterProfileChoice[] = []) {
@@ -67,10 +82,11 @@ describe('UploadConfirmDialog', () => {
     expect(screen.queryByTestId('upload-confirm')).toBeNull()
   })
 
-  it('names the files it is about to upload', () => {
+  it('names the files it is about to upload, each on its configuration row', async () => {
     setup(vi.fn(), [new File(['x'], 'one.txt'), new File(['y'], 'two.txt')])
     expect(screen.getByText('Upload 2 files')).toBeTruthy()
-    expect(screen.getByText('one.txt, two.txt')).toBeTruthy()
+    expect(await screen.findByTestId('upload-filter-one.txt')).toBeInTheDocument()
+    expect(screen.getByTestId('upload-filter-two.txt')).toBeInTheDocument()
   })
 
   it('asks nothing about deadlines — the project workflow owns those', () => {
@@ -240,6 +256,25 @@ describe('UploadConfirmDialog', () => {
       expect(screen.queryByTestId('upload-filter-deck.pptx')).toBeNull()
     })
 
+    it('offers Flare configurations for a Flare topic and HTML ones for a web page, and sends a Flare pick', async () => {
+      const user = userEvent.setup()
+      const topic = new File([TOPIC], 'Install.htm')
+      const page = new File(['<html><body><p>Hours</p></body></html>'], 'Hours.htm')
+      const onConfirm = setup(vi.fn(), [topic, page], [{ format: 'flare', id: 70, name: 'Topics only' }])
+
+      await waitFor(() => expect(screen.getByTestId('upload-filter-Install.htm')).toHaveTextContent('Topics only'))
+      expect(screen.getByTestId('upload-filter-Install.htm')).toHaveAccessibleName('MadCap Flare file configuration of Install.htm')
+      expect(screen.getByTestId('upload-filter-Hours.htm')).toHaveAccessibleName('HTML file configuration of Hours.htm')
+      await user.click(screen.getByTestId('upload-filter-Install.htm'))
+      await user.click(screen.getByTestId('upload-filter-Install.htm-option-7'))
+      await user.click(screen.getByTestId('upload-confirm'))
+
+      expect([...(onConfirm.mock.calls[0][0].filterProfiles as Map<File, number>)]).toEqual([[topic, 7]])
+      // The web page never names MadCap, so only the topic goes to the server.
+      expect(api.inspectMarkup).toHaveBeenCalledOnce()
+      expect(api.inspectMarkup).toHaveBeenCalledWith(expect.any(Number), topic)
+    })
+
     it('starts from the Default when the project names none for the format', async () => {
       setup()
       await waitFor(() => expect(screen.getByTestId('upload-filter-doc.txt')).toHaveTextContent('Default'))
@@ -377,5 +412,129 @@ describe('UploadConfirmDialog', () => {
       fireEvent.click(screen.getByTestId('upload-confirm'))
       expect((onConfirm.mock.calls[0][0].limits as Map<File, unknown>).get(xml)).toBeNull()
     })
+  })
+
+  describe('tracked changes', () => {
+    it('holds the upload while the server reads the .htm and Flare files', () => {
+      api.inspectMarkup.mockReturnValue(new Promise(() => {}))
+      setup(vi.fn(), [new File([TOPIC], 'Pump.htm')])
+      expect(screen.getByTestId('upload-confirm')).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('asks for each Flare file with tracked changes, and holds the upload until each is answered', async () => {
+      const user = userEvent.setup()
+      const pump = new File([TOPIC], 'Pump.htm')
+      const warning = new File([TOPIC], 'Warning.flsnp')
+      const clean = new File([TOPIC], 'Install.htm')
+      const onConfirm = setup(vi.fn(), [pump, warning, clean])
+
+      await screen.findByTestId('upload-tracked-changes')
+      expect(screen.getByTestId('upload-tracked-changes-Pump.htm')).toBeTruthy()
+      expect(screen.getByTestId('upload-tracked-changes-Warning.flsnp')).toBeTruthy()
+      expect(screen.queryByTestId('upload-tracked-changes-Install.htm')).toBeNull()
+      expect(screen.getByTestId('upload-confirm')).toHaveAttribute('aria-disabled', 'true')
+
+      await user.click(screen.getByTestId('upload-tracked-changes-Pump.htm-accept'))
+      expect(screen.getByTestId('upload-confirm')).toHaveAttribute('aria-disabled', 'true')
+      await user.click(screen.getByTestId('upload-tracked-changes-Warning.flsnp-skip'))
+      await user.click(screen.getByTestId('upload-confirm'))
+
+      expect([...(onConfirm.mock.calls[0][0].trackedChanges as Map<File, string>)]).toEqual([[pump, 'accept'], [warning, 'skip']])
+    })
+
+    it('answers every file at once', async () => {
+      const user = userEvent.setup()
+      const pump = new File([TOPIC], 'Pump.htm')
+      const warning = new File([TOPIC], 'Warning.flsnp')
+      const onConfirm = setup(vi.fn(), [pump, warning])
+
+      await user.click(await screen.findByTestId('upload-tracked-changes-all-accept'))
+      expect(screen.getByTestId('upload-confirm')).not.toHaveAttribute('aria-disabled')
+      await user.click(screen.getByTestId('upload-confirm'))
+      expect([...(onConfirm.mock.calls[0][0].trackedChanges as Map<File, string>)]).toEqual([[pump, 'accept'], [warning, 'accept']])
+    })
+
+    it('asks both questions in one dialog and passes both answers on', async () => {
+      const user = userEvent.setup()
+      const maxlen = { kind: 'attribute', name: 'maxlen' }
+      api.inspectXMLLimit.mockResolvedValueOnce({ candidates: [{ ...maxlen, count: 2, samples: ['30'], likely: true }], suggested: maxlen })
+      const pump = new File([TOPIC], 'Pump.htm')
+      const xml = new File(['<strings/>'], 'strings.xml')
+      const onConfirm = setup(vi.fn(), [pump, xml])
+
+      await screen.findByTestId('upload-xml-limit-strings.xml')
+      await screen.findByTestId('upload-tracked-changes-Pump.htm')
+      // The limit is answered by its suggestion; the tracked changes are not.
+      expect(screen.getByTestId('upload-confirm')).toHaveAttribute('aria-disabled', 'true')
+
+      await user.click(screen.getByTestId('upload-tracked-changes-Pump.htm-accept'))
+      await user.click(screen.getByTestId('upload-confirm'))
+      const options = onConfirm.mock.calls[0][0]
+      expect([...(options.trackedChanges as Map<File, string>)]).toEqual([[pump, 'accept']])
+      expect((options.limits as Map<File, unknown>).get(xml)).toEqual(maxlen)
+    })
+
+    it('lets one file differ after the answer for all', async () => {
+      const user = userEvent.setup()
+      const pump = new File([TOPIC], 'Pump.htm')
+      const warning = new File([TOPIC], 'Warning.flsnp')
+      const onConfirm = setup(vi.fn(), [pump, warning])
+
+      await user.click(await screen.findByTestId('upload-tracked-changes-all-accept'))
+      await user.click(screen.getByTestId('upload-tracked-changes-Warning.flsnp-skip'))
+      await user.click(screen.getByTestId('upload-confirm'))
+      expect([...(onConfirm.mock.calls[0][0].trackedChanges as Map<File, string>)]).toEqual([[pump, 'accept'], [warning, 'skip']])
+    })
+
+    it('uploads a file the server refuses to read without asking: its upload reports the problem', async () => {
+      api.inspectMarkup.mockRejectedValueOnce(new ApiError(400, 'could not read the file'))
+      const onConfirm = setup(vi.fn(), [new File([TOPIC], 'Pump.htm')])
+
+      await waitFor(() => expect(screen.getByTestId('upload-confirm')).not.toHaveAttribute('aria-disabled'))
+      expect(api.inspectMarkup).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      fireEvent.click(screen.getByTestId('upload-confirm'))
+      expect((onConfirm.mock.calls[0][0].trackedChanges as Map<File, string>).size).toBe(0)
+    })
+
+    it('holds the upload when a file could not be read, until a retry reads it', async () => {
+      const user = userEvent.setup()
+      api.inspectMarkup.mockRejectedValueOnce(new Error('network down')).mockRejectedValueOnce(new Error('network down')).mockRejectedValueOnce(new Error('network down'))
+      const onConfirm = setup(vi.fn(), [new File([TOPIC], 'Pump.htm')])
+
+      const retry = await screen.findByRole('button', { name: 'Retry' }, { timeout: 3000 })
+      expect(screen.getByText(/network down/)).toBeTruthy()
+      expect(screen.getByTestId('upload-confirm')).toHaveAttribute('aria-disabled', 'true')
+      await user.click(retry)
+
+      await user.click(await screen.findByTestId('upload-tracked-changes-Pump.htm-accept'))
+      await user.click(screen.getByTestId('upload-confirm'))
+      expect([...(onConfirm.mock.calls[0][0].trackedChanges as Map<File, string>).values()]).toEqual(['accept'])
+    })
+
+    it('asks nothing when no file has tracked changes', async () => {
+      const onConfirm = setup(vi.fn(), [new File([TOPIC], 'Install.htm')])
+      await waitFor(() => expect(screen.getByTestId('upload-confirm')).not.toHaveAttribute('aria-disabled'))
+      expect(screen.queryByTestId('upload-tracked-changes')).toBeNull()
+      fireEvent.click(screen.getByTestId('upload-confirm'))
+      expect((onConfirm.mock.calls[0][0].trackedChanges as Map<File, string>).size).toBe(0)
+    })
+  })
+})
+
+describe('UploadConfirmDialog: how each file is read', () => {
+  it('names the format beside each file that asks for a configuration, and lists no file twice', async () => {
+    // Not a .txt name: the org's endings make it plain text.
+    api.listFilterProfiles.mockResolvedValue([...profiles, profile(80, 'txt', 'Java properties', undefined, { extensions: ['.properties'] })])
+    setup(vi.fn(), [new File(['x'], 'messages_de.properties')], [])
+    await screen.findByTestId('upload-filter-messages_de.properties')
+    expect(screen.getByTestId('upload-filter-format-messages_de.properties')).toHaveTextContent('Plain text')
+    expect(screen.getAllByText('messages_de.properties')).toHaveLength(1)
+  })
+
+  it('keeps the file names line when a file has no configuration row', async () => {
+    setup(vi.fn(), [new File(['x'], 'doc.txt'), new File(['x'], 'manual.pdf')], [])
+    await screen.findByTestId('upload-filter-doc.txt')
+    expect(screen.getByTestId('upload-file-names')).toHaveTextContent('doc.txt, manual.pdf')
   })
 })

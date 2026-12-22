@@ -14,11 +14,13 @@ import { ApiError, createFilterProfile, getFilterProfile, getMe, updateFilterPro
 import { queryKeys } from '../../lib/query-keys'
 import { isManagerRole } from '../../lib/roles'
 import { FILTER_FORMAT_EXTENSIONS, FILTER_FORMAT_LABELS, FILTER_FORMATS, filterFormatHint, isFilterFormat, type FilterFormat } from '../../lib/filter-formats'
-import { filterProfileSchema, optionsOf, sortFilterProfiles, valuesOf, type FilterProfileForm } from '../../lib/filter-options'
+import { addFileEnding, filterProfileSchema, hasXMLOptions, normalizeFileEnding, optionsOf, sortFilterProfiles, valuesOf, xmlDefaultValues, type FilterProfileForm } from '../../lib/filter-options'
 import { profileLabel } from '../../lib/segmentation'
 import { useFilterProfiles } from '../../hooks/useFilterProfiles'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { useScrollToError } from '../../hooks/useScrollToError'
+import { useOnChange } from '../../hooks/useOnChange'
+import { serverFieldError } from '../../lib/server-field-error'
 import { Breadcrumbs } from '@/components/layout/Breadcrumbs'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
@@ -29,13 +31,27 @@ import { Alert } from '@/components/ui/alert'
 import { Button, NOTHING_CHANGED_REASON } from '@/components/ui/button'
 import { DuplicateButton } from '@/components/ui/duplicate-button'
 import { Chip } from '@/components/ui/chip'
-import { Combobox } from '@/components/ui/combobox'
+import { Combobox, MultiCombobox } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
 import { Input } from '@/components/ui/input'
 import { FilterOptionsEditor } from '@/components/filter-profiles/FilterOptionsEditor'
 import { FILTER_PROFILES_PATH } from './filter-profile-paths'
 
-const FORMAT_OPTIONS = FILTER_FORMATS.map(f => ({ value: f, label: FILTER_FORMAT_LABELS[f], keywords: FILTER_FORMAT_EXTENSIONS[f] }))
+const FORMAT_OPTIONS = FILTER_FORMATS.map(f => ({
+  value: f, label: FILTER_FORMAT_LABELS[f], keywords: f === 'regex' ? 'regular expression pattern other' : FILTER_FORMAT_EXTENSIONS[f],
+}))
+
+/** The server's message when it refused the extra file endings, else null. */
+function endingsError(err: unknown): string | null {
+  const e = serverFieldError(err)
+  return e?.field === 'extensions' ? e.message : null
+}
+
+/** The server's message when it refused the rules of a regex text configuration, else null. */
+function rulesError(err: unknown): string | null {
+  const e = serverFieldError(err)
+  return e?.field === 'regex' ? e.message : null
+}
 
 export default function FilterProfilePage() {
   const { profileId } = useParams()
@@ -86,19 +102,27 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
   const initial = useMemo((): FilterProfileForm => ({
     name: profile ? (creating ? `${profile.name} (copy)` : profile.name) : '',
     format: profile?.format ?? '',
+    // A copy never takes the endings of the one it copies: each ending
+    // belongs to one configuration.
+    extensions: creating ? [] : profile?.extensions ?? [],
     options: valuesOf(profile?.options),
   }), [profile, creating])
-  const { control, register, handleSubmit, setValue, formState: { errors } } = useForm<FilterProfileForm>({
+  const { control, register, handleSubmit, setValue, setError, clearErrors, formState: { errors } } = useForm<FilterProfileForm>({
     resolver: zodResolver(filterProfileSchema),
     defaultValues: initial,
   })
   useScrollToError(errors)
-  const [name, format, options] = useWatch({ control, name: ['name', 'format', 'options'] })
+  const [name, format, extensions, options] = useWatch({ control, name: ['name', 'format', 'extensions', 'options'] })
   // The server's refusal of a save: a stale version or a name taken meanwhile.
+  // It is about the form as it was saved, so any change takes it away.
   const [conflict, setConflict] = useState<string | null>(null)
+  // By content: the watched values are fresh copies on each render.
+  useOnChange([name, extensions.join(), JSON.stringify(options)], () => setConflict(null))
+  // An ending refused on save is about the list as it was; a change takes it away.
+  useOnChange([extensions.join()], () => clearErrors('extensions'))
 
   const knownFormat = isFilterFormat(format) ? format : undefined
-  const dirty = creating || name.trim() !== initial.name ||
+  const dirty = creating || name.trim() !== initial.name || extensions.join() !== initial.extensions.join() ||
     (!!knownFormat && JSON.stringify(optionsOf(knownFormat, options)) !== JSON.stringify(optionsOf(knownFormat, initial.options)))
 
   const saveMut = useMutationWithToast({
@@ -106,12 +130,13 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
       if (!isFilterFormat(v.format)) throw new Error('Choose a format.')
       const opts = optionsOf(v.format, v.options)
       return creating || !profile
-        ? createFilterProfile({ name: v.name, format: v.format, options: opts, from: fromId })
-        : updateFilterProfile(profile.id, { name: v.name, options: opts, updated_at: profile.updated_at })
+        ? createFilterProfile({ name: v.name, format: v.format, options: opts, from: fromId, extensions: v.extensions })
+        : updateFilterProfile(profile.id, { name: v.name, options: opts, extensions: v.extensions, updated_at: profile.updated_at })
     },
     successMessage: creating ? 'File configuration created' : 'File configuration saved',
     errorMessage: 'Failed to save the file configuration',
-    errorToast: err => !(err instanceof ApiError && err.status === 409 && !creating),
+    // An error about one field shows under it; a stale save shows the banner.
+    errorToast: err => !endingsError(err) && !rulesError(err) && !(err instanceof ApiError && err.status === 409 && !creating),
     // Project and template settings name the profiles they use.
     invalidateKeys: [queryKeys.filterProfiles.lists, queryKeys.project.allSettings, queryKeys.template.all],
     // Create and Save both go back to the list.
@@ -120,7 +145,11 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
       navigate(FILTER_PROFILES_PATH)
     },
     onError: err => {
-      if (err instanceof ApiError && err.status === 409 && !creating) setConflict(err.message)
+      const ending = endingsError(err)
+      const rules = rulesError(err)
+      if (ending) setError('extensions', { type: 'server', message: ending })
+      else if (rules) setError('options.regexRules', { type: 'server', message: rules })
+      else if (err instanceof ApiError && err.status === 409 && !creating) setConflict(err.message)
     },
   })
   const save = handleSubmit(v => saveMut.mutate(v))
@@ -209,7 +238,14 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
               {pickFormat ? (
                 <div data-field="format">
                   <Controller control={control} name="format" render={({ field }) => (
-                    <Combobox value={field.value} onChange={field.onChange} options={FORMAT_OPTIONS} searchable={false}
+                    <Combobox value={field.value} options={FORMAT_OPTIONS} searchable={false}
+                      onChange={picked => {
+                        field.onChange(picked)
+                        // XML and MadCap Flare share the XML fields; each starts from its own defaults.
+                        if (isFilterFormat(picked) && hasXMLOptions(picked)) setValue('options', { ...options, ...xmlDefaultValues(picked) })
+                        // MadCap Flare configurations take no extra endings, and the field hides for them.
+                        if (picked === 'flare') setValue('extensions', [])
+                      }}
                       placeholder="Choose a format" aria-label="Format" aria-invalid={!!errors.format} className="w-full"
                       data-testid="filter-profile-format" />
                   )} />
@@ -220,9 +256,29 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
                 </p>
               )}
               {knownFormat && (
-                <p className="mt-1 text-xs text-muted-foreground">Files: {filterFormatHint(knownFormat)}</p>
+                <p className="mt-1 text-xs text-muted-foreground">Files: {filterFormatHint(knownFormat, extensions)}</p>
               )}
             </FormField>
+            {/* MadCap Flare files are told apart by their content; a built-in has none. */}
+            {knownFormat && knownFormat !== 'flare' && !(readOnly && profile?.builtin) && (
+              <FormField label={knownFormat === 'regex' ? 'File endings' : 'Extra file endings'} required={knownFormat === 'regex' && !readOnly}
+                error={errors.extensions?.message} hint="Files with these endings are read with this configuration.">
+                <div data-field="extensions">
+                  <Controller control={control} name="extensions" render={({ field }) => (
+                    <MultiCombobox value={field.value} options={field.value.map(e => ({ value: e, label: e }))} wrap disabled={readOnly}
+                      placeholder="None" searchPlaceholder={`Type an ending, such as ${knownFormat === 'regex' ? '.lng' : '.arb'}`}
+                      createOptionLabel={text => `Add ${normalizeFileEnding(text)}`}
+                      onCreateOption={text => {
+                        const added = addFileEnding(field.value, text)
+                        if ('error' in added) setError('extensions', { type: 'manual', message: added.error })
+                        else field.onChange(added.endings)
+                      }}
+                      onChange={field.onChange} aria-label="Extra file endings" aria-invalid={!!errors.extensions}
+                      data-testid="filter-profile-extensions" />
+                  )} />
+                </div>
+              </FormField>
+            )}
           </div>
         </SettingsCard>
         <SettingsCard title="Import options">
@@ -238,8 +294,10 @@ function ProfileEditor({ profile, creating, fromId, readOnly, canCopy, onReload 
                     htmlAttributes: errors.options?.htmlAttributes?.message,
                     xmlInline: errors.options?.xmlInline?.message, xmlNoTranslate: errors.options?.xmlNoTranslate?.message,
                     xmlRefElements: errors.options?.xmlRefElements?.message, xmlRefAttributes: errors.options?.xmlRefAttributes?.message,
-                    xmlSkip: errors.options?.xmlSkip?.message, xmlLimit: errors.options?.xmlLimitName?.message,
+                    xmlSkip: errors.options?.xmlSkip?.message, xmlAttributes: errors.options?.xmlAttributes?.message,
+                    xmlLimit: errors.options?.xmlLimitName?.message,
                     svgSkip: errors.options?.svgSkip?.message, svgNoTranslate: errors.options?.svgNoTranslate?.message, tagPatterns: errors.options?.tagPatterns?.message,
+                    jsonExcludeKeys: errors.options?.jsonExcludeKeys?.message, regexRules: errors.options?.regexRules?.message,
                   }} />
               )} />
             ) : (

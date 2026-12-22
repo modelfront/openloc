@@ -164,6 +164,7 @@ func (h *Handler) HandleAssignStep(w http.ResponseWriter, r *http.Request) {
 	if httputil.ServiceError(w, err, "assign", "step") {
 		return
 	}
+	to.CountUse(r.Context())
 	httputil.Data(w, to.Response())
 }
 

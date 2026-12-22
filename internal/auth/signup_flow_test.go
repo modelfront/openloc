@@ -18,7 +18,7 @@ func TestCreateOrg_FreeEmailBlocked(t *testing.T) {
 	r := newSignupRouter(pool, nil, &fakeSender{})
 
 	user := testutil.SeedIdentity(t, q, "joe@gmail.com")
-	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), nil)
+	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"accept_store_terms": true})
 
 	if code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d (%v)", code, body)
@@ -42,7 +42,7 @@ func TestCreateOrg_DomainTaken(t *testing.T) {
 	}
 
 	user := testutil.SeedIdentity(t, q, "jane@example.com")
-	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), nil)
+	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"accept_store_terms": true})
 
 	if code != http.StatusConflict {
 		t.Fatalf("expected 409, got %d (%v)", code, body)
@@ -70,7 +70,7 @@ func TestCreateOrg_DomainFreeOnceItsOrgIsClosed(t *testing.T) {
 	}
 
 	user := testutil.SeedIdentity(t, q, "jane@example.com")
-	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), nil)
+	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"accept_store_terms": true})
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201 for the closed org's domain, got %d (%v)", code, body)
 	}
@@ -85,7 +85,7 @@ func TestCreateOrg_HappyPath(t *testing.T) {
 	r := newSignupRouter(pool, []string{"ops@example.com"}, sender)
 
 	user := testutil.SeedIdentity(t, q, "owner@acmecorp.com")
-	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{})
+	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"accept_store_terms": true})
 
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d (%v)", code, body)
@@ -164,7 +164,7 @@ func TestPendingGate(t *testing.T) {
 
 	// Create a pending org owned by the user.
 	user := testutil.SeedIdentity(t, q, "owner@acmecorp.com")
-	code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{})
+	code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"accept_store_terms": true})
 	if code != http.StatusCreated {
 		t.Fatalf("signup failed: %d", code)
 	}
@@ -210,7 +210,7 @@ func TestPlatformApprovalSurface(t *testing.T) {
 
 	// A pending signup.
 	owner := testutil.SeedIdentity(t, q, "owner@acmecorp.com")
-	if code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(owner.ID), map[string]any{}); code != http.StatusCreated {
+	if code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(owner.ID), map[string]any{"accept_store_terms": true}); code != http.StatusCreated {
 		t.Fatalf("signup failed: %d", code)
 	}
 	domain := "acmecorp.com"
@@ -298,7 +298,7 @@ func TestPlatformLoginAsOrg(t *testing.T) {
 
 	// An approved org owned by someone else, and an operator with no membership.
 	owner := testutil.SeedIdentity(t, q, "owner@acmecorp.com")
-	if code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(owner.ID), map[string]any{}); code != http.StatusCreated {
+	if code, _ := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(owner.ID), map[string]any{"accept_store_terms": true}); code != http.StatusCreated {
 		t.Fatalf("signup failed: %d", code)
 	}
 	domain := "acmecorp.com"

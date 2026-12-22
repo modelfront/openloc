@@ -117,6 +117,8 @@ export const FileFormatPptx: FileFormat = "pptx";
 export const FileFormatMdx: FileFormat = "mdx";
 export const FileFormatIdml: FileFormat = "idml";
 export const FileFormatSvg: FileFormat = "svg";
+export const FileFormatFlare: FileFormat = "flare";
+export const FileFormatRegex: FileFormat = "regex";
 export interface NullFileFormat {
   file_format: FileFormat;
   valid: boolean; // Valid is true if FileFormat is not NULL
@@ -398,6 +400,7 @@ export interface AppStoreConnection {
   limits: string /* []byte */;
   shared: boolean;
   papers: string /* []byte */;
+  store_terms_version?: string;
 }
 export interface AppStoreUsageDaily {
   day: unknown /* pgtype.Date */;
@@ -443,6 +446,8 @@ export interface AttachBatch {
   created_at: string;
   updated_at: string;
   finished_at: string;
+  flare_package_id?: number /* int64 */;
+  accept_tracked_changes: boolean;
 }
 export interface AttachBatchFile {
   id: number /* int64 */;
@@ -459,6 +464,8 @@ export interface AttachBatchFile {
   warnings: string[];
   error: string;
   xml_limit: string /* []byte */;
+  package_file_id?: number /* int64 */;
+  filter_profile_id?: number /* int64 */;
 }
 export interface ChatConversation {
   id: number /* int64 */;
@@ -649,6 +656,7 @@ export interface Extension {
   developer_key?: string;
   store_signed: boolean;
   store_signed_sha256?: string;
+  description: string;
 }
 export interface ExtensionPolicy {
   tenant_id: number /* int64 */;
@@ -729,9 +737,38 @@ export interface FilterProfileDefault {
   updated_by?: number /* int64 */;
   updated_at: string;
 }
+export interface FilterProfileExtension {
+  tenant_id: number /* int64 */;
+  extension: string;
+  filter_profile_id: number /* int64 */;
+}
 export interface FirstRunSetupDone {
   id: boolean;
   done_at: string;
+}
+export interface FlarePackage {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  project_id: number /* int64 */;
+  created_by?: number /* int64 */;
+  name: string;
+  storage_path: string;
+  size_bytes: number /* int64 */;
+  project_file: string;
+  language: string;
+  created_at: string;
+  imported_at: string;
+  deleted_at: string;
+}
+export interface FlarePackageFile {
+  id: number /* int64 */;
+  package_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  path: string;
+  name: string;
+  size_bytes: number /* int64 */;
+  tracked_changes: boolean;
+  file_id?: number /* int64 */;
 }
 export interface GetStartedMember {
   tenant_id: number /* int64 */;
@@ -744,6 +781,12 @@ export interface GetStartedOrg {
   ai_skipped_at: string;
   store_skipped_at: string;
   integrations_skipped_at: string;
+  invite_skipped_at: string;
+  ai_template_id?: number /* int64 */;
+  ai_mt_engine_id?: number /* int64 */;
+  ai_review_engine_id?: number /* int64 */;
+  translation_skipped_at: string;
+  project_skipped_at: string;
 }
 export interface HostedPapersAcceptance {
   tenant_id: number /* int64 */;
@@ -954,6 +997,7 @@ export interface McpToolCall {
   duration_ms: number /* int32 */;
   created_at: string;
   vendor_tenant_id?: number /* int64 */;
+  feature_use: boolean;
 }
 export interface Membership {
   id: number /* int64 */;
@@ -1070,6 +1114,13 @@ export interface OauthToken {
   created_at: string;
   last_used_at: string;
   granted_at: string;
+}
+export interface OrgJoinRequest {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  user_id: number /* int64 */;
+  requested_at: string;
+  dismissed_at: string;
 }
 export interface OrgNotificationRule {
   id: number /* int64 */;
@@ -1309,6 +1360,7 @@ export interface ServerExtension {
   icon: string /* []byte */;
   installed_at: string;
   updated_at: string;
+  description: string;
 }
 export interface SettingsProfile {
   id: number /* int64 */;
@@ -1375,6 +1427,10 @@ export interface SharedOrgAccess {
   ai_credit_on_by?: number /* int64 */;
   ai_credit_on_at: string;
   ai_credit_spent_micros: number /* int64 */;
+  ai_credit_translation: boolean;
+  ai_credit_translation_cents?: number /* int64 */;
+  ai_credit_translation_on: boolean;
+  ai_credit_translation_spent_micros: number /* int64 */;
 }
 export interface SharedOrgTerm {
   tenant_id: number /* int64 */;
@@ -1394,6 +1450,22 @@ export interface SignInRule {
   created_at: string;
   updated_at: string;
   deleted_at: string;
+}
+export interface SignupCode {
+  id: number /* int64 */;
+  email: string;
+  code_hash: string;
+  request_hash: string;
+  password_hash: string;
+  name: string;
+  failed_attempts: number /* int32 */;
+  expires_at: string;
+  created_at: string;
+}
+export interface SignupCodeFailure {
+  id: number /* int64 */;
+  domain: string;
+  created_at: string;
 }
 export interface SpellcheckDictionary {
   id: number /* int64 */;
@@ -1421,7 +1493,7 @@ export interface StepDefinition {
 export interface StoreTermsAcceptance {
   tenant_id: number /* int64 */;
   user_id?: number /* int64 */;
-  terms_version: string;
+  terms_version?: string;
   accepted_at: string;
 }
 export interface StoreTermsSigninRequired {
@@ -1551,6 +1623,10 @@ export interface Tenant {
 export interface TenantDeletePerson {
   tenant_id: number /* int64 */;
   user_id: number /* int64 */;
+}
+export interface TenantStorage {
+  tenant_id: number /* int64 */;
+  storage_bytes: number /* int64 */;
 }
 export interface Term {
   id: number /* int64 */;
@@ -2124,9 +2200,9 @@ export interface AcceptHostedPapersParams {
   papers: string /* []byte */;
 }
 export interface AcceptStoreTermsParams {
-  tenant_id: number /* int64 */;
   user_id?: number /* int64 */;
-  terms_version: string;
+  terms_version?: string;
+  tenant_id: number /* int64 */;
 }
 export interface AcquireHoldParams {
   translation_id: number /* int64 */;
@@ -2169,6 +2245,11 @@ export interface AddFeatureUsesParams {
   uses: number /* int64 */[];
   shared: boolean;
 }
+export interface AddFilterProfileExtensionParams {
+  tenant_id: number /* int64 */;
+  extension: string;
+  filter_profile_id: number /* int64 */;
+}
 export interface AddSpellcheckDictionaryWordParams {
   tenant_id: number /* int64 */;
   project_id: number /* int64 */;
@@ -2176,7 +2257,11 @@ export interface AddSpellcheckDictionaryWordParams {
   word: string;
   created_by?: number /* int64 */;
 }
-export interface AddTrialAICreditSpentParams {
+export interface AddTrialAICreditAssistantSpentParams {
+  micros: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface AddTrialAICreditTranslationSpentParams {
   micros: number /* int64 */;
   tenant_id: number /* int64 */;
 }
@@ -2298,6 +2383,11 @@ export interface ClaimCMSConnectionSyncParams {
   tenant_id: number /* int64 */;
   id: number /* int64 */;
   stale_minutes: number /* int32 */;
+}
+export interface ClaimDiscardedFlarePackagesRow {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  storage_path: string;
 }
 export interface ClaimDueCMSConnectionsRow {
   id: number /* int64 */;
@@ -2532,6 +2622,19 @@ export interface CountFilterProfileUsesParams {
 export interface CountFilterProfileUsesRow {
   projects: number /* int64 */;
   templates: number /* int64 */;
+}
+export interface CountFlarePackageBatchesAfterParams {
+  package_id?: number /* int64 */;
+  tenant_id: number /* int64 */;
+  after_id: number /* int64 */;
+}
+export interface CountFlarePackageFilesParams {
+  package_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface CountFlarePackageFilesRow {
+  files: number /* int32 */;
+  tracked: number /* int32 */;
 }
 export interface CountHeldClearableByJobParams {
   job_id: number /* int64 */;
@@ -2792,6 +2895,7 @@ export interface CreateAIEngineRowParams {
   token_id?: number /* int64 */;
   model: string;
   settings: string /* []byte */;
+  provider?: string;
 }
 export interface CreateAIPromptParams {
   tenant_id: number /* int64 */;
@@ -2844,16 +2948,20 @@ export interface CreateAttachBatchParams {
   role: string;
   impersonated: boolean;
   run_analysis: boolean;
+  flare_package_id?: number /* int64 */;
+  accept_tracked_changes: boolean;
 }
 export interface CreateAttachBatchFileParams {
   batch_id: number /* int64 */;
   tenant_id: number /* int64 */;
   position: number /* int32 */;
   upload_id: string | null;
+  package_file_id?: number /* int64 */;
   filename: string;
   size_bytes: number /* int64 */;
   xlsx_layout: string /* []byte */;
   xml_limit: string /* []byte */;
+  filter_profile_id?: number /* int64 */;
   status: string;
   error: string;
 }
@@ -2982,6 +3090,24 @@ export interface CreateFilterProfileParams {
   options: string /* []byte */;
   based_on?: number /* int64 */;
   created_by?: number /* int64 */;
+}
+export interface CreateFlarePackageParams {
+  tenant_id: number /* int64 */;
+  project_id: number /* int64 */;
+  created_by?: number /* int64 */;
+  name: string;
+  storage_path: string;
+  size_bytes: number /* int64 */;
+  project_file: string;
+  language: string;
+}
+export interface CreateFlarePackageFilesParams {
+  package_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+  path: string;
+  name: string;
+  size_bytes: number /* int64 */;
+  tracked_changes: boolean;
 }
 export interface CreateInviteParams {
   tenant_id: number /* int64 */;
@@ -3353,6 +3479,14 @@ export interface DeleteFileTenantParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
+export interface DeleteFilterProfileExtensionsParams {
+  tenant_id: number /* int64 */;
+  filter_profile_id: number /* int64 */;
+}
+export interface DeleteFlarePackageParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface DeleteInviteParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -3505,9 +3639,17 @@ export interface DisableVendorOrgHoldEndedRow {
   id: number /* int64 */;
   name: string;
 }
+export interface DiscardWaitingFlarePackagesParams {
+  project_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface DismissJobFailureParams {
   current_step: string;
   id: number /* int64 */;
+}
+export interface DismissJoinRequestParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
 }
 export interface DueTrashedProjectParams {
   id: number /* int64 */;
@@ -3773,6 +3915,11 @@ export interface GetAIRouterParams {
 export interface GetAIRouterAnyParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface GetAISetupTemplateRow {
+  template: Template;
+  stuck_row_ids: number /* int64 */[];
+  on_credit: boolean;
 }
 export interface GetAIVendorParams {
   tenant_id: number /* int64 */;
@@ -4106,6 +4253,15 @@ export interface GetFilterProfileParams {
   id: number /* int64 */;
   tenant_id?: number /* int64 */;
 }
+export interface GetFilterProfileByExtensionParams {
+  tenant_id: number /* int64 */;
+  extension: string;
+}
+export interface GetFilterProfileByExtensionRow {
+  id: number /* int64 */;
+  name: string;
+  format: string;
+}
 export interface GetFilterProfileForImportParams {
   id: number /* int64 */;
   tenant_id?: number /* int64 */;
@@ -4128,6 +4284,32 @@ export interface GetFirstVendorTokenRow {
   rejected_at: string;
   rejected_reason: string;
   base_url: string;
+}
+export interface GetFlarePackageParams {
+  id: number /* int64 */;
+  project_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface GetFlarePackageBatchParams {
+  package_id?: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface GetFlarePackageBatchRow {
+  id: number /* int64 */;
+  status: string;
+  error: string;
+  accept_tracked_changes: boolean;
+  added: number /* int32 */;
+  failed: number /* int32 */;
+  total: number /* int32 */;
+}
+export interface GetFlarePackageByIDParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface GetFlarePackageFileParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
 }
 export interface GetHoldTargetParams {
   translation_id: number /* int64 */;
@@ -4244,6 +4426,10 @@ export interface GetJobsApproachingDeadlineRow {
   assigned_to?: number /* int64 */;
   vendor_tenant_id?: number /* int64 */;
   step_name: string;
+}
+export interface GetJoinRequestForUserParams {
+  user_id: number /* int64 */;
+  domain?: string;
 }
 export interface GetLLMLogTargetTenantParams {
   job_id: number /* int64 */;
@@ -4484,6 +4670,10 @@ export interface GetProjectAnalysisSetupRow {
   own_bands: unknown;
   org_bands: unknown;
 }
+export interface GetProjectFlarePackageParams {
+  project_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface GetProjectForProfileRow {
   target_languages: string[];
   deadline: string;
@@ -4623,13 +4813,19 @@ export interface GetSharedSegmentByKeyParams {
 }
 export interface GetStartedFactsParams {
   tenant_id: number /* int64 */;
+  llm_providers: string[];
   user_id: number /* int64 */;
 }
 export interface GetStartedFactsRow {
   assistant_provider: string;
+  assistant_key_rejected: boolean;
   integrations_added: boolean;
   has_project: boolean;
+  team_invited: boolean;
+  invite_skipped: boolean;
   store_skipped: boolean;
+  translation_skipped: boolean;
+  project_skipped: boolean;
   integrations_skipped: boolean;
   mcp_connected: boolean;
   mcp_skipped: boolean;
@@ -4661,12 +4857,14 @@ export interface GetStepProductivityByProjectRow {
   avg_edit_distance: number /* float64 */;
 }
 export interface GetStoreTermsStateRow {
-  signin_required: boolean;
-  trial_waiting: boolean;
+  accepted: boolean;
   user_id?: number /* int64 */;
-  terms_version?: string;
   accepted_at: string;
+  terms_version?: string;
+  hosted_papers: string /* []byte */;
+  trial_waiting: boolean;
   customer: boolean;
+  demo: boolean;
   papers_accepted: boolean;
 }
 export interface GetStoredMTForTranslationParams {
@@ -4967,8 +5165,11 @@ export interface GetTranslationTenantParams {
 }
 export interface GetTrialAICreditRow {
   ai_credit_cents: number /* int64 */;
+  ai_credit_translation_cents: number /* int64 */;
   ai_credit_on: boolean;
+  ai_credit_translation_on: boolean;
   ai_credit_spent_micros: number /* int64 */;
+  ai_credit_translation_spent_micros: number /* int64 */;
   in_trial: boolean;
 }
 export interface GetUserAppearanceRow {
@@ -5234,6 +5435,7 @@ export interface InsertMCPToolCallParams {
   error_code?: string;
   duration_ms: number /* int32 */;
   vendor_tenant_id?: number /* int64 */;
+  feature_use: boolean;
 }
 export interface InsertPortalOrgSetupParams {
   tenant_id: number /* int64 */;
@@ -5279,6 +5481,13 @@ export interface InsertPropagationHistoryBatchParams {
   vendor_tenant_id?: number /* int64 */;
   details: string /* []byte */;
 }
+export interface InsertReapprovedHistoryBatchParams {
+  created_by: number /* int64 */;
+  job_step_assignment_id?: number /* int64 */;
+  vendor_tenant_id?: number /* int64 */;
+  source: string;
+  translation_ids: number /* int64 */[];
+}
 export interface InsertServerExtensionParams {
   ext_id: string;
   name: string;
@@ -5292,6 +5501,7 @@ export interface InsertServerExtensionParams {
   developer_key: string;
   developer_name: string;
   icon: string /* []byte */;
+  description: string;
 }
 export interface InsertStepLimitsParams {
   tenant_id: number /* int64 */;
@@ -5374,6 +5584,13 @@ export interface InsertTranslationHistoryParams {
   job_step_assignment_id?: number /* int64 */;
   vendor_tenant_id?: number /* int64 */;
   details: string /* []byte */;
+}
+export interface InsertUnconfirmedHistoryBatchParams {
+  created_by: number /* int64 */;
+  job_step_assignment_id?: number /* int64 */;
+  vendor_tenant_id?: number /* int64 */;
+  translation_ids: number /* int64 */[];
+  prior_statuses: string[];
 }
 export interface InsertUserLanguagePairParams {
   source_lang: string;
@@ -6134,6 +6351,10 @@ export interface ListFilterProfileDefaultsRow {
   filter_profile_id: number /* int64 */;
   name: string;
 }
+export interface ListFilterProfileExtensionsRow {
+  filter_profile_id: number /* int64 */;
+  extension: string;
+}
 export interface ListFilterProfilesParams {
   tenant_id?: number /* int64 */;
   format: string;
@@ -6143,6 +6364,26 @@ export interface ListFilterProfilesPageParams {
   cursor: number /* int64 */;
   format: string;
   lim: number /* int32 */;
+}
+export interface ListFlarePackageFailuresParams {
+  batch_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface ListFlarePackageFailuresRow {
+  name: string;
+  error: string;
+}
+export interface ListFlarePackageFilesParams {
+  package_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface ListFlarePackageFilesToRetryParams {
+  batch_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface ListFlarePackageTrackedChangesParams {
+  package_id: number /* int64 */;
+  tenant_id: number /* int64 */;
 }
 export interface ListIgnoredQAResultsForTranslationsRow {
   translation_id: number /* int64 */;
@@ -6430,6 +6671,7 @@ export interface ListJobsByProjectRow {
   segment_count: number /* int32 */;
   file_created_at: string;
   file_xlsx_layout: unknown;
+  file_configuration: string;
 }
 export interface ListJobsByProjectIDsParams {
   project_id: number /* int64 */;
@@ -6455,6 +6697,7 @@ export interface ListJobsByProjectIDsRow {
   segment_count: number /* int32 */;
   file_created_at: string;
   file_xlsx_layout: unknown;
+  file_configuration: string;
 }
 export interface ListJobsByProjectPageParams {
   project_id: number /* int64 */;
@@ -6481,6 +6724,7 @@ export interface ListJobsByProjectPageRow {
   segment_count: number /* int32 */;
   file_created_at: string;
   file_xlsx_layout: unknown;
+  file_configuration: string;
 }
 export interface ListJobsForSettingsProfileRow {
   id: number /* int64 */;
@@ -6863,6 +7107,20 @@ export interface ListOpenJobTasksForProfileRow {
   step_order: number /* int32 */;
   reached: boolean;
   in_view: boolean;
+}
+export interface ListOpenJoinRequestsPageParams {
+  tenant_id: number /* int64 */;
+  q?: string;
+  off: number /* int32 */;
+  lim: number /* int32 */;
+}
+export interface ListOpenJoinRequestsPageRow {
+  id: number /* int64 */;
+  requested_at: string;
+  user_id: number /* int64 */;
+  email: string;
+  name: string;
+  total: number /* int64 */;
 }
 export interface ListOpenStepTaskIDsParams {
   workflow_step_id: number /* int64 */;
@@ -7626,6 +7884,10 @@ export interface ListTemplatesFilteredParams {
   q?: string;
   lim: number /* int32 */;
 }
+export interface ListTenantAdminContactsRow {
+  id: number /* int64 */;
+  email: string;
+}
 export interface ListTenantFileIDsInParams {
   ids: number /* int64 */[];
   tenant_id: number /* int64 */;
@@ -7647,6 +7909,10 @@ export interface ListTenantsForPlatformRow {
   owner_name?: string;
   client_org_name?: string;
   trial_waiting: boolean;
+}
+export interface ListTenantsWithWaitingEnginesParams {
+  tenant_id?: number /* int64 */;
+  llm_providers: string[];
 }
 export interface ListTermBasesRow {
   id: number /* int64 */;
@@ -7721,6 +7987,17 @@ export interface ListTranslationHistoryRow {
   job_step_assignment_id?: number /* int64 */;
   step_name?: string;
   undoable: boolean;
+}
+export interface ListTranslationKeysParams {
+  tenant_id: number /* int64 */;
+  llm_providers: string[];
+}
+export interface ListTranslationKeysRow {
+  id: number /* int64 */;
+  connection_id: number /* int64 */;
+  provider: string;
+  rejected: boolean;
+  ready: boolean;
 }
 export interface ListTranslationStepStatusesParams {
   translation_id: number /* int64 */;
@@ -8231,6 +8508,10 @@ export interface LockFileTenantParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
+export interface LockFlarePackageParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface LockJobCloseParams {
   job_id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -8320,6 +8601,16 @@ export interface LockStepDefinitionParams {
 export interface LockTemplateParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface LockUnconfirmableJobTranslationsParams {
+  file_id: number /* int64 */;
+  target_language: string;
+  ids: number /* int64 */[];
+  actor_id?: number /* int64 */;
+}
+export interface LockUnconfirmableJobTranslationsRow {
+  id: number /* int64 */;
+  status: TranslationStatus;
 }
 export interface LockVendorTasksParams {
   ids: number /* int64 */[];
@@ -8747,6 +9038,16 @@ export interface RenewAppStoreKeyParams {
   shared: boolean;
   papers: string /* []byte */;
 }
+export interface RenewHostedPapersParams {
+  papers: string /* []byte */;
+  user_id?: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface RenewStoreTermsParams {
+  user_id?: number /* int64 */;
+  terms_version: string;
+  tenant_id: number /* int64 */;
+}
 export interface RenumberLanguageRowsParams {
   file_id: number /* int64 */;
   target_language: string;
@@ -8786,6 +9087,7 @@ export interface ReplaceServerExtensionParams {
   developer_key: string;
   developer_name: string;
   icon: string /* []byte */;
+  description: string;
   ext_id: string;
   old_zip_sha256: string;
 }
@@ -8889,6 +9191,13 @@ export interface RevokeOAuthConnectionParams {
   user_id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
+export interface RunAISetupEnginesOnParams {
+  token_id?: number /* int64 */;
+  model: string;
+  provider: string;
+  tenant_id: number /* int64 */;
+  stuck_row_ids: number /* int64 */[];
+}
 export interface SampleTMEntryIDsParams {
   tm_id: number /* int64 */;
   sample_size: number /* int32 */;
@@ -8904,10 +9213,24 @@ export interface SaveAppStoreConnectionParams {
   shared: boolean;
   papers: string /* []byte */;
 }
+export interface SaveCatalogListingsParams {
+  ext_ids: string[];
+  names: string[];
+  summaries: string[];
+}
 export interface SaveJobRunOutcomeParams {
   outcome: string /* []byte */;
   job_id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface SaveServerCatalogListingsParams {
+  ext_ids: string[];
+  names: string[];
+  summaries: string[];
+}
+export interface SaveStoreTermsVersionParams {
+  version: string;
+  since: string;
 }
 export interface SaveTranslationDraftParams {
   human_text?: string;
@@ -8991,6 +9314,12 @@ export interface SendBackVendorTasksRow {
   project_name: string;
   step_name: string;
 }
+export interface SetAISetupParams {
+  template_id: number /* int64 */;
+  mt_engine_id: number /* int64 */;
+  review_engine_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface SetAnalysisJobIDsParams {
   job_ids: number /* int64 */[];
   id: number /* int64 */;
@@ -9021,6 +9350,11 @@ export interface SetFilterProfileDefaultParams {
   format: string;
   filter_profile_id: number /* int64 */;
   updated_by?: number /* int64 */;
+}
+export interface SetFlarePackageFileAddedParams {
+  file_id?: number /* int64 */;
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
 }
 export interface SetGetStartedHiddenParams {
   tenant_id: number /* int64 */;
@@ -9156,7 +9490,12 @@ export interface SetTrackerRefusalParams {
   key_sha256: string /* []byte */;
   code?: string;
 }
-export interface SetTrialAICreditOnParams {
+export interface SetTrialAICreditAssistantOnParams {
+  credit_on: boolean;
+  user_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface SetTrialAICreditTranslationOnParams {
   credit_on: boolean;
   user_id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -9217,8 +9556,10 @@ export interface SettingsConcordanceSearchParams {
   target_language: string;
   settings_profile_id: number /* int64 */;
   query?: string;
+  in_source: boolean;
   whole_word: boolean;
   word_pattern: string;
+  in_target: boolean;
   project_id?: number /* int64 */;
   entry_limit: number /* int32 */;
 }
@@ -9238,9 +9579,11 @@ export interface SettingsTermConcordanceSearchParams {
   settings_profile_id: number /* int64 */;
   source_language: string;
   target_language: string;
+  in_source: boolean;
   query?: string;
   whole_word: boolean;
   word_pattern: string;
+  in_target: boolean;
   entry_limit: number /* int32 */;
 }
 export interface SettingsTermConcordanceSearchRow {
@@ -9355,6 +9698,10 @@ export interface SoftDeleteWorkflowParams {
   tenant_id: number /* int64 */;
 }
 export interface StartAttachBatchParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface StartFlarePackageImportParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
@@ -9473,6 +9820,11 @@ export interface UnassignMemberOpenViewTasksParams {
   tenant_id: number /* int64 */;
   user_id?: number /* int64 */;
 }
+export interface UnconfirmJobTranslationsParams {
+  file_id: number /* int64 */;
+  target_language: string;
+  ids: number /* int64 */[];
+}
 export interface UnlockJobTranslationsParams {
   file_id: number /* int64 */;
   target_language: string;
@@ -9570,6 +9922,13 @@ export interface UpdateDashboardFiltersParams {
   filters: string /* []byte */;
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface UpdateExtensionDetailsParams {
+  name: string;
+  description: string;
+  icon: string /* []byte */;
+  tenant_id: number /* int64 */;
+  ext_id: string;
 }
 export interface UpdateFileSegmentCountParams {
   id: number /* int64 */;
@@ -9949,6 +10308,7 @@ export interface UpsertExtensionParams {
   tier: string;
   developer_key?: string;
   store_signed: boolean;
+  description: string;
 }
 export interface UpsertExtensionPolicyParams {
   tenant_id: number /* int64 */;
@@ -9961,6 +10321,10 @@ export interface UpsertJobTimingParams {
   stages: string /* []byte */;
   compute_ms: number /* int64 */;
   queue_wait_ms: number /* int64 */;
+}
+export interface UpsertJoinRequestParams {
+  tenant_id: number /* int64 */;
+  user_id: number /* int64 */;
 }
 export interface UpsertNotificationPreferencesParams {
   user_id: number /* int64 */;
@@ -10094,6 +10458,10 @@ export interface ListSharedOrgsToNotifyRow {
   ai_credit_on_by?: number /* int64 */;
   ai_credit_on_at: string;
   ai_credit_spent_micros: number /* int64 */;
+  ai_credit_translation: boolean;
+  ai_credit_translation_cents?: number /* int64 */;
+  ai_credit_translation_on: boolean;
+  ai_credit_translation_spent_micros: number /* int64 */;
   name: string;
   fresh: boolean;
 }
@@ -10119,6 +10487,7 @@ export interface SaveSharedOrgAccessParams {
   access_ends_at: string;
   delete_at: string;
   ai_credit_cents: number /* int64 */;
+  ai_credit_translation_cents?: number /* int64 */;
   tenant_id: number /* int64 */;
 }
 export interface SetSharedLicenseNoticeParams {
@@ -10204,6 +10573,24 @@ export interface UpsertSignInRuleParams {
 export interface UseRecoveryCodeParams {
   user_id: number /* int64 */;
   code_hash: string;
+}
+
+//////////
+// source: signup_code_queries.sql.go
+
+export interface CountSignupCodeFailuresParams {
+  domain: string;
+  since: string;
+}
+export interface UpsertSignupCodeParams {
+  email: string;
+  code_hash: string;
+  request_hash: string;
+  password_hash: string;
+  name: string;
+  expires_at: string;
+  wait_seconds: number /* int32 */;
+  max_failures: number /* int32 */;
 }
 
 //////////
@@ -10318,7 +10705,10 @@ export interface ListReportOrganizationsRow {
   storage_bytes: number /* int64 */;
   papers: string /* []byte */;
   papers_accepted_at: string;
-  ai_credit_spent_micros: number /* int64 */;
+  ai_credit_assistant_spent_micros: number /* int64 */;
+  ai_credit_translation_spent_micros: number /* int64 */;
+  ai_credit_on: boolean;
+  ai_credit_translation_on: boolean;
 }
 export interface ListTenantUsageMonthsParams {
   tenant_id: number /* int64 */;

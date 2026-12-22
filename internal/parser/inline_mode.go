@@ -87,10 +87,15 @@ type ParseOptions struct {
 	XLSXLayout *XLSXLayout
 	// HTML, XML and SVG are the file's filter options for an HTML, generic
 	// XML or SVG file; nil is DefaultHTMLOptions / DefaultXMLOptions /
-	// DefaultSVGOptions.
+	// DefaultSVGOptions. A MadCap Flare file's are XML too; nil is
+	// DefaultFlareOptions.
 	HTML *HTMLOptions
 	XML  *XMLOptions
 	SVG  *SVGOptions
+	// IDML are an InDesign file's filter options; nil is DefaultIDMLOptions.
+	IDML *IDMLOptions
+	// JSON are a JSON file's filter options; nil translates every key.
+	JSON *JSONOptions
 	// SplitListMarkers lets a list marker that opens a block ("1.", "a)")
 	// end a sentence of its own, as files whose segmentation snapshot has an
 	// engine below 2 are split (segmentation.Snapshot.Engine).
@@ -98,6 +103,8 @@ type ParseOptions struct {
 	// TagPatterns turn the code they match into chips, in a TagPatternFormat;
 	// none reads the file as before.
 	TagPatterns []TagPattern
+	// Regex are a regex text file's rules; nil reads no text.
+	Regex *RegexOptions
 }
 
 // GetParserWith is GetParserFor that also applies an Excel column layout and
@@ -116,6 +123,16 @@ func GetParserWith(format string, o ParseOptions) (Parser, error) {
 		return withSegmenter(XML{Options: o.XML}, o), nil
 	case format == "svg" && o.SVG != nil:
 		return withSegmenter(SVG{Options: o.SVG}, o), nil
+	case format == "flare" && o.XML != nil:
+		return withSegmenter(Flare{Options: o.XML}, o), nil
+	case format == "idml" && o.IDML != nil:
+		return withSegmenter(IDML{Options: o.IDML}, o), nil
+	case format == "regex":
+		return withSegmenter(sentenceSegmenter{inner: RegexText{Options: o.Regex}, richExport: true}, o), nil
+	case format == "json_i18n" && o.JSON != nil:
+		// As GetParserFor builds it, with the key filter.
+		inner := JSONi18n{PlainText: !o.InlineHTML, Options: o.JSON}
+		return withSegmenter(sentenceSegmenter{inner: inner, richExport: o.InlineHTML}, o), nil
 	}
 	p, err := GetParserFor(format, o.InlineHTML)
 	if err != nil {
@@ -151,6 +168,9 @@ func withSegmenter(p Parser, o ParseOptions) Parser {
 	case SVG:
 		v.Segmenter = seg
 		return v
+	case Flare:
+		v.Segmenter = seg
+		return v
 	}
 	return p
 }
@@ -178,8 +198,8 @@ type StoredFile struct {
 }
 
 // FileOptions are the ParseOptions a stored file is parsed with again: its
-// strings mode, its Excel layout, its segmentation snapshot, the HTML, XML or
-// SVG options of its filter profile snapshot, and the uploader's character
+// strings mode, its Excel layout, its segmentation snapshot, the HTML, XML,
+// SVG, InDesign or JSON options of its filter profile snapshot, and the uploader's character
 // limit for a generic XML file, which replaces the snapshot's. Every re-parse
 // of a stored file goes through here, so every read gives the import's segments.
 func FileOptions(f StoredFile) (ParseOptions, error) {
@@ -201,16 +221,19 @@ func FileOptions(f StoredFile) (ParseOptions, error) {
 		// The parse-relevant part of filterprofile.Snapshot.
 		var filter struct {
 			Options struct {
-				HTML        *HTMLOptions `json:"html"`
-				XML         *XMLOptions  `json:"xml"`
-				SVG         *SVGOptions  `json:"svg"`
-				TagPatterns []TagPattern `json:"tag_patterns"`
+				HTML        *HTMLOptions  `json:"html"`
+				XML         *XMLOptions   `json:"xml"`
+				SVG         *SVGOptions   `json:"svg"`
+				IDML        *IDMLOptions  `json:"idml"`
+				JSON        *JSONOptions  `json:"json"`
+				TagPatterns []TagPattern  `json:"tag_patterns"`
+				Regex       *RegexOptions `json:"regex"`
 			} `json:"options"`
 		}
 		if err := json.Unmarshal(f.FilterProfile, &filter); err != nil {
 			return ParseOptions{}, fmt.Errorf("read stored filter profile: %w", err)
 		}
-		o.HTML, o.XML, o.SVG, o.TagPatterns = filter.Options.HTML, filter.Options.XML, filter.Options.SVG, filter.Options.TagPatterns
+		o.HTML, o.XML, o.SVG, o.IDML, o.JSON, o.TagPatterns, o.Regex = filter.Options.HTML, filter.Options.XML, filter.Options.SVG, filter.Options.IDML, filter.Options.JSON, filter.Options.TagPatterns, filter.Options.Regex
 	}
 	limit, err := FileXMLLimit(f.XMLLimit)
 	if err != nil {

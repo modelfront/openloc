@@ -25,7 +25,9 @@ import {
   summarizeFiles,
   type FileSummary,
 } from '@/lib/file-readiness'
-import { SOURCE_FILE_ACCEPT } from '@/lib/source-file-formats'
+import { sourceFileAccept } from '@/lib/source-file-formats'
+import { useFilterProfiles } from '@/hooks/useFilterProfiles'
+import { FLARE_PACKAGE_ACCEPT } from '@/lib/flare-package'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import SaveToTMDialog from '@/components/SaveToTMDialog'
 import { EmptyState } from '@/components/layout/EmptyState'
@@ -35,6 +37,7 @@ import { DownloadMenu } from '@/components/project/DownloadMenu'
 import { Button } from '@/components/ui/button'
 import { DataTable } from '@/components/ui/data-table'
 import { FILE_COLUMNS, type FilesTableMeta } from './file-columns'
+import { FlarePackageCard } from './FlarePackageCard'
 import { Input } from '@/components/ui/input'
 
 interface Props {
@@ -47,15 +50,20 @@ interface Props {
   uploading: boolean
   /** The button's text — "Upload files", or the queue's progress. */
   uploadLabel: string
+  /** Files, or one MadCap Flare project zip. */
   onPickFiles: (files: File[]) => void
+  /** The project's target languages: the MadCap Flare project downloads in each. */
+  targetLanguages: string[]
   /** A customer's view: no upload, and rows open the editor, not Tasks. */
   readOnly?: boolean
 }
 
 export function ProjectFilesTab({
-  projectId, jobs, isAdmin, isManager, uploadLocked, uploading, uploadLabel, onPickFiles, readOnly = false,
+  projectId, jobs, isAdmin, isManager, uploadLocked, uploading, uploadLabel, onPickFiles, targetLanguages, readOnly = false,
 }: Props) {
   const navigate = useNavigate()
+  // Only an uploader needs the org's extra file endings, for the file picker.
+  const { endings } = useFilterProfiles({ enabled: !readOnly })
   const [params] = useSearchParams()
   const filters = useMemo(() => parseFileFilters(params), [params])
   const inputRef = useRef<HTMLInputElement>(null)
@@ -118,7 +126,7 @@ export function ProjectFilesTab({
             e.target.value = ''
           }}
           className="hidden"
-          accept={SOURCE_FILE_ACCEPT}
+          accept={`${sourceFileAccept(endings.keys())},${FLARE_PACKAGE_ACCEPT}`}
         />
         <Button
           onClick={() => inputRef.current?.click()}
@@ -129,6 +137,8 @@ export function ProjectFilesTab({
         </Button>
         </>}
       </div>
+
+      {!readOnly && <FlarePackageCard projectId={projectId} targetLanguages={targetLanguages} locked={uploadLocked} />}
 
       {files.length > 0 && (
         <div className="flex flex-wrap items-center gap-2" data-testid="file-filter-bar">

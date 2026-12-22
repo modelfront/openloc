@@ -8,7 +8,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/file"
-	"openloc/internal/parser"
+	"openloc/internal/filterprofile"
 	"openloc/internal/pipeline"
 )
 
@@ -21,7 +21,7 @@ const maxTextUpload = 1 << 20
 // Excel files are binary, and a model does not copy binary content reliably.
 var textUploadFormats = map[string]bool{
 	"txt": true, "html": true, "markdown": true, "mdx": true, "json_i18n": true, "xliff": true,
-	"po": true, "pot": true, "apple_strings": true, "android_xml": true, "xml": true, "svg": true,
+	"po": true, "pot": true, "apple_strings": true, "android_xml": true, "xml": true, "svg": true, "flare": true, "regex": true,
 }
 
 func (b *directBackend) UploadTextFile(ctx context.Context, in UploadTextFileIn) (AttachedFileOut, error) {
@@ -42,15 +42,24 @@ func (b *directBackend) UploadTextFile(ctx context.Context, in UploadTextFileIn)
 	if !utf8.ValidString(in.Content) {
 		return AttachedFileOut{}, invalidf("the content is not valid UTF-8 text")
 	}
+	accept, err := in.accept()
+	if err != nil {
+		return AttachedFileOut{}, err
+	}
 	content := []byte(in.Content)
-	if format := parser.DetectFormat(name, content); format != "" && !textUploadFormats[format] {
+	tenantID, _ := scope(ctx)
+	format, _, err := filterprofile.DetectFormat(ctx, b.q, tenantID, name, content)
+	if err != nil {
+		return AttachedFileOut{}, serviceErr(err, "read file")
+	}
+	if format != "" && !textUploadFormats[format] {
 		return AttachedFileOut{}, invalidf("%s is not a text format; ask the user to upload the file on the project page", name)
 	}
 	p, err := b.project(ctx, in.ProjectID)
 	if err != nil {
 		return AttachedFileOut{}, err
 	}
-	return ingestIntoProject(ctx, fh, p, name, content, file.IngestOptions{Analyze: in.Analyze})
+	return ingestIntoProject(ctx, fh, p, name, content, file.IngestOptions{Analyze: in.Analyze, FilterProfileID: in.FilterProfileID, AcceptTrackedChanges: accept})
 }
 
 // uploadBaseName is the name a model gave, without any directory: it becomes

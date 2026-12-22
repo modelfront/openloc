@@ -12,6 +12,11 @@ import type { ActiveSegment } from './useActiveSegment'
 import type { EditorId } from '@/lib/editor-scope'
 import { useGoToNextToConfirm } from './useGoToNextToConfirm'
 
+/** Measures every grid row in the DOM, so the virtualizer places the rows by their current heights. */
+function measureRowsOnScreen(scroller: HTMLElement | null, virtualizer: Virtualizer<HTMLDivElement, Element>) {
+  scroller?.querySelectorAll<HTMLElement>('[data-segment-idx][data-index]').forEach(el => virtualizer.measureElement(el))
+}
+
 /** Rows within which a programmatic scroll is smooth; further ones jump. */
 const SMOOTH_SCROLL_ROWS = 50
 
@@ -103,11 +108,7 @@ export function useSegmentGrid({
     onChange: useCallback((instance: Virtualizer<HTMLDivElement, Element>) => {
       const scrolling = instance.isScrolling
       if (wasScrollingRef.current && !scrolling) {
-        requestAnimationFrame(() => {
-          segmentScrollRef.current
-            ?.querySelectorAll<HTMLElement>('[data-segment-idx][data-index]')
-            .forEach(el => instance.measureElement(el))
-        })
+        requestAnimationFrame(() => measureRowsOnScreen(segmentScrollRef.current, instance))
       }
       wasScrollingRef.current = scrolling
     }, [segmentScrollRef]),
@@ -215,6 +216,12 @@ export function useSegmentGrid({
     () => (sortedRows.size === 0 ? documentRows : new Map([...documentRows, ...sortedRows])),
     [documentRows, sortedRows],
   )
+  // A row's text arrives after the row mounts, and the ResizeObserver reports
+  // the new height a frame late: measure the rows on screen before the paint,
+  // so no row is drawn over the one under it in between.
+  useLayoutEffect(() => {
+    measureRowsOnScreen(segmentScrollRef.current, rowVirtualizer)
+  }, [loadedRows, segmentScrollRef, rowVirtualizer])
 
   return {
     segmentScrollRef,

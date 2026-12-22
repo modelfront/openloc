@@ -6,23 +6,24 @@ import { useSetTrialAICredit, useTrialAICredit } from '@/hooks/useTrialAICredit'
 import { TRIAL_AI_CREDIT_TEXT } from '@/lib/get-started'
 
 /**
- * The trial AI credit on the Assistant's integration page, while the
+ * The assistant's trial AI credit on the Assistant's integration page, while the
  * organization is offered it: the switch (owner/admin) and what is left.
  */
 export function TrialAICreditCard({ canWrite }: { canWrite: boolean }) {
   const { data } = useTrialAICredit()
   const set = useSetTrialAICredit()
-  if (!data?.offered) return null
-  const left = Math.max(data.limit_cents - data.spent_cents, 0)
+  if (!data?.assistant.offered) return null
+  const { limit_cents: limit, spent_cents: spent } = data.assistant
+  const left = Math.max(limit - spent, 0)
   return (
     <SettingsCard
       title="Trial AI credit"
       info={<Chip size="small">Trial only</Chip>}
-      summary={<span className="text-sm text-muted-foreground" data-testid="trial-ai-credit-left">{`${usd(left)} of ${usd(data.limit_cents)} left`}</span>}
+      summary={<span className="text-sm text-muted-foreground" data-testid="trial-ai-credit-left">{`${usd(left)} of ${usd(limit)} left`}</span>}
       action={
         <Switch
-          checked={data.on}
-          onCheckedChange={on => set.mutate(on)}
+          checked={data.assistant.on}
+          onCheckedChange={on => set.mutate({ use: 'assistant', on })}
           disabled={!canWrite || set.isPending}
           aria-label="Trial AI credit"
           data-testid="trial-ai-credit-switch"

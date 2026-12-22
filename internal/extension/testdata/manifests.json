@@ -60,6 +60,10 @@
     { "name": "sdk level", "set": { "sdk_level": 1 } },
     { "name": "sdk level above this server", "set": { "sdk_level": 1000000 }, "error": "SDK level 1000000" },
     { "name": "sdk level above this server with a field it does not know", "set": { "sdk_level": 1000000, "new_field": true }, "error": "SDK level 1000000" },
-    { "name": "negative sdk level", "set": { "sdk_level": -1 }, "error": "sdk_level must be at least 1" }
+    { "name": "negative sdk level", "set": { "sdk_level": -1 }, "error": "sdk_level must be at least 1" },
+    { "name": "no name below sdk level 3", "set": { "name": "", "sdk_level": 2 }, "error": "name must be 1-80 characters" },
+    { "name": "no name without sdk level", "set": { "name": " " }, "error": "name must be 1-80 characters" },
+    { "name": "no name from sdk level 3", "set": { "name": "", "sdk_level": 3 } },
+    { "name": "name too long from sdk level 3", "set": { "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "sdk_level": 3 }, "error": "name must be 1-80 characters" }
   ]
 }

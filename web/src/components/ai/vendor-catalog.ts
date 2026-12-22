@@ -53,9 +53,15 @@ export const VENDOR_CATALOG: CatalogVendor[] = [
   { id: 'mock', name: 'Mock', group: 'mt', wired: false, builtIn: true },
 ]
 
-// Engine types that no catalogue offers but a stored MT engine row can still
-// carry. The MT engines list names such a row's provider from here.
-const UNCATALOGED_NAMES: Record<string, string> = { libretranslate: 'LibreTranslate' }
+/** The provider of an engine that runs on the trial AI credit, with no key. */
+export const TRIAL_CREDIT_PROVIDER = 'trial-ai-credit'
+
+// Providers that no catalogue offers but a stored engine can still carry. The
+// engine lists name such an engine's provider from here.
+const UNCATALOGED_NAMES: Record<string, string> = {
+  libretranslate: 'LibreTranslate',
+  [TRIAL_CREDIT_PROVIDER]: 'Trial AI credit',
+}
 
 // Render order only — the groups are NOT labelled in the UI. The separation is
 // spatial (one row each).

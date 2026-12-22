@@ -1,8 +1,6 @@
 # integrations.lock: the pre-installed integrations the image holds and
 # every server installs. One line per integration:
 #   <id> <version> <SHA-256 of the signed zip>
-# and, with them, one line for the Store Terms the image ships:
-#   store-terms <version> <SHA-256 of store-terms-<version>.json>
 # Written by `server integrations lock` from the Store's list;
 # do not edit it by hand.
 azure 1.0.3 7f914bb54f6f97ebba581cd47633cc67a79b2c12d048256ad3924ea081b7792a
@@ -12,4 +10,3 @@ gemini 1.0.4 a8a311c590dbb0803b3627d6d778204157caac96afe650e8d9bfb682fce99c13
 google 1.0.4 0711d381b032bd38ed5193699918bab10c73be496acc11ba85fbc161986696c1
 langdock 1.0.4 2600e5983597a480621d9104f31e2d4f8664f57f3555c92372442eac50fc1010
 openai 1.0.3 c27c819453ce78454a709919eae0ccb7922210a983773424154cc6b2772471f6
-store-terms 2026-12-15 a2021b2a86bbf66b304238e31c7e25b910248086ab02f9dd5d31c6c09c5414e2

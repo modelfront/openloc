@@ -370,7 +370,7 @@ func (s *Service) saveOrganization(ctx context.Context, tenantID int64, o storea
 	err := s.q.SaveSharedOrgAccess(ctx, db.SaveSharedOrgAccessParams{TenantID: tenantID, Plan: cutText(o.Plan, storeapi.MaxReportText),
 		Limits: limitsJSON(a.Limits), State: a.State, Reason: cutText(a.Reason, maxReasonBytes), Since: tsOf(a.Since),
 		LicenseEndsAt: tsOf(a.LicenseEndsAt), AccessEndsAt: tsOf(a.AccessEndsAt), DeleteAt: tsOf(o.DeleteAt),
-		AiCreditCents: max(o.AICreditCents, 0)})
+		AiCreditCents: max(o.AICreditCents, 0), AiCreditTranslationCents: translationCreditCents(o.AICreditTranslationCents)})
 	if err != nil {
 		return fmt.Errorf("save organization %d access: %w", tenantID, err)
 	}
@@ -538,4 +538,13 @@ func licenseNotice(state, sent string, end, now time.Time) string {
 		return ""
 	}
 	return licenseNotices[due].notice
+}
+
+// translationCreditCents is the translation budget's limit to save: nil when
+// the Store names none, so the assistant's limit applies; never below 0.
+func translationCreditCents(cents *int64) *int64 {
+	if cents == nil {
+		return nil
+	}
+	return ptr.To(max(*cents, 0))
 }

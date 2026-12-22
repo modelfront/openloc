@@ -30,7 +30,8 @@ type ServerInstalled struct {
 // package: an organization's Installed has a tenant and an "ext:" provider.
 func (si ServerInstalled) installed() Installed {
 	return Installed{Manifest: si.Manifest, Server: true, Row: db.Extension{
-		ExtID: si.Row.ExtID, Name: si.Row.Name, Version: si.Row.Version, ApiVersion: si.Row.ApiVersion,
+		ExtID: si.Row.ExtID, Name: si.Row.Name, Description: si.Row.Description, Icon: si.Row.Icon,
+		Version: si.Row.Version, ApiVersion: si.Row.ApiVersion,
 		Capabilities: si.Row.Capabilities, Manifest: si.Row.Manifest, StorageKey: si.Row.StorageKey,
 		Sha256: si.Row.Sha256, Tier: extsign.TierVerified, DeveloperKey: &si.Row.DeveloperKey,
 	}}
@@ -185,10 +186,14 @@ func (s *Service) installServer(ctx context.Context, row *db.ServerExtension, e 
 	if err != nil {
 		return false, fmt.Errorf("encode manifest: %w", err)
 	}
+	listing := listingOf(ctx, e.ID, trust)
+	// No saved details: nobody edits a pre-installed one, and the Store
+	// catalog writes its names again on its next fetch (SaveCatalog).
+	d := resolveDetails(Details{}, listing, nil, pkg.Manifest, pkg.Icon)
 	p := db.InsertServerExtensionParams{
-		ExtID: e.ID, Name: pkg.Manifest.Name, Version: pkg.Manifest.Version, ApiVersion: int32(pkg.Manifest.APIVersion),
+		ExtID: e.ID, Name: firstNonEmpty(d.Name, e.ID), Description: d.Description, Icon: d.Icon, Version: pkg.Manifest.Version, ApiVersion: int32(pkg.Manifest.APIVersion),
 		Capabilities: pkg.Manifest.Capabilities, Manifest: manifest, Sha256: pkg.SHA256, ZipSha256: e.SHA256,
-		StorageKey: key, DeveloperKey: trust.DeveloperKey, DeveloperName: trust.DeveloperName, Icon: pkg.Icon,
+		StorageKey: key, DeveloperKey: trust.DeveloperKey, DeveloperName: trust.DeveloperName,
 	}
 	for range casAttempts {
 		if row == nil {
@@ -197,7 +202,7 @@ func (s *Service) installServer(ctx context.Context, row *db.ServerExtension, e 
 			_, err = s.q.ReplaceServerExtension(ctx, db.ReplaceServerExtensionParams{
 				Name: p.Name, Version: p.Version, ApiVersion: p.ApiVersion, Capabilities: p.Capabilities,
 				Manifest: p.Manifest, Sha256: p.Sha256, ZipSha256: p.ZipSha256, StorageKey: p.StorageKey,
-				DeveloperKey: p.DeveloperKey, DeveloperName: p.DeveloperName, Icon: p.Icon,
+				DeveloperKey: p.DeveloperKey, DeveloperName: p.DeveloperName, Icon: p.Icon, Description: p.Description,
 				ExtID: p.ExtID, OldZipSha256: row.ZipSha256,
 			})
 		}

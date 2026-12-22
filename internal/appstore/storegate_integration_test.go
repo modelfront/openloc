@@ -182,7 +182,7 @@ func TestIntegrationStoreGate_ReadsTheSignature(t *testing.T) {
 	}
 	for i, z := range zips {
 		tenant := testutil.SeedTenant(t, q, z.name)
-		if _, err := svc.Install(ctx, tenant.ID, nil, z.zip); err != nil {
+		if _, err := svc.Install(ctx, tenant.ID, nil, z.zip, extension.Details{}); err != nil {
 			t.Fatalf("%s: install: %v (case %d)", z.name, err, i)
 		}
 		err := svc.CheckKey(ctx, tenant.ID, extension.Provider("mockqe"), extension.Secrets{Token: "tok"}, "")

@@ -7,10 +7,12 @@ import type { GetStartedStatus, GetStartedStep, GetStartedStepId } from '@/api/g
 export const GET_STARTED_PATH = '/start'
 
 export const STEP_TITLES: Record<GetStartedStepId, string> = {
-  ai: 'Set up the AI assistant',
+  ai: 'Set up AI',
+  mcp: 'Connect MCP',
   store: 'Connect to the Store',
   integrations: 'Install integrations',
-  mcp: 'Connect MCP',
+  project: 'Create your first project',
+  invite: 'Invite your team members',
 }
 
 /** The open step: the first one still to do. */
@@ -21,32 +23,25 @@ export function openStep(s: GetStartedStatus): GetStartedStep | undefined {
 /** This person has the guide: its page opens and the account menu links to it, also once setup is finished. */
 export const hasGuide = (s: GetStartedStatus | undefined): s is GetStartedStatus => !!s && s.audience !== 'none'
 
-/** A step is left for this person: the strip shows, whatever they hid. */
-export const guideLeft = (s: GetStartedStatus | undefined): boolean => hasGuide(s) && !!openStep(s)
+/** A step is left for this person to do: the strip shows, whatever they hid. */
+export const guideLeft = (s: GetStartedStatus | undefined): boolean => hasGuide(s) && !s.view_only && !!openStep(s)
 
-/**
- * Every step is finished and the first project is still to come: the page
- * says how to start it, until the person asks the assistant or a project exists.
- */
-export const firstProjectLeft = (s: GetStartedStatus | undefined): boolean =>
-  hasGuide(s) && !openStep(s) && s.assistant_ready && !s.has_project && !s.hidden
+/** The landing at "/" opens the guide: a step is left, and the person did not put the guide away. */
+export const guideShown = (s: GetStartedStatus | undefined): boolean => guideLeft(s) && !s!.hidden
 
-/** The landing at "/" opens the guide: a step or the first project is left, and the person did not put the guide away. */
-export const guideShown = (s: GetStartedStatus | undefined): boolean => (guideLeft(s) && !s!.hidden) || firstProjectLeft(s)
+/** The steps marked Optional: nothing else waits for them. */
+export const OPTIONAL_STEPS: ReadonlySet<GetStartedStepId> = new Set<GetStartedStepId>(['mcp', 'integrations', 'invite'])
 
-/** What Ask the assistant puts in the chat once setup is done; the person sends it. */
-export const FIRST_PROJECT_PROMPT = 'What do I need to create my first project?'
-
-/** What the trial AI credit is, on the card and on the Assistant's page. */
+/** What the assistant's trial AI credit is, on the Assistant's page. */
 export const TRIAL_AI_CREDIT_TEXT =
-  'No key needed. What the assistant reads goes to an AI model at Amazon Web Services, in your server’s region. ' +
-  'Beside a key of your own, it is one more model in the chat’s model menu. Provided as is. Off at any time.'
+  'A free credit for the AI assistant, no key needed. AI translation has a credit of its own, on the Start page. ' +
+  'What it reads goes to an AI model at Amazon Web Services: in the European Union for a server there, in the United States for a server there. Provided as is. Off at any time.'
 
 /**
  * A trip: a step sends the person to another page, where a strip says which
  * step it is and the guide marks the control to use (data-guide).
  */
-export type Trip = 'ai-key' | 'mcp' | 'store' | 'integrations'
+export type Trip = 'ai-key' | 'translation-key' | 'mcp' | 'store' | 'integrations' | 'invite'
 
 interface TripDef {
   path: string
@@ -59,8 +54,14 @@ export const TRIPS: Record<Trip, TripDef> = {
   'ai-key': {
     path: '/integrations?type=assistant',
     anchor: 'integrations.list',
-    title: 'Add your AI key',
+    title: 'Add your AI key for the assistant',
     body: 'Open a provider’s Assistant row and add your key there.',
+  },
+  'translation-key': {
+    path: '/integrations?type=qe',
+    anchor: 'integrations.list',
+    title: 'Add your AI key for translation',
+    body: 'Open Claude, OpenAI, Gemini, Azure or Langdock and add your key there.',
   },
   mcp: {
     path: '/mcp-settings',
@@ -79,6 +80,12 @@ export const TRIPS: Record<Trip, TripDef> = {
     anchor: 'integrations.list',
     title: 'Install what you need',
     body: 'Click Add on the integrations you need. Open one marked Added, such as a machine translation engine, to add its key or connect it.',
+  },
+  invite: {
+    path: '/org/people/team',
+    anchor: 'org.invite',
+    title: 'Invite your team',
+    body: 'Add a member by email and choose their role. They get an invitation.',
   },
 }
 
@@ -109,7 +116,7 @@ export function endTrip(): void {
   }
 }
 
-export const tripStep = (t: Trip): GetStartedStepId => (t === 'ai-key' ? 'ai' : t)
+export const tripStep = (t: Trip): GetStartedStepId => (t === 'ai-key' || t === 'translation-key' ? 'ai' : t)
 
 export function stripLine(id: GetStartedStepId): string {
   const title = STEP_TITLES[id]

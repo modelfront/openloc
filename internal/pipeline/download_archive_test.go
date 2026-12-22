@@ -89,9 +89,9 @@ func TestSpoolArchive_LeavesNoFileOnDisk(t *testing.T) {
 		}}
 	}
 
-	f, size, err := spoolArchive(context.Background(), []downloadItem{item("a.txt", false), item("b.txt", false)}, 1<<20)
+	f, size, err := spoolItems([]downloadItem{item("a.txt", false), item("b.txt", false)})
 	if err != nil {
-		t.Fatalf("spoolArchive: %v", err)
+		t.Fatalf("spool: %v", err)
 	}
 	defer f.Close()
 	if len(duringBuild) > 0 {
@@ -115,10 +115,17 @@ func TestSpoolArchive_LeavesNoFileOnDisk(t *testing.T) {
 		t.Errorf("expected 2 entries, got %d", len(zr.File))
 	}
 
-	if _, _, err := spoolArchive(context.Background(), []downloadItem{item("c.txt", false), item("d.txt", true)}, 1<<20); err == nil {
+	if _, _, err := spoolItems([]downloadItem{item("c.txt", false), item("d.txt", true)}); err == nil {
 		t.Fatal("expected the injected build failure")
 	}
 	if names := onDisk(); len(names) > 0 {
 		t.Errorf("spool file left in the temp dir after a failed build: %v", names)
 	}
+}
+
+// spoolItems builds the archive of items into a spool, as a download does.
+func spoolItems(items []downloadItem) (*os.File, int64, error) {
+	return spoolWith(context.Background(), func(ctx context.Context, out io.Writer) error {
+		return writeArchive(ctx, out, items, 1<<20)
+	})
 }

@@ -55,6 +55,7 @@ type Handler struct {
 	hostingRegion  string                    // this hosted instance's region code, or "" (HOSTING_REGION)
 	hostingOthers  []config.HostingInstance  // the other hosted instances (HOSTING_OTHER_INSTANCES)
 	deleteQueue    tenantdelete.TaskEnqueuer // nil: an organization delete runs in the request
+	storeSync      StoreSync                 // nil: the Store hears of a delete from the next report
 	// fileStore holds the stored files an in-request delete removes. nil
 	// removes none.
 	fileStore projectdelete.ObjectStore
@@ -62,9 +63,10 @@ type Handler struct {
 	trials TrialSignup
 	// emailChangeMails is the per-user budget of email-change confirmation mails.
 	emailChangeMails *httputil.KeyedLimiter[int64]
-	secretBox        SecretBox       // encrypts authenticator secrets; nil: two-step sign-in off
-	oauth            *OAuthProviders // Google and Microsoft keys (SetOAuthProviders); nil = neither
-	setupEnvFile     string          // env file the setup page writes provider keys to (SetSetupEnvFile); "" = none
+	secretBox        SecretBox                            // encrypts authenticator secrets; nil: two-step sign-in off
+	oauth            *OAuthProviders                      // Google and Microsoft keys (SetOAuthProviders); nil = neither
+	setupEnvFile     string                               // env file the setup page writes provider keys to (SetSetupEnvFile); "" = none
+	storeTermsPaper  func(context.Context) storeapi.Paper // the Store Terms the tick shows (SetStoreTermsPaper)
 }
 
 func NewHandler(q db.Querier, pool *pgxpool.Pool, jwtSecret, baseURL string, devAutoLogin bool, sender EmailSender, platformAdminEmails []string) *Handler {
@@ -120,6 +122,9 @@ func (h *Handler) meResponse(r *http.Request, user db.User) map[string]any {
 	if !inOrg {
 		if block := h.signupBlockFor(r.Context(), user.Email); block != "" {
 			resp["signup_blocked"] = block
+			if at := h.joinRequestedAt(r.Context(), user); at != nil {
+				resp["join_requested_at"] = at
+			}
 		}
 	}
 	// An operator viewing an organization keeps the flag even once it is being

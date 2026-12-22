@@ -19,7 +19,7 @@ func (b *directBackend) filterProfiles() *filterprofile.Service {
 func filterProfileDetail(p filterprofile.Profile) FilterProfileDetail {
 	return FilterProfileDetail{
 		ProfileID: p.ID, Name: p.Name, Format: p.Format, Builtin: p.Builtin, OrgDefault: p.OrgDefault, BuiltinKey: p.BuiltinKey,
-		Description: p.Description, BasedOnProfileID: p.BasedOn, Options: p.Options,
+		Description: p.Description, BasedOnProfileID: p.BasedOn, Options: p.Options, Extensions: p.Extensions,
 	}
 }
 
@@ -51,7 +51,7 @@ func (b *directBackend) CreateFilterProfile(ctx context.Context, in CreateFilter
 		return FilterProfileDetail{}, err
 	}
 	p, err := b.filterProfiles().Create(ctx, tenantID, userID, filterprofile.Input{
-		Name: in.Name, Format: in.Format, Options: in.Options.options(), From: in.FromProfileID,
+		Name: in.Name, Format: in.Format, Options: in.Options.options(), From: in.FromProfileID, Extensions: &in.Extensions,
 	})
 	if err != nil {
 		return FilterProfileDetail{}, configErr(err)
@@ -77,6 +77,7 @@ func (b *directBackend) filterProfileUpdate(ctx context.Context, in UpdateFilter
 	if in.Options != nil {
 		up.Options = in.Options.options()
 	}
+	up.Extensions = in.Extensions
 	return cur, up, nil
 }
 

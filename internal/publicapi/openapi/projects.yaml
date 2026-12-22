@@ -325,15 +325,15 @@ components:
             built-in profile for the language.
         filter_profile_ids:
           type: object
+          deprecated: true
           additionalProperties:
             type: integer
             format: int64
             nullable: true
           description: >-
-            The filter profile per file format (`html`, `xlsx`, `json_i18n`, `po`, `txt`, `xml`), from
-            `GET /filter-profiles`. A format left out takes the template's profile, else the format's
-            Default; null picks the Default.
-          example: { xlsx: 412 }
+            Refused (400, `error.field` `filter_profile_ids`). A project takes its filter profile
+            per file format from its template, or without a template from the organization's
+            defaults; a format neither names uses its Default. Pick another for one file with `filter_profile_id` on its upload.
     ProjectUpdate:
       type: object
       properties:

@@ -24,7 +24,7 @@ func preinstall(t *testing.T, q db.Querier, id, developerName string, icon []byt
 	if _, err := q.InsertServerExtension(context.Background(), db.InsertServerExtensionParams{
 		ExtID: id, Name: "Test " + id, Version: "1.2.0", ApiVersion: 1, Capabilities: []string{"mt_engine"},
 		Manifest: []byte(manifest), Sha256: id, ZipSha256: id, StorageKey: id, DeveloperKey: id,
-		DeveloperName: developerName, Icon: icon,
+		DeveloperName: developerName, Icon: icon, Description: "Translates.",
 	}); err != nil {
 		t.Fatal(err)
 	}

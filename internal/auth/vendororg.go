@@ -93,6 +93,10 @@ var vendorAllowed = []routeRule{
 	rule("PUT", `^/api/datetime-format/me$`),
 	rule("GET", `^/api/(api-)?docs(/.*)?$`),
 	rule("GET", `^/api/about$`),
+	// The Store Terms: a vendor org made from an invitation accepts them on
+	// the held page.
+	rule("GET", `^/api/store-terms$`),
+	rule("POST", `^/api/store-terms/accept$`),
 	rule("POST", `^/api/issues(/embed-pass)?/?$`),
 	// The MCP server and the credentials a member connects it with. Each MCP
 	// tool says whether a vendor org may call it; one that reaches the

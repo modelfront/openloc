@@ -58,7 +58,8 @@ func must(t *testing.T, err error) {
 }
 
 // A workbook nobody edited reads back as exactly the stored targets, and the
-// comments it shows in Comments so far never come back as the reviewer's.
+// comments it shows in the existing comments column never come back as the
+// reviewer's.
 func TestXLSXRoundTrip_UneditedFileChangesNothing(t *testing.T) {
 	tbl, segs := sampleTable()
 	doc := mustReadXLSX(t, mustWriteXLSX(t, tbl))
@@ -89,7 +90,7 @@ func TestXLSXRoundTrip_UneditedFileChangesNothing(t *testing.T) {
 		t.Errorf("updates\n got %+v\nwant %+v", res.Updates, want)
 	}
 	if len(res.Notes) != 0 {
-		t.Errorf("notes = %+v, want none: Comments so far is never read", res.Notes)
+		t.Errorf("notes = %+v, want none: existing comments are never read", res.Notes)
 	}
 }
 
@@ -277,6 +278,63 @@ func TestXLSXRead_ColumnsByHeader(t *testing.T) {
 	}
 }
 
+// The existing comments column says it is read-only, and Excel refuses what
+// a reviewer types there with a message that points to the Comment column.
+// The rule covers that column only, so Target and Comment stay editable.
+func TestXLSXWrite_ExistingCommentsReadOnly(t *testing.T) {
+	tbl, _ := sampleTable()
+	f, err := excelize.OpenReader(bytes.NewReader(mustWriteXLSX(t, tbl)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if got, err := f.GetCellValue(sheetReview, "G1"); err != nil || got != "Existing comments (read-only)" {
+		t.Errorf("G1 = %q (%v)", got, err)
+	}
+	dvs, err := f.GetDataValidations(sheetReview)
+	must(t, err)
+	if len(dvs) != 1 {
+		t.Fatalf("data validations = %d, want 1", len(dvs))
+	}
+	dv := dvs[0]
+	if dv.Sqref != "G2:G1048576" || dv.Type != "textLength" || dv.Operator != "lessThanOrEqual" || dv.Formula1 != "0" || !dv.AllowBlank {
+		t.Errorf("rule = sqref %q type %q operator %q formula %q blank %v", dv.Sqref, dv.Type, dv.Operator, dv.Formula1, dv.AllowBlank)
+	}
+	if !dv.ShowErrorMessage || dv.ErrorStyle == nil || *dv.ErrorStyle != "stop" || dv.Error == nil || !strings.Contains(*dv.Error, "Comment column (D)") {
+		t.Errorf("error message not a stop pointing to Comment (D): %+v", dv)
+	}
+	howTo, err := f.GetRows(sheetHowTo)
+	must(t, err)
+	var line string
+	for _, r := range howTo {
+		if len(r) > 0 && strings.HasPrefix(r[0], "• Existing comments (read-only)") {
+			line = r[0]
+		}
+	}
+	if !strings.Contains(line, "not imported") {
+		t.Errorf("instructions have no line on the read-only column: %q", howTo)
+	}
+}
+
+// Text in the existing comments column is never read, under its current
+// header or the older "Comments so far" one.
+func TestXLSXRead_ExistingCommentsNeverRead(t *testing.T) {
+	for _, header := range []string{"Existing comments (read-only)", "Comments so far"} {
+		t.Run(header, func(t *testing.T) {
+			tbl, segs := sampleTable()
+			edited := editXLSX(t, mustWriteXLSX(t, tbl), func(f *excelize.File) {
+				must(t, f.SetCellStr(sheetReview, "G1", header))
+				must(t, f.SetCellStr(sheetReview, "G2", "Please check the brand name."))
+			})
+			res := Match(mustReadXLSX(t, edited), segs)
+			if len(res.Rejected) != 0 || len(res.Notes) != 0 || len(res.Updates) != 3 {
+				t.Errorf("rejected %+v, notes %+v, updates %d", res.Rejected, res.Notes, len(res.Updates))
+			}
+		})
+	}
+}
+
 // Without its properties (Google Sheets drops them), the heading on the How
 // to review sheet still names the language.
 func TestXLSXRead_WithoutCustomProperties(t *testing.T) {
@@ -308,8 +366,8 @@ func TestXLSXRead_RefusesWhatIsNotAReviewFile(t *testing.T) {
 	}
 }
 
-// A segment longer than an Excel cell refuses the export; Comments so far is
-// only shown, so it is cut instead.
+// A segment longer than an Excel cell refuses the export; the existing
+// comments are only shown, so they are cut instead.
 func TestXLSXWrite_CellLimit(t *testing.T) {
 	tbl, _ := sampleTable()
 	long := strings.Repeat("a", excelize.TotalCellChars-1) + "😀" // one over, in UTF-16 units
@@ -335,7 +393,7 @@ func TestXLSXWrite_CellLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if utf16Len(got) != excelize.TotalCellChars || !strings.HasSuffix(got, "…") {
-		t.Errorf("Comments so far cell is %d units, ends %q", utf16Len(got), got[max(0, len(got)-4):])
+		t.Errorf("existing comments cell is %d units, ends %q", utf16Len(got), got[max(0, len(got)-4):])
 	}
 }
 

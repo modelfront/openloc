@@ -94,6 +94,8 @@ func registerProjectOpsProjects(s *Server, srv *sdk.Server, tr tier, b Backend) 
 		description: "Change a project's own settings: pre-translate uploads from TM and/or MT, auto " +
 			"complete, TM match threshold and penalties, QA profile, MT router, or link it to a TM " +
 			"profile. Only the fields you pass change; the change applies to this project only. " +
+			"File configurations are not set here: a project takes them from its template or the organization's defaults, " +
+			"and the tools that add a file take filter_profile_id. " +
 			"Returns the full settings.",
 		requireManager: true,
 		requireWrite:   true,
@@ -262,7 +264,7 @@ func registerProjectOpsFiles(s *Server, srv *sdk.Server, tr tier, b Backend) {
 			"starts (with pre-translation per the project settings); on a draft the jobs are created " +
 			"when it is published. Use it when the user's file is not attached in OpenLoc's own " +
 			"assistant. Text formats only — .txt, .html, .md, .json, .xliff/.xlf, .po/.pot, .strings, " +
-			".xml, .svg — up to 1 MB; send the file's full text unchanged and its name with the extension. " +
+			".xml, .svg, MadCap Flare files — up to 1 MB; send the file's full text unchanged and its name with the extension. " +
 			"Word, PDF and Excel files are uploaded on the project page instead. For a format OpenLoc " +
 			"does not read (slides, a CMS export, an app's own format), send a .json object of " +
 			"key → text: one stable key per piece of text that says where it lives (e.g. " +
@@ -314,7 +316,7 @@ func registerProjectOpsFiles(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		title: "Read attached file",
 		description: "Read the text of a file the user attached in the assistant, for example to write " +
 			"an AI prompt, a summary or terms from a style guide. It reads every format a project " +
-			"accepts (.txt, .md, .html, .json, .xliff, .po, .xml, .svg, .docx, .pdf, .pptx, .xlsx, .idml) and " +
+			"accepts (.txt, .md, .html, .json, .xliff, .po, .xml, .svg, MadCap Flare files, .docx, .pdf, .pptx, .xlsx, .idml) and " +
 			"returns the plain text, one piece per line, without the markup; a translation the " +
 			"file carries (XLIFF, PO) follows its source after a tab, and a workbook gives every " +
 			"column of every sheet. Text over 1 MB is refused; ask the user for the part that matters. Only files attached in OpenLoc's own " +

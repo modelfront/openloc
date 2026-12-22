@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { ApiError, type InviteLookup } from '../api'
 
 const lookupInvite = vi.fn()
 const liveSessionEmail = vi.fn()
 const joinInvite = vi.fn()
+const acceptInvite = vi.fn()
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
@@ -14,6 +16,7 @@ vi.mock('../api', async () => {
     lookupInvite: (token: string) => lookupInvite(token),
     liveSessionEmail: () => liveSessionEmail(),
     joinInvite: (token: string) => joinInvite(token),
+    acceptInvite: (...args: unknown[]) => acceptInvite(...args),
   }
 })
 
@@ -39,6 +42,25 @@ beforeEach(() => {
 })
 
 describe('AcceptInvite', () => {
+  it('a new password needs an uppercase and a lowercase letter, a number and a special character', async () => {
+    lookupInvite.mockResolvedValue(MEMBER_INVITE)
+    acceptInvite.mockReset().mockResolvedValue({ token: 't', needs_org_selection: true, orgs: [] })
+    renderPage()
+    expect(await screen.findByText('At least 8 characters, with an uppercase letter, a lowercase letter, a number and a special character.')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Password'), 'long-enough-password')
+    await userEvent.type(screen.getByLabelText('Confirm password'), 'long-enough-password')
+    await userEvent.click(screen.getByRole('button', { name: 'Create account & join' }))
+    expect(await screen.findByText('Use an uppercase letter, a lowercase letter, a number and a special character.')).toBeInTheDocument()
+    expect(acceptInvite).not.toHaveBeenCalled()
+
+    await userEvent.clear(screen.getByLabelText('Password'))
+    await userEvent.clear(screen.getByLabelText('Confirm password'))
+    await userEvent.type(screen.getByLabelText('Password'), 'A-long-passw0rd')
+    await userEvent.type(screen.getByLabelText('Confirm password'), 'A-long-passw0rd')
+    await userEvent.click(screen.getByRole('button', { name: 'Create account & join' }))
+    await waitFor(() => expect(acceptInvite).toHaveBeenCalledWith('tok', 'A-long-passw0rd', ''))
+  })
+
   it('invites a member into the org', async () => {
     lookupInvite.mockResolvedValue(MEMBER_INVITE)
     renderPage()

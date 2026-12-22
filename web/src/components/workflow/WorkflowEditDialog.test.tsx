@@ -1,12 +1,15 @@
 // WorkflowEditDialog: the name is validated inline (zod + FormField) and the
 // save goes through useMutationWithToast — success closes the dialog and
-// invalidates the workflow + step-definition lists.
+// invalidates the workflow + step-definition lists. A refetch of the workflow
+// keeps the edits in progress.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { WorkflowEditDialog } from './WorkflowEditDialog'
 import type { WorkflowDetail, WorkflowDefinitionStepRow } from '../../api'
+import type { WorkflowStep } from '../WorkflowStepsEditor'
+import { queryKeys } from '../../lib/query-keys'
 
 const step: WorkflowDefinitionStepRow = {
   id: 1, workflow_id: 7, step_order: 1, default_assignee: null, step_definition_id: 3,
@@ -27,10 +30,18 @@ vi.mock('../../api', async (importOriginal) => {
     updateWorkflow: (...args: unknown[]) => updateWorkflow(...args),
   }
 })
-// The steps editor is its own component; here the name field is what's under test.
+// The steps editor is its own component; here it shows the draft's rows and adds one.
 vi.mock('../WorkflowStepsEditor', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../WorkflowStepsEditor')>()
-  return { ...actual, WorkflowStepsEditor: () => <div data-testid="steps-editor-stub" /> }
+  return {
+    ...actual,
+    WorkflowStepsEditor: ({ steps, onChange }: { steps: WorkflowStep[]; onChange: (s: WorkflowStep[]) => void }) => (
+      <div>
+        <span data-testid="draft-steps">{steps.map(s => s.name || '-').join(',')}</span>
+        <button type="button" onClick={() => onChange([...steps, { step_definition_id: null, name: '', step_type: 'human' }])}>Add step</button>
+      </div>
+    ),
+  }
 })
 
 beforeEach(() => {
@@ -48,7 +59,7 @@ function setup() {
       <WorkflowEditDialog workflowId={7} onClose={onClose} />
     </QueryClientProvider>,
   )
-  return { onClose, invalidate }
+  return { qc, onClose, invalidate }
 }
 
 /**
@@ -105,5 +116,44 @@ describe('WorkflowEditDialog', () => {
     await waitFor(() => expect(updateWorkflow).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByTestId('workflow-edit-save')).toBeEnabled())
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('keeps the edits in progress when the workflow is fetched again', async () => {
+    const user = userEvent.setup()
+    const { qc } = setup()
+    const name = await seededNameInput()
+    await user.type(name, ' v2')
+    await user.click(screen.getByRole('button', { name: 'Add step' }))
+    expect(screen.getByTestId('draft-steps')).toHaveTextContent('Translation,-')
+
+    getWorkflow.mockResolvedValue({ ...workflow, name: 'Renamed elsewhere' })
+    await act(() => qc.refetchQueries({ queryKey: queryKeys.workflows.detail(7) }))
+    await waitFor(() => expect(qc.getQueryData<WorkflowDetail>(queryKeys.workflows.detail(7))?.name).toBe('Renamed elsewhere'))
+    expect(name).toHaveValue('Standard v2')
+    expect(screen.getByTestId('draft-steps')).toHaveTextContent('Translation,-')
+  })
+
+  it('reopens on the workflow as fetched now, not on the copy cached at the last open', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const dialog = (workflowId: number | null) => (
+      <QueryClientProvider client={qc}>
+        <WorkflowEditDialog workflowId={workflowId} onClose={() => {}} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(dialog(null))
+    rerender(dialog(7))
+    await seededNameInput()
+    rerender(dialog(null))
+    await waitFor(() => expect(screen.queryByTestId('workflow-edit-name')).not.toBeInTheDocument())
+
+    let arrive: (w: WorkflowDetail) => void = () => {}
+    getWorkflow.mockReturnValue(new Promise<WorkflowDetail>((resolve) => { arrive = resolve }))
+    rerender(dialog(7))
+    await waitFor(() => expect(getWorkflow).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('workflow-edit-name')).not.toBeInTheDocument()
+
+    await act(async () => { arrive({ ...workflow, name: 'Saved by someone else' }) })
+    const name = await screen.findByTestId('workflow-edit-name')
+    await waitFor(() => expect(name).toHaveValue('Saved by someone else'))
   })
 })

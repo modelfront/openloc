@@ -16,22 +16,16 @@ export const tickOf = (papers: Paper[]) => papers.map(p => ({ id: p.id, version:
 
 /** The OpenLoc Integration Store Terms step of this organization. */
 export interface StoreTermsStatus {
-  /** The image ships Store Terms; without them there is no step. */
-  shipped: boolean
   accepted: boolean
-  /** Nobody gets in until an owner or admin accepts: the organization existed before the step, or `papers` is not empty. */
+  accepted_at?: string
+  /** Nobody gets in until an owner or admin accepts: the organization has not accepted the Store Terms, or `papers` is not empty. */
   sign_in_required: boolean
   /** On a shared server: the papers the organization must still tick, with one tick (the Store Terms too); else empty. */
   papers: Paper[]
   /** Staff gave the organization a trial in the Store that has not started: an owner or admin starts it once the organization accepted. */
   trial_waiting: boolean
-  version?: string
-  /** The terms as Markdown. */
-  markdown?: string
-  accepted_version?: string
-  accepted_at?: string
-  /** The providers whose first key asks for the terms; empty once accepted. */
-  preinstalled: string[]
+  /** Owners and admins: the papers the organization accepted whose newer version it has not accepted yet. Blocks nothing. */
+  changed: Paper[]
 }
 
 /** Every member: the held page shows it too. */
@@ -42,16 +36,16 @@ export const getStoreTermsStatus = () =>
 export const acceptStoreTerms = (status: StoreTermsStatus | undefined) =>
   request<{ data: StoreTermsStatus }>('/store-terms/accept', {
     method: 'POST',
-    body: JSON.stringify(status?.papers.length ? { accept_papers: tickOf(status.papers) } : { accept_store_terms: true }),
+    ...(status?.papers.length ? { body: JSON.stringify({ accept_papers: tickOf(status.papers) }) } : {}),
+  }).then(r => r.data)
+
+/** Owner/admin: accepts the newer versions the banner shows, each with the version it showed. */
+export const acceptChangedPapers = (changed: Paper[]) =>
+  request<{ data: StoreTermsStatus }>('/store-terms/accept', {
+    method: 'POST',
+    body: JSON.stringify({ accept_papers: tickOf(changed) }),
   }).then(r => r.data)
 
 /** Owner/admin: starts the trial that waits; the server refuses it until the organization accepted. */
 export const startWaitingTrial = () =>
   request<{ data: StoreTermsStatus }>('/store-terms/start-trial', { method: 'POST' }).then(r => r.data)
-
-/** The organization must still tick before a waiting trial starts: the papers of a shared server, or the Store Terms. */
-export const acceptDue = (s: StoreTermsStatus | undefined) => !!s && (s.papers.length > 0 || storeTermsPending(s))
-
-/** The organization must still accept before its first key for a pre-installed integration or its first Store install. */
-export const storeTermsPending = (s: StoreTermsStatus | undefined): s is StoreTermsStatus & { markdown: string } =>
-  !!s && s.shipped && !s.accepted && !!s.markdown

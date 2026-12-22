@@ -154,7 +154,7 @@ func (s *Service) lock(ctx context.Context, tenantID, userID, fileID int64, lang
 		case !errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("get job step: %w", err)
 		}
-		return nil
+		return recordReapproval(ctx, q, reapprovedByLockIDs(rows), userID, stepID, reapprovedByLock)
 	}); err != nil {
 		return nil, fmt.Errorf("lock translations: %w", err)
 	}
@@ -216,6 +216,18 @@ func markPersonWrite(ctx context.Context, q db.Querier, ids []int64) error {
 // another user holds: everyone but owner and admin.
 func lockSkipsHeld(ctx context.Context) bool {
 	return !auth.IsAdminRole(auth.RoleFromContext(ctx))
+}
+
+// reapprovedByLockIDs are the rows the lock put back to auto-approved: the
+// machine-approved ones that were waiting for review.
+func reapprovedByLockIDs(rows []db.LockApproveTranslationsRow) []int64 {
+	var ids []int64
+	for _, r := range rows {
+		if r.Status == db.TranslationStatusAutoApproved && r.PriorStatus == db.TranslationStatusNeedsReview {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
 }
 
 // approvedByLock reports whether the lock made this approval: the row is

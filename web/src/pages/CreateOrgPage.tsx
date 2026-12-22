@@ -6,15 +6,15 @@ import { SELECT_ORG_PATH } from '../lib/auth-paths'
 import { nextFrom, withNext } from '../lib/safe-redirect'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { CreateOrgCard } from '../components/CreateOrgCard'
-import { ASK_ADMIN_TITLE, AskAdminCard } from '../components/auth/AskAdminCard'
+import { JoinOrgCard, joinOrgTitle } from '../components/auth/JoinOrgCard'
 import { HostedAuthScreen } from '../components/auth/HostedAuthScreen'
 import { SignedInAs } from '../components/auth/SignedInAs'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 
 // Where a person with no organization lands after signing in: they create one
-// (self-serve signup) or, when their email domain already has one, read whom
-// to ask. Anyone who has an organization goes to the org picker.
+// (self-serve signup) or, when their email domain already has one, ask its
+// admins to invite them. Anyone who has an organization goes to the org picker.
 export default function CreateOrgPage() {
   const [params] = useSearchParams()
   const orgs = useQuery({ queryKey: queryKeys.auth.orgs, queryFn: listOrgs })
@@ -24,7 +24,7 @@ export default function CreateOrgPage() {
   const hasOrg = !!orgs.data?.length
   const loading = orgs.isLoading || me.isLoading || hasOrg
   const blocked = me.data?.signup_blocked
-  usePageTitle(loading ? null : blocked ? ASK_ADMIN_TITLE[blocked] : 'Create your organization')
+  usePageTitle(loading ? null : blocked ? joinOrgTitle(blocked) : 'Create your organization')
 
   if (hasOrg) return <Navigate to={withNext(SELECT_ORG_PATH, nextFrom(params))} replace />
 
@@ -33,7 +33,7 @@ export default function CreateOrgPage() {
     <HostedAuthScreen config={config.data} account={<SignedInAs me={me.data} />}>
       <div className="w-full max-w-sm">
         {!loading && !failed && blocked && me.data ? (
-          <AskAdminCard block={blocked} email={me.data.email} />
+          <JoinOrgCard block={blocked} me={me.data} hosted={!!config.data?.papers?.length || !!config.data?.hosting_region} />
         ) : (
           <div className="space-y-4">
             {loading || failed ? (

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CatapultVariableSet xmlns:MadCap="http://www.madcapsoftware.com/Schemas/MadCap.xsd">
+  <Variable
+    Name="ProductName"
+    Comment=""
+    EvaluatedDefinition="Acme Printer">Acme Printer</Variable>
+  <Variable
+    Name="Tagline"
+    Comment="Shown on the cover"
+    EvaluatedDefinition="Prints &amp; scans">Prints &amp; scans</Variable>
+  <Variable
+    Name="FullName"
+    EvaluatedDefinition="Acme Printer Pro"><MadCap:variable name="General.ProductName" /> Pro</Variable>
+  <Variable
+    Name="Year"
+    Type="DateTime"
+    EvaluatedDefinition="yyyy">yyyy</Variable>
+</CatapultVariableSet>

@@ -11,12 +11,12 @@ import (
 	"openloc/internal/systemworkflow"
 )
 
-// defaultWorkflowName + defaultWorkflowStepNames are the "batteries included"
+// DefaultWorkflowName + defaultWorkflowStepNames are the "batteries included"
 // library a new org starts with, so its Workflows and Steps pages are never
 // empty. The step names mirror stepdef.DefaultNames
 // ("Translation" / "Review") — kept as a local
 // copy because stepdef imports this package, so auth cannot import it back.
-const defaultWorkflowName = "Default"
+const DefaultWorkflowName = "Default"
 
 var defaultWorkflowStepNames = []string{"Translation", "Review"}
 
@@ -41,12 +41,12 @@ func EnsureDefaultWorkflow(ctx context.Context, q db.Querier, tenantID int64) er
 			return fmt.Errorf("ensure step definition %q: %w", name, err)
 		}
 	}
-	if _, err := q.GetWorkflowByName(ctx, db.GetWorkflowByNameParams{TenantID: tenantID, Name: defaultWorkflowName}); err == nil {
+	if _, err := q.GetWorkflowByName(ctx, db.GetWorkflowByNameParams{TenantID: tenantID, Name: DefaultWorkflowName}); err == nil {
 		return nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("check default workflow: %w", err)
 	}
-	wf, err := q.CreateWorkflow(ctx, db.CreateWorkflowParams{TenantID: tenantID, Name: defaultWorkflowName})
+	wf, err := q.CreateWorkflow(ctx, db.CreateWorkflowParams{TenantID: tenantID, Name: DefaultWorkflowName})
 	if err != nil {
 		return fmt.Errorf("create default workflow: %w", err)
 	}

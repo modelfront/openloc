@@ -12,9 +12,9 @@ vi.mock('@/api', async () => {
 import { getAuthConfig, getEmailChange, requestEmailChange } from '@/api'
 import { ChangeEmailDialog } from './ChangeEmailDialog'
 
-function renderDialog(from: 'orgs' | 'settings' = 'orgs') {
+function renderDialog() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={qc}><ChangeEmailDialog from={from} onClose={vi.fn()} /></QueryClientProvider>)
+  return render(<QueryClientProvider client={qc}><ChangeEmailDialog onClose={vi.fn()} /></QueryClientProvider>)
 }
 
 const orgs = [
@@ -44,9 +44,9 @@ describe('ChangeEmailDialog', () => {
     expect(await screen.findByTestId('change-email-sent')).toHaveTextContent('We sent a link to me@new.example.com')
   })
 
-  it('offers the Google sign-in for the new account, back to where it started', async () => {
+  it('offers the Google sign-in for the new account, back to Settings', async () => {
     vi.mocked(getEmailChange).mockResolvedValue({ email: 'me@example.com', orgs, blocked: [], link_available: true })
-    renderDialog('settings')
+    renderDialog()
     const google = await screen.findByRole('link', { name: 'Continue with Google' })
     expect(google).toHaveAttribute('href', '/api/auth/google?purpose=email_change&from=settings')
     expect(screen.queryByRole('link', { name: 'Continue with Microsoft' })).toBeNull()

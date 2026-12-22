@@ -30,6 +30,10 @@ const isPerson = (e: SegmentHistoryEvent) => PERSON_KINDS.has(e.kind)
 export const fromImport = (e: SegmentHistoryEvent) =>
   typeof e.details?.source === 'string' && e.details.source in UPDATE_SOURCE_LABELS
 
+/** The `unconfirmed` event of an Unconfirm: a person took the approval back
+ *  and left the text. */
+const fromUnconfirm = (e: SegmentHistoryEvent) => e.kind === UNCONFIRMED && e.details?.source === 'unconfirm'
+
 /** How a history row names the update that wrote it, with the reviewer of a
  *  review file when the import gave one. Null for an event no update wrote. */
 export function importLabel(e: SegmentHistoryEvent): string | null {
@@ -60,6 +64,7 @@ function sameResult(a: SegmentHistoryEvent, b: SegmentHistoryEvent): boolean {
 
 function joins(head: SegmentHistoryEvent, event: SegmentHistoryEvent): boolean {
   if (fromImport(head) || fromImport(event)) return false
+  if (fromUnconfirm(head) || fromUnconfirm(event)) return false
   if (isPerson(head) || isPerson(event)) return isPerson(head) && isPerson(event) && sameRun(head, event)
   return sameResult(head, event)
 }
@@ -81,11 +86,12 @@ function displayedText(e: SegmentHistoryEvent): string | null {
  * re-run is shown once, when it first appeared. Each Update from XLIFF event keeps
  * a row of its own.
  *
- * `unconfirmed` is dropped unless it is the newest event. It only exists
- * because someone edited an approved segment, which the edit after it already
+ * An `unconfirmed` event an edit wrote is dropped unless it is the newest
+ * event: someone edited an approved segment, which the edit after it already
  * says. The newest one stays: the segment is sitting edited and unconfirmed
- * right now. One Update from XLIFF wrote stays too: the import lowered the status,
- * or changed only the lock, and left the text, so no later edit says it.
+ * right now. One Update from XLIFF or Unconfirm wrote stays too: it lowered
+ * the status, or changed only the lock, and left the text, so no later edit
+ * says it. Each Unconfirm keeps a row of its own.
  *
  * Input must be newest-first, as the API returns it. This is display only:
  * every event stays in the database, and the reports count them one by one.
@@ -94,7 +100,7 @@ export function groupHistoryRows(events: SegmentHistoryEvent[]): HistoryRowModel
   const groups: SegmentHistoryEvent[][] = []
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
-    if (event.kind === UNCONFIRMED && i > 0 && !fromImport(event)) continue
+    if (event.kind === UNCONFIRMED && i > 0 && !fromImport(event) && !fromUnconfirm(event)) continue
     const last = groups[groups.length - 1]
     if (last && joins(last[0], event)) last.push(event)
     else groups.push([event])

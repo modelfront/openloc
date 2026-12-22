@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,16 +22,24 @@ const syncTimeout = 3 * time.Minute
 
 // syncReportAge: a sync sends again a report built less than this ago, so
 // syncs the Store asks for every minute count the organizations once an
-// hour.
+// hour, or when one was added or deleted.
 const syncReportAge = time.Hour
 
 // Sync is Sync now, and the sync the Store asks for: the report at once,
-// with the Store's answer saved in full also when the admin leaves the page.
+// with the Store's answer saved in full also when the admin leaves the page,
+// then the version of the Store Terms (RefreshStoreTerms).
 // The daily emails stay with the daily task.
 func (s *Service) Sync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncTimeout)
 	defer cancel()
-	return s.heartbeat(ctx, syncReportAge)
+	if err := s.heartbeat(ctx, syncReportAge); err != nil {
+		return err
+	}
+	if err := s.RefreshStoreTerms(ctx); err != nil {
+		// The version stays as it was; the next report reads again.
+		logging.Warn(ctx, err, "Store Terms version not read", "app-store-terms-version-failed")
+	}
+	return nil
 }
 
 // HandleSyncTask runs a sync the Store asked for, once, after any other
@@ -79,9 +88,9 @@ var syncSlots = []string{"1", "2"}
 // lost with its pod: longer than a wait and a run (syncAlone).
 const syncSlotLock = 10 * time.Minute
 
-// RequestSync queues a sync, when the Store asks for it, in a free slot of
-// syncSlots; a slot is free again once its sync ends. A server that is not
-// connected queues nothing.
+// RequestSync queues a sync, when the Store asks for it or an organization
+// here is deleted, in a free slot of syncSlots; a slot is free again once its
+// sync ends. A server that is not connected queues nothing.
 func (s *Service) RequestSync(ctx context.Context) error {
 	if ok, err := s.maySync(ctx); !ok {
 		return err
@@ -124,23 +133,26 @@ func (s *Service) maySync(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-// reportCache is the last report built, for one company and admin email.
+// reportCache is the last report built, for one company, admin email and set
+// of organizations.
 // One report is built at a time.
 type reportCache struct {
 	mu                  sync.Mutex
 	at                  time.Time
 	company, adminEmail string
+	organizations       []int64
 	report              storeapi.Report
 }
 
 // get returns the kept report when it was built less than reuse before now,
-// on now's report day, for the same company and email; else it builds one
-// and keeps it.
-func (c *reportCache) get(company, adminEmail string, now time.Time, reuse time.Duration,
+// on now's report day, for the same company, email and organizations; else it
+// builds one and keeps it. So a report never lists an organization deleted
+// meanwhile, nor misses one approved meanwhile.
+func (c *reportCache) get(company, adminEmail string, organizations []int64, now time.Time, reuse time.Duration,
 	build func() (storeapi.Report, error)) (storeapi.Report, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if reuse > 0 && company == c.company && adminEmail == c.adminEmail && now.Sub(c.at) < reuse &&
+	if reuse > 0 && company == c.company && adminEmail == c.adminEmail && slices.Equal(organizations, c.organizations) && now.Sub(c.at) < reuse &&
 		reportDay(c.at).Equal(reportDay(now)) {
 		return c.report, nil
 	}
@@ -148,6 +160,6 @@ func (c *reportCache) get(company, adminEmail string, now time.Time, reuse time.
 	if err != nil {
 		return storeapi.Report{}, err
 	}
-	c.at, c.company, c.adminEmail, c.report = now, company, adminEmail, r
+	c.at, c.company, c.adminEmail, c.organizations, c.report = now, company, adminEmail, organizations, r
 	return r, nil
 }

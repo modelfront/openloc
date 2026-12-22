@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CatapultGlossary>
+  <GlossaryEntry
+    glossTerm="Glossary.Term0"
+    Stem=""
+    IgnoreCase="false">
+    <Terms>
+      <Term>Duplex</Term>
+    </Terms>
+    <Definition
+      Link="">Printing on both sides of the paper.</Definition>
+  </GlossaryEntry>
+</CatapultGlossary>

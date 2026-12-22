@@ -5,7 +5,6 @@ import { namesToOptions, toLangResources, toNamedOptions } from '../lib/settings
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { projectSettingsToValues } from '../lib/settings-values'
 import { SettingsEditor } from '../components/SettingsEditor'
-import type { FilterFormat } from '../lib/filter-formats'
 
 /** `readOnly`: a portal customer's view of their own request. Nothing
  *  saves, no org list is read and nothing links to the manager pages: the
@@ -40,7 +39,6 @@ function ProjectSettingsTab({ projectId, settings, error, templates = [], onRefr
   const templateName = project?.template_id != null
     ? (readOnly ? names?.templates[project.template_id] : templates.find(t => t.id === project.template_id)?.name)
     : undefined
-  const filterProfileNames = Object.fromEntries((project?.filter_profiles ?? []).map(c => [c.format, c.name])) as Partial<Record<FilterFormat, string>>
 
   // Link / detach / save-as change what the pipeline reads AND the profile's
   // usage count, so both caches go stale together with the settings.
@@ -71,7 +69,6 @@ function ProjectSettingsTab({ projectId, settings, error, templates = [], onRefr
         mode="edit"
         values={projectSettingsToValues(settings, termBases)}
         readOnly={readOnly}
-        filterProfileNames={filterProfileNames}
         tmCollections={tmCollections}
         mtRouters={mtRouters ?? []}
         termBases={termBases}

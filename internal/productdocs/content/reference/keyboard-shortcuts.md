@@ -3,7 +3,7 @@ title: "Keyboard shortcuts"
 summary: "Every shortcut in the CAT editor."
 order: 30
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-03
+updated_at: 2026-12-21
 sources:
   - web/src/pages/CATEditor.tsx
   - web/src/components/editor/**
@@ -41,6 +41,7 @@ On Windows and Linux use **Ctrl**; on Mac use **Cmd** (⌘) instead. The keyboar
 |---|---|
 | Ctrl+Enter (Cmd+Enter on Mac) | Confirm the segment. Status becomes **Approved**, the translation is written to the translation memory as a [pending entry](/docs/concepts/tm-matching#pending-entries), and the editor moves to the next segment that is not confirmed yet: it skips **Approved**, **Auto-approved** and locked segments, and starts again from the top after the last row. When no other segment is left to confirm, the editor stays on this one and a message says so (with a filter on, for the rows it shows). Refused when the segment is locked or read-only (a segment someone else is editing is read-only), or when a QA rule at the **Error** level fails. |
 | Ctrl+Alt+Enter (Cmd+Option+Enter on Mac) | Confirm the segment like Ctrl+Enter, then move to the next segment whatever its status. |
+| Alt+Shift+Enter (Option+Shift+Enter on Mac) | [Unconfirm](/docs/guides/cat-editor#confirm-a-segment) the open **Approved** or **Auto-approved** segment and stay on it. The text, match and translation memory entry stay. Does nothing on a segment that is not confirmed or is locked. |
 | Ctrl+Shift+Backspace (Cmd+Shift+Backspace on Mac) | Clear the translation of the open segment. With a saved translation, a confirmation dialog opens first; with nothing saved, it only empties the editor. Available to anyone who can edit the task up to and including the workflow's first human or hybrid step (automated steps before it do not count), and not on locked segments or ones someone else is editing. |
 
 ## Write & format
@@ -54,7 +55,7 @@ On Windows and Linux use **Ctrl**; on Mac use **Cmd** (⌘) instead. The keyboar
 | Ctrl+I (Cmd+I on Mac) | Italic. |
 | Ctrl+Z (Cmd+Z on Mac) | Undo the last change in the editor. In a segment a join just made, before you type in it, it undoes the join. |
 
-Ctrl+Enter and Ctrl+Shift+S work even when your focus is on a sidebar button, for example right after you clicked a TM match or a term. Bold, italic and undo only work while the cursor is inside the translation text.
+Ctrl+Enter, Alt+Shift+Enter and Ctrl+Shift+S work even when your focus is on a sidebar button, for example right after you clicked a TM match or a term. Bold, italic and undo only work while the cursor is inside the translation text.
 
 ## Tags, placeables & terms
 

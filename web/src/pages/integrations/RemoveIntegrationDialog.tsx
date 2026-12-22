@@ -1,12 +1,10 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { deleteExtension, getStoreTermsStatus, installStoreApp, storeTermsPending } from '@/api'
+import { deleteExtension, installStoreApp } from '@/api'
 import { removeConsequence } from '@/lib/cms-connectors'
 import type { IntegrationRow } from '@/lib/integrations'
 import { queryKeys } from '@/lib/query-keys'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
 import ConfirmDialog from '@/components/ConfirmDialog'
-import { StoreTermsDialog } from '@/components/store-terms/StoreTermsDialog'
 
 // Adding or removing an integration changes the list, the store's view of
 // it, and what its repos or keys can do.
@@ -18,29 +16,18 @@ export const INTEGRATION_CHANGE_INVALIDATES = [
  * Adds a Store integration, or updates an added one to the
  * store's version (owner/admin). The list's Add and the integration's own
  * page share it; `update` says which of the two a failure is named after.
- * While the organization has not accepted the Store Terms, `mutate` first
- * opens `termsDialog`, which the caller renders, and installs with the yes.
  */
 export function useAddIntegration({ update = false }: { update?: boolean } = {}) {
-  const { data: storeTerms } = useQuery({ queryKey: queryKeys.storeTerms, queryFn: getStoreTermsStatus })
-  const [asking, setAsking] = useState<IntegrationRow | null>(null)
   const install = useMutationWithToast({
-    mutationFn: ({ row, accept }: { row: IntegrationRow; accept: boolean }) => accept ? installStoreApp(row.id, true) : installStoreApp(row.id),
-    successMessage: (_: unknown, { row }: { row: IntegrationRow }) => `${row.name} ${row.added ? 'updated' : 'added'}`,
+    mutationFn: (row: IntegrationRow) => installStoreApp(row.id),
+    successMessage: (_: unknown, row: IntegrationRow) => `${row.name} ${row.added ? 'updated' : 'added'}`,
     errorMessage: update ? 'Update failed' : 'Add failed',
-    invalidateKeys: [...INTEGRATION_CHANGE_INVALIDATES, queryKeys.storeTerms],
-    onSuccess: () => setAsking(null),
+    invalidateKeys: INTEGRATION_CHANGE_INVALIDATES,
   })
-  const pendingTerms = storeTermsPending(storeTerms) ? storeTerms.markdown : undefined
   return {
     isPending: install.isPending,
-    variables: install.variables?.row,
-    mutate: (row: IntegrationRow) => pendingTerms ? setAsking(row) : install.mutate({ row, accept: false }),
-    termsDialog: (
-      <StoreTermsDialog open={!!asking && !!pendingTerms} markdown={pendingTerms ?? ''} actionLabel="Accept and add"
-        pending={install.isPending} onCancel={() => setAsking(null)}
-        onAccept={() => { if (asking) install.mutate({ row: asking, accept: true }) }} />
-    ),
+    variables: install.variables,
+    mutate: (row: IntegrationRow) => install.mutate(row),
   }
 }
 

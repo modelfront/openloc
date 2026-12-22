@@ -282,26 +282,27 @@ func exportParser(format string, opts parser.ParseOptions, original []byte, rows
 
 // exportTranslations picks, per segment key, the text Reconstruct writes for
 // a file of this format: the rich text (inline tags) for tag-aware formats,
-// parser.TextFormatTranslation for JSON, PO, TXT and XLSX, else the plain
+// parser.TextFormatTranslation for JSON, PO, TXT, XLSX and regex text, else the plain
 // text, with HTML formatting stripped where the format has none. inlineHTML
 // is the file's "Strings contain HTML" mode.
 //
-// Generic XML, SVG, PowerPoint and InDesign keep their chips but not editor
+// Generic XML, SVG, Flare, PowerPoint and InDesign keep their chips but not editor
 // formatting: in XML without a schema no element means "bold", and a
 // PowerPoint or InDesign run carries its formatting on its chip, so
 // <strong>/<em> are dropped rather than written out as escaped characters.
 func exportTranslations(rows []db.ListApprovedForExportRow, format string, inlineHTML bool) map[string]string {
-	textFormat := parser.InlineHTMLFormat(format)
+	// A regex text file's strings are plain text, written as typed.
+	textFormat := parser.InlineHTMLFormat(format) || format == "regex"
 	preserveHTML := format == "html" || format == "android_xml"
-	stripRichFormatting := format == "xml" || format == "svg" || format == "pptx" || format == "idml"
+	stripRichFormatting := format == "xml" || format == "svg" || format == "flare" || format == "pptx" || format == "idml"
 	isXLIFF := format == "xliff" || format == "mqxliff" || format == "sdlxliff"
 	isHTML := format == "html"
 	isDOCX := format == "docx"
 	isRun := format == "pptx" || format == "idml"
-	// Generic XML, SVG and Android strings round-trip inline elements as
+	// Generic XML, SVG, Flare and Android strings round-trip inline elements as
 	// chips; without the rich text the <sup>, <b>, <meta-ref> and <tspan>
 	// tags are lost on export.
-	isXML := format == "xml" || format == "svg" || format == "android_xml"
+	isXML := format == "xml" || format == "svg" || format == "flare" || format == "android_xml"
 	translations := make(map[string]string, len(rows))
 	for _, row := range rows {
 		if row.SegmentKey == nil {

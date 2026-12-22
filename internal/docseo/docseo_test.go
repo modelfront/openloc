@@ -140,6 +140,25 @@ func TestPage_HomeAndSection(t *testing.T) {
 	}
 }
 
+// Search engines read the plain HTML, so every page there links the source
+// code with words that say what it is, as the header does in a browser.
+func TestPage_LinksSourceCode(t *testing.T) {
+	_, help, dev := testSites(t)
+	const want = `<a href="https://github.com/modelfront/openloc">Source code on GitHub</a>`
+	for _, c := range []struct {
+		site *Site
+		path string
+	}{{help, "/"}, {help, "/guides"}, {help, "/guides/cat-editor"}, {dev, "/"}, {dev, "/endpoints"}} {
+		p, ok := c.site.Page(c.path)
+		if !ok {
+			t.Fatalf("%s%s: no page", c.site.Host, c.path)
+		}
+		if !strings.Contains(string(p.Body), want) {
+			t.Errorf("%s%s lacks the source code link:\n%s", c.site.Host, c.path, p.Body)
+		}
+	}
+}
+
 func TestPage_Endpoints(t *testing.T) {
 	_, _, dev := testSites(t)
 	var visible string

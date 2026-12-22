@@ -89,11 +89,11 @@ describe('UserMenu — Logs', () => {
   })
 })
 
-describe('UserMenu — OpenLoc Integration Store', () => {
+describe('UserMenu — Store settings', () => {
   it('shows it to an instance admin whatever their org role', async () => {
     getMe.mockResolvedValue({ name: 'Ann', email: 'test@test.com', tenant_kind: 'customer', is_instance_admin: true })
     await openMenu('project_manager')
-    expect(await screen.findByTestId('user-menu-integrations-store')).toHaveTextContent('OpenLoc Integration Store')
+    expect(await screen.findByTestId('user-menu-integrations-store')).toHaveTextContent('Store settings')
   })
 
   // A customer's portal has no store page, even for a platform admin.

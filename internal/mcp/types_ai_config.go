@@ -170,8 +170,10 @@ type CreateAIPromptResult struct {
 type CreateAIEngineIn struct {
 	Name    string `json:"name" jsonschema:"a short name for the engine"`
 	Purpose string `json:"purpose" jsonschema:"mt for an engine that translates, qe_ape for one that reviews or post-edits. Must match the system prompt's mode: an mt prompt makes an mt engine, anything else makes a qe_ape engine."`
-	TokenID int64  `json:"token_id" jsonschema:"the provider connection to run on, from openloc_list_ai_connections"`
-	Model   string `json:"model" jsonschema:"the provider model id, from that connection's models list"`
+	TokenID int64  `json:"token_id,omitempty" jsonschema:"the provider connection to run on, from openloc_list_ai_connections. Required unless on_trial_credit."`
+	Model   string `json:"model,omitempty" jsonschema:"the provider model id, from that connection's models list. Required with token_id."`
+	// The credit has one model, so it takes neither a key nor a model.
+	OnTrialCredit bool `json:"on_trial_credit,omitempty" jsonschema:"run on the organization's trial AI credit instead of a key: give neither token_id nor model"`
 	// The system prompt is required for a language model and ignored for a
 	// reviewing integration, which runs its own quality prediction.
 	SystemPromptID int64 `json:"system_prompt_id,omitempty" jsonschema:"the system prompt, from openloc_list_ai_prompts. Required unless the connection is a reviewing integration (provider ext:<id> whose model is its id)."`

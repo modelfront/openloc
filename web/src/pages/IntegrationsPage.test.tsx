@@ -8,12 +8,11 @@ vi.mock('@/api', async () => {
   return {
     ...actual, getMe: vi.fn(), listConnectors: vi.fn(), listConnections: vi.fn(),
     listAIVendors: vi.fn(), listMTEngineCatalog: vi.fn(), listPreinstalledIntegrations: vi.fn(async () => []), getAppStoreCatalog: vi.fn(), installStoreApp: vi.fn(),
-    getStoreTermsStatus: vi.fn(),
   }
 })
 
 import type { Extension } from '@/api'
-import { getAppStoreCatalog, getStoreTermsStatus, installStoreApp, listAIVendors, listPreinstalledIntegrations } from '@/api'
+import { getAppStoreCatalog, installStoreApp, listAIVendors, listPreinstalledIntegrations } from '@/api'
 import {
   ACME, BUILT_IN_IDS, CONNECTION, DEEPL, FRESH, GITEA, GITHUB, NOT_CONNECTED, connected, location, newIntegrationButton, row, rowIds, userKnown,
   setupIntegrationsPage as setup,
@@ -233,25 +232,6 @@ describe('IntegrationsPage — the list', () => {
     await waitFor(async () => expect(within(await row('fresh')).getByTestId('integration-added')).toBeInTheDocument())
     expect(within(await row('fresh')).getByTestId('integration-status')).toHaveTextContent('No keys')
     expect(location()).toBe('/integrations')
-  })
-
-  it('Add asks for the Store Terms first while the organization has not accepted them', async () => {
-    vi.mocked(getStoreTermsStatus).mockResolvedValue({
-      shipped: true, accepted: false, sign_in_required: false, trial_waiting: false, version: '1', markdown: '## Store rules', preinstalled: [], papers: [],
-    })
-    vi.mocked(installStoreApp).mockResolvedValue({} as Awaited<ReturnType<typeof installStoreApp>>)
-    const user = setup({ catalog: connected(FRESH) })
-    await newIntegrationButton()
-    await user.click(within(await row('fresh')).getByTestId('integration-add'))
-    const dialog = await screen.findByTestId('store-terms-dialog')
-    expect(within(dialog).getByRole('heading', { name: 'Store rules' })).toBeInTheDocument()
-    expect(installStoreApp).not.toHaveBeenCalled()
-
-    await user.click(within(dialog).getByTestId('store-terms-dialog-accept'))
-    expect(installStoreApp).not.toHaveBeenCalled()
-    await user.click(within(dialog).getByTestId('store-terms-accept'))
-    await user.click(within(dialog).getByTestId('store-terms-dialog-accept'))
-    await waitFor(() => expect(installStoreApp).toHaveBeenCalledWith('fresh', true))
   })
 
   it('shows a project manager Add disabled with the reason, and it adds nothing', async () => {

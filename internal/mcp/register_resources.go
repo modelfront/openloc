@@ -149,6 +149,7 @@ func registerTMTools(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		description: "Get a download link for a translation memory as a TMX file. Give the user the " +
 			"download_path as a link; their browser downloads the file.",
 		requireManager: true,
+		download:       true,
 	}, b.ExportTMX)
 
 	addGuardedTool(s, srv, tr, toolSpec{
@@ -277,6 +278,7 @@ func registerTermBaseTools(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		description: "Get a download link for a term base as TBX (all languages; default) or CSV. Give the " +
 			"user the download_path as a link; their browser downloads the file.",
 		requireManager: true,
+		download:       true,
 	}, b.ExportTerms)
 
 	addGuardedTool(s, srv, tr, toolSpec{

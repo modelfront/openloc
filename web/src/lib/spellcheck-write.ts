@@ -6,7 +6,7 @@ import { batchDraftTranslations } from '../api/spellcheck'
 import { buildSpellFixes, type TranslationTextRow } from './spellcheck-apply'
 import type { SpellError } from './spellcheck-run'
 import type { ChangedSegment, FileChanges } from './bulk-undo'
-import { warnHeldSkipped } from './segment-bulk'
+import { actionParts, warnHeldSkipped } from './segment-bulk'
 import type { ApiError } from '../api/request'
 import { isTaskLockedError } from './task-edit'
 import { count } from './plural'
@@ -67,8 +67,9 @@ export async function writeSpellFixes({
   const failed: unknown[] = []
   let applied = 0, conflicts = 0, locked = 0, held = 0
   const changed: FileChanges[] = []
+  const send = actionParts()
   for (const [fileId, { jobId, fixes: part }] of byFile) {
-    const result = await batchDraftTranslations(fileId, part, { includeLocked })
+    const result = await send(() => batchDraftTranslations(fileId, part, { includeLocked }))
       .catch((err: unknown) => {
         if (isTaskLockedError(err)) {
           refused = true

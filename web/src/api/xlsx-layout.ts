@@ -56,6 +56,22 @@ export interface XLSXInspection {
 export const inspectXLSX = (projectId: number, file: File, filterProfileId?: number) =>
   inspectUpload<XLSXInspection>(projectId, file, filterProfileId)
 
+/** What an upload needs to know about an .htm, .html or MadCap Flare file
+ *  before it goes: the format it is read in (a topic is `flare`, a web page
+ *  `html`) and whether it has tracked changes. */
+export interface MarkupInspection {
+  format: 'html' | 'flare'
+  tracked_changes: boolean
+}
+
+/** Reads an .htm, .html or Flare file without storing it. */
+export const inspectMarkup = (projectId: number, file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return request<{ data: MarkupInspection }>(`/projects/${projectId}/files/inspect`, { method: 'POST', body: form })
+    .then(r => r.data)
+}
+
 export interface StoredXLSXLayout {
   /** Null for a workbook read cell by cell or by its language codes. */
   layout: XLSXLayout | null

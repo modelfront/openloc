@@ -9,7 +9,7 @@ import {
   getSeedTMId,
   login,
   pickComboboxValue,
-  stringFilterProfiles,
+  stringFilterProfile,
   openFilterProfiles,
   pickProjectWorkflow,
   selectLanguage,
@@ -427,7 +427,7 @@ test.describe("Templates", () => {
       const createResp = await page.request.post("/api/templates", { headers, data: { name: `E2E Filter ${Date.now()}`, workflow_id: (await standardWorkflow(page)).id } });
       expect(createResp.ok()).toBe(true);
       templateId = (await createResp.json()).data.id;
-      const plain = (await stringFilterProfiles(page, false)).json_i18n;
+      const plain = await stringFilterProfile(page, "strings.json", false);
 
       await page.goto(`/templates/${templateId}`);
       await openFilterProfiles(page);

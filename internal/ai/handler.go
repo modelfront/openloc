@@ -24,12 +24,12 @@ import (
 	"openloc/internal/auth"
 	"openloc/internal/database"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/errtrack"
 	"openloc/internal/extension"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/secrets"
 	"openloc/internal/sliceutil"
-	"openloc/internal/storeterms"
 	"openloc/pkg/extsdk"
 )
 
@@ -39,12 +39,14 @@ type Handler struct {
 	enc     *secrets.Encryptor
 	tester  ConnectionTester
 	catalog *Catalog
-	ext     Extensions // nil = no extensions
-	terms   *storeterms.Service
+	ext     Extensions       // nil = no extensions
 	limits  *aiusage.Limiter // nil = no cached key limits to forget
 	// checkAssistant asks a new assistant key for an answer; nil = the
 	// assistant is off on this server.
 	checkAssistant func(ctx context.Context, k AssistantKey) error
+	// engineKeyAdded runs after an engine key, or the deployments it runs,
+	// are saved; nil = nothing does.
+	engineKeyAdded func(ctx context.Context, tenantID int64) error
 }
 
 // AssistantKey is an assistant key that is not saved yet, with the connection
@@ -64,11 +66,28 @@ func (h *Handler) WithAssistantCheck(check func(ctx context.Context, k Assistant
 	return h
 }
 
-// WithStoreTerms asks for the Store Terms with a first key. Returns h.
-func (h *Handler) WithStoreTerms(t *storeterms.Service) *Handler {
-	h.terms = t
+// WithEngineKeyAdded runs f after an engine key, or the deployments it runs,
+// are saved. Returns h.
+func (h *Handler) WithEngineKeyAdded(f func(ctx context.Context, tenantID int64) error) *Handler {
+	h.engineKeyAdded = f
 	return h
 }
+
+// runEngineKeyAdded runs the hook on a context that outlives the request. What
+// was saved stays saved when it fails.
+func (h *Handler) runEngineKeyAdded(ctx context.Context, tenantID int64, provider string) {
+	if h.engineKeyAdded == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), engineKeyAddedTimeout)
+	defer cancel()
+	if err := h.engineKeyAdded(ctx, tenantID); err != nil {
+		logging.Warn(ctx, err, "engines not moved to the new key yet", "ai-engine-key-added-failed", logging.Provider(provider))
+	}
+}
+
+// engineKeyAddedTimeout covers asking the vendor for its models.
+const engineKeyAddedTimeout = 10 * time.Second
 
 func NewHandler(q db.Querier, pool database.TxBeginner, enc *secrets.Encryptor, tester ConnectionTester, catalog *Catalog) *Handler {
 	return &Handler{queries: q, pool: pool, enc: enc, tester: tester, catalog: catalog}
@@ -160,16 +179,26 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDFromContext(r.Context())
 	// Models first: a fetch records what the vendor said about each key it
 	// tried, and the tokens read below must carry that.
-	type catalogView struct {
-		models []Model
-		err    string
-	}
-	catalogs := make(map[string]catalogView, len(KnownProviders))
+	var open []string
 	for _, p := range KnownProviders {
 		if providerOpen(r.Context(), p) {
-			catalogs[p] = catalogView{h.catalog.Models(r.Context(), tenantID, p), h.catalog.FailureReason(tenantID, p)}
+			open = append(open, p)
 		}
 	}
+	// The connections' deployment models come from the Azure integration:
+	// read them while the vendors' lists are fetched.
+	var (
+		conns    []connectionStatus
+		connsErr error
+	)
+	connsDone := make(chan struct{})
+	go func() {
+		defer errtrack.Monitor(r.Context(), "ai", "vendor-list-fanout")
+		defer close(connsDone)
+		conns, connsErr = h.connectionStatuses(r.Context(), tenantID)
+	}()
+	catalogs := h.catalogViews(r.Context(), tenantID, open)
+	<-connsDone
 	tokens, err := h.queries.ListVendorTokens(r.Context(), tenantID)
 	if err != nil {
 		httputil.ServerError(w, "list", "ai vendors")
@@ -187,8 +216,8 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 			RejectedAt: rejectedAt(t.RejectedAt), RejectedReason: t.RejectedReason,
 		})
 	}
-	conns, err := h.connectionStatuses(r.Context(), tenantID)
-	if err != nil {
+	if connsErr != nil {
+		logging.Error(r.Context(), connsErr, "list AI connections", "ai-connections-list-failed")
 		httputil.ServerError(w, "list", "connections")
 		return
 	}
@@ -224,6 +253,13 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 			httputil.ServerError(w, "list", "custom providers")
 			return
 		}
+		var own []string
+		for _, e := range exts {
+			if extension.IsAIVendor(e.Manifest) && extension.HasCapability(e.Manifest, extsdk.CapabilityAI) {
+				own = append(own, e.Provider())
+			}
+		}
+		ownCatalogs := h.catalogViews(r.Context(), tenantID, own)
 		stopped, read := "", false
 		for _, e := range exts {
 			if !extension.IsAIVendor(e.Manifest) {
@@ -247,12 +283,11 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 			// An own language model lists its models like a pre-installed
 			// one; a reviewer has none.
 			models, modelsErr := []Model{}, ""
-			if extension.HasCapability(e.Manifest, extsdk.CapabilityAI) {
-				models = sliceutil.NonNil(h.catalog.Models(r.Context(), tenantID, p))
-				modelsErr = h.catalog.FailureReason(tenantID, p)
+			if v, ok := ownCatalogs[p]; ok {
+				models, modelsErr = sliceutil.NonNil(v.models), v.err
 			}
 			out = append(out, vendorStatus{
-				Provider: p, DisplayName: e.Manifest.Name, Extension: info, Settings: sliceutil.NonNil(e.Manifest.Settings),
+				Provider: p, DisplayName: e.Name(), Extension: info, Settings: sliceutil.NonNil(e.Manifest.Settings),
 				Connected: hasEngineKey(toks), Tokens: toks, Connections: cs, Models: models, ModelsError: modelsErr,
 			})
 		}
@@ -278,7 +313,7 @@ func (h *Handler) keyCheckFailed(w http.ResponseWriter, r *http.Request, err err
 	logKeyTestFailure(r.Context(), err, provider, apiKey, baseURL, connID)
 	reason := keyCheckReason(provider, err)
 	if inst, ok, _ := h.installedExtension(r, provider); ok {
-		reason = extensionKeyReason(inst.Manifest.Name, err)
+		reason = extensionKeyReason(inst.Name(), err)
 	}
 	httputil.FieldError(w, http.StatusBadRequest, keyCheckField(err), reason)
 }
@@ -318,8 +353,6 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		Purpose string `json:"purpose"`
 		// Only for an extension whose manifest declares license_key.
 		LicenseKey *string `json:"license_key"`
-		// The yes to the Store Terms (storeterms.Service.CheckKey).
-		AcceptStoreTerms bool `json:"accept_store_terms"`
 	}
 	if err := httputil.Decode(r, &req); err != nil {
 		httputil.BadRequest(w, "api_key is required")
@@ -353,11 +386,6 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenantID := auth.TenantIDFromContext(r.Context())
-	// Every purpose: an Assistant key runs the integration's check_key and models too.
-	acceptTerms, ok := h.terms.CheckKey(w, r, provider, req.AcceptStoreTerms)
-	if !ok {
-		return
-	}
 	conn, err := h.connectionFor(r, tenantID, req.ConnectionID, provider)
 	if err != nil {
 		httputil.BadRequest(w, err.Error())
@@ -383,13 +411,9 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httputil.ServerError(w, "encrypt", "api key")
 		return
 	}
-	var tok db.AiVendorToken
-	err = h.terms.Save(r.Context(), h.queries, acceptTerms, tenantID, auth.UserIDFromContext(r.Context()), func(q db.Querier) (err error) {
-		tok, err = q.CreateVendorToken(r.Context(), db.CreateVendorTokenParams{
-			VendorID: conn.VendorID, Name: name, ApiKeyEncrypted: encrypted, ConnectionID: conn.ID, KeyLast4: keyHint(apiKey),
-			LicenseKeyEncrypted: licenseEnc, Purpose: purpose,
-		})
-		return err
+	tok, err := h.queries.CreateVendorToken(r.Context(), db.CreateVendorTokenParams{
+		VendorID: conn.VendorID, Name: name, ApiKeyEncrypted: encrypted, ConnectionID: conn.ID, KeyLast4: keyHint(apiKey),
+		LicenseKeyEncrypted: licenseEnc, Purpose: purpose,
 	})
 	if err != nil {
 		if httputil.IsUniqueViolation(err) {
@@ -400,6 +424,9 @@ func (h *Handler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.catalog.Forget(tenantID, provider)
+	if purpose == PurposeEngine {
+		h.runEngineKeyAdded(r.Context(), tenantID, provider)
+	}
 	httputil.Created(w, tokenStatus{
 		ID: tok.ID, Name: tok.Name, ConnectionID: tok.ConnectionID, BaseURL: conn.BaseUrl,
 		KeyLast4: tok.KeyLast4, Purpose: tok.Purpose, HasLicenseKey: tok.LicenseKeyEncrypted != nil,

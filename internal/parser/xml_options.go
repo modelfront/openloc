@@ -1,5 +1,10 @@
 package parser
 
+import (
+	"regexp"
+	"strings"
+)
+
 // XMLOptions configures how the generic XML parser reads a vocabulary. The
 // zero value is not the default: use DefaultXMLOptions, or leave XML.Options
 // nil.
@@ -19,6 +24,10 @@ type XMLOptions struct {
 	// SkipElements are left out of translation like a NoTranslate match: no
 	// segment, and their bytes are kept as is on export.
 	SkipElements []string `json:"skip_elements"`
+	// Attributes names the attributes translated per element, by local name;
+	// "*" names those translated on every element. Each value is a segment
+	// of its own.
+	Attributes map[string][]string `json:"attributes"`
 	// Limit names the attribute or tag that holds the most characters a
 	// translation may have; the zero value reads no limit.
 	Limit XMLLimit `json:"limit,omitzero"`
@@ -31,8 +40,8 @@ type XMLAttrValue struct {
 }
 
 // DefaultXMLOptions returns the built-in rules: HTML-like inline markup,
-// translate="no" and translatable="false", and the ST4 <meta-ref> and
-// linkid cross-references.
+// translate="no" and translatable="false", the ST4 <meta-ref> and linkid
+// cross-references, and no translated attributes.
 func DefaultXMLOptions() XMLOptions {
 	return XMLOptions{
 		InlineElements: []string{
@@ -46,6 +55,7 @@ func DefaultXMLOptions() XMLOptions {
 		RefElements:   []string{"meta-ref"},
 		RefAttributes: []string{"linkid"},
 		SkipElements:  []string{},
+		Attributes:    map[string][]string{},
 	}
 }
 
@@ -56,6 +66,9 @@ type xmlRules struct {
 	refElements   map[string]bool
 	refAttributes []string
 	skip          map[string]bool
+	// attrs are the translated attributes' local names by element name,
+	// XMLAnyElement for every element; nil when no attribute is translated.
+	attrs map[string]map[string]bool
 	// limitAttr and limitTag name where the character limit is stored
 	// (XMLLimit); at most one is set.
 	limitAttr, limitTag string
@@ -65,6 +78,19 @@ type xmlRules struct {
 	// xyLines: inline elements are placed by x and y attributes, and one
 	// that starts a new line is a word break (markSVGLines).
 	xyLines bool
+	// skipAttrValue, when set, reports a translated attribute's value that
+	// is not text and gets no segment.
+	skipAttrValue func(value string) bool
+	// refBlocksEmpty: a block that holds nothing but one cross-reference has
+	// no segment. Otherwise the reference's own text is the segment.
+	refBlocksEmpty bool
+	// textTokens, when set, matches code inside a text that is a protected
+	// tag: in an element's text an empty node of its own (markTextTokens), in
+	// a translated attribute's value a pattern chip.
+	textTokens *regexp.Regexp
+	// headTitle: a segment with no title above it takes the <title> in the
+	// document's <head> as its context, where an XHTML page names itself.
+	headTitle bool
 }
 
 var defaultXMLRules = DefaultXMLOptions().rules()
@@ -84,6 +110,7 @@ func (o XMLOptions) rules() *xmlRules {
 		refElements:   stringSet(o.RefElements),
 		refAttributes: o.RefAttributes,
 		skip:          stringSet(o.SkipElements),
+		attrs:         attrSets(o.Attributes),
 	}
 	switch limit := o.Limit.Normalized(); limit.Kind {
 	case XMLLimitAttribute:
@@ -92,6 +119,40 @@ func (o XMLOptions) rules() *xmlRules {
 		r.limitTag = limit.Name
 	}
 	return r
+}
+
+// attrSets is the translated attributes as lookup sets, names trimmed and
+// the ones that are never text dropped; nil when none is left.
+func attrSets(attributes map[string][]string) map[string]map[string]bool {
+	var sets map[string]map[string]bool
+	for elem, names := range attributes {
+		elem = strings.TrimSpace(elem)
+		for _, name := range names {
+			if name = strings.TrimSpace(name); elem == "" || name == "" || XMLNeverTextAttribute(name) {
+				continue
+			}
+			if sets == nil {
+				sets = map[string]map[string]bool{}
+			}
+			if sets[elem] == nil {
+				sets[elem] = map[string]bool{}
+			}
+			sets[elem][name] = true
+		}
+	}
+	return sets
+}
+
+// hasAttrs reports whether any attribute of an element named elem is
+// translated.
+func (r *xmlRules) hasAttrs(elem string) bool {
+	return len(r.attrs[elem]) > 0 || len(r.attrs[XMLAnyElement]) > 0
+}
+
+// translatesAttr reports whether the attribute with this local name is
+// translated on an element named elem.
+func (r *xmlRules) translatesAttr(elem, local string) bool {
+	return r.attrs[elem][local] || r.attrs[XMLAnyElement][local]
 }
 
 // namedAttrs drops entries without an attribute name, which would otherwise
@@ -138,9 +199,9 @@ func (r *xmlRules) isTranslatable(n *xmlNode) bool {
 	return true
 }
 
-// isInline reports whether n is inline markup by name.
+// isInline reports whether n is inline markup by name, or a token.
 func (r *xmlRules) isInline(n *xmlNode) bool {
-	return r.orDefault().inline[n.name]
+	return n.token || r.orDefault().inline[n.name]
 }
 
 // isReferencePlaceholder reports whether n is a cross-reference whose text is

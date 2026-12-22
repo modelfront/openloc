@@ -11,11 +11,12 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 const listAIEngines = vi.fn()
 const listAIPrompts = vi.fn()
 const listAIVendors = vi.fn()
+const updateAIEngine = vi.fn()
 vi.mock('../../api', () => ({
   listAIEngines: () => listAIEngines(),
   listAIPrompts: () => listAIPrompts(),
   listAIVendors: () => listAIVendors(),
-  createAIEngine: vi.fn(), updateAIEngine: vi.fn(), deleteAIEngine: vi.fn(),
+  createAIEngine: vi.fn(), updateAIEngine: (...a: unknown[]) => updateAIEngine(...a), deleteAIEngine: vi.fn(),
 }))
 
 const engine = (purpose: EnginePurpose) => ({
@@ -70,5 +71,45 @@ describe('AIEnginesSection when loading fails', () => {
 
     expect(await screen.findByTestId('ai-engine-3')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('an engine on the trial AI credit', () => {
+  const onCredit = {
+    ...engine('qe_ape'),
+    rows: [{ id: 1, source_lang: '*', target_langs: ['*'], system_prompt_id: 5, token_id: null, model: 'trial-ai-credit', settings: {}, trial_credit: true }],
+  }
+  beforeEach(() => {
+    listAIEngines.mockResolvedValue([onCredit])
+    listAIPrompts.mockResolvedValue([{ id: 5, name: 'Reviewer', is_default: true, output_status: true, output_postedit: true, output_score: true }])
+  })
+
+  it('is named after the credit in the list, never by its stored model', async () => {
+    renderSection('qe_ape')
+    const row = await screen.findByTestId('ai-engine-3')
+    expect(await within(row).findByText('Trial AI credit')).toBeInTheDocument()
+    expect(row).not.toHaveTextContent('trial-ai-credit')
+  })
+
+  it('stays on the credit when it is renamed: the save names no key', async () => {
+    updateAIEngine.mockResolvedValue(onCredit)
+    renderSection('qe_ape')
+    await userEvent.click(await screen.findByTestId('ai-engine-3'))
+    expect(await screen.findByTestId('ai-engine-row-0-token')).toHaveTextContent('Trial AI credit')
+    expect(screen.queryByTestId('ai-engine-row-0-model')).toBeNull()
+    await userEvent.type(screen.getByTestId('ai-engine-name'), ' 2')
+    await userEvent.click(screen.getByTestId('ai-engine-submit'))
+    await vi.waitFor(() => expect(updateAIEngine).toHaveBeenCalledTimes(1))
+    expect(updateAIEngine.mock.calls[0]).toEqual([3, expect.objectContaining({ name: 'Tuned 2', rows: [expect.objectContaining({ token_id: null, model: '' })] })])
+  })
+
+  it('an engine whose key is gone still asks for one', async () => {
+    listAIEngines.mockResolvedValue([{ ...onCredit, rows: [{ ...onCredit.rows[0], model: 'gpt-4o', trial_credit: false }] }])
+    renderSection('qe_ape')
+    await userEvent.click(await screen.findByTestId('ai-engine-3'))
+    await userEvent.type(await screen.findByTestId('ai-engine-name'), ' 2')
+    await userEvent.click(screen.getByTestId('ai-engine-submit'))
+    expect(await screen.findByText('Select a key')).toBeInTheDocument()
+    expect(updateAIEngine).not.toHaveBeenCalled()
   })
 })

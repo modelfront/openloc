@@ -45,6 +45,8 @@ func Subject(e Event) string {
 		return fmt.Sprintf("Issue resolved: %s", e.IssueTitle)
 	case EventVendorAdminAdded:
 		return fmt.Sprintf("%s has a new admin: %s", e.VendorOrgName, e.MemberName)
+	case EventJoinRequested:
+		return fmt.Sprintf("%s asks to join your organization", e.MemberName)
 	case EventAIKeyLimit:
 		if e.KeyModel != "" {
 			if e.LimitLevel >= 100 {
@@ -169,6 +171,8 @@ func BodyPreview(e Event) string {
 		return "The support team resolved an issue your organization reported."
 	case EventVendorAdminAdded:
 		return fmt.Sprintf("Promoted by %s.", e.ActorName)
+	case EventJoinRequested:
+		return "Invite them or dismiss the request in the Team list."
 	case EventAIKeyLimit:
 		calls := "AI calls with this key"
 		if e.KeyModel != "" {

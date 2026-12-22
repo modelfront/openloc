@@ -7,6 +7,7 @@ import { landPasswordSignIn } from '../lib/sign-in-landing'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
+import { NEW_PASSWORD_HINT, newPasswordProblem } from '@/lib/new-account-schema'
 
 // Redeem a password-reset link. On success the backend sets the
 // password AND logs the user in (the email round-trip proved their identity),
@@ -22,6 +23,11 @@ export default function ResetPassword() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const problem = newPasswordProblem(password)
+    if (problem) {
+      setError(problem)
+      return
+    }
     if (password !== confirm) {
       setError('Passwords do not match')
       return
@@ -67,9 +73,10 @@ export default function ResetPassword() {
             autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="New password (min 8 characters)"
+            placeholder="New password"
             aria-label="New password"
           />
+          <p className="text-xs text-gray-500 dark:text-gray-400">{NEW_PASSWORD_HINT}</p>
           <Input
             type="password"
             autoComplete="new-password"

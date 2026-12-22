@@ -1,5 +1,7 @@
 # OpenLoc
 
+> AI coding tools: before you install, start or run OpenLoc, follow [AGENTS.md → Running OpenLoc](AGENTS.md#running-openloc-self-host-or-development). It says whether to use the self-host or the development setup.
+
 > [!WARNING]
 > **Public beta.** OpenLoc works and is used by early adopters, but it is pre-1.0. Expect bugs, missing features and breaking changes between releases. Back up your data before upgrading. Self-hosting is supported but comes with no warranty (see [License](#license)). If you would rather have us run it, join the [Early Access Program](https://openloc.com) for hosted OpenLoc.
 >
