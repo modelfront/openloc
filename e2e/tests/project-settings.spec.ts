@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { login, authHeaders, getSeedProjectId, createProjectViaAPI, createTMViaAPI, deleteProjectViaAPI, standardWorkflowId, selectTargetLanguages, setDeadline, setProjectWorkflowStepsViaAPI, uploadFileViaAPI, deleteProjectForGood } from "./helpers";
+import { login, authHeaders, getSeedTemplateMTRouter, getSeedProjectId, createProjectViaAPI, createTMViaAPI, deleteProjectViaAPI, standardWorkflowId, selectTargetLanguages, setDeadline, setProjectWorkflowStepsViaAPI, uploadFileViaAPI, deleteProjectForGood } from "./helpers";
 
 /**
  * Project as Core Entity — E2E tests
@@ -75,7 +75,7 @@ test.describe("Project settings", () => {
 
     const seed = await page.request.patch(`/api/projects/${projectId}/settings`, {
       headers: { Authorization: `Bearer ${token}` },
-      data: { mt_on_upload: false },
+      data: { mt_on_upload: false, mt_router_id: (await getSeedTemplateMTRouter(page)).id },
     });
     expect(seed.ok(), "seed: PATCH mt_on_upload=false must succeed").toBe(true);
 

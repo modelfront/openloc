@@ -36,7 +36,7 @@ const libraryStep = (step_definition_id: number, name: string) => ({
 })
 const draft = (name: string): WorkflowStep => ({ step_definition_id: 11, name, step_type: 'human' })
 
-function setup(initialEntry = '/projects/new') {
+function setup(initialEntry = '/projects/new', ready = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>
@@ -48,7 +48,7 @@ function setup(initialEntry = '/projects/new') {
   return {
     applyLanguages,
     qc,
-    ...renderHook(() => useProjectCreateSettings({ ready: false, applyLanguages, applyMetadata }), { wrapper }),
+    ...renderHook(() => useProjectCreateSettings({ ready, applyLanguages, applyMetadata }), { wrapper }),
   }
 }
 
@@ -60,6 +60,18 @@ beforeEach(() => {
 })
 
 describe('useProjectCreateSettings — draft ownership', () => {
+  it('resumes disabled resources without hiding an assigned TM with automatic lookup off', async () => {
+    api.getProjectSettings.mockResolvedValue({
+      project: { tm_on_upload: false, mt_on_upload: false },
+      tm_assignments: [{ id: 1, tm_id: 4, mode: 'read' }],
+      term_assignments: [], workflow_steps: [],
+    })
+    const { result } = setup('/projects/new?draft=5', true)
+    await waitFor(() => expect(result.current.settings.disabledResources).toEqual({
+      tm: false, mt: true, terminology: true, qa: true,
+    }))
+  })
+
   it('a settings change after a workflow pick keeps the picked steps', async () => {
     api.listWorkflows.mockResolvedValue([{ id: 7, name: 'Standard' }])
     api.getWorkflow.mockResolvedValue({ id: 7, name: 'Standard', steps: [libraryStep(11, 'QE')] })

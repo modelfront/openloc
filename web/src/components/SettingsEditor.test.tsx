@@ -220,6 +220,8 @@ const baseValues: SettingsValues = {
   workflowSteps: [{ step_definition_id: 1, name: 'Translation', step_type: 'human' }],
 }
 
+const configured = { ...baseValues, mtRouterId: 1, tmAssignments: [{ id: 1, tmId: 1, mode: 'read_write', priority: 0 }] }
+
 const qaProfiles = [
   { id: 1, name: 'Standard QA' },
   { id: 2, name: 'Strict QA' },
@@ -268,17 +270,17 @@ describe('SettingsEditor', () => {
       </QueryClientProvider>
     )
     const { rerender } = render(tree(baseValues))
-    expect(screen.getByTestId('analysis-bands-follow-org')).toBeChecked()
+    expect(screen.getByTestId('analysis-mode-default')).toBeChecked()
     // The template prefill hands the editor new values.
     rerender(tree({ ...baseValues, analysisBands: orgBands({ fuzzy: [{ min: 90, weight_pct: 30 }, { min: 60, weight_pct: 70 }] }) }))
-    await waitFor(() => expect(screen.getByTestId('analysis-bands-follow-org')).not.toBeChecked())
+    await waitFor(() => expect(screen.getByTestId('analysis-mode-default')).not.toBeChecked())
     expect(screen.getByTestId('analysis-bands-start-0')).toHaveValue(90)
     expect(screen.getByTestId('analysis-bands-start-1')).toHaveValue(60)
     expect(screen.getByTestId('analysis-bands-weight-1')).toHaveValue(70)
   })
 
   it('puts each pre-translation switch in the card it controls', () => {
-    renderEditor()
+    renderEditor({ values: configured })
     const tmCard = screen.getByTestId('tm-section')
     const mtCard = screen.getByTestId('mt-section')
     expect(within(tmCard).getByRole('checkbox', { name: /translation memory.*start or upload/i })).toBeInTheDocument()
@@ -428,10 +430,11 @@ describe('SettingsEditor', () => {
       expect(screen.getByText('Tick Write on a term base to let linguists add terms.')).toBeInTheDocument()
     })
 
-    it('asks for a term base first while there is none', () => {
-      renderEditor({ values: { ...baseValues, termAssignments: [] } })
-      expect(picker()).toBeDisabled()
-      expect(screen.getByText('Add a term base to let linguists add terms.')).toBeInTheDocument()
+    it('reveals the picker when the first term base is added to the draft', () => {
+      renderEditor({ mode: 'create', onChange: vi.fn() })
+      expect(screen.queryByTestId('linguist-terms-select')).toBeNull()
+      fireEvent.click(screen.getByTestId('draft-term-bases'))
+      expect(picker()).toBeEnabled()
     })
 
     it('is enabled once a term base allows Write', () => {
@@ -443,7 +446,7 @@ describe('SettingsEditor', () => {
   })
 
   it('renders all sections', () => {
-    renderEditor()
+    renderEditor({ values: configured })
 
     expect(screen.getByText('Project settings')).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /machine translation.*start or upload/i })).toBeInTheDocument()
@@ -512,8 +515,15 @@ describe('SettingsEditor', () => {
       expect(screen.getByTestId('settings-mt-router-required')).toHaveTextContent('Choose an MT router: the project cannot start without one.')
     })
 
+    it('requires machine translation even if it was turned off before choosing Raw MT/AI', () => {
+      renderEditor({ mode: 'create', values: { ...preValues, disabledResources: { mt: true } } })
+      expect(screen.getByTestId('mt-mode-on')).toBeChecked()
+      expect(screen.getByTestId('mt-mode-off')).toBeDisabled()
+      expect(screen.getByTestId('mt-router-select')).toHaveValue('1')
+    })
+
     it('leaves the switch alone for any other workflow', () => {
-      renderEditor()
+      renderEditor({ values: configured })
       expect(mtSwitch()).not.toBeChecked()
       expect(mtSwitch()).toBeEnabled()
       expect(screen.queryByTestId('settings-mt-locked')).not.toBeInTheDocument()
@@ -526,15 +536,14 @@ describe('SettingsEditor', () => {
     const tmSwitch = () => screen.getByRole('checkbox', { name: /translation memory.*start or upload/i })
     const mtSwitch = () => screen.getByRole('checkbox', { name: /machine translation.*start or upload/i })
 
-    it('starts with no TM source chosen: no memory list, and the TM switch is locked on', () => {
+    it('starts with no TM source chosen: no memory list, and the TM switch is hidden', () => {
       renderEditor({ mode: 'create', values: { ...baseValues, tmOnUpload: true }, onChange: vi.fn(), onUpdateScalars: undefined })
       expect(screen.getByTestId('tm-profile-select')).toHaveValue('')
       expect(screen.queryByTestId('assignment-section-translation-memory')).toBeNull()
-      expect(tmSwitch()).toBeChecked()
-      expect(tmSwitch()).toBeDisabled()
+      expect(screen.queryByTestId('settings-tm-on-upload')).toBeNull()
     })
 
-    it('choosing "From scratch" reveals the memory list and unlocks the TM switch', async () => {
+    it('choosing "From scratch" reveals the list and adding a TM reveals the switch', async () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
       renderEditor({ mode: 'create', values: { ...baseValues, tmOnUpload: true }, onChange, onUpdateScalars: undefined })
@@ -542,7 +551,9 @@ describe('SettingsEditor', () => {
       await user.selectOptions(screen.getByTestId('tm-profile-select'), 'custom')
 
       expect(screen.getByTestId('assignment-section-translation-memory')).toBeInTheDocument()
-      expect(tmSwitch()).not.toBeDisabled()
+      expect(screen.queryByTestId('settings-tm-on-upload')).toBeNull()
+      await user.click(screen.getByTestId('draft-translation-memory'))
+      expect(tmSwitch()).toBeChecked()
       await user.click(tmSwitch())
       expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ tmOnUpload: false }))
     })
@@ -594,23 +605,40 @@ describe('SettingsEditor', () => {
       expect(tmSwitch()).not.toBeDisabled()
     })
 
-    it('the MT switch is locked on until a router is picked', async () => {
+    it('the MT switch is hidden until a router is picked', async () => {
       const user = userEvent.setup()
       renderEditor({ mode: 'create', values: { ...baseValues, mtOnUpload: true }, onChange: vi.fn(), onUpdateScalars: undefined })
-      expect(mtSwitch()).toBeChecked()
-      expect(mtSwitch()).toBeDisabled()
+      expect(screen.queryByTestId('settings-mt-on-upload')).toBeNull()
 
       await user.selectOptions(screen.getByTestId('mt-router-select'), '1')
-      expect(mtSwitch()).not.toBeDisabled()
+      expect(mtSwitch()).toBeChecked()
     })
 
     it('a saved project always shows its setup, even with nothing assigned', () => {
       renderEditor({ values: baseValues })
       expect(screen.getByTestId('tm-profile-select')).toHaveValue('custom')
       expect(screen.getByTestId('assignment-section-translation-memory')).toBeInTheDocument()
-      expect(tmSwitch()).not.toBeDisabled()
-      expect(mtSwitch()).not.toBeDisabled()
+      expect(screen.queryByTestId('settings-tm-on-upload')).toBeNull()
+      expect(screen.queryByTestId('settings-mt-on-upload')).toBeNull()
     })
+  })
+
+  it('hides disabled resources and restores the draft selections when switched back on', () => {
+    const onChange = vi.fn()
+    renderEditor({ mode: 'create', values: { ...configured, qaProfileId: 1 }, onChange })
+    fireEvent.click(screen.getByTestId('draft-term-bases'))
+    fireEvent.change(screen.getByLabelText('Fuzzy match threshold'), { target: { value: '82' } })
+    for (const [resource, field] of [['tm', 'tm-profile-select'], ['mt', 'mt-router-select'], ['terminology', 'linguist-terms-select'], ['qa', 'qa-profile-select']]) {
+      fireEvent.click(screen.getByTestId(resource + '-mode-off'))
+      expect(screen.queryByTestId(field)).toBeNull()
+      expect(onChange.mock.lastCall![0].disabledResources[resource]).toBe(true)
+      fireEvent.click(screen.getByTestId(resource + '-mode-on'))
+      expect(screen.getByTestId(field)).toBeInTheDocument()
+    }
+    expect(screen.getByTestId('mt-router-select')).toHaveValue('1')
+    expect(screen.getByTestId('qa-profile-select')).toHaveValue('1')
+    expect(screen.getByTestId('settings-tm-on-upload')).toBeEnabled()
+    expect(screen.getByLabelText('Fuzzy match threshold')).toHaveValue(82)
   })
 
   it('create mode: picking an MT router sticks in the picker and reaches the draft', async () => {
@@ -675,7 +703,7 @@ describe('SettingsEditor', () => {
 
   it('toggles MT-on-upload checkbox and calls onUpdateScalars', async () => {
     const user = userEvent.setup()
-    const { onUpdateScalars } = renderEditor()
+    const { onUpdateScalars } = renderEditor({ values: configured })
 
     const checkbox = screen.getByRole('checkbox', { name: /machine translation.*start or upload/i })
     expect(checkbox).not.toBeChecked()
@@ -689,7 +717,7 @@ describe('SettingsEditor', () => {
     const user = userEvent.setup()
     const { onUpdateScalars } = renderEditor()
 
-    const box = screen.getByRole('checkbox', { name: /save to tm.*approved by ai/i })
+    const box = screen.getByRole('checkbox', { name: /save segments confirmed by ai only to tm/i })
     expect(box).not.toBeChecked()
     await user.click(box)
     expect(onUpdateScalars).toHaveBeenCalledWith({ tm_save_auto_approved: true })
@@ -697,7 +725,7 @@ describe('SettingsEditor', () => {
 
   it('TM-on-upload checkbox toggles independently of MT-on-upload', async () => {
     const user = userEvent.setup()
-    const { onUpdateScalars } = renderEditor()
+    const { onUpdateScalars } = renderEditor({ values: configured })
 
     const mtCheckbox = screen.getByRole('checkbox', { name: /machine translation.*start or upload/i })
     const tmOnUpload = screen.getByRole('checkbox', { name: /translation memory.*start or upload/i })
@@ -716,7 +744,7 @@ describe('SettingsEditor', () => {
   it('disabling MT-on-upload does NOT cascade tm_on_upload', async () => {
     const user = userEvent.setup()
     const { onUpdateScalars } = renderEditor({
-      values: { ...baseValues, mtOnUpload: true, tmOnUpload: true },
+      values: { ...configured, mtOnUpload: true, tmOnUpload: true },
     })
 
     const mtCheckbox = screen.getByRole('checkbox', { name: /machine translation.*start or upload/i })

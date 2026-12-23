@@ -375,12 +375,12 @@ test.describe("Project Analyses", () => {
     });
     projectCleanup = cleanup;
     await page.goto(`/projects/${projectId}/settings`);
-    const follow = page.getByTestId("analysis-bands-follow-org");
+    const follow = page.getByTestId("analysis-mode-default");
     await expect(follow).toBeChecked();
     const settingsSaved = () => page.waitForResponse(r =>
       new RegExp(`/api/projects/${projectId}/settings$`).test(r.url()) && r.request().method() === "PATCH");
     // Leaving the organization's bands starts from them.
-    let [res] = await Promise.all([settingsSaved(), follow.click()]);
+    let [res] = await Promise.all([settingsSaved(), page.getByTestId("analysis-mode-custom").click()]);
     expect(res.ok(), `own bands: ${res.status()}`).toBe(true);
     const start = page.getByTestId("analysis-bands-start-0");
     await start.fill("92");

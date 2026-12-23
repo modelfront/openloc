@@ -80,10 +80,10 @@ test.describe("Project CRUD", () => {
     // project's own fields and no heading — the page title says what it is.
     await expect(page.getByPlaceholder(/project name/i)).toBeVisible();
     await expect(page.getByText("Project settings")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Translation memory" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Machine translation" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Terminology" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Quality assurance" })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Translation memory" })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Machine translation" })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Terminology" })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Quality assurance" })).toBeVisible();
     // The seed has library workflows, so the wizard opens with none picked.
     await expect(page.getByTestId("use-workflow-select")).toContainText("Choose a workflow");
   });
@@ -124,7 +124,7 @@ test.describe("Project CRUD", () => {
     await expect(saveState).toHaveText("Saved");
 
     // Scrolled to the bottom of a long form, the header is still there.
-    await page.getByRole("heading", { name: "Quality assurance" }).scrollIntoViewIfNeeded();
+    await page.getByRole("radiogroup", { name: "Quality assurance" }).scrollIntoViewIfNeeded();
     await expect(page.getByTestId("project-status-badge-draft")).toBeInViewport();
     await expect(page.getByTestId("discard")).toBeInViewport();
 
@@ -151,23 +151,25 @@ test.describe("Project CRUD", () => {
     await page.goto("/projects/new");
     await startFromScratch(page);
 
-    // Nothing chosen: no memory list, and both switches are on but locked.
+    // Nothing chosen: no memory list, and both switches are hidden.
     await expect(page.getByTestId("tm-assignments")).toHaveCount(0);
     const tmSwitch = page.getByRole("checkbox", { name: /translation memory.*start or upload/i });
     const mtSwitch = page.getByRole("checkbox", { name: /machine translation.*start or upload/i });
-    await expect(tmSwitch).toBeChecked();
-    await expect(tmSwitch).toBeDisabled();
-    await expect(mtSwitch).toBeChecked();
-    await expect(mtSwitch).toBeDisabled();
+    await expect(tmSwitch).toBeHidden();
+    await expect(mtSwitch).toBeHidden();
+    await expect(page.getByTestId("tm-profile-select")).toContainText("Choose a TM profile");
+    await expect(page.getByTestId("mt-router-select")).toContainText("Choose an MT router");
 
-    // "From scratch" reveals the memory list and unlocks its switch.
     await chooseTMFromScratch(page);
-    await expect(tmSwitch).toBeEnabled();
+    await expect(tmSwitch).toBeHidden();
+    await pickComboboxOption(page, page.getByTestId("add-tm-select"), "Default TM");
+    await expect(tmSwitch).toBeChecked();
     await tmSwitch.uncheck();
     await expect(tmSwitch).not.toBeChecked();
 
     // An MT router does the same for machine translation.
     await pickComboboxOption(page, page.getByTestId("mt-router-select"), "Default MT router");
+    await expect(mtSwitch).toBeChecked();
     await expect(mtSwitch).toBeEnabled();
 
     // Both edits above arm the autosave, so this test owns a draft. Wait for

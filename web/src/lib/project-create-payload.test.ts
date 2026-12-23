@@ -13,6 +13,20 @@ const form: ProjectCreateForm = {
 }
 
 describe('buildProjectCreatePayload', () => {
+  it('excludes disabled resources from autosave and template creation', () => {
+    const draft = {
+      ...DEFAULT_SETTINGS, tmProfileId: 4, mtRouterId: 2, qaProfileId: 3, tmSaveAutoApproved: true,
+      termAssignments: [{ id: 1, resourceId: 1, resourceName: 'Main', sourceLang: 'en', targetLang: 'fr' }],
+      disabledResources: { tm: true, mt: true, terminology: true, qa: true },
+    }
+    for (const body of [buildProjectCreatePayload(form, draft), buildProjectSetupPayload('', draft, 'template')]) {
+      expect(body.settings).toMatchObject({ mt_router_id: null, qa_profile_id: null, tm_on_upload: false, mt_on_upload: false, tm_save_auto_approved: false })
+      expect(body.settings?.tm_profile_id).toBeUndefined()
+      expect(body.tm_assignments).toEqual([])
+      expect(body.term_assignments).toEqual([])
+    }
+  })
+
   it('trims free text and maps ids, leaving absent optionals undefined', () => {
     const p = buildProjectCreatePayload(form, DEFAULT_SETTINGS)
     expect(p.name).toBe('Alpha')

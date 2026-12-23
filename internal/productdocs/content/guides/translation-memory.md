@@ -125,7 +125,7 @@ Under the **TM profile** dropdown, one section holds the match scoring and the m
 2. **Translation memories** — the TMs to look up, in order.
 3. **TM lookup order** — shown once there are two or more TMs. It decides which memory fills a segment when several have a match. **By match percentage** (the default) takes an exact match from any TM before a fuzzy one. **By TM order** gives each TM its exact and fuzzy search before the next TM is asked, so a fuzzy match from the first TM is kept over an exact one further down. The editor's matches list follows the same setting. See [Several memories](/docs/concepts/tm-matching#several-memories).
 
-In the **New project** wizard the dropdown starts empty. The match scoring and the memories table appear once you pick a profile or **From scratch**, and **Apply translation memory on start or upload** stays on but cannot be changed until then.
+In the **New project** wizard the dropdown starts empty. Choose a profile or **From scratch** to set up the memories and match scoring. **Apply translation memory on start or upload** appears once the setup includes a memory. It starts checked.
 
 To add a TM, pick it in the **Add translation memory** field at the top right of **Translation memories**, or choose **Create new TM...**. The TMs offered are those whose source language matches the project, and those in the reverse language pair, marked **Reversed**: an English→Italian TM on an Italian→English project. A reversed TM is read only: **Write** stays off, and **Read** cannot be turned off once on. It is checked after every TM in the project's own pair, so the list keeps it under them: you can drag it only among the other reversed TMs, and it is **Master** only when no TM in the project's own pair is assigned. Its matches are never approved automatically. See [Memories in the reverse language pair](/docs/concepts/tm-matching#memories-in-the-reverse-language-pair). Each TM shows how many entries it holds, both in that field's list and under its name once added. A TM's name opens that TM in a new tab. Each row has:
 
@@ -186,7 +186,7 @@ Owners, admins and project managers can write to the TMs at any time, in any wor
 The dialog saves to every TM with **Write**, as **Confirmed** entries that replace the project's pending entries for the same sources. It saves:
 
 - Segments a person approved, including ones confirmed in an imported bilingual file or approved by a step's scope. Always.
-- Segments an AI step or the assistant approved, only when **Save to TM includes segments approved by AI** is ticked in the project's **Translation memory** card. It is off by default.
+- Segments an AI step or the assistant approved, only when **Save segments confirmed by AI only to TM** is ticked in the project's **Translation memory** card. It is off by default.
 - Segments nobody confirmed, only when you tick **Also save unconfirmed segments**. A warning reminds you that every project using these TMs gets them as matches.
 
 Before you run it, the dialog says whether the project lets AI-approved segments in. A summary then shows the target languages you picked, how many segments were saved, how many the TMs already held unchanged, and how many were skipped, with the reason: not confirmed, approved by an AI step or the assistant, empty, or no TM with Write for the language pair, naming those languages with a link to the project settings. Completing a job works as described above and never saves AI-approved segments. The entry's edit history shows **Saved to TM** as the reason.

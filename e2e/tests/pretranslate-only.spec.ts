@@ -118,8 +118,7 @@ test.describe("Pre-translation workflow", () => {
     await expect(page.getByTestId("raw-mt-pretranslation")).toBeVisible();
     await expect(page.getByTestId("use-workflow-select")).toHaveCount(0);
     const mt = page.getByTestId("settings-mt-on-upload");
-    await expect(mt).toBeChecked();
-    await expect(mt).toBeDisabled();
+    await expect(mt).toBeHidden();
 
     // No MT router yet: the project cannot start, and the form says so.
     await expect(page.getByTestId("settings-mt-router-required")).toBeVisible();
@@ -134,6 +133,8 @@ test.describe("Pre-translation workflow", () => {
     const router = await getSeedTemplateMTRouter(page);
     await pickComboboxValue(page, "mt-router-select", String(router.id));
     await expect(page.getByTestId("settings-mt-router-required")).toBeHidden();
+    await expect(mt).toBeChecked();
+    await expect(mt).toBeDisabled();
     // The Raw MT/AI row follows the picker without a save.
     await expect(page.getByTestId("raw-mt-router-link")).toHaveText(router.name);
 

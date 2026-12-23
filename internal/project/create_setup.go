@@ -65,8 +65,16 @@ func CreateWithSetup(ctx context.Context, pool *pgxpool.Pool, q db.Querier, tena
 		}
 		extra := map[string]any{}
 		if templateID != nil {
-			if project, _, err = ApplyTemplate(ctx, tx, q, tenantID, project.ID, *templateID); err != nil {
+			var applied db.SettingsProfile
+			if project, applied, err = ApplyTemplate(ctx, tx, q, tenantID, project.ID, *templateID); err != nil {
 				return fmt.Errorf("template %d not applied: %w", *templateID, err)
+			}
+			// Explicit rows replace the inherited TM setup, including an empty
+			// list for "No translation memory". Omitted rows keep the link.
+			if applied.TmProfileID != nil && cfg.TMAssignments != nil {
+				if _, err := q.SetSettingsProfileTMProfile(ctx, db.SetSettingsProfileTMProfileParams{ID: project.SettingsProfileID}); err != nil {
+					return fmt.Errorf("clear inherited TM profile: %w", err)
+				}
 			}
 			for k, v := range templateDetails(ctx, q, tenantID, *templateID) {
 				extra[k] = v

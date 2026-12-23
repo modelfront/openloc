@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
  * stays reserved for the checked state. The checkbox is vertically centered
  * against the text block.
  *
+ * `size="plain"` keeps the full row with a regular-weight label.
+ *
  * `size="compact"` is the flag beside a search or find field ("Aa", "Exact"):
  * small grey text on one line, no row padding or tint, no description.
  *
@@ -22,7 +24,7 @@ export function CheckboxField({
   label: ReactNode
   description?: ReactNode
   disabled?: boolean
-  size?: 'default' | 'compact' | 'legal'
+  size?: 'default' | 'compact' | 'legal' | 'plain'
   className?: string
   id?: string
   'data-testid'?: string
@@ -66,7 +68,7 @@ export function CheckboxField({
     >
       {input}
       <div className="min-w-0">
-        <span className={legal ? 'block text-xs leading-4 text-gray-600 dark:text-gray-400' : 'text-sm font-medium text-gray-900 dark:text-gray-100'}>{label}</span>
+        <span className={legal ? 'block text-xs leading-4 text-gray-600 dark:text-gray-400' : cn('text-sm text-gray-900 dark:text-gray-100', size !== 'plain' && 'font-medium')}>{label}</span>
         {description && <p className="text-xs text-muted-foreground">{description}</p>}
       </div>
     </label>

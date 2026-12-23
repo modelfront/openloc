@@ -16,6 +16,16 @@ function setup(value: LabelPick[] = [], props: Partial<React.ComponentProps<type
 }
 
 describe('ProjectLabelFields', () => {
+  it('keeps management beside Add labels', async () => {
+    const onManage = vi.fn()
+    setup([], { onManage })
+    const add = screen.getByRole('button', { name: 'Add labels' })
+    const manage = screen.getByRole('button', { name: 'Manage labels' })
+    expect(manage.parentElement).toBe(add.parentElement)
+    await userEvent.click(manage)
+    expect(onManage).toHaveBeenCalledOnce()
+  })
+
   it('renders one row per pick, named after its label', () => {
     setup([{ definition_id: 1, value_id: 10 }])
     expect(screen.getByText('Country')).toBeInTheDocument()
@@ -74,7 +84,8 @@ describe('ProjectLabelFields', () => {
     setup([
       { definition_id: 1, value_id: 10 },
       { definition_id: 2, value_id: 20 },
-    ])
+    ], { onManage: vi.fn() })
+    expect(screen.getByTestId('manage-labels-button')).toBeEnabled()
     expect(screen.queryByTestId('add-project-label')).not.toBeInTheDocument()
   })
 

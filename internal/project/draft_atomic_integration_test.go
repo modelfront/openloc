@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
 )
 
@@ -117,5 +118,35 @@ func TestIntegrationDraftSave_RefusalAfterTMReplaceKeepsOldTMRows(t *testing.T) 
 	}
 	if got := tmRows(id); len(got) != 1 || got[0] != tmA.ID {
 		t.Errorf("refused save left TM rows %v, want the old [%d]", got, tmA.ID)
+	}
+}
+
+func TestIntegrationDraftCreate_OverrideTemplateTM(t *testing.T) {
+	f, cleanup := newDraftFixture(t, "DraftTemplateTM")
+	defer cleanup()
+	ctx := testutil.Ctx()
+	profile := testutil.SeedTMProfile(t, f.q, f.tenant.ID, "Shared", 0.8)
+	tmpl := testutil.SeedTemplate(t, f.q, f.tenant.ID, "Linked")
+	if _, err := f.q.SetSettingsProfileTMProfile(ctx, db.SetSettingsProfileTMProfileParams{ID: tmpl.SettingsProfileID, TmProfileID: &profile.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next draft inherits the same template, proving it stayed linked.
+	for _, clear := range []bool{true, false} {
+		body := map[string]any{"template_id": tmpl.ID}
+		if clear {
+			body["tm_assignments"] = []any{}
+		}
+		id := f.createDraft(t, body)
+		s, err := f.q.GetSettingsProfile(ctx, f.project(t, id).SettingsProfileID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if clear && s.TmProfileID != nil {
+			t.Error("empty TM list kept the template's link")
+		}
+		if !clear && (s.TmProfileID == nil || *s.TmProfileID != profile.ID) {
+			t.Error("omitted TM list lost the template's link")
+		}
 	}
 }

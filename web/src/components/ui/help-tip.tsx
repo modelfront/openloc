@@ -1,7 +1,8 @@
+import type { ReactNode } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 /** A small "?" badge that shows `text` in a tooltip on hover or focus. */
-export function HelpTip({ text }: { text: string }) {
+export function HelpTip({ text }: { text: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger

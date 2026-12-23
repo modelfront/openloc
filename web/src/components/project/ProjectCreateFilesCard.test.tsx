@@ -88,7 +88,10 @@ describe('ProjectCreateFilesCard — many files', () => {
       Promise.resolve(opts?.cursor ? page(101, 50, false) : page(1, 100, true)))
     renderCard()
 
+    expect(screen.getByTestId('create-analyze-checkbox')).toBeDisabled()
+    expect(screen.queryByText('Files (optional)')).toBeNull()
     await screen.findByTestId('create-file-100')
+    expect(screen.getByTestId('create-analyze-checkbox')).toBeEnabled()
     expect(screen.getByText('Files (150)')).toBeInTheDocument()
     expect(screen.queryByTestId('create-file-101')).toBeNull()
 

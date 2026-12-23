@@ -1,3 +1,5 @@
+import { ResourceCard, type Resource } from './settings/ResourceCard'
+import { EngineLogos } from './ai/EngineLogos'
 import { type ReactNode, useState, useCallback, useEffect, useId, useMemo, useRef } from 'react'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { toast } from 'sonner'
@@ -6,7 +8,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { HelpTip } from '@/components/ui/help-tip'
 import { CheckboxField } from '@/components/ui/checkbox-field'
 import { RouterEngineChip } from './ai/ai-engine-chips'
-import type { UnusableReason } from '../api'
+import type { RouterEngine, UnusableReason } from '../api'
 import { Combobox } from '@/components/ui/combobox'
 import { useEngineCreateActions } from '../hooks/useEngineCreateActions'
 import { AssignmentSection, type AssignmentItem } from './AssignmentSection'
@@ -15,7 +17,7 @@ import { useInlineCreateResources } from './settings/useInlineCreateResources'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTMProfile, createTMProfile, updateTMProfile, setTMProfileTMs, ApiError } from '../api'
 import { queryKeys } from '../lib/query-keys'
-import { TMScoringFields, describeScoringSave, SCORING_SAVED_TOAST_ID, type TMScoringUpdate } from './settings/TMScoringFields'
+import { TMScoringFields, describeScoringSave, SCORING_SAVED_TOAST_ID, type TMScoringUpdate, type TMScoringValues } from './settings/TMScoringFields'
 import { TMLookupOrderField } from './settings/TMLookupOrderField'
 import { LINGUIST_TERMS_LABELS, toTMLookupOrder, type LinguistTerms, type TMLookupOrder } from '../lib/settings-values'
 import { LinguistTermsField } from './settings/LinguistTermsField'
@@ -63,6 +65,8 @@ export type ScalarUpdate = {
 }
 
 export interface SettingsValues {
+  // Draft only. Keep the picks for switching back, omit them from saves.
+  disabledResources?: Partial<Record<Resource, boolean>>
   fuzzyThreshold: number
   sublanguagePenaltyPct: number
   nearExactPenaltyPct: number
@@ -105,7 +109,7 @@ interface SettingsEditorProps {
   // The MT routers the project can pick from (the MT page owns them).
   /** `unusable` warns that a route inside the router points at a broken engine;
    *  the routes and default engine show which target languages it covers. */
-  mtRouters: ({ id: number; name: string; unusable?: UnusableReason } & RouterCoverage)[]
+  mtRouters: ({ id: number; name: string; unusable?: UnusableReason; engines?: RouterEngine[] } & RouterCoverage)[]
   termBases: { id: number; name: string; source_language: string; target_languages: string[]; entry_count?: number }[]
   qaProfiles: { id: number; name: string }[]
   tmProfiles?: { id: number; name: string }[]
@@ -193,11 +197,14 @@ export function SettingsEditor({
   const [localFilterProfileIds, setLocalFilterProfileIds] = useState(values.filterProfileIds)
   // The per-format pickers are a template's only.
   const filterProfiles = useFilterProfiles({ enabled: !readOnly && entity === 'template' })
-  const [localTmLookupOrder, setLocalTmLookupOrder] = useState(values.tmLookupOrder)
+  // Switching TM off unmounts the scoring fields. Keep their latest edits
+  // alongside the lookup order so switching back restores the whole setup.
+  const [localScoring, setLocalScoring] = useState<TMScoringValues & { tmLookupOrder: TMLookupOrder }>(values)
   const [localLinguistTerms, setLocalLinguistTerms] = useState(values.linguistTerms)
-  // The wizard's own TM rows live in TMAssignmentSection and reach us only
-  // through onDraftChange; `values` is not re-fed, so count them here.
-  const [localTMRowCount, setLocalTMRowCount] = useState(values.tmAssignments.length)
+  const [disabledResources, setDisabledResources] = useState(values.disabledResources)
+  const [localTerms, setLocalTerms] = useState(values.termAssignments)
+  const [localTMs, setLocalTMs] = useState(values.tmAssignments)
+  const terms = isCreate ? localTerms : values.termAssignments
   const [localQaProfileId, setLocalQaProfileId] = useState(values.qaProfileId)
   const [localSegmentationProfileId, setLocalSegmentationProfileId] = useState(values.segmentationProfileId)
   const segmentation = useSegmentationProfiles(sourceLanguage ?? segmentationLanguage, { enabled: !readOnly })
@@ -218,7 +225,7 @@ export function SettingsEditor({
   })
   const tmRows: TMAssignmentItem[] = isCreate && tmLinked
     ? (linkedProfile?.tm_assignments ?? []).map(a => ({ id: a.id, tmId: a.tm_id, mode: a.mode, priority: a.priority, penaltyPct: a.penalty_pct ?? 0 }))
-    : values.tmAssignments
+    : isCreate ? localTMs : values.tmAssignments
   // Entries across the rows' TMs, for the collapsed summary; null while any count is unknown.
   const tmEntryTotal = tmRows.reduce<number | null>((sum, a) => {
     const n = tmCollections.find(t => t.id === a.tmId)?.entry_count
@@ -233,11 +240,10 @@ export function SettingsEditor({
   const tmChosen = !isCreate || tmLinked || ownPicked || tmRows.length > 0
   const scoringValues = isCreate && tmLinked && linkedProfile
     ? { fuzzyThreshold: linkedProfile.fuzzy_threshold, sublanguagePenaltyPct: linkedProfile.sublanguage_penalty_pct, nearExactPenaltyPct: linkedProfile.near_exact_penalty_pct, reversePenaltyPct: linkedProfile.reverse_penalty_pct }
-    : { fuzzyThreshold: values.fuzzyThreshold, sublanguagePenaltyPct: values.sublanguagePenaltyPct, nearExactPenaltyPct: values.nearExactPenaltyPct, reversePenaltyPct: values.reversePenaltyPct }
+    : isCreate ? localScoring : values
   const lookupOrder = isCreate && tmLinked && linkedProfile
     ? toTMLookupOrder(linkedProfile.tm_lookup_order)
-    : isCreate ? localTmLookupOrder : values.tmLookupOrder
-  const lookupOrderTMCount = isCreate && !tmLinked ? localTMRowCount : tmRows.length
+    : isCreate ? localScoring.tmLookupOrder : values.tmLookupOrder
   // A followed profile can be edited right here while nobody else follows it:
   // the edit reaches only this row, so nothing surprising happens elsewhere.
   // Followers other than this row: in create mode the project doesn't exist
@@ -316,9 +322,11 @@ export function SettingsEditor({
       prevValuesRef.current = values
       setLocalSwitches(pickSwitches(values))
       setLocalFilterProfileIds(values.filterProfileIds)
-      setLocalTmLookupOrder(values.tmLookupOrder)
+      setLocalScoring(values)
       setLocalLinguistTerms(values.linguistTerms)
-      setLocalTMRowCount(values.tmAssignments.length)
+      setLocalTMs(values.tmAssignments)
+      setLocalTerms(values.termAssignments)
+      setDisabledResources(values.disabledResources)
       setLocalQaProfileId(values.qaProfileId)
       setLocalSegmentationProfileId(values.segmentationProfileId)
       setLocalMTRouterId(values.mtRouterId)
@@ -388,7 +396,6 @@ export function SettingsEditor({
       const newAnalysisBands = data.analysis_bands !== undefined ? data.analysis_bands : localAnalysisBands
       setLocalSwitches(newSwitches)
       setLocalFilterProfileIds(newFilterProfileIds)
-      setLocalTmLookupOrder(newLookupOrder)
       setLocalLinguistTerms(newLinguistTerms)
       setLocalQaProfileId(newQa)
       setLocalSegmentationProfileId(newSegmentation)
@@ -410,6 +417,7 @@ export function SettingsEditor({
         mtRouterId: newMTRouter,
         analysisBands: newAnalysisBands,
       }
+      setLocalScoring(next)
       draftRef.current = next
       onChange(next)
     } else if (onUpdateScalars) {
@@ -447,12 +455,25 @@ export function SettingsEditor({
   const storedSegmentationLabel = readOnly ? values.segmentationProfileName
     : values.segmentationProfileName && `${values.segmentationProfileName} (not for this language)`
   const displayMTRouterId = isCreate ? localMTRouterId : values.mtRouterId
-  // Same gate as tmChosen, for the MT switch: on a new project there is
-  // nothing to translate with until a router is picked.
-  const mtChosen = !isCreate || displayMTRouterId != null
   // Raw MT/AI's whole job is machine translation on upload, so the switch stays
   // on (the server holds the same rule).
   const mtLocked = isPretranslateOnly(values.workflowSteps)
+
+  const resourceProps = (resource: Resource) => {
+    const required = resource === 'mt' && mtLocked
+    const enabled = !isCreate || required || !disabledResources?.[resource]
+    return {
+      resource, create: isCreate, disabled: locked, required, enabled,
+      onChange: (selected: boolean) => {
+        if (required || enabled === selected) return
+        const next = { ...disabledResources, [resource]: !selected }
+        setDisabledResources(next)
+        draftRef.current = { ...draftRef.current, disabledResources: next }
+        onChange?.(draftRef.current)
+      },
+    }
+  }
+  const mtCard = resourceProps('mt')
 
   // Setup gaps, flagged beside the card they belong to. Not on the New project
   // form, where the TM and MT sources start unanswered. The locked MT switch
@@ -468,7 +489,7 @@ export function SettingsEditor({
   const mtWarning = showGaps && !mtLocked && values.mtRouterId == null ? MISSING_MT_ROUTER_WARNING : null
   // Unlike the gaps above, this one shows on the New project form too: the
   // router is picked there, before any file is machine translated.
-  const selectedRouter = mtRouters.find(r => r.id === displayMTRouterId)
+  const selectedRouter = mtCard.enabled ? mtRouters.find(r => r.id === displayMTRouterId) : undefined
   const selectedQaProfile = qaProfiles.find(p => p.id === displayQaProfileId)
   const routerCoverageWarning = selectedRouter
     ? mtRouterCoverageWarning(selectedRouter, targetLanguages ?? routerCoverageLanguages ?? [])
@@ -477,6 +498,7 @@ export function SettingsEditor({
   const handleLinkTMProfile = async (id: number) => {
     if (isCreate) {
       setLocalTMProfileId(id)
+      setLocalTMs([])
       // A linked project takes its TMs from the profile; the draft rows would
       // be rejected alongside tm_profile_id at create time.
       const next = { ...draftRef.current, tmProfileId: id, tmAssignments: [] }
@@ -547,7 +569,7 @@ export function SettingsEditor({
 
   const handleTMDraftChange = useCallback((items: TMAssignmentItem[]) => {
     if (!onChange) return
-    setLocalTMRowCount(items.length)
+    setLocalTMs(items)
     const next = { ...draftRef.current, tmAssignments: items }
     draftRef.current = next
     onChange(next)
@@ -555,6 +577,7 @@ export function SettingsEditor({
 
   const handleTermDraftChange = useCallback((items: AssignmentItem[]) => {
     if (!onChange) return
+    setLocalTerms(items)
     const next = { ...draftRef.current, termAssignments: items }
     draftRef.current = next
     onChange(next)
@@ -604,7 +627,7 @@ export function SettingsEditor({
     footer={
       <TMLookupOrderField
         value={lookupOrder}
-        tmCount={lookupOrderTMCount}
+        tmCount={tmRows.length}
         disabled={locked}
         readOnly={readOnly || (tmLinked && !tmProfileEditable)}
         onCommit={tmProfileEditable ? saveProfileScoring : handleScalarChange}
@@ -632,52 +655,27 @@ export function SettingsEditor({
         )}
 
         <CheckboxField
-          className="mb-4"
+          size="plain"
           checked={displaySwitches.autoComplete}
           onChange={checked => handleScalarChange({ auto_complete: checked })}
           disabled={locked}
           data-testid="settings-auto-complete"
           label={<>
-            <strong>Complete</strong> the project when every task is done
+            Complete the project when every task is done
             <HelpTip text="When enabled, the project's status becomes Completed once every one of its tasks is completed, and returns to In progress if that stops being true." />
           </>}
         />
-
-        {/* The "apply TM / fill in MT on start or upload" switches and the
-            match scoring live in the Translation memory and Machine
-            translation cards below, next to what they control, and the QA
-            profile has its own card at the end. QP+APE is not an
-            upload phase — it runs as a QE+APE workflow step. */}
       </div>
 
       {typeof afterProjectSettings === 'function'
-        ? afterProjectSettings({ mtRouterName: selectedRouter?.name, mtOnUpload: displaySwitches.mtOnUpload })
+        ? afterProjectSettings({ mtRouterName: selectedRouter?.name, mtOnUpload: mtCard.enabled && displaySwitches.mtOnUpload })
         : afterProjectSettings}
 
-
-      {/* Translation memory, top to bottom: where the TM list + match scoring
-          come from (a shared profile, or this row's own), the scoring, then
-          the TM rows (per-TM; languages come from the TM itself).
-          One card so the three read as one subject; while a profile is
-          followed the scoring and rows are its values, shown read-only. */}
-      <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="tm-section">
-        <h3 className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
-          Translation memory
-          {tmWarning && <SectionInfo tone="amber" label="Missing translation memory" data-testid="tm-coverage-warning">{tmWarning}</SectionInfo>}
-        </h3>
-        {/* Independent of the MT switch; all four combinations are valid. */}
-        {/* Locked until the TM source is chosen: with no memories behind it the
-            switch would promise a lookup that cannot run. */}
-        <CheckboxField
-          checked={displaySwitches.tmOnUpload}
-          onChange={checked => handleScalarChange({ tm_on_upload: checked })}
-          disabled={locked || !tmChosen}
-          data-testid="settings-tm-on-upload"
-          label={<>
-            Apply <strong>translation memory</strong> on start or upload
-            <HelpTip text="When enabled, translation memory lookup runs automatically when a project starts or files are uploaded. Matches are filled before machine translation. Choose where the translation memories come from to turn this off." />
-          </>}
-        />
+      <ResourceCard
+        {...resourceProps('tm')}
+        testId="tm-section"
+        warning={tmWarning && <SectionInfo tone="amber" label="Missing translation memory" data-testid="tm-coverage-warning">{tmWarning}</SectionInfo>}
+      >
         <TMProfilePicker
           profiles={tmProfiles}
           value={tmChosen ? tmProfileId : undefined}
@@ -694,59 +692,49 @@ export function SettingsEditor({
           profileSettingsToggle={tmLinked ? profileSettingsToggle : undefined}
           profileSettingsBody={tmLinked && profileSettingsOpen ? tmSettingsBlock : undefined}
         />
+        {tmRows.length > 0 && (
+          <CheckboxField
+            size="compact"
+            className="ml-2.5 whitespace-normal"
+            checked={displaySwitches.tmOnUpload}
+            onChange={checked => handleScalarChange({ tm_on_upload: checked })}
+            disabled={locked}
+            data-testid="settings-tm-on-upload"
+            label={<span>Apply translation memory on start or upload
+              <HelpTip text="Matches are filled before machine translation when a project starts or files are uploaded." />
+            </span>}
+          />
+        )}
         {!tmLinked && tmChosen && tmSettingsBlock}
-        {/* Only the manual Save to TM action reads this; job completion never
-            writes machine-approved segments. */}
         <CheckboxField
+          size="compact"
+          className="ml-2.5 whitespace-normal"
           checked={displaySwitches.tmSaveAutoApproved}
           onChange={checked => handleScalarChange({ tm_save_auto_approved: checked })}
           disabled={locked}
           data-testid="settings-tm-save-auto-approved"
-          label={<>
-            <strong>Save to TM</strong> includes segments approved by AI
-            <HelpTip text="When enabled, the Save to TM action on a task or file also saves segments an AI step or the assistant approved. Completing a task never saves them. Machine-approved translations can lower the quality of later matches." />
-          </>}
+          label={<span>Save segments confirmed by AI only to TM
+            <HelpTip text={<>When enabled, <em>Save to TM</em> also saves segments confirmed only by an AI step or by the AI assistant.</>} />
+          </span>}
         />
-      </div>
+      </ResourceCard>
 
-      {/* Machine translation: the on-upload switch, then which MT router this
-          project follows. The router (MT page) decides the engine per target
-          language; nothing per-language is configured here. */}
-      <div ref={mtSectionRef} className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="mt-section">
-        <h3 className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
-          Machine translation
-          {mtWarning && <SectionInfo tone="amber" label="Missing MT router" data-testid="mt-coverage-warning">{mtWarning}</SectionInfo>}
-        </h3>
-        {/* Same gate as the TM switch: no router, nothing to translate with. */}
-        {/* The error stays outside the checkbox row, which is dimmed while
-            locked; the shared wrapper keeps it right under the row. */}
-        <div>
-          <CheckboxField
-            checked={mtLocked || displaySwitches.mtOnUpload}
-            onChange={checked => handleScalarChange({ mt_on_upload: checked })}
-            disabled={locked || !mtChosen || mtLocked}
-            data-testid="settings-mt-on-upload"
-            label={<>
-              Fill in <strong>machine translation</strong> on start or upload
-              <HelpTip text="When enabled, machine translation runs automatically when a project starts or files are uploaded to fill untranslated segments. Choose an MT router to turn this off." />
-            </>}
-            description={mtLocked && <span data-testid="settings-mt-locked">Always on with Raw MT/AI.</span>}
-          />
-          {mtLocked && displayMTRouterId == null && !readOnly && (
-            <p className="text-xs text-red-500 dark:text-red-400" data-testid="settings-mt-router-required">
-              Choose an MT router: the project cannot start without one.
-            </p>
-          )}
-        </div>
+      <ResourceCard
+        {...mtCard}
+        sectionRef={mtSectionRef}
+        testId="mt-section"
+        warning={mtWarning && <SectionInfo tone="amber" label="Missing MT router" data-testid="mt-coverage-warning">{mtWarning}</SectionInfo>}
+      >
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="flex items-center gap-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+          {!isCreate && <span className="flex items-center gap-1 text-sm font-medium text-gray-700 dark:text-gray-300">
             MT router
             <HelpTip text="The router picks the MT engine for each job by its target language. Routers are set up on the MT page." />
-          </span>
+          </span>}
           <Combobox
             value={displayMTRouterId != null ? String(displayMTRouterId) : ''}
             onChange={v => handleScalarChange({ mt_router_id: v === '' ? null : Number(v) })}
-            placeholder="No machine translation"
+            aria-label="MT router"
+            placeholder={isCreate ? 'Choose an MT router' : 'No machine translation'}
             clearable={!readOnly}
             options={[
               // A router this profile follows but the list no longer carries
@@ -759,11 +747,12 @@ export function SettingsEditor({
               ...mtRouters.map(r => ({
                 value: String(r.id),
                 label: r.name,
+                icon: <EngineLogos engines={r.engines} />,
                 chip: r.unusable ? <RouterEngineChip reason={r.unusable} /> : undefined,
               })),
             ]}
             actions={readOnly ? undefined : mtRouterActions}
-            className="w-[28rem] max-w-full"
+            className="w-80 max-w-full"
             disabled={locked}
             data-testid="mt-router-select"
           />
@@ -774,25 +763,35 @@ export function SettingsEditor({
           )}
           {selectedRouter && !readOnly && <OpenLinkButton to={mtRouterPath(selectedRouter.id)} label="Open MT router" data-testid="mt-router-open" />}
         </div>
-      </div>
+        {displayMTRouterId != null && (
+          <div className="ml-2.5 space-y-1">
+            <CheckboxField
+              size="compact"
+              className="whitespace-normal"
+              checked={mtLocked || displaySwitches.mtOnUpload}
+              onChange={checked => handleScalarChange({ mt_on_upload: checked })}
+              disabled={locked || mtLocked}
+              data-testid="settings-mt-on-upload"
+              label={<span>Fill in machine translation on start or upload
+                <HelpTip text="Machine translation fills untranslated segments when a project starts or files are uploaded." />
+              </span>}
+            />
+            {mtLocked && <p className="text-xs text-muted-foreground" data-testid="settings-mt-locked">Always on with Raw MT/AI.</p>}
+          </div>
+        )}
+        {mtLocked && displayMTRouterId == null && !readOnly && (
+          <p className="text-xs text-red-500 dark:text-red-400" data-testid="settings-mt-router-required">
+            Choose an MT router: the project cannot start without one.
+          </p>
+        )}
+      </ResourceCard>
 
-      {/* Terminology: who adds terms from the editor, then the term bases.
-          One card, like Translation memory above. */}
-      <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="terminology-settings">
-        <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">Terminology</h3>
-        <LinguistTermsField
-          value={displayLinguistTerms}
-          disabled={locked}
-          disabledReason={values.termAssignments.length === 0
-            ? 'Add a term base to let linguists add terms.'
-            : values.termAssignments.some(a => modeHasWrite(a.mode ?? 'read_write')) ? undefined : 'Tick Write on a term base to let linguists add terms.'}
-          onChange={v => handleScalarChange({ linguist_terms: v })}
-        />
+      <ResourceCard {...resourceProps('terminology')} testId="terminology-settings">
         <AssignmentSection
           variant="embedded"
           title="Term bases"
           helpText="Assign term bases to language pairs. Terms from assigned term bases are highlighted in the CAT editor and used for QA terminology checks."
-          items={values.termAssignments}
+          items={terms}
           resources={termBaseResources}
           resourcePath={readOnly ? undefined : termBasePath}
           readOnly={readOnly}
@@ -809,32 +808,38 @@ export function SettingsEditor({
           onCreateNewResource={readOnly ? undefined : handleCreateNewTermBase}
           createNewLabel="Create new term base..."
         />
-      </div>
+        {terms.length > 0 && (
+          <LinguistTermsField
+            value={displayLinguistTerms}
+            disabled={locked}
+            disabledReason={terms.some(a => modeHasWrite(a.mode ?? 'read_write')) ? undefined : 'Tick Write on a term base to let linguists add terms.'}
+            onChange={v => handleScalarChange({ linguist_terms: v })}
+          />
+        )}
+      </ResourceCard>
 
-      {/* Quality assurance: which QA profile's checks run on this project. Its
-          own card, like the other resources — terminology above feeds its
-          terminology check. */}
-      <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="qa-section">
-        <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">Quality assurance</h3>
+      <ResourceCard {...resourceProps('qa')} testId="qa-section">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="flex items-center gap-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+          {!isCreate && <span className="flex items-center gap-1 text-sm font-medium text-gray-700 dark:text-gray-300">
             QA profile
             <HelpTip text="Select a QA profile to enable quality checks (tag verification, number consistency, terminology compliance, etc.) for this project. Create profiles in the QA profiles page." />
-          </span>
+          </span>}
           <Combobox
+            aria-label="QA profile"
+            placeholder="Choose a QA profile"
             value={String(displayQaProfileId ?? '')}
             onChange={v => handleScalarChange({ qa_profile_id: v ? Number(v) : null })}
             options={[
-              { value: '', label: 'None' },
+              ...(isCreate ? [] : [{ value: '', label: 'None' }]),
               ...qaProfiles.map(p => ({ value: String(p.id), label: p.name })),
             ]}
-            className="w-64"
+            className="w-80 max-w-full"
             disabled={locked}
             data-testid="qa-profile-select"
           />
           {selectedQaProfile && !readOnly && <OpenLinkButton to={qaProfilePath(selectedQaProfile.id)} label="Open QA profile" data-testid="qa-profile-open" />}
         </div>
-      </div>
+      </ResourceCard>
 
       <FileConfigurationsSection
         profiles={segmentation.profiles}

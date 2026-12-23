@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { CircleDashed, Layers, Save } from 'lucide-react'
 import { Combobox } from '@/components/ui/combobox'
-import { Button } from '@/components/ui/button'
 import { HelpTip } from '@/components/ui/help-tip'
+import { Button } from '@/components/ui/button'
 import ConfirmDialog from '../ConfirmDialog'
 import { TMProfileNameDialog } from '../tm/TMProfileNameDialog'
 import { TextLink } from '@/components/ui/text-link'
@@ -84,16 +84,19 @@ export function TMProfilePicker({
 
   return (
     <div data-testid="tm-profile-picker" className="space-y-2">
-      <label htmlFor="tm-setup" className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-        TM profile
-        <HelpTip text={`A shared bundle of translation memories and match scoring. Follow one and every project using it changes together when the profile is edited; "From scratch" keeps a list that belongs to this ${entity} alone.`} />
-      </label>
+      {!isCreate && (
+        <label htmlFor="tm-setup" className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+          TM profile
+          <HelpTip text={`A shared bundle of translation memories and match scoring. Follow one and every project using it changes together when the profile is edited; "From scratch" keeps a list that belongs to this ${entity} alone.`} />
+        </label>
+      )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Combobox
           id="tm-setup"
+          aria-label="TM profile"
           value={value === undefined ? '' : value === null ? OWN : String(value)}
           onChange={handleChange}
-          placeholder="Choose a TM profile, or start from scratch"
+          placeholder="Choose a TM profile"
           options={[
             {
               value: OWN,
@@ -102,7 +105,7 @@ export function TMProfilePicker({
             },
             ...profiles.map(p => ({ value: String(p.id), label: p.name, icon: <Layers className="size-3.5 text-primary" aria-hidden /> })),
           ]}
-          className="w-80"
+          className="w-80 max-w-full"
           contentClassName="w-80"
           disabled={disabled || readOnly}
           data-testid="tm-profile-select"

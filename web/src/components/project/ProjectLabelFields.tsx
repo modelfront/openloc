@@ -8,10 +8,11 @@
 // its own row under the fields however many there are.
 //
 // A field exists before it has a value, so "add a label" and "choose its value"
-// stay two steps; one with no value yet is simply not sent. Add label opens a
+// stay two steps; one with no value yet is simply not sent. Add labels opens a
 // dialog listing only labels that have no field yet, so the same label cannot
 // appear twice — which is also what the database enforces.
 
+import { TextLink } from '@/components/ui/text-link'
 import { useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Combobox } from '@/components/ui/combobox'
@@ -34,10 +35,11 @@ interface Props {
   labels: Label[]
   value: LabelPick[]
   onChange: (next: LabelPick[]) => void
+  onManage?: () => void
   disabled?: boolean
 }
 
-export function ProjectLabelFields({ labels, value, onChange, disabled = false }: Props) {
+export function ProjectLabelFields({ labels, value, onChange, onManage, disabled = false }: Props) {
   const [picking, setPicking] = useState(false)
 
   const byId = new Map(labels.map(l => [l.id, l]))
@@ -121,11 +123,14 @@ export function ProjectLabelFields({ labels, value, onChange, disabled = false }
         )
       })}
 
-      {!disabled && available.length > 0 && (
-        <div className="sm:col-span-2" data-testid="project-label-fields">
-          <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} startIcon={<Plus />} data-testid="add-project-label">
-            Add label
-          </Button>
+      {!disabled && (available.length > 0 || onManage) && (
+        <div className="sm:col-span-2 flex items-center gap-3" data-testid="project-label-fields">
+          {available.length > 0 && (
+            <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} startIcon={<Plus />} data-testid="add-project-label">
+              Add labels
+            </Button>
+          )}
+          {onManage && <TextLink tone="muted" className="text-xs" onClick={onManage} data-testid="manage-labels-button">Manage labels</TextLink>}
         </div>
       )}
 

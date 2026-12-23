@@ -172,7 +172,7 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
 
   return (
     <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4">
-      <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">{total > 0 ? `Files (${total})` : 'Files (optional)'}</h3>
+      {total > 0 && <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">Files ({total})</h3>}
       <div
         onDragEnter={e => { if (Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); setDragging(true) } }}
         onDragOver={e => { if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault() }}
@@ -265,6 +265,8 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
 
       <CheckboxField
         checked={analyze}
+        disabled={total === 0}
+        size="plain"
         onChange={onAnalyzeChange}
         label="Run analysis on upload"
         className="mt-3"

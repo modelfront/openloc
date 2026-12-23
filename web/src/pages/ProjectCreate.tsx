@@ -581,31 +581,14 @@ export default function ProjectCreate() {
               />
             </FormField>
           </div>
-          <div className="pt-4 border-t border-gray-200 dark:border-gray-800">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">Labels</h4>
-              {isManager === true && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setLabelsDialogOpen(true)}
-                  data-testid="manage-labels-button"
-                >
-                  Manage labels
-                </Button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            {/* Customer and Domain are built-in labels, so they come
-                  from here like every other one. */}
-              <ProjectLabelFields
-                labels={labels ?? []}
-                value={labelPicks}
-                onChange={handleLabelsChange}
-                disabled={isManager === undefined}
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-gray-200 dark:border-gray-800">
+            <ProjectLabelFields
+              labels={labels ?? []}
+              value={labelPicks}
+              onChange={handleLabelsChange}
+              onManage={isManager ? () => setLabelsDialogOpen(true) : undefined}
+              disabled={isManager === undefined}
+            />
           </div>
             </>
           }

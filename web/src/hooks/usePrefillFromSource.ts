@@ -237,7 +237,18 @@ export function usePrefillFromSource(cb: PrefillCallbacks) {
       if (seq !== reqSeq.current) return
       const project = settings.project
       c.applyLanguages(project.source_language, project.target_languages)
-      c.applySettings(projectSettingsToValues(settings, c.termBases))
+      // The API stores the resulting choices, not the wizard toggles. A
+      // checked upload option without a source is still waiting for a pick.
+      const values = projectSettingsToValues(settings, c.termBases)
+      c.applySettings({
+        ...values,
+        disabledResources: {
+          tm: !values.tmOnUpload && values.tmProfileId == null && !values.tmAssignments.length,
+          mt: !values.mtOnUpload && values.mtRouterId == null,
+          terminology: !values.termAssignments.length,
+          qa: values.qaProfileId == null,
+        },
+      })
       setWorkflowId(project.workflow_id ? String(project.workflow_id) : '')
       setTemplateId(project.template_id ? String(project.template_id) : '')
       c.applyDraft?.(project)

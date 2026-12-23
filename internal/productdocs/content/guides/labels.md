@@ -55,7 +55,7 @@ The bin deletes a whole label, and its values with it, after you confirm. It sta
 
 ## Put a label on a project
 
-- **New project:** **Customer** and **Domain** are always on the form. **Add label** puts another one there.
+- **New project:** **Customer** and **Domain** are always on the form. **Add labels** puts another one there.
 - **Existing project:** the same fields sit at the top of the project page. The change is recorded in the project's **History** tab.
 - **Template:** a template presets labels, and a project started from it begins with them.
 

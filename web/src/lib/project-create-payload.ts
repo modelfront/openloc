@@ -1,6 +1,6 @@
 import type { ProjectCreatePayload } from '../api'
 import type { SettingsValues } from '../components/SettingsEditor'
-import { workflowStepsToPayload } from './workflow-steps'
+import { isPretranslateOnly, workflowStepsToPayload } from './workflow-steps'
 import { PICKABLE_FILTER_FORMATS, type FilterFormat } from './filter-formats'
 
 export interface ProjectCreateForm {
@@ -49,6 +49,9 @@ export function buildProjectCreatePayload(form: ProjectCreateForm, s: SettingsVa
  * or the organization.
  */
 export function buildProjectSetupPayload(workflowId: string, s: SettingsValues, entity: 'project' | 'template' = 'project') {
+  const off = s.disabledResources
+  const noMT = off?.mt && !isPretranslateOnly(s.workflowSteps)
+  const profile = off?.tm ? null : s.tmProfileId
   return {
     workflow_id: workflowId ? Number(workflowId) : undefined,
     settings: {
@@ -57,25 +60,25 @@ export function buildProjectSetupPayload(workflowId: string, s: SettingsValues, 
       near_exact_penalty_pct: s.nearExactPenaltyPct,
       reverse_penalty_pct: s.reversePenaltyPct,
       tm_lookup_order: s.tmLookupOrder,
-      mt_on_upload: s.mtOnUpload,
-      tm_on_upload: s.tmOnUpload,
+      mt_on_upload: !noMT && s.mtOnUpload,
+      tm_on_upload: !off?.tm && s.tmOnUpload,
       auto_complete: s.autoComplete,
-      tm_save_auto_approved: s.tmSaveAutoApproved,
+      tm_save_auto_approved: !off?.tm && s.tmSaveAutoApproved,
       // null follows the organization's bands.
       analysis_bands: s.analysisBands,
       filter_profile_ids: entity === 'template' ? filterProfileIdsPayload(s.filterProfileIds) : undefined,
       linguist_terms: s.linguistTerms,
-      qa_profile_id: s.qaProfileId,
+      qa_profile_id: off?.qa ? null : s.qaProfileId,
       segmentation_profile_id: s.segmentationProfileId ?? undefined,
-      tm_profile_id: s.tmProfileId ?? undefined,
-      mt_router_id: s.mtRouterId,
+      tm_profile_id: profile ?? undefined,
+      mt_router_id: noMT ? null : s.mtRouterId,
     },
     // A project that follows a TM profile takes its TMs from the profile;
     // sending rows as well is refused by the server.
-    tm_assignments: s.tmProfileId != null ? undefined : s.tmAssignments.map(i => ({
+    tm_assignments: profile != null ? undefined : off?.tm ? [] : s.tmAssignments.map(i => ({
       tm_id: i.tmId, mode: i.mode, priority: i.priority, penalty_pct: i.penaltyPct ?? 0,
     })),
-    term_assignments: s.termAssignments.map(i => ({
+    term_assignments: off?.terminology ? [] : s.termAssignments.map(i => ({
       term_base_id: i.resourceId, source_language: i.sourceLang, target_language: i.targetLang,
       mode: i.mode ?? 'read', priority: i.priority ?? 0,
     })),

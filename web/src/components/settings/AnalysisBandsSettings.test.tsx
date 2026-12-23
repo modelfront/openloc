@@ -28,8 +28,11 @@ describe('AnalysisBandsSettings', () => {
   it("follows the organization's bands and names them with their weights, with no list", async () => {
     renderCard(null)
     expect(await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')).toBeInTheDocument()
-    expect(screen.getByTestId('analysis-bands-follow-org')).toBeChecked()
+    expect(screen.getByTestId('analysis-mode-default')).toBeChecked()
     expect(screen.queryByTestId('analysis-bands')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /show default bands/i }))
+    expect(screen.getByTestId('analysis-bands-weight-new')).toBeDisabled()
+    expect(screen.getByTestId('analysis-bands-start-0')).toBeDisabled()
   })
 
   it("a read-only view does not read the organization's settings", () => {
@@ -48,14 +51,13 @@ describe('AnalysisBandsSettings', () => {
   it("leaving the organization's bands starts from them, weights included", async () => {
     const onChange = renderCard(null)
     await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
-    fireEvent.click(screen.getByTestId('analysis-bands-follow-org'))
+    fireEvent.click(screen.getByTestId('analysis-mode-custom'))
     expect(onChange).toHaveBeenCalledWith(orgBands())
   })
 
   it('own bands show every band with an editable weight; a change saves on leaving the field', async () => {
     const onChange = renderCard(own)
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
-    expect(screen.getByTestId('analysis-bands-follow-org')).not.toBeChecked()
+    expect(screen.getByTestId('analysis-mode-default')).not.toBeChecked()
     expect(screen.getAllByTestId('analysis-bands-row')).toHaveLength(2)
     expect(screen.getByTestId('analysis-bands-weight-0')).toHaveValue(25)
     expect(screen.getByTestId('analysis-bands-weight-tm_100')).toHaveValue(20)
@@ -69,7 +71,6 @@ describe('AnalysisBandsSettings', () => {
 
   it('a start typed out of order is saved sorted, keeping its weight, and its row stays where it is', async () => {
     const onChange = renderCard(own)
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
     const start = screen.getByTestId('analysis-bands-start-1')
     fireEvent.change(start, { target: { value: '98' } })
     // A row's end follows its own start while the rows are not yet sorted.
@@ -96,7 +97,6 @@ describe('AnalysisBandsSettings', () => {
       return <AnalysisBandsSettings value={value} onChange={v => { saved(v); setValue(v) }} disabled={false} entity="project" />
     }
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Saving /></QueryClientProvider>)
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
     const start = screen.getByTestId('analysis-bands-start-1')
     fireEvent.change(start, { target: { value: '98' } })
     fireEvent.keyDown(start, { key: 'Enter' })
@@ -115,7 +115,6 @@ describe('AnalysisBandsSettings', () => {
       </QueryClientProvider>
     )
     const { rerender } = render(card(own))
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
     const start = screen.getByTestId('analysis-bands-start-0')
     fireEvent.change(start, { target: { value: '92' } })
     fireEvent.keyDown(start, { key: 'Enter' })
@@ -138,14 +137,12 @@ describe('AnalysisBandsSettings', () => {
       </QueryClientProvider>
     )
     const { rerender } = render(card(own))
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
     rerender(card({ ...own, new: 40 }))
     expect(screen.getByTestId('analysis-bands-weight-new')).toHaveValue(40)
   })
 
   it('a weight that cannot be saved says why and saves nothing', async () => {
     const onChange = renderCard(own)
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
     const weight = screen.getByTestId('analysis-bands-weight-qe')
     fireEvent.change(weight, { target: { value: '150' } })
     fireEvent.blur(weight)
@@ -153,13 +150,12 @@ describe('AnalysisBandsSettings', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
-  it('removing a band saves at once; the last one cannot be removed; ticking the box follows again', async () => {
+  it('removing a band saves at once; the last one cannot be removed; selecting Default follows again', async () => {
     const onChange = renderCard(own)
-    await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')
     fireEvent.click(screen.getByTestId('analysis-bands-remove-0'))
     expect(onChange).toHaveBeenLastCalledWith({ ...own, fuzzy: [{ min: 75, weight_pct: 60 }] })
     expect(screen.getByTestId('analysis-bands-remove-0')).toBeDisabled()
-    fireEvent.click(screen.getByTestId('analysis-bands-follow-org'))
+    fireEvent.click(screen.getByTestId('analysis-mode-default'))
     expect(onChange).toHaveBeenLastCalledWith(null)
   })
 })
