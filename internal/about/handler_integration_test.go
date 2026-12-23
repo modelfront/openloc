@@ -13,6 +13,7 @@ import (
 	"openloc/internal/about"
 	"openloc/internal/appstore"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/portalhost"
 	"openloc/internal/testutil"
 	"openloc/internal/testutil/apptest"
 	"openloc/internal/tracker"
@@ -125,7 +126,7 @@ func TestAbout_TrackerConnection(t *testing.T) {
 		want bool
 		url  string
 	}{
-		{"no tracker named", tracker.NewService(nil, nil, "", "", nil), false, ""},
+		{"no tracker named", tracker.NewService(nil, nil, "", portalhost.Hosts{}, nil), false, ""},
 		{"tracker off", stubTracker{enabled: false}, false, ""},
 		{"tracker on", stubTracker{enabled: true}, true, trackerURL},
 	} {

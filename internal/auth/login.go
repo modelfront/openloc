@@ -46,7 +46,7 @@ func (h *Handler) HandlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Same post-auth path as OAuth: pick up pending invites + domain auto-join.
+	// Same post-auth path as OAuth: pick up pending invites.
 	h.signInMemberships(r.Context(), user.ID, user.Email, "")
 	h.respondPasswordSignIn(w, r, user)
 }
@@ -90,7 +90,7 @@ func (h *Handler) respondLoggedIn(w http.ResponseWriter, r *http.Request, user d
 	}
 
 	if only != nil {
-		token, err := GenerateTokenSince(NewSession(method), user.ID, only.TenantID, only.Role, h.jwtSecret, tokenExpiry)
+		token, err := GenerateTokenSince(NewSession(ctx, method), user.ID, only.TenantID, only.Role, h.jwtSecret, tokenExpiry)
 		if err != nil {
 			httputil.ServerError(w, "generate", "token")
 			return
@@ -114,7 +114,7 @@ func (h *Handler) respondLoggedIn(w http.ResponseWriter, r *http.Request, user d
 		return
 	}
 
-	token, err := GenerateIdentityTokenSince(NewSession(method), user.ID, h.jwtSecret)
+	token, err := GenerateIdentityTokenSince(NewSession(ctx, method), user.ID, h.jwtSecret)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return

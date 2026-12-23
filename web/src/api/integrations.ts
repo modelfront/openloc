@@ -28,6 +28,10 @@ export interface Connection {
   next_sync_at: string | null;
   last_sync_at: string | null;
   last_error: string;
+  /** Made with a pasted secret, or by signing in to the content system. */
+  auth_kind: 'key' | 'sign_in';
+  /** The content system no longer accepts the sign-in: it must be made again. */
+  sign_in_lost: boolean;
   available: boolean;
   created_at: string;
   updated_at: string;
@@ -92,9 +96,37 @@ function pageQuery(cursor: number, limit: number): string {
   return qs.toString();
 }
 
+/** An installed connector, as the connection form needs it. */
+export interface Connector extends Extension {
+  /** A key connection must set the address. */
+  needs_base_url?: boolean;
+  /** Absent when this server offers no sign-in for the connector. */
+  sign_in?: ConnectorSignIn;
+}
+
+export interface ConnectorSignIn {
+  /** Where to sign in, such as production or sandbox. */
+  logins: { label: string; url: string }[];
+  /** The config field only a key connection fills in; "" for none. */
+  key_field: string;
+}
+
+/** A new connection (`login` and `draft`), or a saved one to sign in again. */
+export type SignInStart =
+  | { ext_id: string; login: string; draft: ConnectionInput }
+  | { connection_id: number };
+
+/** Returns the content system's sign-in address for the browser. */
+export const startSignIn = (input: SignInStart) =>
+  request<{ data: { url: string } }>('/integrations/sign-in', { method: 'POST', body: JSON.stringify(input) }).then(r => r.data);
+
+/** Makes the connection from what the content system sent back. */
+export const finishSignIn = (input: { state: string; code: string }) =>
+  request<{ data: Connection }>('/integrations/sign-in/finish', { method: 'POST', body: JSON.stringify(input) }).then(r => r.data);
+
 /** Installed connectors, with the config each connection fills in. */
 export const listConnectors = () =>
-  request<{ data: Extension[] }>('/integrations/connectors').then(r => r.data);
+  request<{ data: Connector[] }>('/integrations/connectors').then(r => r.data);
 
 export const listConnections = () =>
   request<{ data: Connection[] }>(base).then(r => r.data);

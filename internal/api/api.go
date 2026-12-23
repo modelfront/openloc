@@ -67,6 +67,7 @@ import (
 	"openloc/internal/pipeline"
 	"openloc/internal/planlimit"
 	"openloc/internal/portal"
+	"openloc/internal/portalhost"
 	"openloc/internal/productdocs"
 	"openloc/internal/project"
 	"openloc/internal/projectarchive"
@@ -142,12 +143,18 @@ type Deps struct {
 	DeveloperHost string
 	// Old names of DeveloperHost (config.DeveloperHostAliases); each answers 301 to it.
 	DeveloperHostAliases []string
-	DevAutoLogin         bool
-	// Shared OAuth redirect URI (config.OAuthRedirectBaseURL /
-	// config.OAuthRelayDomain). Both empty = this deployment
+	// PortalHost is the Portal's own host (config.PortalHost); empty = the
+	// Portal is on the app's.
+	PortalHost   string
+	DevAutoLogin bool
+	// Shared OAuth redirect URI (config.OAuthRedirectBaseURL,
+	// config.OAuthRelayDomain, config.OAuthRelayLabels). All empty = this deployment
 	// owns its redirect URI and never relays, which is dev and test behaviour.
 	OAuthRedirectBaseURL string
 	OAuthRelayDomain     string
+	OAuthRelayLabels     []string
+	// IntegrationSignInClients are config.IntegrationSignInClients.
+	IntegrationSignInClients map[string]string
 	// OpenAI's domain-verification token (config.OpenAIAppsChallenge).
 	OpenAIAppsChallenge string
 	// Platform operators allowed to approve/reject self-serve org signups.
@@ -365,7 +372,10 @@ func NewRouter(deps Deps) chi.Router {
 	r.Use(middleware.RequestID)
 	r.Use(httputil.ClientIP(deps.TrustedProxyHops))
 	useCoreMiddleware(r)
-	r.Use(corsRules(deps.BaseURL))
+	hosts := portalhost.New(deps.BaseURL, deps.PortalHost)
+	r.Use(hosts.Mark)
+	r.Use(corsRules(hosts))
+	r.Use(auth.PortalHostRoutes)
 
 	r.Use(docSitesOnly(deps.BaseURL, docSites(deps.DocsHost, deps.DeveloperHost, deps.DeveloperHostAliases)))
 
@@ -478,15 +488,18 @@ func NewRouter(deps Deps) chi.Router {
 	if s, ok := deps.Storage.(projectdelete.ObjectStore); ok {
 		authHandler.SetFileStore(s)
 	}
+	authHandler.SetPortalHost(deps.PortalHost)
 	authHandler.SetDemoOrg(deps.DemoOrg)
 	authHandler.SetHosting(deps.HostingRegion, deps.HostingInstances)
 	// On a server we host and share, a new organization asks the Store for its
 	// trial.
 	if deps.AppStore != nil {
 		authHandler.SetTrialSignup(deps.AppStore)
+		authHandler.SetOrgFinder(deps.AppStore)
 		authHandler.SetStoreSync(deps.AppStore)
 	}
 	oauthRelay := auth.NewOAuthRelay(deps.BaseURL, deps.OAuthRedirectBaseURL, deps.OAuthRelayDomain)
+	oauthRelay.Labels = deps.OAuthRelayLabels
 	oauthProviders := auth.NewOAuthProviders(oauthRelay.RedirectBaseURL, deps.GoogleClientID, deps.GoogleClientSecret, deps.MicrosoftClientID, deps.MicrosoftClientSecret)
 	authHandler.SetOAuthProviders(oauthProviders)
 	if err := authHandler.SetSetupEnvFile(deps.SetupEnvFile); err != nil {
@@ -513,6 +526,9 @@ func NewRouter(deps Deps) chi.Router {
 	r.With(authLimiter.Middleware).Post("/api/auth/dev-login", authHandler.HandleDevLogin)
 	r.With(authLimiter.Middleware).Get("/api/auth/google", authHandler.HandleGoogleLogin(oauthProviders.Google, oauthRelay))
 	r.With(authLimiter.Middleware).Get("/api/auth/google/callback", authHandler.HandleGoogleCallback(oauthProviders.Google, oauthRelay))
+	// The address registered with connector vendors' apps for signing in
+	// (cms.SignInCallback): public, since it only forwards the browser.
+	r.With(authLimiter.Middleware).Get(cms.SignInCallbackPath, cms.SignInCallback(oauthRelay))
 	r.With(authLimiter.Middleware).Get("/api/auth/microsoft", authHandler.HandleMicrosoftLogin(oauthProviders.Microsoft, oauthRelay))
 	r.With(authLimiter.Middleware).Get("/api/auth/microsoft/callback", authHandler.HandleMicrosoftCallback(oauthProviders.Microsoft, oauthRelay))
 	// Email+password auth: login, invite-based account creation, and
@@ -530,7 +546,7 @@ func NewRouter(deps Deps) chi.Router {
 	r.With(authLimiter.Middleware).Post("/api/auth/email-change/confirm", authHandler.HandleConfirmEmailChange)
 
 	// One invite service for REST and MCP: it holds the per-user email budget.
-	inviteSvc := invite.NewService(deps.Queries, deps.BaseURL, deps.EmailSender)
+	inviteSvc := invite.NewService(deps.Queries, hosts, deps.EmailSender)
 	joinRequests := joinrequest.NewHandler(joinrequest.NewService(deps.Queries, deps.EmailSender, deps.NotificationService, deps.BaseURL, deps.PlatformAdminEmails))
 	inviteHandler := invite.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), deps.JWTSecret, inviteSvc)
 	// Public invite-token lookup for the accept page (flat 404 on any invalid
@@ -591,7 +607,7 @@ func NewRouter(deps Deps) chi.Router {
 	// Store access (tracker.Service.Access).
 	trackerSvc := deps.Tracker
 	if trackerSvc == nil {
-		trackerSvc = tracker.NewService(deps.Queries, nil, "", deps.BaseURL, nil)
+		trackerSvc = tracker.NewService(deps.Queries, nil, "", hosts, nil)
 	}
 
 	// Identity-scoped routes: authenticated but no org selected yet.
@@ -629,6 +645,13 @@ func NewRouter(deps Deps) chi.Router {
 		// A person whose email domain already has an org asks its owners and
 		// admins to invite them.
 		r.With(authLimiter.Middleware).Post("/api/auth/join-request", joinRequests.HandleRequest)
+		// The portal's sign-in page: any signed-in person joins the portal
+		// of their email domain's org, or asks for access while it is off.
+		r.With(auth.PortalHostOnly, authLimiter.Middleware).Post("/api/auth/portal/join", authHandler.HandleJoinPortal)
+		r.With(auth.PortalHostOnly, authLimiter.Middleware).Post("/api/auth/portal/request", joinRequests.HandlePortalRequest)
+		// Any signed-in person: the region where their email domain has its
+		// organization, when it is not this one.
+		r.With(authLimiter.Middleware).Get("/api/auth/other-region", authHandler.HandleOtherRegion)
 		// On a server we host and share, an owner or admin of the new org
 		// starts its trial (the handler checks the role).
 		r.With(authLimiter.Middleware).Post("/api/auth/start-trial", authHandler.HandleStartSignupTrial)
@@ -977,7 +1000,7 @@ func NewRouter(deps Deps) chi.Router {
 			logging.Error(context.Background(), err, "AI providers disabled", "ai-providers-disabled")
 		} else {
 			aiHandler = ai.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), enc, ai.NewHTTPTester(), catalog).WithKeyLimits(keyLimits).
-				WithEngineKeyAdded(aiSetup.KeyAdded)
+				WithEngineKeyAdded(aiSetup.SourceAdded)
 			if extSvc != nil {
 				aiHandler.WithExtensions(extSvc)
 				// Extensions: listing is manager-level like vendors; installing,
@@ -1250,6 +1273,7 @@ func NewRouter(deps Deps) chi.Router {
 			cmsHandler := cms.NewHandler(cms.New(cms.Deps{
 				Queries: deps.Queries, Pool: deps.DB.(*pgxpool.Pool), Encryptor: extEnc, Extensions: extSvc,
 				Files: fileHandler, Limits: planLimits, Export: pipelineSvc, Queue: cmsQueue, BaseURL: deps.BaseURL,
+				SignInClients: deps.IntegrationSignInClients, Relay: oauthRelay,
 			}))
 			r.Route("/api/integrations", func(r chi.Router) {
 				r.Use(auth.RequireManager())
@@ -1262,6 +1286,8 @@ func NewRouter(deps Deps) chi.Router {
 				r.With(auth.RequireRole("owner", "admin")).Post("/connections", cmsHandler.HandleCreate)
 				r.With(auth.RequireRole("owner", "admin")).Patch("/connections/{connectionID}", cmsHandler.HandleUpdate)
 				r.With(auth.RequireRole("owner", "admin")).Delete("/connections/{connectionID}", cmsHandler.HandleDelete)
+				r.With(auth.RequireRole("owner", "admin")).Post("/sign-in", cmsHandler.HandleSignInStart)
+				r.With(auth.RequireRole("owner", "admin")).Post("/sign-in/finish", cmsHandler.HandleSignInFinish)
 			})
 		}
 
@@ -1448,7 +1474,7 @@ func NewRouter(deps Deps) chi.Router {
 			r.With(auth.RequireRole("owner", "admin")).Delete("/{promptID}", aiPromptHandler.HandleDelete)
 		})
 
-		aiEngineHandler := aiengine.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), catalog)
+		aiEngineHandler := aiengine.NewHandler(deps.Queries, deps.DB.(*pgxpool.Pool), catalog).WithCredit(deps.TrialCredit)
 		r.Route("/api/ai/engines", func(r chi.Router) {
 			r.Use(auth.RequireManager())
 			r.Get("/", aiEngineHandler.HandleList)
@@ -2169,7 +2195,7 @@ func NewRouter(deps Deps) chi.Router {
 
 		// The trial AI credit: every member reads it (the chat and the
 		// Assistant's page), an owner or admin turns it on or off.
-		trialCreditHandler := trialcredit.NewHandler(deps.TrialCredit)
+		trialCreditHandler := trialcredit.NewHandler(deps.TrialCredit).WithTranslationOn(aiSetup.SourceAdded)
 		r.Get("/api/trial-ai-credit", trialCreditHandler.HandleGet)
 		r.With(auth.RequireRole("owner", "admin")).Put("/api/trial-ai-credit", trialCreditHandler.HandleSet)
 
@@ -2223,8 +2249,8 @@ func NewRouter(deps Deps) chi.Router {
 // --- Org settings handlers ---
 
 type orgSettingsResponse struct {
-	// OpenRegistration lets everyone who signs in with an address on Domain
-	// join, as a customer.
+	// OpenRegistration lets everyone with an address on Domain join on the
+	// portal's sign-in page, as a customer.
 	OpenRegistration bool    `json:"open_registration"`
 	Domain           *string `json:"domain"`
 	// DomainPortalHuman is what those who joined through the domain may use in

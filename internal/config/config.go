@@ -49,6 +49,7 @@ type Config struct {
 	DocsHost             string   // DOCS_HOST, e.g. docs.openloc.com — the public help's one address, at its root; empty = help stays at /docs
 	DeveloperHost        string   // DEVELOPER_HOST, e.g. developers.example.com — the public API docs' one address, at its root; empty = they stay at /api-docs
 	DeveloperHostAliases []string // DEVELOPER_HOST_ALIASES, comma-separated old names of DEVELOPER_HOST (e.g. developer.example.com); each answers 301 to the same path there
+	PortalHost           string   // PORTAL_HOST, e.g. portal.example.com — the translation Portal's own host, with its own sign-in; empty = the Portal is on BASE_URL's host
 	DevAutoLogin         bool     // DEV_AUTO_LOGIN=true enables /api/auth/dev-login
 
 	// Shared OAuth redirect URI. Providers accept only
@@ -65,8 +66,11 @@ type Config struct {
 	//   OAuthRelayDomain — OAUTH_RELAY_DOMAIN. Parent domain this deployment may
 	//                 forward callbacks to; only `<label>.<domain>` is accepted.
 	//                 Empty refuses every forward, so dev and tests never relay.
+	//   OAuthRelayLabels — OAUTH_RELAY_LABELS, comma-separated. When set, the
+	//                 only labels under that domain it forwards to.
 	OAuthRedirectBaseURL string
 	OAuthRelayDomain     string
+	OAuthRelayLabels     []string
 	// OpenAIAppsChallenge — OPENAI_APPS_CHALLENGE. The domain-verification
 	// token OpenAI issues for a ChatGPT plugin submission, served at
 	// /.well-known/openai-apps-challenge. Empty serves 404.
@@ -147,6 +151,12 @@ type Config struct {
 	// "off" stops the daily install of the Store's current versions of
 	// pre-installed integrations; they then change only with a new image.
 	ExtensionUpdates string
+
+	// IntegrationSignInClients — INTEGRATION_SIGN_IN_CLIENTS, the client ids of
+	// the operator's own vendor apps that integrations with a sign_in block
+	// use, as "<integration id>=<client id>" pairs split by commas, such as
+	// "salesforce=3MVG9…". An integration without one offers no sign-in.
+	IntegrationSignInClients map[string]string
 
 	// ExtensionSandboxesPerOrg — EXTENSION_SANDBOXES_PER_ORG, how many
 	// reused sandboxes one organization may have for one integration
@@ -250,9 +260,12 @@ type Config struct {
 	// WorkerLongConcurrency is how many pipeline and QE+APE tasks it runs at
 	// once, on their own queue, so long tasks never take the short ones' slots;
 	// WorkerConnectorConcurrency is how many content connector deliveries it
-	// runs at once, on a third queue.
+	// runs at once, on a third queue. WorkerLongTenantLimit is the most
+	// pipeline and QE+APE tasks of one tenant a worker process runs at once,
+	// also when no other tenant has any; 0 is no limit.
 	WorkerConcurrency          int
 	WorkerLongConcurrency      int
+	WorkerLongTenantLimit      int
 	WorkerConnectorConcurrency int
 
 	// Persisted LLM call log (NDJSON batches in the bucket, one folder per org).
@@ -332,9 +345,11 @@ func Load() Config {
 		DocsHost:              strings.ToLower(envOr("DOCS_HOST", "")),
 		DeveloperHost:         strings.ToLower(envOr("DEVELOPER_HOST", "")),
 		DeveloperHostAliases:  parseCSVLower("DEVELOPER_HOST_ALIASES"),
+		PortalHost:            strings.ToLower(strings.TrimSpace(envOr("PORTAL_HOST", ""))),
 		DevAutoLogin:          envOr("DEV_AUTO_LOGIN", "") == "true",
 		OAuthRedirectBaseURL:  envOr("OAUTH_REDIRECT_BASE_URL", ""),
 		OAuthRelayDomain:      envOr("OAUTH_RELAY_DOMAIN", ""),
+		OAuthRelayLabels:      parseCSVLower("OAUTH_RELAY_LABELS"),
 		OpenAIAppsChallenge:   envOr("OPENAI_APPS_CHALLENGE", ""),
 
 		PlatformAdminEmails: parseCSVLower("PLATFORM_ADMIN_EMAILS"),
@@ -363,6 +378,7 @@ func Load() Config {
 		ExtensionDevMode:         envOr("EXTENSION_DEV_MODE", "off"),
 		ExtensionPreinstalledDir: envOr("EXTENSION_PREINSTALLED_DIR", DefaultExtensionPreinstalledDir),
 		ExtensionUpdates:         envOr("EXTENSION_UPDATES", "on"),
+		IntegrationSignInClients: signInClients(),
 		AppStoreURL:              strings.TrimRight(envOr("APP_STORE_URL", DefaultAppStoreURL), "/"),
 		AppStoreInstanceID:       os.Getenv("APP_STORE_INSTANCE_ID"),
 		AppStoreInstanceSecret:   os.Getenv("APP_STORE_INSTANCE_SECRET"),
@@ -389,6 +405,7 @@ func Load() Config {
 
 		WorkerConcurrency:          parseIntOr("WORKER_CONCURRENCY", 4),
 		WorkerLongConcurrency:      parseIntOr("WORKER_LONG_CONCURRENCY", 4),
+		WorkerLongTenantLimit:      parseIntOr("WORKER_LONG_TENANT_LIMIT", 0),
 		WorkerConnectorConcurrency: parseIntOr("WORKER_CONNECTOR_CONCURRENCY", 2),
 
 		LLMDebugPersist:      parseBoolOr("LLM_DEBUG_PERSIST", envOr("DEV_AUTO_LOGIN", "") == "true"),
@@ -453,6 +470,9 @@ func (c Config) Validate() error {
 	if c.DatabaseMaxConns < 1 || c.DatabaseMaxConns > math.MaxInt32 {
 		return errors.New("DATABASE_MAX_CONNS must be 1 or more")
 	}
+	if c.WorkerLongTenantLimit < 0 {
+		return errors.New("WORKER_LONG_TENANT_LIMIT must be 0 or more")
+	}
 	if c.TrustedProxyHops < 0 {
 		return errors.New("TRUSTED_PROXY_HOPS must be 0 or more")
 	}
@@ -461,6 +481,9 @@ func (c Config) Validate() error {
 	}
 	if c.ExtensionUpdates != "on" && c.ExtensionUpdates != "off" {
 		return errors.New(`EXTENSION_UPDATES must be "on" or "off"`)
+	}
+	if _, err := ParseSignInClients(os.Getenv("INTEGRATION_SIGN_IN_CLIENTS")); err != nil {
+		return fmt.Errorf("INTEGRATION_SIGN_IN_CLIENTS: %w", err)
 	}
 	if c.ExtensionDevMode != "on" && c.ExtensionDevMode != "off" {
 		return errors.New(`EXTENSION_DEV_MODE must be "on" or "off"`)
@@ -480,6 +503,9 @@ func (c Config) Validate() error {
 		return errors.New("TRACKER_URL must be an https:// origin")
 	}
 	if err := c.ValidateDocHosts(); err != nil {
+		return err
+	}
+	if err := c.ValidatePortalHost(); err != nil {
 		return err
 	}
 	if c.HostURL != "" && !httpURL(c.HostURL) {
@@ -502,6 +528,26 @@ func (c Config) Validate() error {
 func (c Config) ValidateDocHosts() error {
 	if c.DeveloperHost != "" && slices.Contains(c.DeveloperHostAliases, c.DeveloperHost) {
 		return errors.New("DEVELOPER_HOST_ALIASES must not name DEVELOPER_HOST: an alias redirects to it")
+	}
+	return nil
+}
+
+// ValidatePortalHost checks PORTAL_HOST: a host name alone, and not one that
+// already serves something else.
+func (c Config) ValidatePortalHost() error {
+	if c.PortalHost == "" {
+		return nil
+	}
+	if u, err := url.Parse("https://" + c.PortalHost); err != nil || u.Hostname() != c.PortalHost {
+		return errors.New("PORTAL_HOST must be a host name alone, such as portal.example.com: no https://, port or path")
+	}
+	base, err := url.Parse(c.BaseURL)
+	if err != nil || base.Host == "" {
+		return errors.New("PORTAL_HOST needs BASE_URL to be an http:// or https:// URL")
+	}
+	if c.PortalHost == strings.ToLower(base.Hostname()) || c.PortalHost == c.DocsHost || c.PortalHost == c.DeveloperHost ||
+		slices.Contains(c.DeveloperHostAliases, c.PortalHost) {
+		return errors.New("PORTAL_HOST must be a host of its own: not BASE_URL's and not a documentation host")
 	}
 	return nil
 }
@@ -596,4 +642,36 @@ func localOrigin(raw string) bool {
 	}
 	h := u.Hostname()
 	return h == "localhost" || h == "127.0.0.1"
+}
+
+// signInClients is INTEGRATION_SIGN_IN_CLIENTS for Load; a bad value is
+// none here, and Validate refuses it.
+func signInClients() map[string]string {
+	m, err := ParseSignInClients(os.Getenv("INTEGRATION_SIGN_IN_CLIENTS"))
+	if err != nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// ParseSignInClients reads INTEGRATION_SIGN_IN_CLIENTS: "<id>=<client id>"
+// pairs split by commas. Empty is none.
+func ParseSignInClients(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, pair := range strings.Split(raw, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		id, clientID, ok := strings.Cut(pair, "=")
+		id, clientID = strings.TrimSpace(id), strings.TrimSpace(clientID)
+		if !ok || id == "" || clientID == "" {
+			return nil, fmt.Errorf("%q must be <integration id>=<client id>", pair)
+		}
+		if _, dup := out[id]; dup {
+			return nil, fmt.Errorf("%s is named twice", id)
+		}
+		out[id] = clientID
+	}
+	return out, nil
 }

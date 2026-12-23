@@ -4,6 +4,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { UserPlus } from 'lucide-react'
 import { NameCell, PagedTable } from '@/components/list'
 import { RowAction, RowDeleteAction } from '@/components/list/RowAction'
+import { PlatformChip } from '@/components/ui/chip-presets'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { dismissJoinRequest, listJoinRequests, type JoinRequest } from '@/api'
 import { useMutationWithToast } from '@/hooks/use-mutation-with-toast'
@@ -11,6 +12,7 @@ import { usePagedQuery } from '@/hooks/usePagedQuery'
 import { queryKeys } from '@/lib/query-keys'
 import { formatDate } from '@/lib/datetime-format'
 import { usePeopleKeys } from './people-keys'
+import { CustomerInviteDialog } from './CustomerInviteDialog'
 import { TeamInviteDialog } from './TeamInviteDialog'
 
 /** How many join requests are open, for the Show filter's count. Owner/admin. */
@@ -30,17 +32,16 @@ function Actions({ req }: { req: JoinRequest }) {
     errorMessage: 'Failed to dismiss the request',
     invalidateKeys: [queryKeys.invites.joinRequests],
   })
+  const invite = (open: () => void) => (
+    <RowAction label={`Invite ${req.email}`} onClick={open} testId={`join-request-invite-${req.id}`}>
+      <UserPlus />
+    </RowAction>
+  )
   return (
     <div className="flex items-center justify-end gap-2">
-      <TeamInviteDialog
-        vendor={false}
-        email={req.email}
-        trigger={open => (
-          <RowAction label={`Invite ${req.email}`} onClick={open} testId={`join-request-invite-${req.id}`}>
-            <UserPlus />
-          </RowAction>
-        )}
-      />
+      {req.kind === 'portal'
+        ? <CustomerInviteDialog email={req.email} trigger={invite} />
+        : <TeamInviteDialog vendor={false} email={req.email} trigger={invite} />}
       <RowDeleteAction
         label={`Dismiss the request from ${req.email}`}
         tooltip="Dismiss"
@@ -52,11 +53,11 @@ function Actions({ req }: { req: JoinRequest }) {
   )
 }
 
-/** The person's name, else their address, and under it the address (when a name is shown) and the day they asked. */
+/** The person's name, else their address, and under it the address (when a name is shown) and the day they asked. The Portal chip marks who asked for the portal, not the team. */
 function PersonCell({ req }: { req: JoinRequest }) {
   const named = !!req.name && req.name !== req.email
   const asked = `Asked ${formatDate(req.requested_at)}`
-  return <NameCell name={named ? req.name : req.email} sub={named ? `${req.email} · ${asked}` : asked} />
+  return <NameCell name={named ? req.name : req.email} sub={named ? `${req.email} · ${asked}` : asked} chip={req.kind === 'portal' && <PlatformChip platform="portal" />} />
 }
 
 // Two columns, so the actions stay in view on a phone, where a table keeps
@@ -78,7 +79,7 @@ const COLUMNS: ColumnDef<JoinRequest>[] = [
 /**
  * The people of the org's email domain who asked to join, newest first, in
  * numbered pages, in place of the Team list's people. Invite opens the Add
- * member popup with their address; once invited, a request leaves the list.
+ * member popup with their address, or Invite customer for a Portal request; once invited, a request leaves the list.
  * Dismiss takes it off without telling them. The list's search (`q`) narrows
  * it on the server. Owner/admin.
  */

@@ -3,6 +3,7 @@ package httputil
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/CAFxX/httpcompression"
 	"github.com/CAFxX/httpcompression/contrib/klauspost/gzip"
@@ -41,7 +42,35 @@ func Compress() func(http.Handler) http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	return mw
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(conn http.ResponseWriter, r *http.Request) {
+			mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(&compressedWriter{ResponseWriter: w, conn: http.NewResponseController(conn)}, r)
+			})).ServeHTTP(conn, r)
+		})
+	}
+}
+
+// compressedWriter is the writer the compressor hands on, with the read deadline
+// of the connection under it. The compressor's own writer hides the one it
+// wraps, so without this http.ResponseController cannot set it. It takes no
+// write deadline either, so the send limit of project downloads does not apply
+// to a client that accepts compressed answers.
+type compressedWriter struct {
+	http.ResponseWriter
+	conn *http.ResponseController
+}
+
+func (w *compressedWriter) SetReadDeadline(t time.Time) error { return w.conn.SetReadDeadline(t) }
+
+// Unwrap gives http.ResponseController the rest of what the writer under it can
+// do.
+func (w *compressedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *compressedWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 func newCompress() (func(http.Handler) http.Handler, error) {

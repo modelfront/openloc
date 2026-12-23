@@ -1,13 +1,12 @@
 package api
 
 import (
-	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
 	"openloc/internal/docseo"
+	"openloc/internal/httputil"
 	"openloc/internal/productdocs"
 	"openloc/internal/publicapi"
 )
@@ -48,7 +47,7 @@ func docSitesOnly(baseURL string, sites []docSite) func(http.Handler) http.Handl
 	}
 	var active []live
 	for _, s := range sites {
-		if origin := HostOrigin(baseURL, s.host); origin != "" {
+		if origin := httputil.HostOrigin(baseURL, s.host); origin != "" {
 			active = append(active, live{s, origin})
 		}
 	}
@@ -57,7 +56,7 @@ func docSitesOnly(baseURL string, sites []docSite) func(http.Handler) http.Handl
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host := RequestHost(r)
+			host := httputil.RequestHost(r)
 			for _, s := range active {
 				if slices.Contains(s.aliases, host) {
 					movedTo(w, r, s.origin+r.URL.Path)
@@ -91,23 +90,6 @@ func movedTo(w http.ResponseWriter, r *http.Request, target string) {
 	http.Redirect(w, r, target, http.StatusMovedPermanently)
 }
 
-// HostOrigin is BASE_URL's scheme and port on host. Empty when there is no
-// host or BASE_URL does not parse.
-func HostOrigin(baseURL, host string) string {
-	if host == "" {
-		return ""
-	}
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	h := strings.ToLower(host)
-	if port := u.Port(); port != "" {
-		h = net.JoinHostPort(h, port)
-	}
-	return u.Scheme + "://" + h
-}
-
 // underPrefix maps a page path under prefix to its path at the site's root.
 func underPrefix(p, prefix string) (string, bool) {
 	if p == prefix {
@@ -137,18 +119,9 @@ func servedOnSite(p string, api []string) bool {
 	return true
 }
 
-// RequestHost is the request's host without the port, lowercased.
-func RequestHost(r *http.Request) string {
-	h := r.Host
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		h = host
-	}
-	return strings.ToLower(h)
-}
-
 // onHost reports whether the request came in on host (empty never matches).
 func onHost(r *http.Request, host string) bool {
-	return host != "" && RequestHost(r) == strings.ToLower(host)
+	return host != "" && httputil.RequestHost(r) == strings.ToLower(host)
 }
 
 // DocPages renders the documentation sites' pages for readers that run no
@@ -162,7 +135,7 @@ func DocPages(baseURL, docsHost, developerHost string, docs, apiDocs *productdoc
 			return
 		}
 		out = append(out, &docseo.Site{
-			Host: s.host, Origin: HostOrigin(baseURL, s.host), Prefix: s.prefix, API: s.api[0],
+			Host: s.host, Origin: httputil.HostOrigin(baseURL, s.host), Prefix: s.prefix, API: s.api[0],
 			Label: label, Home: home, Docs: idx, Spec: spec,
 		})
 	}

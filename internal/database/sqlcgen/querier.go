@@ -225,6 +225,7 @@ type Querier interface {
 	// Records that a code for @step was accepted. No row when a code for this
 	// step or a later one was accepted already, so a code works only once.
 	ClaimTOTPStep(ctx context.Context, arg ClaimTOTPStepParams) (int64, error)
+	ClearAISetupOwed(ctx context.Context, tenantID int64) error
 	// The connection's endpoint changed, so what its keys' last calls said no
 	// longer holds.
 	ClearConnectionTokensRejected(ctx context.Context, arg ClearConnectionTokensRejectedParams) error
@@ -294,6 +295,9 @@ type Querier interface {
 	// Internal: an initial task of a view has no assignee of its own; the
 	// created tasks have.
 	ClearViewMemberAssignees(ctx context.Context, taskIds []int64) error
+	// A customer who asked for the team was moved to it: the request is answered.
+	// Joining as a new member closes one in the memberships trigger.
+	CloseJoinRequest(ctx context.Context, arg CloseJoinRequestParams) error
 	// The send has stored its files.
 	ClosePortalSend(ctx context.Context, arg ClosePortalSendParams) error
 	// Internal: the sweep closes the sends of every tenant whose process died
@@ -619,6 +623,7 @@ type Querier interface {
 	CreateCMSConnection(ctx context.Context, arg CreateCMSConnectionParams) (CmsConnection, error)
 	CreateCMSFile(ctx context.Context, arg CreateCMSFileParams) error
 	CreateCMSRun(ctx context.Context, arg CreateCMSRunParams) (CmsRun, error)
+	CreateCMSSignInState(ctx context.Context, arg CreateCMSSignInStateParams) error
 	// Chat. Every query is tenant-scoped: conversations carry tenant_id
 	// directly; messages join through their conversation.
 	CreateChatConversation(ctx context.Context, arg CreateChatConversationParams) (ChatConversation, error)
@@ -677,7 +682,7 @@ type Querier interface {
 	CreateMTRouter(ctx context.Context, arg CreateMTRouterParams) (MtRouter, error)
 	CreateMTRouterRule(ctx context.Context, arg CreateMTRouterRuleParams) (MtRouterRule, error)
 	// Idempotent materialize of a (user, tenant, role) membership. Safe to call on
-	// every login for invite/domain auto-join paths — ON CONFLICT keeps the
+	// every login for pending invites, and to join the portal — ON CONFLICT keeps the
 	// existing role rather than overwriting it.
 	CreateMembership(ctx context.Context, arg CreateMembershipParams) error
 	// CreateMembership for a person who joins by an invitation ('invite') or
@@ -708,7 +713,7 @@ type Querier interface {
 	// once and never stored.
 	CreatePasswordResetToken(ctx context.Context, arg CreatePasswordResetTokenParams) (PasswordResetToken, error)
 	// Self-serve org signup: create a tenant awaiting operator approval,
-	// with its domain bound up-front (drives domain auto-join once approved).
+	// with its domain bound up-front (people on it join its portal once approved).
 	// A taken slug returns no row instead of an error, so the caller's
 	// transaction stays usable for the next slug candidate.
 	CreatePendingTenant(ctx context.Context, arg CreatePendingTenantParams) (Tenant, error)
@@ -779,7 +784,7 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	// A vendor organization, created when its admin accepts the client's
 	// vendor-org invite. The client is already approved, so the vendor org is
-	// too. No domain: domain sign-up and auto-join never reach a vendor org.
+	// too. No domain: domain sign-up and joining the portal never reach a vendor org.
 	// A taken slug returns no row, as in CreatePendingTenant.
 	CreateVendorTenant(ctx context.Context, arg CreateVendorTenantParams) (Tenant, error)
 	CreateVendorToken(ctx context.Context, arg CreateVendorTokenParams) (AiVendorToken, error)
@@ -843,6 +848,7 @@ type Querier interface {
 	DeleteAnalysis(ctx context.Context, arg DeleteAnalysisParams) (int64, error)
 	// Internal: disconnecting drops the credentials (a credential row, so a hard delete).
 	DeleteAppStoreConnection(ctx context.Context) error
+	// The history needs the row, nothing needs its secrets.
 	DeleteCMSConnection(ctx context.Context, arg DeleteCMSConnectionParams) (int64, error)
 	DeleteChatConversation(ctx context.Context, arg DeleteChatConversationParams) (int64, error)
 	// Internal: platform sweep across tenants. Called after the blobs are gone.
@@ -854,6 +860,8 @@ type Querier interface {
 	// A new request, or the change itself, ends every earlier link: one live
 	// link per user at most.
 	DeleteEmailChangeTokensForUser(ctx context.Context, userID int64) error
+	// Internal: sign-ins nobody finished.
+	DeleteExpiredCMSSignInStates(ctx context.Context) (int64, error)
 	// Assistant upload purge. A platform sweep, so these are
 	// not tenant-scoped; the chat_uploads delete trigger queues each blob key.
 	// Internal: platform sweep across tenants. Deletes one batch of expired rows.
@@ -1179,6 +1187,9 @@ type Querier interface {
 	FailAttachBatchFile(ctx context.Context, arg FailAttachBatchFileParams) error
 	FailCMSDeliveries(ctx context.Context, arg FailCMSDeliveriesParams) error
 	FailOpenAttachBatchFiles(ctx context.Context, arg FailOpenAttachBatchFilesParams) error
+	// An import that ended without a start. A row that says something else
+	// already keeps it.
+	FailPendingTMImport(ctx context.Context, arg FailPendingTMImportParams) (int64, error)
 	// Internal: the sweep, across tenants. A run still running after
 	// @stale_minutes was cut off (a timeout, a restart) before it could record
 	// its end.
@@ -1188,8 +1199,9 @@ type Querier interface {
 	// a manager to cancel.
 	FailStaleCreatingViews(ctx context.Context, arg FailStaleCreatingViewsParams) ([]FailStaleCreatingViewsRow, error)
 	// Internal: the scheduled sweep, across tenants. An import updates its row
-	// after every batch, so one idle since stale_before lost its process (a
-	// restart or a crash) and is marked failed.
+	// after every batch, and every few minutes while it waits to start, so one
+	// idle since stale_before lost its process (a restart or a crash) and is
+	// marked failed.
 	FailStaleTMImports(ctx context.Context, arg FailStaleTMImportsParams) (int64, error)
 	// Run after LockFileTenant: a publish that waited on the lock sees the jobs
 	// the publish before it committed. Tenant-scoped through the file's project.
@@ -1522,7 +1534,7 @@ type Querier interface {
 	GetJobsApproachingDeadline(ctx context.Context, tenantID *int64) ([]GetJobsApproachingDeadlineRow, error)
 	// Internal: the person's own request to join the organization of a domain,
 	// dismissed or not: the person is never told of a dismiss.
-	GetJoinRequestForUser(ctx context.Context, arg GetJoinRequestForUserParams) (pgtype.Timestamptz, error)
+	GetJoinRequestForUser(ctx context.Context, arg GetJoinRequestForUserParams) (GetJoinRequestForUserRow, error)
 	// Internal: the join that made translation @translation_id, with what it
 	// saved for its undo, when that join is still the row's last change: its
 	// history entry is the newest, the row has not changed since, the job's step
@@ -1797,7 +1809,9 @@ type Querier interface {
 	// vendor the oldest key, which the chat uses, a working one first), whether the organization added an
 	// integration (a content connection, an extension of its own, or an engine
 	// key that is not a language model's, which belongs to Set up AI), has a
-	// project that is not a draft or invited anybody, whether the person has a
+	// project that is not a draft or invited anybody, whether its first project is
+	// done (project_done: the assistant or an AI tool made one, one is older than the
+	// assistant's first key and its credit's last turn-on, or project_done_at), whether the person has a
 	// live MCP connection (the rows ListOAuthConnections lists), and the
 	// remembered clicks. mcp_done_at is the person's skip of Connect MCP.
 	GetStartedFacts(ctx context.Context, arg GetStartedFactsParams) (GetStartedFactsRow, error)
@@ -1928,10 +1942,6 @@ type Querier interface {
 	// signup: a second person from an already-claimed domain must be invited /
 	// wait for approval rather than create a duplicate org.
 	GetTenantByDomain(ctx context.Context, domain *string) (Tenant, error)
-	// Domain auto-join. Only APPROVED orgs absorb same-domain colleagues:
-	// a pending/rejected signup must not silently pull in the rest of the domain
-	// before an operator has approved it.
-	GetTenantByDomainOpenReg(ctx context.Context, domain *string) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	// Whether the org counts a standalone number as one word.
 	GetTenantCountNumbersAsWords(ctx context.Context, id int64) (bool, error)
@@ -2087,6 +2097,16 @@ type Querier interface {
 	HasTMIndexOutboxPending(ctx context.Context, arg HasTMIndexOutboxPendingParams) (bool, error)
 	// Internal: whether any row waits for a refresh.
 	HasTMIndexOutboxWritten(ctx context.Context) (bool, error)
+	// A run held back by its tenant's worker limit is alive: its job's row stays
+	// fresh, since a row untouched for 30 minutes reads as a dead pod's
+	// (ClaimJobPipeline, RequestJobStop, whose running-state predicate this is).
+	// An in_progress row is a run its pod gave back to the queue when it stopped.
+	// Only a live task gets here, so a dead run's row still goes stale. The task
+	// comes back every half minute, so only a row 10 minutes old is written.
+	//
+	// Returns whether a stop was requested; no row means the tenant has no such
+	// job.
+	HoldBackJobRun(ctx context.Context, arg HoldBackJobRunParams) (bool, error)
 	// Keeps uploads a background batch still has to read for at least 6 more
 	// hours; an upload already expired stays expired.
 	HoldChatUploads(ctx context.Context, arg HoldChatUploadsParams) error
@@ -2451,6 +2471,9 @@ type Querier interface {
 	// The built-ins, newest first.
 	ListBuiltinSegmentationProfiles(ctx context.Context) ([]SegmentationProfileCatalog, error)
 	ListCMSConnections(ctx context.Context, tenantID int64) ([]CmsConnection, error)
+	// Internal: every live signed-in connection not renewed since @before, across
+	// organizations, for the daily keep-alive.
+	ListCMSConnectionsToKeepAlive(ctx context.Context, arg ListCMSConnectionsToKeepAliveParams) ([]ListCMSConnectionsToKeepAliveRow, error)
 	// last_content_hash is the hash of the item's last file while that file's
 	// project is live: a deleted project's content counts as not taken in.
 	ListCMSItemVersions(ctx context.Context, arg ListCMSItemVersionsParams) ([]ListCMSItemVersionsRow, error)
@@ -3035,8 +3058,8 @@ type Querier interface {
 	ListOpenJobTasksForProfile(ctx context.Context, settingsProfileID int64) ([]ListOpenJobTasksForProfileRow, error)
 	// One page of an organization's open requests, newest first: not dismissed,
 	// from people who have no pending invite (a member's request is gone: joining
-	// deletes it). q matches the email or the name as plain text. total counts
-	// every match.
+	// deletes it, but a customer may ask for the team). q matches the email or the
+	// name as plain text. total counts every match.
 	ListOpenJoinRequestsPage(ctx context.Context, arg ListOpenJoinRequestsPageParams) ([]ListOpenJoinRequestsPageRow, error)
 	// Internal: the people who hold an open part of the task, each once.
 	ListOpenPartHolders(ctx context.Context, taskID int64) ([]int64, error)
@@ -3272,8 +3295,9 @@ type Querier interface {
 	// Internal: the organizations a Store report lists (ListReportOrganizations).
 	ListReportOrganizationIDs(ctx context.Context) ([]int64, error)
 	// Internal: the Store report — every approved customer organization with
-	// its numbers, the most users first: the number of email domains, never the
-	// domains. test_of: the organization a test organization belongs to.
+	// its numbers, the most users first: the number of its users' email domains,
+	// never those domains. domain: the email domain that belongs to it, which
+	// only a shared server sends. test_of: the organization a test organization belongs to.
 	// papers: its tick on the hosted papers, NULL when none.
 	// ai_credit_*: its trial AI credit, each budget's spend and switch. Test
 	// organizations come after the others, so a cut report leaves them out
@@ -3565,6 +3589,8 @@ type Querier interface {
 	// A vendor org has no owner and lists with its client's name. A test
 	// organization goes with its organization.
 	ListTenantsForPlatform(ctx context.Context) ([]ListTenantsForPlatformRow, error)
+	// Internal: the organizations whose setup is still to be made.
+	ListTenantsOwedAISetup(ctx context.Context) ([]int64, error)
 	// Internal: the organizations with engines on the trial AI credit and a key
 	// that can take them over (ready, in ListTranslationKeys); with tenant_id,
 	// only that one.
@@ -3894,6 +3920,9 @@ type Querier interface {
 	// this lock approved. With @skip_held, a row a user other than @actor_id holds
 	// is left alone too.
 	LockApproveTranslations(ctx context.Context, arg LockApproveTranslationsParams) ([]LockApproveTranslationsRow, error)
+	// Holds the connection's row while its refresh token is renewed, so two
+	// renewals at once cannot each use and lose a rotated token.
+	LockCMSConnectionToken(ctx context.Context, arg LockCMSConnectionTokenParams) (LockCMSConnectionTokenRow, error)
 	// The shared demo organization (tenants.kind = 'demo').
 	// There is at most one (unique index tenants_one_demo), so these queries find
 	// it by kind rather than by id.
@@ -4125,10 +4154,13 @@ type Querier interface {
 	// No neighbour hashes: a reversed match is never in context. Tenant-scoped
 	// through the TM.
 	LookupTMBatchReversed(ctx context.Context, arg LookupTMBatchReversedParams) ([]LookupTMBatchReversedRow, error)
+	// The organization's setup is still to be made; Sweep makes it.
+	MarkAISetupOwed(ctx context.Context, tenantID int64) error
 	MarkAllNotificationsRead(ctx context.Context, arg MarkAllNotificationsReadParams) error
 	// Runs inside the transaction that creates the file, so a file row and its
 	// 'added' mark commit together or not at all.
 	MarkAttachBatchFileAdded(ctx context.Context, arg MarkAttachBatchFileAddedParams) (int64, error)
+	MarkCMSConnectionSignInLost(ctx context.Context, arg MarkCMSConnectionSignInLostParams) error
 	MarkCMSDeliveriesDelivered(ctx context.Context, arg MarkCMSDeliveriesDeliveredParams) error
 	// Sync all files again: every item of the connection counts as changed for
 	// the syncs that follow, until each is taken in again.
@@ -4139,6 +4171,8 @@ type Querier interface {
 	MarkDisabledTenantDeleting(ctx context.Context, id int64) (int64, error)
 	// Internal: the sha256 guard skips a row whose zip was replaced meanwhile.
 	MarkExtensionStoreSigned(ctx context.Context, arg MarkExtensionStoreSignedParams) error
+	// The organization's project step is done with any live project from now on.
+	MarkGetStartedProjectDone(ctx context.Context, tenantID int64) error
 	// Internal: the warning email went out; its days start now. Only while the
 	// claim holds: a use of the org (or an enable) while the email was on its way
 	// withdrew it, and their new days count without a warning.
@@ -4728,6 +4762,7 @@ type Querier interface {
 	SampleTMEntryIDs(ctx context.Context, arg SampleTMEntryIDsParams) ([]int64, error)
 	// Internal: connecting replaces any earlier connection.
 	SaveAppStoreConnection(ctx context.Context, arg SaveAppStoreConnectionParams) error
+	SaveCMSConnectionToken(ctx context.Context, arg SaveCMSConnectionTokenParams) error
 	// Internal: the Store catalog is server-wide, so it renames every
 	// organization's integration from the Store, and no other: one uploaded by
 	// hand keeps the name its organization gave it. An empty name or summary
@@ -4795,6 +4830,9 @@ type Querier interface {
 	// Internal: the store refused the daily report.
 	SetAppStoreError(ctx context.Context, arg SetAppStoreErrorParams) error
 	SetAttachBatchFileWarnings(ctx context.Context, arg SetAttachBatchFileWarningsParams) error
+	// A sign-in made or renewed the connection: the new refresh token, where it
+	// came from, the account's address, and no lost sign-in.
+	SetCMSConnectionSignIn(ctx context.Context, arg SetCMSConnectionSignInParams) error
 	// Issues (or replaces) a chart's share link. Owner-predicated like every other
 	// chart WRITE: only someone who may edit the chart may hand it out.
 	SetChartShareToken(ctx context.Context, arg SetChartShareTokenParams) (int64, error)
@@ -5023,9 +5061,9 @@ type Querier interface {
 	SignupTrialWaits(ctx context.Context, tenantID int64) (bool, error)
 	// One person's "Skip for now" on Connect MCP, in one organization.
 	SkipGetStartedMCP(ctx context.Context, arg SkipGetStartedMCPParams) error
-	// Remembers the organization's "Skip for now" or "Nothing to install" on one
-	// step: 'store', 'integrations', 'invite' or 'project', or on the key for
-	// translation in Set up AI: 'translation'. A second click keeps the first time.
+	// Remembers the organization's "Skip for now" on one step: 'store',
+	// 'integrations', 'invite' or 'project', or on the key for translation in
+	// Set up AI: 'translation'. A second click keeps the first time.
 	SkipGetStartedStep(ctx context.Context, arg SkipGetStartedStepParams) error
 	// Internal: before a split or join moves a translation to another segment,
 	// its history keeps the source words and characters of the segment it was
@@ -5077,7 +5115,8 @@ type Querier interface {
 	SoftDeleteSpellcheckDictionaryWord(ctx context.Context, arg SoftDeleteSpellcheckDictionaryWordParams) (int64, error)
 	SoftDeleteStepDefinition(ctx context.Context, arg SoftDeleteStepDefinitionParams) error
 	// The entries stay with the tombstoned TM. Callers refuse first while any
-	// settings_tm_assignments row still points at it (CountTMReferences).
+	// settings_tm_assignments row still points at it (CountTMReferences). Its
+	// imports that wait to start fail with import_error; a running one goes on.
 	SoftDeleteTMCollection(ctx context.Context, arg SoftDeleteTMCollectionParams) (int64, error)
 	SoftDeleteTMProfile(ctx context.Context, arg SoftDeleteTMProfileParams) error
 	// Soft delete: hide the term everywhere but keep the row for audit/restore.
@@ -5114,6 +5153,9 @@ type Querier interface {
 	// clears a note an earlier hand-off left.
 	StartNextStep(ctx context.Context, arg StartNextStepParams) error
 	StartStepAssignment(ctx context.Context, id int64) error
+	// The import got its slot. No row means it must not start: its row was marked
+	// failed or is gone, or its TM was deleted.
+	StartTMImport(ctx context.Context, arg StartTMImportParams) (int64, error)
 	// The project's automation stops when it goes to Trash, so no paid MT or AI
 	// call runs for it there. A run in progress takes the stop flag and ends at
 	// its next chunk (the cooperative stop of RequestJobStop), which writes its
@@ -5158,6 +5200,8 @@ type Querier interface {
 	// want to bump metadata without caring about inserting.
 	// Update metadata on all exact matches (same source + same target). Used by TM write-back.
 	TMUpdateExactMatch(ctx context.Context, arg TMUpdateExactMatchParams) error
+	// A sign-in's state is used once, by the person who started it.
+	TakeCMSSignInState(ctx context.Context, arg TakeCMSSignInStateParams) (CmsSignInState, error)
 	// Ends a job's wait and returns the run it kept.
 	TakeJobWait(ctx context.Context, arg TakeJobWaitParams) (TakeJobWaitRow, error)
 	// Adds @words to the bulk machine words a plan ran on @day, while that count
@@ -5172,6 +5216,9 @@ type Querier interface {
 	TouchAttachBatch(ctx context.Context, arg TouchAttachBatchParams) error
 	TouchChatConversation(ctx context.Context, arg TouchChatConversationParams) error
 	TouchOAuthToken(ctx context.Context, id int64) error
+	// An import that waits to start is alive: FailStaleTMImports leaves its row
+	// alone. No row means the same as in StartTMImport.
+	TouchPendingTMImport(ctx context.Context, arg TouchPendingTMImportParams) (int64, error)
 	// Internal: the caller locked the view; a cancel's batch shows it is alive,
 	// so the sweep does not queue it again.
 	TouchTaskView(ctx context.Context, id int64) error
@@ -5263,7 +5310,8 @@ type Querier interface {
 	// the worker's transaction, the row lock makes concurrent claims wait. A
 	// deleted analysis is never claimed.
 	UpdateAnalysisRunning(ctx context.Context, id int64) (int64, error)
-	// A NULL token keeps the saved one. license_key_encrypted is written as
+	// A NULL token keeps the saved one (and the way the connection was made); a
+	// new one makes it a key connection. license_key_encrypted is written as
 	// given: the service passes the stored value to keep it, NULL to clear it.
 	// Syncs run as whoever saved last.
 	UpdateCMSConnection(ctx context.Context, arg UpdateCMSConnectionParams) (CmsConnection, error)
@@ -5583,9 +5631,11 @@ type Querier interface {
 	// first_started_at then takes the earliest of the two so
 	// the span stays honest when tasks land out of order.
 	UpsertJobTiming(ctx context.Context, arg UpsertJobTimingParams) error
-	// Internal: a person asks to join an organization. A new request, or one
-	// asked more than 24 hours ago, is (re)opened and returned; a request asked
-	// less than 24 hours ago returns no row, so its admins hear of it only once.
+	// Internal: a person asks to join an organization's team or its portal
+	// (kind). A new request, or one whose kind was last asked for more than 24
+	// hours ago, is (re)opened and returned; a kind asked for less than 24 hours
+	// ago returns no row, so the admins hear of each kind only once a day. The
+	// row takes the newest kind and remembers when the other one was asked for.
 	UpsertJoinRequest(ctx context.Context, arg UpsertJoinRequestParams) (OrgJoinRequest, error)
 	UpsertNotificationPreferences(ctx context.Context, arg UpsertNotificationPreferencesParams) (NotificationPreference, error)
 	UpsertOrgNotificationRules(ctx context.Context, arg UpsertOrgNotificationRulesParams) (OrgNotificationRule, error)

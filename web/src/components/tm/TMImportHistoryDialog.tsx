@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { formatDateTime } from '@/lib/datetime-format'
 import { queryKeys } from '@/lib/query-keys'
+import { isUnfinishedImport, unfinishedImportText } from '@/lib/tm-import-breakdown'
 import { TMImportBreakdown } from './TMImportBreakdown'
 
 interface Props {
@@ -23,11 +24,14 @@ interface Props {
 }
 
 const STATUS: Record<string, { label: string; color: ChipColor }> = {
-  pending: { label: 'Importing', color: 'blue' },
+  pending: { label: 'Waiting', color: 'grey' },
   processing: { label: 'Importing', color: 'blue' },
   completed: { label: 'Completed', color: 'green' },
   failed: { label: 'Failed', color: 'red' },
 }
+
+/** How often the open list is read again while an import waits or runs. */
+const POLL_MS = 3000
 
 function statusOf(imp: TMImport) {
   return Object.hasOwn(STATUS, imp.status) ? STATUS[imp.status] : { label: imp.status, color: 'grey' as const }
@@ -44,6 +48,8 @@ export function TMImportHistoryDialog({ tmId, open, onClose, openImportId, onRev
     queryKey: queryKeys.tm.imports(tmId),
     queryFn: () => listTMImports(tmId),
     enabled: open,
+    // An import can wait or run long after the page that started it is gone.
+    refetchInterval: q => q.state.data?.some(isUnfinishedImport) ? POLL_MS : false,
   })
   return (
     <Dialog open={open} onOpenChange={v => !v && onClose()}>
@@ -76,6 +82,7 @@ function ImportList({ tmId, imports, initialOpen, onReviewConflicts }: {
       {imports.map(imp => {
         const isOpen = imp.id === openId
         const status = statusOf(imp)
+        const noCounts = unfinishedImportText(imp)
         const bodyId = `tm-import-${imp.id}`
         return (
           <li key={imp.id} className="py-3" data-testid="tm-import-row" data-import-id={imp.id}>
@@ -97,7 +104,9 @@ function ImportList({ tmId, imports, initialOpen, onReviewConflicts }: {
                 {imp.status === 'failed' && (
                   <Alert tone="error" data-testid="tm-import-error">{imp.error_message || 'The import failed.'}</Alert>
                 )}
-                <TMImportBreakdown tmId={tmId} imp={imp} onReviewConflicts={onReviewConflicts} />
+                {noCounts
+                  ? <p className="text-sm text-muted-foreground" data-testid="tm-import-no-counts">{noCounts}</p>
+                  : <TMImportBreakdown tmId={tmId} imp={imp} onReviewConflicts={onReviewConflicts} />}
               </div>
             )}
           </li>

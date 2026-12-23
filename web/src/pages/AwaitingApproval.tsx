@@ -3,13 +3,17 @@ import { useQuery } from '@tanstack/react-query'
 import { Navigate } from 'react-router-dom'
 import { Clock } from 'lucide-react'
 import { getAuthConfig, getMe, START_TRIAL_PATH } from '../api'
+import { isPortalHost } from '../lib/portal-host'
 import { queryKeys } from '../lib/query-keys'
 import { isAdminRole, isVendorOrg } from '../lib/roles'
 import { AuthCard } from '../components/auth/AuthCard'
 import { HostedAuthScreen } from '../components/auth/HostedAuthScreen'
+import { OtherRegionCard, OTHER_REGION_TITLE } from '../components/auth/OtherRegionCard'
 import { SignedInAs } from '../components/auth/SignedInAs'
 import { TextLink } from '../components/ui/text-link'
+import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { usePageTitle } from '../hooks/usePageTitle'
+import { useOtherRegion } from '../hooks/useOtherRegion'
 
 // Shown while a self-serve org signup is awaiting operator approval.
 // The owner holds a valid tenant token but the pending-gate blocks the app;
@@ -27,7 +31,13 @@ export default function AwaitingApproval() {
   const clientInactive = me?.tenant_status === 'client_inactive'
   // A vendor org its client turned off (offboarding).
   const vendorDisabled = me?.tenant_status === 'vendor_disabled'
-  usePageTitle(me?.membership_disabled ? 'Access disabled' : clientInactive || vendorDisabled ? 'Not available' : 'Awaiting approval')
+  // An org made here while the domain's real one is in another region: it got
+  // no trial, waits for approval or is turned off. The Portal's own host
+  // names no regions.
+  const mayBeElsewhere = !isPortalHost() && !!me?.org_pending && !me.membership_disabled && !me.trial_waiting
+    && (me.tenant_status === 'pending' || me.tenant_status === 'rejected' || me.tenant_status === 'suspended')
+  const { instance: elsewhere, checking } = useOtherRegion(config, mayBeElsewhere)
+  usePageTitle(elsewhere ? OTHER_REGION_TITLE : me?.membership_disabled ? 'Access disabled' : clientInactive || vendorDisabled ? 'Not available' : 'Awaiting approval')
 
   // Approved (or the org was never gated) → drop into the app.
   const approved = !!me && !!me.tenant_id && !me.org_pending && !me.membership_disabled
@@ -35,8 +45,10 @@ export default function AwaitingApproval() {
     if (approved) window.location.assign('/')
   }, [approved])
   if (approved) return null
-  // Not under review: it waits for its owner or admin to start the trial.
-  if (me?.trial_waiting && isAdminRole(me.role)) return <Navigate to={START_TRIAL_PATH} replace />
+  // Not under review: it waits for its owner or admin to start the trial, on
+  // the app's host alone.
+  const trialDue = !!me?.trial_waiting && isAdminRole(me.role)
+  if (trialDue && !isPortalHost()) return <Navigate to={START_TRIAL_PATH} replace />
 
   // A disabled/declined org gets a different message than one under review.
   const disabled = me?.tenant_status === 'suspended' || me?.tenant_status === 'rejected'
@@ -71,6 +83,12 @@ export default function AwaitingApproval() {
               title: `${orgName} is not active`,
               text: 'This organization isn’t currently available. If you think this is a mistake, contact our team and we’ll take a look.',
             }
+          : trialDue
+            ? {
+                title: `${orgName} is not set up yet`,
+                text: 'Set it up in the app first: sign in at the address your team uses for OpenLoc and start the free trial there.',
+                foot: 'This page updates once the trial has started.',
+              }
           : me?.shared_access?.state === 'trial_refused'
             ? {
                 title: `No new trial for ${orgName}`,
@@ -82,6 +100,14 @@ export default function AwaitingApproval() {
                 text: <><strong>{orgName}</strong> has been created. Our team reviews new organizations before activation. You’ll get an email as soon as it’s approved — then you can invite your team and get started.</>,
                 foot: 'This page updates automatically once you’re approved.',
               }
+
+  if (elsewhere || checking) {
+    return (
+      <HostedAuthScreen config={config.data} account={<SignedInAs me={me} />}>
+        {elsewhere ? <OtherRegionCard instance={elsewhere} /> : <LoadingPlaceholder />}
+      </HostedAuthScreen>
+    )
+  }
 
   return (
     <HostedAuthScreen config={config.data} account={<SignedInAs me={me} />}>

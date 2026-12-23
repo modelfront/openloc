@@ -35,7 +35,7 @@ const GITHUB: Extension = {
 const CONNECTION: Connection = {
   id: 7, ext_id: 'github', name: 'Docs site', has_token: true, key_last4: 'ab12', has_license_key: false, base_url: '',
   config: {}, template_id: 4, source_language: 'en', target_languages: ['de'], sync_interval_minutes: 60,
-  next_sync_at: null, last_sync_at: null, last_error: '', available: true, created_at: '', updated_at: '',
+  next_sync_at: null, last_sync_at: null, last_error: '', auth_kind: 'key', sign_in_lost: false, available: true, created_at: '', updated_at: '',
 }
 const CLAUDE: AIVendorStatus = {
   provider: 'claude', display_name: 'Claude', settings: [], connected: true, models: [],
@@ -144,19 +144,32 @@ describe('IntegrationPage — what it shows', () => {
     expect(about).toHaveTextContent('Sends data to: api.github.com')
   })
 
-  it('shows Source reviewed as a second chip beside Verified, only when the Store says so', async () => {
-    setup('fresh', { catalog: connected(storeApp({ source_reviewed: true }), storeApp({ id: 'plain', name: 'Plain QE' })) })
-    expect(within(await summary()).getByTestId('extension-tier-verified')).toHaveTextContent(/^Verified$/)
-    expect(within(await summary()).getByTestId('integration-source-reviewed')).toHaveTextContent(/^Source reviewed$/)
+  it('shows Source reviewed as a second chip after Verified, only when the Store says so', async () => {
+    const hint = "The Store's team also read this version's source code and checked that the package is built from it."
+    const user = setup('fresh', { catalog: connected(storeApp({ source_reviewed: true }), storeApp({ id: 'plain', name: 'Plain QE' })) })
+    const verified = within(await summary()).getByTestId('extension-tier-verified')
+    expect(verified).toHaveTextContent(/^Verified$/)
+    const reviewed = within(await summary()).getByTestId('integration-source-reviewed')
+    expect(reviewed).toHaveTextContent(/^Source reviewed$/)
+    expect(verified.compareDocumentPosition(reviewed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.hover(reviewed)
+    expect(await screen.findByText(hint)).toBeInTheDocument()
     cleanup()
     setup('plain', { catalog: connected(storeApp({ source_reviewed: true }), storeApp({ id: 'plain', name: 'Plain QE' })) })
     expect(within(await summary()).getByTestId('extension-tier-verified')).toBeInTheDocument()
     expect(within(await summary()).queryByTestId('integration-source-reviewed')).toBeNull()
   })
 
-  it('marks an Assistant integration Built in', async () => {
+  it('shows Verified and Source reviewed on what OpenLoc comes with, and Built in only on an Assistant integration', async () => {
     setup('claude-assistant')
+    expect(within(await summary()).getByTestId('extension-tier-verified')).toBeInTheDocument()
+    expect(within(await summary()).getByTestId('integration-source-reviewed')).toBeInTheDocument()
     expect(within(await summary()).getByTestId('integration-built-in')).toHaveTextContent(/^Built in$/)
+    cleanup()
+    setup('deepl')
+    expect(within(await summary()).getByTestId('extension-tier-verified')).toBeInTheDocument()
+    expect(within(await summary()).getByTestId('integration-source-reviewed')).toBeInTheDocument()
+    expect(within(await summary()).queryByTestId('integration-built-in')).toBeNull()
   })
 
   it("shows the Store's summary, not its full text, and opens the Store page for the rest", async () => {

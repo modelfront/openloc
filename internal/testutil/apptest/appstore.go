@@ -9,6 +9,7 @@ import (
 
 	"openloc/internal/api"
 	"openloc/internal/appstore"
+	"openloc/internal/config"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/featureuse"
 	"openloc/internal/file"
@@ -42,7 +43,16 @@ func NewTestRouterWithAppStoreAndTerms(t testing.TB, pool *pgxpool.Pool, cfg app
 	return newAppStoreRouter(t, pool, nil, cfg, operators, hold, sender)
 }
 
-func newAppStoreRouter(t testing.TB, pool *pgxpool.Pool, store file.BlobStore, cfg appstore.Config, operators []string, hold bool, sender notif.Sender) (chi.Router, *appstore.Service) {
+// NewTestRouterInRegion is NewTestRouterWithAppStore on a hosted server of
+// region that links to others (HOSTING_REGION, HOSTING_OTHER_INSTANCES).
+func NewTestRouterInRegion(t testing.TB, pool *pgxpool.Pool, cfg appstore.Config, region string, others []config.HostingInstance) (chi.Router, *appstore.Service) {
+	t.Helper()
+	return newAppStoreRouter(t, pool, nil, cfg, nil, false, nil, func(d *api.Deps) {
+		d.HostingRegion, d.HostingInstances = region, others
+	})
+}
+
+func newAppStoreRouter(t testing.TB, pool *pgxpool.Pool, store file.BlobStore, cfg appstore.Config, operators []string, hold bool, sender notif.Sender, wire ...func(*api.Deps)) (chi.Router, *appstore.Service) {
 	t.Helper()
 	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
 	if err != nil {
@@ -55,6 +65,9 @@ func newAppStoreRouter(t testing.TB, pool *pgxpool.Pool, store file.BlobStore, c
 	deps.AppStore = svc
 	deps.StoreTermsHold = hold
 	deps.EmailSender = sender
+	for _, w := range wire {
+		w(&deps)
+	}
 	return api.NewRouter(deps), svc
 }
 

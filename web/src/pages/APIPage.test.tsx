@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import APIPage from './APIPage'
+import { setPortalHost } from '../lib/portal-host'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -72,5 +73,21 @@ describe('APIPage', () => {
     getMe.mockResolvedValue({ role: 'customer', tenant_kind: 'customer' })
     renderPage()
     expect(await screen.findByTestId('api-tokens-portal-guide')).toHaveTextContent('How to use the portal API')
+  })
+
+  // On the Portal's own host an AI tool connects with a key too.
+  it.each([
+    [true, 'your own scripts and AI tools send translations'],
+    [false, 'your own scripts send translations'],
+  ])('says what a customer uses a key for (Portal host: %s)', async (portalHost, text) => {
+    setPortalHost(portalHost)
+    try {
+      getMe.mockResolvedValue({ role: 'customer', tenant_kind: 'customer' })
+      renderPage()
+      await screen.findByTestId('api-tokens-portal-guide')
+      expect(screen.getByTestId('api-tokens-section')).toHaveTextContent(text)
+    } finally {
+      setPortalHost(false)
+    }
   })
 })

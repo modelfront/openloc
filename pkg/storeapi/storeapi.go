@@ -31,6 +31,10 @@ const (
 	// HeartbeatResponse.OrganizationRecords the server no longer has. No body
 	// in the answer. Only a server we host may call it.
 	PathOrganizationsDeleted = "/v1/organizations/deleted"
+	// PathFindOrganization tells a server which other servers we share have
+	// an organization of an email domain. Only a server we host and share
+	// may call it.
+	PathFindOrganization = "/v1/organizations/find"
 	// PathSyncRequest is on the OpenLoc server, not the store: the store
 	// knocks there after a staff change that the server learns when it syncs,
 	// and the server then syncs with its own credentials. The knock is signed
@@ -142,6 +146,23 @@ type OrganizationsDeletedRequest struct {
 	Organizations []string `json:"organizations"`
 }
 
+// FindOrganizationRequest asks where an email domain has its organization
+// (PathFindOrganization). EmailDomain is the whole domain of a verified
+// email.
+type FindOrganizationRequest struct {
+	InstanceID  string `json:"instance_id"`
+	Secret      string `json:"secret"`
+	EmailDomain string `json:"email_domain"`
+}
+
+// FindOrganizationResponse names the hosts of the other shared servers that
+// have an organization of the domain, as each connected to the store; empty
+// when none has. A sign-up refused because its company already had a trial
+// does not count.
+type FindOrganizationResponse struct {
+	ServerHosts []string `json:"server_hosts"`
+}
+
 // Credentials identify an instance to the store. Secret never leaves the
 // OpenLoc server; Key goes with every catalog and download call.
 type Credentials struct {
@@ -168,8 +189,8 @@ const (
 )
 
 // Report is everything an instance sends the store, and nothing else: apart
-// from the admin's email no user addresses, no user names, no email
-// domains, no file names, no translation content. The Privacy Policy lists
+// from the admin's email no user addresses, no user names, no email domains
+// of users, no file names, no translation content. The Privacy Policy lists
 // exactly these fields; a test in each side pins them. The plan is not in
 // it: the store sets the plan and sends it to the server.
 type Report struct {
@@ -233,6 +254,9 @@ type ReportOrganization struct {
 	ID string `json:"id"`
 	// Name never holds an email address: the sender cuts one to its domain.
 	Name string `json:"name"`
+	// EmailDomain is the email domain that belongs to the organization, only
+	// on a server we host and share: PathFindOrganization finds it by this.
+	EmailDomain string `json:"email_domain,omitempty"`
 	// Total.Users is the organization's number of users.
 	LastDay *Usage `json:"last_day,omitempty"`
 	Total   *Usage `json:"total,omitempty"`
@@ -458,7 +482,8 @@ const (
 	// KeyLifetime.
 	ErrSecondServer = "second_server"
 	// ErrTrialUsed refuses a sign-up whose company already had its trial or
-	// has a license.
+	// has a license, or the exchange of a trial that waits, for the same
+	// reason.
 	ErrTrialUsed = "trial_used"
 	// ErrNotShared refuses a sign-up from a server we do not host and share.
 	ErrNotShared = "not_shared"

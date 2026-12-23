@@ -14,9 +14,11 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/extension"
 	"openloc/internal/file"
+	"openloc/internal/limiter"
 	"openloc/internal/planlimit"
 	"openloc/internal/secrets"
 )
@@ -53,6 +55,16 @@ type Service struct {
 	export  Exporter
 	queue   TaskEnqueuer
 	baseURL string
+	// signInClients are the operator's client ids by integration id, and
+	// relay the registered sign-in redirect address (connector sign-in).
+	signInClients map[string]string
+	relay         auth.OAuthRelay
+	// tokens are signed-in connections' access tokens by connection id, and
+	// renewing gives each sign-in server one renewal at a time, so one that
+	// hangs delays only its own connections; renewAll is the total.
+	tokens   extension.TokenCache[int64]
+	renewing *limiter.Slots
+	renewAll chan struct{}
 }
 
 // Deps wires a Service.
@@ -70,6 +82,10 @@ type Deps struct {
 	Queue TaskEnqueuer
 	// BaseURL is the app's address, for project links in pushes.
 	BaseURL string
+	// SignInClients are config.IntegrationSignInClients; Relay the sign-in
+	// redirect address, shared with every staging host.
+	SignInClients map[string]string
+	Relay         auth.OAuthRelay
 }
 
 // New builds the service.
@@ -77,6 +93,7 @@ func New(d Deps) *Service {
 	return &Service{
 		q: d.Queries, pool: d.Pool, enc: d.Encryptor, ext: d.Extensions,
 		files: d.Files, limits: d.Limits, export: d.Export, queue: d.Queue, baseURL: d.BaseURL,
+		signInClients: d.SignInClients, relay: d.Relay, renewing: limiter.NewSlots(1), renewAll: make(chan struct{}, maxRenewals),
 	}
 }
 

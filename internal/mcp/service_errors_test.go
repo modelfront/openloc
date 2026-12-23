@@ -18,6 +18,7 @@ import (
 	"openloc/internal/testutil"
 	"openloc/internal/tmsearch"
 	"openloc/internal/translation"
+	"openloc/internal/translationmemory"
 )
 
 // A tag the source does not have cannot be ignored, so the message tells the
@@ -103,12 +104,14 @@ func TestServiceErrTMSearchUnavailableIsWordedAndLogged(t *testing.T) {
 	}
 }
 
-// A server too busy to read a spreadsheet is a load condition the assistant
+// A server too busy to read a spreadsheet or to keep an import's file is a load condition the assistant
 // may retry, not an internal error.
 func TestResourceErr_BusyIsLimited(t *testing.T) {
-	var limited errLimited
-	if err := resourceErr(fmt.Errorf("read: %w", parser.ErrBusy), "preview TM file"); !errors.As(err, &limited) {
-		t.Fatalf("resourceErr(busy) = %T %v, want errLimited", err, err)
+	for _, busy := range []error{parser.ErrBusy, translationmemory.ErrImportSpoolFull} {
+		var limited errLimited
+		if err := resourceErr(fmt.Errorf("import: %w", busy), "import file"); !errors.As(err, &limited) || limited.Error() != busy.Error() {
+			t.Errorf("resourceErr(%v) = %T %v, want errLimited with its message", busy, err, err)
+		}
 	}
 }
 

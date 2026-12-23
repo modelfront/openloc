@@ -8,6 +8,7 @@ import { logout, getMe } from '@/api'
 import { queryKeys } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
 import { isAdminRole as isAdmin, isManagerRole, isCustomerRole, isVendorOrg } from '@/lib/roles'
+import { isPortalHost } from '@/lib/portal-host'
 import { useStartSavedTour } from '@/lib/playbooks'
 import { GET_STARTED_PATH, guideLeft, hasGuide } from '@/lib/get-started'
 import { useGetStarted, useGetStartedActions } from '@/hooks/useGetStarted'
@@ -51,10 +52,12 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
   const testOrg = useTestOrg()
   const canReport = useCanReportIssues()
   const customer = isCustomerRole(role)
+  // The Portal's own host has no page of the team's app to lead to.
+  const teamPages = !isPortalHost()
   // A platform admin of a server that offers it opens the support team's
   // view. Its page is in the main app only: a vendor org and the customer
   // portal have no /platform pages.
-  const teamView = !!config?.issues_team && !!me?.is_platform_admin && !customer && !isVendorOrg(me)
+  const teamView = teamPages && !!config?.issues_team && !!me?.is_platform_admin && !customer && !isVendorOrg(me)
   const issuesPath = teamView ? '/platform/issues' : '/issues'
 
   return (
@@ -101,7 +104,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
         {/* MCP settings (connecting an AI tool) is open to every role, a
             customer's for the portal's AI chat. Organization settings is
             owner/admin only. */}
-        {isAdmin(role) && (
+        {teamPages && isAdmin(role) && (
           <DropdownMenuItem onClick={() => navigate(ORG_MEMBERS_PATH)}>
             <Building2 className="w-4 h-4" />
             Organization settings
@@ -111,7 +114,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
             owner on a server without platform admins) and the org's allowed
             integrations (owner/admin). Not in a vendor org, which has no
             store page. */}
-        {!customer && !isVendorOrg(me) && (me?.is_instance_admin || isAdmin(role)) && (
+        {teamPages && !customer && !isVendorOrg(me) && (me?.is_instance_admin || isAdmin(role)) && (
           <DropdownMenuItem onClick={() => navigate('/integrations-store')} data-testid="user-menu-integrations-store">
             <Store className="w-4 h-4" />
             Store settings
@@ -123,7 +126,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
         </DropdownMenuItem>
         {/* The org's own request log: managers and up, only when the server
             keeps a log. */}
-        {isManagerRole(role) && !isVendorOrg(me) && config?.llm_log && (
+        {teamPages && isManagerRole(role) && !isVendorOrg(me) && config?.llm_log && (
           <DropdownMenuItem onClick={() => navigate('/logs')} data-testid="user-menu-llm-calls">
             <Activity className="w-4 h-4" />
             Logs
@@ -133,7 +136,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
         {/* Opens the Start page for everyone who has the guide,
             also once setup is finished. While a step is left, it brings a
             hidden guide back. */}
-        {hasGuide(getStarted) && (
+        {teamPages && hasGuide(getStarted) && (
           <DropdownMenuItem
             onClick={() => {
               if (getStarted.hidden && guideLeft(getStarted)) setGetStartedHidden.mutate(false)
@@ -148,7 +151,7 @@ export function UserMenu({ role = 'member' }: { role?: string }) {
         {/* Learn is open to every role and lists the tours the role may take;
             it is hidden when there are none (the Playground is off, or a
             vendor org). */}
-        {tours.length > 0 && (
+        {teamPages && tours.length > 0 && (
           <DropdownMenuItem onClick={() => navigate('/learn')} data-testid="user-menu-learn">
             <GraduationCap className="w-4 h-4" />
             Learn

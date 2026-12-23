@@ -5,7 +5,7 @@ import { TwoStepCodeForm } from '@/components/auth/TwoStepCodeForm'
 import { Alert } from '@/components/ui/alert'
 import { TextLink } from '@/components/ui/text-link'
 import { twoStepLogin, type AuthRequestError } from '../api'
-import { SIGN_IN_PATH } from '@/lib/auth-paths'
+import { signInPath } from '@/lib/sign-in-page'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { errorText } from '@/lib/error-text'
 import { landSignIn, type TwoStepLoginState } from '../lib/sign-in-landing'
@@ -22,7 +22,7 @@ export default function TwoStepLoginPage() {
   const state = useLocation().state as TwoStepLoginState | null
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
-  if (!state?.challenge) return <Navigate to={SIGN_IN_PATH} replace />
+  if (!state?.challenge) return <Navigate to={signInPath()} replace />
 
   const submit = async (code: string) => {
     setError('')
@@ -32,7 +32,7 @@ export default function TwoStepLoginPage() {
     } catch (err) {
       const e = err as AuthRequestError
       if (e.code === 'challenge_expired') {
-        navigate(SIGN_IN_PATH, { replace: true })
+        navigate(signInPath(), { replace: true })
         return
       }
       setError(errorText(err, 'That code is not right. Try again.'))
@@ -47,7 +47,7 @@ export default function TwoStepLoginPage() {
         {error && <Alert tone="error" className="mb-4">{error}</Alert>}
         <TwoStepCodeForm submitLabel="Sign in" pending={pending} onSubmit={code => { void submit(code) }} />
         <p className="text-center mt-4">
-          <TextLink tone="muted" to={SIGN_IN_PATH} className="text-xs">Back to sign in</TextLink>
+          <TextLink tone="muted" to={signInPath()} className="text-xs">Back to sign in</TextLink>
         </p>
       </AuthCard>
     </AuthScreen>

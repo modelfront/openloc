@@ -11,7 +11,7 @@ const (
 	OrgSlug = "example-org"
 
 	// EmailDomain is the seed organization's domain. Open registration on it
-	// lets any address there join without an invite. It is a reserved
+	// lets any address there join its portal without an invite. It is a reserved
 	// example domain, distinct from the @example.com addresses tests create,
 	// so seeders can tell seed people apart from test leftovers.
 	EmailDomain = "seed.example.com"
@@ -73,7 +73,7 @@ const (
 	VendorArchivedOrgSlug = "hooli-localization"
 
 	// VendorOrgEmailDomain is the vendor org's people's domain. It is not
-	// EmailDomain, whose open registration would also make them members of
+	// EmailDomain, whose open registration would also let them join
 	// the seed organization, their client.
 	VendorOrgEmailDomain = "vendors." + EmailDomain
 
@@ -96,7 +96,7 @@ const (
 	// OperatorEmail is the dev and test platform admin (PLATFORM_ADMIN_EMAILS
 	// in the Makefile and the e2e runners). An
 	// admin of the second seed org only: it is outside EmailDomain, whose open
-	// registration would make it a member of the seed organization at sign-in.
+	// registration would let it join the seed organization's portal.
 	OperatorEmail = "ops@operators.example.com"
 	OperatorName  = "Oscar Operator"
 )

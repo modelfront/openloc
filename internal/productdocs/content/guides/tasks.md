@@ -3,7 +3,7 @@ title: "Tasks"
 summary: "Follow and assign a project's tasks, hand a step to a vendor, work from the Tasks page, and complete, reopen or send back a step."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-12
+updated_at: 2026-12-22
 sources:
   - web/src/components/project/SplitTaskDialog.tsx
   - web/src/components/project/BulkSplitButton.tsx
@@ -154,7 +154,7 @@ Open **Tasks** in the left menu. Each card is one job where you are the assignee
 
 A card shows:
 
-- The file name, and the due date of the step as plain text, for example **Due in 3d · Sep 15, 5:00 PM**. It is red when overdue and amber within 24 hours, grey otherwise; see [Read deadlines](#read-deadlines). A **QE+APE running** badge beside the name means the task is locked for a moment.
+- The file name, and the due date of the step as plain text, for example **Due in 3d · Sep 15, 5:00 PM**. It is red when overdue and amber within 24 hours, grey otherwise; see [Read deadlines](#read-deadlines). A **QE+APE running** or **QE+APE queued** badge beside the name means the task is locked until the run ends; see [Runs that wait in the queue](/docs/guides/workflows-and-tasks#runs-that-wait-in-the-queue).
 - **Step:** with the step you are assigned to, and the progress: translated segments out of the total, such as **1,500 / 2,400 segments**, or the word count.
 
 Click a card to open the job in [the CAT editor](/docs/guides/cat-editor) in a new browser tab; the task list stays open in the first one. The file name is a link, so middle-click and Cmd/Ctrl+click work too.

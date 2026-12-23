@@ -3,7 +3,8 @@ import type { AuthConfig } from '@/api'
 import { Wordmark } from '@/components/layout/Wordmark'
 import { LinkTile } from '@/components/ui/link-tile'
 import { TextLink } from '@/components/ui/text-link'
-import { regionCode, regionName } from '@/lib/regions'
+import { isPortalHost } from '@/lib/portal-host'
+import { compareRegions, regionCode, regionName } from '@/lib/regions'
 import { AuthScreen } from './AuthCard'
 
 const HOSTING_URL = 'https://openloc.com/hosting'
@@ -12,13 +13,19 @@ const HOSTING_URL = 'https://openloc.com/hosting'
  * The page around the sign-in and organization cards: a header with the
  * wordmark, a link to openloc.com, and who is signed in (`account`); above
  * the card who hosts the server (ModelFront on a server with a region, else
- * self-hosted), then a card for each region, this server's first and
- * selected, the others linking to their servers, and the line naming where
- * the data is stored; at the bottom
- * of the screen a footer with a link to each paper.
+ * self-hosted), then a card for each region, in the same order on every
+ * server, this server's selected and the others linking to their servers, and
+ * the line naming where the data is stored; at the bottom of the screen a
+ * footer with a link to each paper. `hosting={false}` leaves out who hosts the
+ * server and the regions: the portal's sign-in page, whose visitors are
+ * customers of an organization and choose no server. Every page on the
+ * Portal's own host leaves them out.
  */
-export function HostedAuthScreen({ config, account, children }: { config: AuthConfig | null | undefined; account?: ReactNode; children: ReactNode }) {
+export function HostedAuthScreen({ config, account, hosting = !isPortalHost(), children }: { config: AuthConfig | null | undefined; account?: ReactNode; hosting?: boolean; children: ReactNode }) {
   const region = config?.hosting_region
+  const regions = region
+    ? [{ region, url: undefined }, ...(config.hosting_instances ?? [])].sort((a, b) => compareRegions(a.region, b.region))
+    : []
   const papers = config?.papers ?? []
   const header = (
     <header className="grid grid-cols-[1fr_auto] items-center gap-x-6 px-6 py-3">
@@ -38,7 +45,7 @@ export function HostedAuthScreen({ config, account, children }: { config: AuthCo
   )
   return (
     <AuthScreen header={header} footer={footer} start="high">
-      {config && (
+      {hosting && config && (
         <div className="mb-3 flex flex-col items-center gap-4 text-center text-xs text-gray-500 md:mb-6 dark:text-gray-400">
           <p className="text-base text-pretty text-gray-900 dark:text-gray-100" data-testid="hosted-by">
             This deployment of OpenLoc is{' '}
@@ -50,9 +57,8 @@ export function HostedAuthScreen({ config, account, children }: { config: AuthCo
           {region && (
             <nav aria-label="Data region" className="flex flex-col items-center gap-2" data-testid="hosting-region">
               <div className="flex flex-wrap justify-center gap-3">
-                <LinkTile size="small" current title={regionCode(region)} hint={regionName(region)} />
-                {config.hosting_instances?.map(({ region: other, url }) => (
-                  <LinkTile key={`${other} ${url}`} size="small" href={url} newTab={false} title={regionCode(other)} hint={regionName(other)} />
+                {regions.map(({ region: code, url }) => (
+                  <LinkTile key={`${code} ${url}`} size="small" current={url === undefined} href={url} newTab={false} title={regionCode(code)} hint={regionName(code)} />
                 ))}
               </div>
               <p className="text-muted-foreground">Your data is stored in the {regionCode(region)} data region.</p>

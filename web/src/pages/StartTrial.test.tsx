@@ -194,7 +194,7 @@ describe('StartTrial', () => {
       expect(await screen.findByText('start page')).toBeInTheDocument()
       view.unmount()
     }
-    // Only an owner or admin may start a trial; nobody else needs the status (a portal customer is refused it).
+    // Only an owner or admin may start a trial; nobody else needs the status.
     getStoreTermsStatus.mockClear()
     for (const who of [me('linguist'), me('manager'), me('customer'), me('owner', { impersonating: true })]) {
       getMe.mockResolvedValue(who)

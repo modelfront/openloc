@@ -13,10 +13,8 @@ import (
 )
 
 // TestHealTenantFields_EnablesOpenRegistration pins that healTenantFields sets
-// open_registration = true and keeps the domain the OAuth query matches:
-// tryOpenRegistration() requires
-// `WHERE domain = $1 AND open_registration = true`, and the column defaults to
-// false.
+// open_registration = true and keeps the domain: joining the portal through
+// the email domain needs both, and the column defaults to false.
 func TestHealTenantFields_EnablesOpenRegistration(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
@@ -46,9 +44,6 @@ func TestHealTenantFields_EnablesOpenRegistration(t *testing.T) {
 	// Run the heal
 	healTenantFields(ctx, pool, tenant.ID)
 
-	// Verify the heal set open_registration=true AND domain=seedid.EmailDomain.
-	// Both are required for OAuth open-registration to work — the query is
-	// `WHERE domain = $1 AND open_registration = true`.
 	var afterOpenReg bool
 	var afterDomain *string
 	if err := pool.QueryRow(ctx,
@@ -58,7 +53,7 @@ func TestHealTenantFields_EnablesOpenRegistration(t *testing.T) {
 	}
 	if !afterOpenReg {
 		t.Errorf("healTenantFields MUST set open_registration=true, got false. " +
-			"Any fresh user on the seed domain would get 'No account found' on login.")
+			"A fresh user on the seed domain could not join the portal.")
 	}
 	if afterDomain == nil || *afterDomain != seedid.EmailDomain {
 		got := "<nil>"
@@ -66,7 +61,7 @@ func TestHealTenantFields_EnablesOpenRegistration(t *testing.T) {
 			got = *afterDomain
 		}
 		t.Errorf("healTenantFields MUST set domain=%s, got %q. "+
-			"Without this, the OAuth open-registration query can't match the tenant.", seedid.EmailDomain, got)
+			"Without this, joining the portal can't match the tenant.", seedid.EmailDomain, got)
 	}
 }
 

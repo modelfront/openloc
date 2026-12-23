@@ -15,6 +15,7 @@ import (
 	"openloc/internal/appstore"
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/errtrack/errtracktest"
 	"openloc/internal/testutil"
 	"openloc/internal/testutil/apptest"
 	"openloc/internal/trialcredit"
@@ -231,5 +232,29 @@ func TestIntegrationTrialCredit_HandlerSetsOwnCreditOnly(t *testing.T) {
 	}
 	if st := do(acmeOwner, h.HandleSet, "PUT", `{"use":"assistant","on":true}`, http.StatusOK); !st.Assistant.On || !oneBudgetFlag() {
 		t.Errorf("assistant on again beside translation: %+v, one-budget flag %v", st, oneBudgetFlag())
+	}
+}
+
+// A setup that fails leaves translation's credit on, answers 200, and tells
+// the team once.
+func TestIntegrationTrialCredit_SetupFailureIsReported(t *testing.T) {
+	_, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	svc := testutil.TestTrialCredit(t, q)
+	acme := testutil.SeedTenant(t, q, "Acme")
+	owner := testutil.SeedUserWithRole(t, q, acme.ID, "owner@test.com", "pw", "owner")
+	testutil.SeedSharedTrial(t, q, acme.ID, 1000)
+	rec := errtracktest.Install(t)
+	h := trialcredit.NewHandler(svc).WithTranslationOn(func(context.Context, int64) error { return errors.New("setup failed") })
+	req := httptest.NewRequest("PUT", "/", strings.NewReader(`{"use":"translation","on":true}`))
+	req = req.WithContext(auth.WithClaims(req.Context(), &auth.Claims{Scope: auth.ScopeTenant, TenantID: acme.ID, UserID: owner.ID, Role: "owner"}))
+	w := httptest.NewRecorder()
+	h.HandleSet(w, req)
+	testutil.AssertStatus(t, w, http.StatusOK)
+	if st := status(t, svc, acme.ID); !st.Translation.On {
+		t.Error("translation's credit is off")
+	}
+	if n := rec.One(t); !strings.Contains(n.ErrorMessage, "AI translation not set up") {
+		t.Errorf("notice = %q", n.ErrorMessage)
 	}
 }

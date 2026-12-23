@@ -3,7 +3,7 @@ title: "Workflows"
 summary: "Build steps and workflows in the library, give a project its workflow and step deadlines, and run, stop or recover Hybrid and AI steps."
 order: 60
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-11
+updated_at: 2026-12-22
 sources:
   - internal/autostep/**
   - web/src/pages/workflows/**
@@ -23,6 +23,7 @@ sources:
   - web/src/hooks/useJobPipelineActions.ts
   - internal/workflow/**
   - internal/job/**
+  - internal/worker/tenant_limit.go
   - internal/stepdef/**
   - internal/workflowlib/**
   - internal/settings/workflow_steps.go
@@ -153,11 +154,15 @@ Managers can run the check again with **Re-run AI step** in the CAT editor toolb
 
 Every run, started by itself or by hand, also writes this summary to the project's **History** tab and to a grey chip beside the toolbar buttons on the task in the editor: [What a run sent and what it left out](/docs/concepts/quality-estimation#what-a-run-sent-and-what-it-left-out). In **History**, a run that scored confirmed segments adds the count, for example *9 scored*.
 
+## Runs that wait in the queue
+
+A server can limit how many pre-translations and AI step runs one organization has going at once; servers hosted by OpenLoc do. A run over the limit stays queued and starts by itself when a place is free. Its job's badge reads **Queued for pre-translation** or **Queued for AI step**, and a task waiting for its AI run stays locked, as during the run.
+
 ## Stop a running pipeline run
 
 While a job is being pre-translated (**Apply TM** or **Apply MT**) or its QE+APE step is running, a **Stop** button sits with the other job actions in the CAT editor toolbar. It is also in the [selection bar](/docs/guides/projects-and-files#select-tasks-and-act-on-them) on the project's **Tasks** tab while a selected job is running — handy for a run that started by itself after an upload.
 
-Click **Stop**. The run first finishes the chunk of segments it is working on, so the button reads **Stopping…** and the job's badge turns amber with the same word. When the chunk is done:
+Click **Stop**. The run first finishes the chunk of segments it is working on, so the button reads **Stopping…** and the job's badge turns amber with the same word. A run that is still queued for a place under the server's limit stops within about 40 seconds. When the chunk is done:
 
 - Every segment translated (or checked by the AI) before the stop is kept.
 - The job ends its run and the CAT editor header shows an amber note. After pre-translation it reads *Stopped — 1230 / 22857 segments translated; run Pre-translate again to resume*. After a QE+APE step it reads *Stopped — 1230 / 880 segments reviewed; use Re-run AI step to resume*.

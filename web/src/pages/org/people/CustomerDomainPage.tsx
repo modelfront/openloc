@@ -18,6 +18,7 @@ import { queryKeys } from '@/lib/query-keys'
 import { PersonDialog } from './PeoplePage'
 import { DOMAIN_JOINED_PAGE_KEY } from './people-keys'
 import { usePeopleNav } from './people-nav'
+import { portalSignInUrl } from '@/lib/portal-host'
 import { ORG_CUSTOMERS_PATH, orgCustomerPath } from '../org-paths'
 import { PortalRightsIcon, effectivePortalHuman } from './PortalRightsIcon'
 import { PortalRightsRows } from './PortalRightsRows'
@@ -30,8 +31,8 @@ type DomainDraft = Pick<OrgSettings, 'open_registration' | 'domain_portal_human'
 function savedMessage(saved: OrgSettings, change: Partial<DomainDraft>): string {
   return [
     change.open_registration != null && (saved.open_registration
-      ? `Anyone at @${saved.domain} can join as a customer.`
-      : `Nobody new joins through @${saved.domain}. Customers who joined keep their access.`),
+      ? `Portal sign-up is on for @${saved.domain}.`
+      : `Portal sign-up is off for @${saved.domain}. Customers who joined keep their access.`),
     change.domain_portal_human != null && (saved.domain_portal_human
       ? `Customers set to Default can order human translation too.`
       : `Customers set to Default can order AI translation only.`),
@@ -51,18 +52,18 @@ function DomainSettingsCards({ settings, domain: name, draft, onChange }: {
   const domain = `@${name}`
   return (
     <>
-      <SettingsCard title="Email domain" icon={<AtSign />} summary={settings.open_registration ? 'On' : 'Off'}>
+      <SettingsCard title="Portal sign-up" icon={<AtSign />} summary={settings.open_registration ? 'On' : 'Off'}>
         <label className="flex cursor-pointer items-center gap-3">
           <Switch
             checked={draft.open_registration}
             onCheckedChange={on => onChange({ open_registration: on })}
-            aria-label={`Anyone at ${domain} can join as a customer`}
+            aria-label={`Anyone at ${domain} can sign up on the Portal`}
             data-testid="customer-domain-open"
           />
           <div>
-            <span className="text-sm font-medium text-gray-900 dark:text-gray-100">Anyone at {domain} can join as a customer</span>
+            <span className="text-sm font-medium text-gray-900 dark:text-gray-100">Anyone at {domain} can sign up on the Portal</span>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              People with an {domain} address join as customers the first time they sign in. Someone with an invitation joins with the role in the invitation instead. Turning this off stops new people from joining. Customers who already joined keep their access.
+              People with an {domain} address join as customers when they sign in at <span className="wrap-anywhere">{portalSignInUrl()}</span>. Someone with an invitation joins with the role in the invitation instead. When this is off, new people can only request access. Customers who already joined keep it.
             </p>
           </div>
         </label>

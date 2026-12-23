@@ -148,3 +148,27 @@ describe('202 Accepted', () => {
     }
   })
 })
+
+describe('a session the server refuses (401)', () => {
+  it.each([
+    ['the app’s host', false, '/signin?signedout=1&next=%2Fissues'],
+    ['the Portal’s own host', true, '/portal/sign-in?signedout=1&next=%2Fissues'],
+  ])('goes to the sign-in page of %s, and back after', async (_, portalHost, target) => {
+    const { request } = await import('./request')
+    const { setPortalHost } = await import('@/lib/portal-host')
+    const { vi } = await import('vitest')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })))
+    const original = window.location
+    const location = { origin: original.origin, pathname: '/issues', search: '', hash: '', href: '' }
+    Object.defineProperty(window, 'location', { configurable: true, value: location })
+    setPortalHost(portalHost)
+    try {
+      await expect(request('/issues')).rejects.toThrow('Session expired')
+      await vi.waitFor(() => expect(location.href).toBe(target))
+    } finally {
+      setPortalHost(false)
+      Object.defineProperty(window, 'location', { configurable: true, value: original })
+      vi.unstubAllGlobals()
+    }
+  })
+})

@@ -3,7 +3,7 @@ title: "AI"
 summary: "Set up the AI engines that check and post-edit translations, the routers that pick an engine for each target language, and the prompts that tell the model what to send back."
 order: 75
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-23
 sources:
   - web/src/pages/ai/**
   - web/src/pages/LLMCallPage.tsx
@@ -11,6 +11,7 @@ sources:
   - web/src/components/ai/CustomProvider.tsx
   - internal/extension/trust.go
   - web/src/components/extensions/**
+  - web/src/pages/integrations/IntegrationList.tsx
   - internal/appstore/store_handler.go
   - web/src/components/routers/RoutersSection.tsx
   - web/src/components/workflow/WorkflowStepChips.tsx
@@ -40,6 +41,7 @@ sources:
   - web/src/components/debug/LLMCallRow.tsx
   - web/src/components/debug/LLMCallDetail.tsx
   - internal/llmlog/**
+  - web/src/hooks/useEngineCreateActions.tsx
 related:
   - concepts/quality-estimation
   - guides/workflows-and-tasks
@@ -69,13 +71,15 @@ One system prompt can be used by any number of AI engines, so the wording stays 
 
 ## Create an AI engine
 
-You need an engine key for the provider first: on **Integrations**, open the provider's page and add one under **Keys**. Every provider needs its own. Keys on the "<Provider> · Assistant" rows (Claude, OpenAI, Microsoft Azure, Google Gemini, Langdock) serve only the built-in chat and are never offered for an engine.
+An engine needs an engine key for its provider, unless it runs on the trial AI credit: on **Integrations**, open the provider's page and add one under **Keys**. Every provider needs its own. Keys on the "<Provider> · Assistant" rows (Claude, OpenAI, Microsoft Azure, Google Gemini, Langdock) serve only the built-in chat and are never offered for an engine.
 
 1. On the **Engines** tab, click **New AI engine**.
 2. Give it a name.
 3. Pick the **System prompt** — any prompt on the **Prompts** tab that reviews translations. See [Write your own system prompt](#write-your-own-system-prompt).
-4. Pick the **Provider** and the **Model**.
+4. Pick the **Provider** and the **Model**. Under your keys, the **Provider** list names each provider without a key, with **Add a key**: it opens that provider's page in **Integrations** in a new tab. The row at the top, **Add another key** (or **Add a key** when every provider has one), opens **Integrations**.
 5. Click **Create**.
+
+While the [trial AI credit](/docs/guides/ai-assistant#use-the-trial-ai-credit) for AI translation is on and not used up, and your organization has no language model key, the **Provider** list also offers **Claude · trial AI credit**. It needs no **Model**.
 
 ![The AI engines list with one review engine per provider, each row showing its provider, its model where it has one, and what it returns.](assets/ai-engines.png)
 
@@ -87,7 +91,7 @@ For **Microsoft Azure**, the **Model** list holds the deployments listed for tha
 
 To change an engine later, click its card. Deleting one asks you to confirm; remove it from every AI router first, or the delete is refused.
 
-When its key is removed, an engine keeps its settings and routes, is marked **No key**, and stops working: a step that reaches it fails with a message that names the engine and tells you to choose a key for it in **AI** → **Engines**. An engine that shows **Trial AI credit** needs no key while the [credit](/docs/guides/ai-assistant#use-the-trial-ai-credit) lasts; pick a key under **Provider** to move it to your own. Open the engine and pick a key under **Provider**. A new key for that provider also offers itself to the engines without one — see [Add a provider key](/docs/guides/machine-translation#add-a-provider-key-owner-or-admin).
+When its key is removed, an engine keeps its settings and routes, is marked **No key**, and stops working: a step that reaches it fails with a message that names the engine and tells you to choose a key for it in **AI** → **Engines**: open the engine and pick a key under **Provider**. An engine that shows **Claude · trial AI credit** needs no key while the credit lasts; pick a key under **Provider** to move it to your own. A new key for that provider also offers itself to the engines without one — see [Add a provider key](/docs/guides/machine-translation#add-a-provider-key-owner-or-admin).
 
 An engine whose integration [needs a newer OpenLoc](/docs/guides/integrations#add-an-integration) fails its step, its machine translation preview and its text translation at once, with a message asking your server administrator to upgrade OpenLoc.
 
@@ -95,7 +99,7 @@ A key the provider refuses reads [**Rejected**](/docs/guides/integrations#check-
 
 ## Control which integrations may be added
 
-Custom providers (machine translation, language models, QE and APE) and connectors are all integrations: zip files that may be signed. Each one shows a trust level in the list on **Integrations**, and an added one shows its version on its page:
+Custom providers (machine translation, language models, QE and APE) and connectors are all integrations: zip files that may be signed. Each one has a trust level, shown on its own page; in the list on **Integrations**, only **Custom** shows. An added one also shows its version on its page.
 
 | Trust level | Meaning |
 | --- | --- |

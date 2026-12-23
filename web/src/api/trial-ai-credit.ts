@@ -27,6 +27,10 @@ export const getTrialAICredit = () =>
 export const setTrialAICredit = ({ use, on }: { use: TrialAICreditUse; on: boolean }) =>
   request<{ data: TrialAICredit }>('/trial-ai-credit', { method: 'PUT', body: JSON.stringify({ use, on }) }).then(r => r.data)
 
+/** AI engines can run on the credit now: its translation budget is on and not used up. */
+export const translatesOnCredit = (credit: TrialAICredit | undefined): boolean =>
+  !!credit && credit.translation.offered && credit.translation.on && credit.translation.spent_cents < credit.translation.limit_cents
+
 /** Why a credit that was on no longer runs the assistant: used up, or no longer offered. */
 export function trialCreditEndedNotice(credit: TrialAICredit | undefined): string | undefined {
   if (!credit?.assistant.on) return undefined

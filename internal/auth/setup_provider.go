@@ -216,11 +216,11 @@ func (h *Handler) finishSetupOAuth(w http.ResponseWriter, r *http.Request, provi
 		// The organization exists now, so the setup page is gone: the owner
 		// signs in again from the sign-in page.
 		logging.Error(r.Context(), err, "signing in the first owner failed", "auth-setup-oauth-token-failed")
-		http.Redirect(w, r, h.baseURL+"/login?error=token_failed", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, h.here(r.Context(), "/login?error=token_failed"), http.StatusTemporaryRedirect)
 		return true
 	}
 	h.setTokenCookie(w, r, token)
-	http.Redirect(w, r, h.baseURL+redirect, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, h.here(r.Context(), redirect), http.StatusTemporaryRedirect)
 	return true
 }
 
@@ -241,7 +241,7 @@ func (h *Handler) inOpenSetup(r *http.Request) bool {
 // failSetup sends a visitor whose provider sign-in failed during setup back to
 // the setup page, which keeps their choices (the setup cookie stays).
 func (h *Handler) failSetup(w http.ResponseWriter, r *http.Request, code string) {
-	http.Redirect(w, r, h.baseURL+"/setup?error="+url.QueryEscape(code), http.StatusTemporaryRedirect)
+	http.Redirect(w, r, h.here(r.Context(), "/setup?error="+url.QueryEscape(code)), http.StatusTemporaryRedirect)
 }
 
 func (h *Handler) setupCookieKey() []byte { return []byte(h.jwtSecret + ":first-run-setup") }

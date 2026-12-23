@@ -15,7 +15,7 @@ import { useRefreshOnFocus } from '@/hooks/useRefreshOnFocus'
 import { runGuide, stopGuide } from '@/lib/guide'
 import { queryKeys } from '@/lib/query-keys'
 import {
-  currentTrip, endTrip, GET_STARTED_PATH, guideLeft, openStep, stripLine, TRIPS, tripPathname, tripStep, type Trip,
+  currentTrip, endTrip, GET_STARTED_PATH, guideLeft, openStep, stripLine, TRIPS, tripLeft, tripPathname, tripStep, type Trip,
 } from '@/lib/get-started'
 
 export function GetStartedStrip() {
@@ -29,7 +29,7 @@ export function GetStartedStrip() {
   const stored = currentTrip()
   // A trip is over on the Start page, where the card takes over, and
   // once its step is finished: the strip then names the open step.
-  const over = onSetup || (!!stored && !!data && !data.steps.some(st => st.id === tripStep(stored) && st.state === 'todo'))
+  const over = onSetup || (!!stored && !!data && !tripLeft(data, stored))
   const trip = over ? null : stored
   const marked = useRef<Trip | null>(null)
 

@@ -5,7 +5,6 @@
 // starts a trip there (GetStartedStrip).
 import { useId, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Check } from 'lucide-react'
 import type { GetStartedStatus, GetStartedStep } from '@/api/get-started'
 import type { TrialAICreditUse } from '@/api/trial-ai-credit'
 import { McpIcon } from '@/components/ai/McpIcon'
@@ -13,12 +12,12 @@ import { SettingsCard } from '@/components/layout/SettingsCard'
 import { Button } from '@/components/ui/button'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import { useGetStartedActions } from '@/hooks/useGetStarted'
-import { openStep, OPTIONAL_STEPS, STEP_TITLES, startTrip, TRIPS, type Trip } from '@/lib/get-started'
+import { openStep, OPTIONAL_STEPS, STEP_TITLES, startTrip, tripLeft, TRIPS, type Trip } from '@/lib/get-started'
 import { cn } from '@/lib/utils'
 import { AIStep, aiNeedsLook } from './AIStep'
 import { ProjectStep } from './ProjectStep'
 import { TrialCreditDialog } from './TrialCreditDialog'
-import { Actions, DoneMark, SkipButton, SkippedMark, STEP_BODY } from './StepOption'
+import { Actions, DoneMark, SkipButton, SkippedMark, STEP_BODY, TitleTick } from './StepOption'
 
 export function GetStartedCard({ status: s }: { status: GetStartedStatus }) {
   const open = openStep(s)
@@ -52,12 +51,13 @@ function StepCard({ number, of, step, open, startsExpanded, children }: {
   startsExpanded: boolean
   children?: ReactNode
 }) {
-  const finished = step.state !== 'todo'
+  const state = open ? 'todo' : step.state
+  const finished = state !== 'todo'
   const [chosen, setChosen] = useState<boolean>()
   const expanded = chosen ?? startsExpanded
   const bodyId = useId()
   return (
-    <li data-testid={`get-started-step-${step.id}`} data-state={step.state}>
+    <li data-testid={`get-started-step-${step.id}`} data-state={state}>
       <SettingsCard title={`Step ${number} of ${of}`} hideHeader>
         <div className="flex gap-3">
           <span
@@ -74,7 +74,7 @@ function StepCard({ number, of, step, open, startsExpanded, children }: {
               <DisclosureToggle variant="row" chevron="trailing" open={expanded} onToggle={() => setChosen(!expanded)} controls={bodyId} data-testid={`get-started-toggle-${step.id}`}>
                 {step.state === 'skipped'
                   ? <span>{STEP_TITLES[step.id]}<SkippedMark /></span>
-                  : <span className="flex items-center gap-1.5">{STEP_TITLES[step.id]}<Check className="size-4 text-primary" aria-hidden /><span className="sr-only">Done</span></span>}
+                  : <span className="flex items-center gap-1.5">{STEP_TITLES[step.id]}<TitleTick /></span>}
               </DisclosureToggle>
             ) : (
               <p className={cn('text-sm', open ? 'font-medium text-foreground' : 'text-muted-foreground')}>{STEP_TITLES[step.id]}{OPTIONAL_STEPS.has(step.id) && <span className="text-xs font-normal text-muted-foreground"> · Optional</span>}</p>
@@ -98,9 +98,9 @@ function StepBody({ status, step, current, openCredit }: { status: GetStartedSta
   const todo = step.state === 'todo'
   const done = step.state === 'done'
   const main = current ? 'default' : 'outline'
-  // A trip ends with its step, so a finished step opens the page without one.
+  // A trip ends with its work, so a finished step opens the page without one.
   const go = (t: Trip) => {
-    if (todo) startTrip(t)
+    if (tripLeft(status, t)) startTrip(t)
     navigate(TRIPS[t].path)
   }
   switch (step.id) {
@@ -141,7 +141,7 @@ function StepBody({ status, step, current, openCredit }: { status: GetStartedSta
           <Actions>
             <Button variant={main} size="sm" onClick={() => go('integrations')} data-testid="get-started-open-integrations">Open Integrations</Button>
             {done && <DoneMark>Installed</DoneMark>}
-            {todo && <SkipButton onClick={() => skip.mutate('integrations')} disabled={skip.isPending} testId="get-started-nothing-to-install">Nothing to install</SkipButton>}
+            {todo && <SkipButton onClick={() => skip.mutate('integrations')} disabled={skip.isPending} testId="get-started-skip-integrations" />}
           </Actions>
         </div>
       )

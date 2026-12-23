@@ -1,8 +1,8 @@
 import { useMemo, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
-import { Mail, ShieldCheck, UserGroup } from 'lucide-react'
+import { ShieldCheck, UserGroup } from 'lucide-react'
 import { getOrgSettings, listMembersPage, type MemberFilters, type MemberPageItem, type OrgSettings } from '@/api'
 import { SettingsCard } from '@/components/layout/SettingsCard'
 import { ClearFiltersButton, NameCell, PagedTable } from '@/components/list'
@@ -16,7 +16,7 @@ import { usePagedQuery } from '@/hooks/usePagedQuery'
 import { useUrlParamSetters } from '@/hooks/useUrlParamSetters'
 import { formatDate } from '@/lib/datetime-format'
 import { queryKeys } from '@/lib/query-keys'
-import { InviteDialog } from '../InviteDialog'
+import { CustomerInviteDialog } from './CustomerInviteDialog'
 import { MembersSummary } from '../MembersCard'
 import { ORG_CUSTOMER_DOMAIN_PATH, orgCustomerPath } from '../org-paths'
 import { PeopleStatusFilterChip, parsePeopleStatus } from './PeopleStatusFilter'
@@ -99,8 +99,8 @@ function CustomerDefaultsCard({ settings }: { settings: OrgSettings & { domain: 
       >
         <div className="divide-y divide-border">
           <DefaultsRow
-            label={`Join through @${settings.domain}`}
-            note="Anyone with that email address can sign up as a customer"
+            label={`Portal sign-up for @${settings.domain}`}
+            note="Anyone with that email address can sign up on the Portal"
             value={<DomainJoinedCount open={settings.open_registration} />}
             testId="customer-defaults-domain"
           />
@@ -195,7 +195,6 @@ export function CustomersCard() {
   const [params] = useSearchParams()
   const status = parsePeopleStatus(params, CUSTOMER_KEYS.status)
   const q = params.get(CUSTOMER_KEYS.q)?.trim() || undefined
-  const queryClient = useQueryClient()
   const { clearParams } = useUrlParamSetters()
   const [search, setSearch] = useDebouncedUrlParam(CUSTOMER_KEYS.q, 300, [PAGE_KEY])
   const activeCount = (q ? 1 : 0) + (status !== 'members' ? 1 : 0)
@@ -209,16 +208,7 @@ export function CustomersCard() {
         id="customers"
         flush
         action={
-          <InviteDialog
-            title="Invite customer"
-            description="The customer gets an email with a link to join. Customers use the translation portal and see their own projects under Projects."
-            icon={<Mail />}
-            roles={['customer']}
-            placeholder="customer@example.com"
-            testIdPrefix="customer-invite"
-            guide="org.customer_invite"
-            onInvited={() => void queryClient.invalidateQueries({ queryKey: queryKeys.invites.all })}
-          />
+          <CustomerInviteDialog />
         }
         toolbar={
           <div className="flex flex-1 flex-wrap items-center gap-2" data-testid="customer-filter-bar">

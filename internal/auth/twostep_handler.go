@@ -63,7 +63,8 @@ func writeCodeError(w http.ResponseWriter, r *http.Request, err error) {
 // returns the new token (also set as the cookie). The sign-in time stays.
 func (h *Handler) reissueSession(w http.ResponseWriter, r *http.Request, method string) (string, error) {
 	claims, _ := ClaimsFromContext(r.Context())
-	s := Session{At: SessionOf(r.Context()).At, Method: method}
+	s := SessionOf(r.Context())
+	s.Method = method
 	var token string
 	var err error
 	if claims.Scope == ScopeTenant {

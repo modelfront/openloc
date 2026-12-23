@@ -18,10 +18,10 @@ import (
 
 	"openloc/internal/api"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/errtrack"
 	"openloc/internal/errtrack/errtracktest"
 	"openloc/internal/logging"
 	"openloc/internal/testutil"
-	"openloc/internal/testutil/apptest"
 )
 
 // TestIntegrationInviteResend: a resend emails a fresh link and kills the old
@@ -119,20 +119,6 @@ func TestIntegrationInviteResend(t *testing.T) {
 	}
 	lookup(bounce.Token, http.StatusOK)
 	resend(bounce.ID, owner.ID, "owner", http.StatusOK)
-}
-
-// TestIntegrationInviteResendNeedsEmail: with no email sender configured, a
-// resend fails instead of reporting success.
-func TestIntegrationInviteResendNeedsEmail(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-	router := apptest.NewTestRouter(pool)
-	tenant := testutil.SeedTenant(t, q, "NoMailCorp")
-	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
-	inv := seedInvite(t, q, tenant.ID, owner.ID, "vendor@test.com", "linguist")
-
-	rec := testutil.DoRequestWithRole(t, router, "POST", fmt.Sprintf("/api/invites/%d/resend", inv.ID), nil, owner.ID, tenant.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusServiceUnavailable)
 }
 
 // TestIntegrationInviteResendLosesTheRace: Resend stores its new token only if
@@ -320,26 +306,6 @@ func TestIntegrationInviteEmailLimit(t *testing.T) {
 	}
 }
 
-// TestIntegrationInviteWithoutSenderSpendsNoBudget: with no email sender, an
-// invite sends no email, so it spends nothing from the email budget.
-func TestIntegrationInviteWithoutSenderSpendsNoBudget(t *testing.T) {
-	pool, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-	router := api.NewRouter(api.Deps{
-		Queries:   db.New(pool),
-		DB:        pool,
-		JWTSecret: testutil.TestJWTSecret,
-		BaseURL:   "http://localhost:5173",
-	})
-	tenant := testutil.SeedTenant(t, q, "QuietCorp")
-	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
-	for i := range 25 {
-		rec := testutil.DoRequestWithRole(t, router, "POST", "/api/invites",
-			map[string]string{"email": fmt.Sprintf("quiet-%d@test.com", i), "role": "linguist"}, owner.ID, tenant.ID, "owner")
-		testutil.AssertStatus(t, rec, http.StatusCreated)
-	}
-}
-
 // revokeFails is a database whose invite delete always fails.
 type revokeFails struct{ db.Querier }
 
@@ -420,12 +386,22 @@ func TestIntegrationInviteEmailFailureNoticeHasNoAddress(t *testing.T) {
 	owner := testutil.SeedUser(t, q, tenant.ID, "owner@test.com", "pass")
 
 	rec := testutil.DoRequestWithRole(t, router, "POST", "/api/invites", map[string]string{"email": "victim@test.com", "role": "linguist"}, owner.ID, tenant.ID, "owner")
-	testutil.AssertStatus(t, rec, http.StatusCreated)
-	n := notices.One(t)
-	if strings.Contains(n.ErrorMessage, "victim@test.com") {
-		t.Errorf("the notice quotes the recipient address: %q", n.ErrorMessage)
+	testutil.AssertStatus(t, rec, http.StatusBadGateway)
+	// The 502 answer is reported as well, by the request's own notice.
+	var sendFailures int
+	for _, n := range notices.Notices() {
+		if strings.Contains(n.ErrorMessage, "victim@test.com") {
+			t.Errorf("a %s notice quotes the recipient address: %q", n.ErrorClass, n.ErrorMessage)
+		}
+		if n.ErrorClass != errtrack.ClassEmailSendFailed {
+			continue
+		}
+		sendFailures++
+		if !strings.Contains(n.ErrorMessage, "mailbox unavailable") {
+			t.Errorf("the notice lost the provider's reason: %q", n.ErrorMessage)
+		}
 	}
-	if !strings.Contains(n.ErrorMessage, "mailbox unavailable") {
-		t.Errorf("the notice lost the provider's reason: %q", n.ErrorMessage)
+	if sendFailures != 1 {
+		t.Errorf("%d email-send notices, want 1", sendFailures)
 	}
 }

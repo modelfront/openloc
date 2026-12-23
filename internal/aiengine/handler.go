@@ -75,6 +75,28 @@ type Handler struct {
 	pool    *pgxpool.Pool
 	// catalog gates which models a tenant may pin on a row.
 	catalog *ai.Catalog
+	// credit is the trial AI credit; nil: none is offered.
+	credit *trialcredit.Service
+}
+
+// WithCredit lets an engine be saved on the trial AI credit. Returns h.
+func (h *Handler) WithCredit(credit *trialcredit.Service) *Handler {
+	h.credit = credit
+	return h
+}
+
+// takeCredit puts a row that asks for the trial AI credit on it, while the
+// credit pays for AI translation. validate refuses the row otherwise.
+func (h *Handler) takeCredit(ctx context.Context, tenantID int64, in *engineInput) error {
+	if len(in.Rows) != 1 || !in.Rows[0].TrialCredit || in.Rows[0].TokenID != nil {
+		return nil
+	}
+	st, err := h.credit.Status(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	in.Rows[0].onCredit = st.Translation.Active()
+	return nil
 }
 
 func NewHandler(q db.Querier, pool *pgxpool.Pool, catalog *ai.Catalog) *Handler {
@@ -103,8 +125,10 @@ type rowInput struct {
 	TokenID  *int64         `json:"token_id"`
 	Model    string         `json:"model"`
 	Settings map[string]any `json:"settings"`
-	// onCredit runs the row on the trial AI credit, with no key. Never read
-	// from a request: only a row that is on the credit stays on it.
+	// TrialCredit asks to run on the trial AI credit; a TokenID wins over it.
+	TrialCredit bool `json:"trial_credit"`
+	// onCredit runs the row on the trial AI credit, with no key: takeCredit
+	// allowed it, or the row is on the credit already.
 	onCredit bool
 }
 
@@ -199,6 +223,9 @@ func (h *Handler) validate(ctx context.Context, tenantID int64, in *engineInput,
 	row.SourceLang = langcode.Wildcard
 	row.TargetLangs = []string{langcode.Wildcard}
 	if row.TokenID == nil && !row.onCredit {
+		if row.TrialCredit {
+			return "the trial AI credit does not pay for AI translation now — turn it on on the Start page, or select a key", nil
+		}
 		return "select a model", nil
 	}
 	if row.onCredit {
@@ -346,6 +373,11 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "purpose must be one of: mt, qe_ape")
 		return
 	}
+	if err := h.takeCredit(r.Context(), tenantID, &in); err != nil {
+		logging.Error(r.Context(), err, "reading the trial AI credit for an AI engine failed", "ai-engine-credit-read-failed")
+		httputil.ServerError(w, "check", "the trial AI credit")
+		return
+	}
 	if msg, err := h.validate(r.Context(), tenantID, &in, in.Purpose); err != nil {
 		logging.Error(r.Context(), err, "checking an AI engine's settings failed", "ai-engine-settings-check-failed")
 		httputil.ServerError(w, "check", "AI engine settings")
@@ -390,6 +422,11 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	var in engineInput
 	if err := httputil.Decode(r, &in); err != nil {
 		httputil.BadRequest(w, "invalid request body")
+		return
+	}
+	if err := h.takeCredit(r.Context(), tenantID, &in); err != nil {
+		logging.Error(r.Context(), err, "reading the trial AI credit for an AI engine failed", "ai-engine-credit-read-failed")
+		httputil.ServerError(w, "check", "the trial AI credit")
 		return
 	}
 	engine, rows, err := update(r.Context(), h.queries, h.pool, h.catalog, tenantID, id, in)

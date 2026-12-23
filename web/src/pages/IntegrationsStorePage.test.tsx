@@ -291,6 +291,31 @@ describe('IntegrationsStorePage', () => {
     )).toBeInTheDocument()
   })
 
+  it('names the email domains a server we host and share sends', async () => {
+    getAppStoreStatus.mockResolvedValue({ ...connected, shared: true })
+    getAppStoreReport.mockResolvedValue({ ...report, organizations: [
+      { id: '11', name: 'Acme Legal', email_domain: 'acme.example', total: { users: 4 } },
+      { id: '12', name: 'Acme Labs' },
+    ] })
+    renderPage()
+    const sent = await screen.findByTestId('app-store-report')
+    expect(await within(sent).findByRole('columnheader', { name: 'Email domain' })).toBeInTheDocument()
+    expect(within(sent).getByTestId('app-store-organization-11')).toHaveTextContent('Acme Legal4acme.example')
+    expect(within(sent).getByTestId('app-store-organization-12')).toHaveTextContent('Acme Labs0—')
+    expect(within(sent).getByText(
+      'Once a day, exactly this: numbers, organization names and each organization’s email domain. Never user email addresses, never file names, never translation content.',
+    )).toBeInTheDocument()
+  })
+
+  it('keeps the email domains part when no listed organization has one', async () => {
+    getAppStoreStatus.mockResolvedValue({ ...connected, shared: true })
+    getAppStoreReport.mockResolvedValue({ ...report, organizations: [{ id: '12', name: 'Acme Labs' }] })
+    renderPage()
+    const sent = await screen.findByTestId('app-store-report')
+    expect(await within(sent).findByRole('columnheader', { name: 'Email domain' })).toBeInTheDocument()
+    expect(within(sent).getByText(/each organization’s email domain/)).toBeInTheDocument()
+  })
+
   it('keeps the connection card when the report fails to load', async () => {
     getAppStoreStatus.mockResolvedValue(connected)
     getAppStoreReport.mockRejectedValue(new Error('Counting failed.'))

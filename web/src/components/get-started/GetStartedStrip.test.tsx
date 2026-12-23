@@ -49,7 +49,7 @@ function renderAt(url: string) {
 }
 
 const ownServer: GetStartedStatus = {
-  audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: false, ai_review: true, has_project: false,
+  audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false, translation_ready: false, translation_skipped: true, ai_review: true, has_project: false,
   steps: [
     { id: 'ai', state: 'done', detail: 'claude' },
     { id: 'store', state: 'todo' },
@@ -76,6 +76,24 @@ describe('GetStartedStrip', () => {
     expect(screen.getByTestId('where')).toHaveTextContent(/^\/start$/)
     expect(currentTrip()).toBeNull()
     expect(screen.queryByTestId('get-started-strip')).toBeNull()
+  })
+
+  it('keeps the trip for the translation key until translation is decided, and ends the one for the assistant key', async () => {
+    const undecided = { ...ownServer, translation_skipped: false }
+    api.getGetStarted.mockResolvedValue(undecided)
+    startTrip('ai-key')
+    const { unmount } = renderAt('/integrations?type=assistant')
+    expect(await screen.findByTestId('get-started-strip')).toHaveTextContent('Your next step: set up AI')
+    expect(currentTrip()).toBeNull()
+    unmount()
+
+    startTrip('translation-key')
+    const { qc } = renderAt('/integrations?type=qe')
+    await waitFor(() => expect(guide.runGuide).toHaveBeenCalledTimes(1))
+    expect(currentTrip()).toBe('translation-key')
+    qc.setQueryData(queryKeys.getStarted, { ...undecided, translation_provider: 'claude' })
+    await waitFor(() => expect(screen.getByTestId('get-started-strip')).toHaveTextContent('Your next step: connect to the Store'))
+    expect(currentTrip()).toBeNull()
   })
 
   it('shows nothing in a test organization, and still marks the control of a trip', async () => {

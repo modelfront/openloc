@@ -42,7 +42,7 @@ func TestJWTWithRole(userID, tenantID int64, role string) string {
 // (auth.SignInPassword, auth.SignInTwoStep, auth.SignInGoogle, ...), for the
 // sign-in rules.
 func TestJWTSignedIn(userID, tenantID int64, role, method string) string {
-	token, err := auth.GenerateTokenSince(auth.NewSession(method), userID, tenantID, role, TestJWTSecret, time.Hour)
+	token, err := auth.GenerateTokenSince(auth.NewSession(context.Background(), method), userID, tenantID, role, TestJWTSecret, time.Hour)
 	if err != nil {
 		panic("testutil: failed to generate test JWT: " + err.Error())
 	}

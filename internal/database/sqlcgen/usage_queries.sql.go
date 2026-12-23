@@ -173,7 +173,7 @@ func (q *Queries) GivePlanDayWordsBack(ctx context.Context, arg GivePlanDayWords
 }
 
 const listReportOrganizations = `-- name: ListReportOrganizations :many
-SELECT tn.id, tn.name, tn.test_of,
+SELECT tn.id, tn.name, tn.test_of, tn.domain,
        COALESCE(us.total, 0)::bigint AS users,          COALESCE(us.added, 0)::bigint AS users_added,
        COALESCE(dom.total, 0)::bigint AS email_domains, COALESCE(dom.added, 0)::bigint AS email_domains_added,
        COALESCE(mem.total, 0)::bigint AS memories,      COALESCE(mem.added, 0)::bigint AS memories_added,
@@ -271,6 +271,7 @@ type ListReportOrganizationsRow struct {
 	ID                             int64              `json:"id"`
 	Name                           string             `json:"name"`
 	TestOf                         *int64             `json:"test_of"`
+	Domain                         *string            `json:"domain"`
 	Users                          int64              `json:"users"`
 	UsersAdded                     int64              `json:"users_added"`
 	EmailDomains                   int64              `json:"email_domains"`
@@ -309,8 +310,9 @@ type ListReportOrganizationsRow struct {
 }
 
 // Internal: the Store report — every approved customer organization with
-// its numbers, the most users first: the number of email domains, never the
-// domains. test_of: the organization a test organization belongs to.
+// its numbers, the most users first: the number of its users' email domains,
+// never those domains. domain: the email domain that belongs to it, which
+// only a shared server sends. test_of: the organization a test organization belongs to.
 // papers: its tick on the hosted papers, NULL when none.
 // ai_credit_*: its trial AI credit, each budget's spend and switch. Test
 // organizations come after the others, so a cut report leaves them out
@@ -329,6 +331,7 @@ func (q *Queries) ListReportOrganizations(ctx context.Context, arg ListReportOrg
 			&i.ID,
 			&i.Name,
 			&i.TestOf,
+			&i.Domain,
 			&i.Users,
 			&i.UsersAdded,
 			&i.EmailDomains,

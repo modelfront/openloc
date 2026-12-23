@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -160,4 +163,70 @@ func TestCompress_EventStreamOpensAtOnceUncompressed(t *testing.T) {
 			return
 		}
 	}
+}
+
+// A handler behind the compressor can limit how long a client takes to send
+// its request, whatever encoding the client accepts.
+func TestCompress_ReadDeadlineReachesTheConnection(t *testing.T) {
+	for _, accept := range []string{"gzip, zstd", ""} {
+		t.Run("accepts "+accept, func(t *testing.T) {
+			readErr := make(chan error, 1)
+			srv := httptest.NewServer(compressed(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+					t.Errorf("read deadline: %v", err)
+				}
+				_, err := io.ReadAll(r.Body)
+				readErr <- err
+			})))
+			defer srv.Close()
+
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			head := "POST / HTTP/1.1\r\nHost: test\r\nAccept-Encoding: " + accept + "\r\nContent-Length: 1000\r\n\r\n"
+			if _, err := io.WriteString(conn, head); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-readErr:
+				if !errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Errorf("read after its deadline = %v, want a passed deadline", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the read went on after its deadline")
+			}
+		})
+	}
+}
+
+// plainWriter is a writer of a type that cannot be compared.
+type plainWriter struct {
+	*httptest.ResponseRecorder
+	_ []int
+}
+
+// The compressor takes any writer, and a client that accepts no compressed
+// answers keeps what its connection can do.
+func TestCompress_AnyWriter(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	compressed(t, serveBody("application/json", bigJSON)).ServeHTTP(plainWriter{ResponseRecorder: rec}, req)
+	if rec.Body.String() != bigJSON {
+		t.Errorf("body has %d bytes, want %d", rec.Body.Len(), len(bigJSON))
+	}
+
+	srv := httptest.NewServer(compressed(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+			t.Errorf("write deadline: %v", err)
+		}
+	})))
+	defer srv.Close()
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
 }

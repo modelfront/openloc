@@ -20,6 +20,7 @@ import { queryKeys } from '../../lib/query-keys'
 import { getVendorAnswerCount, getVendorReadyCount, getVendorReturnedCount } from '../../api'
 import { READY_TO_DELIVER } from '../../lib/vendor-task'
 import { API_PAGE_PATH } from '../../lib/portal'
+import { translateOnly } from '../../lib/portal-host'
 
 // Vertical nav rows in the left rail: full-width rounded items with muted text
 // that sharpens on hover with a subtle background; the active route gets a
@@ -80,8 +81,10 @@ const PLATFORM_ITEM: NavItem = { to: '/platform/orgs', label: 'Organizations', i
 // Projects, Tasks, Integrations and Dashboards only, and nothing of the platform. Settings,
 // Organization, MCP settings, Logs and Help live in the account dropdown,
 // not the nav. Portal is there for every role but linguist outside a vendor
-// org; API is there for every role, last.
+// org; API is there for every role, last. On the Portal's own host everyone
+// but a customer has Portal alone.
 export function navItemsForRole(role: string, isPlatformAdmin: boolean, vendorOrg = false): NavItem[] {
+  if (translateOnly(role)) return [PORTAL_ITEM]
   const linguist = isLinguistRole(role)
   const base = linguist ? NAV_ITEMS.filter(i => i.linguistAllowed)
     : isCustomerRole(role) ? NAV_ITEMS.filter(i => i.customerAllowed)

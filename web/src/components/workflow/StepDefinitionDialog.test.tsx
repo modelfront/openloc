@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { StepDefinitionDialog } from './StepDefinitionDialog'
+import { waitUntilEnabled } from '@/test/wait-until-enabled'
 import type { AIRouter } from '../../api'
 
 vi.mock('@/components/ui/combobox', () => ({
@@ -236,7 +237,7 @@ describe('StepDefinitionDialog — edit', () => {
     await user.hover(update())
     expect(await screen.findByText('Nothing has changed yet.')).toBeInTheDocument()
     await user.type(screen.getByTestId('step-definition-name'), ' v2')
-    await waitFor(() => expect(update()).toBeEnabled())
+    await waitUntilEnabled(update)
   })
 
   // Anti-tautology RED proof: drop `aria-invalid={routerStale}` from the

@@ -47,6 +47,7 @@ func (h *Handler) HandlePreviewSheetImport(w http.ResponseWriter, r *http.Reques
 		httputil.BadRequest(w, "file too large or invalid multipart form")
 		return
 	}
+	defer httputil.RemoveForm(r)
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		httputil.BadRequest(w, "missing file field")

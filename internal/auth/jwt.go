@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/httputil"
+	"openloc/internal/portalhost"
 )
 
 // Token scopes. A "tenant" token carries a selected org + role and
@@ -55,6 +57,9 @@ type Claims struct {
 	// SignInGoogle, SignInMicrosoft); every token minted from the session
 	// keeps it. Empty meets no sign-in rule.
 	SignIn string `json:"sim,omitempty"`
+	// Portal marks a session made on the Portal's own host. Each host accepts
+	// only its own sessions; a token without the mark is the app's.
+	Portal bool `json:"ptl,omitempty"`
 }
 
 // How a session's person signed in (Claims.SignIn).
@@ -72,19 +77,23 @@ const (
 type Session struct {
 	At     time.Time // zero: now
 	Method string
+	Portal bool // the request came to the Portal's own host
 }
 
-// NewSession is a sign-in that happens now.
-func NewSession(method string) Session { return Session{Method: method} }
+// NewSession is a sign-in that happens now, on the host the request came to.
+func NewSession(ctx context.Context, method string) Session {
+	return Session{Method: method, Portal: portalhost.OnPortal(ctx)}
+}
 
-// SessionOf is the sign-in behind the request's session token; zero without
-// one.
+// SessionOf is the sign-in behind the request's session token; without one
+// only the request's host is known.
 func SessionOf(ctx context.Context) Session {
+	s := NewSession(ctx, "")
 	c, ok := ClaimsFromContext(ctx)
 	if !ok || c == nil {
-		return Session{}
+		return s
 	}
-	s := Session{Method: c.SignIn}
+	s.Method = c.SignIn
 	if c.IssuedAt != nil {
 		s.At = c.IssuedAt.Time
 	}
@@ -191,6 +200,7 @@ func signClaims(claims Claims, secret string, expiry time.Duration, since Sessio
 		at = now
 	}
 	claims.SignIn = since.Method
+	claims.Portal = since.Portal
 	claims.RegisteredClaims = jwt.RegisteredClaims{
 		IssuedAt:  jwt.NewNumericDate(at),
 		ExpiresAt: jwt.NewNumericDate(now.Add(expiry)),
@@ -199,7 +209,33 @@ func signClaims(claims Claims, secret string, expiry time.Duration, since Sessio
 	return token.SignedString([]byte(secret))
 }
 
-// ValidateToken parses and validates a JWT, returning the embedded claims.
+// validateSession is ValidateToken for a request's session: errWrongHost for
+// one made on the server's other host.
+func validateSession(ctx context.Context, tokenString, secret string) (*Claims, error) {
+	claims, err := ValidateToken(tokenString, secret)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Portal != portalhost.OnPortal(ctx) {
+		return nil, errWrongHost
+	}
+	return claims, nil
+}
+
+// errWrongHost: the session belongs to the server's other host.
+var errWrongHost = errors.New("auth: the session was made on another host")
+
+// writeSessionInvalid answers a session validateSession refused.
+func writeSessionInvalid(w http.ResponseWriter, err error) {
+	if errors.Is(err, errWrongHost) {
+		httputil.ErrorCode(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Sign in again.")
+		return
+	}
+	httputil.Error(w, http.StatusUnauthorized, "invalid or expired token")
+}
+
+// ValidateToken parses and validates a JWT, returning the embedded claims. A
+// request's session goes through validateSession.
 func ValidateToken(tokenString, secret string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -242,7 +278,7 @@ func SessionClaims(r *http.Request, secret string, users UserExists) (*Claims, e
 	if token == "" || IsPAT(token) || strings.HasPrefix(token, OAuthAccessPrefix) {
 		return nil, errors.New("auth: no browser session")
 	}
-	claims, err := ValidateToken(token, secret)
+	claims, err := validateSession(r.Context(), token, secret)
 	if err != nil {
 		return nil, err
 	}

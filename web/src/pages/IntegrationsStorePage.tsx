@@ -308,6 +308,9 @@ const ORGANIZATION_COLUMNS: ColumnDef<AppStoreReportOrganization>[] = [
   { id: 'users', header: 'Users', size: 130, meta: NUMBER_CELL, cell: ({ row }) => (row.original.total?.users ?? 0).toLocaleString() },
 ]
 
+// Only a server we host and share sends email domains.
+const SHARED_ORGANIZATION_COLUMNS: ColumnDef<AppStoreReportOrganization>[] = [...ORGANIZATION_COLUMNS, { id: 'email_domain', header: 'Email domain', cell: ({ row }) => row.original.email_domain ?? '—' }]
+
 // The report's feature names as the preview shows them, in its order.
 const FEATURE_LABELS: Record<string, string> = {
   projects: 'Projects', files: 'Files', editor: 'Editor', tm: 'Translation memories', terms: 'Terminology',
@@ -421,6 +424,7 @@ function FeatureUseCard() {
 }
 
 const REPORT_CONTENT = 'exactly this: numbers and organization names. Never user email addresses or their domains, never file names, never translation content.'
+const REPORT_CONTENT_WITH_DOMAINS = 'exactly this: numbers, organization names and each organization’s email domain. Never user email addresses, never file names, never translation content.'
 
 /** What the daily report carries. It has a query of its own: the counts run over big tables. */
 function ReportCard({ status }: { status: AppStoreStatus }) {
@@ -439,6 +443,7 @@ function ReportCard({ status }: { status: AppStoreStatus }) {
   // Read only by an owner or admin; for anyone else the report alone decides.
   const { data: featureUse } = useFeatureUse(isAdminRole(me?.role))
   const organizations = report?.organizations ?? []
+  const content = status.shared ? REPORT_CONTENT_WITH_DOMAINS : REPORT_CONTENT
   const more = (report?.organization_count ?? 0) - organizations.length
   // Feature use is each organization's own: the tables show only the one signed in to,
   // and only when the report carries its feature use (it sends it).
@@ -448,7 +453,7 @@ function ReportCard({ status }: { status: AppStoreStatus }) {
     <SettingsCard
       title="What this server sends"
       icon={<Send />}
-      description={connected ? `Once a day, ${REPORT_CONTENT}` : `After you connect, once a day, ${REPORT_CONTENT}`}
+      description={connected ? `Once a day, ${content}` : `After you connect, once a day, ${content}`}
       data-testid="app-store-report"
     >
       {isLoading ? <LoadingPlaceholder /> : error || !report ? (
@@ -473,7 +478,7 @@ function ReportCard({ status }: { status: AppStoreStatus }) {
           </div>
           {groups.slice(SECURITY_AFTER).map(g => <UsageGroup key={g.title} group={g} columns={columns} />)}
           {organizations.length > 0 && (
-            <DataTable columns={ORGANIZATION_COLUMNS} data={organizations} rowTestId={o => `app-store-organization-${o.id}`} />
+            <DataTable columns={status.shared ? SHARED_ORGANIZATION_COLUMNS : ORGANIZATION_COLUMNS} data={organizations} rowTestId={o => `app-store-organization-${o.id}`} />
           )}
           {featureUse?.send !== false && own.length > 0 && <FeatureUseTables organizations={own} day={day} />}
           {more > 0 && (

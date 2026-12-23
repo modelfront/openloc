@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -71,7 +72,7 @@ func (h *Handler) resetTwoStep(ctx context.Context, actor *MemberActor, userID i
 	// user.id on the line is the admin who did it.
 	logging.Info(ctx, "an admin turned a person's two-step sign-in off", "two-step-reset",
 		logging.Label("reset_user_id", strconv.FormatInt(userID, 10)))
-	h.notifyTwoStepReset(ctx, u.Email)
+	h.notifyTwoStepReset(ctx, u)
 	return nil
 }
 
@@ -171,18 +172,33 @@ func (h *Handler) HandlePlatformResetTwoStep(w http.ResponseWriter, r *http.Requ
 	httputil.NoContent(w)
 }
 
-func (h *Handler) notifyTwoStepReset(ctx context.Context, email string) {
+func (h *Handler) notifyTwoStepReset(ctx context.Context, u db.User) {
 	if h.sender == nil {
 		return
 	}
+	origin := h.accountOrigin(ctx, u.ID)
 	content := emaillayout.Content{
 		Heading: "Two-step sign-in is off",
 		Body: emaillayout.Join(
 			emaillayout.P("An admin turned off two-step sign-in for your OpenLoc account. When you sign in with your password, we no longer ask for a code."),
 			emaillayout.P("You can set it up again in Settings."),
 		),
-		Button: &emaillayout.Button{Label: "Open Settings", URL: h.appLink("/settings")},
+		Button: &emaillayout.Button{Label: "Open Settings", URL: emaillayout.AppURL(origin, "/settings")},
 		Notes:  emaillayout.Note("If you did not ask for this, tell your admin and change your password."),
 	}
-	h.sendLayoutEmail(ctx, email, "Two-step sign-in was turned off for your account", content, "two-step-reset")
+	h.sendLayoutEmail(ctx, origin, u.Email, "Two-step sign-in was turned off for your account", content, "two-step-reset")
+}
+
+// accountOrigin is where a person opens their own account settings: the
+// Portal's own host for someone who is only a customer, else the app's.
+func (h *Handler) accountOrigin(ctx context.Context, userID int64) string {
+	if !h.hosts.Two() {
+		return h.hosts.App
+	}
+	orgs, err := h.queries.ListMembershipsWithTenant(ctx, userID)
+	if err != nil {
+		logging.Warn(ctx, err, "memberships not loaded for an email's link", "account-origin-lookup-failed", logging.UserID(userID))
+	}
+	team := slices.ContainsFunc(orgs, func(o db.ListMembershipsWithTenantRow) bool { return NormalizeRole(o.Role) != RoleCustomer })
+	return h.hosts.ForCustomer(len(orgs) > 0 && !team)
 }

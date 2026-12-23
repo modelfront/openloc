@@ -194,7 +194,7 @@ func (s *Syncer) tell(ctx context.Context, e trackerapi.Event) error {
 		}
 		ev.Type, ev.RecipientID = notification.EventIssueUpdated, p.ReporterID
 		ev.IssueSubjectTitle, ev.IssueStatus, ev.Reason = p.SubjectTitle, p.Status, p.Reason
-		ev.Thread = IssueThread(s.svc.baseURL, e.IssueID, p.CreatedAt)
+		ev.Thread = IssueThread(s.svc.hosts.App, e.IssueID, p.CreatedAt)
 		return s.notifier.Send(ctx, ev)
 	case trackerapi.EventIssueResolved:
 		managers, err := q.ListTrackerTenantManagerIDs(ctx, e.OrgID)

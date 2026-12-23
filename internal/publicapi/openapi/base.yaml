@@ -239,6 +239,21 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    ImportsBusy:
+      description: Other uploads and imports, your organization's own included, leave no room for this one, or your organization has too many unfinished imports (`imports_busy`); or the server is busy reading other files (`parser_busy`). Nothing was started; send the file again later.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    EmailNotSent:
+      description: The invite is saved and pending, but its email was not sent (`invite_email_failed`). Once the server's email works, resend it in the app, or revoke it and create it again.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    EmailUnavailable:
+      description: The server can't send email (`email_unavailable`), so nothing is saved. Whoever runs the server sets up email.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     RateLimited:
       description: Too many requests for this key (`rate_limited`). Wait for the seconds in `Retry-After`.
       headers:

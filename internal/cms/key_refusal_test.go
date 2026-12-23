@@ -25,9 +25,20 @@ func TestKeyRefusalNamesTheField(t *testing.T) {
 	}
 	for _, c := range cases {
 		var ie *InputError
-		err := keyRefusal("Figma", fields, &extension.CallError{Msg: c.msg})
+		err := keyRefusal("Figma", fields, "", &extension.CallError{Msg: c.msg})
 		if !errors.As(err, &ie) || ie.Field != c.field || ie.Msg != c.want {
 			t.Errorf("%q → %v; want %s %q", c.msg, err, c.field, c.want)
 		}
+	}
+}
+
+// A missing token is asked for by the connector's own label for the field.
+func TestTokenNoun(t *testing.T) {
+	sf := extsdk.Manifest{Settings: []extsdk.Setting{{Key: extsdk.SettingToken, Label: "Consumer secret", Secret: true}}}
+	if got := tokenNoun(sf); got != "consumer secret" {
+		t.Errorf("tokenNoun = %q, want consumer secret", got)
+	}
+	if got := tokenNoun(extsdk.Manifest{}); got != "access token" {
+		t.Errorf("tokenNoun with no label = %q, want access token", got)
 	}
 }

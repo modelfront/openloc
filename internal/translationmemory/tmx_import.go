@@ -38,32 +38,32 @@ var errFirstEntry = errors.New("tmx: first entry found")
 // on ListTMImports). A TMX upload is only checked up to its first entry: a
 // file that is not XML or holds no entry is a ValidationError here, and XML
 // that breaks later fails the import row before anything is written. An
-// XLIFF upload is read whole here (see openXLIFFImport); opts pick which of
-// its units go in and are ignored for TMX. An .xlsx or .csv upload needs
-// opts.Sheet and is checked up to its first row to import (see
-// openSheetImport). The caller has already verified the TM belongs to the
-// tenant.
-func (s *Service) StartImport(ctx context.Context, tenantID, tmID int64, fileName string, r io.Reader, opts ImportOptions) (db.TmImport, error) {
-	sweepImportSpool(ctx)
-	dir := importSpoolDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return db.TmImport{}, fmt.Errorf("create spool dir: %w", err)
-	}
-	spool, err := os.CreateTemp(dir, "upload-*")
+// XLIFF upload is read whole here to check it (see openXLIFFImport), and
+// again by the import; opts pick which of its units go in and are ignored
+// for TMX. An .xlsx or .csv upload needs opts.Sheet and is checked up to its
+// first row to import (see openSheetImport). ErrImportSpoolFull means there
+// is no room for the upload now. The caller has already verified the
+// TM belongs to the tenant.
+//
+// size is the upload's length when it is known, else 0.
+func (s *Service) StartImport(ctx context.Context, tenantID, tmID int64, fileName string, r io.Reader, size int64, opts ImportOptions) (db.TmImport, error) {
+	upload, err := spoolUpload(ctx, tenantID, r, size)
 	if err != nil {
-		return db.TmImport{}, fmt.Errorf("create spool file: %w", err)
+		return db.TmImport{}, err
 	}
-	path := spool.Name()
+	return s.startSpooledImport(ctx, tenantID, tmID, fileName, upload, opts)
+}
+
+// startSpooledImport is StartImport for an upload already in the spool. It
+// removes the upload when it starts no import.
+func (s *Service) startSpooledImport(ctx context.Context, tenantID, tmID int64, fileName string, upload *importSpool, opts ImportOptions) (db.TmImport, error) {
+	path := upload.path
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			s.removeSpool(ctx, path)
+			upload.remove(ctx)
 		}
 	}()
-	_, copyErr := io.Copy(spool, r)
-	if err := errors.Join(copyErr, spool.Close()); err != nil {
-		return db.TmImport{}, fmt.Errorf("spool import upload: %w", err)
-	}
 
 	onConflict := cmp.Or(opts.OnConflict, ConflictNewest)
 	author, err := s.userLabel(ctx, opts.UserID)
@@ -82,11 +82,10 @@ func (s *Service) StartImport(ctx context.Context, tenantID, tmID int64, fileNam
 	case isSheet:
 		return db.TmImport{}, invalid("An Excel or CSV file needs a column mapping that says which column is the source and which are targets.")
 	case isXLIFFUpload(path, fileName):
-		x, err := openXLIFFImport(ctx, tenantID, path, opts)
-		if err != nil {
+		if err := checkXLIFFImport(ctx, tenantID, path, opts); err != nil {
 			return db.TmImport{}, err
 		}
-		src = x
+		src = &xliffFile{path: path, tenantID: tenantID, opts: opts}
 	default:
 		if err := checkTMXHead(path); err != nil {
 			return db.TmImport{}, err
@@ -99,14 +98,9 @@ func (s *Service) StartImport(ctx context.Context, tenantID, tmID int64, fileNam
 	if err != nil {
 		return db.TmImport{}, fmt.Errorf("create import record: %w", err)
 	}
-	// A TMX, Excel or CSV import reads the spool file as it goes and removes
-	// it when it ends; an XLIFF import already holds its entries, so the file
-	// goes now.
-	switch src.(type) {
-	case tmxFile, sheetFile:
-		handedOff = true
-	}
-	go s.processImport(imp, src, importer{userID: opts.UserID, label: author})
+	// The import reads the spool file and removes it when it ends.
+	handedOff = true
+	go s.processImport(imp, src, upload, importer{userID: opts.UserID, label: author})
 	return imp, nil
 }
 
@@ -147,23 +141,17 @@ func checkTMXHead(path string) error {
 	}
 }
 
-func (s *Service) removeSpool(ctx context.Context, path string) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		logging.Warn(ctx, err, "TMX spool file not removed", "tm-import-spool-remove-failed")
-	}
-}
-
-// processImport counts the source's units (a TMX whose XML breaks fails
-// here, before anything is written), records the units the source rules
-// out, then streams the others into the TM in batches (importWriter), and
-// releases the source when it ends. by is who imports.
-func (s *Service) processImport(imp db.TmImport, src importSource, by importer) {
+// processImport waits for its slot (importSlots) and holds it until it ends.
+// Then it counts the source's units (a TMX whose XML breaks fails here,
+// before anything is written), records the units the source rules out,
+// streams the others into the TM in batches (importWriter), and removes the
+// spooled upload. by is who imports.
+func (s *Service) processImport(imp db.TmImport, src importSource, upload *importSpool, by importer) {
 	ctx := context.Background()
-	defer src.release(ctx, s)
+	defer upload.remove(ctx)
 	importID, tmID := imp.ID, imp.TmID
 	var total, imported int32
 	var bd ImportBreakdown
-	startTime := time.Now()
 
 	// Every tm-import event carries the TM and import ids; the counted ones
 	// add count (the units in the file), imported and skipped.
@@ -194,6 +182,19 @@ func (s *Service) processImport(imp db.TmImport, src importSource, by importer) 
 			logging.Error(ctx, err, "TM import could not be marked failed", "tm-import-mark-failed-failed", importAttrs()...)
 		}
 	}
+
+	release, err := s.waitForImportSlot(ctx, imp, upload.path, importAttrs())
+	if errors.Is(err, errImportNotWaiting) {
+		logging.Info(ctx, "TM import not started: its TM or its row is gone", "tm-import-not-waiting", importAttrs()...)
+		s.failNotStarted(ctx, imp, importAttrs())
+		return
+	}
+	if err != nil {
+		fail(err, importsBusyMessage)
+		return
+	}
+	defer release()
+	startTime := time.Now()
 
 	n, err := src.count(ctx)
 	total = int32(n)
@@ -311,7 +312,7 @@ func isTMXSyntaxError(err error) bool {
 	return errors.As(err, &syn)
 }
 
-// importSpoolDir is where TMX uploads wait for their import.
+// importSpoolDir is where uploads wait for their import.
 func importSpoolDir() string { return filepath.Join(os.TempDir(), "openloc-tmx-import") }
 
 // sweepImportSpool removes spool files no import has touched for

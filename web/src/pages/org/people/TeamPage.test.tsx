@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { Invite, JoinRequest, MemberFilters, MemberPageItem, MembersPage, UserProfile } from '@/api'
 import { Where } from '@/test/router'
+import { waitUntilEnabled } from '@/test/wait-until-enabled'
 import { TeamCard } from './TeamPage'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -310,7 +311,7 @@ describe('TeamCard Show filter', () => {
     expect(api.resendInvite).toHaveBeenCalledWith(first.id)
 
     finishResend(first)
-    await waitFor(() => expect(screen.getByTestId(`org-invite-resend-${second.id}`)).toBeEnabled())
+    await waitUntilEnabled(() => screen.getByTestId(`org-invite-resend-${second.id}`))
   })
 
   it('names Resend and Revoke in tooltips, and Revoke revokes', async () => {
@@ -355,8 +356,8 @@ describe('TeamCard invite form', () => {
   })
 })
 
-const asked: JoinRequest = { id: 31, user_id: 41, email: 'new@example.com', name: 'Nora New', requested_at: '2026-12-20T10:00:00Z' }
-const other: JoinRequest = { id: 32, user_id: 42, email: 'other@example.com', name: 'other@example.com', requested_at: '2026-12-19T10:00:00Z' }
+const asked: JoinRequest = { id: 31, user_id: 41, email: 'new@example.com', name: 'Nora New', kind: 'team', requested_at: '2026-12-20T10:00:00Z' }
+const other: JoinRequest = { id: 32, user_id: 42, email: 'other@example.com', name: 'other@example.com', kind: 'team', requested_at: '2026-12-19T10:00:00Z' }
 
 describe('TeamCard join requests', () => {
   beforeEach(() => {
@@ -420,6 +421,19 @@ describe('TeamCard join requests', () => {
     await waitFor(() => expect(api.createInvite).toHaveBeenCalledWith(asked.email, 'linguist', undefined))
     await waitFor(() => expect(screen.queryByTestId(`join-request-row-${asked.id}`)).toBeNull())
     expect(screen.getByTestId(`join-request-row-${other.id}`)).toBeInTheDocument()
+  })
+
+  it('marks a request for the portal, and invites that person as a customer', async () => {
+    const user = userEvent.setup()
+    api.listJoinRequests.mockResolvedValue({ data: [asked, { ...other, kind: 'portal' }], cursor: 2, has_more: false, total: 2 })
+    api.createInvite.mockResolvedValue({ ...pendingInvite(51, other.email) })
+    renderPage('/org/people/team?status=requests')
+    expect(within(await screen.findByTestId(`join-request-row-${other.id}`)).getByText('Portal')).toBeInTheDocument()
+    expect(within(screen.getByTestId(`join-request-row-${asked.id}`)).queryByText('Portal')).toBeNull()
+    await user.click(screen.getByTestId(`join-request-invite-${other.id}`))
+    expect(screen.getByTestId('customer-invite-email')).toHaveValue(other.email)
+    await user.click(screen.getByTestId('customer-invite-submit'))
+    await waitFor(() => expect(api.createInvite).toHaveBeenCalledWith(other.email, 'customer', undefined))
   })
 
   it('invites the person of the row, also after a search moved them up', async () => {

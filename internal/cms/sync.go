@@ -32,7 +32,7 @@ import (
 
 const (
 	// maxListPages and maxItemsListed bound one listing; a place with more
-	// items needs narrower source paths.
+	// items needs settings that take in fewer.
 	maxListPages   = 200
 	maxItemsListed = 20000
 )
@@ -295,9 +295,28 @@ var errConnectorMissing = inputErr("ext_id", "The integration is not added. Add 
 
 // connector binds the connection's extension to its token and config.
 func (s *Service) connector(ctx context.Context, conn db.CmsConnection) (*extension.Connector, error) {
-	token, err := s.decrypt(conn)
-	if err != nil {
-		return nil, err
+	var token string
+	var tokens extension.TokenSource
+	if conn.AuthKind == authSignIn {
+		// token_encrypted is the refresh token: it never goes to a call.
+		inst, err := s.ext.Get(ctx, conn.TenantID, conn.ExtID)
+		if errors.Is(err, extension.ErrNotInstalled) {
+			return nil, errConnectorMissing
+		}
+		if err != nil {
+			return nil, err
+		}
+		if conn.SignInLostAt.Valid {
+			return nil, inputErr("", msgSignInLost)
+		}
+		if tokens, err = s.tokensFor(conn, inst); err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		if token, err = s.decrypt(conn); err != nil {
+			return nil, err
+		}
 	}
 	license, err := s.decryptLicense(conn)
 	if err != nil {
@@ -309,6 +328,7 @@ func (s *Service) connector(ctx context.Context, conn db.CmsConnection) (*extens
 	}
 	c, err := s.ext.Connector(ctx, conn.TenantID, extension.ConnectorParams{
 		ExtID: conn.ExtID, Secrets: extension.Secrets{Token: token, LicenseKey: license}, BaseURL: conn.BaseUrl, SourceLang: conn.SourceLanguage, Config: config,
+		Tokens: tokens,
 	})
 	if errors.Is(err, extension.ErrNotInstalled) || errors.Is(err, extension.ErrNotConnector) {
 		return nil, errConnectorMissing
@@ -321,7 +341,7 @@ func listAll(ctx context.Context, c *extension.Connector) ([]extsdk.Item, error)
 	cursor := ""
 	for page := 0; ; page++ {
 		if page == maxListPages {
-			return nil, inputErr("config", fmt.Sprintf("The connector listed more than %d pages. Narrow the source paths.", maxListPages))
+			return nil, inputErr("config", fmt.Sprintf("The connector listed more than %d pages. Change the settings to take in fewer.", maxListPages))
 		}
 		resp, err := c.ListItems(ctx, cursor)
 		if err != nil {
@@ -329,7 +349,7 @@ func listAll(ctx context.Context, c *extension.Connector) ([]extsdk.Item, error)
 		}
 		items = append(items, resp.Items...)
 		if len(items) > maxItemsListed {
-			return nil, inputErr("config", fmt.Sprintf("More than %d items match. Narrow the source paths.", maxItemsListed))
+			return nil, inputErr("config", fmt.Sprintf("More than %d items match. Change the settings to take in fewer.", maxItemsListed))
 		}
 		if resp.NextCursor == "" || resp.NextCursor == cursor {
 			return items, nil

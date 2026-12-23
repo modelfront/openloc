@@ -17,6 +17,7 @@ import (
 	"openloc/internal/hold"
 	"openloc/internal/mt"
 	"openloc/internal/mt/mttest"
+	"openloc/internal/notification"
 	"openloc/internal/productdocs"
 	"openloc/internal/publicapi"
 	"openloc/internal/testutil"
@@ -141,8 +142,12 @@ func NewTestRouterWithoutDemoOrg(pool *pgxpool.Pool) chi.Router {
 	return api.NewRouter(deps)
 }
 
+// testDeps sends email as the dev server does with DEV_AUTO_LOGIN: recorded
+// in an outbox and delivered to nobody, so the routes that need email (such
+// as invites) work.
 func testDeps(pool *pgxpool.Pool, enqueuer api.TaskEnqueuer, ltURL string, catalog *ai.Catalog, store file.BlobStore) api.Deps {
 	return api.Deps{
+		EmailSender:     &notification.RecordingSender{Next: &notification.ConsoleSender{}, Outbox: notification.NewOutbox(100)},
 		AICatalog:       catalog,
 		Queries:         db.New(pool),
 		DB:              pool,

@@ -17,8 +17,8 @@ import (
 	"openloc/internal/testutil/apptest"
 )
 
-// TestIntegrationUpdateMeRefusesEmailChange: email-matched invites and domain
-// auto-join trust that an account's email belongs to its user, so the email
+// TestIntegrationUpdateMeRefusesEmailChange: email-matched invites and the
+// domain join of the portal trust that an account's email belongs to its user, so the email
 // can't be changed. Otherwise anyone could claim an unregistered address and
 // collect its pending invites.
 func TestIntegrationUpdateMeRefusesEmailChange(t *testing.T) {

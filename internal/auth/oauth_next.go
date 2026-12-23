@@ -58,16 +58,39 @@ func (h *Handler) takeNext(w http.ResponseWriter, r *http.Request, landing strin
 	return next
 }
 
-// failSignIn sends a sign-in that failed at the callback back to the login
-// page with its error code, and with the page to open, so a retry lands there.
+// portalSignInPath is the portal's own sign-in page. A Google or Microsoft
+// sign-in started there has it as its `next`.
+const portalSignInPath = "/portal/sign-in"
+
+func isPortalSignIn(next string) bool {
+	path, _, _ := strings.Cut(next, "?")
+	return path == portalSignInPath
+}
+
+// withError adds a sign-in's error code to a local path's query.
+func withError(path, code string) string {
+	path, query, _ := strings.Cut(path, "?")
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		params = url.Values{}
+	}
+	params.Set("error", code)
+	return path + "?" + params.Encode()
+}
+
+// failSignIn sends a sign-in that failed at the callback back to the page it
+// started on: the portal's sign-in page, or the login page with the page to
+// open, so a retry lands there. Both get the error code.
 func (h *Handler) failSignIn(w http.ResponseWriter, r *http.Request, code string) {
 	if h.inOpenSetup(r) {
 		h.failSetup(w, r, code)
 		return
 	}
-	target := "/login?error=" + url.QueryEscape(code)
-	if next := rememberedNext(r); next != "" {
+	target := signInPage(r.Context()) + "?error=" + url.QueryEscape(code)
+	if next := rememberedNext(r); isPortalSignIn(next) {
+		target = withError(next, code)
+	} else if next != "" {
 		target += "&next=" + url.QueryEscape(next)
 	}
-	http.Redirect(w, r, h.baseURL+target, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, h.here(r.Context(), target), http.StatusTemporaryRedirect)
 }

@@ -3,7 +3,7 @@ title: "Test, sign and update"
 summary: "Pin your integration's behaviour with case files that replay on the OpenLoc host, sign the zip with your own key, and ship a new version."
 order: 50
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-18
+updated_at: 2026-12-22
 sources:
   - internal/enginegolden/golden.go
   - internal/enginegolden/vendor.go
@@ -94,6 +94,8 @@ dev mode:
 - `allowed_hosts` may list host names without a dot, such as `localhost`, the module
   may call them over plain `http`, and its requests may reach private addresses, so it
   can call a vendor running on your machine. Upload the zip with dev mode on too.
+- An uploaded connector with a [`sign_in` block](/api-docs/integrations/manifest#sign-in) may use
+  the client id the server's operator set for its `id`.
 
 Never turn dev mode on for a server other people use.
 

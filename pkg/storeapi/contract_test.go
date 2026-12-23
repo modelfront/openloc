@@ -26,7 +26,7 @@ func TestContract(t *testing.T) {
 	accepted := []AcceptedPaper{{ID: PaperStoreTerms, Version: "2026-11-27", AcceptedAt: at}}
 	snapshot := map[string]any{
 		"paths": []string{PathConnect, PathExchange, PathHeartbeat, PathSignup, PathCatalog, DownloadPath("acme qe", "1.0.0"),
-			PathPreinstalled, PreinstalledDownloadPath("acme qe", "1.0.0"), PathTerms, PathSyncRequest, PathDisconnect, IconPath("acme qe", "1.0.0"), LatestIconPath("acme qe"), ListingPath("acme qe"), PathOrganizationsDeleted},
+			PathPreinstalled, PreinstalledDownloadPath("acme qe", "1.0.0"), PathTerms, PathSyncRequest, PathDisconnect, IconPath("acme qe", "1.0.0"), LatestIconPath("acme qe"), ListingPath("acme qe"), PathOrganizationsDeleted, PathFindOrganization},
 		"connect_query":      []string{QueryEmail},
 		"statuses":           []string{StatusConnected, StatusSales, StatusCancelled},
 		"plans":              []string{PlanOwnContent, PlanHosted, PlanTrial, PlanTeam, PlanBusiness, PlanEnterprise},
@@ -41,7 +41,7 @@ func TestContract(t *testing.T) {
 		"credentials":        Credentials{KeyExpiresAt: at, Access: access},
 		"heartbeat_request": HeartbeatRequest{Report: Report{
 			Extensions: []ReportExtension{{}}, UsageDay: "2026-01-01", LastDay: usage, Total: usage, OrganizationCount: 1,
-			Organizations: []ReportOrganization{{LastDay: usage, Total: usage, TestOf: "1", Papers: accepted, AICreditSpentCents: 1,
+			Organizations: []ReportOrganization{{EmailDomain: "acme.example", LastDay: usage, Total: usage, TestOf: "1", Papers: accepted, AICreditSpentCents: 1,
 				AICreditAssistantSpentCents: 1, AICreditTranslationSpentCents: 1, AICreditOn: true, AICreditTranslationOn: true,
 				FeatureUses: map[string]int64{"editor": 1}, ActiveUsers: 1,
 				FirstSteps:   &FirstSteps{Project: "2026-01-01", File: "2026-01-01", ConfirmedSegment: "2026-01-01", AIKey: "2026-01-01", Invite: "2026-01-01"},
@@ -52,6 +52,8 @@ func TestContract(t *testing.T) {
 		"signup":                SignupRequest{TermsAccepted: true, Waiting: true, Papers: accepted},
 		"organization":          orgAccess,
 		"organizations_deleted": OrganizationsDeletedRequest{Organizations: []string{"1"}},
+		"find_organization":     FindOrganizationRequest{},
+		"found_organization":    FindOrganizationResponse{ServerHosts: []string{"app.example.com"}},
 		"preinstalled":          PreinstalledList{Integrations: []Preinstalled{{SDKLevel: 1}}},
 		"terms":                 Terms{},
 		"error":                 Error{Access: access},

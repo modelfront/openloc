@@ -48,13 +48,13 @@ type emailChangeView struct {
 	LinkAvailable bool `json:"link_available"`
 }
 
-// mailDelivers reports whether the handler's sender gets email to people:
-// not with none, and not with the console fallback that only logs.
-func (h *Handler) mailDelivers() bool {
-	if h.sender == nil {
+// MailDelivers reports whether sender gets email to people: not with none,
+// and not with the console fallback that only logs.
+func MailDelivers(sender EmailSender) bool {
+	if sender == nil {
 		return false
 	}
-	logsOnly, ok := h.sender.(interface{ LogsOnly() bool })
+	logsOnly, ok := sender.(interface{ LogsOnly() bool })
 	return !ok || !logsOnly.LogsOnly()
 }
 
@@ -98,7 +98,7 @@ func (h *Handler) HandleEmailChangeCheck(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	plan := planEmailChange(user.ID, rows)
-	httputil.Data(w, emailChangeView{Email: user.Email, Orgs: nonNil(plan.disable), Blocked: nonNil(plan.blocked), LinkAvailable: h.mailDelivers()})
+	httputil.Data(w, emailChangeView{Email: user.Email, Orgs: nonNil(plan.disable), Blocked: nonNil(plan.blocked), LinkAvailable: MailDelivers(h.sender)})
 }
 
 // HandleRequestEmailChange — POST /api/auth/email-change {email}: mails a
@@ -126,7 +126,7 @@ func (h *Handler) HandleRequestEmailChange(w http.ResponseWriter, r *http.Reques
 		httputil.BadRequest(w, "this is already your email")
 		return
 	}
-	if !h.mailDelivers() {
+	if !MailDelivers(h.sender) {
 		httputil.ErrorCode(w, http.StatusServiceUnavailable, "email_unavailable", "This server can't send email. Use Google or Microsoft to confirm the new address.")
 		return
 	}
@@ -167,8 +167,8 @@ func (h *Handler) HandleRequestEmailChange(w http.ResponseWriter, r *http.Reques
 		httputil.ServerError(w, "create", "link")
 		return
 	}
-	link := h.appLink("/confirm-email/" + raw)
-	h.sendLayoutEmail(r.Context(), email, "Confirm your new OpenLoc sign-in email", emaillayout.Content{
+	link := emaillayout.AppURL(h.hosts.Of(r.Context()), "/confirm-email/"+raw)
+	h.sendLayoutEmail(r.Context(), h.hosts.Of(r.Context()), email, "Confirm your new OpenLoc sign-in email", emaillayout.Content{
 		Heading: "Confirm your new sign-in email",
 		Body: emaillayout.Join(
 			emaillayout.P("%s asked to use this address to sign in to OpenLoc.", emaillayout.Strong(user.Name)),
@@ -251,7 +251,7 @@ func (h *Handler) completeEmailChange(w http.ResponseWriter, r *http.Request, us
 		h.notifyEmailChanged(notices, changed)
 	}()
 	// The emailed link proves the mailbox only: as weak as a password.
-	token, err := GenerateIdentityTokenSince(NewSession(SignInPassword), userID, h.jwtSecret)
+	token, err := GenerateIdentityTokenSince(NewSession(ctx, SignInPassword), userID, h.jwtSecret)
 	if err != nil {
 		return emailChanged{}, fmt.Errorf("sign in after the change: %w", err)
 	}
@@ -304,7 +304,7 @@ func (h *Handler) notifyEmailChanged(ctx context.Context, c emailChanged) {
 	if h.sender == nil {
 		return
 	}
-	h.sendLayoutEmail(ctx, c.oldEmail, "Your OpenLoc sign-in email was changed", emaillayout.Content{
+	h.sendLayoutEmail(ctx, h.hosts.Of(ctx), c.oldEmail, "Your OpenLoc sign-in email was changed", emaillayout.Content{
 		Heading: "Your sign-in email was changed",
 		Body: emaillayout.Join(
 			emaillayout.P("The email you use to sign in to OpenLoc is now %s.", emaillayout.Strong(c.user.Email)),
@@ -346,7 +346,7 @@ func (h *Handler) notifyEmailChanged(ctx context.Context, c emailChanged) {
 		}
 		for _, id := range c.plan.enablers[o.TenantID] {
 			if to, ok := byID[id]; ok {
-				h.sendLayoutEmail(ctx, to, subject, content, "email-change-enabler-notice")
+				h.sendLayoutEmail(ctx, h.hosts.App, to, subject, content, "email-change-enabler-notice")
 			}
 		}
 	}

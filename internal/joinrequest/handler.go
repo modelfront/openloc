@@ -10,8 +10,8 @@ import (
 	"openloc/internal/logging"
 )
 
-// Handler serves the join requests: HandleRequest is an identity route,
-// HandleList and HandleDismiss need an owner or admin.
+// Handler serves the join requests: HandleRequest and HandlePortalRequest are
+// identity routes, HandleList and HandleDismiss need an owner or admin.
 type Handler struct {
 	svc *Service
 }
@@ -22,7 +22,18 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 // of their email domain. An identity route: the person belongs to no
 // organization yet.
 func (h *Handler) HandleRequest(w http.ResponseWriter, r *http.Request) {
-	err := h.svc.Request(r.Context(), auth.UserIDFromContext(r.Context()))
+	h.request(w, r, auth.JoinKindTeam)
+}
+
+// HandlePortalRequest files the signed-in person's request to use the
+// translation portal of the organization of their email domain, for a portal
+// that is closed to its domain. An identity route, like HandleRequest.
+func (h *Handler) HandlePortalRequest(w http.ResponseWriter, r *http.Request) {
+	h.request(w, r, auth.JoinKindPortal)
+}
+
+func (h *Handler) request(w http.ResponseWriter, r *http.Request, kind string) {
+	err := h.svc.Request(r.Context(), auth.UserIDFromContext(r.Context()), kind)
 	switch {
 	case errors.Is(err, ErrNoOrg):
 		httputil.ErrorCode(w, http.StatusNotFound, "no_org", "No organization uses your email domain.")
@@ -64,7 +75,7 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	var total int64
 	items := make([]JoinRequest, len(rows))
 	for i, row := range rows {
-		items[i] = JoinRequest{ID: row.ID, UserID: row.UserID, Email: row.Email, Name: row.Name, RequestedAt: row.RequestedAt.Time}
+		items[i] = JoinRequest{ID: row.ID, UserID: row.UserID, Email: row.Email, Name: row.Name, Kind: row.Kind, RequestedAt: row.RequestedAt.Time}
 		total = row.Total
 	}
 	total = httputil.PageTotal(page.Cursor, len(items), total)

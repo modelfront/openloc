@@ -89,6 +89,16 @@
     "redirect_uri": "",
     "code_verifier": ""
   },
+  "find_organization": {
+    "instance_id": "",
+    "secret": "",
+    "email_domain": ""
+  },
+  "found_organization": {
+    "server_hosts": [
+      "app.example.com"
+    ]
+  },
   "heartbeat_request": {
     "instance_id": "",
     "secret": "",
@@ -143,6 +153,7 @@
         {
           "id": "",
           "name": "",
+          "email_domain": "acme.example",
           "last_day": {
             "words_exact": 1,
             "words_fuzzy": 1,
@@ -336,7 +347,8 @@
     "/icons/acme%20qe/1.0.0",
     "/icons/acme%20qe",
     "/integrations/acme%20qe",
-    "/v1/organizations/deleted"
+    "/v1/organizations/deleted",
+    "/v1/organizations/find"
   ],
   "plans": [
     "own_content",

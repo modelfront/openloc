@@ -27,7 +27,7 @@ export interface AIEngineRow {
   token_id?: number | null
   model?: string
   settings?: ModelSettings
-  /** Runs on the trial AI credit, with no token. Read only: the server sets it. */
+  /** Runs on the trial AI credit, with no token. Sent to put an engine there. */
   trial_credit?: boolean
 }
 

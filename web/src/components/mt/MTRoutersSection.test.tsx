@@ -47,5 +47,10 @@ describe('MTRoutersSection — engine picker', () => {
     const option = await screen.findByRole('option', { name: /MT \(Claude Haiku 5\.5\)/ })
     expect(option).not.toHaveTextContent('(AI)')
     await waitFor(() => expect(within(option).getByTestId('ai-engine-chips')).toBeInTheDocument())
+
+    const open = vi.spyOn(window, 'open').mockReturnValue({} as Window)
+    await user.click(screen.getByText('New engine'))
+    expect(open).toHaveBeenCalledWith('/mt/engines', '_blank')
+    open.mockRestore()
   })
 })

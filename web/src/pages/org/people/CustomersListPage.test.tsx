@@ -60,8 +60,8 @@ describe('CustomersCard', () => {
     expect(rights).toHaveTextContent('For every customer set to Default')
     expect(rights).toHaveTextContent('No, AI only')
     const domain = within(card).getByTestId('customer-defaults-domain')
-    expect(domain).toHaveTextContent('Join through @example.com')
-    expect(domain).toHaveTextContent('Anyone with that email address can sign up as a customer')
+    expect(domain).toHaveTextContent('Portal sign-up for @example.com')
+    expect(domain).toHaveTextContent('Anyone with that email address can sign up on the Portal')
     expect(await within(domain).findByTestId('customer-domain-joined')).toHaveTextContent('On·7 joined')
     expect(screen.getByRole('table')).not.toContainElement(card)
     for (const name of ['Customer', 'Human translation', 'Joined']) {

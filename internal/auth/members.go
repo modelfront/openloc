@@ -179,9 +179,13 @@ func ChangeMemberRoles(ctx context.Context, b database.TxBeginner, actor MemberA
 		}
 		// Only a customer has a portal right of their own: one who leaves the
 		// role drops it, before the role changes (the query keys on it).
+		// Their request to join the team is answered.
 		if prev.Role == storedCustomerRole && StoredRole(role) != storedCustomerRole {
 			if _, err := q.SetMembershipPortalHuman(ctx, db.SetMembershipPortalHumanParams{UserID: userID, TenantID: actor.TenantID}); err != nil {
 				return fmt.Errorf("clear portal right: %w", err)
+			}
+			if err := q.CloseJoinRequest(ctx, db.CloseJoinRequestParams{TenantID: actor.TenantID, UserID: userID}); err != nil {
+				return fmt.Errorf("close join request: %w", err)
 			}
 		}
 		if err := q.UpdateMembershipRole(ctx, db.UpdateMembershipRoleParams{UserID: userID, TenantID: actor.TenantID, Role: StoredRole(role)}); err != nil {

@@ -522,6 +522,10 @@ export interface CmsConnection {
   updated_at: string;
   deleted_at: string;
   license_key_encrypted?: string;
+  auth_kind: string;
+  sign_in_login: string;
+  token_renewed_at: string;
+  sign_in_lost_at: string;
 }
 export interface CmsDelivery {
   id: number /* int64 */;
@@ -576,6 +580,17 @@ export interface CmsRun {
   triggered_by?: number /* int64 */;
   started_at: string;
   finished_at: string;
+}
+export interface CmsSignInState {
+  state_hash: string;
+  tenant_id: number /* int64 */;
+  user_id: number /* int64 */;
+  ext_id: string;
+  connection_id?: number /* int64 */;
+  draft: string /* []byte */;
+  login: string;
+  verifier_encrypted: string;
+  expires_at: string;
 }
 export interface CostRate {
   id: number /* int64 */;
@@ -787,6 +802,8 @@ export interface GetStartedOrg {
   ai_review_engine_id?: number /* int64 */;
   translation_skipped_at: string;
   project_skipped_at: string;
+  project_done_at: string;
+  ai_setup_owed_at: string;
 }
 export interface HostedPapersAcceptance {
   tenant_id: number /* int64 */;
@@ -1121,6 +1138,8 @@ export interface OrgJoinRequest {
   user_id: number /* int64 */;
   requested_at: string;
   dismissed_at: string;
+  kind: string;
+  other_kind_requested_at: string;
 }
 export interface OrgNotificationRule {
   id: number /* int64 */;
@@ -1431,6 +1450,7 @@ export interface SharedOrgAccess {
   ai_credit_translation_cents?: number /* int64 */;
   ai_credit_translation_on: boolean;
   ai_credit_translation_spent_micros: number /* int64 */;
+  ai_credit_assistant_on_at: string;
 }
 export interface SharedOrgTerm {
   tenant_id: number /* int64 */;
@@ -2505,6 +2525,10 @@ export interface ClearVendorTokenRejectedParams {
   tenant_id: number /* int64 */;
   api_key_encrypted: string;
 }
+export interface CloseJoinRequestParams {
+  tenant_id: number /* int64 */;
+  user_id: number /* int64 */;
+}
 export interface ClosePortalSendParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -3008,6 +3032,17 @@ export interface CreateCMSRunParams {
   project_id?: number /* int64 */;
   target_language: string;
   triggered_by?: number /* int64 */;
+}
+export interface CreateCMSSignInStateParams {
+  state_hash: string;
+  tenant_id: number /* int64 */;
+  user_id: number /* int64 */;
+  ext_id: string;
+  connection_id?: number /* int64 */;
+  draft: string /* []byte */;
+  login: string;
+  verifier_encrypted: string;
+  expires_at: string;
 }
 export interface CreateChatConversationParams {
   tenant_id: number /* int64 */;
@@ -3715,6 +3750,11 @@ export interface FailCMSDeliveriesParams {
 export interface FailOpenAttachBatchFilesParams {
   error: string;
   batch_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface FailPendingTMImportParams {
+  error_message?: string;
+  id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
 export interface FailStaleCMSRunsParams {
@@ -4431,6 +4471,11 @@ export interface GetJoinRequestForUserParams {
   user_id: number /* int64 */;
   domain?: string;
 }
+export interface GetJoinRequestForUserRow {
+  kind: string;
+  requested_at: string;
+  other_kind_requested_at: string;
+}
 export interface GetLLMLogTargetTenantParams {
   job_id: number /* int64 */;
   file_id: number /* int64 */;
@@ -4821,6 +4866,7 @@ export interface GetStartedFactsRow {
   assistant_key_rejected: boolean;
   integrations_added: boolean;
   has_project: boolean;
+  project_done: boolean;
   team_invited: boolean;
   invite_skipped: boolean;
   store_skipped: boolean;
@@ -5268,6 +5314,10 @@ export interface HasSettingsTermBaseForPairParams {
 export interface HasTMIndexOutboxPendingParams {
   after_seq: number /* int64 */;
   max_attempts: number /* int32 */;
+}
+export interface HoldBackJobRunParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
 }
 export interface HoldChatUploadsParams {
   ids: string | null[];
@@ -5938,6 +5988,15 @@ export interface ListAssigneeLimitsRow {
 }
 export interface ListAttachBatchFilesParams {
   batch_id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface ListCMSConnectionsToKeepAliveParams {
+  before: string;
+  after_id: number /* int64 */;
+  max_rows: number /* int32 */;
+}
+export interface ListCMSConnectionsToKeepAliveRow {
+  id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
 export interface ListCMSItemVersionsParams {
@@ -7116,6 +7175,7 @@ export interface ListOpenJoinRequestsPageParams {
 }
 export interface ListOpenJoinRequestsPageRow {
   id: number /* int64 */;
+  kind: string;
   requested_at: string;
   user_id: number /* int64 */;
   email: string;
@@ -8504,6 +8564,15 @@ export interface LockApproveTranslationsRow {
   prior_status: TranslationStatus;
   prior_confirmed_via: string;
 }
+export interface LockCMSConnectionTokenParams {
+  tenant_id: number /* int64 */;
+  id: number /* int64 */;
+}
+export interface LockCMSConnectionTokenRow {
+  token_encrypted: string;
+  sign_in_login: string;
+  sign_in_lost_at: string;
+}
 export interface LockFileTenantParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -8741,6 +8810,11 @@ export interface MarkAttachBatchFileAddedParams {
   file_id?: number /* int64 */;
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface MarkCMSConnectionSignInLostParams {
+  last_error: string;
+  tenant_id: number /* int64 */;
+  id: number /* int64 */;
 }
 export interface MarkCMSDeliveriesDeliveredParams {
   external_url: string;
@@ -9213,6 +9287,11 @@ export interface SaveAppStoreConnectionParams {
   shared: boolean;
   papers: string /* []byte */;
 }
+export interface SaveCMSConnectionTokenParams {
+  token_encrypted: string;
+  tenant_id: number /* int64 */;
+  id: number /* int64 */;
+}
 export interface SaveCatalogListingsParams {
   ext_ids: string[];
   names: string[];
@@ -9332,6 +9411,13 @@ export interface SetAttachBatchFileWarningsParams {
   warnings: string[];
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+}
+export interface SetCMSConnectionSignInParams {
+  token_encrypted: string;
+  sign_in_login: string;
+  base_url: string;
+  tenant_id: number /* int64 */;
+  id: number /* int64 */;
 }
 export interface SetChartShareTokenParams {
   share_token?: string;
@@ -9678,6 +9764,7 @@ export interface SoftDeleteStepDefinitionParams {
 export interface SoftDeleteTMCollectionParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
+  import_error?: string;
 }
 export interface SoftDeleteTMProfileParams {
   id: number /* int64 */;
@@ -9723,6 +9810,10 @@ export interface StartNextStepParams {
   handoff_note?: string;
   id: number /* int64 */;
 }
+export interface StartTMImportParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
 export interface StopProjectJobsForTrashParams {
   ai_label: string;
   mt_label: string;
@@ -9765,6 +9856,11 @@ export interface TMUpdateExactMatchParams {
   source_text: string;
   target_text: string;
 }
+export interface TakeCMSSignInStateParams {
+  state_hash: string;
+  tenant_id: number /* int64 */;
+  user_id: number /* int64 */;
+}
 export interface TakeJobWaitParams {
   job_id: number /* int64 */;
   tenant_id: number /* int64 */;
@@ -9783,6 +9879,10 @@ export interface TouchAttachBatchParams {
   tenant_id: number /* int64 */;
 }
 export interface TouchChatConversationParams {
+  id: number /* int64 */;
+  tenant_id: number /* int64 */;
+}
+export interface TouchPendingTMImportParams {
   id: number /* int64 */;
   tenant_id: number /* int64 */;
 }
@@ -10325,6 +10425,7 @@ export interface UpsertJobTimingParams {
 export interface UpsertJoinRequestParams {
   tenant_id: number /* int64 */;
   user_id: number /* int64 */;
+  kind: string;
 }
 export interface UpsertNotificationPreferencesParams {
   user_id: number /* int64 */;
@@ -10462,6 +10563,7 @@ export interface ListSharedOrgsToNotifyRow {
   ai_credit_translation_cents?: number /* int64 */;
   ai_credit_translation_on: boolean;
   ai_credit_translation_spent_micros: number /* int64 */;
+  ai_credit_assistant_on_at: string;
   name: string;
   fresh: boolean;
 }
@@ -10674,6 +10776,7 @@ export interface ListReportOrganizationsRow {
   id: number /* int64 */;
   name: string;
   test_of?: number /* int64 */;
+  domain?: string;
   users: number /* int64 */;
   users_added: number /* int64 */;
   email_domains: number /* int64 */;

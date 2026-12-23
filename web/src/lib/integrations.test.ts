@@ -176,6 +176,16 @@ describe('integrationRows — extensions', () => {
     expect(find(r, 'acme')).toMatchObject({ added: true, name: 'ACME', storeApp: app, status: { label: '1 key', color: 'green' } })
   })
 
+  it('keeps the source review on an added store app only while its installed version is the one the Store lists', () => {
+    const reviewed = (installed_version: string) => {
+      const listed = storeApp({ id: 'github', capabilities: ['cms_connector'], version: '1.2.0', source_reviewed: true, installed_version })
+      return find(rows({ connectors: [connector('github', 'verified')], storeApps: [listed] }), 'github')
+    }
+    expect(reviewed('1.2.0')).toMatchObject({ added: true, tier: 'verified', sourceReviewed: true })
+    // The mark is of the listed version: an older installed one was not the version reviewed.
+    expect(reviewed('1.1.0')).toMatchObject({ added: true, tier: 'verified', sourceReviewed: false })
+  })
+
   it('reads Update available on an added store app, unless its sync failed', () => {
     const update = (id: string) => storeApp({ id, capabilities: ['cms_connector'], update_available: true })
     const r = rows({

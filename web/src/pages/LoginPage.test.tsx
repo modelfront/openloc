@@ -237,6 +237,24 @@ describe('Sign in and create account on a server we host and share', () => {
     expect(screen.queryByText(/trial/i)).toBeNull()
   })
 
+  it('going on from there keeps the error of a failed sign-in', async () => {
+    authConfig.current = { ...SHARED, papers: [] }
+    visit('/create-account?error=personal_email')
+    await waitFor(() => expect(screen.getByTestId('address')).toHaveTextContent(/^\/signin\?error=personal_email$/))
+    expect(await screen.findByText(/Personal email addresses can.t create an account/)).toBeInTheDocument()
+  })
+
+  it('names no Portal, on either form', async () => {
+    authConfig.current = SHARED
+    const { unmount } = visit('/signin?signedout=1')
+    expect(await screen.findByRole('link', { name: 'Google' })).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/portal|translations/i)
+    unmount()
+    visit('/create-account')
+    expect(await screen.findByRole('link', { name: 'Google' })).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/portal|translations/i)
+  })
+
   it('a shared server with only password sign-up keeps its create account page', async () => {
     authConfig.current = { ...SHARED, google_enabled: false, microsoft_enabled: false, password_signup_enabled: true }
     visit('/create-account')
@@ -256,31 +274,36 @@ describe('Sign in and create account on a server we host and share', () => {
 describe('LoginPage hosting region', () => {
   const US = { region: 'us', url: 'https://app.example.com' }
   const APAC = { region: 'apac', url: 'https://apac.example.com' }
-  const visit = async (instances: typeof US[]) => {
-    authConfig.current = { ...DEV_ONLY, hosting_region: 'eu', hosting_instances: instances }
+  const EU = { region: 'eu', url: 'https://eu.example.com' }
+  // Each card in order: its text, then its link and target, or 'current' for
+  // this server's own, which is selected and not a link.
+  const visit = async (instances: typeof US[], own = 'eu') => {
+    authConfig.current = { ...DEV_ONLY, hosting_region: own, hosting_instances: instances }
     renderPage()
     const region = await screen.findByRole('navigation', { name: 'Data region' })
     expect(screen.getByTestId('hosted-by')).toHaveTextContent(/^This deployment of OpenLoc is hosted ?\(opens in a new tab\) and supported by ModelFront\.$/)
     expect(screen.getByRole('link', { name: /^hosted/ })).toHaveAttribute('href', 'https://openloc.com/hosting')
-    expect(region).toHaveTextContent(/Your data is stored in the EU data region\.$/)
-    // This server's card comes first, selected and not a link.
-    const [first, ...rest] = Array.from(region.querySelectorAll('[aria-current], a'))
-    expect(first).toHaveAttribute('aria-current', 'true')
-    expect(first).toHaveTextContent('EUEuropean Union')
-    expect(first.tagName).toBe('DIV')
-    return rest.map(a => [a.textContent, a.getAttribute('href'), a.getAttribute('target')])
+    expect(region).toHaveTextContent(new RegExp(`Your data is stored in the ${own.toUpperCase()} data region\\.$`))
+    return Array.from(region.querySelectorAll('[aria-current], a')).map(card =>
+      card.getAttribute('aria-current') === 'true' && card.tagName === 'DIV'
+        ? [card.textContent, 'current']
+        : [card.textContent, card.getAttribute('href'), card.getAttribute('target')])
   }
 
   it('shows only its own region card when there is no other instance', async () => {
-    expect(await visit([])).toEqual([])
+    expect(await visit([])).toEqual([['EUEuropean Union', 'current']])
   })
 
   it('links to the other instance in the same tab, with its full name', async () => {
-    expect(await visit([US])).toEqual([['USUnited States', US.url, null]])
+    expect(await visit([US])).toEqual([['USUnited States', US.url, null], ['EUEuropean Union', 'current']])
   })
 
-  it('links to each other instance, in the order given; a region with no known name shows its code', async () => {
-    expect(await visit([US, APAC])).toEqual([['USUnited States', US.url, null], ['APAC', APAC.url, null]])
+  it('keeps the cards in the same places on the other server; only the selection moves', async () => {
+    expect(await visit([EU], 'us')).toEqual([['USUnited States', 'current'], ['EUEuropean Union', EU.url, null]])
+  })
+
+  it('puts US first, then the others by code; a region with no known name shows its code', async () => {
+    expect(await visit([APAC, US])).toEqual([['USUnited States', US.url, null], ['APAC', APAC.url, null], ['EUEuropean Union', 'current']])
   })
 
   it('shows no flag', async () => {

@@ -16,7 +16,10 @@ var ErrSpoolTooLarge = errors.New("spool limit passed")
 // body that stopped: the sender's side, not the server's disk.
 var ErrSourceRead = errors.New("spool source read failed")
 
-// sourceReader tags the reader's errors with ErrSourceRead.
+// SourceReader returns r with its errors wrapped in ErrSourceRead, for a caller
+// that copies r to a file of its own.
+func SourceReader(r io.Reader) io.Reader { return sourceReader{r} }
+
 type sourceReader struct{ r io.Reader }
 
 func (s sourceReader) Read(p []byte) (int, error) {
@@ -52,7 +55,7 @@ func Spool(r io.Reader, pattern string, limit int64) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	size, err := io.Copy(f, io.LimitReader(sourceReader{r}, limit+1))
+	size, err := io.Copy(f, io.LimitReader(SourceReader(r), limit+1))
 	if err == nil && size > limit {
 		err = ErrSpoolTooLarge
 	}

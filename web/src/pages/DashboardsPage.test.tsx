@@ -34,6 +34,7 @@ import {
   getMe, listDashboards, deleteDashboard, setDashboardVisibility, renameDashboard, reorderDashboards, duplicateDashboard, createDashboard,
   listPinnedDashboards, getPinState, pinDashboard, unpinDashboard, deletePinnedDashboard, renamePinnedDashboard,
 } from '../api'
+import { submitNewDashboard } from '@/test/create-dashboard'
 import { DashboardsPage, DashboardsLanding, resolveDrop } from './DashboardsPage'
 
 const getMeMock = vi.mocked(getMe)
@@ -353,8 +354,7 @@ describe('DashboardsPage', () => {
     renderPage('/dashboards/mine')
     fireEvent.click(await screen.findByTestId('new-dashboard'))
     fireEvent.change(await screen.findByTestId('dashboard-name'), { target: { value: 'Scratch' } })
-    await waitFor(() => expect(screen.getByTestId('create-dashboard-submit')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('create-dashboard-submit'))
+    await submitNewDashboard()
     await waitFor(() => expect(createDashboardMock).toHaveBeenCalledWith('Scratch', true))
   })
 
@@ -366,8 +366,7 @@ describe('DashboardsPage', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'My dashboards' }))
     fireEvent.click(await screen.findByTestId('new-dashboard'))
     fireEvent.change(await screen.findByTestId('dashboard-name'), { target: { value: 'Later' } })
-    await waitFor(() => expect(screen.getByTestId('create-dashboard-submit')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('create-dashboard-submit'))
+    await submitNewDashboard()
     await waitFor(() => expect(createDashboardMock).toHaveBeenCalledWith('Later', true))
   })
 
@@ -376,8 +375,7 @@ describe('DashboardsPage', () => {
     renderPage()
     fireEvent.click(await screen.findByTestId('new-dashboard'))
     fireEvent.change(await screen.findByTestId('dashboard-name'), { target: { value: 'Org wide' } })
-    await waitFor(() => expect(screen.getByTestId('create-dashboard-submit')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('create-dashboard-submit'))
+    await submitNewDashboard()
     await waitFor(() => expect(createDashboardMock).toHaveBeenCalledWith('Org wide', false))
   })
 

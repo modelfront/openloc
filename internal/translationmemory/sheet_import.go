@@ -279,8 +279,6 @@ func (f sheetFile) units(ctx context.Context, size int, emit func([]importUnit) 
 	})
 }
 
-func (f sheetFile) release(ctx context.Context, s *Service) { s.removeSpool(ctx, f.path) }
-
 // openSheetImport checks a spooled workbook or CSV against its mapping
 // before the import starts: the size, the mapping, and that the sheet can be
 // read. The entries name userID's label as their author. A file or mapping

@@ -176,7 +176,7 @@ func (s *Service) Deliver(ctx context.Context, tenantID, projectID int64, lang s
 		} else {
 			rowErr += " It is tried again later."
 			err = s.q.RetryCMSDeliveries(wctx, db.RetryCMSDeliveriesParams{
-				TenantID: tenantID, Ids: rest, Error: rowErr, DelaySeconds: retryDelay(rows[0].Attempts),
+				TenantID: tenantID, Ids: rest, Error: rowErr, DelaySeconds: nextTryDelay(pushErr, rows[0].Attempts),
 			})
 		}
 		if err != nil {
@@ -401,7 +401,9 @@ func closingContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // refused is a failure that a retry cannot fix: the admin's to fix (the
 // connector is gone, the token unreadable) or the content system said no
 // (a 4xx other than 429). A refused access token is not one: the host
-// dropped it, and the retry gets a new one.
+// dropped it, and the retry gets a new one. Nor is a limit the connector
+// names (rate_limit, quota), whatever the status: some systems answer a
+// used-up daily allowance with a 403.
 func refused(err error) bool {
 	var ie *InputError
 	if errors.As(err, &ie) {
@@ -409,9 +411,23 @@ func refused(err error) bool {
 	}
 	var ce *extension.CallError
 	if errors.As(err, &ce) {
-		return !ce.TokenRefused && ce.VendorStatus >= 400 && ce.VendorStatus < 500 && ce.VendorStatus != 429
+		if ce.TokenRefused || ce.Kind == extsdk.ErrorRateLimit || ce.Kind == extsdk.ErrorQuota {
+			return false
+		}
+		return ce.VendorStatus >= 400 && ce.VendorStatus < 500 && ce.VendorStatus != 429
 	}
 	return false
+}
+
+// nextTryDelay is how long a failed push waits: the longest delay after a
+// used-up quota, whose daily allowance takes up to a day to free up, so
+// the tries last about two days; else retryDelay.
+func nextTryDelay(err error, attempts int32) float64 {
+	var ce *extension.CallError
+	if errors.As(err, &ce) && ce.Kind == extsdk.ErrorQuota {
+		return maxRetryDelaySecs
+	}
+	return retryDelay(attempts)
 }
 
 // retryDelay doubles from one minute, up to six hours.

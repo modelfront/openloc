@@ -19,15 +19,19 @@ func rule(methods string, pattern string) routeRule {
 	return routeRule{methods: strings.Fields(methods), path: regexp.MustCompile(pattern)}
 }
 
-// routeAllowed reports whether a rule in rules matches the request. It reads
-// the path chi routes on (the raw path when the request has one), so an
-// encoded twin of an allowed path is refused rather than judged by its
-// decoded form.
-func routeAllowed(rules []routeRule, r *http.Request) bool {
-	path := r.URL.RawPath
-	if path == "" {
-		path = r.URL.Path
+// routedPath is the path chi routes on: the raw path when the request has
+// one, so an encoded twin of an allowed path is refused rather than judged by
+// its decoded form.
+func routedPath(r *http.Request) string {
+	if r.URL.RawPath != "" {
+		return r.URL.RawPath
 	}
+	return r.URL.Path
+}
+
+// routeAllowed reports whether a rule in rules matches the request.
+func routeAllowed(rules []routeRule, r *http.Request) bool {
+	path := routedPath(r)
 	for _, rr := range rules {
 		if rr.path.MatchString(path) && (len(rr.methods) == 0 || slices.Contains(rr.methods, r.Method)) {
 			return true

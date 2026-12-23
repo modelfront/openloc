@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
 	"strconv"
+	"time"
 
 	"openloc/internal/langcode"
+	"openloc/internal/limiter"
 	"openloc/internal/parser"
 	"openloc/internal/tmx"
 )
@@ -19,6 +22,17 @@ import (
 // an XLIFF project file, which has the same cap. A variable so a test can
 // lower it.
 var maxXLIFFImportSize int64 = 50 << 20
+
+// maxXLIFFChecks is how many XLIFF files a server process reads inside
+// requests at once, and maxTenantXLIFFChecks how many of them for one tenant:
+// a file is parsed whole in memory, and the parser's own budget does not count
+// XLIFF. The parse of a running import is under importSlots instead.
+const (
+	maxXLIFFChecks       = 2
+	maxTenantXLIFFChecks = 1
+)
+
+var xliffCheckSlots = limiter.New(maxXLIFFChecks, maxTenantXLIFFChecks, 5*time.Second, parser.ErrBusy)
 
 // ImportUnits says which units of an XLIFF file become TM entries.
 type ImportUnits string
@@ -92,8 +106,6 @@ type xliffEntries struct {
 	total    int
 }
 
-func (x xliffEntries) count(context.Context) (int, error) { return x.total, nil }
-
 func (x xliffEntries) left() []skippedUnit { return x.ruledOut }
 
 func (x xliffEntries) units(_ context.Context, size int, emit func([]importUnit) error, _ []slog.Attr) error {
@@ -105,7 +117,35 @@ func (x xliffEntries) units(_ context.Context, size int, emit func([]importUnit)
 	return nil
 }
 
-func (xliffEntries) release(context.Context, *Service) {}
+// xliffFile is a spooled XLIFF upload. count parses it, so an import that
+// waits for its slot holds the file on disk and nothing in memory.
+type xliffFile struct {
+	path     string
+	tenantID int64
+	opts     ImportOptions
+	xliffEntries
+}
+
+func (x *xliffFile) count(ctx context.Context) (int, error) {
+	entries, err := openXLIFFImport(ctx, x.tenantID, x.path, x.opts)
+	if err != nil {
+		return 0, err
+	}
+	x.xliffEntries = entries
+	return entries.total, nil
+}
+
+// checkXLIFFImport reads the spooled XLIFF at path like openXLIFFImport, for
+// its errors only, once a request may read one.
+func checkXLIFFImport(ctx context.Context, tenantID int64, path string, opts ImportOptions) error {
+	release, err := xliffCheckSlots.Acquire(ctx, tenantID, 1)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = openXLIFFImport(ctx, tenantID, path, opts)
+	return err
+}
 
 // openXLIFFImport parses the spooled XLIFF at path into the units opts
 // picks, in the file's language pair. A file that is too large, not
@@ -202,10 +242,19 @@ type XLIFFPreview struct {
 	Locked int `json:"locked"`
 }
 
-// PreviewXLIFF counts the units of an XLIFF upload without importing any. A
-// file that is too large or cannot be imported is a ValidationError;
-// parser.ErrBusy passes through.
-func (s *Service) PreviewXLIFF(ctx context.Context, tenantID int64, content []byte) (XLIFFPreview, error) {
+// PreviewXLIFF counts the units of an XLIFF upload without importing any. It
+// reads the file once a request may; parser.ErrBusy means there was no room. A
+// file that is too large or cannot be imported is a ValidationError.
+func (s *Service) PreviewXLIFF(ctx context.Context, tenantID int64, file io.Reader) (XLIFFPreview, error) {
+	release, err := xliffCheckSlots.Acquire(ctx, tenantID, 1)
+	if err != nil {
+		return XLIFFPreview{}, err
+	}
+	defer release()
+	content, err := io.ReadAll(io.LimitReader(file, maxXLIFFImportSize+1))
+	if err != nil {
+		return XLIFFPreview{}, invalid("the file could not be read")
+	}
 	if int64(len(content)) > maxXLIFFImportSize {
 		return XLIFFPreview{}, invalid("XLIFF files can be up to %d MB", maxXLIFFImportSize>>20)
 	}

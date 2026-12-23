@@ -1,21 +1,30 @@
 // The trial AI credit's dialog on the Start page: what one of its two credits
-// is, the assistant's or translation's, and its switch. It sits beside the
-// steps, not in Set up AI: turning the assistant's on can close that step.
+// is, the assistant's or translation's, and its Accept button, or Turn off
+// while it is on. It sits beside the steps, not in Set up AI: turning the
+// assistant's on can close that step.
+import { useState } from 'react'
 import type { GetStartedStatus } from '@/api/get-started'
 import type { TrialAICreditUse } from '@/api/trial-ai-credit'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Switch } from '@/components/ui/switch'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { TextLink } from '@/components/ui/text-link'
 import { useSetTrialAICredit } from '@/hooks/useTrialAICredit'
 import { regionCode, regionName } from '@/lib/regions'
-import { creditAmount, creditLeft } from './AIStep'
-
-const ACCEPT = 'Accept free credit'
+import { creditAmount, creditLeft, creditUsedUp } from './AIStep'
 
 /** What each credit pays for, and that the other one is apart. */
 const FOR: Record<TrialAICreditUse, string> = {
   assistant: 'For the AI assistant in the chat here. AI translation has a free credit of its own.',
   translation: 'For AI translation in your projects: AI translates and checks your files. The AI assistant has a free credit of its own.',
+}
+
+const OFFER = 'We’re gifting you a free credit for secure AI, to help you get started without adding a key.'
+const USED_UP = 'This credit is used up. Add your own key to go on.'
+
+/** What a credit does while it is on. */
+const RUNNING: Record<TrialAICreditUse, string> = {
+  assistant: 'The AI assistant runs on this credit, without a key of your own.',
+  translation: 'AI translates in your projects with this credit, without a key of your own.',
 }
 
 export function TrialCreditDialog({ status, use, open, onOpenChange }: {
@@ -24,13 +33,16 @@ export function TrialCreditDialog({ status, use, open, onOpenChange }: {
   const set = useSetTrialAICredit()
   const code = status.trial_ai_credit_area
   const area = code ? [`the ${regionName(code)}`, `the ${regionCode(code)}`] : undefined
-  const on = use === 'assistant' ? status.trial_ai_credit_assistant_on : status.trial_ai_credit_translation_on
+  const saved = !!(use === 'assistant' ? status.trial_ai_credit_assistant_on : status.trial_ai_credit_translation_on)
+  // Kept while the dialog fades out, so its button does not change on the way.
+  const [on, setOn] = useState(saved)
+  if (open && on !== saved) setOn(saved)
   return (
     <Dialog open={open} onOpenChange={onOpenChange} keepOpen={set.isPending}>
       <DialogContent className="sm:max-w-lg" data-testid="get-started-trial-dialog" data-use={use}>
         <DialogHeader>
-          <DialogTitle>{`Get ${creditAmount(status, use)} free credit${use === 'translation' ? ' for translation' : ''}`}</DialogTitle>
-          <DialogDescription>We’re gifting you a free credit for secure AI, to help you get started without adding a key.</DialogDescription>
+          <DialogTitle>{`${on ? 'Your' : 'Get'} ${creditAmount(status, use)} free credit${use === 'translation' ? ' for translation' : ''}`}</DialogTitle>
+          <DialogDescription>{!on ? OFFER : creditUsedUp(status, use) ? USED_UP : RUNNING[use]}</DialogDescription>
         </DialogHeader>
         <ul className="list-disc space-y-1 pl-5 text-sm">
           <li data-testid="get-started-trial-for">{FOR[use]}</li>
@@ -44,17 +56,17 @@ export function TrialCreditDialog({ status, use, open, onOpenChange }: {
         {status.trial_ai_credit_privacy_url && (
           <TextLink href={status.trial_ai_credit_privacy_url} newTab underlined className="w-fit text-sm">OpenLoc Privacy Policy</TextLink>
         )}
-        <div className="flex items-center gap-3 text-sm font-medium">
-          <Switch
-            checked={!!on}
-            onCheckedChange={checked => set.mutate({ use, on: checked })}
-            disabled={set.isPending}
-            aria-label={ACCEPT}
-            data-testid="get-started-trial-on"
-          />
-          <span aria-hidden>{ACCEPT}</span>
-          {on && <span className="ml-auto font-normal text-muted-foreground" data-testid="get-started-trial-left">{creditLeft(status, use)}</span>}
-        </div>
+        <DialogFooter className="sm:items-center">
+          {on && <span className="text-sm text-muted-foreground sm:mr-auto" data-testid="get-started-trial-left">{creditLeft(status, use)}</span>}
+          <Button
+            variant={on ? 'outline' : 'default'}
+            onClick={() => set.mutate({ use, on: !on }, { onSuccess: () => onOpenChange(false) })}
+            loading={set.isPending}
+            data-testid={on ? 'get-started-trial-turn-off' : 'get-started-trial-accept'}
+          >
+            {on ? 'Turn off' : 'Accept'}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

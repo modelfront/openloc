@@ -3,6 +3,8 @@
 // with no organization and clicks Request to join; the org's owners and admins
 // get a bell notice and an email, the platform admins an email, and the Team
 // list shows the request until someone invites the person or dismisses it.
+// On the portal's sign-in page the same person asks for the translation portal
+// instead: the platform admins are not told of those.
 // The person never learns who the admins are; the admins learn the person's
 // address.
 package joinrequest
@@ -63,12 +65,12 @@ func NewService(q db.Querier, sender notif.Sender, bells *notif.Service, baseURL
 	return &Service{q: q, sender: sender, bells: bells, baseURL: baseURL, platformAdmins: platformAdmins}
 }
 
-// Request files the person's request to join the organization of their email
-// domain. A request asked in the last 24 hours is kept as it is and nobody
-// hears of it again. The notices go out after the answer: a slow mail server
-// must not hold the person's click, and each send has the sender's own
-// timeout.
-func (s *Service) Request(ctx context.Context, userID int64) error {
+// Request files the person's request to join the team or the portal (kind) of
+// the organization of their email domain. A request of the same kind asked in
+// the last 24 hours is kept as it is and nobody hears of it again. The notices
+// go out after the answer: a slow mail server must not hold the person's
+// click, and each send has the sender's own timeout.
+func (s *Service) Request(ctx context.Context, userID int64, kind string) error {
 	user, err := s.q.GetUser(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("load user: %w", err)
@@ -87,20 +89,21 @@ func (s *Service) Request(ctx context.Context, userID int64) error {
 	if tenant.Status != "pending" && tenant.Status != "approved" {
 		return ErrOrgInactive
 	}
-	if _, err := s.q.GetMembership(ctx, db.GetMembershipParams{UserID: userID, TenantID: tenant.ID}); err == nil {
+	// On the app's own host a customer may ask for the team.
+	if _, err := auth.MembershipHere(ctx, s.q, userID, tenant.ID); err == nil {
 		return ErrAlreadyMember
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("load membership: %w", err)
 	}
 
-	req, err := s.q.UpsertJoinRequest(ctx, db.UpsertJoinRequestParams{TenantID: tenant.ID, UserID: userID})
+	req, err := s.q.UpsertJoinRequest(ctx, db.UpsertJoinRequestParams{TenantID: tenant.ID, UserID: userID, Kind: kind})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // asked in the last 24 hours: the admins heard of it then
 	}
 	if err != nil {
 		return fmt.Errorf("save request: %w", err)
 	}
-	logging.Info(ctx, "join request filed", "join-request-filed", logging.TenantID(tenant.ID), logging.UserID(userID))
+	logging.Info(ctx, "join request filed", "join-request-filed", logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("kind", kind))
 	notices := context.WithoutCancel(ctx)
 	go func() {
 		defer errtrack.Monitor(notices, "join-request", "join-request-notices")
@@ -110,11 +113,12 @@ func (s *Service) Request(ctx context.Context, userID int64) error {
 }
 
 // notify rings the bell of the organization's owners and admins and emails
-// them and the platform admins. A failure never undoes the request (the Team
-// list shows it anyway) and is reported, as nobody hears of the request again
-// for 24 hours.
+// them and, for a team request, the platform admins. A failure never undoes
+// the request (the Team list shows it anyway) and is reported, as nobody hears
+// of the request again for 24 hours.
 func (s *Service) notify(ctx context.Context, req db.OrgJoinRequest, tenant db.Tenant, user db.User) {
 	who := projectevents.PersonWithEmail(user)
+	portal := req.Kind == auth.JoinKindPortal
 	admins, err := s.q.ListTenantAdminContacts(ctx, req.TenantID)
 	if err != nil {
 		// The platform admins still hear of it below.
@@ -128,7 +132,7 @@ func (s *Service) notify(ctx context.Context, req db.OrgJoinRequest, tenant db.T
 		e := notif.Event{
 			Type: notif.EventJoinRequested, TenantID: req.TenantID,
 			ActorID: user.ID, ActorName: projectevents.PersonName(user),
-			JoinRequestID: req.ID, MemberName: who, LinkPath: TeamRequestsPath,
+			JoinRequestID: req.ID, JoinPortal: portal, MemberName: who, LinkPath: TeamRequestsPath,
 		}
 		if err := s.bells.SendBells(ctx, e, ids); err != nil {
 			reportNoticeFailure(ctx, err, "ringing the bells of a join request failed")
@@ -144,11 +148,14 @@ func (s *Service) notify(ctx context.Context, req db.OrgJoinRequest, tenant db.T
 	if !active {
 		link = "/"
 	}
-	subject, content := AdminEmail(who, tenant.Name, emaillayout.AppURL(s.baseURL, link), active)
+	subject, content := AdminEmail(who, tenant.Name, emaillayout.AppURL(s.baseURL, link), active, portal)
 	emailed := make(map[string]bool, len(admins))
 	for _, a := range admins {
 		s.send(ctx, a.Email, subject, content)
 		emailed[strings.ToLower(a.Email)] = true
+	}
+	if portal {
+		return
 	}
 	// A platform admin who is also an admin of the org has the admins' email,
 	// with the invite link: one email each.
@@ -190,20 +197,25 @@ func (s *Service) send(ctx context.Context, to, subject string, content emaillay
 	})
 }
 
-// AdminEmail is the email an owner or admin gets when someone asks to join.
+// AdminEmail is the email an owner or admin gets when someone asks to join,
+// or, with portal, to use the organization's translation portal.
 // While the organization is not active yet (waiting for approval or for its
 // trial), it says to invite them once it is.
-func AdminEmail(who, orgName, link string, active bool) (string, emaillayout.Content) {
+func AdminEmail(who, orgName, link string, active, portal bool) (string, emaillayout.Content) {
 	next := emaillayout.P("Invite them from the Team list, or dismiss the request.")
 	button := &emaillayout.Button{Label: "Open join requests", URL: link}
 	if !active {
 		next = emaillayout.P("%s is not active yet. Once it is, invite them from the Team list.", orgName)
 		button = &emaillayout.Button{Label: "Open OpenLoc", URL: link}
 	}
-	return fmt.Sprintf("%s asks to join %s on OpenLoc", who, orgName), emaillayout.Content{
-		Heading: "Request to join",
+	heading, asks := "Request to join", "asks to join %s"
+	if portal {
+		heading, asks = "Request for Portal access", "asks to use the translation portal of %s"
+	}
+	return fmt.Sprintf("%s "+asks+" on OpenLoc", who, orgName), emaillayout.Content{
+		Heading: heading,
 		Body: emaillayout.Join(
-			emaillayout.P("%s asks to join %s.", emaillayout.Strong(who), emaillayout.Strong(orgName)),
+			emaillayout.P("%s "+asks+".", emaillayout.Strong(who), emaillayout.Strong(orgName)),
 			next,
 		),
 		Button: button,

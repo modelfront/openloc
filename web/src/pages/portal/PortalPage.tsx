@@ -9,6 +9,7 @@ import { parseIdList } from '@/lib/id-list'
 import {
   PORTAL_DOCS_PATH, PORTAL_NOT_SET_UP_ADMIN_MESSAGE, PORTAL_NOT_SET_UP_MESSAGE, PORTAL_SETTINGS_PATH, preselectSetupId,
 } from '@/lib/portal'
+import { isPortalHost } from '@/lib/portal-host'
 import { isAdminRole } from '@/lib/roles'
 import { TextLink } from '@/components/ui/text-link'
 import { PageContainer } from '@/components/layout/PageContainer'
@@ -51,7 +52,7 @@ export default function PortalPage() {
     if (config.isError) return <LoadFailed what="translation portal" error={config.error} onRetry={() => config.refetch()} />
     if (me.isError) return <LoadFailed what="your account" error={me.error} onRetry={() => me.refetch()} />
     if (!config.data || !me.data) return <LoadingPlaceholder />
-    if (!ready) return <NotSetUp admin={isAdminRole(me.data.role)} />
+    if (!ready) return <NotSetUp canSetUp={isAdminRole(me.data.role) && !isPortalHost()} />
     if (setups.isError) return <LoadFailed what="portal setups" error={setups.error} onRetry={() => setups.refetch()} />
     if (draft.isError) return <LoadFailed what="your draft" error={draft.error} onRetry={() => draft.refetch()} />
     if (!setups.data || draft.data === undefined) return <LoadingPlaceholder />
@@ -67,15 +68,16 @@ export default function PortalPage() {
 
 /**
  * The portal before an admin has published a setup. An owner or admin gets a
- * link to set it up; everyone gets the help page on what the portal does.
+ * link to set it up, except on the Portal's own host, which has no settings;
+ * everyone gets the help page on what the portal does.
  */
-function NotSetUp({ admin }: { admin: boolean }) {
+function NotSetUp({ canSetUp }: { canSetUp: boolean }) {
   return (
     <EmptyState
-      message={admin ? PORTAL_NOT_SET_UP_ADMIN_MESSAGE : PORTAL_NOT_SET_UP_MESSAGE}
+      message={canSetUp ? PORTAL_NOT_SET_UP_ADMIN_MESSAGE : PORTAL_NOT_SET_UP_MESSAGE}
       action={
         <span className="mt-1 block">
-          {admin && <><TextLink to={PORTAL_SETTINGS_PATH}>Set up the portal</TextLink> · </>}
+          {canSetUp && <><TextLink to={PORTAL_SETTINGS_PATH}>Set up the portal</TextLink> · </>}
           <TextLink to={PORTAL_DOCS_PATH} newTab>What the portal does</TextLink>
         </span>
       }

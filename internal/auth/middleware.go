@@ -211,9 +211,9 @@ func Middleware(jwtSecret string, userExists UserExists, tenantActive TenantActi
 				return
 			}
 
-			claims, err := ValidateToken(token, jwtSecret)
+			claims, err := validateSession(r.Context(), token, jwtSecret)
 			if err != nil {
-				httputil.Error(w, http.StatusUnauthorized, "invalid or expired token")
+				writeSessionInvalid(w, err)
 				return
 			}
 
@@ -273,8 +273,9 @@ func Middleware(jwtSecret string, userExists UserExists, tenantActive TenantActi
 //
 // session is a browser session token, whose tenant and role were copied
 // from the membership when it was issued. The live membership decides
-// instead: none answers 401 membership_ended (the app signs out), and the
-// live role replaces the token's. Two session tokens carry no membership of
+// instead: none, or one that does not count on this host (MembershipCounts),
+// answers 401 membership_ended (the app signs out), and the live role
+// replaces the token's. Two session tokens carry no membership of
 // their own (Claims.OwnMembership): an operator's token for an org and a demo
 // visit, which acts as the demo org's guide. An operator signed in as a member
 // has the member's. PAT and OAuth tokens re-read the membership when they are
@@ -304,7 +305,7 @@ func checkTenantActive(w http.ResponseWriter, r *http.Request, tenantActive Tena
 		return r, false
 	}
 	if session && claims.OwnMembership() {
-		if gate.MemberRole == "" {
+		if gate.MemberRole == "" || !sessionMembershipCounts(r.Context(), claims, gate.MemberRole) {
 			httputil.ErrorCode(w, http.StatusUnauthorized, "membership_ended", "You are no longer a member of this organization.")
 			return r, false
 		}
@@ -313,6 +314,9 @@ func checkTenantActive(w http.ResponseWriter, r *http.Request, tenantActive Tena
 			writeSignInRequired(w, missing)
 			return r, false
 		}
+	}
+	if portalTeamGate(w, r, claims.Role, gate) {
+		return r, false
 	}
 	// A vendor org answers its own blocked states first (vendorGate).
 	if gate.MemberDisabled && gate.Kind != TenantKindVendor {
@@ -395,8 +399,8 @@ func WithVendorWork(res VendorWorkResolver) MiddlewareOption {
 //
 // A tenant token carries the live role here too (memberRole): the profile
 // and the instance-admin check read it. A tenant token whose membership is
-// gone counts as an identity token, so /me sends the app to the org picker,
-// as for an organization that is gone. An operator's token for an org and a
+// gone, or does not count on this host, counts as an identity token, so /me
+// sends the app to the org picker, as for an organization that is gone. An operator's token for an org and a
 // demo visit keep their token role, as in Middleware. An operator signed in
 // as a member reaches only GET /me and the exit here.
 func RequireIdentity(jwtSecret string, userExists UserExists, memberRole MemberRoleLookup) func(http.Handler) http.Handler {
@@ -407,9 +411,9 @@ func RequireIdentity(jwtSecret string, userExists UserExists, memberRole MemberR
 				httputil.Error(w, http.StatusUnauthorized, "missing authorization")
 				return
 			}
-			claims, err := ValidateToken(token, jwtSecret)
+			claims, err := validateSession(r.Context(), token, jwtSecret)
 			if err != nil {
-				httputil.Error(w, http.StatusUnauthorized, "invalid or expired token")
+				writeSessionInvalid(w, err)
 				return
 			}
 			email, err := checkSessionUsers(r.Context(), userExists, claims)
@@ -419,6 +423,9 @@ func RequireIdentity(jwtSecret string, userExists UserExists, memberRole MemberR
 			}
 			if claims.Scope == ScopeTenant && claims.OwnMembership() {
 				role, err := memberRole(r.Context(), claims.TenantID, claims.UserID)
+				if err == nil && !sessionMembershipCounts(r.Context(), claims, role) {
+					err = pgx.ErrNoRows
+				}
 				switch {
 				case errors.Is(err, pgx.ErrNoRows) && claims.AsUser():
 					// Never an identity token for the member: the operator's

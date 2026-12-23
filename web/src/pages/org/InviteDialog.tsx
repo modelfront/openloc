@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -7,7 +9,7 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { FormField } from '@/components/ui/form-field'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { createInvite } from '../../api'
+import { apiErrorCode, createInvite } from '../../api'
 import { ROLE_DESCRIPTIONS, roleLabel } from '../../lib/roles'
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
@@ -31,7 +33,7 @@ type InviteFormValues = z.infer<ReturnType<typeof inviteSchema>>
  * popup. With one role there is no role picker: every invite gets that role.
  * `orgNameField` adds a required name field before the email: the invite then
  * creates an org of that name (a vendor org), with the invitee as its admin.
- * The popup closes once the invite is sent. No useScrollToError: it focuses
+ * The popup closes once the invite is saved. No useScrollToError: it focuses
  * the first invalid field whenever the errors change, so leaving the empty
  * first field for the second one would pull the cursor back; the errors show
  * under each field of this short form instead. `email` fills the address in
@@ -39,7 +41,7 @@ type InviteFormValues = z.infer<ReturnType<typeof inviteSchema>>
  * it shows (a join request).
  */
 export function InviteDialog({
-  title, submitLabel = 'Send invite', description, icon, roles, placeholder, testIdPrefix, guide, onInvited, emailLabel = 'Email', orgNameField, email = '', role = roles[0], trigger,
+  title, submitLabel = 'Send invite', description, icon, roles, placeholder, testIdPrefix, guide, emailLabel = 'Email', orgNameField, email = '', role = roles[0], trigger,
 }: {
   title: string
   /** The submit button's words. */
@@ -51,8 +53,6 @@ export function InviteDialog({
   placeholder: string
   testIdPrefix: string
   guide: string
-  /** After the invite is sent; the invite lists reload on their own. */
-  onInvited?: () => void
   emailLabel?: string
   orgNameField?: { label: string; placeholder: string }
   /** The address the form starts with. */
@@ -78,6 +78,11 @@ export function InviteDialog({
     defaultValues: { orgName: '', email, role },
   })
   const [open, setOpen] = useState(false)
+  const queryClient = useQueryClient()
+  const finish = () => {
+    reset()
+    setOpen(false)
+  }
 
   const inviteMut = useMutationWithToast({
     mutationFn: (v: InviteFormValues) => createInvite(v.email, v.role, orgNameField ? v.orgName : undefined),
@@ -87,10 +92,15 @@ export function InviteDialog({
       : `Invite sent to ${v.email}`,
     errorMessage: v => `Could not add ${v.email}`,
     invalidateKeys: [queryKeys.invites.all, queryKeys.members.all],
-    onSuccess: () => {
-      reset()
-      setOpen(false)
-      onInvited?.()
+    onSuccess: finish,
+    // The invite is saved but its email did not go out: the server's message
+    // says so, and the invite shows in the list, ready to resend.
+    errorToast: err => apiErrorCode(err) !== 'invite_email_failed',
+    onError: err => {
+      if (apiErrorCode(err) !== 'invite_email_failed') return
+      toast.error(err.message)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.invites.all })
+      finish()
     },
   })
   // Opening starts from `email` as it is now: a table re-uses a row's popup

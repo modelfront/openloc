@@ -24,6 +24,8 @@ export interface AppStoreReportOrganization {
   /** The organization id as text. */
   id: string
   name: string
+  /** Only from a server we host and share: the email domain that belongs to the organization. */
+  email_domain?: string
   last_day?: AppStoreUsage
   total?: AppStoreUsage
   /** Only while the server counts feature use: uses per feature on the usage day. */

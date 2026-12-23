@@ -93,7 +93,7 @@ func sessionStillValid(ctx context.Context, userExists UserExists, tenantActive 
 	if err != nil {
 		return false, err
 	}
-	if claims.OwnMembership() && (gate.MemberRole == "" || (signInRulesApply(claims) && SignInShortfall(gate.SignInRequirements, claims.SignIn) != "")) {
+	if claims.OwnMembership() && (gate.MemberRole == "" || !sessionMembershipCounts(ctx, claims, gate.MemberRole) || (signInRulesApply(claims) && SignInShortfall(gate.SignInRequirements, claims.SignIn) != "")) {
 		return false, nil
 	}
 	return !gate.MemberDisabled && !(gate.Kind == TenantKindVendor && gate.VendorDisabled), nil

@@ -14,6 +14,7 @@ vi.mock('@/api', async () => {
 })
 
 import { createDashboard } from '@/api'
+import { submitNewDashboard } from '@/test/create-dashboard'
 import { CreateDashboardDialog } from './CreateDashboardDialog'
 
 const createMock = vi.mocked(createDashboard)
@@ -42,8 +43,7 @@ describe('CreateDashboardDialog', () => {
     const { rerenderWith } = setup(false)
     fireEvent.change(await screen.findByTestId('dashboard-name'), { target: { value: 'Late' } })
     rerenderWith(true)
-    await waitFor(() => expect(screen.getByTestId('create-dashboard-submit')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('create-dashboard-submit'))
+    await submitNewDashboard()
     await waitFor(() => expect(createMock).toHaveBeenCalledWith('Late', true))
   })
 
@@ -54,8 +54,7 @@ describe('CreateDashboardDialog', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Everyone' }))
     rerenderWith(false)
     rerenderWith(true)
-    await waitFor(() => expect(screen.getByTestId('create-dashboard-submit')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('create-dashboard-submit'))
+    await submitNewDashboard()
     await waitFor(() => expect(createMock).toHaveBeenCalledWith('Org', false))
   })
 
@@ -65,8 +64,7 @@ describe('CreateDashboardDialog', () => {
     const onClose = vi.fn()
     setup(true, onClose)
     fireEvent.change(await screen.findByTestId('dashboard-name'), { target: { value: 'Pending' } })
-    await waitFor(() => expect(screen.getByTestId('create-dashboard-submit')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('create-dashboard-submit'))
+    await submitNewDashboard()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled())
     await userEvent.keyboard('{Escape}')
     expect(onClose).not.toHaveBeenCalled()

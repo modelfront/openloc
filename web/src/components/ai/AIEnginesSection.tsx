@@ -14,12 +14,15 @@ import { flagsToMode, derivePurpose, extensionMode, MODE_LABELS, MODE_DESCRIPTIO
 import { OpenPromptLink } from './OpenPromptLink'
 import { documentContextSummary } from './segment-context'
 import { useEngineCreateActions } from '../../hooks/useEngineCreateActions'
+import { ProviderLogo } from '@/components/chat/ModelPicker'
 import { ProviderModelChip } from './ProviderModelChip'
 import { aiEngineChips, EngineUnusableChip } from './ai-engine-chips'
 import { Chip } from '@/components/ui/chip'
-import { engineTokens, isLanguageModelExtension, isReviewerRow, isReviewerVendor, reviewsTranslations, vendorGroupOf, vendorLabel } from './vendor-catalog'
+import { engineTokens, isLanguageModelExtension, isReviewerRow, isReviewerVendor, reviewsTranslations, TRIAL_CREDIT_PROVIDER, vendorGroupOf, vendorLabel, vendorName } from './vendor-catalog'
 import { queryKeys } from '../../lib/query-keys'
-import { ModelSelectionFields, fixedModelFor, vendorForToken } from './model-selection'
+import { CREDIT_TOKEN, ModelSelectionFields, fixedModelFor, vendorForToken } from './model-selection'
+import { translatesOnCredit } from '@/api/trial-ai-credit'
+import { useTrialAICredit } from '@/hooks/useTrialAICredit'
 import { engineAutoName, providerWithModel, uniqueName } from '../../lib/ai-auto-name'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { useAutoName } from '../../hooks/useAutoName'
@@ -275,7 +278,7 @@ function EngineCard({
 // collapsible settings.
 function EngineRow({
   index, control, errors, systemOptions, systemPrompts, vendors, extensionFor, tokenFilter, setValue,
-  onCredit, purpose,
+  offerCredit, purpose,
 }: {
   index: number
   control: Control<EngineFormValues>
@@ -288,14 +291,26 @@ function EngineRow({
   extensionFor: (tokenID?: number | null, model?: string | null) => AIVendorStatus | undefined
   tokenFilter: (v: AIVendorStatus) => boolean
   setValue: UseFormSetValue<EngineFormValues>
-  /** The engine runs on the trial AI credit until a key is picked. */
-  onCredit: boolean
+  /** The provider picker offers the trial AI credit. */
+  offerCredit: boolean
   /** Which section's prompts this row picks from — decides where both links go. */
   purpose: EnginePurpose
 }) {
   // Same pinned "New …" machinery every other picker uses: a new tab onto the
   // create form, and the list refreshed when the author comes back.
-  const { prompt: newPromptAction } = useEngineCreateActions()
+  const { prompt: newPromptAction, providerKey, keyOfProvider } = useEngineCreateActions()
+  // Each provider with no key is a row that opens its own page, as in the
+  // chat's model menu. The general row is for one more key of any provider.
+  const tokenActions = useMemo(() => {
+    const offered = vendors.filter(v => tokenFilter(v) && !v.extension?.stopped)
+    const keyless = offered.filter(v => engineTokens(v).length === 0)
+    const rows = keyless.map(v => ({
+      ...keyOfProvider(v.extension?.id ?? v.provider, vendorLabel(v)),
+      icon: <ProviderLogo provider={v.provider} muted className="size-4 text-[10px]" />,
+    }))
+    if (offered.length > 0 && keyless.length === offered.length) return rows
+    return [{ ...providerKey('qe', keyless.length > 0 ? 'Add another key' : 'Add a key'), icon: <Plus /> }, ...rows]
+  }, [vendors, tokenFilter, providerKey, keyOfProvider])
   const newPromptActions = useMemo(
     () => [{ ...newPromptAction(purpose === 'mt' ? 'mt' : 'qe_ape'), icon: <Plus /> }],
     [newPromptAction, purpose],
@@ -360,7 +375,8 @@ function EngineRow({
           tokenError={rowErr?.token_id?.message}
           modelError={rowErr?.model?.message}
           tokenFilter={tokenFilter}
-          onCredit={onCredit}
+          offerCredit={offerCredit}
+          tokenActions={tokenActions}
           onTokenChange={(_id, vendor) => {
             // A reviewer row carries no system prompt; clear it so the hidden
             // field can't fail validation.
@@ -440,7 +456,7 @@ function EngineForm({
       rows: initial && initial.rows.length > 0
         ? [{
             system_prompt_id: initial.rows[0].system_prompt_id ?? 0,
-            token_id: initial.rows[0].token_id ?? 0,
+            token_id: initial.rows[0].token_id ?? (initial.rows[0].trial_credit ? CREDIT_TOKEN : 0),
             model: initial.rows[0].model ?? '',
             settings: initial.rows[0].settings ?? {},
           }]
@@ -448,7 +464,6 @@ function EngineForm({
     },
   })
   const { fields } = useFieldArray({ control, name: 'rows' })
-  const onCredit = !!initial?.rows[0]?.trial_credit
   // Which providers an AI engine can actually be built on.
   //
   // MT providers (DeepL, Google) are excluded for BOTH purposes:
@@ -469,6 +484,13 @@ function EngineForm({
     },
     [purpose],
   )
+
+  // A key of a language model's rules the credit out: the server moves engines
+  // on the credit to that key. An engine already on the credit keeps it listed.
+  const creditQuery = useTrialAICredit()
+  const hasModelKey = (vendors ?? []).some(v => vendorGroupOf(v.provider) !== 'mt' && !isReviewerVendor(v) && engineTokens(v).length > 0)
+  const creditOpen = translatesOnCredit(creditQuery.data) && !hasModelKey
+  const offerCredit = creditOpen || !!initial?.rows[0]?.trial_credit
 
   // Prompt-mode ↔ purpose compatibility — an MT engine takes MT
   // prompts only; a QE+APE engine takes status/postedit prompts (qe, qe_ape,
@@ -514,7 +536,7 @@ function EngineForm({
     : rowPrompt ? MODE_LABELS[flagsToMode(rowPrompt)] : ''
   // The name follows the row's own provider + model.
   const rowVendor = rowTokenID ? vendorByToken.get(rowTokenID) : undefined
-  const rowVendorLabel = rowVendor ? vendorLabel(rowVendor) : ''
+  const rowVendorLabel = rowVendor ? vendorLabel(rowVendor) : rowTokenID === CREDIT_TOKEN ? vendorName(TRIAL_CREDIT_PROVIDER) : ''
   // An extension's model is its id — the display name already says it.
   const modelLabel = rowExtension
     ? ''
@@ -536,7 +558,7 @@ function EngineForm({
   // LLM provider. Runs once; edits keep their saved values.
   const inited = useRef(false)
   useEffect(() => {
-    if (initial || inited.current || !systemPrompts || !vendors) return
+    if (initial || inited.current || !systemPrompts || !vendors || creditQuery.isPending) return
     inited.current = true
     // The built-in for THIS list's purpose — 'mt' on the MT engines page,
     // 'qe_ape' on the AI page. Hardcoding qe_ape here would prefill an MT form
@@ -552,6 +574,10 @@ function EngineForm({
     // defaulting to it would hide the prompt fields the user most likely wants.
     const eligible = (vendors ?? []).filter(v => tokenFilter(v) && engineTokens(v).length > 0)
     const llm = eligible.find(v => !isReviewerVendor(v))
+    if (!llm && creditOpen) {
+      setValue('rows.0.token_id', CREDIT_TOKEN)
+      return
+    }
     const vendor = llm ?? eligible[0]
     const tok = vendor ? engineTokens(vendor)[0] : undefined
     if (tok) {
@@ -561,10 +587,11 @@ function EngineForm({
       setValue('rows.0.model', llm ? vendorForToken(eligible, tok.id)?.models?.[0]?.id ?? '' : fixedModelFor(vendor))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initial, systemPrompts, vendors, setValue])
+  }, [initial, systemPrompts, vendors, creditQuery.isPending, setValue])
 
   const onFormSubmit = (data: EngineFormValues) => {
     const r = data.rows[0]
+    const onCredit = r.token_id === CREDIT_TOKEN
     if (r.token_id <= 0 && !onCredit) { setError('rows.0.token_id', { message: 'Select a key' }); return }
     const extVendor = extensionFor(r.token_id, r.model)
     // An extension takes no prompts. LLM providers need an engine prompt;
@@ -593,9 +620,10 @@ function EngineForm({
         : {
             source_lang: '*',
             target_langs: ['*'],
-            // No key keeps the engine on the trial AI credit.
-            token_id: r.token_id || null,
-            model: r.token_id ? r.model : '',
+            // The credit has no key, and brings its model.
+            token_id: onCredit ? null : r.token_id,
+            ...(onCredit && { trial_credit: true }),
+            model: onCredit ? '' : r.model,
             settings: r.settings as ModelSettings,
             system_prompt_id: r.system_prompt_id,
           }],
@@ -650,7 +678,7 @@ function EngineForm({
             extensionFor={extensionFor}
             tokenFilter={tokenFilter}
             setValue={setValue}
-            onCredit={onCredit}
+            offerCredit={offerCredit}
             purpose={purpose}
           />
         ))}

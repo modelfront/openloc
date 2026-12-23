@@ -16,7 +16,6 @@ import (
 // rather than the full Google callback, which would need a live Google token
 // exchange. They cover the org-join rules:
 //
-//   - Self-service domain sign-ups get a project_manager membership.
 //   - Someone on the Vendors list (a pending linguist invite) gets a linguist
 //     membership — even after the invite would have "expired". Only revocation
 //     (deleting the invite) stops them.
@@ -31,16 +30,6 @@ func pastTimestamp() pgtype.Timestamptz {
 
 func futureTimestamp() pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true}
-}
-
-func TestDomainAutoJoin_UnknownDomainRejected(t *testing.T) {
-	_, q, cleanup := testutil.SetupTestDB(t)
-	defer cleanup()
-
-	h := newProvisionHandler(q)
-	if h.HasJoinableOrgForTest(testutil.Ctx(), "x@nowhere.test", "") {
-		t.Fatal("expected no joinable org for a domain with no open-registration tenant")
-	}
 }
 
 // TestInviteMaterialize_MatchesExpiredVendorInvite is the regression guard for

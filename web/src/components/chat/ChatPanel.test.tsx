@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { Routes, Route, useLocation } from 'react-router-dom'
 import { menuItem, menuText } from '@/test/menu'
 import { expectTooltip } from '@/test/tooltip'
+import { waitUntilEnabled } from '@/test/wait-until-enabled'
 
 function LocationProbe() {
   const location = useLocation()
@@ -147,12 +148,7 @@ function askAfterSending(action: 'ask_screenshot' | 'ask_repeat', reason: string
 
 /** An ask card's buttons wait for the answer to finish, then render afresh: click the live one. */
 async function clickWhenReady(testId: string) {
-  await waitFor(() => {
-    const el = screen.getByTestId(testId)
-    expect(el).toBeEnabled()
-    expect(el).not.toHaveAttribute('aria-disabled', 'true')
-  })
-  fireEvent.click(screen.getByTestId(testId))
+  fireEvent.click(await waitUntilEnabled(() => screen.getByTestId(testId)))
 }
 
 beforeEach(() => {
@@ -1243,8 +1239,7 @@ describe('ChatPanel', () => {
     // A click that got through would start the upload before anything else.
     fireEvent.click(olderSend)
     expect(uploadMock).not.toHaveBeenCalled()
-    await waitFor(() => expect(within(newer).getByTestId('chat-screenshot-take')).toBeEnabled())
-    expect(within(newer).getByTestId('chat-screenshot-take')).not.toHaveAttribute('aria-disabled', 'true')
+    await waitUntilEnabled(() => within(newer).getByTestId('chat-screenshot-take'))
   })
 
   it('Try again after a cut sends the screenshot of the cut message again', async () => {

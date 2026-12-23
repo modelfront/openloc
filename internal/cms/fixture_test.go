@@ -1,6 +1,7 @@
 package cms_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,7 +58,9 @@ type fakeCMS struct {
 	fetches      int
 	// pushGate, when set, holds every push: it sends on started and waits
 	// for release.
-	pushGate  *gate
+	pushGate *gate
+	// accepts is the access token taken in place of goodToken, when set.
+	accepts   string
 	lastSpace string // the space config value of the last call
 	// lastLicense is the X-License-Key header of the last call.
 	lastLicense string
@@ -74,6 +77,12 @@ func (f *fakeCMS) set(id string, it fakeItem) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.items[id] = it
+}
+
+func (f *fakeCMS) setAccepts(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.accepts = token
 }
 
 func (f *fakeCMS) setPushStatus(s int) {
@@ -126,7 +135,10 @@ func (f *fakeCMS) setPushRefuse(m map[string]string) {
 // pushStep is how the fake answers one push: with an error status, or
 // refusing every file of it, or refusing an item id it was not sent.
 type pushStep struct {
-	status    int
+	status int
+	// kind, with status, is the error kind the connector returns
+	// (extsdk.ErrorQuota), as a vendor that answers its own limits with a 403.
+	kind      string
 	refuseAll string
 	refuseID  string
 }
@@ -166,7 +178,13 @@ func (f *fakeCMS) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveToken(w, r)
 		return
 	}
-	if r.Header.Get("Authorization") != "Bearer "+goodToken {
+	switch r.URL.Path {
+	case "/check", "/items", "/item", "/push":
+	default:
+		http.NotFound(w, r) // like a real server, before it asks who calls
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer "+cmp.Or(f.accepts, goodToken) {
 		http.Error(w, "bad token", http.StatusUnauthorized)
 		return
 	}
@@ -198,6 +216,10 @@ func (f *fakeCMS) serve(w http.ResponseWriter, r *http.Request) {
 		var step pushStep
 		if len(f.pushSteps) > 0 {
 			step, f.pushSteps = f.pushSteps[0], f.pushSteps[1:]
+		}
+		if step.status != 0 && step.kind != "" {
+			http.Error(w, "kind="+step.kind, step.status)
+			return
 		}
 		if step.status != 0 {
 			http.Error(w, "push failed", step.status)

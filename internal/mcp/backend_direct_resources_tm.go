@@ -52,6 +52,8 @@ func resourceErr(err error, what string) error {
 	case errors.Is(err, parser.ErrBusy):
 		// A load condition, not a failure: the call can be made again.
 		return errLimited{parser.ErrBusy.Error()}
+	case errors.Is(err, translationmemory.ErrImportSpoolFull):
+		return errLimited{translationmemory.ErrImportSpoolFull.Error()}
 	case errors.Is(err, translationmemory.ErrConflict):
 		return invalidf("someone changed this entry since you read it — re-read it with " +
 			"openloc_list_tm_entries and decide again before overwriting their work")
@@ -367,7 +369,7 @@ func (b *directBackend) ImportTMX(ctx context.Context, in ImportTMXIn) (TMImport
 		return TMImport{}, invalidf("an Excel or CSV file needs a mapping: call openloc_preview_tm_file, " +
 			"show the user which column will be the source and which the targets, and pass the mapping they agree to")
 	}
-	imp, err := b.tmService().StartImport(ctx, tenantID, tm.ID, upload.Filename, body, opts)
+	imp, err := b.tmService().StartImport(ctx, tenantID, tm.ID, upload.Filename, body, upload.SizeBytes, opts)
 	if err != nil {
 		return TMImport{}, resourceErr(err, "import file")
 	}

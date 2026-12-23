@@ -21,6 +21,7 @@ type Connector struct {
 	baseURL    string
 	sourceLang string
 	config     map[string]string
+	tokens     TokenSource
 }
 
 // ConnectorParams are a connection's values for a call. Secrets are the
@@ -32,6 +33,9 @@ type ConnectorParams struct {
 	BaseURL    string // "" = the manifest default
 	SourceLang string
 	Config     map[string]string
+	// Tokens is set on a connection made by signing in: it gives the access
+	// token, and Secrets.Token stays empty.
+	Tokens TokenSource
 }
 
 // Connector resolves a tenant's installed connector for one connection.
@@ -45,7 +49,7 @@ func (s *Service) Connector(ctx context.Context, tenantID int64, p ConnectorPara
 	}
 	return &Connector{
 		svc: s, inst: inst, secrets: p.Secrets.trimmed(), baseURL: s.baseURL(inst, p.BaseURL),
-		sourceLang: p.SourceLang, config: p.Config,
+		sourceLang: p.SourceLang, config: p.Config, tokens: p.Tokens,
 	}, nil
 }
 
@@ -60,7 +64,9 @@ func (c *Connector) context(targetLang string) extsdk.Context {
 
 func (c *Connector) invoke(ctx context.Context, fn string, in, out any) error {
 	call := c.svc.call(c.inst, fn, c.secrets, c.baseURL, in)
-	if a := c.inst.Manifest.Auth; a != nil {
+	if c.tokens != nil {
+		call.Tokens = c.tokens
+	} else if a := c.inst.Manifest.Auth; a != nil {
 		call.ClientID = c.config[a.ClientIDField]
 	}
 	return c.svc.rt.Invoke(ctx, call, out)

@@ -3,7 +3,7 @@ title: "Manifest"
 summary: "Every field of manifest.json, the rules OpenLoc checks at upload, and the messages it answers with."
 order: 30
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-18
+updated_at: 2026-12-22
 sources:
   - pkg/extsdk/contract.go
   - pkg/extsdk/cms.go
@@ -11,6 +11,7 @@ sources:
   - internal/extension/manifest.go
   - internal/extension/manifest_cms.go
   - internal/extension/oauth.go
+  - internal/extension/signin.go
   - internal/extension/package.go
   - internal/extension/service.go
   - internal/extension/trust.go
@@ -38,6 +39,7 @@ not know refuses the upload.
 | `mt` | No | `mt_engine` only; see [MT section](#mt-section). |
 | `config` | No | `cms_connector` only; see [Config fields](#config-fields). |
 | `auth` | No | OAuth client credentials; see [OAuth](#oauth). |
+| `sign_in` | No | From SDK level 4, `cms_connector` only; see [Sign-in](#sign-in). |
 
 The Store's listing names, describes and draws an integration it lists. The manifest's
 `name`, `description` and `icon` show only where there is no listing: a zip uploaded by
@@ -73,7 +75,7 @@ name no port.
 | Field | Default | Rules |
 |---|---|---|
 | `batch_size` | 30 | 1 to 100. The most rows OpenLoc sends in one `predict` call, or texts in one `translate_request`. |
-| `requests_per_second` | none | 0 to 100. Caps the integration's requests per key, across all calls running at once on a server. `0` or left out: no cap. |
+| `requests_per_second` | none | 0 to 100. Caps the integration's requests per key, or per signed-in connection, across all calls running at once on a server. `0` or left out: no cap. |
 
 ## MT section
 
@@ -149,6 +151,38 @@ and puts it in `{{secret.token}}`. The module never sees either.
 - `client_id_field` names a required config field that holds the client id.
 - `scope` is optional.
 
+## Sign-in
+
+With `sign_in`, an admin can connect by signing in to the content system instead of
+pasting a secret. OpenLoc runs the OAuth authorization code flow with PKCE, keeps the
+refresh token, and puts the access token in `{{secret.token}}`: the module works the same
+way for both kinds of connection.
+
+```json
+"sign_in": {
+  "authorize_path": "/oauth2/authorize",
+  "token_path": "/oauth2/token",
+  "scope": "api refresh_token",
+  "logins": [{ "label": "Production", "url": "https://login.example.com" }],
+  "base_url_field": "instance_url"
+}
+```
+
+- `logins` lists where to sign in, such as production and sandbox. Each `url` is an
+  `https` address with no path, and its host is in `allowed_hosts`. The two paths are
+  added to the login the admin picks.
+- `base_url_field` is optional: the field of the token answer that holds the account's own
+  `https` address. It becomes the connection's `base_url`, and needs `{settings.base_url}`
+  in `allowed_hosts`. Without it, `base_url` is the login.
+- The vendor's app must give refresh tokens and need no client secret.
+- The form offers signing in only on a server whose operator set a client id for the
+  integration, and only for a pre-installed integration or one from the Store. An uploaded
+  zip can use it in
+  [dev mode](/api-docs/integrations/test-sign-update#debug-on-a-server). An integration with
+  a `license_key` setting is always connected with a key.
+- Keep `auth` or a plain token beside it: that is how the integration is connected where
+  signing in is not offered. A signed-in connection leaves the `client_id_field` empty.
+
 ## Upload errors
 
 The upload answers with one of these messages, shown under **Upload zip file**.
@@ -186,6 +220,13 @@ The upload answers with one of these messages, shown under **Upload zip file**.
 - `limits.batch_size must be between 1 and 100`
 - `entry must name a .wasm file at the root of the zip`
 - `config fields are allowed only for a cms_connector`
+- `sign_in is only for a cms_connector`
+- `sign_in.<field> must be a path starting with /`
+- `sign_in.logins must list at least one login`
+- `sign_in.logins: every login needs a label`
+- `sign_in.logins: "<url>" must be an https address with no path`
+- `sign_in.logins: host <host> must be listed in allowed_hosts`
+- `sign_in.base_url_field needs {settings.base_url} in allowed_hosts`
 - `mt is only for the "mt_engine" capability`
 - `mt.tags must be empty or "xml"`
 - `mt.options: key "<key>" must be 1-40 lowercase letters, digits or underscores`

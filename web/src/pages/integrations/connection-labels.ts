@@ -43,8 +43,9 @@ export interface StatusChip {
  * A repo's or source's state. A removed integration wins over a failed sync:
  * every sync fails while it is gone, and the fix is to add it again.
  */
-export function connectionStatus(c: Pick<Connection, 'available' | 'last_error'>): StatusChip {
+export function connectionStatus(c: Pick<Connection, 'available' | 'last_error' | 'sign_in_lost'>): StatusChip {
   if (!c.available) return { label: 'Integration removed', color: 'grey' }
+  if (c.sign_in_lost) return { label: 'Sign-in lost', color: 'red' }
   if (c.last_error) return { label: 'Last sync failed', color: 'red' }
   return { label: 'Active', color: 'green' }
 }

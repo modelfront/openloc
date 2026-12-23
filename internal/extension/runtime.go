@@ -59,6 +59,10 @@ type CallError struct {
 	// TokenRefused is a vendor 401 on a manifest with auth: the access token
 	// was dropped, so a retry gets a new one.
 	TokenRefused bool
+	// WrongAddress is a token request to the address the user set that
+	// found no token server there (a 404 or 405, a redirect, an answer with
+	// no token): the address is wrong, not the client ID or secret.
+	WrongAddress bool
 	// Kind is one of extsdk's error kinds: the module's own, or else taken
 	// from VendorStatus (errorKind). Empty when the vendor was unreachable or
 	// the host failed before the module answered.
@@ -67,6 +71,9 @@ type CallError struct {
 	RetryAfter time.Duration
 	// Code is the vendor's error code the module passed on, "" if none.
 	Code string
+	// cachedToken says the refused token came from the cache, so a new one
+	// may work: Invoke tries once more.
+	cachedToken bool
 	// hostText says Msg is the host's own wording (a refusal, a trap, a
 	// broken answer), which logs keep; a module's text can quote the vendor.
 	hostText bool
@@ -109,7 +116,7 @@ type Runtime struct {
 	// running at once share the manifest's requests_per_second.
 	limiters map[string]*rate.Limiter
 	// tokens are access tokens of extensions with manifest auth, by tokenKey.
-	tokens map[string]accessToken
+	tokens TokenCache[string]
 
 	// sandboxes holds the reused sandboxes and the process-wide limit.
 	sandboxes *Sandboxes
@@ -164,7 +171,7 @@ func NewRuntime(httpClient *http.Client, rec llmdebug.Recorder) *Runtime {
 			Transport: &http.Transport{ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second},
 		}
 	}
-	return &Runtime{httpClient: httpClient, rec: rec, cache: map[moduleKey]*cacheEntry{}, limiters: map[string]*rate.Limiter{}, tokens: map[string]accessToken{},
+	return &Runtime{httpClient: httpClient, rec: rec, cache: map[moduleKey]*cacheEntry{}, limiters: map[string]*rate.Limiter{},
 		sandboxes: DefaultSandboxes, exchangeClient: withoutTimeout(httpClient), stepTimeout: exchangeStepTimeout, exchangeTimeout: maxExchangeTimeout,
 		deploymentClient: deploymentClient, deploymentExchangeClient: withoutTimeout(deploymentClient)}
 }
@@ -225,7 +232,10 @@ type Call struct {
 	// ClientID goes with Token to the token server when the manifest has
 	// auth; it is the connection's config value for auth.client_id_field.
 	ClientID string
-	BaseURL  string
+	// Tokens, when set, gives the access token for {{secret.token}} in place
+	// of manifest auth: the connection was made by signing in.
+	Tokens  TokenSource
+	BaseURL string
 	// Deployment marks BaseURL as the deployment's address
 	// (extsdk.SourceDeployment): it may be http and internal. Only a
 	// pre-installed integration's call sets it.
@@ -238,7 +248,19 @@ type Call struct {
 }
 
 // Invoke runs c and decodes the JSON output into out (nil to ignore it).
+// A cached access token the vendor refuses (a session that expired before
+// the cache said) is dropped and the call runs once more with a new one;
+// a new token the vendor refuses is a real refusal.
 func (rt *Runtime) Invoke(ctx context.Context, c Call, out any) error {
+	err := rt.invoke(ctx, c, out, false)
+	var ce *CallError
+	if errors.As(err, &ce) && ce.TokenRefused && ce.cachedToken {
+		return rt.invoke(ctx, c, out, true)
+	}
+	return err
+}
+
+func (rt *Runtime) invoke(ctx context.Context, c Call, out any, renew bool) error {
 	if err := rt.mayRun(ctx, c); err != nil {
 		return err
 	}
@@ -257,12 +279,20 @@ func (rt *Runtime) Invoke(ctx context.Context, c Call, out any) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	if c.Manifest.Auth != nil {
-		tok, err := rt.accessToken(ctx, c, env)
+	cached := false
+	switch {
+	case c.Tokens != nil:
+		tok, err := c.Tokens.Token(ctx, renew)
 		if err != nil {
 			return err
 		}
-		env.clientSecret, env.token = c.Token, tok
+		env.token, cached = tok, !renew
+	case c.Manifest.Auth != nil:
+		tok, fromCache, err := rt.accessTokenCached(ctx, c, env)
+		if err != nil {
+			return err
+		}
+		env.clientSecret, env.token, cached = c.Token, tok, fromCache
 	}
 	ctx = withCallEnv(ctx, env)
 
@@ -288,12 +318,12 @@ func (rt *Runtime) Invoke(ctx context.Context, c Call, out any) error {
 		if err != nil {
 			msg = err.Error()
 		}
-		tokenRefused := c.Manifest.Auth != nil && env.lastStatus == http.StatusUnauthorized
-		if tokenRefused {
+		tokenRefused := (c.Manifest.Auth != nil || c.Tokens != nil) && env.lastStatus == http.StatusUnauthorized
+		if tokenRefused && c.Tokens == nil {
 			rt.forgetToken(c) // revoked before it expired: the next call asks for a new one
 		}
 		ce := moduleError(env.redact(msg), env.lastStatus)
-		ce.VendorUnreachable, ce.TokenRefused = env.unreachable, tokenRefused
+		ce.VendorUnreachable, ce.TokenRefused, ce.cachedToken = env.unreachable, tokenRefused, tokenRefused && cached
 		ce.hostText = err != nil && isTrap(err)
 		logModuleError(ctx, c, ce)
 		if ce.VendorUnreachable {
@@ -311,14 +341,18 @@ func (rt *Runtime) Invoke(ctx context.Context, c Call, out any) error {
 }
 
 // limiterFor returns the limiter shared by every call of c's extension with
-// c's key at the manifest's requests_per_second; nil when it sets none. The
-// key is held only as a hash.
+// c's key, or of its signed-in connection, at the manifest's
+// requests_per_second; nil when it sets none. The key is held only as a hash.
 func (rt *Runtime) limiterFor(c Call) *rate.Limiter {
 	rps := c.Manifest.Limits.RequestsPerSecond
 	if rps <= 0 {
 		return nil
 	}
-	sum := sha256.Sum256([]byte(c.Token))
+	owner := "key\x00" + c.Token
+	if c.Tokens != nil {
+		owner = "sign-in\x00" + c.Tokens.LimitKey()
+	}
+	sum := sha256.Sum256([]byte(owner))
 	key := c.Manifest.ID + "\x00" + hex.EncodeToString(sum[:]) + "\x00" + strconv.Itoa(rps)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()

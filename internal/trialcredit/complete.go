@@ -19,6 +19,9 @@ import (
 // has no key. It is the same on every server.
 const Provider = "trial-ai-credit"
 
+// DisplayName is the credit where a provider or a model is named to the user.
+const DisplayName = "Claude · trial AI credit"
+
 // InactiveError refuses a call because the credit's budget for its use does
 // not run it. Its text is the user's.
 type InactiveError struct {

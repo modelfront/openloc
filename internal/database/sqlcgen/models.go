@@ -824,6 +824,10 @@ type CmsConnection struct {
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt           pgtype.Timestamptz `json:"deleted_at"`
 	LicenseKeyEncrypted *string            `json:"license_key_encrypted"`
+	AuthKind            string             `json:"auth_kind"`
+	SignInLogin         string             `json:"sign_in_login"`
+	TokenRenewedAt      pgtype.Timestamptz `json:"token_renewed_at"`
+	SignInLostAt        pgtype.Timestamptz `json:"sign_in_lost_at"`
 }
 
 type CmsDelivery struct {
@@ -882,6 +886,18 @@ type CmsRun struct {
 	TriggeredBy    *int64             `json:"triggered_by"`
 	StartedAt      pgtype.Timestamptz `json:"started_at"`
 	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+}
+
+type CmsSignInState struct {
+	StateHash         string             `json:"state_hash"`
+	TenantID          int64              `json:"tenant_id"`
+	UserID            int64              `json:"user_id"`
+	ExtID             string             `json:"ext_id"`
+	ConnectionID      *int64             `json:"connection_id"`
+	Draft             []byte             `json:"draft"`
+	Login             string             `json:"login"`
+	VerifierEncrypted string             `json:"verifier_encrypted"`
+	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
 }
 
 type CostRate struct {
@@ -1117,6 +1133,8 @@ type GetStartedOrg struct {
 	AiReviewEngineID      *int64             `json:"ai_review_engine_id"`
 	TranslationSkippedAt  pgtype.Timestamptz `json:"translation_skipped_at"`
 	ProjectSkippedAt      pgtype.Timestamptz `json:"project_skipped_at"`
+	ProjectDoneAt         pgtype.Timestamptz `json:"project_done_at"`
+	AiSetupOwedAt         pgtype.Timestamptz `json:"ai_setup_owed_at"`
 }
 
 type HostedPapersAcceptance struct {
@@ -1473,11 +1491,13 @@ type OauthToken struct {
 }
 
 type OrgJoinRequest struct {
-	ID          int64              `json:"id"`
-	TenantID    int64              `json:"tenant_id"`
-	UserID      int64              `json:"user_id"`
-	RequestedAt pgtype.Timestamptz `json:"requested_at"`
-	DismissedAt pgtype.Timestamptz `json:"dismissed_at"`
+	ID                   int64              `json:"id"`
+	TenantID             int64              `json:"tenant_id"`
+	UserID               int64              `json:"user_id"`
+	RequestedAt          pgtype.Timestamptz `json:"requested_at"`
+	DismissedAt          pgtype.Timestamptz `json:"dismissed_at"`
+	Kind                 string             `json:"kind"`
+	OtherKindRequestedAt pgtype.Timestamptz `json:"other_kind_requested_at"`
 }
 
 type OrgNotificationRule struct {
@@ -1815,6 +1835,7 @@ type SharedOrgAccess struct {
 	AiCreditTranslationCents       *int64             `json:"ai_credit_translation_cents"`
 	AiCreditTranslationOn          bool               `json:"ai_credit_translation_on"`
 	AiCreditTranslationSpentMicros int64              `json:"ai_credit_translation_spent_micros"`
+	AiCreditAssistantOnAt          pgtype.Timestamptz `json:"ai_credit_assistant_on_at"`
 }
 
 type SharedOrgTerm struct {

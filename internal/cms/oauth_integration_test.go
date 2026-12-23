@@ -44,6 +44,55 @@ func TestIntegrationCMSConnectionOAuth(t *testing.T) {
 	}
 }
 
+// A connector that reaches only the address the admin sets needs that
+// address. An empty one, or one where nothing answers, is an error on the
+// address field, never on the token: the secret is not what is wrong.
+func TestIntegrationCMSConnectionAddressErrors(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	f := newFixture(t, pool, q, "address")
+	zip := exttest.ConnectorZipWith(t, func(m map[string]any) {
+		m["allowed_hosts"] = []string{"{settings.base_url}"}
+		m["auth"] = map[string]string{"type": "oauth_client_credentials", "token_url": "{settings.base_url}/token", "client_id_field": "space"}
+	})
+	enc, err := secrets.NewEncryptor(testutil.TestAISecretsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extension.NewService(f.q, f.store, enc, extension.NewRuntime(nil, nil)).Install(context.Background(), f.tenantID, nil, zip, extension.Details{}); err != nil {
+		t.Fatalf("install the connector: %v", err)
+	}
+
+	for _, c := range []struct{ address, want string }{
+		{"", "Enter the address"},
+		{"https://nothing-here.invalid", "Nothing answered at this address"},
+		// A server answers there, but has no token address (a 404).
+		{f.cms.srv.URL + "/wrong", "This address answered, but not as expected"},
+	} {
+		in := f.input("Site")
+		in["token"] = goodClientSecret
+		in["base_url"] = c.address
+		rec := f.do(t, http.MethodPost, "/api/integrations/connections", in, f.owner, "owner")
+		testutil.AssertStatus(t, rec, http.StatusBadRequest)
+		if body := rec.Body.String(); !strings.Contains(body, `"field":"base_url"`) || !strings.Contains(body, c.want) {
+			t.Errorf("address %q: %s; want %q on the base_url field", c.address, body, c.want)
+		}
+	}
+
+	// At the right address, a wrong secret is still the secret's error.
+	bad := f.input("Site")
+	bad["token"] = "wrong-secret"
+	rec := f.do(t, http.MethodPost, "/api/integrations/connections", bad, f.owner, "owner")
+	testutil.AssertStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, `"field":"token"`) || !strings.Contains(body, "client ID or secret was refused") {
+		t.Errorf("a refused secret at the right address: %s; want it on the token field", body)
+	}
+
+	good := f.input("Site")
+	good["token"] = goodClientSecret
+	testutil.AssertStatus(t, f.do(t, http.MethodPost, "/api/integrations/connections", good, f.owner, "owner"), http.StatusCreated)
+}
+
 // A 401 from the content system on a connector with auth means its access
 // token was refused before it expired. The host drops the token, so the
 // delivery is tried again later with a new one instead of failing for good.
@@ -106,6 +155,7 @@ func installOAuthConnector(t *testing.T, f *fixture) {
 		t.Fatalf("install the connector with auth: %v", err)
 	}
 }
+
 // frJobs maps each synced item of the connection to its fr job, one each.
 func frJobs(t *testing.T, f *fixture, connID int64) map[string]int64 {
 	t.Helper()

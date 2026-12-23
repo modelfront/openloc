@@ -28,12 +28,17 @@ export function DoneMark({ children }: { children: string }) {
   return <span className="flex items-center gap-1 text-xs text-muted-foreground"><Check className="size-3.5" />{children}</span>
 }
 
+/** The tick after the title of a finished step, or of a part of one that works. */
+export function TitleTick() {
+  return <><Check className="size-4 shrink-0 text-primary" aria-hidden /><span className="sr-only">Done</span></>
+}
+
 /** " · Skipped" after the title of a step, or of a part of one, that was skipped. */
 export function SkippedMark() {
   return <span className="text-xs font-normal text-muted-foreground"> · Skipped</span>
 }
 
 /** "Skip for now" beside a step's button, the same in every step, while there is something to skip. */
-export function SkipButton({ onClick, disabled, testId, children = 'Skip for now' }: { onClick: () => void; disabled?: boolean; testId: string; children?: string }) {
-  return <Button variant="ghost" size="sm" onClick={onClick} disabled={disabled} data-testid={testId}>{children}</Button>
+export function SkipButton({ onClick, disabled, testId }: { onClick: () => void; disabled?: boolean; testId: string }) {
+  return <Button variant="ghost" size="sm" onClick={onClick} disabled={disabled} data-testid={testId}>Skip for now</Button>
 }

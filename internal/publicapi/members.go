@@ -127,11 +127,7 @@ func (h Handlers) listInvites(w http.ResponseWriter, r *http.Request) {
 func writeInviteError(w http.ResponseWriter, err error, verb string) {
 	var rule invite.RuleError
 	if errors.As(err, &rule) {
-		if rule.Status == http.StatusTooManyRequests {
-			httputil.TooManyRequests(w, rule.RetryAfter, rule.Msg)
-			return
-		}
-		httputil.Error(w, rule.Status, rule.Msg)
+		invite.WriteRule(w, rule)
 		return
 	}
 	httputil.ServiceError(w, err, verb, "invite")

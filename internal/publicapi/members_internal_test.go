@@ -33,4 +33,14 @@ func TestWriteInviteError(t *testing.T) {
 	if rec.Code != http.StatusForbidden || rec.Header().Get("Retry-After") != "" {
 		t.Fatalf("rule refusal = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
 	}
+
+	// A refusal with a code of its own answers with that code.
+	rec = httptest.NewRecorder()
+	writeInviteError(rec, invite.RuleError{Status: http.StatusServiceUnavailable, Code: "email_unavailable", Msg: "no email"}, "create")
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusServiceUnavailable || body.Error.Code != "email_unavailable" {
+		t.Fatalf("coded refusal = %d %q, want 503 email_unavailable", rec.Code, body.Error.Code)
+	}
 }

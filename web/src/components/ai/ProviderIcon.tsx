@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ellipsis, Puzzle, Sparkles, type LucideIcon } from 'lucide-react'
+import { Ellipsis, Puzzle, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isExtensionProvider, TRIAL_CREDIT_PROVIDER } from './vendor-catalog'
 import { CopilotMark } from './CopilotMark'
@@ -9,7 +9,8 @@ import { McpIcon } from './McpIcon'
 // zip, which the Store ships: the app draws no vendor logo of its own, so the
 // app and the Store always show the same one. Only the badges that stand for
 // no integration are drawn here: AI tools that connect over MCP, "any other
-// tool", the trial AI credit, and the mock test engine.
+// tool", and the mock test engine. The trial AI credit runs Claude and shows
+// Claude's icon.
 
 // A mark drawn in its own colours, which a one-colour path cannot hold: it
 // sits on a light badge, as on its app icon.
@@ -19,11 +20,10 @@ const COLOUR_MARK: Record<string, (props: { className?: string }) => React.React
 
 // Badges that stand for a group, not one brand: `more` is "any other AI tool"
 // on MCP settings, three dots on a neutral grey; `mcp` is any MCP client,
-// black on light and white on dark; the trial AI credit has no vendor of its own.
+// black on light and white on dark.
 const GLYPH: Record<string, { Icon: LucideIcon | ((props: { className?: string }) => React.ReactNode); className: string }> = {
   more: { Icon: Ellipsis, className: 'bg-gray-500 text-white dark:bg-gray-600' },
   mcp: { Icon: McpIcon, className: 'bg-black text-white dark:bg-white dark:text-black' },
-  [TRIAL_CREDIT_PROVIDER]: { Icon: Sparkles, className: 'bg-gray-500 text-white dark:bg-gray-600' },
 }
 
 // Grey says "not a real vendor"; K keeps it apart from a real provider's M.
@@ -71,7 +71,7 @@ export function ProviderIcon({ provider, className, version }: { provider: strin
   }
 
   const ext = isExtensionProvider(provider)
-  const id = ext ? provider.slice('ext:'.length) : provider
+  const id = ext ? provider.slice('ext:'.length) : provider === TRIAL_CREDIT_PROVIDER ? 'claude' : provider
   const src = integrationIconURL(id, false, version)
   return <IntegrationIcon key={src} src={src} retrySrc={integrationIconURL(id, true, version)} testId={`integration-icon-${id}`}
     fallback={ext ? <Puzzle className="size-[60%]" /> : (id[0] ?? '?').toUpperCase()} className={cn(BADGE, className)} />

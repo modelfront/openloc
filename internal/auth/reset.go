@@ -71,7 +71,7 @@ func (h *Handler) sendPasswordResetEmail(ctx context.Context, email, rawToken st
 	if h.sender == nil {
 		return
 	}
-	link := h.appLink("/reset-password/" + rawToken)
+	link := emaillayout.AppURL(h.hosts.Of(ctx), "/reset-password/"+rawToken)
 	subject := "Reset your OpenLoc password"
 	content := emaillayout.Content{
 		Heading: "Reset your password",
@@ -82,7 +82,7 @@ func (h *Handler) sendPasswordResetEmail(ctx context.Context, email, rawToken st
 			emaillayout.LinkFallback(link),
 		),
 	}
-	h.sendLayoutEmail(ctx, email, subject, content, "password-reset")
+	h.sendLayoutEmail(ctx, h.hosts.Of(ctx), email, subject, content, "password-reset")
 }
 
 // HandleResetPassword redeems a reset link: POST /api/auth/reset-password

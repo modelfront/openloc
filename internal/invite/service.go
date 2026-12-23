@@ -16,6 +16,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
+	"openloc/internal/portalhost"
 )
 
 // Invite create / list / revoke / resend, shared by the REST handlers and the
@@ -37,15 +38,25 @@ func mayHandle(actorRole, inviteRole string) bool {
 }
 
 // RuleError is a refused invite. Status is the HTTP status the REST handler
-// answers with; Msg is written for the caller. RetryAfter is set on a 429: how
+// answers with; Msg is written for the caller; Code, when set, is the
+// machine-readable code the answer carries. RetryAfter is set on a 429: how
 // long until the email budget allows another invitation.
 type RuleError struct {
 	Status     int
+	Code       string
 	Msg        string
 	RetryAfter time.Duration
 }
 
 func (e RuleError) Error() string { return e.Msg }
+
+// errNoEmail refuses an invite on a server with no email set up: the
+// invitation email is the only way the link reaches the invitee.
+var errNoEmail = RuleError{
+	Status: http.StatusServiceUnavailable,
+	Code:   "email_unavailable",
+	Msg:    "This server can't send email yet, so nobody can be invited. Whoever runs the server sets up email: see Send email in the self-hosting guide.",
+}
 
 // CustomerMember is a member invite for someone who is a customer of the
 // organization already: adding them to the team is a role change, not an
@@ -89,16 +100,17 @@ func viewOf(inv db.Invite) View {
 // process and share it: it holds the per-user email budget, so the REST
 // handlers and the MCP tools must use the same instance.
 type Service struct {
-	q       db.Querier
-	baseURL string
-	sender  EmailSender
-	emails  *EmailLimiter
+	q      db.Querier
+	hosts  portalhost.Hosts
+	sender EmailSender
+	emails *EmailLimiter
 }
 
-// NewService builds the invite service. sender may be nil: invites are then
-// created without an email, and Resend refuses.
-func NewService(q db.Querier, baseURL string, sender EmailSender) *Service {
-	return &Service{q: q, baseURL: baseURL, sender: sender, emails: NewEmailLimiter()}
+// NewService builds the invite service. With a nil sender, or one that
+// only logs, Create and Resend refuse: no invitation email can go out. A
+// customer's invite links to the Portal's host, everyone else's to the app.
+func NewService(q db.Querier, hosts portalhost.Hosts, sender EmailSender) *Service {
+	return &Service{q: q, hosts: hosts, sender: sender, emails: NewEmailLimiter()}
 }
 
 // spendEmail takes one invitation email from the actor's budget.
@@ -198,8 +210,8 @@ func checkVendorOrgInvite(callerRole, tenantKind string, in NewInvite) (NewInvit
 }
 
 // Create validates and stores a 7-day invite, then emails the link. Role
-// defaults to linguist. A failed email is logged, not returned: the invite row
-// is durable and the inviter can resend.
+// defaults to linguist. A failed email keeps the invite, so the inviter can
+// resend, and returns a RuleError (invite_email_failed) saying so.
 func (s *Service) Create(ctx context.Context, actor auth.MemberActor, in NewInvite) (View, error) {
 	in, err := CheckCreate(ctx, s.q, actor, in)
 	if err != nil {
@@ -240,11 +252,11 @@ func (s *Service) Create(ctx context.Context, actor auth.MemberActor, in NewInvi
 		return View{}, fmt.Errorf("look up user: %w", err)
 	}
 
-	// Without a sender no email goes out, so there is nothing to budget.
-	if s.sender != nil {
-		if err := s.spendEmail(actor); err != nil {
-			return View{}, err
-		}
+	if !auth.MailDelivers(s.sender) {
+		return View{}, errNoEmail
+	}
+	if err := s.spendEmail(actor); err != nil {
+		return View{}, err
 	}
 	token, err := generateToken()
 	if err != nil {
@@ -267,7 +279,9 @@ func (s *Service) Create(ctx context.Context, actor auth.MemberActor, in NewInvi
 	if err != nil {
 		return View{}, fmt.Errorf("create invite: %w", err)
 	}
-	s.emailNewInvite(ctx, inv)
+	if err := s.emailNewInvite(ctx, inv); err != nil {
+		return View{}, err
+	}
 	return viewOf(inv), nil
 }
 
@@ -283,8 +297,8 @@ func (s *Service) Resend(ctx context.Context, actor auth.MemberActor, id int64) 
 	if inv.AcceptedAt.Valid {
 		return View{}, RuleError{Status: http.StatusConflict, Msg: "this invitation was already accepted"}
 	}
-	if s.sender == nil {
-		return View{}, RuleError{Status: http.StatusServiceUnavailable, Msg: "email sending is not configured"}
+	if !auth.MailDelivers(s.sender) {
+		return View{}, errNoEmail
 	}
 	if err := s.spendEmail(actor); err != nil {
 		return View{}, err
@@ -297,10 +311,10 @@ func (s *Service) Resend(ctx context.Context, actor auth.MemberActor, id int64) 
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.send(ctx, inv.Email, subject, content); err != nil {
+	if err := s.send(ctx, s.origin(inv), inv.Email, subject, content); err != nil {
 		logging.Warn(ctx, err, "resending the invite email failed", "invite.resend_email_failed",
 			logging.InviteID(inv.ID), logging.Label("invite_email", inv.Email))
-		return View{}, RuleError{Status: http.StatusBadGateway, Msg: "the invitation email could not be sent"}
+		return View{}, emailFailed("The email to " + inv.Email + " was not sent. Check the server's email settings, then try again.")
 	}
 	updated, err := s.q.ResendInvite(ctx, db.ResendInviteParams{
 		NewToken:  token,

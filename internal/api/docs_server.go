@@ -53,13 +53,13 @@ func mountDocs(r chi.Router, docs, apiDocs *productdocs.Index, spec *publicapi.S
 // withDocSiteConfig adds to /api/config the app's address, for links from the
 // documentation hosts, and each documentation site's one address (empty when
 // it stays at /docs or /api-docs) with whether this request came in on it.
-// BASE_URL need not match the address the app is served on, so the frontend
-// never compares addresses itself.
+// BASE_URL need not match the address the app is served on, so which site a
+// request came in on is decided here, from the request's host.
 func withDocSiteConfig(r *http.Request, baseURL, docsHost, developerHost string, cfg map[string]any) map[string]any {
 	cfg["app_url"] = baseURL
-	cfg["docs_url"] = HostOrigin(baseURL, docsHost)
+	cfg["docs_url"] = httputil.HostOrigin(baseURL, docsHost)
 	cfg["docs_host"] = onHost(r, docsHost)
-	cfg["developer_url"] = HostOrigin(baseURL, developerHost)
+	cfg["developer_url"] = httputil.HostOrigin(baseURL, developerHost)
 	cfg["developer_host"] = onHost(r, developerHost)
 	return cfg
 }

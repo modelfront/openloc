@@ -46,10 +46,13 @@ export interface GetStartedStatus {
   trial_ai_credit_assistant_on?: boolean
   /** The credit is offered and AI translation's budget is on. */
   trial_ai_credit_translation_on?: boolean
+  /** AI translation's budget is on and no longer offered, as when the trial ended. */
+  trial_ai_credit_translation_ended?: boolean
   /** What each budget spent, in US cents, rounded up. */
   trial_ai_credit_assistant_spent_cents?: number
   trial_ai_credit_translation_spent_cents?: number
-  /** AI translation's budget is on and its limit is spent. */
+  /** The budget is on and its limit is spent. */
+  trial_ai_credit_assistant_used_up?: boolean
   trial_ai_credit_translation_used_up?: boolean
   /** Where the credit's model runs: 'eu' or 'us'; absent for any other region. */
   trial_ai_credit_area?: 'eu' | 'us'

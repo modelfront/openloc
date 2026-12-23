@@ -50,10 +50,33 @@ export function buildMockQEZipAs(id: string, name: string, version: string): Buf
 
 /**
  * The mock content connector (id "mockcms", name "Mock CMS") as a zip. With
- * no endpoint on the connection it is its own content system.
+ * no endpoint on the connection it is its own content system; a connector
+ * may leave the endpoint empty only when it names a host of its own.
  */
 export function buildMockCMSZip(): Buffer {
-  return buildMockZip("mockcms");
+  return buildMockZip("mockcms", (m) => {
+    m.allowed_hosts = [...(m.allowed_hosts as string[]), "cms.example.com"];
+  });
+}
+
+/**
+ * The mock content connector as "mocksignin", which people connect by signing
+ * in at `login`. It asks for no license key: a connector that does has no sign-in.
+ */
+export function buildMockSignInZip(login: string): Buffer {
+  return buildMockZip("mockcms", (m) => {
+    m.id = "mocksignin";
+    m.name = "Mock sign-in CMS";
+    m.settings = (m.settings as Array<{ key: string }>).filter((s) => s.key !== "license_key");
+    m.allowed_hosts = [...(m.allowed_hosts as string[]), new URL(login).host];
+    m.sign_in = {
+      authorize_path: "/authorize",
+      token_path: "/token",
+      scope: "api refresh_token",
+      logins: [{ label: "Production", url: login }],
+      base_url_field: "instance_url",
+    };
+  });
 }
 
 /** A zip with uncompressed (stored) entries — all an extension upload needs. */

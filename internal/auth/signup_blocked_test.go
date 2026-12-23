@@ -16,19 +16,10 @@ func TestMe_SignupBlocked(t *testing.T) {
 	pool, q, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	r := newSignupRouter(pool, nil, &fakeSender{})
-	ctx := context.Background()
 
 	orgs := map[string]db.Tenant{}
 	for _, status := range []string{"approved", "pending", "rejected", "suspended"} {
-		domain := status + ".test"
-		org := testutil.SeedTenant(t, q, status)
-		if err := q.SetTenantDomain(ctx, db.SetTenantDomainParams{ID: org.ID, Domain: &domain}); err != nil {
-			t.Fatalf("set domain: %v", err)
-		}
-		if _, err := q.SetTenantStatus(ctx, db.SetTenantStatusParams{ID: org.ID, Status: status}); err != nil {
-			t.Fatalf("set status: %v", err)
-		}
-		orgs[status] = org
+		orgs[status] = testutil.SeedDomainTenant(t, q, status, status+".test", status)
 	}
 
 	for _, c := range []struct {
@@ -80,11 +71,7 @@ func TestSignupDomainCheckFails(t *testing.T) {
 	ctx := context.Background()
 	r := newSignupRouter(testutil.FailingPool(t, "GetTenantByDomain"), nil, &fakeSender{})
 
-	taken := testutil.SeedTenant(t, q, "Taken")
-	domain := "taken.test"
-	if err := q.SetTenantDomain(ctx, db.SetTenantDomainParams{ID: taken.ID, Domain: &domain}); err != nil {
-		t.Fatalf("set domain: %v", err)
-	}
+	testutil.SeedDomainTenant(t, q, "Taken", "taken.test", "approved")
 	user := testutil.SeedIdentity(t, q, "new@taken.test")
 	token := testutil.IdentityJWT(user.ID)
 
@@ -101,7 +88,7 @@ func TestSignupDomainCheckFails(t *testing.T) {
 		t.Fatalf("create org: expected 500, got %d (%v)", code, body)
 	}
 	var orgsOfDomain, memberships int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenants WHERE domain = $1`, domain).Scan(&orgsOfDomain); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenants WHERE domain = 'taken.test'`).Scan(&orgsOfDomain); err != nil {
 		t.Fatalf("count orgs: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM memberships WHERE user_id = $1`, user.ID).Scan(&memberships); err != nil {

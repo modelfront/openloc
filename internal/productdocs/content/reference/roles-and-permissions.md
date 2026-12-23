@@ -3,9 +3,10 @@ title: "Roles and permissions"
 summary: "The five roles — owner, admin, project manager, linguist, customer — and what each one can see and do."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-22
 sources:
   - internal/joinrequest/**
+  - internal/auth/portal_join.go
   - internal/storeterms/handler.go
   - web/src/components/org/SignInRules.tsx
   - web/src/components/settings/TwoStepSection.tsx
@@ -177,7 +178,7 @@ An archived project is read-only for every role, owners included, and the server
 | See the **Trial AI credit** for the assistant and what is left of it (**Integrations**, read-only) | ✓ | ✓ | ✓ | — |
 | See the providers and key names (**Integrations**, read-only) | ✓ | ✓ | ✓ | — |
 | See content connectors, their repos or sources, the items and the sync history (**Integrations** page), and press **Sync now** or **Sync all files again** | ✓ | ✓ | ✓ | — |
-| Add, update and remove an integration, from the Store or as a custom zip file (the upload dialog checks the zip first); edit the name, description and logo of an integration uploaded by hand (**Edit details**); add, edit and remove a content connector's repo or source, which holds an access token (the providers OpenLoc comes with cannot be removed by anyone) | ✓ | ✓ | — | — |
+| Add, update and remove an integration, from the Store or as a custom zip file (the upload dialog checks the zip first); edit the name, description and logo of an integration uploaded by hand (**Edit details**); add, edit and remove a content connector's repo or source, which holds an access token or a sign-in, and sign in again when it is lost (the providers OpenLoc comes with cannot be removed by anyone) | ✓ | ✓ | — | — |
 | Accept the OpenLoc Integration Store Terms, once for the organization: by the tick, whose name links to the Store's Terms page, that the person making the organization gives (setup page, sign-up), or on the page that holds an organization made with no one to tick; on a server OpenLoc hosts and shares, one tick also accepts the Hosted Terms and the Data Processing Agreement, given at sign-up by the creator or later by an owner or admin (a platform operator signed in as the organization cannot); when the Store publishes a new version of an accepted paper, owners and admins see a banner with **Accept**, and other members see nothing and are never blocked | ✓ | ✓ | — | — |
 | Start the organization's trial: on a server OpenLoc hosts and shares, a new organization is locked until its owner or admin clicks **Start trial** on **Try OpenLoc free and easy** (a platform operator signed in as the organization cannot) | ✓ | ✓ | — | — |
 | See whether the organization accepted the Store Terms | ✓ | ✓ | ✓ | ✓ |
@@ -206,7 +207,7 @@ An organization that has not accepted is held until its first owner or admin acc
 | Switch a vendor organization's **Comments from linguists** (its linguists may share comment threads with you and reply in threads you read; off by default; a vendor organization cannot set it) | ✓ | ✓ | — | — |
 | Invite an admin, project manager or customer | ✓ | ✓ | — | — |
 | See, **Resend** or **Revoke** a pending invitation | ✓ | ✓ except an invitation to join as owner | ✓ only linguist invitations | — |
-| See the **Join requests** of people who asked to join the organization (**Show** filter on the **Team** list), **Invite** them or **Dismiss** a request | ✓ | ✓ | — | — |
+| See the **Join requests** of people who asked to join the organization or to use its Portal (**Show** filter on the **Team** list), **Invite** them or **Dismiss** a request | ✓ | ✓ | — | — |
 | Change a member's role or remove a member | ✓ | ✓ | — | — |
 | Remove another owner | ✓ | — | — | — |
 | **Disable access** or **Enable** a member of your organization (the member's window; a vendor organization sets statuses instead, below), only for a role below yours | ✓ admins, project managers, linguists, customers | ✓ project managers, linguists, customers | — | — |
@@ -218,7 +219,7 @@ An organization that has not accepted is held until its first owner or admin acc
 | Set the **Steps and domains** a vendor organization may take (the vendor's window) | ✓ | ✓ | — | — |
 | Set a customer's portal rights: human workflows for that customer, or the default (the customer's window, from the **Customers** list on the **People** tab) | ✓ | ✓ | — | — |
 | Move a customer to the team as admin, project manager or linguist (**Move to team** on the customer's window) | ✓ | ✓ | — | — |
-| Turn on domain sign-up and set the default portal rights for every customer (the domain's window, from the **Customers** list on the **People** tab) | ✓ | ✓ | — | — |
+| Turn **Portal sign-up** for the email domain on or off and set the default portal rights for every customer (the domain's window, from the **Customers** list on the **People** tab) | ✓ | ✓ | — | — |
 | Set **Sign-in** rules: how everyone, the team or the customers must sign in (**Two-step sign-in**, **Google only** or **Microsoft only**), on the **Settings** tab of the **Organization** page; and the rule for one vendor organization's members, in the vendor's window. A rule that covers you is saved only when your own session already meets it; a vendor organization sets none and its members follow its client's | ✓ | ✓ | — | — |
 | **Settings** tab of the **Organization** page: notification rules, word count (**Count numbers as words**), analysis bands with their weights (a project or template with its own bands, weights included, is a manager's to edit), the organization's default date and time format and time zone | ✓ | ✓ | — | — |
 | **Delete organization** (last section of the **Settings** tab): deletes the organization for every member, with its test organization, its vendor organizations and its uploaded integration zips; people who belong to no other organization lose their accounts too. Not shown in a vendor, test or demo organization, nor while a platform operator views it | ✓ | — | — | — |
@@ -267,9 +268,9 @@ In-house translators of a client are **Linguists** added with **Add member**.
 ## Inviting and changing roles
 
 - Owners and admins invite team members from the **Team** list on the **People** tab (**Add member**) and choose **Admin**, **Project manager** or **Linguist**, and customers from the **Customers** list. Nobody can invite an owner; ownership is given by changing an existing member's role. The first owner of a new server is the person who completes the setup page shown until the server's first organization is created, signing in with a password, Google or Microsoft.
-- A person who signs in with no organization, and whose email domain an organization already uses, can ask to join it, and its owners and admins decide: see [Join requests](/docs/guides/customers-and-vendors#join-requests).
+- A person who signs in to the app with no organization, and whose email domain an organization already uses, can ask to join it. On the Portal's sign-in page, while **Portal sign-up** is off, a new person of the domain can ask for access to the Portal. Owners and admins decide both: see [Join requests](/docs/guides/customers-and-vendors#join-requests).
 - Owners and admins invite vendor organizations from the **Vendors** list on the **People** tab (**Invite vendor**).
-- Domain sign-ups always join as **Customer**, and appear in the **Customers** list; the domain's window there turns sign-up on and holds the default portal rights for every customer.
+- People join through the email domain only on the [Portal's sign-in page](/docs/guides/translation-portal#sign-in-to-the-portal), always as **Customer**, and appear in the **Customers** list; the domain's window there turns sign-up on or off and holds the default portal rights for every customer.
 - Project managers can invite only linguists, through the API or a connected AI tool.
 - An admin of a vendor organization invites project managers and linguists; an admin there is made by changing a member's role.
 - Roles are changed in the member's window: click their row on the **Team** list. Changing someone to **Linguist** asks for confirmation, because they lose access to every management page.

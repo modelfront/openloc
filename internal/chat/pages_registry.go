@@ -511,7 +511,7 @@ var corePages = []pageDef{
 			{"org.invite", "the Add member button in the Team list header", "opens a window to add a team member by email with a role: someone new gets an invitation, and one of your customers joins the team right away (owner or admin only)"},
 			{"org.vendor_orgs", "the Vendors list", "the vendor organizations this organization invited, with their admins, status and languages; search by name or admin email, filter by source or target language or by vendor status, or show pending or accepted invitations; 10 per page; a row opens the vendor in a window"},
 			{"org.vendor_invite", "the Invite vendor button in the Vendors list header", "opens a window to set up a vendor organization: its name and the email of its admin"},
-			{"org.customers", "the Customers list", "a Customer defaults card above the list (human translation for every customer set to Default, and who can join through the email domain) with Change defaults, which opens the domain's window; then each customer with whether they may use human translation, marked Default when they follow the default; search by name or email, or show pending or accepted invitations; a row opens the customer in a window"},
+			{"org.customers", "the Customers list", "a Customer defaults card above the list (human translation for every customer set to Default, and whether people of the email domain can sign up on the Portal) with Change defaults, which opens the domain's window; then each customer with whether they may use human translation, marked Default when they follow the default; search by name or email, or show pending or accepted invitations; a row opens the customer in a window"},
 			{"org.customer_invite", "the Invite customer button in the Customers list header", "opens a window to invite a customer by email"},
 		},
 	},
@@ -532,7 +532,7 @@ var corePages = []pageDef{
 	{
 		name:     "org_customer_domain",
 		pattern:  regexp.MustCompile(`^/org/people/customers/domain$`),
-		describe: "the organization's email domain in a window over the People tab (whether anyone at the domain can join as a customer, the workflows they may use, and who joined through it; owner/admin only)",
+		describe: "the organization's email domain in a window over the People tab (whether people of the domain can sign up on the Portal, the workflows they may use, and who joined through it; owner/admin only)",
 		path:     "/org/people/customers/domain",
 	},
 	{
@@ -657,6 +657,7 @@ var corePages = []pageDef{
 var routesWithoutPage = map[string]string{
 	"/signin":                   "public",
 	"/create-account":           "public",
+	"/portal/sign-in":           "public",
 	"/login":                    "redirects to /signin",
 	"/invite/:token":            "public",
 	"/forgot-password":          "public",

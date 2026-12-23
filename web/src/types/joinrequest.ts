@@ -11,5 +11,9 @@ export interface JoinRequest {
   user_id: number /* int64 */;
   email: string;
   name: string;
+  /**
+   * Kind is what they ask for: "team" or "portal".
+   */
+  kind: string;
   requested_at: string;
 }

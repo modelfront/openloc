@@ -50,6 +50,9 @@ export function ProjectStep({ status, done, todo, current }: { status: GetStarte
       </p>
       {status.assistant_ready ? (
         <>
+          {status.has_project && todo && (
+            <p className="text-sm text-muted-foreground" data-testid="get-started-project-by-hand">You already have a project. This step is done when the assistant creates one.</p>
+          )}
           <Actions>{askAssistant}{skipButton}</Actions>
           {asking}
         </>

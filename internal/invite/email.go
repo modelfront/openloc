@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,7 +47,7 @@ type EmailSender interface {
 // for a vendor-org invite, the owner email for an owner invite, the member
 // email otherwise.
 func (s *Service) inviteEmail(ctx context.Context, inv db.Invite, token string) (string, emaillayout.Content, error) {
-	link := emaillayout.AppURL(s.baseURL, "/invite/"+token)
+	link := emaillayout.AppURL(s.origin(inv), "/invite/"+token)
 	tenant, err := s.q.GetTenant(ctx, inv.TenantID)
 	if err != nil {
 		return "", emaillayout.Content{}, fmt.Errorf("load organization: %w", err)
@@ -119,25 +120,32 @@ func inviteNotes(link string) template.HTML {
 	)
 }
 
-// send renders content in the shared email layout and sends it.
-func (s *Service) send(ctx context.Context, to, subject string, content emaillayout.Content) error {
-	body, err := emaillayout.Render(s.baseURL, content)
+// origin is the address inv's email links to: the Portal's own host for a
+// customer.
+func (s *Service) origin(inv db.Invite) string {
+	return s.hosts.ForCustomer(auth.NormalizeRole(inv.Role) == auth.RoleCustomer)
+}
+
+// send renders content in the shared email layout, on origin, and sends it.
+func (s *Service) send(ctx context.Context, origin, to, subject string, content emaillayout.Content) error {
+	body, err := emaillayout.Render(origin, content)
 	if err != nil {
 		return fmt.Errorf("render invite email: %w", err)
 	}
 	return s.sender.SendEmail(ctx, to, subject, body)
 }
 
-// emailNewInvite sends the email for a new invite. No-op without a sender. A
-// failure is logged and reported but not returned, so a mail outage doesn't
-// fail invite creation: the inviter sees success and can resend.
-func (s *Service) emailNewInvite(ctx context.Context, inv db.Invite) {
-	if s.sender == nil {
-		return
-	}
+func emailFailed(msg string) RuleError {
+	return RuleError{Status: http.StatusBadGateway, Code: "invite_email_failed", Msg: msg}
+}
+
+// emailNewInvite sends the email for a new invite. A failure is logged,
+// reported and returned as a RuleError that says the invite is saved, so the
+// inviter knows to fix the email settings and resend.
+func (s *Service) emailNewInvite(ctx context.Context, inv db.Invite) error {
 	subject, content, err := s.inviteEmail(ctx, inv, inv.Token)
 	if err == nil {
-		err = s.send(ctx, inv.Email, subject, content)
+		err = s.send(ctx, s.origin(inv), inv.Email, subject, content)
 	}
 	if err != nil {
 		// The address goes in the log only: logs stay in-cluster, notices
@@ -150,5 +158,7 @@ func (s *Service) emailNewInvite(ctx context.Context, inv db.Invite) {
 			Subsystem: "email",
 			Event:     "tenant-invite",
 		})
+		return emailFailed("Invite saved, but the email to " + inv.Email + " was not sent. Check the server's email settings, then resend.")
 	}
+	return nil
 }

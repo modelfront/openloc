@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -52,31 +53,50 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) (db.TmImport, b
 		return db.TmImport{}, false
 	}
 
-	// Read uploaded file — save to temp file to avoid holding large files in memory
-	r.Body = http.MaxBytesReader(w, r.Body, maxTMXUploadSize)
-	if err := r.ParseMultipartForm(32 << 20); err != nil { // 32MB memory buffer, rest goes to disk
+	badForm := func() (db.TmImport, bool) {
 		httputil.BadRequest(w, "file too large or invalid multipart form")
 		return db.TmImport{}, false
 	}
-
-	opts, err := ParseImportOptions(r.FormValue("units"), r.FormValue("include_locked"), r.FormValue("on_conflict"))
+	if r.ContentLength > maxTMXUploadSize {
+		return badForm()
+	}
+	r.Body = http.MaxBytesReader(w, newTimedBody(w, r), maxTMXUploadSize)
+	form, err := readImportForm(r, tenantID)
 	if err != nil {
+		// A client that sends everything before it reads the answer would get a
+		// closed connection instead of it.
+		if _, err := io.Copy(io.Discard, r.Body); errors.Is(err, os.ErrDeadlineExceeded) {
+			logging.Info(r.Context(), "TM import upload stopped or was too slow", "tm-import-upload-too-slow", logging.TMID(tmID))
+		}
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		httputil.BadRequest(w, "The upload stopped or was too slow. Send the file again.")
+		return db.TmImport{}, false
+	}
+	if errors.Is(err, errBadImportForm) {
+		return badForm()
+	}
+	if refusedUpload(w, err) {
+		return db.TmImport{}, false
+	}
+	if err != nil {
+		logging.Error(r.Context(), err, "TM import upload could not be stored", "tm-import-spool-failed", logging.TMID(tmID))
+		httputil.ServerError(w, "store", "the upload")
+		return db.TmImport{}, false
+	}
+	opts, err := form.options()
+	if err != nil {
+		form.discard(r.Context())
 		httputil.BadRequest(w, err.Error())
 		return db.TmImport{}, false
 	}
-	if opts.Sheet, err = parseSheetMapping(r.FormValue("mapping")); err != nil {
-		httputil.BadRequest(w, err.Error())
-		return db.TmImport{}, false
-	}
-	opts.UserID = auth.UserIDFromContext(r.Context())
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	if form.upload == nil {
 		httputil.BadRequest(w, "missing file field")
 		return db.TmImport{}, false
 	}
-	defer file.Close()
+	opts.UserID = auth.UserIDFromContext(r.Context())
 
-	imp, err := h.StartImport(r.Context(), tenantID, tmID, header.Filename, file, opts)
+	imp, err := h.startSpooledImport(r.Context(), tenantID, tmID, form.fileName, form.upload, opts)
 	if refusedUpload(w, err) {
 		return db.TmImport{}, false
 	}
@@ -89,15 +109,15 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) (db.TmImport, b
 }
 
 // refusedUpload answers an upload the caller can fix or retry: a
-// ValidationError is a 400 with its reason, a busy parser a 503. It reports
-// whether it wrote the response.
+// ValidationError is a 400 with its reason, a busy parser or a full import
+// spool a 503. It reports whether it wrote the response.
 func refusedUpload(w http.ResponseWriter, err error) bool {
 	var verr ValidationError
 	switch {
 	case errors.As(err, &verr):
 		httputil.BadRequest(w, verr.Msg)
-	case errors.Is(err, parser.ErrBusy):
-		httputil.WriteCodedError(w, parser.ErrBusy)
+	case errors.Is(err, parser.ErrBusy), errors.Is(err, ErrImportSpoolFull):
+		httputil.WriteCodedError(w, err)
 	default:
 		return false
 	}
@@ -120,18 +140,14 @@ func (h *Handler) HandlePreviewXLIFFImport(w http.ResponseWriter, r *http.Reques
 		httputil.BadRequest(w, "file too large or invalid multipart form")
 		return
 	}
+	defer httputil.RemoveForm(r)
 	file, _, err := r.FormFile("file")
 	if err != nil {
 		httputil.BadRequest(w, "missing file field")
 		return
 	}
 	defer file.Close()
-	content, err := io.ReadAll(io.LimitReader(file, maxXLIFFImportSize+1))
-	if err != nil {
-		httputil.BadRequest(w, "the file could not be read")
-		return
-	}
-	preview, err := h.PreviewXLIFF(r.Context(), auth.TenantIDFromContext(r.Context()), content)
+	preview, err := h.PreviewXLIFF(r.Context(), auth.TenantIDFromContext(r.Context()), file)
 	if refusedUpload(w, err) {
 		return
 	}

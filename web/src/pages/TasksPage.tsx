@@ -17,7 +17,7 @@ import { queryKeys } from '../lib/query-keys'
 import { parseTaskFilters } from '../lib/task-filters'
 import { formatTaskSort, parseTaskSort } from '../lib/task-sort'
 import { isAdminRole, isCustomerRole } from '../lib/roles'
-import { isAIStepRunning } from '../lib/project-logic'
+import { isAIStepQueued, isAIStepRunning } from '../lib/project-logic'
 import { editorPath, editorScopePath, openEditorTab, viewTaskPath } from '../lib/editor-link'
 import { openTogetherBlock } from '../lib/editor-scope'
 import { viewTaskLabel } from '../lib/filtered-view'
@@ -48,6 +48,7 @@ import { Hint } from '@/components/ui/tooltip'
 const PAGE_SIZE = 50
 
 const isRunning = (t: Task) => isAIStepRunning({ pipeline_status: t.status, current_step: t.current_step })
+const isQueued = (t: Task) => isAIStepQueued({ pipeline_status: t.status, current_step: t.current_step })
 
 // Translated segments out of the total once the job is segmented, the word
 // count before that.
@@ -160,13 +161,14 @@ export default function TasksPage() {
         {tasks.map(t => {
           // Hard-block opening the task while its QE+APE step runs.
           const aiRunning = isRunning(t)
+          const aiState = isQueued(t) ? 'QE+APE queued' : 'QE+APE running'
           // A filtered view's task opens the view's files together.
           const fv = t.filtered_view
           const path = fv ? viewTaskPath(t.project_id, fv.job_ids, fv.task_id) : editorPath(t.project_id, t.job_id)
           const rowId = fv ? `view-${fv.task_id}` : String(t.job_id)
           const title = fv ? `View: ${viewTaskLabel(fv)} · ${count(fv.job_ids.length, 'file')}` : t.file_name
           return (
-            <Hint key={rowId} label={aiRunning ? 'QE+APE running — this task opens when it completes' : undefined}>
+            <Hint key={rowId} label={aiRunning ? `${aiState} — this task opens when it completes` : undefined}>
               <div
                 data-testid={`task-row-${rowId}`}
                 onClick={aiRunning ? undefined : () => openTask(path)}
@@ -207,7 +209,7 @@ export default function TasksPage() {
                     )}
                     {aiRunning && (
                       <Chip color="blue" className="shrink-0 animate-pulse" data-testid={`task-qeape-${t.job_id}`}>
-                        QE+APE running
+                        {aiState}
                       </Chip>
                     )}
                     {t.vendor_org_id != null && (

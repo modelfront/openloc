@@ -61,6 +61,16 @@ describe('useTMImport', () => {
     expect(result.current.finishedId).toBe(5)
   })
 
+  it('follows an import that waits to start until it completes', async () => {
+    listTMImports.mockResolvedValueOnce([imp('pending')]).mockResolvedValueOnce([imp('pending')]).mockResolvedValue([imp('completed')])
+    const { result } = renderImport()
+    await act(async () => { await result.current.start(file) })
+    await nextPoll()
+    expect(result.current.activeImport?.status).toBe('pending')
+    await nextPoll()
+    expect(result.current.finishedId).toBe(5)
+  })
+
   it("puts the running import in the TM's import list, for the menu and the history that read it", async () => {
     const older: TMImport = { ...imp('completed'), id: 4, file_name: 'older.tmx' }
     listTMImports.mockResolvedValue([imp('processing'), older])

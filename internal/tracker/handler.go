@@ -71,11 +71,7 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		httputil.BadRequest(w, "The upload is too large (max 10 files of 25 MB) or malformed.")
 		return
 	}
-	defer func() {
-		if err := r.MultipartForm.RemoveAll(); err != nil {
-			logging.Warn(r.Context(), err, "removing temporary upload files failed", "tracker-upload-cleanup-failed")
-		}
-	}()
+	defer httputil.RemoveForm(r)
 	var files []Upload
 	for _, fh := range r.MultipartForm.File[trackerapi.FieldFiles] {
 		files = append(files, Upload{Name: fh.Filename, Open: func() (io.ReadCloser, error) { return fh.Open() }})

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,7 +43,7 @@ func (h *Handler) orgsForLanding(ctx context.Context, userID int64) ([]db.ListMe
 	if err != nil {
 		return nil, nil, err
 	}
-	orgs, err := h.queries.ListMembershipsWithTenant(ctx, userID)
+	orgs, err := MembershipsHere(ctx, h.queries, userID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -60,7 +59,7 @@ func (h *Handler) tokenForLanding(ctx context.Context, userID int64, method stri
 		return "", "", err
 	}
 	if org != nil {
-		token, err = GenerateTokenSince(NewSession(method), userID, org.TenantID, org.Role, h.jwtSecret, tokenExpiry)
+		token, err = GenerateTokenSince(NewSession(ctx, method), userID, org.TenantID, org.Role, h.jwtSecret, tokenExpiry)
 		if err != nil {
 			return "", "", err
 		}
@@ -69,7 +68,7 @@ func (h *Handler) tokenForLanding(ctx context.Context, userID int64, method stri
 		}
 		return token, "/", nil
 	}
-	token, err = GenerateIdentityTokenSince(NewSession(method), userID, h.jwtSecret)
+	token, err = GenerateIdentityTokenSince(NewSession(ctx, method), userID, h.jwtSecret)
 	if err != nil {
 		return "", "", err
 	}
@@ -77,8 +76,7 @@ func (h *Handler) tokenForLanding(ctx context.Context, userID int64, method stri
 }
 
 // hasJoinableOrg reports whether an unknown email is entitled to join at least
-// one org — a pending invite (by token or email) or an open-registration email
-// domain. Gates identity creation so we never leave orphan (0-org) accounts for
+// one org: a pending invite, by token or email. Gates identity creation so we never leave orphan (0-org) accounts for
 // random Google sign-ins.
 func (h *Handler) hasJoinableOrg(ctx context.Context, email, inviteToken string) bool {
 	if inviteToken != "" {
@@ -95,16 +93,13 @@ func (h *Handler) hasJoinableOrg(ctx context.Context, email, inviteToken string)
 			}
 		}
 	}
-	if parts := strings.SplitN(email, "@", 2); len(parts) == 2 {
-		if _, err := h.queries.GetTenantByDomainOpenReg(ctx, &parts[1]); err == nil {
-			return true
-		}
-	}
 	return false
 }
 
-// materializeMemberships idempotently grants a user every org their identity is
-// entitled to: pending invites (accepted here) and email-domain auto-join.
+// materializeMemberships idempotently grants a user every org they have a
+// pending invite to, accepting the invites. The email domain grants nothing
+// here: a person joins through it only on the portal's sign-in page
+// (HandleJoinPortal), so a sign-in to the app never makes anyone a customer.
 // Best-effort — a single failing grant is logged and skipped so it
 // never blocks login. Safe to call on every login / org-list.
 //
@@ -140,7 +135,6 @@ func (h *Handler) materializeMemberships(ctx context.Context, userID int64, emai
 			}
 		}
 	}
-	h.ensureDomainMembership(ctx, userID, email)
 	return cmp.Or(tokenOrg, emailOrg)
 }
 
@@ -231,27 +225,4 @@ func (h *Handler) acceptVendorOrgInvite(ctx context.Context, userID, inviteID in
 		return 0, err
 	}
 	return vendorID, nil
-}
-
-// ensureDomainMembership makes the person a customer of the tenant whose
-// email domain matches and which is open to its domain. Idempotent: an
-// existing membership keeps its role.
-func (h *Handler) ensureDomainMembership(ctx context.Context, userID int64, email string) {
-	parts := strings.SplitN(email, "@", 2)
-	if len(parts) != 2 {
-		return
-	}
-	tenant, err := h.queries.GetTenantByDomainOpenReg(ctx, &parts[1])
-	if err != nil {
-		return
-	}
-	via := JoinedViaDomain
-	if err := h.queries.CreateMembershipVia(ctx, db.CreateMembershipViaParams{
-		UserID:    userID,
-		TenantID:  tenant.ID,
-		Role:      StoredRole(RoleCustomer),
-		JoinedVia: &via,
-	}); err != nil {
-		logging.Error(ctx, err, "domain auto-join membership failed", "auth-domain-join-failed", logging.UserID(userID))
-	}
 }

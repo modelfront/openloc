@@ -1,10 +1,11 @@
 // Pins who finds Logs in the account menu: managers and up, only when the
 // server keeps a log, never in a vendor org.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { setPortalHost } from '@/lib/portal-host'
 import { queryKeys } from '@/lib/query-keys'
 import { UserMenu } from './UserMenu'
 
@@ -20,7 +21,8 @@ vi.mock('@/api', async (importOriginal) => ({
   selectTestOrg: (id: number) => orgApi.selectTestOrg(id),
 }))
 vi.mock('@/pages/docs/DocsHost', () => ({ useAppConfig: () => ({ data: config }), siteLink: (_: unknown, p: string) => p }))
-vi.mock('@/lib/playbooks', () => ({ useStartSavedTour: () => ({ tours: [] }) }))
+let tours: { name: string }[] = []
+vi.mock('@/lib/playbooks', () => ({ useStartSavedTour: () => ({ tours }) }))
 vi.mock('@/components/issues/ReportIssueDialog', () => ({ ReportIssueDialog: () => null }))
 const getStarted = vi.hoisted(() => ({ getGetStarted: vi.fn(), setGetStartedHidden: vi.fn(), skipGetStartedMCP: vi.fn(), skipGetStartedStep: vi.fn() }))
 vi.mock('@/api/get-started', () => getStarted)
@@ -55,6 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getMe.mockReset().mockResolvedValue({ name: 'Ann', email: 'test@test.com', tenant_kind: 'customer' })
   config = { llm_log: true, issues: false }
+  tours = []
   orgApi.listOrgs.mockReset().mockResolvedValue([])
   orgApi.selectOrg.mockReset().mockReturnValue(new Promise(() => {}))
   orgApi.selectTestOrg.mockReset().mockReturnValue(new Promise(() => {}))
@@ -121,6 +124,35 @@ describe('UserMenu — Store settings', () => {
     await openMenu('admin')
     await screen.findByTestId('user-menu-mcp-settings')
     expect(screen.queryByTestId('user-menu-integrations-store')).toBeNull()
+  })
+})
+
+describe('UserMenu — the pages of the team’s app', () => {
+  afterEach(() => setPortalHost(false))
+
+  // The same person sees every one of these pages in the app's menu.
+  it.each([
+    ['the app’s host', false, ['Organization settings', 'Store settings', 'Logs', 'Start', 'Learn'], 'Team issues page'],
+    ['the Portal’s own host', true, [], 'Member issues page'],
+  ])('leads a platform admin to these pages of the team’s app on %s', async (_, portalHost, teamItems, issuesPage) => {
+    setPortalHost(portalHost)
+    config = { llm_log: true, issues: true, issues_team: true }
+    tours = [{ name: 'first-project' }]
+    getMe.mockResolvedValue({ name: 'Ann', email: 'test@test.com', tenant_kind: 'customer', role: 'owner', is_instance_admin: true, is_platform_admin: true })
+    const guide = Promise.resolve({
+      audience: 'admin', hidden: false, mcp_connected: false, assistant_ready: false, trial_ai_credit: false, has_project: false,
+      steps: [{ id: 'ai', state: 'todo' }],
+    })
+    getStarted.getGetStarted.mockReturnValue(guide)
+    await openMenu('owner')
+    await screen.findByTestId('user-menu-reported-issues')
+    await act(async () => { await guide })
+    const items = screen.getAllByRole('menuitem').map(i => i.textContent)
+    const everywhere = ['Settings', 'MCP settings', 'Docs', 'Developers', 'About', 'Report an issue', 'Reported issues', 'Sign out']
+    expect(items.filter(i => !everywhere.includes(i ?? ''))).toEqual(teamItems)
+    expect(items).toEqual(expect.arrayContaining(everywhere))
+    await userEvent.click(screen.getByTestId('user-menu-reported-issues'))
+    expect(await screen.findByText(issuesPage)).toBeInTheDocument()
   })
 })
 

@@ -75,6 +75,21 @@ func SeedTenant(t testing.TB, q db.Querier, name string) db.Tenant {
 	return tenant
 }
 
+// SeedDomainTenant is SeedTenant for an organization that owns an email domain
+// and has the status.
+func SeedDomainTenant(t testing.TB, q db.Querier, name, domain, status string) db.Tenant {
+	t.Helper()
+	ctx := context.Background()
+	org := SeedTenant(t, q, name)
+	if err := q.SetTenantDomain(ctx, db.SetTenantDomainParams{ID: org.ID, Domain: &domain}); err != nil {
+		t.Fatalf("set domain: %v", err)
+	}
+	if _, err := q.SetTenantStatus(ctx, db.SetTenantStatusParams{ID: org.ID, Status: status}); err != nil {
+		t.Fatalf("set status: %v", err)
+	}
+	return org
+}
+
 // SeedAIVendorToken ensures an AI vendor row (tenant, provider) and creates a
 // named token under it. encKey is stored verbatim as api_key_encrypted (tests
 // pair with an identity decryptor). Returns the created token.
@@ -157,7 +172,7 @@ func SeedUserWithRole(t testing.TB, q db.Querier, tenantID int64, email, passwor
 }
 
 // SeedIdentity creates a global identity with NO membership — used by tests that
-// exercise the join/auto-provision seams (domain auto-join, invite acceptance).
+// exercise the join/auto-provision seams (domain join of the portal, invite acceptance).
 func SeedIdentity(t testing.TB, q db.Querier, email string) db.User {
 	t.Helper()
 	u, err := q.CreateUser(context.Background(), db.CreateUserParams{Email: email, Name: email})

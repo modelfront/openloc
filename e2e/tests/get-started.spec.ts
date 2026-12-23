@@ -11,7 +11,7 @@ async function openStart(page: Page, over: Status) {
     json: {
       data: {
         audience: "admin", hidden: false, mcp_connected: false, assistant_ready: true, trial_ai_credit: false,
-        translation_ready: false, has_project: false, ...over,
+        translation_ready: false, translation_skipped: true, has_project: false, ...over,
       },
     },
   }));
@@ -49,8 +49,8 @@ test.describe("Start on a narrow window", () => {
   const todo = (id: string) => ({ id, state: "todo" });
   for (const [name, step, status] of [
     ["ai", "ai", { assistant_ready: false, trial_ai_credit: true, steps: [todo("ai"), todo("mcp")] }],
-    // The assistant's credit on: the step is done and stays open for translation, with its own credit and skip.
-    ["finished ai", "ai", { trial_ai_credit: true, trial_ai_credit_assistant_on: true, steps: [done("ai", "trial_ai_credit"), todo("mcp")] }],
+    // The assistant's credit on: the step stays open for translation, with its own credit and skip.
+    ["half-done ai", "ai", { translation_skipped: false, trial_ai_credit: true, trial_ai_credit_assistant_on: true, steps: [done("ai", "trial_ai_credit"), todo("mcp")] }],
     ["mcp", "mcp", { steps: [done("ai", "claude"), todo("mcp")] }],
     ["store", "store", { steps: [done("ai", "claude"), todo("store")] }],
     ["integrations", "integrations", { steps: [done("ai", "claude"), todo("integrations")] }],
@@ -65,7 +65,7 @@ test.describe("Start on a narrow window", () => {
   }
 
   test("a finished step's arrow sits at the right end of its title row", async ({ page }) => {
-    await openStart(page, { trial_ai_credit: true, trial_ai_credit_assistant_on: true, steps: [done("ai", "trial_ai_credit"), todo("mcp")] });
+    await openStart(page, { translation_skipped: false, trial_ai_credit: true, trial_ai_credit_assistant_on: true, steps: [done("ai", "trial_ai_credit"), done("mcp")] });
     const toggle = page.getByTestId("get-started-toggle-ai");
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     const [box, arrow, title] = await Promise.all([

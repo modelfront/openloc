@@ -44,6 +44,11 @@ export function isAIStepRunning(j: { pipeline_status: string; current_step?: str
   return isPipelineRunning(j) && /AI step|QE[+/]APE/i.test(j.current_step ?? '')
 }
 
+/** True while the AI step's run waits in the queue; the editor is locked as during the run. */
+export function isAIStepQueued(j: { pipeline_status: string; current_step?: string | null }): boolean {
+  return j.pipeline_status === 'queued' && isAIStepRunning(j)
+}
+
 /**
  * True while a stop is pending on a running pipeline: the backend keeps
  * reporting in_progress until the current chunk finishes, and flags the

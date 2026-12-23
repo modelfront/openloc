@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -268,7 +269,7 @@ func TestIntegrationTwoStep_NotForOperators(t *testing.T) {
 	q := db.New(f.pool)
 	other := testutil.SeedTenant(t, q, "OperatorHome")
 	op := testutil.SeedUserWithRole(t, q, other.ID, "operator@twostep.test", "pw", "owner")
-	tok, err := auth.GenerateImpersonationToken(auth.NewSession(auth.SignInPassword), op.ID, f.org, "owner", testutil.TestJWTSecret, time.Hour)
+	tok, err := auth.GenerateImpersonationToken(auth.NewSession(context.Background(), auth.SignInPassword), op.ID, f.org, "owner", testutil.TestJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +395,7 @@ func TestIntegrationTwoStep_NotForOperatorAsMember(t *testing.T) {
 	q := db.New(f.pool)
 	other := testutil.SeedTenant(t, q, "OperatorHome2")
 	op := testutil.SeedUserWithRole(t, q, other.ID, "operator2@twostep.test", "pw", "owner")
-	tok, err := auth.GenerateUserImpersonationToken(auth.NewSession(auth.SignInTwoStep), op.ID, f.user, f.org, "project_manager", testutil.TestJWTSecret, time.Hour)
+	tok, err := auth.GenerateUserImpersonationToken(auth.NewSession(context.Background(), auth.SignInTwoStep), op.ID, f.user, f.org, "project_manager", testutil.TestJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

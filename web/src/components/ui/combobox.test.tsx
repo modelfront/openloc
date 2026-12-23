@@ -34,6 +34,25 @@ const after = (a: Element, b: Element) =>
   !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
 describe('Combobox single select', () => {
+  it('lists an action with a hint under the options, and searches it like one', async () => {
+    const user = userEvent.setup()
+    const add = vi.fn()
+    const onChange = vi.fn()
+    render(<Combobox value="mock" onChange={onChange} options={options} data-testid="e"
+      actions={[{ key: 'new', label: 'New engine', onSelect: vi.fn() }, { key: 'azure', label: 'Azure', hint: 'Add a key', onSelect: add }]} />)
+    await user.click(screen.getByTestId('e'))
+    const names = () => screen.getAllByRole('option').map(r => r.textContent)
+    expect(names()).toEqual(['New engine', 'Mock', 'DeepL', 'Google Translate', 'AzureAdd a key'])
+    await user.keyboard('goog')
+    expect(names()).toEqual(['New engine', 'Google Translate'])
+    await user.clear(screen.getByPlaceholderText('Search…'))
+    await user.keyboard('azu')
+    expect(names()).toEqual(['New engine', 'AzureAdd a key'])
+    await user.click(screen.getByTestId('e-action-azure'))
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('shows the placeholder until something is selected', () => {
     const { rerender } = render(
       <Combobox value="" onChange={() => {}} options={options} placeholder="Select engine" data-testid="e" />,

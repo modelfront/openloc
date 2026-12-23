@@ -195,6 +195,6 @@ func (h *Handler) creditModels(ctx context.Context, tenantID int64, ownKey bool)
 	if err != nil || !credit.Assistant.Active() {
 		return nil, err
 	}
-	return []ChatModel{{Provider: ai.ProviderClaude, ID: CreditModelID, Label: "Claude · trial AI credit",
+	return []ChatModel{{Provider: ai.ProviderClaude, ID: CreditModelID, Label: trialcredit.DisplayName,
 		Connected: true, Selectable: true, Default: !ownKey}}, nil
 }

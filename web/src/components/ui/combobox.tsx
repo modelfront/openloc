@@ -23,6 +23,8 @@ import { Hint } from '@/components/ui/tooltip'
 //   selected          the current selection(s), pinned above a divider;
 //                     grouped options keep their picks in their group
 //   rest              everything else, by group when options carry one
+//   hinted actions    optional rows that name a thing and say what they do
+//                     with it (a provider, "Add a key")
 // Anatomy of a row: label on the left wall, optional chip right-aligned, check
 // at the far right when selected.
 //
@@ -84,6 +86,12 @@ export interface ComboboxAction {
   label: string
   icon?: ReactNode
   onSelect: () => void
+  /**
+   * What the row does, at its right end ("Add a key"), for a row whose label
+   * is a name. Such a row is listed under the options, looks like one, and is
+   * filtered by the search as they are.
+   */
+  hint?: string
 }
 
 // Stands in for the empty string as a cmdk row id. See renderOption.
@@ -239,12 +247,15 @@ function ComboboxBase(props: SingleProps | MultiProps) {
     // click per value.
     setSearch('')
   }
+  const pinnedActions = (actions ?? []).filter((a) => !a.hint)
+  const hintedActions = (actions ?? []).filter((a) => a.hint)
   // Whether anything would render under the create row. Mirrors the `filter`
   // below rather than counting `options`: typing a value nothing matches is the
   // usual way to reach the create row, and then the list under it is empty even
-  // though options exist. Actions always survive the filter.
+  // though options exist. Pinned actions always survive the filter.
   const anythingBelowCreateRow =
-    (actions?.length ?? 0) > 0 ||
+    pinnedActions.length > 0 ||
+    hintedActions.some((a) => a.label.toLowerCase().includes(search.toLowerCase())) ||
     options.some((o) => optionSearchText(o).includes(search.toLowerCase()))
 
   // Row order is snapshotted on open: in multi-select, toggling a value must not
@@ -402,6 +413,27 @@ function ComboboxBase(props: SingleProps | MultiProps) {
     </CommandItem>
   )
 
+  const renderAction = (a: ComboboxAction) => (
+    <CommandItem
+      key={a.key}
+      value={`${ACTION_PREFIX}${a.key}`}
+      className={a.hint ? 'data-selected:bg-foreground/15' : 'font-medium text-primary'}
+      onSelect={() => {
+        setOpen(false)
+        a.onSelect()
+      }}
+      data-testid={testId ? `${testId}-action-${a.key}` : undefined}
+    >
+      {a.icon ?? <Plus className="h-3.5 w-3.5" />}
+      {a.hint ? (
+        <>
+          <TruncatedText className="min-w-0 flex-1">{a.label}</TruncatedText>
+          <span className="shrink-0 pl-2 text-xs text-primary">{a.hint}</span>
+        </>
+      ) : a.label}
+    </CommandItem>
+  )
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -526,6 +558,9 @@ function ComboboxBase(props: SingleProps | MultiProps) {
             // it's rendered, so they opt out explicitly or they'd vanish the
             // moment the user types — exactly when an empty list makes them
             // most useful.
+            // One with a hint is a named row of the list, and is searched.
+            const hinted = hintedActions.find((a) => `${ACTION_PREFIX}${a.key}` === val)
+            if (hinted) return hinted.label.toLowerCase().includes(search.toLowerCase()) ? 1 : 0
             if (val.startsWith(ACTION_PREFIX)) return 1
             const opt = options.find((o) => o.value === (val === EMPTY_VALUE ? '' : val))
             if (!opt) return 0
@@ -554,29 +589,13 @@ function ComboboxBase(props: SingleProps | MultiProps) {
               {anythingBelowCreateRow && <CommandSeparator alwaysRender />}
             </>
           )}
-          {actions && actions.length > 0 && (
+          {pinnedActions.length > 0 && (
             <>
-              <CommandGroup>
-                {actions.map((a) => (
-                  <CommandItem
-                    key={a.key}
-                    value={`${ACTION_PREFIX}${a.key}`}
-                    className="font-medium text-primary"
-                    onSelect={() => {
-                      setOpen(false)
-                      a.onSelect()
-                    }}
-                    data-testid={testId ? `${testId}-action-${a.key}` : undefined}
-                  >
-                    {a.icon ?? <Plus className="h-3.5 w-3.5" />}
-                    {a.label}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
+              <CommandGroup>{pinnedActions.map(renderAction)}</CommandGroup>
               {/* Only with rows below it — an empty list would leave it hanging.
                   `alwaysRender` because the actions above it survive the filter;
                   the divider has to survive with them. */}
-              {options.length > 0 && <CommandSeparator alwaysRender />}
+              {options.length + hintedActions.length > 0 && <CommandSeparator alwaysRender />}
             </>
           )}
           <CommandList className="max-h-[240px]">
@@ -596,6 +615,12 @@ function ComboboxBase(props: SingleProps | MultiProps) {
                 <CommandGroup>{group.options.map(renderOption)}</CommandGroup>
               </Fragment>
             ))}
+            {hintedActions.length > 0 && (
+              <>
+                {options.length > 0 && <CommandSeparator />}
+                <CommandGroup>{hintedActions.map(renderAction)}</CommandGroup>
+              </>
+            )}
           </CommandList>
         </Command>
       </PopoverContent>

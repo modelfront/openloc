@@ -31,6 +31,7 @@ import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { siteLink, useAppConfig } from '@/pages/docs/DocsHost'
 import { TextLink } from '@/components/ui/text-link'
 import { formatDate } from '@/lib/datetime-format'
+import { isPortalHost } from '@/lib/portal-host'
 import { AccessChip, ListDate } from './list-cells'
 
 // Personal access keys — the credential Claude Code / Claude Desktop
@@ -121,7 +122,7 @@ export function APITokensSection({ portal = false, defaultOpen = false, title = 
       defaultOpen={defaultOpen || portal}
       data-testid="api-tokens-section"
       description={portal ? <>
-        An access key lets your own scripts send translations to the portal.{' '}
+        An access key lets your own scripts{isPortalHost() && ' and AI tools'} send translations to the portal.{' '}
         <TextLink href={siteLink(config, '/api-docs/guides/translation-portal')} newTab data-testid="api-tokens-portal-guide">
           How to use the portal API
         </TextLink>

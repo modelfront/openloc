@@ -41,6 +41,10 @@ func (h *Handler) HandleJoinInvite(w http.ResponseWriter, r *http.Request) {
 		httputil.ErrorCode(w, http.StatusConflict, "email_mismatch", "this invitation is for a different email address")
 		return
 	}
+	if !MembershipCounts(ctx, inv.Role) {
+		httputil.NotFound(w, "invitation")
+		return
+	}
 	// Only this link's invite: the org picker accepts any other pending
 	// invite for the address when it lists the orgs.
 	tenantID := h.acceptInviteAsMembership(ctx, userID, inv)

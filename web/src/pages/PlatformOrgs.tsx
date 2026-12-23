@@ -301,7 +301,7 @@ export default function PlatformOrgs() {
                 <FormField label="Owner email" required>
                   <Input type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} placeholder="owner@acme.com" />
                 </FormField>
-                <FormField label="Email domain (optional — enables same-domain auto-join later)">
+                <FormField label="Email domain (optional — lets people on it join the Portal later)">
                   <Input value={orgDomain} onChange={(e) => setOrgDomain(e.target.value)} placeholder="acme.com" />
                 </FormField>
                 <div className="flex justify-end gap-2 pt-1">

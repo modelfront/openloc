@@ -59,8 +59,9 @@ export function CreateOrgCard({ email }: { email?: string }) {
       setError(code === 'free_email'
         ? 'Personal email addresses can’t create an organization. Use your work email, or ask an admin to invite you.'
         : msg)
-      // Someone created the domain's org while this form was open: /me now
-      // says so, and the page shows whom to ask instead.
+      // Someone created the domain's org, here or in another region, while this
+      // form was open: the page asks again and shows where to go instead.
+      if (code === 'other_region') void qc.invalidateQueries({ queryKey: queryKeys.auth.otherRegion })
       if (code === 'domain_taken') void qc.invalidateQueries({ queryKey: queryKeys.auth.me })
     },
   })

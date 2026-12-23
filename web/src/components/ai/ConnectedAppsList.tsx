@@ -19,6 +19,7 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import { SlimCollapsibleSection } from '@/components/layout/SlimCollapsibleSection'
 import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
 import { LoadFailed } from '@/components/layout/LoadFailed'
+import { isPortalHost } from '@/lib/portal-host'
 import { AccessChip, ListDate } from './list-cells'
 
 export function ConnectedAppsList() {
@@ -53,7 +54,9 @@ export function ConnectedAppsList() {
           <LoadFailed what="connected AI tools" error={error} onRetry={() => refetch()} />
         ) : !connections?.length ? (
           <div data-testid="connected-apps-empty">
-            <EmptyState message="No AI tools connected yet. Once you approve an AI tool in OpenLoc, it appears here." />
+            <EmptyState message={isPortalHost()
+              ? 'No AI tools connected by sign-in. The access keys you gave to AI tools are on the API page.'
+              : 'No AI tools connected yet. Once you approve an AI tool in OpenLoc, it appears here.'} />
           </div>
         ) : (
           <div className={listTableClass}>

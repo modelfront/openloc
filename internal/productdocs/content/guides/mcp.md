@@ -27,7 +27,7 @@ related:
   - reference/settings
   - guides/filter-profiles
 ---
-You can use OpenLoc from an AI tool that supports MCP, such as Claude, Claude Desktop, ChatGPT, Copilot Studio, Claude Code or Codex. The tool connects through MCP (Model Context Protocol), signs in as you, and gets the same actions as the built-in assistant, with your role, in one organization. Members of a [vendor organization](/docs/guides/customers-and-vendors) connect the same way, with a smaller set of actions: see [In a vendor organization](#in-a-vendor-organization). A customer connects too, with a smaller set: see [What a connected tool can do](#what-a-connected-tool-can-do). The built-in assistant stays closed to customers.
+You can use OpenLoc from an AI tool that supports MCP, such as Claude, Claude Desktop, ChatGPT, Copilot Studio, Claude Code or Codex. The tool connects through MCP (Model Context Protocol), signs in as you, and gets the same actions as the built-in assistant, with your role, in one organization. Members of a [vendor organization](/docs/guides/customers-and-vendors) connect the same way, with a smaller set of actions: see [In a vendor organization](#in-a-vendor-organization). A customer connects too, with a smaller set: see [What a connected tool can do](#what-a-connected-tool-can-do). Where the Portal has an address of its own, a customer connects [with an access key](#customers-at-the-portals-own-address), not by signing in from the tool. The built-in assistant stays closed to customers.
 
 ## Connect Claude or ChatGPT
 
@@ -90,7 +90,7 @@ The tool appears under **Connections** on **MCP settings**. To use another organ
 
 ## Use an access key instead
 
-Use an access key only for a tool that cannot sign in, or for your own scripts and agents. A key is a secret: anyone who has it acts as you. Do not add one to a Claude connector: on a Team or Enterprise plan, everyone who uses that connector would act as you.
+Use an access key only for a tool that cannot sign in, for your own scripts and agents, or as a customer [at the Portal's own address](#customers-at-the-portals-own-address). A key is a secret: anyone who has it acts as you. Do not add one to a Claude connector: on a Team or Enterprise plan, everyone who uses that connector would act as you.
 
 1. Click **API** in the left navigation. The form is under **Your keys**.
 2. Enter a **Name**, such as "My script", choose when it **Expires** (**30 days** to **1 year**), and set **Access** to **Read only** or **Read and write**.
@@ -111,6 +111,16 @@ If the organization has a sign-in rule, you can create a key only in a session t
 
 A key belongs to you and to the organization you created it in. The same key works with the [OpenLoc API](/api-docs).
 
+### Customers at the Portal's own address
+
+When your organization's Portal has [an address of its own](/docs/guides/translation-portal#when-the-portal-has-its-own-address), a customer cannot approve a tool that signs in: the approval page is at the team's address, where customers have no organization. Connect with an access key instead.
+
+1. At the Portal's address, open your avatar menu and click **MCP settings**. The portal's **From AI chat** tab opens the same page.
+2. Under **Choose your AI tool**, click your tool. The steps there use an access key: **Claude** connects in Claude Code, **ChatGPT** in Codex, **Copilot** in Copilot Studio, and **More** covers any tool that takes a key.
+3. Follow the steps. The first one opens the **API** page, where you create the key.
+
+The address in these steps is the team's, `{app_url}/mcp`. The Portal's own address does not answer AI tools. A tool connected with a key is not listed under **Connections**; to stop it, revoke its key on the **API** page.
+
 ## Fix connection problems
 
 | What you see | What to do |
@@ -127,6 +137,7 @@ A key belongs to you and to the organization you created it in. The same key wor
 | **vendor organizations can't use this tool** | You work in a vendor organization, and this action is not available there. See [In a vendor organization](#in-a-vendor-organization). |
 | **This organization has no trial or managed hosting, so it is read-only. You can still export or delete your data. Write to support@openloc.com to buy managed hosting and support.** (`org_read_only`) | The organization's trial or managed hosting ended, so every MCP call is refused, reads included, with any key or connection. Reading and exporting in the app still work. |
 | **too many requests for this key — slow down and retry** | The tool sent too many requests at once. Wait a few seconds and try again. |
+| **The server is busy with other imports. Try again later.** | Other uploads and imports, your organization's own included, leave no room for this one, or your organization already has too many unfinished imports. Nothing started. Ask the tool to import the file again later. |
 | **Translation memory search is unavailable. Try again later.** | A tool that reads TM matches, applies the translation memory or pre-translates a project could not search the memory. Try again later. |
 
 ## Review and revoke access
@@ -139,7 +150,7 @@ A key belongs to you and to the organization you created it in. The same key wor
 
 **Connected AI tools**
 
-1. Open **MCP settings** and look at **Connections**. With no AI tools yet, it reads **No AI tools connected yet. Once you approve an AI tool in OpenLoc, it appears here.**
+1. Open **MCP settings** and look at **Connections**. With no AI tools yet, it reads **No AI tools connected yet. Once you approve an AI tool in OpenLoc, it appears here.** At the Portal's own address it reads **No AI tools connected by sign-in. The access keys you gave to AI tools are on the API page.**
 2. Each AI tool shows its name, its access level, when it connected, and when it was last used.
 3. Click the trash icon (**Disconnect**) and confirm. The AI tool's access to this organization stops at once. You can connect it again from the AI tool any time.
 
@@ -177,7 +188,7 @@ A translation memory holds confirmed and pending entries, as described in [Pendi
 
 When a match's source differs from the segment's only in [placeables or terms](/docs/concepts/tm-matching#placeables-in-a-match), **Get TM matches** returns a `target_text` that already carries the segment's values, and `placeables_replaced` counts them. The match keeps its fuzzy percent.
 
-**Import TMX, XLIFF, Excel or CSV file** (`openloc_import_tmx`) takes an XLIFF's confirmed units by default, or every unit with a translation with `units` set to `all`. Units the file marks `translate="no"` (locked) are left out unless `include_locked` is set. A unit identical to an entry of the memory, or to an earlier unit of the file, is skipped. A unit with the same languages, source and source tags as an entry but another target follows `on_conflict`: `newest` (the default) keeps the newer translation, and a unit without a date (every XLIFF, Excel and CSV unit) replaces the entry's target; `existing` skips the unit; `both` adds it as another entry; `review` holds it for a person, who decides in the app. An Excel or CSV file needs a `mapping`: the `sheet`, the `header_row` and `columns`, each with a `column`, a `field` (`source` or `target`) and a `language`. Without it the tool refuses and points to **Preview Excel or CSV file for a TM** (`openloc_preview_tm_file`, owner, admin or project manager, read only), which returns each sheet's columns with their headings, its first rows and a suggested mapping. The tool shows you the mapping and imports only after you confirm it. Each row gives one entry per filled target cell, and a row with no source is skipped. The import it returns, and **List TM imports** (`openloc_list_tm_imports`), carry the `on_conflict` choice and a `breakdown`: the imported units that met a conflict (`overwritten`, `kept_both`), and the skipped units by reason: `kept_existing`, `held_for_review`, `duplicate_in_tm`, `duplicate_in_file`, `not_confirmed` (with `not_confirmed_statuses`, the statuses the file gives them), `locked`, `no_translation`, `no_source`, `unreadable` and `failed` (with `failed_unit_ids`). `other_language_pairs` warns about imported units in a language pair the memory does not declare.
+**Import TMX, XLIFF, Excel or CSV file** (`openloc_import_tmx`) takes an XLIFF's confirmed units by default, or every unit with a translation with `units` set to `all`. Units the file marks `translate="no"` (locked) are left out unless `include_locked` is set. A unit identical to an entry of the memory, or to an earlier unit of the file, is skipped. A unit with the same languages, source and source tags as an entry but another target follows `on_conflict`: `newest` (the default) keeps the newer translation, and a unit without a date (every XLIFF, Excel and CSV unit) replaces the entry's target; `existing` skips the unit; `both` adds it as another entry; `review` holds it for a person, who decides in the app. An Excel or CSV file needs a `mapping`: the `sheet`, the `header_row` and `columns`, each with a `column`, a `field` (`source` or `target`) and a `language`. Without it the tool refuses and points to **Preview Excel or CSV file for a TM** (`openloc_preview_tm_file`, owner, admin or project manager, read only), which returns each sheet's columns with their headings, its first rows and a suggested mapping. The tool shows you the mapping and imports only after you confirm it. Each row gives one entry per filled target cell, and a row with no source is skipped. The import it returns, and **List TM imports** (`openloc_list_tm_imports`), carry the `on_conflict` choice and a `breakdown`: the imported units that met a conflict (`overwritten`, `kept_both`), and the skipped units by reason: `kept_existing`, `held_for_review`, `duplicate_in_tm`, `duplicate_in_file`, `not_confirmed` (with `not_confirmed_statuses`, the statuses the file gives them), `locked`, `no_translation`, `no_source`, `unreadable` and `failed` (with `failed_unit_ids`). `other_language_pairs` warns about imported units in a language pair the memory does not declare. An import can [wait to start](/docs/guides/translation-memory#import-and-export-tmx) while other imports run; **List TM imports** shows it as `pending`.
 
 In analytics, a tool can group a chart by any project label, the built-in **Domain** label or one of your organization's own, and use a label as a dashboard or chart filter control. It names a label as `label:<id>`, with the id from **List labels** (`openloc_list_labels`), in the dimensions and filters of a metrics query or chart and in the controls of the dashboard and chart filter tools.
 

@@ -35,11 +35,7 @@ func TestCreateOrg_DomainTaken(t *testing.T) {
 	defer cleanup()
 	r := newSignupRouter(pool, nil, &fakeSender{})
 
-	existing := testutil.SeedTenant(t, q, "Example")
-	domain := "example.com"
-	if err := q.SetTenantDomain(context.Background(), db.SetTenantDomainParams{ID: existing.ID, Domain: &domain}); err != nil {
-		t.Fatalf("set domain: %v", err)
-	}
+	testutil.SeedDomainTenant(t, q, "Example", "example.com", "approved")
 
 	user := testutil.SeedIdentity(t, q, "jane@example.com")
 	code, body := do(t, r, "POST", "/api/auth/orgs", testutil.IdentityJWT(user.ID), map[string]any{"accept_store_terms": true})
@@ -60,11 +56,7 @@ func TestCreateOrg_DomainFreeOnceItsOrgIsClosed(t *testing.T) {
 	defer cleanup()
 	r := newSignupRouter(pool, nil, &fakeSender{})
 
-	closing := testutil.SeedTenant(t, q, "Example")
-	domain := "example.com"
-	if err := q.SetTenantDomain(context.Background(), db.SetTenantDomainParams{ID: closing.ID, Domain: &domain}); err != nil {
-		t.Fatalf("set domain: %v", err)
-	}
+	closing := testutil.SeedDomainTenant(t, q, "Example", "example.com", "approved")
 	if _, err := q.MarkTenantDeleting(context.Background(), closing.ID); err != nil {
 		t.Fatalf("mark deleting: %v", err)
 	}

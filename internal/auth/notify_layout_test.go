@@ -7,6 +7,7 @@ import (
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/emaillayout"
+	"openloc/internal/portalhost"
 )
 
 type capturingSender struct{ bodies []string }
@@ -48,7 +49,7 @@ func TestAccountEmailsUseSharedLayout(t *testing.T) {
 		"org-disabled":    {send: func(h *Handler) { h.notifyOwnerDisabled(ctx, "owner@test.com", evilOrg) }},
 		"signup-rejected": {send: func(h *Handler) { h.notifyOwnerRejected(ctx, "owner@test.com", evilOrg) }},
 		"two-step-reset": {
-			send:   func(h *Handler) { h.notifyTwoStepReset(ctx, "owner@test.com") },
+			send:   func(h *Handler) { h.notifyTwoStepReset(ctx, db.User{Email: "owner@test.com"}) },
 			button: "https://app.example.com/settings",
 		},
 		"password-reset": {
@@ -61,7 +62,7 @@ func TestAccountEmailsUseSharedLayout(t *testing.T) {
 			fake := &capturingSender{}
 			h := &Handler{
 				sender:         fake,
-				baseURL:        "https://app.example.com",
+				hosts:          portalhost.New("https://app.example.com", ""),
 				platformAdmins: map[string]bool{"ops@test.com": true},
 			}
 			tc.send(h)

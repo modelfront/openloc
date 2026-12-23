@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Plus } from 'lucide-react'
 import { updateAIConnection, type AIConnection, type AIDeployment, type AIProviderId } from '../../api'
-import { queryKeys } from '../../lib/query-keys'
+import { aiSetupKeys, queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
 import { Button, MISSING_REQUIRED_REASON } from '@/components/ui/button'
 import { DeleteButton } from '@/components/ui/delete-button'
@@ -33,7 +33,7 @@ export function ConnectionDeployments({ provider, connection, readOnly = false }
   const saveMut = useMutationWithToast({
     mutationFn: (next: AIDeployment[]) => updateAIConnection(provider, connection!.id, { deployments: next }),
     successMessage: 'Deployments saved', errorToast: false,
-    invalidateKeys: [queryKeys.aiVendors.all, queryKeys.chat.models],
+    invalidateKeys: [queryKeys.aiVendors.all, queryKeys.chat.models, ...aiSetupKeys],
     onSuccess: () => setShowCreate(false),
   })
   const removeError = !showCreate ? saveMut.error : null

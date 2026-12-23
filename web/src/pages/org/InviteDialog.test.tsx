@@ -14,8 +14,8 @@ vi.mock('../../api', async importOriginal => ({
 
 import { InviteDialog } from './InviteDialog'
 import { queryKeys } from '@/lib/query-keys'
+import { ApiError } from '@/api'
 
-const onInvited = vi.fn()
 
 async function openVendorDialog() {
   const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
@@ -31,7 +31,6 @@ async function openVendorDialog() {
         placeholder="admin@vendor.example.com"
         testIdPrefix="vendor-invite"
         guide="org.vendor_invite"
-        onInvited={onInvited}
       />
     </QueryClientProvider>,
   )
@@ -81,7 +80,6 @@ describe('InviteDialog with an org name field', () => {
     await user.click(submit())
     await waitFor(() => expect(createInvite).toHaveBeenCalledWith('boss@vendor.com', 'admin', 'Acme Translations'))
     await waitFor(() => expect(screen.queryByTestId('vendor-invite-dialog')).toBeNull())
-    expect(onInvited).toHaveBeenCalledTimes(1)
   })
 
   it('Cancel closes the popup and drops what was typed', async () => {
@@ -110,7 +108,6 @@ describe('InviteDialog without an org name field', () => {
           placeholder="colleague@example.com"
           testIdPrefix="member-invite"
           guide="org.invite"
-          onInvited={onInvited}
         />
       </QueryClientProvider>,
     )
@@ -125,9 +122,8 @@ describe('InviteDialog without an org name field', () => {
 })
 
 describe('InviteDialog errors', () => {
-  async function openMemberDialog() {
+  async function openMemberDialog(qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })) {
     const user = userEvent.setup()
-    const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     render(
       <QueryClientProvider client={qc}>
         <InviteDialog
@@ -138,7 +134,6 @@ describe('InviteDialog errors', () => {
           placeholder="colleague@example.com"
           testIdPrefix="member-invite"
           guide="org.invite"
-          onInvited={onInvited}
         />
       </QueryClientProvider>,
     )
@@ -153,6 +148,33 @@ describe('InviteDialog errors', () => {
     // Pressing Cancel takes the focus out of the field before the click closes the popup.
     await user.pointer({ keys: '[MouseLeft>]', target: screen.getByRole('button', { name: 'Cancel' }) })
     expect(screen.queryByText('Valid email is required')).toBeNull()
+  })
+
+  it('on a server with no email, keeps the popup open and shows why', async () => {
+    const why = "This server can't send email yet, so nobody can be invited."
+    createInvite.mockRejectedValue(new ApiError(503, why, { error: { code: 'email_unavailable', message: why } }))
+    const user = await openMemberDialog()
+    await user.type(screen.getByTestId('member-invite-email'), 'new@example.com')
+    await user.click(screen.getByTestId('member-invite-submit'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Could not add new@example.com: ${why}`))
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.getByTestId('member-invite-dialog')).toBeInTheDocument()
+  })
+
+  it('when the invite is saved but its email fails, says so instead of "Invite sent" and closes', async () => {
+    const why = 'Invite saved, but the email to new@example.com was not sent. Check the server\'s email settings, then resend.'
+    createInvite.mockRejectedValue(new ApiError(502, why, { error: { code: 'invite_email_failed', message: why } }))
+    const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    // The Pending invites list: the saved invite shows there, ready to resend.
+    qc.setQueryData(queryKeys.invites.pending('team'), [])
+    const user = await openMemberDialog(qc)
+    await user.type(screen.getByTestId('member-invite-email'), 'new@example.com')
+    await user.click(screen.getByTestId('member-invite-submit'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(why))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.success).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByTestId('member-invite-dialog')).toBeNull())
+    expect(qc.getQueryState(queryKeys.invites.pending('team'))?.isInvalidated).toBe(true)
   })
 
   it('keeps Send disabled until the email is valid, does not send a bad one, and says why', async () => {
@@ -190,7 +212,6 @@ describe('InviteDialog adding a customer to the team', () => {
           placeholder="colleague@example.com"
           testIdPrefix="member-invite"
           guide="org.invite"
-          onInvited={onInvited}
         />
       </QueryClientProvider>,
     )
@@ -199,7 +220,6 @@ describe('InviteDialog adding a customer to the team', () => {
     expect(screen.getByTestId('member-invite-submit')).toHaveTextContent(/^Add$/)
     await user.click(screen.getByTestId('member-invite-submit'))
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('rita@example.com moved to the team as Linguist'))
-    expect(onInvited).toHaveBeenCalled()
     expect(qc.getQueryState(queryKeys.members.page({}, 1))?.isInvalidated).toBe(true)
   })
 })
@@ -220,7 +240,6 @@ describe('InviteDialog refusing an email', () => {
           placeholder="colleague@example.com"
           testIdPrefix="member-invite"
           guide="org.invite"
-          onInvited={onInvited}
         />
       </QueryClientProvider>,
     )

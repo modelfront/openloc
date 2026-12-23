@@ -3,9 +3,10 @@ title: "Interface tour"
 summary: "The left menu, the top bar, notifications, themes and the account menu."
 order: 30
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-22
+updated_at: 2026-12-23
 sources:
   - web/src/App.tsx
+  - web/src/components/layout/ServerAddressBanner.tsx
   - web/src/components/layout/StoreAccessBanner.tsx
   - web/src/components/layout/SharedAccessBanner.tsx
   - web/src/components/layout/TestOrgBanner.tsx
@@ -78,6 +79,10 @@ To give the page more width, click the panel button at the right end of the menu
 
 A yellow strip above the page appears for the server's admins (platform admins; on a server with none, an organization owner) while this server's connection to the Store needs attention. It gives one sentence and an **OpenLoc Integration Store** link; the states are in [OpenLoc Integration Store](/docs/reference/settings#openloc-integration-store). Nobody else sees it.
 
+## The server address notice
+
+Owners and admins see a strip above the page when the address in the browser is not the server's own address (its `BASE_URL` setting). It names both addresses and warns that email links, the Store connection and some other things may not work. **Fix BASE_URL** opens the self-host guide. Nobody else sees it, and the Playground and the Portal's own address never show it.
+
 ## The trial notice
 
 The notices span the full window width, over the left menu. A test organization's banner sits right under the trial notice.
@@ -108,7 +113,7 @@ The last control shows your name. Click it to open the account menu. The top of 
 
 - **Settings** — your profile, **Two-step sign-in** (an authenticator app, with backup codes), email notifications and appearance. **Change sign-in email** in the Profile header changes the address you sign in with, in every organization you are in; see [Change your sign-in email](/docs/reference/settings#change-your-sign-in-email).
 - **Organization settings** — the **Organization** page, in three tabs: **People** (the tab it opens on), **Settings** (sign-in rules, notification rules, word count and analysis bands with their weights) and **Usage** (new human words, processed words and storage per month; not shown in a vendor organization). **People** is one page with three lists, **Team**, **Vendors** and **Customers**, and each person, vendor, customer or email domain opens in a window over it. Only owners and admins see it. In a vendor organization it shows only the team, with "Vendor for" and the client's name under the title.
-- **MCP settings** — tiles for **Claude**, **Copilot**, **ChatGPT** and **More** (none chosen when the page opens; click the chosen one again to hide its steps) show that AI tool's numbered steps, starting with the MCP server address and a **Copy** button (all but **More** also an **Open …** button), followed by links **Read the docs** and **Connect via API** (to the **API** page); **Connections** lists the AI tools you approved, each with a trash button (tooltip **Disconnect**) that asks you to confirm (every role, customers included).
+- **MCP settings** — tiles for **Claude**, **Copilot**, **ChatGPT** and **More** (none chosen when the page opens; click the chosen one again to hide its steps) show that AI tool's numbered steps, starting with the MCP server address and a **Copy** button (all but **More** also an **Open …** button), followed by links **Read the docs** and **Connect via API** (to the **API** page); **Connections** lists the AI tools you approved, each with a trash button (tooltip **Disconnect**) that asks you to confirm (every role, customers included). At the Portal's own address the steps use an access key, with fewer buttons and links: see [Customers at the Portal's own address](/docs/guides/mcp#customers-at-the-portals-own-address).
 - **Store settings** — the **Allowed integrations** setting, which trust levels of integration may be added (owners and admins), and this server's connection to the OpenLoc Integration Store (the server's platform admins; on a server with none, an organization owner). Owners, admins and the platform admins see the item, except in a vendor organization.
 - **Logs** — the requests your organization's integrations sent to external services: machine translation, AI, content connectors and others; see [AI](/docs/guides/ai-engines-and-prompts). Owners, admins and project managers see it, and only when your server keeps a log.
 - **Start** — opens the first-setup page; see [Start](/docs/getting-started/get-started). Owners, admins and project managers see it, also when setup is finished.

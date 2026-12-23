@@ -3,6 +3,7 @@ import { render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import MCPSettingsPage from './MCPSettingsPage'
+import { setPortalHost } from '../lib/portal-host'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
@@ -72,5 +73,21 @@ describe('MCPSettingsPage in a vendor org', () => {
     renderPage()
     expect(await screen.findByTestId('vendor-ai-access-notice')).toHaveTextContent('AI tools over MCP are off')
     expect(screen.getByTestId('connect-ai-tools-section')).toBeInTheDocument()
+  })
+})
+
+describe("MCPSettingsPage on the Portal's own host", () => {
+  it('speaks of an access key, not of signing in from the AI tool', async () => {
+    setPortalHost(true, 'https://portal.example.com')
+    try {
+      getMe.mockResolvedValue({ role: 'customer', tenant_kind: 'customer' })
+      renderPage()
+      expect(screen.getByText('Connect to use OpenLoc from your AI tools, with an access key. The AI tool acts as you.')).toBeInTheDocument()
+      const empty = await screen.findByTestId('connected-apps-empty')
+      expect(empty).toHaveTextContent('The access keys you gave to AI tools are on the API page.')
+      expect(empty).not.toHaveTextContent('approve')
+    } finally {
+      setPortalHost(false)
+    }
   })
 })

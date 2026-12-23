@@ -28,6 +28,7 @@ import (
 	"openloc/internal/file"
 	"openloc/internal/httputil/ssetest"
 	"openloc/internal/mcp"
+	"openloc/internal/portalhost"
 	"openloc/internal/secrets"
 	"openloc/internal/testutil"
 	"openloc/internal/tracker"
@@ -158,7 +159,7 @@ func newChatFixtureWith(t *testing.T, script []*chat.Turn, issueReports bool) *c
 	if issueReports {
 		f.fake = trackertest.New(t)
 		store := appstore.NewService(q, enc, appstore.Config{StoreURL: "http://localhost:1", BaseURL: "http://localhost"})
-		f.svc = tracker.NewService(q, store, f.fake.URL, "http://localhost", tracker.DeriveVerificationKey([]byte("chat-test-verify")))
+		f.svc = tracker.NewService(q, store, f.fake.URL, portalhost.Hosts{App: "http://localhost"}, tracker.DeriveVerificationKey([]byte("chat-test-verify")))
 		trackertest.Connect(t, q, trackertest.Key, time.Now().Add(24*time.Hour))
 		mcp.WireTracker(f.backend, f.svc)
 	}

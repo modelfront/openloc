@@ -99,9 +99,9 @@ func (s *Service) CreateCollection(ctx context.Context, tenantID, userID int64, 
 	return tm, nil
 }
 
-// DeleteCollection soft-deletes a TM. Refused with
-// InUseError while any project, template or TM profile uses it; pgx.ErrNoRows
-// when the TM is not in the tenant.
+// DeleteCollection soft-deletes a TM and fails its imports that wait to start.
+// Refused with InUseError while any project, template or TM profile uses it;
+// pgx.ErrNoRows when the TM is not in the tenant.
 func (s *Service) DeleteCollection(ctx context.Context, tenantID, tmID int64) error {
 	refs, err := s.queries.CountTMReferences(ctx, tmID)
 	if err != nil {
@@ -110,7 +110,8 @@ func (s *Service) DeleteCollection(ctx context.Context, tenantID, tmID int64) er
 	if refs > 0 {
 		return InUseError{Assignments: refs}
 	}
-	n, err := s.queries.SoftDeleteTMCollection(ctx, db.SoftDeleteTMCollectionParams{ID: tmID, TenantID: tenantID})
+	importError := importTMDeletedMessage
+	n, err := s.queries.SoftDeleteTMCollection(ctx, db.SoftDeleteTMCollectionParams{ID: tmID, TenantID: tenantID, ImportError: &importError})
 	if err != nil {
 		return fmt.Errorf("soft-delete TM: %w", err)
 	}

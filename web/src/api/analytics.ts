@@ -508,7 +508,7 @@ export const updateOrgNotificationRules = (rules: OrgNotificationRules) =>
 // ─── Org Settings ───
 
 export interface OrgSettings {
-  /** Everyone who signs in with an address on `domain` joins, as a customer. */
+  /** Everyone with an address on `domain` can join on the Portal's sign-in page, as a customer. */
   open_registration: boolean;
   domain: string | null;
   /** What those who join through the email domain (as customers) may use in

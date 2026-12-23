@@ -12,8 +12,7 @@ import { AuthCard } from '../components/auth/AuthCard'
 import { HostedAuthScreen } from '../components/auth/HostedAuthScreen'
 import { SignedInAs } from '../components/auth/SignedInAs'
 import { usePageTitle } from '../hooks/usePageTitle'
-import { LoadingPlaceholder } from '@/components/layout/LoadingPlaceholder'
-import { LoadFailed } from '@/components/layout/LoadFailed'
+import { AuthLoadCard } from '@/components/auth/AuthLoadCard'
 import { CREATE_ORG_PATH } from '../lib/auth-paths'
 import { nextFrom, withNext } from '../lib/safe-redirect'
 
@@ -86,11 +85,7 @@ export default function OrgPicker() {
         )}
 
         {loading || isError ? (
-          <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4">
-            {loading
-              ? <LoadingPlaceholder size="sm" />
-              : <LoadFailed what="organizations" error={error} onRetry={() => { void refetch() }} />}
-          </div>
+          <AuthLoadCard failed={loading ? null : { what: 'organizations', query: { error, refetch } }} />
         ) : (
           <AuthCard title="Select an organization">
             <ul className="space-y-2">

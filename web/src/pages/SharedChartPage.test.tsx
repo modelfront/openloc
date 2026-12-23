@@ -19,6 +19,7 @@ vi.mock('@/lib/chart-export', async () => {
 import { getSharedChart, getSharedChartData } from '../api'
 import { SharedChartPage } from './SharedChartPage'
 import { chartWorkbook } from '@/lib/chart-export'
+import { waitUntilEnabled } from '@/test/wait-until-enabled'
 
 const chartMock = vi.mocked(getSharedChart)
 const dataMock = vi.mocked(getSharedChartData)
@@ -159,8 +160,7 @@ describe('SharedChartPage with a label', () => {
       x_key: 'label:12',
     })
     renderPage(`/shared/charts/${TOKEN}?label%3A12=Legal`)
-    await waitFor(() => expect(screen.getByTestId('chart-export')).not.toBeDisabled())
-    fireEvent.click(screen.getByTestId('chart-export'))
+    fireEvent.click(await waitUntilEnabled(() => screen.getByTestId('chart-export')))
     await waitFor(() => expect(chartWorkbook).toHaveBeenCalled())
     const [table, context] = vi.mocked(chartWorkbook).mock.calls[0]
     expect(table.headers[0]).toBe('Domain')

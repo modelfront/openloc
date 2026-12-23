@@ -1,5 +1,4 @@
-import { test, expect } from "@playwright/test";
-import { authHeaders, inviteMember, login, openInviteDialog, openMemberPage, signInWithToken } from "./helpers";
+import { authHeaders, expect, freshContext, inviteMember, login, openInviteDialog, openMemberPage, signInWithToken, test } from "./helpers";
 import { emailedLink } from "./outbox";
 import { totpCode } from "./totp";
 
@@ -12,7 +11,16 @@ test.describe("Org Settings", () => {
   let createdMember: { userId: number; ownerHeaders: Record<string, string> } | undefined;
   // An invite a test created, revoked after it the same way.
   let createdInvite: { id: number; headers: Record<string, string> } | undefined;
+  // The address of a person who asked for access, whose open request is dismissed.
+  let asker: { email: string; headers: Record<string, string> } | undefined;
   test.afterEach(async ({ request }) => {
+    if (asker) {
+      const { email, headers } = asker;
+      asker = undefined;
+      const res = await request.get(`${API}/api/join-requests?q=${encodeURIComponent(email)}`, { headers }).catch(() => null);
+      const open = res?.ok() ? ((await res.json()).data as { id: number }[]) : [];
+      for (const { id } of open) await request.delete(`${API}/api/join-requests/${id}`, { headers }).catch(() => {});
+    }
     if (createdInvite) {
       await request.delete(`${API}/api/invites/${createdInvite.id}`, { headers: createdInvite.headers }).catch(() => {});
       createdInvite = undefined;
@@ -37,38 +45,104 @@ test.describe("Org Settings", () => {
     expect(res.ok(), `restore org settings: ${res.status()} ${await res.text()}`).toBe(true);
   });
 
-  test("the email domain page turns domain sign-up on and off", async ({ page }) => {
-    const headers = await authHeaders(page);
-    const before = await page.request.get(`${API}/api/org/settings`, { headers });
-    expect(before.ok(), `read org settings: ${before.status()}`).toBe(true);
-    const { open_registration: initial, domain } = (await before.json()) as { open_registration: boolean; domain: string | null };
-    expect(domain, "the seed org has an email domain").toBeTruthy();
-    // The flag is tenant-wide: the afterEach puts the original value back even when a step below fails.
-    restoreSettings = { data: { open_registration: initial }, headers };
+  // Both tests change the same tenant-wide switch, so they run one after the other.
+  test.describe("Portal sign-up", () => {
+    test.describe.configure({ mode: "serial" });
 
-    await page.goto("/org/people/customers");
-    await page.getByTestId("customer-defaults-change").click();
-    await expect(page).toHaveURL(/\/org\/people\/customers\/domain$/);
-    await expect(page.getByRole("dialog").getByRole("heading", { name: `Everyone at @${domain}` })).toBeVisible();
-    const toggle = page.getByRole("switch", { name: `Anyone at @${domain} can join as a customer` });
-    await expect(toggle).toHaveAttribute("aria-checked", String(initial));
+    test("the email domain page turns domain sign-up on and off", async ({ page }) => {
+      const headers = await authHeaders(page);
+      const before = await page.request.get(`${API}/api/org/settings`, { headers });
+      expect(before.ok(), `read org settings: ${before.status()}`).toBe(true);
+      const { open_registration: initial, domain } = (await before.json()) as { open_registration: boolean; domain: string | null };
+      expect(domain, "the seed org has an email domain").toBeTruthy();
+      // The flag is tenant-wide: the afterEach puts the original value back even when a step below fails.
+      restoreSettings = { data: { open_registration: initial }, headers };
 
-    const save = page.getByTestId("customer-domain-save");
-    const settingsSaved = () =>
-      page.waitForResponse(r => r.url().endsWith("/api/org/settings") && r.request().method() === "PUT");
-    const saveFlipped = async (to: boolean) => {
-      await toggle.click();
-      await expect(toggle).toHaveAttribute("aria-checked", String(to));
-      // The switch is a draft: the footer Save sends it, then the window closes on the Customers list.
-      const [res] = await Promise.all([settingsSaved(), save.click()]);
-      expect(res.ok(), `save domain sign-up: ${res.status()}`).toBe(true);
-      expect(res.request().postDataJSON(), "only the changed field is sent").toEqual({ open_registration: to });
-      expect((await res.json()).open_registration, "the PUT stores the new value").toBe(to);
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-      await expect(page).toHaveURL(/\/org\/people\/customers$/);
-    };
-    await expect(save).toBeDisabled();
-    await saveFlipped(!initial);
+      await page.goto("/org/people/customers");
+      await page.getByTestId("customer-defaults-change").click();
+      await expect(page).toHaveURL(/\/org\/people\/customers\/domain$/);
+      await expect(page.getByRole("dialog").getByRole("heading", { name: `Everyone at @${domain}` })).toBeVisible();
+      const toggle = page.getByRole("switch", { name: `Anyone at @${domain} can sign up on the Portal` });
+      await expect(toggle).toHaveAttribute("aria-checked", String(initial));
+
+      const save = page.getByTestId("customer-domain-save");
+      const settingsSaved = () =>
+        page.waitForResponse(r => r.url().endsWith("/api/org/settings") && r.request().method() === "PUT");
+      const saveFlipped = async (to: boolean) => {
+        await toggle.click();
+        await expect(toggle).toHaveAttribute("aria-checked", String(to));
+        // The switch is a draft: the footer Save sends it, then the window closes on the Customers list.
+        const [res] = await Promise.all([settingsSaved(), save.click()]);
+        expect(res.ok(), `save domain sign-up: ${res.status()}`).toBe(true);
+        expect(res.request().postDataJSON(), "only the changed field is sent").toEqual({ open_registration: to });
+        expect((await res.json()).open_registration, "the PUT stores the new value").toBe(to);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(page).toHaveURL(/\/org\/people\/customers$/);
+      };
+      await expect(save).toBeDisabled();
+      await saveFlipped(!initial);
+    });
+
+    test("the Portal's sign-in page lets a new person in, or sends the admins a request while it is off", async ({ page, browser }) => {
+      // Two people, and full page loads after each sign-in.
+      test.slow();
+      const headers = await authHeaders(page);
+      const before = await page.request.get(`${API}/api/org/settings`, { headers });
+      const { open_registration: initial, domain } = (await before.json()) as { open_registration: boolean; domain: string };
+      restoreSettings = { data: { open_registration: initial }, headers };
+      const openPortal = async (on: boolean) => {
+        const res = await page.request.put(`${API}/api/org/settings`, { headers, data: { open_registration: on } });
+        expect(res.ok(), `turn Portal sign-up ${on ? "on" : "off"}: ${res.status()}`).toBe(true);
+      };
+      const email = `portal-${Date.now()}@${domain}`;
+
+      await openPortal(false);
+      const visitor = await (await freshContext(browser)).newPage();
+      await visitor.goto("/portal/sign-in");
+      await expect(visitor.getByRole("heading", { name: "Sign in to the Portal" })).toBeVisible();
+      await visitor.getByPlaceholder("you@newco.io").fill(email);
+      await visitor.getByRole("button", { name: "Log in as" }).click();
+      await expect(visitor.getByRole("heading", { name: "The Portal is off for your organization" })).toBeVisible();
+      const me = await visitor.request.get(`${API}/api/auth/me`);
+      expect(me.ok(), `the visitor's identity: ${me.status()}`).toBe(true);
+      const userId = (await me.json()).data.id;
+      expect(userId, "the visitor's id").toBeGreaterThan(0);
+      createdMember = { userId, ownerHeaders: headers };
+      asker = { email, headers };
+      const asked = visitor.waitForResponse((r) => r.url().endsWith("/api/auth/portal/request"));
+      await visitor.getByRole("button", { name: "Request access" }).click();
+      expect((await asked).status()).toBe(204);
+      await expect(visitor.getByTestId("join-request-sent")).toBeVisible();
+
+      // The owner finds the request, and its Invite opens Invite customer.
+      await page.goto(`/org/people/team?status=requests&q=${encodeURIComponent(email)}`);
+      const row = page.locator('[data-testid^="join-request-row-"]').filter({ hasText: email });
+      await expect(row).toContainText("Portal");
+      await row.locator('[data-testid^="join-request-invite-"]').click();
+      await expect(page.getByTestId("customer-invite-email")).toHaveValue(email);
+      await page.keyboard.press("Escape");
+
+      // The app's own sign-in makes nobody a customer, even while the Portal is on.
+      await openPortal(true);
+      await visitor.goto("/");
+      await expect(visitor).toHaveURL(/\/create-org$/);
+
+      const joined = visitor.waitForResponse((r) => r.url().endsWith("/api/auth/portal/join"));
+      await visitor.goto("/portal/sign-in");
+      expect((await joined).ok(), "the join lets the visitor in").toBe(true);
+      await expect(visitor).toHaveURL(/\/portal$/);
+      await expect(visitor.getByTestId("portal-shell")).toBeVisible();
+
+      // The customer role alone leads back to the Portal's page, also in a
+      // browser that never opened it.
+      await visitor.evaluate(() => localStorage.removeItem("openloc.portal-sign-in"));
+      await visitor.reload();
+      await expect(visitor.getByTestId("portal-shell")).toBeVisible();
+      await visitor.getByRole("button", { name: /account/i }).click();
+      await visitor.getByRole("menuitem", { name: "Sign out" }).click();
+      await expect(visitor).toHaveURL(/\/portal\/sign-in\?signedout=1$/);
+      await expect(visitor.getByRole("heading", { name: "Sign in to the Portal" })).toBeVisible();
+    });
   });
 
   // Owners and admins invite team members, vendors and customers from the

@@ -1,4 +1,4 @@
-.PHONY: dev dev-down dev-restart dev-logs seed-spellcheck seed-task-matrix seed-task-statuses seed-task-parts seed-filtered-view seed-ai-steps seed-analysis seed-multi-file seed-all seed-docs docs-screenshots journeys-parallel ports-free \
+.PHONY: e2e-portal-host dev dev-down dev-restart dev-logs seed-spellcheck seed-task-matrix seed-task-statuses seed-task-parts seed-filtered-view seed-ai-steps seed-analysis seed-multi-file seed-all seed-docs docs-screenshots journeys-parallel ports-free \
        run watch test test-short test-integration ci-go ci-types check-sqlc ci-web ci-web-build ci-images ci-lint ci-wordseg ci-e2e ci-journeys check-go-short check-tsc check-licenses scan-secrets scan-vulns lint fmt vet \
        migrate-up migrate-down migrate-status migrate-create integrations-dev \
        sqlc types frontend build clean check e2e reset reset-storage seed \
@@ -83,6 +83,9 @@ TRACKER_URL  ?= http://localhost:$(TRACKER_PORT)
 # /platform/issues, as on a server the tracker names; the E2E fake tracker
 # gives it to the emails a spec names.
 TRACKER_TEAM_VIEW ?= true
+# The Portal's own host: `make fresh PORTAL_HOST=portal.localhost` serves it at
+# http://portal.localhost:$(FRONTEND_PORT). Empty = the Portal is on BASE_URL.
+PORTAL_HOST ?=
 
 comma            := ,
 DEV_SERVICE_ARGS  = $(subst $(comma), ,$(DEV_SERVICES))
@@ -106,8 +109,11 @@ AIR    ?= $(shell command -v air   2>/dev/null || echo $(GO_BIN)/air)
 export INSTANCE COMPOSE_PROJECT_NAME
 export FRONTEND_PORT BACKEND_PORT POSTGRES_PORT REDIS_PORT S3_PORT S3_UI_PORT PARSER_PORT LANGUAGETOOL_PORT ELASTICSEARCH_PORT
 export DATABASE_URL PORT REDIS_ADDR S3_ENDPOINT PARSER_SIDECAR_URL SPELLCHECK_LT_URL ELASTICSEARCH_URL ELASTICSEARCH_PASSWORD ELASTICSEARCH_INDEX BASE_URL APP_URL API_BASE METRICS_ADDR
-export PLATFORM_ADMIN_EMAILS APP_STORE_URL TRACKER_URL TRACKER_TEAM_VIEW
+export PORTAL_HOST PLATFORM_ADMIN_EMAILS APP_STORE_URL TRACKER_URL TRACKER_TEAM_VIEW
 export EXTENSION_PREINSTALLED_DIR EXTENSION_TRUSTED_KEYS
+# The client id the browser test signs in with (e2e/tests/connector-sign-in.spec.ts).
+INTEGRATION_SIGN_IN_CLIENTS ?= mocksignin=e2e-client
+export INTEGRATION_SIGN_IN_CLIENTS
 
 # Local Go builds use -trimpath, as local scripts/test-all.sh runs do: Go's
 # build cache then keys a package by its import path, not its folder, so all
@@ -435,6 +441,12 @@ check: ## Run all pre-flight checks (build, test, typecheck, sqlc)
 
 e2e: ## Run Playwright E2E tests (requires running backend + frontend); GATE_E2E_TESTS narrows to file:line locations or spec files
 	cd e2e && npx playwright test $$GATE_E2E_TESTS
+
+# A second server and frontend on the block's +16 and +17 ports. Outside CI the
+# frontend is the Vite dev server, so no build is needed.
+e2e-portal-host: ## Run the two-host spec against the running stack's data (scripts/e2e-portal-host.sh)
+	go build -o $(BIN) ./cmd/server
+	E2E_FRONTEND=$${E2E_FRONTEND:-$(if $(CI),build,dev)} scripts/e2e-portal-host.sh $$(( $(FRONTEND_PORT) + 16 ))
 
 e2e-headed: ## Run E2E tests with visible browser
 	cd e2e && npx playwright test --headed

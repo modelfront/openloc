@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   isPipelineRunning,
+  isAIStepQueued,
   isAIStepRunning,
   pipelineBadge,
   jobInFirstStep,
@@ -104,6 +105,14 @@ describe('isAIStepRunning (editor lock)', () => {
   it('false when idle / no step label', () => {
     expect(isAIStepRunning({ pipeline_status: 'created', current_step: undefined })).toBe(false)
     expect(isAIStepRunning({ pipeline_status: 'completed', current_step: 'completed' })).toBe(false)
+  })
+})
+
+describe('isAIStepQueued', () => {
+  it('true only while the AI step waits in the queue', () => {
+    expect(isAIStepQueued({ pipeline_status: 'queued', current_step: 'Queued for AI step' })).toBe(true)
+    expect(isAIStepQueued({ pipeline_status: 'in_progress', current_step: 'Running AI step' })).toBe(false)
+    expect(isAIStepQueued({ pipeline_status: 'queued', current_step: 'Queued for pre-translation' })).toBe(false)
   })
 })
 

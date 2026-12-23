@@ -33,7 +33,7 @@ func robotsTxt(baseURL string, open []string) http.HandlerFunc {
 		for _, h := range open {
 			if onHost(r, h) {
 				body = allowAll
-				if origin := HostOrigin(baseURL, h); origin != "" {
+				if origin := httputil.HostOrigin(baseURL, h); origin != "" {
 					body += "\nSitemap: " + origin + "/sitemap.xml\n"
 				}
 				break
@@ -46,7 +46,7 @@ func robotsTxt(baseURL string, open []string) http.HandlerFunc {
 // sitemapXML lists a documentation host's public pages; 404 on any other host.
 func sitemapXML(pages *docseo.Sites) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		site := pages.ForHost(RequestHost(r))
+		site := pages.ForHost(httputil.RequestHost(r))
 		if site == nil {
 			http.NotFound(w, r)
 			return

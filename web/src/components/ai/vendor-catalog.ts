@@ -60,7 +60,7 @@ export const TRIAL_CREDIT_PROVIDER = 'trial-ai-credit'
 // engine lists name such an engine's provider from here.
 const UNCATALOGED_NAMES: Record<string, string> = {
   libretranslate: 'LibreTranslate',
-  [TRIAL_CREDIT_PROVIDER]: 'Trial AI credit',
+  [TRIAL_CREDIT_PROVIDER]: 'Claude · trial AI credit',
 }
 
 // Render order only — the groups are NOT labelled in the UI. The separation is
