@@ -303,6 +303,24 @@ func TestIntegrationCMSSyncFailsOnRateLimitBeforeAnyRead(t *testing.T) {
 	}
 }
 
+// A listing over the limit fails the sync with a hint that fits every
+// connector: not all of them have source paths to narrow.
+func TestIntegrationCMSSyncRefusesTooManyItems(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	f := newFixture(t, pool, q, "too-many")
+	c := f.create(t, "Articles")
+	for i := range 20001 {
+		f.cms.set(fmt.Sprint(i), jsonItem("a.json", "v1", "A"))
+	}
+
+	run := f.syncNow(t, c.ID)
+	want := "More than 20000 items match. Change the settings to take in fewer."
+	if run.Status != "failed" || run.ProjectID != nil || run.Error != want {
+		t.Fatalf("status %q, project %v, error %q; want failed, no project, %q", run.Status, run.ProjectID, run.Error, want)
+	}
+}
+
 // An item with no text to translate is listed as skipped and makes no
 // project of its own; beside items with text it stays out of their project.
 // It is recorded, so the next sync reads it again only when it changes.

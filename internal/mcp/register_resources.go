@@ -75,8 +75,8 @@ func registerTMTools(s *Server, srv *sdk.Server, tr tier, b Backend) {
 		name:  toolListTMImports,
 		title: "List TM imports",
 		description: "The latest file imports into one translation memory, newest first, with status " +
-			"(pending, processing, completed, failed) and imported/skipped counts. Use it to follow an " +
-			"import started with openloc_import_tmx.",
+			"(pending: waits to start while other imports run; processing, with total_units 0 while it counts the file; completed, failed) and imported/skipped " +
+			"counts. Use it to follow an import started with openloc_import_tmx.",
 		requireManager: true,
 	}, b.ListTMImports)
 

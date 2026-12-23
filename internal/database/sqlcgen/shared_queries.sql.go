@@ -60,7 +60,7 @@ func (q *Queries) GetOrgStoreAccess(ctx context.Context, tenantID int64) (GetOrg
 }
 
 const getSharedOrgAccess = `-- name: GetSharedOrgAccess :one
-SELECT tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, trial_notice, license_notice, delete_warned_at, updated_at, ai_credit_cents, ai_credit_on, ai_credit_on_by, ai_credit_on_at, ai_credit_spent_micros, ai_credit_translation, ai_credit_translation_cents, ai_credit_translation_on, ai_credit_translation_spent_micros FROM shared_org_access WHERE tenant_id = $1
+SELECT tenant_id, plan, limits, state, reason, since, license_ends_at, access_ends_at, delete_at, trial_notice, license_notice, delete_warned_at, updated_at, ai_credit_cents, ai_credit_on, ai_credit_on_by, ai_credit_on_at, ai_credit_spent_micros, ai_credit_translation, ai_credit_translation_cents, ai_credit_translation_on, ai_credit_translation_spent_micros, ai_credit_assistant_on_at FROM shared_org_access WHERE tenant_id = $1
 `
 
 // The Store's newest answer for the organization, on a server we host and
@@ -91,6 +91,7 @@ func (q *Queries) GetSharedOrgAccess(ctx context.Context, tenantID int64) (Share
 		&i.AiCreditTranslationCents,
 		&i.AiCreditTranslationOn,
 		&i.AiCreditTranslationSpentMicros,
+		&i.AiCreditAssistantOnAt,
 	)
 	return i, err
 }
@@ -148,7 +149,7 @@ func (q *Queries) ListReportOrganizationIDs(ctx context.Context) ([]int64, error
 }
 
 const listSharedOrgsToNotify = `-- name: ListSharedOrgsToNotify :many
-SELECT a.tenant_id, a.plan, a.limits, a.state, a.reason, a.since, a.license_ends_at, a.access_ends_at, a.delete_at, a.trial_notice, a.license_notice, a.delete_warned_at, a.updated_at, a.ai_credit_cents, a.ai_credit_on, a.ai_credit_on_by, a.ai_credit_on_at, a.ai_credit_spent_micros, a.ai_credit_translation, a.ai_credit_translation_cents, a.ai_credit_translation_on, a.ai_credit_translation_spent_micros, tn.name, (a.updated_at > now() - interval '12 hours')::bool AS fresh
+SELECT a.tenant_id, a.plan, a.limits, a.state, a.reason, a.since, a.license_ends_at, a.access_ends_at, a.delete_at, a.trial_notice, a.license_notice, a.delete_warned_at, a.updated_at, a.ai_credit_cents, a.ai_credit_on, a.ai_credit_on_by, a.ai_credit_on_at, a.ai_credit_spent_micros, a.ai_credit_translation, a.ai_credit_translation_cents, a.ai_credit_translation_on, a.ai_credit_translation_spent_micros, a.ai_credit_assistant_on_at, tn.name, (a.updated_at > now() - interval '12 hours')::bool AS fresh
 FROM shared_org_access a
 JOIN tenants tn ON tn.id = a.tenant_id AND tn.status = 'approved'
 WHERE (a.state IN ('trial', 'expired') AND a.license_ends_at IS NULL AND a.access_ends_at IS NOT NULL AND a.trial_notice <> 'ended')
@@ -179,6 +180,7 @@ type ListSharedOrgsToNotifyRow struct {
 	AiCreditTranslationCents       *int64             `json:"ai_credit_translation_cents"`
 	AiCreditTranslationOn          bool               `json:"ai_credit_translation_on"`
 	AiCreditTranslationSpentMicros int64              `json:"ai_credit_translation_spent_micros"`
+	AiCreditAssistantOnAt          pgtype.Timestamptz `json:"ai_credit_assistant_on_at"`
 	Name                           string             `json:"name"`
 	Fresh                          bool               `json:"fresh"`
 }
@@ -219,6 +221,7 @@ func (q *Queries) ListSharedOrgsToNotify(ctx context.Context) ([]ListSharedOrgsT
 			&i.AiCreditTranslationCents,
 			&i.AiCreditTranslationOn,
 			&i.AiCreditTranslationSpentMicros,
+			&i.AiCreditAssistantOnAt,
 			&i.Name,
 			&i.Fresh,
 		); err != nil {

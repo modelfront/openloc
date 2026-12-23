@@ -11,6 +11,16 @@ file storage (SeaweedFS) and the DOCX/PDF parser.
 - Docker with Compose v2 (`docker compose version`).
 - For `make selfhost`: `git`, `make` and `openssl`.
 - Port 8080 free, or another port set as `APP_PORT`.
+- A way for your browser to reach the server. OpenLoc serves plain http on
+  that port and has no https of its own:
+  - if the browser is on the machine OpenLoc runs on, open
+    http://localhost:8080;
+  - for a quick look from another machine, such as your laptop, run
+    `ssh -L 8080:localhost:8080 <user>@<server>` on the laptop and open
+    http://localhost:8080 in its browser;
+  - for real use, give OpenLoc an https address: put a reverse proxy with a
+    certificate in front (Caddy, nginx, Traefik, a load balancer) and set
+    `BASE_URL` to that address (see [Configure](#2-configure)).
 - A way to send email: an SMTP server (your mail provider, a sending service
   or your own mail server) or a Google Workspace mailbox. An email account
   alone is not enough: the server needs the sending settings in `.env` (see
@@ -102,9 +112,19 @@ openssl rand -hex 32
 characters, the app refuses to start, and `docker compose ps` shows it as
 `restarting`.
 
-Set `BASE_URL` to the address your users open, for example
-`https://tms.example.com`. Keep `AI_SECRETS_KEY` safe: if it changes, the
-provider keys stored in the app can no longer be read.
+Set `BASE_URL` to the exact address your users open in the browser, for
+example `https://tms.example.com`. The default, `http://localhost:8080`, works
+only when the browser is on the machine OpenLoc runs on. Keep `AI_SECRETS_KEY`
+safe: if it changes, the provider keys stored in the app can no longer be
+read.
+
+The links in emails (invitations, password resets) start with `BASE_URL`, and
+so does the redirect address of Google and Microsoft sign-in. With
+[a separate address for the Portal](#a-separate-address-for-the-portal),
+customers' links and the Portal's own sign-in use that address instead. To
+change `BASE_URL` later, edit `.env` and run `docker compose up -d` (a
+`docker compose restart` does not read `.env` again). If you use Google or
+Microsoft sign-in, register the new redirect address with them too.
 
 If a reverse proxy (Caddy, nginx, Traefik, a load balancer) sits in front of
 the app, set `TRUSTED_PROXY_HOPS` to the number of proxies, usually `1`, and
@@ -217,6 +237,18 @@ without it. To add integrations from the Store, connect this server once:
 4. You come back to OpenLoc, connected. Add integrations on
    **Integrations**.
 
+After step 3, the Store sends your browser back to the address in
+`BASE_URL`, so open OpenLoc at that address before you click **Connect**.
+Only your browser must reach that address: the Store never calls your server,
+so no port needs to be open to the internet. `BASE_URL` must start with
+`https://`; the Store accepts plain `http://` only for `localhost`. To connect
+a server on another machine that has no https yet, use the SSH tunnel from
+[What you need](#what-you-need).
+
+A vendor's trial stays with the address the server first connects from, so
+connect from the address you will keep. A trial started through the tunnel
+stays with `localhost`.
+
 Once a day the server sends the Store a report: the company and admin
 email, the name and usage numbers of each organization on the server, the
 OpenLoc version and the added integrations. By default it also carries,
@@ -244,6 +276,41 @@ same server address, to keep your plan.
 - **Spell check:** add `--profile spellcheck` to `up`.
 
 Use the same profile on every later `up`.
+
+## A separate address for the Portal
+
+Your customers (members with the Customer role) can sign in at an address of
+their own, for example `portal.example.com`, where they see only the
+translation Portal. Without it they use the same address as your team.
+
+1. Point the name at the same server, next to the name in `BASE_URL`: a DNS
+   record, and the same reverse proxy target and TLS certificate setup. The
+   proxy must pass the `Host` header on. Caddy and Traefik do by default; nginx
+   needs `proxy_set_header Host $host;`.
+2. In `.env`, set the host name alone, without `https://` or a port. The
+   address uses the scheme and port of `BASE_URL`:
+
+   ```bash
+   PORTAL_HOST=portal.example.com
+   ```
+
+3. For Google or Microsoft sign-in, register the Portal's redirect address with
+   the provider too: `https://portal.example.com/api/auth/google/callback` (or
+   `/microsoft/callback`).
+4. Run `docker compose up -d`.
+
+Then tell your customers the new address:
+
+- A customer who signs in at `BASE_URL` no longer sees your organization there.
+  Invitations and notifications for customers link to the Portal's address.
+- An invitation sent to a customer before the change links to `BASE_URL` and
+  does not let them in. Resend the pending ones in **Organization** → **People**,
+  in the Customers list: the new email links to the Portal's address.
+- Each address has its own sign-in. Someone who uses both signs in twice.
+- `/api/v1` and the MCP server stay on `BASE_URL`, for customers' access keys too.
+
+To go back to one address, set `PORTAL_HOST=` and run `docker compose up -d`.
+Customers sign in again, at `BASE_URL`.
 
 ## Send email
 

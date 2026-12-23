@@ -14,7 +14,8 @@ import (
 	"openloc/internal/tmx"
 )
 
-// importSource is the file a TM import reads its entries from.
+// importSource is the spooled file a TM import reads its entries from. It
+// holds no entries until count, which runs once the import has its slot.
 type importSource interface {
 	// count is the units in the file.
 	count(ctx context.Context) (units int, err error)
@@ -23,8 +24,6 @@ type importSource interface {
 	// units hands the other units to emit, in file order and in batches of
 	// up to size; attrs name the import in its log events.
 	units(ctx context.Context, size int, emit func([]importUnit) error, attrs []slog.Attr) error
-	// release frees what the source holds once the import ends.
-	release(ctx context.Context, s *Service)
 }
 
 // errSourceUnreadable is a source whose file could not be opened.
@@ -59,16 +58,14 @@ func (t tmxFile) units(_ context.Context, size int, emit func([]importUnit) erro
 	})
 }
 
-// touchSpool marks a spooled upload as in use, so the spool sweep leaves a
-// running import's file alone.
+// touchSpool marks a spooled upload as in use, so the spool sweep leaves
+// the file of a waiting or running import alone.
 func touchSpool(path string, attrs []slog.Attr) {
 	now := time.Now()
 	if err := os.Chtimes(path, now, now); err != nil {
 		logging.Warn(context.Background(), err, "TMX spool file not touched", "tm-import-spool-touch-failed", attrs...)
 	}
 }
-
-func (t tmxFile) release(ctx context.Context, s *Service) { s.removeSpool(ctx, t.path) }
 
 // isXLIFFUpload reports whether the spooled upload is XLIFF: by its root
 // element, or by its file name when it has no readable root, so a broken

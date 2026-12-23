@@ -12,6 +12,7 @@ import (
 
 	"openloc/internal/dashboarddefaults"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/errtrack"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/mtdefaults"
@@ -165,8 +166,7 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A domain can back exactly one org. If one already exists (any status), the
-	// caller must be invited / wait — never a duplicate. (An approved+open org
-	// would already have auto-joined them, so they wouldn't reach here.)
+	// caller must be invited / wait — never a duplicate.
 	block, err := h.signupBlock(r.Context(), domain)
 	if err != nil {
 		logging.Error(r.Context(), err, "signup domain check failed", "auth-signup-domain-check-failed")
@@ -184,6 +184,23 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 			msg = fmt.Sprintf("The organization for %s is not active. Contact our team.", domain)
 		}
 		httputil.ErrorCode(w, http.StatusConflict, "domain_taken", msg)
+		return
+	}
+
+	// The domain's organization is in another region: a second one here would
+	// get no trial. When nobody can say, the sign-up goes on.
+	other, err := h.otherRegion(r.Context(), user.Email)
+	if err != nil {
+		const message, event = "Other region check failed, the sign-up goes on", "auth-other-region-check-failed"
+		logging.Warn(r.Context(), err, message, event)
+		errtrack.Capture(r.Context(), err, errtrack.CaptureOptions{
+			Class: errtrack.ClassDependencyDegraded, Message: message, Subsystem: "auth", Event: event,
+		})
+	}
+	if other != nil {
+		region := strings.ToUpper(other.Region)
+		httputil.ErrorCode(w, http.StatusConflict, "other_region",
+			fmt.Sprintf("Your organization is on %s hosting. Switch to %s to join it.", region, region))
 		return
 	}
 
@@ -331,17 +348,32 @@ func (h *Handler) HandleCreateOrg(w http.ResponseWriter, r *http.Request) {
 	logging.Info(r.Context(), "org signup created "+statusPending, "auth-org-signup-"+statusPending, logging.TenantID(tenant.ID), logging.UserID(userID), logging.Label("domain", domain))
 }
 
-// joinRequestedAt is when the person asked to join the organization of their
-// email domain, nil when they never did. A failed read is logged and reports
-// nothing: the page then offers the request again, which is harmless.
-func (h *Handler) joinRequestedAt(ctx context.Context, user db.User) *time.Time {
+// What a join request asks for: a place in the team, or the translation
+// portal.
+const (
+	JoinKindTeam   = "team"
+	JoinKindPortal = "portal"
+)
+
+// joinRequestedAt is when the person asked to join the team and the portal of
+// the organization of their email domain, nil for what they never asked for. A
+// failed read is logged and reports nothing: the page then offers the request
+// again, which is harmless.
+func (h *Handler) joinRequestedAt(ctx context.Context, user db.User) (team, portal *time.Time) {
 	domain := EmailDomain(user.Email)
-	at, err := h.queries.GetJoinRequestForUser(ctx, db.GetJoinRequestForUserParams{UserID: user.ID, Domain: &domain})
+	req, err := h.queries.GetJoinRequestForUser(ctx, db.GetJoinRequestForUserParams{UserID: user.ID, Domain: &domain})
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			logging.Error(ctx, err, "join request check failed", "auth-join-request-check-failed")
 		}
-		return nil
+		return nil, nil
 	}
-	return &at.Time
+	var other *time.Time
+	if req.OtherKindRequestedAt.Valid {
+		other = &req.OtherKindRequestedAt.Time
+	}
+	if req.Kind == JoinKindPortal {
+		return other, &req.RequestedAt.Time
+	}
+	return &req.RequestedAt.Time, other
 }

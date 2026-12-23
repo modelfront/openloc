@@ -3,7 +3,7 @@ title: "Organization"
 summary: "Invite and manage your team, vendors and customers: roles, language pairs, statuses and access."
 order: 105
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-23
 sources:
   - web/src/pages/org/**
   - web/src/pages/AcceptInvite.tsx
@@ -14,6 +14,8 @@ sources:
   - internal/api/vendor_admin_notice.go
   - internal/joinrequest/**
   - web/src/components/auth/JoinOrgCard.tsx
+  - web/src/components/auth/AskAdmins.tsx
+  - internal/auth/portal_join.go
   - internal/vendoridle/**
   - internal/auth/member_enable.go
   - internal/auth/member_disable.go
@@ -81,11 +83,17 @@ The list shows each vendor with its admins, its **Status**, the languages its pe
 
 ### Join requests
 
-Someone with an address on your organization's email domain who has no organization yet sees "There is already a {domain} organization on OpenLoc." with **Request to join**, then **Request sent**; they get an email when an admin approves the request. Owners and admins see these in the **Team** list: the count of open requests shows next to the number of members and opens them, and the **Show** filter offers **Join requests**, with the count in a chip. Each row shows the name and address and the day they asked, newest first; the search box narrows them. **Invite** opens the **Add member** window with the address filled in and no role picked, and the request leaves the list once the person has joined. **Dismiss** removes it without telling them. After a day, the person can click **Request to join** again: the request comes back and owners and admins are notified again. A vendor organization has no join requests. When **Anyone at @domain can join as a customer** is on, people of the domain join as customers and never see this page.
+Someone with an address on your organization's email domain who has no organization yet and signs in to the app sees "There is already a {domain} organization on OpenLoc." with **Request to join**, then **Request sent**. While [Portal sign-up](#customers-and-the-email-domain) is off, someone new who signs in on the [Portal's sign-in page](/docs/guides/translation-portal#sign-in-to-the-portal) can click **Request access** there instead. Either way, they get an email when an admin approves the request.
+
+Owners and admins see both kinds in the **Team** list: the count of open requests shows next to the number of members and opens them, and the **Show** filter offers **Join requests**, with the count in a chip. Each row shows the name and address and the day they asked, newest first; the search box narrows them. A request for the Portal has a **Portal** chip. **Invite** fills in the address and opens **Invite customer** for a Portal request, or **Add member**, with no role picked, for any other. The request leaves the list once the person has joined. **Dismiss** removes it without telling them.
+
+After a day, the person can ask again: the request comes back and owners and admins are notified again. The day is counted separately for the team and the Portal, and a person who asked for both has one row, for the latest. A vendor organization has no join requests.
 
 ## Resend an invitation
 
 The invitation link is sent only by email. If the email does not arrive, choose **Pending invites** in the **Show** filter of the list the person was invited from, and click the send icon (**Resend invite**) on the invitation's row. A new link is emailed, valid for seven days, and the link in any earlier email stops working. While one invitation is being sent, the other send icons are unavailable; hovering one says **Wait until the other invite is sent.**
+
+An invitation needs the server to send email. On a server with no email set up, sending or resending an invitation is refused with "This server can't send email yet, so nobody can be invited", and nothing is saved; whoever runs the server sets email up. Moving a customer to the team needs no email. When email is set up but the send fails, the invitation is saved and the message says "Invite saved, but the email to (address) was not sent. Check the server's email settings, then resend." Resend it once the settings are fixed.
 
 If you send a lot of invitation emails in a short time, new invitations and resends together, the app asks you to wait a minute before you send more.
 
@@ -107,13 +115,13 @@ An in-house linguist is then listed in the **Team** list with the **Linguist** r
 
 ## Customers and the email domain
 
-The **Customer** role is for people who use the [translation portal](/docs/guides/translation-portal) and nothing else. Owners and admins find them in the **Customers** list on the **People** tab. When the organization has an email domain, a **Customer defaults** card above the list shows **Human translation in the portal** for every customer set to Default, and whether anyone at the domain can join and how many did; **Change defaults** opens the domain's window. The list itself holds only people: each customer with their **Human translation** and how they joined (**Invitation** or **Email domain**) and when. Search by name or email; the **Show** filter swaps the customers for **Pending invites** or **Accepted invites**.
+The **Customer** role is for people who use the [translation portal](/docs/guides/translation-portal) and nothing else. Owners and admins find them in the **Customers** list on the **People** tab. When the organization has an email domain, a **Customer defaults** card above the list shows **Human translation in the portal** for every customer set to Default, and, under **Portal sign-up for @domain**, whether it is **On** and how many joined through the domain; **Change defaults** opens the domain's window. The list itself holds only people: each customer with their **Human translation** and how they joined (**Invitation** or **Email domain**) and when. Search by name or email; the **Show** filter swaps the customers for **Pending invites** or **Accepted invites**.
 
 - **Invite customer** emails a link, like any invitation.
 - **Human translation** says **Yes** (a person) or **No** (sparkles); a customer set to **Default** is marked **Default**. AI translation is always available; human translation is the extra right. Which workflows are which is under [Portal setups](/docs/guides/translation-portal#portal-setups).
 - A customer's window shows how they joined, **Portal rights**, **Team** and **Access** (disable and enable work as for a team member). **AI translation** is always available. For **Human translation**, pick **Default** (the **Default portal rights** setting, shown under it), **Yes** or **No**; without an email domain, only **Yes** or **No**. **Save**, at the bottom of the window, stores it and goes back to the list.
 - **Move to team**, on the **Team** card, makes the customer a team member as **Admin**, **Project manager** or **Linguist**, after you confirm. They leave the Customers list, their window opens under **Team**, their own human translation setting is cleared, and their past portal projects stay theirs. To make them an owner, change their role on the Team window afterwards.
-- The domain's window (**Change defaults** on the **Customer defaults** card) has the **Email domain** switch, **Anyone at @domain can join as a customer**; **Default portal rights**, where **Human translation** (**Yes** or **No**) applies to every customer set to **Default**, whatever their address; and the customers who joined through it. **Save** at the bottom of the window keeps both. Everyone who signs in with an address on the domain joins as a customer the first time; someone with an invitation joins with its role instead. When the card says **Off** for joining through the domain, nobody new joins that way; customers who already joined keep their access.
+- The domain's window (**Change defaults** on the **Customer defaults** card) has the **Portal sign-up** switch, **Anyone at @domain can sign up on the Portal**; **Default portal rights**, where **Human translation** (**Yes** or **No**) applies to every customer set to **Default**, whatever their address; and the customers who joined through the domain. **Save** at the bottom of the window keeps both settings. With the switch on, a new person of the domain joins as a customer when they sign in on the [Portal's sign-in page](/docs/guides/translation-portal#sign-in-to-the-portal), not on the app's; someone with an invitation joins with its role instead. With it off, new people can only [request access](#join-requests); customers who already joined keep their access.
 
 ## Require how people sign in (owner or admin)
 

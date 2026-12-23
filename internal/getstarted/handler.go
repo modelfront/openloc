@@ -112,12 +112,16 @@ type Response struct {
 	// offered, and the budget of the assistant, or of AI translation, is on.
 	TrialAICreditAssistantOn   bool `json:"trial_ai_credit_assistant_on,omitempty"`
 	TrialAICreditTranslationOn bool `json:"trial_ai_credit_translation_on,omitempty"`
+	// TrialAICreditTranslationEnded: AI translation's budget is on and no longer
+	// offered, as when the trial ended.
+	TrialAICreditTranslationEnded bool `json:"trial_ai_credit_translation_ended,omitempty"`
 	// TrialAICreditAssistantSpentCents and TrialAICreditTranslationSpentCents:
 	// what each budget spent, rounded up.
 	TrialAICreditAssistantSpentCents   int64 `json:"trial_ai_credit_assistant_spent_cents,omitempty"`
 	TrialAICreditTranslationSpentCents int64 `json:"trial_ai_credit_translation_spent_cents,omitempty"`
-	// TrialAICreditTranslationUsedUp: translation's budget is on and its limit
-	// is spent, so the credit translates nothing.
+	// TrialAICreditAssistantUsedUp and TrialAICreditTranslationUsedUp: the
+	// budget is on and its limit is spent, so the credit runs nothing.
+	TrialAICreditAssistantUsedUp   bool `json:"trial_ai_credit_assistant_used_up,omitempty"`
 	TrialAICreditTranslationUsedUp bool `json:"trial_ai_credit_translation_used_up,omitempty"`
 	// TrialAICreditArea is where the credit's model runs: "eu", "us" or empty.
 	TrialAICreditArea string `json:"trial_ai_credit_area,omitempty"`
@@ -177,8 +181,8 @@ type skipRequest struct {
 }
 
 // HandleSkip is POST /api/get-started/skip, owner/admin: "Skip for now" on
-// the Store, first project and invite steps and on the key for translation in
-// Set up AI, "Nothing to install" on the integrations step.
+// the Store, integrations, first project and invite steps and on the key for
+// translation in Set up AI.
 // The Store step only for whom the card shows it.
 func (h *Handler) HandleSkip(w http.ResponseWriter, r *http.Request) {
 	if !h.mayWrite(w, r) {
@@ -308,12 +312,12 @@ func (h *Handler) status(r *http.Request, as string) (Response, error) {
 		return resp, err
 	}
 	resp.Hidden, resp.MCPConnected, resp.HasProject = f.Hidden, f.McpConnected, f.HasProject
-	resp.TrialAICredit = credit.Offered
+	resp.TrialAICredit, resp.TrialAICreditTranslationEnded = credit.Offered, credit.Translation.Ended()
 	if credit.Offered {
 		resp.TrialAICreditCents, resp.TrialAICreditTranslationCents = offeredLimit(credit.Assistant), offeredLimit(credit.Translation)
 		resp.TrialAICreditAssistantOn, resp.TrialAICreditTranslationOn = credit.Assistant.On, credit.Translation.On
 		resp.TrialAICreditAssistantSpentCents, resp.TrialAICreditTranslationSpentCents = credit.Assistant.SpentCents, credit.Translation.SpentCents
-		resp.TrialAICreditTranslationUsedUp = credit.Translation.UsedUp()
+		resp.TrialAICreditAssistantUsedUp, resp.TrialAICreditTranslationUsedUp = credit.Assistant.UsedUp(), credit.Translation.UsedUp()
 		resp.TrialAICreditArea = credit.Area
 		resp.TrialAICreditPrivacyURL = h.privacyURL(ctx)
 	}
@@ -342,13 +346,24 @@ func (h *Handler) status(r *http.Request, as string) (Response, error) {
 	resp.AssistantReady, resp.AssistantKeyRejected = working || credit.Assistant.Active(), f.AssistantKeyRejected
 
 	mcp := Step{ID: StepMCP, State: doneOrSkipped(f.McpConnected, f.McpSkipped)}
-	project := Step{ID: StepProject, State: doneOrSkipped(f.HasProject, false)}
+	// While the assistant works, a project made by hand does not finish the
+	// step: the guide goes on until the organization saw AI at work.
+	projectDone := f.ProjectDone || (f.HasProject && !resp.AssistantReady)
+	if projectDone && !f.ProjectDone && !resp.ViewOnly {
+		// Kept, so that an assistant that starts to work later does not open the
+		// step again. A view of somebody else's card saves nothing.
+		if err := h.q.MarkGetStartedProjectDone(ctx, claims.TenantID); err != nil {
+			return resp, err
+		}
+	}
+	// An admin's skip ends a project manager's step too once there is a project.
+	project := Step{ID: StepProject, State: doneOrSkipped(projectDone, f.HasProject && f.ProjectSkipped)}
 	if resp.Audience == AudienceManager {
 		resp.Steps = []Step{mcp, project}
 		return resp, nil
 	}
-	// The owners' and admins' skip: a project manager's guide still asks for one.
-	project.State = doneOrSkipped(f.HasProject, f.ProjectSkipped)
+	// The owners' and admins' own skip counts without a project.
+	project.State = doneOrSkipped(projectDone, f.ProjectSkipped)
 	showStore, connected, err := h.storeStep(r)
 	if err != nil {
 		return resp, err

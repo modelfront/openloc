@@ -89,11 +89,6 @@ func tokenURL(c Call) string {
 	return strings.TrimRight(c.BaseURL, "/") + rest
 }
 
-type accessToken struct {
-	value   string
-	expires time.Time
-}
-
 // tokenKey keys the cache like limiterFor keys limiters: the extension and a
 // hash of everything that decides the token, never the secret itself.
 func tokenKey(c Call) string {
@@ -104,9 +99,7 @@ func tokenKey(c Call) string {
 
 // forgetToken drops c's cached access token.
 func (rt *Runtime) forgetToken(c Call) {
-	rt.mu.Lock()
-	delete(rt.tokens, tokenKey(c))
-	rt.mu.Unlock()
+	rt.tokens.Drop(tokenKey(c))
 }
 
 // accessToken returns a cached access token for c, or trades the client id
@@ -114,13 +107,24 @@ func (rt *Runtime) forgetToken(c Call) {
 // server's status, so callers treat it like any vendor refusal; the token
 // server's body is never passed on, since it may echo the secret.
 func (rt *Runtime) accessToken(ctx context.Context, c Call, env *callEnv) (string, error) {
+	tok, _, err := rt.accessTokenCached(ctx, c, env)
+	return tok, err
+}
+
+// accessTokenCached is accessToken, and says whether the token came from the
+// cache rather than from the token server just now.
+func (rt *Runtime) accessTokenCached(ctx context.Context, c Call, env *callEnv) (string, bool, error) {
 	key := tokenKey(c)
-	rt.mu.Lock()
-	t, ok := rt.tokens[key]
-	rt.mu.Unlock()
-	if ok && time.Now().Before(t.expires) {
-		return t.value, nil
+	if tok, ok := rt.tokens.Get(key); ok {
+		return tok, true, nil
 	}
+	tok, err := rt.newAccessToken(ctx, c, env, key)
+	return tok, false, err
+}
+
+// newAccessToken trades the client id and secret for a new access token and
+// caches it under key.
+func (rt *Runtime) newAccessToken(ctx context.Context, c Call, env *callEnv, key string) (string, error) {
 	a := c.Manifest.Auth
 	if c.ClientID == "" {
 		return "", &CallError{hostText: true, Msg: "the client ID is missing"}
@@ -157,32 +161,27 @@ func (rt *Runtime) accessToken(ctx context.Context, c Call, env *callEnv) (strin
 	if err != nil {
 		return "", &CallError{hostText: true, Msg: "the token server answer could not be read", VendorStatus: resp.StatusCode}
 	}
+	onSetAddress := strings.HasPrefix(a.TokenURL, BaseURLHost)
 	if resp.StatusCode != http.StatusOK {
 		msg := fmt.Sprintf("the token server answered %d", resp.StatusCode)
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+		wrong := onSetAddress && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+			resp.StatusCode >= 300 && resp.StatusCode < 400)
+		if !wrong && resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
 			msg = "the client ID or secret was refused"
 		}
-		return "", &CallError{hostText: true, Msg: msg, VendorStatus: resp.StatusCode}
+		return "", &CallError{hostText: true, Msg: msg, VendorStatus: resp.StatusCode, WrongAddress: wrong}
 	}
 	var out struct {
 		AccessToken string      `json:"access_token"`
 		ExpiresIn   json.Number `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil || out.AccessToken == "" {
-		return "", &CallError{hostText: true, Msg: "the token server sent no access token", VendorStatus: resp.StatusCode}
+		return "", &CallError{hostText: true, Msg: "the token server sent no access token", VendorStatus: resp.StatusCode, WrongAddress: onSetAddress}
 	}
 	life := noLifetimeTokenLife
 	if secs, err := out.ExpiresIn.Int64(); err == nil {
 		life = max(time.Duration(secs)*time.Second-tokenEarly, minTokenLife)
 	}
-	now := time.Now()
-	rt.mu.Lock()
-	for k, old := range rt.tokens {
-		if !now.Before(old.expires) {
-			delete(rt.tokens, k)
-		}
-	}
-	rt.tokens[key] = accessToken{value: out.AccessToken, expires: now.Add(life)}
-	rt.mu.Unlock()
+	rt.tokens.Put(key, out.AccessToken, time.Now().Add(life))
 	return out.AccessToken, nil
 }

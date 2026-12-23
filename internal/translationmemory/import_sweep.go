@@ -19,11 +19,12 @@ const TaskImportSweep = "scheduler:tm-import-sweep"
 
 // importStaleAfter is how long an import may go without updating its row
 // before the sweep fails it. An import updates the row after every batch of
-// 500 entries, which takes seconds.
+// 500 entries, which takes seconds, and every importRefreshEvery while it
+// waits to start.
 const importStaleAfter = 30 * time.Minute
 
 // staleImportMessage is what the import list shows for a swept import.
-const staleImportMessage = "The import stopped before it finished, because the server restarted. The entries imported so far stay in the memory."
+const staleImportMessage = "The import stopped before it finished, because the server restarted. Any entries imported before that stay in the memory. Upload the file again to import the rest."
 
 // NewImportSweepTask returns the task the scheduler enqueues. No payload.
 func NewImportSweepTask() *asynq.Task { return asynq.NewTask(TaskImportSweep, nil) }

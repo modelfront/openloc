@@ -1,6 +1,7 @@
 import type { ChipColor } from '@/components/ui/chip'
 import { STATUS_COLORS, STATUS_LABELS } from '@/lib/project-status'
 import { isManagerRole, isCustomerRole } from '@/lib/roles'
+import { translateOnly } from '@/lib/portal-host'
 import { ApiError, type Job, type PortalFileResult, type PortalRequest, type PortalRequestStatus, type PortalSetup, type PortalSetupLanguages } from '@/api'
 import { jobReadiness } from '@/lib/file-readiness'
 
@@ -51,10 +52,11 @@ export function downloadBlocked(status: string): string | undefined {
 
 /**
  * Whether the role opens its own file requests in the CAT editor: a customer
- * or a manager, the roles that use the portal. False while the account loads.
+ * or a manager, the roles that use the portal; on the Portal's own host a
+ * customer alone. False while the account loads.
  */
 export function portalMayEdit(role: string | undefined | null): boolean {
-  return isCustomerRole(role) || isManagerRole(role)
+  return isCustomerRole(role) || (isManagerRole(role) && !translateOnly(role))
 }
 
 /** The CAT editor on one language of a file request. */

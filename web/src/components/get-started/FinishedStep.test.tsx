@@ -96,24 +96,24 @@ describe('a finished step', () => {
     expect(step('mcp')).toHaveTextContent('Connect MCP · Skipped')
   })
 
-  it('marks the own key as added and still leads to the keys, without a trip', async () => {
+  it('ticks the own key and still leads to the keys, without a trip', async () => {
     renderCard([{ id: 'ai', state: 'done', detail: 'openai' }])
     const step = await expand('ai')
     const own = within(step.getByTestId('get-started-own-key'))
-    expect(own.getByText('Added')).toBeInTheDocument()
+    expect(own.getByText('Done')).toBeInTheDocument()
     expect(step.queryByTestId('get-started-ai-needed')).toBeNull()
     await userEvent.click(own.getByRole('button', { name: 'Manage keys' }))
     expect(where()).toHaveTextContent('/integrations?type=assistant')
     expect(currentTrip()).toBeNull()
   })
 
-  it('marks both trial AI credits as on, and the own key not as added', async () => {
+  it('ticks both keys\' blocks while their trial AI credits are on, with no key added', async () => {
     renderCard([{ id: 'ai', state: 'done', detail: 'trial_ai_credit' }], { trial_ai_credit: true, trial_ai_credit_cents: 2000, trial_ai_credit_translation_cents: 2000, trial_ai_credit_assistant_on: true, trial_ai_credit_translation_on: true, translation_provider: undefined })
     const step = await expand('ai')
-    expect(step.getByTestId('get-started-trial-assistant')).toHaveTextContent('Free credit on. Manage')
-    expect(step.getByTestId('get-started-trial-translation')).toHaveTextContent('Free credit on. Manage')
+    expect(step.getByTestId('get-started-trial-assistant')).toHaveTextContent('You added $20 free credit. Manage')
+    expect(step.getByTestId('get-started-trial-translation')).toHaveTextContent('You added $20 free credit. Manage')
     expect(step.queryByTestId('get-started-skip-translation')).toBeNull()
-    expect(step.queryByText('Added')).toBeNull()
+    for (const id of ['get-started-own-key', 'get-started-translation-key']) expect(within(step.getByTestId(id)).getByText('Done')).toBeInTheDocument()
     expect(within(step.getByTestId('get-started-own-key')).getByRole('button', { name: 'Add a key' })).toBeInTheDocument()
   })
 
@@ -130,8 +130,8 @@ describe('a finished step', () => {
       translation_ready: false, translation_provider: undefined,
     })
     expect(await screen.findByTestId('get-started-toggle-ai')).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent('Free credit used up. Manage')
-    expect(screen.getByTestId('get-started-trial-assistant')).toHaveTextContent('Free credit on. Manage')
+    expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent('$10 free credit used up. Manage')
+    expect(screen.getByTestId('get-started-trial-assistant')).toHaveTextContent('You added $10 free credit. Manage')
     expect(screen.getByTestId('get-started-ai-notice')).toHaveTextContent('AI cannot translate: the free credit for translation is used up. Add your own key for translation.')
   })
 
@@ -140,7 +140,7 @@ describe('a finished step', () => {
       trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000, trial_ai_credit_assistant_on: true, translation_ready: false, translation_provider: undefined,
     })
     expect(await screen.findByTestId('get-started-toggle-ai')).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('get-started-trial-assistant')).toHaveTextContent('Free credit on. Manage')
+    expect(screen.getByTestId('get-started-trial-assistant')).toHaveTextContent('You added $10 free credit. Manage')
     expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent(/^No key\? \$10 free credit$/)
     expect(screen.getByTestId('get-started-skip-translation')).toBeInTheDocument()
   })
@@ -176,14 +176,14 @@ describe('a finished step', () => {
     renderCard([{ id: 'integrations', state: 'done' }])
     const step = await expand('integrations')
     expect(step.getByText('Installed')).toBeInTheDocument()
-    expect(step.queryByTestId('get-started-nothing-to-install')).toBeNull()
+    expect(step.queryByTestId('get-started-skip-integrations')).toBeNull()
     await userEvent.click(step.getByRole('button', { name: 'Open Integrations' }))
     expect(where()).toHaveTextContent(/^\/integrations$/)
   })
 
   it.each([
     ['store', 'get-started-store-connect', 'get-started-skip-store', '/integrations-store'],
-    ['integrations', 'get-started-open-integrations', 'get-started-nothing-to-install', '/integrations'],
+    ['integrations', 'get-started-open-integrations', 'get-started-skip-integrations', '/integrations'],
     ['mcp', 'get-started-mcp-setup', 'get-started-skip-mcp', '/mcp-settings'],
     ['invite', 'get-started-invite', 'get-started-skip-invite', '/org/people/team'],
   ] as const)('a skipped %s step can still be done, with no second skip, no done mark and no primary button', async (id, button, skip, path) => {
@@ -201,7 +201,7 @@ describe('a finished step', () => {
   it('expands while another step is still open', async () => {
     renderCard([{ id: 'ai', state: 'done', detail: 'openai' }, { id: 'integrations', state: 'todo' }])
     expect((await expand('ai')).getByTestId('get-started-own-key')).toBeInTheDocument()
-    expect(screen.getByTestId('get-started-nothing-to-install')).toBeInTheDocument()
+    expect(screen.getByTestId('get-started-skip-integrations')).toHaveTextContent('Skip for now')
     expect(screen.queryByTestId('get-started-toggle-integrations')).toBeNull()
   })
 })

@@ -3,9 +3,12 @@ title: "Portal"
 summary: "Translate text or files with your organization's own MT, TMs and term bases, then copy or download the result."
 order: 25
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-15
+updated_at: 2026-12-22
 sources:
   - web/src/pages/portal/**
+  - web/src/pages/PortalSignInPage.tsx
+  - web/src/lib/portal-host.ts
+  - internal/auth/portal_join.go
   - web/src/components/editor/**
   - web/src/lib/current-task.ts
   - web/src/components/layout/PortalRoutes.tsx
@@ -27,6 +30,43 @@ projects under **Projects**, **API** for access keys, and the editor on their ow
 [Your portal projects](#your-portal-projects)). **About** in the account
 menu shows what OpenLoc is and this instance's version, hosting, support and
 integrations.
+
+## Sign in to the Portal
+
+The Portal has its own sign-in page. Send its address to the people who need
+translations: the app's sign-in page does not link to it.
+
+- When your organization's Portal has an address of its own, for example
+  `portal.example.com`, sign in there.
+- Otherwise the page is your OpenLoc address followed by `/portal/sign-in`.
+
+Signing out brings a customer back to it.
+
+- People who are already in the organization, or invited to it, sign in with the
+  role they have. With several organizations, the one used last opens.
+- Anyone else with an address at the organization's email domain becomes its
+  customer, while Portal sign-up is on (see
+  [Customers and the email domain](/docs/guides/customers-and-vendors#customers-and-the-email-domain)).
+  Only this page does that. A new person signs in with Google or Microsoft, or,
+  on a server we host and share, can also create an account with a password.
+- While it is off, a new person of the domain reads **The Portal is off for your
+  organization** and can click **Request access**; the page then shows **Request
+  sent**. Owners and admins find the request under
+  [Join requests](/docs/guides/customers-and-vendors#join-requests).
+
+### When the Portal has its own address
+
+- You sign in to each address separately, with the same account. Signing out of
+  one keeps you signed in to the other.
+- Customers use the Portal's address only. They connect an AI app with an access
+  key, not by signing in from it (see
+  [Customers at the Portal's own address](/docs/guides/mcp#customers-at-the-portals-own-address)).
+- Owners, admins and project managers keep using **Portal** in the app's left
+  menu, with its **Settings** tab for owners and admins. They can also sign in at
+  the Portal's address. There they translate and download; projects, the editor
+  and the portal's settings are in the app.
+- Linguists and people of a vendor organization read **The Portal is not
+  available for your role.** there.
 
 ## Translate text or files
 
@@ -51,7 +91,8 @@ integrations.
 
 The other two tabs lead out of the page. **From AI chat** has a tile for
 ChatGPT, Claude, Copilot and **More AI apps**; each opens **MCP settings** on
-how to connect that app. **API** has one tile, **API**, that opens the API
+how to connect that app. At the Portal's own address, the steps there use an
+access key. **API** has one tile, **API**, that opens the API
 page. All of them open in a new tab, so the Portal page stays open.
 
 A text comes back at once, one translation per language, with **Copy** to
@@ -181,7 +222,8 @@ project managers can ask the built-in assistant too.
 
 ## Set up the portal
 
-The portal is always on for owners, admins, project managers and customers.
+The portal is always on for the owners, admins, project managers and customers
+of the organization; **Portal sign-up** is only about new people.
 Owners and admins see two tabs on the Portal page: **Translate** and
 **Settings**. They set the portal up on the **Settings** tab. The portal
 translates once it has a setup. Until then, the Portal page says so, and gives
@@ -231,9 +273,9 @@ every language. Set them on the template; see
 [Templates](/docs/guides/templates).
 
 Owners and admins invite customers from the Customers list on the **People**
-tab. People who join through the organization's email domain always join as
-Customers; the switch for it, and the default portal rights, are in the
-window that **Change defaults** opens, on the **Customer defaults** card above that list.
+tab. The **Portal sign-up** switch for the email domain, and the default portal
+rights, are in the window that **Change defaults** opens, on the **Customer
+defaults** card above that list.
 
 The project list shows portal projects with the
 other projects; its **Platform** filter set to **Portal** shows them alone. The analytics measure **Portal words requested**

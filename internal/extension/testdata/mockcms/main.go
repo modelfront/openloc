@@ -11,6 +11,9 @@
 //	GET  /items?space=…&cursor=…     {"items": […], "next_cursor": "…"}
 //	GET  /item?space=…&id=…&version=… {"filename": …, "content": base64}
 //	POST /push?space=…               the PushTranslationsRequest → {"ref", "url"}
+//
+// An answer other than 200 whose body is kind=<kind> becomes an
+// extsdk.Error of that kind (quota, rate_limit).
 package main
 
 import (
@@ -112,6 +115,9 @@ func call(c extsdk.Context, method, path string, q url.Values, body []byte) ([]b
 	})
 	if err != nil {
 		return nil, err
+	}
+	if kind, ok := strings.CutPrefix(string(resp.Body), "kind="); ok && resp.Status != 200 {
+		return nil, &extsdk.Error{Kind: strings.TrimSpace(kind), Message: fmt.Sprintf("%s %s: status %d", method, path, resp.Status)}
 	}
 	if resp.Status != 200 {
 		return nil, fmt.Errorf("%s %s: status %d: %s", method, path, resp.Status, resp.Body)

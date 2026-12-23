@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
+	"openloc/internal/ptr"
 	"openloc/internal/storeterms"
 	"openloc/internal/trialcredit"
 	"openloc/pkg/storeapi"
@@ -24,8 +26,9 @@ const previewOrganizations = 5
 const maxReportExtensions = 1000
 
 // Report builds what this server sends the store, and nothing more: apart
-// from the admin's email no user addresses, no email domains, no names of
-// people or files, no translation content. Each organization whose feature
+// from the admin's email no user addresses, no email domains of users (a
+// shared server sends each organization's own), no names of people or files,
+// no translation content. Each organization whose feature
 // use the server counts (always on a shared server, else while its own Send
 // feature use setting is on) also carries its feature use, first steps and
 // step counts, as counts and days. The usage day is reportDay(now).
@@ -74,9 +77,16 @@ func (s *Service) report(ctx context.Context, company, adminEmail string, now ti
 		WordsRepetitions: words.DayWordsRepetitions, WordsNoMatch: words.DayWordsNoMatch, NewHumanWords: words.DayNewHumanWords,
 		ProcessedWords: words.DayProcessedWords, MTWords: words.DayMtWords, AIWords: words.DayAiWords,
 		Users: users.Added, EmailDomains: users.DomainsAdded}
+	shared, err := s.shared(ctx)
+	if err != nil {
+		return storeapi.Report{}, err
+	}
 	orgs := make([]storeapi.ReportOrganization, len(orgRows))
 	for i, r := range orgRows {
 		orgs[i] = organization(ctx, r)
+		if domain := ptr.Deref(r.Domain); shared && validEmailDomain(domain) {
+			orgs[i].EmailDomain = domain
+		}
 		// The server's things are those of every listed organization, before
 		// any cut.
 		total.Memories += r.Memories
@@ -104,6 +114,12 @@ func (s *Service) report(ctx context.Context, company, adminEmail string, now ti
 		UsageDay:   dayStart.Format(time.DateOnly), LastDay: lastDay, Total: total,
 		OrganizationCount: int64(len(orgRows)), Organizations: orgs,
 	}, nil
+}
+
+// validEmailDomain reports whether the Store takes domain: it refuses a whole
+// report for one it does not.
+func validEmailDomain(domain string) bool {
+	return strings.Contains(domain, ".") && len(domain) <= storeapi.MaxReportText && !strings.ContainsAny(domain, "@ ")
 }
 
 // organization is one listed organization's part of the report.

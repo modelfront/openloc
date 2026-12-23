@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { setPortalHost } from '../lib/portal-host'
 import { OrgSwitcher } from './OrgSwitcher'
 
 const api = vi.hoisted(() => ({ getAppConfig: vi.fn(), getMe: vi.fn(), listOrgs: vi.fn(), leaveDemo: vi.fn() }))
@@ -84,6 +85,14 @@ describe('OrgSwitcher Playground entry', () => {
   it('is offered when the server has the Playground on', async () => {
     fireEvent.mouseMove(await renderSwitcher())
     expect(await screen.findByTestId('org-switcher-demo')).toBeInTheDocument()
+  })
+
+  it('is hidden on the Portal’s own host', async () => {
+    setPortalHost(true)
+    onTestFinished(() => setPortalHost(false))
+    fireEvent.mouseMove(await renderSwitcher())
+    expect(await screen.findByRole('menuitem', { name: 'Example' })).toBeInTheDocument()
+    expect(screen.queryByTestId('org-switcher-demo')).toBeNull()
   })
 
   it('is hidden when the server has the Playground off', async () => {

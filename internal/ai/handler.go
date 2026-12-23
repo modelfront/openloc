@@ -82,7 +82,7 @@ func (h *Handler) runEngineKeyAdded(ctx context.Context, tenantID int64, provide
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), engineKeyAddedTimeout)
 	defer cancel()
 	if err := h.engineKeyAdded(ctx, tenantID); err != nil {
-		logging.Warn(ctx, err, "engines not moved to the new key yet", "ai-engine-key-added-failed", logging.Provider(provider))
+		logging.Warn(ctx, err, "AI translation not set up on the new key yet", "ai-engine-key-added-failed", logging.Provider(provider))
 	}
 }
 

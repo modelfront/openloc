@@ -49,7 +49,7 @@ import { cn } from '@/lib/utils'
 import { partRange, splitPartRows, type SplitPartRow } from '@/lib/split-part-rows'
 import { editorPath, openEditorTab } from '@/lib/editor-link'
 import { HANDOFF_NOTE_TITLE } from '@/lib/current-task'
-import { isAIStepRunning } from '@/lib/project-logic'
+import { isAIStepQueued, isAIStepRunning } from '@/lib/project-logic'
 import { SlimCollapsibleSection } from '@/components/layout/SlimCollapsibleSection'
 import { EditableTitle } from '@/components/list/EditableTitle'
 import { chipSurfaceClass, chipSurfaceHoverClass, type ChipColor } from '@/components/ui/chip'
@@ -445,7 +445,8 @@ const STEP_TABLE_COLUMNS: ColumnDef<StepItem>[] = [
         })
       }
       if (isAIStepRunning(row.original.job)) {
-        notes.push({ key: 'ai', label: 'AI step running', icon: Bot, text: <p>The AI step is running. The job opens when it finishes.</p> })
+        const state = isAIStepQueued(row.original.job) ? 'queued' : 'running'
+        notes.push({ key: 'ai', label: `AI step ${state}`, icon: Bot, text: <p>The AI step is {state}. The job opens when it finishes.</p> })
       }
       if (cell && cell.handoffNotes.length > 0) {
         notes.push({

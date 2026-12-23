@@ -429,3 +429,18 @@ describe('TasksPage for a customer', () => {
     asRole('linguist')
   })
 })
+
+describe('TasksPage AI step', () => {
+  it('says queued while the run waits and running once it starts; neither opens', async () => {
+    listTasksPageMock.mockResolvedValue(page([
+      { ...task(1, null), status: 'queued', current_step: 'Queued for AI step' },
+      { ...task(2, null), status: 'in_progress', current_step: 'Running AI step' },
+    ]))
+    renderPage()
+
+    expect(await screen.findByTestId('task-qeape-1')).toHaveTextContent('QE+APE queued')
+    expect(screen.getByTestId('task-qeape-2')).toHaveTextContent('QE+APE running')
+    fireEvent.click(screen.getByTestId('task-row-1'))
+    expect(screen.queryByTestId('editor-route')).toBeNull()
+  })
+})

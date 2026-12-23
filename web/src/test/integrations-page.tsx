@@ -24,7 +24,7 @@ export const GITEA: Extension = { ...GITHUB, id: 'gitea', name: 'Gitea', provide
 export const CONNECTION: Connection = {
   id: 7, ext_id: 'github', name: 'Docs site', has_token: true, key_last4: 'ab12', has_license_key: false, base_url: '',
   config: {}, template_id: 4, source_language: 'en', target_languages: ['de'], sync_interval_minutes: 60,
-  next_sync_at: null, last_sync_at: null, last_error: '', available: true, created_at: '', updated_at: '',
+  next_sync_at: null, last_sync_at: null, last_error: '', auth_kind: 'key', sign_in_lost: false, available: true, created_at: '', updated_at: '',
 }
 export const ACME: AIVendorStatus = {
   provider: 'ext:acme', display_name: 'Acme QE', settings: [], connected: false, tokens: [], connections: [], models: [],

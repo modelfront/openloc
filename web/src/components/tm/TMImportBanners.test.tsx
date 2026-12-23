@@ -50,6 +50,18 @@ describe('TMImportBanners', () => {
     expect(screen.getByTestId('tm-import-progress')).toHaveTextContent(/Importing\.\.\. 0 \/ 1 unit(?!s)/)
   })
 
+  it('says that an import waits to start, with no count', () => {
+    renderBanners(running({ status: 'pending', total_units: 0, imported: 0, skipped: 0 }))
+    expect(screen.getByTestId('tm-import-progress')).toHaveTextContent(/^Waiting to start\. The server runs only a few imports at once, for your organization and in all\.$/)
+    expect(screen.getByTestId('tm-import-progress')).not.toHaveTextContent('units')
+  })
+
+  it('says that it counts the file, with no numbers, until the total is known', () => {
+    renderBanners(running({ total_units: 0, imported: 0, skipped: 0 }))
+    expect(screen.getByTestId('tm-import-progress')).toHaveTextContent(/^Counting the units in the file\.\.\.$/)
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+
   it('shows no import banner once the import is over', () => {
     renderBanners(running({ status: 'completed' }))
     expect(screen.queryByTestId('tm-import-progress')).toBeNull()

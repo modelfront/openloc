@@ -4,6 +4,7 @@
 // says which API and engines it uses. Manager surface end to end.
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Plus } from 'lucide-react'
 import {
   listMTRouters, createMTRouter, updateMTRouter, deleteMTRouter, listMTEngines, listAIEngines,
   type MTRouter, type MTRouterInput,
@@ -15,11 +16,13 @@ import { mtRouterToShape, mtShapeToInput } from '../../lib/mt-router-rows'
 import { resKey } from '../AssignmentSection'
 import { EngineUnusableChip, useAIEngineChips } from '../ai/ai-engine-chips'
 import { RoutersSection, type RouterAdapter } from '../routers/RoutersSection'
+import { useEngineCreateActions } from '../../hooks/useEngineCreateActions'
 
 export function MTRoutersSection({ canWrite }: { canWrite: boolean }) {
   const { data: mtEngines } = useQuery({ queryKey: queryKeys.mtEngines.all, queryFn: listMTEngines })
   const { data: aiEngines } = useQuery({ queryKey: queryKeys.aiEngines.all, queryFn: listAIEngines })
   const { metaFor } = useAIEngineChips()
+  const { mtEngine } = useEngineCreateActions()
   const adapter = useMemo<RouterAdapter<MTRouter, MTRouterInput>>(() => {
     const byId = new Map((aiEngines ?? []).map(e => [e.id, e]))
     return {
@@ -51,10 +54,12 @@ export function MTRoutersSection({ canWrite }: { canWrite: boolean }) {
             : sys ? metaFor(sys) : undefined,
         }
       }),
-      emptyEngineText: 'No MT engines yet — add a provider key under Integrations or create an LLM engine on the Engines tab.',
+      // The Engines page makes both kinds, so the label names neither.
+      engineAction: { ...mtEngine('New engine'), icon: <Plus /> },
+      emptyEngineText: 'No engines yet',
       toShape: mtRouterToShape,
       fromShape: mtShapeToInput,
     }
-  }, [mtEngines, aiEngines, metaFor])
+  }, [mtEngines, aiEngines, metaFor, mtEngine])
   return <RoutersSection canWrite={canWrite} adapter={adapter} />
 }

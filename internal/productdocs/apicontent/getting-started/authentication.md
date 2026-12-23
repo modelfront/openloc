@@ -3,7 +3,7 @@ title: "Authentication"
 summary: "Every request carries an access key. The key acts as you, with your role, in one organization."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-08
+updated_at: 2026-12-22
 sources:
   - internal/auth/middleware.go
   - internal/auth/roles.go
@@ -25,7 +25,7 @@ If the organization has a sign-in rule that your browser session does not meet, 
 
 ## Send the key
 
-Send the key as a bearer token on every request. All endpoints live under `/api/v1` on the same address you use to open the app.
+Send the key as a bearer token on every request. All endpoints live under `/api/v1` on the address your team opens OpenLoc at. Where the [Portal](/docs/guides/translation-portal#sign-in-to-the-portal) has an address of its own, the API is not on it: requests there return `404`.
 
 ```bash
 curl {app_url}/api/v1/projects \

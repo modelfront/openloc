@@ -4,6 +4,12 @@
 
 export const SIGN_IN_PATH = '/signin'
 
+/**
+ * The translation portal's own sign-in page. The server names it too: a
+ * Google or Microsoft sign-in that fails comes back to it.
+ */
+export const PORTAL_SIGN_IN_PATH = '/portal/sign-in'
+
 /** Sign-up, on a server we host and share; any other server goes on to the sign-in form. */
 export const CREATE_ACCOUNT_PATH = '/create-account'
 

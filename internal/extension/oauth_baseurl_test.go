@@ -3,6 +3,8 @@ package extension
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -110,14 +112,60 @@ func TestInvoke_OAuthNoLifetimeIsCachedLong(t *testing.T) {
 	if err := rt.Invoke(context.Background(), oauthCall(t, f), nil); err != nil {
 		t.Fatal(err)
 	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if len(rt.tokens) != 1 {
-		t.Fatalf("cached %d tokens, want 1", len(rt.tokens))
+	rt.tokens.mu.Lock()
+	defer rt.tokens.mu.Unlock()
+	if len(rt.tokens.m) != 1 {
+		t.Fatalf("cached %d tokens, want 1", len(rt.tokens.m))
 	}
-	for _, tok := range rt.tokens {
+	for _, tok := range rt.tokens.m {
 		if left := time.Until(tok.expires); left < noLifetimeTokenLife-time.Minute {
 			t.Fatalf("cached for %v, want about %v", left, noLifetimeTokenLife)
 		}
+	}
+}
+
+// A token request to the saved address that finds no token server there
+// (a 404 or 405, a redirect, a page with no token) says the address is
+// wrong; a refusal (400) blames the secret. With a fixed token address,
+// nothing blames the address the admin set.
+func TestInvoke_OAuthWrongAddress(t *testing.T) {
+	status := func(code int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { w.WriteHeader(code); fmt.Fprint(w, body) }
+	}
+	cases := []struct {
+		name   string
+		answer func(http.ResponseWriter)
+		onBase bool
+		want   bool
+	}{
+		{"404", status(http.StatusNotFound, "not found"), true, true},
+		{"405", status(http.StatusMethodNotAllowed, ""), true, true},
+		{"302 with nowhere to go", status(http.StatusFound, ""), true, true},
+		{"a page with no token", status(http.StatusOK, "<html>Sign in</html>"), true, true},
+		{"200 with no token", status(http.StatusOK, "{}"), true, true},
+		{"the secret refused", status(http.StatusBadRequest, `{"error":"invalid_client"}`), true, false},
+		{"404 on a fixed token address", status(http.StatusNotFound, ""), false, false},
+		{"no token on a fixed token address", status(http.StatusOK, "{}"), false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeTokenServer(t)
+			f.answer = tc.answer
+			c := oauthCall(t, f)
+			if tc.onBase {
+				c.Manifest.Auth.TokenURL = BaseURLHost + "/token"
+			}
+			err := NewRuntime(f.srv.Client(), nil).Invoke(context.Background(), c, nil)
+			var ce *CallError
+			if !errors.As(err, &ce) {
+				t.Fatalf("err = %v, want a CallError", err)
+			}
+			if ce.WrongAddress != tc.want {
+				t.Errorf("WrongAddress = %v, want %v (%s)", ce.WrongAddress, tc.want, ce.Msg)
+			}
+			if tc.name == "the secret refused" && ce.Msg != "the client ID or secret was refused" {
+				t.Errorf("Msg = %q, want the secret refused", ce.Msg)
+			}
+		})
 	}
 }

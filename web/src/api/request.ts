@@ -1,4 +1,4 @@
-import { SIGN_IN_PATH } from '@/lib/auth-paths';
+import { signInPath } from '@/lib/sign-in-page';
 import { clearIdentity } from '@/lib/errtrack';
 import { withReturnTo } from '@/lib/safe-redirect';
 
@@ -132,7 +132,7 @@ export async function logout({ returnHere = false }: { returnHere?: boolean } = 
   // `signedout=1` tells the login page NOT to auto-fire dev-login — otherwise
   // an explicit sign-out in dev would immediately re-authenticate and bounce
   // the user back into the org picker. No effect in prod (dev-login is off).
-  const login = `${SIGN_IN_PATH}?signedout=1`;
+  const login = `${signInPath()}?signedout=1`;
   window.location.href = returnHere ? withReturnTo(login) : login;
 }
 

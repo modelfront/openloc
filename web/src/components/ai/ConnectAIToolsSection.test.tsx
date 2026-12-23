@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { ConnectAIToolsSection } from './ConnectAIToolsSection'
 import { AttentionProvider } from '@/hooks/useAttention'
 import { AI_APP_KEYS } from '@/lib/portal'
+import { setPortalHost } from '@/lib/portal-host'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -186,5 +187,70 @@ describe('ConnectAIToolsSection', () => {
     expect(await screen.findByTestId(`connect-${id}`)).toBeInTheDocument()
     expect(tile(id)).toHaveAttribute('aria-pressed', 'true')
     expect(await screen.findByDisplayValue('https://app.example.com/mcp')).toBeInTheDocument()
+  })
+})
+
+// The approval page is on the app's host, where a customer has no
+// organization, so the Portal's own host shows the way with an access key.
+describe("ConnectAIToolsSection on the Portal's own host", () => {
+  beforeEach(() => setPortalHost(true, 'https://portal.example.com'))
+  afterEach(() => setPortalHost(false))
+
+  it.each(['claude', 'copilot', 'chatgpt', 'more'])('starts the %s steps with an access key and never says to sign in or approve', async id => {
+    renderSection()
+    await userEvent.click(tile(id))
+    const card = screen.getByTestId(`connect-${id}`)
+    const items = await within(card).findAllByRole('listitem')
+    expect(items[0]).toHaveTextContent('Create an access key on the API')
+    expect(within(items[0]).getByRole('link')).toHaveAttribute('href', '/api')
+    expect(within(items[0]).getByRole('link')).toHaveAttribute('target', '_blank')
+    expect(card).not.toHaveTextContent(/OAuth|Approve/)
+  })
+
+  it.each([
+    ['claude', 'claude mcp add --transport http --scope user openloc https://app.example.com/mcp --header "Authorization: Bearer <your access key>"'],
+    ['chatgpt', 'export OPENLOC_KEY="<your access key>"\ncodex mcp add openloc --url https://app.example.com/mcp --bearer-token-env-var OPENLOC_KEY'],
+  ])("gives the %s command with the app's address, and copies it", async (id, command) => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    renderSection()
+    await user.click(tile(id))
+    expect((await screen.findByTestId('connect-command')).textContent).toBe(command)
+    await user.click(screen.getByRole('button', { name: 'Copy command' }))
+    expect(writeText).toHaveBeenCalledWith(command)
+  })
+
+  it.each([
+    ['copilot', /Choose API key, then Header, and enter Authorization/],
+    ['more', /Authorization: Bearer <your access key>/],
+  ])("gives %s the app's address and says where the key goes", async (id, where) => {
+    renderSection()
+    await userEvent.click(tile(id))
+    expect(await screen.findByTestId('mcp-server-url')).toHaveValue('https://app.example.com/mcp')
+    expect(screen.getByTestId('connect-tool-steps')).toHaveTextContent(where)
+  })
+
+  // Those pages connect by sign-in; Copilot Studio takes a key.
+  it('opens only a tool page that takes a key', async () => {
+    renderSection()
+    for (const id of ['claude', 'chatgpt']) {
+      await userEvent.click(tile(id))
+      expect(within(screen.getByTestId(`connect-${id}`)).queryByRole('link', { name: /^Open / })).not.toBeInTheDocument()
+    }
+    await userEvent.click(tile('copilot'))
+    expect(screen.getByRole('link', { name: /open copilot studio/i })).toBeInTheDocument()
+    expect(screen.queryByText(/cannot sign in\?/)).not.toBeInTheDocument()
+  })
+
+  // This address has no MCP server, so it is never offered as one.
+  it("shows no address while the app's is unknown", async () => {
+    getAppConfig.mockRejectedValue(new Error('server unavailable'))
+    renderSection()
+    await userEvent.click(tile('more'))
+    expect(await screen.findByText(/Couldn't load the server address/)).toBeInTheDocument()
+    expect(screen.queryByTestId('mcp-server-url')).not.toBeInTheDocument()
+    getAppConfig.mockResolvedValue(CONFIG)
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('mcp-server-url')).toHaveValue('https://app.example.com/mcp')
   })
 })

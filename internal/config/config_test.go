@@ -426,6 +426,25 @@ func TestValidate_AppStore(t *testing.T) {
 	}
 }
 
+// WORKER_LONG_TENANT_LIMIT is off unless set; a negative limit stops the server.
+func TestLoad_WorkerLongTenantLimit(t *testing.T) {
+	t.Setenv("ENV", "development")
+	for raw, want := range map[string]int{"": 0, "0": 0, "2": 2} {
+		t.Setenv("WORKER_LONG_TENANT_LIMIT", raw)
+		cfg := Load()
+		if cfg.WorkerLongTenantLimit != want {
+			t.Errorf("WORKER_LONG_TENANT_LIMIT=%q: got %d, want %d", raw, cfg.WorkerLongTenantLimit, want)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate with %q = %v", raw, err)
+		}
+	}
+	t.Setenv("WORKER_LONG_TENANT_LIMIT", "-1")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "WORKER_LONG_TENANT_LIMIT") {
+		t.Errorf("Validate with -1 = %v, want a WORKER_LONG_TENANT_LIMIT error", err)
+	}
+}
+
 func TestLoad_DatabaseMaxConns(t *testing.T) {
 	t.Setenv("DATABASE_MAX_CONNS", "")
 	if got := Load().DatabaseMaxConns; got != 20 {
@@ -546,6 +565,39 @@ func TestValidate_DeveloperHostAliases(t *testing.T) {
 			}
 			if c.ok && !slices.Equal(cfg.DeveloperHostAliases, c.want) {
 				t.Errorf("DeveloperHostAliases = %q, want %q", cfg.DeveloperHostAliases, c.want)
+			}
+		})
+	}
+}
+
+func TestValidate_PortalHost(t *testing.T) {
+	for _, c := range []struct {
+		host string
+		ok   bool
+		want string
+	}{
+		{"", true, ""},
+		{" Portal.example.com ", true, "portal.example.com"},
+		{"https://portal.example.com", false, ""},
+		{"portal.example.com:8443", false, ""},
+		{"portal.example.com/portal", false, ""},
+		{"app.example.com", false, ""},
+		{"docs.example.com", false, ""},
+		{"developers.example.com", false, ""},
+	} {
+		t.Run(c.host, func(t *testing.T) {
+			t.Setenv("ENV", "")
+			t.Setenv("AI_SECRETS_KEY", "")
+			t.Setenv("BASE_URL", "https://APP.example.com")
+			t.Setenv("DOCS_HOST", "docs.example.com")
+			t.Setenv("DEVELOPER_HOST", "developers.example.com")
+			t.Setenv("PORTAL_HOST", c.host)
+			cfg := Load()
+			if err := cfg.Validate(); (err == nil) != c.ok {
+				t.Fatalf("PORTAL_HOST=%q: Validate() = %v, want ok=%v", c.host, err, c.ok)
+			}
+			if c.ok && cfg.PortalHost != c.want {
+				t.Errorf("PortalHost = %q, want %q", cfg.PortalHost, c.want)
 			}
 		})
 	}

@@ -11,6 +11,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 const listMTEngines = vi.fn()
 const listMTEngineCatalog = vi.fn()
 const listAIVendors = vi.fn()
+const getMe = vi.fn()
 const createMTEngine = vi.fn()
 const updateMTEngine = vi.fn()
 const deleteMTEngine = vi.fn()
@@ -18,6 +19,7 @@ vi.mock('../../api', () => ({
   listMTEngines: () => listMTEngines(),
   listMTEngineCatalog: () => listMTEngineCatalog(),
   listAIVendors: () => listAIVendors(),
+  getMe: () => getMe(),
   createMTEngine: (i: unknown) => createMTEngine(i),
   updateMTEngine: (id: number, i: unknown) => updateMTEngine(id, i),
   deleteMTEngine: (id: number) => deleteMTEngine(id),
@@ -71,6 +73,7 @@ beforeEach(() => {
   listMTEngines.mockResolvedValue([])
   listMTEngineCatalog.mockResolvedValue(CATALOG)
   listAIVendors.mockResolvedValue(VENDORS)
+  getMe.mockResolvedValue({ role: 'owner' })
   createMTEngine.mockResolvedValue({ id: 1 })
   updateMTEngine.mockResolvedValue({ id: 1 })
 })
@@ -216,17 +219,6 @@ describe('MTProviderEnginesSection', () => {
     }))
   }, FORM_FLOW_TIMEOUT)
 
-  // A provider with no key yet must SAY so — an empty picker reads as a broken
-  // control rather than a step you have not done.
-  it('explains an empty key picker', async () => {
-    listAIVendors.mockResolvedValue([{ provider: 'deepl', connected: false, models: [], tokens: [] }])
-    const user = userEvent.setup()
-    renderSection()
-
-    const form = await openCreateForm(user)
-    expect(within(form).getByText(/No key for this provider yet/)).toBeInTheDocument()
-  })
-
   // A provisioned engine is the org's: it opens like any other, and everything
   // on it is editable — its type is in the catalog, so even retyping it is a
   // real choice the backend will validate.
@@ -359,5 +351,23 @@ describe('MTProviderEnginesSection when loading fails', () => {
     await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('mt-engine-row-1')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+// Managers write MT engines, and only owners and admins add keys.
+describe('the Key picker with no key for the provider', () => {
+  it.each([
+    ['owner', 'Add a key', 1],
+    ['project_manager', 'No key for this provider yet. Ask an admin to add one.', 0],
+  ])('tells a %s what to do', async (role, text, addRows) => {
+    getMe.mockResolvedValue({ role })
+    listAIVendors.mockResolvedValue([])
+    const user = userEvent.setup()
+    const { qc } = renderSection()
+    const form = await openCreateForm(user)
+    await settled(qc, queryKeys.me.all)
+    await user.click(within(form).getByTestId('mt-engine-key'))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.queryAllByText('Add a key')).toHaveLength(addRows)
   })
 })

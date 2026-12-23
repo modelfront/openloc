@@ -5,6 +5,7 @@ import { ArrowLeft, Building2, Check, ChevronDown, FlaskConical } from 'lucide-r
 import { getMe, listOrgs, selectOrg } from '../api'
 import { loadInOrg } from '@/lib/load-in-org'
 import { demoLeaveLabel, goToDemo, leavePlayground } from '../lib/demo'
+import { isPortalHost } from '../lib/portal-host'
 import { queryKeys } from '../lib/query-keys'
 import { useAppConfig } from '../pages/docs/DocsHost'
 import { headerControlHover } from './layout/header-styles'
@@ -20,7 +21,8 @@ import {
 // Workspace switcher: the current org's name, at the left end of the
 // top header. Hovering it reveals the identity's orgs; the current one is
 // checkmarked. The shared demo organization (the Playground) is the last
-// entry while the server has it on. An org's test organization is switched in
+// entry while the server has it on, except on the Portal's own host, which
+// shows none of what it demonstrates. An org's test organization is switched in
 // the account menu (UserMenu); in it, the trigger reads "<org> test" and the
 // menu checkmarks the org it belongs to. Inside the Playground the menu holds
 // only the way back, as the banner does. Base UI's Menu has no built-in open-on-hover, so
@@ -33,7 +35,7 @@ export function OrgSwitcher() {
   const inDemo = !!me?.demo
   // A Playground visitor may not list orgs; the menu offers the way back instead.
   const { data: orgs } = useQuery({ queryKey: queryKeys.auth.orgs, queryFn: listOrgs, enabled: !!me && !inDemo })
-  const playground = !!useAppConfig().data?.playground
+  const playground = !!useAppConfig().data?.playground && !isPortalHost()
   const currentId = me?.tenant_id
 
   const [open, setOpen] = useState(false)

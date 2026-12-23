@@ -292,7 +292,7 @@ func TestIntegrationSignInRules_VendorGroupsApart(t *testing.T) {
 func TestIntegrationSignInRules_OperatorAsMember(t *testing.T) {
 	f := newRulesFixture(t)
 	testutil.AssertStatus(t, f.setRule(t, auth.SignInTwoStep, map[string]any{"scope": "team", "requirement": "2fa"}), http.StatusOK)
-	tok, err := auth.GenerateUserImpersonationToken(auth.NewSession(auth.SignInPassword), f.otherAdmin, f.manager, f.org, "project_manager", testutil.TestJWTSecret, time.Hour)
+	tok, err := auth.GenerateUserImpersonationToken(auth.NewSession(context.Background(), auth.SignInPassword), f.otherAdmin, f.manager, f.org, "project_manager", testutil.TestJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestIntegrationSignInRules_OperatorAsMember(t *testing.T) {
 	}
 	// As the owner, the operator may save a rule that covers the owner: the
 	// rule does not hold for the operator's session, so it locks nobody out.
-	asOwner, err := auth.GenerateUserImpersonationToken(auth.NewSession(auth.SignInPassword), f.otherAdmin, f.owner, f.org, "owner", testutil.TestJWTSecret, time.Hour)
+	asOwner, err := auth.GenerateUserImpersonationToken(auth.NewSession(context.Background(), auth.SignInPassword), f.otherAdmin, f.owner, f.org, "owner", testutil.TestJWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

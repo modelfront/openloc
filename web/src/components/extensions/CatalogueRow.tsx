@@ -21,11 +21,10 @@ export function ExtensionMark({ id, name, src, retrySrc }: { id: string; name: s
 
 /**
  * One extension in a list: its tile, its name with chips, an optional line
- * under the name, a status column, an action column and an optional trailing
- * slot. With `to`, the name links there and a click anywhere on the row
+ * under the name, an action column and an optional trailing slot. With `to`, the name links there and a click anywhere on the row
  * follows it, in a new tab with Cmd/Ctrl held.
  */
-export function CatalogueRow({ id, name, to, mark, chips, subChips, summary, status, action, trailing, muted, testId, ...data }: {
+export function CatalogueRow({ id, name, to, mark, chips, subChips, summary, action, trailing, muted, testId, ...data }: {
   id: string
   name: string
   /** The row's own page. */
@@ -34,12 +33,10 @@ export function CatalogueRow({ id, name, to, mark, chips, subChips, summary, sta
   mark?: ReactNode
   /** Chips after the name: a category. */
   chips?: ReactNode
-  /** Chips on their own line under the name: who vouches for the item, where it comes from. */
+  /** Chips on their own line under the name: where the item comes from, its status. */
   subChips?: ReactNode
   /** A muted line under the name. */
   summary?: ReactNode
-  /** The status chip column; empty keeps the column. */
-  status?: ReactNode
   action?: ReactNode
   /** A fixed-width slot after the action (a remove icon); undefined drops it. */
   trailing?: ReactNode
@@ -68,12 +65,6 @@ export function CatalogueRow({ id, name, to, mark, chips, subChips, summary, sta
           </div>
           {subChips && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 empty:hidden" data-slot="sub-chips">{subChips}</div>}
           {summary && <p className="text-sm text-gray-500 dark:text-gray-400">{summary}</p>}
-        </div>
-
-        {/* A phone has no room for a status column: the chip drops to its own
-            line under the name. */}
-        <div className="order-last basis-full pl-12 md:order-none md:basis-auto md:w-28 md:shrink-0 md:pl-0 md:text-right">
-          {status}
         </div>
 
         <div className="shrink-0 text-right md:w-36">{action}</div>

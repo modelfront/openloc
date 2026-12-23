@@ -4,8 +4,8 @@
   "description": "Translation management: projects, jobs, translation memory, terminology, QA and analytics from ChatGPT or Codex.",
   "author": {
     "name": "ModelFront",
-    "email": "support@modelfront.com",
-    "url": "https://modelfront.com"
+    "email": "support@openloc.com",
+    "url": "https://openloc.com"
   },
   "homepage": "https://app.openloc.com",
   "keywords": ["translation", "localization", "tms", "translation-memory", "terminology"],
@@ -13,14 +13,15 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "OpenLoc",
-    "shortDescription": "Your translation projects, TMs, terminology and QA — in chat",
+    "shortDescription": "Translation management in chat",
     "longDescription": "OpenLoc is ModelFront's translation management system. Connect it to list and create projects, track job deadlines, search translation memories, manage terminology, read QA reports, and chart operational metrics like MT-engine usage or words processed per linguist — all with your organization's own data, scoped to what your account can see. Read-only or read-and-write access is chosen at connect time.",
     "developerName": "ModelFront",
     "category": "Productivity",
     "capabilities": ["Read", "Write"],
-    "websiteURL": "https://modelfront.com",
-    "privacyPolicyURL": "https://modelfront.com/privacy",
-    "termsOfServiceURL": "https://modelfront.com/terms",
+    "websiteURL": "https://openloc.com",
+    "supportURL": "https://openloc.com/contact/",
+    "privacyPolicyURL": "https://store.openloc.com/hosted-privacy",
+    "termsOfServiceURL": "https://store.openloc.com/hosted-terms",
     "defaultPrompt": [
       "Use OpenLoc to list my overdue translation jobs.",
       "Use OpenLoc to chart MT engine usage for German over the last 2 months.",

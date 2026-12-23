@@ -1,10 +1,10 @@
 # Roadmap
 
-Updated: 2026-12-22
+Updated: 2026-12-23
 
 This page shows what we work on now and what comes next. It is not a commitment: there are no dates, and the order can change. We build first what our Early Access Program participants need most.
 
-What connects today: AI assistants over MCP (Claude, ChatGPT, Claude Code, Codex, Copilot Studio), the customer API, OpenAI, Azure, Claude, Gemini and Langdock for AI steps, DeepL and Google Translate for machine translation, and Google and Microsoft sign-in. The OpenLoc Integration Store adds more, such as ModelFront and content connectors for GitHub, Zendesk, Contentful and Figma. The connectors listed below are not available yet.
+What connects today: AI assistants over MCP (Claude, ChatGPT, Claude Code, Codex, Copilot Studio), the customer API, OpenAI, Azure, Claude, Gemini and Langdock for AI steps, DeepL and Google Translate for machine translation, and Google and Microsoft sign-in. The OpenLoc Integration Store adds more, such as ModelFront and content connectors for GitHub, Zendesk, Contentful, Figma, HubSpot and Salesforce Knowledge. The connectors listed below are not available yet.
 
 ## Features
 
@@ -24,6 +24,8 @@ Each line carries the area it belongs to.
 - `files` PowerPoint: chart text and slide masters
 - `files` Markdown: formatting and links protected as tags
 - `files` Bilingual Excel: pick the target column when you add the file
+- `files` Download the translation of a PDF as a Word document
+- `files` Several file configurations with the same custom file ending
 - `memory` Select, label and filter translation memory entries, and delete several at once
 - `memory` Import a TMX from the New project page
 - `memory` Save pending entries to the memory before the project is complete
@@ -43,16 +45,16 @@ Each line carries the area it belongs to.
 - `platform` SAML single sign-on
 - `platform` Custom roles and permissions
 - `platform` Webhooks for job and project events
+- `platform` See which projects an integration created, and open the integration from its projects
 - `platform` The OpenLoc interface in more languages
 - `connector` Adobe Experience Manager, Sitecore, Iterable and SharePoint
-- `connector` Salesforce Knowledge
 - `connector` Contentstack, Drupal, WordPress and Confluence
 - `connector` ServiceNow
 - `connector` Paligo
 - `connector` GitLab
 - `connector` Adobe Commerce and Adobe Marketo Engage
 - `connector` Jira and Slack
-- `connector` More: Sanity, OpenText, Document360, Intercom, Freshdesk, HubSpot, Tridion, IXIA CCMS, Bitbucket, Salesforce Marketing Cloud, Akeneo, Plytix, n8n, Adobe Workfront, monday.com, MultiTerm, Quickterm, TermWeb, Trados Studio
+- `connector` More: Sanity, OpenText, Document360, Intercom, Freshdesk, Tridion, IXIA CCMS, Bitbucket, Salesforce Marketing Cloud, Akeneo, Plytix, n8n, Adobe Workfront, monday.com, MultiTerm, Quickterm, TermWeb, Trados Studio
 - …
 
 The list grows as we go. Items are added as teams ask for them and move up as we start on them.

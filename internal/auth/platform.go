@@ -69,7 +69,7 @@ func (h *Handler) HandleListPlatformOrgs(w http.ResponseWriter, r *http.Request)
 	// means no self flags, never a broken list).
 	self := map[int64]bool{}
 	operatorID := UserIDFromContext(r.Context())
-	if memberships, mErr := h.queries.ListMembershipsWithTenant(r.Context(), operatorID); mErr == nil {
+	if memberships, mErr := MembershipsHere(r.Context(), h.queries, operatorID); mErr == nil {
 		for _, m := range memberships {
 			self[m.TenantID] = true
 		}
@@ -306,7 +306,7 @@ func (h *Handler) HandleLoginAsOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	// You can't "log in as" an org you already belong to — that's what the org
 	// switcher is for, and it avoids a needless impersonation session.
-	if _, err := h.queries.GetMembership(r.Context(), db.GetMembershipParams{UserID: operatorID, TenantID: tenantID}); err == nil {
+	if _, err := MembershipHere(r.Context(), h.queries, operatorID, tenantID); err == nil {
 		httputil.ErrorCode(w, http.StatusConflict, "own_org",
 			"you're already a member of this organization — use the org switcher")
 		return

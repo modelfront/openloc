@@ -13,6 +13,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/testutil"
 	"openloc/internal/testutil/apptest"
+	"openloc/pkg/extsdk"
 )
 
 // syncedJob syncs one item and returns the project and its job for lang.
@@ -169,6 +170,51 @@ func TestIntegrationCMSDeliveryRetriesAndFailures(t *testing.T) {
 	f.sweep(t)
 	if status, _ := f.deliveryStatus(t, frJob); status != "delivered" || len(f.cms.pushed()) != 1 {
 		t.Errorf("after saving the connection again: %s with %d pushes, want delivered with 1", status, len(f.cms.pushed()))
+	}
+}
+
+// A connector that says its vendor's 403 is a used-up quota or a rate
+// limit gets the delivery tried again later, as a 429 would; a plain 403
+// still fails it for good. A used-up quota (a daily API limit) waits the
+// longest delay, so the tries outlast the day the limit takes to free up.
+func TestIntegrationCMSDeliveryLimitIsRetried(t *testing.T) {
+	for _, tc := range []struct {
+		kind             string
+		minWait, maxWait time.Duration
+	}{
+		{extsdk.ErrorQuota, 6*time.Hour - time.Minute, 6*time.Hour + time.Minute},
+		{extsdk.ErrorRateLimit, 30 * time.Second, 5 * time.Minute},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			pool, q, cleanup := testutil.SetupTestDB(t)
+			defer cleanup()
+			ctx := context.Background()
+			f := newFixture(t, pool, q, "limit-"+tc.kind)
+			f.cms.set("a", jsonItem("en/app.json", "v1", "App"))
+			c := f.create(t, "Site")
+			_, frJob := f.syncedJob(t, c.ID, "fr")
+			f.setJobStatus(t, frJob, "completed")
+
+			f.cms.setPushSteps(pushStep{status: http.StatusForbidden, kind: tc.kind})
+			f.sweep(t)
+			if status, attempts := f.deliveryStatus(t, frJob); status != "pending" || attempts != 1 {
+				t.Fatalf("after a 403 the connector calls %s: %s with %d attempts, want pending with 1", tc.kind, status, attempts)
+			}
+			var wait time.Duration
+			if err := pool.QueryRow(ctx, `SELECT next_attempt_at - now() FROM cms_deliveries WHERE job_id = $1`, frJob).Scan(&wait); err != nil {
+				t.Fatal(err)
+			}
+			if wait < tc.minWait || wait > tc.maxWait {
+				t.Errorf("the next try is in %s, want between %s and %s", wait, tc.minWait, tc.maxWait)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE cms_deliveries SET next_attempt_at = now() WHERE job_id = $1`, frJob); err != nil {
+				t.Fatal(err)
+			}
+			f.sweep(t)
+			if status, _ := f.deliveryStatus(t, frJob); status != "delivered" || len(f.cms.pushed()) != 1 {
+				t.Errorf("the retry: %s with %d pushes, want delivered with 1", status, len(f.cms.pushed()))
+			}
+		})
 	}
 }
 

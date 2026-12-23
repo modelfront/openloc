@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 )
@@ -133,7 +132,7 @@ func (h *Handler) HandleLeaveDemo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claims.RealTenantID != 0 {
-		m, err := h.queries.GetMembership(r.Context(), db.GetMembershipParams{UserID: claims.RealUserID, TenantID: claims.RealTenantID})
+		m, err := MembershipHere(r.Context(), h.queries, claims.RealUserID, claims.RealTenantID)
 		switch {
 		case err == nil:
 			token, err := GenerateTokenSince(SessionOf(r.Context()), claims.RealUserID, claims.RealTenantID, m.Role, h.jwtSecret, tokenExpiry)

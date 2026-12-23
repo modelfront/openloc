@@ -71,13 +71,13 @@ func (s *Service) Create(ctx context.Context, tenantID, userID int64, in Connect
 	if err != nil {
 		return db.CmsConnection{}, err
 	}
-	v, err := s.check(ctx, tenantID, inst, in)
+	v, err := s.check(ctx, tenantID, inst, in, false)
 	if err != nil {
 		return db.CmsConnection{}, err
 	}
 	token := strings.TrimSpace(in.Token)
 	if token == "" {
-		return db.CmsConnection{}, inputErr("token", "The access token is required")
+		return db.CmsConnection{}, inputErr("token", "Enter the "+tokenNoun(inst.Manifest)+".")
 	}
 	license, licenseEnc, err := s.licenseKey(inst, in.LicenseKey, nil)
 	if err != nil {
@@ -117,21 +117,31 @@ func (s *Service) Update(ctx context.Context, tenantID, userID, id int64, in Con
 	if err != nil {
 		return db.CmsConnection{}, err
 	}
-	v, err := s.check(ctx, tenantID, inst, in)
+	token := strings.TrimSpace(in.Token)
+	signedIn := cur.AuthKind == authSignIn && token == ""
+	v, err := s.check(ctx, tenantID, inst, in, signedIn)
 	if err != nil {
 		return db.CmsConnection{}, err
+	}
+	if signedIn {
+		v.baseURL = cur.BaseUrl // the sign-in's account address
 	}
 	params := db.UpdateCMSConnectionParams{
 		TenantID: tenantID, ID: id, CreatedBy: &userID, Name: v.name, BaseUrl: v.baseURL,
 		TemplateID: &v.template, SourceLanguage: v.source, TargetLanguages: v.targets,
 		SyncIntervalMinutes: v.interval, NextSyncAt: nextSync(v.interval),
 	}
-	token := strings.TrimSpace(in.Token)
-	if token == "" {
+	var tokens extension.TokenSource
+	switch {
+	case signedIn:
+		if tokens, err = s.tokensFor(cur, inst); err != nil {
+			return db.CmsConnection{}, err
+		}
+	case token == "":
 		if token, err = s.decrypt(cur); err != nil {
 			return db.CmsConnection{}, err
 		}
-	} else {
+	default:
 		enc, err := s.encrypt(token)
 		if err != nil {
 			return db.CmsConnection{}, err
@@ -144,7 +154,7 @@ func (s *Service) Update(ctx context.Context, tenantID, userID, id int64, in Con
 		return db.CmsConnection{}, err
 	}
 	params.LicenseKeyEncrypted = licenseEnc
-	if err := s.checkKey(ctx, tenantID, inst, extension.Secrets{Token: token, LicenseKey: license}, v); err != nil {
+	if err := s.checkConnection(ctx, tenantID, inst, extension.Secrets{Token: token, LicenseKey: license}, tokens, v); err != nil {
 		return db.CmsConnection{}, err
 	}
 	if params.Config, err = json.Marshal(v.config); err != nil {
@@ -169,8 +179,8 @@ func (s *Service) Update(ctx context.Context, tenantID, userID, id int64, in Con
 	return c, err
 }
 
-// Delete soft-deletes a connection. Its history stays; syncs and deliveries
-// stop.
+// Delete soft-deletes a connection and clears its saved secrets. Its history
+// stays; syncs and deliveries stop.
 func (s *Service) Delete(ctx context.Context, tenantID, id int64) error {
 	n, err := s.q.DeleteCMSConnection(ctx, db.DeleteCMSConnectionParams{TenantID: tenantID, ID: id})
 	if err != nil {
@@ -179,6 +189,7 @@ func (s *Service) Delete(ctx context.Context, tenantID, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	s.tokens.Drop(id)
 	return nil
 }
 
@@ -211,11 +222,19 @@ func (s *Service) connectorExtension(ctx context.Context, tenantID int64, extID 
 	return inst, nil
 }
 
-// check validates everything but the token.
-func (s *Service) check(ctx context.Context, tenantID int64, inst extension.Installed, in ConnectionInput) (checked, error) {
+// check validates everything but the token. A signed-in connection gets its
+// address from the sign-in and has no client id field to fill.
+func (s *Service) check(ctx context.Context, tenantID int64, inst extension.Installed, in ConnectionInput, signedIn bool) (checked, error) {
 	v := checked{name: strings.TrimSpace(in.Name), baseURL: strings.TrimSpace(in.BaseURL), interval: in.SyncIntervalMinutes}
 	if v.name == "" || len(v.name) > maxNameLen {
 		return v, inputErr("name", fmt.Sprintf("The name must be 1 to %d characters", maxNameLen))
+	}
+	m := inst.Manifest
+	if signedIn {
+		m, v.baseURL = withoutClientIDField(m), ""
+	}
+	if v.baseURL == "" && !signedIn && needsBaseURL(m) {
+		return v, inputErr("base_url", "Enter the address.")
 	}
 	if v.baseURL != "" {
 		if !extension.HasSetting(inst.Manifest, extsdk.SettingBaseURL) {
@@ -225,7 +244,7 @@ func (s *Service) check(ctx context.Context, tenantID int64, inst extension.Inst
 			return v, inputErr("base_url", "The endpoint must be an https address")
 		}
 	}
-	config, err := extension.ResolveConfig(inst.Manifest, in.Config)
+	config, err := extension.ResolveConfig(m, in.Config)
 	var ce *extension.ConfigError
 	if errors.As(err, &ce) {
 		return v, inputErr("config."+ce.Field, ce.Msg)
@@ -264,23 +283,82 @@ func (s *Service) check(ctx context.Context, tenantID int64, inst extension.Inst
 // checkKey asks the connector whether the token reaches the configured
 // place. A refusal is the admin's to fix.
 func (s *Service) checkKey(ctx context.Context, tenantID int64, inst extension.Installed, sec extension.Secrets, v checked) error {
+	return s.checkConnection(ctx, tenantID, inst, sec, nil, v)
+}
+
+// checkKeyWith is checkKey for a signed-in connection's access tokens.
+func (s *Service) checkKeyWith(ctx context.Context, tenantID int64, inst extension.Installed, tokens extension.TokenSource, v checked) error {
+	return s.checkConnection(ctx, tenantID, inst, extension.Secrets{}, tokens, v)
+}
+
+func (s *Service) checkConnection(ctx context.Context, tenantID int64, inst extension.Installed, sec extension.Secrets, tokens extension.TokenSource, v checked) error {
 	c, err := s.ext.Connector(ctx, tenantID, extension.ConnectorParams{
-		ExtID: inst.Row.ExtID, Secrets: sec, BaseURL: v.baseURL, SourceLang: v.source, Config: v.config,
+		ExtID: inst.Row.ExtID, Secrets: sec, BaseURL: v.baseURL, SourceLang: v.source, Config: v.config, Tokens: tokens,
 	})
 	if err != nil {
 		return err
 	}
-	return keyRefusal(c.Name(), inst.Manifest.Config, c.CheckKey(ctx))
+	return keyRefusal(c.Name(), inst.Manifest.Config, v.baseURL, c.CheckKey(ctx))
+}
+
+// tokenNoun is what the connector calls its token field, in lowercase:
+// "consumer secret", or "access token" when its manifest gives no label.
+func tokenNoun(m extsdk.Manifest) string {
+	for _, st := range m.Settings {
+		if st.Key == extsdk.SettingToken && st.Label != "" {
+			return strings.ToLower(st.Label)
+		}
+	}
+	return "access token"
+}
+
+// withoutClientIDField drops manifest auth's client id field from the config
+// fields: a signed-in connection uses the operator's client id.
+func withoutClientIDField(m extsdk.Manifest) extsdk.Manifest {
+	if m.Auth == nil {
+		return m
+	}
+	fields := make([]extsdk.ConfigField, 0, len(m.Config))
+	for _, f := range m.Config {
+		if f.Key != m.Auth.ClientIDField {
+			fields = append(fields, f)
+		}
+	}
+	m.Config = fields
+	return m
+}
+
+// needsBaseURL reports whether a connection must set the address: the
+// connector reaches no host but the one the user sets (and its sign-in's),
+// and has no default.
+func needsBaseURL(m extsdk.Manifest) bool {
+	if !extension.HasSetting(m, extsdk.SettingBaseURL) || extension.DefaultBaseURL(m) != "" || len(m.AllowedHosts) == 0 {
+		return false
+	}
+	for _, h := range m.AllowedHosts {
+		if h != extension.BaseURLHost && !extension.IsSignInHost(m, h) {
+			return false
+		}
+	}
+	return true
 }
 
 // keyRefusal is a failed key check as a form error, when the admin can act
-// on it: the connector refused, or Store access stopped. A connector's
+// on it: the connector refused, or Store access stopped. Nothing answering
+// at the address the admin set, or no token server there, belongs to the
+// address. A connector's
 // message that starts with one of its config field labels ("Files: …",
 // "Files, line 2: …") belongs to that field; any other to the token. A
 // stopped Store belongs to no field: the token is not at fault.
-func keyRefusal(name string, fields []extsdk.ConfigField, err error) error {
+func keyRefusal(name string, fields []extsdk.ConfigField, baseURL string, err error) error {
 	var ce *extension.CallError
 	if errors.As(err, &ce) {
+		if ce.VendorUnreachable && baseURL != "" {
+			return inputErr("base_url", "Nothing answered at this address. Check it.")
+		}
+		if ce.WrongAddress {
+			return inputErr("base_url", "This address answered, but not as expected. Check it.")
+		}
 		if key, rest, ok := fieldRefusal(fields, ce.Msg); ok {
 			return inputErr("config."+key, sentence(rest))
 		}

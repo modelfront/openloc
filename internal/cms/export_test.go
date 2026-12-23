@@ -1,6 +1,9 @@
 package cms
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // SetMaxRowsPerDelivery lowers the rows one delivery takes, for a test that
 // needs more rows than that without syncing hundreds of files.
@@ -32,4 +35,18 @@ func SetMaxChangedPerSync(n int) (restore func()) {
 	old := maxChangedPerSync
 	maxChangedPerSync = n
 	return func() { maxChangedPerSync = old }
+}
+
+// SetKeepAlivePage lowers the connections the keep-alive reads at once, for a
+// test of more than one page.
+func SetKeepAlivePage(n int32) (restore func()) {
+	old := keepAlivePage
+	keepAlivePage = n
+	return func() { keepAlivePage = old }
+}
+
+// RenewSignIn renews a signed-in connection's token now, as a call whose
+// cached token was refused does.
+func (s *Service) RenewSignIn(ctx context.Context, tenantID, id int64) error {
+	return s.keepAlive(ctx, tenantID, id)
 }

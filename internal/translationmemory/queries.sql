@@ -37,9 +37,18 @@ UPDATE tm_collections SET name = $2, updated_at = now() WHERE id = $1 AND tenant
 
 -- name: SoftDeleteTMCollection :execrows
 -- The entries stay with the tombstoned TM. Callers refuse first while any
--- settings_tm_assignments row still points at it (CountTMReferences).
-UPDATE tm_collections SET deleted_at = now(), updated_at = now()
-WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL;
+-- settings_tm_assignments row still points at it (CountTMReferences). Its
+-- imports that wait to start fail with import_error; a running one goes on.
+WITH deleted AS (
+    UPDATE tm_collections tc SET deleted_at = now(), updated_at = now()
+    WHERE tc.id = @id AND tc.tenant_id = @tenant_id AND tc.deleted_at IS NULL
+    RETURNING tc.id
+), ended AS (
+    UPDATE tm_imports i SET status = 'failed', error_message = @import_error, updated_at = now()
+    FROM deleted
+    WHERE i.tm_id = deleted.id AND i.tenant_id = @tenant_id AND i.status = 'pending'
+)
+SELECT deleted.id FROM deleted;
 
 -- TM Entry queries
 
@@ -1027,13 +1036,36 @@ WHERE c.tm_id = @tm_id
     ORDER BY recent.created_at DESC LIMIT 10
   ));
 
+-- name: StartTMImport :execrows
+-- The import got its slot. No row means it must not start: its row was marked
+-- failed or is gone, or its TM was deleted.
+UPDATE tm_imports i SET status = 'processing', updated_at = now()
+FROM tm_collections tc
+WHERE i.id = @id AND i.tenant_id = @tenant_id AND i.status = 'pending'
+  AND tc.id = i.tm_id AND tc.deleted_at IS NULL;
+
+-- name: TouchPendingTMImport :execrows
+-- An import that waits to start is alive: FailStaleTMImports leaves its row
+-- alone. No row means the same as in StartTMImport.
+UPDATE tm_imports i SET updated_at = now()
+FROM tm_collections tc
+WHERE i.id = @id AND i.tenant_id = @tenant_id AND i.status = 'pending'
+  AND tc.id = i.tm_id AND tc.deleted_at IS NULL;
+
+-- name: FailPendingTMImport :execrows
+-- An import that ended without a start. A row that says something else
+-- already keeps it.
+UPDATE tm_imports SET status = 'failed', error_message = @error_message, updated_at = now()
+WHERE id = @id AND tenant_id = @tenant_id AND status = 'pending';
+
 -- name: UpdateTMImportError :exec
 UPDATE tm_imports SET status = 'failed', error_message = $2, updated_at = now() WHERE id = $1;
 
 -- name: FailStaleTMImports :execrows
 -- Internal: the scheduled sweep, across tenants. An import updates its row
--- after every batch, so one idle since stale_before lost its process (a
--- restart or a crash) and is marked failed.
+-- after every batch, and every few minutes while it waits to start, so one
+-- idle since stale_before lost its process (a restart or a crash) and is
+-- marked failed.
 UPDATE tm_imports SET status = 'failed', error_message = @error_message, updated_at = now()
 WHERE status IN ('pending', 'processing') AND updated_at < @stale_before;
 

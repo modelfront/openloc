@@ -107,15 +107,6 @@ test.describe("MT engines", () => {
     await page.goto("/mt/engines");
     await expect(page.getByRole("heading", { level: 2, name: /^MT$/ })).toBeVisible();
 
-    // Checked BEFORE the dialog opens: it makes the rest of the page inert, so
-    // a link behind it is unreachable by role.
-    const hint = page.getByTestId("mt-engines-hint");
-    await expect(hint).toBeVisible();
-    await expect(hint.getByRole("link", { name: /integrations/i })).toHaveAttribute(
-      "href",
-      "/integrations",
-    );
-
     await page.getByTestId("mt-engine-add").click();
     const form = page.getByTestId("mt-engine-form");
     await expect(form).toBeVisible();
@@ -126,6 +117,12 @@ test.describe("MT engines", () => {
     // proves the catalog reached the form rather than a hardcoded list.
     await expect(form.getByText("Formality")).toBeVisible();
     await expect(form.getByText("Glossary ID")).toBeVisible();
+
+    // Keys are added on Integrations; the picker leads there.
+    await form.getByTestId("mt-engine-key").click();
+    const integrations = page.waitForEvent("popup");
+    await page.getByRole("option", { name: "Add a key" }).click();
+    await expect(await integrations).toHaveURL(/\/integrations\?type=mt/);
   });
 
 });

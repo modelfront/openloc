@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { ApiError } from '@/api'
-import type { Connection, ExtensionConfigField } from '@/api'
-import { connectionDefaults, connectionSchema, serverErrorField, toConnectionInput, type ConnectionFormValues } from './connection-form'
+import type { Connection, ConnectorSignIn, ExtensionConfigField, ExtensionSetting } from '@/api'
+import { connectionDefaults, connectionSchema, initialConnectWith, serverErrorField, toConnectionInput, type ConnectionFormValues } from './connection-form'
 
 const config: ExtensionConfigField[] = [
   { key: 'repo', label: 'Repository', type: 'string', required: true },
@@ -10,6 +10,8 @@ const config: ExtensionConfigField[] = [
   { key: 'mode', label: 'Mode', type: 'select', options: [{ value: 'pr', label: 'Pull request' }] },
 ]
 const connector = { config, settings: [] }
+
+const SIGN_IN: ConnectorSignIn = { logins: [{ label: 'Production', url: 'https://login.example.com' }], key_field: 'repo' }
 
 function values(over: Partial<ConnectionFormValues> = {}): ConnectionFormValues {
   return {
@@ -45,6 +47,36 @@ describe('connectionSchema', () => {
   it('takes only an https endpoint', () => {
     expect(errorsOf(true, values({ base_url: 'http://git.example.com' }))).toEqual(['base_url'])
     expect(errorsOf(true, values({ base_url: 'https://git.example.com' }))).toEqual([])
+  })
+
+  it('names the token field as the connector labels it', () => {
+    const msg = (c: Pick<typeof connector, 'config'> & { settings: ExtensionSetting[] }) => {
+      const r = connectionSchema(c, true).safeParse(values({ token: '' }))
+      return r.success ? '' : r.error.issues.find(i => i.path[0] === 'token')?.message
+    }
+    expect(msg({ ...connector, settings: [{ key: 'token', label: 'Consumer secret', secret: true }] })).toBe('Enter the consumer secret.')
+    expect(msg({ ...connector, settings: [] })).toBe('Enter the access token.')
+  })
+
+  it('requires the address when the server says so', () => {
+    const parse = (needs: boolean, v: ConnectionFormValues) => {
+      const r = connectionSchema({ ...connector, needs_base_url: needs }, true).safeParse(v)
+      return r.success ? [] : r.error.issues.map(i => i.path.join('.'))
+    }
+    expect(parse(true, values({ base_url: ' ' }))).toEqual(['base_url'])
+    expect(parse(true, values({ base_url: 'https://acme.my.salesforce.com' }))).toEqual([])
+    expect(parse(false, values())).toEqual([])
+  })
+
+  it('signing in asks for no token, address or client id, and sends none', () => {
+    const c = { ...connector, needs_base_url: true, sign_in: SIGN_IN }
+    const v = values({ token: 'typed', base_url: 'https://typed.example.com', config: { repo: '', branch: '', draft: 'false', mode: '' } })
+    expect(connectionSchema(c, true, 'sign_in').safeParse(v).success).toBe(true)
+    expect(toConnectionInput('acme', c, v, 'sign_in')).toMatchObject({ token: '', base_url: '', config: { branch: '', draft: 'false', mode: '' } })
+    expect(toConnectionInput('acme', c, v, 'sign_in').config).not.toHaveProperty('repo')
+    // The same form with a key still needs all three.
+    const r = connectionSchema(c, true).safeParse({ ...v, token: '', base_url: '' })
+    expect(r.error?.issues.map(i => i.path.join('.'))).toEqual(['token', 'base_url', 'config.repo'])
   })
 
   it('requires a template and a source language', () => {
@@ -99,5 +131,17 @@ describe('serverErrorField', () => {
     expect(serverErrorField(apiError('ext_id'), connector)?.field).toBeNull()
     expect(serverErrorField(apiError('config.unknown'), connector)?.field).toBeNull()
     expect(serverErrorField(apiError(), connector)?.field).toBeNull()
+  })
+})
+
+describe('initialConnectWith', () => {
+  it('starts on signing in where it is offered, and keeps what a saved connection is', () => {
+    const saved = (auth_kind: Connection['auth_kind']) => ({ auth_kind }) as Connection
+    expect(initialConnectWith({ sign_in: SIGN_IN })).toBe('sign_in')
+    expect(initialConnectWith({})).toBe('key')
+    expect(initialConnectWith({ sign_in: SIGN_IN }, saved('key'))).toBe('key')
+    expect(initialConnectWith({ sign_in: SIGN_IN }, saved('sign_in'))).toBe('sign_in')
+    // The server no longer offers it: only a key can fix the connection.
+    expect(initialConnectWith({}, saved('sign_in'))).toBe('key')
   })
 })

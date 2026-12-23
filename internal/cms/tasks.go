@@ -115,6 +115,7 @@ func (s *Service) RegisterHandlers(mux *asynq.ServeMux) {
 	mux.HandleFunc(TaskSync, s.handleSync)
 	mux.HandleFunc(TaskDeliver, s.handleDeliver)
 	mux.HandleFunc(TaskSweep, s.handleSweep)
+	mux.HandleFunc(TaskSignInKeepAlive, func(ctx context.Context, _ *asynq.Task) error { return s.KeepSignInsAlive(ctx) })
 }
 
 func (s *Service) handleSync(ctx context.Context, t *asynq.Task) error {

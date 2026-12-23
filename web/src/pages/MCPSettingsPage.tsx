@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { ConnectAIToolsSection } from '../components/ai/ConnectAIToolsSection'
 import { ConnectedAppsList } from '../components/ai/ConnectedAppsList'
+import { isPortalHost } from '@/lib/portal-host'
 import { VendorAIAccessNotice } from '../components/ai/VendorAIAccessNotice'
 
 /**
@@ -22,7 +23,9 @@ export default function MCPSettingsPage() {
   const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
   return (
     <PageContainer>
-      <PageHeader title="MCP settings" subtitle="Connect to use OpenLoc from your AI tools. The AI tool signs in as you: no key to copy or keep secret." />
+      <PageHeader title="MCP settings" subtitle={isPortalHost()
+        ? 'Connect to use OpenLoc from your AI tools, with an access key. The AI tool acts as you.'
+        : 'Connect to use OpenLoc from your AI tools. The AI tool signs in as you: no key to copy or keep secret.'} />
       <VendorAIAccessNotice me={me} />
       <div data-guide="mcp_settings.connect">
         <ConnectAIToolsSection />

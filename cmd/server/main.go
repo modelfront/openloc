@@ -40,6 +40,7 @@ import (
 	"openloc/internal/featureuse"
 	"openloc/internal/file"
 	"openloc/internal/hold"
+	"openloc/internal/httputil"
 	"openloc/internal/job"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
@@ -50,6 +51,7 @@ import (
 	"openloc/internal/pglisten"
 	"openloc/internal/pipeline"
 	"openloc/internal/portal"
+	"openloc/internal/portalhost"
 	"openloc/internal/projectdelete"
 	"openloc/internal/promexport"
 	"openloc/internal/secrets"
@@ -329,8 +331,9 @@ func main() {
 			}
 		}
 	}()
+	hosts := portalhost.New(cfg.BaseURL, cfg.PortalHost)
 	// The issue tracker, reached with the Store's instance key.
-	trackerSvc := tracker.NewService(queries, appStore, cfg.TrackerURL, cfg.BaseURL,
+	trackerSvc := tracker.NewService(queries, appStore, cfg.TrackerURL, hosts,
 		tracker.DeriveVerificationKey([]byte(cfg.JWTSecret))).WithTeamView(cfg.TrackerTeamView)
 
 	// Consume ONLY this deployment's queue. Producer and consumer both go
@@ -352,10 +355,8 @@ func main() {
 			ShutdownTimeout: asynqShutdownTimeout,
 			// A task waiting for a busy resource is retried without using
 			// one of its attempts.
-			IsFailure: worker.IsFailure,
-			RetryDelayFunc: func(n int, e error, t *asynq.Task) time.Duration {
-				return time.Duration(1<<uint(n)) * time.Minute // 1m, 2m, 4m
-			},
+			IsFailure:      worker.IsFailure,
+			RetryDelayFunc: worker.RetryDelay,
 			// Report terminal task failures. Transient retries are logged
 			// only — see internal/worker/observability.go for why.
 			ErrorHandler: worker.ErrorHandler(queries),
@@ -401,7 +402,7 @@ func main() {
 	pgListener := pglisten.New()
 	notifBroker.ListenOn(pgListener)
 	startTMSearch(ctx, tmIndex, enqueuer, pgListener)
-	notifService := notif.NewServiceWithBroker(queries, emailSender, notifBroker, cfg.BaseURL)
+	notifService := notif.NewServiceWithBroker(queries, emailSender, notifBroker, hosts)
 	workerKeyLimits.SetWarner(ai.NewKeyLimitWarner(queries, notifService))
 	// Tells a portal request's customer once it is finished: from the worker,
 	// and from the sweep of sends that never closed.
@@ -426,6 +427,7 @@ func main() {
 		WithAnalysisEnqueuer(enqueuer).
 		WithFailureNotifier(notifService).
 		WithSettledNotifier(portalNotifier).
+		WithTenantLimit(cfg.WorkerLongConcurrency, cfg.WorkerLongTenantLimit).
 		WithWorkflow(workerWorkflow, pool)
 	scheduledHandler := notif.NewScheduledHandler(queries, notifService)
 	mux := asynq.NewServeMux()
@@ -479,6 +481,7 @@ func main() {
 			Limits: appStore,
 			Export: pipelineSvc,
 			Queue:  enqueuer, BaseURL: cfg.BaseURL,
+			SignInClients: cfg.IntegrationSignInClients,
 		}).RegisterHandlers(mux)
 	}
 	// Sweep of expired segment holds.
@@ -648,6 +651,18 @@ func main() {
 			cms.NewSweepTask(),
 			asynq.Queue(taskQueue),
 			asynq.Unique(time.Minute),
+		); err != nil {
+			fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
+		}
+		// Signed-in connections left idle: renew them before the vendor
+		// drops their refresh token.
+		if _, err := asynqScheduler.Register(
+			"30 3 * * *",
+			cms.NewSignInKeepAliveTask(),
+			asynq.Queue(taskQueue),
+			asynq.Unique(time.Hour),
+			asynq.Timeout(time.Hour),
+			asynq.MaxRetry(3),
 		); err != nil {
 			fatal(ctx, err, "asynq scheduler register failed", "startup-scheduler-register-failed")
 		}
@@ -953,12 +968,15 @@ func main() {
 		MicrosoftClientSecret:        cfg.MicrosoftClientSecret,
 		SetupEnvFile:                 cfg.SetupEnvFile,
 		BaseURL:                      cfg.BaseURL,
+		PortalHost:                   cfg.PortalHost,
 		DocsHost:                     cfg.DocsHost,
 		DeveloperHost:                cfg.DeveloperHost,
 		DeveloperHostAliases:         cfg.DeveloperHostAliases,
 		DevAutoLogin:                 cfg.DevAutoLogin,
 		OAuthRedirectBaseURL:         cfg.OAuthRedirectBaseURL,
 		OAuthRelayDomain:             cfg.OAuthRelayDomain,
+		OAuthRelayLabels:             cfg.OAuthRelayLabels,
+		IntegrationSignInClients:     cfg.IntegrationSignInClients,
 		OpenAIAppsChallenge:          cfg.OpenAIAppsChallenge,
 		PlatformAdminEmails:          cfg.PlatformAdminEmails,
 		Tracker:                      trackerSvc,
@@ -1098,7 +1116,7 @@ func addSPAHandler(r chi.Router, dir string, pages *docseo.Sites) {
 
 	r.Get("/*", func(w http.ResponseWriter, r *http.Request) {
 		reqPath := strings.TrimPrefix(r.URL.Path, "/")
-		if site := pages.ForHost(api.RequestHost(r)); site != nil && filepath.Ext(reqPath) == "" {
+		if site := pages.ForHost(httputil.RequestHost(r)); site != nil && filepath.Ext(reqPath) == "" {
 			if serveDocPage(w, r, absDir, site) {
 				return
 			}

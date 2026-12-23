@@ -62,9 +62,9 @@ func TestSeedVendorOrg(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("vendor org members = %v, want %v", got, want)
 	}
-	// Domain auto-join is what dev login and Google run at sign-in.
-	if _, err := q.GetTenantByDomainOpenReg(ctx, ptr.To(seedid.VendorOrgEmailDomain)); err == nil {
-		t.Errorf("an org auto-joins %s, so the vendor org's people would join it at sign-in", seedid.VendorOrgEmailDomain)
+	// The portal's sign-in page joins people through their email domain.
+	if _, err := q.GetTenantByDomain(ctx, ptr.To(seedid.VendorOrgEmailDomain)); err == nil {
+		t.Errorf("an org owns %s, so the vendor org's people would join it on the portal's sign-in page", seedid.VendorOrgEmailDomain)
 	}
 	for email, role := range want {
 		if got[email] != role {

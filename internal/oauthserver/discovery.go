@@ -23,7 +23,9 @@ func (s *Server) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Request
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
-		"scopes_supported":                      []string{"read", "write"},
+		// offline_access asks for a refresh token. Every grant gets one, but
+		// Claude and ChatGPT ask for it only when it is listed here.
+		"scopes_supported":                      []string{"read", "write", "offline_access"},
 		"token_endpoint_auth_methods_supported": []string{"none"},
 		// Claude selects CIMD only when BOTH this flag and "none" above are
 		// advertised — CIMD avoids the client-per-connection sprawl DCR causes.

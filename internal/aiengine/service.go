@@ -212,7 +212,7 @@ func validateUpdate(ctx context.Context, q db.Querier, catalog *ai.Catalog, tena
 		catalog = ai.NewCatalog(nil, nil, ai.DefaultModelLimit)
 	}
 	// An edit that names no key keeps an engine on the trial AI credit there.
-	if len(in.Rows) == 1 && in.Rows[0].TokenID == nil {
+	if len(in.Rows) == 1 && in.Rows[0].TokenID == nil && !in.Rows[0].onCredit {
 		rows, err := q.ListAIEngineRows(ctx, existing.ID)
 		if err != nil {
 			return db.AiEngine{}, fmt.Errorf("list AI engine rows: %w", err)

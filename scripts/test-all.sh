@@ -31,7 +31,8 @@
 #                                                         /bin/bash when it is
 #                                                         another bash, as
 #                                                         macOS's 3.2)
-#   8. e2e           — `make e2e`                        (Playwright page-level)
+#   8. e2e           — `make e2e`                        (Playwright page-level),
+#                      then the two-host spec (scripts/e2e-portal-host.sh)
 #   9. journeys      — `make journeys`                   (Playwright multi-step)
 #
 # Every suite runs to completion regardless of prior failures so a single
@@ -566,6 +567,16 @@ fi
 trap 'go_test_db_down; stack_down_all' EXIT
 trap 'go_test_db_down; stack_down_all; exit 130' INT TERM
 
+# with_portal_host <e2e command> <two-host command>: the e2e suite's command.
+# The two-host spec (scripts/e2e-portal-host.sh) runs after the others, also
+# when they fail, unless GATE_E2E_TESTS names only other specs.
+with_portal_host() {
+  case "${GATE_E2E_TESTS:-portal-host.spec.ts}" in
+    *portal-host.spec.ts*) printf 'e2e_rc=0; %s || e2e_rc=$?; %s || e2e_rc=$?; (exit $e2e_rc)' "$1" "$2" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 # Boot a throwaway stack for one Playwright suite and run the suite against
 # it. Torn down before the next suite, so two stacks never coexist. A stack
 # that fails to boot is recorded as a failed suite rather than a bash error,
@@ -575,7 +586,9 @@ run_isolated() {
   local log="$OUT_DIR/stacks/$name"
   printf "\n  ⇢ %s runs on a throwaway stack (dev DB + ports untouched)\n" "$name"
   if stack_require_sidecars && stack_build_bins && stack_up "$idx" "openloc-gate-$name" "$log"; then
-    run_suite "$name" "$cmd APP_URL=http://localhost:$STACK_FE API_BASE=http://localhost:$STACK_BE"
+    cmd="$cmd APP_URL=http://localhost:$STACK_FE API_BASE=http://localhost:$STACK_BE"
+    [ "$name" != e2e ] || cmd="$(with_portal_host "$cmd" "env \"\${STACK_ENV[@]}\" scripts/e2e-portal-host.sh $((STACK_FE + 16))")"
+    run_suite "$name" "$cmd"
   else
     run_suite "$name" "echo '✗ throwaway stack for $name failed to boot (see ${log#$ROOT/}.*.log)'; false"
   fi
@@ -591,7 +604,7 @@ if [ "$run_e2e" -eq 1 ]; then
   else
     reset_db || true
     wait_for_frontend || true
-    run_suite "e2e" "make e2e"
+    run_suite "e2e" "$(with_portal_host "make e2e" "make e2e-portal-host")"
   fi
 fi
 if [ "$run_journeys" -eq 1 ]; then

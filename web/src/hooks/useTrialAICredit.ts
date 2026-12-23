@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { getTrialAICredit, setTrialAICredit, type TrialAICredit } from '@/api/trial-ai-credit'
-import { queryKeys } from '@/lib/query-keys'
+import { aiSetupKeys, queryKeys } from '@/lib/query-keys'
 import { useMutationWithToast } from './use-mutation-with-toast'
 
 export function useTrialAICredit(enabled = true) {
@@ -18,6 +18,7 @@ export function useSetTrialAICredit() {
       void qc.invalidateQueries({ queryKey: queryKeys.getStarted })
       void qc.invalidateQueries({ queryKey: queryKeys.chat.models })
       void qc.invalidateQueries({ queryKey: queryKeys.chat.ready })
+      for (const queryKey of aiSetupKeys) void qc.invalidateQueries({ queryKey })
     },
   })
 }

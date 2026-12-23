@@ -884,6 +884,19 @@ describe('ProjectTasksTab', () => {
     expect(within(file).getByTestId('task-row-open-1')).toHaveAttribute('href', '/projects/42/jobs/1/edit')
   })
 
+  it('a job whose AI step waits in the queue says queued, on the icon and on Open', async () => {
+    const queued = makeJob({
+      id: 2, file_id: 10, file_name: 'guide.docx', target_language: 'fr', word_count: 120,
+      pipeline_status: 'queued', current_step: 'Queued for AI step', workflow_step: activeStep(21),
+    })
+    await renderPage('/projects/42', [jobs[0], queued, jobs[2]])
+    expect(within(screen.getByTestId('task-row-job:2')).getByLabelText('AI step queued')).toBeInTheDocument()
+    cleanup()
+    await renderExpanded('/projects/42', [jobs[0], queued, jobs[2]])
+    await userEvent.hover(screen.getByTestId('task-row-open-2'))
+    expect(await screen.findByText('The AI step is queued. The job opens when it finishes.')).toBeInTheDocument()
+  })
+
   it('a job whose AI step runs keeps a disabled Open that says why on hover', async () => {
     const running = makeJob({
       id: 2, file_id: 10, file_name: 'guide.docx', target_language: 'fr', word_count: 120,

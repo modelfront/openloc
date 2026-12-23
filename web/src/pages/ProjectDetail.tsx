@@ -78,17 +78,20 @@ export default function ProjectDetail({ customer = false }: { customer?: boolean
     else setPendingFiles(sorted.files)
   }, [])
 
-  const { data: project } = useQuery({ queryKey: queryKeys.projects.detail(pid), queryFn: () => getProject(pid) })
+  const { data: project, isSuccess: projectLoaded, fetchStatus: projectFetch } = useQuery({ queryKey: queryKeys.projects.detail(pid), queryFn: () => getProject(pid) })
   usePageTitle(project?.name)
 
   // A draft is edited in the wizard, which is where the project list links it.
   // This page cannot show one: its Status dropdown drops
   // the Draft option, so the field would render as an empty "Select…". Send a
-  // pasted or bookmarked /projects/{id} to the same form.
+  // pasted or bookmarked /projects/{id} to the same form, once the server has
+  // confirmed the draft: a cached one can be published by now, and a failed or
+  // paused fetch leaves it in place.
   const isDraft = project?.status === 'draft'
+  const openDraftForm = isDraft && projectLoaded && projectFetch === 'idle'
   useEffect(() => {
-    if (isDraft) navigate(`/projects/new?draft=${pid}`, { replace: true })
-  }, [isDraft, pid, navigate])
+    if (openDraftForm) navigate(`/projects/new?draft=${pid}`, { replace: true })
+  }, [openDraftForm, pid, navigate])
 
 
   // Metadata inline edit. Managers get editable controls; everyone

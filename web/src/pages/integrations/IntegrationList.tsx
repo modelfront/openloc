@@ -4,7 +4,7 @@ import type { IntegrationRow } from '@/lib/integrations'
 import { ProviderIcon, integrationIconURL } from '@/components/ai/ProviderIcon'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
-import { IntegrationTrustChips } from './IntegrationTrustChips'
+import { ExtensionTierChip, PreinstalledChip } from '@/components/ui/chip-presets'
 import { CatalogueList, CatalogueRow, ExtensionMark } from '@/components/extensions/CatalogueRow'
 import { IntegrationTypeChips } from '@/components/extensions/IntegrationTypeChips'
 import { RowDeleteAction } from '@/components/list/RowAction'
@@ -36,11 +36,12 @@ export function NeedsNewerChip({ hint }: { hint: string }) {
 }
 
 /**
- * The flat list: logo, name, type and trust level, status, then Added or the
- * way to get it. A Store row this server cannot run is grey, with a chip
- * that says it needs a newer OpenLoc instead of Add. A row opens the integration's own page, where its keys or
- * repos live. Add on a Store row adds it at once, in place
- * (owner/admin; disabled with the reason for a project manager).
+ * The flat list: logo, name, type, Custom or Pre-installed, status, then Added
+ * or the way to get it. A Store row this server cannot run is grey, with a chip
+ * that says it needs a newer OpenLoc instead of Add. A row opens the
+ * integration's own page, which has its keys or repos and all its trust chips.
+ * Add on a Store row adds it at once, in place (owner/admin; disabled with the
+ * reason for a project manager).
  * With `canWrite` an added extension also has Remove at the end of its row,
  * behind a confirmation that says what removing does; the providers OpenLoc
  * comes with have none.
@@ -67,8 +68,11 @@ export function IntegrationList({ rows, canWrite = false, instances }: {
             muted={!row.added && !!row.heldBack}
             mark={<IntegrationMark row={row} />}
             chips={<IntegrationTypeChips types={row.types} />}
-            subChips={<IntegrationTrustChips row={row} />}
-            status={row.status && <Chip color={row.status.color} tooltip={row.status.hint} data-testid="integration-status">{row.status.label}</Chip>}
+            subChips={<>
+              {row.tier === 'sideloaded' && <ExtensionTierChip tier="sideloaded" />}
+              {row.preinstalled && <PreinstalledChip />}
+              {row.status && <Chip color={row.status.color} tooltip={row.status.hint} data-testid="integration-status">{row.status.label}</Chip>}
+            </>}
             action={row.added ? <AddedChip /> : row.heldBack ? <NeedsNewerChip hint={row.heldBack.hint} /> : row.storeApp ? (
               <Button variant="outline" size="sm" startIcon={<Plus />} aria-label={`Add ${row.name}`}
                 loading={add.isPending && add.variables?.id === row.id} onClick={() => add.mutate(row)}

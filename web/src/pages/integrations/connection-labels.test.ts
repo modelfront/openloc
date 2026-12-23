@@ -44,15 +44,19 @@ describe('syncIntervalOptions', () => {
 
 describe('connectionStatus', () => {
   it('is active when the connector is there and the last sync worked', () => {
-    expect(connectionStatus({ available: true, last_error: '' })).toEqual({ label: 'Active', color: 'green' })
+    expect(connectionStatus({ available: true, last_error: '', sign_in_lost: false })).toEqual({ label: 'Active', color: 'green' })
   })
 
   it('is red after a failed sync', () => {
-    expect(connectionStatus({ available: true, last_error: 'Bad token' })).toEqual({ label: 'Last sync failed', color: 'red' })
+    expect(connectionStatus({ available: true, last_error: 'Bad token', sign_in_lost: false })).toEqual({ label: 'Last sync failed', color: 'red' })
+  })
+
+  it('names a lost sign-in over the failed sync it causes', () => {
+    expect(connectionStatus({ available: true, last_error: 'x', sign_in_lost: true })).toEqual({ label: 'Sign-in lost', color: 'red' })
   })
 
   it('names a removed integration over the failed sync it causes', () => {
-    expect(connectionStatus({ available: false, last_error: 'Not added' })).toEqual({ label: 'Integration removed', color: 'grey' })
+    expect(connectionStatus({ available: false, last_error: 'Not added', sign_in_lost: false })).toEqual({ label: 'Integration removed', color: 'grey' })
   })
 })
 

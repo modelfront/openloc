@@ -337,7 +337,7 @@ func (s *Service) EmbedPass(ctx context.Context, m Member, page EmbedPage) (trac
 	if page.Team && !s.TeamView() {
 		return trackerapi.EmbedPass{}, ErrTeamViewOff
 	}
-	origin, err := s.origin()
+	origin, err := s.origin(ctx)
 	if err != nil {
 		return trackerapi.EmbedPass{}, err
 	}

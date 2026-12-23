@@ -1,9 +1,15 @@
 package auth
 
 import (
+	"context"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"golang.org/x/oauth2"
+
+	"openloc/internal/portalhost"
 )
 
 // Google and Microsoft accept only redirect URIs that were registered
@@ -38,6 +44,30 @@ type OAuthRelay struct {
 	// Domain is the parent domain this deployment may forward callbacks to.
 	// Empty refuses every forward.
 	Domain string
+	// Labels, when any, are the only names under Domain it may forward to.
+	Labels []string
+}
+
+// forHost is the relay as the request's host sees it. On the Portal's own
+// host the sign-in returns there: through the registered redirect URI when the
+// host that owns it forwards to the Portal's, else straight to the Portal's
+// own callback, registered with the providers too.
+func (r OAuthRelay) forHost(ctx context.Context, hosts portalhost.Hosts) OAuthRelay {
+	if !portalhost.OnPortal(ctx) {
+		return r
+	}
+	out := OAuthRelay{SelfBaseURL: hosts.Portal, RedirectBaseURL: hosts.Portal}
+	if _, ok := r.forwardTarget(originHost(hosts.Portal), ""); ok {
+		out.RedirectBaseURL = r.RedirectBaseURL
+	}
+	return out
+}
+
+// config is cfg with the redirect URI this host's sign-in uses.
+func (r OAuthRelay) config(cfg *oauth2.Config, callbackPath string) *oauth2.Config {
+	out := *cfg
+	out.RedirectURL = r.RedirectBaseURL + callbackPath
+	return &out
 }
 
 // NewOAuthRelay normalizes the pair: an empty redirectBaseURL means this
@@ -68,7 +98,8 @@ func (r OAuthRelay) selfHost() string {
 }
 
 // forwardTarget resolves the absolute URL a relayed callback goes to, or
-// refuses. Only `<label>.<Domain>` passes, so the target can only ever be one
+// refuses. Only `<label>.<Domain>` passes, and only a listed label once Labels
+// names some, so the target can only ever be one
 // of our own hosts — this must stay strict or the endpoint becomes an open
 // redirector for authorization codes.
 func (r OAuthRelay) forwardTarget(host, callbackPath string) (string, bool) {
@@ -79,7 +110,8 @@ func (r OAuthRelay) forwardTarget(host, callbackPath string) (string, bool) {
 	if !strings.HasSuffix(host, suffix) {
 		return "", false
 	}
-	if !relayLabel.MatchString(strings.TrimSuffix(host, suffix)) {
+	label := strings.TrimSuffix(host, suffix)
+	if !relayLabel.MatchString(label) || (len(r.Labels) > 0 && !slices.Contains(r.Labels, label)) {
 		return "", false
 	}
 	return "https://" + host + callbackPath, true
@@ -128,3 +160,36 @@ func originHost(baseURL string) string {
 	}
 	return u.Host
 }
+
+// RedirectURI is the registered redirect URI for callbackPath.
+func (r OAuthRelay) RedirectURI(callbackPath string) string {
+	return strings.TrimRight(r.RedirectBaseURL, "/") + callbackPath
+}
+
+// StampState records this deployment's host in state when the redirect URI
+// belongs to another host, so that host can forward the callback here.
+func (r OAuthRelay) StampState(state string) string {
+	if r.stamp() {
+		return stampStateHost(state, r.selfHost())
+	}
+	return state
+}
+
+// SplitState returns state without a host stamp, and whether the callback
+// belongs to another of our hosts: then target is where to forward it ("" when
+// the named host is not one of ours).
+func (r OAuthRelay) SplitState(state, callbackPath string) (rest string, elsewhere bool, target string) {
+	host, rest := splitStateHost(state)
+	if host == "" || host == r.selfHost() {
+		return rest, false, ""
+	}
+	target, ok := r.forwardTarget(host, callbackPath)
+	if !ok {
+		return rest, true, ""
+	}
+	return rest, true, target
+}
+
+// RelayedQuery is the callback's OAuth parameters alone (code, state, error,
+// error_description), for a forward or a redirect.
+func RelayedQuery(q url.Values) url.Values { return relayedQuery(q) }

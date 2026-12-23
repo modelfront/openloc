@@ -196,6 +196,31 @@ WHERE o.job_id = sqlc.arg(job_id) AND j.id = o.job_id AND f.id = j.file_id
 -- honours a stop the user asked for.
 UPDATE jobs SET status = 'queued', current_step = $2, error_message = $3, updated_at = now() WHERE id = $1;
 
+-- name: HoldBackJobRun :one
+-- A run held back by its tenant's worker limit is alive: its job's row stays
+-- fresh, since a row untouched for 30 minutes reads as a dead pod's
+-- (ClaimJobPipeline, RequestJobStop, whose running-state predicate this is).
+-- An in_progress row is a run its pod gave back to the queue when it stopped.
+-- Only a live task gets here, so a dead run's row still goes stale. The task
+-- comes back every half minute, so only a row 10 minutes old is written.
+--
+-- Returns whether a stop was requested; no row means the tenant has no such
+-- job.
+WITH job AS (
+    SELECT j.id, (j.stop_requested_at IS NOT NULL)::boolean AS stop_requested FROM jobs j
+    JOIN files f ON f.id = j.file_id
+    JOIN projects p ON p.id = f.project_id
+    WHERE j.id = @id AND p.tenant_id = @tenant_id AND p.deleted_at IS NULL
+), refreshed AS (
+    UPDATE jobs SET updated_at = now()
+    FROM job
+    WHERE jobs.id = job.id AND NOT job.stop_requested
+      AND jobs.status IN ('queued', 'in_progress')
+      AND lower(coalesce(jobs.current_step, '')) NOT LIKE '%complete'
+      AND jobs.updated_at < now() - interval '10 minutes'
+)
+SELECT stop_requested FROM job;
+
 -- name: ClaimJobPipeline :one
 -- Atomic "not already running" guard + in_progress transition for the
 -- synchronous phase handlers (mt-apply / tm-apply / ai-step). No row means

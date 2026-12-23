@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"openloc/internal/httputil"
 )
 
 func teapot() http.Handler {
@@ -116,7 +118,7 @@ func TestHostOrigin(t *testing.T) {
 		{"https://app.example.com", "", ""},
 		{"not a url", "docs.example.com", ""},
 	} {
-		if got := HostOrigin(c.base, c.host); got != c.want {
+		if got := httputil.HostOrigin(c.base, c.host); got != c.want {
 			t.Errorf("HostOrigin(%q, %q) = %q, want %q", c.base, c.host, got, c.want)
 		}
 	}

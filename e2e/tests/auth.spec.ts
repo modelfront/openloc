@@ -128,8 +128,11 @@ test.describe("Authentication", () => {
     await signInWithToken(page, "ended.session.token");
     await page.goto("/templates");
     await expect(page).toHaveURL(/\/signin\?signedout=1&next=%2Ftemplates$/);
+    // Unrouting while the page still loads can drop its requests: wait for the form.
+    const devLogin = page.getByRole("button", { name: /^dev login$/i });
+    await expect(devLogin).toBeVisible();
     await page.unroute("**/api/auth/dev-login");
-    await page.getByRole("button", { name: /^dev login$/i }).click();
+    await devLogin.click();
     await expect(page).toHaveURL(/\/templates$/);
     await expect(page.getByRole("heading", { name: /templates/i })).toBeVisible();
   });

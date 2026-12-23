@@ -60,7 +60,7 @@ func (h *Handler) emailChangeStateFor(r *http.Request) (prefix, refusal string) 
 	}
 	claims, err := SessionClaims(r, h.jwtSecret, SessionUserLookup(h.queries))
 	if err != nil || claims.Demo || claims.Impersonated {
-		return "", "/login?error=session_ended"
+		return "", signInPage(r.Context()) + "?error=session_ended"
 	}
 	return emailChangeStatePrefix + from + "." + strconv.FormatInt(claims.UserID, 10) + ".", ""
 }
@@ -89,11 +89,11 @@ func parseEmailChangeState(stateBody string) (emailChangeOAuth, bool) {
 // ?email_change_error=<code>.
 func (h *Handler) finishEmailChangeOAuth(w http.ResponseWriter, r *http.Request, ec emailChangeOAuth, newEmail string) {
 	back := func(code string) {
-		http.Redirect(w, r, h.baseURL+ec.backPath()+"?email_change_error="+url.QueryEscape(code), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, h.here(r.Context(), ec.backPath()+"?email_change_error="+url.QueryEscape(code)), http.StatusTemporaryRedirect)
 	}
 	claims, err := SessionClaims(r, h.jwtSecret, SessionUserLookup(h.queries))
 	if err != nil || claims.Demo || claims.Impersonated || claims.UserID != ec.userID {
-		http.Redirect(w, r, h.baseURL+"/login?error=session_ended", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, h.here(r.Context(), signInPage(r.Context())+"?error=session_ended"), http.StatusTemporaryRedirect)
 		return
 	}
 	user, err := h.queries.GetUser(r.Context(), ec.userID)
@@ -115,7 +115,7 @@ func (h *Handler) finishEmailChangeOAuth(w http.ResponseWriter, r *http.Request,
 		back("failed")
 		return
 	}
-	http.Redirect(w, r, h.baseURL+"/select-org?email_changed=1", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, h.here(r.Context(), "/select-org?email_changed=1"), http.StatusTemporaryRedirect)
 }
 
 // reportEmailChangeFailure logs and reports a change through Google or

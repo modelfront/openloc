@@ -238,7 +238,7 @@ paths:
       operationId: importTMX
       summary: Import a TMX, XLIFF, Excel or CSV file
       description: Starts the import and answers at once. Follow its progress in the imports list. A
-        TMX file can be up to 4 GB; an XLIFF file (`.xlf`, `.xliff`, `.sdlxliff`, `.mxliff`, `.mqxliff`),
+        TMX file can be up to 4 GB, or 1 GiB when the request has no `Content-Length`; an XLIFF file (`.xlf`, `.xliff`, `.sdlxliff`, `.mxliff`, `.mqxliff`),
         an Excel workbook (`.xlsx`) or a CSV file up to 50 MB. An XLIFF's units go in under the language
         pair its `<file>` elements name (XLIFF 2, its root), keeping inline tags; units without a translation
         are skipped. An `.xlsx` or `.csv` needs a `mapping`; each row gives one entry per filled target
@@ -324,6 +324,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ImportsBusy'
     get:
       operationId: listTMImports
       summary: List imports
@@ -583,7 +585,7 @@ components:
           type: string
         status:
           type: string
-          description: For example `processing`, `completed` or `failed`.
+          description: '`pending` while the import waits to start, `processing` (with `total_units` 0 until the file is counted), `completed` or `failed`.'
         total_units:
           type: integer
           description: The units in the file. Once the import is completed, `imported` plus `skipped`.

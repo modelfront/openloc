@@ -1,25 +1,40 @@
 -- name: UpsertJoinRequest :one
--- Internal: a person asks to join an organization. A new request, or one
--- asked more than 24 hours ago, is (re)opened and returned; a request asked
--- less than 24 hours ago returns no row, so its admins hear of it only once.
-INSERT INTO org_join_requests (tenant_id, user_id) VALUES (@tenant_id, @user_id)
-ON CONFLICT (tenant_id, user_id) DO UPDATE SET requested_at = now(), dismissed_at = NULL
-WHERE org_join_requests.requested_at < now() - interval '24 hours'
+-- Internal: a person asks to join an organization's team or its portal
+-- (kind). A new request, or one whose kind was last asked for more than 24
+-- hours ago, is (re)opened and returned; a kind asked for less than 24 hours
+-- ago returns no row, so the admins hear of each kind only once a day. The
+-- row takes the newest kind and remembers when the other one was asked for.
+INSERT INTO org_join_requests (tenant_id, user_id, kind) VALUES (@tenant_id, @user_id, @kind)
+ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+    requested_at = now(),
+    dismissed_at = NULL,
+    kind = EXCLUDED.kind,
+    other_kind_requested_at = CASE WHEN org_join_requests.kind = EXCLUDED.kind
+        THEN org_join_requests.other_kind_requested_at
+        ELSE org_join_requests.requested_at END
+WHERE COALESCE(CASE WHEN org_join_requests.kind = EXCLUDED.kind
+        THEN org_join_requests.requested_at
+        ELSE org_join_requests.other_kind_requested_at END, '-infinity') < now() - interval '24 hours'
 RETURNING *;
 
 -- name: GetJoinRequestForUser :one
 -- Internal: the person's own request to join the organization of a domain,
 -- dismissed or not: the person is never told of a dismiss.
-SELECT r.requested_at FROM org_join_requests r
+SELECT r.kind, r.requested_at, r.other_kind_requested_at FROM org_join_requests r
 JOIN tenants t ON t.id = r.tenant_id
 WHERE r.user_id = @user_id AND t.domain = @domain;
+
+-- name: CloseJoinRequest :exec
+-- A customer who asked for the team was moved to it: the request is answered.
+-- Joining as a new member closes one in the memberships trigger.
+DELETE FROM org_join_requests WHERE tenant_id = @tenant_id AND user_id = @user_id;
 
 -- name: ListOpenJoinRequestsPage :many
 -- One page of an organization's open requests, newest first: not dismissed,
 -- from people who have no pending invite (a member's request is gone: joining
--- deletes it). q matches the email or the name as plain text. total counts
--- every match.
-SELECT r.id, r.requested_at, u.id AS user_id, u.email, u.name, count(*) OVER () AS total
+-- deletes it, but a customer may ask for the team). q matches the email or the
+-- name as plain text. total counts every match.
+SELECT r.id, r.kind, r.requested_at, u.id AS user_id, u.email, u.name, count(*) OVER () AS total
 FROM org_join_requests r
 JOIN users u ON u.id = r.user_id
 WHERE r.tenant_id = @tenant_id AND r.dismissed_at IS NULL

@@ -62,7 +62,10 @@ import AppStoreComingSoonPage from './pages/AppStoreComingSoonPage'
 import IssuesPage from './pages/issues/IssuesPage'
 import { PlatformIssuesPage } from './pages/issues/PlatformIssuesPage'
 import { UserMenu } from './components/layout/UserMenu'
-import { SELECT_ORG_PATH, SIGN_IN_PATH } from './lib/auth-paths'
+import { PORTAL_SIGN_IN_PATH, SELECT_ORG_PATH, SIGN_IN_PATH } from './lib/auth-paths'
+import { rememberPortalSignIn, signInPath } from './lib/sign-in-page'
+import { isPortalHost, portalIsElsewhere, translateOnly } from './lib/portal-host'
+import { PortalHostGate } from './components/auth/PortalHostGate'
 import { MovedRoute } from './components/layout/MovedRoute'
 import AcceptInvite from './pages/AcceptInvite'
 import ForgotPassword from './pages/ForgotPassword'
@@ -91,6 +94,7 @@ import LabelsPage from './pages/LabelsPage'
 import { DashboardsPage, DashboardsLanding } from './pages/DashboardsPage'
 import { PinnedDashboardPage } from './pages/PinnedDashboardPage'
 import { IntegrationsPage } from './pages/IntegrationsPage'
+import ConnectorSignInPage from './pages/integrations/ConnectorSignInPage'
 import NewConnectionPage from './pages/integrations/NewConnectionPage'
 import ConnectionPage from './pages/integrations/ConnectionPage'
 import IntegrationPage from './pages/integrations/IntegrationPage'
@@ -118,8 +122,10 @@ import { assistantAllowed, isAdminRole as isAdmin, isLinguistRole, isCustomerRol
 import { VendorOrgRoutes } from './components/layout/VendorOrgRoutes'
 import { PortalRoutes } from './components/layout/PortalRoutes'
 import PortalPage from './pages/portal/PortalPage'
+import PortalSignInPage from './pages/PortalSignInPage'
 import PortalSettingsPage from './pages/portal/PortalSettingsPage'
-import { API_PAGE_PATH, PORTAL_SETTINGS_PATH } from './lib/portal'
+import PortalUnavailablePage from './pages/portal/PortalUnavailablePage'
+import { API_PAGE_PATH, PORTAL_PATH, PORTAL_SETTINGS_PATH } from './lib/portal'
 import { GET_STARTED_PATH } from './lib/get-started'
 import { withReturnTo } from './lib/safe-redirect'
 
@@ -182,6 +188,7 @@ function AuthGuard({ children, anonymous }: {
             if (u.org_pending || u.membership_disabled) { setOrgPending(true); setRoleLoaded(true); return }
             if (u.sign_in_required) { setSignInRequired(true); setRoleLoaded(true); return }
             setRole(u.role ?? 'member')
+            if (!u.demo && !u.impersonating) rememberPortalSignIn(isCustomerRole(u.role))
             // Operator tooling is hidden while impersonating an org.
             setIsPlatformAdmin(!!u.is_platform_admin && !u.impersonating)
             setIsInstanceAdmin(!!u.is_instance_admin)
@@ -227,7 +234,7 @@ function AuthGuard({ children, anonymous }: {
     </div>
   }
   if (status === 'no') {
-    return anonymous ?? <Navigate to={withReturnTo(SIGN_IN_PATH)} replace />
+    return anonymous ?? <Navigate to={withReturnTo(signInPath())} replace />
   }
   if (needsOrg) {
     return <Navigate to={withReturnTo(SELECT_ORG_PATH)} replace />
@@ -272,7 +279,7 @@ function AnonymousRoutes() {
     <Routes>
       <Route path="/docs/*" element={docs(false)} />
       <Route path="/api-docs/*" element={apiDocs(false)} />
-      <Route path="*" element={<Navigate to={withReturnTo(SIGN_IN_PATH)} replace />} />
+      <Route path="*" element={<Navigate to={withReturnTo(signInPath())} replace />} />
     </Routes>
   )
 }
@@ -282,11 +289,26 @@ export default function App() {
     // Root boundary: a render throw on ANY route shows the error panel
     // instead of a blank page, and reports to Honeybadger (lib/errtrack).
     <ErrorBoundary>
+      <PortalHostGate><AppRoutes /></PortalHostGate>
+    </ErrorBoundary>
+  )
+}
+
+function AppRoutes() {
+  // The Portal's own host: its sign-in page is the only one, and signed in
+  // there is only the Portal.
+  const portalHost = isPortalHost()
+  const toPortalSignIn = <MovedRoute to={PORTAL_SIGN_IN_PATH} />
+  return (
     <Routes>
-      <Route path="/signin" element={<LoginPage />} />
-      <Route path="/create-account" element={<LoginPage createAccount />} />
+      <Route path="/signin" element={portalHost ? toPortalSignIn : <LoginPage />} />
+      <Route path="/create-account" element={portalHost ? toPortalSignIn : <LoginPage createAccount />} />
+      {/* The translation portal's sign-in page, open to visitors: the rest of
+          /portal is behind the sign-in below. The app's host has none when the
+          Portal has a host of its own. */}
+      <Route path={PORTAL_SIGN_IN_PATH} element={portalIsElsewhere() ? <MovedRoute to={SIGN_IN_PATH} /> : <PortalSignInPage />} />
       <Route path="/login" element={<MovedRoute to={SIGN_IN_PATH} />} />
-      <Route path="/setup" element={<SetupPage />} />
+      <Route path="/setup" element={portalHost ? toPortalSignIn : <SetupPage />} />
       <Route path="/login/two-step" element={<TwoStepLoginPage />} />
       <Route path="/invite/:token" element={<AcceptInvite />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -296,7 +318,9 @@ export default function App() {
           valid token — listOrgs 401s to /signin if not — but is NOT behind the
           org-scoped AuthGuard. */}
       <Route path="/select-org" element={<OrgPicker />} />
-      <Route path="/create-org" element={<CreateOrgPage />} />
+      {/* A person with no organization: on the Portal's host its sign-in page
+          lets them in or says why not. */}
+      <Route path="/create-org" element={portalHost ? toPortalSignIn : <CreateOrgPage />} />
       {/* Awaiting-approval: a pending org's owner holds a valid token
           but the app is gated. Top-level like /select-org — not behind the
           org-scoped shell. */}
@@ -307,7 +331,8 @@ export default function App() {
           the Store, for which they are sent here from the app
           (StartTrialRedirect), and to the Store Terms page below first while
           the organization has not accepted. */}
-      <Route path={START_TRIAL_PATH} element={<StartTrial />} />
+      {/* The trial starts on the app's host; on the Portal's, the waiting page says so. */}
+      <Route path={START_TRIAL_PATH} element={portalHost ? <MovedRoute to="/awaiting-approval" /> : <StartTrial />} />
       <Route path="/start-trial" element={<MovedRoute to={START_TRIAL_PATH} />} />
       {/* An organization that has not accepted the Store Terms, until an
           owner or admin ticks them; request.ts sends every refused call here. */}
@@ -315,9 +340,10 @@ export default function App() {
       <Route
         path="/*"
         element={
-          <AuthGuard anonymous={<AnonymousRoutes />}>
+          <AuthGuard anonymous={portalHost ? undefined : <AnonymousRoutes />}>
             {({ role, isPlatformAdmin, isInstanceAdmin, impersonating, demo, vendor, assistant }) => {
             const linguist = isLinguistRole(role)
+            const noPortal = portalHost && (linguist || vendor)
             // Linguists land on and are confined to /tasks; the block redirects
             // any route they may not see. Since linguist is the only non-manager
             // role, this also gates the manager-only routes below.
@@ -328,7 +354,7 @@ export default function App() {
             const hashTour = demo ? null : tourFromHash(window.location.hash)
             return (
             <>
-            {!demo && <StartTrialRedirect />}
+            {!demo && !portalHost && <StartTrialRedirect />}
             {/* A link from an email that names its org enters it first; the pages wait, so no redirect drops the org. */}
             <OrgFromAddress>
             <Routes>
@@ -340,9 +366,10 @@ export default function App() {
             {/* The CAT editor's document preview in its own window: the whole
                 window is the document, without the nav rail. Every role, as the
                 editor; the server gates the job. */}
-            <Route path="/projects/:projectId/jobs/:jobId/preview" element={<ErrorBoundary title="Document preview crashed"><PaletteProvider /><Suspense fallback={<LoadingPlaceholder continues message="Loading preview…" />}><DocumentPreviewPage /></Suspense></ErrorBoundary>} />
-            {/* A customer has the portal's own shell, without the nav rail. */}
-            <Route path="*" element={isCustomerRole(role) ? (
+            <Route path="/projects/:projectId/jobs/:jobId/preview" element={translateOnly(role) ? <Navigate to={PORTAL_PATH} replace /> : <ErrorBoundary title="Document preview crashed"><PaletteProvider /><Suspense fallback={<LoadingPlaceholder continues message="Loading preview…" />}><DocumentPreviewPage /></Suspense></ErrorBoundary>} />
+            {/* A customer has the portal's own shell; so does everyone who uses
+                the Portal on its own host. */}
+            <Route path="*" element={noPortal ? <PortalUnavailablePage /> : portalHost || isCustomerRole(role) ? (
               <PortalRoutes role={role} banners={<PortalBanners impersonating={impersonating} />} />
             ) : (
             <AppFrame banners={<AppBanners impersonating={impersonating} demo={demo} isInstanceAdmin={isInstanceAdmin} assistant={assistant} />}>
@@ -435,6 +462,7 @@ export default function App() {
                   <Route path="/customers" element={<Navigate to="/labels" replace />} />
                   <Route path="/integrations" element={linguistBlock(<IntegrationsPage />)} />
                   <Route path="/integrations/store" element={<Navigate to="/integrations" replace />} />
+                  <Route path="/integrations/sign-in" element={linguistBlock(<ConnectorSignInPage />)} />
                   <Route path="/integrations/connections/new" element={linguistBlock(<NewConnectionPage />)} />
                   <Route path="/integrations/connections/:connectionId" element={linguistBlock(<ConnectionPage tab="settings" />)} />
                   <Route path="/integrations/connections/:connectionId/items" element={linguistBlock(<ConnectionPage tab="items" />)} />
@@ -549,7 +577,6 @@ export default function App() {
         }
       />
     </Routes>
-    </ErrorBoundary>
   )
 }
 

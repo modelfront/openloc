@@ -251,6 +251,29 @@ func TestIntegrationOAuthDiscoveryShape(t *testing.T) {
 		t.Fatalf("resource metadata: %v", prm)
 	}
 
+	// offline_access is a sign-in scope, not a permission on /mcp: the
+	// authorization server lists it, the resource does not.
+	if got := fmt.Sprint(meta["scopes_supported"]); got != "[read write offline_access]" {
+		t.Fatalf("authorization server scopes: %s", got)
+	}
+	if got := fmt.Sprint(prm["scopes_supported"]); got != "[read write]" {
+		t.Fatalf("resource scopes: %s", got)
+	}
+	// Every advertised scope, alone or with the others, gets a refresh token;
+	// offline_access never widens a grant to write.
+	for _, c := range []struct{ asked, granted string }{
+		{"read", "read"},
+		{"write", "write"},
+		{"offline_access", "read"},
+		{"read offline_access", "read"},
+		{"read write offline_access", "write"},
+	} {
+		tp, rec := f.exchange(f.authorize(c.asked, f.tenantA.ID), verifier)
+		if rec.Code != http.StatusOK || tp.Refresh == "" || tp.Scope != c.granted {
+			t.Fatalf("scope %q: want %q, got %d %s", c.asked, c.granted, rec.Code, rec.Body.String())
+		}
+	}
+
 	// The 401 handshake: an uncredentialed /mcp hit must point at the metadata.
 	rec = f.do("GET", "/mcp", nil, nil)
 	if rec.Code != http.StatusUnauthorized ||

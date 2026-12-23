@@ -5,14 +5,14 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { useTMConflictCount } from '@/hooks/useTMConflictCount'
 import { count } from '@/lib/plural'
-import { importProgress } from '@/lib/tm-import-breakdown'
+import { importProgress, isUnfinishedImport, unfinishedImportText } from '@/lib/tm-import-breakdown'
 
 interface Props {
   tmId: number
   /** 0–100 while the file uploads, null otherwise. */
   uploadProgress: number | null
   onCancelUpload: () => void
-  /** The import the server is running, if any. */
+  /** The import the server runs or holds back, if any. */
   activeImport: TMImport | null
   /** Opens the review of the conflicts imports held. */
   onReviewConflicts: () => void
@@ -40,12 +40,13 @@ export function TMImportBanners({ tmId, uploadProgress, onCancelUpload, activeIm
           <Progress value={uploadProgress} size="sm" tone="blue" aria-label="Upload progress" className="mt-1" />
         </div>
       )}
-      {activeImport && activeImport.status === 'processing' && (
+      {activeImport && isUnfinishedImport(activeImport) && (
         <div
           className="mb-4 px-4 py-2 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg text-sm text-emerald-700 dark:text-emerald-300"
           data-testid="tm-import-progress"
         >
-          Importing... {(activeImport.imported + activeImport.skipped).toLocaleString()} / {count(activeImport.total_units, 'unit')}
+          {unfinishedImportText(activeImport)
+            ?? <>Importing... {(activeImport.imported + activeImport.skipped).toLocaleString()} / {count(activeImport.total_units, 'unit')}</>}
           {activeImport.total_units > 0 && (
             <Progress value={importProgress(activeImport)} size="sm" tone="green" aria-label="Import progress" className="mt-1" />
           )}

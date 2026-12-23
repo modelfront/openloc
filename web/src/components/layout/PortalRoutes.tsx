@@ -9,6 +9,7 @@ import SettingsPage from '@/pages/SettingsPage'
 import MCPSettingsPage from '@/pages/MCPSettingsPage'
 import APIPage from '@/pages/APIPage'
 import { API_PAGE_PATH } from '@/lib/portal'
+import { translateOnly } from '@/lib/portal-host'
 import IssuesPage from '@/pages/issues/IssuesPage'
 import AboutPage from '@/pages/AboutPage'
 import { OrgSwitcher } from '@/components/OrgSwitcher'
@@ -28,8 +29,12 @@ import { AppFrame } from './AppFrame'
  * address goes to the portal. The server refuses the rest
  * of the API to customers; this only keeps the UI off pages that would fail.
  * The docs have their own frame, routed before this shell.
+ *
+ * On the Portal's own host an owner, admin or project manager gets this shell
+ * too, with the Translate page and the personal pages: no projects, no editor.
  */
 export function PortalRoutes({ role, banners }: { role: string; banners?: ReactNode }) {
+  const projects = !translateOnly(role)
   return (
     <AppFrame banners={banners} data-testid="portal-shell">
       <NavRail role={role} isPlatformAdmin={false} />
@@ -46,12 +51,16 @@ export function PortalRoutes({ role, banners }: { role: string; banners?: ReactN
         <main className="flex-1 overflow-y-auto [scrollbar-gutter:stable] [--scroll-inset-top:--spacing(6)] pt-(--scroll-inset-top)">
           <Routes>
             <Route path="/portal" element={<PortalPage />} />
-            <Route path="/projects" element={<ProjectList />} />
-            <Route path="/projects/:projectId" element={<ProjectDetail customer />} />
-            {REQUESTER_PROJECT_TABS.map(tab => (
-              <Route key={tab} path={`/projects/:projectId/${tab}`} element={<ProjectDetail customer />} />
-            ))}
-            <Route path="/projects/:projectId/jobs/:jobId/edit" element={<EditorRoutePage kind="file" />} />
+            {projects && (
+              <>
+                <Route path="/projects" element={<ProjectList />} />
+                <Route path="/projects/:projectId" element={<ProjectDetail customer />} />
+                {REQUESTER_PROJECT_TABS.map(tab => (
+                  <Route key={tab} path={`/projects/:projectId/${tab}`} element={<ProjectDetail customer />} />
+                ))}
+                <Route path="/projects/:projectId/jobs/:jobId/edit" element={<EditorRoutePage kind="file" />} />
+              </>
+            )}
             <Route path="/settings" element={<SettingsPage customer />} />
             <Route path="/mcp-settings" element={<MCPSettingsPage />} />
             <Route path="/api" element={<APIPage />} />

@@ -4,9 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
+	"openloc/internal/limiter"
 	"openloc/internal/tmx"
 )
 
@@ -92,4 +95,70 @@ func SetResolveChunk(n int32, rounds int) func() {
 	oldChunk, oldRounds := resolveChunk, resolveRounds
 	resolveChunk, resolveRounds = n, rounds
 	return func() { resolveChunk, resolveRounds = oldChunk, oldRounds }
+}
+
+// HoldImportSlots takes every import slot and makes an import wait at most
+// wait for one, until release, which may be called more than once.
+func HoldImportSlots(wait time.Duration) (release func()) { return importSlots.HoldForTesting(wait) }
+
+// SetImportRefreshEvery sets how often a waiting import refreshes its row and
+// its spool file, and returns a func that restores it.
+func SetImportRefreshEvery(d time.Duration) func() {
+	old := importRefreshEvery
+	importRefreshEvery = d
+	return func() { importRefreshEvery = old }
+}
+
+// SetImportSpoolRoom sets how many bytes the import spool takes and one
+// tenant's share of them, with a short wait for room, lets one file take all of
+// it, and returns a func that restores them.
+func SetImportSpoolRoom(size, share int64) func() {
+	oldRoom, oldMost := importSpoolRoom, maxFileRoom
+	importSpoolRoom, maxFileRoom = limiter.New(size, share, 200*time.Millisecond, ErrImportSpoolFull), size
+	return func() { importSpoolRoom, maxFileRoom = oldRoom, oldMost }
+}
+
+// SetXLIFFCheckWait sets how long a request waits to read an XLIFF file, and
+// returns a func that restores it.
+func SetXLIFFCheckWait(d time.Duration) func() {
+	old := xliffCheckSlots.SetWait(d)
+	return func() { xliffCheckSlots.SetWait(old) }
+}
+
+// HoldXLIFFCheck takes the tenant's place to read an XLIFF file in a request.
+func HoldXLIFFCheck(tenantID int64) (release func(), err error) {
+	return xliffCheckSlots.Acquire(context.Background(), tenantID, 1)
+}
+
+// SetUnsizedUploadRoom sets the step in which an upload of unknown length takes
+// room and the most it takes, and returns a func that restores them.
+func SetUnsizedUploadRoom(step, most int64) func() {
+	oldStep, oldMost := importRoomStep, maxUnsizedUpload
+	importRoomStep, maxUnsizedUpload = step, most
+	return func() { importRoomStep, maxUnsizedUpload = oldStep, oldMost }
+}
+
+// MaxUnfinishedImports is how many unfinished imports a tenant may have.
+const MaxUnfinishedImports = maxUnfinishedImports
+
+// ReadImportFields reads an import form with no file and returns the fields it
+// keeps.
+func ReadImportFields(r *http.Request) (url.Values, error) {
+	form, err := readImportForm(r, 1)
+	return form.fields, err
+}
+
+// ErrBadImportForm is a request body that is not an import form.
+var ErrBadImportForm = errBadImportForm
+
+// SetMaxFileRoom sets the most room one file takes. SetImportSpoolRoom's
+// restore undoes it.
+func SetMaxFileRoom(n int64) { maxFileRoom = n }
+
+// SetUploadPace sets the time an upload has for every step of bytes, and
+// returns a func that restores it.
+func SetUploadPace(step int64, d time.Duration) func() {
+	oldBytes, oldTime := uploadStepBytes, uploadStepTime
+	uploadStepBytes, uploadStepTime = step, d
+	return func() { uploadStepBytes, uploadStepTime = oldBytes, oldTime }
 }

@@ -14,6 +14,7 @@ import { useForm, useWatch, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
+import { Plus } from 'lucide-react'
 import {
   listMTEngines, listMTEngineCatalog, createMTEngine, updateMTEngine, deleteMTEngine,
   listAIVendors,
@@ -21,6 +22,8 @@ import {
 } from '../../api'
 import { queryKeys } from '../../lib/query-keys'
 import { useMutationWithToast } from '../../hooks/use-mutation-with-toast'
+import { useCanWriteAI } from '../../hooks/useCanWriteAI'
+import { useEngineCreateActions } from '../../hooks/useEngineCreateActions'
 import ConfirmDialog from '../ConfirmDialog'
 import { SectionHeader } from '@/components/layout/SectionHeader'
 import { SectionInfo } from '@/components/ui/section-info'
@@ -43,7 +46,6 @@ import { ModelSettingsPanel } from '../ai/model-preset-ui'
 import { ProviderModelChip } from '../ai/ProviderModelChip'
 import { EngineUnusableChip } from '../ai/ai-engine-chips'
 import { engineTokens, vendorName } from '../ai/vendor-catalog'
-import { TextLink } from '@/components/ui/text-link'
 
 export function MTProviderEnginesSection({ canWrite }: { canWrite: boolean }) {
   const [showCreate, setShowCreate] = useState(false)
@@ -111,13 +113,6 @@ export function MTProviderEnginesSection({ canWrite }: { canWrite: boolean }) {
           </CreateButton>
         )}
       />
-      {/* Keys live on the other page, so say where — the Provider field here
-          offers nothing until one exists. */}
-      <p className="mb-3 text-sm text-muted-foreground" data-testid="mt-engines-hint">
-        Add provider keys under{' '}
-        <TextLink to="/integrations">Integrations</TextLink>.
-      </p>
-
       {isLoading ? (
         <LoadingPlaceholder />
       ) : failure ? (
@@ -242,6 +237,9 @@ function EngineForm({ initial, keys, catalog, onSubmit, onCancel, saving }: {
       enabled: initial?.enabled ?? true,
     },
   })
+  // Managers write MT engines; only owners and admins add keys.
+  const canAddKeys = useCanWriteAI()
+  const { providerKey } = useEngineCreateActions()
   const engineType = useWatch({ control, name: 'engine_type' })
   const entry = catalog.find(c => c.engine_type === engineType)
   const params = entry?.params ?? []
@@ -304,17 +302,14 @@ function EngineForm({ initial, keys, catalog, onSubmit, onCancel, saving }: {
               value={field.value != null ? String(field.value) : ''}
               onChange={v => field.onChange(v ? Number(v) : null)}
               options={keysForType.map(k => ({ value: String(k.id), label: k.name }))}
+              actions={canAddKeys ? [{ ...providerKey('mt'), icon: <Plus /> }] : undefined}
+              emptyText={canAddKeys ? 'No key found' : 'No key for this provider yet. Ask an admin to add one.'}
               placeholder={needsKey ? 'Choose a key' : 'No key required'}
               disabled={!needsKey}
               className="w-full"
               data-testid="mt-engine-key"
             />
           )} />
-          {/* An empty picker otherwise reads as a broken control rather than
-              "you have not added a key for this provider". */}
-          {needsKey && keysForType.length === 0 && (
-            <p className="mt-1 text-xs text-muted-foreground">No key for this provider yet — add one under Integrations.</p>
-          )}
         </FormField>
       </div>
 

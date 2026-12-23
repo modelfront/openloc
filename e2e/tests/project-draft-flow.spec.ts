@@ -232,7 +232,7 @@ test.describe('Draft projects', () => {
   // option to match, so the field would read "Select…". A draft is edited in
   // the wizard, which is where the list links it — a pasted or bookmarked
   // /projects/{id} goes to the same place.
-  test('opening a draft at its project URL lands in the wizard, not the project page', async ({ page }) => {
+  test('opening a draft at its project URL lands in the wizard; Create project then opens the project page', async ({ page }) => {
     const name = `E2E Draft URL ${TS}`
     await page.goto('/projects/new')
     await startFromScratch(page)
@@ -261,10 +261,10 @@ test.describe('Draft projects', () => {
     await expect(page).toHaveURL(new RegExp(`/projects/new\\?draft=${draftId}$`))
     await expect(nameInput).toHaveValue(name)
 
-    // The positive control: a live project's URL still opens the project page.
-    const publish = await page.request.post(`/api/projects/${draftId}/publish`, { data: { analyze: false } })
+    // The browser still holds the draft the redirect read; publishing from the
+    // form must land on the live project, not bounce back to the form.
+    const { response: publish } = await submitProjectWizard(page)
     expect(publish.status()).toBe(200)
-    await page.goto(`/projects/${draftId}`)
     // No files, so the project page opens on its Files tab.
     await expect(page).toHaveURL(new RegExp(`/projects/${draftId}/files$`))
     await expect(page.getByTestId('project-status-badge-in_progress')).toBeVisible()

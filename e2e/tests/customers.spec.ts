@@ -54,7 +54,7 @@ test("the owner gives a domain customer rights of her own, with human workflows"
 
   const strip = page.getByTestId("customer-defaults");
   await expect(strip.getByTestId("customer-defaults-rights")).toContainText(settings.domain_portal_human ? "Yes" : "No, AI only");
-  await expect(strip.getByTestId("customer-defaults-domain")).toContainText(`Join through @${domain}`);
+  await expect(strip.getByTestId("customer-defaults-domain")).toContainText(`Portal sign-up for @${domain}`);
 
   // Dana is set to Default: the default's icon, marked Default.
   const danaRow = page.getByTestId(`customer-row-${dana.id}`);

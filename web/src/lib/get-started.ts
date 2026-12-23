@@ -15,9 +15,22 @@ export const STEP_TITLES: Record<GetStartedStepId, string> = {
   invite: 'Invite your team members',
 }
 
-/** The open step: the first one still to do. */
+/** Translation has no key added and its credit is not on, whether or not either would work. */
+export const translationMissing = (s: GetStartedStatus): boolean => !s.translation_provider && !s.trial_ai_credit_translation_on
+
+/** Translation has no key, no credit and no skip: Set up AI still has a choice to make. */
+export const translationUndecided = (s: GetStartedStatus): boolean => translationMissing(s) && !s.translation_skipped
+
+/**
+ * The open step: the first one still to do. Set up AI, done with the
+ * assistant's key or credit, stays the open one until translation is decided;
+ * with no other step left it does not bring the guide back. A credit that
+ * ended with the trial counts as decided.
+ */
 export function openStep(s: GetStartedStatus): GetStartedStep | undefined {
-  return s.steps.find(st => st.state === 'todo')
+  const left = s.steps.findIndex(st => st.state === 'todo')
+  const ai = s.steps.findIndex(st => st.id === 'ai' && st.state === 'done')
+  return s.steps[ai >= 0 && ai < left && translationUndecided(s) && !s.trial_ai_credit_translation_ended ? ai : left]
 }
 
 /** This person has the guide: its page opens and the account menu links to it, also once setup is finished. */
@@ -117,6 +130,10 @@ export function endTrip(): void {
 }
 
 export const tripStep = (t: Trip): GetStartedStepId => (t === 'ai-key' || t === 'translation-key' ? 'ai' : t)
+
+/** The trip's work is still to do. */
+export const tripLeft = (s: GetStartedStatus, t: Trip): boolean =>
+  s.steps.some(st => st.id === tripStep(t) && st.state === 'todo') || (t === 'translation-key' && openStep(s)?.id === 'ai')
 
 export function stripLine(id: GetStartedStepId): string {
   const title = STEP_TITLES[id]

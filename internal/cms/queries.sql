@@ -11,7 +11,8 @@ INSERT INTO cms_connections (
 RETURNING *;
 
 -- name: UpdateCMSConnection :one
--- A NULL token keeps the saved one. license_key_encrypted is written as
+-- A NULL token keeps the saved one (and the way the connection was made); a
+-- new one makes it a key connection. license_key_encrypted is written as
 -- given: the service passes the stored value to keep it, NULL to clear it.
 -- Syncs run as whoever saved last.
 UPDATE cms_connections SET
@@ -19,6 +20,9 @@ UPDATE cms_connections SET
     name = @name,
     token_encrypted = COALESCE(sqlc.narg('token_encrypted'), token_encrypted),
     key_last4 = COALESCE(sqlc.narg('key_last4'), key_last4),
+    auth_kind = CASE WHEN sqlc.narg('token_encrypted')::text IS NULL THEN auth_kind ELSE 'key' END,
+    sign_in_login = CASE WHEN sqlc.narg('token_encrypted')::text IS NULL THEN sign_in_login ELSE '' END,
+    sign_in_lost_at = CASE WHEN sqlc.narg('token_encrypted')::text IS NULL THEN sign_in_lost_at ELSE NULL END,
     license_key_encrypted = sqlc.narg('license_key_encrypted'),
     base_url = @base_url, config = @config, template_id = @template_id,
     source_language = @source_language, target_languages = @target_languages,
@@ -37,7 +41,9 @@ WHERE tenant_id = @tenant_id AND deleted_at IS NULL
 ORDER BY lower(name), id;
 
 -- name: DeleteCMSConnection :execrows
-UPDATE cms_connections SET deleted_at = now(), updated_at = now(), next_sync_at = NULL
+-- The history needs the row, nothing needs its secrets.
+UPDATE cms_connections SET deleted_at = now(), updated_at = now(), next_sync_at = NULL,
+    token_encrypted = '', license_key_encrypted = NULL
 WHERE tenant_id = @tenant_id AND id = @id AND deleted_at IS NULL;
 
 -- name: ClaimCMSConnectionSync :one
@@ -235,3 +241,51 @@ FROM cms_files f
 JOIN jobs j ON j.file_id = f.file_id
 WHERE f.tenant_id = @tenant_id AND f.file_id = @file_id AND j.status = 'completed'
 ON CONFLICT (job_id) DO NOTHING;
+
+-- name: SetCMSConnectionSignIn :exec
+-- A sign-in made or renewed the connection: the new refresh token, where it
+-- came from, the account's address, and no lost sign-in.
+UPDATE cms_connections SET
+    auth_kind = 'sign_in', token_encrypted = @token_encrypted, key_last4 = '',
+    sign_in_login = @sign_in_login, base_url = @base_url,
+    token_renewed_at = now(), sign_in_lost_at = NULL, last_error = '', updated_at = now()
+WHERE tenant_id = @tenant_id AND id = @id AND deleted_at IS NULL;
+
+-- name: LockCMSConnectionToken :one
+-- Holds the connection's row while its refresh token is renewed, so two
+-- renewals at once cannot each use and lose a rotated token.
+SELECT token_encrypted, sign_in_login, sign_in_lost_at FROM cms_connections
+WHERE tenant_id = @tenant_id AND id = @id AND deleted_at IS NULL AND auth_kind = 'sign_in'
+FOR UPDATE;
+
+-- name: SaveCMSConnectionToken :exec
+UPDATE cms_connections SET token_encrypted = @token_encrypted, token_renewed_at = now()
+WHERE tenant_id = @tenant_id AND id = @id;
+
+-- name: MarkCMSConnectionSignInLost :exec
+UPDATE cms_connections SET sign_in_lost_at = now(), last_error = @last_error, updated_at = now()
+WHERE tenant_id = @tenant_id AND id = @id AND sign_in_lost_at IS NULL;
+
+-- name: ListCMSConnectionsToKeepAlive :many
+-- Internal: every live signed-in connection not renewed since @before, across
+-- organizations, for the daily keep-alive.
+SELECT id, tenant_id FROM cms_connections
+WHERE deleted_at IS NULL AND auth_kind = 'sign_in' AND sign_in_lost_at IS NULL
+  AND (token_renewed_at IS NULL OR token_renewed_at < @before)
+  AND id > @after_id
+ORDER BY id
+LIMIT @max_rows;
+
+-- name: CreateCMSSignInState :exec
+INSERT INTO cms_sign_in_states (state_hash, tenant_id, user_id, ext_id, connection_id, draft, login, verifier_encrypted, expires_at)
+VALUES (@state_hash, @tenant_id, @user_id, @ext_id, @connection_id, @draft, @login, @verifier_encrypted, @expires_at);
+
+-- name: TakeCMSSignInState :one
+-- A sign-in's state is used once, by the person who started it.
+DELETE FROM cms_sign_in_states
+WHERE state_hash = @state_hash AND tenant_id = @tenant_id AND user_id = @user_id
+RETURNING *;
+
+-- name: DeleteExpiredCMSSignInStates :execrows
+-- Internal: sign-ins nobody finished.
+DELETE FROM cms_sign_in_states WHERE expires_at < now();

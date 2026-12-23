@@ -282,6 +282,38 @@ func TestIntegrationTracker_EmbedPass(t *testing.T) {
 	}
 }
 
+// With two hosts the page that frames the issue pages is on the host the
+// request came to, never one a forged Host header names.
+func TestIntegrationTracker_EmbedPassOriginFollowsTheHost(t *testing.T) {
+	f := newFixture(t)
+	r := apptest.NewTestRouterWithPortalHostTracker(t, f.pool, f.fake.URL)
+	for _, c := range []struct {
+		host, origin string
+		portal       bool
+	}{
+		{apptest.AppHost, "https://" + apptest.AppHost, false},
+		{apptest.PortalHost, "https://" + apptest.PortalHost, true},
+		{"evil.example.net", "https://" + apptest.AppHost, false},
+	} {
+		t.Run(c.host, func(t *testing.T) {
+			tok, err := auth.GenerateTokenSince(auth.Session{Portal: c.portal}, f.owner.ID, f.tenant.ID, "owner", testutil.TestJWTSecret, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := apptest.DoOnHost(t, r, c.host, http.MethodPost, "/api/issues/embed-pass", map[string]any{"issue_id": 12}, tok)
+			testutil.AssertStatus(t, rec, http.StatusCreated)
+			calls := f.fake.CallsTo(http.MethodPost, trackerapi.PathEmbedPasses)
+			var req trackerapi.EmbedPassRequest
+			if err := json.Unmarshal(calls[len(calls)-1].Body, &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.Origin != c.origin {
+				t.Errorf("origin = %q, want %q", req.Origin, c.origin)
+			}
+		})
+	}
+}
+
 // The routes nothing calls any more are gone: the tracker's own pages list,
 // read and change issues.
 func TestIntegrationTracker_OldMemberRoutesAreGone(t *testing.T) {

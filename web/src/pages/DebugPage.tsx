@@ -14,11 +14,12 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { Bell, ScrollText, Settings, ListFilter, LogOut, Building2, ChevronDown, Search, SlidersHorizontal, Check, LineChart, BarChart3, PieChart, Undo2, Workflow, Languages, TriangleAlert, FileText, FileSpreadsheet, Download, Plus, Pencil, RefreshCw, BookOpen, KeyRound, Mail, Upload, History, Rocket } from 'lucide-react'
+import { Bell, ScrollText, Settings, ListFilter, LogOut, Building2, ChevronDown, Search, SlidersHorizontal, Check, LineChart, BarChart3, PieChart, Undo2, Workflow, Languages, TriangleAlert, FileText, FileSpreadsheet, Download, Plus, Pencil, RefreshCw, BookOpen, KeyRound, Mail, Upload, History, Rocket, Server } from 'lucide-react'
 import { Alert } from '@/components/ui/alert'
 import { Progress } from '@/components/ui/progress'
 import { SettingsCard } from '@/components/layout/SettingsCard'
 import { AuthCard } from '@/components/auth/AuthCard'
+import { AuthLoadCard } from '@/components/auth/AuthLoadCard'
 import { OrDivider } from '@/components/auth/OrDivider'
 import { QueryBoundary } from '@/components/layout/QueryBoundary'
 import { EditorSidebarSection } from '@/components/EditorSidebarSection'
@@ -356,6 +357,7 @@ function EngineActionsDemo() {
       actions={[
         { key: 'new-engine', label: 'New MT engine', onSelect: () => {} },
         createAction('Create new engine…', async () => null, () => {}),
+        { key: 'azure', label: 'Microsoft Azure', hint: 'Add a key', onSelect: () => {} },
       ]}
       placeholder="Select engine"
       className="w-64"
@@ -2094,7 +2096,7 @@ export default function DebugPage() {
             <div className="w-64"><Progress value={null} size="sm" tone="blue" aria-label="Import progress" /></div>
           </Row>
         </Section>
-        <Section title="AuthCard" description="A sign-in card (components/auth/AuthCard.tsx): its own heading, a muted line, then the body. AuthScreen centres it on the page colour, for the pages outside the app's shell. The email-change confirm page uses both; HostedAuthScreen (components/auth/HostedAuthScreen.tsx) adds the wordmark and the hosting region around the card on the sign-in and organization pages, and SignedInAs (components/auth/SignedInAs.tsx) says who is signed in there. width wide makes the card 416px, for a card with a list to read (Try OpenLoc free and easy). With an icon (iconTone grey or amber) it is a centered notice: the create organization page's &quot;Ask an admin to invite you&quot;.">
+        <Section title="AuthCard" description="A sign-in card (components/auth/AuthCard.tsx): its own heading, a muted line, then the body. AuthScreen centres it on the page colour, for the pages outside the app's shell. The email-change confirm page uses both; HostedAuthScreen (components/auth/HostedAuthScreen.tsx) adds the wordmark and the hosting region around the card on the sign-in and organization pages (hosting={false} leaves the hosting line and the regions out, on the Portal's sign-in page), and SignedInAs (components/auth/SignedInAs.tsx) says who is signed in there. width wide makes the card 416px, for a card with a list to read (Try OpenLoc free and easy). With an icon (iconTone grey or amber) it is a centered notice: the create organization page's &quot;Ask an admin to invite you&quot;.">
           <AuthCard title="Confirm your new sign-in email" subtitle="A muted line under the heading.">
             <div className="space-y-4">
               <Button type="button" variant="outline" className="w-full">Continue with a provider</Button>
@@ -2109,6 +2111,9 @@ export default function DebugPage() {
           <AuthCard icon={<Mail />} title="Ask an admin to invite you" subtitle="A muted line under the heading.">
             <p className="text-sm">The body, centered.</p>
           </AuthCard>
+          {/* AuthLoadCard (components/auth/AuthLoadCard.tsx): the same pages while they load, and when that failed. */}
+          <AuthLoadCard />
+          <AuthLoadCard failed={{ what: 'organizations', query: { error: new Error('The server did not answer.'), refetch: () => {} } }} />
         </Section>
 
         <Section title="SettingsCard" description="One section of a settings page (components/layout/SettingsCard.tsx), always open: a slim header with icon, title, a live one-line summary and action buttons; then an optional toolbar strip (search, filters, a mode switch), the description and the body. flush lets a table run wall to wall. #id in the URL scrolls to it. Used by personal Settings and the Organization pages.">
@@ -2157,15 +2162,15 @@ export default function DebugPage() {
           </div>
         </Section>
 
-        <Section title="CatalogueRow" description="One integration in a list (components/extensions/CatalogueRow.tsx): its tile (brand mark or initial), name with type chips, an optional second line of chips (who vouches for it), an optional muted line, then fixed status and action columns so rows line up. Inside CatalogueList. With `to`, the name is a link and the whole row opens that page. The Integrations list uses it: the action is an Added chip or an outline Add.">
+        <Section title="CatalogueRow" description="One integration in a list (components/extensions/CatalogueRow.tsx): its tile (brand mark or initial), name with type chips, an optional second line of chips (where it comes from, its status), an optional muted line, then a fixed action column so rows line up. Inside CatalogueList. With `to`, the name is a link and the whole row opens that page. The Integrations list uses it: the action is an Added chip or an outline Add.">
           <CatalogueList>
-            <CatalogueRow id="github" name="GitHub" to="/debug" testId="debug-catalogue-row" chips={<Chip>Content connector</Chip>} subChips={<ExtensionTierChip tier="verified" />}
-              status={<Chip color="green">3 repos</Chip>} action={<Chip color="green" icon={<Check />}>Added</Chip>} />
+            <CatalogueRow id="github" name="GitHub" to="/debug" testId="debug-catalogue-row" chips={<Chip>Content connector</Chip>} subChips={<><ExtensionTierChip tier="sideloaded" /><Chip color="green">3 repos</Chip></>}
+              action={<Chip color="green" icon={<Check />}>Added</Chip>} />
             <CatalogueRow id="acme-qe" name="Acme QE" to="/debug" testId="debug-catalogue-row" chips={<><Chip>QE</Chip><Chip>APE</Chip></>}
               summary="Scores translations. By Example Ltd · Free"
               action={<Button variant="outline" size="sm" startIcon={<Plus />}>Add</Button>} />
             <CatalogueRow id="deepl" name="DeepL" testId="debug-catalogue-row" chips={<Chip>MT</Chip>}
-              status={<Chip color="green">1 key</Chip>} action={<Chip color="green" icon={<Check />}>Added</Chip>} />
+              subChips={<Chip color="green">1 key</Chip>} action={<Chip color="green" icon={<Check />}>Added</Chip>} />
           </CatalogueList>
         </Section>
 
@@ -2328,7 +2333,7 @@ export default function DebugPage() {
           </Row>
         </Section>
 
-        <Section title="SessionBanner" description="The strip above the header while the session is not the user's own org (components/layout/SessionBanner.tsx): an operator viewing an org, or a visit to the shared demo organization. It also carries the instance admin's notice that the server's Store access needs a look (StoreAccessBanner), the notice that the assistant has no key (AssistantKeyBanner), and, for owners and admins, a newer version of a paper the organization accepted, with Accept (StoreTermsBanner). Every banner is mounted in AppFrame's banners (AppBanners, PortalBanners), so it spans the window. An optional icon goes before the text. The action is a link or a link-styled button. tone='blue' is a guide the user follows in their own org: the Start strip (GetStartedStrip).">
+        <Section title="SessionBanner" description="The strip above the header while the session is not the user's own org (components/layout/SessionBanner.tsx): an operator viewing an org, or a visit to the shared demo organization. It also carries the instance admin's notice that the server's Store access needs a look (StoreAccessBanner), the notice that the assistant has no key (AssistantKeyBanner), and, for owners and admins, a newer version of a paper the organization accepted, with Accept (StoreTermsBanner), and a browser that is not at the server's own address (ServerAddressBanner). Every banner is mounted in AppFrame's banners (AppBanners, PortalBanners), so it spans the window. An optional icon goes before the text. The action is a link or a link-styled button. tone='blue' is a guide the user follows in their own org: the Start strip (GetStartedStrip).">
           <div className="space-y-2">
             <SessionBanner action={<SessionBannerAction href="#">Exit</SessionBannerAction>}>
               You&rsquo;re viewing <strong>Acme Localization</strong> as a platform operator.
@@ -2338,6 +2343,9 @@ export default function DebugPage() {
             </SessionBanner>
             <SessionBanner icon={ScrollText} action={<SessionBannerAction onClick={() => {}}>Accept</SessionBannerAction>}>
               A new version of the <TextLink href="#" tone="inherit" underlined>OpenLoc Integration Store Terms</TextLink> is in force. Accept it for your organization.
+            </SessionBanner>
+            <SessionBanner icon={Server} action={<SessionBannerAction href="#" newTab>Fix BASE_URL</SessionBannerAction>}>
+              <strong>This server&rsquo;s address is set to http://localhost:8080, but you opened it at http://203.0.113.10:8080.</strong> Email links, the Store connection and some other things may not work.
             </SessionBanner>
             <SessionBanner action={<SessionBannerAction href="#">OpenLoc Integration Store</SessionBannerAction>}>
               Trial, 5 days left. Talk to us for a license.

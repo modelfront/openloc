@@ -8,8 +8,8 @@ import (
 // freeEmailDomains is the blocklist of public/personal email providers. A
 // person signing in with one of these can join an org by invite, but cannot
 // create a *new* org from it — a "gmail" org derived from
-// john@gmail.com is meaningless, and it would poison the domain→org auto-join
-// and "open signup for @domain" mechanics. Keep lowercase; matched exactly.
+// john@gmail.com is meaningless, and it would open that org's portal
+// to every address of the provider. Keep lowercase; matched exactly.
 var freeEmailDomains = map[string]bool{
 	"gmail.com":       true,
 	"googlemail.com":  true,

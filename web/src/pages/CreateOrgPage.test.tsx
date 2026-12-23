@@ -13,6 +13,8 @@ const requestToJoin = vi.fn()
 const logout = vi.fn()
 const HOSTED = { google_enabled: false, microsoft_enabled: false, dev_login_enabled: false, hosting_region: 'eu', papers: TEST_PAPERS }
 const getAuthConfig = vi.fn()
+const getOtherRegion = vi.fn()
+const US = { region: 'us', url: 'https://us.openloc.example' }
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
@@ -23,6 +25,7 @@ vi.mock('../api', async () => {
     requestToJoin: () => requestToJoin(),
     logout: () => logout(),
     getAuthConfig: () => getAuthConfig(),
+    getOtherRegion: () => getOtherRegion(),
   }
 })
 
@@ -54,6 +57,7 @@ beforeEach(() => {
   createOrg.mockReset()
   requestToJoin.mockReset()
   logout.mockReset()
+  getOtherRegion.mockReset().mockResolvedValue(null)
   getAuthConfig.mockReset().mockResolvedValue(HOSTED)
 })
 
@@ -185,6 +189,63 @@ describe('CreateOrgPage', () => {
     renderPage()
     expect(await screen.findByRole('button', { name: 'Create organization' })).toBeInTheDocument()
     expect(screen.queryByTestId('join-org')).toBeNull()
+  })
+
+  it.each([undefined, 'domain_pending', 'domain_trial_waiting', 'domain_inactive'] as const)('sends a person whose organization is in another region there (here: %s)', async (block) => {
+    getAuthConfig.mockResolvedValue({ ...HOSTED, hosting_instances: [US] })
+    getMe.mockResolvedValue({ ...ME, signup_blocked: block })
+    getOtherRegion.mockResolvedValue(US)
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Looking for your team?' })).toBeInTheDocument()
+    expect(screen.getByTestId('other-region')).toHaveTextContent(/^Your organization is on US hosting\. Sign in or create an account there with your work email\.$/)
+    expect(screen.getByRole('link', { name: 'Switch to US' })).toHaveAttribute('href', US.url)
+    expect(screen.getByRole('link', { name: 'Contact the OpenLoc team' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create organization' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Request to join' })).toBeNull()
+  })
+
+  it('asks about no other region when the organization here is active', async () => {
+    getAuthConfig.mockResolvedValue({ ...HOSTED, hosting_instances: [US] })
+    getMe.mockResolvedValue({ ...ME, signup_blocked: 'domain_taken' })
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Request to join' })).toBeInTheDocument()
+    expect(getOtherRegion).not.toHaveBeenCalled()
+  })
+
+  it('asks about no other region on a server that links to none', async () => {
+    getMe.mockResolvedValue(ME)
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Create organization' })).toBeInTheDocument()
+    expect(getOtherRegion).not.toHaveBeenCalled()
+  })
+
+  it('offers the create form when the other regions cannot be checked', async () => {
+    getAuthConfig.mockResolvedValue({ ...HOSTED, hosting_instances: [US] })
+    getMe.mockResolvedValue(ME)
+    getOtherRegion.mockRejectedValue(new ApiError(503, 'We could not check the other regions.'))
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Create organization' })).toBeInTheDocument()
+  })
+
+  it('never shows the create form while it checks the other regions', async () => {
+    getAuthConfig.mockResolvedValue({ ...HOSTED, hosting_instances: [US] })
+    getMe.mockResolvedValue(ME)
+    getOtherRegion.mockReturnValue(new Promise(() => {}))
+    renderPage()
+    await vi.waitFor(() => expect(getOtherRegion).toHaveBeenCalled())
+    expect(screen.queryByRole('heading')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Create organization' })).toBeNull()
+  })
+
+  it('switches to the other region when the server refuses the organization for it', async () => {
+    getAuthConfig.mockResolvedValue({ ...HOSTED, hosting_instances: [US] })
+    getMe.mockResolvedValue(ME)
+    createOrg.mockRejectedValue(new ApiError(409, 'Your organization is on US hosting.', { error: { code: 'other_region' } }))
+    renderPage()
+    await userEvent.click(await screen.findByTestId('accept-papers'))
+    getOtherRegion.mockResolvedValue(US)
+    await userEvent.click(screen.getByRole('button', { name: 'Create organization' }))
+    expect(await screen.findByRole('link', { name: 'Switch to US' })).toBeInTheDocument()
   })
 
   it('shows no heading before it knows whether the person has an organization', async () => {

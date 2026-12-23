@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { instanceNoun, removeConsequence } from './cms-connectors'
+import { CMS_CONNECTORS, instanceNoun, removeConsequence, setupGuidePath } from './cms-connectors'
+import { extractHeadings } from './markdown-headings'
 
 describe('instanceNoun', () => {
   it('names what each connector syncs, and falls back to sources', () => {
@@ -28,5 +31,21 @@ describe('removeConsequence', () => {
   it('says a provider\'s keys go', () => {
     expect(removeConsequence('acme', 0, true))
       .toBe('Its API keys are deleted. Engines that use them stop until you choose a new key for them.')
+  })
+})
+
+describe('setupGuidePath', () => {
+  it('leads to the connector\'s steps, and nowhere for one without steps', () => {
+    expect(setupGuidePath('salesforce')).toBe('/docs/guides/integrations#connect-salesforce-knowledge')
+    expect(setupGuidePath('github')).toBeUndefined()
+    expect(setupGuidePath('gitea')).toBeUndefined()
+  })
+
+  it('names only headings the help page has', () => {
+    const page = readFileSync(join(__dirname, '../../../internal/productdocs/content/guides/integrations.md'), 'utf8')
+    const ids = extractHeadings(page).map(h => h.id)
+    const guides = CMS_CONNECTORS.flatMap(c => c.guide ?? [])
+    expect(guides).not.toHaveLength(0)
+    expect(ids).toEqual(expect.arrayContaining(guides))
   })
 })

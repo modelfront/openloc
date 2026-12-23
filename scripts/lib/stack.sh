@@ -3,7 +3,8 @@
 # scripts/lib/stack.sh — throwaway app stacks for the Playwright suites.
 #
 # Sourced (not run) by scripts/test-all.sh and scripts/journeys-parallel.sh
-# from the repo root, after instance.conf. A stack is
+# from the repo root, after instance.conf; scripts/e2e-portal-host.sh sources
+# it for stack_wait_http alone. A stack is
 # everything that holds state: postgres, redis, seaweedfs (one Docker Compose
 # project on its own port block), plus a backend and a frontend server started
 # from the current source. The stateless sidecars — languagetool and
@@ -26,7 +27,7 @@
 #                                 itself when this shell holds none)
 #   stack_up <idx> <proj> <log> [seeder...]
 #                                 boot one stack; sets STACK_FE / STACK_BE /
-#                                 STACK_INSTANCE / STACK_DBURL
+#                                 STACK_INSTANCE / STACK_DBURL / STACK_ENV
 #   stack_down_all                tear down every stack this shell booted and
 #                                 give back its gate slots
 #
@@ -304,7 +305,8 @@ stack_claim_instance() {
 #   seeder     bin/<seeder> to run, in order, before the app starts. Default:
 #              seed seed-spellcheck. Each gets the stack's DATABASE_URL and
 #              the shared sidecar URLs.
-# Sets STACK_FE, STACK_BE, STACK_INSTANCE and STACK_DBURL on success.
+# Sets STACK_FE, STACK_BE, STACK_INSTANCE, STACK_DBURL and STACK_ENV (the
+# server's settings, one NAME=value each) on success.
 # Requires stack_build_bins (with every non-default seeder named) first.
 stack_up() {
   local idx=$1 proj=$2 log=$3
@@ -361,17 +363,20 @@ stack_up() {
 
   # METRICS_ADDR port 0: the system picks a free one, so concurrent stacks and
   # a dev server never fight over the metrics port nobody scrapes here.
-  DATABASE_URL="$dburl" REDIS_ADDR="localhost:${rd}" S3_ENDPOINT="http://localhost:${s3}" \
-    PORT="$be" BASE_URL="http://localhost:${fe}" DEV_AUTO_LOGIN=true METRICS_ADDR=localhost:0 \
-    PLATFORM_ADMIN_EMAILS="${PLATFORM_ADMIN_EMAILS:-ops@operators.example.com}" \
-    APP_STORE_URL="http://localhost:$((fe + 11))" TRACKER_URL="http://localhost:$((fe + 14))" \
-    TRACKER_TEAM_VIEW=true \
-    PARSER_SIDECAR_URL="$STACK_PARSER_URL" \
-    SPELLCHECK_LT_URL="$STACK_SPELLCHECK_URL" \
-    ELASTICSEARCH_URL="$STACK_ES_URL" ELASTICSEARCH_PASSWORD="$STACK_ES_PASSWORD" \
-    ELASTICSEARCH_INDEX="$(stack_es_alias "$proj")" \
-    EXTENSION_PREINSTALLED_DIR="$STACK_INTEGRATIONS_DIR" EXTENSION_TRUSTED_KEYS="$STACK_TRUSTED_KEYS" \
-    ./bin/server < /dev/null > "${log}.backend.log" 2>&1 &
+  STACK_ENV=(
+    DATABASE_URL="$dburl" REDIS_ADDR="localhost:${rd}" S3_ENDPOINT="http://localhost:${s3}"
+    PORT="$be" BASE_URL="http://localhost:${fe}" DEV_AUTO_LOGIN=true METRICS_ADDR=localhost:0
+    PLATFORM_ADMIN_EMAILS="${PLATFORM_ADMIN_EMAILS:-ops@operators.example.com}"
+    APP_STORE_URL="http://localhost:$((fe + 11))" TRACKER_URL="http://localhost:$((fe + 14))"
+    TRACKER_TEAM_VIEW=true
+    PARSER_SIDECAR_URL="$STACK_PARSER_URL"
+    SPELLCHECK_LT_URL="$STACK_SPELLCHECK_URL"
+    ELASTICSEARCH_URL="$STACK_ES_URL" ELASTICSEARCH_PASSWORD="$STACK_ES_PASSWORD"
+    ELASTICSEARCH_INDEX="$(stack_es_alias "$proj")"
+    EXTENSION_PREINSTALLED_DIR="$STACK_INTEGRATIONS_DIR" EXTENSION_TRUSTED_KEYS="$STACK_TRUSTED_KEYS"
+    EXTENSION_DEV_MODE=on INTEGRATION_SIGN_IN_CLIENTS=mocksignin=e2e-client
+  )
+  env "${STACK_ENV[@]}" ./bin/server < /dev/null > "${log}.backend.log" 2>&1 &
   STACK_BG_PIDS+=($!)
   disown $! 2>/dev/null
 

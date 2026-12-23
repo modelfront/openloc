@@ -162,8 +162,10 @@ type Event struct {
 	FailedCount int
 
 	// JoinRequestID is the join request a join_requested event is about;
-	// MemberName names who asked.
+	// MemberName names who asked. JoinPortal: they ask for the translation
+	// portal, not for the team.
 	JoinRequestID int64
+	JoinPortal    bool
 
 	// Comment events: the comment's text with each mention as @Name, and
 	// where in the app it opens (LinkPath, a path from the app's root).

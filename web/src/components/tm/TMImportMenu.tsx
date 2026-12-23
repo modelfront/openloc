@@ -8,7 +8,7 @@ import { queryKeys } from '@/lib/query-keys'
 
 interface Props {
   tmId: number
-  /** An import is running: a second file has to wait for it. */
+  /** An import started here waits or runs: a second file has to wait for it. */
   importing: boolean
   /** Opens the file picker. */
   onImportFile: () => void
@@ -24,7 +24,8 @@ function lastImportHint(last: TMImport | undefined): string {
   if (last.status === 'completed') {
     return `Last: ${last.file_name}, ${last.imported.toLocaleString()} of ${count(last.total_units, 'unit')} imported`
   }
-  return `Last: ${last.file_name}, ${last.status === 'failed' ? 'failed' : 'in progress'}`
+  const state = last.status === 'failed' ? 'failed' : last.status === 'pending' ? 'waiting' : 'in progress'
+  return `Last: ${last.file_name}, ${state}`
 }
 
 /** The TM page's Import button: a menu with the file import, the import
@@ -39,7 +40,7 @@ export function TMImportMenu({ tmId, importing, onImportFile, onShowHistory, con
     {
       id: 'file',
       label: 'Import a file…',
-      hint: importing ? 'An import is running' : 'TMX, XLIFF, Excel or CSV',
+      hint: importing ? 'Another import has not finished' : 'TMX, XLIFF, Excel or CSV',
       icon: Upload,
       disabled: importing,
       testId: 'tm-import-file',

@@ -51,6 +51,11 @@ type fakeStore struct {
 	disconnectCode   string
 	// onDisconnect runs when a disconnect arrives, before the answer.
 	onDisconnect func()
+	// finds are the domains asked for, elsewhere the hosts that have each;
+	// findFails answers 503.
+	finds     []storeapi.FindOrganizationRequest
+	elsewhere map[string][]string
+	findFails bool
 	// Shared hosting: the sign-ups asked, the answer to them (a refusal
 	// when signupRefuse is set) and the organizations every report's
 	// answer lists.
@@ -167,6 +172,15 @@ func newFakeStore(t *testing.T) *fakeStore {
 			f.deletedOrgs = append(f.deletedOrgs, req.Organizations...)
 			f.records = slices.DeleteFunc(slices.Clone(f.records), func(id string) bool { return slices.Contains(req.Organizations, id) })
 			w.WriteHeader(http.StatusNoContent)
+		case storeapi.PathFindOrganization:
+			var req storeapi.FindOrganizationRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			f.finds = append(f.finds, req)
+			if f.findFails {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(storeapi.FindOrganizationResponse{ServerHosts: f.elsewhere[req.EmailDomain]})
 		case storeapi.PathSignup:
 			var req storeapi.SignupRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)

@@ -2,6 +2,7 @@ import { DemoBanner } from '@/components/demo/DemoBanner'
 import { GetStartedStrip } from '@/components/get-started/GetStartedStrip'
 import { AssistantKeyBanner } from './AssistantKeyBanner'
 import { ImpersonationBanner } from './ImpersonationBanner'
+import { ServerAddressBanner } from './ServerAddressBanner'
 import { SharedAccessBanner } from './SharedAccessBanner'
 import { StoreAccessBanner } from './StoreAccessBanner'
 import { StoreTermsBanner } from './StoreTermsBanner'
@@ -25,6 +26,8 @@ export function AppBanners({ impersonating, demo, isInstanceAdmin, assistant }: 
       {demo && <DemoBanner />}
       {/* The status route answers instance admins only. */}
       {isInstanceAdmin && !impersonating && !demo && <StoreAccessBanner />}
+      {/* Owners and admins: the browser is not at the server's own address. */}
+      {!demo && <ServerAddressBanner />}
       {/* Owners and admins: the Store changed a paper the org accepted. */}
       {!demo && !impersonating && <StoreTermsBanner />}
       {/* A server we host and share: the org's trial and its end. */}

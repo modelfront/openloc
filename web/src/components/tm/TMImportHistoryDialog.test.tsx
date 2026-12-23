@@ -110,6 +110,31 @@ describe('TMImportHistoryDialog', () => {
     expect(row(29).getByTestId('tm-import-error')).toHaveTextContent('not well-formed XML after entry 12')
   })
 
+  it('shows an import that waits to start as waiting, and reads the list again until it ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const waiting = imp({ id: 32, file_name: 'next.tmx', status: 'pending' })
+      listTMImports.mockResolvedValueOnce([waiting, clean]).mockResolvedValueOnce([{ ...waiting, status: 'processing' }, clean])
+        .mockResolvedValue([{ ...waiting, status: 'completed', total_units: 9, imported: 9 }, clean])
+      renderDialog()
+      await screen.findAllByTestId('tm-import-row')
+      expect(row(32).getByTestId('tm-import-status')).toHaveTextContent('Waiting')
+      expect(row(32).getByTestId('tm-import-no-counts')).toHaveTextContent('Waiting to start. The server runs only a few imports at once, for your organization and in all.')
+      expect(row(32).queryByTestId('tm-import-breakdown')).not.toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(3000)
+      await vi.waitFor(() => expect(row(32).getByTestId('tm-import-status')).toHaveTextContent('Importing'))
+      expect(row(32).getByTestId('tm-import-no-counts')).toHaveTextContent('Counting the units in the file')
+      expect(row(32).queryByTestId('tm-import-total')).not.toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(3000)
+      await vi.waitFor(() => expect(row(32).getByTestId('tm-import-status')).toHaveTextContent('Completed'))
+      const calls = listTMImports.mock.calls.length
+      await vi.advanceTimersByTimeAsync(9000)
+      expect(listTMImports.mock.calls.length).toBe(calls)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('says so when nothing was imported yet', async () => {
     listTMImports.mockResolvedValue([])
     renderDialog()

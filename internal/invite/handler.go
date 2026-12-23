@@ -81,16 +81,25 @@ func writeError(w http.ResponseWriter, r *http.Request, err error, verb, action 
 	var rule RuleError
 	switch {
 	case errors.As(err, &rule):
-		if rule.Status == http.StatusTooManyRequests {
-			httputil.TooManyRequests(w, rule.RetryAfter, rule.Msg)
-			return
-		}
-		httputil.Error(w, rule.Status, rule.Msg)
+		WriteRule(w, rule)
 	case errors.Is(err, pgx.ErrNoRows):
 		httputil.NotFound(w, "invite")
 	default:
 		logging.Error(r.Context(), err, verb+" invite failed", action, attrs...)
 		httputil.ServerError(w, verb, "invite")
+	}
+}
+
+// WriteRule answers a refused invite with its status, its code when it has
+// one, and Retry-After on a 429.
+func WriteRule(w http.ResponseWriter, rule RuleError) {
+	switch {
+	case rule.Status == http.StatusTooManyRequests:
+		httputil.TooManyRequests(w, rule.RetryAfter, rule.Msg)
+	case rule.Code != "":
+		httputil.ErrorCode(w, rule.Status, rule.Code, rule.Msg)
+	default:
+		httputil.Error(w, rule.Status, rule.Msg)
 	}
 }
 

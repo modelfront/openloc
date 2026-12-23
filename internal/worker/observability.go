@@ -49,6 +49,16 @@ func ErrorHandler(q db.Querier) asynq.ErrorHandler {
 var tasksFailed = promexport.NewCounterVec("tasks_failed_total",
 	"Background tasks that failed for good through our own fault, by task type.", "task")
 
+// longRunsStarted counts the pipeline, translate and QE+APE runs that began to
+// work, and longRunsHeldBack each time the tenant limit sent one back to wait.
+// An alert reads both: runs held back while none starts are stuck.
+var (
+	longRunsStarted = promexport.NewCounter("long_runs_started_total",
+		"Pre-translation and AI step runs that started.")
+	longRunsHeldBack = promexport.NewCounter("long_runs_held_back_total",
+		"Times a pre-translation or AI step run was sent back to wait by the tenant limit.")
+)
+
 // FailureSeries is asynq middleware that makes a task type's tasks_failed
 // series exist at 0 from its first run on this replica. Prometheus reads a
 // series born at 1 as no increase, so without it the first failure of a type

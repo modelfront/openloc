@@ -441,7 +441,7 @@ func DisplayName(provider string) string {
 	case ProviderGoogle:
 		return "Google Translate"
 	case trialcredit.Provider:
-		return "Trial AI credit"
+		return trialcredit.DisplayName
 	default:
 		return provider
 	}

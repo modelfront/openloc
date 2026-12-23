@@ -202,13 +202,13 @@ func (h *Handler) sendSignupCodeEmail(ctx context.Context, email, code string) {
 		),
 		Notes: emaillayout.Note("The code expires in 15 minutes. If you didn't sign up for OpenLoc, you can ignore this email."),
 	}
-	h.sendLayoutEmail(ctx, email, "Your OpenLoc code: "+code, content, "signup-code")
+	h.sendLayoutEmail(ctx, h.hosts.Of(ctx), email, "Your OpenLoc code: "+code, content, "signup-code")
 }
 
 // sendSignupAccountExistsEmail answers a sign-up for an address that has an
 // account: it sends no code, and points to sign-in and password reset.
 func (h *Handler) sendSignupAccountExistsEmail(ctx context.Context, email string) {
-	link := h.appLink("/forgot-password")
+	link := emaillayout.AppURL(h.hosts.Of(ctx), "/forgot-password")
 	content := emaillayout.Content{
 		Heading: "You already have an account",
 		Body:    emaillayout.P("Someone tried to create an OpenLoc account with this email address, but it already has one. Sign in instead. If you forgot your password, you can set a new one."),
@@ -218,5 +218,5 @@ func (h *Handler) sendSignupAccountExistsEmail(ctx context.Context, email string
 			emaillayout.LinkFallback(link),
 		),
 	}
-	h.sendLayoutEmail(ctx, email, "Your OpenLoc account", content, "signup-account-exists")
+	h.sendLayoutEmail(ctx, h.hosts.Of(ctx), email, "Your OpenLoc account", content, "signup-account-exists")
 }

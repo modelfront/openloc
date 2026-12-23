@@ -22,6 +22,7 @@ import (
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/mtdefaults"
+	"openloc/internal/portalhost"
 	"openloc/internal/seedid"
 	"openloc/pkg/storeapi"
 )
@@ -84,12 +85,12 @@ func MicrosoftOAuthConfig(clientID, clientSecret, redirectBaseURL string) *oauth
 
 // HandleGoogleLogin redirects to Google's OAuth consent page.
 func (h *Handler) HandleGoogleLogin(cfg func() *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
-	return h.oauthLogin(cfg, relay, "Google OAuth")
+	return h.oauthLogin(cfg, relay, googleProvider)
 }
 
 // HandleMicrosoftLogin redirects to Microsoft's Entra ID consent page.
 func (h *Handler) HandleMicrosoftLogin(cfg func() *oauth2.Config, relay OAuthRelay) http.HandlerFunc {
-	return h.oauthLogin(cfg, relay, "Microsoft OAuth")
+	return h.oauthLogin(cfg, relay, microsoftProvider)
 }
 
 // oauthProvider is what differs between the Google and Microsoft callbacks:
@@ -123,13 +124,15 @@ func (h *Handler) HandleMicrosoftCallback(cfg func() *oauth2.Config, relay OAuth
 // redirect URI belongs to another one), stash it in an HttpOnly cookie, and
 // bounce to the provider's consent page. 404s if the provider isn't configured.
 // source is read on each request: the setup page can add a provider.
-func (h *Handler) oauthLogin(source func() *oauth2.Config, relay OAuthRelay, providerName string) http.HandlerFunc {
+func (h *Handler) oauthLogin(source func() *oauth2.Config, relay OAuthRelay, p oauthProvider) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := source()
 		if cfg == nil {
-			httputil.NotFound(w, providerName)
+			httputil.NotFound(w, p.name)
 			return
 		}
+		relay := relay.forHost(r.Context(), h.hosts)
+		cfg = relay.config(cfg, p.callbackPath)
 
 		stateBytes := make([]byte, 32)
 		if _, err := rand.Read(stateBytes); err != nil {
@@ -144,7 +147,7 @@ func (h *Handler) oauthLogin(source func() *oauth2.Config, relay OAuthRelay, pro
 		if r.URL.Query().Get("purpose") == "email_change" {
 			prefix, refusal := h.emailChangeStateFor(r)
 			if refusal != "" {
-				http.Redirect(w, r, h.baseURL+refusal, http.StatusTemporaryRedirect)
+				http.Redirect(w, r, h.here(r.Context(), refusal), http.StatusTemporaryRedirect)
 				return
 			}
 			state = prefix + state
@@ -181,6 +184,8 @@ func (h *Handler) oauthCallback(source func() *oauth2.Config, relay OAuthRelay, 
 			httputil.NotFound(w, providerName)
 			return
 		}
+		relay := relay.forHost(r.Context(), h.hosts)
+		cfg = relay.config(cfg, callbackPath)
 
 		// A state naming another host means the flow started there and this
 		// deployment only owns the registered redirect URI. Forward the code and
@@ -257,7 +262,7 @@ func (h *Handler) oauthCallback(source func() *oauth2.Config, relay OAuthRelay, 
 		// silently signing them in without the membership.
 		if inviteToken != "" {
 			if inv, invErr := h.queries.GetPendingUnexpiredInviteByToken(r.Context(), inviteToken); invErr == nil && inv.Email != providerUser.Email {
-				http.Redirect(w, r, h.baseURL+"/invite/"+inviteToken+"?error=email_mismatch", http.StatusTemporaryRedirect)
+				http.Redirect(w, r, h.here(r.Context(), "/invite/"+inviteToken+"?error=email_mismatch"), http.StatusTemporaryRedirect)
 				return
 			}
 		}
@@ -302,7 +307,7 @@ func (h *Handler) oauthCallback(source func() *oauth2.Config, relay OAuthRelay, 
 			return
 		}
 
-		// Grant any org access the identity is entitled to (invites + domain).
+		// Grant any org access the identity is invited to.
 		h.signInMemberships(r.Context(), userID, providerUser.Email, inviteToken)
 
 		// Branch on how many orgs the identity can now enter.
@@ -312,7 +317,7 @@ func (h *Handler) oauthCallback(source func() *oauth2.Config, relay OAuthRelay, 
 			return
 		}
 		h.setTokenCookie(w, r, token)
-		http.Redirect(w, r, h.baseURL+h.takeNext(w, r, redirect), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, h.here(r.Context(), h.takeNext(w, r, redirect)), http.StatusTemporaryRedirect)
 	}
 }
 
@@ -428,7 +433,7 @@ func (h *Handler) devProvisionTenant(w http.ResponseWriter, r *http.Request, ema
 		return
 	}
 
-	token, err := GenerateTokenSince(NewSession(SignInPassword), user.ID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
+	token, err := GenerateTokenSince(NewSession(r.Context(), SignInPassword), user.ID, tenant.ID, RoleOwner, h.jwtSecret, tokenExpiry)
 	if err != nil {
 		httputil.ServerError(w, "generate", "token")
 		return
@@ -481,6 +486,9 @@ func (h *Handler) HandleAuthConfig() http.HandlerFunc {
 			// Email+password login. Always on: password accounts are
 			// created via invites, which exist regardless of OAuth config.
 			"password_enabled": true,
+			// The request came to the Portal's own host: the web app shows
+			// only the Portal.
+			"portal_host": portalhost.OnPortal(r.Context()),
 			// Sign-up with a work email, a password and an emailed code.
 			"password_signup_enabled": h.passwordSignupWith(papers),
 			// On a server we host and share, creating an organization ticks
@@ -496,6 +504,10 @@ func (h *Handler) HandleAuthConfig() http.HandlerFunc {
 			"hosting_region": h.hostingRegion,
 			// The other hosted instances the sign-in page links to.
 			"hosting_instances": append([]config.HostingInstance{}, h.hostingOthers...),
+		}
+		if h.hosts.Two() {
+			// The Portal's own address, said on both hosts.
+			resp["portal_url"] = h.hosts.Portal
 		}
 		if !setUp {
 			resp["setup_providers"] = h.setupProvidersView(r)

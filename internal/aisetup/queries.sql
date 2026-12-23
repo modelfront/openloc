@@ -28,6 +28,18 @@ WHERE o.tenant_id = @tenant_id;
 INSERT INTO get_started_org (tenant_id) VALUES (@tenant_id)
 ON CONFLICT (tenant_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id;
 
+-- name: MarkAISetupOwed :exec
+-- The organization's setup is still to be made; Sweep makes it.
+INSERT INTO get_started_org (tenant_id, ai_setup_owed_at) VALUES (@tenant_id, now())
+ON CONFLICT (tenant_id) DO UPDATE SET ai_setup_owed_at = COALESCE(get_started_org.ai_setup_owed_at, EXCLUDED.ai_setup_owed_at);
+
+-- name: ClearAISetupOwed :exec
+UPDATE get_started_org SET ai_setup_owed_at = NULL WHERE tenant_id = @tenant_id AND ai_setup_owed_at IS NOT NULL;
+
+-- name: ListTenantsOwedAISetup :many
+-- Internal: the organizations whose setup is still to be made.
+SELECT tenant_id FROM get_started_org WHERE ai_setup_owed_at IS NOT NULL ORDER BY tenant_id;
+
 -- name: SetAISetup :exec
 UPDATE get_started_org
 SET ai_template_id = @template_id::bigint,

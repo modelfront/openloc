@@ -3,7 +3,7 @@ title: "Errors and limits"
 summary: "What an error response looks like, the codes to handle, and the rate limit."
 order: 20
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-22
+updated_at: 2026-12-23
 sources:
   - internal/httputil/errors.go
   - internal/httputil/response.go
@@ -20,6 +20,7 @@ sources:
   - internal/hold/errors.go
   - internal/segmentedit/errors.go
   - internal/filterprofile/*.go
+  - internal/translationmemory/import_spool.go
 related: [getting-started/authentication]
 ---
 ## Error shape
@@ -49,7 +50,8 @@ Every error has the same body:
 | `422` | Quality checks block a segment confirm (`QAErrorsBlocked`). `qa_issues` lists each failed check with its `check_type`, `severity` and `message`. Fix the translation, then confirm again. |
 | `429` | Too many requests (`rate_limited`). |
 | `500` | Something failed on our side. A create that answers 500 has saved nothing, so you can send it again. |
-| `503` | The server is busy; the request itself is fine. Either the key could not be checked right now (`unavailable`, "The service is busy. Try again in a moment."; the key is still valid, do not discard it), or an upload, export or sentence join of an XML or HTML file, or a TM import of an Excel file, found too many large files in work (`parser_busy`, "Too many large files are being read right now. Try again in a moment."). Retry shortly. |
+| `502` | `POST /api/v1/invites` saved the invite, but its email was not sent (`invite_email_failed`). The invite is pending, so sending the same request again answers `409`. Once the server's email works, resend the invite in the app (**Pending invites**), or revoke it with `DELETE /api/v1/invites/{inviteID}` (the id is in `GET /api/v1/invites`) and create it again. |
+| `503` | The server is busy; the request itself is fine. Either the key could not be checked right now (`unavailable`, "The service is busy. Try again in a moment."; the key is still valid, do not discard it), or an upload, export or sentence join of an XML or HTML file, or a TM import of an Excel or XLIFF file, found too many large files in work (`parser_busy`, "Too many large files are being read right now. Try again in a moment."), or a TM import upload of any format found no room next to other uploads and imports, your organization's own included, or your organization already has too many unfinished imports (`imports_busy`, "The server is busy with other imports. Try again later."; nothing was started). Retry shortly; after `imports_busy`, send the file again later. A server with no email set up answers `POST /api/v1/invites` with `email_unavailable` ("This server can't send email yet, so nobody can be invited. Whoever runs the server sets up email: see Send email in the self-hosting guide."); nothing is saved, and retrying does not help until email is set up. |
 
 ## Split and join errors
 

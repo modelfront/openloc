@@ -19,7 +19,7 @@ const APIVersion = 1
 // placeholder). The build writes it into a zip's manifest as sdk_level
 // (extension.mk), and a server runs a zip only when its own Level is at least
 // the zip's.
-const Level = 3
+const Level = 4
 
 // Capability names. An extension exports one function per capability it
 // lists in its manifest.
@@ -93,6 +93,10 @@ type Manifest struct {
 	// trades for a short-lived access token; {{secret.token}} is then
 	// filled with that access token.
 	Auth *Auth `json:"auth,omitempty"`
+	// SignIn, when set, lets an admin connect by signing in to the vendor
+	// instead of pasting a secret, on a server that holds the operator's
+	// client id for this integration.
+	SignIn *SignIn `json:"sign_in,omitempty"`
 	// MT describes an mt_engine (see engines.go).
 	MT *MT `json:"mt,omitempty"`
 }
@@ -113,6 +117,31 @@ type Auth struct {
 	// ClientIDField is the config field holding the client id.
 	ClientIDField string `json:"client_id_field"`
 	Scope         string `json:"scope,omitempty"`
+}
+
+// SignIn describes the OAuth 2.0 authorization code flow with PKCE (S256)
+// that the host runs when an admin clicks "Sign in". The admin picks one of
+// Logins (each host listed in allowed_hosts); the authorize and token URLs
+// are that login plus AuthorizePath and TokenPath. The host
+// keeps the refresh token, renews access tokens, and fills
+// {{secret.token}} with the access token, so the module cannot tell which
+// way a connection was made.
+type SignIn struct {
+	AuthorizePath string  `json:"authorize_path"`
+	TokenPath     string  `json:"token_path"`
+	Scope         string  `json:"scope,omitempty"`
+	Logins        []Login `json:"logins"`
+	// BaseURLField names the token answer field holding the account's own
+	// https address, saved as the connection's base_url. Empty keeps the
+	// login.
+	BaseURLField string `json:"base_url_field,omitempty"`
+}
+
+// Login is one sign-in address the admin can pick, such as production or
+// sandbox.
+type Login struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
 }
 
 // Setting is one field the admin fills in on the settings page.

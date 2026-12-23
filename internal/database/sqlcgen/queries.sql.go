@@ -1046,7 +1046,7 @@ const claimCMSConnectionSync = `-- name: ClaimCMSConnectionSync :one
 UPDATE cms_connections SET sync_started_at = now()
 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
   AND (sync_started_at IS NULL OR sync_started_at < now() - make_interval(mins => $3::int))
-RETURNING id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted
+RETURNING id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted, auth_kind, sign_in_login, token_renewed_at, sign_in_lost_at
 `
 
 type ClaimCMSConnectionSyncParams struct {
@@ -1082,6 +1082,10 @@ func (q *Queries) ClaimCMSConnectionSync(ctx context.Context, arg ClaimCMSConnec
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.LicenseKeyEncrypted,
+		&i.AuthKind,
+		&i.SignInLogin,
+		&i.TokenRenewedAt,
+		&i.SignInLostAt,
 	)
 	return i, err
 }
@@ -1443,6 +1447,15 @@ type ClaimReopenedTaskParams struct {
 // assignee, so they may complete it. A task someone holds keeps them.
 func (q *Queries) ClaimReopenedTask(ctx context.Context, arg ClaimReopenedTaskParams) error {
 	_, err := q.db.Exec(ctx, claimReopenedTask, arg.UserID, arg.ID)
+	return err
+}
+
+const clearAISetupOwed = `-- name: ClearAISetupOwed :exec
+UPDATE get_started_org SET ai_setup_owed_at = NULL WHERE tenant_id = $1 AND ai_setup_owed_at IS NOT NULL
+`
+
+func (q *Queries) ClearAISetupOwed(ctx context.Context, tenantID int64) error {
+	_, err := q.db.Exec(ctx, clearAISetupOwed, tenantID)
 	return err
 }
 
@@ -1925,6 +1938,22 @@ type ClearVendorTokenRejectedParams struct {
 // so a passing call costs one indexed read.
 func (q *Queries) ClearVendorTokenRejected(ctx context.Context, arg ClearVendorTokenRejectedParams) error {
 	_, err := q.db.Exec(ctx, clearVendorTokenRejected, arg.ID, arg.TenantID, arg.ApiKeyEncrypted)
+	return err
+}
+
+const closeJoinRequest = `-- name: CloseJoinRequest :exec
+DELETE FROM org_join_requests WHERE tenant_id = $1 AND user_id = $2
+`
+
+type CloseJoinRequestParams struct {
+	TenantID int64 `json:"tenant_id"`
+	UserID   int64 `json:"user_id"`
+}
+
+// A customer who asked for the team was moved to it: the request is answered.
+// Joining as a new member closes one in the memberships trigger.
+func (q *Queries) CloseJoinRequest(ctx context.Context, arg CloseJoinRequestParams) error {
+	_, err := q.db.Exec(ctx, closeJoinRequest, arg.TenantID, arg.UserID)
 	return err
 }
 
@@ -4620,7 +4649,7 @@ INSERT INTO cms_connections (
     $9, $10, $11, $12, $13,
     $14
 )
-RETURNING id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted
+RETURNING id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted, auth_kind, sign_in_login, token_renewed_at, sign_in_lost_at
 `
 
 type CreateCMSConnectionParams struct {
@@ -4680,6 +4709,10 @@ func (q *Queries) CreateCMSConnection(ctx context.Context, arg CreateCMSConnecti
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.LicenseKeyEncrypted,
+		&i.AuthKind,
+		&i.SignInLogin,
+		&i.TokenRenewedAt,
+		&i.SignInLostAt,
 	)
 	return i, err
 }
@@ -4757,6 +4790,38 @@ func (q *Queries) CreateCMSRun(ctx context.Context, arg CreateCMSRunParams) (Cms
 		&i.FinishedAt,
 	)
 	return i, err
+}
+
+const createCMSSignInState = `-- name: CreateCMSSignInState :exec
+INSERT INTO cms_sign_in_states (state_hash, tenant_id, user_id, ext_id, connection_id, draft, login, verifier_encrypted, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type CreateCMSSignInStateParams struct {
+	StateHash         string             `json:"state_hash"`
+	TenantID          int64              `json:"tenant_id"`
+	UserID            int64              `json:"user_id"`
+	ExtID             string             `json:"ext_id"`
+	ConnectionID      *int64             `json:"connection_id"`
+	Draft             []byte             `json:"draft"`
+	Login             string             `json:"login"`
+	VerifierEncrypted string             `json:"verifier_encrypted"`
+	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) CreateCMSSignInState(ctx context.Context, arg CreateCMSSignInStateParams) error {
+	_, err := q.db.Exec(ctx, createCMSSignInState,
+		arg.StateHash,
+		arg.TenantID,
+		arg.UserID,
+		arg.ExtID,
+		arg.ConnectionID,
+		arg.Draft,
+		arg.Login,
+		arg.VerifierEncrypted,
+		arg.ExpiresAt,
+	)
+	return err
 }
 
 const createChatConversation = `-- name: CreateChatConversation :one
@@ -5614,7 +5679,7 @@ type CreateMembershipParams struct {
 }
 
 // Idempotent materialize of a (user, tenant, role) membership. Safe to call on
-// every login for invite/domain auto-join paths — ON CONFLICT keeps the
+// every login for pending invites, and to join the portal — ON CONFLICT keeps the
 // existing role rather than overwriting it.
 func (q *Queries) CreateMembership(ctx context.Context, arg CreateMembershipParams) error {
 	_, err := q.db.Exec(ctx, createMembership, arg.UserID, arg.TenantID, arg.Role)
@@ -5899,7 +5964,7 @@ type CreatePendingTenantParams struct {
 }
 
 // Self-serve org signup: create a tenant awaiting operator approval,
-// with its domain bound up-front (drives domain auto-join once approved).
+// with its domain bound up-front (people on it join its portal once approved).
 // A taken slug returns no row instead of an error, so the caller's
 // transaction stays usable for the next slug candidate.
 func (q *Queries) CreatePendingTenant(ctx context.Context, arg CreatePendingTenantParams) (Tenant, error) {
@@ -6900,7 +6965,7 @@ type CreateVendorTenantParams struct {
 
 // A vendor organization, created when its admin accepts the client's
 // vendor-org invite. The client is already approved, so the vendor org is
-// too. No domain: domain sign-up and auto-join never reach a vendor org.
+// too. No domain: domain sign-up and joining the portal never reach a vendor org.
 // A taken slug returns no row, as in CreatePendingTenant.
 func (q *Queries) CreateVendorTenant(ctx context.Context, arg CreateVendorTenantParams) (Tenant, error) {
 	row := q.db.QueryRow(ctx, createVendorTenant, arg.Name, arg.Slug, arg.ClientTenantID)
@@ -7284,7 +7349,8 @@ func (q *Queries) DeleteAppStoreConnection(ctx context.Context) error {
 }
 
 const deleteCMSConnection = `-- name: DeleteCMSConnection :execrows
-UPDATE cms_connections SET deleted_at = now(), updated_at = now(), next_sync_at = NULL
+UPDATE cms_connections SET deleted_at = now(), updated_at = now(), next_sync_at = NULL,
+    token_encrypted = '', license_key_encrypted = NULL
 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
 `
 
@@ -7293,6 +7359,7 @@ type DeleteCMSConnectionParams struct {
 	ID       int64 `json:"id"`
 }
 
+// The history needs the row, nothing needs its secrets.
 func (q *Queries) DeleteCMSConnection(ctx context.Context, arg DeleteCMSConnectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCMSConnection, arg.TenantID, arg.ID)
 	if err != nil {
@@ -7345,6 +7412,19 @@ WHERE id = ANY(ARRAY(
 // cleanup that failed). The project is the entry's own, so no tenant mixes.
 func (q *Queries) DeleteCompletedProjectPendingTMBatch(ctx context.Context, lim int32) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCompletedProjectPendingTMBatch, lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredCMSSignInStates = `-- name: DeleteExpiredCMSSignInStates :execrows
+DELETE FROM cms_sign_in_states WHERE expires_at < now()
+`
+
+// Internal: sign-ins nobody finished.
+func (q *Queries) DeleteExpiredCMSSignInStates(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredCMSSignInStates)
 	if err != nil {
 		return 0, err
 	}
@@ -9048,6 +9128,27 @@ func (q *Queries) FailOpenAttachBatchFiles(ctx context.Context, arg FailOpenAtta
 	return err
 }
 
+const failPendingTMImport = `-- name: FailPendingTMImport :execrows
+UPDATE tm_imports SET status = 'failed', error_message = $1, updated_at = now()
+WHERE id = $2 AND tenant_id = $3 AND status = 'pending'
+`
+
+type FailPendingTMImportParams struct {
+	ErrorMessage *string `json:"error_message"`
+	ID           int64   `json:"id"`
+	TenantID     int64   `json:"tenant_id"`
+}
+
+// An import that ended without a start. A row that says something else
+// already keeps it.
+func (q *Queries) FailPendingTMImport(ctx context.Context, arg FailPendingTMImportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failPendingTMImport, arg.ErrorMessage, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const failStaleCMSRuns = `-- name: FailStaleCMSRuns :execrows
 UPDATE cms_runs SET status = 'failed', error = $1, finished_at = now()
 WHERE status = 'running' AND started_at < now() - make_interval(mins => $2::int)
@@ -9080,8 +9181,9 @@ type FailStaleTMImportsParams struct {
 }
 
 // Internal: the scheduled sweep, across tenants. An import updates its row
-// after every batch, so one idle since stale_before lost its process (a
-// restart or a crash) and is marked failed.
+// after every batch, and every few minutes while it waits to start, so one
+// idle since stale_before lost its process (a restart or a crash) and is
+// marked failed.
 func (q *Queries) FailStaleTMImports(ctx context.Context, arg FailStaleTMImportsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, failStaleTMImports, arg.ErrorMessage, arg.StaleBefore)
 	if err != nil {
@@ -10580,7 +10682,7 @@ func (q *Queries) GetBuiltinFilterProfileByKey(ctx context.Context, builtinKey *
 }
 
 const getCMSConnection = `-- name: GetCMSConnection :one
-SELECT id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted FROM cms_connections
+SELECT id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted, auth_kind, sign_in_login, token_renewed_at, sign_in_lost_at FROM cms_connections
 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
 `
 
@@ -10614,6 +10716,10 @@ func (q *Queries) GetCMSConnection(ctx context.Context, arg GetCMSConnectionPara
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.LicenseKeyEncrypted,
+		&i.AuthKind,
+		&i.SignInLogin,
+		&i.TokenRenewedAt,
+		&i.SignInLostAt,
 	)
 	return i, err
 }
@@ -12584,7 +12690,7 @@ func (q *Queries) GetJobsApproachingDeadline(ctx context.Context, tenantID *int6
 }
 
 const getJoinRequestForUser = `-- name: GetJoinRequestForUser :one
-SELECT r.requested_at FROM org_join_requests r
+SELECT r.kind, r.requested_at, r.other_kind_requested_at FROM org_join_requests r
 JOIN tenants t ON t.id = r.tenant_id
 WHERE r.user_id = $1 AND t.domain = $2
 `
@@ -12594,13 +12700,19 @@ type GetJoinRequestForUserParams struct {
 	Domain *string `json:"domain"`
 }
 
+type GetJoinRequestForUserRow struct {
+	Kind                 string             `json:"kind"`
+	RequestedAt          pgtype.Timestamptz `json:"requested_at"`
+	OtherKindRequestedAt pgtype.Timestamptz `json:"other_kind_requested_at"`
+}
+
 // Internal: the person's own request to join the organization of a domain,
 // dismissed or not: the person is never told of a dismiss.
-func (q *Queries) GetJoinRequestForUser(ctx context.Context, arg GetJoinRequestForUserParams) (pgtype.Timestamptz, error) {
+func (q *Queries) GetJoinRequestForUser(ctx context.Context, arg GetJoinRequestForUserParams) (GetJoinRequestForUserRow, error) {
 	row := q.db.QueryRow(ctx, getJoinRequestForUser, arg.UserID, arg.Domain)
-	var requested_at pgtype.Timestamptz
-	err := row.Scan(&requested_at)
-	return requested_at, err
+	var i GetJoinRequestForUserRow
+	err := row.Scan(&i.Kind, &i.RequestedAt, &i.OtherKindRequestedAt)
+	return i, err
 }
 
 const getLLMLogTargetTenant = `-- name: GetLLMLogTargetTenant :one
@@ -14867,7 +14979,13 @@ WITH assistant AS (
           WHERE v.tenant_id = $1 AND t.purpose = 'assistant'
           ORDER BY v.id, t.created_at, t.id) k
     ORDER BY k.rejected, k.created_at, k.id
-    LIMIT 1)
+    LIMIT 1),
+assistant_since AS (
+    SELECT LEAST(
+        (SELECT min(t.created_at) FROM ai_vendor_tokens t JOIN ai_vendors v ON v.id = t.vendor_id
+         WHERE v.tenant_id = $1 AND t.purpose = 'assistant'),
+        (SELECT COALESCE(a.ai_credit_assistant_on_at, a.ai_credit_on_at) FROM shared_org_access a
+         WHERE a.tenant_id = $1 AND a.ai_credit_on)) AS at)
 SELECT
     COALESCE((SELECT a.provider FROM assistant a), '')::text AS assistant_provider,
     COALESCE((SELECT a.rejected FROM assistant a), false)::boolean AS assistant_key_rejected,
@@ -14877,6 +14995,11 @@ SELECT
      OR EXISTS (SELECT 1 FROM cms_connections c WHERE c.tenant_id = $1 AND c.deleted_at IS NULL)
      OR EXISTS (SELECT 1 FROM extensions e WHERE e.tenant_id = $1 AND e.deleted_at IS NULL))::boolean AS integrations_added,
     EXISTS (SELECT 1 FROM projects p WHERE p.tenant_id = $1 AND p.deleted_at IS NULL AND p.status <> 'draft')::boolean AS has_project,
+    EXISTS (SELECT 1 FROM projects p
+            LEFT JOIN get_started_org o ON o.tenant_id = p.tenant_id
+            WHERE p.tenant_id = $1 AND p.deleted_at IS NULL AND p.status <> 'draft'
+              AND (p.created_via = 'mcp' OR o.project_done_at IS NOT NULL
+                   OR p.created_at < (SELECT s.at FROM assistant_since s)))::boolean AS project_done,
     (EXISTS (SELECT 1 FROM memberships m WHERE m.tenant_id = $1 OFFSET 1)
      OR EXISTS (SELECT 1 FROM invites i WHERE i.tenant_id = $1))::boolean AS team_invited,
     COALESCE((SELECT o.invite_skipped_at IS NOT NULL FROM get_started_org o WHERE o.tenant_id = $1), false)::boolean AS invite_skipped,
@@ -14901,6 +15024,7 @@ type GetStartedFactsRow struct {
 	AssistantKeyRejected bool   `json:"assistant_key_rejected"`
 	IntegrationsAdded    bool   `json:"integrations_added"`
 	HasProject           bool   `json:"has_project"`
+	ProjectDone          bool   `json:"project_done"`
 	TeamInvited          bool   `json:"team_invited"`
 	InviteSkipped        bool   `json:"invite_skipped"`
 	StoreSkipped         bool   `json:"store_skipped"`
@@ -14917,7 +15041,9 @@ type GetStartedFactsRow struct {
 // vendor the oldest key, which the chat uses, a working one first), whether the organization added an
 // integration (a content connection, an extension of its own, or an engine
 // key that is not a language model's, which belongs to Set up AI), has a
-// project that is not a draft or invited anybody, whether the person has a
+// project that is not a draft or invited anybody, whether its first project is
+// done (project_done: the assistant or an AI tool made one, one is older than the
+// assistant's first key and its credit's last turn-on, or project_done_at), whether the person has a
 // live MCP connection (the rows ListOAuthConnections lists), and the
 // remembered clicks. mcp_done_at is the person's skip of Connect MCP.
 func (q *Queries) GetStartedFacts(ctx context.Context, arg GetStartedFactsParams) (GetStartedFactsRow, error) {
@@ -14928,6 +15054,7 @@ func (q *Queries) GetStartedFacts(ctx context.Context, arg GetStartedFactsParams
 		&i.AssistantKeyRejected,
 		&i.IntegrationsAdded,
 		&i.HasProject,
+		&i.ProjectDone,
 		&i.TeamInvited,
 		&i.InviteSkipped,
 		&i.StoreSkipped,
@@ -16071,52 +16198,6 @@ SELECT id, name, created_at, domain, slug, open_registration, status, kind, demo
 // wait for approval rather than create a duplicate org.
 func (q *Queries) GetTenantByDomain(ctx context.Context, domain *string) (Tenant, error) {
 	row := q.db.QueryRow(ctx, getTenantByDomain, domain)
-	var i Tenant
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.CreatedAt,
-		&i.Domain,
-		&i.Slug,
-		&i.OpenRegistration,
-		&i.Status,
-		&i.Kind,
-		&i.DemoVersion,
-		&i.DemoBuiltAt,
-		&i.ClientTenantID,
-		&i.DomainJoinRole,
-		&i.AiMcpAllowed,
-		&i.AiAssistantAllowed,
-		&i.AiEditsAllowed,
-		&i.CountNumbersAsWords,
-		&i.DateFormat,
-		&i.TimeFormat,
-		&i.VendorDisabledAt,
-		&i.OnlineOnly,
-		&i.DomainPortalHuman,
-		&i.VendorWorkStatus,
-		&i.VendorOnHoldUntil,
-		&i.VendorStatusBeforeHold,
-		&i.VendorStatusNote,
-		&i.VendorDisabledKind,
-		&i.LinguistCommentsAllowed,
-		&i.AnalysisFuzzyCuts,
-		&i.TimeZone,
-		&i.AnalysisBands,
-		&i.TestOf,
-	)
-	return i, err
-}
-
-const getTenantByDomainOpenReg = `-- name: GetTenantByDomainOpenReg :one
-SELECT id, name, created_at, domain, slug, open_registration, status, kind, demo_version, demo_built_at, client_tenant_id, domain_join_role, ai_mcp_allowed, ai_assistant_allowed, ai_edits_allowed, count_numbers_as_words, date_format, time_format, vendor_disabled_at, online_only, domain_portal_human, vendor_work_status, vendor_on_hold_until, vendor_status_before_hold, vendor_status_note, vendor_disabled_kind, linguist_comments_allowed, analysis_fuzzy_cuts, time_zone, analysis_bands, test_of FROM tenants WHERE domain = $1 AND open_registration = true AND status = 'approved'
-`
-
-// Domain auto-join. Only APPROVED orgs absorb same-domain colleagues:
-// a pending/rejected signup must not silently pull in the rest of the domain
-// before an operator has approved it.
-func (q *Queries) GetTenantByDomainOpenReg(ctx context.Context, domain *string) (Tenant, error) {
-	row := q.db.QueryRow(ctx, getTenantByDomainOpenReg, domain)
 	var i Tenant
 	err := row.Scan(
 		&i.ID,
@@ -17548,6 +17629,44 @@ func (q *Queries) HasTMIndexOutboxWritten(ctx context.Context) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const holdBackJobRun = `-- name: HoldBackJobRun :one
+WITH job AS (
+    SELECT j.id, (j.stop_requested_at IS NOT NULL)::boolean AS stop_requested FROM jobs j
+    JOIN files f ON f.id = j.file_id
+    JOIN projects p ON p.id = f.project_id
+    WHERE j.id = $1 AND p.tenant_id = $2 AND p.deleted_at IS NULL
+), refreshed AS (
+    UPDATE jobs SET updated_at = now()
+    FROM job
+    WHERE jobs.id = job.id AND NOT job.stop_requested
+      AND jobs.status IN ('queued', 'in_progress')
+      AND lower(coalesce(jobs.current_step, '')) NOT LIKE '%complete'
+      AND jobs.updated_at < now() - interval '10 minutes'
+)
+SELECT stop_requested FROM job
+`
+
+type HoldBackJobRunParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// A run held back by its tenant's worker limit is alive: its job's row stays
+// fresh, since a row untouched for 30 minutes reads as a dead pod's
+// (ClaimJobPipeline, RequestJobStop, whose running-state predicate this is).
+// An in_progress row is a run its pod gave back to the queue when it stopped.
+// Only a live task gets here, so a dead run's row still goes stale. The task
+// comes back every half minute, so only a row 10 minutes old is written.
+//
+// Returns whether a stop was requested; no row means the tenant has no such
+// job.
+func (q *Queries) HoldBackJobRun(ctx context.Context, arg HoldBackJobRunParams) (bool, error) {
+	row := q.db.QueryRow(ctx, holdBackJobRun, arg.ID, arg.TenantID)
+	var stop_requested bool
+	err := row.Scan(&stop_requested)
+	return stop_requested, err
 }
 
 const holdChatUploads = `-- name: HoldChatUploads :exec
@@ -21120,7 +21239,7 @@ func (q *Queries) ListBuiltinSegmentationProfiles(ctx context.Context) ([]Segmen
 }
 
 const listCMSConnections = `-- name: ListCMSConnections :many
-SELECT id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted FROM cms_connections
+SELECT id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted, auth_kind, sign_in_login, token_renewed_at, sign_in_lost_at FROM cms_connections
 WHERE tenant_id = $1 AND deleted_at IS NULL
 ORDER BY lower(name), id
 `
@@ -21156,7 +21275,53 @@ func (q *Queries) ListCMSConnections(ctx context.Context, tenantID int64) ([]Cms
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.LicenseKeyEncrypted,
+			&i.AuthKind,
+			&i.SignInLogin,
+			&i.TokenRenewedAt,
+			&i.SignInLostAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCMSConnectionsToKeepAlive = `-- name: ListCMSConnectionsToKeepAlive :many
+SELECT id, tenant_id FROM cms_connections
+WHERE deleted_at IS NULL AND auth_kind = 'sign_in' AND sign_in_lost_at IS NULL
+  AND (token_renewed_at IS NULL OR token_renewed_at < $1)
+  AND id > $2
+ORDER BY id
+LIMIT $3
+`
+
+type ListCMSConnectionsToKeepAliveParams struct {
+	Before  pgtype.Timestamptz `json:"before"`
+	AfterID int64              `json:"after_id"`
+	MaxRows int32              `json:"max_rows"`
+}
+
+type ListCMSConnectionsToKeepAliveRow struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// Internal: every live signed-in connection not renewed since @before, across
+// organizations, for the daily keep-alive.
+func (q *Queries) ListCMSConnectionsToKeepAlive(ctx context.Context, arg ListCMSConnectionsToKeepAliveParams) ([]ListCMSConnectionsToKeepAliveRow, error) {
+	rows, err := q.db.Query(ctx, listCMSConnectionsToKeepAlive, arg.Before, arg.AfterID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCMSConnectionsToKeepAliveRow{}
+	for rows.Next() {
+		var i ListCMSConnectionsToKeepAliveRow
+		if err := rows.Scan(&i.ID, &i.TenantID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -27953,7 +28118,7 @@ func (q *Queries) ListOpenJobTasksForProfile(ctx context.Context, settingsProfil
 }
 
 const listOpenJoinRequestsPage = `-- name: ListOpenJoinRequestsPage :many
-SELECT r.id, r.requested_at, u.id AS user_id, u.email, u.name, count(*) OVER () AS total
+SELECT r.id, r.kind, r.requested_at, u.id AS user_id, u.email, u.name, count(*) OVER () AS total
 FROM org_join_requests r
 JOIN users u ON u.id = r.user_id
 WHERE r.tenant_id = $1 AND r.dismissed_at IS NULL
@@ -27977,6 +28142,7 @@ type ListOpenJoinRequestsPageParams struct {
 
 type ListOpenJoinRequestsPageRow struct {
 	ID          int64              `json:"id"`
+	Kind        string             `json:"kind"`
 	RequestedAt pgtype.Timestamptz `json:"requested_at"`
 	UserID      int64              `json:"user_id"`
 	Email       string             `json:"email"`
@@ -27986,8 +28152,8 @@ type ListOpenJoinRequestsPageRow struct {
 
 // One page of an organization's open requests, newest first: not dismissed,
 // from people who have no pending invite (a member's request is gone: joining
-// deletes it). q matches the email or the name as plain text. total counts
-// every match.
+// deletes it, but a customer may ask for the team). q matches the email or the
+// name as plain text. total counts every match.
 func (q *Queries) ListOpenJoinRequestsPage(ctx context.Context, arg ListOpenJoinRequestsPageParams) ([]ListOpenJoinRequestsPageRow, error) {
 	rows, err := q.db.Query(ctx, listOpenJoinRequestsPage,
 		arg.TenantID,
@@ -28004,6 +28170,7 @@ func (q *Queries) ListOpenJoinRequestsPage(ctx context.Context, arg ListOpenJoin
 		var i ListOpenJoinRequestsPageRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
 			&i.RequestedAt,
 			&i.UserID,
 			&i.Email,
@@ -33014,6 +33181,31 @@ func (q *Queries) ListTenantsForPlatform(ctx context.Context) ([]ListTenantsForP
 	return items, nil
 }
 
+const listTenantsOwedAISetup = `-- name: ListTenantsOwedAISetup :many
+SELECT tenant_id FROM get_started_org WHERE ai_setup_owed_at IS NOT NULL ORDER BY tenant_id
+`
+
+// Internal: the organizations whose setup is still to be made.
+func (q *Queries) ListTenantsOwedAISetup(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listTenantsOwedAISetup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var tenant_id int64
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantsWithWaitingEngines = `-- name: ListTenantsWithWaitingEngines :many
 SELECT DISTINCT e.tenant_id
 FROM ai_engine_rows r
@@ -36360,6 +36552,32 @@ func (q *Queries) LockApproveTranslations(ctx context.Context, arg LockApproveTr
 	return items, nil
 }
 
+const lockCMSConnectionToken = `-- name: LockCMSConnectionToken :one
+SELECT token_encrypted, sign_in_login, sign_in_lost_at FROM cms_connections
+WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND auth_kind = 'sign_in'
+FOR UPDATE
+`
+
+type LockCMSConnectionTokenParams struct {
+	TenantID int64 `json:"tenant_id"`
+	ID       int64 `json:"id"`
+}
+
+type LockCMSConnectionTokenRow struct {
+	TokenEncrypted string             `json:"token_encrypted"`
+	SignInLogin    string             `json:"sign_in_login"`
+	SignInLostAt   pgtype.Timestamptz `json:"sign_in_lost_at"`
+}
+
+// Holds the connection's row while its refresh token is renewed, so two
+// renewals at once cannot each use and lose a rotated token.
+func (q *Queries) LockCMSConnectionToken(ctx context.Context, arg LockCMSConnectionTokenParams) (LockCMSConnectionTokenRow, error) {
+	row := q.db.QueryRow(ctx, lockCMSConnectionToken, arg.TenantID, arg.ID)
+	var i LockCMSConnectionTokenRow
+	err := row.Scan(&i.TokenEncrypted, &i.SignInLogin, &i.SignInLostAt)
+	return i, err
+}
+
 const lockDemoOrganization = `-- name: LockDemoOrganization :exec
 
 SELECT pg_advisory_xact_lock(hashtextextended('demo_organization', 0))
@@ -37789,6 +38007,17 @@ func (q *Queries) LookupTMBatchReversed(ctx context.Context, arg LookupTMBatchRe
 	return items, nil
 }
 
+const markAISetupOwed = `-- name: MarkAISetupOwed :exec
+INSERT INTO get_started_org (tenant_id, ai_setup_owed_at) VALUES ($1, now())
+ON CONFLICT (tenant_id) DO UPDATE SET ai_setup_owed_at = COALESCE(get_started_org.ai_setup_owed_at, EXCLUDED.ai_setup_owed_at)
+`
+
+// The organization's setup is still to be made; Sweep makes it.
+func (q *Queries) MarkAISetupOwed(ctx context.Context, tenantID int64) error {
+	_, err := q.db.Exec(ctx, markAISetupOwed, tenantID)
+	return err
+}
+
 const markAllNotificationsRead = `-- name: MarkAllNotificationsRead :exec
 UPDATE notifications SET read = true WHERE user_id = $1 AND tenant_id = $2 AND read = false
 `
@@ -37823,6 +38052,22 @@ func (q *Queries) MarkAttachBatchFileAdded(ctx context.Context, arg MarkAttachBa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const markCMSConnectionSignInLost = `-- name: MarkCMSConnectionSignInLost :exec
+UPDATE cms_connections SET sign_in_lost_at = now(), last_error = $1, updated_at = now()
+WHERE tenant_id = $2 AND id = $3 AND sign_in_lost_at IS NULL
+`
+
+type MarkCMSConnectionSignInLostParams struct {
+	LastError string `json:"last_error"`
+	TenantID  int64  `json:"tenant_id"`
+	ID        int64  `json:"id"`
+}
+
+func (q *Queries) MarkCMSConnectionSignInLost(ctx context.Context, arg MarkCMSConnectionSignInLostParams) error {
+	_, err := q.db.Exec(ctx, markCMSConnectionSignInLost, arg.LastError, arg.TenantID, arg.ID)
+	return err
 }
 
 const markCMSDeliveriesDelivered = `-- name: MarkCMSDeliveriesDelivered :exec
@@ -37889,6 +38134,17 @@ type MarkExtensionStoreSignedParams struct {
 // Internal: the sha256 guard skips a row whose zip was replaced meanwhile.
 func (q *Queries) MarkExtensionStoreSigned(ctx context.Context, arg MarkExtensionStoreSignedParams) error {
 	_, err := q.db.Exec(ctx, markExtensionStoreSigned, arg.ID, arg.Sha256, arg.StoreSigned)
+	return err
+}
+
+const markGetStartedProjectDone = `-- name: MarkGetStartedProjectDone :exec
+INSERT INTO get_started_org (tenant_id, project_done_at) VALUES ($1, now())
+ON CONFLICT (tenant_id) DO UPDATE SET project_done_at = COALESCE(get_started_org.project_done_at, EXCLUDED.project_done_at)
+`
+
+// The organization's project step is done with any live project from now on.
+func (q *Queries) MarkGetStartedProjectDone(ctx context.Context, tenantID int64) error {
+	_, err := q.db.Exec(ctx, markGetStartedProjectDone, tenantID)
 	return err
 }
 
@@ -41008,6 +41264,22 @@ func (q *Queries) SaveAppStoreConnection(ctx context.Context, arg SaveAppStoreCo
 	return err
 }
 
+const saveCMSConnectionToken = `-- name: SaveCMSConnectionToken :exec
+UPDATE cms_connections SET token_encrypted = $1, token_renewed_at = now()
+WHERE tenant_id = $2 AND id = $3
+`
+
+type SaveCMSConnectionTokenParams struct {
+	TokenEncrypted string `json:"token_encrypted"`
+	TenantID       int64  `json:"tenant_id"`
+	ID             int64  `json:"id"`
+}
+
+func (q *Queries) SaveCMSConnectionToken(ctx context.Context, arg SaveCMSConnectionTokenParams) error {
+	_, err := q.db.Exec(ctx, saveCMSConnectionToken, arg.TokenEncrypted, arg.TenantID, arg.ID)
+	return err
+}
+
 const saveCatalogListings = `-- name: SaveCatalogListings :exec
 UPDATE extensions e
 SET name = COALESCE(NULLIF(c.name, ''), e.name), description = COALESCE(NULLIF(c.summary, ''), e.description)
@@ -41535,6 +41807,35 @@ type SetAttachBatchFileWarningsParams struct {
 
 func (q *Queries) SetAttachBatchFileWarnings(ctx context.Context, arg SetAttachBatchFileWarningsParams) error {
 	_, err := q.db.Exec(ctx, setAttachBatchFileWarnings, arg.Warnings, arg.ID, arg.TenantID)
+	return err
+}
+
+const setCMSConnectionSignIn = `-- name: SetCMSConnectionSignIn :exec
+UPDATE cms_connections SET
+    auth_kind = 'sign_in', token_encrypted = $1, key_last4 = '',
+    sign_in_login = $2, base_url = $3,
+    token_renewed_at = now(), sign_in_lost_at = NULL, last_error = '', updated_at = now()
+WHERE tenant_id = $4 AND id = $5 AND deleted_at IS NULL
+`
+
+type SetCMSConnectionSignInParams struct {
+	TokenEncrypted string `json:"token_encrypted"`
+	SignInLogin    string `json:"sign_in_login"`
+	BaseUrl        string `json:"base_url"`
+	TenantID       int64  `json:"tenant_id"`
+	ID             int64  `json:"id"`
+}
+
+// A sign-in made or renewed the connection: the new refresh token, where it
+// came from, the account's address, and no lost sign-in.
+func (q *Queries) SetCMSConnectionSignIn(ctx context.Context, arg SetCMSConnectionSignInParams) error {
+	_, err := q.db.Exec(ctx, setCMSConnectionSignIn,
+		arg.TokenEncrypted,
+		arg.SignInLogin,
+		arg.BaseUrl,
+		arg.TenantID,
+		arg.ID,
+	)
 	return err
 }
 
@@ -42420,6 +42721,7 @@ func (q *Queries) SetTrgmSimilarityThreshold(ctx context.Context, threshold floa
 const setTrialAICreditAssistantOn = `-- name: SetTrialAICreditAssistantOn :exec
 UPDATE shared_org_access
 SET ai_credit_on = $1::bool,
+    ai_credit_assistant_on_at = CASE WHEN $1::bool THEN now() ELSE ai_credit_assistant_on_at END,
     ai_credit_translation = $1::bool AND ai_credit_translation_on,
     ai_credit_on_by = CASE WHEN $1::bool THEN $2::bigint ELSE ai_credit_on_by END,
     ai_credit_on_at = CASE WHEN $1::bool THEN now() ELSE ai_credit_on_at END
@@ -42977,9 +43279,9 @@ type SkipGetStartedStepParams struct {
 	Step     string `json:"step"`
 }
 
-// Remembers the organization's "Skip for now" or "Nothing to install" on one
-// step: 'store', 'integrations', 'invite' or 'project', or on the key for
-// translation in Set up AI: 'translation'. A second click keeps the first time.
+// Remembers the organization's "Skip for now" on one step: 'store',
+// 'integrations', 'invite' or 'project', or on the key for translation in
+// Set up AI: 'translation'. A second click keeps the first time.
 func (q *Queries) SkipGetStartedStep(ctx context.Context, arg SkipGetStartedStepParams) error {
 	_, err := q.db.Exec(ctx, skipGetStartedStep, arg.TenantID, arg.Step)
 	return err
@@ -43321,19 +43623,29 @@ func (q *Queries) SoftDeleteStepDefinition(ctx context.Context, arg SoftDeleteSt
 }
 
 const softDeleteTMCollection = `-- name: SoftDeleteTMCollection :execrows
-UPDATE tm_collections SET deleted_at = now(), updated_at = now()
-WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+WITH deleted AS (
+    UPDATE tm_collections tc SET deleted_at = now(), updated_at = now()
+    WHERE tc.id = $1 AND tc.tenant_id = $2 AND tc.deleted_at IS NULL
+    RETURNING tc.id
+), ended AS (
+    UPDATE tm_imports i SET status = 'failed', error_message = $3, updated_at = now()
+    FROM deleted
+    WHERE i.tm_id = deleted.id AND i.tenant_id = $2 AND i.status = 'pending'
+)
+SELECT deleted.id FROM deleted
 `
 
 type SoftDeleteTMCollectionParams struct {
-	ID       int64 `json:"id"`
-	TenantID int64 `json:"tenant_id"`
+	ID          int64   `json:"id"`
+	TenantID    int64   `json:"tenant_id"`
+	ImportError *string `json:"import_error"`
 }
 
 // The entries stay with the tombstoned TM. Callers refuse first while any
-// settings_tm_assignments row still points at it (CountTMReferences).
+// settings_tm_assignments row still points at it (CountTMReferences). Its
+// imports that wait to start fail with import_error; a running one goes on.
 func (q *Queries) SoftDeleteTMCollection(ctx context.Context, arg SoftDeleteTMCollectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, softDeleteTMCollection, arg.ID, arg.TenantID)
+	result, err := q.db.Exec(ctx, softDeleteTMCollection, arg.ID, arg.TenantID, arg.ImportError)
 	if err != nil {
 		return 0, err
 	}
@@ -43594,6 +43906,28 @@ func (q *Queries) StartStepAssignment(ctx context.Context, id int64) error {
 	return err
 }
 
+const startTMImport = `-- name: StartTMImport :execrows
+UPDATE tm_imports i SET status = 'processing', updated_at = now()
+FROM tm_collections tc
+WHERE i.id = $1 AND i.tenant_id = $2 AND i.status = 'pending'
+  AND tc.id = i.tm_id AND tc.deleted_at IS NULL
+`
+
+type StartTMImportParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// The import got its slot. No row means it must not start: its row was marked
+// failed or is gone, or its TM was deleted.
+func (q *Queries) StartTMImport(ctx context.Context, arg StartTMImportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startTMImport, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const stopProjectJobsForTrash = `-- name: StopProjectJobsForTrash :exec
 UPDATE jobs SET updated_at = now(),
     status = CASE WHEN jobs.status = 'queued' OR jobs.updated_at < now() - interval '30 minutes'
@@ -43841,6 +44175,36 @@ func (q *Queries) TMUpdateExactMatch(ctx context.Context, arg TMUpdateExactMatch
 	return err
 }
 
+const takeCMSSignInState = `-- name: TakeCMSSignInState :one
+DELETE FROM cms_sign_in_states
+WHERE state_hash = $1 AND tenant_id = $2 AND user_id = $3
+RETURNING state_hash, tenant_id, user_id, ext_id, connection_id, draft, login, verifier_encrypted, expires_at
+`
+
+type TakeCMSSignInStateParams struct {
+	StateHash string `json:"state_hash"`
+	TenantID  int64  `json:"tenant_id"`
+	UserID    int64  `json:"user_id"`
+}
+
+// A sign-in's state is used once, by the person who started it.
+func (q *Queries) TakeCMSSignInState(ctx context.Context, arg TakeCMSSignInStateParams) (CmsSignInState, error) {
+	row := q.db.QueryRow(ctx, takeCMSSignInState, arg.StateHash, arg.TenantID, arg.UserID)
+	var i CmsSignInState
+	err := row.Scan(
+		&i.StateHash,
+		&i.TenantID,
+		&i.UserID,
+		&i.ExtID,
+		&i.ConnectionID,
+		&i.Draft,
+		&i.Login,
+		&i.VerifierEncrypted,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const takeJobWait = `-- name: TakeJobWait :one
 DELETE FROM job_waits
 WHERE job_id = $1 AND tenant_id = $2
@@ -43933,6 +44297,28 @@ UPDATE oauth_tokens SET last_used_at = now() WHERE id = $1
 func (q *Queries) TouchOAuthToken(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, touchOAuthToken, id)
 	return err
+}
+
+const touchPendingTMImport = `-- name: TouchPendingTMImport :execrows
+UPDATE tm_imports i SET updated_at = now()
+FROM tm_collections tc
+WHERE i.id = $1 AND i.tenant_id = $2 AND i.status = 'pending'
+  AND tc.id = i.tm_id AND tc.deleted_at IS NULL
+`
+
+type TouchPendingTMImportParams struct {
+	ID       int64 `json:"id"`
+	TenantID int64 `json:"tenant_id"`
+}
+
+// An import that waits to start is alive: FailStaleTMImports leaves its row
+// alone. No row means the same as in StartTMImport.
+func (q *Queries) TouchPendingTMImport(ctx context.Context, arg TouchPendingTMImportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchPendingTMImport, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const touchVendorMembership = `-- name: TouchVendorMembership :one
@@ -44578,13 +44964,16 @@ UPDATE cms_connections SET
     name = $2,
     token_encrypted = COALESCE($3, token_encrypted),
     key_last4 = COALESCE($4, key_last4),
+    auth_kind = CASE WHEN $3::text IS NULL THEN auth_kind ELSE 'key' END,
+    sign_in_login = CASE WHEN $3::text IS NULL THEN sign_in_login ELSE '' END,
+    sign_in_lost_at = CASE WHEN $3::text IS NULL THEN sign_in_lost_at ELSE NULL END,
     license_key_encrypted = $5,
     base_url = $6, config = $7, template_id = $8,
     source_language = $9, target_languages = $10,
     sync_interval_minutes = $11, next_sync_at = $12,
     updated_at = now()
 WHERE tenant_id = $13 AND id = $14 AND deleted_at IS NULL
-RETURNING id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted
+RETURNING id, tenant_id, ext_id, name, token_encrypted, key_last4, base_url, config, template_id, source_language, target_languages, sync_interval_minutes, next_sync_at, last_sync_at, last_error, sync_started_at, created_by, created_at, updated_at, deleted_at, license_key_encrypted, auth_kind, sign_in_login, token_renewed_at, sign_in_lost_at
 `
 
 type UpdateCMSConnectionParams struct {
@@ -44604,7 +44993,8 @@ type UpdateCMSConnectionParams struct {
 	ID                  int64              `json:"id"`
 }
 
-// A NULL token keeps the saved one. license_key_encrypted is written as
+// A NULL token keeps the saved one (and the way the connection was made); a
+// new one makes it a key connection. license_key_encrypted is written as
 // given: the service passes the stored value to keep it, NULL to clear it.
 // Syncs run as whoever saved last.
 func (q *Queries) UpdateCMSConnection(ctx context.Context, arg UpdateCMSConnectionParams) (CmsConnection, error) {
@@ -44647,6 +45037,10 @@ func (q *Queries) UpdateCMSConnection(ctx context.Context, arg UpdateCMSConnecti
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.LicenseKeyEncrypted,
+		&i.AuthKind,
+		&i.SignInLogin,
+		&i.TokenRenewedAt,
+		&i.SignInLostAt,
 	)
 	return i, err
 }
@@ -47196,22 +47590,33 @@ func (q *Queries) UpsertJobTiming(ctx context.Context, arg UpsertJobTimingParams
 }
 
 const upsertJoinRequest = `-- name: UpsertJoinRequest :one
-INSERT INTO org_join_requests (tenant_id, user_id) VALUES ($1, $2)
-ON CONFLICT (tenant_id, user_id) DO UPDATE SET requested_at = now(), dismissed_at = NULL
-WHERE org_join_requests.requested_at < now() - interval '24 hours'
-RETURNING id, tenant_id, user_id, requested_at, dismissed_at
+INSERT INTO org_join_requests (tenant_id, user_id, kind) VALUES ($1, $2, $3)
+ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+    requested_at = now(),
+    dismissed_at = NULL,
+    kind = EXCLUDED.kind,
+    other_kind_requested_at = CASE WHEN org_join_requests.kind = EXCLUDED.kind
+        THEN org_join_requests.other_kind_requested_at
+        ELSE org_join_requests.requested_at END
+WHERE COALESCE(CASE WHEN org_join_requests.kind = EXCLUDED.kind
+        THEN org_join_requests.requested_at
+        ELSE org_join_requests.other_kind_requested_at END, '-infinity') < now() - interval '24 hours'
+RETURNING id, tenant_id, user_id, requested_at, dismissed_at, kind, other_kind_requested_at
 `
 
 type UpsertJoinRequestParams struct {
-	TenantID int64 `json:"tenant_id"`
-	UserID   int64 `json:"user_id"`
+	TenantID int64  `json:"tenant_id"`
+	UserID   int64  `json:"user_id"`
+	Kind     string `json:"kind"`
 }
 
-// Internal: a person asks to join an organization. A new request, or one
-// asked more than 24 hours ago, is (re)opened and returned; a request asked
-// less than 24 hours ago returns no row, so its admins hear of it only once.
+// Internal: a person asks to join an organization's team or its portal
+// (kind). A new request, or one whose kind was last asked for more than 24
+// hours ago, is (re)opened and returned; a kind asked for less than 24 hours
+// ago returns no row, so the admins hear of each kind only once a day. The
+// row takes the newest kind and remembers when the other one was asked for.
 func (q *Queries) UpsertJoinRequest(ctx context.Context, arg UpsertJoinRequestParams) (OrgJoinRequest, error) {
-	row := q.db.QueryRow(ctx, upsertJoinRequest, arg.TenantID, arg.UserID)
+	row := q.db.QueryRow(ctx, upsertJoinRequest, arg.TenantID, arg.UserID, arg.Kind)
 	var i OrgJoinRequest
 	err := row.Scan(
 		&i.ID,
@@ -47219,6 +47624,8 @@ func (q *Queries) UpsertJoinRequest(ctx context.Context, arg UpsertJoinRequestPa
 		&i.UserID,
 		&i.RequestedAt,
 		&i.DismissedAt,
+		&i.Kind,
+		&i.OtherKindRequestedAt,
 	)
 	return i, err
 }

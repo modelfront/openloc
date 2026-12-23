@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/errtrack"
 	"openloc/internal/logging"
+	"openloc/internal/portalhost"
 )
 
 // Service handles notification creation, preference checks, and email dispatch.
@@ -24,9 +27,9 @@ type Service struct {
 	// Tests that don't care about live delivery pass nil; the server
 	// wires a PGBroker.
 	broker Broker
-	// baseURL is the app's origin, for the links in emails. Empty sends
-	// emails without them.
-	baseURL string
+	// hosts are the origins for the links in emails. Empty sends emails
+	// without them.
+	hosts portalhost.Hosts
 }
 
 func NewService(q db.Querier, sender Sender) *Service {
@@ -37,10 +40,10 @@ func NewService(q db.Querier, sender Sender) *Service {
 // invoked after the in-app row + email both succeed (or after the email
 // step is skipped/fails, since the row write owns the source-of-truth).
 // Failure to publish is logged but never propagates — broker downtime
-// must not break notification creation. baseURL is the app's origin, for the
-// links in emails.
-func NewServiceWithBroker(q db.Querier, sender Sender, broker Broker, baseURL string) *Service {
-	return &Service{queries: q, sender: sender, broker: broker, baseURL: baseURL}
+// must not break notification creation. hosts are the origins for the links in
+// emails.
+func NewServiceWithBroker(q db.Querier, sender Sender, broker Broker, hosts portalhost.Hosts) *Service {
+	return &Service{queries: q, sender: sender, broker: broker, hosts: hosts}
 }
 
 // Send creates an in-app notification and optionally sends an email.
@@ -63,7 +66,8 @@ func NewServiceWithBroker(q db.Querier, sender Sender, broker Broker, baseURL st
 // case is "user gets email but `emailed=false` flag", which is observable
 // only in admin tooling, not in user behaviour.
 func (s *Service) Send(ctx context.Context, e Event) error {
-	if off, err := s.recipientDisabled(ctx, e); err != nil || off {
+	member, err := s.recipient(ctx, e)
+	if err != nil || member.DisabledAt.Valid {
 		return err
 	}
 	if e.Type == EventCompletion {
@@ -158,12 +162,17 @@ func (s *Service) Send(ctx context.Context, e Event) error {
 		logging.Warn(ctx, err, "notification email skipped: recipient lookup failed", "notification-recipient-lookup-failed", logging.UserID(e.RecipientID))
 		return nil
 	}
-	body, err := RenderHTML(e, s.baseURL)
+	// The team's app is not for customers: their links open the Portal's host.
+	origin := s.hosts.ForCustomer(auth.NormalizeRole(member.Role) == auth.RoleCustomer)
+	if path, ok := strings.CutPrefix(e.Link, s.hosts.App); ok {
+		e.Link = origin + path
+	}
+	body, err := RenderHTML(e, origin)
 	if err != nil {
 		logging.Error(ctx, err, "notification email render failed", "notification-render-failed", logging.UserID(e.RecipientID))
 		return nil
 	}
-	if err := s.sender.SendEmail(ctx, user.Email, EmailSubject(e), body.InThread(EmailThread(e, s.baseURL))); err != nil {
+	if err := s.sender.SendEmail(ctx, user.Email, EmailSubject(e), body.InThread(EmailThread(e, s.hosts.App))); err != nil {
 		logging.Error(ctx, err, "notification email send failed", "notification-email-failed", logging.UserID(e.RecipientID))
 		// SendFailure strips the address from the provider's message. Event is
 		// the notification type, so a broken deadline digest groups apart from
@@ -213,19 +222,19 @@ func linkPath(e Event) *string {
 	return &e.LinkPath
 }
 
-// recipientDisabled reports that the org turned the recipient's access off:
-// they hear nothing from it, since a notice names work they may no longer
+// recipient is the recipient's membership of the event's org. One the org
+// disabled hears nothing from it, since a notice names work they may no longer
 // open. A recipient with no membership there (an event that reaches them from
-// outside the org) still hears it.
-func (s *Service) recipientDisabled(ctx context.Context, e Event) (bool, error) {
+// outside the org) gets the zero one, and still hears it.
+func (s *Service) recipient(ctx context.Context, e Event) (db.Membership, error) {
 	m, err := s.queries.GetMembership(ctx, db.GetMembershipParams{UserID: e.RecipientID, TenantID: e.TenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return db.Membership{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("notification: get recipient membership: %w", err)
+		return db.Membership{}, fmt.Errorf("notification: get recipient membership: %w", err)
 	}
-	return m.DisabledAt.Valid, nil
+	return m, nil
 }
 
 // SendBells rings the bell of every recipient for one bell-only event: one

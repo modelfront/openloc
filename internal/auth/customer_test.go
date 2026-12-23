@@ -136,6 +136,9 @@ func TestCustomerRequestAllowed(t *testing.T) {
 		{"POST", "/api/projects/1/spellcheck-dictionary", false},
 		// The admin side of the portal and everything outside it stay closed.
 		{"GET", "/api/portal/settings", false},
+		{"GET", "/api/store-terms", true},
+		{"POST", "/api/store-terms/accept", false},
+		{"POST", "/api/store-terms/start-trial", false},
 		{"PUT", "/api/portal/settings", false},
 		{"PUT", "/api/portal/config", false},
 		{"GET", "/api/portal/requests/7/other", false},

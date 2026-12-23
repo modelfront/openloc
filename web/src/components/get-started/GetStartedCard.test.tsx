@@ -93,7 +93,7 @@ describe('GetStartedCard', () => {
   })
 
   it('opens Connect MCP second, with its icon, a skip that opens the next step, and no way to say it is connected', async () => {
-    const at = (mcp: 'todo' | 'skipped') => admin({ assistant_ready: true, steps: [
+    const at = (mcp: 'todo' | 'skipped') => admin({ translation_skipped: true, assistant_ready: true, steps: [
       { id: 'ai', state: 'done', detail: 'claude' }, { id: 'mcp', state: mcp }, { id: 'integrations', state: 'todo' },
     ] })
     api.getGetStarted.mockResolvedValue(at('todo'))
@@ -134,8 +134,10 @@ describe('GetStartedCard', () => {
     await userEvent.click(within(trial).getByRole('button', { name: '$10 free credit' }))
     const dialog = within(await screen.findByTestId('get-started-trial-dialog'))
     expect(dialog.getByRole('heading', { name: title })).toBeInTheDocument()
+    expect(dialog.getByText(/^We’re gifting you a free credit/)).toBeInTheDocument()
     expect(dialog.getByTestId('get-started-trial-for')).toHaveTextContent(what)
-    expect(dialog.getByRole('switch', { name: 'Accept free credit' })).not.toBeChecked()
+    expect(dialog.getByRole('button', { name: 'Accept' })).toBeEnabled()
+    expect(dialog.queryByRole('switch')).toBeNull()
   })
 
   it.each([
@@ -160,7 +162,7 @@ describe('GetStartedCard', () => {
     expect(within(dialog).queryByRole('link', { name: /OpenLoc Privacy Policy/ })?.getAttribute('href') ?? null).toBe(privacy)
   })
 
-  it('turns the assistant\'s trial AI credit on, which finishes the step and leaves it open for translation, and names a limit other than US$10', async () => {
+  it('turns the assistant\'s trial AI credit on, which leaves the step open for translation, and names a limit other than US$10', async () => {
     api.getGetStarted.mockResolvedValue(admin({ trial_ai_credit: true, trial_ai_credit_cents: 2000, trial_ai_credit_translation_cents: 2000 }))
     setTrialAICredit.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 2000, on: true, spent_cents: 0 }, translation: { offered: true, limit_cents: 2000, on: false, spent_cents: 0 } })
     renderCard()
@@ -170,12 +172,13 @@ describe('GetStartedCard', () => {
       { id: 'ai', state: 'done', detail: 'trial_ai_credit' }, { id: 'store', state: 'todo' }, { id: 'integrations', state: 'todo' },
     ] }))
     await userEvent.click(within(trial).getByRole('button'))
-    await userEvent.click(await screen.findByTestId('get-started-trial-on'))
+    await userEvent.click(await screen.findByTestId('get-started-trial-accept'))
     expect(setTrialAICredit).toHaveBeenCalledWith({ use: 'assistant', on: true }, expect.anything())
-    await waitFor(() => expect(screen.getByTestId('get-started-step-ai')).toHaveTextContent('Set up AIDone'))
-    await userEvent.keyboard('{Escape}')
-    // Translation is neither set up nor skipped: the step stays open, with its own credit and skip.
-    expect(screen.getByTestId('get-started-toggle-ai')).toHaveAttribute('aria-expanded', 'true')
+    await waitFor(() => expect(screen.queryByTestId('get-started-trial-dialog')).toBeNull())
+    await waitFor(() => expect(screen.getByTestId('get-started-trial-assistant')).toHaveTextContent('You added $20 free credit. Manage'))
+    // Translation is neither set up nor skipped: the step stays the one to do, with its own credit and skip.
+    expect(screen.getByTestId('get-started-step-ai')).toHaveAttribute('data-state', 'todo')
+    expect(screen.queryByTestId('get-started-store-connect')).toBeNull()
     expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent('No key? $20 free credit')
     expect(screen.getByTestId('get-started-skip-translation')).toBeInTheDocument()
   })
@@ -186,13 +189,12 @@ describe('GetStartedCard', () => {
     renderCard()
     await userEvent.click(within(await screen.findByTestId('get-started-trial-translation')).getByRole('button'))
     expect(await screen.findByTestId('get-started-trial-dialog')).toHaveAttribute('data-use', 'translation')
-    // The server's answer after the switch: translation on, the step still to do.
+    // The server's answer after Accept: translation on, the step still to do.
     api.getGetStarted.mockResolvedValue(admin({ trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000, trial_ai_credit_translation_on: true, translation_ready: true }))
-    await userEvent.click(screen.getByTestId('get-started-trial-on'))
+    await userEvent.click(screen.getByTestId('get-started-trial-accept'))
     expect(setTrialAICredit).toHaveBeenCalledWith({ use: 'translation', on: true }, expect.anything())
-    await waitFor(() => expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent('Free credit on. Manage'))
-    expect(screen.getByTestId('get-started-trial-left')).toHaveTextContent('$10 of $10 left')
-    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('get-started-trial-dialog')).toBeNull())
+    await waitFor(() => expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent('You added $10 free credit. Manage'))
     expect(screen.getByTestId('get-started-step-ai')).toHaveAttribute('data-state', 'todo')
     expect(screen.getByTestId('get-started-trial-assistant')).toHaveTextContent('No key? $10 free credit')
     expect(screen.getByTestId('get-started-add-key')).toHaveClass('bg-primary')
@@ -214,13 +216,49 @@ describe('GetStartedCard', () => {
     expect(screen.getByTestId('get-started-skip-translation')).toBeInTheDocument()
   })
 
-  it('says what is left of a credit in its dialog', async () => {
+  it.each([
+    ['assistant', false, 'Your $10 free credit', 'The AI assistant runs on this credit, without a key of your own.'],
+    ['translation', false, 'Your $10 free credit for translation', 'AI translates in your projects with this credit, without a key of your own.'],
+    ['assistant', true, 'Your $10 free credit', 'This credit is used up. Add your own key to go on.'],
+    ['translation', true, 'Your $10 free credit for translation', 'This credit is used up. Add your own key to go on.'],
+  ] as const)('says what the %s credit does while it is on, used up: %s', async (use, usedUp, title, line) => {
+    // Spent is rounded up to a cent: the server alone knows whether the limit is reached.
+    api.getGetStarted.mockResolvedValue(admin({ trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000,
+      [`trial_ai_credit_${use}_on`]: true, [`trial_ai_credit_${use}_spent_cents`]: 1000, [`trial_ai_credit_${use}_used_up`]: usedUp }))
+    renderCard()
+    const credit = await screen.findByTestId(`get-started-trial-${use}`)
+    expect(credit).toHaveTextContent(usedUp ? '$10 free credit used up. Manage' : 'You added $10 free credit. Manage')
+    await userEvent.click(within(credit).getByRole('button', { name: 'Manage' }))
+    const dialog = within(await screen.findByTestId('get-started-trial-dialog'))
+    expect(dialog.getByRole('heading', { name: title })).toBeInTheDocument()
+    expect(dialog.getByText(line)).toBeInTheDocument()
+    expect(dialog.queryByText(/gifting/)).toBeNull()
+  })
+
+  it('keeps the credit\'s dialog open when turning it on fails', async () => {
+    api.getGetStarted.mockResolvedValue(admin({ trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000 }))
+    setTrialAICredit.mockRejectedValue(new Error('failed'))
+    renderCard()
+    await userEvent.click(within(await screen.findByTestId('get-started-trial-assistant')).getByRole('button'))
+    await userEvent.click(await screen.findByTestId('get-started-trial-accept'))
+    await waitFor(() => expect(setTrialAICredit).toHaveBeenCalledWith({ use: 'assistant', on: true }, expect.anything()))
+    await waitFor(() => expect(screen.getByTestId('get-started-trial-accept')).toBeEnabled())
+    // Gone as soon as the dialog closes; its popup stays mounted while it fades out.
+    expect(screen.getByTestId('get-started-trial-dialog')).toHaveAttribute('data-open')
+  })
+
+  it('says what is left of a credit in its dialog, and closes it with Turn off', async () => {
     api.getGetStarted.mockResolvedValue(admin({ trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000, trial_ai_credit_assistant_on: true, trial_ai_credit_assistant_spent_cents: 640, assistant_ready: true, steps: [
       { id: 'ai', state: 'done', detail: 'trial_ai_credit' }, { id: 'mcp', state: 'todo' },
     ] }))
     renderCard()
     await userEvent.click(within(await screen.findByTestId('get-started-trial-assistant')).getByRole('button', { name: 'Manage' }))
     expect(await screen.findByTestId('get-started-trial-left')).toHaveTextContent('$3.60 of $10 left')
+    expect(screen.queryByTestId('get-started-trial-accept')).toBeNull()
+    setTrialAICredit.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: false, spent_cents: 640 }, translation: { offered: true, limit_cents: 1000, on: false, spent_cents: 0 } })
+    await userEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    expect(setTrialAICredit).toHaveBeenCalledWith({ use: 'assistant', on: false }, expect.anything())
+    await waitFor(() => expect(screen.queryByTestId('get-started-trial-dialog')).toBeNull())
   })
 
   it('keeps the trial AI credit on offer beside an own key, until it is on', async () => {
@@ -235,13 +273,12 @@ describe('GetStartedCard', () => {
 
     api.getGetStarted.mockResolvedValue({ ...withKey, trial_ai_credit_translation_on: true })
     await userEvent.click(within(step.getByTestId('get-started-trial-translation')).getByRole('button'))
-    await userEvent.click(await screen.findByTestId('get-started-trial-on'))
-    await waitFor(() => expect(screen.getByTestId('get-started-trial-on')).toBeChecked())
+    await userEvent.click(await screen.findByTestId('get-started-trial-accept'))
+    await waitFor(() => expect(screen.queryByTestId('get-started-trial-dialog')).toBeNull())
     // Nothing is left to choose: the step closes, and says the credit is on inside.
-    await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(step.queryByTestId('get-started-trial-translation')).toBeNull())
     await userEvent.click(screen.getByTestId('get-started-toggle-ai'))
-    expect(step.getByTestId('get-started-trial-translation')).toHaveTextContent('Free credit on. Manage')
+    expect(step.getByTestId('get-started-trial-translation')).toHaveTextContent('You added $10 free credit. Manage')
     expect(step.getByTestId('get-started-trial-assistant')).toHaveTextContent(/^\$10 free credit$/)
   })
 
@@ -251,13 +288,11 @@ describe('GetStartedCard', () => {
     ] }))
     setTrialAICredit.mockResolvedValue({ offered: true, assistant: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 }, translation: { offered: true, limit_cents: 1000, on: true, spent_cents: 0 } })
     renderCard()
-    expect(await screen.findByTestId('get-started-trial-assistant')).toHaveTextContent('Free credit on. Manage')
+    expect(await screen.findByTestId('get-started-trial-assistant')).toHaveTextContent('You added $10 free credit. Manage')
     const trial = screen.getByTestId('get-started-trial-translation')
     expect(trial).toHaveTextContent('No key? $10 free credit')
     await userEvent.click(within(trial).getByRole('button'))
-    const on = await screen.findByTestId('get-started-trial-on')
-    expect(on).not.toBeChecked()
-    await userEvent.click(on)
+    await userEvent.click(await screen.findByTestId('get-started-trial-accept'))
     expect(setTrialAICredit).toHaveBeenCalledWith({ use: 'translation', on: true }, expect.anything())
   })
 
@@ -267,7 +302,8 @@ describe('GetStartedCard', () => {
     api.getGetStarted.mockResolvedValue(admin(rejected))
     const { unmount } = renderCard()
     expect(await screen.findByTestId('get-started-ai-notice')).toHaveTextContent(off)
-    expect(screen.getByTestId('get-started-own-key')).toHaveTextContent('Manage keysAdded')
+    expect(screen.getByTestId('get-started-own-key')).toHaveTextContent('Manage keys')
+    expect(within(screen.getByTestId('get-started-own-key')).queryByText('Done')).toBeNull()
     expect(screen.queryByTestId('get-started-ai-needed')).toBeNull()
     unmount()
 
@@ -292,6 +328,17 @@ describe('GetStartedCard', () => {
     ] }))
     renderCard()
     expect(await screen.findByTestId('get-started-ai-notice')).toHaveTextContent('AI cannot translate yet: list a deployment for your Azure key on Integrations.')
+  })
+
+  it.each([
+    ['a key its provider rejected', { translation_provider: 'claude', translation_key_rejected: true }],
+    ['an Azure key with no deployment', { translation_provider: 'azure' }],
+    ['a used-up credit', { trial_ai_credit: true, trial_ai_credit_translation_cents: 1000, trial_ai_credit_translation_on: true, trial_ai_credit_translation_used_up: true }],
+  ] as [string, Partial<GetStartedStatus>][])('does not tick translation for %s', async (_, over) => {
+    api.getGetStarted.mockResolvedValue(admin({ assistant_ready: true, steps: [{ id: 'ai', state: 'done', detail: 'openai' }, { id: 'mcp', state: 'todo' }], ...over }))
+    renderCard()
+    expect(within(await screen.findByTestId('get-started-translation-key')).queryByText('Done')).toBeNull()
+    expect(within(screen.getByTestId('get-started-own-key')).getByText('Done')).toBeInTheDocument()
   })
 
   it('says that the provider rejected the translation key', async () => {
@@ -324,7 +371,7 @@ describe('GetStartedCard', () => {
     expect(trial).toHaveTextContent('No key? $10 free credit')
     expect(screen.getByTestId('get-started-trial-translation')).toHaveTextContent(/^\$10 free credit$/)
     await userEvent.click(within(trial).getByRole('button'))
-    expect(within(await screen.findByTestId('get-started-trial-dialog')).getByRole('switch', { name: 'Accept free credit' })).not.toBeChecked()
+    expect(within(await screen.findByTestId('get-started-trial-dialog')).getByRole('button', { name: 'Accept' })).toBeEnabled()
     unmount()
 
     api.getGetStarted.mockResolvedValue(admin({ ...own, trial_ai_credit_assistant_on: true, assistant_ready: true, steps: [
@@ -336,10 +383,10 @@ describe('GetStartedCard', () => {
   })
 
   it('shows a done step with its words and opens the next one; Skip there is remembered by the server', async () => {
-    api.getGetStarted.mockResolvedValue(admin({ steps: [
+    api.getGetStarted.mockResolvedValue(admin({ translation_skipped: true, steps: [
       { id: 'ai', state: 'done', detail: 'claude' }, { id: 'store', state: 'todo' }, { id: 'integrations', state: 'todo' },
     ] }))
-    api.skipGetStartedStep.mockResolvedValue(admin({ steps: [
+    api.skipGetStartedStep.mockResolvedValue(admin({ translation_skipped: true, steps: [
       { id: 'ai', state: 'done', detail: 'claude' }, { id: 'store', state: 'skipped' }, { id: 'integrations', state: 'todo' },
     ] }))
     renderCard()
@@ -351,12 +398,12 @@ describe('GetStartedCard', () => {
     expect(screen.getByTestId('get-started-step-store')).toHaveTextContent('Connect to the Store · Skipped')
   })
 
-  it('adds a key for translation on its own trip, and marks it as added while the assistant still has none', async () => {
+  it('adds a key for translation on its own trip, and ticks it while the assistant still has none', async () => {
     api.getGetStarted.mockResolvedValue(admin({ translation_ready: true, translation_provider: 'claude' }))
     renderCard()
     const option = within(await screen.findByTestId('get-started-translation-key'))
-    expect(option.getByText('Added')).toBeInTheDocument()
-    expect(within(screen.getByTestId('get-started-own-key')).queryByText('Added')).toBeNull()
+    expect(option.getByText('Done')).toBeInTheDocument()
+    expect(within(screen.getByTestId('get-started-own-key')).queryByText('Done')).toBeNull()
     await userEvent.click(option.getByTestId('get-started-add-translation-key'))
     expect(screen.getByTestId('where')).toHaveTextContent('/integrations?type=qe')
     expect(currentTrip()).toBe('translation-key')
@@ -373,6 +420,30 @@ describe('GetStartedCard', () => {
     expect(screen.getByTestId('get-started-step-ai')).toHaveAttribute('data-state', 'done')
   })
 
+  it('keeps Set up AI the step to do until translation is decided, and opens the next step then', async () => {
+    const steps: GetStartedStatus['steps'] = [{ id: 'ai', state: 'done', detail: 'claude' }, { id: 'mcp', state: 'todo' }]
+    api.getGetStarted.mockResolvedValue(admin({ assistant_ready: true, steps }))
+    const { unmount } = renderCard()
+    const ai = await screen.findByTestId('get-started-step-ai')
+    expect(ai).not.toHaveTextContent('Set up AIDone')
+    expect(within(ai).getByText('1')).toHaveClass('bg-primary')
+    expect(screen.queryByTestId('get-started-mcp-setup')).toBeNull()
+    expect(screen.getByTestId('get-started-add-key')).not.toHaveClass('bg-primary')
+    expect(screen.getByTestId('get-started-add-translation-key')).toHaveClass('bg-primary')
+    await userEvent.click(screen.getByTestId('get-started-add-translation-key'))
+    expect(currentTrip()).toBe('translation-key')
+    unmount()
+
+    for (const decided of [{ translation_skipped: true }, { translation_provider: 'claude' }, { trial_ai_credit_translation_on: true },
+      { trial_ai_credit_translation_ended: true }]) {
+      api.getGetStarted.mockResolvedValue(admin({ assistant_ready: true, steps, ...decided }))
+      const view = renderCard()
+      expect(await screen.findByTestId('get-started-mcp-setup')).toBeInTheDocument()
+      expect(screen.getByTestId('get-started-step-ai')).toHaveTextContent('Set up AIDone')
+      view.unmount()
+    }
+  })
+
   it('offers no skip for a translation key that is there', async () => {
     api.getGetStarted.mockResolvedValue(admin({ translation_provider: 'azure' }))
     renderCard()
@@ -387,7 +458,7 @@ describe('GetStartedCard', () => {
     const toggle = await screen.findByTestId('get-started-toggle-ai')
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await userEvent.click(toggle)
-    expect(screen.getByTestId('get-started-own-key')).toHaveTextContent('Add a keyFree credit on. Manage')
+    expect(screen.getByTestId('get-started-own-key')).toHaveTextContent('Add a keyYou added $10 free credit. Manage')
     expect(screen.getByTestId('get-started-translation-key')).toHaveTextContent('Add a key')
     expect(within(screen.getByTestId('get-started-step-ai')).queryByText('Skip for now')).toBeNull()
   })
@@ -395,7 +466,7 @@ describe('GetStartedCard', () => {
   it.each([
     ['no credit is offered', {}, 'Langdock.Add a key'],
     ['the credit is off', { trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000 }, 'Langdock.Add a keyNo key? $10 free credit'],
-    ['the key is there', { trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000, assistant_ready: true, steps: [{ id: 'ai' as const, state: 'done' as const, detail: 'claude' }] }, 'Langdock.Manage keysAdded$10 free credit'],
+    ['the key is there', { trial_ai_credit: true, trial_ai_credit_cents: 1000, trial_ai_credit_translation_cents: 1000, assistant_ready: true, steps: [{ id: 'ai' as const, state: 'done' as const, detail: 'claude' }] }, 'Langdock.Manage keys$10 free credit'],
   ])('offers no skip for the assistant key when %s, and the credit after its button', async (_, over, end) => {
     api.getGetStarted.mockResolvedValue(admin(over))
     renderCard()
@@ -405,7 +476,7 @@ describe('GetStartedCard', () => {
   })
 
   it('marks only the open step in the primary colour: its number and its button', async () => {
-    api.getGetStarted.mockResolvedValue(admin({ steps: [
+    api.getGetStarted.mockResolvedValue(admin({ translation_skipped: true, steps: [
       { id: 'ai', state: 'done', detail: 'claude' }, { id: 'mcp', state: 'skipped' }, { id: 'project', state: 'todo' }, { id: 'invite', state: 'todo' },
     ] }))
     renderCard()
@@ -428,25 +499,37 @@ describe('GetStartedCard', () => {
     expect(screen.getByTestId('get-started-step-ai')).toHaveAttribute('data-state', 'todo')
   })
 
+  it.each([[true, 1], [false, 0]])('says why the project step is still open when a project is there: %s', async (has_project, lines) => {
+    api.getGetStarted.mockResolvedValue(admin({ translation_skipped: true, assistant_ready: true, has_project, steps: [{ id: 'ai', state: 'done', detail: 'claude' }, { id: 'project', state: 'todo' }] }))
+    renderCard()
+    expect(await screen.findByTestId('get-started-ask')).toBeInTheDocument()
+    expect(screen.getByTestId('get-started-skip-project')).toBeInTheDocument()
+    expect(screen.queryAllByTestId('get-started-project-by-hand')).toHaveLength(lines)
+  })
+
   it('drops the Skipped mark of the key for translation once a key is added', async () => {
     api.getGetStarted.mockResolvedValue(admin({ translation_skipped: true, translation_provider: 'claude', translation_ready: true }))
     renderCard()
     const option = within(await screen.findByTestId('get-started-translation-key'))
-    expect(option.getByText('Added')).toBeInTheDocument()
+    expect(option.getByText('Done')).toBeInTheDocument()
     expect(option.queryByText('· Skipped')).toBeNull()
   })
 
   it('shows "Skip for now" the same way in every step that is still to do, and none in a skipped one', async () => {
-    api.getGetStarted.mockResolvedValue(admin({ assistant_ready: true, steps: [
+    const at = (translation_skipped: boolean) => admin({ translation_skipped, assistant_ready: true, steps: [
       { id: 'ai', state: 'done', detail: 'claude' }, { id: 'mcp', state: 'todo' }, { id: 'project', state: 'todo' }, { id: 'invite', state: 'skipped' },
-    ] }))
+    ] })
+    api.getGetStarted.mockResolvedValue(at(false))
+    const { unmount } = renderCard()
+    const inAI = await screen.findByTestId('get-started-skip-translation')
+    expect(inAI).toHaveTextContent('Skip for now')
+    unmount()
+
+    api.getGetStarted.mockResolvedValue(at(true))
     renderCard()
-    await screen.findByTestId('get-started-skip-mcp')
-    const skips = ['get-started-skip-translation', 'get-started-skip-mcp'].map(id => screen.getByTestId(id))
-    for (const skip of skips) {
-      expect(skip).toHaveTextContent('Skip for now')
-      expect(skip.className).toBe(skips[0].className)
-    }
+    const inMCP = await screen.findByTestId('get-started-skip-mcp')
+    expect(inMCP).toHaveTextContent('Skip for now')
+    expect(inMCP.className).toBe(inAI.className)
     await userEvent.click(screen.getByTestId('get-started-toggle-invite'))
     expect(screen.getByTestId('get-started-invite')).toBeInTheDocument()
     expect(screen.queryByTestId('get-started-skip-invite')).toBeNull()
@@ -464,10 +547,10 @@ describe('GetStartedCard', () => {
   it.each([
     ['both work', { assistant_ready: true, translation_ready: true, translation_provider: 'claude' }, false],
     ['only the assistant works', { assistant_ready: true }, true],
-  ])('says nothing under the finished AI step when %s, and offers a missing translation key', async (_, over, offersKey) => {
+  ])('says nothing under the AI step when %s, and offers a missing translation key', async (_, over, offersKey) => {
     api.getGetStarted.mockResolvedValue(admin({ steps: [{ id: 'ai', state: 'done', detail: 'claude' }, { id: 'mcp', state: 'todo' }], ...over }))
     renderCard()
-    expect(await screen.findByTestId('get-started-step-ai')).toHaveTextContent('Set up AIDone')
+    expect(await screen.findByTestId('get-started-step-ai')).toHaveAttribute('data-state', offersKey ? 'todo' : 'done')
     expect(screen.queryByTestId('get-started-ai-notice')).toBeNull()
     expect(screen.queryAllByTestId('get-started-translation-key')).toHaveLength(offersKey ? 1 : 0)
   })
@@ -480,6 +563,7 @@ describe('GetStartedCard', () => {
 
   const atProject = (over: Partial<GetStartedStatus> = {}) => admin({
     assistant_ready: true,
+    translation_skipped: true,
     steps: [{ id: 'ai', state: 'done', detail: 'claude' }, { id: 'project', state: 'todo' }, { id: 'invite', state: 'todo' }],
     ...over,
   })

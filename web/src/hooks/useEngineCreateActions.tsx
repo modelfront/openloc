@@ -15,6 +15,9 @@ import type { ComboboxAction } from '@/components/ui/combobox'
 // with a button to find — a picker's whole point is that the author already
 // knows what they want to make. The MT engine and MT router targets have no
 // /new route yet, so those two land on their list page.
+// "Add a key" makes no thing of its own: it lands on the filtered Integrations
+// list, where a key is added on its provider's page; a provider's own row
+// opens that page.
 //
 // Returning from that tab refreshes the lists (useRefreshOnReturn), so the
 // engine just created shows up in the still-open form.
@@ -25,6 +28,7 @@ const AI_ENGINES_PATH = '/ai/engines/new'
 const AI_ROUTERS_PATH = '/ai/new'
 const STEP_LIBRARY_PATH = '/workflows/steps/new'
 const TEMPLATES_PATH = '/templates/new'
+const KEYS_PATH = { qe: '/integrations?type=qe', mt: '/integrations?type=mt' }
 
 export function useEngineCreateActions() {
   const queryClient = useQueryClient()
@@ -39,6 +43,8 @@ export function useEngineCreateActions() {
     queryClient.invalidateQueries({ queryKey: queryKeys.templates.all })
     // The Portal tab's template picker lists its candidates with the settings.
     queryClient.invalidateQueries({ queryKey: queryKeys.portal.settings })
+    queryClient.invalidateQueries({ queryKey: queryKeys.aiVendors.all })
+    queryClient.invalidateQueries({ queryKey: queryKeys.trialAICredit })
   })
 
   const open = useCallback((path: string) => {
@@ -122,5 +128,25 @@ export function useEngineCreateActions() {
     [open],
   )
 
-  return { mtEngine, aiEngine, aiRouter, mtRouter, prompt, stepDefinition, template }
+  // Keys are an owner's or admin's to add, so the caller offers it to them only.
+  const providerKey = useCallback(
+    (kind: 'qe' | 'mt', label = 'Add a key'): ComboboxAction => ({
+      key: 'new-provider-key',
+      label,
+      onSelect: () => open(KEYS_PATH[kind]),
+    }),
+    [open],
+  )
+
+  const keyOfProvider = useCallback(
+    (integrationId: string, name: string): ComboboxAction => ({
+      key: `new-key-${integrationId}`,
+      label: name,
+      hint: 'Add a key',
+      onSelect: () => open(`/integrations/${encodeURIComponent(integrationId)}`),
+    }),
+    [open],
+  )
+
+  return { providerKey, keyOfProvider, mtEngine, aiEngine, aiRouter, mtRouter, prompt, stepDefinition, template }
 }

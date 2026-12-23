@@ -51,6 +51,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/emaillayout"
 	notif "openloc/internal/notification"
+	"openloc/internal/portalhost"
 	"openloc/internal/testutil"
 )
 
@@ -631,7 +632,7 @@ func TestService_Send_PublishesToBrokerAfterRowWrite(t *testing.T) {
 	defer cancel()
 	sub := broker.Subscribe(ctx, user.ID)
 
-	service := notif.NewServiceWithBroker(q, &spySender{}, broker, "")
+	service := notif.NewServiceWithBroker(q, &spySender{}, broker, portalhost.Hosts{})
 	if err := service.Send(ctx, notif.Event{
 		Type:        notif.EventDeadline,
 		TenantID:    tenant.ID,
@@ -674,7 +675,7 @@ func TestService_Send_PublishesEvenWhenEmailMutedOrFails(t *testing.T) {
 	broker := notif.NewInProcessBroker()
 	sub := broker.Subscribe(ctx, user.ID)
 
-	service := notif.NewServiceWithBroker(q, &spySender{}, broker, "")
+	service := notif.NewServiceWithBroker(q, &spySender{}, broker, portalhost.Hosts{})
 	if err := service.Send(ctx, notif.Event{
 		Type:        notif.EventDeadline,
 		TenantID:    tenant.ID,
@@ -726,7 +727,7 @@ func TestService_Send_RecoversFromBrokerPanic(t *testing.T) {
 	tenant := testutil.SeedTenant(t, q, "PanicCorp")
 	user := testutil.SeedUser(t, q, tenant.ID, "user@paniccorp.test", "pw")
 
-	service := notif.NewServiceWithBroker(q, &spySender{}, panicBroker{}, "")
+	service := notif.NewServiceWithBroker(q, &spySender{}, panicBroker{}, portalhost.Hosts{})
 
 	// Send must complete without panicking.
 	err := service.Send(context.Background(), notif.Event{

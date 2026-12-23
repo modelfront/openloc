@@ -15,7 +15,7 @@ func TestStoreStoppedNamesTheReason(t *testing.T) {
 	stopped := fmt.Errorf("check_key: %w", &extension.StoreAccessError{Msg: "Store access has stopped."})
 
 	var ie *InputError
-	if err := keyRefusal("Acme", nil, stopped); !errors.As(err, &ie) || ie.Field != "" || ie.Msg != "Store access has stopped." {
+	if err := keyRefusal("Acme", nil, "", stopped); !errors.As(err, &ie) || ie.Field != "" || ie.Msg != "Store access has stopped." {
 		t.Errorf("key refusal = %#v, want the Store's message on no field", err)
 	}
 	if got := userMessage(stopped, "The sync failed."); got != "Store access has stopped." {

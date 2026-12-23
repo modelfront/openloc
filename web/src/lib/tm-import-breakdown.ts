@@ -81,6 +81,17 @@ export function otherLanguagePairs(b: TMImportBreakdown): { source: string; targ
     .sort((a, b) => b.count - a.count || a.source.localeCompare(b.source) || a.target.localeCompare(b.target))
 }
 
+/** An import that waits to start or runs: its row still changes. */
+export const isUnfinishedImport = (imp: Pick<TMImport, 'status'>) => imp.status === 'pending' || imp.status === 'processing'
+
+/** What the app says instead of counts while an import has none: it waits to
+ *  start, or counts the file's units. */
+export function unfinishedImportText(imp: Pick<TMImport, 'status' | 'total_units'>): string | undefined {
+  if (imp.status === 'pending') return 'Waiting to start. The server runs only a few imports at once, for your organization and in all.'
+  if (imp.status === 'processing' && imp.total_units === 0) return 'Counting the units in the file...'
+  return undefined
+}
+
 /** How far a running import is, in percent: every unit it has dealt with,
  *  imported or left out, of the units in the file. */
 export function importProgress(imp: Pick<TMImport, 'imported' | 'skipped' | 'total_units'>): number {

@@ -12,6 +12,7 @@ import (
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/httputil/ssetest"
 	notif "openloc/internal/notification"
+	"openloc/internal/portalhost"
 	"openloc/internal/testutil"
 )
 
@@ -78,7 +79,7 @@ func TestIntegrationBroker_SendOnOneProcessReachesTheStreamOnTheOther(t *testing
 	frames := openConnectedStream(t, b, user.ID, tenant.ID)
 
 	gate := gatedQuerier{Querier: db.New(a.pool), entered: make(chan struct{}), release: make(chan struct{})}
-	svc := notif.NewServiceWithBroker(gate, &spySender{}, a.broker, "")
+	svc := notif.NewServiceWithBroker(gate, &spySender{}, a.broker, portalhost.Hosts{})
 	sent := make(chan error, 1)
 	go func() {
 		sent <- svc.Send(context.Background(), notif.Event{

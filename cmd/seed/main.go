@@ -348,11 +348,9 @@ func seedSecondOrg(ctx context.Context, q *db.Queries, userID int64) int64 {
 // set.
 //
 // open_registration MUST be true on the seed tenant so that any user on its
-// domain (e.g. a fresh QA tester) can log in via Google OAuth
-// without needing a manual invite. Without it, tryOpenRegistration finds no
-// tenant with a matching domain + open_registration and the login redirects to
-// /login?error=no_account. Every seed run enforces it, so a DB reset cannot
-// drop it.
+// domain (e.g. a fresh QA tester) can join its translation portal on
+// /portal/sign-in without an invite. Every seed run enforces it, so a DB reset
+// cannot drop it.
 func healTenantFields(ctx context.Context, pool *pgxpool.Pool, tenantID int64) {
 	var slug, domain *string
 	var openReg bool
@@ -377,8 +375,6 @@ func healTenantFields(ctx context.Context, pool *pgxpool.Pool, tenantID int64) {
 		}
 	}
 
-	// Ensure open_registration is enabled so users on the seed tenant's domain can
-	// self-register via Google OAuth without an invite.
 	if openReg {
 		log.Printf("✓ Tenant open_registration: true")
 	} else {
@@ -386,7 +382,7 @@ func healTenantFields(ctx context.Context, pool *pgxpool.Pool, tenantID int64) {
 		if err != nil {
 			log.Printf("⚠ Failed to enable open_registration: %v", err)
 		} else {
-			log.Printf("  ↳ Enabled open_registration (lets @%s users auto-register via Google OAuth)", seedid.EmailDomain)
+			log.Printf("  ↳ Enabled open_registration (lets @%s users join the portal)", seedid.EmailDomain)
 		}
 	}
 }

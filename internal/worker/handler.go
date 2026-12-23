@@ -12,6 +12,7 @@ import (
 	"openloc/internal/analysis"
 	"openloc/internal/autostep"
 	db "openloc/internal/database/sqlcgen"
+	"openloc/internal/limiter"
 	"openloc/internal/llmdebug"
 	"openloc/internal/logging"
 	"openloc/internal/notification"
@@ -64,6 +65,7 @@ type Handler struct {
 	pool             *pgxpool.Pool                   // re-runs the project's auto-complete rule after a job completes; nil skips it
 	failures         notification.JobFailureNotifier // nil-safe: a failed job then sends no bell notification
 	settled          notification.JobSettledNotifier // nil-safe: a job that stops running then sends nothing more
+	tenantSlots      *limiter.Limiter                // nil: no limit on one tenant's runs (WithTenantLimit)
 }
 
 func NewHandler(p PipelineService, q db.Querier) *Handler {
@@ -209,6 +211,11 @@ func (h *Handler) HandleTranslate(ctx context.Context, t *asynq.Task) (err error
 	if p.TenantID == 0 {
 		return fmt.Errorf("missing tenant_id in payload")
 	}
+	release, err := h.takeTenantSlot(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := h.verifyPayloadJob(ctx, p); err != nil {
 		return err
 	}
@@ -276,6 +283,11 @@ func (h *Handler) HandleAIStep(ctx context.Context, t *asynq.Task) (err error) {
 	if p.JobID == 0 {
 		return fmt.Errorf("missing job_id in payload")
 	}
+	release, err := h.takeTenantSlot(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := h.verifyPayloadJob(ctx, p); err != nil {
 		return err
 	}
@@ -366,6 +378,11 @@ func (h *Handler) HandlePipeline(ctx context.Context, t *asynq.Task) (err error)
 	if p.TenantID == 0 {
 		return fmt.Errorf("missing tenant_id in payload")
 	}
+	release, err := h.takeTenantSlot(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := h.verifyPayloadJob(ctx, p); err != nil {
 		return err
 	}

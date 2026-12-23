@@ -5,18 +5,17 @@
 import { Sparkles } from 'lucide-react'
 import type { GetStartedStatus } from '@/api/get-started'
 import { usd, type TrialAICreditUse } from '@/api/trial-ai-credit'
-import { AssistantMark } from '@/components/chat/ModelPicker'
 import { Button } from '@/components/ui/button'
 import { TextLink } from '@/components/ui/text-link'
 import { useGetStartedActions } from '@/hooks/useGetStarted'
-import type { Trip } from '@/lib/get-started'
-import { DoneMark, Option, SkipButton, SkippedMark, STEP_BODY } from './StepOption'
+import { translationMissing, translationUndecided, type Trip } from '@/lib/get-started'
+import { Option, SkipButton, SkippedMark, STEP_BODY, TitleTick } from './StepOption'
 
 const PROVIDERS = 'Claude, OpenAI, Gemini, Azure or Langdock.'
 
 export function AIStep({ status, todo, current, go, openCredit }: {
   status: GetStartedStatus; todo: boolean
-  /** The step to do now: its main button is the primary one. */
+  /** The step to do now: the key it still waits for has the primary button. */
   current: boolean
   go: (t: Trip) => void; openCredit: (use: TrialAICreditUse) => void
 }) {
@@ -26,18 +25,15 @@ export function AIStep({ status, todo, current, go, openCredit }: {
         AI answers in the chat here and translates in projects. You set it up for the whole team: without it, project managers cannot use AI either.
       </p>
       {(!todo || status.assistant_key_rejected) && <AINotice status={status} />}
-      <AssistantKeyOption status={status} current={current} go={go} openCredit={openCredit} />
-      <TranslationKeyOption status={status} go={go} openCredit={openCredit} />
+      <AssistantKeyOption status={status} current={current && todo} go={go} openCredit={openCredit} />
+      <TranslationKeyOption status={status} current={current && !todo} go={go} openCredit={openCredit} />
     </div>
   )
 }
 
 /** The finished step starts open while translation is neither set up nor skipped, or something does not work as set up. */
 export const aiNeedsLook = (s: GetStartedStatus): boolean =>
-  (translationMissing(s) && !s.translation_skipped) || aiNotices(s).length > 0
-
-/** Neither a key nor the credit translates: there is something to skip. */
-const translationMissing = (s: GetStartedStatus): boolean => !s.translation_provider && !s.trial_ai_credit_translation_on
+  translationUndecided(s) || aiNotices(s).length > 0
 
 function assistantKeyAdded(s: GetStartedStatus): boolean {
   const step = s.steps.find(st => st.id === 'ai')
@@ -88,36 +84,42 @@ const creditLimit = (s: GetStartedStatus, use: TrialAICreditUse): number =>
 /** A credit's limit as the page says it: "$10". */
 export const creditAmount = (s: GetStartedStatus, use: TrialAICreditUse): string => dollars(creditLimit(s, use))
 
+/** The server's answer: what is spent is rounded up, so cents alone would say it too early. */
+export const creditUsedUp = (s: GetStartedStatus, use: TrialAICreditUse): boolean =>
+  !!(use === 'assistant' ? s.trial_ai_credit_assistant_used_up : s.trial_ai_credit_translation_used_up)
+
 /** What is left of a credit's budget: "$6.40 of $10 left". */
 export function creditLeft(s: GetStartedStatus, use: TrialAICreditUse): string {
-  const limit = creditLimit(s, use)
   const spent = (use === 'assistant' ? s.trial_ai_credit_assistant_spent_cents : s.trial_ai_credit_translation_spent_cents) ?? 0
-  return `${dollars(Math.max(limit - spent, 0))} of ${dollars(limit)} left`
+  return `${dollars(Math.max(creditLimit(s, use) - spent, 0))} of ${dollars(creditLimit(s, use))} left`
 }
 
 /** One of the two credits, beside its key's buttons: one short line that opens its dialog. */
-function TrialCredit({ status, on, usedUp, hasKey, use, openCredit }: {
-  status: GetStartedStatus; on: boolean; usedUp?: boolean; hasKey: boolean; use: TrialAICreditUse; openCredit: (use: TrialAICreditUse) => void
+function TrialCredit({ status, on, hasKey, use, openCredit }: {
+  status: GetStartedStatus; on: boolean; hasKey: boolean; use: TrialAICreditUse; openCredit: (use: TrialAICreditUse) => void
 }) {
   const link = (text: string) => <TextLink onClick={() => openCredit(use)} underlined>{text}</TextLink>
   return (
     <p className="px-2 text-xs text-muted-foreground" data-testid={`get-started-trial-${use}`}>
-      {on ? <>{usedUp ? 'Free credit used up. ' : 'Free credit on. '}{link('Manage')}</>
+      {on ? <>{creditUsedUp(status, use) ? `${creditAmount(status, use)} free credit used up. ` : `You added ${creditAmount(status, use)} free credit. `}{link('Manage')}</>
         : <>{!hasKey && 'No key? '}{link(`${creditAmount(status, use)} free credit`)}</>}
     </p>
   )
 }
+
+/** The app's icon for AI, as in the left menu. */
+const AI_ICON = <Sparkles className="size-4 shrink-0 text-muted-foreground" aria-hidden />
 
 function AssistantKeyOption({ status, current, go, openCredit }: { status: GetStartedStatus; current: boolean; go: (t: Trip) => void; openCredit: (use: TrialAICreditUse) => void }) {
   const added = assistantKeyAdded(status)
   return (
     <Option
       title="Add your AI key for the assistant"
-      icon={<AssistantMark className="size-4 shrink-0" />}
+      badge={status.assistant_ready ? <TitleTick /> : undefined}
+      icon={AI_ICON}
       testId="get-started-own-key"
       action={<>
         <Button variant={current ? 'default' : 'outline'} size="sm" onClick={() => go('ai-key')} data-testid="get-started-add-key">{added ? 'Manage keys' : 'Add a key'}</Button>
-        {added && <DoneMark>Added</DoneMark>}
         {!!status.trial_ai_credit_cents && (
           <TrialCredit status={status} on={!!status.trial_ai_credit_assistant_on} hasKey={added} use="assistant" openCredit={openCredit} />
         )}
@@ -128,22 +130,21 @@ function AssistantKeyOption({ status, current, go, openCredit }: { status: GetSt
   )
 }
 
-function TranslationKeyOption({ status, go, openCredit }: { status: GetStartedStatus; go: (t: Trip) => void; openCredit: (use: TrialAICreditUse) => void }) {
+function TranslationKeyOption({ status, current, go, openCredit }: { status: GetStartedStatus; current: boolean; go: (t: Trip) => void; openCredit: (use: TrialAICreditUse) => void }) {
   const added = !!status.translation_provider
   const { skip } = useGetStartedActions()
   return (
     <Option
       title="Add your AI key for translation"
-      badge={translationMissing(status) && status.translation_skipped ? <SkippedMark /> : undefined}
-      icon={<Sparkles className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+      badge={status.translation_ready ? <TitleTick /> : translationMissing(status) && status.translation_skipped ? <SkippedMark /> : undefined}
+      icon={AI_ICON}
       testId="get-started-translation-key"
       action={<>
-        <Button variant="outline" size="sm" onClick={() => go('translation-key')} data-testid="get-started-add-translation-key">{added ? 'Manage keys' : 'Add a key'}</Button>
-        {added && <DoneMark>Added</DoneMark>}
+        <Button variant={current ? 'default' : 'outline'} size="sm" onClick={() => go('translation-key')} data-testid="get-started-add-translation-key">{added ? 'Manage keys' : 'Add a key'}</Button>
         {!!status.trial_ai_credit_translation_cents && (
-          <TrialCredit status={status} on={!!status.trial_ai_credit_translation_on} usedUp={status.trial_ai_credit_translation_used_up} hasKey={added} use="translation" openCredit={openCredit} />
+          <TrialCredit status={status} on={!!status.trial_ai_credit_translation_on} hasKey={added} use="translation" openCredit={openCredit} />
         )}
-        {translationMissing(status) && !status.translation_skipped && (
+        {translationUndecided(status) && (
           <SkipButton onClick={() => skip.mutate('translation')} disabled={skip.isPending} testId="get-started-skip-translation" />
         )}
       </>}

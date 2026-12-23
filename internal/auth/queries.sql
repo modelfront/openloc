@@ -3,7 +3,7 @@ INSERT INTO tenants (name, slug) VALUES ($1, $2) RETURNING *;
 
 -- name: CreatePendingTenant :one
 -- Self-serve org signup: create a tenant awaiting operator approval,
--- with its domain bound up-front (drives domain auto-join once approved).
+-- with its domain bound up-front (people on it join its portal once approved).
 -- A taken slug returns no row instead of an error, so the caller's
 -- transaction stays usable for the next slug candidate.
 INSERT INTO tenants (name, slug, domain, status)
@@ -24,7 +24,7 @@ RETURNING *;
 -- name: CreateVendorTenant :one
 -- A vendor organization, created when its admin accepts the client's
 -- vendor-org invite. The client is already approved, so the vendor org is
--- too. No domain: domain sign-up and auto-join never reach a vendor org.
+-- too. No domain: domain sign-up and joining the portal never reach a vendor org.
 -- A taken slug returns no row, as in CreatePendingTenant.
 INSERT INTO tenants (name, slug, domain, status, kind, client_tenant_id)
 VALUES (@name, @slug, NULL, 'approved', 'vendor', sqlc.arg(client_tenant_id)::bigint)
@@ -54,12 +54,6 @@ SELECT * FROM tenants WHERE slug = $1;
 
 -- name: UpdateTenantProfile :one
 UPDATE tenants SET name = $2, slug = $3, domain = $4 WHERE id = $1 RETURNING *;
-
--- name: GetTenantByDomainOpenReg :one
--- Domain auto-join. Only APPROVED orgs absorb same-domain colleagues:
--- a pending/rejected signup must not silently pull in the rest of the domain
--- before an operator has approved it.
-SELECT * FROM tenants WHERE domain = $1 AND open_registration = true AND status = 'approved';
 
 -- name: GetTenantByDomain :one
 -- Any tenant that already owns a domain, regardless of status. Guards self-serve
@@ -200,7 +194,7 @@ UPDATE users SET last_tenant_id = $2 WHERE id = $1;
 
 -- name: CreateMembership :exec
 -- Idempotent materialize of a (user, tenant, role) membership. Safe to call on
--- every login for invite/domain auto-join paths — ON CONFLICT keeps the
+-- every login for pending invites, and to join the portal — ON CONFLICT keeps the
 -- existing role rather than overwriting it.
 INSERT INTO memberships (user_id, tenant_id, role)
 VALUES ($1, $2, $3)

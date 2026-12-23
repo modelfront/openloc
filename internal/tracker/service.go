@@ -17,6 +17,7 @@ import (
 	"openloc/internal/emaillayout"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/portalhost"
 	"openloc/internal/signedtoken"
 	"openloc/pkg/trackerapi"
 )
@@ -63,22 +64,22 @@ type Service struct {
 	client    *Client
 	q         db.Querier
 	keys      KeySource
-	baseURL   string
+	hosts     portalhost.Hosts
 	verifyKey []byte
 	teamView  bool
 	now       func() time.Time
 }
 
 // NewService builds the service. trackerURL "" turns the tracker off;
-// baseURL is this server's origin, the only one that may frame the embedded
-// pages. verifyKey signs the assistant's checks (DeriveVerificationKey); nil
+// hosts are this server's origins; the one a request came to may frame the
+// embedded pages. verifyKey signs the assistant's checks (DeriveVerificationKey); nil
 // picks a random one, good on this process only.
-func NewService(q db.Querier, keys KeySource, trackerURL, baseURL string, verifyKey []byte) *Service {
+func NewService(q db.Querier, keys KeySource, trackerURL string, hosts portalhost.Hosts, verifyKey []byte) *Service {
 	if verifyKey == nil {
 		verifyKey = signedtoken.RandomKey()
 	}
 	return &Service{client: NewClient(strings.TrimRight(trackerURL, "/")), q: q, keys: keys,
-		baseURL: baseURL, verifyKey: verifyKey, now: time.Now}
+		hosts: hosts, verifyKey: verifyKey, now: time.Now}
 }
 
 // WithTeamView turns the support team's view on or off (TRACKER_TEAM_VIEW)
@@ -217,10 +218,10 @@ func (s *Service) actor(ctx context.Context, m Member) (*trackerapi.Actor, error
 	}, nil
 }
 
-// origin is this server's origin: the one page that may frame the embedded
-// pages.
-func (s *Service) origin() (string, error) {
-	u, err := url.Parse(s.baseURL)
+// origin is this server's origin the request came to: the one page that may
+// frame the embedded pages.
+func (s *Service) origin(ctx context.Context) (string, error) {
+	u, err := url.Parse(s.hosts.Of(ctx))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", errors.New("BASE_URL is not an origin")
 	}
@@ -229,7 +230,7 @@ func (s *Service) origin() (string, error) {
 
 // link is the app's page of an issue, for the bell and the email.
 func (s *Service) link(issueID int64) string {
-	return emaillayout.AppURL(s.baseURL, fmt.Sprintf("/issues/%d", issueID))
+	return emaillayout.AppURL(s.hosts.App, fmt.Sprintf("/issues/%d", issueID))
 }
 
 // IssueThread is the email thread of an issue: every email about it names

@@ -94,7 +94,7 @@ export function useTMImport(tmId: number) {
       uploadAbortRef.current = null
       setUploadProgress(null)
       setActiveImport(imp)
-      toast.info('Import started...')
+      toast.info('File uploaded')
       follow(imp.id)
       return true
     } catch (err) {

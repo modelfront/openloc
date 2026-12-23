@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('@/api', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }))
 
+import { setPortalHost } from '@/lib/portal-host'
 import PortalPage from './PortalPage'
 import { NO_TEXT_SETUP_MESSAGE } from './PortalForm'
 
@@ -748,6 +749,44 @@ describe('PortalPage', () => {
     await waitFor(() => expect(api.getPortalRequest.mock.calls.filter(c => c[0] === 5).length).toBeGreaterThanOrEqual(2), { timeout: 4000 })
     expect(api.getPortalRequest.mock.calls.some(c => c[0] === 6)).toBe(true)
   }, 10_000)
+  describe('on the Portal’s own host', () => {
+    beforeEach(() => {
+      setPortalHost(true)
+      api.getPortalRequest.mockResolvedValue(request())
+      api.listPortalRequests.mockResolvedValue([request({ id: 7, name: 'old.txt' })])
+    })
+    afterEach(() => setPortalHost(false))
+
+    it.each(['owner', 'project_manager'])('gives an %s Translate alone: no tabs, no way to projects or the editor', async role => {
+      api.getMe.mockResolvedValue(me(role))
+      renderPage('/portal?request=5')
+      expect(await screen.findByTestId('portal-result-download-51-de')).toBeInTheDocument()
+      expect(await screen.findByTestId('portal-recent-7')).toBeInTheDocument()
+      expect(screen.queryByRole('navigation', { name: 'Section' })).toBeNull()
+      expect(screen.queryByTestId('portal-result-edit-51-de')).toBeNull()
+      expect(screen.queryByTestId('portal-recent-all')).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'More actions for old.txt' }))
+      expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: /Open project/ })).toBeNull()
+    })
+
+    it('leaves a customer the editor and their projects', async () => {
+      renderPage('/portal?request=5')
+      expect(await screen.findByTestId('portal-result-edit-51-de')).toHaveAttribute('href', '/projects/5/jobs/11/edit')
+      expect(await screen.findByTestId('portal-recent-all')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'More actions for old.txt' }))
+      expect(await screen.findByRole('menuitem', { name: /Open project/ })).toBeInTheDocument()
+    })
+
+    it('offers an owner no set-up link: the settings are in the app', async () => {
+      api.getPortalConfig.mockResolvedValue({ ...config, ready: false })
+      api.getMe.mockResolvedValue(me('owner'))
+      renderPage()
+      expect(await screen.findByText(/not set up yet\. Ask your admin\./)).toBeVisible()
+      expect(document.querySelector('a[href="/portal/settings"]')).toBeNull()
+    })
+  })
+
   describe('workflows by what they take', () => {
     it('shows a drop area instead of a text box, and says so, while the picked setup does not take text', async () => {
       api.listPortalSetups.mockResolvedValue([...setups, reviewed])

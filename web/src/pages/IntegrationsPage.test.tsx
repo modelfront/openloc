@@ -84,80 +84,37 @@ describe('IntegrationsPage — the list', () => {
     }
   })
 
-  it('shows the trust level on every extension and built-in row, after its types, and on no other row', async () => {
-    // "retired" is a removed connector that still has a source: it has no trust level.
-    setup({ connectors: [GITHUB, GITEA], vendors: [ACME], catalog: connected(FRESH), connections: [{ ...CONNECTION, ext_id: 'retired' }] })
-    for (const [id, tier, label] of [
-      ['github', 'verified', 'Verified'], ['acme', 'verified', 'Verified'], ['fresh', 'verified', 'Verified'], ['gitea', 'sideloaded', 'Custom'],
-      ['deepl', 'verified', 'Verified'], ['claude-assistant', 'verified', 'Verified'],
-    ]) {
-      const chip = within(await row(id)).getByTestId(`extension-tier-${tier}`)
-      expect(chip).toHaveTextContent(label)
-      const lastType = within(await row(id)).getAllByTestId('integration-type').at(-1)!
-      expect(lastType.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    }
-    for (const id of ['deepl', 'claude-assistant']) {
-      expect(within(await row(id)).getByTestId('integration-source-reviewed')).toHaveTextContent(/^Source reviewed$/)
-    }
-    expect((await row('retired')).querySelector('[data-testid^="extension-tier-"]')).toBeNull()
-  })
-
-  it('keeps the chips of a pre-installed provider\'s zip on its row, and both chips on its Assistant row', async () => {
+  it('shows Custom or Pre-installed, then the status, under the name, and no Verified, Source reviewed or Built in on any row', async () => {
     vi.mocked(listPreinstalledIntegrations).mockResolvedValueOnce([{
-      id: 'claude', name: 'Claude', description: '', developer_name: 'ModelFront Inc.',
+      id: 'claude', name: 'Claude', description: '', developer_name: 'Example Ltd',
       capabilities: ['ai_engine'], preinstalled: true, tier: 'verified', version: '1.0.2',
     } as Extension])
-    setup()
+    setup({
+      connectors: [GITHUB, GITEA], vendors: [ACME, DEEPL],
+      // "retired" is a removed connector that still has a source.
+      connections: [{ ...CONNECTION, ext_id: 'retired' }],
+      catalog: connected(
+        { ...FRESH, source_reviewed: true },
+        { ...FRESH, id: 'github', name: 'GitHub', capabilities: ['cms_connector'], installed_version: FRESH.version, source_reviewed: true },
+      ),
+    })
+    // Every source of rows has loaded: the Store's row, the added ones, the removed one and the pre-installed mark.
+    await waitFor(async () => expect(await rowIds()).toEqual(expect.arrayContaining(['fresh', 'github', 'gitea', 'acme', 'retired'])))
     await waitFor(async () => expect(within(await row('claude')).getByTestId('integration-preinstalled')).toBeInTheDocument())
-    expect(within(await row('claude')).getByTestId('extension-tier-verified')).toHaveTextContent(/^Verified$/)
-    expect(within(await row('claude')).queryByTestId('integration-source-reviewed')).toBeNull()
-    expect(within(await row('claude-assistant')).getByTestId('extension-tier-verified')).toHaveTextContent(/^Verified$/)
-    expect(within(await row('claude-assistant')).getByTestId('integration-source-reviewed')).toHaveTextContent(/^Source reviewed$/)
-  })
 
-  it('shows Source reviewed as a second chip after Verified, only when the Store says so', async () => {
-    const hint = "The Store's team also read this version's source code and checked that the package is built from it."
-    const user = setup({ catalog: connected({ ...FRESH, source_reviewed: true }, { ...FRESH, id: 'plain', name: 'Plain QE' }) })
-    const verified = within(await row('fresh')).getByTestId('extension-tier-verified')
-    expect(verified).toHaveTextContent(/^Verified$/)
-    const chip = within(await row('fresh')).getByTestId('integration-source-reviewed')
-    expect(chip).toHaveTextContent(/^Source reviewed$/)
-    expect(verified.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    await user.hover(chip)
-    expect(await screen.findByText(hint)).toBeInTheDocument()
-    expect(within(await row('plain')).getByTestId('extension-tier-verified')).toHaveTextContent(/^Verified$/)
-    expect(within(await row('plain')).queryByTestId('integration-source-reviewed')).toBeNull()
-  })
-
-  it('keeps Source reviewed on an added integration while its installed version is the one the Store lists', async () => {
-    const listed: typeof FRESH = { ...FRESH, id: 'github', name: 'GitHub', capabilities: ['cms_connector'], version: '1.2.0', source_reviewed: true }
-    setup({ connectors: [GITHUB], catalog: connected({ ...listed, installed_version: '1.2.0' }) })
-    expect(within(await row('github')).getByTestId('extension-tier-verified')).toBeInTheDocument()
-    expect(within(await row('github')).getByTestId('integration-source-reviewed')).toBeInTheDocument()
-    cleanup()
-    // The mark is of the listed version: an older installed one was not the version reviewed.
-    setup({ connectors: [GITHUB], catalog: connected({ ...listed, installed_version: '1.1.0', update_available: true }) })
-    expect(within(await row('github')).getByTestId('extension-tier-verified')).toBeInTheDocument()
-    expect(within(await row('github')).queryByTestId('integration-source-reviewed')).toBeNull()
-  })
-
-  it("puts the Store's chips on their own line under the name, and the type chips beside the name", async () => {
-    setup({ connectors: [GITHUB], catalog: connected({ ...FRESH, source_reviewed: true }) })
-    const line = (el: HTMLElement) => el.closest('[data-slot="sub-chips"]')
-    const fresh = within(await row('fresh'))
-    const under = line(fresh.getByTestId('extension-tier-verified'))
-    expect(under).not.toBeNull()
-    expect(line(fresh.getByTestId('integration-source-reviewed'))).toBe(under)
-    expect(line(fresh.getAllByTestId('integration-type')[0])).toBeNull()
-    expect(line(within(await row('claude-assistant')).getByTestId('integration-built-in'))).not.toBeNull()
-  })
-
-  it('marks the Assistant rows Built in, and no other row', async () => {
-    setup({ vendors: [DEEPL] })
-    expect(within(await row('claude-assistant')).getByTestId('integration-built-in')).toHaveTextContent(/^Built in$/)
-    for (const id of ['claude', 'deepl']) {
-      expect(within(await row(id)).queryByTestId('integration-built-in')).toBeNull()
+    const under = async (id: string) => (await row(id)).querySelector('[data-slot="sub-chips"]')
+    const chips = async (id: string) => [...(await under(id))!.children].map(c => c.textContent)
+    expect(await chips('gitea')).toEqual(['Custom', 'No sources'])
+    expect(await chips('claude')).toEqual(['Pre-installed', 'No keys'])
+    expect(await chips('deepl')).toEqual(['1 key'])
+    expect(await chips('claude-assistant')).toEqual(['No keys'])
+    expect(await under('fresh')).toBeEmptyDOMElement()
+    const list = within(screen.getByTestId('integrations-list'))
+    for (const chip of ['extension-tier-verified', 'integration-source-reviewed', 'integration-built-in']) {
+      expect(list.queryAllByTestId(chip)).toHaveLength(0)
     }
+    // The type chips stay beside the name.
+    expect(within(await row('gitea')).getByTestId('integration-type').closest('[data-slot="sub-chips"]')).toBeNull()
   })
 
   it('reads Sync failed on a connector whose repo has an error', async () => {

@@ -90,7 +90,7 @@ go build -o bin/server ./cmd/server
 scripts/e2e-frontend.sh build
 
 echo "==> Starting the server and the frontend"
-DEV_AUTO_LOGIN=true ./bin/server > "$logs/server.log" 2>&1 &
+DEV_AUTO_LOGIN=true EXTENSION_DEV_MODE=on INTEGRATION_SIGN_IN_CLIENTS=mocksignin=e2e-client ./bin/server > "$logs/server.log" 2>&1 &
 pids+=("$!")
 scripts/e2e-frontend.sh serve "$FRONTEND_PORT" > "$logs/vite.log" 2>&1 &
 pids+=("$!")

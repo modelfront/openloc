@@ -8,8 +8,10 @@ import { HostedAuthScreen } from '@/components/auth/HostedAuthScreen'
 import { devLogin, getAuthConfig, hasLiveSession, passwordLogin, type AuthConfig, type AuthResult } from '../api'
 import { landPasswordSignIn, landSignIn } from '../lib/sign-in-landing'
 import { GoogleSignInButton, MicrosoftSignInButton } from '@/components/auth/SsoButtons'
-import { CREATE_ACCOUNT_PATH, SIGN_IN_PATH } from '../lib/auth-paths'
-import { nextFrom } from '../lib/safe-redirect'
+import { CREATE_ACCOUNT_PATH, PORTAL_SIGN_IN_PATH, SIGN_IN_PATH } from '../lib/auth-paths'
+import { nextFrom, withNext } from '../lib/safe-redirect'
+import { isPortalHost } from '../lib/portal-host'
+import { rememberPortalSignIn } from '../lib/sign-in-page'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
@@ -26,11 +28,19 @@ import { PasswordSignUp } from '@/components/auth/PasswordSignUp'
 // Google, Microsoft, and a work email with a password, confirmed by a code
 // the server emails. Any other server has no sign-up page and goes on to the
 // sign-in form.
-export default function LoginPage({ createAccount = false }: { createAccount?: boolean }) {
-  usePageTitle(createAccount ? 'Create your account' : 'Sign in')
+//
+// With `portal` it is the form of the portal's sign-in page (PortalSignInPage):
+// every way to sign in comes back to that page, which lets the person into the
+// portal.
+export default function LoginPage({ createAccount = false, portal = false }: { createAccount?: boolean; portal?: boolean }) {
+  const title = createAccount
+    ? portal ? 'Create your Portal account' : 'Create your account'
+    : portal ? 'Sign in to the Portal' : 'Sign in'
+  usePageTitle(title)
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const next = nextFrom(searchParams) ?? undefined
+  const target = nextFrom(searchParams)
+  const next = portal ? withNext(PORTAL_SIGN_IN_PATH, target) : target ?? undefined
   const [config, setConfig] = useState<AuthConfig | null>(null)
   const [serverError, setServerError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -50,6 +60,8 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
       .then(setConfig)
       .catch(() => setConfig({ google_enabled: false, microsoft_enabled: false, dev_login_enabled: false }))
   }, [searchParams])
+
+  useEffect(() => { rememberPortalSignIn(portal) }, [portal])
 
   // Already signed in (in another tab, say): go on to `next` instead of asking
   // again. Checked on load, before the form shows, and whenever the tab gets
@@ -80,11 +92,12 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
 
   // Auto-login in dev mode — but NOT right after an explicit sign-out
   // (?signedout=1), so signing out actually lands (and stays) on the login page,
-  // nor when the form is opened to sign in with another account.
+  // nor when the form is opened to sign in with another account, nor on the
+  // portal's page, which is for people other than the seed owner.
   const [autoLoginAttempted, setAutoLoginAttempted] = useState(false)
   useEffect(() => {
     const justSignedOut = searchParams.get('signedout') === '1'
-    if (config?.setup_needed || !signedOut || createAccount) return
+    if (config?.setup_needed || !signedOut || createAccount || portal) return
     if (config?.dev_login_enabled && !autoLoginAttempted && !serverError && !justSignedOut && !switchingAccount) {
       setAutoLoginAttempted(true)
       handleDevLogin()
@@ -122,8 +135,9 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
     }
   }
 
-  // No organization yet: the first visitor sets up the server.
-  if (config?.setup_needed) return <Navigate to="/setup" replace />
+  // No organization yet: the first visitor sets up the server, on the app's
+  // host (the Portal's has no setup page and would lead back here).
+  if (config?.setup_needed && !isPortalHost()) return <Navigate to="/setup" replace />
 
   const showGoogle = config?.google_enabled
   const showMicrosoft = config?.microsoft_enabled
@@ -136,24 +150,37 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
 
   const showPasswordSignup = !!config?.password_signup_enabled
   const canCreateAccount = shared && !!(showGoogle || showMicrosoft || showPasswordSignup)
-  if (createAccount && config && !canCreateAccount) return <Navigate to={{ pathname: SIGN_IN_PATH, search: searchParams.toString() }} replace />
+
+  // The address of a form, with this one's query. The portal's two forms
+  // share one page.
+  const formAt = (create: boolean, params = new URLSearchParams(searchParams)) => {
+    if (portal) {
+      if (create) params.set('create', '1')
+      else params.delete('create')
+      return { pathname: PORTAL_SIGN_IN_PATH, search: params.toString() }
+    }
+    return { pathname: create ? CREATE_ACCOUNT_PATH : SIGN_IN_PATH, search: params.toString() }
+  }
+  if (createAccount && config && !canCreateAccount) return <Navigate to={formAt(false)} replace />
 
   // The other form keeps the page to open and which account is wanted, not
   // the error of a failed sign-in.
-  const otherForm = (pathname: string) => {
+  const otherForm = () => {
     const params = new URLSearchParams(searchParams)
     params.delete('error')
-    return { pathname, search: params.toString() }
+    return formAt(!createAccount, params)
   }
-  const subtitle = createAccount
+  const subtitle = portal
+    ? 'Use your work email to get translations from your organization.'
+    : createAccount
     ? 'Create your OpenLoc account with your work email.'
     : config?.hosting_region
       ? 'Sign in to your account on your organization’s managed deployment of OpenLoc.'
       : 'Sign in to your account'
 
   return (
-    <HostedAuthScreen config={config}>
-      <AuthCard title={createAccount ? 'Create your account' : 'Sign in'} subtitle={subtitle}>
+    <HostedAuthScreen config={config} hosting={!portal}>
+      <AuthCard title={title} subtitle={subtitle}>
         {serverError && (
           <Alert tone="error" className="mb-4">{serverError}</Alert>
         )}
@@ -269,7 +296,7 @@ export default function LoginPage({ createAccount = false }: { createAccount?: b
             {canCreateAccount && (
               <p className="text-center text-sm text-gray-500 dark:text-gray-400">
                 {createAccount ? 'Already have an account?' : 'New to OpenLoc?'}{' '}
-                <TextLink to={otherForm(createAccount ? SIGN_IN_PATH : CREATE_ACCOUNT_PATH)}>
+                <TextLink to={otherForm()}>
                   {createAccount ? 'Sign in' : 'Create your account'}
                 </TextLink>
               </p>

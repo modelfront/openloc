@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/hibiken/asynq"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"openloc/internal/pipeline"
 )
 
@@ -41,5 +43,56 @@ func TestHandlers_StartRunErrorStopsTheRun(t *testing.T) {
 				t.Error("the run went ahead although its start write failed")
 			}
 		})
+	}
+}
+
+// Each kind of run is counted when it starts. One whose start write fails, or
+// that was stopped before it began, is not; one the tenant limit holds back
+// counts as held back only.
+func TestHandlers_CountTheRunsThatStart(t *testing.T) {
+	setLastAttempt(t, false)
+	payload := PipelinePayload{
+		FileID: 1, SourceLanguage: "en", TargetLanguage: "de",
+		JobID: 42, TenantID: 7, Phases: pipeline.TranslatePhases{UseMT: true},
+	}
+	for name, handle := range map[string]func(*Handler, context.Context, *asynq.Task) error{
+		TaskTranslate: (*Handler).HandleTranslate,
+		TaskPipeline:  (*Handler).HandlePipeline,
+		TaskAIStep:    (*Handler).HandleAIStep,
+	} {
+		for _, tc := range []struct {
+			what              string
+			q                 *workerMockQuerier
+			limited           bool
+			wantErr           bool
+			started, heldBack float64
+		}{
+			{what: "started", q: &workerMockQuerier{}, started: 1},
+			{what: "with a failed start write", q: &workerMockQuerier{startRunErr: errors.New("lock timeout")}, wantErr: true},
+			{what: "stopped before it began", q: &workerMockQuerier{stopRequestedJobIDs: map[int64]struct{}{42: {}}}},
+			{what: "held back", limited: true, wantErr: true, heldBack: 1},
+		} {
+			t.Run(name+" "+tc.what, func(t *testing.T) {
+				h := NewHandler(&stubPipeline{}, tc.q)
+				if tc.limited {
+					h = NewHandler(&stubPipeline{}, nil).WithTenantLimit(4, 1)
+					release, err := h.tenantSlots.Acquire(context.Background(), payload.TenantID, 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer release()
+				}
+				started, heldBack := testutil.ToFloat64(longRunsStarted), testutil.ToFloat64(longRunsHeldBack)
+				if err := handle(h, context.Background(), makeTask(name, payload)); (err != nil) != tc.wantErr {
+					t.Fatalf("run = %v, want an error: %v", err, tc.wantErr)
+				}
+				if got := testutil.ToFloat64(longRunsStarted) - started; got != tc.started {
+					t.Errorf("started counter moved by %v, want %v", got, tc.started)
+				}
+				if got := testutil.ToFloat64(longRunsHeldBack) - heldBack; got != tc.heldBack {
+					t.Errorf("held back counter moved by %v, want %v", got, tc.heldBack)
+				}
+			})
+		}
 	}
 }

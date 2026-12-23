@@ -3,7 +3,7 @@ title: "Notifications"
 summary: "The bell, real-time updates, email notifications and how to mute what you do not need."
 order: 110
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-22
 sources:
   - web/src/components/NotificationBell.tsx
   - web/src/components/notifications/**
@@ -24,6 +24,7 @@ sources:
   - internal/api/vendor_admin_notice.go
   - internal/comments/notify.go
   - internal/appstore/shared_email.go
+  - internal/joinrequest/joinrequest.go
 related:
   - guides/workflows-and-tasks
   - reference/settings
@@ -86,7 +87,7 @@ When one of your vendor organizations makes someone an admin, your owners and ad
 
 When one of your organization's AI keys reaches 80% of its monthly token limit, your owners and admins get a notification, and another when calls with it stop at the limit. Clicking it opens the key's page under **Integrations**. Like **Issue resolved**, it appears only under the bell and cannot be switched off. See [Limit what an AI key uses](/docs/guides/integrations#limit-what-an-ai-key-uses).
 
-When someone whose email domain belongs to your organization clicks **Request to join** on the create-organization page, your enabled owners and admins get a notification, "<person> asks to join your organization", and an email. Clicking the notification opens the [Join requests](/docs/guides/customers-and-vendors#join-requests) in the **Team** list. If the same person asks again within 24 hours, nobody is notified again. Neither **Notification rules** nor your own Settings can switch it off.
+When someone whose email domain belongs to your organization clicks **Request to join** on the create-organization page, your enabled owners and admins get a notification, "<person> asks to join your organization", and an email. Clicking the notification opens the [Join requests](/docs/guides/customers-and-vendors#join-requests) in the **Team** list. **Request access** on the [Portal's sign-in page](/docs/guides/translation-portal#sign-in-to-the-portal) notifies them the same way, as "<person> asks to use your translation portal". If the same person asks for the same thing (the team or the Portal) again within 24 hours, nobody is notified again. Neither **Notification rules** nor your own Settings can switch it off.
 
 A vendor organization's admins and project managers get a notification and an email when tasks enter its queue: a task assigned to the vendor, a project sent to it, or an upload or step change that starts a task whose step defaults to it. One write gives one notice with the count, for example "<Client> sent you 3 tasks in <Project>". The notice says the tasks wait for an answer. Clicking it opens **Tasks** on **To answer**, and the email's **Open tasks** button opens the **Tasks** page. A member who is given several tasks of one project at once gets the same notice for that project; one task gives the usual **Task assignment**, or **Step coming up** when it waits for an earlier step. It has no organization rule, and the email follows the **Task assignment** box in each person's Settings.
 

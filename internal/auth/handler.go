@@ -16,6 +16,7 @@ import (
 	"openloc/internal/emaillayout"
 	"openloc/internal/httputil"
 	"openloc/internal/logging"
+	"openloc/internal/portalhost"
 	"openloc/internal/projectdelete"
 	"openloc/internal/ptr"
 	"openloc/internal/tenantdelete"
@@ -48,6 +49,7 @@ type Handler struct {
 	pool           *pgxpool.Pool // for multi-step signup transactions; nil in unit tests that don't hit signup
 	jwtSecret      string
 	baseURL        string
+	hosts          portalhost.Hosts // the app's and the Portal's origins (SetPortalHost)
 	devAutoLogin   bool
 	sender         EmailSender               // nil disables signup emails
 	platformAdmins EmailSet                  // operator emails (PLATFORM_ADMIN_EMAILS)
@@ -59,6 +61,9 @@ type Handler struct {
 	// fileStore holds the stored files an in-request delete removes. nil
 	// removes none.
 	fileStore projectdelete.ObjectStore
+	// orgFinder finds a person's organization in another region
+	// (other_region.go); nil finds nothing.
+	orgFinder OrgFinder
 	// trials asks the Store for a new organization's trial (trial.go).
 	trials TrialSignup
 	// emailChangeMails is the per-user budget of email-change confirmation mails.
@@ -75,6 +80,7 @@ func NewHandler(q db.Querier, pool *pgxpool.Pool, jwtSecret, baseURL string, dev
 		pool:           pool,
 		jwtSecret:      jwtSecret,
 		baseURL:        baseURL,
+		hosts:          portalhost.New(baseURL, ""),
 		devAutoLogin:   devAutoLogin,
 		sender:         sender,
 		platformAdmins: NewEmailSet(platformAdminEmails),
@@ -87,6 +93,12 @@ func NewHandler(q db.Querier, pool *pgxpool.Pool, jwtSecret, baseURL string, dev
 // even when a demo organization is still in the database.
 func (h *Handler) SetDemoOrg(on bool) {
 	h.demoOrg = on
+}
+
+// SetPortalHost gives the Portal its own host (PORTAL_HOST); "" leaves the
+// server with one.
+func (h *Handler) SetPortalHost(host string) {
+	h.hosts = portalhost.New(h.baseURL, host)
 }
 
 // SetHosting names the hosted instance the sign-in page shows ("" for none) and
@@ -122,8 +134,12 @@ func (h *Handler) meResponse(r *http.Request, user db.User) map[string]any {
 	if !inOrg {
 		if block := h.signupBlockFor(r.Context(), user.Email); block != "" {
 			resp["signup_blocked"] = block
-			if at := h.joinRequestedAt(r.Context(), user); at != nil {
-				resp["join_requested_at"] = at
+			team, portal := h.joinRequestedAt(r.Context(), user)
+			if team != nil {
+				resp["join_requested_at"] = team
+			}
+			if portal != nil {
+				resp["portal_requested_at"] = portal
 			}
 		}
 	}
@@ -286,7 +302,7 @@ func nameTooLong(w http.ResponseWriter, name string) bool {
 
 // HandleUpdateMe updates the current authenticated identity's profile. The
 // email changes only through the email-change flow (email_change.go), which
-// proves the new address: email-matched invites, domain auto-join and the
+// proves the new address: email-matched invites, joining the portal by domain and the
 // platform-operator list all trust that it belongs to this user. `email` is
 // still accepted when it equals the current address, so a form that sends the
 // whole profile keeps working. An operator logged in as an org can't save:
@@ -344,8 +360,7 @@ func (h *Handler) HandleUpdateMe(w http.ResponseWriter, r *http.Request) {
 
 // HandleListOrgs returns every org the authenticated identity can enter (the
 // Slack-style workspace list). It first idempotently materializes any org
-// access the identity is entitled to — pending invites and email-domain
-// auto-join — so a returning user picks up newly-granted orgs without
+// access the identity has a pending invite to, so a returning user picks up newly-granted orgs without
 // re-authenticating. Served under RequireIdentity.
 func (h *Handler) HandleListOrgs(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromContext(r.Context())
@@ -356,7 +371,7 @@ func (h *Handler) HandleListOrgs(w http.ResponseWriter, r *http.Request) {
 	}
 	h.materializeMemberships(r.Context(), userID, user.Email, "")
 
-	orgs, err := h.queries.ListMembershipsWithTenant(r.Context(), userID)
+	orgs, err := MembershipsHere(r.Context(), h.queries, userID)
 	if err != nil {
 		httputil.ServerError(w, "list", "organizations")
 		return
@@ -521,11 +536,11 @@ func (h *Handler) HandleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	httputil.NoContent(w)
 }
 
-// memberOf returns userID's membership of tenantID. Without one, or while
+// memberOf returns userID's membership of tenantID. Without one that counts on this host, or while
 // the organization is being deleted, it answers 404; a failed lookup is a
 // 500.
 func (h *Handler) memberOf(w http.ResponseWriter, r *http.Request, userID, tenantID int64) (db.Membership, bool) {
-	m, err := h.queries.GetMembership(r.Context(), db.GetMembershipParams{UserID: userID, TenantID: tenantID})
+	m, err := MembershipHere(r.Context(), h.queries, userID, tenantID)
 	if httputil.DBError(w, err, "organization") {
 		return m, false
 	}

@@ -5,6 +5,7 @@ import { queryKeys } from '@/lib/query-keys'
 import { useDeletePortalRequest, useRenamePortalRequest } from '@/hooks/usePortal'
 import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn'
 import { downloadBlocked, fileDone, portalMayEdit, portalStatusChip, requestTotalWords } from '@/lib/portal'
+import { translateOnly } from '@/lib/portal-host'
 import { formatRecent } from '@/lib/datetime-format'
 import { cn } from '@/lib/utils'
 import { Chip } from '@/components/ui/chip'
@@ -57,6 +58,7 @@ export function ProjectLine({ req, place, open, onToggle, onDeleted }: {
 }) {
   const [renaming, setRenaming] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const me = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe })
   const rename = useRenamePortalRequest()
   const remove = useDeletePortalRequest(onDeleted)
   const tid = (part: string) => projectTestId(place, req.id, part)
@@ -108,7 +110,7 @@ export function ProjectLine({ req, place, open, onToggle, onDeleted }: {
           <ProjectMenu
             id={req.id}
             name={req.name}
-            openProject
+            openProject={!translateOnly(me.data?.role)}
             onRename={() => setRenaming(true)}
             onDelete={() => setConfirming(true)}
             deleting={remove.isPending}

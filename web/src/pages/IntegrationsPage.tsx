@@ -1,7 +1,7 @@
 // Integrations: one flat list of everything OpenLoc can work with — the
 // providers it ships with, the integrations the organization added and the
 // Store's other ones; under it, a button to the Store, which also lists the
-// integrations not built yet. A filter row narrows it by name, type, added or not, and trust level. Each
+// integrations not built yet. A filter row narrows it by name, type, and added or not. Each
 // row opens the integration's own page, where its keys or repos are managed;
 // the list itself only removes an added integration.
 import { useMemo, useState } from 'react'

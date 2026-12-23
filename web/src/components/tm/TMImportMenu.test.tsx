@@ -93,12 +93,20 @@ describe('TMImportMenu', () => {
     await vi.waitFor(() => expect(history).toHaveTextContent('Last: new.tmx, in progress'))
   })
 
+  it('names an import that waits to start as waiting', async () => {
+    listTMImports.mockResolvedValue([imp({ id: 3, status: 'pending', file_name: 'new.tmx' }), imp({})])
+    renderMenu({ importing: true })
+    await userEvent.click(screen.getByTestId('tm-import-btn'))
+    const history = await menuItem('tm-import-history-item')
+    await vi.waitFor(() => expect(history).toHaveTextContent('Last: new.tmx, waiting'))
+  })
+
   it('keeps the history open to reach while an import runs, but takes no second file', async () => {
     const { onImportFile, onShowHistory } = renderMenu({ importing: true })
     await userEvent.click(screen.getByTestId('tm-import-btn'))
     const file = await menuItem('tm-import-file')
     expect(file).toHaveAttribute('data-disabled')
-    expect(file).toHaveTextContent('An import is running')
+    expect(file).toHaveTextContent('Another import has not finished')
     await userEvent.click(file)
     expect(onImportFile).not.toHaveBeenCalled()
     await userEvent.click(await menuItem('tm-import-history-item'))

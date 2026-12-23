@@ -241,7 +241,8 @@ test.describe("OpenLoc Integration Store", () => {
     await expect(row.getByTestId("integration-added")).toHaveCount(0);
     // Only an added integration has a status.
     await expect(row.getByTestId("integration-status")).toHaveCount(0);
-    await expect(row.getByTestId("extension-tier-verified")).toBeVisible();
+    // Who vouches for it is on its own page.
+    await expect(row.getByTestId("extension-tier-verified")).toHaveCount(0);
     await expect(page.getByTestId("store-not-connected")).toHaveCount(0);
     // Not added yet: the Show filter keeps it under Not added, and its page
     // shows the listing, with no keys.

@@ -3,7 +3,9 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { resetPassword, type AuthRequestError } from '../api'
+import { PORTAL_SIGN_IN_PATH } from '../lib/auth-paths'
 import { landPasswordSignIn } from '../lib/sign-in-landing'
+import { signsInOnPortal } from '../lib/sign-in-page'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { TextLink } from '@/components/ui/text-link'
 import { Alert } from '@/components/ui/alert'
@@ -11,7 +13,7 @@ import { NEW_PASSWORD_HINT, newPasswordProblem } from '@/lib/new-account-schema'
 
 // Redeem a password-reset link. On success the backend sets the
 // password AND logs the user in (the email round-trip proved their identity),
-// so this lands exactly like the login page.
+// so this lands exactly like the login page, or the portal's for a customer.
 export default function ResetPassword() {
   usePageTitle('Set a new password')
   const { token } = useParams<{ token: string }>()
@@ -36,7 +38,7 @@ export default function ResetPassword() {
     setSubmitting(true)
     try {
       const result = await resetPassword(token!, password)
-      landPasswordSignIn(result, navigate)
+      landPasswordSignIn(result, navigate, signsInOnPortal() ? PORTAL_SIGN_IN_PATH : undefined)
     } catch (err) {
       const e = err as AuthRequestError
       setError(

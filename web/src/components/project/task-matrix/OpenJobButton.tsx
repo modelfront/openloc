@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom'
 import type { Job } from '@/api'
 import { editorPath } from '@/lib/editor-link'
 import { NEW_TAB_ATTRS } from '@/lib/new-tab'
-import { isAIStepRunning } from '@/lib/project-logic'
+import { isAIStepQueued, isAIStepRunning } from '@/lib/project-logic'
 import { Button } from '@/components/ui/button'
 
 /** Why a job does not open in the editor for this viewer; null when it does. */
@@ -16,6 +16,7 @@ export type OpenBlocked = (job: Job) => string | null
 
 /** Why the job does not open now: its AI step runs, or the page's own rule. */
 export function openBlockedReason(job: Job, openBlocked?: OpenBlocked): string | null {
+  if (isAIStepQueued(job)) return 'The AI step is queued. The job opens when it finishes.'
   if (isAIStepRunning(job)) return 'The AI step is running. The job opens when it finishes.'
   return openBlocked?.(job) ?? null
 }

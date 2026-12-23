@@ -188,6 +188,10 @@ paths:
           $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/EmailNotSent'
+        '503':
+          $ref: '#/components/responses/EmailUnavailable'
   /invites/{inviteID}:
     parameters:
     - $ref: '#/components/parameters/InviteID'

@@ -20,6 +20,7 @@ WHERE a.tenant_id = @tenant_id;
 -- ai_credit_translation stays (ai_credit_on AND ai_credit_translation_on).
 UPDATE shared_org_access
 SET ai_credit_on = @credit_on::bool,
+    ai_credit_assistant_on_at = CASE WHEN @credit_on::bool THEN now() ELSE ai_credit_assistant_on_at END,
     ai_credit_translation = @credit_on::bool AND ai_credit_translation_on,
     ai_credit_on_by = CASE WHEN @credit_on::bool THEN @user_id::bigint ELSE ai_credit_on_by END,
     ai_credit_on_at = CASE WHEN @credit_on::bool THEN now() ELSE ai_credit_on_at END

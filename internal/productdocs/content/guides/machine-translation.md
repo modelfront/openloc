@@ -3,7 +3,7 @@ title: "MT"
 summary: "Connect MT engines, route each target language to one with an MT router, and pre-translate with TM first and MT second."
 order: 70
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-23
 sources:
   - web/src/pages/mt/**
   - internal/llmlog/**
@@ -37,6 +37,7 @@ sources:
   - web/src/components/SegmentSelectionBar.tsx
   - internal/job/handler_pipeline.go
   - internal/job/handler_rerun.go
+  - web/src/hooks/useEngineCreateActions.tsx
 related:
   - concepts/how-a-translation-flows
   - concepts/quality-estimation
@@ -83,7 +84,7 @@ You can remove a key at any time, and you do not have to change the engines firs
 
 1. On the **Engines** tab, click **New MT engine**.
 2. Give it a name.
-3. Pick the **Provider** and the **Key** it uses. The **Key** list offers only the keys you added for that provider, and tells you when there are none.
+3. Pick the **Provider** and the **Key** it uses. The **Key** list offers only the keys you added for that provider. For owners and admins it also has **Add a key**, which opens **Integrations** in a new tab; a project manager with no key to pick reads "No key for this provider yet. Ask an admin to add one."
 4. Set the provider's options. DeepL offers **Formality**, **Glossary ID**, **Preserve formatting**, **Split sentences** and **Model**; Google Translate offers **Model**. An option you leave alone keeps the provider's own default.
 5. Click **Create**.
 
@@ -95,7 +96,9 @@ On the **Engines** tab, click the engine and turn **Enabled** off, then **Update
 
 ## Create an LLM translation engine (owner or admin)
 
-You need an OpenAI, Claude, Google Gemini, Microsoft Azure or Langdock key on **Integrations** first, or a key for a language model integration your organization added; its **Model** list holds the models that key reaches.
+You need an OpenAI, Claude, Google Gemini, Microsoft Azure or Langdock key on **Integrations**, a key for a language model integration your organization added, or the trial AI credit. With a key, the **Model** list holds the models that key reaches.
+
+While the [trial AI credit](/docs/guides/ai-assistant#use-the-trial-ai-credit) for translation is on and not used up, and your organization has no language model key, the **Provider** list offers **Claude · trial AI credit**. It needs no key and has no **Model** field.
 
 For Microsoft Azure, the key also needs its deployments listed: see [Connect Microsoft Azure](/docs/guides/integrations#connect-microsoft-azure).
 
@@ -103,7 +106,7 @@ Langdock has no default address: on its page, pick the **Region** (**EU**, **US*
 
 1. On the **Engines** tab, click **New LLM translation engine**.
 2. Give it a name, or keep the one made from the provider and model.
-3. Pick the **Provider** and the **Model**.
+3. Pick the **Provider** and the **Model**. To add a key from here, choose a provider with **Add a key** in the **Provider** list; its page in **Integrations** opens in a new tab.
 4. Pick a **System prompt**. The built-in **Default** prompt works out of the box. Open it to see what each segment carries with it, and to add rules for particular languages.
 5. Click **Create**.
 
@@ -118,7 +121,7 @@ An MT router maps target languages to engines. A project points at one router, a
 1. On the **Routers** tab, click **New MT router**.
 2. Give it a name.
 3. A new router starts with one route: **All languages** to your first engine. That engine is the default and translates every language no other route lists. Change the engine if you want another default, or replace **All languages** with specific languages if you do not want a default; a language with no route is not machine translated.
-4. Under **Routes**, click **Add route** for each further engine and pick the target languages it translates. A route is either **All languages** or a list of languages, never both, and every route needs both halves before you can save. When the route's provider engine has reported its languages, a target language it does not translate is refused when you save, and the message names the engine and the language. A router always keeps at least one route.
+4. Under **Routes**, click **Add route** for each further engine and pick the target languages it translates. A route is either **All languages** or a list of languages, never both, and every route needs both halves before you can save. When the route's provider engine has reported its languages, a target language it does not translate is refused when you save, and the message names the engine and the language. A router always keeps at least one route. To make an engine from here, choose **New engine** in the engine list; the **Engines** tab opens in a new tab.
 5. Click **Create**.
 
 ![The MT routers list, one row per router, with New MT router above it.](assets/mt-routers.png)

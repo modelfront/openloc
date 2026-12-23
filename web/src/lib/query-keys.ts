@@ -13,7 +13,7 @@ import type { EditorId } from './editor-scope'
 
 export const queryKeys = {
   // --- Auth (current user) ---
-  auth:              { me: ['auth', 'me'] as const, orgs: ['auth', 'orgs'] as const, emailChange: ['auth', 'email-change'] as const, config: ['auth', 'config'] as const, twoStep: ['auth', 'two-step'] as const, twoStepSetup: ['auth', 'two-step-setup'] as const },
+  auth:              { me: ['auth', 'me'] as const, orgs: ['auth', 'orgs'] as const, emailChange: ['auth', 'email-change'] as const, config: ['auth', 'config'] as const, otherRegion: ['auth', 'other-region'] as const, portalJoin: ['auth', 'portal-join'] as const, twoStep: ['auth', 'two-step'] as const, twoStepSetup: ['auth', 'two-step-setup'] as const },
 
   // --- Platform operator surface (org list + lifecycle) ---
   platform:          {
@@ -580,9 +580,16 @@ export const queryKeys = {
   },
 } as const
 
+/** What the server makes when an organization gets its first AI to translate with. */
+export const aiSetupKeys = [
+  queryKeys.aiEngines.all, queryKeys.aiRouters.all, queryKeys.mtRouters.all,
+  queryKeys.stepDefinitions.all, queryKeys.workflows.all, queryKeys.templates.all, queryKeys.templates.paginated,
+] as const
+
 /**
  * Every query a change to an AI vendor's keys or connections can make stale:
  * the vendor list, the chat model list (cached for minutes), which fills
- * only once a vendor holds a working key, and whether the assistant has a key.
+ * only once a vendor holds a working key, whether the assistant has a key, and
+ * what the first key's setup makes.
  */
-export const aiKeyChangeKeys = [queryKeys.aiVendors.all, queryKeys.chat.models, queryKeys.chat.ready] as const
+export const aiKeyChangeKeys = [queryKeys.aiVendors.all, queryKeys.chat.models, queryKeys.chat.ready, ...aiSetupKeys] as const

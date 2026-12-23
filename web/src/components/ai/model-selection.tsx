@@ -3,11 +3,20 @@ import { Controller, type Control, type FieldPath, type FieldValues } from 'reac
 import { useCollapsibleOpen } from '@/hooks/useCollapsibleOpen'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
 import type { AIVendorStatus, AIModelParam, ModelSettings } from '../../api'
-import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
+import { Combobox, type ComboboxAction, type ComboboxOption } from '@/components/ui/combobox'
 import { FormField } from '@/components/ui/form-field'
 import { ProviderIcon } from './ProviderIcon'
 import { ModelSettingsPanel } from './model-preset-ui'
-import { engineTokens, isLanguageModelExtension, isReviewerRow, isReviewerVendor, reviewsTranslations, usesDeployments, vendorLabel } from './vendor-catalog'
+import { engineTokens, isLanguageModelExtension, isReviewerRow, isReviewerVendor, reviewsTranslations, TRIAL_CREDIT_PROVIDER, usesDeployments, vendorLabel, vendorName } from './vendor-catalog'
+
+/** The form's token id for the trial AI credit, which has no key. */
+export const CREDIT_TOKEN = -1
+
+const creditTokenOption: ComboboxOption = {
+  value: String(CREDIT_TOKEN),
+  label: vendorName(TRIAL_CREDIT_PROVIDER),
+  icon: <ProviderIcon provider={TRIAL_CREDIT_PROVIDER} className="size-4 text-[10px]" />,
+}
 
 /**
  * The provider that owns a token, or undefined for 0 / an unknown id. For a
@@ -87,7 +96,7 @@ export function pruneSettings(current: ModelSettings, params: AIModelParam[]): M
 export function ModelSelectionFields<T extends FieldValues>({
   control, vendors, tokenID, model, settings, setValue,
   tokenPath, modelPath, settingsPath, tokenError, modelError,
-  tokenFilter, onTokenChange, offerReview, onCredit, testIdPrefix,
+  tokenFilter, onTokenChange, offerReview, offerCredit, tokenActions, testIdPrefix,
 }: {
   control: Control<T>
   vendors: AIVendorStatus[]
@@ -106,8 +115,10 @@ export function ModelSelectionFields<T extends FieldValues>({
   onTokenChange?: (tokenID: number, vendor?: AIVendorStatus) => void
   /** Offer the integration's own review as a model (a QE+APE engine). */
   offerReview?: boolean
-  /** Runs on the trial AI credit while no token is picked: the credit brings its model. */
-  onCredit?: boolean
+  /** Offer the trial AI credit (CREDIT_TOKEN), which brings its own model. */
+  offerCredit?: boolean
+  /** Action rows of the provider picker, such as "Add a key". */
+  tokenActions?: ComboboxAction[]
   testIdPrefix?: string
 }) {
   const vendor = vendorForToken(vendors, tokenID)
@@ -139,15 +150,16 @@ export function ModelSelectionFields<T extends FieldValues>({
                 set(settingsPath, {})
                 onTokenChange?.(id, nextVendor)
               }}
-              options={tokenOptionsFor(vendors, tokenFilter)}
-              placeholder={onCredit ? 'Trial AI credit' : 'Select provider…'}
-              emptyText="Add a key under Integrations first"
+              options={[...(offerCredit ? [creditTokenOption] : []), ...tokenOptionsFor(vendors, tokenFilter)]}
+              actions={tokenActions}
+              placeholder="Select provider…"
+              emptyText="No keys yet"
               className="w-full"
               data-testid={testIdPrefix && `${testIdPrefix}-token`}
             />
           )} />
         </FormField>
-        {(!isExt || reviewOption) && (!onCredit || !!tokenID) && (
+        {(!isExt || reviewOption) && tokenID !== CREDIT_TOKEN && (
           <FormField label="Model" error={modelError} required>
             <Controller control={control} name={modelPath} render={({ field }) => (
               <Combobox

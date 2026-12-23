@@ -3,8 +3,9 @@
 This bundle lists OpenLoc in ChatGPT and Codex. `.mcp.json` points at the
 hosted MCP server, `https://app.openloc.com/mcp`; for your own deployment,
 change it to `<your BASE_URL>/mcp`. The server lives in `internal/mcp`. Nothing
-in this directory is executable: it is listing metadata, the server reference
-and bundled skills.
+in this directory runs: it is listing metadata, the server reference and
+bundled skills. `manifest_test.go` checks the manifest against the limits the
+ChatGPT Plugin Directory enforces at upload.
 
 ## Contents
 

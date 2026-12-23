@@ -76,6 +76,13 @@ func (c *Client) Signup(ctx context.Context, req storeapi.SignupRequest) (storea
 	return out, c.post(ctx, c.http, storeapi.PathSignup, req, &out)
 }
 
+// FindOrganization asks which other servers we share have an organization of
+// an email domain.
+func (c *Client) FindOrganization(ctx context.Context, req storeapi.FindOrganizationRequest) (storeapi.FindOrganizationResponse, error) {
+	var out storeapi.FindOrganizationResponse
+	return out, c.post(ctx, c.http, storeapi.PathFindOrganization, req, &out)
+}
+
 // Catalog lists the published integrations; key is the instance key.
 func (c *Client) Catalog(ctx context.Context, key string) (storeapi.Catalog, error) {
 	var out storeapi.Catalog

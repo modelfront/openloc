@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { MemberFilters, OrgSettings } from '@/api'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { setPortalHost } from '@/lib/portal-host'
 import { renderAtRoute, Where } from '@/test/router'
 import { customer, domainSettings } from './customer-test-fixtures'
 
@@ -62,6 +63,16 @@ describe('CustomerDomainPage', () => {
     expect(api.listMembersPage).toHaveBeenCalledWith({ group: 'customer', joined_via: 'domain' }, 0, 10)
   })
 
+  it.each([
+    ['this address', undefined, window.location.origin],
+    ['the Portal’s own host', 'https://portal.example.com', 'https://portal.example.com'],
+  ])('says that customers sign in at %s', async (_, portalUrl, origin) => {
+    setPortalHost(false, portalUrl)
+    onTestFinished(() => setPortalHost(false))
+    renderPage()
+    expect(await screen.findByText(`${origin}/portal/sign-in`)).toBeInTheDocument()
+  })
+
   it('pages who joined through the domain apart from the Team list behind the dialog', async () => {
     // The Team list behind the dialog owns `page`; this list must not follow it.
     renderAtRoute(<CustomerDomainPage />, { url: '/org/people/customers/domain?page=3&dpage=2', path: '/org/people/customers/domain' })
@@ -75,7 +86,7 @@ describe('CustomerDomainPage', () => {
     renderPage('?cq=ola')
     const open = await screen.findByTestId('customer-domain-open')
     // The switch decides who may join; customers who already joined keep their access.
-    expect(open).toHaveAccessibleName('Anyone at @example.com can join as a customer')
+    expect(open).toHaveAccessibleName('Anyone at @example.com can sign up on the Portal')
     expect(open).toHaveAttribute('aria-checked', 'true')
     // One Save, in the window's footer; nothing to save until something changes.
     expect(save().closest('[data-slot="dialog-footer"]')).not.toBeNull()
@@ -87,7 +98,7 @@ describe('CustomerDomainPage', () => {
     await waitFor(() => expect(api.updateOrgSettings).toHaveBeenCalledWith({ open_registration: false }))
     expect(await screen.findByTestId('customers-list')).toBeInTheDocument()
     expect(screen.getByTestId('where').textContent).toBe('/org/people/customers?cq=ola')
-    expect(toast.success).toHaveBeenCalledWith('Nobody new joins through @example.com. Customers who joined keep their access.')
+    expect(toast.success).toHaveBeenCalledWith('Portal sign-up is off for @example.com. Customers who joined keep their access.')
   })
 
   it('sets the default rights in their own card, the same rows as a customer, saved with the footer Save', async () => {
@@ -99,7 +110,7 @@ describe('CustomerDomainPage', () => {
     const human = within(card).getByTestId('customer-domain-human')
     expect(human.querySelector('[aria-checked="true"]')).toHaveTextContent('No')
     // The email domain card only says who may join.
-    expect(screen.getByRole('region', { name: /^Email domain/ })).not.toContainElement(human)
+    expect(screen.getByRole('region', { name: /^Portal sign-up/ })).not.toContainElement(human)
     await userEvent.click(within(human).getByTestId('customer-domain-human-yes'))
     expect(human.querySelector('[aria-checked="true"]')).toHaveTextContent('Yes')
     expect(api.updateOrgSettings).not.toHaveBeenCalled()
@@ -116,7 +127,7 @@ describe('CustomerDomainPage', () => {
     await waitFor(() => expect(api.updateOrgSettings).toHaveBeenCalledTimes(1))
     expect(api.updateOrgSettings).toHaveBeenCalledWith({ open_registration: false, domain_portal_human: true })
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
-      'Nobody new joins through @example.com. Customers who joined keep their access. Customers set to Default can order human translation too.',
+      'Portal sign-up is off for @example.com. Customers who joined keep their access. Customers set to Default can order human translation too.',
     ))
   })
 
@@ -129,7 +140,7 @@ describe('CustomerDomainPage', () => {
     await userEvent.click(screen.getByTestId('customer-domain-human-no'))
     await userEvent.click(save())
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
-      'Anyone at @example.com can join as a customer. Customers set to Default can order AI translation only.',
+      'Portal sign-up is on for @example.com. Customers set to Default can order AI translation only.',
     ))
   })
 

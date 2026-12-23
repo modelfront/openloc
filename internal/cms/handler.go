@@ -44,6 +44,10 @@ type connectionResponse struct {
 	NextSyncAt          *string           `json:"next_sync_at"`
 	LastSyncAt          *string           `json:"last_sync_at"`
 	LastError           string            `json:"last_error"`
+	// AuthKind is "key" (a pasted secret) or "sign_in"; SignInLost says the
+	// vendor no longer accepts the sign-in, so it must be made again.
+	AuthKind   string `json:"auth_kind"`
+	SignInLost bool   `json:"sign_in_lost"`
 	// Available is false when the connection's connector is not installed;
 	// it then neither syncs nor delivers.
 	Available bool   `json:"available"`
@@ -84,7 +88,7 @@ func connectionOf(c db.CmsConnection, available bool) (connectionResponse, error
 		HasLicenseKey: c.LicenseKeyEncrypted != nil, BaseURL: c.BaseUrl, Config: config, TemplateID: c.TemplateID, SourceLanguage: c.SourceLanguage,
 		TargetLanguages: c.TargetLanguages, SyncIntervalMinutes: c.SyncIntervalMinutes,
 		NextSyncAt: timeOrNil(c.NextSyncAt), LastSyncAt: timeOrNil(c.LastSyncAt), LastError: c.LastError,
-		Available: available, CreatedAt: c.CreatedAt.Time.Format(time.RFC3339), UpdatedAt: c.UpdatedAt.Time.Format(time.RFC3339),
+		AuthKind: c.AuthKind, SignInLost: c.SignInLostAt.Valid, Available: available, CreatedAt: c.CreatedAt.Time.Format(time.RFC3339), UpdatedAt: c.UpdatedAt.Time.Format(time.RFC3339),
 	}, nil
 }
 
@@ -109,17 +113,31 @@ func timeOrNil(t pgtype.Timestamptz) *string {
 	return &s
 }
 
+// connectorResponse is an installed connector as the connection form needs
+// it.
+type connectorResponse struct {
+	extension.Response
+	// NeedsBaseURL: a key connection must set the address.
+	NeedsBaseURL bool `json:"needs_base_url"`
+	// SignIn is absent when this server offers no sign-in for the connector.
+	SignIn *SignInOffer `json:"sign_in,omitempty"`
+}
+
 // HandleConnectors is GET /api/integrations/connectors: the installed
 // content connectors, with the fields a connection needs.
 func (h *Handler) HandleConnectors(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDFromContext(r.Context())
 	list, err := h.svc.Connectors(r.Context(), tenantID)
-	var out []extension.Response
+	var resps []extension.Response
 	if err == nil {
-		out, err = h.svc.ext.Responses(r.Context(), tenantID, list)
+		resps, err = h.svc.ext.Responses(r.Context(), tenantID, list)
 	}
 	if h.failed(w, r, err, "list", "connectors") {
 		return
+	}
+	out := make([]connectorResponse, len(resps))
+	for i, resp := range resps {
+		out[i] = connectorResponse{Response: resp, NeedsBaseURL: needsBaseURL(list[i].Manifest), SignIn: h.svc.SignInOffer(list[i])}
 	}
 	httputil.Data(w, out)
 }

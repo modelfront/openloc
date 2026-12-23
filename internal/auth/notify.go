@@ -10,9 +10,10 @@ import (
 	"openloc/internal/logging"
 )
 
-// appLink builds an absolute URL into the SPA from a path.
+// appLink is an absolute URL on the app's host, for the team and the
+// platform operators.
 func (h *Handler) appLink(path string) string {
-	return emaillayout.AppURL(h.baseURL, path)
+	return emaillayout.AppURL(h.hosts.App, path)
 }
 
 // notifyOperatorsOfSignup emails every configured platform operator that a new
@@ -38,7 +39,7 @@ func (h *Handler) notifyOperatorsOfSignup(ctx context.Context, tenant db.Tenant,
 		Button: &emaillayout.Button{Label: "Review organizations", URL: h.appLink("/platform/orgs")},
 	}
 	for email := range h.platformAdmins {
-		h.sendLayoutEmail(ctx, email, subject, content, "signup-operator-notice")
+		h.sendLayoutEmail(ctx, h.hosts.App, email, subject, content, "signup-operator-notice")
 	}
 }
 
@@ -68,12 +69,13 @@ func (h *Handler) notifyInvitedOwner(ctx context.Context, ownerEmail, orgName, t
 		return
 	}
 	subject, content := OwnerInviteEmail(orgName, h.appLink("/invite/"+token))
-	h.sendLayoutEmail(ctx, ownerEmail, subject, content, "owner-invite")
+	h.sendLayoutEmail(ctx, h.hosts.App, ownerEmail, subject, content, "owner-invite")
 }
 
-// sendLayoutEmail renders content in the shared email layout and sends it.
-func (h *Handler) sendLayoutEmail(ctx context.Context, to, subject string, content emaillayout.Content, kind string) {
-	body, err := emaillayout.Render(h.baseURL, content)
+// sendLayoutEmail renders content in the shared email layout, on origin (one
+// of h.hosts), and sends it.
+func (h *Handler) sendLayoutEmail(ctx context.Context, origin, to, subject string, content emaillayout.Content, kind string) {
+	body, err := emaillayout.Render(origin, content)
 	if err != nil {
 		h.reportEmailFailure(ctx, to, kind, err)
 		return
@@ -125,7 +127,7 @@ func (h *Handler) notifyOwnerApproved(ctx context.Context, ownerEmail, orgName s
 		),
 		Button: &emaillayout.Button{Label: "Sign in", URL: h.appLink("/")},
 	}
-	h.sendLayoutEmail(ctx, ownerEmail, subject, content, "signup-approved")
+	h.sendLayoutEmail(ctx, h.hosts.App, ownerEmail, subject, content, "signup-approved")
 }
 
 // notifyOwnerDisabled emails the org owner that their (previously active) org
@@ -142,7 +144,7 @@ func (h *Handler) notifyOwnerDisabled(ctx context.Context, ownerEmail, orgName s
 			emaillayout.P("If you think this is a mistake, reply to this email and we'll take a look."),
 		),
 	}
-	h.sendLayoutEmail(ctx, ownerEmail, subject, content, "org-disabled")
+	h.sendLayoutEmail(ctx, h.hosts.App, ownerEmail, subject, content, "org-disabled")
 }
 
 // notifyOwnerRejected emails the org owner that their signup was declined.
@@ -158,5 +160,5 @@ func (h *Handler) notifyOwnerRejected(ctx context.Context, ownerEmail, orgName s
 			emaillayout.P("If you think this is a mistake, reply to this email and we'll take another look."),
 		),
 	}
-	h.sendLayoutEmail(ctx, ownerEmail, subject, content, "signup-rejected")
+	h.sendLayoutEmail(ctx, h.hosts.App, ownerEmail, subject, content, "signup-rejected")
 }

@@ -3,7 +3,7 @@ title: "How a translation flows"
 summary: "From upload to delivery: segments, jobs, pre-translation, editing, review and export."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-22
 sources:
   - internal/pipeline/**
   - internal/job/**
@@ -75,6 +75,8 @@ Machine translation only fills what memory cannot, and never overwrites an exist
 Two checkboxes, **Apply translation memory on start or upload** at the top of the **Translation memory** card and **Fill in machine translation on start or upload** at the top of the **Machine translation** card, decide whether these run. While the job is on its first step (the first one that runs for its language), they can also run later with **Pre-translate** (**Apply TM** or **Apply MT**): a manager from the selection bar on the project's **Tasks** tab, and a manager or the linguist assigned to the job from the editor toolbar, or on just the segments selected in the editor.
 
 From the selection bar, **Apply TM** and **Apply MT** queue one run per selected job and a toast says how many were queued; the jobs then run on their own. As with the editor buttons, a job that is running or past its first step is skipped. **Apply TM** leaves the **Pre-translation** step open, **Apply MT** completes it, and neither starts the AI step. **Apply MT** is greyed out in the selection bar until the project has an MT router. A job whose project has no TM or MT engine for its language pair fails, with the reason on the job's row.
+
+Some runs [wait in the queue](/docs/guides/workflows-and-tasks#runs-that-wait-in-the-queue) first and start by themselves.
 
 A run does not have to finish. While pre-translation is working on a job, a manager or the linguist assigned to the job can click **Stop**. Everything already filled in stays, and running **Apply TM** or **Apply MT** again continues from there, because neither touches a segment that already has a translation. See [Stop a running pipeline run](/docs/guides/workflows-and-tasks#stop-a-running-pipeline-run).
 

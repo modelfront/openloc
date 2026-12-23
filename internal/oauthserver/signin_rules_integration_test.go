@@ -1,6 +1,7 @@
 package oauthserver_test
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -19,7 +20,7 @@ func TestIntegrationOAuthConsentFollowsSignInRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	approve := func(method string) string {
-		tok, err := auth.GenerateTokenSince(auth.NewSession(method), f.owner.ID, f.tenantA.ID, "owner", jwtSecret, time.Hour)
+		tok, err := auth.GenerateTokenSince(auth.NewSession(context.Background(), method), f.owner.ID, f.tenantA.ID, "owner", jwtSecret, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}

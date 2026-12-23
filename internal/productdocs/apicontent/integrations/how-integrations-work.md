@@ -3,7 +3,7 @@ title: "How integrations work"
 summary: "An integration is a zip file: manifest.json and a WebAssembly module. OpenLoc runs the module in a sandbox and sends its vendor requests for it."
 order: 10
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-18
+updated_at: 2026-12-22
 sources:
   - pkg/extsdk/contract.go
   - pkg/extsdk/cms.go
@@ -55,8 +55,8 @@ Then:
 - A `qe` or `ape` integration is a **Provider** for a QE+APE AI engine. Its model is the
   integration's id, and it takes no prompt: its `predict` decides. With `ai_engine`
   too, the same key also offers its models.
-- A `cms_connector` gets its repos on its page, each with its own access token and
-  settings.
+- A `cms_connector` gets its repos on its page, each with its own access token (or
+  sign-in) and settings.
 
 ## The sandbox
 

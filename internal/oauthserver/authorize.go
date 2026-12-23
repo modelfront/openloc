@@ -17,6 +17,7 @@ import (
 	"openloc/internal/auth"
 	db "openloc/internal/database/sqlcgen"
 	"openloc/internal/logging"
+	"openloc/internal/portalhost"
 )
 
 // The authorize endpoint (RFC 6749 §4.1 + OAuth 2.1 hardening).
@@ -188,7 +189,11 @@ func queryOf(r *http.Request) url.Values {
 type hiddenField struct{ Name, Value string }
 
 func (s *Server) renderConsent(w http.ResponseWriter, r *http.Request, req *authorizeRequest, claims *auth.Claims, scope string) {
-	orgs, err := s.q.ListMembershipsWithTenant(r.Context(), claims.UserID)
+	orgs, err := auth.MembershipsHere(r.Context(), s.q, claims.UserID)
+	if err == nil && len(orgs) == 0 && portalhost.OnTeamApp(r.Context()) {
+		renderError(w, r, http.StatusForbidden, "You have no organization to connect an app to.")
+		return
+	}
 	if err != nil || len(orgs) == 0 {
 		logging.Error(r.Context(), err, "consent membership load failed", "oauth-consent-orgs-failed")
 		renderError(w, r, http.StatusInternalServerError, "Could not load your organizations.")
@@ -264,7 +269,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, req *aut
 		s.redirectErr(w, r, req, "invalid_request", "bad organization selection")
 		return
 	}
-	if _, err := s.q.GetMembership(r.Context(), db.GetMembershipParams{UserID: claims.UserID, TenantID: tenantID}); err != nil {
+	if _, err := auth.MembershipHere(r.Context(), s.q, claims.UserID, tenantID); err != nil {
 		s.redirectErr(w, r, req, "access_denied", "not a member of the selected organization")
 		return
 	}

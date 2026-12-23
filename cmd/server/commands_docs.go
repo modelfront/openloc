@@ -15,6 +15,7 @@ import (
 	"openloc/internal/config"
 	"openloc/internal/docseo"
 	"openloc/internal/errtrack"
+	"openloc/internal/httputil"
 	"openloc/internal/logging"
 	"openloc/internal/productdocs"
 	"openloc/internal/publicapi"
@@ -57,7 +58,7 @@ func newDocsHandler(cfg config.Config) (http.Handler, error) {
 	if err := cfg.ValidateDocHosts(); err != nil {
 		return nil, err
 	}
-	if api.HostOrigin(cfg.BaseURL, "example.com") == "" {
+	if httputil.HostOrigin(cfg.BaseURL, "example.com") == "" {
 		return nil, errors.New("BASE_URL must be the app's absolute URL: the docs link to it, and the sites take its scheme and port")
 	}
 	if cfg.StaticDir == "" {

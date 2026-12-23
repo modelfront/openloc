@@ -4,6 +4,7 @@ export const SEED_ORG_NAME = "Example Org";
 export const SEED_ORG_SLUG = "example-org";
 export const SEED_OWNER_EMAIL = "owner@seed.example.com";
 export const SEED_OWNER_NAME = "Olivia Owner";
+export const SEED_PM_EMAIL = "pm@seed.example.com";
 export const SEED_LINGUIST_EMAIL = "linguist@seed.example.com";
 export const SEED_LINGUIST_NAME = "Ivy Inhouse";
 export const SEED_REQUESTER_EMAIL = "requester@seed.example.com";

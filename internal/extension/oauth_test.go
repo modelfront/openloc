@@ -58,6 +58,8 @@ type fakeTokenServer struct {
 	issued    atomic.Int32
 	expiresIn int // < 0: the answer has no expires_in
 	refuse    bool
+	// answer, when set, is the token server's whole answer.
+	answer    func(http.ResponseWriter)
 	gotTokens []string
 	gotForm   map[string]string
 	revoked   map[string]bool // access tokens the vendor refuses with 401
@@ -76,6 +78,10 @@ func newFakeTokenServer(t *testing.T) *fakeTokenServer {
 			f.gotForm = map[string]string{}
 			for k := range r.PostForm {
 				f.gotForm[k] = r.PostForm.Get(k)
+			}
+			if f.answer != nil {
+				f.answer(w)
+				return
 			}
 			if f.refuse {
 				w.WriteHeader(http.StatusBadRequest)
@@ -183,6 +189,34 @@ func TestInvoke_OAuthRevokedTokenIsRenewed(t *testing.T) {
 	}
 }
 
+// A cached token the vendor no longer takes (an expired session the token
+// server gave no lifetime for) is traded for a new one within the same
+// call, which then succeeds: the user never sees the expiry.
+func TestInvoke_OAuthExpiredCachedTokenIsRenewedInTheCall(t *testing.T) {
+	f := newFakeTokenServer(t)
+	rt := NewRuntime(f.srv.Client(), nil)
+	c := oauthCall(t, f)
+	if err := rt.Invoke(context.Background(), c, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.revoked["access-1"] = true
+	if err := rt.Invoke(context.Background(), c, nil); err != nil {
+		t.Fatalf("a call with an expired cached token: %v, want it to get a new token and succeed", err)
+	}
+	if got := strings.Join(f.gotTokens, ","); got != "access-1,access-1,access-2" {
+		t.Fatalf("vendor got tokens %s, want the expired one once, then a new one", got)
+	}
+	// A new token refused at once is a real refusal: no second retry.
+	f.revoked["access-2"], f.revoked["access-3"] = true, true
+	var ce *CallError
+	if err := rt.Invoke(context.Background(), c, nil); !errors.As(err, &ce) || !ce.TokenRefused {
+		t.Fatalf("err = %+v, want the refusal after one retry", err)
+	}
+	if n := f.issued.Load(); n != 3 {
+		t.Fatalf("issued %d tokens, want 3: one retry, never a loop", n)
+	}
+}
+
 // A 401 on a manifest without auth is the vendor refusing the saved key,
 // which a retry cannot fix: it is not marked as a refused access token.
 func TestInvoke_NoAuth401IsNotATokenRefusal(t *testing.T) {
@@ -214,12 +248,12 @@ func TestInvoke_OAuthCachesUntilExpiry(t *testing.T) {
 	if n := f.issued.Load(); n != 1 {
 		t.Fatalf("issued %d tokens for two calls, want 1", n)
 	}
-	rt.mu.Lock()
-	for k, tok := range rt.tokens {
+	rt.tokens.mu.Lock()
+	for k, tok := range rt.tokens.m {
 		tok.expires = time.Now().Add(-time.Second)
-		rt.tokens[k] = tok
+		rt.tokens.m[k] = tok
 	}
-	rt.mu.Unlock()
+	rt.tokens.mu.Unlock()
 	if err := rt.Invoke(context.Background(), c, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -247,12 +281,12 @@ func TestInvoke_OAuthShortLifeIsCachedBriefly(t *testing.T) {
 	if err := rt.Invoke(context.Background(), c, nil); err != nil {
 		t.Fatal(err)
 	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if len(rt.tokens) != 1 {
-		t.Fatalf("cached %d tokens, want 1", len(rt.tokens))
+	rt.tokens.mu.Lock()
+	defer rt.tokens.mu.Unlock()
+	if len(rt.tokens.m) != 1 {
+		t.Fatalf("cached %d tokens, want 1", len(rt.tokens.m))
 	}
-	for _, tok := range rt.tokens {
+	for _, tok := range rt.tokens.m {
 		if left := time.Until(tok.expires); left < 50*time.Second || left > minTokenLife {
 			t.Fatalf("cached for %v, want about %v", left, minTokenLife)
 		}

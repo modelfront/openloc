@@ -133,6 +133,9 @@ func Validate(m *extsdk.Manifest) error {
 	if err := validateAuth(*m); err != nil {
 		return err
 	}
+	if err := validateSignIn(*m); err != nil {
+		return err
+	}
 	if err := validateMT(*m); err != nil {
 		return err
 	}

@@ -1,4 +1,4 @@
-import { CREATE_ACCOUNT_PATH, CREATE_ORG_PATH, SELECT_ORG_PATH, SIGN_IN_PATH } from './auth-paths'
+import { CREATE_ACCOUNT_PATH, CREATE_ORG_PATH, PORTAL_SIGN_IN_PATH, SELECT_ORG_PATH, SIGN_IN_PATH } from './auth-paths'
 
 // Same-origin redirect guard. A `?next=` value is
 // attacker-controllable, so it may only ever drive a navigation to a path on
@@ -20,13 +20,17 @@ export function isSameOriginPath(next: string): boolean {
 
 // Pages never worth coming back to: the home page, the sign-in pages, and the
 // pages before an org is open, since a new sign-in with several orgs has none.
-const NO_RETURN = new Set(['/', '/login', SIGN_IN_PATH, CREATE_ACCOUNT_PATH, SELECT_ORG_PATH, CREATE_ORG_PATH, '/awaiting-approval'])
+const NO_RETURN = new Set(['/', '/login', SIGN_IN_PATH, CREATE_ACCOUNT_PATH, '/awaiting-approval'])
 
-// The page to open after signing in: `next` on the sign-in pages. The org
-// picker and the create organization page hand on the page they were given.
+// Pages that hand on the page they were given: the org picker, the create
+// organization page, and the portal's sign-in page, which also shows to a
+// person who is signed in.
+const HANDS_ON = new Set([SELECT_ORG_PATH, CREATE_ORG_PATH, PORTAL_SIGN_IN_PATH])
+
+// The page to open after signing in: `next` on the sign-in pages.
 function returnTarget(): string | null {
   const { pathname, search, hash } = window.location
-  if (pathname === SELECT_ORG_PATH || pathname === CREATE_ORG_PATH) return nextFrom(new URLSearchParams(search))
+  if (HANDS_ON.has(pathname)) return nextFrom(new URLSearchParams(search))
   if (NO_RETURN.has(pathname)) return null
   return pathname + search + hash
 }

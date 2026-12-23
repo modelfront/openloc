@@ -34,13 +34,8 @@ type fixture struct {
 
 func seed(t *testing.T, q db.Querier) fixture {
 	t.Helper()
-	ctx := context.Background()
 	f := fixture{q: q}
-	f.org = testutil.SeedTenant(t, q, "Acme")
-	domain := "acme.test"
-	if err := q.SetTenantDomain(ctx, db.SetTenantDomainParams{ID: f.org.ID, Domain: &domain}); err != nil {
-		t.Fatalf("set domain: %v", err)
-	}
+	f.org = testutil.SeedDomainTenant(t, q, "Acme", "acme.test", "approved")
 	f.owner = testutil.SeedUser(t, q, f.org.ID, "owner@acme.test", "pass123")
 	f.admin = testutil.SeedUserWithRole(t, q, f.org.ID, "admin@acme.test", "pass123", auth.RoleAdmin)
 	f.pm = testutil.SeedUserWithRole(t, q, f.org.ID, "pm@acme.test", "pass123", auth.RoleProjectManager)
@@ -328,14 +323,7 @@ func TestIntegrationJoinRequestRefused(t *testing.T) {
 	r, _ := apptest.NewTestRouterWithNotifications(pool, nil, nil)
 	f := seed(t, q)
 
-	off := testutil.SeedTenant(t, q, "Off")
-	offDomain := "off.test"
-	if err := q.SetTenantDomain(ctx, db.SetTenantDomainParams{ID: off.ID, Domain: &offDomain}); err != nil {
-		t.Fatalf("set domain: %v", err)
-	}
-	if _, err := q.SetTenantStatus(ctx, db.SetTenantStatusParams{ID: off.ID, Status: "suspended"}); err != nil {
-		t.Fatalf("set status: %v", err)
-	}
+	testutil.SeedDomainTenant(t, q, "Off", "off.test", "suspended")
 
 	for _, c := range []struct {
 		email  string
@@ -437,5 +425,83 @@ func TestIntegrationJoinRequestErase(t *testing.T) {
 	}
 	if n := f.bells(t, f.org.ID, f.owner.ID); len(n) != 0 {
 		t.Errorf("the owner keeps %d notices naming an erased person", len(n))
+	}
+}
+
+// TestIntegrationPortalRequest: a person asks for the portal: the owners and
+// admins hear of it in the portal's words, the platform admins do not, and the
+// Team list says what is asked. Each kind tells the admins once a day, however
+// often the person goes from one to the other.
+func TestIntegrationPortalRequest(t *testing.T) {
+	pool, q, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	r, outbox := apptest.NewTestRouterWithNotifications(pool, nil, []string{operator})
+	f := seed(t, q)
+	person := testutil.SeedIdentity(t, q, "new@acme.test")
+	askPortal := func() {
+		t.Helper()
+		rec := testutil.DoRequestWithRawToken(t, r, http.MethodPost, "/api/auth/portal/request", nil, testutil.IdentityJWT(person.ID))
+		testutil.AssertStatus(t, rec, http.StatusNoContent)
+	}
+
+	askPortal()
+	// f.admin's email is the last notice of a portal request.
+	mail := waitEmails(t, outbox, f.admin.Email, 1)
+	if !strings.Contains(mail[0].Subject, "translation portal of Acme") || !strings.Contains(mail[0].Subject, person.Email) {
+		t.Errorf("subject = %q, want the person and the portal", mail[0].Subject)
+	}
+	if n := f.waitBells(t, f.org.ID, f.owner.ID, 1); !strings.Contains(n[0].Subject, "translation portal") {
+		t.Errorf("bell = %q, want the portal named", n[0].Subject)
+	}
+	if got := list(t, r, f.owner, f.org.ID, auth.RoleOwner); len(got) != 1 || got[0].Kind != auth.JoinKindPortal {
+		t.Fatalf("list = %+v, want one portal request", got)
+	}
+	if m := me(t, r, person); m["portal_requested_at"] == nil || m["join_requested_at"] != nil {
+		t.Errorf("/me = %v, want only portal_requested_at", m)
+	}
+
+	// Asking for the team the same day is news.
+	askNotified(t, r, outbox, person)
+	waitEmails(t, outbox, f.admin.Email, 2)
+	if got := list(t, r, f.owner, f.org.ID, auth.RoleOwner); len(got) != 1 || got[0].Kind != auth.JoinKindTeam {
+		t.Fatalf("list = %+v, want the one request, now for the team", got)
+	}
+	if m := me(t, r, person); m["portal_requested_at"] == nil || m["join_requested_at"] == nil {
+		t.Errorf("/me = %v, want both times", m)
+	}
+	if got := len(outbox.For(operator)); got != 1 {
+		t.Errorf("the platform admin got %d emails, want 1: the team request's", got)
+	}
+
+	// Going back and forth is not: the row stays as it is.
+	row := func() string {
+		t.Helper()
+		var s string
+		if err := pool.QueryRow(context.Background(), "SELECT concat_ws(' ', kind, requested_at, other_kind_requested_at) FROM org_join_requests WHERE user_id = $1", person.ID).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := row()
+	askPortal()
+	if after := row(); after != before {
+		t.Errorf("asking for the portal again the same day changed the request from %q to %q", before, after)
+	}
+	ask(t, r, person)
+	if after := row(); after != before {
+		t.Errorf("asking for the team again the same day changed the request from %q to %q", before, after)
+	}
+	if got := len(outbox.For(f.admin.Email)); got != 2 {
+		t.Errorf("the admin got %d emails, want 2", got)
+	}
+
+	// A day later the portal request is news again.
+	if _, err := pool.Exec(context.Background(), `UPDATE org_join_requests SET requested_at = now() - interval '26 hours', other_kind_requested_at = now() - interval '27 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	askPortal()
+	waitEmails(t, outbox, f.admin.Email, 3)
+	if got := list(t, r, f.owner, f.org.ID, auth.RoleOwner); len(got) != 1 || got[0].Kind != auth.JoinKindPortal {
+		t.Errorf("list = %+v, want the portal request", got)
 	}
 }

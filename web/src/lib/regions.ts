@@ -15,6 +15,11 @@ export function regionCode(code: string): string {
   return code.toUpperCase()
 }
 
+/** Sorts region codes in the order every server shows them: US first, then by code. */
+export function compareRegions(a: string, b: string): number {
+  return Number(b === 'us') - Number(a === 'us') || a.localeCompare(b)
+}
+
 /** The region's full name, or `undefined` for a code with no entry. */
 export function regionName(code: string): string | undefined {
   return Object.hasOwn(REGION_NAMES, code) ? REGION_NAMES[code] : undefined

@@ -46,6 +46,9 @@ func Subject(e Event) string {
 	case EventVendorAdminAdded:
 		return fmt.Sprintf("%s has a new admin: %s", e.VendorOrgName, e.MemberName)
 	case EventJoinRequested:
+		if e.JoinPortal {
+			return fmt.Sprintf("%s asks to use your translation portal", e.MemberName)
+		}
 		return fmt.Sprintf("%s asks to join your organization", e.MemberName)
 	case EventAIKeyLimit:
 		if e.KeyModel != "" {

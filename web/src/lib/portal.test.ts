@@ -1,10 +1,11 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, onTestFinished } from 'vitest'
 import { ApiError, type PortalSetup } from '@/api'
 import {
   fileDone,
   requestTotalWords,
   portalErrorText, portalMayEdit, portalStatusChip, preselectSetupId, sameLanguages, setupLanguageCodes, setupLanguageCount,
 } from './portal'
+import { setPortalHost } from './portal-host'
 
 const org = (id: number, is_default = false): PortalSetup => ({ id, name: `Org ${id}`, is_default, kind: 'ai', automated: true, text: true, engines: [], source_language: '', target_languages: [] })
 
@@ -89,6 +90,14 @@ describe('portalMayEdit', () => {
     expect(portalMayEdit('owner')).toBe(true)
     expect(portalMayEdit('linguist')).toBe(false)
     expect(portalMayEdit(undefined)).toBe(false)
+  })
+
+  it('lets a customer alone on the Portal’s own host', () => {
+    setPortalHost(true)
+    onTestFinished(() => setPortalHost(false))
+    expect(portalMayEdit('customer')).toBe(true)
+    expect(portalMayEdit('project_manager')).toBe(false)
+    expect(portalMayEdit('owner')).toBe(false)
   })
 })
 

@@ -3,7 +3,7 @@ title: "Integrations"
 summary: "One list of everything OpenLoc works with: content systems, machine translation and AI providers. Add one, then manage its keys or repos on its own page."
 order: 80
 roles: [owner, admin, project_manager, linguist]
-updated_at: 2026-12-21
+updated_at: 2026-12-23
 sources:
   - web/src/components/ai/TrialAICreditCard.tsx
   - internal/extension/sdklevel.go
@@ -39,9 +39,9 @@ Owners, admins and project managers see **Integrations** in the left menu. Lingu
 
 ## Find an integration
 
-Each row shows the integration's logo, its name, and its type chips: **MT**, **QE**, **APE**, **Assistant** or **Content**. OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock show **MT**, **QE** and **APE**: a language model can translate, score and post-edit. On a second line, under the name, an integration from the Store or from a zip file shows its trust level: **Verified** or **Custom**. An **Assistant** integration is part of OpenLoc and shows **Verified** and **Source reviewed**: we review its source code when we build OpenLoc. A Store integration can also show **Source reviewed** beside **Verified**; an added one shows it while its version is the one the Store lists. An integration your server installs for every organization shows **Pre-installed**, with **Verified** when the Store reviewed it, and **Source reviewed** while your server is connected to the Store and runs the version the Store lists; its page shows its description from its Store listing and its developer. An **Assistant** integration shows **Built in**: it is part of OpenLoc.
+Each row shows the integration's logo, its name, and its type chips: **MT**, **QE**, **APE**, **Assistant** or **Content**. OpenAI, Claude, Microsoft Azure, Google Gemini and Langdock show **MT**, **QE** and **APE**: a language model can translate, score and post-edit. On a second line, under the name, a custom integration shows **Custom**, and one your server installs for every organization shows **Pre-installed**. An added integration shows its status there too.
 
-A row ends with **Added** when your organization has the integration, and an added integration also shows a status. An integration in the Store that you do not have ends with **Add** and has no status.
+A row ends with **Added** when your organization has the integration. An integration in the Store that you do not have ends with **Add** and has no status.
 
 | Status | Meaning |
 |---|---|
@@ -63,7 +63,13 @@ OpenAI, Claude, Microsoft Azure, Google Gemini, Langdock, DeepL and Google Trans
 
 Click a row to open the integration's own page. Keys, repos and everything else an integration holds are managed there, not in the list.
 
-At the top of the page, a **Version** chip shows the version you have, right before the status chip. Below it, an **About** card gives the short description, who made the integration and where it sends data. When the Store lists the integration, the card has an **Open in the Store** link to its public Store page, which holds the full description.
+At the top of the page, after the type chips:
+
+- A Store or zip file integration shows its [trust level](/docs/guides/ai-engines-and-prompts#control-which-integrations-may-be-added), **Verified** or **Custom**. A Store integration can also show **Source reviewed**; an added one shows it while its version is the one the Store lists.
+- An integration your server installs for every organization shows **Pre-installed**, with **Verified** when the Store reviewed it, and **Source reviewed** while your server is connected to the Store and runs the version the Store lists.
+- An **Assistant** integration shows **Verified**, **Source reviewed** and **Built in**: it is part of OpenLoc, and we review its source code when we build OpenLoc.
+
+A **Version** chip shows the version you have, right before the status chip. Below these chips, an **About** card gives the short description, who made the integration and where it sends data. When the Store lists the integration, the card has an **Open in the Store** link to its public Store page, which holds the full description.
 
 ## Add an integration
 
@@ -110,13 +116,17 @@ A server learns of a new version from the Store after its next report, the daily
 
 ## Connect a content system
 
-A content connector pulls files in for translation and sends finished translations back. GitHub, Zendesk, Contentful and Figma have connectors in the Store; the systems we have not built a connector for yet are listed in the Store, not here. What a connector syncs is called a **repo** for GitHub, an **account** for Zendesk and a **source** for other systems. Owners and admins add and edit them; project managers see them read-only and can press **Sync now** or **Sync all files again**.
+A content connector pulls files in for translation and sends finished translations back. GitHub, Zendesk, Contentful, Figma, HubSpot and Salesforce Knowledge have connectors in the Store; the systems we have not built a connector for yet are listed in the Store, not here. What a connector syncs is called a **repo** for GitHub, an **account** for Zendesk and HubSpot, a **space** for Contentful, a **Salesforce org** for Salesforce Knowledge and a **source** for other systems. Owners and admins add and edit them; project managers see them read-only and can press **Sync now** or **Sync all files again**.
 
 1. Open the connector's page from the list, for example **GitHub**, and add the integration if it is not added yet.
 2. Under **Repos**, click **Add repo**.
 3. Fill in the **Access** card: a name, the access token, and the settings the connector asks for. The card lists the hosts the connector sends data to. For GitHub these are the repository (`owner/name`), the branch, the source file patterns, the translated file path and, for GitHub Enterprise Server, the API address.
 4. In the **Projects** card pick the **Template**, the **Source language**, the **Target languages** and the **Sync** schedule: every 15 minutes, hour, 6 hours or day, or **Only when I press Sync now**.
 5. Click **Add repo**. OpenLoc checks the token and the settings before it saves.
+
+For Zendesk and Salesforce Knowledge, **Setup guide** in the **Access** card opens the steps below.
+
+Some connectors also offer **Sign in** under **Connect with**, where the server has it set up. You then paste no token: pick the account type under **Sign in to** when there is more than one, fill in the rest of the form and click the sign-in button. The content system asks you to allow access, then sends you back to the new connection. If you do not finish within 10 minutes, start again.
 
 The saved token is never shown again; the field shows only its last four characters. Leave it empty on edit to keep it.
 
@@ -137,6 +147,29 @@ Zendesk takes in Help Center articles, sections and categories, and dynamic cont
 
 A sync takes in Help Center content written in the source language, articles only once they are published, and dynamic content that has a variant in the source language. Each finished language is saved as Zendesk translations (articles, sections, categories) or as dynamic content variants.
 
+### Connect Salesforce Knowledge
+
+A Salesforce admin does steps 1 to 3 in Salesforce **Setup**. To open a page there, type its name in **Quick Find**.
+
+1. **Turn on Knowledge and its languages.** In **Knowledge Settings**, check that Lightning Knowledge is on, choose **Multiple Languages** and add your source language and every language you translate into, each one active. Salesforce cannot turn Lightning Knowledge off again.
+2. **Pick the user OpenLoc works as.** The user needs API access, **Knowledge User** ticked on their user record, and a permission set with **Allow View Knowledge**, **View Draft Articles**, **Manage Articles**, **Publish Articles** and the **Article Translation** permissions **Edit**, **Publish** and **Submit for Translation**.
+3. **Make an app for OpenLoc.** In **External Client App Manager**, create an app:
+   - Turn on OAuth. The callback URL is required but not used: enter `https://localhost/callback`.
+   - Add the scope **Manage user data via APIs (api)** and tick **Enable Client Credentials Flow**.
+   - After you create it, edit its policies: under **OAuth Policies**, tick **Enable Client Credentials Flow** and set **Run As** to the user from step 2.
+   - On its **Settings** tab, open **OAuth Settings** → **Consumer Key and Secret** and copy both. Salesforce may email you a code first.
+4. **Connect it in OpenLoc.** Add **Salesforce Knowledge** from the list, click **Add Salesforce org** and fill in the **Access** card. If it shows **Connect with**, pick **Consumer secret**:
+   - **Consumer secret** and **Consumer key**: from step 3.
+   - **My Domain address**, such as `https://acme.my.salesforce.com`: under **My Domain** in Salesforce Setup.
+   - **Article object**: keep `Knowledge__kav` unless your org gave Knowledge another name.
+   - **Fields**: empty takes the title, the summary and every custom text field.
+   - **Record types**: empty takes every article. To take only some, enter their developer names, one per line. OpenLoc reads at most 20,000 articles from one Salesforce org: with more, a sync fails until you name the record types to take.
+   - **Translated articles**: **Save as draft** or **Publish**.
+   - **Language codes**: only where Salesforce differs from OpenLoc, one per line, such as `en = en_US`. Other codes go with an underscore (`pt-BR` becomes `pt_BR`).
+5. Fill in the **Projects** card as for any connector.
+
+A sync takes in published articles whose main language is the source language. Each finished language is saved as the article's own translation.
+
 ## Sync and delivery
 
 A sync runs on its schedule or when you click **Sync now**. It reads the files that match the repo's patterns. When some are new or changed, it creates one project from the repo's template, with its languages. A sync that finds nothing new creates no project. While the storage of the plan is full, a sync fails and creates no project; a file that alone does not fit is listed under **Show skipped files** and the next sync tries it again (see **Usage** in [Organization settings](/docs/reference/settings#organization-settings)). A new version of a file whose content is the same as the last one taken in, such as a design edit that leaves its text alone, is not taken in and does not count as changed. Files in a format the connector cannot translate, and files with no text to translate, are skipped and listed in the history. When the content system's rate limit stops a sync partway, the project gets the files already read, and the next sync takes in the rest.
@@ -151,7 +184,7 @@ The connector's page lists its repos with their status, last sync and schedule. 
 - **Items**: the files the repo took in, each with the version last synced.
 - **History**: every sync and delivery, newest first, with its status, a link to the project or to where the translations went (the pull request on GitHub), any error, and **Show skipped files**.
 
-A repo's status reads **Active**, **Last sync failed** or **Integration removed**; for the last one, add the integration again. The remove button (owners and admins) stops syncs and deliveries and keeps the history.
+A repo's status reads **Active**, **Last sync failed**, **Sign-in lost** or **Integration removed**. **Sign-in lost** means the content system no longer accepts the sign-in: syncs and deliveries stop until an owner or admin opens it and clicks **Sign in again**, which keeps its settings and history and retries the deliveries that failed. For **Integration removed**, add the integration again. The remove button (owners and admins) stops syncs and deliveries, deletes the saved token or sign-in, and keeps the history.
 
 ## Check that an AI provider is connected
 

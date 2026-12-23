@@ -54,7 +54,7 @@ describe('withReturnTo', () => {
 })
 
 describe('withReturnTo on the pages before an org is open', () => {
-  it.each(['/select-org', '/create-org'])('hands on the page %s was going to open', (path) => {
+  it.each(['/select-org', '/create-org', '/portal/sign-in'])('hands on the page %s was going to open', (path) => {
     window.history.replaceState(null, '', `${path}?next=%2Fmemories%3Fq%3D1`)
     expect(withReturnTo('/signin?signedout=1')).toBe('/signin?signedout=1&next=%2Fmemories%3Fq%3D1')
     window.history.replaceState(null, '', `${path}?next=%2F%2Fevil.example`)

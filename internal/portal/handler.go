@@ -216,8 +216,7 @@ func (h *Handler) takeFiles(w http.ResponseWriter, userID int64, files int) bool
 }
 
 // decodeCreate reads a send's form. Parts past multipartMemory wait in
-// temporary files, which cleanup removes: the server cleans up only the
-// request it handed out, and the middleware passes on a copy.
+// temporary files, which cleanup removes.
 func decodeCreate(w http.ResponseWriter, r *http.Request) (CreateInput, func(), bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSendBytes+multipartOverhead)
 	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -229,11 +228,7 @@ func decodeCreate(w http.ResponseWriter, r *http.Request) (CreateInput, func(), 
 		httputil.BadRequest(w, "files too large or invalid multipart form")
 		return CreateInput{}, nil, false
 	}
-	cleanup := func() {
-		if err := r.MultipartForm.RemoveAll(); err != nil {
-			logging.Error(r.Context(), err, "removing temporary upload files failed", "portal-upload-cleanup-failed")
-		}
-	}
+	cleanup := func() { httputil.RemoveForm(r) }
 	in := CreateInput{Source: r.FormValue("source"), Draft: r.FormValue("draft") == "true"}
 	for _, t := range r.MultipartForm.Value["targets"] {
 		for _, part := range strings.Split(t, ",") {

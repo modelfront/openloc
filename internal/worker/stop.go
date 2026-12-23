@@ -52,12 +52,14 @@ func (h *Handler) verifyPayloadJob(ctx context.Context, p PipelinePayload) error
 // asynq: the write is the archive check, so the run never starts unchecked.
 func (h *Handler) startRun(ctx context.Context, p PipelinePayload, step, phase string) (bool, error) {
 	if p.JobID == 0 || h.queries == nil {
+		longRunsStarted.Inc()
 		return true, nil
 	}
 	dbCtx, cancel := freshDBContext()
 	defer cancel()
 	n, err := h.queries.StartJobRun(dbCtx, db.StartJobRunParams{ID: p.JobID, CurrentStep: step})
 	if err == nil && n > 0 {
+		longRunsStarted.Inc()
 		return true, nil
 	}
 	fileID := p.FileID

@@ -43,17 +43,19 @@ var errDownloadBusy = &downloadError{http.StatusServiceUnavailable,
 
 // downloadSlots holds one slot per archive being built or sent. Each spools
 // up to maxDownloadBytes to the pod's temporary disk (6 GiB in the kube
-// template), so three at once use at most half of it and leave the rest for
-// upload spools, the MadCap Flare package spools (two zips of up to 500 MB,
-// attachbatch.OpenPackageZip) and logs. One tenant holds at most two, so another tenant's
-// download always has a slot to wait for. A request waits 5 s for a slot
-// before errDownloadBusy.
+// template), so three at once use at most half of it. The rest is for the
+// uploads of TM imports (1.5 GiB, translationmemory's importSpoolBytes), the
+// MadCap Flare packages (two zips of up to 500 MB for each of uploads,
+// downloads and import runs) and logs. One tenant holds at most two, so another
+// tenant's download always has a slot to wait for. A request waits 5 s for a
+// slot before errDownloadBusy.
 var downloadSlots = limiter.New(3, 2, 5*time.Second, errDownloadBusy)
 
 // minSendRate is the slowest client a finished archive is sent to: 256 KiB/s
 // (about 2 Mbit/s). The send gets sendGrace plus the archive's size at that
 // rate, so a 1 GiB archive has about 69 minutes; a reader that stalls or
-// drips slower loses the connection and frees its slot.
+// drips slower loses the connection and frees its slot. Only for a client that
+// does not accept compressed answers: httputil.Compress passes no write deadline.
 const (
 	minSendRate = 256 << 10
 	sendGrace   = time.Minute

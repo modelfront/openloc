@@ -1,6 +1,6 @@
 import type { AssigneeLimits } from './assign-limits';
 import type { LanguagePair } from './userpairs'
-import { request, setToken, BASE } from './request';
+import { ApiError, request, setToken, BASE } from './request';
 import type { PasswordSignInResult, SignInRequirement } from './two-step';
 import { tickOf, type Paper } from './storeTerms';
 import type { JoinRequest } from '../types/joinrequest';
@@ -60,8 +60,15 @@ export interface AuthConfig {
   /** The region code of this hosted instance ("eu"); empty on any other server. */
   hosting_region?: string;
   /** The other hosted instances, to switch to. */
-  hosting_instances?: { region: string; url: string }[];
+  hosting_instances?: HostingInstance[];
+  /** This address is the Portal's own host: only the Portal is shown here. */
+  portal_host?: boolean;
+  /** The origin of the Portal's own host, on both hosts; absent on a server with one. */
+  portal_url?: string;
 }
+
+/** A server we host in another region. */
+export interface HostingInstance { region: string; url: string }
 
 export type SetupProvider = 'google' | 'microsoft';
 
@@ -169,7 +176,7 @@ export const setUpWithProvider = (body: { org_name: string; provider: SetupProvi
 
 export const getAuthConfig = () =>
   fetch(`${BASE}/auth/config`).then(async res => {
-    if (!res.ok) throw new Error('Failed to load auth config');
+    if (!res.ok) throw new ApiError(res.status, 'Failed to load auth config');
     return res.json() as Promise<AuthConfig>;
   });
 
@@ -214,6 +221,14 @@ export const joinInvite = (token: string) =>
   request<SelectOrgResponse>(`/auth/invites/${encodeURIComponent(token)}/join`, { method: 'POST' })
     .then(r => { setToken(r.token); return r; });
 
+// Join the translation portal of the org of the person's email domain and
+// enter it, or enter the org they already have. needs_org_selection: they
+// have several to pick from. 409 portal_off, org_inactive, free_email_domain
+// or no_org: there is no way in. Calling it again only enters.
+export const joinPortal = () =>
+  request<SelectOrgResponse | { needs_org_selection: true }>('/auth/portal/join', { method: 'POST' })
+    .then(r => { if ('token' in r) setToken(r.token); return r; });
+
 // Enter the test organization of an org, made on first use.
 export const selectTestOrg = (tenantId: number) =>
   request<SelectOrgResponse>(`/auth/orgs/${tenantId}/test/select`, { method: 'POST' })
@@ -231,6 +246,8 @@ export interface UserProfile {
   signup_blocked?: 'domain_taken' | 'domain_pending' | 'domain_trial_waiting' | 'domain_inactive';
   // With signup_blocked: when the person asked to join that org, if they did.
   join_requested_at?: string;
+  // The same for a request to use that org's translation portal.
+  portal_requested_at?: string;
   // True for platform operators (PLATFORM_ADMIN_EMAILS) — unlocks the
   // pending-signup approvals surface.
   is_platform_admin?: boolean;
@@ -684,10 +701,19 @@ export const createInvite = (email: string, role: string, vendorOrgName?: string
 export const deleteInvite = (id: number) =>
   request<void>(`/invites/${id}`, { method: 'DELETE' });
 
+// The hosted server in another region where the person's email domain has its
+// org; null when it is here or nowhere.
+export const getOtherRegion = () =>
+  request<{ data: { instance: HostingInstance | null } }>('/auth/other-region').then(r => r.data.instance);
+
 // A person with no org asks the owners and admins of their email domain's
 // org to invite them.
 export const requestToJoin = () =>
   request<void>('/auth/join-request', { method: 'POST' });
+
+// A person whose org's portal is off asks its owners and admins for access.
+export const requestPortalAccess = () =>
+  request<void>('/auth/portal/request', { method: 'POST' });
 
 export interface JoinRequestsPage {
   data: JoinRequest[];
