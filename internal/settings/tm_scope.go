@@ -62,15 +62,15 @@ func ResolveTMScope(ctx context.Context, q db.Querier, tenantID int64, own db.Se
 	return scope, nil
 }
 
-// Effective returns the own row with its match scoring replaced by the
-// scope's — the values a response should show for threshold, penalties and
-// lookup order.
+// Effective overlays the TM scope's matching and manual save settings on
+// the project's or template's own row.
 func (s TMScope) Effective(own db.SettingsProfile) db.SettingsProfile {
 	own.FuzzyThreshold = s.Profile.FuzzyThreshold
 	own.SublanguagePenaltyPct = s.Profile.SublanguagePenaltyPct
 	own.NearExactPenaltyPct = s.Profile.NearExactPenaltyPct
 	own.ReversePenaltyPct = s.Profile.ReversePenaltyPct
 	own.TmLookupOrder = s.Profile.TmLookupOrder
+	own.TmSaveAutoApproved = s.Profile.TmSaveAutoApproved
 	return own
 }
 
@@ -92,11 +92,10 @@ func ParseTMProfileIDPatch(raw json.RawMessage) (*int64, bool, error) {
 	return &n, true, nil
 }
 
-// GuardTMScoringEdit rejects a request that edits threshold, penalties or lookup
-// order on a row that follows (or is about to follow) a TM profile. Those
-// values belong to the profile; handlers map the error to 409.
-func GuardTMScoringEdit(linked bool, threshold *float32, sublanguage, nearExact, reverse *int32, lookupOrder *string) error {
-	if linked && (threshold != nil || sublanguage != nil || nearExact != nil || reverse != nil || lookupOrder != nil) {
+// GuardTMScoringEdit rejects changes to profile-owned settings on a row
+// that follows or is about to follow a TM profile. Handlers return 409.
+func GuardTMScoringEdit(linked bool, threshold *float32, sublanguage, nearExact, reverse *int32, lookupOrder *string, saveAutoApproved *bool) error {
+	if linked && (threshold != nil || sublanguage != nil || nearExact != nil || reverse != nil || lookupOrder != nil || saveAutoApproved != nil) {
 		return ErrTMProfileLinked
 	}
 	return nil

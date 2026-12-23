@@ -229,7 +229,7 @@ func PlanUpdate(ctx context.Context, q db.Querier, tenantID, id int64, in Update
 		return UpdatePlan{}, err
 	}
 	linking := in.LinkTMProfile != nil
-	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, in.FuzzyThreshold, in.SublanguagePenaltyPct, in.NearExactPenaltyPct, in.ReversePenaltyPct, in.TMLookupOrder); err != nil {
+	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, in.FuzzyThreshold, in.SublanguagePenaltyPct, in.NearExactPenaltyPct, in.ReversePenaltyPct, in.TMLookupOrder, in.TMSaveAutoApproved); err != nil {
 		return UpdatePlan{}, err
 	}
 	if linking {

@@ -96,15 +96,15 @@ export function WorkflowStepChips({ steps, className, trailing, pretranslation, 
   // or the one language's.
   const runs = steps.map(s => forLanguage == null || stepRunsFor(s, forLanguage))
   const rows = runs.filter(Boolean).length + (pretranslation ? 1 : 0)
+  if (rows === 0) return null
   const numberOf = (i: number) => runs.slice(0, i + 1).filter(Boolean).length
   return (
     <div
-      className={cn('relative', rows > 0 && 'ml-3.5 pl-[26px]', className)}
+      className={cn('relative ml-3.5 pl-[26px]', className)}
       data-testid={testId}
       role={selection ? 'radiogroup' : undefined}
       aria-label={selection?.['aria-label']}
     >
-      {rows === 0 && <span className="text-xs text-muted-foreground">No steps yet.</span>}
       {rows > 1 && (
         <span aria-hidden className="absolute bottom-4 left-[9px] top-4 w-px bg-gray-300 dark:bg-gray-700" />
       )}

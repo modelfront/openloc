@@ -92,6 +92,7 @@ func DetachTMProfile(ctx context.Context, q db.Querier, ownSettingsProfileID int
 		NearExactPenaltyPct:   &scope.NearExactPenaltyPct,
 		ReversePenaltyPct:     &scope.ReversePenaltyPct,
 		TmLookupOrder:         &scope.TmLookupOrder,
+		TmSaveAutoApproved:    &scope.TmSaveAutoApproved,
 	}); err != nil {
 		return db.SettingsProfile{}, fmt.Errorf("copy match scoring: %w", err)
 	}

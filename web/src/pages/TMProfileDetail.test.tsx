@@ -20,7 +20,7 @@ vi.mock('../components/settings/useInlineCreateResources', () => ({
 const profile = {
   id: 7, name: 'Acme', description: '', usage_count: 1,
   fuzzy_threshold: 0.75, sublanguage_penalty_pct: 1, near_exact_penalty_pct: 1, reverse_penalty_pct: 5,
-  tm_lookup_order: 'priority', tm_assignments: [],
+  tm_lookup_order: 'priority', tm_save_auto_approved: false, tm_assignments: [],
 }
 
 function renderPage() {
@@ -40,6 +40,18 @@ beforeEach(() => {
 })
 
 describe('TMProfileDetail scoring fields', () => {
+  it('saves the AI confirmation choice to the TM profile', async () => {
+    const enabled = { ...profile, tm_save_auto_approved: true } as unknown as Awaited<ReturnType<typeof getTMProfile>>
+    vi.mocked(updateTMProfile).mockResolvedValue(enabled)
+    renderPage()
+    const checkbox = await screen.findByRole('checkbox', { name: /save segments confirmed by ai only to tm/i })
+    expect(checkbox).not.toBeChecked()
+    vi.mocked(getTMProfile).mockResolvedValue(enabled)
+    fireEvent.click(checkbox)
+    expect(updateTMProfile).toHaveBeenCalledWith(7, { tm_save_auto_approved: true })
+    await waitFor(() => expect(checkbox).toBeChecked())
+  })
+
   it('a refused save puts the stored value back, and the same value can be saved again', async () => {
     vi.mocked(updateTMProfile)
       .mockRejectedValueOnce(new Error('server unavailable'))

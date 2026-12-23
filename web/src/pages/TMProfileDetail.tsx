@@ -11,6 +11,8 @@ import { PageContainer } from '@/components/layout/PageContainer'
 import { EmptyState } from '@/components/layout/EmptyState'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { Breadcrumbs } from '@/components/layout/Breadcrumbs'
+import { CheckboxField } from '@/components/ui/checkbox-field'
+import { HelpTip } from '@/components/ui/help-tip'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { TMScoringFields, describeScoringSave, SCORING_SAVED_TOAST_ID } from '../components/settings/TMScoringFields'
 import { TMLookupOrderField } from '../components/settings/TMLookupOrderField'
@@ -109,6 +111,16 @@ export default function TMProfileDetail() {
             }}
             isCreate={false}
             onCommit={u => patch(u, describeScoringSave(u) ?? 'Saved', SCORING_SAVED_TOAST_ID)}
+          />
+          <CheckboxField
+            size="plain"
+            checked={profile.tm_save_auto_approved}
+            onChange={checked => patch({ tm_save_auto_approved: checked }, 'TM profile saved')}
+            data-testid="tm-profile-save-auto-approved"
+            label={<>
+              Save segments confirmed by AI only to TM
+              <HelpTip text={<>When enabled, <em>Save to TM</em> also saves segments confirmed only by an AI step or by the AI assistant.</>} />
+            </>}
           />
           <TMAssignmentSection
             variant="embedded"

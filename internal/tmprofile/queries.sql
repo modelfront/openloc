@@ -11,7 +11,7 @@
 -- ListTMCollections: users.name, then email, then blank).
 SELECT tp.id, tp.tenant_id, tp.settings_profile_id, tp.name, tp.description,
        tp.created_by, tp.created_at, tp.updated_at,
-       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order,
+       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order, sp.tm_save_auto_approved,
        (SELECT count(*) FROM settings_tm_assignments sta WHERE sta.settings_profile_id = tp.settings_profile_id)::int AS tm_count,
        (SELECT count(*) FROM settings_profiles l WHERE l.tm_profile_id = tp.id
           AND settings_profile_live(l.id))::int AS usage_count,
@@ -74,7 +74,7 @@ WHERE sp.tm_profile_id = $1 AND sp.tenant_id = $2;
 -- Detail-page shape: the same columns as ListTMProfiles for one profile.
 SELECT tp.id, tp.tenant_id, tp.settings_profile_id, tp.name, tp.description,
        tp.created_by, tp.created_at, tp.updated_at,
-       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order,
+       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order, sp.tm_save_auto_approved,
        (SELECT count(*) FROM settings_tm_assignments sta WHERE sta.settings_profile_id = tp.settings_profile_id)::int AS tm_count,
        (SELECT count(*) FROM settings_profiles l WHERE l.tm_profile_id = tp.id
           AND settings_profile_live(l.id))::int AS usage_count,

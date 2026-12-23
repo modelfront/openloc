@@ -86,6 +86,17 @@ test.describe("TM profiles", () => {
       await expect(page).toHaveURL(new RegExp(`/memories/profiles/${profileId}$`), { timeout: 5000 });
       await expect(page.getByRole("navigation", { name: /breadcrumb/i })).toContainText(name);
 
+      const aiSave = page.getByTestId("tm-profile-save-auto-approved");
+      await expect(aiSave).not.toBeChecked();
+      const [savedAI] = await Promise.all([
+        page.waitForResponse(r => r.url().includes(`/api/tm-profiles/${profileId}`) && r.request().method() === "PATCH"),
+        aiSave.click(),
+      ]);
+      expect(savedAI.ok()).toBe(true);
+      await expect(aiSave).toBeChecked();
+      await page.reload();
+      await expect(aiSave).toBeChecked();
+
       // Threshold saves on blur, at once.
       const threshold = page.getByLabel("Fuzzy match threshold");
       await expect(threshold).toHaveValue("75");
@@ -259,6 +270,8 @@ test.describe("TM profiles", () => {
     cleanups.push(() => deleteTMProfileViaAPI(page, profileId));
     await page.goto("/projects/new");
     await startFromScratch(page);
+    await expect(page.getByText("No steps yet.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Save segments confirmed by AI only to TM")).toHaveCount(0);
     await page.getByPlaceholder(/project name/i).fill(`E2E wizard project ${stamp}`);
     await selectLanguage(page, sourceLanguageTrigger(page), "en");
     await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["es"]);

@@ -50,7 +50,6 @@ export type ScalarUpdate = {
   mt_on_upload?: boolean
   tm_on_upload?: boolean
   auto_complete?: boolean
-  tm_save_auto_approved?: boolean
   // Per format; null goes back to the format's Default, a format left out
   // keeps its pick.
   filter_profile_ids?: Partial<Record<FilterFormat, number | null>>
@@ -551,6 +550,7 @@ export function SettingsEditor({
         near_exact_penalty_pct: d.nearExactPenaltyPct,
         reverse_penalty_pct: d.reversePenaltyPct,
         tm_lookup_order: d.tmLookupOrder,
+        tm_save_auto_approved: d.tmSaveAutoApproved,
         tms: d.tmAssignments.map(i => ({ tm_id: i.tmId, mode: i.mode, priority: i.priority, penalty_pct: i.penaltyPct ?? 0 })),
       })
       queryClient.invalidateQueries({ queryKey: queryKeys.tmProfiles.all })
@@ -706,17 +706,6 @@ export function SettingsEditor({
           />
         )}
         {!tmLinked && tmChosen && tmSettingsBlock}
-        <CheckboxField
-          size="compact"
-          className="ml-2.5 whitespace-normal"
-          checked={displaySwitches.tmSaveAutoApproved}
-          onChange={checked => handleScalarChange({ tm_save_auto_approved: checked })}
-          disabled={locked}
-          data-testid="settings-tm-save-auto-approved"
-          label={<span>Save segments confirmed by AI only to TM
-            <HelpTip text={<>When enabled, <em>Save to TM</em> also saves segments confirmed only by an AI step or by the AI assistant.</>} />
-          </span>}
-        />
       </ResourceCard>
 
       <ResourceCard

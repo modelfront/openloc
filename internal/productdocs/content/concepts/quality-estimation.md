@@ -124,7 +124,7 @@ Text an AI step approved, and text it rewrote, stay out of the memory, however c
 
 The moment a linguist edits or confirms an auto-approved segment, its status becomes Approved and it is written to the memory like any other human work: first as a **Pending** entry that only its own project is offered, then as a confirmed entry for every project when the job is completed. See [What is written back, and when](/docs/concepts/tm-matching#what-is-written-back-and-when). An AI step that completes itself writes nothing to the memory, for the same reason.
 
-The one exception is the manual [Save to TM](/docs/guides/translation-memory#save-to-tm-without-completing) action, available to owners, admins and project managers on a task or a file. It skips AI-approved segments unless the project setting **Save segments confirmed by AI only to TM** is on (off by default). With it on, those segments are saved as confirmed entries.
+The one exception is the manual [Save to TM](/docs/guides/translation-memory#save-to-tm-without-completing) action, available to owners, admins and project managers on a task or a file. It skips AI-approved segments unless **Save segments confirmed by AI only to TM** is on in the linked TM profile. It starts off. With it on, those segments are saved as confirmed entries.
 
 ## What the numbers mean in the analysis
 

@@ -25,6 +25,7 @@ export interface TMProfile {
   near_exact_penalty_pct: number;
   reverse_penalty_pct: number;
   tm_lookup_order: string;
+  tm_save_auto_approved: boolean;
   /** TMs bundled in the profile. */
   tm_count: number;
   /** Projects + templates that follow the profile. */
@@ -43,6 +44,7 @@ export interface TMProfileScoring {
   near_exact_penalty_pct?: number;
   reverse_penalty_pct?: number;
   tm_lookup_order?: TMLookupOrder;
+  tm_save_auto_approved?: boolean;
 }
 
 export interface TMProfileTMInput {

@@ -713,14 +713,9 @@ describe('SettingsEditor', () => {
     expect(onUpdateScalars).toHaveBeenCalledWith({ mt_on_upload: true })
   })
 
-  it('Save to TM switch saves tm_save_auto_approved on its own', async () => {
-    const user = userEvent.setup()
-    const { onUpdateScalars } = renderEditor()
-
-    const box = screen.getByRole('checkbox', { name: /save segments confirmed by ai only to tm/i })
-    expect(box).not.toBeChecked()
-    await user.click(box)
-    expect(onUpdateScalars).toHaveBeenCalledWith({ tm_save_auto_approved: true })
+  it('leaves the AI save option to the TM profile', () => {
+    renderEditor({ values: configured })
+    expect(screen.queryByRole('checkbox', { name: /save segments confirmed by ai only to tm/i })).toBeNull()
   })
 
   it('TM-on-upload checkbox toggles independently of MT-on-upload', async () => {

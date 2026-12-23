@@ -155,7 +155,7 @@ func (h *Handler) UpdateSettings(ctx context.Context, tenantID, id int64, p Sett
 	}
 	linking := p.TMProfileID != nil
 	// Match scoring belongs to the profile while linked.
-	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, p.FuzzyThreshold, p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct, p.TMLookupOrder); err != nil {
+	if err := settings.GuardTMScoringEdit(profile.TmProfileID != nil || linking, p.FuzzyThreshold, p.SublanguagePenaltyPct, p.NearExactPenaltyPct, p.ReversePenaltyPct, p.TMLookupOrder, p.TMSaveAutoApproved); err != nil {
 		return ProjectSettings{}, err
 	}
 

@@ -12,8 +12,13 @@ function renderChips(steps: ChipStep[], forLanguage?: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(['ai-routers'], [])
   qc.setQueryData(['members'], [])
-  render(<MemoryRouter><QueryClientProvider client={qc}><WorkflowStepChips steps={steps} forLanguage={forLanguage} /></QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter><QueryClientProvider client={qc}><WorkflowStepChips steps={steps} forLanguage={forLanguage} /></QueryClientProvider></MemoryRouter>)
 }
+
+it('renders nothing before a workflow is chosen', () => {
+  const { container } = renderChips([])
+  expect(container).toBeEmptyDOMElement()
+})
 
 describe('WorkflowStepChips — deleted router warning', () => {
   it('does not flag a Pre-translation step, which has no router', () => {

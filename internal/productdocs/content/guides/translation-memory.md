@@ -186,10 +186,10 @@ Owners, admins and project managers can write to the TMs at any time, in any wor
 The dialog saves to every TM with **Write**, as **Confirmed** entries that replace the project's pending entries for the same sources. It saves:
 
 - Segments a person approved, including ones confirmed in an imported bilingual file or approved by a step's scope. Always.
-- Segments an AI step or the assistant approved, only when **Save segments confirmed by AI only to TM** is ticked in the project's **Translation memory** card. It is off by default.
+- Segments an AI step or the assistant approved, only when **Save segments confirmed by AI only to TM** is checked on the linked **TM profile**. It starts off. Changing it affects every project that follows the profile.
 - Segments nobody confirmed, only when you tick **Also save unconfirmed segments**. A warning reminds you that every project using these TMs gets them as matches.
 
-Before you run it, the dialog says whether the project lets AI-approved segments in. A summary then shows the target languages you picked, how many segments were saved, how many the TMs already held unchanged, and how many were skipped, with the reason: not confirmed, approved by an AI step or the assistant, empty, or no TM with Write for the language pair, naming those languages with a link to the project settings. Completing a job works as described above and never saves AI-approved segments. The entry's edit history shows **Saved to TM** as the reason.
+The dialog shows whether AI-approved segments will be included and links to the TM profile if the project follows one. A summary then shows the target languages you picked, how many segments were saved, how many the TMs already held unchanged, and how many were skipped, with the reason: not confirmed, approved by an AI step or the assistant, empty, or no TM with Write for the language pair, naming those languages with a link to the project settings. Completing a job works as described above and never saves AI-approved segments. The entry's edit history shows **Saved to TM** as the reason.
 
 ## Use TM matches while translating
 

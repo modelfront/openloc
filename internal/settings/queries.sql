@@ -42,8 +42,8 @@ DELETE FROM settings_profiles WHERE id = $1;
 -- name: GetTMScopeSettingsProfile :one
 -- The settings_profiles row whose TM rows + match scoring apply to this one:
 -- the linked TM profile's own row when tm_profile_id is set, else the row
--- itself. Read fuzzy_threshold and the penalty columns from the result; the
--- other columns belong to the caller's own row and must not be read from here.
+-- itself. Use its match scoring, lookup order and tm_save_auto_approved.
+-- Upload settings still belong to the caller.
 SELECT * FROM settings_profiles WHERE id = tm_scope_profile_id($1);
 
 -- name: SetSettingsProfileTMProfile :one

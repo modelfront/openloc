@@ -41,7 +41,7 @@ type TMSaveSummary struct {
 // project's write TMs as confirmed entries, without touching the workflow.
 // Approved segments a person confirmed, here or in an imported bilingual file,
 // are always written. Machine approvals (an AI step, the assistant) only when
-// the project's tm_save_auto_approved setting is on, and unconfirmed
+// the effective TM profile's tm_save_auto_approved setting is on, and unconfirmed
 // translations only with opts.IncludeUnconfirmed. Job completion keeps its own,
 // stricter rule (SaveApprovedToTM).
 //
@@ -58,7 +58,7 @@ func (s *Service) SaveFileToTM(ctx context.Context, tenantID, fileID int64, targ
 	if err != nil {
 		return sum, fmt.Errorf("get project: %w", err)
 	}
-	profile, err := s.queries.GetSettingsProfile(ctx, project.SettingsProfileID)
+	profile, err := s.queries.GetTMScopeSettingsProfile(ctx, project.SettingsProfileID)
 	if err != nil {
 		return sum, fmt.Errorf("get settings profile: %w", err)
 	}

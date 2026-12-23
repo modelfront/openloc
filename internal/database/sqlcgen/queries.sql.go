@@ -15761,7 +15761,7 @@ func (q *Queries) GetTMProfile(ctx context.Context, arg GetTMProfileParams) (TmP
 const getTMProfileWithStats = `-- name: GetTMProfileWithStats :one
 SELECT tp.id, tp.tenant_id, tp.settings_profile_id, tp.name, tp.description,
        tp.created_by, tp.created_at, tp.updated_at,
-       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order,
+       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order, sp.tm_save_auto_approved,
        (SELECT count(*) FROM settings_tm_assignments sta WHERE sta.settings_profile_id = tp.settings_profile_id)::int AS tm_count,
        (SELECT count(*) FROM settings_profiles l WHERE l.tm_profile_id = tp.id
           AND settings_profile_live(l.id))::int AS usage_count,
@@ -15791,6 +15791,7 @@ type GetTMProfileWithStatsRow struct {
 	NearExactPenaltyPct   int32              `json:"near_exact_penalty_pct"`
 	ReversePenaltyPct     int32              `json:"reverse_penalty_pct"`
 	TmLookupOrder         string             `json:"tm_lookup_order"`
+	TmSaveAutoApproved    bool               `json:"tm_save_auto_approved"`
 	TmCount               int32              `json:"tm_count"`
 	UsageCount            int32              `json:"usage_count"`
 	CreatedByName         string             `json:"created_by_name"`
@@ -15814,6 +15815,7 @@ func (q *Queries) GetTMProfileWithStats(ctx context.Context, arg GetTMProfileWit
 		&i.NearExactPenaltyPct,
 		&i.ReversePenaltyPct,
 		&i.TmLookupOrder,
+		&i.TmSaveAutoApproved,
 		&i.TmCount,
 		&i.UsageCount,
 		&i.CreatedByName,
@@ -15827,8 +15829,8 @@ SELECT id, tenant_id, fuzzy_threshold, mt_on_upload, qa_profile_id, created_at, 
 
 // The settings_profiles row whose TM rows + match scoring apply to this one:
 // the linked TM profile's own row when tm_profile_id is set, else the row
-// itself. Read fuzzy_threshold and the penalty columns from the result; the
-// other columns belong to the caller's own row and must not be read from here.
+// itself. Use its match scoring, lookup order and tm_save_auto_approved.
+// Upload settings still belong to the caller.
 func (q *Queries) GetTMScopeSettingsProfile(ctx context.Context, spID int64) (SettingsProfile, error) {
 	row := q.db.QueryRow(ctx, getTMScopeSettingsProfile, spID)
 	var i SettingsProfile
@@ -32165,7 +32167,7 @@ const listTMProfiles = `-- name: ListTMProfiles :many
 
 SELECT tp.id, tp.tenant_id, tp.settings_profile_id, tp.name, tp.description,
        tp.created_by, tp.created_at, tp.updated_at,
-       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order,
+       sp.fuzzy_threshold, sp.sublanguage_penalty_pct, sp.near_exact_penalty_pct, sp.reverse_penalty_pct, sp.tm_lookup_order, sp.tm_save_auto_approved,
        (SELECT count(*) FROM settings_tm_assignments sta WHERE sta.settings_profile_id = tp.settings_profile_id)::int AS tm_count,
        (SELECT count(*) FROM settings_profiles l WHERE l.tm_profile_id = tp.id
           AND settings_profile_live(l.id))::int AS usage_count,
@@ -32191,6 +32193,7 @@ type ListTMProfilesRow struct {
 	NearExactPenaltyPct   int32              `json:"near_exact_penalty_pct"`
 	ReversePenaltyPct     int32              `json:"reverse_penalty_pct"`
 	TmLookupOrder         string             `json:"tm_lookup_order"`
+	TmSaveAutoApproved    bool               `json:"tm_save_auto_approved"`
 	TmCount               int32              `json:"tm_count"`
 	UsageCount            int32              `json:"usage_count"`
 	CreatedByName         string             `json:"created_by_name"`
@@ -32228,6 +32231,7 @@ func (q *Queries) ListTMProfiles(ctx context.Context, tenantID int64) ([]ListTMP
 			&i.NearExactPenaltyPct,
 			&i.ReversePenaltyPct,
 			&i.TmLookupOrder,
+			&i.TmSaveAutoApproved,
 			&i.TmCount,
 			&i.UsageCount,
 			&i.CreatedByName,

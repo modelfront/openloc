@@ -24,7 +24,7 @@ const maxNameLen = 200
 // defaultFuzzyThreshold matches the settings_profiles column default.
 const defaultFuzzyThreshold float32 = 0.75
 
-// Scoring is the profile-owned match scoring. Nil fields keep the stored (or
+// Scoring holds the profile's matching and manual save settings. Nil fields keep the stored (or
 // default) value.
 type Scoring struct {
 	FuzzyThreshold        *float32 `json:"fuzzy_threshold"`
@@ -32,6 +32,7 @@ type Scoring struct {
 	NearExactPenaltyPct   *int32   `json:"near_exact_penalty_pct"`
 	ReversePenaltyPct     *int32   `json:"reverse_penalty_pct"`
 	TMLookupOrder         *string  `json:"tm_lookup_order"`
+	TMSaveAutoApproved    *bool    `json:"tm_save_auto_approved"`
 }
 
 // validateName trims and bounds a profile name, returning a client error on
@@ -75,6 +76,7 @@ func applyScoring(ctx context.Context, q db.Querier, sp db.SettingsProfile, s Sc
 		NearExactPenaltyPct:   settings.ClampPctPtr(s.NearExactPenaltyPct),
 		ReversePenaltyPct:     settings.ClampPctPtr(s.ReversePenaltyPct),
 		TmLookupOrder:         s.TMLookupOrder,
+		TmSaveAutoApproved:    s.TMSaveAutoApproved,
 	})
 	if err != nil {
 		return db.SettingsProfile{}, fmt.Errorf("update scoring: %w", err)
@@ -98,13 +100,8 @@ func createOwnedSettingsRow(ctx context.Context, q db.Querier, tenantID int64, s
 	if err != nil {
 		return db.SettingsProfile{}, fmt.Errorf("create settings profile: %w", err)
 	}
-	if s.SublanguagePenaltyPct != nil || s.NearExactPenaltyPct != nil || s.ReversePenaltyPct != nil || s.TMLookupOrder != nil {
-		return applyScoring(ctx, q, sp, Scoring{
-			SublanguagePenaltyPct: s.SublanguagePenaltyPct,
-			NearExactPenaltyPct:   s.NearExactPenaltyPct,
-			ReversePenaltyPct:     s.ReversePenaltyPct,
-			TMLookupOrder:         s.TMLookupOrder,
-		})
+	if s.SublanguagePenaltyPct != nil || s.NearExactPenaltyPct != nil || s.ReversePenaltyPct != nil || s.TMLookupOrder != nil || s.TMSaveAutoApproved != nil {
+		return applyScoring(ctx, q, sp, s)
 	}
 	return sp, nil
 }
@@ -151,6 +148,7 @@ func CreateFromSettingsProfile(ctx context.Context, q db.Querier, tenantID int64
 		NearExactPenaltyPct:   &scope.NearExactPenaltyPct,
 		ReversePenaltyPct:     &scope.ReversePenaltyPct,
 		TMLookupOrder:         &scope.TmLookupOrder,
+		TMSaveAutoApproved:    &scope.TmSaveAutoApproved,
 	}, nil)
 	if err != nil {
 		return db.TmProfile{}, err

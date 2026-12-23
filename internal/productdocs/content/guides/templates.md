@@ -45,7 +45,7 @@ A template page has two tabs, **Settings** and **Workflow**. The **Project setti
 | --- | --- |
 | **Project name**, **Source language**, **Target languages** and the labels | What a project made from the template starts with. The project name starts as the template's name; leave any other field empty and the new project's field starts empty too. With no languages set, the New project page suggests them from the template's memories |
 | **Project settings** | **Complete the project when every task is done** |
-| **Translation memory** | **Apply translation memory on start or upload**, **Save segments confirmed by AI only to TM**, then either a **TM profile** to follow, or the template's own list of memories with their read/write modes, order and penalties, plus the match scoring percentages and **TM lookup order** |
+| **Translation memory** | **Apply translation memory on start or upload** and either a **TM profile** to follow, or the template's own list of memories with their read/write modes, order and penalties, plus the match scoring percentages and **TM lookup order** |
 | **Machine translation** | **Fill in machine translation on start or upload** and the **MT router**. A warning beside the router lists the template's target languages it has no engine for; see [Choose the router for a project or template](/docs/guides/machine-translation#choose-the-router-for-a-project-or-template) |
 | **Terminology** | [**Linguists can add terms**](/docs/guides/terminology#add-a-term-while-translating), and the term bases per language pair, with mode and priority |
 | **Quality assurance** | The **QA profile** |

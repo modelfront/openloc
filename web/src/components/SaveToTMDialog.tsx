@@ -17,6 +17,7 @@ import { Alert } from '@/components/ui/alert'
 import { LanguageCode } from '@/components/ui/language-code'
 import { TextLink } from '@/components/ui/text-link'
 import { invalidateTMContext } from '@/lib/query-invalidation'
+import { tmProfilePath } from '@/lib/asset-links'
 import { queryKeys } from '@/lib/query-keys'
 import { count } from '@/lib/plural'
 import { getProjectSettings, type SaveFileToTMOptions, type SaveToTMSummary } from '../api'
@@ -37,7 +38,7 @@ interface Props {
 // no-write-TM reason is rendered on its own, with the languages and a link.
 const SKIP_LABELS: { key: Exclude<keyof SaveToTMSummary['skipped'], 'no_write_tm'>; label: string }[] = [
   { key: 'unconfirmed', label: 'not confirmed' },
-  { key: 'auto_approved', label: 'approved by an AI step or the assistant (the project settings keep these out)' },
+  { key: 'auto_approved', label: 'approved by an AI step or the assistant' },
   { key: 'empty', label: 'empty' },
 ]
 
@@ -98,9 +99,11 @@ export default function SaveToTMDialog({ open, onOpenChange, projectId, subject,
             {includesAI !== undefined && (
               <p className="text-sm text-muted-foreground" data-testid="save-to-tm-ai-setting">
                 {includesAI
-                  ? 'Segments approved by an AI step or the assistant are included, as the project settings allow. '
-                  : 'Segments approved by an AI step or the assistant are left out, as the project settings ask. '}
-                <TextLink to={settingsPath}>Change in project settings</TextLink>
+                  ? 'Segments approved by an AI step or the assistant are included. '
+                  : 'Segments approved by an AI step or the assistant are left out. '}
+                {settings?.tm_profile
+                  ? <TextLink to={tmProfilePath(settings.tm_profile.id)}>Change in TM profile</TextLink>
+                  : <TextLink to={settingsPath}>Choose a TM profile</TextLink>}
               </p>
             )}
             {pickLanguages && (

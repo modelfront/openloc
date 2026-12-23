@@ -103,14 +103,15 @@ describe('SaveToTMDialog', () => {
     setup(summary())
     const line = await screen.findByTestId('save-to-tm-ai-setting')
     expect(line).toHaveTextContent('Segments approved by an AI step or the assistant are left out')
-    expect(within(line).getByRole('link', { name: 'Change in project settings' })).toHaveAttribute('href', '/projects/7/settings')
+    expect(within(line).getByRole('link', { name: 'Choose a TM profile' })).toHaveAttribute('href', '/projects/7/settings')
     expect(mockGetProjectSettings).toHaveBeenCalledWith(7)
   })
 
-  it('says they are included when the project setting is on', async () => {
-    mockGetProjectSettings.mockResolvedValue({ project: { tm_save_auto_approved: true } })
+  it('says they are included and links to the profile that controls the setting', async () => {
+    mockGetProjectSettings.mockResolvedValue({ project: { tm_save_auto_approved: true }, tm_profile: { id: 3 } })
     setup(summary())
     expect(await screen.findByTestId('save-to-tm-ai-setting')).toHaveTextContent('are included')
+    expect(screen.getByRole('link', { name: 'Change in TM profile' })).toHaveAttribute('href', '/memories/profiles/3')
   })
 
   it('tells new segments apart from ones the memory already held', async () => {

@@ -4989,6 +4989,7 @@ export interface GetTMProfileWithStatsRow {
   near_exact_penalty_pct: number /* int32 */;
   reverse_penalty_pct: number /* int32 */;
   tm_lookup_order: string;
+  tm_save_auto_approved: boolean;
   tm_count: number /* int32 */;
   usage_count: number /* int32 */;
   created_by_name: string;
@@ -7786,6 +7787,7 @@ export interface ListTMProfilesRow {
   near_exact_penalty_pct: number /* int32 */;
   reverse_penalty_pct: number /* int32 */;
   tm_lookup_order: string;
+  tm_save_auto_approved: boolean;
   tm_count: number /* int32 */;
   usage_count: number /* int32 */;
   created_by_name: string;

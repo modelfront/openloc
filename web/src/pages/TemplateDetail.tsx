@@ -252,7 +252,6 @@ export default function TemplateDetail() {
                 reverse_penalty_pct: scalarData.reverse_penalty_pct,
                 tm_lookup_order: scalarData.tm_lookup_order,
                 auto_complete: scalarData.auto_complete,
-                tm_save_auto_approved: scalarData.tm_save_auto_approved,
                 analysis_bands: scalarData.analysis_bands,
                 filter_profile_ids: scalarData.filter_profile_ids,
                 linguist_terms: scalarData.linguist_terms,

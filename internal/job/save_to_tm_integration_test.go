@@ -451,3 +451,59 @@ func TestIntegrationSaveToTM_Job_UnchangedLooksAtTagsAndLastRepeat(t *testing.T)
 		t.Errorf("after a tag change: status %d, summary %+v, want written 1, unchanged 2", code, sum)
 	}
 }
+
+func TestIntegrationSaveToTM_ProfileControlsManualSave(t *testing.T) {
+	f := newSaveToTMFixture(t)
+	f.seedEveryKind(t, "de")
+	project := fmt.Sprintf("/api/projects/%d", f.project.ID)
+	request := func(method, path string, body any, status int) []byte {
+		t.Helper()
+		rec := testutil.DoRequestWithRole(t, f.router, method, path, body, f.owner.ID, f.tenantID, "owner")
+		testutil.AssertStatus(t, rec, status)
+		return rec.Body.Bytes()
+	}
+
+	var created struct {
+		Data struct {
+			ID      int64 `json:"id"`
+			Enabled bool  `json:"tm_save_auto_approved"`
+		} `json:"data"`
+	}
+	body := request("POST", "/api/tm-profiles", map[string]any{
+		"name": "Manual saves",
+		"tms":  []map[string]any{{"tm_id": f.tmID, "mode": "read_write"}},
+	}, http.StatusCreated)
+	if err := json.Unmarshal(body, &created); err != nil || created.Data.Enabled {
+		t.Fatalf("expected AI saves off by default: %s", body)
+	}
+	profile := fmt.Sprintf("/api/tm-profiles/%d", created.Data.ID)
+	request("PATCH", project+"/settings", map[string]any{"tm_profile_id": created.Data.ID}, http.StatusOK)
+	enable := map[string]any{"tm_save_auto_approved": true}
+	request("PATCH", project+"/settings", enable, http.StatusConflict)
+	request("PATCH", profile, enable, http.StatusOK)
+	check := func(enabled bool) {
+		t.Helper()
+		var got struct {
+			Data struct {
+				Project struct {
+					Enabled *bool `json:"tm_save_auto_approved"`
+				} `json:"project"`
+			} `json:"data"`
+		}
+		body := request("GET", project+"/settings", nil, http.StatusOK)
+		if err := json.Unmarshal(body, &got); err != nil || got.Data.Project.Enabled == nil || *got.Data.Project.Enabled != enabled {
+			t.Fatalf("expected effective AI saves = %v: %s", enabled, body)
+		}
+	}
+	check(true)
+	code, sum := f.post(t, f.jobPath(), map[string]any{}, f.manager, "project_manager")
+	if code != http.StatusOK || sum.Written != 4 || sum.Skipped.AutoApproved != 0 {
+		t.Fatalf("linked save: status %d, summary %+v", code, sum)
+	}
+	request("PATCH", profile, map[string]any{"tm_save_auto_approved": false}, http.StatusOK)
+	check(false)
+	request("PATCH", profile, enable, http.StatusOK)
+	request("POST", project+"/tms/detach", nil, http.StatusOK)
+	request("PATCH", profile, map[string]any{"tm_save_auto_approved": false}, http.StatusOK)
+	check(true)
+}
