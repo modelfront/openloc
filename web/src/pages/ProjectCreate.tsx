@@ -111,7 +111,6 @@ export default function ProjectCreate() {
   // state suffices. The deadline is a UTC ISO string, null for none.
   const [customerID, setCustomerID] = useState<number | null>(null)
   const [deadline, setDeadline] = useState<string | null>(null)
-  const [analyzeUploaded, setAnalyzeUploaded] = useState(true)
   const [labelsDialogOpen, setLabelsDialogOpen] = useState(false)
   // The project's label picks. Not part of the draft payload — labels have
   // their own endpoint, so they are saved against the draft as they change.
@@ -334,7 +333,6 @@ export default function ProjectCreate() {
     setCustomerID(null)
     setDeadline(null)
     setLabelPicks([])
-    setAnalyzeUploaded(true)
     await draft.discardDraft()
     await resetToDefaults()
     // Nothing in the query string survives a discard: the draft is gone and
@@ -393,7 +391,7 @@ export default function ProjectCreate() {
       // first — this also creates the draft for a form that was filled in
       // under the debounce.
       const id = await draft.saveNow()
-      const project = await publishProject(id, analyzeUploaded)
+      const project = await publishProject(id, true)
 
       // Invalidate BOTH project list caches so the new project shows up when
       // the user navigates back to /projects:
@@ -621,8 +619,6 @@ export default function ProjectCreate() {
         <ProjectCreateFilesCard
           draftId={draft.draftId}
           ensureDraft={draft.ensureDraft}
-          analyze={analyzeUploaded}
-          onAnalyzeChange={setAnalyzeUploaded}
         />
 
         {/* Actions. Save as template keeps the page; Create project leaves it. */}

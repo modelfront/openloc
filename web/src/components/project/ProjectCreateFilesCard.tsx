@@ -9,7 +9,6 @@ import { errorText } from '@/lib/error-text'
 import { useUploadQueue } from '../../hooks/useUploadQueue'
 import { filterProfilesQuery, profilesByFormat, useFilterProfiles } from '../../hooks/useFilterProfiles'
 import { Button } from '@/components/ui/button'
-import { CheckboxField } from '@/components/ui/checkbox-field'
 import { DeleteButton } from '@/components/ui/delete-button'
 import { VirtualDataTable } from '@/components/ui/virtual-data-table'
 import type { ColumnDef } from '@/components/ui/data-table'
@@ -34,17 +33,14 @@ interface Props {
   draftId: number | null
   /** Resolves the draft id, saving the form first when it never was. */
   ensureDraft: () => Promise<number>
-  analyze: boolean
-  onAnalyzeChange: (v: boolean) => void
 }
 
 /**
  * The New Project wizard's "Files" card. Files go
  * straight into the draft project — stored and segmented, no jobs — so they
- * survive leaving the page; publish creates the jobs. "Run analysis on
- * upload" travels with the publish request instead of the uploads.
+ * survive leaving the page; publishing creates the jobs and requests analysis.
  */
-export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyzeChange }: Props) {
+export function ProjectCreateFilesCard({ draftId, ensureDraft }: Props) {
   const queryClient = useQueryClient()
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -262,16 +258,6 @@ export function ProjectCreateFilesCard({ draftId, ensureDraft, analyze, onAnalyz
           onClose={() => setLimitTarget(null)}
         />
       )}
-
-      <CheckboxField
-        checked={analyze}
-        disabled={total === 0}
-        size="plain"
-        onChange={onAnalyzeChange}
-        label="Run analysis on upload"
-        className="mt-3"
-        data-testid="create-analyze-checkbox"
-      />
     </div>
   )
 }

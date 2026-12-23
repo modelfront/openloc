@@ -182,8 +182,7 @@ func startingFilterChoices(ctx context.Context, q db.Querier, tenantID int64, te
 
 // HandlePublish — POST /api/projects/{projectID}/publish. Manager surface.
 // Body: {"analyze": bool} — whether the materialized uploads request an
-// automatic analysis (the wizard's "Run analysis on upload" checkbox). Rules
-// in Publish.
+// automatic analysis. The new project form always requests one.
 func (h *Handler) HandlePublish(w http.ResponseWriter, r *http.Request) {
 	id, err := httputil.ParseID(r, "projectID")
 	if err != nil {

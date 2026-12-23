@@ -49,7 +49,7 @@ Other tools use other rules, so their totals for the same document can differ by
 
 ## Running an analysis
 
-An analysis is a saved, unchanging record. Run one from the project's **Analyses** tab with **New analysis**, or let the upload do it: the upload dialog has an **Auto-analyze project files** checkbox, on by default. (The **New project** form has a similar checkbox of its own, **Run analysis on upload**.) An automatic analysis waits until pre-translation for all the project's files has finished, then covers the whole project in one snapshot. Several files uploaded together produce one analysis, not one per file.
+An analysis is a saved, unchanging record. Run one from the project's **Analyses** tab with **New analysis**, or let the upload do it: the upload dialog has an **Auto-analyze project files** checkbox, on by default. OpenLoc always requests an analysis for files added through the **New project** form. An automatic analysis waits until pre-translation for all the project's files has finished, then covers the whole project in one snapshot. Several files uploaded together produce one analysis, not one per file.
 
 An analysis can only run once pre-translation has finished, because it measures what pre-translation produced. Start one too early and it is refused with a message naming the jobs that are not ready.
 

@@ -77,7 +77,7 @@ function renderCard(stored: FilterProfileChoice[] = [], ensureDraft: () => Promi
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
-      <ProjectCreateFilesCard draftId={5} ensureDraft={ensureDraft} analyze={false} onAnalyzeChange={() => {}} />
+      <ProjectCreateFilesCard draftId={5} ensureDraft={ensureDraft} />
     </QueryClientProvider>,
   )
 }
@@ -88,10 +88,9 @@ describe('ProjectCreateFilesCard — many files', () => {
       Promise.resolve(opts?.cursor ? page(101, 50, false) : page(1, 100, true)))
     renderCard()
 
-    expect(screen.getByTestId('create-analyze-checkbox')).toBeDisabled()
     expect(screen.queryByText('Files (optional)')).toBeNull()
     await screen.findByTestId('create-file-100')
-    expect(screen.getByTestId('create-analyze-checkbox')).toBeEnabled()
+    expect(screen.queryByRole('checkbox', { name: /run analysis on upload/i })).toBeNull()
     expect(screen.getByText('Files (150)')).toBeInTheDocument()
     expect(screen.queryByTestId('create-file-101')).toBeNull()
 

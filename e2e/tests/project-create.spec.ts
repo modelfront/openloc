@@ -688,9 +688,7 @@ test.describe("Project Create Flows", () => {
           }),
       ]);
       expect(uploadResp.status()).toBe(201);
-      // The uploaded file lists, and auto-analyze defaults on.
       await expect(page.getByTestId("create-file-list")).toContainText("create-upload.json");
-      await expect(page.getByTestId("create-analyze-checkbox")).toBeChecked();
 
       // A draft has files but no jobs until it is published.
       const token = await page.evaluate(() => localStorage.getItem("token"));
@@ -701,7 +699,9 @@ test.describe("Project Create Flows", () => {
       expect(((await draftJobs.json()).data ?? []).length, "a draft must not have jobs").toBe(0);
 
       await pickProjectWorkflow(page);
+      const publish = page.waitForRequest(r => r.url().endsWith(`/api/projects/${draftId}/publish`) && r.method() === "POST");
       projectId = await submitAndGetId(page);
+      expect((await publish).postDataJSON().analyze).toBe(true);
       expect(projectId).toBe(draftId);
       await expect(page.getByRole("link", { name: /^files$/i })).toBeVisible({ timeout: 10000 });
 

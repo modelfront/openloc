@@ -75,7 +75,7 @@ On an OpenLoc server that hosts many companies, **Create your account** offers G
    - **Fill in machine translation on start or upload** — send the rest to machine translation.
 5. Choose the sources you want to use. In **Translation memory**, the **TM profile** dropdown starts empty: pick a shared profile, or **From scratch** for a list of memories that belongs to this project alone. The TM list and the match scoring appear once you pick. In **Machine translation**, pick your **MT router** if you have one. A warning beside it names any target language the router has no engine for ([details](/docs/guides/machine-translation#choose-the-router-for-a-project-or-template)). Once a profile or router is picked, an icon after its dropdown opens it in a new tab.
 6. The **Workflow** card decides which steps each job goes through. Keep the toggle on **Workflow** and pick a workflow from your organization's library in the dropdown, which starts empty; its steps are then listed under it in order. An icon at the end of the line opens that workflow in the library. **Create project** needs a workflow: with none picked it frames the dropdown red and takes you to it. A new organization has one workflow, **Default**, with the steps **Translation** and **Review**. Each step carries its deadline at the right of its row, with a globe beside it for a target language due on a different date; files you upload later inherit them ([Set deadlines](/docs/guides/workflows-and-tasks#set-deadlines)). Once you have picked an MT router and left machine translation on, a **Pre-translation** row headed by the router's name opens the list; click the name to jump to the **Machine translation** card. **Raw MT/AI** drops the dropdown and the steps for one automated **Pre-translation** step that machine-translates the file and completes the job by itself ([details](/docs/guides/workflows-and-tasks#pre-translate-only-with-no-linguist)); leave it for this lesson.
-7. Drag your file into the box or click it to browse. It uploads right away and appears in the list with its segment count; once files exist the card is headed **Files (N)** with the total. Leave **Run analysis on upload** checked.
+7. Drag your file into the box or click it to browse. It uploads right away and appears in the list with its segment count; once files exist the card is headed **Files (N)** with the total.
 8. Click **Create project**.
 
 The form saves itself as a draft while you fill it in — a grey **Draft** badge appears next to the title. If you leave the page, the draft waits in the **Projects** list (as **Untitled draft** if it has no name yet) and opens in the same form. See [Create a project](/docs/guides/projects-and-files#create-a-project).
@@ -90,7 +90,7 @@ Right after you click **Create project**, OpenLoc works in the background:
 
 1. Looks each segment up in the translation memory. Exact matches are confirmed automatically. Close matches are filled in but left for you to check.
 2. Sends the remaining empty segments to the machine translation engine.
-3. Runs an analysis, because you left **Run analysis on upload** checked.
+3. Automatically runs an analysis of the uploaded files.
 
 To follow it, open the **Files** tab. Your file's status reads **Processing** while the pre-translation runs, and **In progress** once the job is ready for you. **No MT** means the router has no engine for a target language, so that language was not machine translated ([what to do](/docs/guides/projects-and-files#upload-files)).
 
