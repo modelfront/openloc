@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ellipsis, Puzzle, Sparkles, type LucideIcon } from 'lucide-react'
+import { Ellipsis, FlaskConical, Puzzle, Sparkles, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isExtensionProvider, TRIAL_CREDIT_PROVIDER } from './vendor-catalog'
 import { CopilotMark } from './CopilotMark'
@@ -21,13 +21,11 @@ const COLOUR_MARK: Record<string, (props: { className?: string }) => React.React
 // on MCP settings, three dots on a neutral grey; `mcp` is any MCP client,
 // black on light and white on dark; the trial AI credit has no vendor of its own.
 const GLYPH: Record<string, { Icon: LucideIcon | ((props: { className?: string }) => React.ReactNode); className: string }> = {
+  mock: { Icon: FlaskConical, className: 'bg-gray-500 text-white' },
   more: { Icon: Ellipsis, className: 'bg-gray-500 text-white dark:bg-gray-600' },
   mcp: { Icon: McpIcon, className: 'bg-black text-white dark:bg-white dark:text-black' },
   [TRIAL_CREDIT_PROVIDER]: { Icon: Sparkles, className: 'bg-gray-500 text-white dark:bg-gray-600' },
 }
-
-// Grey says "not a real vendor"; K keeps it apart from a real provider's M.
-const MOCK = { mark: 'K', className: 'bg-gray-500 text-white' }
 
 const BADGE = 'inline-flex size-5 shrink-0 items-center justify-center rounded text-[11px] font-semibold leading-none'
 
@@ -64,10 +62,6 @@ export function ProviderIcon({ provider, className, version }: { provider: strin
         <glyph.Icon className="size-[60%]" />
       </span>
     )
-  }
-
-  if (provider === 'mock') {
-    return <span aria-hidden="true" className={cn(BADGE, MOCK.className, className)}>{MOCK.mark}</span>
   }
 
   const ext = isExtensionProvider(provider)

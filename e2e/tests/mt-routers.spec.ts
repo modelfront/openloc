@@ -7,6 +7,7 @@ import {
   pickComboboxValue,
   getSeedTemplateMTRouter,
   selectTargetLanguages,
+  startFromScratch,
 } from "./helpers";
 
 // MT routers: the create form is driven through the UI —
@@ -170,4 +171,24 @@ test.describe("MT routers", () => {
     expect(cleared.data.project.mt_router_id).toBeNull();
     expect(cleared.data.project.mt_router_name).toBeNull();
   });
+});
+
+test("New project shows each MT router provider logo in the menu and selection", async ({ page }) => {
+  await login(page);
+  // Keep the local mock engine and credentials untouched. Load the real integration icons.
+  await page.route("**/api/mt-routers", route => route.fulfill({ json: { data: [{
+    id: 42, name: "Multilingual", rules: [], unusable: "",
+    engines: [{ provider: "deepl", name: "DeepL MT" }, { provider: "openai", name: "OpenAI translation" }],
+  }] } }));
+  await page.goto("/projects/new");
+  await startFromScratch(page);
+  const picker = page.getByTestId("mt-router-select");
+  await picker.click();
+  const option = page.getByTestId("mt-router-select-option-42");
+  for (const row of [option, picker]) {
+    for (const provider of ["deepl", "openai"]) {
+      await expect(row.getByTestId(`integration-icon-${provider}`).locator("img")).toBeVisible();
+    }
+    if (row === option) await option.click();
+  }
 });
