@@ -39,8 +39,8 @@ export function AnalysisBandsSettings({ value, onChange, disabled, readOnly = fa
         data-testid="analysis-mode"
         value={follows ? 'default' : 'custom'}
         options={[
+          { value: 'custom', label: 'Custom analysis bands and weights', icon: SlidersHorizontal, disabled: disabled || (follows && !orgBands) },
           { value: 'default', label: 'Default', icon: Building2, disabled },
-          { value: 'custom', label: 'Custom', icon: SlidersHorizontal, disabled: disabled || (follows && !orgBands) },
         ]}
         onChange={mode => {
           if (mode === 'default') {
@@ -50,11 +50,9 @@ export function AnalysisBandsSettings({ value, onChange, disabled, readOnly = fa
         }}
       />
       {follows && orgBands && (
-        <div>
-          <DisclosureToggle open={expanded} onToggle={() => setExpanded(!expanded)} summary={<span>{describeWeightedBands(orgBands)}</span>}>
-            {expanded ? 'Hide default bands' : 'Show default bands'}
-          </DisclosureToggle>
-        </div>
+        <DisclosureToggle open={expanded} onToggle={() => setExpanded(!expanded)} className="text-left font-normal text-muted-foreground">
+          {describeWeightedBands(orgBands)}
+        </DisclosureToggle>
       )}
       {follows && !readOnly && org.isError && <p role="alert">Could not load the default analysis bands.</p>}
       {bands && (!follows || expanded) && (

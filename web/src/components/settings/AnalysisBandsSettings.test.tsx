@@ -30,9 +30,13 @@ describe('AnalysisBandsSettings', () => {
     expect(await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')).toBeInTheDocument()
     expect(screen.getByTestId('analysis-mode-default')).toBeChecked()
     expect(screen.queryByTestId('analysis-bands')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /show default bands/i }))
+    expect(screen.getByTestId('analysis-mode')).toHaveTextContent(/Custom analysis bands and weights\s*Default/)
+    const preview = screen.getByRole('button', { name: '85–99% at 50%, 65–84% at 100%, New at 100%' })
+    fireEvent.click(preview)
     expect(screen.getByTestId('analysis-bands-weight-new')).toBeDisabled()
     expect(screen.getByTestId('analysis-bands-start-0')).toBeDisabled()
+    fireEvent.click(preview)
+    expect(screen.queryByTestId('analysis-bands')).toBeNull()
   })
 
   it("a read-only view does not read the organization's settings", () => {

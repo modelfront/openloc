@@ -433,6 +433,7 @@ describe('SettingsEditor', () => {
     it('reveals the picker when the first term base is added to the draft', () => {
       renderEditor({ mode: 'create', onChange: vi.fn() })
       expect(screen.queryByTestId('linguist-terms-select')).toBeNull()
+      fireEvent.click(screen.getByTestId('terminology-mode-on'))
       fireEvent.click(screen.getByTestId('draft-term-bases'))
       expect(picker()).toBeEnabled()
     })
@@ -623,9 +624,20 @@ describe('SettingsEditor', () => {
     })
   })
 
+  it('starts with terminology and QA off until explicitly enabled', () => {
+    renderEditor({ mode: 'create', values: baseValues, onChange: vi.fn() })
+    expect(screen.getByTestId('terminology-mode-off')).toBeChecked()
+    expect(screen.getByTestId('qa-mode-off')).toBeChecked()
+    expect(screen.queryByTestId('draft-term-bases')).toBeNull()
+    expect(screen.queryByTestId('qa-profile-select')).toBeNull()
+    fireEvent.click(screen.getByTestId('qa-mode-on'))
+    expect(screen.getByTestId('qa-profile-select')).toBeInTheDocument()
+  })
+
   it('hides disabled resources and restores the draft selections when switched back on', () => {
     const onChange = vi.fn()
     renderEditor({ mode: 'create', values: { ...configured, qaProfileId: 1 }, onChange })
+    fireEvent.click(screen.getByTestId('terminology-mode-on'))
     fireEvent.click(screen.getByTestId('draft-term-bases'))
     fireEvent.change(screen.getByLabelText('Fuzzy match threshold'), { target: { value: '82' } })
     for (const [resource, field] of [['tm', 'tm-profile-select'], ['mt', 'mt-router-select'], ['terminology', 'linguist-terms-select'], ['qa', 'qa-profile-select']]) {

@@ -460,7 +460,9 @@ export function SettingsEditor({
 
   const resourceProps = (resource: Resource) => {
     const required = resource === 'mt' && mtLocked
-    const enabled = !isCreate || required || !disabledResources?.[resource]
+    const defaultOff = (resource === 'terminology' && terms.length === 0) ||
+      (resource === 'qa' && localQaProfileId == null)
+    const enabled = !isCreate || required || !(disabledResources?.[resource] ?? defaultOff)
     return {
       resource, create: isCreate, disabled: locked, required, enabled,
       onChange: (selected: boolean) => {
