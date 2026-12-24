@@ -6,6 +6,8 @@ import { attentionHref } from '@/lib/attention'
 // read the routes as text.
 export const ORG_PATH = '/org'
 export const ORG_SETTINGS_PATH = '/org/settings'
+export const ORG_ANALYSIS_BANDS_KEY = 'analysis-bands'
+export const ORG_ANALYSIS_BANDS_PATH = attentionHref(ORG_SETTINGS_PATH, ORG_ANALYSIS_BANDS_KEY)
 /** The Usage tab: the numbers the daily report sends the Store. */
 export const ORG_USAGE_PATH = '/org/usage'
 

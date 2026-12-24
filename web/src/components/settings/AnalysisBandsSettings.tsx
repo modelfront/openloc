@@ -4,15 +4,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { getOrgSettings } from '@/api'
 import { useState } from 'react'
-import { SlidersHorizontal, Building2 } from 'lucide-react'
+import { SlidersHorizontal, Building2, ExternalLink } from 'lucide-react'
 import { ChoiceToggle } from '@/components/ui/choice-toggle'
 import { DisclosureToggle } from '@/components/ui/disclosure-toggle'
-import { HelpTip } from '@/components/ui/help-tip'
-import { AnalysisBandsList } from '@/components/settings/AnalysisBandsList'
+import { getMe } from '@/api/auth'
+import { isAdminRole, isVendorOrg } from '@/lib/roles'
+import { NEW_TAB_ATTRS } from '@/lib/new-tab'
+import { ORG_ANALYSIS_BANDS_PATH } from '@/pages/org/org-paths'
+import { AnalysisBandsList, AnalysisBandsPreview } from '@/components/settings/AnalysisBandsList'
 import { describeWeightedBands, type AnalysisBandsSetup } from '@/lib/analysis-bands'
 import { queryKeys } from '@/lib/query-keys'
 
-export function AnalysisBandsSettings({ value, onChange, disabled, readOnly = false, entity }: {
+export function AnalysisBandsSettings({ value, onChange, disabled, readOnly = false }: {
   /** The row's own bands and weights; null follows the organization's. */
   value: AnalysisBandsSetup | null
   onChange: (bands: AnalysisBandsSetup | null) => void
@@ -20,27 +23,22 @@ export function AnalysisBandsSettings({ value, onChange, disabled, readOnly = fa
   /** A portal customer's view: the organization's settings are not theirs to
    *  read, so its bands go unnamed. */
   readOnly?: boolean
-  entity: 'project' | 'template'
 }) {
   const org = useQuery({ queryKey: queryKeys.orgSettings.general, queryFn: getOrgSettings, enabled: !readOnly })
   const orgBands = readOnly ? undefined : org.data?.analysis_bands
   const follows = value === null
   const [expanded, setExpanded] = useState(false)
-  const bands = value ?? orgBands
+  const { data: me } = useQuery({ queryKey: queryKeys.auth.me, queryFn: getMe, enabled: follows && !readOnly })
   return (
     <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="analysis-bands-settings">
-      <h3 className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
-        Analysis
-        <HelpTip text={`The bands of the analyses of this ${entity}, and how much of each band's words count as weighted words. A change applies to analyses run afterwards.`} />
-      </h3>
       <ChoiceToggle
         tone="primary"
         aria-label="Analysis bands"
         data-testid="analysis-mode"
         value={follows ? 'default' : 'custom'}
         options={[
-          { value: 'custom', label: 'Custom analysis bands and weights', icon: SlidersHorizontal, disabled: disabled || (follows && !orgBands) },
-          { value: 'default', label: 'Default', icon: Building2, disabled },
+          { value: 'default', label: 'Default analysis', icon: Building2, disabled },
+          { value: 'custom', label: 'Custom weights and bands', icon: SlidersHorizontal, disabled: disabled || (follows && !orgBands) },
         ]}
         onChange={mode => {
           if (mode === 'default') {
@@ -50,14 +48,21 @@ export function AnalysisBandsSettings({ value, onChange, disabled, readOnly = fa
         }}
       />
       {follows && orgBands && (
-        <DisclosureToggle open={expanded} onToggle={() => setExpanded(!expanded)} className="text-left font-normal text-muted-foreground">
-          {describeWeightedBands(orgBands)}
-        </DisclosureToggle>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <DisclosureToggle open={expanded} onToggle={() => setExpanded(!expanded)} className="text-left font-normal text-muted-foreground">
+            {describeWeightedBands(orgBands)}
+          </DisclosureToggle>
+          {isAdminRole(me?.role) && !isVendorOrg(me) && (
+            <a href={ORG_ANALYSIS_BANDS_PATH} {...NEW_TAB_ATTRS}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline">
+              Edit organization default <ExternalLink className="size-3" aria-hidden />
+            </a>
+          )}
+        </div>
       )}
       {follows && !readOnly && org.isError && <p role="alert">Could not load the default analysis bands.</p>}
-      {bands && (!follows || expanded) && (
-        <AnalysisBandsList key={follows ? 'default' : 'custom'} value={bands} onChange={follows ? undefined : onChange} disabled={disabled || follows} />
-      )}
+      {follows && expanded && orgBands && <AnalysisBandsPreview value={orgBands} />}
+      {value && <AnalysisBandsList value={value} onChange={onChange} disabled={disabled} />}
     </div>
   )
 }

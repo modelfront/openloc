@@ -6,6 +6,7 @@ import { AnalysisBandsSettings } from './AnalysisBandsSettings'
 import { orgBands } from '@/test/fixtures/analysis'
 import type { AnalysisBandsSetup } from '@/lib/analysis-bands'
 
+vi.mock('@/api/auth', () => ({ getMe: async () => ({ role: 'owner' }) }))
 const api = vi.hoisted(() => ({ getOrgSettings: vi.fn() }))
 vi.mock('@/api', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }))
 
@@ -18,7 +19,7 @@ function renderCard(value: AnalysisBandsSetup | null, onChange = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <AnalysisBandsSettings value={value} onChange={onChange} disabled={false} entity="project" />
+      <AnalysisBandsSettings value={value} onChange={onChange} disabled={false} />
     </QueryClientProvider>,
   )
   return onChange
@@ -30,11 +31,12 @@ describe('AnalysisBandsSettings', () => {
     expect(await screen.findByText('85–99% at 50%, 65–84% at 100%, New at 100%')).toBeInTheDocument()
     expect(screen.getByTestId('analysis-mode-default')).toBeChecked()
     expect(screen.queryByTestId('analysis-bands')).toBeNull()
-    expect(screen.getByTestId('analysis-mode')).toHaveTextContent(/Custom analysis bands and weights\s*Default/)
+    expect(screen.getByTestId('analysis-mode')).toHaveTextContent(/Default analysis\s*Custom weights and bands/)
     const preview = screen.getByRole('button', { name: '85–99% at 50%, 65–84% at 100%, New at 100%' })
     fireEvent.click(preview)
-    expect(screen.getByTestId('analysis-bands-weight-new')).toBeDisabled()
-    expect(screen.getByTestId('analysis-bands-start-0')).toBeDisabled()
+    expect(screen.getByRole('table', { name: 'Default analysis bands' })).toHaveTextContent('85–99%50%')
+    expect(screen.queryByRole('spinbutton')).toBeNull()
+    expect(await screen.findByRole('link', { name: 'Edit organization default' })).toHaveAttribute('href', '/org/settings?attention=analysis-bands')
     fireEvent.click(preview)
     expect(screen.queryByTestId('analysis-bands')).toBeNull()
   })
@@ -44,7 +46,7 @@ describe('AnalysisBandsSettings', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <AnalysisBandsSettings value={own} onChange={() => {}} disabled readOnly entity="project" />
+        <AnalysisBandsSettings value={own} onChange={() => {}} disabled readOnly />
       </QueryClientProvider>,
     )
     expect(api.getOrgSettings).not.toHaveBeenCalled()
@@ -98,7 +100,7 @@ describe('AnalysisBandsSettings', () => {
     // The settings editor: it saves, then hands the saved value back.
     function Saving() {
       const [value, setValue] = useState<AnalysisBandsSetup | null>(own)
-      return <AnalysisBandsSettings value={value} onChange={v => { saved(v); setValue(v) }} disabled={false} entity="project" />
+      return <AnalysisBandsSettings value={value} onChange={v => { saved(v); setValue(v) }} disabled={false} />
     }
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Saving /></QueryClientProvider>)
     const start = screen.getByTestId('analysis-bands-start-1')
@@ -115,7 +117,7 @@ describe('AnalysisBandsSettings', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const card = (value: AnalysisBandsSetup) => (
       <QueryClientProvider client={client}>
-        <AnalysisBandsSettings value={value} onChange={onChange} disabled={false} entity="project" />
+        <AnalysisBandsSettings value={value} onChange={onChange} disabled={false} />
       </QueryClientProvider>
     )
     const { rerender } = render(card(own))
@@ -137,7 +139,7 @@ describe('AnalysisBandsSettings', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const card = (value: AnalysisBandsSetup) => (
       <QueryClientProvider client={client}>
-        <AnalysisBandsSettings value={value} onChange={vi.fn()} disabled={false} entity="project" />
+        <AnalysisBandsSettings value={value} onChange={vi.fn()} disabled={false} />
       </QueryClientProvider>
     )
     const { rerender } = render(card(own))

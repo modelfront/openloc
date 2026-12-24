@@ -13,8 +13,8 @@ export function AnalysisBandRow({ band, weight, remove, testId }: {
   testId?: string
 }) {
   return (
-    <li className="grid grid-cols-[1fr_auto_2rem] items-center gap-2 text-sm text-gray-700 dark:text-gray-300" data-testid={testId}>
-      <div className="flex min-w-0 items-center gap-2">{band}</div>
+    <li className="grid grid-cols-[minmax(0,1fr)_auto_1.75rem] items-center gap-1.5 text-sm tabular-nums" data-testid={testId}>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{band}</div>
       <div className="flex justify-end">{weight}</div>
       <div className="flex justify-end">{remove}</div>
     </li>
@@ -40,7 +40,7 @@ export function WeightInput({ value, onChange, label, invalid, disabled, testId 
       aria-label={label}
       aria-invalid={invalid || undefined}
       onChange={e => onChange(e.target.value)}
-      className="w-24"
+      className="w-20 gap-1 px-1.5"
       inputClassName="text-right tabular-nums"
       action={<span className="text-sm text-gray-500">%</span>}
       data-testid={testId}

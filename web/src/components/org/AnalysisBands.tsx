@@ -1,3 +1,5 @@
+import { useAttentionTarget } from '@/hooks/useAttention'
+import { ORG_ANALYSIS_BANDS_KEY } from '@/pages/org/org-paths'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChartColumn } from 'lucide-react'
@@ -14,6 +16,7 @@ import { getOrgSettings, updateOrgSettings } from '../../api'
  *  project and template without bands of its own follows. Owner/admin, like
  *  the whole tab. */
 function AnalysisBandsSection() {
+  const target = useAttentionTarget(ORG_ANALYSIS_BANDS_KEY)
   const queryClient = useQueryClient()
   const settingsQuery = useQuery({
     queryKey: queryKeys.orgSettings.general,
@@ -35,6 +38,7 @@ function AnalysisBandsSection() {
 
   return (
     <SettingsCard
+      ref={settingsQuery.data ? target : undefined}
       title="Analysis bands"
       icon={<ChartColumn />}
       summary={settingsQuery.data && describeBands(settingsQuery.data.analysis_bands.fuzzy.map(f => f.min))}

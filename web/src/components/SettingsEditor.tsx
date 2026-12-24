@@ -856,7 +856,6 @@ export function SettingsEditor({
         onChange={bands => handleScalarChange({ analysis_bands: bands })}
         disabled={locked}
         readOnly={readOnly}
-        entity={entity}
       />
 
       {inlineCreateDialogs}

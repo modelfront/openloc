@@ -7,6 +7,7 @@
 // and on removing one. The saved list is sorted, highest band first; the
 // rows on screen sort once focus leaves the list.
 import { useState, type ReactNode } from 'react'
+import { fuzzyBandLabel } from '@/api/analyses'
 import { Input } from '@/components/ui/input'
 import { HelpTip } from '@/components/ui/help-tip'
 import { AddItemButton } from '@/components/list/AddItemButton'
@@ -31,6 +32,46 @@ const BELOW_FUZZY: { band: FixedBand; label: string; hint?: string }[] = [
   { band: 'new', label: 'New' },
   { band: 'qe', label: 'QE approved', hint: 'Saved with the bands. Analyses do not use it yet.' },
 ]
+
+/** Organization defaults are for inspection here. Only the custom editor needs controls. */
+export function AnalysisBandsPreview({ value }: { value: AnalysisBandsSetup }) {
+  const ranges = rangesOf(value.fuzzy.map(f => f.min))
+  const fixed = ({ band, label, hint }: typeof BELOW_FUZZY[number]) => ({ label, hint, weight: value[band] })
+  const rows = [
+    ...ABOVE_FUZZY.map(fixed),
+    ...ranges.map((range, i) => ({ label: fuzzyBandLabel(range), weight: value.fuzzy[i].weight_pct, hint: undefined })),
+    ...BELOW_FUZZY.map(fixed),
+  ]
+  return (
+    <div className="max-w-md overflow-hidden rounded-lg border bg-background" data-testid="analysis-bands">
+      <table className="w-full text-left text-sm tabular-nums" aria-label="Default analysis bands">
+        <thead className="bg-muted/60 text-xs text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 font-medium">Band</th>
+            <th className="px-3 py-2 text-right font-medium">Weight</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {rows.map(({ label, hint, weight }) => (
+            <tr key={label}>
+              <th scope="row" className="px-3 py-2 font-normal">
+                <span className="flex items-center gap-1.5">{label}{hint && <HelpTip text={hint} />}</span>
+              </th>
+              <td className="w-1/2 px-3 py-2">
+                <div className="flex items-center justify-end gap-3">
+                  <div aria-hidden className="h-1.5 max-w-28 flex-1 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full rounded-full bg-primary/70" style={{ width: `${weight}%` }} />
+                  </div>
+                  <span className="w-11 text-right">{weight}%</span>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
 
 const toDraft = (s: AnalysisBandsSetup): Draft => ({
   fixed: { repetitions: String(s.repetitions), tm_101: String(s.tm_101), tm_100: String(s.tm_100), new: String(s.new), qe: String(s.qe) },
@@ -115,10 +156,10 @@ export function AnalysisBandsList({ value, onChange, onEdit, disabled = false, t
   }
   return (
     <div className="max-w-md space-y-2" data-testid={testId} onBlur={sortOnLeave}>
-      <ul className="space-y-2">
+      <ul className="divide-y overflow-hidden rounded-lg border bg-background [&>li]:px-3 [&>li]:py-1.5 [&>li:first-child]:bg-muted/60">
         <AnalysisBandRow
           band={<span className="text-xs font-medium text-gray-500 dark:text-gray-400">Band</span>}
-          weight={<span className="w-24 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Weight</span>}
+          weight={<span className="w-20 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Weight</span>}
         />
         {ABOVE_FUZZY.map(fixedRow)}
         <FuzzyBandRows
@@ -180,14 +221,14 @@ function FuzzyBandRows({ starts, onStartChange, onCommit, onRemove, onAdd, weigh
               onChange={e => onStartChange(i, e.target.value)}
               onBlur={onCommit}
               onKeyDown={e => { if (e.key === 'Enter') onCommit() }}
-              className="w-24"
+              className="w-20 shrink-0 gap-1 px-1.5"
               inputClassName="text-right tabular-nums"
               action={<span className="text-sm text-gray-500">%</span>}
               data-testid={`${testId}-start-${i}`}
             />
             {/* The end follows from the band above; it is not typed, and
                 shows once the starts can be saved. */}
-            {end != null && <span className="tabular-nums">to {end}%</span>}
+            {end != null && <span className="whitespace-nowrap text-muted-foreground tabular-nums">to {end}%</span>}
           </>}
           weight={weight(i)}
           remove={
