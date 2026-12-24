@@ -834,6 +834,17 @@ export function SettingsEditor({
 
       <FileConfigurationsSection
         profiles={segmentation.profiles}
+        defaultId={segmentation.pick(null)}
+        onDefault={id => {
+          if (isCreate && onChange) {
+            // Clear the override so later language changes follow the new suggestion.
+            setLocalSegmentationProfileId(null)
+            draftRef.current = { ...draftRef.current, segmentationProfileId: null }
+            onChange(draftRef.current)
+          } else if (id !== storedSegmentationId) {
+            void handleScalarChange({ segmentation_profile_id: id })
+          }
+        }}
         value={displaySegmentationProfileId}
         storedLabel={storedSegmentationLabel || undefined}
         missing={segmentationMissing ? 'Pick a segmentation profile.' : undefined}

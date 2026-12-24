@@ -183,6 +183,7 @@ test.describe("Templates", () => {
       await page.goto("/templates/new");
       await page.getByTestId("new-template-name").fill(`E2E NewTemplateSegmentation ${Date.now()}`);
       await selectLanguage(page, sourceLanguageTrigger(page), "en");
+      await page.getByTestId("segmentation-mode-custom").click();
       await pickComboboxValue(page, "segmentation-profile-select", String(english.id));
       await expect(page.getByTestId("segmentation-profile-select")).not.toContainText("built-in");
       // German makes the English pick unsuitable; the form sends what it shows.

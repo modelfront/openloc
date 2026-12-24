@@ -188,6 +188,9 @@ test.describe("Segmentation profiles", () => {
     await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["en"]);
 
     // The suggested profile is preselected for the new language.
+    await expect(page.getByTestId("segmentation-mode-default")).toBeChecked();
+    await expect(page.getByTestId("segmentation-default-profile")).toHaveText(`${anyLanguage.name} (built-in)`);
+    await page.getByTestId("segmentation-mode-custom").click();
     const picker = page.getByTestId("segmentation-profile-select");
     await expect(picker).toHaveText(`${anyLanguage.name} (built-in)`);
 
@@ -229,7 +232,7 @@ test.describe("Segmentation profiles", () => {
     await page.getByPlaceholder(/project name/i).fill(`E2E template no language ${stamp}`);
     await selectLanguage(page, sourceLanguageTrigger(page), "de");
     await selectTargetLanguages(page, page.getByRole("button", { name: /add target languages/i }), ["en"]);
-    await expect(page.getByTestId("segmentation-profile-select")).toHaveText(`${german.name} (built-in)`);
+    await expect(page.getByTestId("segmentation-default-profile")).toHaveText(`${german.name} (built-in)`);
     // The template has no workflow, so the project needs one picked.
     await pickProjectWorkflow(page);
 
@@ -357,6 +360,7 @@ test.describe("Segmentation profiles", () => {
     await startFromScratch(page);
     await selectLanguage(page, sourceLanguageTrigger(page), "ga");
     const popover = page.locator('[data-slot="popover-content"]');
+    await page.getByTestId("segmentation-mode-custom").click();
     await page.getByTestId("segmentation-profile-select").click();
     await expect(popover.getByTestId(`segmentation-profile-select-option-${profile.id}`)).toBeVisible();
     await page.keyboard.press("Escape");

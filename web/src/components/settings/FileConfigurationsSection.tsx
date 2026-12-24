@@ -1,4 +1,6 @@
 import { useId, useState } from 'react'
+import { Scissors, SlidersHorizontal } from 'lucide-react'
+import { ChoiceToggle } from '@/components/ui/choice-toggle'
 import type { FilterProfile, SegmentationProfile } from '@/api'
 import { LoadFailed } from '@/components/layout/LoadFailed'
 import { Combobox } from '@/components/ui/combobox'
@@ -32,8 +34,10 @@ export interface FilterPicks {
  * them is the stored profile, listed under `storedLabel` so the field still
  * names it. A failed list shows the error and a Retry instead of the field.
  */
-export function FileConfigurationsSection({ profiles, value, storedLabel, missing, disabled, readOnly = false, error, onRetry, onChange, filters }: {
+export function FileConfigurationsSection({ profiles, defaultId, onDefault, value, storedLabel, missing, disabled, readOnly = false, error, onRetry, onChange, filters }: {
   profiles: SegmentationProfile[]
+  defaultId: number | null
+  onDefault: (id: number) => void
   value: number | null
   storedLabel?: string
   /** Why the field needs a pick, shown under it. */
@@ -50,6 +54,9 @@ export function FileConfigurationsSection({ profiles, value, storedLabel, missin
    *  is uploaded. */
   filters?: FilterPicks
 }) {
+  // Opening the picker alone does not change how files are segmented.
+  const [picking, setPicking] = useState(false)
+  const custom = picking || !!missing || value !== defaultId
   const stored = value != null && !profiles.some(p => p.id === value)
   const options = [
     ...(stored ? [{ value: String(value), label: storedLabel ?? `Profile #${value}` }] : []),
@@ -57,33 +64,59 @@ export function FileConfigurationsSection({ profiles, value, storedLabel, missin
   ]
   return (
     <div className="bg-card rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-4" data-testid="file-configurations-section">
-      <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">File configurations</h3>
-      {/* One grid, so the segmentation and filter pickers share a left edge. */}
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
-        {error ? <div className="col-span-2"><LoadFailed what="segmentation profiles" error={error} onRetry={onRetry} /></div> : (
-          <>
-            <span className="flex items-center gap-1 text-sm font-medium text-gray-700 dark:text-gray-300">
-              Segmentation profile
-              <HelpTip text="Decides how uploaded files are split into segments. The list shows the profiles that suit the source language. A change applies to files uploaded afterwards; files already uploaded keep their segments. Profiles are set up under File configurations → Segmentation profiles." />
-            </span>
-            <div className="flex items-center gap-1">
+      {error ? <LoadFailed what="segmentation profiles" error={error} onRetry={onRetry} /> : (
+        <>
+          {readOnly ? <h3 className="text-sm font-medium">Segmentation profile</h3> : (
+            <ChoiceToggle
+              tone="primary"
+              aria-label="Segmentation"
+              data-testid="segmentation-mode"
+              value={custom ? 'custom' : 'default'}
+              options={[
+                { value: 'default', label: 'Default segmentation', icon: Scissors, disabled: disabled || defaultId == null },
+                { value: 'custom', label: 'Custom segmentation', icon: SlidersHorizontal, disabled },
+              ]}
+              onChange={mode => {
+                if (mode === 'custom') setPicking(true)
+                else if (defaultId != null && custom) {
+                  setPicking(false)
+                  onDefault(defaultId)
+                }
+              }}
+            />
+          )}
+          <div className="flex items-center gap-1">
+            {custom || readOnly ? (
               <Combobox
                 value={value != null ? String(value) : ''}
-                onChange={v => { if (v && Number(v) !== value) onChange(Number(v)) }}
+                onChange={v => {
+                  if (!v || Number(v) === value) return
+                  setPicking(false)
+                  if (Number(v) === defaultId) onDefault(Number(v))
+                  else onChange(Number(v))
+                }}
                 options={options}
                 placeholder="Pick a profile"
-                className="w-80"
+                className="w-80 max-w-full"
                 disabled={disabled || readOnly}
                 aria-invalid={!!missing}
                 data-testid="segmentation-profile-select"
               />
-              {value != null && !readOnly && <OpenLinkButton to={segmentationProfilePath(value)} label="Open segmentation profile" data-testid="segmentation-profile-open" />}
-            </div>
-            {missing && <p className="col-start-2 text-xs text-destructive" role="alert" data-testid="segmentation-profile-missing">{missing}</p>}
-          </>
-        )}
-        {filters && <FilterProfilePickers filters={filters} disabled={disabled} readOnly={readOnly} />}
-      </div>
+            ) : (
+              <span className="text-xs text-muted-foreground" data-testid="segmentation-default-profile">
+                {options.find(option => option.value === String(value))?.label}
+              </span>
+            )}
+            {value != null && !readOnly && <OpenLinkButton to={segmentationProfilePath(value)} label="Open segmentation profile" data-testid="segmentation-profile-open" />}
+          </div>
+          {missing && <p className="text-xs text-destructive" role="alert" data-testid="segmentation-profile-missing">{missing}</p>}
+        </>
+      )}
+      {filters && (
+        <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
+          <FilterProfilePickers filters={filters} disabled={disabled} readOnly={readOnly} />
+        </div>
+      )}
     </div>
   )
 }

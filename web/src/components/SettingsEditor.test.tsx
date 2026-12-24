@@ -302,7 +302,7 @@ describe('SettingsEditor', () => {
       for (const mode of ['edit', 'create'] as const) {
         renderEditor({ mode, values: { ...baseValues, filterProfileIds: { xlsx: 202 } } })
         const section = await screen.findByTestId('file-configurations-section')
-        expect(within(section).getByTestId('segmentation-profile-select')).toBeInTheDocument()
+        expect(within(section).getByTestId('segmentation-mode')).toBeInTheDocument()
         expect(screen.queryByTestId('filter-profiles-heading')).not.toBeInTheDocument()
         expect(screen.queryByTestId('filter-profiles-toggle')).not.toBeInTheDocument()
         cleanup()
@@ -843,17 +843,23 @@ describe('SettingsEditor', () => {
   })
 
   describe('segmentation profile', () => {
+    const openPicker = () => fireEvent.click(screen.getByTestId('segmentation-mode-custom'))
     const select = () => screen.getByTestId('segmentation-profile-select') as HTMLSelectElement
     const optionLabels = () => [...select().options].filter(o => o.value !== '').map(o => o.textContent)
 
     it('lists only the profiles that suit the source language and preselects the suggested one', async () => {
       renderEditor({ mode: 'create', onChange: vi.fn(), onUpdateScalars: undefined, sourceLanguage: 'is' })
+      expect(screen.getByTestId('segmentation-mode-default')).toBeChecked()
+      expect(screen.queryByTestId('segmentation-profile-select')).toBeNull()
+      await waitFor(() => expect(screen.getByTestId('segmentation-default-profile')).toHaveTextContent('Default (built-in)'))
+      openPicker()
       await waitFor(() => expect(select()).toHaveValue('1'))
       expect(optionLabels()).toEqual(['Default (built-in)', 'Icelandic legal'])
     })
 
     it('lists every profile while there is no source language', async () => {
       renderEditor({ mode: 'create', onChange: vi.fn(), onUpdateScalars: undefined })
+      openPicker()
       await waitFor(() => expect(optionLabels()).toEqual(['Default (built-in)', 'German (built-in)', 'Icelandic legal']))
       // No language marks no suggestion: the default built-in stands in.
       expect(select()).toHaveValue('1')
@@ -872,20 +878,41 @@ describe('SettingsEditor', () => {
         </QueryClientProvider>
       )
       const { rerender } = render(tree('is'))
+      openPicker()
       await waitFor(() => expect(optionLabels()).toContain('Icelandic legal'))
       await user.selectOptions(select(), '10')
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ segmentationProfileId: 10 }))
       expect(select()).toHaveValue('10')
 
       rerender(tree('de'))
+      await waitFor(() => expect(screen.getByTestId('segmentation-default-profile')).toHaveTextContent('German (built-in)'))
+      openPicker()
       await waitFor(() => expect(optionLabels()).toEqual(['Default (built-in)', 'German (built-in)']))
       expect(select()).toHaveValue('2')
+    })
+
+    it('clears a custom draft pick when returning to default segmentation', async () => {
+      const onChange = vi.fn()
+      renderEditor({ mode: 'create', sourceLanguage: 'is', values: { ...baseValues, segmentationProfileId: 10 }, onChange })
+      await waitFor(() => expect(select()).toHaveValue('10'))
+      expect(screen.getByTestId('segmentation-mode-custom')).toBeChecked()
+      fireEvent.click(screen.getByTestId('segmentation-mode-default'))
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ segmentationProfileId: null }))
+      expect(screen.queryByTestId('segmentation-profile-select')).toBeNull()
+    })
+
+    it('saves the suggested profile when resetting a saved project', async () => {
+      const { onUpdateScalars } = renderEditor({ sourceLanguage: 'is', values: { ...baseValues, segmentationProfileId: 10 } })
+      await waitFor(() => expect(select()).toHaveValue('10'))
+      fireEvent.click(screen.getByTestId('segmentation-mode-default'))
+      expect(onUpdateScalars).toHaveBeenCalledWith({ segmentation_profile_id: 1 })
     })
 
     it('edit mode: a pick saves segmentation_profile_id and names the profile in the toast', async () => {
       const user = userEvent.setup()
       const { toast } = await import('sonner')
       const { onUpdateScalars } = renderEditor({ sourceLanguage: 'is', values: { ...baseValues, segmentationProfileId: 1 } })
+      openPicker()
       await waitFor(() => expect(optionLabels()).toContain('Icelandic legal'))
       expect(select()).toHaveValue('1')
       await user.selectOptions(select(), '10')
@@ -909,7 +936,7 @@ describe('SettingsEditor', () => {
     it('puts the segmentation profile in the File configurations section', async () => {
       renderEditor({ sourceLanguage: 'is', values: { ...baseValues, segmentationProfileId: 10 } })
       const section = await screen.findByTestId('file-configurations-section')
-      expect(within(section).getByRole('heading', { name: 'File configurations' })).toBeInTheDocument()
+      await waitFor(() => expect(within(section).getByTestId('segmentation-mode-custom')).toBeChecked())
       expect(within(section).getByTestId('segmentation-profile-select')).toBeInTheDocument()
     })
 
